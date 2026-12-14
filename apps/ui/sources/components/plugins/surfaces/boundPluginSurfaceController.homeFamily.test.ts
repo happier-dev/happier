@@ -1,3 +1,4 @@
+import { createHydratedPlainMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { NO_TEAM_CAPABILITIES_V1, type TeamSummaryV1 } from '@happier-dev/protocol/teams';
 import { PluginUiJsonValueV1Schema, type PluginUiHostApiRequestEnvelopeV1 } from '@happier-dev/protocol/plugins/ui';
@@ -141,12 +142,12 @@ async function mountedSurface() {
 }
 
 describe('mounted plugin surface, Home family Actions', () => {
-    it('follows the signed Environment database Resource without a Machine grant', async () => {
+    it('follows the Environment database Resource and reads its Home without a Machine grant', async () => {
         installBundledPluginUiDeclarationsForTest([{
             pluginId: databaseManifest.id, pluginVersion: databaseManifest.version, displayName: databaseManifest.displayName,
             packageName: '@happier-dev/plugins-database-workbench', normalizedManifest: databaseManifest, entriesById: {},
         }]);
-        const { facts } = await mountedSurface();
+        const { facts, serverId } = await mountedSurface();
         const { scope } = facts.accountLifetime;
         const { createBoundPluginSurfaceController } = await import('./boundPluginSurfaceController');
         const { readPluginAccountAvailability, replacePluginAccountAvailabilityProjection } =
@@ -194,6 +195,21 @@ describe('mounted plugin surface, Home family Actions', () => {
             await expect(Promise.resolve(watch(environment.environmentId))).resolves.toMatchObject({ digest, initialContent });
             expect(followed).toMatchObject([{ accountId: scope.accountId, serverId: scope.serverId,
                 resource: { hostRead: 'database.connection', input: { input: { operation: 'describe', target } } } }]);
+            harness.answer(serverId, '/v1/teams/list', { body: { items: [team('t1', 'Acme')], nextCursor: null } });
+            const { storage } = await import('@/sync/domains/state/storage');
+            storage.setState({ machineListByServerId: { ...storage.getState().machineListByServerId,
+                [scope.serverId]: [createHydratedPlainMachineFixture({ id: facts.machineId, accountId: scope.accountId })] },
+                machineListStatusByServerId: { ...storage.getState().machineListStatusByServerId, [scope.serverId]: 'idle' } });
+            const machine = createBoundPluginSurfaceController({ facts });
+            try {
+                for (const mount of [machine, controller]) {
+                    await expect(mount.hostApi.handleRequest({
+                        version: 1, requestId: `home-read:${mount.surfaceContext.surfaceId}`,
+                        surface: mount.surfaceContext, method: 'executeAction',
+                        payload: { action: 'teams.list', input: { v: 1, scope: 'member', archived: 'active', limit: 20 } },
+                    })).resolves.toEqual({ items: [team('t1', 'Acme')], nextCursor: null });
+                }
+            } finally { machine.dispose(); }
         } finally { controller.dispose(); }
         expect(followed[0]?.signal.aborted).toBe(true);
     });

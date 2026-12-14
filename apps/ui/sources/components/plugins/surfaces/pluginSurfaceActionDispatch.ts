@@ -391,6 +391,8 @@ function isSameActionFileSource(file: MountedActionFile, input: unknown): boolea
 type MountedActionFile = Readonly<{ file: Blob; source: import('@happier-dev/protocol/actions/filesystemActionFamily').FileUploadSourceV1 }>;
 
 export type DispatchPluginSurfaceActionInput = Readonly<{
+    /** The bound Environment placement may relay its own contributed page reads. */
+    environmentDatabaseTarget?: EnvironmentDatabaseSurfaceTarget;
     actionFile?: MountedActionFile;
     /** An invoking Account Action returns selected preparation to the original Session's daemon. */
     preparationChild?: ActionExecutorContext['executeOrdinaryChildAction'] | null;
@@ -2707,6 +2709,21 @@ async function executeContributedAction(
 ): Promise<PluginSurfaceActionDispatchOutcome> {
     const identity = resolveContributedActionIdentity(input);
     if (!identity) return failure('invalid_payload', 'plugin_surface_action_reference_invalid');
+    if (input.environmentDatabaseTarget && input.hostAction && identity.pluginId === input.callerPluginId) {
+        const externalActionTarget = resolveEnvironmentDatabaseSurfaceActionTarget(
+            input.environmentDatabaseTarget, identity, input.input, 'pageRead');
+        if (externalActionTarget) {
+            const result = await input.hostAction.execute(ACTION_INVOKE_ACTION_ID_V1, { action: identity, input: input.input }, {
+                ...input.hostAction.context, signal: input.signal, actionRequestId: input.actionRequestId,
+                surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' },
+                externalActionTarget, bypassApprovals: false,
+            });
+            return result.ok ? { ok: true, result: projectNativeJsonValueForTransport(result.result) }
+                : projectPluginActionFailure({ ...result, code: result.errorCode, message: result.error,
+                    details: result.details === undefined ? undefined : projectNativeJsonValueForTransport(result.details),
+                    requestId: result.requestId ?? input.actionRequestId });
+        }
+    }
     if (input.resourceCaller && (input.callerBinding || input.invocation || input.callerContributionLocalId
         || input.callerPluginId !== input.resourceCaller.pluginId || !input.requiredReadOnly)) {
         return failure('invalid_payload', 'plugin_action_resource_caller_invalid');
@@ -3218,34 +3235,11 @@ export function createPluginSurfaceActionDispatchHandler(
                     ? { expectedAccountId: input.actionAccountLifetime.scope.accountId } : {}) } }
             : input.hostAction;
         const cancellation = mergeAbortSignals([input.lifetimeSignal, options?.signal]);
-        if (input.environmentDatabaseTarget && hostAction && !targetedOperation && !payload.data.sessionAddress) {
-            const action = qualifyPluginContributionReferenceV1(payload.data.action, input.pluginId);
-            const externalActionTarget = action.pluginId === input.pluginId
-                ? resolveEnvironmentDatabaseSurfaceActionTarget(input.environmentDatabaseTarget, action, payload.data.input, 'pageRead')
-                : undefined;
-            if (externalActionTarget) {
-                try {
-                    if (input.isCurrent?.() === false || cancellation.signal?.aborted) {
-                        return createPluginSurfaceHostApiError('stale_surface', ['plugin_ui_generation_retired']);
-                    }
-                    const result = await hostAction.execute(ACTION_INVOKE_ACTION_ID_V1, { action, input: payload.data.input }, {
-                        ...hostAction.context, signal: cancellation.signal, actionRequestId: request.requestId,
-                        surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' },
-                        externalActionTarget, bypassApprovals: false,
-                    });
-                    return result.ok ? projectNativeJsonValueForTransport(result.result)
-                        : createPluginSurfaceActionFailurePayload(projectPluginActionFailure({
-                            ...result, code: result.errorCode, message: result.error,
-                            details: result.details === undefined ? undefined : projectNativeJsonValueForTransport(result.details), requestId: result.requestId ?? request.requestId,
-                        }));
-                } finally {
-                    cancellation.dispose();
-                }
-            }
-        }
         let connectionPendingEligible = false;
         const outcome = await dispatchPluginSurfaceAction({
             actionRequestId: request.requestId,
+            ...(!targetedOperation && !payload.data.sessionAddress && input.environmentDatabaseTarget
+                ? { environmentDatabaseTarget: input.environmentDatabaseTarget } : {}),
             ...(source && options?.actionFile ? { actionFile: { source, file: options.actionFile } } : {}),
             ...(options?.activeMountedUi ? { activeMountedUi: true as const } : {}),
             ...(options?.activeHostedWebUi ? { activeHostedWebUi: true as const } : {}),
