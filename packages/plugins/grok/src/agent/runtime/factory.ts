@@ -26,7 +26,7 @@ export const createGrokAgentRuntime: AgentRuntimeFactory = () =>
     },
     definition: buildGrokAcpRuntimeDefinition(request.launchEnvironment?.values ?? {}, request.providerBinding),
     sessionModesWhenOmitted: GROK_SESSION_MODES_WHEN_OMITTED,
-    ...('session' in context ? {
+    ...('workState' in context ? {
       extensions: createGrokAcpRuntimeExtensions(context),
     } : {}),
   }), { executionRunContextV1: true });
