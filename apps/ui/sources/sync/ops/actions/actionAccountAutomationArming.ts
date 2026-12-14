@@ -47,7 +47,7 @@ import { RPC_ERROR_CODES, readRpcErrorCode } from '@happier-dev/protocol/rpcErro
 import { ResourceCurrentAccountRecipientV1Schema } from '@happier-dev/protocol/teams/resourceGrantAccessV1';
 import { AccountRecipientKeyUnavailableError } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 
-import type { withAccountInstallationCapability } from '@/sync/api/machines/managedInstallationTransport';
+import type { withAccountInstallationCapability as WithAccountInstallationCapability } from '@/sync/api/machines/managedInstallationTransport';
 import type { readAccountResourceSealRecipient } from '@/sync/api/account/readAccountResourceSealRecipient';
 import { readCredentialAuthorityKind } from '@/auth/context/credentialAuthority';
 import { isLegacyAuthCredentials, readAccountE2eeCustody, type AuthCredentials } from '@/auth/storage/tokenStorage';
@@ -274,7 +274,7 @@ export async function prepareScopedAutomationArmingGrant(
     input: ScopedAutomationArmingGrantInput,
     custody: Readonly<{
         readOwnRecipient: () => ReturnType<typeof readAccountResourceSealRecipient>;
-        transport: Omit<Parameters<typeof withAccountInstallationCapability>[0], 'credentials' | 'homeId' | 'machineId'>;
+        transport: Omit<Parameters<typeof WithAccountInstallationCapability>[0], 'credentials' | 'homeId' | 'machineId'>;
     }>,
 ): Promise<PreparedScopedAutomationArmingGrant | null> {
     const admitted = readInstalledAccountSigningAuthority(authority);
