@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createLocalServiceActionConfirmationNonceV1 } from '@happier-dev/protocol/local/services/actions/v1';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
+import { LocalServiceInventorySnapshotV1Schema } from '@happier-dev/protocol/local/services/inventory/v1';
 import { captureConsoleText } from '@/testkit/logger/captureOutput';
 
 import { findCompiledActionCliCommand, listCompiledActionCliCommands } from './compiledCommands';
@@ -51,6 +52,100 @@ describe('compiled Services command presentation', () => {
     const spec = getActionSpec('localServices.actions.openPreview');
     expect(spec.executionPlacement).toBe('machine');
     expect(spec.surfaces.rpc).toBe(true);
+  });
+
+  it.each(['list', 'refresh'])('prints a background program without a listener in inventory %s', async (verb) => {
+    const command = findCompiledActionCliCommand(['services', 'inventory', verb], listCompiledActionCliCommands());
+    if (!command) throw new Error('Expected a compiled inventory command');
+    const presentation = await loadActionCliPresentation(command.actionId);
+    const input = { machineId: 'machine-a' };
+    const program = {
+      id: 'bg:session-a:terminal-a:4321', sessionId: 'session-a', terminalId: 'terminal-a',
+      workspacePath: '/accepted', pid: 4321, command: 'worker --jobs', label: 'Worker', status: 'running', ports: [],
+    };
+    const snapshot = LocalServiceInventorySnapshotV1Schema.parse({
+      v: 1, machineId: 'machine-a', generatedAt: 1, refreshState: 'idle', entries: [], backgroundPrograms: [program],
+    });
+    const output = captureConsoleText();
+    try {
+      expect(await presentation?.presentSuccess?.(snapshot, { command, input, callerInput: input, json: false })).toBe(true);
+      expect(output.text()).toContain(program.label);
+      expect(output.text()).toContain(program.id);
+      expect(output.text()).not.toContain('No detected services');
+    } finally { output.restore(); }
+  });
+
+  it.each([
+    { refreshState: 'error', code: 'native_scan_failed', state: 'error' },
+    { refreshState: 'idle', code: 'local_services_inventory_disabled', state: 'disabled' },
+    { refreshState: 'error', code: 'local_services_inventory_probe_failed', state: 'unknown' },
+  ])('shows $state and its reason instead of an empty inventory', async ({ refreshState, code, state }) => {
+    const command = findCompiledActionCliCommand(['services', 'inventory', 'list'], listCompiledActionCliCommands());
+    if (!command) throw new Error('Expected a compiled inventory command');
+    const presentation = await loadActionCliPresentation(command.actionId);
+    const input = { machineId: 'machine-a' };
+    const snapshot = LocalServiceInventorySnapshotV1Schema.parse({
+      v: 1, machineId: 'machine-a', generatedAt: 1, refreshState, entries: [], backgroundPrograms: [],
+      diagnostics: [{ code, message: 'Scan unavailable', severity: 'error' }],
+    });
+    const output = captureConsoleText();
+    try {
+      expect(await presentation?.presentSuccess?.(snapshot, { command, input, callerInput: input, json: false })).toBe(true);
+      expect(output.text()).toContain(`Running services: ${state}`);
+      expect(output.text()).toContain(code);
+      expect(output.text()).toContain(snapshot.diagnostics[0].message);
+      expect(output.text()).not.toContain('No detected services');
+    } finally { output.restore(); }
+  });
+
+  it('keeps a successful empty inventory distinct from an unavailable scan', async () => {
+    const command = findCompiledActionCliCommand(['services', 'inventory', 'refresh'], listCompiledActionCliCommands());
+    if (!command) throw new Error('Expected a compiled inventory command');
+    const presentation = await loadActionCliPresentation(command.actionId);
+    const input = { machineId: 'machine-a' };
+    const snapshot = LocalServiceInventorySnapshotV1Schema.parse({
+      v: 1, machineId: 'machine-a', generatedAt: 1, refreshState: 'idle', entries: [],
+    });
+    const output = captureConsoleText();
+    try {
+      expect(await presentation?.presentSuccess?.(snapshot, { command, input, callerInput: input, json: false })).toBe(true);
+      expect(output.text()).toContain('No detected services');
+    } finally { output.restore(); }
+  });
+
+  it('prints a program port once while retaining an unrelated listener on the same port', async () => {
+    const command = findCompiledActionCliCommand(['services', 'inventory', 'list'], listCompiledActionCliCommands());
+    if (!command) throw new Error('Expected a compiled inventory command');
+    const presentation = await loadActionCliPresentation(command.actionId);
+    const input = { machineId: 'machine-a' };
+    const listener = {
+      id: 'program-listener', machineId: 'machine-a',
+      address: { kind: 'loopback', host: '127.0.0.1', family: 'ipv4' }, port: 4321, protocol: 'tcp',
+      detectedAt: 1, lastSeenAt: 1, state: 'listening', source: 'detected',
+      confidence: 'high', processOwnershipConfidence: 'high', workspaceAssociationConfidence: 'high',
+      presentation: { displayName: 'Duplicate listener row' },
+    };
+    const program = {
+      id: 'bg:session-a:terminal-a:1234', sessionId: 'session-a', terminalId: 'terminal-a',
+      workspacePath: '/accepted', pid: 1234, command: 'worker --serve', label: 'Worker', status: 'running',
+      ports: [{ port: listener.port, address: listener.address.host, addressLabel: listener.address.host,
+        protocol: listener.protocol, inventoryId: listener.id }],
+    };
+    const snapshot = LocalServiceInventorySnapshotV1Schema.parse({
+      v: 1, machineId: 'machine-a', generatedAt: 1, refreshState: 'idle', backgroundPrograms: [program],
+      entries: [listener, { ...listener, id: 'unrelated-listener',
+        address: { ...listener.address, host: '127.0.0.2' }, presentation: { displayName: 'Unrelated service' } }],
+    });
+    const output = captureConsoleText();
+    try {
+      expect(await presentation?.presentSuccess?.(snapshot, { command, input, callerInput: input, json: false })).toBe(true);
+      const programLines = output.text().split('\n').filter(line => line.includes(program.id));
+      expect(programLines).toHaveLength(1);
+      expect(programLines[0]).toContain(String(listener.port));
+      expect(output.text()).not.toContain('Duplicate listener row');
+      expect(output.text()).toContain('Unrelated service');
+      expect(output.text()).toContain('127.0.0.2:4321');
+    } finally { output.restore(); }
   });
 
   it('renders observed running URL-less Services without inventing a waiting endpoint', async () => {

@@ -1,6 +1,6 @@
 import { readActionFailureEnvelope } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
 import { LOCAL_SERVICES_RUNTIME_ACTION_OUTPUT_SCHEMAS } from '@happier-dev/protocol/actions/specs/localServices';
-import { LocalServiceInventoryCountResponseV1Schema, LocalServiceInventorySnapshotV1Schema } from '@happier-dev/protocol/local/services/inventory/v1';
+import { LocalServiceInventoryCountResponseV1Schema, LocalServiceInventorySnapshotV1Schema, projectLocalServiceMachineSummaryV1 } from '@happier-dev/protocol/local/services/inventory/v1';
 import { DaemonLocalServiceLauncherHistoryClearResponseV1Schema, DaemonLocalServiceLauncherRegisterPreviewResponseV1Schema,
   DaemonLocalServiceLauncherStartResponseV1Schema, LocalServiceLauncherSnapshotV1Schema,
   type LocalServiceLauncherSnapshotV1 } from '@happier-dev/protocol/local/services/launcher/v1';
@@ -64,11 +64,25 @@ export const LOCAL_SERVICES_PRESENTATION: ActionCliPresentation = {
         }
         const snapshot = LocalServiceInventorySnapshotV1Schema.parse(payload);
         console.log(`Machine ${snapshot.machineId} · ${snapshot.refreshState}`);
+        const summary = projectLocalServiceMachineSummaryV1(snapshot);
+        if (summary.state !== 'ready') {
+          console.log(`Running services: ${summary.state}`);
+          for (const diagnostic of snapshot.diagnostics) {
+            console.log(`  ${diagnostic.code}${diagnostic.message ? `: ${diagnostic.message}` : ''}`);
+          }
+        }
+        const programs = snapshot.backgroundPrograms ?? [];
+        const programInventoryIds = new Set(programs.flatMap(program => program.ports.map(binding => binding.inventoryId)));
         for (const entry of snapshot.entries) {
+          if (programInventoryIds.has(entry.id)) continue;
           console.log(`${entry.presentation?.displayName ?? entry.id} · ${entry.state} · ${entry.address.host}:${entry.port}`);
           if (entry.provenance?.process?.cwd) console.log(`  ${entry.provenance.process.cwd}`);
         }
-        if (snapshot.entries.length === 0) console.log('No detected services');
+        for (const program of programs) {
+          const ports = program.ports.length > 0 ? ` · Ports ${program.ports.map(binding => binding.port).join(', ')}` : '';
+          console.log(`${program.label} · ${program.status} · PID ${program.pid} · Session ${program.sessionId} · ${program.id}${ports}`);
+        }
+        if (summary.state === 'ready' && snapshot.entries.length === 0 && programs.length === 0) console.log('No detected services');
         return true;
       }
       case 'localServices.launcher.snapshot': presentLauncher(LocalServiceLauncherSnapshotV1Schema.parse(payload)); return true;
