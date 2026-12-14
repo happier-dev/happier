@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import * as fs from 'node:fs';
 import { ChildProcess, spawn } from 'node:child_process';
-import { once } from 'node:events';
+import { EventEmitter, once } from 'node:events';
 import { Readable } from 'node:stream';
 import psList from 'ps-list';
 
@@ -531,20 +531,16 @@ describe.sequential('claudeRemoteLauncher legacy Runtime Activity subscriber', (
       getStoredContentEncryptionContext: () => ({ mode: 'plain' }),
       upsertSessionSystemRecord: async () => {},
     });
-    let metadataWake = createDeferred<boolean>();
+    const metadataUpdates = new EventEmitter();
     Object.assign(session.client, {
-      waitForMetadataUpdate: (signal?: AbortSignal) => {
-        const pending = metadataWake;
-        if (signal?.aborted) return Promise.resolve(false);
-        signal?.addEventListener('abort', () => pending.resolve(false), { once: true });
-        return pending.promise;
-      },
+      // The SessionClient removes only the cancelled listener. A new wait can
+      // still observe broadcasts when the SDK changes foreground input phase.
+      waitForMetadataUpdate: (signal?: AbortSignal) =>
+        once(metadataUpdates, 'updated', { signal }).then(() => true, () => false),
     });
     const updatePermission = (permissionMode: 'yolo' | 'default', permissionModeUpdatedAt: number) => {
       session.client.updateMetadata(current => ({ ...current, permissionMode, permissionModeUpdatedAt }));
-      const pending = metadataWake;
-      metadataWake = createDeferred<boolean>();
-      pending.resolve(true);
+      metadataUpdates.emit('updated');
     };
     const finishQuery = createDeferred<void>();
     let queryIdle = false;
