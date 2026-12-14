@@ -24,6 +24,7 @@ vi.mock('expo-audio', async () => (await import('@/dev/testkit/mocks/expoAudio')
 import { renderScreen } from '@/dev/testkit/render/renderScreen';
 import {
   installVoiceWebRtcBrowserBoundary,
+  TestVoiceAudioContext,
   TestVoiceWebRtcPeer,
 } from '@/dev/testkit/harness/voiceWebRtcHarness';
 import { AppPaneProvider } from '@/components/appShell/panes/AppPaneProvider';
@@ -96,6 +97,33 @@ import { getExternalVoiceProviderRegistration, subscribeExternalVoiceProviderReg
 import { getVoiceSessionSnapshot, setVoiceSessionSnapshot, subscribeToVoiceSessionSnapshot } from '@/voice/session/voiceSessionStore';
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+// Select Metro's web implementation and substitute only the browser VAD boundary.
+vi.mock('@/voice/runtime/input/WebVadController', () => import('@/voice/runtime/input/WebVadController.web'));
+type HostedVadBoundaryOptions = {
+  audioContext: AudioContext;
+  getStream(): Promise<MediaStream>;
+  onSpeechStart(): void;
+  onSpeechEnd(): void;
+  onVADMisfire(): void;
+};
+const hostedVadBoundary = vi.hoisted(() => ({
+  start: vi.fn(),
+  options: null as HostedVadBoundaryOptions | null,
+}));
+vi.mock('@/voice/runtime/input/loadWebVad.web', () => ({
+  loadWebVad: async () => ({
+    assetBaseUrl: 'https://app.example/assets/voice-vad/',
+    MicVAD: { new: async (options: HostedVadBoundaryOptions) => ({
+      start: async () => {
+        await options.getStream();
+        hostedVadBoundary.options = options;
+        hostedVadBoundary.start();
+      },
+      pause: async () => {},
+    }) },
+  }),
+}));
 
 // The composed gate crosses the real AppShell provider. Router, native host,
 // and active-window state remain framework/host boundaries; all current-UI,
@@ -563,6 +591,146 @@ describe('realtime_openai source-composed WebRTC gate', () => {
       await new Promise<void>(resolve => server.close(() => resolve()));
     }
   });
+
+  it.each(['playback only', 'spoken overlap', 'unconfirmed overlap', 'acoustic false start'] as const)(
+    'keeps Hosted playback and transport consistent during %s', async mode => {
+      const context = new TestVoiceAudioContext();
+      const browser = installVoiceWebRtcBrowserBoundary({ createAudioContext: () => context as unknown as AudioContext });
+      const needsWindow = typeof window === 'undefined';
+      const needsDocument = typeof document === 'undefined';
+      if (needsWindow) vi.stubGlobal('window', Object.assign(new EventTarget(), { localStorage: globalThis.localStorage }));
+      if (needsDocument) vi.stubGlobal('document', Object.assign(new EventTarget(), { visibilityState: 'visible' }));
+      vi.stubGlobal('WebSocket', XaiVoiceWebSocket);
+      XaiVoiceWebSocket.instances.length = 0;
+      hostedVadBoundary.options = null;
+      hostedVadBoundary.start.mockClear();
+      voiceRequest.mockImplementation(path => {
+        if (path === '/v1/voice/token') return Response.json({ allowed: true, token: 'hosted-test-token',
+          leaseId: 'hosted-test-lease', bindingNonce: 'hosted-test-binding', expiresAtMs: Date.now() + 55_000,
+          endpointUrl: 'wss://hosted.example.test/v1/realtime', reservedSeconds: 55, purpose: 'conversation' });
+        if (path === '/v1/voice/session/complete' || path === '/v1/voice/session/release') return Response.json({ ok: true });
+      });
+      const providerId = openAiEntry().providerId;
+      const voice = voiceSettingsParse(environment.persistedAccountSettings.voiceSettingsV1);
+      const provider = voice.providers[providerId]!;
+      await environment.configureVoice({ ...acceptHostedVoiceProcessing(voice), providerId: HAPPIER_HOSTED_VOICE_PROVIDER_ID,
+        providers: { ...voice.providers, [providerId]: {
+          ...provider, config: { ...provider.config as Readonly<Record<string, unknown>>, billingMode: 'happier' },
+        } },
+      });
+      const readClock = Date.now;
+      let elapsedMs = 0;
+      const clock = vi.spyOn(Date, 'now').mockImplementation(() => readClock() + elapsedMs);
+      let composed: Awaited<ReturnType<typeof environment.createRuntime>> | undefined;
+      let stage = 'connect Hosted transport';
+      try {
+        composed = await environment.createRuntime(browser);
+        const starting = composed.adapter.start({ sessionId: '', requestedTargetSessionAddress: null, initialContext: '' });
+        void starting.catch(() => {});
+        await vi.waitFor(() => expect(XaiVoiceWebSocket.instances.at(-1)?.readyState).toBe(XaiVoiceWebSocket.OPEN));
+        const socket = XaiVoiceWebSocket.instances.at(-1)!;
+        const emit = (event: Readonly<Record<string, unknown>>) => socket.emit('message', { data: JSON.stringify(event) });
+        const sentTypes = () => socket.sent.map(frame => JSON.parse(frame).type);
+        const voicedOutput = new Int16Array(24_000).fill(8_000);
+        emit({ type: 'session.created', event_id: 'accepted', session: { id: 'sess_hosted' } });
+        await starting;
+        expect(composed.adapter.getSnapshot()).toMatchObject({ adapterId: HAPPIER_HOSTED_VOICE_PROVIDER_ID, status: 'connected' });
+        stage = 'send energized microphone PCM';
+        await vi.waitFor(() => expect(context.processor.onaudioprocess).not.toBeNull());
+        context.emitInput(Float32Array.from({ length: 2_400 }, (_, index) => 0.19 * Math.sin(index / 10)));
+        await vi.waitFor(() => expect(sentTypes()).toContain('input_audio_buffer.append'));
+        stage = 'play assistant PCM';
+        emit({ type: 'input_audio_buffer.committed', event_id: 'initial_input_commit', item_id: 'initial_user' });
+        emit({ type: 'conversation.item.input_audio_transcription.completed', event_id: 'initial_input_final',
+          item_id: 'initial_user', transcript: 'Please answer my first question' });
+        emit({ type: 'response.created', event_id: 'created', response: { id: 'response', status: 'in_progress' } });
+        emit({ type: 'response.output_audio.delta', event_id: 'audio', response_id: 'response', item_id: 'assistant',
+          delta: Buffer.from(voicedOutput.buffer).toString('base64') });
+        await vi.waitFor(() => expect(context.sources).toHaveLength(1));
+        const source = context.sources[0]!;
+        await vi.waitFor(() => expect(source.start).toHaveBeenCalled());
+        stage = 'attach the shared microphone to WebVAD';
+        await vi.waitFor(() => expect(hostedVadBoundary.start).toHaveBeenCalledOnce());
+        const assistantReply = 'Here is the whole answer before you continue';
+        const binding = voiceSessionBindingStore.getState().getByControlSessionId(composed.controlSessionId);
+        if (!binding) throw new Error('Hosted Voice did not bind its conversation');
+        const readReply = () => readCanonicalVoiceTranscriptSnapshot(binding.conversationSessionId)
+          .filter(entry => entry.role === 'assistant');
+        stage = 'persist the assistant transcript';
+        emit({ type: 'response.output_audio_transcript.done', event_id: 'assistant_final', response_id: 'response',
+          item_id: 'assistant', transcript: assistantReply });
+        await vi.waitFor(() => expect(readReply()).toEqual([
+          expect.objectContaining({ role: 'assistant', text: assistantReply }),
+        ]));
+        const vad = hostedVadBoundary.options;
+        if (!vad) throw new Error('Hosted Voice did not attach the browser VAD');
+        expect(vad.audioContext).toBe(context);
+        expect(await vad.getStream()).toBe(browser.micStream);
+        expect(browser.captures).toHaveLength(1);
+        expect(navigator.mediaDevices.getUserMedia).toHaveBeenCalledWith({ audio: expect.objectContaining({ echoCancellation: true }) });
+        context.currentTime = 0.25;
+
+        stage = mode;
+        if (mode === 'playback only') {
+          context.emitInput(new Float32Array(2_400));
+          expect(source.stop).not.toHaveBeenCalled();
+          expect(sentTypes()).not.toContain('response.cancel');
+          return;
+        }
+
+        // The observed source may be 250 ms into this buffer while the assistant
+        // has already been speaking past the normal protected opening.
+        elapsedMs += 1_500;
+        vad.onSpeechStart();
+        expect(source.stop).toHaveBeenCalledOnce();
+        expect(sentTypes()).not.toContain('response.cancel');
+        expect(sentTypes()).not.toContain('conversation.item.truncate');
+        if (mode === 'unconfirmed overlap' || mode === 'acoustic false start') {
+          if (mode === 'unconfirmed overlap') {
+            elapsedMs += 1_000;
+            vad.onSpeechEnd();
+          } else {
+            vad.onVADMisfire();
+          }
+          await vi.waitFor(() => expect(context.sources[1]?.start).toHaveBeenCalled());
+          const resumed = context.sources[1]!;
+          expect(resumed.buffer?.samples[0]).toBeGreaterThan(0.2);
+          expect(readReply()).toEqual([expect.objectContaining({ role: 'assistant', text: assistantReply })]);
+          expect(sentTypes()).not.toContain('response.cancel');
+          expect(sentTypes()).not.toContain('conversation.item.truncate');
+          return;
+        }
+
+        emit({ type: 'input_audio_buffer.speech_started', event_id: 'speech', item_id: 'user' });
+        elapsedMs += 1_000;
+        emit({ type: 'input_audio_buffer.speech_stopped', event_id: 'speech_end', item_id: 'user' });
+        emit({ type: 'input_audio_buffer.committed', event_id: 'committed', item_id: 'user' });
+        emit({ type: 'conversation.item.input_audio_transcription.completed', event_id: 'user_final', item_id: 'user',
+          transcript: 'Please stop and answer my new question' });
+        await vi.waitFor(() => expect(sentTypes()).toEqual(expect.arrayContaining(['response.cancel', 'conversation.item.truncate'])));
+        expect(source.stop).toHaveBeenCalledOnce();
+        expect(sentTypes().filter(type => type === 'response.cancel')).toHaveLength(1);
+        expect(socket.sent.map(frame => JSON.parse(frame)).filter(event => event.type === 'conversation.item.truncate'))
+          .toEqual([expect.objectContaining({ item_id: 'assistant', audio_end_ms: 250 })]);
+      } catch (error) {
+        console.error('Hosted browser fixture stopped at', stage, error);
+        throw error;
+      } finally {
+        for (const source of context.sources) source.onended?.();
+        try {
+          if (composed) await composed.adapter.stop({ sessionId: composed.controlSessionId });
+        } finally {
+          try {
+            await composed?.runtime.dispose();
+          } finally {
+            composed?.hostLease.revoke();
+            clock.mockRestore();
+            browser.restore();
+          }
+        }
+      }
+    },
+  );
 
   it('starts paid Voice with OpenAI disabled and clears the dock warning at End', async () => {
     const { TestVoiceAudioContext } = await import('@/dev/testkit/harness/voiceWebRtcHarness');

@@ -110,6 +110,25 @@ async function withUiGateway(backend: string, run: (origin: string) => Promise<v
 }
 
 describe('enableServeUi (mountRoot)', () => {
+  it.each([true, false])('serves browser-native modules as executable JavaScript with mountRoot=%s', async mountRoot => {
+    await withTempDir('happier-ui-native-module-', async dir => {
+      await writeFile(join(dir, 'index.html'), '<html>app</html>');
+      const assets = join(dir, 'assets', 'voice-vad');
+      await mkdir(assets, { recursive: true });
+      const moduleSource = 'export const initialize = () => true;';
+      await writeFile(join(assets, 'voice-vad.mjs'), moduleSource);
+
+      await withApp(async app => {
+        enableServeUi(app, { dir, prefix: '/ui', mountRoot, required: false });
+        const response = await app.inject({ method: 'GET', url: '/assets/voice-vad/voice-vad.mjs' });
+
+        expect(response.statusCode).toBe(200);
+        expect(response.headers['content-type']).toBe('text/javascript; charset=utf-8');
+        expect(response.body).toBe(moduleSource);
+      });
+    });
+  });
+
   it('preserves escaped path characters when redirecting legacy UI links', async () => {
     await withTempDir('happier-ui-redirect-', async (dir) => {
       await withApp(async (app) => {

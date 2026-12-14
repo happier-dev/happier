@@ -67,17 +67,16 @@ vi.mock('expo-speech-recognition', () => ({
   },
 }));
 
-vi.mock('@ricky0123/vad-web', () => ({
-  MicVAD: {
-    new: vi.fn(async (options: { onSpeechEnd?: () => void; getStream?: () => Promise<MediaStream> }) => {
-      await options.getStream?.();
-      webVadState.onSpeechEnd = typeof options.onSpeechEnd === 'function' ? options.onSpeechEnd : null;
-      return {
-        pause: vi.fn(),
-        start: vi.fn(),
-      };
-    }),
-  },
+const micVadNew = vi.hoisted(() => vi.fn(async (options: { onSpeechEnd?: () => void; getStream?: () => Promise<MediaStream> }) => {
+  await options.getStream?.();
+  webVadState.onSpeechEnd = typeof options.onSpeechEnd === 'function' ? options.onSpeechEnd : null;
+  return { pause: vi.fn(), start: vi.fn() };
+}));
+vi.mock('@/voice/runtime/input/loadWebVad.web', () => ({
+  loadWebVad: async () => ({
+    assetBaseUrl: 'https://app.example/assets/voice-vad/',
+    MicVAD: { new: micVadNew },
+  }),
 }));
 
 async function flushMicrotasks(): Promise<void> {
@@ -386,7 +385,7 @@ describe('createDeviceSttController', () => {
 
     const { createDeviceSttController } = await import('./DeviceSttController');
     // WebVadController is platform-split (WebVadController.ts is the native-safe
-    // no-op fallback; WebVadController.web.ts holds the real `@ricky0123/vad-web`
+    // no-op fallback; WebVadController.web.ts loads the real browser
     // integration this test simulates). Metro resolves the `.web` file for real
     // web builds, but Vitest has no such platform resolution — inject the real
     // web implementation explicitly to exercise it under the simulated DOM.
@@ -454,7 +453,6 @@ describe('createDeviceSttController', () => {
     (globalThis as { window?: object }).window = {};
     (globalThis as { document?: object }).document = {};
     const { createWebVadController } = await import('@/voice/runtime/input/WebVadController.web');
-    const { MicVAD } = await import('@ricky0123/vad-web');
     const webVadController = createWebVadController({ onEndpointSignal: vi.fn() });
 
     const { createDeviceSttController } = await import('./DeviceSttController');
@@ -466,7 +464,7 @@ describe('createDeviceSttController', () => {
 
     await controller.start({ micSession: createMicSession(), sink: createSink() });
 
-    expect(MicVAD.new).toHaveBeenCalledWith(expect.objectContaining({
+    expect(micVadNew).toHaveBeenCalledWith(expect.objectContaining({
       minSpeechMs: VOICE_HANDS_FREE_ENDPOINTING_DEFAULTS.minSpeechMs,
       redemptionMs: VOICE_HANDS_FREE_ENDPOINTING_DEFAULTS.silenceMs,
       getStream: expect.any(Function),
@@ -1265,7 +1263,6 @@ describe('createDeviceSttController', () => {
     const vadBackedEndpoint = vi.fn();
     const fallbackEndpoint = vi.fn();
     const { createWebVadController } = await import('@/voice/runtime/input/WebVadController.web');
-    const { MicVAD } = await import('@ricky0123/vad-web');
     const successfulVad = createWebVadController({ onEndpointSignal: vadBackedEndpoint });
     const failedVad = createWebVadController({ onEndpointSignal: fallbackEndpoint });
     const { createDeviceSttController } = await import('./DeviceSttController');
@@ -1284,7 +1281,7 @@ describe('createDeviceSttController', () => {
     listeners.end?.({});
     await vadBackedController.stop();
 
-    vi.mocked(MicVAD.new).mockRejectedValueOnce(new Error('vad_sdk_unavailable'));
+    micVadNew.mockRejectedValueOnce(new Error('vad_sdk_unavailable'));
     const fallbackController = createDeviceSttController({
       getSettings: () => baseSettings(true),
       onEndpointSignal: fallbackEndpoint,
@@ -1390,8 +1387,7 @@ describe('createDeviceSttController', () => {
       return { getTracks: () => [{ stop: stopTrack }], getAudioTracks: () => [] } as unknown as MediaStream;
     });
     const { createWebVadController } = await import('@/voice/runtime/input/WebVadController.web');
-    const { MicVAD } = await import('@ricky0123/vad-web');
-    vi.mocked(MicVAD.new).mockClear();
+    micVadNew.mockClear();
     const webVadController = createWebVadController({ onEndpointSignal: vi.fn() });
     const abortController = new AbortController();
     const { createDeviceSttController } = await import('./DeviceSttController');
@@ -1412,7 +1408,7 @@ describe('createDeviceSttController', () => {
     await expect(controller.stop()).resolves.toMatchObject({
       error: { kind: 'turn_aborted', reason: 'turn_aborted' },
     });
-    expect(MicVAD.new).not.toHaveBeenCalled();
+    expect(micVadNew).not.toHaveBeenCalled();
     expect(start).not.toHaveBeenCalled();
     // The caller owns the shared mic facade, including a late browser stream.
     await micSession.teardown();
@@ -1422,7 +1418,7 @@ describe('createDeviceSttController', () => {
     await released.promise;
     await micSession.teardown();
     expect(stopTrack).toHaveBeenCalledTimes(1);
-    expect(MicVAD.new).not.toHaveBeenCalled();
+    expect(micVadNew).not.toHaveBeenCalled();
     expect(start).not.toHaveBeenCalled();
   });
 
@@ -1432,11 +1428,10 @@ describe('createDeviceSttController', () => {
     vi.stubGlobal('window', {});
     vi.stubGlobal('document', {});
     const { createWebVadController } = await import('@/voice/runtime/input/WebVadController.web');
-    const { MicVAD } = await import('@ricky0123/vad-web');
-    const vadReady = createDeferred<Awaited<ReturnType<typeof MicVAD.new>>>();
+    const vadReady = createDeferred<Awaited<ReturnType<typeof micVadNew>>>();
     const initializingVad = createDeferred<void>();
-    vi.mocked(MicVAD.new).mockClear();
-    vi.mocked(MicVAD.new).mockImplementationOnce(() => { initializingVad.resolve(); return vadReady.promise; });
+    micVadNew.mockClear();
+    micVadNew.mockImplementationOnce(() => { initializingVad.resolve(); return vadReady.promise; });
     const webVadController = createWebVadController({ onEndpointSignal: vi.fn() });
     const abortController = new AbortController();
     const { createDeviceSttController } = await import('./DeviceSttController');
@@ -1451,7 +1446,7 @@ describe('createDeviceSttController', () => {
       signal: abortController.signal,
     });
     await initializingVad.promise;
-    expect(MicVAD.new).toHaveBeenCalledTimes(1);
+    expect(micVadNew).toHaveBeenCalledTimes(1);
     abortController.abort();
     await expect(starting).resolves.toBeUndefined();
     await expect(controller.stop()).resolves.toMatchObject({
@@ -1462,8 +1457,7 @@ describe('createDeviceSttController', () => {
     const paused = createDeferred<void>();
     const pauseVad = vi.fn(async () => { paused.resolve(); });
     // The browser SDK instance is the boundary; the host VAD lifecycle stays real.
-    // Only start/pause of the third-party SDK instance are consumed in this boundary case.
-    vadReady.resolve({ start: vi.fn(), pause: pauseVad } as unknown as Awaited<ReturnType<typeof MicVAD.new>>);
+    vadReady.resolve({ start: vi.fn(), pause: pauseVad });
     await paused.promise;
     expect(pauseVad).toHaveBeenCalledTimes(1);
     expect(start).not.toHaveBeenCalled();

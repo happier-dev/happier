@@ -1,5 +1,6 @@
 const path = require("node:path");
 const { createArtifactAssetResponse } = require('./scripts/metroArtifactAssetResponse.cjs');
+const { createWebVadAssetResponse } = require('./tools/voice/webVadAssets.cjs');
 const { SOURCE_UI_STATUS_PATH, writeSourceUiStatus } = require('../stack/scripts/utils/expo/source_ui_status.cjs');
 const fs = require("node:fs");
 const { resolveLocaleAsset } = require('./scripts/metroLocaleAssets.cjs');
@@ -1339,7 +1340,7 @@ config.server.enhanceMiddleware = (middleware, metroServer) => {
       void refresh.then(owner => owner.ready()).then(() => upstream(req, res, next), next);
     };
   }
-  const artifactAssetResponse = createArtifactAssetResponse(enhanced, artifactOnlyAssetExts);
+  const assetResponse = createWebVadAssetResponse(createArtifactAssetResponse(enhanced, artifactOnlyAssetExts));
   return (req, res, next) => {
     selectNativeBundleResponse(req);
     // Remove this diagnostic once the caller of platform-less bundle requests is fixed.
@@ -1367,7 +1368,7 @@ config.server.enhanceMiddleware = (middleware, metroServer) => {
         }));
       }
     }
-    return artifactAssetResponse(req, res, next);
+    return assetResponse(req, res, next);
   };
 };
 

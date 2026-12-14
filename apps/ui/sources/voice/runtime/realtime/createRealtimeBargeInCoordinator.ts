@@ -61,7 +61,7 @@ export function createRealtimeBargeInCoordinator(deps: Deps) {
   let activeAssistantEntryId: string | null = null;
   type Candidate = {
     controlSessionId: string;
-    speechStartedAtMs: number;
+    providerSpeechStartedAtMs: number | null;
     assistantOutputStartedAtMs: number;
     speechStoppedAtMs: number | null;
     failSafeTimer: ReturnType<typeof setTimeout> | null;
@@ -92,6 +92,32 @@ export function createRealtimeBargeInCoordinator(deps: Deps) {
     if (active.confirmTimer !== null) clearTimer(active.confirmTimer);
     deps.resolveOutputInterruptionCandidate(resolution);
     return true;
+  };
+
+  const beginCandidate = (): Candidate | null => {
+    const controlSessionId = deps.getControlSessionId();
+    if (!controlSessionId || outputStartedAtMs === null || !deps.isBargeInEnabled()) return null;
+    if (candidate?.controlSessionId === controlSessionId) return candidate;
+    clearCandidate('false_alarm');
+    deps.beginOutputInterruptionCandidate();
+    const cursorAtSpeechOnset = deps.readPlaybackCursorMs?.();
+    const playedMs = outputStartedAtPlaybackCursorMs !== null
+      && typeof cursorAtSpeechOnset === 'number'
+      && Number.isFinite(cursorAtSpeechOnset)
+      ? Math.max(0, cursorAtSpeechOnset - outputStartedAtPlaybackCursorMs)
+      : null;
+    candidate = {
+      controlSessionId,
+      providerSpeechStartedAtMs: null,
+      assistantOutputStartedAtMs: outputStartedAtMs,
+      speechStoppedAtMs: null,
+      failSafeTimer: null,
+      confirmTimer: null,
+      playedMs,
+      assistantOutputItemId: activeAssistantOutputItemId,
+      assistantEntryId: activeAssistantEntryId,
+    };
+    return candidate;
   };
 
   const maybeContinueConfirmedTurn = async (expected: ConfirmedTurn): Promise<void> => {
@@ -254,31 +280,16 @@ export function createRealtimeBargeInCoordinator(deps: Deps) {
       }
       if (controlSessionId) deps.transitionToConnected(controlSessionId);
     },
+    onLocalSpeechStarted(): void {
+      beginCandidate();
+    },
+    onLocalSpeechEnded(): void {
+      if (candidate?.providerSpeechStartedAtMs === null) clearCandidate('false_alarm');
+    },
     onInputSpeechStarted(): void {
-      const controlSessionId = deps.getControlSessionId();
-      if (!controlSessionId || outputStartedAtMs === null || !deps.isBargeInEnabled()) return;
-      if (candidate?.controlSessionId === controlSessionId) return;
-      clearCandidate('false_alarm');
-      deps.beginOutputInterruptionCandidate();
-      const cursorAtSpeechOnset = deps.readPlaybackCursorMs?.();
-      const playedMs = outputStartedAtPlaybackCursorMs !== null
-        && typeof cursorAtSpeechOnset === 'number'
-        && Number.isFinite(cursorAtSpeechOnset)
-        ? Math.max(0, cursorAtSpeechOnset - outputStartedAtPlaybackCursorMs)
-        : null;
-      const speechStartedAtMs = now();
-      const nextCandidate: Candidate = {
-        controlSessionId,
-        speechStartedAtMs,
-        assistantOutputStartedAtMs: outputStartedAtMs,
-        speechStoppedAtMs: null,
-        failSafeTimer: null,
-        confirmTimer: null,
-        playedMs,
-        assistantOutputItemId: activeAssistantOutputItemId,
-        assistantEntryId: activeAssistantEntryId,
-      };
-      candidate = nextCandidate;
+      const nextCandidate = beginCandidate();
+      if (!nextCandidate || nextCandidate.providerSpeechStartedAtMs !== null) return;
+      nextCandidate.providerSpeechStartedAtMs = now();
       nextCandidate.failSafeTimer = setTimer(() => {
         if (candidate === nextCandidate) {
           clearCandidate('false_alarm');
@@ -289,7 +300,7 @@ export function createRealtimeBargeInCoordinator(deps: Deps) {
       }, speechConfirmMs);
     },
     onInputSpeechStopped(): void {
-      if (candidate && candidate.speechStoppedAtMs === null) {
+      if (candidate && candidate.providerSpeechStartedAtMs !== null && candidate.speechStoppedAtMs === null) {
         candidate.speechStoppedAtMs = now();
         if (candidate.confirmTimer !== null) {
           clearTimer(candidate.confirmTimer);
@@ -342,11 +353,11 @@ export function createRealtimeBargeInCoordinator(deps: Deps) {
         return;
       }
       const active = candidate;
-      if (!active || event.role !== 'user' || event.type !== 'voice.transcript.final') return;
-      const speakingElapsedMs = Math.max(0, active.speechStartedAtMs - active.assistantOutputStartedAtMs);
+      if (!active || active.providerSpeechStartedAtMs === null || event.role !== 'user' || event.type !== 'voice.transcript.final') return;
+      const speakingElapsedMs = Math.max(0, active.providerSpeechStartedAtMs - active.assistantOutputStartedAtMs);
       const durationMs = active.speechStoppedAtMs === null
         ? null
-        : Math.max(0, active.speechStoppedAtMs - active.speechStartedAtMs);
+        : Math.max(0, active.speechStoppedAtMs - active.providerSpeechStartedAtMs);
       const decision = resolveBackchannelDecision({
         config: { ignoredPhrases: DEFAULT_ADAPTIVE_INTERRUPTION_IGNORED_PHRASES },
         transcript: event.text,

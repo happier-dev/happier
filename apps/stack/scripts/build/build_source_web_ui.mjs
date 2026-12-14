@@ -589,9 +589,13 @@ async function exportCapturedSourceWebUiInputs({ repoDir, baseDir, outputDir, in
     // Real finite exports reuse their containing native envelope and dependency
     // custody; injected runners replace only the external Expo boundary.
     if (runImpl) await runImpl(expoCommand, expoArgs, { cwd: uiProjectDir, env: exportEnv, signal });
-    else await runSourceBuildCommand({ repoDir, command: expoCommand, args: expoArgs,
-      cwd: uiProjectDir, env: exportEnv, signal, captureStdout: false, captureStderr: true,
-      admissionClass: SOURCE_WEB_EXPORT_ADMISSION_CLASS, stdoutStream: process.stderr });
+    else {
+      await runSourceBuildCommand({ repoDir, command: expoCommand, args: expoArgs,
+        cwd: uiProjectDir, env: exportEnv, signal, captureStdout: false, captureStderr: true,
+        admissionClass: SOURCE_WEB_EXPORT_ADMISSION_CLASS, stdoutStream: process.stderr });
+      const { default: { stageWebVadAssets } } = await import(pathToFileURL(join(uiProjectDir, 'tools/voice/webVadAssets.cjs')).href);
+      await stageWebVadAssets({ outputRoot: uiDir });
+    }
     await assertWebArtifactPayload({ payloadDir: uiDir, entrypoint: 'index.html' });
     await precompressUiWebAssets({ dir: uiDir });
     console.log(`[source-ui] phase=web-export elapsedMs=${Math.round(performance.now() - exportStartedAt)}`);

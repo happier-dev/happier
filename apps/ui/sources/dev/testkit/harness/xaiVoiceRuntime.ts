@@ -1,5 +1,6 @@
 import { expect, vi, type Mock } from 'vitest';
 import { AccountProfileSchema } from '@happier-dev/protocol/account/profile';
+import { acceptHostedVoiceProcessing } from '@happier-dev/protocol/voice/settings/providerSelection';
 import { createEmptyAccountBootstrapHttpResponse } from '@/dev/testkit/fixtures/accountBootstrapHttpBoundary';
 import type { ActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
 export const XAI_VOICE_HISTORY_SESSION_ID = 'voice-history-xai-composed';
@@ -207,7 +208,7 @@ export async function createXaiVoiceRuntimeEnvironment(options: Readonly<{
             settings: settingsParse({
                 ...accountSettingsDefaults,
                 ...(options.actionsSettings ? { actionsSettingsV1: options.actionsSettings } : {}),
-                voiceSettingsV1: voice,
+                voiceSettingsV1: acceptHostedVoiceProcessing(voice),
             }),
             contribution: {
                 pluginId: entry.pluginId,

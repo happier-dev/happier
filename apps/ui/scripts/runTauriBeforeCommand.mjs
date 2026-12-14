@@ -35,6 +35,10 @@ export function runTauriBeforeCommand(opts) {
     cwd, env, stdio: 'inherit',
     ...(invocation.windowsVerbatimArguments ? { windowsVerbatimArguments: true } : {}),
   });
+  if (mode === 'build') {
+    const voiceVadAssets = fileURLToPath(new URL('../tools/voice/webVadAssets.cjs', import.meta.url));
+    execImpl(process.execPath, [voiceVadAssets, 'dist'], { cwd, env, stdio: 'inherit' });
+  }
 }
 
 function main() {

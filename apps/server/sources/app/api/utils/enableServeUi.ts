@@ -77,7 +77,7 @@ function setUiFileHeaders(reply: any, ext: string): void {
     if (ext === '.html') {
         reply.header('content-type', 'text/html; charset=utf-8');
         reply.header('cache-control', 'no-cache');
-    } else if (ext === '.js' || ext === '.bundle') {
+    } else if (ext === '.js' || ext === '.mjs' || ext === '.bundle') {
         reply.header('content-type', 'text/javascript; charset=utf-8');
         reply.header('cache-control', 'public, max-age=31536000, immutable');
     } else if (ext === '.css') {
@@ -268,6 +268,7 @@ export function enableServeUi(app: AnyFastifyInstance, ui: UiConfig) {
                 const isStaticAsset = Boolean(ext) && [
                     '.html',
                     '.js',
+                    '.mjs',
                     '.css',
                     '.json',
                     '.webmanifest',

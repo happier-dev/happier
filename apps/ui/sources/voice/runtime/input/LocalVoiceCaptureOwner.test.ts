@@ -276,10 +276,11 @@ const nativeFileBoundary = vi.hoisted(() => {
     };
 });
 
-vi.mock('@ricky0123/vad-web', () => ({
-    MicVAD: {
-        new: (...args: unknown[]) => micVadNew(...args),
-    },
+vi.mock('./loadWebVad.web', () => ({
+    loadWebVad: async () => ({
+        assetBaseUrl: 'https://app.example/assets/voice-vad/',
+        MicVAD: { new: (...args: unknown[]) => micVadNew(...args) },
+    }),
 }));
 
 vi.mock('expo-file-system', () => ({

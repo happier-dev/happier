@@ -197,6 +197,7 @@ test('UI fingerprint config strips volatile extra.app keys from expoConfig conte
         postHogKey: 'phc_abc',
         revenueCatAppleKey: 'rc_apple_1',
         revenueCatGoogleKey: 'rc_google_1',
+        voiceVadAssetDirectory: 'assets/voice-vad/web-release-1',
       },
     },
   };
@@ -209,6 +210,7 @@ test('UI fingerprint config strips volatile extra.app keys from expoConfig conte
         postHogKey: 'phc_def',
         revenueCatAppleKey: 'rc_apple_2',
         revenueCatGoogleKey: 'rc_google_2',
+        voiceVadAssetDirectory: 'assets/voice-vad/web-release-2',
       },
     },
   };

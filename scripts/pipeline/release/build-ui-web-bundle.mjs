@@ -15,6 +15,7 @@ import {
   resolvePnpmCommand,
 } from './lib/binary-release.mjs';
 import { createUiWebReleaseArtifacts } from './lib/ui-web-bundle.mjs';
+import webVadAssets from '../../../apps/ui/tools/voice/webVadAssets.cjs';
 import {
   formatBrowserIrohAssetVerification,
   verifyBrowserIrohAssets,
@@ -96,6 +97,7 @@ async function main() {
           },
         },
       );
+      await webVadAssets.stageWebVadAssets({ outputRoot: distDir });
     } else {
       // `--skip-build` consumes the caller's prebuilt web output as-is: no wasm
       // toolchain, no writes. It is still read and checked, because bytes the

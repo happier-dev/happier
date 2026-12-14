@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { acceptHostedVoiceProcessing } from '@happier-dev/protocol/voice/settings/providerSelection';
 
 import { createVoiceConversationRuntimeMachine } from '@/voice/runtime/machine/VoiceConversationRuntimeMachine';
 import { useVoiceConversationRuntimeStore } from '@/voice/runtime/machine/voiceConversationRuntimeStore';
@@ -222,6 +223,8 @@ describe('public SDK PCM interruption conformance', () => {
 
 async function startActualOpenAiConversation() {
   const environment = await createOpenAiVoiceRuntimeEnvironment();
+  const { voiceSettingsParse } = await import('@/sync/domains/settings/voiceSettings');
+  await environment.configureVoice(acceptHostedVoiceProcessing(voiceSettingsParse(environment.persistedAccountSettings.voiceSettingsV1)));
   const browser = installVoiceWebRtcBrowserBoundary();
   // The physical browser realm selects the host's existing web audio path;
   // no native audio-mode owner or lease is substituted.
@@ -243,7 +246,7 @@ async function startActualOpenAiConversation() {
   // The coordinator captures Date.now when constructed, so install the clock
   // boundary before actual provider activation constructs it.
   let now = Date.now();
-  vi.spyOn(Date, 'now').mockImplementation(() => now);
+  const clock = vi.spyOn(Date, 'now').mockImplementation(() => now);
   const composed = await environment.createRuntime(browser);
   cleanups.push(async () => {
     await composed.runtime.dispose();
@@ -251,11 +254,15 @@ async function startActualOpenAiConversation() {
     await environment.dispose();
     locks.restore();
     browser.restore();
+    clock.mockRestore();
     vi.useRealTimers();
   });
   const starting = composed.runtime.adapter.start({ sessionId: '', requestedTargetSessionAddress: null });
   void starting.catch(() => {});
-  const peer = await browser.peerCreated();
+  const peer = await Promise.race([
+    browser.peerCreated(),
+    starting.then(() => { throw new Error('OpenAI Voice start settled before opening its WebRTC peer'); }),
+  ]);
   await peer.dataChannelCreated;
   expect(browser.peer.createDataChannel).toHaveBeenCalledWith('oai-events');
   browser.peer.channel.open();
@@ -442,11 +449,13 @@ describe('realtime speech through the actual xAI producer', () => {
     await environment.installSettings(false);
     const composed = await environment.createRuntime();
     cleanups.push(async () => {
+      // Closing the simulated socket schedules the same task boundary as the browser.
+      vi.useRealTimers();
       await composed.dispose();
       await environment.dispose();
-      vi.useRealTimers();
     });
     await composed.runtime.adapter.start({ sessionId: '', requestedTargetSessionAddress: null });
+    expect(composed.runtime.adapter.getSnapshot()).toMatchObject({ status: 'connected' });
     const socket = environment.physicalSockets[0]!;
     let sequence = 0;
     const emit = (event: Readonly<Record<string, unknown>>) => socket.emit('message', {

@@ -13,6 +13,7 @@ function requireFromAppConfig(modulePath) {
 
 const { getAppEnvironmentConfig, resolveAlphaExpoRuntimeVersion } = requireFromAppConfig('./appVariantConfig.cjs');
 const { EXPO_PROJECT_CONFIG } = requireFromAppConfig('./appProjectConfig.cjs');
+const { resolveWebVadAssetDirectory } = requireFromAppConfig('./tools/voice/webVadAssets.cjs');
 
 function normalizeVariantOverride(raw) {
     const value = String(raw ?? '').trim().toLowerCase();
@@ -658,6 +659,7 @@ const baseExpoConfig = {
             },
             eas: { projectId: easProjectId },
             app: {
+                voiceVadAssetDirectory: resolveWebVadAssetDirectory(),
                 // `variant` is used by the JS app runtime for environment-specific guidance and lanes.
                 // Keep the native identity (`APP_ENV`) separate so we can ship preview-lane behavior to
                 // production bundle IDs without disabling production-only native configuration.

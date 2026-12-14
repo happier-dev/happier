@@ -26,19 +26,9 @@ export type WebVadController = Readonly<{
 }>;
 
 /**
- * Native/default fallback for the browser-only `@ricky0123/vad-web` engine.
- * The real implementation (which dynamically imports `@ricky0123/vad-web` ->
- * `onnxruntime-web`) lives in `WebVadController.web.ts` and is resolved by
- * Metro only when bundling for `platform: "web"`. Without this platform
- * split, Metro's static bundler eagerly pulled the whole `vad-web` ->
- * `onnxruntime-web` dependency tree into the iOS/Android bundle even though
- * it was never reachable at runtime there — `onnxruntime-web`'s wasm loader
- * uses webpack-only dynamic-import syntax Metro's transform can't parse,
- * failing the native bundle compile entirely.
- *
- * This stub reproduces the exact behavior the real controller already had on
- * non-DOM runtimes (its internal `isDomRuntime()` guard made every method a
- * no-op there), so native callers observe no behavior change.
+ * Native/default fallback for the browser-only detector. Metro selects
+ * `WebVadController.web.ts` on web, where the detector loads as a browser-native
+ * module from the web asset producer. Native callers use their own VAD owner.
  */
 export function createWebVadController(_deps: WebVadControllerDeps): WebVadController {
     return {

@@ -3,11 +3,13 @@ import { normalizeNonEmptyString } from '@/voice/shared/normalizeNonEmptyString'
 
 import type { TurnEndpointSignal } from './TurnEndpointController';
 import { createTurnPolicyEndpointGate } from './turnPolicyEndpointGate';
+import { loadWebVad } from './loadWebVad.web';
 import type { TurnPolicy } from './turnPolicyMachine';
 
 type WebVadLike = Readonly<{
     pause: () => void | Promise<void>;
     start: () => void | Promise<void>;
+    destroy?: () => void | Promise<void>;
 }>;
 
 type ActiveWebVadSession = Readonly<{
@@ -63,7 +65,6 @@ type SharedStreamVadOptions = Readonly<{
  */
 function buildSharedStreamOptions(micSession: MicSession): SharedStreamVadOptions {
     const resolveStream = async (): Promise<MediaStream> => {
-        await micSession.ensureActive();
         const stream = micSession.getStream();
         if (!stream) {
             throw new Error('web_mic_stream_unavailable');
@@ -103,9 +104,22 @@ function normalizeDurationMs(value: number): number {
     return Math.max(0, Math.round(value));
 }
 
+async function destroyVadInstance(vad: WebVadLike): Promise<void> {
+    try {
+        if (typeof vad.destroy === 'function') {
+            await vad.destroy();
+            return;
+        }
+        await vad.pause();
+    } catch {
+        // Ignore teardown failures and allow heuristic fallback to continue.
+    }
+}
+
 export function createWebVadController(deps: WebVadControllerDeps): WebVadController {
     const now = deps.now ?? (() => Date.now());
     let activeSession: ActiveWebVadSession | null = null;
+    let pendingStart: Readonly<{ token: number; sessionId: string }> | null = null;
     let nextToken = 1;
     const turnPolicyEndpointGate = createTurnPolicyEndpointGate({
         ...(deps.turnPolicy ? { policy: deps.turnPolicy } : {}),
@@ -114,6 +128,9 @@ export function createWebVadController(deps: WebVadControllerDeps): WebVadContro
 
     const clearActiveSession = async (sessionId?: string | null) => {
         const normalizedSessionId = normalizeSessionId(sessionId);
+        if (pendingStart && (!normalizedSessionId || pendingStart.sessionId === normalizedSessionId)) {
+            pendingStart = null;
+        }
         if (!activeSession) {
             return;
         }
@@ -126,11 +143,7 @@ export function createWebVadController(deps: WebVadControllerDeps): WebVadContro
         activeSession = null;
         turnPolicyEndpointGate.reset();
         deps.onSpeechCandidateFalseAlarm?.({ sessionId: previousSession.sessionId, source: 'web_vad' });
-        try {
-            await previousSession.vad.pause();
-        } catch {
-            // Ignore teardown failures and allow heuristic fallback to continue.
-        }
+        await destroyVadInstance(previousSession.vad);
     };
 
     return {
@@ -142,14 +155,20 @@ export function createWebVadController(deps: WebVadControllerDeps): WebVadContro
                 return false;
             }
 
-            await clearActiveSession();
+            const clearing = clearActiveSession();
+            const token = nextToken++;
+            pendingStart = { token, sessionId: normalizedSessionId };
+            await clearing;
+            if (pendingStart?.token !== token) return false;
             turnPolicyEndpointGate.reset();
 
-            const token = nextToken++;
             try {
-                const { MicVAD } = await import('@ricky0123/vad-web');
+                const { MicVAD, assetBaseUrl } = await loadWebVad();
+                if (pendingStart?.token !== token) return false;
                 const sharedStreamOptions = micSession ? buildSharedStreamOptions(micSession) : {};
                 const vad = await MicVAD.new({
+                    baseAssetPath: assetBaseUrl,
+                    onnxWASMBasePath: assetBaseUrl,
                     minSpeechMs: normalizeDurationMs(minSpeechMs),
                     model: 'v5',
                     redemptionMs: normalizeDurationMs(redemptionMs),
@@ -186,19 +205,28 @@ export function createWebVadController(deps: WebVadControllerDeps): WebVadContro
                             endpoint: { reason: 'acoustic_endpoint', confidence: null },
                         });
                     },
+                    onVADMisfire: () => {
+                        if (activeSession?.token !== token) return;
+                        turnPolicyEndpointGate.reset();
+                        deps.onSpeechCandidateFalseAlarm?.({ sessionId: normalizedSessionId, source: 'web_vad' });
+                    },
                 });
 
+                if (pendingStart?.token !== token) {
+                    await destroyVadInstance(vad);
+                    return false;
+                }
+                pendingStart = null;
                 activeSession = {
                     sessionId: normalizedSessionId,
                     token,
                     vad,
                 };
                 await vad.start();
-                return true;
+                return activeSession?.token === token;
             } catch {
-                if (activeSession?.token === token) {
-                    activeSession = null;
-                }
+                if (pendingStart?.token === token) pendingStart = null;
+                if (activeSession?.token === token) await clearActiveSession(normalizedSessionId);
                 return false;
             }
         },

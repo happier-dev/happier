@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createWebSocketPcmConnection } from './VoiceRealtimeConnection';
 import { installVoiceWebRtcBrowserBoundary, TestVoiceAudioContext } from '@/dev/testkit/harness/voiceWebRtcHarness';
 import { createDeferred } from '@/dev/testkit';
+import { createRealtimeBargeInCoordinator } from '@/voice/runtime/realtime/createRealtimeBargeInCoordinator';
 
 import {
   createWebSocketPcmMedia,
@@ -60,6 +61,54 @@ describe('WebSocketPcmMedia', () => {
       processor, captureSource, track, stream, onInputChunk, onInputError, onOutputLevel, emitInput,
       inputChunkReceived: inputChunkReceived.promise };
   }
+
+  it.each(['speech end', 'confirmed provider speech'] as const)(
+    'pauses PCM at acoustic onset and settles it on %s', async outcome => {
+      const { media, context, sources, enqueueSeconds } = await createBrowserPlaybackHarness();
+      await media.pcm.start(new AbortController().signal);
+      let now = 0;
+      const interrupt = vi.fn(async (_playback?: Readonly<{ itemId: string; playedMs: number }>) => undefined);
+      const coordinator = createRealtimeBargeInCoordinator({
+        beginOutputInterruptionCandidate: media.beginOutputInterruptionCandidate,
+        resolveOutputInterruptionCandidate: media.resolveOutputInterruptionCandidate,
+        readPlaybackCursorMs: media.playbackCursorMs,
+        interrupt,
+        transitionToSpeaking: () => {},
+        transitionToConnected: () => {},
+        getControlSessionId: () => 'hosted-test',
+        isBargeInEnabled: () => true,
+        now: () => now,
+      });
+      try {
+        expect(enqueueSeconds(1, 8_000)).toBe(true);
+        coordinator.onAssistantOutputStarted({ itemId: 'reply' });
+        context.currentTime = 0.25;
+        now = 1_500;
+        coordinator.onLocalSpeechStarted();
+        expect(sources[0]!.stop).toHaveBeenCalledOnce();
+        expect(media.outputLevel()).toBe(0);
+        expect(interrupt).not.toHaveBeenCalled();
+
+        await coordinator.onTranscript({ role: 'user', type: 'voice.transcript.final', text: 'a prior final' });
+        expect(interrupt).not.toHaveBeenCalled();
+        if (outcome === 'confirmed provider speech') {
+          coordinator.onInputSpeechStarted();
+          coordinator.onLocalSpeechEnded();
+          expect(sources).toHaveLength(1);
+          await coordinator.onTranscript({ role: 'user', type: 'voice.transcript.final', text: 'please stop and answer this next question' });
+          expect(interrupt).toHaveBeenCalledExactlyOnceWith({ itemId: 'reply', playedMs: 250 });
+          expect(sources).toHaveLength(1);
+        } else {
+          coordinator.onLocalSpeechEnded();
+          expect(sources[1]?.buffer?.samples).toHaveLength(18_000);
+          expect(sources[1]?.start).toHaveBeenCalledWith(0.25);
+          expect(interrupt).not.toHaveBeenCalled();
+        }
+      } finally {
+        coordinator.reset();
+      }
+    },
+  );
 
   it('accepts faster-than-realtime output beyond five seconds in order and drains only after the complete burst', async () => {
     const harness = await createBrowserPlaybackHarness();

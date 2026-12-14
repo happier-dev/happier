@@ -6,10 +6,11 @@ const micVadPause = vi.fn();
 let activeOnSpeechEnd: (() => void) | null = null;
 let activeOnSpeechStart: (() => void) | null = null;
 
-vi.mock('@ricky0123/vad-web', () => ({
-    MicVAD: {
-        new: (...args: unknown[]) => micVadNew(...args),
-    },
+vi.mock('./loadWebVad.web', () => ({
+    loadWebVad: async () => ({
+        assetBaseUrl: 'https://app.example/assets/voice-vad/',
+        MicVAD: { new: (...args: unknown[]) => micVadNew(...args) },
+    }),
 }));
 const { loadSyncSingletonForTests } = await import('@/dev/testkit/harness/syncSingletonLoader');
 await loadSyncSingletonForTests();
