@@ -379,6 +379,7 @@ export function createAdmissionBroker({ root,
   const pendingResourceChanges = new Set();
   let resourceCatchUp;
   let nextDiskScratchScanAt = 0;
+  let diskScratchCredits = new WeakMap();
   let rootWatcher;
   // Backfills admitted since this broker started (published in status).
   let backfillCount = 0;
@@ -1172,7 +1173,7 @@ export function createAdmissionBroker({ root,
     }
     return true;
   }
-  async function observeDiskAtOffer(item, scratchObservation = {}) {
+  async function observeDiskAtOffer(item) {
     const reservations = new Map();
     const running = new Map();
     let recoveringDisk = false;
@@ -1187,10 +1188,10 @@ export function createAdmissionBroker({ root,
     }
     let disk = await checkDisk({ ...item, reservations });
     if (disk.waitingForReservations && running.size) {
-      // Share a fresh scan across this drain and its ready handshakes. Other
-      // decisions use full charges until the next scan can run.
-      if ((scratchObservation.expiresAt ?? 0) <= Date.now() && Date.now() >= nextDiskScratchScanAt) {
-        const credits = new Map();
+      // Reuse measured writes across grants until the next scan. Only slots
+      // still charging their scratch reservation can contribute a credit.
+      if (Date.now() >= nextDiskScratchScanAt) {
+        const credits = new WeakMap();
         for (const [path, slot] of running) {
           try {
             const info = privateDiskScratch(path);
@@ -1207,18 +1208,16 @@ export function createAdmissionBroker({ root,
           }
         }
         nextDiskScratchScanAt = Date.now() + DISK_SCRATCH_SCAN_INTERVAL_MS;
-        Object.assign(scratchObservation, { credits, expiresAt: nextDiskScratchScanAt });
+        diskScratchCredits = credits;
       }
-      if (scratchObservation.expiresAt > Date.now()) {
-        let credited = false;
-        for (const slot of running.values()) {
-          const credit = scratchObservation.credits.get(slot);
-          if (!credit) continue;
-          reservations.set(credit.device, reservations.get(credit.device) - credit.bytes);
-          credited = true;
-        }
-        if (credited) disk = await checkDisk({ ...item, reservations });
+      let credited = false;
+      for (const slot of running.values()) {
+        const credit = diskScratchCredits.get(slot);
+        if (!credit) continue;
+        reservations.set(credit.device, reservations.get(credit.device) - credit.bytes);
+        credited = true;
       }
+      if (credited) disk = await checkDisk({ ...item, reservations });
     }
     if (recoveringDisk && disk.admitted && disk.requiredAdditionalBytes > 0) {
       return { ...disk, admitted: false, waitingForReservations: true, reason: 'recovering live disk reservations' };
@@ -1329,7 +1328,7 @@ export function createAdmissionBroker({ root,
   function hasCpuPressureExemption() {
     return [...slots.values()].some(slot => slot.pressureExempt);
   }
-  async function drain({ memoryObserved = false, newArrival, scratchObservation = {} } = {}) {
+  async function drain({ memoryObserved = false, newArrival } = {}) {
     cpu = readCpuForOffer();
     orderWaiting();
     const initialBudget = slotResourceBudget();
@@ -1413,7 +1412,7 @@ export function createAdmissionBroker({ root,
       // The capacity check can discover a workspace block during this pass.
       // Recompute the service head and gate share before considering later work.
       if (firstProtected && (firstProtected.blocked || firstProtected.settled || firstProtected.socket.destroyed)) {
-        return drain({ memoryObserved, scratchObservation });
+        return drain({ memoryObserved });
       }
       if (firstProtected && serviceComparison(item, firstProtected) > 0) {
         if (item.noWait) refuse(item, backfillBlockedBy ?? 'HSTACK_CPU_BUSY');
@@ -1512,10 +1511,10 @@ export function createAdmissionBroker({ root,
       // slot. Re-evaluate the offer from a fresh host observation before charging it.
       if (!memoryObserved) {
         await observe();
-        return drain({ memoryObserved: true, scratchObservation });
+        return drain({ memoryObserved: true });
       }
       let disk;
-      try { disk = await observeDiskAtOffer(item, scratchObservation); }
+      try { disk = await observeDiskAtOffer(item); }
       catch (error) {
         recordFailure(error);
         refuse(item, 'HSTACK_ADMISSION_UNAVAILABLE', error.code ?? error.name);
@@ -1560,7 +1559,6 @@ export function createAdmissionBroker({ root,
       availableCpuCores = Math.max(0, availableCpuCores - cpuCores);
       cpuCoresWithoutPressure -= cpuCores;
       item.slot = slot;
-      item.scratchObservation = scratchObservation;
       if (headPledge?.item === item) reserveHead();
       item.resourceSnapshot = resources.snapshot;
       send(item.socket, { kind: 'reserved', slotAddress: address, floorKiB, cpuCores, workers: slot.workers,
@@ -1738,6 +1736,7 @@ export function createAdmissionBroker({ root,
           } else if (request.idle) {
             if (!slot.diskIdle) writeFileSync(diskIdlePath(slot), '', { flag: 'wx', mode: 0o600 });
             slot.diskIdle = true;
+            diskScratchCredits.delete(slot);
             send(socket, { kind: 'admitted' });
             await drain();
           } else {
@@ -1801,9 +1800,7 @@ export function createAdmissionBroker({ root,
         let disk;
         let hostMemoryFits = true;
         try {
-          const scratchObservation = item.scratchObservation;
-          item.scratchObservation = undefined;
-          disk = await observeDiskAtOffer(item, scratchObservation);
+          disk = await observeDiskAtOffer(item);
           if (disk.admitted && checkHostMemoryFloor) {
             hostMemoryFits = hostMemoryFloorFits(item, readLinuxHostAvailableMemoryKiB());
           }

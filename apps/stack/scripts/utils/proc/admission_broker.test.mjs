@@ -3995,6 +3995,10 @@ test('disk waiters share one scratch scan until the next disk retry', { ...linux
   assert.equal(await readFile(scans, 'utf8'), 'scan\nscan\n',
     'the ready check reuses the offer measurement and still checks live free space');
   await admitted.release();
+  const following = await (await acquire(root, 10, t, { noWait: true })).admit();
+  assert.equal(await readFile(scans, 'utf8'), 'scan\nscan\n',
+    'a separate decision keeps the running holder credit without scanning again');
+  await following.release();
   await holder.release();
 });
 
