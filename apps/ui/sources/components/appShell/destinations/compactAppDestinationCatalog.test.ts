@@ -36,7 +36,7 @@ import { buildTriageEntryRouteSegmentV1 } from '@happier-dev/triage-protocol/v1'
 import { buildPluginAppPageRoutePath } from '@/components/plugins/pages/pluginPageRoute';
 import { PluginPortableReleaseManifestV1Schema } from '@happier-dev/protocol/plugins/availability/v1';
 import { projectPluginPortableUiDeclarationsV1 } from '@happier-dev/protocol/plugins/contributions/ui/declarationProjection';
-import triageManifest from '../../../../../../packages/plugins/triage/.happier-plugin/plugin.json';
+import { PLUGIN_MANIFEST as triageManifest } from '../../../../../../packages/plugins/triage/src/manifest';
 
 import {
     resolveAppRailBand,

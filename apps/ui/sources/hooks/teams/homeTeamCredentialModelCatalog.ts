@@ -1,4 +1,4 @@
-import { TEAM_DIRECTORY_PAGE_LIMIT_DEFAULT_V1, teamDirectoryQueryKeyV1, mergeTeamCredentialCatalogResourcesV1, type TeamAddress, type TeamCredentialResourceCatalogEntryV1 } from '@happier-dev/protocol/teams';
+import { TEAM_DIRECTORY_PAGE_LIMIT_DEFAULT_V1, teamDirectoryQueryKeyV1, mergeTeamCredentialCatalogResourcesV1, type TeamAddressV1, type TeamCredentialResourceCatalogEntryV1 } from '@happier-dev/protocol/teams';
 import type { ProviderBrokerApplicationBindingV1 } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
 import { resolveAccountAgentTeamCredentialDemand, type ProviderDeclarationContext } from '@/providers/catalog/accountProviderDeclarations';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
@@ -13,7 +13,7 @@ import { isEmbedWindowContext } from '@/embed/isEmbedWindowContext';
 const EMPTY_RESOURCES: readonly TeamCredentialResourceCatalogEntryV1[] = Object.freeze([]);
 
 export function homeTeamCredentialCatalogSelection(
-    address: TeamAddress,
+    address: TeamAddressV1,
     application?: ProviderBrokerApplicationBindingV1,
     executionMachineId?: string,
 ) {
