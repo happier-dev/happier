@@ -4,7 +4,7 @@ import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-vi.mock("react-native", async () => vi.importActual<Record<string, unknown>>("react-native-web"));
+vi.mock("react-native", async () => (await import('@/dev/testkit/render/measureWebLayout')).createReactNativeWebLayoutMock());
 vi.mock("react-native-unistyles", async () => (await import("@/dev/testkit/mocks/unistyles")).createUnistylesMock());
 
 import { RetainedPanelSurface } from "@/components/ui/panels/RetainedPanelSurface";

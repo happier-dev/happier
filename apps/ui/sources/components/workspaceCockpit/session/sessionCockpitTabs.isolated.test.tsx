@@ -9,9 +9,12 @@ import { sessionLastMobileSurfaceState } from '@/sync/domains/state/navigationUi
 import { replacePersistentUiStateForTest } from '@/dev/testkit/harness/persistentUiState';
 import { buildRealmQualifiedMobileSurfaceStorageKey } from '@/sync/domains/settings/mobileSurfacePersistence';
 
-vi.mock('react-native', async () =>
-    (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
-vi.mock('expo-router', async () => await vi.importActual('expo-router/build/index'));
+vi.mock('react-native', async () => {
+    const { createReactNativeWebMock } = await import('@/dev/testkit/mocks/reactNative');
+    return createReactNativeWebMock();
+});
+vi.mock('expo-router', async () =>
+    (await import('@/dev/testkit/mocks/router')).loadActualExpoRouterModule('expo-router/build/index'));
 vi.mock('expo-router/build/react-navigation/native/index', async () =>
     await vi.importActual('expo-router/build/react-navigation/native/index'));
 vi.unmock('@react-navigation/native');

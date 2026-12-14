@@ -6,7 +6,8 @@ import { createArtifactInventoryDemandHarness, initializeArtifactInventoryDemand
 import type { WorkspaceNavigationContextValue } from '@/components/appShell/workspace/WorkspaceNavigationContext';
 
 // Execute the installed SDK58 graph; only platform/native adapters are replaced.
-vi.mock('expo-router', async () => vi.importActual('expo-router'));
+vi.mock('expo-router', async () =>
+    (await import('@/dev/testkit/mocks/router')).loadActualExpoRouterModule('expo-router'));
 vi.mock('expo-router/build/react-navigation/native/index', async () =>
     vi.importActual('expo-router/build/react-navigation/native/index'));
 vi.mock('expo-router/build/react-navigation/native-stack/index', async () =>

@@ -69,7 +69,7 @@ vi.mock('expo-router/build/react-navigation/bottom-tabs/index', async () => ({
 }));
 vi.mock('react-native', async () => {
     const React = await import('react');
-    const native = await vi.importActual<typeof import('react-native-web')>('react-native-web');
+    const native = await (await import('@/dev/testkit/render/measureWebLayout')).createReactNativeWebLayoutMock();
     const View = React.forwardRef<React.ComponentRef<typeof native.View>, React.ComponentProps<typeof native.View>>((props, ref) => {
         React.useLayoutEffect(() => {
             if (!viewport.measure || typeof props.onLayout !== 'function') return;
