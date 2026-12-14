@@ -65,6 +65,7 @@ import * as collectionComponents from '@happier-dev/plugin-ui/components';
 import type { SavedSecretChoiceListProps } from '@happier-dev/plugin-ui/components';
 import { PluginUiHostPresentationScope, type PluginUiPresentationHost } from '@happier-dev/plugin-ui/advanced';
 import { HappierUiEnvironmentProvider, projectHappierUiEnvironment } from '@happier-dev/plugin-ui/environment';
+import { RelationData } from './RelationData.js';
 import { RelationStructure } from './RelationStructure.js';
 import * as relationDataComponents from './RelationData.js';
 import { renderSurface as renderPanel } from './DatabasesPanel.js';
@@ -3450,6 +3451,86 @@ describe('Database workbench surfaces', () => {
       expect(await fixture.queryByText('id 48,212')).toBeUndefined();
       expect(await fixture.getByText('id 48212')).toBeTruthy();
     } finally { collection.mockRestore(); await fixture.dispose(); }
+  });
+
+  it.each([
+    { name: 'every match loaded', page: 'complete', says: '1 row matches' },
+    { name: 'more matches than loaded', page: 'next', says: 'More than 1 rows match' },
+    // A cut value leaves the read incomplete with nothing after it: the number of matches stays unsaid.
+    { name: 'a cut value and no next page', page: 'cut', says: 'Showing 1–1' },
+  ])('says how many rows a filter matches from what was read, never the table total ($name)', async ({ name, page, says }) => {
+    const targetKey = databaseTargetKey(descriptor);
+    const relation = { schema: 'public', name: 'invoices' };
+    const Rows = defineUiSurface((context: RenderContext) => {
+      const workbench = useWorkbenchMount(context, { scope, descriptor }, {
+        targetKey, mode: 'data', relation, sort: [], columns: [], page: { rows: 50, offset: 0 }, fkTrail: [],
+        conditions: { kind: 'comparison', column: 'number', operator: 'eq', value: { type: 'text', value: 'INV-2026-04812' } },
+      }, { pageLocation: false });
+      return workbench ? <WorkbenchProvider instance={workbench}><RelationData relation={relation} /></WorkbenchProvider> : null;
+    });
+    const answer = daemonAnswers([descriptor], true, true);
+    const executeAction = vi.fn(async (call: PluginUiTestkitExecuteActionInput): Promise<JsonValue> => {
+      const result = await answer(call) as { result?: object };
+      const read = call.input as { target?: JsonValue; columns?: JsonValue; order?: JsonValue; filter?: JsonValue };
+      const completeness = page === 'complete' ? { complete: true } : page === 'cut' ? { complete: false, reason: 'response_envelope' }
+        : { complete: false, reason: 'page', continuation: { kind: 'offset', offset: 1,
+          binding: { target: read.target, relation, columns: read.columns, order: read.order, filter: read.filter } } };
+      return projectNativeJsonValueForTransport(call.action === databaseActionLocalIdV1(DATABASE_ROWS_READ_ACTION_ID_V1) && result.result
+        ? { ...result, result: { ...result.result, completeness } } : result);
+    });
+    const fixture = await createPluginUiTestkit({
+      identity: { instanceId: `match-${name}`, mountNonce: `match-${name}` },
+      authorPlugin: { id: 'happier.database', version: '0.0.0' }, surface: Rows,
+      launchInput: projectNativeJsonValueForTransport({ scope, descriptor }),
+      surfaceContext: createSurfaceContextFixture({}), adapter: createPluginUiRnwSemanticSurfaceAdapter(),
+      handlers: { ...connectionResourceHandlers(), executeAction },
+    });
+    try {
+      await settle(20);
+      expect(await fixture.getByText(says)).toBeTruthy();
+      expect(await fixture.queryByText('48,210 rows · showing 1–1')).toBeUndefined();
+    } finally { await fixture.dispose(); }
+  });
+
+  it('reads a staged edit in the phone list: the new value, marked Edited, until it is taken back', async () => {
+    const writable = { ...descriptor, access: { canRead: true, canWrite: true } };
+    const targetKey = databaseTargetKey(writable);
+    const relation = { schema: 'public', name: 'invoices' };
+    const width = vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockReturnValue(390);
+    let workbench: ReturnType<typeof useWorkbenchMount>;
+    const Rows = defineUiSurface((context: RenderContext) => {
+      workbench = useWorkbenchMount(context, { scope, descriptor: writable }, {
+        targetKey, mode: 'data', relation, sort: [], columns: [], page: { rows: 50, offset: 0 }, fkTrail: [],
+      }, { pageLocation: false });
+      return workbench ? <WorkbenchProvider instance={workbench}><RelationData relation={relation} /></WorkbenchProvider> : null;
+    });
+    const fixture = await createPluginUiTestkit({
+      identity: { instanceId: 'phone-staged', mountNonce: 'phone-staged' },
+      authorPlugin: { id: 'happier.database', version: '0.0.0' }, surface: Rows,
+      launchInput: projectNativeJsonValueForTransport({ scope, descriptor: writable }),
+      surfaceContext: createSurfaceContextFixture({}), adapter: createPluginUiRnwSemanticSurfaceAdapter(),
+      handlers: { ...connectionResourceHandlers(writable), executeAction: daemonAnswers([writable], true, true) },
+    });
+    try {
+      await settle(20);
+      const opened = await fixture.getByRole('button', { name: 'INV-2026-04812, 48212' });
+      expect(opened).toBeTruthy();
+      const rowKey = workbench!.page(workbench!.local.get('location')).get().data!.rows[0]!.rowKey;
+      const entry = { targetKey, relation, rowKey, label: 'INV-2026-04812', change: {
+        kind: 'update' as const, key: [{ column: 'id', value: { type: 'integer' as const, value: '48212' } }],
+        original: [{ column: 'number', value: { type: 'text' as const, value: 'INV-2026-04812' } }],
+        values: [{ column: 'number', value: { kind: 'value' as const, cell: { type: 'text' as const, value: 'INV-2026-04812-R' } } }],
+      } };
+      const key = workbench!.draftKey(entry);
+      await act(async () => workbench!.drafts.stage(key, entry));
+      await settle(5);
+      expect(await fixture.getByRole('button', { name: 'INV-2026-04812-R, 48212' })).toBeTruthy();
+      expect(await fixture.getByText('Edited')).toBeTruthy();
+      await act(async () => workbench!.drafts.takeBack(key));
+      await settle(5);
+      expect(await fixture.getByRole('button', { name: 'INV-2026-04812, 48212' })).toBeTruthy();
+      expect(await fixture.queryByText('Edited')).toBeUndefined();
+    } finally { await fixture.dispose(); width.mockRestore(); }
   });
 
   it('keeps the mounted Review window smaller than the staged draft', async () => {

@@ -434,13 +434,18 @@ export function useWorkbenchCellState(rowKey: string, column: string) {
     return useMemo(() => cellStateFromDraft(row, column), [row, column]);
 }
 
-/** Subscribes a table cell directly to its row draft without per-cell location listeners or redundant key serialization. */
-export function useWorkbenchStagedCell(reviewKey: string, rowKey: string, column: string) {
+/** Subscribes directly to one row's draft without location listeners or redundant key serialization. */
+export function useWorkbenchStagedRow(reviewKey: string, rowKey: string) {
     const instance = useWorkbenchInstance();
     const key = useMemo(() => draftKeyFromReviewKey(reviewKey, rowKey), [reviewKey, rowKey]);
     const subscribe = useCallback((listener: () => void) => instance.drafts.subscribeRow(key, listener), [instance, key]);
     const get = useCallback(() => instance.drafts.get(key), [instance, key]);
-    const row = useSyncExternalStore(subscribe, get, get);
+    return useSyncExternalStore(subscribe, get, get);
+}
+
+/** A table cell's staged state, from its row's draft. */
+export function useWorkbenchStagedCell(reviewKey: string, rowKey: string, column: string) {
+    const row = useWorkbenchStagedRow(reviewKey, rowKey);
     return useMemo(() => {
         const state = cellStateFromDraft(row, column);
         const staged = (state.kind === 'edited' || state.kind === 'inserted') && row && row.change.kind !== 'delete'

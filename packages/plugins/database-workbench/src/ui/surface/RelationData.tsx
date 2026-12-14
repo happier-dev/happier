@@ -49,6 +49,7 @@ import {
   useWorkbenchInstance,
   useWorkbenchLocation,
   useWorkbenchStagedCell,
+  useWorkbenchStagedRow,
 } from '../hooks.js';
 import { sameWorkbenchRowQuery } from '../location.js';
 import type { WorkbenchChange, WorkbenchLocation } from '../models.js';
@@ -59,7 +60,7 @@ import { NewRow } from './NewRow.js';
 import { RelationHeader } from './RelationHeader.js';
 import { RowFilters } from './RowFilters.js';
 import { RowsExportSelectionBar, RowsExportTrigger, useRowsExportController } from './RowsExport.js';
-import { formatCount } from './sizes.js';
+import { countLabel, formatCount } from './sizes.js';
 import { databaseWriteAccessReason } from './databaseAccessCopy.js';
 import { useWorkbenchReadRecovery, workbenchReadRefusalCode } from './readRecovery.js';
 
@@ -115,6 +116,23 @@ const StagedCell = React.memo(function StagedCell(
     );
   return <CellText cell={cell} translate={props.translate} identifier={isIdentifierColumn(props.column)} />;
 });
+
+/** A loaded row with its staged change laid over it: the values it will hold, and what happens to it. */
+type StagedRow = PageRow & Readonly<{ staged?: 'edited' | 'removed' }>;
+
+/** A row reads its own staged change, so a phone's list names the row and says its values as they will be. */
+function useStagedRow(row: PageRow, reviewKey: string, columns: readonly PageColumn[]): StagedRow {
+  const change = useWorkbenchStagedRow(reviewKey, row.rowKey)?.change;
+  return React.useMemo(() => {
+    if (change === undefined || change.kind === 'insert') return row;
+    if (change.kind === 'delete') return { ...row, staged: 'removed' };
+    const staged = new Map(change.values.map(({ column, value }) => [column, value]));
+    return { ...row, staged: 'edited', cells: row.cells.map((cell, index) => {
+      const value = staged.get(columns[index]?.name ?? '');
+      return value?.kind === 'value' ? value.cell : cell;
+    }) };
+  }, [change, columns, row]);
+}
 
 /**
  * Per column, the length of its longest staged value. Read as one string, so the grid is measured again only when a
@@ -668,8 +686,16 @@ export function RelationData(
     () => ({ rows: page.rows, uniqueColumns: page.uniqueColumns ?? NO_UNIQUE, stagedLengths }),
     [page.rows, page.uniqueColumns, stagedLengths],
   );
-  const anatomy = useGridAnatomy<PageRow, PageColumn>(page.columns, translate, renderCell, true,
+  const grid = useGridAnatomy<PageRow, PageColumn>(page.columns, translate, renderCell, true,
     gridContent, 'database-data-row');
+  // The table tints the staged cells; a phone's row says the change in words before its values (lab dbEdit/stagedp).
+  const anatomy = React.useMemo(() => ({
+    ...grid,
+    bylineLead: ({ staged }: StagedRow) => staged === undefined ? null : staged === 'edited'
+      ? <Text variant="meta" tone="attention" value={translate('plugins.database.cell.edited', 'Edited')} />
+      : <Text variant="meta" tone="danger" value={translate('plugins.database.row.removed', 'Removed')} />,
+  }), [grid, translate]);
+  const useRowItem = React.useCallback((row: PageRow) => useStagedRow(row, reviewKey, page.columns), [page.columns, reviewKey]);
   const tools = React.useMemo<ValueTools>(() => ({
     inspectCell: async (rowKey, column) => {
       if (!page.inspectCell) throw new Error('Rows are not loaded');
@@ -780,6 +806,17 @@ export function RelationData(
   const first = location.page.offset + 1;
   const shownTo = location.page.offset + page.rows.length;
   const total = page.page.approxTotal;
+  // A filter's line counts its matches from what was read (lab dbBrowse/filter "4 rows match"). The header keeps the
+  // table's own size; no read counts the matches beyond the loaded pages, so those are only "more than".
+  const matches = location.conditions === undefined || completeness === undefined ? null
+    : completeness.complete
+      ? shownTo === 1
+        ? translate('plugins.database.rows.matchOne', '1 row matches')
+        : translate('plugins.database.rows.match', '{count} rows match', { count: countLabel(shownTo) })
+      : page.page.hasNext
+        ? translate('plugins.database.rows.matchMore', 'More than {count} rows match', { count: countLabel(shownTo) })
+        : null;
+  const range = translate('plugins.database.rows.rangeOpen', 'Showing {from}–{to}', { from: String(first), to: String(shownTo) });
   const footer = (
     <Row gap="small" align="center" justify="space-between">
       <Text
@@ -788,6 +825,9 @@ export function RelationData(
         value={
           page.rows.length === 0
             ? ''
+            : location.conditions !== undefined
+              ? matches === null ? range : first === 1 ? matches
+                : translate('plugins.database.rows.matchRange', '{matches} · showing {from}–{to}', { matches, from: String(first), to: String(shownTo) })
             : total === '1'
               ? translate('plugins.database.rows.rangeOne', '1 row')
               : total
@@ -796,11 +836,7 @@ export function RelationData(
                   '{total} rows · showing {from}–{to}',
                   { total: formatCount(total, { approximate: true, full: true }) ?? total, from: String(first), to: String(shownTo) },
                 )
-              : translate(
-                  'plugins.database.rows.rangeOpen',
-                  'Showing {from}–{to}',
-                  { from: String(first), to: String(shownTo) },
-                )
+              : range
         }
       />
       <Row gap="small" align="center">
@@ -857,6 +893,7 @@ export function RelationData(
       detailOpenIntent="explicit"
       sort={sort}
       tableCells={tableCells}
+      useRowItem={useRowItem}
       tableColumnSizing={tableColumnSizing}
       selection={selectionProp}
       collapsedGroups={EMPTY_SET}
