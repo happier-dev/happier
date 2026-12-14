@@ -206,6 +206,23 @@ describe('apiArtifacts retry modes', () => {
         await expect(fetchArtifactRevisions({ token: 'captured-token' }, 'artifact-id', { request })).rejects.toThrow();
     });
 
+    it.each(['artifact_access_forbidden', 'artifact_data_key_changed'] as const)('preserves the denied inventory code %s for the owning remedy', async code => {
+        const { fetchArtifactListPage } = await import('./apiArtifacts');
+        const readTransport = await capturedArtifactRead(async () => Response.json({ error: code }, { status: 403 }));
+        await expect(fetchArtifactListPage({ token: 'captured-token' }, { readTransport, retry: 'none' }))
+            .rejects.toMatchObject({ name: 'HappyError', status: 403, canTryAgain: false, code });
+    });
+
+    it.each([
+        { status: 400, error: 'Bad cursor', code: 'invalid_cursor' },
+        { status: 404, error: 'artifact_folder_not_found', code: 'artifact_folder_not_found' },
+    ])('preserves the inventory $code recovery contract', async ({ status, error, code }) => {
+        const { fetchArtifactListPage } = await import('./apiArtifacts');
+        const readTransport = await capturedArtifactRead(async () => Response.json({ error }, { status }));
+        await expect(fetchArtifactListPage({ token: 'captured-token' }, { readTransport, retry: 'none' }))
+            .rejects.toMatchObject({ status, canTryAgain: false, code });
+    });
+
     it.each([401, 403])('marks denied detail reads (%s) as unavailable content while preserving the HTTP failure', async (status) => {
         const { fetchArtifact } = await import('./apiArtifacts');
         const request = vi.fn(async () => Response.json({ error: 'Access denied' }, { status }));

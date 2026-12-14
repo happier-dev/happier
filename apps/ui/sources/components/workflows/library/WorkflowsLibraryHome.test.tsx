@@ -92,6 +92,18 @@ function Wrapper({ children }: React.PropsWithChildren) {
         <UniversalSearchRuntimeProvider value={searchRuntime}><WorkflowEventsFilterProvider>{children}</WorkflowEventsFilterProvider></UniversalSearchRuntimeProvider>
     </InjectedAuthProvider></ModalProvider>;
 }
+async function installReadFailureResponse(surface: 'runs' | 'library', failure: () => Response | undefined) {
+    const boundary = httpBoundary!;
+    const { setRuntimeFetch } = await import('@/utils/system/runtimeFetch');
+    setRuntimeFetch((input, init) => {
+        const url = new URL(String(input));
+        const selected = surface === 'library' ? url.pathname === '/v1/artifacts'
+            : url.pathname === '/v3/automations/runs/workflow-storage'
+                && JSON.parse(String(init?.body)).operation === 'list';
+        const response = selected ? failure() : undefined;
+        return response ? Promise.resolve(response) : boundary.request(input, init);
+    });
+}
 async function confirmDeletion(screen: Awaited<ReturnType<typeof renderScreen>>, accepted = true) {
     const testID = accepted ? 'actions.confirmation-review.decision-approve' : 'actions.confirmation-review.decision-reject';
     await vi.waitFor(async () => {
@@ -186,6 +198,187 @@ afterEach(async () => {
 });
 
 describe('workflow library page anatomy', () => {
+    it.each(['runs', 'library'] as const)('uses the owner remedy for a failed %s read', async surface => {
+        const { WorkflowRunsHome } = await import('./WorkflowRunsHome');
+        const { SurfaceStateCard } = await import('@/components/ui/surfaces/SurfaceStateCard');
+        const { useWorkflowDefinitionLibrary, useWorkflowRunWindow } = await import('./workflowLibraryReads');
+        let failure: ReturnType<typeof useWorkflowDefinitionLibrary>['failure'] = null;
+        function RunsReadOwner() { failure = useWorkflowRunWindow('all').failure; return null; }
+        function LibraryReadOwner() { failure = useWorkflowDefinitionLibrary().failure; return null; }
+        let refused = false;
+        execute.mockImplementation(async (actionId: string) => {
+            if (actionId === 'workflow.definition.list') return { ok: true, result: { definitions: [] } };
+            if (actionId === 'workflow.run.list') return { ok: true, result: { runs: [], metadataByRunId: {} } };
+            if (actionId === 'workflow.run.summaries') return { ok: true, result: { summaries: [], remainingSourceArtifactIds: [] } };
+            return { ok: false, errorCode: 'unexpected', error: 'Unexpected fixture request' };
+        });
+        await installReadFailureResponse(surface, () => Response.json({ error: refused ? surface === 'runs' ? 'invalid_input' : 'artifact_access_forbidden'
+            : surface === 'runs' ? 'currentness_conflict' : 'storage_unavailable' }, { status: refused ? surface === 'runs' ? 422 : 403 : surface === 'runs' ? 409 : 503 }));
+        const testID = surface === 'runs' ? 'workflow-runs:failed' : 'workflows-home:failed';
+        const screen = await renderScreen(surface === 'runs' ? <><RunsReadOwner /><WorkflowRunsHome /></>
+            : <><LibraryReadOwner /><WorkflowsLibraryHome /></>, { wrapper: Wrapper });
+        try {
+            const notice = () => screen.findAllByType(SurfaceStateCard).find(node => node.props.testID === testID);
+            await vi.waitFor(() => expect(notice()).toBeDefined());
+            expect(notice()?.props.action?.label).toBe(surface === 'runs' ? 'common.refresh' : 'workflows.retry');
+            const previousFailure = failure!;
+            refused = true;
+            await act(async () => { await notice()!.props.action.onPress(); });
+            await vi.waitFor(() => {
+                expect(notice()).toBeDefined();
+                expect(failure).not.toBeNull();
+                expect(failure).not.toBe(previousFailure);
+            });
+            expect(notice()?.props.action).toBeUndefined();
+        } finally { await screen.unmount(); }
+    });
+
+    it('uses the owner remedy beside retained Library rows', async () => {
+        const { useWorkflowDefinitionLibrary } = await import('./workflowLibraryReads');
+        const { SurfaceFreshnessLine } = await import('@/components/ui/surfaces/SurfaceFreshnessLine');
+        const definitionId = '10000000-0000-4000-8000-000000000075';
+        let response: Response | undefined;
+        let retry: (() => void) | undefined;
+        let failure: ReturnType<typeof useWorkflowDefinitionLibrary>['failure'] = null;
+        execute.mockImplementation(async (actionId: string) => {
+            if (actionId === 'workflow.definition.list') return { ok: true, result: { definitions: [{
+                kind: 'workflow-definition.v1', definitionId, revision: { headerVersion: 1, bodyVersion: 1 },
+                metadata: { title: 'Held workflow' }, ownerAccountId: 'account-a', access: 'owner',
+                contentStatus: 'available', stepCount: 1, triggers: [], nextRunAt: null,
+            }] } };
+            if (actionId === 'workflow.run.summaries') return { ok: true, result: { summaries: [], remainingSourceArtifactIds: [] } };
+            if (actionId === 'workflow.run.list') return { ok: true, result: { runs: [], metadataByRunId: {} } };
+            return { ok: false, errorCode: 'unexpected', error: 'Unexpected fixture request' };
+        });
+        await installReadFailureResponse('library', () => response?.clone());
+        function ReadOwner() { const library = useWorkflowDefinitionLibrary(); retry = library.retry; failure = library.failure; return null; }
+        const screen = await renderScreen(<><ReadOwner /><WorkflowsLibraryHome /></>, { wrapper: Wrapper });
+        try {
+            await vi.waitFor(() => expect(screen.findHostByTestId(`workflows-home:row:${definitionId}`)).not.toBeNull());
+            response = Response.json({ error: 'storage_unavailable' }, { status: 503 });
+            await act(async () => { retry!(); });
+            const notice = () => screen.findAllByType(SurfaceFreshnessLine).find(node => node.props.testID === 'workflow-library:refresh-failed');
+            await vi.waitFor(() => expect(notice()).toBeDefined());
+            expect(notice()?.props.action?.label).toBe('workflows.retry');
+            const previousFailure = failure!;
+            response = Response.json({ error: 'artifact_access_forbidden' }, { status: 403 });
+            await act(async () => { notice()!.props.action.onPress(); });
+            await vi.waitFor(() => {
+                expect(notice()).toBeDefined();
+                expect(failure).not.toBeNull();
+                expect(failure).not.toBe(previousFailure);
+            });
+            expect(notice()?.props.action).toBeUndefined();
+            expect(screen.findHostByTestId(`workflows-home:row:${definitionId}`)).not.toBeNull();
+        } finally { await screen.unmount(); }
+    });
+
+    it('cold-loads the phone Runs view with one lent toolbar and scoped recovery', async () => {
+        windowSize.width = 390;
+        let failed = true;
+        execute.mockImplementation(async (actionId: string) => {
+            if (actionId === 'workflow.run.list') return { ok: true, result: { runs: [], metadataByRunId: {} } };
+            if (actionId === 'workflow.definition.list') return { ok: true, result: { definitions: [] } };
+            if (actionId === 'workflow.run.summaries') return { ok: true, result: { summaries: [], remainingSourceArtifactIds: [] } };
+            return { ok: false, errorCode: 'unexpected', error: 'Unexpected fixture request' };
+        });
+        await installReadFailureResponse('runs', () => failed ? Response.json({ error: 'storage_unavailable' }, { status: 503 }) : undefined);
+        const screen = await renderScreen(<WorkflowsDestinationIndex view="runs" />, { wrapper: Wrapper });
+        try {
+            await vi.waitFor(() => expect(screen.findHostByTestId('workflow-runs:failed')).not.toBeNull());
+            expect(screen.findHostByTestId('workflows-column-runs-space-title')).not.toBeNull();
+            expect(screen.findHostByTestId('workflows-phone:runs-view')).not.toBeNull();
+            expect(screen.findHostByTestId('workflow-runs:scope-line')).toBeNull();
+            expect(screen.findHostByTestId('workflows-home:scope-line')).toBeNull();
+            failed = false;
+            await screen.pressByTestIdAsync('workflow-runs:failed:retry');
+            await vi.waitFor(() => expect(screen.findHostByTestId('workflow-runs:empty')).not.toBeNull());
+        } finally { await screen.unmount(); }
+    });
+
+    it.each(['page', 'column', 'navigation'] as const)('recovers a failed first Runs read through its scoped Retry (%s)', async surface => {
+        const { WorkflowRunsHome } = await import('./WorkflowRunsHome');
+        const { WorkflowRunsColumnRows, WorkflowRunsColumnNavigation } = await import('../column/WorkflowRunsColumnRows');
+        const { useWorkflowRunCollection } = await import('./useWorkflowRunCollection');
+        const { SurfaceStateCard } = await import('@/components/ui/surfaces/SurfaceStateCard');
+        let failed = true;
+        let runStatus: string | undefined;
+        execute.mockImplementation(async (actionId: string) => {
+            if (actionId === 'workflow.run.list') return { ok: true, result: { runs: [], metadataByRunId: {} } };
+            if (actionId === 'workflow.definition.list') return { ok: true, result: { definitions: [] } };
+            if (actionId === 'workflow.run.summaries') return { ok: true, result: { summaries: [], remainingSourceArtifactIds: [] } };
+            return { ok: false, errorCode: 'unexpected', error: 'Unexpected fixture request' };
+        });
+        await installReadFailureResponse('runs', () => failed ? Response.json({ error: 'storage_unavailable' }, { status: 503 }) : undefined);
+        function Column() {
+            const model = useWorkflowRunCollection(true);
+            runStatus = model.runs.status;
+            return surface === 'navigation' ? <WorkflowRunsColumnNavigation model={model} testIDPrefix="recovery-runs" />
+                : <WorkflowRunsColumnRows model={model} selectedRunId={null} testIDPrefix="recovery-runs" />;
+        }
+        const prefix = surface === 'page' ? 'workflow-runs' : 'recovery-runs';
+        const screen = await renderScreen(surface === 'page' ? <WorkflowRunsHome /> : <Column />, { wrapper: Wrapper });
+        try {
+            if (surface !== 'page') await vi.waitFor(() => expect(runStatus).toBe('failed'));
+            await vi.waitFor(() => expect(screen.findHostByTestId(`${prefix}:failed`)).not.toBeNull());
+            const notice = screen.findAllByType(SurfaceStateCard).find(node => node.props.testID === `${prefix}:failed`)!;
+            expect(notice.props.action).toMatchObject({ label: 'workflows.retry' });
+            expect(notice.props.diagnosticCode).toBe('storage_unavailable');
+            failed = false;
+            await screen.pressByTestIdAsync(`${prefix}:failed:retry`);
+            await vi.waitFor(() => expect(screen.findHostByTestId(`${prefix}:${surface === 'navigation' ? 'all' : 'empty'}`)).not.toBeNull());
+            expect(screen.findHostByTestId(`${prefix}:failed`)).toBeNull();
+        } finally { await screen.unmount(); }
+    });
+
+    it('holds an inline Workflow name after a failed refresh, then replaces or clears it from a settled read', async () => {
+        const { renderHook } = await import('@/dev/testkit');
+        const { useWorkflowInlineLabelsById } = await import('../triggers/useWorkflowTriggerSetsById');
+        const { publishHomeAccountChange } = await import('@/sync/runtime/orchestration/homeAccountChange');
+        const { AutomationDefinitionListResponseSchema } = await import('@happier-dev/protocol/automations/automationApiV3');
+        const id = 'recovery-inline-workflow';
+        let name: string | null = 'Morning digest';
+        let status = 200;
+        let requests = 0;
+        automationDefinitionResponse = async (url, init) => {
+            if (url.pathname !== '/v3/automations/query' || init?.method !== 'POST') return undefined;
+            requests += 1;
+            if (status !== 200) return Response.json({ error: status === 403 ? 'forbidden' : 'storage_unavailable' }, { status });
+            return Response.json(AutomationDefinitionListResponseSchema.parse({ automations: name === null ? [] : [{
+                id, name, description: null, enabled: true, templateVersion: 1, workflowDefinitionId: null,
+                scopeSessionId: null, targetType: null, existingSessionId: null, lastRunAt: null,
+                createdAt: 1, updatedAt: 1, assignments: [], triggers: [],
+            }], nextCursor: null }));
+        };
+        const hook = await renderHook(() => useWorkflowInlineLabelsById([id], { demanded: true }));
+        await vi.waitFor(() => expect(hook.getCurrent().get(id)).toBe(name));
+        const heldLabels = hook.getCurrent();
+        const scope = storage.getState().profileScope!;
+        async function refresh() {
+            const before = requests;
+            await act(async () => publishHomeAccountChange(scope.serverId, [`automation:${id}`]));
+            await vi.waitFor(() => expect(requests).toBeGreaterThan(before));
+            await act(async () => {});
+        }
+        status = 503;
+        await refresh();
+        expect(hook.getCurrent().get(id)).toBe('Morning digest');
+        expect(hook.getCurrent()).toBe(heldLabels);
+        status = 200;
+        name = 'Evening digest';
+        await refresh();
+        await vi.waitFor(() => expect(hook.getCurrent().get(id)).toBe(name));
+        status = 403;
+        await refresh();
+        await vi.waitFor(() => expect(hook.getCurrent().get(id)).toBeNull());
+        status = 200;
+        await refresh();
+        await vi.waitFor(() => expect(hook.getCurrent().get(id)).toBe(name));
+        name = null;
+        await refresh();
+        await vi.waitFor(() => expect(hook.getCurrent().get(id)).toBeNull());
+    });
+
     it('draws "Your workflows" as the scene 8 table: Uses, Trigger, Steps, Last run, opt-in Next run, Last 8 runs, State', async () => {
         windowSize.width = 1440;
         const definitionId = '10000000-0000-4000-8000-000000000083';
@@ -1572,7 +1765,7 @@ describe('workflow library page anatomy', () => {
         await reportCollectionLayout(screen, 'workflow-examples:cards');
         expect(screen.findAll(node => /^workflow-examples:.+:use$/.test(String(node.props?.testID ?? ''))).length).toBeGreaterThan(0);
     });
-    it('shows the library overview beside the Workflows column (FIN-COMPOSE F10)', async () => {
+    it('keeps one library toolbar owner with a visible column, collapsed column and phone', async () => {
         windowSize.width = 1440;
         const definitionId = '10000000-0000-4000-8000-000000000071';
         execute.mockImplementation(async (actionId: string) => {
@@ -1587,15 +1780,28 @@ describe('workflow library page anatomy', () => {
             return { ok: false, errorCode: 'unexpected', error: 'unexpected' };
         });
         const { AppShellColumnContext } = await import('@/components/navigation/shell/appRail/appShellColumnContext');
-        const screen = await renderScreen(<AppShellColumnContext.Provider value={{ present: true, columnVisible: true }}>
+        const destination = (columnVisible: boolean) => <AppShellColumnContext.Provider value={{ present: true, columnVisible }}>
             <WorkflowsDestinationIndex />
-        </AppShellColumnContext.Provider>, { wrapper: Wrapper });
+        </AppShellColumnContext.Provider>;
+        const screen = await renderScreen(destination(true), { wrapper: Wrapper });
         await vi.waitFor(() => expect(screen.findHostByTestId(`workflows-home:row:${definitionId}`)).not.toBeNull());
         expect(screen.findHostByTestId('workflows-home:idle')).toBeNull();
-        expect(screen.findHostByTestId('workflows-home:search')).not.toBeNull();
+        // The live wide-index duplication (AUDIT-WF-1213 H6) supersedes the older duplicate-toolbar expectation.
+        expect(screen.findHostByTestId('workflows-home:search')).toBeNull();
+        expect(screen.findHostByTestId('workflows-home-space-title')).toBeNull();
+        expect(screen.findHostByTestId('workflows-home:view')).not.toBeNull();
         // The owner’s 11-19 ruling retains Built-in as a separate index section beside the sidebar.
         expect(screen.findByTestId('workflows-home:builtins')).not.toBeNull();
         expect(screen.findHostByTestId('workflows-home:scope-line')).not.toBeNull();
+        await screen.update(destination(false));
+        expect(screen.findHostByTestId('workflows-home:search')).not.toBeNull();
+        expect(screen.findHostByTestId('workflows-home-space-title')).not.toBeNull();
+        windowSize.width = 390;
+        await screen.update(destination(false));
+        expect(screen.findHostByTestId('workflows-column-space-title')).not.toBeNull();
+        expect(screen.findHostByTestId('workflows-home:search')).toBeNull();
+        windowSize.width = 1440;
+        await screen.update(destination(true));
         // One primary: New workflow opens the blank draft.
         await screen.pressByTestIdAsync('workflows-home:new');
         expect(routerPush).toHaveBeenCalledWith('/workflows/new');

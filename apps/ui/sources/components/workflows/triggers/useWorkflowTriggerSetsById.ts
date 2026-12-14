@@ -4,6 +4,7 @@ import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAcco
 import { useActiveServerAccountScopeLifetime } from '@/sync/domains/state/storage';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { readAutomationDefinitionDisplaysByIds } from '@/sync/engine/automations/syncAutomations';
+import { AutomationApiError } from '@/sync/api/automations/apiAutomations';
 import { subscribeHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
 
 type WorkflowLabelReader = {
@@ -50,12 +51,14 @@ function createWorkflowLabelReads(lifetime: ServerAccountScopeLifetime) {
         if (selected.length === 0) return;
         const batch = { controller: new AbortController(), pending: selected.length };
         for (const [, read] of selected) read.pending = batch;
-        const settle = (labels: ReadonlyMap<string, string>) => {
+        const settle = (labels: ReadonlyMap<string, string> | undefined) => {
             if (!lifetime.isCurrent()) return;
             const changed = new Set<WorkflowLabelReader>();
             for (const [id, read] of selected) {
                 if (read.pending !== batch) continue;
                 read.pending = null;
+                // A failed refresh has no new answer. Keep the last settled label until a read settles it.
+                if (labels === undefined) continue;
                 const label = labels.get(id) ?? null;
                 if (label === read.label) continue;
                 read.label = label;
@@ -66,7 +69,9 @@ function createWorkflowLabelReads(lifetime: ServerAccountScopeLifetime) {
         void readAutomationDefinitionDisplaysByIds(selected.map(([id]) => id), { signal: batch.controller.signal, accountLifetime: lifetime })
             .then(result => settle(new Map(result
                 .filter(row => row.displayName !== row.automationId)
-                .map(row => [row.automationId, row.displayName]))), () => settle(NO_LABELS));
+                .map(row => [row.automationId, row.displayName]))), error => settle(
+                    error instanceof AutomationApiError && (error.status === 401 || error.status === 403)
+                        ? NO_LABELS : undefined));
     }
 
     function observeHome() {

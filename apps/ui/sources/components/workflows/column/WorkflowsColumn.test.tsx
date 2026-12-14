@@ -1009,13 +1009,14 @@ describe('WorkflowsColumn', () => {
 
     it.each(['column', 'home'] as const)('keeps a library storage refusal visible in the %s', async surface => {
         answerLists();
+        let denied = false;
         const { setRuntimeFetch } = await import('@/utils/system/runtimeFetch');
         const http = boundary!;
         setRuntimeFetch(async (url, init) => {
             const target = new URL(String(url));
             if (target.pathname === '/v1/artifacts' && (target.searchParams.get('kind') === 'other'
                 || target.searchParams.get('kinds')?.includes('workflow-definition.v1'))) {
-                return Response.json({ error: 'storage_unavailable' }, { status: 503 });
+                return Response.json({ error: denied ? 'artifact_access_forbidden' : 'storage_unavailable' }, { status: denied ? 403 : 503 });
             }
             return http.request(url, init);
         });
@@ -1027,6 +1028,16 @@ describe('WorkflowsColumn', () => {
         const { t } = await import('@/text');
         expect(screen.getTextContent()).toContain(t('workflows.readState.storageBody'));
         expect(screen.getTextContent()).not.toContain(t('workflows.loadFailedBody'));
+        const { SurfaceStateCard } = await import('@/components/ui/surfaces/SurfaceStateCard');
+        const notice = () => screen.findAllByType(SurfaceStateCard).find(node => node.props.testID === failedId);
+        expect(notice()?.props.action?.label).toBe(t('workflows.retry'));
+        denied = true;
+        await act(async () => { await notice()!.props.action.onPress(); });
+        await vi.waitFor(() => {
+            expect(notice()).toBeDefined();
+            expect(screen.getTextContent()).not.toContain(t('workflows.readState.storageBody'));
+        });
+        expect(notice()?.props.action).toBeUndefined();
     });
 
     it.each(['column', 'home'] as const)('discloses a failed saved-library refresh alongside retained rows and recovers through Retry in the %s', async surface => {

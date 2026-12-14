@@ -742,15 +742,15 @@ export async function fetchArtifactListPage(credentials: AuthCredentials,
                             throw await artifactHttpReadError(response, 'Failed to fetch artifacts', 'artifact_content_unavailable');
                         }
                     }
-                    if (response.status >= 400 && response.status < 500 && response.status !== 408 && response.status !== 429) {
+                    if (response.status === 400 || response.status === 404) {
                         let message = 'Failed to fetch artifacts';
-                        const error: unknown = await response.json().catch(() => null);
+                        const error: unknown = await response.clone().json().catch(() => null);
                         if (error && typeof error === 'object' && typeof Reflect.get(error, 'error') === 'string') message = String(Reflect.get(error, 'error'));
                         const code = response.status === 400 ? 'invalid_cursor'
                             : response.status === 404 && message === 'artifact_folder_not_found' ? message : undefined;
-                        throw new HappyError(message, false, { status: response.status, ...(code ? { code } : {}) });
+                        if (code) throw new HappyError(message, false, { status: response.status, code });
                     }
-                    throw new HappyError(`Failed to fetch artifacts: ${response.status}`, true, { status: response.status });
+                    throw await artifactHttpReadError(response, 'Failed to fetch artifacts');
                 }
                 const value: unknown = await response.json();
                 throwIfAborted(sharedSignal);

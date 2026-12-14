@@ -474,7 +474,8 @@ const WorkflowsColumnDefinitions = React.memo(function WorkflowsColumnDefinition
     const libraryReadState = firstLoad ? <CollectionSkeletonRows count={3} /> : libraryFailed ? (
         <View style={collectionListStyles.stateLine}><SurfaceStateCard testID="workflows-column:library:failed" size="line" kind="error"
             title={library.failure?.title ?? t('workflows.loadFailedTitle')} reason={library.failure?.message ?? t('workflows.loadFailedBody')}
-            action={{ label: t('workflows.retry'), onPress: library.retry, testID: 'workflows-column:library:failed:retry' }}
+            action={library.failure?.repairLabel ? { label: library.failure.repairLabel, onPress: library.retry,
+                testID: 'workflows-column:library:failed:retry' } : undefined}
             accessibilitySemantics="alert" /></View>
     ) : null;
     // The list's frame, not its scroll content, holds the bar: it floats over the list's bottom while the rows scroll.

@@ -24,7 +24,7 @@ import { PageContentColumn } from '@/components/ui/lists/PageContentColumn';
 import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { StatusWord } from '@/components/ui/status/StatusPill';
 import { Text } from '@/components/ui/text/Text';
-import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
+import { WorkflowRunsReadFailure } from './WorkflowRunsReadFailure';
 import { WORK_STATUS_PILL_VARIANT } from '@/components/work/status/resolveWorkStatusTone';
 import { WorkStatusGlyph } from '@/components/work/status/WorkStatusGlyph';
 import { t, usePreferredLanguage } from '@/text';
@@ -302,14 +302,7 @@ export function WorkflowRunsPage(props: Readonly<{
 
   const failed = model.runs.status === 'failed' && model.rows.length === 0;
   const empty = failed ? (
-    <SurfaceStateCard
-      testID="workflow-runs:failed"
-      size="line"
-      kind="error"
-      title={t('workflows.destination.history.loadFailedTitle')}
-      reason={t('workflows.destination.history.loadFailedBody')}
-      accessibilitySemantics="alert"
-    />
+    <WorkflowRunsReadFailure testID="workflow-runs:failed" runs={model.runs} />
   ) : model.binding.searchQuery.trim().length > 0 ? (
     <EmptyState
       testID="workflow-runs:noMatch"

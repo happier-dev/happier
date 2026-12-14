@@ -16,5 +16,7 @@ export function WorkflowLibraryFreshness(props: Readonly<{
     if (library.status !== 'failed' || homeUnavailable || !props.hasRows) return null;
     return <SurfaceFreshnessLine testID="workflow-library:refresh-failed" tone="warning"
         reason={library.failure?.message ?? t('workflows.loadFailedBody')}
-        action={{ label: t('workflows.retry'), onPress: library.retry }} />;
+        action={library.failure?.repairLabel ? {
+            label: library.failure.repairLabel, onPress: library.retry,
+        } : undefined} />;
 }

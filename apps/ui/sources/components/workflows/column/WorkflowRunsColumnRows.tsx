@@ -28,6 +28,7 @@ import { isWorkStatusNeedsYou } from '@/components/work/status/resolveWorkStatus
 import { t, usePreferredLanguage } from '@/text';
 import { resolveWorkflowRunRowDetails, type WorkflowRunRowDetails } from '../library/workflowLibraryCells';
 import { readWorkflowRunTook } from '../library/WorkflowRunsHome';
+import { WorkflowRunsReadFailure } from '../library/WorkflowRunsReadFailure';
 import { formatCachedDateTime } from '../presentation/workflowDateFormatCache';
 
 import { useServerScopedMachineLabel } from '@/sync/store/hooks';
@@ -93,6 +94,8 @@ export const WorkflowRunsColumnRows = React.memo(
     </View>;
     if (model.rows.length === 0 && model.runs.status === 'loading')
       return framed(<CollectionSkeletonRows count={3} />);
+    if (model.rows.length === 0 && model.runs.status === 'failed')
+      return framed(<WorkflowRunsReadFailure testID={`${props.testIDPrefix}:failed`} runs={model.runs} />);
     if (sections.length === 0) {
       return framed(model.runs.status === 'loaded' ? (
         <EmptyState
@@ -269,6 +272,7 @@ export const WorkflowRunsColumnNavigation = React.memo(function WorkflowRunsColu
     machines: groupRunsBy(model.rows, (row) => row.facts.machineId ? { key: row.facts.machineId, title: null } : null),
   }), [model.rows]);
   if (model.rows.length === 0 && model.runs.status === 'loading') return <CollectionSkeletonRows count={3} />;
+  if (model.rows.length === 0 && model.runs.status === 'failed') return <WorkflowRunsReadFailure testID={`${props.testIDPrefix}:failed`} runs={model.runs} />;
   const serverId = model.runs.serverId ?? null;
   return (
     <>

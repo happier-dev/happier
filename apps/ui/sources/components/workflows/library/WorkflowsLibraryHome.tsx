@@ -167,8 +167,8 @@ export function WorkflowsLibraryHome(): React.ReactElement {
     // main-screen head lends its own instance, and then owns the scope line and search (owner 11-11).
     const lent = useWorkflowsColumnLentLibrary();
     const display = useCollectionDisplayOptions('workflow', phone);
-    // The page's toolbar owns the one scope, filter and search, also beside the column (owner 2026-11-12: the column
-    // is navigation and carries no second copy); only a phone's main-screen head lends its own.
+    // The visible column owns scope, filter and search. The page keeps its own list controller,
+    // and presents those controls when the column is collapsed; the phone head lends its controller.
     const ownLibraryView = useWorkflowLibraryView(focused && lent === null, lent === null, {
         enabled: lent === null,
         projectGrouping: display.groupBy === 'project',
@@ -384,7 +384,7 @@ export function WorkflowsLibraryHome(): React.ReactElement {
             kind="error"
             title={library.failure?.title ?? t('workflows.loadFailedTitle')}
             reason={library.failure?.message ?? t('workflows.loadFailedBody')}
-            action={{ label: t('workflows.retry'), onPress: library.retry }}
+            action={library.failure?.repairLabel ? { label: library.failure.repairLabel, onPress: library.retry } : undefined}
             accessibilitySemantics="alert"
         />
     ) : needle.length > 0 && !libraryView.inventoryPending ? (
@@ -464,7 +464,7 @@ export function WorkflowsLibraryHome(): React.ReactElement {
 const passThroughPageScroller = (children: React.ReactNode) => children;
 
 /** Space filter bar, search and view controls mounted only when not lent by a mobile column header. */
-function WorkflowsHomeSpaceHeaderBand(props: Readonly<{
+type WorkflowsHomeSpaceHeaderBandProps = Readonly<{
     libraryView: ReturnType<typeof useWorkflowLibraryView>;
     phone: boolean;
     search: React.ReactNode;
@@ -477,17 +477,32 @@ function WorkflowsHomeSpaceHeaderBand(props: Readonly<{
     columnHeadsPage: boolean;
     columnListsBuiltins: boolean;
     setCreationRef: NonNullable<React.ComponentProps<typeof RoundButton>['controlRef']>;
-}>) {
+}>;
+
+function WorkflowsHomeSpaceHeaderBand(props: WorkflowsHomeSpaceHeaderBandProps) {
+    return props.columnListsBuiltins
+        ? <WorkflowsHomeToolbar {...props} spaceHeader={null} />
+        : <WorkflowsHomeScopedToolbar {...props} />;
+}
+
+function WorkflowsHomeScopedToolbar(props: WorkflowsHomeSpaceHeaderBandProps) {
     const spaceHeader = useWorkflowLibrarySpaceHeader(props.libraryView, 'workflows-home-space', 'section');
+    return <WorkflowsHomeToolbar {...props} spaceHeader={spaceHeader} />;
+}
+
+function WorkflowsHomeToolbar(props: WorkflowsHomeSpaceHeaderBandProps & Readonly<{
+    spaceHeader: ReturnType<typeof useWorkflowLibrarySpaceHeader> | null;
+}>) {
+    const { spaceHeader } = props;
     const { display, phone } = props;
     return (
         <>
             <View testID="workflows-home:scope-line" style={[styles.controlLine, phone ? styles.controlLinePhone : null]}>
-                {spaceHeader.titleControl}
+                {spaceHeader?.titleControl}
                 {/* Scene 8's one toolbar: the space and its search lead; filters, view and the one primary action end the line. */}
-                {phone ? null : props.search}
-                {phone ? <View style={styles.spaceStripInline}>{spaceHeader.strip}</View> : <View style={styles.controlLineGrow} />}
-                {spaceHeader.filterButton}
+                {phone || !spaceHeader ? null : props.search}
+                {phone && spaceHeader ? <View style={styles.spaceStripInline}>{spaceHeader.strip}</View> : <View style={styles.controlLineGrow} />}
+                {spaceHeader?.filterButton}
                 {/* Scene 8's one View menu: Group by, then "Columns" in the table or "Row details" for cards (Lines are for lists: the phone's sheet;
                     owner 2026-11-19), then New section. */}
                 {display.presentation === 'table' ? <CollectionColumnsMenuButton
@@ -510,9 +525,9 @@ function WorkflowsHomeSpaceHeaderBand(props: Readonly<{
                 {/* Beside the Workflows column its "+" carries Import and Create with an agent; the page keeps the one primary. */}
                 {phone || props.columnHeadsPage ? null : <WorkflowsLibraryHeaderActions secondary={!props.columnListsBuiltins} controlRef={props.setCreationRef} />}
             </View>
-            {phone ? <View style={styles.controlLine}>{props.search}</View> : <View style={styles.spaceStrip}>{spaceHeader.strip}</View>}
-            {spaceHeader.conditionRow ? <View style={styles.spaceStrip}>{spaceHeader.conditionRow}</View> : null}
-            {spaceHeader.overlays}
+            {spaceHeader ? phone ? <View style={styles.controlLine}>{props.search}</View> : <View style={styles.spaceStrip}>{spaceHeader.strip}</View> : null}
+            {spaceHeader?.conditionRow ? <View style={styles.spaceStrip}>{spaceHeader.conditionRow}</View> : null}
+            {spaceHeader?.overlays}
         </>
     );
 }
