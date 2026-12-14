@@ -16,7 +16,7 @@ function selectionPath(stackBaseDir, component) {
 
 export function sourceRecordReferencePaths(selection) {
   return [selection?.entrypoint, selection?.uiDir, selection?.exportDir, selection?.runtimeDir,
-    selection?.stackControl?.root]
+    selection?.stackControl?.root, selection?.guestPayload?.root]
     .filter(path => typeof path === 'string');
 }
 

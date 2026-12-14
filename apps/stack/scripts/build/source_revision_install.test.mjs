@@ -108,7 +108,8 @@ test('source-bundle maintenance protects HEAD and named cuts over a newer unrela
   const cutState = join(stacksRoot, 'repo-fixture', 'qa-green');
   await mkdir(cutState, { recursive: true });
   await writeFile(join(cutState, 'checks.log'), `2026-12-07T18:00:00Z NAMED rev=${cut}\n`);
-  for (const [index, revision] of [head, cut, unrelated].entries()) {
+  const previous = 'c'.repeat(40);
+  for (const [index, revision] of [head, cut, unrelated, previous].entries()) {
     const base = join(treesRoot, revision);
     await mkdir(base, { recursive: true });
     await writeFile(join(base, '.happier-revision-tree.json'), JSON.stringify({ builtAt: new Date(index * 1000).toISOString() }));
@@ -357,7 +358,7 @@ test('shared maintenance reclaims revision installs and bases with dry-run parit
     const pinnedBase = join(treesRoot, 'c'.repeat(40));
     const treeDir = fixture.path('stacks/consumer/source-runtime/tree');
     await mkdir(pinnedBase, { recursive: true });
-    await writeFile(join(pinnedBase, '.happier-revision-tree.json'), JSON.stringify({ builtAt: new Date(1000).toISOString(), installIdentity: 'based' }));
+    await writeFile(join(pinnedBase, '.happier-revision-tree.json'), JSON.stringify({ builtAt: new Date(150 * 1000).toISOString(), installIdentity: 'based' }));
     await mkdir(`${pinnedBase}.refs`, { recursive: true });
     await writeFile(join(`${pinnedBase}.refs`, 'reader.json'), JSON.stringify({ treeDir, pid: process.pid }));
     await mkdir(treeDir, { recursive: true });

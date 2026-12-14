@@ -2325,9 +2325,15 @@ bundles, the two latest named QA cuts and the verified cut, and a current and pr
 completed product for each service configuration. If the newest server or daemon
 product is a checkout capture, the previous slot favors the newest committed
 product so QA can reuse it. Immutable completion records establish product order.
-The owner reclaims
-unreferenced bundles when process visibility is available
-(shared bundles are retained outside Linux, where the descriptor/inode census is unavailable).
+The owner reclaims unreferenced bundles when the operating system can observe
+their users. Linux uses procfs and macOS uses lsof for shared runtimes. An
+exited process during inspection releases its pin. An unreadable process
+keeps the affected products. Windows keeps shared products until an equivalent
+process observation is available.
+Source-bundle preparation measures free disk on the producer's write
+filesystem after admission and before creating build data. It reports
+`WORKER_DISK_FLOOR_NOT_MET` with the measured free space when the host floor
+is unmet. Placed producers use the configured worker floor. Local repository producers that route commands to workers observe the controller's 45 GB reserve.
 A finalized Stack stop invokes the same owner after releasing source selections.
 Reload settlement does so after releasing its rollback incumbent, including
 reloads that adopt an already published product. Local dev daemon launch settlement
@@ -2348,6 +2354,10 @@ named cuts, excluding explicitly replaced cuts, plus the current verified-ref
 cut even when no Stack selects it. While the ref is absent, the legacy green
 record remains the fallback. Advancing the ref does not change naming order.
 Other products follow ordinary retention.
+Source revision-tree retention keeps the base selected by checkout HEAD and
+the most recently completed predecessor, together with their guest payloads.
+Mirrors without a local Git checkout use completion order. Named cuts, build
+locks and live tree or payload references can also keep bases.
 Remote commands carry the controller's retained-cut result through the existing
 command environment, so execution-host mirrors do not need a separate naming registry.
 Naming does not move the proven pointer; historical `READY ... phase=systemic_ruling`

@@ -12,9 +12,10 @@ import { SOURCE_REVISION_TREE_MARKER as TREE_MARKER } from '../../../../packages
 import { withWorkspaceBundleLock } from '../../../../packages/cli-common/workspaceBundleLock.mjs';
 import { isPidAlive } from '../utils/proc/pids.mjs';
 import { isJsonOwnerFileLockActive, JSON_OWNER_FILE_LOCK_BUSY_ERROR_CODE, withJsonOwnerFileLock } from '../utils/proc/jsonOwnerFileLock.mjs';
-import { readSourceRuntimeProcessCommands, setBundleReadOnly } from './build_source_runtime.mjs';
+import { assertSourceBundleWriteBudget, observeSourceRuntimePaths, readSourceRuntimeProcessCommands, setBundleReadOnly } from './build_source_runtime.mjs';
 import { removeOwnedDirectorySync } from '../utils/fs/fs.mjs';
 import { readSourceGuestPayloadTargets, sourceGuestPayloadEnvironment, sourceGuestPayloadRetainedRoot } from './source_guest_payload.mjs';
+import { isHistoricalTreeReferenced } from '../utils/dev_targets/historical_temp_roots.mjs';
 import { run, runCapture } from '../utils/proc/proc.mjs';
 import { publishDependencyRefreshMarker, resolveDependencyInstallRoot, resolveDependencyRefreshLockPath, resolveDependencyRefreshMarkerPath } from '../utils/proc/dependency_refresh.mjs';
 import { cloneTree, extractRevision, isRevisionDependencyInput, mountRevisionWorkspaceDependencies, prepareRevisionInstall, readRevisionInstallWorkspaceLinks, revisionInstallDir, revisionReclaimableBytes, sourceRevisionTreesRoot, releaseRevisionInstallPins, sweepUnreferencedInstalls, withBaseLock } from './source_revision_install.mjs';
@@ -442,8 +443,11 @@ export async function prepareSourceRevisionBase({ repoDir, treesRoot, descriptor
         await chmod(resolveDependencyRefreshMarkerPath(baseDir), 0o444);
       } finally { await chmod(modules, 0o555); }
     }
-    if (built) await buildRevisionBase({ repoDir: resolve(repoDir), baseDir, descriptor, preparePluginUi,
-      installIdentity: marker?.installIdentity, env, signal, requestBaseArchive });
+    if (built) {
+      await assertSourceBundleWriteBudget(baseDir, env);
+      await buildRevisionBase({ repoDir: resolve(repoDir), baseDir, descriptor, preparePluginUi,
+        installIdentity: marker?.installIdentity, env, signal, requestBaseArchive });
+    }
     // Another preparation can upgrade this base in place. Complete the clone
     // under the same lock, before the old directory can be replaced.
     if (cloneInto) await cloneTree(baseDir, cloneInto, { base: baseDir, clone: treeDir });
@@ -468,7 +472,7 @@ function revisionCloneStack(stacksRoot, treeDir) {
  * Runs on new-base creation and on Stack release; there is no timer.
  * @returns {Promise<string[]>} deleted base directories
  */
-export async function sweepSourceRevisionBases({ treesRoot, repoDir, signal, dryRun = false, references = [], liveCommands, retiredBundles = [],
+export async function sweepSourceRevisionBases({ treesRoot, repoDir, signal, dryRun = false, references = [], liveCommands, processReferences, retiredBundles = [],
   result = { bases: [], bytes: 0 }, stackCloneIsStopped, retainedNamedCuts }) {
   treesRoot = resolve(treesRoot);
   const stacksRoot = dirname(treesRoot);
@@ -491,6 +495,7 @@ export async function sweepSourceRevisionBases({ treesRoot, repoDir, signal, dry
   const pinned = dir => liveCommands.includes(dir + sep)
     || references.some(path => path === dir || path.startsWith(dir + sep));
   const clonePinned = tree => pinned(tree) || liveCommands.includes(tree + '\0') || liveCommands.includes(JSON.stringify(tree));
+  const basePinned = baseDir => clonePinned(baseDir) || clonePinned(sourceGuestPayloadRetainedRoot(baseDir));
   const readRetirableClones = async (baseDir, { pruneStale = false } = {}) => {
     const clones = new Map();
     const refs = `${baseDir}.refs`;
@@ -513,10 +518,18 @@ export async function sweepSourceRevisionBases({ treesRoot, repoDir, signal, dry
     }
     return clones;
   };
-  const retire = async (dir, clones = new Map()) => {
+  const retire = async (dir, clones = new Map(), payloadDir) => {
     const clonePaths = [...clones.keys()];
+    const paths = payloadDir && existsSync(payloadDir) ? [...clonePaths, payloadDir] : clonePaths;
+    if (processReferences === undefined) processReferences = observeSourceRuntimePaths();
+    if (!processReferences) return false;
     let bytes;
-    try { bytes = await revisionReclaimableBytes(dir, clonePaths); }
+    try {
+      for (const candidate of [dir, ...paths]) {
+        if (isHistoricalTreeReferenced(await realpath(candidate), processReferences)) return false;
+      }
+      bytes = await revisionReclaimableBytes(dir, paths);
+    }
     catch (error) { if (error.code === 'ENOENT') return false; throw error; }
     if (!dryRun) {
       const stacks = [...new Set(clones.values())].sort();
@@ -532,6 +545,7 @@ export async function sweepSourceRevisionBases({ treesRoot, repoDir, signal, dry
           if ((await readJson(join(tree, TREE_MARKER)))?.baseDir !== dir) return false;
         }
         for (const tree of clonePaths) removeOwnedDirectorySync(tree);
+        if (payloadDir) removeOwnedDirectorySync(payloadDir);
         removeOwnedDirectorySync(dir);
         return true;
       };
@@ -564,38 +578,37 @@ export async function sweepSourceRevisionBases({ treesRoot, repoDir, signal, dry
       ({ base: headBase } = await selectCompatibleBase(repoDir, head, candidates));
     }
   }
+  const currentBase = bases.find(({ baseDir }) => basename(baseDir) === headBase) ?? bases[0];
+  const previousBase = bases.find(base => base !== currentBase);
   const deleted = [];
   // A builder holds the base lock until its marker publishes the base. Without a
   // live holder, a markerless base or staging directory is a failed or killed build.
   for (const { dir, baseDir } of unpublished) {
-    if (namedCuts.has(basename(baseDir)) || pinned(dir)
+    if (namedCuts.has(basename(baseDir)) || (dir === baseDir ? basePinned(baseDir) : clonePinned(dir))
       || isJsonOwnerFileLockActive(`${baseDir}.lock`, { staleAfterMs: Infinity })) continue;
     const inspect = async () => {
       if (dir === baseDir && await readJson(join(baseDir, BASE_MARKER))) return;
       // Clones taken before a failed rebuild can still use the base.
       const clones = dir === baseDir ? await readRetirableClones(baseDir) : undefined;
-      if (clones === null || !await retire(dir, clones)) return;
+      if (clones === null || !await retire(dir, clones, dir === baseDir ? sourceGuestPayloadRetainedRoot(baseDir) : undefined)) return;
       if (!dryRun && dir === baseDir) {
         await rm(`${baseDir}.refs`, { recursive: true, force: true });
-        removeOwnedDirectorySync(sourceGuestPayloadRetainedRoot(baseDir));
       }
       deleted.push(dir);
     };
     if (dryRun) await inspect();
     else await withBaseLock(baseDir, signal, inspect);
   }
-  // Without a resolved checkout (for example on a legacy worker mirror),
-  // leave the newest-ready fallback in place.
-  for (const { baseDir } of head ? bases : bases.slice(1)) {
-    if (retainedRevision(basename(baseDir)) || pinned(baseDir)
+  for (const base of bases) {
+    const { baseDir } = base;
+    if (base === currentBase || base === previousBase || retainedRevision(basename(baseDir)) || basePinned(baseDir)
       || isJsonOwnerFileLockActive(`${baseDir}.lock`, { staleAfterMs: Infinity })) continue;
     const inspect = async () => {
       const clones = await readRetirableClones(baseDir, { pruneStale: true });
-      if (clones === null || !await retire(baseDir, clones)) return;
+      if (clones === null || !await retire(baseDir, clones, sourceGuestPayloadRetainedRoot(baseDir))) return;
       if (!dryRun) {
         await rm(`${baseDir}.refs`, { recursive: true, force: true });
         await rm(`${baseDir}${DESCRIBED_SUFFIX}`, { force: true });
-        removeOwnedDirectorySync(sourceGuestPayloadRetainedRoot(baseDir));
       }
       deleted.push(baseDir);
     };

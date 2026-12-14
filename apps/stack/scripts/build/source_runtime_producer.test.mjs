@@ -75,6 +75,36 @@ async function createProducerFixture(t) {
   return { fixture, native, repoDir, cliDir, entry, compilers, env, stacks };
 }
 
+test('an admitted source producer rechecks disk space before allocating a runtime',
+  { skip: process.platform !== 'linux' }, async t => {
+    const { fixture, native, repoDir, entry, env } = await createProducerFixture(t);
+    const stackBaseDir = fixture.path('stacks/repo-producer');
+    const options = { repoDir, stackBaseDir, env, component: 'daemon', signal: t.signal };
+    const incumbent = await native.build(options);
+    const bundleRoot = fixture.path('stacks/source-bundles');
+    const runtimeNames = async () => (await readdir(bundleRoot)).filter(name => name.startsWith('runtime-')).sort();
+    const before = await runtimeNames();
+    await writeFile(entry, 'export const value = 2;');
+    const preload = fixture.path('disk-after-admission.mjs');
+    await writeFile(preload, `
+      import childProcess from 'node:child_process';
+      import { syncBuiltinESMExports } from 'node:module';
+      if (process.argv[1] === ${JSON.stringify(native.runtimePath)}) {
+        process.env.HAPPIER_ADMISSION_HOST_DISK_FLOOR_BYTES = '1024';
+        const spawnSync = childProcess.spawnSync;
+        childProcess.spawnSync = (command, args, options) => command === 'df'
+          ? { status: 0, stdout: 'Filesystem 1024-blocks Used Available Capacity Mounted on\\nfixture 100 100 0 100% /\\n' }
+          : spawnSync(command, args, options);
+        syncBuiltinESMExports();
+      }
+    `);
+    await assert.rejects(native.build({ ...options, env: { ...env,
+      NODE_OPTIONS: `${env.NODE_OPTIONS} --import=${pathToFileURL(preload)}` } }),
+      { code: 'WORKER_DISK_FLOOR_NOT_MET' });
+    assert.deepEqual(await runtimeNames(), before);
+    assert.ok(existsSync(incumbent.entrypoint));
+  });
+
 for (const component of ['daemon', 'server']) {
   test(`a producer exit after ${component} allocation reclaims the abandoned graph and preserves the retained daemon`,
     { skip: process.platform !== 'linux' }, async t => {

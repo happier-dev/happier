@@ -56,9 +56,13 @@ export function parseSourceReloadRefusalLine(line, env = process.env) {
   catch { return null; }
 }
 
+export function isSourceBundleDiskRefusal(error) {
+  return error?.phase === 'source-bundle-disk';
+}
+
 export function emitSourceReloadRefusal(error, env = process.env) {
   const refusal = readSourceReloadRefusal(error, env);
-  if (refusal.entryGraph || refusal.sourceStack || refusal.failedMigration
+  if (isSourceBundleDiskRefusal(refusal) || refusal.entryGraph || refusal.sourceStack || refusal.failedMigration
     || (refusal.code === 'EDEVTARGETSYNCFLUSH' && refusal.retryable === false)) {
     process.stderr.write(refusalPrefix + JSON.stringify(refusal) + '\n');
   }
@@ -67,7 +71,7 @@ export function emitSourceReloadRefusal(error, env = process.env) {
 /** Failure-only reuse of check:entry-loads; an existing compiler location wins. */
 export async function diagnoseSourceReloadFailure(error, { component, repoDir, signal, diagnostic, env = process.env } = {}) {
   if (!error || typeof error !== 'object' || signal?.aborted || error.name === 'AbortError' || error.signal) return error;
-  if (error.sourceStack || error.missingMigrations || error.failedMigration
+  if (isSourceBundleDiskRefusal(error) || error.sourceStack || error.missingMigrations || error.failedMigration
     || String(error.code ?? '').startsWith('ERUNTIMESERVERMIGRATION')) return error;
   if (error.entryGraph) return error;
   const graph = ENTRY_GRAPHS.find(graph => graph.id === componentGraphs[component]);

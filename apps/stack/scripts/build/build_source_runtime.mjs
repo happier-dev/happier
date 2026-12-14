@@ -11,6 +11,8 @@ import { tmpdir } from 'node:os';
 import { runSourceBuildCommand, sourceBuildNodeArgs } from '../utils/proc/runSourceBuildCommand.mjs';
 import { runWorkspaceBuildAdmission } from '../utils/proc/workspace_build_admission.mjs';
 import { releaseSourceBuildAdmission } from '../utils/proc/admission_client.mjs';
+import { inspectWorkerDiskBudget } from '../utils/dev_targets/worker_disk_budget.mjs';
+import { loadDevTargetExecutionConfig, resolveDevTargetExecutionPolicy } from '../utils/dev_targets/config.mjs';
 import { SOURCE_RELOAD_ADMISSION_CLASS } from '../utils/dev_targets/command_resources.mjs';
 import { isRepoStackIdentityName } from '../utils/stack/repo_stack_identity.mjs';
 import { assertSharedDatabaseMigrationsApplied, SharedDatabaseMigrationError } from '../utils/server/shared_database_migration_gate.mjs';
@@ -33,7 +35,7 @@ import { HISTORICAL_TEMP_RETENTION_MS, isHistoricalTreeReferenced, observeHistor
 import { assertWebArtifactPayload } from '../runtime/shared/web_payload.mjs';
 import { readPublishedSourceRuntimeRecord, readSelectedSourceRuntimeRecord, readSourceRuntimeBundleRecord, sourceBundleCandidatePath, sourceRuntimeCandidateKey } from '../runtime/shared/source_bundle_record.mjs';
 import { resolveDependencyInstallRoot, resolveDependencyRefreshMarkerPath, resolveDependencyRefreshLockPath, withDependencyConsumption } from '../utils/proc/dependency_refresh.mjs';
-import { diagnoseSourceReloadFailure, emitSourceReloadRefusal, parseSourceReloadRefusalLine, recordSourceReloadRefusal } from '../runtime/shared/source_reload_refusal.mjs';
+import { diagnoseSourceReloadFailure, emitSourceReloadRefusal, isSourceBundleDiskRefusal, parseSourceReloadRefusalLine, recordSourceReloadRefusal } from '../runtime/shared/source_reload_refusal.mjs';
 import { shareSourceImmutablePayload } from './source_immutable_payload.mjs';
 import { emitSourceAuthorPackages, isFirstPartyBuiltInput } from './source_author_packages.mjs';
 import { readSourceRuntimeDependencyIdentity } from './source_author_inputs.mjs';
@@ -446,6 +448,34 @@ export function resolveSourceRuntimeProducerContext({ repoDir, stackBaseDir, env
   return { ...authority, env: producerEnv };
 }
 
+export async function assertSourceBundleWriteBudget(path, env, stackName = env.HAPPIER_STACK_STACK) {
+  // The controller incident ruling sets a 45 GB reserve for local repository
+  // producers. Placed producers use the host floor carried by admission.
+  const phase = 'source-bundle-disk';
+  const nextAction = 'Restore free disk space on the producer and retry';
+  let budget;
+  try {
+    let controllerFloor = 0;
+    if (env.HAPPIER_DEV_TARGET_EXECUTION !== '1' && isRepoStackIdentityName(stackName)) {
+      const { config } = await loadDevTargetExecutionConfig({ stackName, env });
+      if (resolveDevTargetExecutionPolicy(config).commands.mode !== 'local') controllerFloor = 45_000_000_000;
+    }
+    const configuredFloor = Number(env.HAPPIER_ADMISSION_HOST_DISK_FLOOR_BYTES ?? 0);
+    budget = await inspectWorkerDiskBudget({ commandClass: 'source-bundle', cacheBaseDir: path,
+      minimumFreeBytes: Math.max(controllerFloor, configuredFloor) });
+  } catch (cause) {
+    throw Object.assign(new Error('[source-bundle] disk observation failed', { cause }), {
+      code: 'HSTACK_DISK_UNAVAILABLE', phase, reason: cause.message, nextAction,
+    });
+  }
+  if (budget.admitted) return;
+  const freeBytes = budget.filesystems[0].availableBytes;
+  const reason = `${budget.reason}, freeBytes=${freeBytes}`;
+  throw Object.assign(new Error(`[source-bundle] ${reason}`), {
+    code: budget.code ?? 'HSTACK_DISK_UNAVAILABLE', phase, reason, nextAction,
+  });
+}
+
 async function readOptionalJson(path) {
   try { return JSON.parse(await readFile(path, 'utf8')); }
   catch (error) { if (error.code === 'ENOENT') return null; throw error; }
@@ -546,7 +576,10 @@ export async function readSourceRuntimeProcessCommands() {
           const uids = /^Uid:[ \t]+(\d+)[ \t]+(\d+)[ \t]+(\d+)[ \t]+(\d+)/m.exec(status);
           if (uids && !uids.slice(1).some(uid => Number(uid) === process.getuid())) continue;
           liveCommands += '\n' + await readFile(`/proc/${pid}/cmdline`, 'utf8');
-        } catch (error) { if (error.code !== 'ENOENT') throw error; }
+        } catch (error) {
+          // A process can exit between readdir and the procfs reads.
+          if (error.code !== 'ENOENT' && error.code !== 'ESRCH') throw error;
+        }
       }
     } else liveCommands = await runCapture('ps', ['-ax', '-o', 'command=']);
   } catch (error) {
@@ -554,6 +587,15 @@ export async function readSourceRuntimeProcessCommands() {
     return null;
   }
   return liveCommands;
+}
+
+export function observeSourceRuntimePaths() {
+  try {
+    return observeHistoricalTempProcessReferences('/proc', process.getuid(), { pathnamesOnly: true });
+  } catch (error) {
+    console.error(`[source-bundle] retaining shared runtimes and revision trees: ${error.message}`);
+    return null;
+  }
 }
 
 function canonicalSourceReferences(references) {
@@ -805,6 +847,7 @@ async function retainSourceBundles({ stacksRoot, repoDir, bundleRoot, newest, dr
     .filter(candidate => !isPinned(candidate.directory));
   // A live reader need not name its open bundle in argv. Linux observes it
   // through procfs, macOS through lsof; elsewhere every runtime stays retained.
+  let activeRuntimeReferences;
   if (!['linux', 'darwin'].includes(process.platform)) nominations = [];
   else if (nominations.length) {
     // Shared runtime payloads have independent names for deduplicated files.
@@ -813,14 +856,9 @@ async function retainSourceBundles({ stacksRoot, repoDir, bundleRoot, newest, dr
     const isSharedRuntime = candidate => dirname(candidate.directory) === bundleRoot
       && /^(?:\.retired-)?runtime-/.test(basename(candidate.directory));
     const sharedRuntimes = nominations.filter(isSharedRuntime);
-    let activeRuntimeReferences = { paths: [] };
     if (sharedRuntimes.length) {
-      try {
-        activeRuntimeReferences = observeHistoricalTempProcessReferences('/proc', process.getuid(), { pathnamesOnly: true });
-      } catch (error) {
-        console.error(`[source-bundle] retaining shared runtimes: ${error.message}`);
-        return { observationUnavailable: true, stacks: [] };
-      }
+      activeRuntimeReferences = observeSourceRuntimePaths();
+      if (!activeRuntimeReferences) return { observationUnavailable: true, stacks: [] };
     }
     const qualified = new Set();
     for (const candidate of sharedRuntimes) {
@@ -865,7 +903,7 @@ async function retainSourceBundles({ stacksRoot, repoDir, bundleRoot, newest, dr
   const sharedRoots = await retireSourceCandidates({ stacksRoot, bundleRoot, candidates: nominations, dryRun, signal });
   const revisions = { bases: [], bytes: 0 };
   await sweepSourceRevisionBases({ treesRoot: join(stacksRoot, 'source-revision-trees'), repoDir, dryRun, signal,
-    references: canonicalReferences, liveCommands, retiredBundles: sharedRoots, result: revisions, retainedNamedCuts: namedCuts,
+    references: canonicalReferences, liveCommands, processReferences: activeRuntimeReferences, retiredBundles: sharedRoots, result: revisions, retainedNamedCuts: namedCuts,
     stackCloneIsStopped: reclaimStoppedRevisionClones ? sourceRevisionCloneIsStopped : undefined });
   const siblings = reclaimShared ? await retainSourceBundleSiblings({ bundleRoot, newest, dryRun, signal }) : undefined;
   return { observationUnavailable: false, stacks, sharedRoots, revisions, ...(siblings ? { siblings } : {}) };
@@ -948,7 +986,10 @@ export async function reclaimSourceBundles({ stacksRoot, repoDir, dryRun = true,
 export async function retainAfterSourcePublication({ stackBaseDir, repoDir, newest, signal }) {
   const bundleRoot = join(dirname(stackBaseDir), 'source-bundles');
   if (!existsSync(bundleRoot)) return;
-  try { await retainSourceBundles({ stacksRoot: dirname(stackBaseDir), repoDir, bundleRoot, newest, signal }); }
+  try {
+    const result = await retainSourceBundles({ stacksRoot: dirname(stackBaseDir), repoDir, bundleRoot, newest, signal });
+    if (result.sharedRoots?.length) console.error(`[source-bundle] reclaimed sharedRoots=${result.sharedRoots.length}`);
+  }
   catch (error) {
     console.error(`[source-bundle] published graph retained; reclamation failed (${error.code ?? error.message})`);
   }
@@ -1131,6 +1172,7 @@ export function normalizeSourceCapturedAfter(value) {
 }
 
 export function sourceRuntimeProducerUnavailable(cause, context) {
+  if (isSourceBundleDiskRefusal(cause)) return Object.assign(cause, { sourceStack: context.producerStackName });
   const nextAction = cause.nextAction ?? 'Repair repository producer inputs and retry the Stack reload';
   const producerCode = cause.producerFailed || cause.code === 'source_runtime_producer_failed'
     ? 'source_runtime_producer_failed' : 'source_runtime_producer_unavailable';
@@ -1274,6 +1316,9 @@ export async function prepareSourceRuntimeProducer({ repoDir, stackBaseDir, comp
     // Resolve before admission while the controller's archive transport is live.
     // Every worker pass consumes this root instead of re-deciding against the
     // checkout installation, which can change while the worker is queued.
+    if (!selectedDependencyRoot && revision?.descriptorPath) {
+      await assertSourceBundleWriteBudget(sourceRevisionTreesRoot(context.producerStackBaseDir), context.env);
+    }
     const dependencyRootDir = selectedDependencyRoot ?? (revision?.descriptorPath ? await resolveRevisionDependencyRoot({ pins: installPins, repoDir,
       descriptor: await readSourceRevisionDescriptor(revision.descriptorPath), treesRoot: sourceRevisionTreesRoot(context.producerStackBaseDir),
       requestBaseArchive, env: context.env, signal }) : null);
@@ -1413,11 +1458,13 @@ async function prepareSourceRuntimeProducerInProcess({ repoDir, stackBaseDir, co
     await mkdir(sourceRoot, { recursive: true });
     return await withSourceRuntimeStaging(sourceRoot, async allocate => {
       if (!revision) return await withBuildLocks(checkoutFingerprints, async () => {
+        if (components.length > 1) await assertSourceBundleWriteBudget(sourceRoot, env, basename(stackBaseDir));
         const sharedSourceInputs = components.length > 1
           ? await captureSourceRuntimeSharedInputs({ repoDir, outputDir: await allocate('shared-inputs-'), env, signal }) : undefined;
         return await buildComponents(checkoutFingerprints, sharedSourceInputs);
       });
       // The controller describes its revision only once a capture needs it.
+      await assertSourceBundleWriteBudget(sourceRoot, env, basename(stackBaseDir));
       const descriptorPath = revision.descriptorPath ?? await writeSourceRevisionDescriptor({ repoDir, identity: revision,
         outputDir: await allocate('revision-') });
       const sharedSourceInputs = await captureSourceRuntimeSharedInputs({ repoDir, env, signal, treesRoot: sourceRevisionTreesRoot(stackBaseDir), revisionArchivePath, dependencyRootDir,
@@ -1536,7 +1583,12 @@ async function buildSourceRuntimeBundleOnce({ repoDir, outputDir, component, ser
   outputDir = resolve(outputDir);
   const result = await withSourceRuntimeWorkerResult(resultPath => runSourceBuildCommand({ repoDir, scriptPath: fileURLToPath(import.meta.url),
     args: [JSON.stringify({ repoDir, outputDir, component, serverComponent, dbProvider, sharedSourceInputs, resultPath })],
-    env, signal, devStartup, captureStderr: true, captureStdout: false, stdoutStream: stderrStream, stderrStream, admissionClass:'source-bundle' }));
+    env, signal, devStartup, captureStderr: true, captureStdout: false, stdoutStream: stderrStream, stderrStream, admissionClass:'source-bundle' }))
+    .catch(error => {
+      const refusal = error.message.split('\n').map(line => parseSourceReloadRefusalLine(line, env)).find(isSourceBundleDiskRefusal);
+      if (refusal) Object.assign(error, refusal);
+      throw error;
+    });
   const failure = readTerminalBuildFailure(result);
   if (failure) throw failure;
   const {sourceInputDigests, inputIdentity, captureFingerprint, ...built} = result;
@@ -1566,6 +1618,7 @@ async function emitSharedSourceRuntimeBundle({ repoDir, stackBaseDir, component,
   const incumbent = component === 'daemon' ? await withSourceBundlePublicationCustody({ bundleRoot, component, signal,
     operation: 'selection-read' }, () => readSelectedSourceRuntimeBundle({ stackBaseDir, component, required: false })) : null;
   const retainedPluginUiInventoryPath = incumbent && join(incumbent.runtimeDir, 'plugin-ui-inventory.js');
+  await assertSourceBundleWriteBudget(bundleRoot, env, basename(stackBaseDir));
   await mkdir(bundleRoot, {recursive:true});
   // This allocation is not a claim about checkout bytes. The existing
   // emitted-code identity below describes what this finite build produced.
@@ -1836,7 +1889,10 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
       }
     } else result = await withSourceCaptureRetry({ ...options, env: process.env,
       beforeRetry: () => removeOwnedDirectorySync(resolve(options.outputDir)) },
-      () => buildSourceRuntimeBundleInProcess(options));
+      async () => {
+        await assertSourceBundleWriteBudget(resolve(options.outputDir), process.env);
+        return await buildSourceRuntimeBundleInProcess(options);
+      });
     if (options.resultPath) await writeFile(options.resultPath, JSON.stringify(result));
     else process.stdout.write(JSON.stringify(result)); // Already queued pre-cutover workers.
   } catch (error) {

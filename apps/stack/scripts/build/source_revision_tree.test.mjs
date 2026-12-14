@@ -295,7 +295,7 @@ async function publishFixtureInstall(repoDir) {
   await writeFile(join(repoDir, 'node_modules/.happier-stack-dependencies-ready'), JSON.stringify({ version: 7, identity: installIdentity }));
 }
 
-async function createRevisionFixture(t) {
+async function createRevisionFixture(t, { dirty = true } = {}) {
   const fixture = await createTempFixture(t, { prefix: 'hstack-source-revision-tree-', registerCleanup: false });
   t.after(async () => { await setSourceRevisionTreeWritable(fixture.root); await fixture.cleanup(); });
   const repoDir = fixture.path('repo');
@@ -349,9 +349,11 @@ async function createRevisionFixture(t) {
   await publishFixtureInstall(repoDir);
   // The shared checkout moves: another lane edits a committed file and adds an
   // untracked one; this lane edits the file it declares as its overlay.
-  await writeFile(join(repoDir, 'packages/shared/src/index.ts'), 'export const marker = "other-lane";');
-  await writeFile(join(repoDir, 'packages/shared/src/new.ts'), 'export const added = "other-lane";');
-  await writeFile(join(server, 'sources/main.light.ts'), 'export const marker = "my-overlay";');
+  if (dirty) {
+    await writeFile(join(repoDir, 'packages/shared/src/index.ts'), 'export const marker = "other-lane";');
+    await writeFile(join(repoDir, 'packages/shared/src/new.ts'), 'export const added = "other-lane";');
+    await writeFile(join(server, 'sources/main.light.ts'), 'export const marker = "my-overlay";');
+  }
   return { fixture, repoDir };
 }
 
@@ -651,13 +653,9 @@ test('an explicit earlier revision reuses a compatible already-built newer base'
   assert.equal(await readFile(join(tree.treeDir, path), 'utf8'), COMMITTED_SHARED);
 });
 
-// Disk: a base is ~2 GB. Keep one only while a Stack tree, or the host's newest
-// base, references it; release happens on Stack stop and on new-base creation.
-test('a base is deleted when its last Stack reference goes, and the newest base is kept', { skip: process.platform === 'win32' }, async t => {
-  const { fixture, repoDir } = await createRevisionFixture(t);
+test('a base is deleted after it leaves the two newest bases and loses its last Stack reference', { skip: process.platform === 'win32' }, async t => {
+  const { fixture, repoDir } = await createRevisionFixture(t, { dirty: false });
   const gitIn = (...args) => promisify(execFile)('git', ['-C', repoDir, ...args]);
-  await gitIn('checkout', '--quiet', '--', '.');
-  await gitIn('clean', '-fdq');
   const treesRoot = fixture.path('trees');
   const treeOf = stack => fixture.path(`stacks/${stack}/tree`);
   let described = 0;
@@ -679,14 +677,19 @@ test('a base is deleted when its last Stack reference goes, and the newest base 
   // Stack a moves to the new base; b still references the first.
   await reload('a');
   assert.deepEqual(await bases(), [first.baseDir, second.baseDir].map(dir => dir.split(/[\\/]/).pop()).sort());
-  // The last reference stops: the first base goes, the newest stays.
+  // The last reference stops, leaving the first base as the predecessor.
   await releaseStackSourceRevisionTree({ treesRoot, treeDir: treeOf('b') });
-  assert.deepEqual(await bases(), [second.baseDir.split(/[\\/]/).pop()]);
+  assert.equal((await bases()).length, 2);
+  await writeFile(join(repoDir, 'packages/shared/package.json'), JSON.stringify({ name: '@happier-dev/shared', type: 'module', version: '3.0.0' }));
+  await gitIn('commit', '--quiet', '-am', 'third base');
+  const third = await reload('d');
+  assert.equal(third.baseBuilt, true);
+  assert.deepEqual(await bases(), [second.baseDir, third.baseDir].map(dir => dir.split(/[\\/]/).pop()).sort());
   assert.equal(await lstat(treeOf('b')).catch(error => error.code), 'ENOENT');
-  // With no Stack left, the host's newest base is kept for the next reload.
   await releaseStackSourceRevisionTree({ treesRoot, treeDir: treeOf('a') });
   await releaseStackSourceRevisionTree({ treesRoot, treeDir: treeOf('c') });
-  assert.deepEqual(await bases(), [second.baseDir.split(/[\\/]/).pop()]);
+  await releaseStackSourceRevisionTree({ treesRoot, treeDir: treeOf('d') });
+  assert.deepEqual(await bases(), [second.baseDir, third.baseDir].map(dir => dir.split(/[\\/]/).pop()).sort());
 });
 
 // nl3 2026-11-17 (P03-NL3-DISK): 25 bases (63 GiB) had no marker. Their builds failed

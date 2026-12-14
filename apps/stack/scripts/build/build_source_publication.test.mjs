@@ -27,6 +27,62 @@ async function completedBundle(stacksRoot, name, completedMs = Date.now(), sourc
   return { directory, entrypoint };
 }
 
+test('three publications prune the oldest unpinned runtime even when a process exits during observation',
+  { skip: process.platform !== 'linux' }, async t => {
+    const fixture = await createTempFixture(t, { prefix: 'hstack-publish-retention-' });
+    const stacksRoot = fixture.path('stacks');
+    const stackBaseDir = join(stacksRoot, 'producer');
+    const consumer = join(stacksRoot, 'consumer');
+    const live = await completedBundle(stacksRoot, 'live', 1000);
+    await mkdir(join(consumer, 'source-runtime'), { recursive: true });
+    await writeRunningStackState(t, consumer);
+
+    const treesRoot = join(stacksRoot, 'source-revision-trees');
+    const revisions = ['a', 'b', 'c', 'd'].map(letter => letter.repeat(40));
+    await writeFile(join(consumer, 'source-runtime/selected-server.json'), JSON.stringify({
+      entrypoint: live.entrypoint, guestPayload: { root: join(treesRoot, `${revisions[0]}.guest-payload`) },
+    }));
+    const listSync = fs.readdirSync;
+    t.mock.method(fs, 'readdirSync', (path, ...args) => path === '/proc' ? [] : listSync(path, ...args));
+
+    const read = fs.promises.readFile;
+    const list = fs.promises.readdir;
+    const pid = '31415';
+    t.mock.method(fs.promises, 'readdir', (path, ...args) =>
+      path === '/proc' ? Promise.resolve([pid]) : list(path, ...args));
+    t.mock.method(fs.promises, 'readFile', (path, ...args) => {
+      if (path === `/proc/${pid}/status`) return Promise.resolve(`Uid:\t${Array(4).fill(process.getuid()).join('\t')}\n`);
+      if (path === `/proc/${pid}/cmdline`) return Promise.reject(Object.assign(new Error('process exited'), { code: 'ESRCH' }));
+      return read(path, ...args);
+    });
+    syncBuiltinESMExports();
+    t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports(); });
+
+    const publishBase = async index => {
+      const base = join(treesRoot, revisions[index]);
+      await mkdir(`${base}.guest-payload`, { recursive: true });
+      await mkdir(base);
+      await writeFile(join(base, '.happier-revision-tree.json'), JSON.stringify({
+        builtAt: new Date(1000 * (index + 1)).toISOString(),
+      }));
+    };
+    await publishBase(0);
+    for (const [index, name] of ['obsolete', 'previous', 'current'].entries()) {
+      await publishBase(index + 1);
+      const bundle = await completedBundle(stacksRoot, name, 2000 + index * 1000);
+      await chmod(bundle.directory, 0o555);
+      await withSourceBundlePublication({ stackBaseDir, outputDir: bundle.directory }, async () => {});
+    }
+    const root = join(stacksRoot, 'source-bundles');
+    assert.deepEqual((await fs.promises.readdir(root)).filter(name => name.startsWith('runtime-')).sort(),
+      ['runtime-current', 'runtime-live', 'runtime-previous']);
+    for (const [index, revision] of revisions.entries()) {
+      const base = join(treesRoot, revision);
+      assert.equal(existsSync(base), index !== 1, `revision ${index}`);
+      assert.equal(existsSync(`${base}.guest-payload`), index !== 1, `guest payload ${index}`);
+    }
+  });
+
 test('shared runtime reclaim pins cwd, fd and maps without pinning a hardlink in a different bundle',
   { skip: process.platform !== 'linux' }, async t => {
     const fixture = await createTempFixture(t, { prefix: 'hstack-runtime-path-retention-' });
@@ -267,7 +323,8 @@ test('maintenance retains a named revision base and a stopped clone serving that
     const obsolete = 'c'.repeat(40);
     const newest = 'd'.repeat(40);
     const clone = join(stacksRoot, 'agent-qa-legacy', 'source-runtime', 'tree-server-deadbeef');
-    for (const [index, revision] of [named, cloneBase, obsolete, newest].entries()) {
+    const previous = 'e'.repeat(40);
+    for (const [index, revision] of [named, cloneBase, obsolete, previous, newest].entries()) {
       const base = join(treesRoot, revision);
       await mkdir(base, { recursive: true });
       await writeFile(join(base, '.happier-revision-tree.json'), JSON.stringify({
@@ -516,9 +573,11 @@ test('maintenance retires stopped source-runtime clones with their base and reta
       }
       candidates.push({ base, tree });
     }
-    const newest = join(treesRoot, 'f'.repeat(40));
-    await mkdir(newest);
-    await writeFile(join(newest, '.happier-revision-tree.json'), JSON.stringify({ builtAt: '2026-01-02' }));
+    for (const [sha, builtAt] of [['e', '2026-01-02'], ['f', '2026-01-03']]) {
+      const base = join(treesRoot, sha.repeat(40));
+      await mkdir(base);
+      await writeFile(join(base, '.happier-revision-tree.json'), JSON.stringify({ builtAt }));
+    }
     const { reclaimSourceBundles } = await import('./build_source_runtime.mjs');
     await withJsonOwnerFileLock(async () => {
       const busy = await reclaimSourceBundles({ stacksRoot, dryRun: false });
@@ -533,7 +592,7 @@ test('maintenance retires stopped source-runtime clones with their base and reta
     assert.equal(existsSync(candidates[0].base), false);
     assert.equal(existsSync(candidates[0].tree), false);
     for (const { base, tree } of candidates.slice(1)) assert.ok(existsSync(base) && existsSync(tree));
-    assert.ok(existsSync(newest));
+    for (const sha of ['e', 'f']) assert.ok(existsSync(join(treesRoot, sha.repeat(40))));
   });
 
 test('a stale state with remote services and a recycled PID releases its selection; a live Stack keeps selection and rollback',
