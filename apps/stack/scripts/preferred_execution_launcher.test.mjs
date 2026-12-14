@@ -2401,8 +2401,8 @@ test('AUTO sends small suites to a free peer when the broker head reserves the o
 // ceiling (its HSTACK_MEMORY_CAPACITY bound), projected start (ms) and the floor
 // the broker would reserve for this command's identity.
 const placementSample = ({ platform = 'linux', cores = 8, load = 0.1, runQueue = 0, availableKiB = 0, totalKiB = 33554432, unreservedKiB = 0,
-  achievableKiB = 'unknown', queuedKiB = 0, ceilingKiB = 'unknown', expectedStartMs = 'unknown', identityFloorKiB = 'unknown' }) =>
-  `${cores} ${load} ${availableKiB / totalKiB} 22000000 20 ${runQueue} ${availableKiB} ${totalKiB} 0 0 0 0 0 0 0 ${platform} ${unreservedKiB} 0 ${achievableKiB} ${queuedKiB} ${cores} 0 ${cores} 0 ${ceilingKiB} ${expectedStartMs} ${identityFloorKiB}`;
+  achievableKiB = 'unknown', queuedKiB = 0, ceilingKiB = 'unknown', expectedStartMs = 'unknown', identityFloorKiB = 'unknown', unreservedCpu = cores }) =>
+  `${cores} ${load} ${availableKiB / totalKiB} 22000000 20 ${runQueue} ${availableKiB} ${totalKiB} 0 0 0 0 0 0 0 ${platform} ${unreservedKiB} 0 ${achievableKiB} ${queuedKiB} ${cores} 0 ${unreservedCpu} 0 ${ceilingKiB} ${expectedStartMs} ${identityFloorKiB}`;
 
 async function placementFleet(t, samples, { diskFloors = {}, belowDiskFloor = true, includeLocal = false } = {}) {
   const fixture = await memoryRoutingFixture(t);
@@ -2509,27 +2509,27 @@ test('lightweight AUTO announces configured local selection after excluding ever
   await assert.rejects(access(fixture.invocation.env.DISPATCHES), { code: 'ENOENT' });
 });
 
-test('AUTO prefers an unsaturated worker and queues on a CPU-saturated one instead of refusing', { skip: process.platform !== 'linux' }, async t => {
+test('AUTO ranks broker-admitted work by each broker\'s CPU, never by the instant run queue', { skip: process.platform !== 'linux' }, async t => {
+  // nl3 2026-12-14: 69-236 runnable threads within 10 s while 46% of 128 cores idled.
   const room = { availableKiB: gibKiB(16), unreservedKiB: gibKiB(16), achievableKiB: gibKiB(16),
     ceilingKiB: gibKiB(24), expectedStartMs: 0 };
-  const saturated = placementSample({ ...room, load: 0.1, runQueue: 12 });
-  const fixture = await placementFleet(t, {
-    linux1: saturated,
-    nl1: placementSample({ ...room, load: 70, cores: 48, runQueue: 5 }),
-  });
   const payload = ['--', 'node', '--test', 'focused.test.mjs'];
-  const result = spawnSync('/bin/sh', [launcher, ...payload], fixture.invocation);
-  assert.equal(result.status, 0, result.stderr);
-  assert.equal(result.stdout, 'remote:nl1\n');
-  assert.match(result.stderr, /HSTACK_PLACEMENT_WAIT target=linux1 reason=cpu-saturation/);
+  const select = async samples => spawnSync('/bin/sh', [launcher, ...payload], (await placementFleet(t, samples)).invocation);
+  const busyQueue = placementSample({ ...room, load: 0.1, runQueue: 12 });
+  const peer = placementSample({ ...room, load: 70, cores: 48, runQueue: 5 });
 
-  // The worker's broker owns CPU admission: an instant run queue above its
-  // cores keeps the job queued there (nl3 2026-12-14 refused exact runs).
-  const alone = await placementFleet(t, { linux1: saturated });
-  const queued = spawnSync('/bin/sh', [launcher, ...payload], alone.invocation);
-  assert.equal(queued.status, 0, queued.stderr);
-  assert.equal(queued.stdout, 'remote:linux1\n');
-  assert.doesNotMatch(queued.stderr, /HSTACK_PLACEMENT_EXCLUDED target=linux1/);
+  const queue = await select({ linux1: busyQueue, nl1: peer });
+  assert.equal(queue.status, 0, queue.stderr);
+  assert.equal(queue.stdout, 'remote:linux1\n', 'a long run queue with broker CPU room is no reason to move');
+  assert.doesNotMatch(queue.stderr, /cpu-saturation/);
+
+  const full = await select({ linux1: placementSample({ ...room, load: 0.1, runQueue: 12, unreservedCpu: 0 }), nl1: peer });
+  assert.equal(full.status, 0, full.stderr);
+  assert.equal(full.stdout, 'remote:nl1\n', 'a broker without CPU room ranks after one that has it');
+
+  const alone = await select({ linux1: placementSample({ ...room, load: 0.1, runQueue: 12, unreservedCpu: 0 }) });
+  assert.equal(alone.status, 0, alone.stderr);
+  assert.equal(alone.stdout, 'remote:linux1\n', 'the job waits in the only broker instead of being refused');
 });
 
 test('Mac CPU saturation refuses pinned and automatic dispatch above 1.5 times its cores', async t => {

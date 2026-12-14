@@ -2211,11 +2211,14 @@ EOF
   candidate_cpu_saturation=
   if { [ "$candidate_available" = 1 ] || [ "$candidate_available" = busy ]; } \
     && [ "$candidate_name" != local ]; then
-    candidate_cpu_saturation=$(awk -v mode="$command_mode" -v pin="$explicit_target_number" -v class="$command_class" '
+    # A broker-admitted command takes CPU from its worker's broker (the probe's
+    # unreserved CPU and projected start below); only commands without
+    # admission read the run queue.
+    candidate_cpu_saturation=$(awk -v mode="$command_mode" -v pin="$explicit_target_number" -v class="$command_class" -v admitted="$heavyweight_admission_required" '
       FILENAME == ARGV[1] && FNR == 2 && $16 == "darwin" && $1 > 0 && $2 + 0 > 1.5 * $1 {
         printf "darwin load=%s limit=%g\n", $2, 1.5 * $1; exit
       }
-      FILENAME == ARGV[2] && mode == "auto" && pin == "" && class != "host-observation" && $16 == "linux" && $1 > 0 && $6 > $1 {
+      FILENAME == ARGV[2] && admitted != 1 && mode == "auto" && pin == "" && class != "host-observation" && $16 == "linux" && $1 > 0 && $6 > $1 {
         print "linux"; exit
       }
     ' "$result_path" "$cache_dir/$candidate_name.telemetry" 2>/dev/null)
@@ -2229,17 +2232,8 @@ EOF
         "$candidate_name" "${candidate_cpu_saturation#darwin }" >&2
       ;;
     linux)
-      if [ "$heavyweight_admission_required" = 1 ]; then
-        # The worker's broker owns CPU admission. An instant run queue swings
-        # several-fold within seconds (nl3 2026-12-14: 69-236 runnable over
-        # 10 s with 46% of 128 cores idle), so the job ranks after workers
-        # that fit and waits in this broker instead of being refused.
-        candidate_available=busy
-        printf 'HSTACK_PLACEMENT_WAIT target=%s reason=cpu-saturation class=%s\n' "$candidate_name" "${heavyweight_placement_class:-$command_class}" >&2
-      else
-        candidate_available=0
-        candidate_cache=cpu-saturation
-      fi
+      candidate_available=0
+      candidate_cache=cpu-saturation
       ;;
   esac
   if [ "$candidate_available" != 1 ] && [ "$candidate_available" != busy ]; then
