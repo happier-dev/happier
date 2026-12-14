@@ -11,6 +11,7 @@ export async function isRequesterSessionLifecycleCurrent(sessionId: string,
     if (context?.signal?.aborted) return false;
     if (context?.requesterSessionBootstrap) return context.requesterSessionBootstrap.getBoundSessionId() === sessionId
         && await isAdmittedRequesterSessionBootstrapCurrent(context);
+    if (context?.admittedStopSessionId) return context.admittedStopSessionId === sessionId;
     return !context?.machineAdmission || context.machineAdmission.actorAccountId === context.machineAdmission.custodianAccountId;
 }
 

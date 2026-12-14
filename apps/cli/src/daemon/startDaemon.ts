@@ -317,6 +317,7 @@ import { createClientActionMachineRpcExecutor } from '@/plugins/runtime/invocati
 import { createMachinePluginDaemonDatabaseLimitsPolicy } from '@/plugins/runtime/context/daemonDatabaseLimitsPolicy';
 import { createDaemonPluginAvailabilityReporter } from '@/plugins/availability/daemonReporter';
 import { createDaemonPluginRegistryProjectionInvalidation } from './pluginRegistryProjectionInvalidation';
+import { readTrackedSessionRequester } from './sessionEncryption/requesterSessionAccountContextCustody';
 import { withTrackedSessionRpc, withTrackedSessionRpcContext } from './sessionEncryption/withTrackedSessionRpc';
 import { RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { createExternalSessionHostOperationOwner } from '@/session/external/hostOperationOwner';
@@ -4276,6 +4277,7 @@ export async function startDaemon(
         },
         releaseRequesterSessionRuntimeContext,
         dispatchSessionFollowOccurrence,
+        readSessionRequester: sessionId => readTrackedSessionRequester(trackedSessionsByKey.values(), sessionId),
         stopRequesterSessionForHandoff,
         daemonSessionMutationCustody,
         deviceLocalSecretStorage,

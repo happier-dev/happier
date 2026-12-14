@@ -52,6 +52,12 @@ export function findTrackedSessionByHappySessionId(
   return null;
 }
 
+/** Who started this running Session here. The process marker keeps it across a daemon restart and a withdrawn share. */
+export function readTrackedSessionRequester(trackedSessions: Iterable<TrackedSession>, sessionId: string): RetainedAttribution | undefined {
+  const tracked = findTrackedSessionByHappySessionId(trackedSessions, sessionId);
+  return tracked?.requesterWorkAttributionV1 ?? tracked?.spawnOptions?.requesterWorkAttributionV1;
+}
+
 export function createRequesterSessionAccountContextCustody(params: Readonly<{
   trackedSessions: ReadonlyTrackedSessionMap;
   resolveRequesterSessionRuntimeContext?: ResolveRequesterSessionRuntimeContext;

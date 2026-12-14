@@ -48,6 +48,7 @@ import { TargetedActionRpcRequestV1Schema } from '@happier-dev/protocol/actions/
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { areServerProfileIdentifiersEquivalent } from '@happier-dev/protocol/features/payload/capabilities/serverIdentityCapabilities';
+import type { RequesterWorkAttributionV1 } from '@happier-dev/protocol/machines/requesterWorkAttributionV1';
 import type { createSessionHandoffPrepareTargetJobStore } from '@/session/handoff/prepare/sessionHandoffPrepareTargetJobStore';
 import type { SessionHandoffPrepareTargetResultGetSuccessResponse } from '@happier-dev/protocol';
 import { createWorkflowRequesterCustody, retainWorkflowRequesterCredentials, retireWorkflowRequesterCredentials } from '@/daemon/workflows/requesterCustody';
@@ -74,6 +75,8 @@ type RequesterSessionRuntimeOwner = Readonly<{
     serverId: string;
     resolve: ResolveRequesterSessionRuntimeContext;
     release(context: RequesterSessionRuntimeContext): Promise<void>;
+    /** Who started this running Session, from its process record. */
+    readSessionRequester?(sessionId: string): RequesterWorkAttributionV1 | undefined;
     stopForHandoff?(sessionId: string, expectedSpawnNonce: string): Promise<'stopped' | 'already_inactive' | 'failed'>;
 }>;
 
@@ -327,6 +330,19 @@ export function registerSessionLifecycleRpcHandlers(params: Readonly<{
                     ? String(Reflect.get(replay, 'previousSessionId')).trim() : undefined)
                 ?? await readAdmittedHandoffTargetSessionId(method, lifecycleInput, context, params.readHandoffPrepareAuthorization);
             if (!sessionId) return sessionControlUnavailable('session.lifecycle.session');
+            // Whoever started a Session may stop it, also after the share ended. Its process record says who that is;
+            // their sign-in is gone by then. An Agent's signed Stop keeps the ordinary admission below.
+            if (method === RPC_METHODS.STOP_SESSION && !context.callerInputAuthorization) {
+                const owner = params.requesterSessionRuntime;
+                const requester = owner?.readSessionRequester?.(sessionId);
+                // A Stop sent without this Machine's key stands only on that record.
+                if (requester || context.withoutMachineKey) {
+                    return requester && requester.serverId === owner?.serverId && requester.accountId === admission.actorAccountId
+                        && requester.machineId === admission.machineId && requester.installationId === admission.installationId
+                        ? await handler(input, { ...context, admittedStopSessionId: sessionId })
+                        : sessionControlUnavailable('session.lifecycle.requester_runtime', 'requester_session_bootstrap_mismatch');
+                }
+            }
             return await withRequesterSessionRuntime(input, context, sessionId, params.requesterSessionRuntime, handler);
         }) },
         actionExecutor: params.actionExecutor,

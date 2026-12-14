@@ -30,7 +30,7 @@ import { createRequesterAccountSettingsPublication } from '../../../../../apps/c
 import { createRequesterApprovalProfilePublication } from '../../../../../apps/cli/src/settings/profiles/hydrateProfileCatalog';
 import { createInvocationSavedSecretOperationContextV1 } from '../../../../../apps/cli/src/settings/secrets/savedSecretOperationContext';
 import { createSnapshotActionSettingsProvider } from '../../../../../apps/cli/src/settings/actionsSettingsProvider';
-import { createPqEnrolledTestAccount, createTestTerminalAuth } from '../auth';
+import { createPqEnrolledTestAccount, createTestAccountRecoveryAuth, createTestAuth, createTestTerminalAuth } from '../auth';
 import { buildTestAccountCliAuthCredentials, seedCliAuthForTestAccount } from '../cliAuth';
 import { fetchJson } from '../http';
 import { runCliJson } from '../uiE2e/cliJson';
@@ -147,9 +147,25 @@ export async function startProjectDaemonFixture(params: Readonly<{
     const advertisedServerId = FeaturesResponseSchema.parse(features.data).capabilities.serverIdentity.serverIdentityId;
     if (!advertisedServerId) throw new Error('Fixture Home identity unavailable');
     const serverId = advertisedServerId;
-    async function createAccount(name: string) {
-      const { auth, terminal } = await createPqEnrolledTestAccount(server.baseUrl, serverId);
-      const decodedCredentials = decodeStoredCredentials(buildTestAccountCliAuthCredentials({ auth: terminal, mode: 'dataKey' }));
+    async function createPlainAccount() {
+      const auth = await createTestAccountRecoveryAuth(server.baseUrl, await createTestAuth(server.baseUrl));
+      // The Home decides the mode of a new Account; an existing one switches only through a client migration.
+      const current = await fetchJson<{ mode?: string }>(`${server.baseUrl}/v1/account/encryption`, {
+        headers: { Authorization: `Bearer ${auth.token}` },
+      });
+      if (current.data?.mode !== 'plain') {
+        throw new Error(`A plain Project Account needs a Home whose new Accounts are plain (got ${current.status} ${current.data?.mode ?? ''})`);
+      }
+      return { auth, terminal: await createTestTerminalAuth(server.baseUrl, auth) };
+    }
+    async function createAccount(name: string, options: Readonly<{
+      /** A plain Account holds no Account encryption material on any of its devices. */
+      encryptionMode?: 'plain';
+    }> = {}) {
+      const plain = options.encryptionMode === 'plain';
+      const cliAuthMode = plain ? 'tokenOnly' as const : 'dataKey' as const;
+      const { auth, terminal } = plain ? await createPlainAccount() : await createPqEnrolledTestAccount(server.baseUrl, serverId);
+      const decodedCredentials = decodeStoredCredentials(buildTestAccountCliAuthCredentials({ auth: terminal, mode: cliAuthMode }));
       if (!decodedCredentials) throw new Error('Project Account terminal credentials unavailable');
       const credentials = decodedCredentials;
       let live = true;
@@ -260,10 +276,12 @@ export async function startProjectDaemonFixture(params: Readonly<{
             },
           };
         };
+        const personSignIn = { ...personActionConnection, accountSecret: auth.accountSigningSeed,
+          ...(plain ? { accountEncryptionMode: 'plain' as const } : {}) };
         const cliActionsByToken = new Map<string, Promise<Awaited<ReturnType<typeof createCliActions>>>>();
         const account = { name, auth, terminal, credentials,
           ...await createCliActions(credentials),
-          uiCredentials: buildTestAccountCliAuthCredentials({ auth, mode: 'dataKey' }),
+          uiCredentials: buildTestAccountCliAuthCredentials({ auth, mode: cliAuthMode }), cliAuthMode,
           /** Use the real terminal sign-in of this Account's selected paired profile. */
           async actionsFromEnrolledCli(machine: Readonly<{ homeDir: string; cliServerId: string;
             target: Readonly<{ serverId: string; machineId: string }> }>) {
@@ -302,11 +320,11 @@ export async function startProjectDaemonFixture(params: Readonly<{
           },
           readSessionMetadata(sessionId: string) {
             return fetchSessionMetadataV2({ baseUrl: server.baseUrl, token: auth.token, sessionId,
-              machineKeys: [auth.accountMachineKey] });
+              ...(plain ? { accountEncryptionMode: 'plain' as const } : { machineKeys: [auth.accountMachineKey] }) });
           },
           async executeViaVoiceSpawn(input: unknown) {
             const { connectUiPersonActionClient } = await import('@happier-tests/ui-action-client');
-            const ui = await connectUiPersonActionClient({ ...personActionConnection, accountSecret: auth.accountSigningSeed });
+            const ui = await connectUiPersonActionClient(personSignIn);
             try { return await ui.executeVoiceSpawn(input, randomUUID()); }
             finally { await ui.close(); }
           },
@@ -314,7 +332,7 @@ export async function startProjectDaemonFixture(params: Readonly<{
             options: Readonly<{ presentation?: Readonly<{ action: PluginContributionIdentityV1; machineId: string }>;
               surface?: 'coreAction'; confirmation?: 'presented' }> = {}): Promise<T> {
             const { connectUiPersonActionClient, connectUiSignedInActionClient } = await (personActions ?? loadPersonActions());
-            const signIn = { ...personActionConnection, accountSecret: auth.accountSigningSeed };
+            const signIn = personSignIn;
             const { presentation } = options;
             const personUi = (options.surface ?? params.personActionSurface) === 'coreAction' && !presentation
               ? undefined
@@ -449,9 +467,10 @@ export async function startProjectDaemonFixture(params: Readonly<{
         const enrollment = await (async () => {
           if (options.pairedHome) return readEnrolledProjectDaemonHome({ homeDir, serverId, accountToken: account.auth.token });
           if (params.daemonAuthentication === 'existing-terminal') {
-            const terminal = await createTestTerminalAuth(actionServerApiUrl, account.auth, 'ml-dsa-65');
+            const terminal = await createTestTerminalAuth(actionServerApiUrl, account.auth,
+              account.cliAuthMode === 'tokenOnly' ? 'ed25519' : 'ml-dsa-65');
             return seedCliAuthForTestAccount({ cliHome: homeDir, serverUrl: actionServerApiUrl,
-              auth: terminal, mode: 'dataKey', expectedHomeServerIdentityId: serverId });
+              auth: terminal, mode: account.cliAuthMode, expectedHomeServerIdentityId: serverId });
           }
           return enrollProjectDaemonHome({ homeDir, testDir: directory,
             serverUrl: actionServerApiUrl, serverId, sourceOptions, account, cliLaunchSpec: options.cliLaunchSpec, env: enrollmentEnv,

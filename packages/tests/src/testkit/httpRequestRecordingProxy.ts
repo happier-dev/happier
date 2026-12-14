@@ -44,6 +44,8 @@ export type HttpRequestRecordingProxy = Readonly<{
   clear: () => void;
   count: (predicate?: (request: RecordedHttpProxyRequest) => boolean) => number;
   maxConcurrent: (predicate?: (request: RecordedHttpProxyRequest) => boolean) => number;
+  /** Cut every open connection, as a network drop does; callers may connect again at once. */
+  dropConnections: () => void;
   stop: () => Promise<void>;
 }>;
 
@@ -529,6 +531,7 @@ export async function startHttpRequestRecordingProxy(params: Readonly<{
       }
       return max;
     },
+    dropConnections: () => { for (const socket of sockets) socket.destroy(); },
     stop: async () => {
       const closed = once(server, 'close').catch(() => {});
       server.close();

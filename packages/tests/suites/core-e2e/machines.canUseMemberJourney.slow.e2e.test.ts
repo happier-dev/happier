@@ -1,4 +1,7 @@
 import { randomUUID } from 'node:crypto';
+import { recordRequesterMachineNotice, requesterMachineNoticeKey } from '@happier-dev/protocol/machines/managed/requesterMachineNotice';
+import { writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
 import { afterEach, expect, it } from 'vitest';
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { SKILL_ACTION_OUTPUT_SCHEMAS_V1 } from '@happier-dev/protocol/prompts/library/skills/skillActionSchemasV1';
@@ -16,6 +19,10 @@ import { startTeamSetupFFixture, type TeamSetupFFixture } from '../../src/testki
 import { startDatabaseWorkbenchPostgres } from '../../src/testkit/process/databaseWorkbenchPostgres';
 import { listPendingQueueV2 } from '../../src/testkit/pendingQueueV2';
 import { createRunDirs } from '../../src/testkit/runDir';
+import { createCliAccountKvJsonTransport } from '../../../../apps/cli/src/api/client/accountKvJsonTransport';
+import { readDecryptedSessionMetadataV2 } from '../../src/testkit/sessionHandoffMetadata';
+import { fetchSessionV2 } from '../../src/testkit/sessions';
+import { waitFor } from '../../src/testkit/timing';
 
 let fixture: TeamSetupFFixture | undefined;
 let database: Awaited<ReturnType<typeof startDatabaseWorkbenchPostgres>> | undefined;
@@ -132,6 +139,134 @@ it('MACH.J5 keeps a Can-use member Session acting as its member and refuses the 
     && isSignedPrompt(event.userText ?? event.userTextPreview ?? ''));
   expect(nativeSends).toHaveLength(1);
   console.info(JSON.stringify({ journey: 'MACH.J5', runtimeMs: Math.round(performance.now() - startedAt), testDir }));
+}, 0);
+
+it('lets a person stop their own waiting Session after their access to its Machine ended, and gives nothing else back', async () => {
+  const testDir = createRunDirs({ runLabel: 'core' }).testDir(`machine-stop-after-access-${randomUUID()}`);
+  const vendor = await createIsolatedFakeClaudeControlShim({ testDir, captureEnvironmentKeys: [], logFullStdin: true,
+    scenario: 'permission-prompt-write' });
+  const suppliedDatabaseUrl = process.env.HAPPIER_TEST_POSTGRES_DATABASE_URL;
+  database = suppliedDatabaseUrl ? undefined : await startDatabaseWorkbenchPostgres({ preloadStatistics: false });
+  // The daemon and the Agent reach their Home through this address, so the test can cut their connections.
+  const bed = await startTeamSetupFFixture({ testDir, dbProvider: 'postgres', observeActionRequests: true,
+    daemonAuthentication: 'existing-terminal', advertiseRequestObservationEndpoint: true,
+    serverEnv: { DATABASE_URL: suppliedDatabaseUrl ?? database!.homeDatabaseUrl,
+      HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional', HAPPIER_FEATURE_ENCRYPTION__DEFAULT_ACCOUNT_MODE: 'plain' } });
+  fixture = bed;
+  const owner = await bed.createAccount('owner', { encryptionMode: 'plain' });
+  // An end-to-end encrypted member can't run a Session on another person's Machine yet, so the member is unencrypted.
+  const members = [await bed.createAccount('member', { encryptionMode: 'plain' })];
+  await bed.claimHomeOwner(owner);
+  const teamResult = await owner.executeAsPerson('teams.create', { v: 1, name: 'Stop after access',
+    initialOwnerAccountId: readAccountIdFromToken(owner.credentials.token), requestKey: randomUUID() });
+  if (!teamResult.ok) throw new Error(`Team creation refused: ${JSON.stringify(teamResult)}`);
+  const team = TeamSummaryV1Schema.parse(teamResult.result);
+  workspace = await createTempDirHandle({ prefix: 'machine-stop-after-access-' });
+  await writeFile(join(workspace.path, 'note.txt'), 'kept on this Machine');
+  const machine = await bed.enrollDaemon(owner, { workspaceDir: workspace.path, preserveRuntimeOnRestart: true,
+    env: { HAPPIER_CLAUDE_PATH: vendor.executablePath } });
+  const invocations = async () => (await readFakeClaudeLogEvents(vendor.logPath)).filter(event => event.type === 'invocation');
+  // Each step names itself in the log, and one that hangs fails with its name instead of holding the run open.
+  const step = (name: string) => console.info(`[stop-journey] ${name} at ${Math.round(performance.now())} ms`);
+  const settles = async <T>(name: string, work: Promise<T>): Promise<T> => await Promise.race([work, new Promise<never>((_, reject) => {
+    setTimeout(() => reject(new Error(`${name} did not settle within 120 s`)), 120_000).unref();
+  })]);
+
+  const people: { member: typeof owner; principal: Readonly<{ kind: 'account'; accountId: string | null }>; sessionId: string;
+    isRunning: () => boolean; otherWork: Record<string, () => ReturnType<typeof owner.execute>> }[] = [];
+  for (const member of members) {
+    const principal = { kind: 'account' as const, accountId: readAccountIdFromToken(member.credentials.token) };
+    expect(await owner.executeAsPerson('teams.members.add', { v: 1, teamId: team.id, accountId: principal.accountId,
+      role: 'member', historyAccess: 'all_existing' }), member.name).toMatchObject({ ok: true });
+    expect(await owner.executeAsPerson('machines.access.grant.set', { ...machine.target, principal, level: 'view', accessClass: 'full' }),
+      member.name).toMatchObject({ ok: true, result: { kind: 'saved' } });
+    expect(await member.execute('machines.access.grants.list', machine.target), member.name).toMatchObject({ ok: true,
+      result: { access: { accessState: 'ready', resourceMode: 'plain' } } });
+
+    // The app asks before a person's first Full use of a teammate's Machine. The member answers Continue, which
+    // records the Account's told-once row; an answer on any device counts (requesterMachineNotice.ts), so the
+    // app's Start below proceeds without a dialog nobody in this test can press.
+    step('member answers the first-use ask');
+    const notice = createCliAccountKvJsonTransport({ credentials: member.credentials, serverBaseUrl: bed.server.baseUrl,
+      key: requesterMachineNoticeKey(machine.target.machineId),
+      resolveAuthorizationHeaders: () => ({ Authorization: `Bearer ${member.credentials.token}` }) });
+    expect(await recordRequesterMachineNotice(notice.compareAndSet), member.name).toBe(true);
+    step('member Start');
+    const updatedAtMs = Date.now();
+    // The member uses the app, as a person: a credential without a Machine of its own has no drive reach.
+    const spawned = await settles(`the member's Start`, member.executeAsPerson('session.spawn_new', {
+      executionTarget: machine.target, directory: { kind: 'path', path: machine.workspaceDir },
+      agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } },
+      permissionMode: 'default', approvalProfileId: null,
+      configuration: { mode: { value: null, updatedAtMs }, model: { value: null, updatedAtMs, selectionSource: 'explicit' },
+        permissionIntent: { value: 'default', updatedAtMs }, options: {} },
+      connectedServices: { v: 2, bindingsByServiceId: {} }, terminal: { mode: 'plain' },
+    }));
+    if (!spawned.ok) throw new Error(`Start refused for the ${member.name}: ${JSON.stringify(spawned)}`);
+    const started = SessionSpawnNewActionResultV1Schema.parse(spawned.result);
+    if (started.type !== 'success') throw new Error(`Start failed for the ${member.name}: ${JSON.stringify(started)}`);
+    const { sessionId } = started;
+    const otherWork = {
+      signIn: () => member.execute('machines.agents.signIn.status', { machineId: machine.target.machineId, agentId: 'claude' }),
+      files: () => member.executeAsPerson('workspace.files.search', { machineId: machine.target.machineId,
+        rootPath: machine.workspaceDir, query: 'note' }),
+      text: () => member.executeAsPerson('session.message.send', { sessionId, message: 'Write the file', reply: 'none' }),
+    };
+    // Control: while the Machine is shared, the member's other work there succeeds. The text starts the turn that will wait.
+    for (const [work, attempt] of Object.entries(otherWork)) {
+      step(`control: ${work}`);
+      expect(await settles(`${member.name}: ${work}`, attempt()), `${member.name}: ${work}`).toMatchObject({ ok: true });
+    }
+    step('waiting for the permission prompt');
+    await waitFor(async () => {
+      const { agentState } = await readDecryptedSessionMetadataV2({ baseUrl: bed.server.baseUrl, token: member.auth.token,
+        sessionId, includeAgentState: true, ...(member.cliAuthMode === 'tokenOnly'
+          ? { accountEncryptionMode: 'plain' as const } : { machineKeys: [member.auth.accountMachineKey] }) });
+      const requests = agentState && typeof agentState === 'object' && 'requests' in agentState ? agentState.requests : null;
+      return Object.keys(requests ?? {}).length > 0;
+    }, { context: `the Agent of the ${member.name} to wait for a permission`, timeoutMs: 120_000 });
+    const agent = (await invocations()).at(-1);
+    const isRunning = () => { try { process.kill(Number(agent?.pid), 0); return true; } catch { return false; } };
+    expect(isRunning(), member.name).toBe(true);
+    people.push({ member, principal, sessionId, isRunning, otherWork });
+  }
+
+  step('removing access');
+  for (const { member, principal } of people) {
+    expect(await owner.executeAsPerson('machines.access.grant.remove', { ...machine.target, principal }), member.name)
+      .toMatchObject({ ok: true, result: { kind: 'removed', effectiveAccess: 'none' } });
+  }
+  // Both Agents and the daemon lose their connection and come back; then the daemon is replaced.
+  const droppedAtMs = Date.now();
+  step('dropping connections');
+  bed.requestProxy!.dropConnections();
+  step('waiting for reconnects');
+  await waitFor(() => bed.requestProxy!.count(request => request.upgraded && request.startedAtMs >= droppedAtMs) >= 3,
+    { context: 'the daemon and the Agents to connect again', timeoutMs: 60_000 });
+  step('restarting the daemon');
+  await settles('the daemon restart', machine.restart());
+
+  for (const { member, sessionId, isRunning, otherWork } of people) {
+    // Nobody else may stop it, and nothing but Stop can end it: the turn still waits for an answer.
+    step('owner Stop');
+    expect(await settles(`the owner's Stop`, owner.executeAsPerson('session.stop', { sessionId })), member.name).toMatchObject({ ok: false });
+    expect(isRunning(), member.name).toBe(true);
+    step('member Stop');
+    const stopped = await settles(`the ${member.name}'s Stop`, member.executeAsPerson('session.stop', { sessionId }));
+    await waitFor(() => !isRunning(), { context: `the Agent of the ${member.name} to end after Stop: ${JSON.stringify(stopped)}`,
+      timeoutMs: 60_000 });
+    expect(stopped, member.name).toMatchObject({ ok: true });
+    step('waiting for the Session to end');
+    await waitFor(async () => !(await fetchSessionV2(bed.server.baseUrl, member.auth.token, sessionId)).active,
+      { context: `the stopped Session of the ${member.name}`, timeoutMs: 60_000 });
+    step('other work refused');
+    for (const [work, attempt] of Object.entries(otherWork)) {
+      expect(await settles(`${member.name}: ${work}`, attempt()), `${member.name}: ${work}`).toMatchObject({ ok: false });
+    }
+    expect(await settles(`the ${member.name}'s reopen`, member.executeAsPerson('session.open', { sessionId, intent: 'resume' })), member.name)
+      .toMatchObject({ ok: false });
+  }
+  expect(await invocations()).toHaveLength(people.length);
 }, 0);
 
 it('refuses signed Run starts by a Machine Use guest on other people’s Sessions', async () => {

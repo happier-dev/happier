@@ -63,7 +63,8 @@ export function resolveSessionStopFailureMessage(
     if (result.recovery === 'retry_when_runtime_available') {
         return t('sessionInfo.stopSessionControlUnavailable');
     }
-    return result.message && result.message !== 'unknown_error' ? result.message : fallbackMessage;
+    // A refusal that says only its code has no sentence of its own.
+    return result.message && result.message !== 'unknown_error' && result.message !== result.code ? result.message : fallbackMessage;
 }
 
 export function isSessionArchivePending(address: SessionAddress): boolean {

@@ -111,6 +111,10 @@ export type RpcHandlerContext = Readonly<{
     reportAdmissionDenial?: (predicate: RpcAdmissionPredicate) => void;
     /** Host-admitted private ordinary Session bootstrap, never a public Action field. */
     requesterSessionBootstrap?: AdmittedRequesterSessionBootstrap;
+    /** The Session this requester started and is stopping, matched by the daemon without their sign-in; never transported. */
+    admittedStopSessionId?: string;
+    /** This daemon's Machine is encrypted and the caller proved no key: the request says nothing the Home doesn't know. */
+    withoutMachineKey?: true;
     /** Daemon-observed executable facts, supplied only to the private requester effect pipe. */
     capabilitySessionFactories?: import('@/agent/catalog/runtimeEntry').AgentSessionFactoryObservations;
     /** Host-owned admission immediately before physical launch; never transported. */

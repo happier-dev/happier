@@ -175,6 +175,7 @@ export function createDaemonMachineBootstrapRuntime(
     readRequesterSessionCredentialBindings?: BootstrapRuntime['readRequesterSessionCredentialBindings'];
     releaseRequesterSessionRuntimeContext?: BootstrapRuntime['releaseRequesterSessionRuntimeContext'];
     dispatchSessionFollowOccurrence?: BootstrapRuntime['dispatchSessionFollowOccurrence'];
+    readSessionRequester?: (sessionId: string) => RequesterWorkAttributionV1 | undefined;
     stopRequesterSessionForHandoff?: (sessionId: string, expectedSpawnNonce: string) => Promise<'stopped' | 'already_inactive' | 'failed'>;
     daemonSessionMutationCustody?: DaemonSessionMutationCustody;
     deviceLocalSecretStorage?: DeviceLocalSecretStorage;
@@ -590,6 +591,7 @@ export function createDaemonMachineBootstrapRuntime(
             ...(params.requesterServerId && params.resolveRequesterSessionRuntimeContext && params.releaseRequesterSessionRuntimeContext ? {
               requesterSessionRuntime: { serverId: params.requesterServerId,
                 resolve: params.resolveRequesterSessionRuntimeContext, release: params.releaseRequesterSessionRuntimeContext,
+                ...(params.readSessionRequester ? { readSessionRequester: params.readSessionRequester } : {}),
                 ...(params.stopRequesterSessionForHandoff ? { stopForHandoff: params.stopRequesterSessionForHandoff } : {}) },
             } : {}),
             ...(params.managedActivity ? { managedActivity: params.managedActivity } : {}),

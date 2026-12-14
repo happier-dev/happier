@@ -319,6 +319,10 @@ async function machineRpcWithServerTransport<R, A>(
     observeScope: (scope: MachineReachabilityScope | null) => void,
     observedMachine?: MachinePublishedRowV1,
 ): Promise<R> {
+    if (params.contentFree && !(params.method === RPC_METHODS.STOP_SESSION && params.authorization?.kind === 'session.write'
+        && JSON.stringify(params.payload) === JSON.stringify({ sessionId: params.authorization.sessionId }))) {
+        throw new Error('Only Stop with its Session id travels without the Machine key');
+    }
     const configuredTimeoutMs = resolveMachineRpcTimeoutMs(params.timeoutMs);
     const privateBootstrap = isSessionRequesterBootstrapPayload(params.payload);
     const guarded = isGuardedMachineRpcMethod(params.method);
@@ -327,7 +331,7 @@ async function machineRpcWithServerTransport<R, A>(
             await resolveTransferPolicyAllowsMachineRpcDirect({ serverId: params.serverId ?? undefined, timeoutMs, signal: params.signal }))
         : true;
     const policyPreferScoped = guarded && !allowDirect;
-    const initialPreferScoped = params.preferScoped === true || params.requireEncryptedPayload === true || policyPreferScoped || privateBootstrap;
+    const initialPreferScoped = params.preferScoped === true || params.contentFree === true || params.requireEncryptedPayload === true || policyPreferScoped || privateBootstrap;
     const requestedServerId = normalizeId(params.serverId);
     const requestedAccountId = normalizeId(params.accountId);
     const activeServerId = normalizeId(getActiveServerSnapshot().serverId);
@@ -471,7 +475,7 @@ async function machineRpcWithServerTransport<R, A>(
             const machineForTransport = privateBootstrap && !admittedMachine?.accessClass ? undefined : admittedMachine;
             // On Sync's own applied Home, Account and credential, its push-maintained
             // Machine projection is the authority the same Home would serve: no row read.
-            const capturedProjection = await timeoutBudget.runWithinTimeout('scoped', async () =>
+            const capturedProjection = params.contentFree ? null : await timeoutBudget.runWithinTimeout('scoped', async () =>
                 await apiSocket.captureBoundMachineRpcContent({
                     serverId: context.targetServerId, accountId: context.targetAccountId,
                     credentials: credentials ?? { token: context.token },
@@ -487,7 +491,7 @@ async function machineRpcWithServerTransport<R, A>(
             const projected = privateBootstrap && !(capturedProjection && 'accessClass' in capturedProjection && capturedProjection.accessClass) ? null : capturedProjection;
             // The exact captured transport is known now; register before the
             // independent runner-trust preparation can yield to ready peers.
-            machineRowsPreparation = !machineForTransport && !projected && context.readTransport
+            machineRowsPreparation = !params.contentFree && !machineForTransport && !projected && context.readTransport
                 ? prepareMachineRows({ readTransport: context.readTransport, signal: setupCancellation.signal,
                     includeAccessClass: privateBootstrap }) : undefined;
             // Authentication/socket readiness does not depend on opening Machine content.
@@ -516,7 +520,12 @@ async function machineRpcWithServerTransport<R, A>(
                     }
                     return client;
                 }));
-            const machinePreparation = projected ? (async () => {
+            const machinePreparation = params.contentFree ? {
+                machineTransport: { mode: 'plain' as const, installationId: null, installationPublicKey: null },
+                isMachineCurrent: () => true, isDispatchCurrent: () => true, usePlaintextTransport: true,
+                requestPayload: params.payload, machineEncryption: null,
+                bindingKey: ['content-free'] as unknown[], readScope: [context],
+            } : projected ? (async () => {
                 const requestPayload = await prepareScopedMachineRequestPayload(params, context, projected);
                 if (socketLifetime.finished) throw createMachineRpcAbortError(params.method);
                 throwIfMachineRpcAborted(params.method, params.signal);

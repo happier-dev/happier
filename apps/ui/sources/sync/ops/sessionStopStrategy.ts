@@ -6,6 +6,7 @@ import {
 } from '../runtime/rpcErrors';
 import { machineRpcWithServerScope } from '@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc';
 import { sessionRpcWithServerAccountScope, sessionRpcWithServerScope } from '@/sync/runtime/orchestration/serverScopedRpc/serverScopedSessionRpc';
+import { isMachineHiddenError } from '@/sync/runtime/orchestration/serverScopedRpc/serverScopedRpcPool';
 import { runWithServerRequestAuthorityForServerAccountScope } from '@/sync/runtime/orchestration/serverScopedRpc/createServerRequestWithServerScope';
 import { readSessionSnapshotForAuthority, SessionSnapshotReadError } from '@/sync/runtime/orchestration/serverScopedRpc/readSessionSnapshotForAuthority';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
@@ -24,6 +25,7 @@ import { readSessionExplicitStopRefusal, type SessionExplicitStopRefusal, type S
 import { createRpcCallError, isRpcSessionMachineControlUnavailableError, readRpcErrorCode } from '@happier-dev/protocol/rpcErrors';
 import { readMachineControlTargetForSession, shouldFallbackFromMachineRpc } from './sessionMachineTarget';
 import { log } from '@/log';
+import { isActionOutcomeUnknownErrorCodeV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readActionFailureEnvelope } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
 
 type SessionKillRequest = Record<string, never>;
@@ -231,24 +233,31 @@ async function requestDaemonMachineSessionStop(params: Readonly<{
     onIssued?: () => void;
 }>): Promise<DaemonMachineSessionStopAttempt> {
     let issued = false;
+    const request = async (contentFree?: true) => await machineRpcWithServerScope<unknown, { sessionId: string }>({
+        machineId: params.machineId,
+        method: RPC_METHODS.STOP_SESSION,
+        payload: { sessionId: params.sessionId },
+        authorization: {
+            kind: 'session.write',
+            sessionId: params.sessionId,
+        },
+        serverId: params.serverId,
+        ...(params.accountId ? { accountId: params.accountId } : {}),
+        ...(params.signal ? { signal: params.signal } : {}),
+        // As in CLI Stop, retirement owns the operation lifetime. Keep route/setup
+        // bounded, but do not expire an issued Stop at the generic RPC deadline.
+        operationTimeoutMs: null,
+        // Stop is safe to reroute only before emission. Once issued, replaying the
+        // same session id can terminate a replacement that resumed after the first exit.
+        onIssued: () => { issued = true; params.onIssued?.(); },
+        ...(contentFree ? { contentFree } : {}),
+    });
     try {
-        const response = await machineRpcWithServerScope<unknown, { sessionId: string }>({
-            machineId: params.machineId,
-            method: RPC_METHODS.STOP_SESSION,
-            payload: { sessionId: params.sessionId },
-            authorization: {
-                kind: 'session.write',
-                sessionId: params.sessionId,
-            },
-            serverId: params.serverId,
-            ...(params.accountId ? { accountId: params.accountId } : {}),
-            ...(params.signal ? { signal: params.signal } : {}),
-            // As in CLI Stop, retirement owns the operation lifetime. Keep route/setup
-            // bounded, but do not expire an issued Stop at the generic RPC deadline.
-            operationTimeoutMs: null,
-            // Stop is safe to reroute only before emission. Once issued, replaying the
-            // same session id can terminate a replacement that resumed after the first exit.
-            onIssued: () => { issued = true; params.onIssued?.(); },
+        const response = await request().catch(async (error: unknown) => {
+            // The Home no longer shows this Machine to a person whose access ended, so this client can't open its
+            // key. Their own Session stays theirs to stop: ask the Home and the daemon with the Session's id alone.
+            if (readRpcRequestDisposition(error) !== 'notSent' || !isMachineHiddenError(error)) throw error;
+            return await request(true);
         });
         const strictResult = readStrictStopSessionResult(response);
         if (strictResult?.status === 'stopped') return { type: 'stopped' };
@@ -282,21 +291,12 @@ async function requestDaemonMachineSessionStop(params: Readonly<{
                 ...(fallbackEnvelope.errorCode ? { errorCode: fallbackEnvelope.errorCode } : {}),
             };
         }
-        if (
-            response
-            && typeof response === 'object'
-            && !Array.isArray(response)
-            && (response as { error?: unknown }).error === 'Forbidden'
-            && (response as { errorCode?: unknown }).errorCode === RPC_ERROR_CODES.FORBIDDEN
-        ) {
-            // The released relay can surface the daemon's encrypted rejection as
-            // the resolved inner result. Report that truthfully; never reinterpret
-            // it as protocol support or fall back to a different stop authority.
-            return {
-                type: 'failed',
-                message: 'Forbidden',
-                errorCode: RPC_ERROR_CODES.FORBIDDEN,
-            };
+        // The daemon, or a released relay, answered with its refusal: nothing will stop, so there is nothing to
+        // wait for. Report it truthfully; never reinterpret it as protocol support or try another stop authority.
+        const refusal = readActionFailureEnvelope(response, { treatReturnedErrorEnvelopeAsFailure: true });
+        if (refusal && !isActionOutcomeUnknownErrorCodeV1(refusal.errorCode)) {
+            return { type: 'failed', message: refusal.error, errorCode: refusal.errorCode,
+                failureCause: refusal.failureCause, effectAttempted: refusal.effectAttempted };
         }
         log.log(`[SESSION STOP] Unsupported machine RPC response ${JSON.stringify(
             describeUnsupportedMachineStopResponse(response),

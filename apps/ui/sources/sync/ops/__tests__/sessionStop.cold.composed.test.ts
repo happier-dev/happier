@@ -28,6 +28,7 @@ const boundary = await (await import('@/dev/testkit/harness/sessionOpsNetworkBou
 const { createEncryptionFromAuthCredentials } = await import('@/auth/encryption/createEncryptionFromAuthCredentials');
 const { socketRpcCodec } = await import('@happier-dev/sync-client');
 const { createDefaultActionExecutor } = await import('../actions/defaultActionExecutor');
+const { resolveSessionStopFailureMessage } = await import('@/components/sessions/sessionStopArchiveFlow');
 const { storage } = await import('@/sync/domains/state/storage');
 const { resetServerReachabilitySupervisors } = await import('@/sync/runtime/connectivity/serverReachabilitySupervisorPool');
 const initial = storage.getState();
@@ -108,6 +109,53 @@ describe('cold Workflow Session Stop composition', () => {
         expect(boundary.requests.filter(request => request.method === 'stop-session').map(request => request.targetId)).toEqual(['machine-1']);
         expect(deleteAttempts).toBe(2);
         expect(persistence.writes).toEqual([]);
+    });
+
+    it.each([
+        { holdStatus: 200, refused: false }, { holdStatus: 500, refused: false }, { holdStatus: 200, refused: true },
+    ])('stops the person\'s own Session after its Machine was taken away (hold answer $holdStatus, refused=$refused)', async ({ holdStatus, refused }) => {
+        const sessionId = `own-session-on-a-withdrawn-machine-${holdStatus}-${refused}`;
+        const accountId = 'former-machine-guest';
+        const home = await boundary.addHome(`https://withdrawn-machine-stop-${holdStatus}-${refused}.example`, accountId);
+        const persistence = createSessionMetadataHttpBoundary(() => ({}));
+        persistence.replaceSession(sessionId, createPlainSessionCurrentProjectionRecordFixture({
+            id: sessionId, active: true, metadata: createSessionFixture().metadata!,
+        }));
+        boundary.setHttpResponder(async (input, init) => {
+            // The Home answers for a Machine this person lost exactly as for one that never existed.
+            const path = new URL(String(input)).pathname;
+            if (path === '/v1/machines') return Response.json([]);
+            if (path === '/v1/machines/read-batch' && init?.method === 'POST') return createMachineReadBatchResponseFixture(init.body, () => null);
+            if (path.startsWith('/v1/machines/')) return Response.json({ error: 'Machine not found' }, { status: 404 });
+            if (init?.method === 'PATCH' && holdStatus !== 200) return Response.json({ error: 'Failed to update session' }, { status: holdStatus });
+            return persistence.handle(input, init);
+        });
+        boundary.setRpcAckResponder(async request => {
+            const decoded = await socketRpcCodec.decodeRequestParams({ mode: 'plain' }, request.payload, `${request.targetId}:${request.method}`);
+            return { ok: true, result: await socketRpcCodec.encodeResponse({ mode: 'plain' },
+                refused ? { ok: false, errorCode: 'target_unavailable', error: 'target_unavailable' } : { status: 'stopped' }, decoded.callId) };
+        });
+
+        const result = await createDefaultActionExecutor().execute('session.stop', { sessionId }, {
+            serverId: home.id, surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' },
+        });
+
+        if (refused) {
+            // Nothing will stop, so the person is told at once and in a sentence, never asked to wait.
+            expect(result, JSON.stringify(result)).toMatchObject({ ok: false, errorCode: 'target_unavailable' });
+            const failure = result as Extract<typeof result, { ok: false }>;
+            expect(resolveSessionStopFailureMessage({ success: false, message: failure.error, code: failure.errorCode }, 'Failed to stop session'))
+                .toBe('Failed to stop session');
+        } else if (holdStatus === 200) {
+            expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { sessionId, stopped: true, success: true } });
+        } else {
+            // The Stop's own result stays beside the hold problem: the Session stopped, only the hold wasn't saved.
+            expect(result, JSON.stringify(result)).toMatchObject({ ok: false, errorCode: 'session_metadata_update_failed',
+                details: { sessionId, stopped: true, holdRecorded: false, holdFailure: 'session_metadata_update_failed' } });
+        }
+        // It names the Session and nothing else: this client holds no key for the Machine any more.
+        expect(boundary.requests.map(({ targetId, method, payload }) => ({ targetId, method, payload })))
+            .toEqual([{ targetId: 'machine-1', method: 'stop-session', payload: { sessionId } }]);
     });
 
     it.each((['plain', 'legacy', 'dataKey'] as const).flatMap(kind => [

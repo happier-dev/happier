@@ -48,6 +48,11 @@ export type ServerScopedMachineRpcParams<A, R = unknown> = Readonly<{
     /** Caller cancellation owns the admitted operation; connection setup remains bounded. */
     operationTimeoutMs?: null;
     preferScoped?: boolean;
+    /**
+     * The payload names only what the Home already routes by, so it needs no Machine key. The Home and the
+     * daemon decide alone: a person who lost the Machine can read neither its row nor its key.
+     */
+    contentFree?: true;
     /** Account key material requires Machine encryption or the private installed-key sealed carrier. */
     requireEncryptedPayload?: true;
     authorization?: SocketRpcAuthorizationContext;

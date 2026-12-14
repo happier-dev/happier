@@ -1052,7 +1052,7 @@ export class RpcHandlerManager {
             let decryptedParams: unknown;
             try {
                 const decoded = await socketRpcCodec.decodeRequestParams(
-                    isServerOriginRequest || this.isContentFreeManagedActivityRequest(request) ? { mode: 'plain' } : rpcContent,
+                    isServerOriginRequest || this.isContentFreeRequest(request) ? { mode: 'plain' } : rpcContent,
                     request.params,
                     contentMethod,
                 );
@@ -1487,8 +1487,9 @@ export class RpcHandlerManager {
                 ...(workspaceSyncPrivateExecution ? { workspaceSyncPrivateExecution } : {}),
                 ...(directWorkspaceRequester ? { directWorkspaceRequester } : {}),
                 // The same codec choice as encodeResponse for this call, fixed at admission.
-                contentMode: this.isServerOriginRequest(request) || this.isContentFreeManagedActivityRequest(request)
+                contentMode: this.isServerOriginRequest(request) || this.isContentFreeRequest(request)
                     ? 'plain' : source === 'local_session_channel' ? admittedContent.mode : rpcContent.mode,
+                ...(rpcContent.mode === 'e2ee' && this.isContentFreeRequest(request) ? { withoutMachineKey: true as const } : {}),
                 ...(sessionBrowserContent ? { sessionBrowserContent } : {}),
                 signal: controller.signal,
                 ...(privateMethod === RPC_METHODS.DAEMON_PLUGIN_UI_HOST_RESOURCE_FOLLOW && operationContinuation
@@ -2183,7 +2184,7 @@ export class RpcHandlerManager {
 
     private encodeResponse(request: RpcRequest, response: unknown, callId: string | null, rpcContent: SocketRpcContent, contentVersion?: 1): Promise<unknown> {
         return socketRpcCodec.encodeResponse(
-            this.isServerOriginRequest(request) || this.isContentFreeManagedActivityRequest(request) ? { mode: 'plain' } : rpcContent,
+            this.isServerOriginRequest(request) || this.isContentFreeRequest(request) ? { mode: 'plain' } : rpcContent,
             response,
             callId,
             contentVersion,
@@ -2270,8 +2271,15 @@ export class RpcHandlerManager {
         });
     }
 
-    private isContentFreeManagedActivityRequest(request: RpcRequest): boolean {
+    private isContentFreeRequest(request: RpcRequest): boolean {
         if (this.localMachineId !== this.scopePrefix || request.machineAdmission?.machineId !== this.scopePrefix) return false;
+        // Once their Machine access ended, a person can no longer open this Machine's key. Their Stop then says only
+        // which Session, which the Home that routes it already knows.
+        if (request.method === this.getPrefixedMethod(RPC_METHODS.STOP_SESSION)) {
+            return request.machineAdmission.actorAccountId !== request.machineAdmission.custodianAccountId
+                && request.authorization?.kind === 'session.write'
+                && isDeepStrictEqual(request.params, { sessionId: request.authorization.sessionId });
+        }
         if (request.method === this.getPrefixedMethod(MANAGED_ACTIVITY_READ_RPC_METHOD)) return ManagedActivityReadRequestV1Schema.safeParse(request.params).success;
         return request.method === this.getPrefixedMethod(MANAGED_ADMISSION_DRAIN_CONFIRM_RPC_METHOD)
             && ManagedAdmissionDrainConfirmRequestV1Schema.safeParse(request.params).success;

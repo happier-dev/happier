@@ -144,11 +144,20 @@ subscribeHomeCredentialChange((event, { accountLeft }) => {
     }
 });
 
+const machineHiddenErrors = new WeakSet<object>();
+
+/** Only the refusal below: the Home showed this Account no such Machine. */
+export function isMachineHiddenError(error: unknown): boolean {
+    return typeof error === 'object' && error !== null && machineHiddenErrors.has(error);
+}
+
 /** Home conceals inaccessible and absent Machines alike. */
 export function requireMachineTransportRow<T>(machine: T | null | undefined, onConcealed?: () => void): T {
     if (machine == null) {
         onConcealed?.();
-        throw createRpcCallError({ error: RPC_ERROR_MESSAGES.FORBIDDEN, errorCode: RPC_ERROR_CODES.FORBIDDEN });
+        const error = createRpcCallError({ error: RPC_ERROR_MESSAGES.FORBIDDEN, errorCode: RPC_ERROR_CODES.FORBIDDEN });
+        machineHiddenErrors.add(error);
+        throw error;
     }
     return machine;
 }

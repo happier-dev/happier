@@ -24,7 +24,7 @@ type CliActionExecutorParams = Parameters<typeof createCliActionExecutor>[0];
 type HostRequesterContext = Pick<RpcHandlerContext, 'authorization' | 'machineAdmission' | 'verifyMachineAdmissionCurrent'
     | 'admittedHostWorkflowRequester'
     | 'requesterApprovalDecision'
-    | 'requesterSessionBootstrap' | 'sessionActionOrigin' | 'callerInputAuthorization' | 'callerInputConstraints'
+    | 'requesterSessionBootstrap' | 'admittedStopSessionId' | 'sessionActionOrigin' | 'callerInputAuthorization' | 'callerInputConstraints'
     | 'workspaceSyncSourceRouting' | 'workspaceSyncTargetRouting' | 'workspaceSyncSourceWriterTargetRouting' | 'workspaceSyncSeedRouting'
     | 'originalActionEnvelope' | 'workspaceSyncSourceExecution' | 'deadlineAtMs' | 'requestStartedAtMs' | 'reviewedChildActionContext'>;
 
@@ -179,6 +179,7 @@ export function buildActionExecutorContextForRpc(
             ? { admittedHostWorkflowRequester: params.admittedHostWorkflowRequester ?? localActionContext?.admittedHostWorkflowRequester } : {}),
         ...(params.verifyMachineAdmissionCurrent ? { verifyMachineAdmissionCurrent: params.verifyMachineAdmissionCurrent } : {}),
         ...(params.requesterSessionBootstrap ? { requesterSessionBootstrap: params.requesterSessionBootstrap } : {}),
+        ...(params.admittedStopSessionId ? { admittedStopSessionId: params.admittedStopSessionId } : {}),
         ...(params.sessionActionOrigin ? { sessionActionOrigin: params.sessionActionOrigin } : {}),
         ...(params.callerInputAuthorization ? { callerInputAuthorization: params.callerInputAuthorization } : {}),
         ...(params.callerInputConstraints ? { callerInputConstraints: params.callerInputConstraints } : {}),

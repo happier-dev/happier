@@ -17,6 +17,11 @@ import { readProcessIdentityByPid } from '../processIdentity';
 import { hashProcessCommand, writeSessionMarker } from '../sessionRegistry';
 import type { TrackedSession } from '../types';
 import { readOrCreateInstallationIdentity } from '../identity/store';
+import { registerSessionLifecycleRpcHandlers } from '@/rpc/handlers/sessionLifecycle';
+import { MACHINE_SESSION_STOP_RPC_SCOPES } from '@/rpc/handlers/actionSpecRpcRegistration';
+import { createMachineSessionStopLifecycleActionExecutor } from '@/session/actions/sessionLifecycleActions';
+import { readTrackedSessionRequester } from '../sessionEncryption/requesterSessionAccountContextCustody';
+import type { RequesterSessionRuntimeContext } from '../sessionEncryption/requesterSessionCredentials';
 import { registerMachineAccessLossReceiver } from '../externalActions/registerMachineAccessLossReceiver';
 import { createDaemonSessionMutationCustody } from '../connectedServices/usageLimitRecovery/createDaemonUsageLimitRecoveryMutationCustody';
 import { startDaemonSessionControlRuntime } from './startDaemonSessionControlRuntime';
@@ -46,9 +51,15 @@ const working: SessionInputLiveWork = {
  * HTTP and the runner process are the boundaries. Once a grant is withdrawn the Home
  * no longer lends the guest's requester authority, so its resolver answers null.
  */
-it.each(['idle', 'running'] as const)(
-  'ends a withdrawn guest Session (%s) without the guest authority the withdrawal removed',
-  async (turn) => {
+it.each([
+  { turn: 'idle', encryptionMode: 'plain' },
+  { turn: 'running', encryptionMode: 'plain' },
+  // The turn never settles by itself (it waits for an answer): the guest ends it with Stop.
+  { turn: 'stopped', encryptionMode: 'plain' },
+  { turn: 'stopped', encryptionMode: 'e2ee' },
+] as const)(
+  'ends a withdrawn guest Session ($turn, $encryptionMode Machine) without the guest authority the withdrawal removed',
+  async ({ turn, encryptionMode }) => {
     await withConfiguredDaemonTestHome(
       { prefix: 'access-loss-session-end-' },
       async ({ homeDir }) => {
@@ -130,7 +141,10 @@ it.each(['idle', 'running'] as const)(
         });
         const rpc = new RpcHandlerManager({
           scopePrefix: 'machine',
-          encryptionMode: 'plain',
+          localMachineId: 'machine',
+          ...(encryptionMode === 'e2ee'
+            ? { encryptionMode, encryptionKey: new Uint8Array(32).fill(5), encryptionVariant: 'dataKey' as const }
+            : { encryptionMode }),
           logger: () => {},
           authorizeRequest: (request) =>
             authorizeMachineRpcRequest(request, {
@@ -146,6 +160,38 @@ it.each(['idle', 'running'] as const)(
           ...receiverOptions,
           machineId: 'machine',
         });
+        // Only what Stop reads of a person's saved sign-in on this Machine.
+        let savedSignIn: RequesterSessionRuntimeContext | null = null;
+        registerSessionLifecycleRpcHandlers({
+          rpcHandlerManager: rpc,
+          actionExecutor: createMachineSessionStopLifecycleActionExecutor({
+            stopSession: runtime.stopSession,
+          }),
+          scopes: MACHINE_SESSION_STOP_RPC_SCOPES,
+          requesterSessionRuntime: {
+            serverId: configuration.activeServerId,
+            resolve: async () => savedSignIn,
+            release: async (context) => {
+              await context.dispose();
+            },
+            readSessionRequester: (id) =>
+              readTrackedSessionRequester(sessions.values(), id),
+          },
+        });
+        const stopAs = async (actorAccountId: string, saidMode: 'plain' | 'e2ee' = encryptionMode) =>
+          await rpc.handleRequest({
+            method: `machine:${RPC_METHODS.STOP_SESSION}`,
+            authorization: { kind: 'session.write', sessionId },
+            params: { sessionId },
+            machineAdmission: {
+              actorAccountId,
+              custodianAccountId: 'owner',
+              role: 'use',
+              machineId: 'machine',
+              installationId: installation.installationId,
+              encryptionMode: saidMode,
+            },
+          });
         const child = spawn(
           process.execPath,
           ['-e', "process.send('ready'); setInterval(() => {}, 1000)"],
@@ -212,6 +258,29 @@ it.each(['idle', 'running'] as const)(
             processCommandHash: hashProcessCommand(identity.command),
           });
           await push(turn === 'idle' ? idle : working);
+          if (turn === 'stopped') {
+            // No record of who started it: nothing proves this Stop, whoever asks.
+            sessions.set(tracked.trackingKey, { ...tracked, requesterWorkAttributionV1: undefined });
+            expect(await stopAs('guest')).not.toMatchObject({ status: 'stopped' });
+            if (encryptionMode === 'e2ee') {
+              // Nor does a saved sign-in, whatever the Home says about this Machine's encryption.
+              savedSignIn = {
+                bootstrap: {
+                  attribution: tracked.requesterWorkAttributionV1!,
+                  serverHttpBaseUrl: configuration.apiServerUrl,
+                  getBoundSessionId: () => sessionId,
+                  isCurrent: async () => true,
+                },
+                dispose: async () => {},
+              } as unknown as RequesterSessionRuntimeContext;
+              for (const saidMode of ['plain', 'e2ee'] as const) {
+                expect(await stopAs('guest', saidMode)).not.toMatchObject({ status: 'stopped' });
+              }
+              savedSignIn = null;
+            }
+            expect(child.exitCode === null && child.signalCode === null).toBe(true);
+            sessions.set(tracked.trackingKey, tracked);
+          }
           const withdrawal = rpc.handleRequest({
             method: `machine:${RPC_METHODS.DAEMON_MACHINE_ACCESS_LOSS}`,
             authorization: MACHINE_ACCESS_LOSS_SERVER_ORIGIN,
@@ -222,9 +291,18 @@ it.each(['idle', 'running'] as const)(
               role: 'manage',
               machineId: 'machine',
               installationId: installation.installationId,
-              encryptionMode: 'plain',
+              encryptionMode,
             },
           });
+          if (turn === 'stopped') {
+            expect(await stopAs('another-guest')).not.toMatchObject({
+              status: 'stopped',
+            });
+            expect(child.exitCode === null && child.signalCode === null).toBe(
+              true,
+            );
+            expect(await stopAs('guest')).toMatchObject({ status: 'stopped' });
+          }
           if (turn === 'running') {
             await pause(300);
             // Admitted work finishes: the runner is still alive while its turn runs.
