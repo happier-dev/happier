@@ -42,6 +42,7 @@ import type { ListMultiSelectionStore } from '@happier-dev/plugin-ui/components'
 import { ListSelectionMark } from '@/components/ui/selection/SelectionCheckGlyph';
 import { WorkspaceDestinationRow } from '@/components/appShell/workspace/WorkspaceDestinationRow';
 import { ItemList } from '@/components/ui/lists/ItemList';
+import { PageDirectoryRowsContext } from '@/components/ui/lists/listPresentation';
 import { ITEM_ROW_WITH_SUBTITLE_PADDING_VERTICAL_PX, ITEM_SUBTITLE_TEXT_METRICS, ITEM_TITLE_TEXT_METRICS } from '@/components/ui/lists/itemDensityMetrics';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
@@ -1025,6 +1026,18 @@ const COLLECTION_LIST_MARKED_SKELETON_GEOMETRY = Object.freeze({
 });
 const COLLECTION_LIST_AVATAR_SKELETON_GEOMETRY = Object.freeze({ ...COLLECTION_LIST_MARKED_SKELETON_GEOMETRY, glyphShape: 'round' as const });
 
+/** A page's catalog rows: the catalog mark box, on the page's text edge or, in a page directory, on its section title's. */
+const PAGE_CATALOG_SKELETON_GEOMETRY = Object.freeze({
+    ...COLLECTION_LIST_SKELETON_GEOMETRY,
+    glyphColumn: HAPPIER_COLLECTION_LIST_METRICS.catalogRow.markBox,
+    gap: HAPPIER_COLLECTION_LIST_METRICS.catalogRow.markGap,
+});
+const PAGE_DIRECTORY_SKELETON_GEOMETRY = Object.freeze({
+    ...PAGE_CATALOG_SKELETON_GEOMETRY,
+    insetStart: HAPPIER_PAGE_METRICS.headingOpticalInsetPx,
+    insetEnd: HAPPIER_PAGE_METRICS.headingOpticalInsetPx,
+});
+
 /** What leads each arriving row: a person's round avatar, or a square logo or mark (a Team's). */
 export type CollectionSkeletonLeadingMark = 'avatar' | 'logo';
 
@@ -1048,6 +1061,7 @@ export function CollectionSkeletonRows(props: Readonly<{
     const described = props.rowRole === 'catalogRow';
     // In a column a described row keeps the column's glyph column; only a page's catalog row has the catalog box.
     const pageCatalog = described && !useHappierCollectionListRow();
+    const directory = React.useContext(PageDirectoryRowsContext);
     const testID = props.testID;
     return (
         <SkeletonRows
@@ -1057,10 +1071,8 @@ export function CollectionSkeletonRows(props: Readonly<{
             rowHeight={pageCatalog ? HAPPIER_COLLECTION_LIST_METRICS.catalogRow.minHeight
                 : described ? HAPPIER_COLLECTION_LIST_METRICS.describedRowMinHeight : HAPPIER_COLLECTION_LIST_METRICS.rowMinHeight}
             lines={described ? 2 : 1}
-            geometry={pageCatalog ? { ...COLLECTION_LIST_SKELETON_GEOMETRY,
-                glyphColumn: HAPPIER_COLLECTION_LIST_METRICS.catalogRow.markBox,
-                gap: HAPPIER_COLLECTION_LIST_METRICS.catalogRow.markGap,
-            } : props.leadingMark === 'avatar' ? COLLECTION_LIST_AVATAR_SKELETON_GEOMETRY
+            geometry={pageCatalog ? directory ? PAGE_DIRECTORY_SKELETON_GEOMETRY : PAGE_CATALOG_SKELETON_GEOMETRY
+                : props.leadingMark === 'avatar' ? COLLECTION_LIST_AVATAR_SKELETON_GEOMETRY
                 : props.leadingMark === 'logo' ? COLLECTION_LIST_MARKED_SKELETON_GEOMETRY : COLLECTION_LIST_SKELETON_GEOMETRY}
         />
     );
