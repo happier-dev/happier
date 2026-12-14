@@ -2,7 +2,11 @@ import { areWorkspaceSyncRelationshipDefinitionsEqual, deriveWorkspaceSyncConfli
 import { measureSessionLaunchPhase } from '@/session/creation/sessionLaunchTiming';
 import { deriveWorkspaceSyncTopology, resolveWorkspaceSyncExecutionMachineIdV1, resolveWorkspaceSyncEndpoint, resolveWorkspaceSyncRelationshipEndpointRoles, resolveWorkspaceSyncRelationshipTransferDirection } from '@happier-dev/protocol/workspaces/workspaceSyncTopology';
 import { areWorkspaceSyncWorkerCopyProvenancesEqual, getWorkspaceSyncWorkerCopyV1 } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
-import type { ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { projectActionFailureCauseV1, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { redactBugReportSensitiveText } from '@happier-dev/protocol/bugs/reports/redaction';
+import { readRpcErrorCode } from '@happier-dev/protocol/rpcErrors';
+import { logger } from '@/ui/logger';
+import { isWorkspaceSyncRpcErrorCode } from '@/api/machine/workspaceSyncRpcErrors';
 import { normalizeWorkspaceRootPathV1, resolveWorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
 import { isWorkspaceSyncLocalNamespace, type WorkspaceSyncLocalManagedTarget } from './workspaceSyncExecutionNamespace';
 export { isWorkspaceSyncLocalNamespace, type WorkspaceSyncLocalManagedTarget } from './workspaceSyncExecutionNamespace';
@@ -530,6 +534,32 @@ function projectTargetQualificationUnavailable(phase: 'preflight' | 'prepare', m
   return Object.assign(authorityError(code, message), { failureCause: {
     phase: `workspace_sync.target.${phase}.qualification`, errorClass: 'Error', errorCode: code, httpStatus: null,
   } satisfies ActionFailureCauseV1 });
+}
+
+type ConflictStageStep = 'prepare' | 'manifest' | 'blob' | 'materialize' | 'authority';
+
+/**
+ * Stage owns the one translation of an untyped failure into a typed Workspace Sync code naming
+ * its step. Typed refusals and cancellations pass through. The person sees only the code; the
+ * daemon's local log keeps the redacted name and message.
+ */
+function typeConflictStageFailure(error: unknown, step: ConflictStageStep, operationId: string): unknown {
+  if (readRpcErrorCode(error) !== undefined) return error;
+  if (error instanceof Error && (error.name === 'AbortError'
+    || ('code' in error && typeof error.code === 'string' && isWorkspaceSyncRpcErrorCode(error.code)))) return error;
+  const code = `conflict_stage_${step}_failed`;
+  const nativeCode = error && typeof error === 'object' && 'code' in error && typeof error.code === 'string'
+    ? redactBugReportSensitiveText(error.code) : null;
+  logger.warnLocalFile('[Workspace Sync] Conflict stage failed', {
+    operationId, step, code, nativeCode,
+    name: redactBugReportSensitiveText(error instanceof Error ? error.name : 'UnknownThrownValue'),
+    message: redactBugReportSensitiveText(error instanceof Error ? error.message : 'Unknown Workspace Sync error'),
+  });
+  const projected = projectActionFailureCauseV1(error, `workspace_sync.target.conflict_stage.${step}`);
+  const failureCause: ActionFailureCauseV1 = 'kind' in projected
+    ? { phase: `workspace_sync.target.conflict_stage.${step}`, errorClass: 'UnknownThrownValue', errorCode: code, httpStatus: null }
+    : { ...projected, errorCode: code };
+  return Object.assign(new Error(`Reviewed workspace conflict staging failed during ${step}`), { code, failureCause });
 }
 
 function authorityError(code: string, message: string, workspaceSyncIngressRefusal?:
@@ -2244,14 +2274,28 @@ export function createWorkspaceSyncTargetAuthority(
     const directory = await requireResolutionDirectory();
     const stagingDirectory = await mkdtemp(join(directory, 'stage-'));
     let remote: Awaited<ReturnType<NonNullable<typeof dependencies.requestResolutionExport>>> | null = null;
+    let step: ConflictStageStep = 'prepare';
+    const payloadSteps = new WeakMap<object, ConflictStageStep>();
     try {
-      remote = await dependencies.requestResolutionExport({ ...request, ...(signal ? { signal } : {}) });
+      const exported = await dependencies.requestResolutionExport({ ...request, ...(signal ? { signal } : {}) });
+      remote = exported;
+      step = 'materialize';
       const materialPath = await (await import('./workspaceSyncEntryTransfer')).stageWorkspaceSyncEntryExport({
         operationId: request.operationId,
         stagingDirectory,
         expectation: request.sourceExpected,
-        requestPayload: remote.requestPayload,
+        requestPayload: async payload => {
+          try {
+            await exported.requestPayload(payload);
+          } catch (error) {
+            if (error && typeof error === 'object') {
+              payloadSteps.set(error, payload.transferId === request.operationId ? 'manifest' : 'blob');
+            }
+            throw error;
+          }
+        },
       });
+      step = 'authority';
       await target.assertCurrentAuthority();
       stagedResolutions.set(stagedKey, {
         workspaceRefId: target.workspace.id,
@@ -2264,7 +2308,8 @@ export function createWorkspaceSyncTargetAuthority(
     } catch (error) {
       stagedResolutions.delete(stagedKey);
       await rm(stagingDirectory, { recursive: true, force: true });
-      throw error;
+      throw typeConflictStageFailure(error,
+        (error && typeof error === 'object' ? payloadSteps.get(error) : undefined) ?? step, request.operationId);
     } finally {
       // The finite-transfer owner also expires an unreleased export. Failure
       // to release it cannot invalidate already verified target material.

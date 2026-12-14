@@ -14,6 +14,11 @@ const WORKSPACE_SYNC_RPC_ERROR_CODES: ReadonlySet<string> = new Set([
   'bootstrap_definition_conflict',
   'cancelled',
   'conflict_changed',
+  'conflict_stage_authority_failed',
+  'conflict_stage_blob_failed',
+  'conflict_stage_manifest_failed',
+  'conflict_stage_materialize_failed',
+  'conflict_stage_prepare_failed',
   'conflict_resolution_unsupported',
   'controller_unavailable',
   'engine_unavailable',
@@ -69,6 +74,10 @@ const WORKSPACE_SYNC_RPC_ERROR_CODES: ReadonlySet<string> = new Set([
   'workspace_sync_dependencies_unavailable',
   'workspace_target_materialization_manual_recovery',
 ] as const);
+
+export function isWorkspaceSyncRpcErrorCode(code: string): boolean {
+  return WORKSPACE_SYNC_RPC_ERROR_CODES.has(code);
+}
 
 type WorkspaceSyncRpcFailureCause = Readonly<{
   code: string | null;

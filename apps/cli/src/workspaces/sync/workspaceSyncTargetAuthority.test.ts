@@ -75,6 +75,8 @@ import {
   type WorkspaceSyncTargetBootstrapPrepareV1,
 } from '@happier-dev/protocol';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { readRpcErrorCode } from '@happier-dev/protocol/rpcErrors';
+import { projectWorkspaceSyncRpcError } from '@/api/machine/workspaceSyncRpcErrors';
 
 import type { ActiveProjectAccountRowsSnapshot } from '@/workspaces/projectAccountRows';
 import { registerMachineWorkspaceSyncRpcHandlers, type MachineWorkspaceSyncRpcService } from '@/api/machine/rpcHandlers.workspaceSync';
@@ -2228,6 +2230,82 @@ describe('workspace sync target authority', () => {
         actionReceiptId: request.actionReceiptId, actionInput,
         operationId: request.actionReceiptId, sourceMachineId: 'machine-a', sourceWorkspaceRefId: 'workspace-alpha',
       });
+    } finally {
+      await harness.authority.releaseAllRetainedBootstraps();
+      await harness.cleanup();
+      await rm(fixture, { recursive: true, force: true });
+    }
+  });
+  it('settles an untyped Stage failure as a typed code naming its step, without its message reaching the person', async () => {
+    const fixture = await mkdtemp(join(tmpdir(), 'workspace-sync-authority-stage-typed-'));
+    const alphaRoot = join(fixture, 'alpha');
+    const betaRoot = join(fixture, 'beta');
+    await Promise.all([mkdir(alphaRoot), mkdir(betaRoot)]);
+    await writeFile(join(alphaRoot, 'reviewed.bin'), 'chosen');
+    await writeFile(join(betaRoot, 'reviewed.bin'), 'original');
+    const selected = { kind: 'file' as const, digest: createHash('sha1').update('chosen').digest('hex'), executable: false, size: 6 };
+    const original = { kind: 'file' as const, digest: createHash('sha1').update('original').digest('hex'), executable: false, size: 8 };
+    const secret = 'Bearer hpr_live_0123456789abcdefghijklmnopqrstuv';
+    let failure: 'blob' | 'prepare' | 'typed' = 'blob';
+    let authority: ReturnType<typeof createWorkspaceSyncTargetAuthority>;
+    const harness = createAuthorityHarness({
+      localMachineId: 'machine-a',
+      getProjectSnapshot: () => snapshot(alphaRoot, betaRoot, { betaMachineId: 'machine-a' }),
+      resolveLocalResolutionEndpoint: async (_relationshipId, workspaceRefId) => ({
+        canonicalRoot: workspaceRefId === 'workspace-alpha' ? alphaRoot : betaRoot,
+        assertCurrentAuthority: async () => undefined,
+      }),
+      requestResolutionExport: async (request) => {
+        if (failure === 'prepare') throw new TypeError(`fetch failed for ${secret}`);
+        if (failure === 'typed') throw Object.assign(new Error('Source Machine is offline'), { code: 'peer_unavailable' });
+        const exported = await authority.prepareConflictResolutionExport(request);
+        return {
+          requestPayload: async ({ transferId, destinationPath }) => {
+            if (transferId !== request.operationId) throw new Error(`carrier refused ${secret}`);
+            await writeTransferPayloadSourceToFile({ source: exported.payloadSource, destinationPath });
+          },
+          release: async () => await exported.payloadSource.dispose?.(),
+        };
+      },
+    });
+    authority = harness.authority;
+    const actionInput = {
+      controllerMachineId: 'machine-a', hubWorkspaceRefId: 'workspace-alpha', path: 'reviewed.bin',
+      source: { workspaceRefId: 'workspace-alpha', expected: selected },
+      targets: [{ workspaceRefId: 'workspace-beta', expected: original }],
+      relationshipIds: [relationshipId], strategy: 'use_source' as const,
+    };
+    const actionReceiptId = 'approved-stage-typed';
+    const request = {
+      actionReceiptId, actionInput,
+      operationId: deriveWorkspaceSyncConflictOperationId({ actionReceiptId, kind: 'selected', workspaceRefId: 'workspace-beta', path: 'reviewed.bin' }),
+      alternativeIndex: null, relationshipId, sourceRelationshipId: relationshipId,
+      sourceMachineId: 'machine-a', sourceWorkspaceRefId: 'workspace-alpha', sourceExpected: selected,
+      targetMachineId: 'machine-a', targetWorkspaceRefId: 'workspace-beta', targetExpected: original,
+      path: 'reviewed.bin',
+    };
+    const stageAcrossRpc = async () => {
+      const error = await authority.stageConflictResolutionHere(request).then(() => null, (thrown: unknown) => thrown);
+      return { error, projected: projectWorkspaceSyncRpcError(error, RPC_METHODS.DAEMON_WORKSPACE_SYNC_TARGET_CONFLICT_STAGE) };
+    };
+    try {
+      const blob = await stageAcrossRpc();
+      expect(blob.error).toMatchObject({ code: 'conflict_stage_blob_failed',
+        failureCause: { phase: 'workspace_sync.target.conflict_stage.blob', errorCode: 'conflict_stage_blob_failed' } });
+      expect(readRpcErrorCode(blob.projected)).toBe('conflict_stage_blob_failed');
+      expect(JSON.stringify({ message: (blob.projected as Error).message, cause: (blob.projected as { failureCause?: unknown }).failureCause }))
+        .not.toContain('hpr_live_');
+      expect((await readdir(harness.resolutionDirectory)).filter((name) => name.startsWith('stage-'))).toEqual([]);
+
+      failure = 'prepare';
+      const prepare = await stageAcrossRpc();
+      expect(readRpcErrorCode(prepare.projected)).toBe('conflict_stage_prepare_failed');
+      expect((prepare.projected as Error).message).not.toContain('hpr_live_');
+
+      failure = 'typed';
+      const typed = await stageAcrossRpc();
+      expect(typed.error).toMatchObject({ code: 'peer_unavailable', message: 'Source Machine is offline' });
+      expect(readRpcErrorCode(typed.projected)).toBe('peer_unavailable');
     } finally {
       await harness.authority.releaseAllRetainedBootstraps();
       await harness.cleanup();
