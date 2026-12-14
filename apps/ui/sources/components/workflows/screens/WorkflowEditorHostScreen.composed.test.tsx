@@ -285,14 +285,14 @@ function readSideChatDraft() {
 }
 
 async function renderScreen(element: React.ReactElement, {
-    initialCredentials = editorCredentials, presentation, ...options
-}: NonNullable<Parameters<typeof renderHostScreen>[1]> & { initialCredentials?: AuthCredentials | null; presentation?: ReturnType<typeof createSideChatPresentation> } = {}) {
+    initialCredentials = editorCredentials, presentation, sideChatControls, ...options
+}: NonNullable<Parameters<typeof renderHostScreen>[1]> & { initialCredentials?: AuthCredentials | null; presentation?: ReturnType<typeof createSideChatPresentation>; sideChatControls?: NonNullable<React.ContextType<typeof SideChatContext>> } = {}) {
     const PaneWrapper = options.wrapper ?? AppPaneProvider;
     presentSideChatDraft.mockClear();
     openSideChatSession.mockClear();
     editorScreen = await renderHostScreen(element, { ...options,
         wrapper: ({ children }) => <AuthProvider initialCredentials={initialCredentials}><RealModalProvider><ObserveModals /><PaneWrapper>
-            <SideChatContext.Provider value={{ serverId: 'server-a', presentation, openDraft: presentSideChatDraft, open: openSideChatSession, toggleSwitcher() {} }}>
+            <SideChatContext.Provider value={sideChatControls ?? { serverId: 'server-a', presentation, openDraft: presentSideChatDraft, open: openSideChatSession, toggleSwitcher() {} }}>
                 {children}
             </SideChatContext.Provider>
         </PaneWrapper></RealModalProvider></AuthProvider>,
@@ -5301,24 +5301,34 @@ describe('WorkflowEditorHostScreen composition', () => {
     });
     it('keeps the authoring Session after Edit immediately following a new draft Save', async () => {
         await prepareSessionDraftPersistenceStorage();
-        const definition = createWorkflowDefinitionFixture({ defaults: {
-            agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } },
-        } });
-        definitionActions.create.mockResolvedValueOnce({ definitionId: SAVED_TRIGGER_WORKFLOW_ID,
-            definition, access: 'owner', revision: { headerVersion: 1, bodyVersion: 1 }, metadata: { title: 'Saved here' } });
-        await renderScreen(<WorkflowEditorHostScreen source={{ kind: 'new' }} />);
-        const draft = readBodyProps()?.draftStore.get();
-        if (!draft) throw new Error('Expected new draft');
-        await act(async () => readBodyProps()?.onChange({ ...draft, name: 'Saved here', inputs: definition.inputs,
-            defaults: definition.defaults, blocks: definition.blocks, finalOutput: definition.finalOutput }));
-        await saveDirectlyFromUi();
-        expect(definitionActions.create).toHaveBeenCalledOnce();
-        expect(routerSpy.replace).toHaveBeenCalledWith(`/workflows/${encodeURIComponent(createdDefinitionId())}`);
-        await act(async () => readBodyProps()?.onEditWithAgent?.());
-        const authoringDraft = readSideChatDraft();
-        await act(async () => authoringDraft.onCreated?.({ sessionId: 'author-session', serverId: 'server-a' }));
-        await act(async () => readBodyProps()?.onEditWithAgent?.());
-        expect(openSideChatSession).toHaveBeenCalledWith({ sessionId: 'author-session', serverId: 'server-a' }, authoringDraft.recordRef, expect.any(Function));
+        const lifetime = captureActiveServerAccountScopeLifetime();
+        if (!lifetime) throw new Error('Expected the editor Home lifetime');
+        const presentation = createSideChatPresentation(lifetime.scope.serverId, true);
+        const { registerSideChatActionOwner } = await import('@/components/sessions/sideChat/sideChatActionOwner');
+        const release = registerSideChatActionOwner({ lifetime, presentation, isWindowPresented: () => true,
+            open: async (target, record) => { presentation.open(target, record); return { status: 'applied' }; },
+            close: presentation.close });
+        try {
+            const definition = createWorkflowDefinitionFixture({ defaults: {
+                agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } },
+            } });
+            definitionActions.create.mockResolvedValueOnce({ definitionId: SAVED_TRIGGER_WORKFLOW_ID,
+                definition, access: 'owner', revision: { headerVersion: 1, bodyVersion: 1 }, metadata: { title: 'Saved here' } });
+            await renderScreen(<WorkflowEditorHostScreen source={{ kind: 'new' }} />, { presentation });
+            const draft = readBodyProps()?.draftStore.get();
+            if (!draft) throw new Error('Expected new draft');
+            await act(async () => readBodyProps()?.onChange({ ...draft, name: 'Saved here', inputs: definition.inputs,
+                defaults: definition.defaults, blocks: definition.blocks, finalOutput: definition.finalOutput }));
+            await saveDirectlyFromUi();
+            expect(definitionActions.create).toHaveBeenCalledOnce();
+            expect(routerSpy.replace).toHaveBeenCalledWith(`/workflows/${encodeURIComponent(createdDefinitionId())}`);
+            await act(async () => readBodyProps()?.onEditWithAgent?.());
+            const authoringDraft = readSideChatDraft();
+            const target = { sessionId: 'author-session', serverId: lifetime.scope.serverId };
+            await act(async () => authoringDraft.onCreated?.(target));
+            await act(async () => readBodyProps()?.onEditWithAgent?.());
+            expect(presentation.read()).toEqual([expect.objectContaining({ address: target, recordRef: authoringDraft.recordRef })]);
+        } finally { release(); }
     });
     it('does not attach a pending authoring Session to another editor source', async () => {
         await prepareSessionDraftPersistenceStorage();
@@ -7212,4 +7222,36 @@ describe('WorkflowEditorHostScreen trigger save persistence (FIN-1209)', () => {
         expect(readBodyProps()?.saveStatus).toMatchObject({ kind: 'failed' });
         expect(readBodyProps()?.mountedDraftActions?.getSnapshot()?.dirty).toBe(true);
     });
+});
+
+
+it.each([true, false])('admits pinned Workflow Edit with agent through Side Chat Action policy (enabled=%s)', async enabled => {
+    const { SIDE_CHAT_ACTION_IDS } = await import('@happier-dev/protocol/actions/sideChatActionIds');
+    const { registerSideChatActionOwner } = await import('@/components/sessions/sideChat/sideChatActionOwner');
+    const boundary = await serveMountedDraftActionHome(undefined, true, undefined, {
+        actionsSettingsV1: { v: 1, actions: { [SIDE_CHAT_ACTION_IDS.open]: { enabled } } },
+    });
+    const lifetime = captureActiveServerAccountScopeLifetime();
+    if (!lifetime) throw new Error('Expected the editor Home lifetime');
+    const presentation = createSideChatPresentation(boundary.scope.serverId, true);
+    const target = { serverId: boundary.scope.serverId, sessionId: 'authoring-session' };
+    const record = { kind: 'workflow', id: SAVED_TRIGGER_WORKFLOW_ID };
+    presentation.open(target, record);
+    presentation.collapse(target.sessionId);
+    const open = async (address: typeof target) => {
+        presentation.open(address, record);
+        return { status: 'applied' as const };
+    };
+    const release = registerSideChatActionOwner({ lifetime, presentation, isWindowPresented: () => true,
+        open, close: presentation.close });
+    try {
+        await renderScreen(<WorkflowEditorHostScreen source={{ kind: 'saved', definitionId: SAVED_TRIGGER_WORKFLOW_ID }} />, {
+            presentation, sideChatControls: { serverId: boundary.scope.serverId, presentation, open,
+                openDraft: () => false, toggleSwitcher() {} },
+        });
+        expect(readBodyProps()?.onEditWithAgent).toBeDefined();
+        await act(async () => readBodyProps()!.onEditWithAgent!());
+        expect(presentation.read()[0]?.collapsed).toBe(!enabled);
+        if (!enabled) expect(readAlert()).not.toBeNull();
+    } finally { release(); }
 });

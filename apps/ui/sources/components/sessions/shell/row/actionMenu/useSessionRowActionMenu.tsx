@@ -3,6 +3,7 @@ import { normalizeSessionAddress } from '@/sync/domains/session/sessionAddress';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { confirmSessionDelete } from '@/components/sessions/actions/confirmSessionDelete';
 import { confirmSessionArchive } from '@/components/sessions/actions/confirmSessionArchive';
+import { openSideChatFromUi } from '@/components/sessions/sideChat/openSideChatFromUi';
 import { useSideChat } from '@/components/sessions/sideChat/SideChatProvider';
 import { isSideChatOpenPresented } from '@/components/sessions/sideChat/sideChatPresentation';
 import { resolveSideChatFailureMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
@@ -424,7 +425,7 @@ export function useSessionRowActionMenu(params: Readonly<{
         const reminderTarget = openedTarget.current ?? target;
         if (itemId === SESSION_ROW_ACTION_OPEN_SIDE_CHAT_ID) {
             const selectedAddress = normalizeSessionAddress(reminderTarget.serverId, reminderTarget.sessionId);
-            const opened = selectedAddress ? await sideChat?.open(selectedAddress) : undefined;
+            const opened = selectedAddress ? await openSideChatFromUi(executeRowAction, selectedAddress) : undefined;
             if (opened && isSideChatOpenPresented(opened)) params.onOpenedInSideChat?.();
             else Modal.alert(t('common.error'), resolveSideChatFailureMessage(opened?.status === 'unavailable' ? opened.reason : undefined));
             return;

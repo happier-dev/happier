@@ -6,6 +6,9 @@ import { describe, expect, it, vi } from 'vitest';
 
 import { DEFAULT_RIGHT_PREFERRED_PX } from '@/components/ui/panels/paneBreakpoints';
 import { t } from '@/text';
+import { SIDE_CHAT_ACTION_IDS } from '@happier-dev/protocol/actions/sideChatActionIds';
+
+const desktopHostScope = vi.hoisted(() => ({ serverId: 'home', accountId: 'acct-1' }));
 
 vi.mock('react-native', async () => {
   const rnw =
@@ -25,9 +28,10 @@ vi.mock('react-native', async () => {
 vi.mock('react-native-unistyles', async () =>
   (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock(),
 );
-vi.mock('react-native-reanimated', async () =>
-  (await import('@/dev/testkit/mocks/reanimated')).createReanimatedModuleMock(),
-);
+vi.mock('react-native-reanimated', async () => {
+  const { View, ScrollView, Text } = await import('react-native');
+  return (await import('@/dev/testkit/mocks/reanimated')).createReanimatedModuleMock({ hostComponents: { View, ScrollView, Text } });
+});
 vi.mock('@/utils/web/reactDomCjs', async () => {
   const dom = await import('react-dom');
   return { requireReactDOM: () => dom };
@@ -49,7 +53,7 @@ vi.mock('@/components/sessions/panes/SessionInPane', () => ({
 vi.mock('@/components/sessions/presentation/sessionComposerPresentationTargets', () => ({ useSideChatBodyTakenOver: () => false }));
 vi.mock('@/sync/store/hooks', async importOriginal => {
   const lifetime = {
-    scope: { serverId: 'home', accountId: 'acct-1' },
+    scope: desktopHostScope,
     isCurrent: () => true,
   };
   return {
@@ -62,9 +66,6 @@ vi.mock('@/sync/store/hooks', async importOriginal => {
 vi.mock('@/components/ui/layout/useChromeSafeAreaInsets', () => ({
   useChromeSafeAreaInsets: () => ({ top: 0, right: 0, bottom: 0, left: 0 }),
 }));
-vi.mock('./sideChatActionOwner', () => ({
-  registerSideChatActionOwner: () => () => {},
-}));
 vi.mock('./useSideChatSwitcherShortcut', () => ({
   useSideChatSwitcherShortcut: () => {},
 }));
@@ -76,7 +77,7 @@ import { serverAccountScopedStorageKey } from '@/sync/domains/scope/serverAccoun
 import { getPersistenceStorage } from '@/sync/domains/state/persistenceStorage';
 import { readSideChatDeviceState } from './sideChatDeviceState';
 
-const scope = { serverId: 'home', accountId: 'acct-1' };
+const scope = desktopHostScope;
 const deviceKey = serverAccountScopedStorageKey('side-chat-presentation-v1', scope);
 
 function namedButton(container: ParentNode, name: string): HTMLButtonElement {
@@ -296,4 +297,70 @@ describe('SideChatHost on a desktop window', () => {
       expect(dock.querySelector('[data-testid="transcript-created"]')).not.toBeNull();
     } finally { await reopened.dispose(); }
   });
+});
+
+it('admits actual Host Switcher selections before expanding an existing frame', async () => {
+  const { createHomeGovernanceHarness, installHomeGovernanceBoundaries } = await import('@/dev/testkit/harness/homeGovernanceHarness');
+  const { ActionsSettingsV1Schema } = await import('@happier-dev/protocol/actions/actionSettings');
+  const { Modal } = await import('@/modal');
+  const homes = createHomeGovernanceHarness();
+  installHomeGovernanceBoundaries(homes);
+  const originalServerId = scope.serverId;
+  const home = await homes.addHome({ name: 'Switcher Action policy', serverUrl: 'https://switcher-policy.test', accountId: scope.accountId });
+  scope.serverId = home;
+  let context: React.ContextType<typeof SideChatContext> = null;
+  function CaptureContext() { context = React.useContext(SideChatContext); return <SideChatTitleStripLauncherSlot />; }
+  const alert = vi.spyOn(Modal, 'alert').mockImplementation(async () => {});
+  const measure = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue({
+    x: 100, y: 120, width: 200, height: 40, top: 120, left: 100, right: 300, bottom: 160, toJSON: () => ({}),
+  });
+  let host: Awaited<ReturnType<typeof renderDesktopHost>> | undefined;
+  const selected = { serverId: home, sessionId: 'existing-frame' };
+  const row = () => document.querySelector<HTMLElement>('[data-testid="side-chat-switcher-active-existing-frame"]');
+  try {
+    host = await renderDesktopHost(<CaptureContext />);
+    await act(async () => {
+      context!.presentation!.open(selected);
+      context!.presentation!.collapse(selected.sessionId);
+    });
+    await act(async () => document.querySelector<HTMLElement>('[data-testid="side-chat-launcher"]')!.click());
+    await vi.waitFor(() => expect(row()).not.toBeNull());
+    await act(async () => row()!.click());
+    await vi.waitFor(() => expect(context!.presentation!.read()[0]?.collapsed).toBe(false));
+    await act(async () => context!.presentation!.collapse(selected.sessionId));
+    homes.answer(home, '/v2/account/settings', { body: { content: { t: 'plain', v: {
+      actionsSettingsV1: ActionsSettingsV1Schema.parse({ v: 1, actions: { [SIDE_CHAT_ACTION_IDS.open]: { enabled: false } } }),
+    } }, version: 2 } });
+    await act(async () => document.querySelector<HTMLElement>('[data-testid="side-chat-launcher"]')!.click());
+    await vi.waitFor(() => expect(row()).not.toBeNull());
+    await act(async () => row()!.click());
+    await vi.waitFor(() => expect(alert).toHaveBeenCalledOnce());
+    expect(context!.presentation!.read()[0]?.collapsed).toBe(true);
+    const { captureActionAccountTransport } = await import('@/sync/ops/actions/actionAccountContext');
+    const { createPluginSurfaceHostApi } = await import('@/components/plugins/surfaces/createPluginSurfaceHostApi');
+    const { createPluginOpenSideChatHostApiHandler } = await import('@/components/plugins/surfaces/pluginOpenNewSessionHostApi');
+    const account = await captureActionAccountTransport({ serverId: home, accountId: scope.accountId });
+    const lifetime = account.accountLifetime;
+    const surface = { pluginId: 'happier.design', contributionId: 'design-app', surfaceId: 'design-side-chat',
+      placement: 'appSurface', platform: 'web', channel: 'internal', resourceScope: [], diagnostics: [] } satisfies import('@happier-dev/protocol/plugins/ui').PluginUiSurfaceContextV1;
+    const pluginApi = createPluginSurfaceHostApi({ surfaceContext: surface, accountLifetime: lifetime,
+      isCurrent: lifetime.isCurrent, handlers: { openSideChat: createPluginOpenSideChatHostApiHandler({
+        pluginId: surface.pluginId, contributionLocalId: surface.contributionId, accountLifetime: lifetime,
+        isCurrent: lifetime.isCurrent, readRecordRef: () => undefined, sideChat: context!,
+      }) } });
+    try {
+      await act(async () => {
+        expect(await pluginApi.handleRequest({ version: 1, requestId: 'plugin-existing-side-chat', surface,
+          method: 'openSideChat', payload: { kind: 'existing', ...selected } })).toBeNull();
+      });
+      expect(context!.presentation!.read()[0]?.collapsed).toBe(false);
+      expect(alert).toHaveBeenCalledOnce();
+    } finally { pluginApi.dispose?.(); account.dispose(); }
+  } finally {
+    await host?.dispose();
+    measure.mockRestore();
+    alert.mockRestore();
+    scope.serverId = originalServerId;
+    await homes.reset();
+  }
 });

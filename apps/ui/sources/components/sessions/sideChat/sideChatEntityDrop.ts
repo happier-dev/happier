@@ -1,4 +1,3 @@
-import { AppShellActionOutputSchemas } from '@happier-dev/protocol/actions/appShellActionFamily';
 import { SIDE_CHAT_ACTION_IDS } from '@happier-dev/protocol/actions/sideChatActionIds';
 import { entityDragScopesEqualV1, type EntityDragItemV1, type EntityDragKindV1, type EntityDragScopeV1, type EntityDropOutcomeV1 } from '@happier-dev/protocol/plugins/ui';
 import type { EntityDropTarget } from '@/components/ui/treeDragDrop/entityDragDropTypes';
@@ -8,7 +7,8 @@ import { resolveSideChatFailureMessage } from '@/sync/ops/actions/resolveActionE
 import { matchWorkspaceDestinationRoute } from '@/components/appShell/workspace/workspaceRoutes';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { t } from '@/text';
-import { isSideChatOpenPresented } from './sideChatPresentation';
+import { openSideChatFromUi } from './openSideChatFromUi';
+import type { SideChatTarget } from './SideChatProvider';
 
 const SESSION_KINDS = Object.freeze(['session'] as const);
 const LAUNCHER_ACCEPTED_KINDS_WITH_TABS: readonly EntityDragKindV1[] = Object.freeze(['session', 'destination', 'workspace-tab'] as const);
@@ -82,18 +82,16 @@ export function createSideChatLauncherDropTarget(input: Readonly<{
             return admission;
         },
         execute: async (effect): Promise<EntityDropOutcomeV1> => {
-            let result: Awaited<ReturnType<typeof input.executeAction>>;
+            let result: Awaited<ReturnType<typeof openSideChatFromUi>>;
             try {
-                result = await input.executeAction(SIDE_CHAT_ACTION_IDS.open, effect.input, {
-                    surface: 'ui', serverId: scope.serverId, expectedAccountId: scope.accountId,
-                });
+                // This target is produced by this drop owner's allowed effect above.
+                const { target } = effect.input as Readonly<{ target: SideChatTarget }>;
+                result = await openSideChatFromUi(input.executeAction, target, { expectedAccountId: scope.accountId });
             } catch {
                 return { status: 'unknown', reason: { code: 'action_failed', message: t('entityDragDrop.reasons.generic') } };
             }
-            if (!result.ok) return { status: 'refused', reason: unavailable(result.errorCode ?? 'action_failed') };
-            const opened = AppShellActionOutputSchemas[SIDE_CHAT_ACTION_IDS.open].safeParse(result.result);
-            if (opened.success && isSideChatOpenPresented(opened.data)) return { status: 'applied' };
-            return { status: 'refused', reason: unavailable(opened.data?.status === 'unavailable' ? opened.data.reason : undefined) };
+            if (result.status === 'applied') return { status: 'applied' };
+            return { status: 'refused', reason: unavailable(result.reason) };
         },
     };
 }

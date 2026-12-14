@@ -827,13 +827,14 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       if (root && !input.signal.aborted) input.onStatus(error instanceof Error ? error.message : 'The comment was not posted.');
     });
   }
-  function openAgent(prompt: string, detail?: JsonValue) {
+  function openAgent(prompt: string, detail?: Readonly<Record<string, JsonValue>>) {
+    const contextDetail = { ...(projectKey ? { projectKey } : {}), ...detail };
     return input.hostApi?.openSideChat({ kind: 'seed', seed: {
       prompt,
       currentUiContext: {
         navigation: { area: 'design', screen: 'work', presentation: 'screen' },
         entity: { kind: 'design-work', label: title.trim() || 'Design', reference: workRef },
-        ...(detail === undefined ? {} : { detail }),
+        ...(Object.keys(contextDetail).length ? { detail: contextDetail } : {}),
         commands: [],
       },
     } });
@@ -1700,7 +1701,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
             } } : {})}
             chrome={input.appearanceSource?.current().phone ? 'touch' : input.chrome}
             {...(input.hostApi && !input.frozenPreview ? {
-              currentUiContext: { hostApi: input.hostApi, recordId, workRef,
+              currentUiContext: { hostApi: input.hostApi, recordId, workRef, ...(projectKey ? { projectKey } : {}),
                 ...(actionResults && editable() && canWrite() ? { editBasis: mutationBasis() } : {}),
               },
               ...(editable() && canWrite() ? { onEditWithAgent: reportOperation(

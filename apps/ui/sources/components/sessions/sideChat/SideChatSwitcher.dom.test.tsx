@@ -2,6 +2,7 @@
 import * as React from 'react';
 import { act } from 'react';
 import { createRoot } from 'react-dom/client';
+import { Dimensions } from 'react-native';
 import { expect, it, vi } from 'vitest';
 
 import { createSessionListRenderableSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
@@ -163,6 +164,62 @@ it('opens an unpinned chat from a Design screen and keeps an occupied existing S
         await act(async () => root.unmount());
         alert.mockRestore();
         measure.mockRestore();
+        storage.setState(previous);
+        container.remove();
+    }
+});
+
+
+it('windows accumulated recent rows and reaches the last row with the shared keyboard owner', async () => {
+    const dimensions = vi.spyOn(Dimensions, 'get').mockReturnValue({ width: 1440, height: 900, scale: 1, fontScale: 1 });
+    const home = 'side-chat-windowed-home';
+    const recents = Array.from({ length: 400 }, (_, i) => ({ serverId: home, sessionId: `recent-${i}` }));
+    const previous = storage.getState();
+    storage.setState({
+        profileScope: { serverId: home, accountId: 'account' },
+        sessionListRowsByServerId: { [home]: Object.fromEntries(recents.map((address, index) => [address.sessionId,
+            createSessionListRenderableSessionFixture({ id: address.sessionId,
+                metadata: { name: index === 399 ? 'Zebra project' : `Alpha ${index}`, host: 'runner', path: '/workspace' } }),
+        ])) },
+    });
+    const container = document.createElement('div');
+    document.body.append(container);
+    const root = createRoot(container);
+    const open = vi.fn(async () => ({ status: 'applied' as const }));
+    const measure = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue({
+        x: 100, y: 120, width: 200, height: 40, top: 120, left: 100, right: 300, bottom: 160, toJSON: () => ({}),
+    });
+    function Harness() {
+        const anchorRef = React.useRef<HTMLButtonElement>(null);
+        return <><button ref={anchorRef}>Switcher</button>
+            <SideChatSwitcher anchorRef={anchorRef} active={[]} recents={recents} serverId={home} open={open} onNew={() => {}} onClose={() => {}} />
+        </>;
+    }
+    try {
+        await act(async () => root.render(<Harness />));
+        const mounted = document.querySelectorAll('[data-testid^="side-chat-switcher-recent-"]:not([data-testid$=":scroll-frame"])');
+        // This fixed desktop viewport materializes its visible range and the shared overscan.
+        expect(mounted.length).toBe(41);
+        const first = document.querySelector<HTMLElement>('[data-testid="side-chat-switcher-recent-recent-0"]')!;
+        await act(async () => first.dispatchEvent(new KeyboardEvent('keydown', { key: 'z', bubbles: true })));
+        const typeaheadMatch = document.querySelector<HTMLElement>('[data-testid="side-chat-switcher-recent-recent-399:scroll-frame"]');
+        expect(typeaheadMatch?.contains(document.activeElement)).toBe(true);
+        await act(async () => document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key: 'End', bubbles: true })));
+        const final = document.querySelector<HTMLElement>('[data-testid="side-chat-switcher-open-bot"]');
+        expect(final).not.toBeNull();
+        for (let index = 0; index < 3; index += 1) {
+            await act(async () => document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowUp', bubbles: true })));
+        }
+        const last = document.querySelector<HTMLElement>('[data-testid="side-chat-switcher-recent-recent-399"]')!;
+        expect(last).not.toBeNull();
+        const lastFrame = document.querySelector<HTMLElement>('[data-testid="side-chat-switcher-recent-recent-399:scroll-frame"]')!;
+        expect(lastFrame.contains(document.activeElement)).toBe(true);
+        await act(async () => lastFrame.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })));
+        expect(open).toHaveBeenLastCalledWith(recents[399]);
+    } finally {
+        await act(async () => root.unmount());
+        measure.mockRestore();
+        dimensions.mockRestore();
         storage.setState(previous);
         container.remove();
     }

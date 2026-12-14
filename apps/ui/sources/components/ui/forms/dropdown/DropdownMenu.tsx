@@ -235,6 +235,7 @@ export type DropdownMenuProps = Readonly<{
     onSelect: (itemId: string, selection?: DropdownMenuSelection) => void;
     /** Destination row decoration defers web activation until press, leaving mouse-down available for dragging. */
     wrapItem?: (item: SelectableMenuItem, content: React.ReactNode) => React.ReactNode;
+    renderItem?: React.ComponentProps<typeof SelectableMenuResults>['renderItem'];
     /** When false, selecting an item does not close the popover (useful for multi-select menus). */
     closeOnSelect?: boolean;
     /**
@@ -1105,6 +1106,7 @@ function DropdownMenuOpenPopover(hostProps: Readonly<{
                             ref={resultsRef}
                             itemSource={selectableItemSource}
                             wrapItem={props.wrapItem}
+                            renderItem={props.renderItem}
                             // A sheet is titled already: a category that repeats its title is not drawn twice.
                             categories={presentation === 'sheet' ? sheetCategories : filteredCategories}
                             selectedIndex={selectedIndex}

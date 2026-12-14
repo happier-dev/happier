@@ -1,6 +1,5 @@
 import * as React from 'react';
-import { View } from 'react-native';
-import { StyleSheet, useUnistyles } from 'react-native-unistyles';
+import { useUnistyles } from 'react-native-unistyles';
 
 import type { CurrentUiContextRecordRef } from '@/components/appShell/currentUiContext/currentUiContextModel';
 import { BOTS_ROSTER_WIDTH_PX, BotsPopoverContent } from '@/components/sessions/bots/BotsPopoverContent';
@@ -12,11 +11,12 @@ import { isReadableSessionSelectionCandidate } from '@/components/sessions/selec
 import { useSessionListRowViewModelInput } from '@/components/sessions/shell/row/useSessionListRowViewModelInput';
 import { DropdownMenu, type DropdownMenuItem } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { Icon } from '@/components/ui/icons/Icon';
-import { ActionListSection, type ActionListItemContent } from '@/components/ui/lists/ActionListSection';
+import type { SelectableMenuItem } from '@/components/ui/forms/dropdown/selectableMenuTypes';
 import { useLayoutPresentationSignal } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { useSessionRecordingVisibility } from '@/hooks/session/useSessionListRecordingPrivacy';
 import { Modal } from '@/modal';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import { useSessionDisplayNameProjections } from '@/sync/domains/state/storage';
 import { readSessionRowPresentationAgentId } from '@/sync/domains/session/presentation/readSessionPresentationAgentId';
 import { sessionAddressKey } from '@/sync/domains/session/sessionAddress';
 import { resolveSideChatFailureMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
@@ -25,14 +25,6 @@ import { getSessionName, getSessionStatus, getSessionSubtitle } from '@/utils/se
 import type { SideChatTarget } from './SideChatProvider';
 import { isSideChatOpenPresented, type SideChatOpenResult } from './sideChatPresentation';
 import { useSideChatRecordHistory } from './useSideChatRecordHistory';
-
-const styles = StyleSheet.create(theme => ({
-    divider: {
-        height: StyleSheet.hairlineWidth,
-        backgroundColor: theme.colors.border.divider,
-        marginHorizontal: theme.space.s12,
-    },
-}));
 
 export type SideChatSwitcherProps = Readonly<{
     anchorRef: React.RefObject<unknown>;
@@ -48,8 +40,8 @@ export type SideChatSwitcherProps = Readonly<{
 
 const SwitcherRow = React.memo(function SwitcherRow({ address, action, render }: Readonly<{
     address: SideChatTarget;
-    action: ActionListItemContent;
-    render: (action: ActionListItemContent) => React.ReactNode;
+    action: SelectableMenuItem;
+    render: (action: SelectableMenuItem) => React.ReactNode;
 }>) {
     const { theme } = useUnistyles();
     const gate = useLayoutPresentationSignal();
@@ -62,9 +54,9 @@ const SwitcherRow = React.memo(function SwitcherRow({ address, action, render }:
         : undefined;
     return render({
         ...action,
-        label: session ? getSessionName(session, address.serverId, { snapshotOnly: true }) : t('session.untitled'),
+        title: session ? getSessionName(session, address.serverId, { snapshotOnly: true }) : t('session.untitled'),
         subtitle,
-        icon: session ? <SessionAgentCatalogIdentityIcon
+        left: session ? <SessionAgentCatalogIdentityIcon
             agentId={readSessionRowPresentationAgentId(session) ?? ''}
             machineId={session.metadata?.machineId ?? null}
             serverId={address.serverId}
@@ -72,26 +64,6 @@ const SwitcherRow = React.memo(function SwitcherRow({ address, action, render }:
             color={theme.colors.text.secondary}
         /> : <Icon name="chat-circle" size={18} color={theme.colors.text.secondary} />,
     });
-});
-
-const SwitcherGroup = React.memo(function SwitcherGroup({ title, name, addresses, onSelect, more }: Readonly<{
-    title: string;
-    name: string;
-    addresses: readonly SideChatTarget[];
-    onSelect: (address: SideChatTarget) => void;
-    more?: ActionListItemContent;
-}>) {
-    const actions = React.useMemo(() => addresses.map(address => ({
-        id: sessionAddressKey(address),
-        testID: `side-chat-switcher-${name}-${address.sessionId}`,
-        label: '',
-        onPress: () => onSelect(address),
-        renderItem: (action: ActionListItemContent, render: (action: ActionListItemContent) => React.ReactNode) =>
-            <SwitcherRow address={address} action={action} render={render} />,
-    })), [addresses, name, onSelect]);
-    const allActions = React.useMemo(() => (more ? [...actions, more] : actions), [actions, more]);
-    if (allActions.length === 0) return null;
-    return <ActionListSection title={title} actions={allActions} />;
 });
 
 function ExistingSessionPicker({ serverId, maxHeight, onSelect, onClose }: Readonly<{
@@ -150,10 +122,7 @@ function SideChatSwitcherContent({ active, anchorRef, onClose, onNew, open, rece
         if (isSideChatOpenPresented(result)) onClose();
         else if (result.status === 'unavailable') Modal.alert(t('common.error'), resolveSideChatFailureMessage(result.reason));
     }, [onClose, open]);
-    const chooseForRecord = React.useCallback(({ serverId, sessionId }: SideChatTarget) => {
-        choose({ serverId, sessionId }, recordRef ?? undefined);
-    }, [choose, recordRef]);
-    const items = React.useMemo<readonly DropdownMenuItem[]>(() => [
+    const actions = React.useMemo<readonly DropdownMenuItem[]>(() => [
         ...(onNew ? [{
             id: 'new',
             testID: 'side-chat-switcher-new',
@@ -190,29 +159,42 @@ function SideChatSwitcherContent({ active, anchorRef, onClose, onNew, open, rece
     const handleOpenChange = React.useCallback((next: boolean) => {
         if (!next) onClose();
     }, [onClose]);
+    const titleAddresses = React.useMemo(() => [...forRecord, ...activeChats, ...recentChats], [forRecord, activeChats, recentChats]);
+    const titles = useSessionDisplayNameProjections(titleAddresses, React.useCallback((session: Parameters<typeof getSessionName>[0] | null) =>
+        session ? getSessionName(session, session.serverId, { snapshotOnly: true }) : t('session.untitled'), []));
+    const rows = React.useMemo(() => {
+        const targets = new Map<string, Readonly<{ address: SideChatTarget; record?: CurrentUiContextRecordRef }>>();
+        const titlesByAddress = new Map(titleAddresses.map((address, index) => [sessionAddressKey(address), titles[index]!]));
+        const items: DropdownMenuItem[] = [];
+        const add = (name: string, category: string, addresses: readonly SideChatTarget[], record?: CurrentUiContextRecordRef) => {
+            for (const address of addresses) {
+                const id = `${name}:${sessionAddressKey(address)}`;
+                targets.set(id, { address: { serverId: address.serverId, sessionId: address.sessionId }, record });
+                items.push({ id, title: titlesByAddress.get(sessionAddressKey(address))!, category, testID: `side-chat-switcher-${name}-${address.sessionId}` });
+            }
+        };
+        add('record', t('sideChat.forThisRecord'), forRecord, recordRef ?? undefined);
+        if (history?.failed || history?.nextCursor) items.push({
+            id: 'record-more', category: t('sideChat.forThisRecord'),
+            title: t(history.failed ? 'common.retry' : 'common.more'),
+            testID: 'side-chat-switcher-record-more', disabled: history.loading,
+        });
+        add('active', t('sideChat.active'), activeChats);
+        add('recent', t('sideChat.recent'), recentChats);
+        return { items, targets };
+    }, [activeChats, forRecord, history?.failed, history?.loading, history?.nextCursor, recentChats, recordRef, titleAddresses, titles]);
+    const items = React.useMemo(() => [...rows.items, ...actions], [actions, rows]);
+    const renderItem = React.useCallback((item: SelectableMenuItem, render: (item: SelectableMenuItem) => React.ReactNode) => {
+        const target = rows.targets.get(item.id);
+        return target ? <SwitcherRow address={target.address} action={item} render={render} /> : render(item);
+    }, [rows]);
     const handleSelect = React.useCallback((id: string) => {
+        const target = rows.targets.get(id);
+        if (target) { void choose(target.address, target.record); return; }
+        if (id === 'record-more') { if (history?.failed) history.retry(); else history?.loadNext(); return; }
         if (id === 'new') onNew?.();
         if (id === 'new-for-record' && recordRef) onNew?.(recordRef);
-    }, [onNew, recordRef]);
-    const recordMore = React.useMemo<ActionListItemContent | undefined>(() => (
-        history?.failed
-            ? { id: 'retry', label: t('common.retry'), onPress: history.retry }
-            : history?.nextCursor
-                ? { id: 'more', testID: 'side-chat-switcher-record-more',
-                    label: t('common.more'), disabled: history.loading, onPress: history.loadNext }
-                : undefined
-    ), [history?.failed, history?.loadNext, history?.loading, history?.nextCursor, history?.retry]);
-    const leadingContent = React.useMemo(() => {
-        const hasRows = forRecord.length + activeChats.length + recentChats.length > 0;
-        if (!hasRows && !recordMore) return null;
-        return <>
-            <SwitcherGroup name="record" title={t('sideChat.forThisRecord')} addresses={forRecord} onSelect={chooseForRecord}
-                more={recordMore} />
-            <SwitcherGroup name="active" title={t('sideChat.active')} addresses={activeChats} onSelect={choose} />
-            <SwitcherGroup name="recent" title={t('sideChat.recent')} addresses={recentChats} onSelect={choose} />
-            {hasRows ? <View style={styles.divider} /> : null}
-        </>;
-    }, [activeChats, choose, chooseForRecord, forRecord, recentChats, recordMore]);
+    }, [choose, history, onNew, recordRef, rows]);
     return <DropdownMenu
         testID="side-chat-switcher"
         open
@@ -223,7 +205,10 @@ function SideChatSwitcherContent({ active, anchorRef, onClose, onNew, open, rece
         maxWidthCap={BOTS_ROSTER_WIDTH_PX}
         placement="bottom"
         items={items}
-        leadingContent={leadingContent}
+        renderItem={renderItem}
+        closeOnSelect={false}
+        showCategoryTitles
+        separateCategories
         onOpenChange={handleOpenChange}
         onSelect={handleSelect}
     />;

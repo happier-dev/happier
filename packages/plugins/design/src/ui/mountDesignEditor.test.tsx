@@ -1670,10 +1670,11 @@ describe('hosted Studio parity', () => {
         let detach: (() => void) | undefined;
         onTestFinished(async () => { await act(async () => detach?.()); lifetime.abort(); host.remove(); vi.unstubAllGlobals(); });
         await act(async () => { detach = mountDesignEditor({ element: host, executeAction, signal: lifetime.signal,
-            serverId: 'home', sessionId: 'design-session', chrome: 'touch', opened: { artifactId: 'work', revision, title: 'Pricing', work },
-            hostApi: { openSideChat, publishCurrentUiContext() {} },
+            serverId: 'home', sessionId: 'design-session', chrome: 'touch', opened: { artifactId: 'work', revision, title: 'Pricing', work, projectKey },
+            hostApi: { openSideChat, publishCurrentUiContext },
             editorOptions: { initialSelection: { frameId, layerId: nodeId } }, onStatus() {},
         }); });
+        expect(publishCurrentUiContext.mock.lastCall?.[0]?.detail?.projectKey).toBe(projectKey);
         const ask = (parent: Element) => [...parent.querySelectorAll('button')].find(item => item.textContent?.trim() === 'Ask agent')!;
         await act(async () => ask(host.querySelector('[aria-label=Selection]')!).click());
         const thread = host.querySelector('[aria-label="Comment thread"]')!;
@@ -1694,7 +1695,7 @@ describe('hosted Studio parity', () => {
             kind: 'seed',
             seed: expect.objectContaining({ currentUiContext: expect.objectContaining({
                 entity: expect.objectContaining({ reference: ref }),
-                detail: expect.objectContaining({ parentMessageRef }),
+                detail: expect.objectContaining({ parentMessageRef, ...(projectKey ? { projectKey } : {}) }),
             }) }),
         }));
     });
@@ -1752,6 +1753,17 @@ describe('Studio tools on a brand-new Work', () => {
         const tool = () => host.querySelector('.dce-tools .tb[aria-pressed=true]')?.getAttribute('aria-label');
         return { host, calls, executeAction, settle, button, pressCanvas, tool, head: () => head };
     }
+
+    it('omits empty Side Chat context detail for an unlinked Work', async () => {
+        const openSideChat = vi.fn(async (_input: unknown) => {});
+        const studio = await mountBlank({ hostApi: { openSideChat, publishCurrentUiContext() {} } });
+        await act(async () => studio.button('Edit with an agent').click());
+        expect(openSideChat).toHaveBeenCalledOnce();
+        expect(openSideChat.mock.calls[0]?.[0]).toMatchObject({ kind: 'seed', seed: {
+            currentUiContext: { entity: { kind: 'design-work' } },
+        } });
+        expect(openSideChat.mock.calls[0]?.[0]).not.toHaveProperty('seed.currentUiContext.detail');
+    });
 
     it('the Work menu duplicates the Work once and opens the copy', async () => {
         const openWork = vi.fn(async () => undefined);

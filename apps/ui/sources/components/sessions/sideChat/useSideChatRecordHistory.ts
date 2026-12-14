@@ -58,20 +58,35 @@ export function useSideChatRecordHistory(scope: ServerAccountScope, record: Sess
         let associationKey: string | undefined;
         // Reconcile only the pushes delivered during the in-flight response.
         let pending: Map<string, RowChange> | null = null;
-        let cursor: SessionRecordHistoryRowV1 | undefined;
+        let retryRead = () => read();
         async function read(next?: SessionRecordHistoryRowV1, backgroundRefresh = false) {
             if (pending) return;
             pending = new Map();
-            cursor = next;
+            retryRead = () => read(next, backgroundRefresh);
             if (!backgroundRefresh) {
                 setState(current => (current.loading && !current.failed ? current : { ...current, loading: true, failed: false }));
             }
             try {
-                const page = await loadRecordSessionHistory({
+                const loadedRange = backgroundRefresh ? stateRef.current : null;
+                let page = await loadRecordSessionHistory({
                     scope: { serverId, accountId }, record: { kind, id }, cursor: next,
                     signal: lifetime.signal, onAssociationKeyCaptured: key => { associationKey = key; },
                 });
                 if (lifetime.signal.aborted) return;
+                if (loadedRange) {
+                    const sessions = [...page.sessions];
+                    const tail = loadedRange.nextCursor;
+                    // Reconcile exactly the already requested range, including a removed tail.
+                    // An exhausted cursor means the person had requested the whole history.
+                    while (page.nextCursor && (!tail || page.nextCursor.createdAt > tail.createdAt
+                        || (page.nextCursor.createdAt === tail.createdAt && page.nextCursor.sessionId > tail.sessionId))) {
+                        page = await loadRecordSessionHistory({ scope: { serverId, accountId }, record: { kind, id },
+                            cursor: page.nextCursor, signal: lifetime.signal });
+                        if (lifetime.signal.aborted) return;
+                        sessions.push(...page.sessions);
+                    }
+                    page = { sessions, nextCursor: page.nextCursor };
+                }
                 const changes = Array.from(pending.values());
                 if (
                     backgroundRefresh
@@ -123,7 +138,7 @@ export function useSideChatRecordHistory(scope: ServerAccountScope, record: Sess
                 return rows === current.rows ? current : { ...current, rows };
             });
         }, { serverIds: [serverId], sessionRecordHistory: true, reconnect: 'refresh' });
-        load.current = next => { void read(next ?? cursor); };
+        load.current = next => { void (next ? read(next) : retryRead()); };
         void read();
         return () => {
             lifetime.abort();

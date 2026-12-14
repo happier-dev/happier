@@ -65,6 +65,7 @@ import { registerSideChatActionOwner } from './sideChatActionOwner';
 import { createSideChatLauncherDropTarget } from './sideChatEntityDrop';
 import { readSideChatDeviceState, saveSideChatDeviceState } from './sideChatDeviceState';
 import { createSideChatPresentation, isSideChatBodyVisible, isSideChatOpenPresented, isSideChatOverlayPresented, sideChatFloatingDragLayer, type SideChat, type SideChatFrame, type SideChatOpenResult, type SideChatPlacement, type SideChatPresentation } from './sideChatPresentation';
+import { openSideChatFromUi } from './openSideChatFromUi';
 import { useSideChatSwitcherShortcut } from './useSideChatSwitcherShortcut';
 
 const EMPTY_ADDRESSES: readonly SideChatTarget[] = Object.freeze([]);
@@ -558,7 +559,7 @@ export function SideChatHost({ enabled, children }: React.PropsWithChildren<{ en
                 </View>
                 {activeSwitcher ? <OpenSideChatSwitcher anchor={activeSwitcher.anchor} close={closeSwitcher}
                     presentation={presentation} scope={lifetime.scope}
-                    open={open} onNew={openNew} /> : null}
+                    onNew={openNew} /> : null}
             </> : null}
         </View>
     </SideChatContext.Provider>;
@@ -814,10 +815,13 @@ function OpenSideChatSwitcher(props: Readonly<{
     close: () => void;
     presentation: SideChatPresentation;
     scope: ServerAccountScope;
-    open: (target: SideChatTarget, recordRef?: CurrentUiContextRecordRef) => Promise<SideChatOpenResult>;
     onNew: (recordRef?: CurrentUiContextRecordRef) => void;
 }>) {
     const { presentation } = props;
+    const openFromUi = React.useCallback(async (target: SideChatTarget, record?: CurrentUiContextRecordRef) => {
+        const execute = await loadFrontDoorActionExecute();
+        return openSideChatFromUi(execute, target, { expectedAccountId: props.scope.accountId }, record);
+    }, [props.scope.accountId]);
     const snapshotCache = React.useRef<SwitcherSnapshot>(EMPTY_SWITCHER_SNAPSHOT);
     const readSwitcherSnapshot = React.useCallback((): SwitcherSnapshot => {
         const chats = presentation.read();
@@ -846,7 +850,7 @@ function OpenSideChatSwitcher(props: Readonly<{
     const record = React.useSyncExternalStore(reader?.subscribe ?? noChanges, readScopedRecord, noRecord);
     return <React.Suspense fallback={null}>
         <SideChatSwitcher anchorRef={props.anchor} onClose={props.close}
-            active={switcherState.active} recents={switcherState.recents} serverId={props.scope.serverId} open={props.open} onNew={props.onNew}
+            active={switcherState.active} recents={switcherState.recents} serverId={props.scope.serverId} open={openFromUi} onNew={props.onNew}
             recordRef={record} recordScope={props.scope} />
     </React.Suspense>;
 }

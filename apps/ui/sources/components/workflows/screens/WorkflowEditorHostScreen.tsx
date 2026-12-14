@@ -148,6 +148,8 @@ import { WorkflowImportReview } from '../editor/WorkflowImportReview';
 import { useUnsavedDraftNavigationGuard } from '@/utils/navigation/useUnsavedDraftNavigationGuard';
 import { readWorkflowAgentRevision, type WorkflowAgentRevision } from '@/sync/domains/workflows/workflowAgentRevision';
 import { useWorkflowAgentAuthoring, workflowSideChatRecord } from '../authoring/useWorkflowAgentAuthoring';
+import { openSideChatFromUi } from '@/components/sessions/sideChat/openSideChatFromUi';
+import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import { useSideChat, useSideChatRecordSession } from '@/components/sessions/sideChat/SideChatProvider';
 import { isSideChatOpenPresented } from '@/components/sessions/sideChat/sideChatPresentation';
 import { resolveSideChatFailureMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
@@ -617,6 +619,7 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
     const initializationKey = requestedInitializationKey;
     const authoringSourceKey = String(sourceGenerationRef.current);
     const sideChat = useSideChat();
+    const executeSideChatAction = React.useMemo(() => createFrontDoorActionExecute(), []);
     const selectedRecordSession = useSideChatRecordSession(sideChat,
         editableDefinitionId !== null && activeAccountScope && focusedAccountScope
             && areServerAccountScopesEqual(activeAccountScope, focusedAccountScope)
@@ -2649,7 +2652,9 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
         const isCurrent = () => sourceIsCurrent() && (accountLifetime?.isCurrent() ?? true);
         if (pinnedAuthoringSession && sideChat) {
             const { sessionId, serverId } = pinnedAuthoringSession;
-            const result = await sideChat.open({ sessionId, serverId }, recordRef, isCurrent);
+            const result = await openSideChatFromUi(executeSideChatAction, { sessionId, serverId }, {
+                expectedAccountId: accountLifetime?.scope.accountId,
+            }, recordRef);
             if (isSideChatOpenPresented(result) || !isCurrent()) return;
             if (result.status === 'unavailable' && result.reason !== 'not_found') {
                 Modal.alert(t('common.error'), resolveSideChatFailureMessage(result.reason));
@@ -2663,7 +2668,7 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
             revision: saved.revision,
         }), { recordRef, onCreated: onAgentSessionCreated });
     }, [accountLifetime, canEditDefinition, captureSourceGeneration, onAgentSessionCreated,
-        openAgentAuthoring, pinnedAuthoringSession, readShareName, saved, sideChat]);
+        executeSideChatAction, openAgentAuthoring, pinnedAuthoringSession, readShareName, saved, sideChat]);
     React.useEffect(() => {
         // The guard must receive the accepted draft and trigger snapshot before
         // replacement. Edits made during Save stay here until they are saved.

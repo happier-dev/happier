@@ -191,6 +191,7 @@ export type DesignCanvasEditorProps = Readonly<{
     hostApi: Pick<PluginUiHostApi, 'publishCurrentUiContext'>;
     recordId: string;
     workRef: JsonValue;
+    projectKey?: string;
     editBasis?: Readonly<Record<string, JsonValue>>;
   }>;
   onEditWithAgent?: () => void;
@@ -644,13 +645,14 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
   const { currentUiContext } = props;
   const contextRecordId = currentUiContext?.recordId;
   const contextWorkRef = currentUiContext?.workRef;
+  const contextProjectKey = currentUiContext?.projectKey;
   const editBasis = currentUiContext?.editBasis;
   const frameRevision = navFrameId ? work.frames[navFrameId]?.frameRevision : undefined;
   const contextViewport = selectedViewport?.id ?? (navFrameId ? work.frames[navFrameId]?.viewportId : null) ?? null;
   const enrichment = useMemo(() => contextRecordId && contextWorkRef ? {
     recordRef: { kind: 'design-work', id: contextRecordId },
     entity: { kind: 'design-work', label: props.title.trim() || 'Design', reference: contextWorkRef },
-    detail: { pageId, frameId: navFrameId, viewportId: contextViewport, modeId, tool, selection: [...selection] },
+    detail: { pageId, frameId: navFrameId, viewportId: contextViewport, modeId, tool, selection: [...selection], ...(contextProjectKey ? { projectKey: contextProjectKey } : {}) },
     ...(editBasis && navFrameId && frameRevision !== undefined ? { commands: [{
       title: 'Edit frame layers',
       description: 'Apply Design layer operations to this frame. Provide operations and a mutationId.',
@@ -658,7 +660,7 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
       command: { kind: 'executeAction' as const, action: DESIGN_ACTION_IDS.edit,
         input: { ...editBasis, frameId: navFrameId, expectedFrameRevision: frameRevision } },
     }] } : {}),
-  } : null, [contextRecordId, contextWorkRef, contextViewport, editBasis, frameRevision, modeId, navFrameId, pageId, props.title, selection, tool]);
+  } : null, [contextRecordId, contextWorkRef, contextProjectKey, contextViewport, editBasis, frameRevision, modeId, navFrameId, pageId, props.title, selection, tool]);
   usePublishCurrentUiContext(currentUiContext?.hostApi, enrichment);
   const nav = useMemo(() => (props.showLevels && navFrameId ? designLevelNav(work, navFrameId) : null), [props.showLevels, navFrameId, work]);
   const showAll = Boolean(nav && nodeId !== null && nodeId !== nav.variantId && work.nodes[nodeId]?.kind !== 'variant' && nav.variants.length > 1);

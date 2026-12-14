@@ -514,6 +514,8 @@ export type SelectableMenuResultsHandle = Readonly<{ focusItem: (index: number) 
 type SelectableMenuResultsProps = {
     /** Decorated destinations must remain mounted until press so browser dragging can start. */
     wrapItem?: (item: SelectableMenuItem, content: React.ReactNode) => React.ReactNode;
+    /** Materialize live presentation only for rows demanded by the shared viewport. */
+    renderItem?: (item: SelectableMenuItem, render: (item: SelectableMenuItem) => React.ReactNode) => React.ReactNode;
     categories: ReadonlyArray<SelectableMenuCategory>;
     selectedIndex: number;
     onSelectionChange: (index: number) => void;
@@ -962,74 +964,77 @@ export const SelectableMenuResults = React.forwardRef<SelectableMenuResultsHandl
                             ),
                         };
                     }
-                    const treeIndentPx = item.treeDepth ? item.treeDepth * resolveHappierCollectionTreeChildIndentPx() : 0;
-                    const itemNode = rowKind === 'item' ? (
-                        <Item
-                            {...(props.itemProps ?? {})}
-                            {...(treeIndentPx > 0 ? { treeIndentPx } : {})}
-                            // A dropdown row is a menu row, whatever density the user has chosen.
-                            rowRole="menu"
-                            pressableStyle={[
-                                props.itemProps?.pressableStyle,
-                                styles.itemRowPressable,
-                            ]}
-                            testID={optionTestID}
-                            title={item.title}
-                            titleStyle={item.rowTitleStyle}
-                            subtitle={item.subtitleNode ?? item.subtitle}
-                            subtitleLines={item.rowSubtitleLines}
-                            accessibilityLabel={item.accessibilityLabel}
-                            accessibilityRole={item.checked === undefined ? props.itemProps?.accessibilityRole : checkRole}
-                            webRole={item.checked === undefined ? props.itemProps?.webRole : checkRole}
-                            accessibilityChecked={item.checked ?? props.itemProps?.accessibilityChecked}
-                            icon={left}
-                            rightElement={right}
-                            selected={isSelected}
-                            disabled={item.disabled}
-                            showChevron={false}
-                            showDivider={false}
-                            onPress={(event) => {
-                                if (item.disabled) return;
-                                if (handleOpenSubmenu(item, rowAnchorRef as React.RefObject<unknown>)) return;
-                                handlePressItem(item, event);
-                            }}
-                        />
-                    ) : (
-                        <SelectableRow
-                            variant={props.rowVariant}
-                            presentation="menu"
-                            selected={isSelected}
-                            disabled={item.disabled}
-                            left={left}
-                            leftGap={item.leftGap}
-                            right={right}
-                            title={item.titleNode ?? item.title}
-                            subtitle={item.subtitleNode ?? item.subtitle}
-                            accessibilityLabel={item.accessibilityLabel}
-                            accessibilityRole={item.checked === undefined ? undefined : checkRole}
-                            webRole={item.checked === undefined ? undefined : menuCheckRole}
-                            accessibilityChecked={item.checked}
-                            // A nested choice steps its content in from the menu's text edge; its fill keeps the full row.
-                            containerStyle={treeIndentPx > 0
-                                ? [item.rowContainerStyle, { paddingLeft: MENU_ROW_SHAPE.paddingHorizontal + treeIndentPx }]
-                                : item.rowContainerStyle}
-                            titleStyle={item.rowTitleStyle}
-                            titleLines={item.rowTitleLines}
-                            subtitleLines={item.rowSubtitleLines}
-                            subtitleStyle={item.rowSubtitleStyle}
-                            testID={optionTestID}
-                            onPress={(event) => {
-                                if (item.disabled) return;
-                                if (handleOpenSubmenu(item, rowAnchorRef as React.RefObject<unknown>)) return;
-                                handlePressItem(item, event);
-                            }}
-                            onHover={() => {
-                                if (item.disabled) return;
-                                props.onSelectionChange(itemIndex);
-                                handleOpenItemSubmenu();
-                            }}
-                        />
-                    );
+                    const renderRow = (item: SelectableMenuItem): React.ReactNode => {
+                        const treeIndentPx = item.treeDepth ? item.treeDepth * resolveHappierCollectionTreeChildIndentPx() : 0;
+                        return rowKind === 'item' ? (
+                            <Item
+                                {...(props.itemProps ?? {})}
+                                {...(treeIndentPx > 0 ? { treeIndentPx } : {})}
+                                // A dropdown row is a menu row, whatever density the user has chosen.
+                                rowRole="menu"
+                                pressableStyle={[
+                                    props.itemProps?.pressableStyle,
+                                    styles.itemRowPressable,
+                                ]}
+                                testID={optionTestID}
+                                title={item.title}
+                                titleStyle={item.rowTitleStyle}
+                                subtitle={item.subtitleNode ?? item.subtitle}
+                                subtitleLines={item.rowSubtitleLines}
+                                accessibilityLabel={item.accessibilityLabel}
+                                accessibilityRole={item.checked === undefined ? props.itemProps?.accessibilityRole : checkRole}
+                                webRole={item.checked === undefined ? props.itemProps?.webRole : checkRole}
+                                accessibilityChecked={item.checked ?? props.itemProps?.accessibilityChecked}
+                                icon={item.left ?? left}
+                                rightElement={right}
+                                selected={isSelected}
+                                disabled={item.disabled}
+                                showChevron={false}
+                                showDivider={false}
+                                onPress={(event) => {
+                                    if (item.disabled) return;
+                                    if (handleOpenSubmenu(item, rowAnchorRef as React.RefObject<unknown>)) return;
+                                    handlePressItem(item, event);
+                                }}
+                            />
+                        ) : (
+                            <SelectableRow
+                                variant={props.rowVariant}
+                                presentation="menu"
+                                selected={isSelected}
+                                disabled={item.disabled}
+                                left={item.left ?? left}
+                                leftGap={item.leftGap}
+                                right={right}
+                                title={item.titleNode ?? item.title}
+                                subtitle={item.subtitleNode ?? item.subtitle}
+                                accessibilityLabel={item.accessibilityLabel}
+                                accessibilityRole={item.checked === undefined ? undefined : checkRole}
+                                webRole={item.checked === undefined ? undefined : menuCheckRole}
+                                accessibilityChecked={item.checked}
+                                // A nested choice steps its content in from the menu's text edge; its fill keeps the full row.
+                                containerStyle={treeIndentPx > 0
+                                    ? [item.rowContainerStyle, { paddingLeft: MENU_ROW_SHAPE.paddingHorizontal + treeIndentPx }]
+                                    : item.rowContainerStyle}
+                                titleStyle={item.rowTitleStyle}
+                                titleLines={item.rowTitleLines}
+                                subtitleLines={item.rowSubtitleLines}
+                                subtitleStyle={item.rowSubtitleStyle}
+                                testID={optionTestID}
+                                onPress={(event) => {
+                                    if (item.disabled) return;
+                                    if (handleOpenSubmenu(item, rowAnchorRef as React.RefObject<unknown>)) return;
+                                    handlePressItem(item, event);
+                                }}
+                                onHover={() => {
+                                    if (item.disabled) return;
+                                    props.onSelectionChange(itemIndex);
+                                    handleOpenItemSubmenu();
+                                }}
+                            />
+                        );
+                    };
+                    const itemNode = props.renderItem ? props.renderItem(item, renderRow) : renderRow(item);
 
                     const scrollFrameLayout = getRowLayoutHandler(String(item.id), itemIndex);
                     const rowFrameTestID = `${optionTestID}:scroll-frame`;
