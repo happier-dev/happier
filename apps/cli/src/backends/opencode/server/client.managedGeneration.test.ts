@@ -223,9 +223,9 @@ describe('createOpenCodeServerRuntimeClient managed generation authority', () =>
         req.socket.destroy();
         return;
       }
-      if (path === '/api/integration') {
+      if (path === '/api/plugin') {
         activationEntered();
-        void activationHeld.then(() => json(res, { data: [] }));
+        void activationHeld.then(() => json(res, { data: [{ id: 'models-dev' }] }));
         return;
       }
       if (path === '/api/skill') {
@@ -243,9 +243,9 @@ describe('createOpenCodeServerRuntimeClient managed generation authority', () =>
         replacementMessageReads += 1;
         return json(res, { data: [] });
       }
-      if (path === '/api/integration') {
+      if (path === '/api/plugin') {
         replacementActivated = true;
-        return json(res, { data: [] });
+        return json(res, { data: [{ id: 'models-dev' }] });
       }
       if (path === '/api/skill') {
         replacementCatalogAuthorizations.push(req.headers.authorization);

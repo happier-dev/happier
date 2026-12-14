@@ -30,8 +30,8 @@ function stubReleasedV2Server(
     if (url.pathname === '/api/health' || url.pathname === '/global/health' || url.pathname === '/mcp') {
       return new Response('{}', { status: 404 });
     }
-    return handle(call, url) ?? (url.pathname === '/api/integration'
-      ? Response.json({ data: [] }) : new Response(null, { status: 204 }));
+    return handle(call, url) ?? (url.pathname === '/api/plugin'
+      ? Response.json({ data: [{ id: 'models-dev' }] }) : new Response(null, { status: 204 }));
   }));
   return { calls };
 }
@@ -72,7 +72,11 @@ describe('OpenCodeServerRuntimeClient released V2 contract', () => {
     ['/api/provider', {}], ['/api/model', {}],
     ['/api/provider', { data: [{}] }], ['/api/model', { data: [{}] }],
   ])('rejects malformed %s inventory (%j) instead of observing an empty inventory', async (malformedPath, payload) => {
-    stubReleasedV2Server((call) => Response.json(call.path === malformedPath ? payload : { data: [] }));
+    stubReleasedV2Server((call) => {
+      if (call.path === malformedPath) return Response.json(payload);
+      if (call.path === '/api/provider' || call.path === '/api/model') return Response.json({ data: [] });
+      return undefined;
+    });
     const client = await makeReleasedV2Client();
     await expect(client.providersList()).rejects.toThrow(/provider inventory/i);
   });
@@ -115,9 +119,46 @@ describe('OpenCodeServerRuntimeClient released V2 contract', () => {
   });
 
   it('accepts an explicitly empty provider and model inventory', async () => {
-    stubReleasedV2Server(() => Response.json({ data: [] }));
+    stubReleasedV2Server((call) => call.path === '/api/plugin' ? undefined : Response.json({ data: [] }));
     const client = await makeReleasedV2Client();
     await expect(client.providersList()).resolves.toEqual([]);
+  });
+
+  it('reads the complete V2 model inventory after cold workspace activation', async () => {
+    let pluginReads = 0;
+    const models = [{ providerID: 'demo', id: 'early' }, { providerID: 'demo', id: 'configured' }];
+    stubReleasedV2Server((call) => {
+      if (call.path === '/api/plugin') return Response.json({ data: ++pluginReads >= 2 ? [{ id: 'models-dev' }] : [] });
+      if (call.path === '/api/provider') return Response.json({ data: [{ id: 'demo' }] });
+      if (call.path === '/api/model') return Response.json({ data: pluginReads >= 2 ? models : models.slice(0, 1) });
+      return undefined;
+    });
+    const client = await makeReleasedV2Client();
+    try {
+      await expect(client.providersList()).resolves.toEqual([{
+        id: 'demo',
+        models: { early: models[0], configured: models[1] },
+      }]);
+    } finally {
+      await client.dispose();
+    }
+  });
+
+  it('retries workspace activation after a failed V2 model inventory read', async () => {
+    let available = false;
+    stubReleasedV2Server((call) => {
+      if (call.path === '/api/plugin' && !available) return new Response(null, { status: 503 });
+      if (call.path === '/api/provider' || call.path === '/api/model') return Response.json({ data: [] });
+      return undefined;
+    });
+    const client = await makeReleasedV2Client();
+    try {
+      await expect(client.providersList()).rejects.toThrow('503');
+      available = true;
+      await expect(client.providersList()).resolves.toEqual([]);
+    } finally {
+      await client.dispose();
+    }
   });
 
   it('drives the released session lifecycle with released routes, payloads and envelopes', async () => {
@@ -305,10 +346,10 @@ describe('OpenCodeServerRuntimeClient released V2 contract', () => {
       }
       if (url.pathname === '/command' && generation === 'v1') return Response.json(commands);
       if (url.pathname === '/skill' && generation === 'v1') return Response.json(skills);
-      if (url.pathname === '/api/integration' && generation === 'v2') {
+      if (url.pathname === '/api/plugin' && generation === 'v2') {
         expect(url.searchParams.get('location[directory]')).toBe('/repo');
         ready = true;
-        return Response.json({ location: { directory: '/repo' }, data: [] });
+        return Response.json({ location: { directory: '/repo' }, data: [{ id: 'models-dev' }] });
       }
       if (url.pathname === '/api/command' && generation === 'v2') return Response.json({ data: ready ? commands : [] });
       if (url.pathname === '/api/skill' && generation === 'v2') return Response.json({ data: ready ? skills : [] });
@@ -331,7 +372,7 @@ describe('OpenCodeServerRuntimeClient released V2 contract', () => {
   });
 
   it('does not publish an empty catalog when V2 native readiness fails', async () => {
-    const { calls } = stubReleasedV2Server((call) => call.path === '/api/integration'
+    const { calls } = stubReleasedV2Server((call) => call.path === '/api/plugin'
       ? new Response(null, { status: 503 }) : Response.json({ data: [] }));
     const client = await makeReleasedV2Client();
     try {

@@ -543,13 +543,15 @@ launch retains its configured installation policy.
 Gemini readiness-only backends set the native `CI` control to suppress OAuth browser launch;
 cached authentication remains usable, while missing authentication reports discovery unavailable.
 
-In development source, the OpenCode V2 native catalog client waits for the selected project's
-plugin activation through `GET /api/integration` before reading commands or skills. The released
-2.0.15 and 2.0.20 integration-list handlers await activation; command and skill readers alone can
-return a cold, empty registry. Pre-session discovery, existing-session catalogs, refresh, and legacy
-skill lookup use that same client owner. Discovery creates no Happier session and sends no native
-prompt or inference request; readiness failures propagate instead of publishing an unverified empty
-catalog. OpenCode V1 retains its direct native catalog reads.
+In development source, OpenCode V2 pre-session discovery and existing sessions use the same native
+client for the selected project's provider, model, agent, command, and skill catalogs. The client
+waits for the project plugin inventory through `GET /api/plugin` before issuing catalog reads
+with the same directory and credentials. This follows the OpenCode 2.5.1 CLI's startup check.
+OpenCode 2.5.1 can return successful integration and model responses before startup has populated
+the catalog. If the readiness check fails, model discovery reports a refresh error and can keep
+the last successful catalog. A ready catalog can legitimately contain zero models. Pre-session
+discovery creates no Happier session and sends no prompt or inference request. OpenCode V1
+pre-session model discovery retains `opencode models --verbose`.
 
 In development source, an existing OpenCode server session publishes its native command catalog
 through the same slash-command metadata owner. Known names execute through OpenCode's command

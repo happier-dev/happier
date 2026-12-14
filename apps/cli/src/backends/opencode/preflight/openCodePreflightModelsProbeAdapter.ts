@@ -1,4 +1,5 @@
 import type { PreflightSessionControlsProbeAdapter } from '@/capabilities/probes/preflightSessionControlsProbeAdapterTypes';
+import { remainingCatalogProbeMs } from '@/capabilities/probes/catalogProbeLifecycle';
 import { killProcessTree } from '@/agent/runtime/process/killProcessTree';
 import {
   resolveOpenCodeCliLaunchSpec,
@@ -12,6 +13,7 @@ import { asRecord, normalizeString } from '../server/openCodeParsing';
 import { isOpenCodeModelSelectable, modelSupportsReasoningVariants, parseOpenCodeModelId } from '../server/openCodeModelParsing';
 import { buildOpenCodeThinkingModelOptionsFromVariants } from '../modelOptions/openCodeThinkingModelOption';
 import { readContextWindowTokensFromModelRecord } from '@/backends/modelCapabilities/contextWindowTokens';
+import { withOpenCodePreflightServer } from './withOpenCodePreflightServer';
 
 type OpenCodePreflightModelRecord = Readonly<{
   id?: string;
@@ -105,21 +107,6 @@ function parseOpenCodeModelsVerboseOutput(outputRaw: string): OpenCodePreflightM
   return parsed.length > 0 ? parsed : null;
 }
 
-function parseOpenCodeV2ModelsApiOutput(outputRaw: string): OpenCodePreflightModelBlock[] | null {
-  const envelope = tryParseJsonObject(outputRaw.trim());
-  if (!Array.isArray(envelope?.data)) return null;
-  if (envelope.data.length === 0) return [];
-
-  const parsed = envelope.data.flatMap((rawModel): OpenCodePreflightModelBlock[] => {
-    const record = asRecord(rawModel);
-    const providerID = normalizeString(record?.providerID);
-    const modelID = normalizeString(record?.id);
-    if (!record || !providerID || !modelID) return [];
-    return [{ fullId: `${providerID}/${modelID}`, record }];
-  });
-  return parsed.length > 0 ? parsed : null;
-}
-
 function buildOpenCodePreflightModels(
   blocks: readonly OpenCodePreflightModelBlock[],
 ): unknown[] {
@@ -149,17 +136,16 @@ function buildOpenCodePreflightModels(
   return models;
 }
 
-async function runOpenCodeModelsProbeCommand(params: Readonly<{
+async function probeOpenCodeV1Models(params: Readonly<{
   cwd: string;
   timeoutMs: number;
+  signal?: AbortSignal;
   processEnv: NodeJS.ProcessEnv;
   launch: OpenCodeCliLaunchSpec;
-  args: readonly string[];
-  parseOutput: (stdout: string) => OpenCodePreflightModelBlock[] | null;
 }>): Promise<unknown[] | null> {
-  const timeoutMs = Math.max(1, params.timeoutMs);
+  params.signal?.throwIfAborted();
   const command = params.launch.command;
-  const args = [...params.launch.args, ...params.args];
+  const args = [...params.launch.args, 'models', '--verbose'];
 
   return await new Promise((resolve) => {
     let stdout = '';
@@ -168,6 +154,8 @@ async function runOpenCodeModelsProbeCommand(params: Readonly<{
     const finish = (result: unknown[] | null) => {
       if (settled) return;
       settled = true;
+      clearTimeout(timer);
+      params.signal?.removeEventListener('abort', stop);
       resolve(result);
     };
 
@@ -180,24 +168,23 @@ async function runOpenCodeModelsProbeCommand(params: Readonly<{
     const child = spawn(invocation.command, invocation.args, {
       cwd: params.cwd,
       env: { ...params.processEnv, CI: '1' },
-      stdio: ['ignore', 'pipe', 'pipe'],
+      stdio: ['ignore', 'pipe', 'ignore'],
       windowsHide: true,
       windowsVerbatimArguments: invocation.windowsVerbatimArguments,
     });
 
-    const timer = setTimeout(() => {
+    const stop = () => {
       if (process.platform === 'win32') {
         void killProcessTree(child, { graceMs: 250 }).catch(() => undefined);
       } else {
         try { child.kill('SIGKILL'); } catch { /* ignore */ }
       }
       finish(null);
-    }, timeoutMs);
+    };
+    const timer = setTimeout(stop, params.timeoutMs);
+    params.signal?.addEventListener('abort', stop, { once: true });
 
-    child.on('error', () => {
-      clearTimeout(timer);
-      finish(null);
-    });
+    child.on('error', () => finish(null));
 
     if (child.stdout) {
       child.stdout.on('data', (chunk: Buffer) => {
@@ -206,10 +193,9 @@ async function runOpenCodeModelsProbeCommand(params: Readonly<{
     }
 
     child.on('close', (code) => {
-      clearTimeout(timer);
       if (typeof code !== 'number' || code !== 0) return finish(null);
 
-      const blocks = params.parseOutput(stdout);
+      const blocks = parseOpenCodeModelsVerboseOutput(stdout);
       if (!blocks) return finish(null);
       finish(buildOpenCodePreflightModels(blocks));
     });
@@ -219,44 +205,40 @@ async function runOpenCodeModelsProbeCommand(params: Readonly<{
 export const openCodePreflightModelsProbeAdapter: PreflightSessionControlsProbeAdapter = {
   connectedServiceAuth: 'materialized-env',
   failureCacheStrategy: 'cooldown',
-  probeModelsRaw: async ({ cwd, timeoutMs, processEnv }) => {
-    const deadlineMs = Date.now() + Math.max(1, timeoutMs);
-    const baseEnv = processEnv ?? process.env;
-    const launch = (() => {
-      try {
-        return resolveOpenCodeCliLaunchSpec(baseEnv);
-      } catch {
-        return null;
+  probeModelsRaw: async (params) => {
+    const deadlineAt = params.deadlineAt ?? Date.now() + params.timeoutMs;
+    const processEnv = { ...(params.processEnv ?? process.env), CI: '1' };
+    const probe = { ...params, deadlineAt, processEnv };
+    try {
+      remainingCatalogProbeMs(probe);
+      const launch = resolveOpenCodeCliLaunchSpec(processEnv);
+      if (launch.apiGeneration === 'auto') {
+        // V1's verbose CLI catalog has different availability semantics from its /provider route.
+        // V2 rejects --verbose and supplies its metadata through the native server.
+        const prepared = await prepareOpenCodeConnectedAuthAssets({ env: processEnv, apiGeneration: 'auto' });
+        const models = await probeOpenCodeV1Models({
+          cwd: params.cwd,
+          signal: params.signal,
+          timeoutMs: remainingCatalogProbeMs(probe),
+          processEnv: prepared.openCodeConfigContent === undefined
+            ? processEnv
+            : { ...processEnv, OPENCODE_CONFIG_CONTENT: prepared.openCodeConfigContent },
+          launch,
+        });
+        if (models !== null) return models;
       }
-    })();
-    if (!launch) return null;
-    const prepared = await prepareOpenCodeConnectedAuthAssets({
-      env: baseEnv,
-      apiGeneration: launch.apiGeneration,
-    }).catch(() => null);
-    if (!prepared) return null;
-    const probeEnv = prepared.openCodeConfigContent === undefined
-      ? baseEnv
-      : { ...baseEnv, OPENCODE_CONFIG_CONTENT: prepared.openCodeConfigContent };
-    const probe = async (
-      args: readonly string[],
-      parseOutput: (stdout: string) => OpenCodePreflightModelBlock[] | null,
-    ): Promise<unknown[] | null> => {
-      const remainingMs = deadlineMs - Date.now();
-      if (remainingMs <= 0) return null;
-      return await runOpenCodeModelsProbeCommand({
-        cwd,
-        timeoutMs: remainingMs,
-        processEnv: probeEnv,
-        launch,
-        args,
-        parseOutput,
-      });
-    };
 
-    return await probe(
-      ['api', 'get', '/api/model', '--standalone', '--param', `location[directory]=${cwd}`],
-      parseOpenCodeV2ModelsApiOutput,
-    ) ?? await probe(['models', '--verbose'], parseOpenCodeModelsVerboseOutput);
+      return await withOpenCodePreflightServer(probe, async (client) => {
+        if (await client.getApiGeneration() !== 'v2') return null;
+        const providers = await client.providersList();
+        return buildOpenCodePreflightModels(providers.flatMap((provider) =>
+          Object.entries(provider.models ?? {}).flatMap(([modelId, value]) => {
+            const record = asRecord(value);
+            return record ? [{ fullId: `${provider.id}/${modelId}`, record }] : [];
+          })));
+      });
+    } catch {
+      return null;
+    }
   },
 };

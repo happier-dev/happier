@@ -558,6 +558,9 @@ describe('OpenCode client/runtime lifecycle composition', () => {
         connections += 1;
         response.writeHead(200, { 'content-type': 'text/event-stream' });
         response.write(`data: ${JSON.stringify({ type: 'server.connected', data: {} })}\n\n`);
+      } else if (url.pathname === '/api/plugin') {
+        expect(url.searchParams.get('location[directory]')).toBe('/tmp');
+        sendJson(response, { data: [{ id: 'models' }] });
       } else if (['/api/provider', '/api/model', '/api/agent', '/api/model/default'].includes(url.pathname)) {
         expect(url.searchParams.get('location[directory]')).toBe('/tmp');
         if ((url.pathname === '/api/model' && inventoryUnavailable)
@@ -738,6 +741,8 @@ describe('OpenCode client/runtime lifecycle composition', () => {
         response.end();
       } else if (url.pathname === '/api/session/ses_native_controls' && request.method === 'GET') {
         sendJson(response, { data: { id: 'ses_native_controls', model: nativeModel, agent: nativeAgent } });
+      } else if (url.pathname === '/api/plugin') {
+        sendJson(response, { data: [{ id: 'models' }] });
       } else if (url.pathname === '/api/provider') {
         sendJson(response, { data: [{ id: 'openai' }] });
       } else if (url.pathname === '/api/model') {

@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it } from 'vitest';
 
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { existsSync } from 'node:fs';
@@ -57,14 +57,31 @@ function writeFakeOpenCodeModelsJavaScriptEntrypoint(dir: string, stdoutLines: R
   return writeExecutableShimSync({ dir, fileName: 'opencode.js', contents });
 }
 
-function writeFakeOpenCodeV2ModelsJavaScriptEntrypoint(dir: string, response: unknown): string {
+function writeFakeOpenCodeV2ModelsJavaScriptEntrypoint<T extends { providerID: string }>(dir: string, models: readonly T[]): string {
   const contents = [
-    `const { writeFileSync } = require('node:fs');`,
-    `const { join } = require('node:path');`,
-    `const args = process.argv.slice(2);`,
-    `writeFileSync(join(${JSON.stringify(dir)}, 'invoked-v2.txt'), args.join(' '));`,
-    `if (args[0] !== 'api' || args[1] !== 'get' || args[2] !== '/api/model' || !args.includes('--standalone')) process.exit(2);`,
-    `process.stdout.write(${JSON.stringify(JSON.stringify(response))});`,
+    // The released 2.5.1 CLI's raw standalone lookup can succeed before plugin activation.
+    `const [command, ...args] = process.argv.slice(2);`,
+    `if (command === 'api' && args[1] === '/api/model') { console.log('{"data":[]}'); process.exit(0); }`,
+    `if (command !== 'serve') process.exit(2);`,
+    `const { createServer } = require('node:http');`,
+    `const port = Number(args.find(arg => arg.startsWith('--port=')).slice(7));`,
+    `const password = process.env.OPENCODE_PASSWORD || process.env.OPENCODE_SERVER_PASSWORD;`,
+    `const auth = 'Basic ' + Buffer.from('opencode:' + password).toString('base64');`,
+    `const models = ${JSON.stringify(models)};`,
+    `const providers = [...new Set(models.map(model => model.providerID))].map(id => ({ id }));`,
+    `let pluginReads = 0;`,
+    `createServer((req, res) => {`,
+    `  const url = new URL(req.url, 'http://localhost');`,
+    `  const json = body => { res.setHeader('content-type', 'application/json'); res.end(JSON.stringify(body)); };`,
+    `  if (req.headers.authorization !== auth) { res.writeHead(401).end(); return; }`,
+    `  if (url.pathname === '/api/info') return json({ version: '2.5.1', pid: process.pid, urls: [], paths: {} });`,
+    `  if (url.searchParams.get('location[directory]') !== ${JSON.stringify(dir)}) { res.writeHead(404).end(); return; }`,
+    `  if (url.pathname === '/api/plugin') return json({ data: ++pluginReads >= 2 ? [{ id: 'models-dev' }] : [] });`,
+    `  if (url.pathname === '/api/integration') return json({ data: [] });`,
+    `  if (url.pathname === '/api/provider') return json({ data: pluginReads >= 2 ? providers : [] });`,
+    `  if (url.pathname === '/api/model') return json({ data: pluginReads >= 2 ? models : models.slice(0, 1) });`,
+    `  res.writeHead(404).end();`,
+    `}).listen(port, '127.0.0.1');`,
   ].join('\n');
   return writeExecutableShimSync({ dir, fileName: 'opencode.js', contents });
 }
@@ -84,7 +101,7 @@ describe('openCodePreflightModelsProbeAdapter', () => {
     { models: [{ id: 'image-only', providerID: 'example', capabilities: { input: ['image'] } }] },
   ])('preserves an authoritative catalog with no selectable models ($models)', async ({ models }) => {
     tempDir = makeTempDir('happier-opencode-preflight-empty-');
-    const fakeOpenCode = writeFakeOpenCodeV2ModelsJavaScriptEntrypoint(tempDir, { data: models });
+    const fakeOpenCode = writeFakeOpenCodeV2ModelsJavaScriptEntrypoint(tempDir, models);
     const raw = await openCodePreflightModelsProbeAdapter.probeModelsRaw?.({
       cwd: tempDir,
       timeoutMs: 2_000,
@@ -93,11 +110,9 @@ describe('openCodePreflightModelsProbeAdapter', () => {
     expect(raw).toEqual([]);
   });
 
-  it('reads rich model metadata from the released OpenCode V2 model API command', async () => {
+  it('waits for the OpenCode V2 project catalog before returning all model metadata', async () => {
     tempDir = makeTempDir('happier-opencode-preflight-models-v2-');
-    const fakeOpenCode = writeFakeOpenCodeV2ModelsJavaScriptEntrypoint(tempDir, {
-      location: { directory: tempDir },
-      data: [
+    const fakeOpenCode = writeFakeOpenCodeV2ModelsJavaScriptEntrypoint(tempDir, [
         {
           id: 'gpt-5.4',
           modelID: 'gpt-5.4',
@@ -121,8 +136,7 @@ describe('openCodePreflightModelsProbeAdapter', () => {
           variants: [],
           limit: { context: 100000, output: 10000 },
         },
-      ],
-    });
+    ]);
 
     process.env.PATH = '/usr/bin:/bin';
     process.env.HAPPIER_OPENCODE_PATH = fakeOpenCode;
@@ -134,8 +148,6 @@ describe('openCodePreflightModelsProbeAdapter', () => {
       accountSettings: null,
     });
 
-    expect(readFileSync(join(tempDir, 'invoked-v2.txt'), 'utf8'))
-      .toBe(`api get /api/model --standalone --param location[directory]=${tempDir}`);
     expect(raw).toEqual([{
       id: 'openai/gpt-5.4',
       name: 'GPT-5.4',

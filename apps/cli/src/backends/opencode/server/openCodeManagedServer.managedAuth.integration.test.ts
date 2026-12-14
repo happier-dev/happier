@@ -85,14 +85,13 @@ const server = http.createServer((req, res) => {
     res.end(JSON.stringify({ version: '2.0.15', pid: process.pid, urls: [], paths: {} }));
     return;
   }
-  // V2 2.0.20: integration.list awaits Plugin.awaitActivation for this location;
-  // command.list and skill.list read the registry without waiting themselves.
-  if (req.url && req.url.startsWith('/api/integration')) {
-    if (process.env.OPENCODE_TEST_CATALOG_READ_FILE) appendFileSync(process.env.OPENCODE_TEST_CATALOG_READ_FILE, '/api/integration;');
+  // V2 publishes its plugin inventory after the initial workspace activation.
+  if (req.url && req.url.startsWith('/api/plugin')) {
+    if (process.env.OPENCODE_TEST_CATALOG_READ_FILE) appendFileSync(process.env.OPENCODE_TEST_CATALOG_READ_FILE, '/api/plugin;');
     if (process.env.OPENCODE_TEST_HANG_COMMANDS) return;
     catalogsReady = true;
     res.writeHead(200, { 'content-type': 'application/json' });
-    res.end(JSON.stringify({ data: [] })); return;
+    res.end(JSON.stringify({ data: [{ id: 'models-dev' }] })); return;
   }
   if (req.url && (req.url.startsWith('/api/command') || req.url.startsWith('/command'))) {
     if (process.env.OPENCODE_TEST_CATALOG_READ_FILE) appendFileSync(process.env.OPENCODE_TEST_CATALOG_READ_FILE, req.url.split('?')[0] + ';');
@@ -288,7 +287,7 @@ describe('startManagedOpenCodeServer managed credential', () => {
     try {
       await expect(pending).rejects.toThrow(/timed out/i);
       expect(existsSync(readyPath)).toBe(true);
-      expect(await readFile(catalogReadPath, 'utf8')).toContain(generation === 'v1' ? '/command' : '/api/integration');
+      expect(await readFile(catalogReadPath, 'utf8')).toContain(generation === 'v1' ? '/command' : '/api/plugin');
       expect(readinessObservedAt).toBeDefined();
       // The remaining 500ms may include real process cleanup. This generous observation
       // window still distinguishes a fresh 10s read budget from the containing budget.
