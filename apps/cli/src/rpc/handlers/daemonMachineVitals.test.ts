@@ -205,6 +205,42 @@ describe('Machine vitals Machine admission', () => {
         if (!watch || typeof watch !== 'object' || !('samples' in watch) || !Array.isArray(watch.samples)) throw new Error('Missing watch samples');
         expect(watch.samples[0]).toBe(sample);
     });
+    it('admits custodian vitals and history through dispatch and refuses an unadmitted caller', async () => {
+        const { sampler } = await setup();
+        const { selectVisibleMachineProjectServices } = await import('@/daemon/local/services/launch/machineServiceDisclosure');
+        const { MachineVitalsHistoryV1Schema } = await import('@happier-dev/protocol/machines/vitals/machineVitalsHistoryV1');
+        const infrastructure = { kind: 'infrastructure' as const, serverId: identity.serverId, machineId: identity.machineId,
+            serviceId: 'caddy', isCurrent: () => true, retirementSignal: new AbortController().signal };
+        const manager = new RpcHandlerManager({ scopePrefix: 'm', localMachineId: 'm', encryptionMode: 'plain', logger: () => {},
+            authorizeRequest: (request, source) => authorizeMachineRpcRequest(request, {
+                machineId: 'm', resolveCustodianAccountId: async () => 'owner', resolveInstallationId: () => 'i',
+                verifyMachineAdmission: async () => true,
+            }, source) });
+        registerDaemonMachineVitalsRpcHandlers(manager, { machineId: 'm', sampler, target: () => identity,
+            canReadServiceHistory: async (serviceId, admitted) => (await selectVisibleMachineProjectServices(identity, [infrastructure], {
+                requesterAccountId: admitted.accountId,
+                context: admitted.context.localActionContext,
+                machineAdmission: admitted,
+            }, serviceId)).length > 0 });
+        for (const [method, params] of [
+            [RPC_METHODS.MACHINES_VITALS_GET, { machineId: 'm', view: 'summary' }],
+            [RPC_METHODS.MACHINES_VITALS_HISTORY_GET, { machineId: 'm', range: '1h' }],
+            [RPC_METHODS.MACHINES_VITALS_HISTORY_GET, { machineId: 'm', range: '1h', serviceId: 'caddy' }],
+        ] as const) {
+            const request = { method: `m:${method}`, params, callerAuthority: 'present_user' as const,
+                machineAdmission: SocketRpcMachineAdmissionContextV1Schema.parse(context('owner', 'manage').machineAdmission) };
+            const result = await manager.handleRequest(request, undefined, 'authenticated_home_socket');
+            expect(result).not.toHaveProperty('errorCode');
+            expect(result).toMatchObject(method === RPC_METHODS.MACHINES_VITALS_GET ? { state: 'reporting' } : { range: '1h' });
+            if (method === RPC_METHODS.MACHINES_VITALS_HISTORY_GET) expect(MachineVitalsHistoryV1Schema.parse(result)).toEqual(result);
+            expect(await manager.handleRequest({ ...request, machineAdmission: { ...request.machineAdmission, custodianAccountId: 'other' } },
+                undefined, 'authenticated_home_socket')).toMatchObject({ errorCode: 'RPC_FORBIDDEN' });
+        }
+        expect(await manager.handleRequest({ method: `m:${RPC_METHODS.MACHINES_VITALS_HISTORY_GET}`,
+            params: { machineId: 'm', range: '1h', serviceId: 'caddy' }, callerAuthority: 'present_user',
+            machineAdmission: SocketRpcMachineAdmissionContextV1Schema.parse(context('guest', 'manage').machineAdmission) },
+            undefined, 'authenticated_home_socket')).toMatchObject({ errorCode: 'RPC_FORBIDDEN' });
+    });
     it('refuses a filtered service read without the service disclosure owner', async () => {
         const { handlers } = await setup();
         await expect(handlers.get(RPC_METHODS.MACHINES_VITALS_HISTORY_GET)!(

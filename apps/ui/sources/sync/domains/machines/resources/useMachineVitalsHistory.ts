@@ -78,7 +78,7 @@ export function useMachineServiceUsageHistory(
     target.enabled,
   );
   return React.useMemo(
-    () => ({ history: state.history, status: state.status, retry }),
+    () => ({ history: state.history, status: state.status, failure: state.failure, retry }),
     [retry, state],
   );
 }

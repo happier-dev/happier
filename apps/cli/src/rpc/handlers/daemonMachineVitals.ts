@@ -10,12 +10,12 @@ import {
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { RPC_ERROR_CODES, RpcError } from '@happier-dev/protocol/rpcErrors';
 import { registerActionSpecRpcHandlers } from './registerActionSpecRpcHandlers';
-import { bindMachineResourceRpcAdmission, type MachineResourceRpcTarget } from './machineResourceRpcAdmission';
+import { bindMachineResourceRpcAdmission, type MachineResourceRpcAdmission, type MachineResourceRpcTarget } from './machineResourceRpcAdmission';
 
 export type DaemonMachineVitalsRoutes = Readonly<{
     sampler: MachineVitalsSampler;
     target: () => MachineResourceRpcTarget | null;
-    canReadServiceHistory?: (serviceId: string, context: RpcHandlerContext) => Promise<boolean>;
+    canReadServiceHistory?: (serviceId: string, admitted: MachineResourceRpcAdmission) => Promise<boolean>;
     readAttention?: () => MachineResourceAttentionV1 | undefined;
 }>;
 
@@ -41,7 +41,7 @@ export function registerDaemonMachineVitalsRpcHandlers(
         const request = MachineVitalsHistoryGetInputV1Schema.parse(raw);
         const admitted = bindMachineResourceRpcAdmission({ request, context, readTarget: options.target });
         if (request.serviceId !== undefined) {
-            if (!await options.canReadServiceHistory?.(request.serviceId, admitted.context)) {
+            if (!await options.canReadServiceHistory?.(request.serviceId, admitted)) {
                 throw new RpcError('Service access denied', RPC_ERROR_CODES.FORBIDDEN);
             }
             await admitted.assertCurrent();

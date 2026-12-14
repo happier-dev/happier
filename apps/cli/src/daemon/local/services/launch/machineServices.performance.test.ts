@@ -337,8 +337,9 @@ describe('Machine Services exact demand cost', () => {
             let readable = true;
             registerDaemonMachineVitalsRpcHandlers({ registerHandler: (method, handler) => { routes.set(method, handler); } }, {
                 machineId: target.machineId, sampler, target: () => ({ ...target, installationId: 'installation', custodianAccountId: 'owner' }),
-                canReadServiceHistory: (serviceId, ingress) => runtime.canReadHistory(serviceId, {
-                    requesterAccountId: ingress.machineAdmission?.actorAccountId,
+                canReadServiceHistory: (serviceId, admitted) => runtime.canReadHistory(serviceId, {
+                    requesterAccountId: admitted.accountId,
+                    machineAdmission: admitted,
                     canReadEnvironments: async () => new Set(readable ? ['environment'] : []),
                 }),
             });

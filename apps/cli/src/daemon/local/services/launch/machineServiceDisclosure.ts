@@ -3,11 +3,13 @@ import { selectServerProfileHomeIdentityMatches } from '@/server/serverProfiles'
 import type { ActionExecutorContext } from '@happier-dev/protocol';
 import { readRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import type { InfrastructureManagedServiceHandle } from '@/plugins/runtime/invocation/services/infrastructureManagedServices';
+import type { MachineResourceRpcAdmission } from '@/rpc/handlers/machineResourceRpcAdmission';
 
 /** Captured host-private reads, never serialized service or reboot operands. */
 export type MachineServiceDisclosureRequest = Readonly<{
     requesterAccountId?: string | null;
     context?: Pick<ActionExecutorContext, 'externalActionExecutionAuthorization'>;
+    machineAdmission?: MachineResourceRpcAdmission;
     canReadEnvironments?: (environmentIds: readonly string[]) => Promise<ReadonlySet<string>>;
     observeEnvironmentAccessChanges?: (listener: Parameters<import('@/deployments/createCliDeploymentActionDeps').CliDeploymentEnvironmentAccessObserve>[2]) => ReturnType<import('@/deployments/createCliDeploymentActionDeps').CliDeploymentEnvironmentAccessObserve>;
 }>;
@@ -20,6 +22,8 @@ type DisclosableProjectService = Pick<ProjectManagedServiceHandle, 'serviceId' |
 );
 
 export async function isMachineServiceCustodian(target: Readonly<{ serverId: string; machineId: string }>, request: MachineServiceDisclosureRequest): Promise<boolean> {
+    // Resource admission already bound custody to the receiving target.
+    if (request.machineAdmission) return request.machineAdmission.isCustodian;
     const custody = readRequesterAccountActionContext(request.context?.externalActionExecutionAuthorization);
     const binding = custody?.authorization.binding;
     return custody !== null && binding !== undefined && binding.accountId === request.requesterAccountId

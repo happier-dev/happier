@@ -25,6 +25,21 @@ const service = (index: number, serverId: string) => ({
     serviceId: `service-${index}`, isCurrent: () => true, retirementSignal: new AbortController().signal,
 });
 
+it('discloses infrastructure history using dispatch-admitted Machine custody without a signed Action root', async () => {
+    const { bindMachineResourceRpcAdmission } = await import('@/rpc/handlers/machineResourceRpcAdmission');
+    const infrastructure = { kind: 'infrastructure' as const, ...target, serviceId: 'caddy',
+        isCurrent: () => true, retirementSignal: new AbortController().signal };
+    const identity = { ...target, installationId: 'installation', custodianAccountId: 'owner' };
+    const request = (actorAccountId: string) => {
+        const admitted = bindMachineResourceRpcAdmission({ request: { machineId: target.machineId }, readTarget: () => identity,
+            context: { signal: new AbortController().signal, machineAdmission: { ...identity, actorAccountId,
+                role: 'manage', encryptionMode: 'plain' } } });
+        return { requesterAccountId: admitted.accountId, machineAdmission: admitted };
+    };
+    await expect(selectVisibleMachineProjectServices(target, [infrastructure], request('owner'))).resolves.toEqual([infrastructure]);
+    await expect(selectVisibleMachineProjectServices(target, [infrastructure], request('guest'))).resolves.toEqual([]);
+});
+
 it('discloses infrastructure only to the current custodian of the exact Machine', async () => {
     const infrastructure = { kind: 'infrastructure' as const, ...target, serviceId: 'caddy',
         isCurrent: () => true, retirementSignal: new AbortController().signal };

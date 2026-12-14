@@ -1242,12 +1242,15 @@ describe('MachineServicesTab rendered production wiring', () => {
         expect(screen.findHostByTestId('machine-service-usage-history-error')).toBeNull();
     });
 
-    it('says the Machine\'s typed refusal of a service history read, not a generic request failure (D5-4)', async () => {
+    it.each([
+        { ok: false, errorCode: 'access_denied', error: 'foreign diagnostic prose' },
+        { errorCode: 'RPC_FORBIDDEN', error: 'Service access denied' },
+    ])('says the Machine\'s typed refusal of a service history read, not a generic request failure (D5-4): $errorCode', async failure => {
         const row = service('Refused');
         answerResource(MachineServicesListResultV1Schema.parse({ kind: 'snapshot', services: [row] }));
         machineTransport.rpc.mockImplementation(async ({ method }: { method: string }) => {
             if (method !== RPC_METHODS.MACHINES_VITALS_HISTORY_GET) return { kind: 'service', service: row };
-            return { ok: false, errorCode: 'access_denied', error: 'foreign diagnostic prose' };
+            return failure;
         });
         const { screen } = await mount({ params: { id: 'services', page: 'service', service: row.serviceId } });
         await vi.waitFor(() => expect(screen.findHostByTestId('machine-service-usage-history-error')).not.toBeNull());

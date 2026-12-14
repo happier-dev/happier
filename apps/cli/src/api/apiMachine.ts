@@ -3816,12 +3816,13 @@ export class ApiMachineClient {
 
     registerMachineVitalsRoutes(options: DaemonMachineVitalsRoutes): void {
         registerDaemonMachineVitalsRpcHandlers(this.rpcHandlerManager, { ...options, machineId: this.machine.id,
-            canReadServiceHistory: (serviceId, ingress) => this.getMachineServicesBinding().canReadHistory(serviceId, {
-                requesterAccountId: ingress.machineAdmission?.actorAccountId,
-                context: ingress.localActionContext,
+            canReadServiceHistory: (serviceId, admitted) => this.getMachineServicesBinding().canReadHistory(serviceId, {
+                requesterAccountId: admitted.accountId,
+                context: admitted.context.localActionContext,
+                machineAdmission: admitted,
                 canReadEnvironments: async environmentIds => {
                     const visible = await Promise.all(environmentIds.map(async environmentId =>
-                        await this.canReadMachineServiceEnvironment({ serverId: this.machineRuntimeServerId, environmentId }, ingress) ? environmentId : null));
+                        await this.canReadMachineServiceEnvironment({ serverId: this.machineRuntimeServerId, environmentId }, admitted.context) ? environmentId : null));
                     return new Set(visible.filter((id): id is string => id !== null));
                 },
             }),
