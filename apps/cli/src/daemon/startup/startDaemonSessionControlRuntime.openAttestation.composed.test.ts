@@ -206,10 +206,11 @@ it('seals the admitted Provider binding at a protected reopen and protected runt
   const opening = { kind: 'session.open.attest' as const, phase: 'commit' as const,
     request: { kind: 'create' as const, sessionId, cwd: fixture.cwd }, providerSessionId: null };
   // The binding the daemon handed this reopening runner, which holds only the Session key.
-  tracked.admittedProviderBindingMetadata = { v: 1 as const, connectionId: 'reopen-connection', contributionKey: null,
+  const admittedBinding = { v: 1 as const, connectionId: 'reopen-connection', contributionKey: null,
     connectionRevision: 3, protocol: 'openai-responses' as const, materialization: 'spawnEnv' as const,
     compatibilityFingerprint: 'compatible', bindingSecurityFingerprint: 'reopen-endpoint',
     displaySnapshot: { providerName: 'Provider', connectionName: 'Reopen', connectionRole: 'named' as const, connectionDisplayNameMode: 'custom' as const } };
+  tracked.admittedProviderBindingMetadata = admittedBinding;
   expect(await fixture.dispatch({ ...opening, requestId: 'native-open' })).toMatchObject({ ok: true, result: { status: 'recorded' } });
   expect(JSON.stringify(tryOpenSessionOwnerMetadata({ credentials, accountEncryptionMode: 'e2ee', rawSession: row })))
     .toContain('reopen-endpoint');
@@ -217,6 +218,19 @@ it('seals the admitted Provider binding at a protected reopen and protected runt
     mode: 'e2ee', ctx: { encryptionVariant: 'dataKey', encryptionKey: admission.dataKey }, value: row.metadata as string,
   }))).not.toContain('reopen-endpoint');
   expect(tracked.admittedProviderBindingMetadata).toBeUndefined();
+  // A shared person reopening a Session they don't own has no owner metadata to seal; the Open still records.
+  const ownerVersion = row.metadataVersion;
+  const { ownerMetadata: ownerLeaf, ...sharedProjection } = row;
+  // The server serves a shared person their projection, which carries no owner leaf.
+  row = { ...sharedProjection, share: { accessLevel: 'edit', canApprovePermissions: false } };
+  tracked.admittedProviderBindingMetadata = { ...admittedBinding, bindingSecurityFingerprint: 'shared-endpoint' };
+  expect(await fixture.dispatch({ ...opening, requestId: 'shared-reopen' })).toEqual({ ok: true, result: expect.objectContaining({ status: 'recorded' }) });
+  expect(row.metadataVersion).toBe(ownerVersion);
+  // The shared person's runtime facts (here the Unified Terminal binding) likewise have no owner metadata to go to.
+  expect(await fixture.dispatch({ ...opening, requestId: 'shared-terminal', ownerRuntimeFacts: { terminal: { mode: 'plain' as const } } }))
+    .toMatchObject({ ok: true, result: { status: 'recorded' } });
+  expect(row.metadataVersion).toBe(ownerVersion);
+  row = { ...row, share: null, ownerMetadata: ownerLeaf };
   const activeSelectionV1 = { v: 1 as const, source: 'runtime_apply' as const,
     runner: { pid: runner.pid, processStartTimeMs: runner.processStartTimeMs },
     selection: { agentTargetKey: 'agent:happier.agent.codex/codex', providerConnectionId: 'review-connection', modelId: 'applied-model' } };

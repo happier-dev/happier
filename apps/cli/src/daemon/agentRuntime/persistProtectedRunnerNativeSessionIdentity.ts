@@ -4,6 +4,7 @@ import type { RuntimeDescriptorV1 } from '@happier-dev/protocol/sessions/metadat
 import { getAgentResumeConfig } from '@happier-dev/agents/manifest';
 import { applySessionProviderBindingMetadataV1, type SessionProviderBindingMetadataV1 } from '@happier-dev/protocol/providers/sessions/bindingMetadataV1';
 import { PluginError } from '@happier-dev/plugin-sdk';
+import { readSessionAccessProjectionRoleV1 } from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
 import { readProviderSessionIdSessionState, writeProviderSessionIdSessionState } from '@happier-dev/agents/session/state/bindings/providerSessionId';
 import { resolveAgentIdFromSessionMetadata } from '@happier-dev/agents/runtime/identity/resolveAgentIdFromSessionMetadata';
 
@@ -51,6 +52,9 @@ export async function persistProtectedRunnerOwnerMetadata(input: Readonly<{
     const rawSession = await fetchSessionByIdCompat({ reason: 'session-control', token: credentials.token,
       sessionId: input.sessionId, signal: input.signal });
     if (!rawSession) throw new Error('protected_runner_owner_metadata_session_unavailable');
+    // Only the Session's owner has owner metadata to seal. A shared person's runner has no owner
+    // metadata either, so its binding and runtime facts have nowhere to go and the Session proceeds.
+    if (publication.kind !== 'identity' && readSessionAccessProjectionRoleV1(rawSession) !== 'owner') return true;
     const written = await updateSessionMetadataWithRetry({ credentials, token: credentials.token, sessionId: input.sessionId, rawSession,
       currentness: { signal: input.signal, verifyCurrent },
       updater: metadata => {
