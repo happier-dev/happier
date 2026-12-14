@@ -1,4 +1,4 @@
-import { redactBugReportSensitiveText } from '@happier-dev/protocol';
+import { redactBugReportSensitiveText } from '@happier-dev/protocol/bugs/reports/redaction';
 
 const CREDENTIAL_ENV_ASSIGNMENT = /(^|\r?\n)([A-Z][A-Z0-9_]{0,127}(?:_API_KEY|_PASSWORD|_SECRET|_TOKEN))=([^\r\n]*)/gu;
 

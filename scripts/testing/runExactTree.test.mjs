@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { execFileSync, spawn } from 'node:child_process';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { join, relative } from 'node:path';
@@ -56,6 +56,41 @@ function fixture(t, { component = 'component', setupSource } = {}) {
 }
 
 const command = ['--', 'node', '-e', 'process.exitCode = 0'];
+
+test('Playwright setup leaves the redacted shared build failure in exact-tree output after scratch removal', t => {
+  const scratch = mkdtempSync(join(tmpdir(), 'happier-exact-playwright-'));
+  t.after(() => rmSync(scratch, { recursive: true, force: true }));
+  const logs = join(scratch, 'GREEN');
+  const pnpm = join(scratch, 'pnpm.mjs');
+  // Only the package-manager process is substituted. Playwright's global setup
+  // and its logged subprocess run under the exact runner's inherited streams.
+  writeFileSync(pnpm, `
+    if (!process.argv.includes('build:shared')) process.exit(90);
+    console.log('unrelated stdout');
+    console.error('earlier progress' + '.'.repeat(10_000));
+    console.error('SERVICE_ACCESS_TOKEN=' + 'x'.repeat(9_000) + 'fixture-credential');
+    console.error('WorkspacePackageBuildError: Required workspace @fixture/shared: missing build input');
+    process.exitCode = 17;
+  `);
+  const setup = new URL('../../packages/tests/src/testkit/uiE2e/globalSetup.ts', import.meta.url);
+  const loader = new URL('../../packages/cli-common/registerSourceRuntime.mjs', import.meta.url);
+  const runner = new URL('./runExactTree.mjs', import.meta.url);
+  const setupCommand = [process.execPath, '--conditions=happier-source', '--import', loader.href,
+    '--input-type=module', '-e', `import setup from ${JSON.stringify(setup.href)}; await setup();`];
+  const result = spawnSync(process.execPath, ['--input-type=module', '-e', `
+    import { runTest } from ${JSON.stringify(runner.href)};
+    await runTest({ phase: 'GREEN', expected: 0, cwd: process.cwd(), env: process.env, tests: [],
+      command: ${JSON.stringify(setupCommand)} });
+  `], { cwd: scratch, encoding: 'utf8', env: { ...process.env, npm_execpath: pnpm,
+    HAPPIER_E2E_LOGS_DIR: logs, HAPPIER_E2E_PROVIDER_SKIP_SERVER_SHARED_DEPS_BUILD: '0' } });
+  const stderr = join(logs, 'playwright-global-setup/ui-e2e/server.sharedDeps.stderr.log');
+  assert.ok(existsSync(stderr), result.stderr);
+  rmSync(logs, { recursive: true });
+  assert.equal(result.status, 1, result.stderr);
+  assert.match(result.stderr, /pnpm(?:\.cmd)? exited with code 17/);
+  assert.match(result.stderr, /WorkspacePackageBuildError: Required workspace @fixture\/shared: missing build input/);
+  assert.doesNotMatch(result.stderr, /fixture-credential|earlier progress|unrelated stdout/);
+});
 
 test('named CLI tests collect both unit and source integration files and judge RED across the whole selection', async t => {
   const component = 'apps/cli';

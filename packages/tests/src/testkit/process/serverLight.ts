@@ -170,10 +170,12 @@ export async function sweepServerLightOwnershipLeases(params: {
   });
 }
 
-async function readUtf8Tail(filePath: string, maxChars: number): Promise<string> {
+async function readUtf8Tail(filePath: string, maxChars: number, options?: { redact: boolean }): Promise<string> {
   try {
     const raw = await readFile(filePath, 'utf8');
-    return raw.length > maxChars ? raw.slice(-maxChars) : raw;
+    // Redact before slicing so a long credential cannot lose its identifying prefix.
+    const text = options?.redact ? (await import('./harnessLogRedaction')).redactHarnessLogText(raw) : raw;
+    return text.slice(-maxChars);
   } catch {
     return '';
   }
@@ -609,16 +611,22 @@ async function ensureServerSharedDepsBuilt(params: { testDir: string; env: NodeJ
 
   sharedDepsBuildPromise = withServerSharedDepsBuildLock(async () => {
     // The canonical builder owns freshness and its no-op decision; output presence is not freshness.
+    const stderrPath = resolve(params.testDir, 'server.sharedDeps.stderr.log');
     await runLoggedCommand({
       command: pnpmCommand(),
       args: resolveSharedDepsBuildArgs(),
       cwd: rootDir,
       env: { ...params.env, CI: '1' },
       stdoutPath: resolve(params.testDir, 'server.sharedDeps.stdout.log'),
-      stderrPath: resolve(params.testDir, 'server.sharedDeps.stderr.log'),
+      stderrPath,
       // The publisher owns readiness and may wait for admission or workspace locks, as the CLI
       // shared-deps build does: a 240 s harness deadline failed every UI spec on shared hosts.
       timeoutMs: null,
+    }).catch(async (error: unknown) => {
+      // Exact-tree runs discard the setup logs as soon as the test command exits.
+      const tail = await readUtf8Tail(stderrPath, 8_000, { redact: true });
+      if (tail) console.error(`[server.sharedDeps] stderr:\n${tail}`);
+      throw error;
     });
 
     if (!hasServerSharedDepsOutputs(rootDir)) {
