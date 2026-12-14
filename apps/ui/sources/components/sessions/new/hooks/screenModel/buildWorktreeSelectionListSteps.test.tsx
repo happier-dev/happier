@@ -1726,3 +1726,76 @@ describe('buildWorktreeSelectionListSteps workflow scope (a workflow\'s workspac
         expect(requireStaticSection(rootStep, 'worktree:step-scope').options.map((option) => option.id)).toEqual(['workspace_same_as_workflow']);
     });
 });
+
+// D6-5 (UISYS-MACH-D6-1214): the picker's chosen row (`current_path`) belongs to its root step. The branch step opened from
+// it lists no such row, so its own first row must be active, or Enter does nothing there.
+describe('New worktree opened from the checkout picker', () => {
+    it.each(['arrow keys', 'typing', 'click'])('starts on the first branch when opened by %s, and Enter goes on to the name step', async (how) => {
+        const { act } = await import('react-test-renderer');
+        const { repoScmBranchService } = await import('@/scm/repository/repoScmBranchService');
+        (repoScmBranchService.fetchBranchesForMachinePath as ReturnType<typeof vi.fn>).mockResolvedValue([
+            { name: 'main', type: 'local', upstream: null, isCurrent: true },
+            { name: 'feature', type: 'local', upstream: null },
+        ]);
+        const { buildWorktreeSelectionListSteps } = await import('./buildWorktreeSelectionListSteps');
+        const { SelectionList } = await import('@/components/ui/selectionList/SelectionList');
+        const rootStep = buildWorktreeSelectionListSteps({
+            snapshot: makeSnapshot(),
+            currentDirPath: '/repo',
+            machineId: `machine-opened-by-${how}`,
+            machinePath: '/repo',
+            machineHomeDir: null,
+            machinePlatform: null,
+            rowIconColor: TEST_ROW_ICON_COLOR,
+            onSelectCurrentDir: vi.fn(),
+            onSelectExistingWorktree: vi.fn(),
+            worktreeNameSuggestion: WORKTREE_NAME_SUGGESTION,
+            pendingWorktreeName: null,
+            pendingWorktreeBaseRef: null,
+            onSelectPendingWorktree: vi.fn(),
+            onCreateWorktreeWithName: vi.fn(),
+            onReuseExistingWorktreeForBranch: vi.fn(),
+        });
+        const screen = await renderScreen(
+            <SelectionList
+                rootStep={rootStep}
+                selectedOptionId="current_path"
+                onSelect={vi.fn()}
+                onRequestClose={vi.fn()}
+                keyboardHintsEnabled={false}
+                disableTransitions
+                testID="sl"
+            />,
+        );
+        const nodeWith = (testID: string, handler: string) => (
+            screen.findAllByTestId(testID).find((node) => typeof node.props?.[handler] === 'function')!
+        );
+        const activeRow = () => screen.findAllByTestId('sl:header')
+            .map((node) => node.props?.activeDescendantId).find((value) => typeof value === 'string');
+        const press = (key: string) => act(async () => {
+            nodeWith('sl:header', 'onKeyPress').props.onKeyPress({
+                key, nativeEvent: { key }, preventDefault: () => {}, stopPropagation: () => {},
+            });
+        });
+
+        if (how === 'arrow keys') {
+            await press('ArrowDown');
+            await press('Enter');
+        } else if (how === 'typing') {
+            const label = rootStep.sections.flatMap((section) => (section.kind === 'static' ? section.options : []))
+                .find((option) => option.id === 'create_git_worktree')!.label;
+            await act(async () => { nodeWith('sl:header', 'onChangeText').props.onChangeText(label); });
+            await press('Enter');
+        } else {
+            await act(async () => { nodeWith('sl:worktree-root:option:create_git_worktree', 'onPress').props.onPress(); });
+        }
+        await vi.waitFor(async () => {
+            await act(async () => {});
+            expect(screen.findAllByTestId('sl:worktree-create:option:branch:local:main').length).toBeGreaterThan(0);
+        });
+
+        expect(activeRow()).toBe('sl:worktree-create:option:branch:local:main');
+        await press('Enter');
+        expect(activeRow()).toContain('worktree-name');
+    });
+});

@@ -321,6 +321,35 @@ describe('SelectionList non-virtualized body scroll wrapper (R9 blocker 1)', () 
         expect(lastScroll!.y + 120).toBeGreaterThanOrEqual(240);
     });
 
+    it.each([undefined, 'short-5'])('without a search field, opens on the row Enter picks (disabled choice: %s)', async (selectedOptionId) => {
+        const options: SelectionListOption[] = makeOptions(30, 'short').map((option, index) => (
+            index < 29 ? { ...option, disabled: true } : option
+        ));
+        const root: SelectionListStep = {
+            id: 'root',
+            sections: [{ kind: 'static', id: 'shorty', title: 'SHORTY', options }],
+        };
+        const screen = await renderScreen(
+            <SelectionList {...defaultProps(root, { maxHeight: 200, ...(selectedOptionId ? { selectedOptionId } : {}) })} />,
+        );
+        const bodyScroll = screen.findByTestId('sl:bodyScroll');
+        const layoutRow = (id: string, y: number) => (
+            screen.findByTestId(`sl:root:option-wrapper:${id}`)?.props?.onLayout?.({ nativeEvent: { layout: { y, height: 40 } } })
+        );
+        await act(async () => {
+            bodyScroll?.props?.onLayout?.({ nativeEvent: { layout: { height: 120 } } });
+            bodyScroll?.props?.onContentSizeChange?.(320, 1200);
+            layoutRow('short-5', 200);
+            layoutRow('short-29', 1160);
+        });
+        await act(async () => {});
+
+        // The only usable row holds the focus, so it must be inside the 120 px viewport.
+        const lastScroll = scrollToSpy.mock.calls.at(-1)?.[0];
+        expect(lastScroll).toBeDefined();
+        expect(lastScroll!.y + 120).toBeGreaterThanOrEqual(1200);
+    });
+
     it('uses section offsets when scrolling selected rows from later sections', async () => {
         const root: SelectionListStep = {
             id: 'root',

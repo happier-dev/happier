@@ -687,6 +687,40 @@ export function SelectionList(props: SelectionListProps): React.ReactElement {
         return flatVisibleOptionIds.find((optionId) => multipleSelectedIds.has(optionId)) ?? null;
     }, [currentStep, flatVisibleOptionIds, inputValue, multipleSelectedIds, selectedOptionId]);
 
+    // RV-1 (routing-2): the search header is omitted entirely when the
+    // consumer's `rootStep` declares no `inputPlaceholder` (the documented
+    // "omit to disable input" contract per `_types.ts`) AND no `inputBehavior`
+    // adapter (path / value-mode adapters own backspace/walk-up semantics on
+    // the input row) AND `inputMode !== 'value'` (the input IS the candidate
+    // value, e.g. the path picker's value-mode where Enter commits the raw
+    // input). When omitted the SelectionList degrades to a plain section list
+    // — used by simple-mode pickers (session mode, transcript storage,
+    // recipient, delivery, Windows launch mode, etc.).
+    //
+    // Gate on `rootStep.inputPlaceholder` (consumer-level intent) rather than
+    // `currentStep.inputPlaceholder` so the header stays stable across step
+    // pushes — a sub-step that omits the placeholder must NOT cause the
+    // header to vanish mid-flow.
+    const showSearchHeader =
+        props.rootStep.inputPlaceholder !== undefined
+        || inputBehavior !== undefined
+        || inputMode === 'value';
+
+    // With an empty search, focus is seeded only on a row the open step starts on: the preferred one when the step lists
+    // it, else the first row. If that row cannot be used, seeding the next usable one would let Enter pick a row far below
+    // the fold (the Machine picker's presets). A list without a search field keeps its seed: that row is its only Tab stop.
+    const opensOnUsableRow = React.useMemo(() => {
+        if (virtualizedOptionSource) {
+            const preferredIndex = preferredFocusedOptionId === null ? -1 : virtualizedOptionSource.findOptionIndexById(preferredFocusedOptionId);
+            return preferredIndex < 0
+                ? virtualizedOptionSource.getFirstFocusableOptionIndex() === 0
+                : virtualizedOptionSource.isFocusableOptionIndex(preferredIndex);
+        }
+        const optionId = preferredFocusedOptionId !== null && optionIndex.optionById.has(preferredFocusedOptionId)
+            ? preferredFocusedOptionId : optionIndex.optionById.keys().next().value;
+        return optionId !== undefined && optionIndex.visibleIndexById.has(optionId);
+    }, [optionIndex, preferredFocusedOptionId, virtualizedOptionSource, virtualizedOptionSourceStateKey]);
+
     // Roving row focus, owned ONCE (see `useSelectionListRovingFocus`). It is
     // resolved HERE — before autocomplete — because the ghost suffix is a
     // function of the focused row, while the key dispatcher that consumes the
@@ -697,7 +731,7 @@ export function SelectionList(props: SelectionListProps): React.ReactElement {
         flatVisibleOptionIds,
         ...(virtualizedOptionSource === undefined ? {} : { virtualizedOptionSource }),
         preferredFocusedOptionId,
-        autoFocusFirstOption: currentStep.autoFocusFirstOption,
+        autoFocusFirstOption: showSearchHeader && inputValue === '' && !opensOnUsableRow ? false : currentStep.autoFocusFirstOption,
         inputValue,
         inputMode,
     });
@@ -757,16 +791,7 @@ export function SelectionList(props: SelectionListProps): React.ReactElement {
     if (focusedOptionId === null || focusedOptionId !== pointerFocusedOptionIdRef.current) {
         scrollFollowOptionIdRef.current = focusedOptionId;
     }
-    // A disabled selected row cannot take the roving focus, which then seeds on the first enabled row
-    // (in the Machine picker with every Machine offline, the trailing "New machine" actions). Until the
-    // user moves the focus or types, the list opens on the selection, not on that seeded row.
-    const selectedOptionRendersDisabled = React.useMemo(() => (
-        virtualizedOptionSource === undefined
-        && selectedOptionId !== null
-        && optionIndex.optionById.get(selectedOptionId)?.disabled === true
-    ), [optionIndex, selectedOptionId, virtualizedOptionSource]);
     const bodyScrollTargetOptionId = props.activeScrollOptionId
-        ?? (selectedOptionRendersDisabled && !focus.hasExplicitRowFocus && inputValue === '' ? selectedOptionId : null)
         ?? scrollFollowOptionIdRef.current
         ?? selectedOptionId;
 
@@ -1051,24 +1076,6 @@ export function SelectionList(props: SelectionListProps): React.ReactElement {
 
     const resolvedTestId = props.testID ?? 'selection-list';
 
-    // RV-1 (routing-2): the search header is omitted entirely when the
-    // consumer's `rootStep` declares no `inputPlaceholder` (the documented
-    // "omit to disable input" contract per `_types.ts`) AND no `inputBehavior`
-    // adapter (path / value-mode adapters own backspace/walk-up semantics on
-    // the input row) AND `inputMode !== 'value'` (the input IS the candidate
-    // value, e.g. the path picker's value-mode where Enter commits the raw
-    // input). When omitted the SelectionList degrades to a plain section list
-    // — used by simple-mode pickers (session mode, transcript storage,
-    // recipient, delivery, Windows launch mode, etc.).
-    //
-    // Gate on `rootStep.inputPlaceholder` (consumer-level intent) rather than
-    // `currentStep.inputPlaceholder` so the header stays stable across step
-    // pushes — a sub-step that omits the placeholder must NOT cause the
-    // header to vanish mid-flow.
-    const showSearchHeader =
-        props.rootStep.inputPlaceholder !== undefined
-        || inputBehavior !== undefined
-        || inputMode === 'value';
     const localCommands = React.useMemo<readonly CurrentUiContextLocalCommand[]>(() => {
         if (!commandScope) return [];
         const visibleOptions = renderPlan.filter(isFocusableSectionPlan).flatMap(section => section.options);
