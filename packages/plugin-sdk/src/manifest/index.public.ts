@@ -67,3 +67,4 @@ export { compilePluginJsonSchema } from '../manifest.js';
 export { createPluginContributionIdentity } from '../manifest.js';
 export { isValidPluginJsonSchemaValue } from '../manifest.js';
 export { parsePluginManifest } from '../manifest.js';
+export { USAGE_QUERY_INPUT_FIELDS } from '../manifest.js';

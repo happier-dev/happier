@@ -10785,6 +10785,10 @@ declares `inputType: { hostType: 'usageQuery' }`, not a fabricated plugin
 identity. Its generic host picker and headless validation use that same schema.
 The independently follow-able scope and cost-basis paths consume the general
 field `contextMode`; metric and breakdown retain their own presentation values.
+Import `USAGE_QUERY_INPUT_FIELDS` from `@happier-dev/plugin-sdk/manifest` for the
+default independently bindable fields. Prefix each field's `path` with `query.`
+when your widget nests the query under `query`, as in the
+[public authoring example](../packages/plugin-sdk/examples/public-authoring/usageQuery.ts).
 Accounting Usage builtins declare their consumed inputs against the canonical
 query schema: shared scope and cost basis, plus metric or grouping only when the
 body uses them. Period summary does not declare Group by. Sources declares only `agents`, `machines`

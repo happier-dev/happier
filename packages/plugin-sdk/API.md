@@ -2857,6 +2857,7 @@
 | `./manifest` | `PluginTestkitManifest` | type | any |
 | `./manifest` | `PublicHostAccessCapability` | type | any |
 | `./manifest` | `ResolvedBotTemplateReleaseV1` | type | any |
+| `./manifest` | `USAGE_QUERY_INPUT_FIELDS` | value | any |
 | `./manifest` | `compilePluginJsonSchema` | value | any |
 | `./manifest` | `createPluginContributionIdentity` | value | any |
 | `./manifest` | `isValidPluginJsonSchemaValue` | value | any |

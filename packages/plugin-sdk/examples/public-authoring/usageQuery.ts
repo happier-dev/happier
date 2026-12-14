@@ -1,6 +1,6 @@
 import type { JsonValue } from '@happier-dev/plugin-sdk';
 import type { UsageActionInputById, UsageActionResultById, WidgetsActionInputById } from '@happier-dev/plugin-sdk/actions';
-import type { PluginManifest } from '@happier-dev/plugin-sdk/manifest';
+import { USAGE_QUERY_INPUT_FIELDS, type PluginManifest } from '@happier-dev/plugin-sdk/manifest';
 import type { PluginUiHostApi } from '@happier-dev/plugin-sdk/ui';
 import { PUBLIC_TOOLCHAIN_SCAFFOLD_BINDINGS_V1 } from '@happier-dev/plugin-sdk/ui/build';
 
@@ -15,25 +15,7 @@ export const manifest = {
         views: [{
             id: 'usage', container: 'widget', target: { kind: 'app' }, renderer: 'usage-summary', title: 'Usage',
             sizeDeclaration: { sizes: ['small', 'medium', 'wide', 'full', 'tall', 'large'], defaultSize: 'medium' },
-            inputs: { fields: [
-                // Declare the independently bindable leaves. The usage.query Action
-                // validates the assembled query through the canonical host schema.
-                { path: 'query.period', title: 'Period', widget: 'select', required: true,
-                    inputType: { hostType: 'usageQuery', field: 'period' }, contextMode: 'follow' },
-                { path: 'query.agents', title: 'Agents', widget: 'text_list', listSeparator: 'newline', required: true, contextMode: 'follow' },
-                { path: 'query.machines', title: 'Machines', widget: 'text_list', listSeparator: 'newline', required: true, contextMode: 'follow' },
-                { path: 'query.projects', title: 'Projects', widget: 'text_list', listSeparator: 'newline', required: true, contextMode: 'follow' },
-                { path: 'query.sources', title: 'Sources', widget: 'text_list', listSeparator: 'newline', required: true, contextMode: 'follow' },
-                { path: 'query.session', title: 'Session', widget: 'select', required: true,
-                    inputType: { hostType: 'usageQuery', field: 'session' }, contextMode: 'follow' },
-                { path: 'query.costBasis', title: 'Cost basis', widget: 'select', required: true, contextMode: 'follow',
-                    options: [{ value: 'auto', label: 'Automatic' }, { value: 'reported', label: 'Reported' },
-                        { value: 'estimated', label: 'Estimated' }, { value: 'api_equivalent', label: 'API equivalent' }] },
-                { path: 'query.metric', title: 'Metric', widget: 'select', required: true, contextMode: 'own',
-                    options: [{ value: 'tokens', label: 'Tokens' }, { value: 'cost', label: 'Cost' }] },
-                { path: 'query.breakdown', title: 'Breakdown', widget: 'multiselect', required: true, contextMode: 'own',
-                    options: [{ value: 'model', label: 'Model' }, { value: 'agent', label: 'Agent' }] },
-            ] },
+            inputs: { fields: USAGE_QUERY_INPUT_FIELDS.map(field => ({ ...field, path: `query.${field.path}` })) },
             // Only the widget's envelope is author-owned; UsageQuery validation stays with the host.
             inputSchema: { type: 'object', properties: { query: { type: 'object' } },
                 required: ['query'], additionalProperties: false },

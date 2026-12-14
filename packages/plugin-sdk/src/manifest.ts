@@ -64,6 +64,7 @@ export type PluginWorkflowContributionV1 = Readonly<{
 
 /** Typed input declarations use the incumbent Resource and UI-view families. */
 export type PluginInputTypeReferenceV1 = Readonly<NonNullable<ActionInputFieldHint['inputType']>>;
+export { USAGE_QUERY_INPUT_FIELDS } from '@happier-dev/protocol/inputs/usageQuery';
 
 export type PluginInputTypeContributionV1 = Readonly<{
   id: string;

@@ -187,7 +187,7 @@ test('authors independently bound UsageQuery fields and subscribes to their admi
   assert.ok(example, 'the public author build must expose the UsageQuery consumer');
   const { parsePluginManifest } = await import('@happier-dev/plugin-sdk/manifest');
   const { createWidgetActionInputResolverV1 } = await import('@happier-dev/protocol/widgets/widgetActionInputResolverV1');
-  const { validateInputFieldValue } = await import('@happier-dev/protocol/inputs/runtime');
+  const { resolveInputOptions } = await import('@happier-dev/protocol/inputs/inputOptions');
   const { createPluginUiTestkit, createSurfaceContextFixture } = await import('@happier-dev/plugin-sdk/testing');
   const parsed = parsePluginManifest(example.manifest);
   assert.equal(parsed.ok, true, JSON.stringify(parsed));
@@ -198,8 +198,12 @@ test('authors independently bound UsageQuery fields and subscribes to their admi
     readDescriptor: async () => descriptor,
     readContext: async () => scope,
     readViewerValues: async () => ({ values: {} }),
-    validateValue: async (field, value) => validateInputFieldValue({ field, value }),
-    resolveOptions: async () => { throw new Error('The public host type needs no plugin options Resource'); },
+    validateValue: async () => ({ status: 'valid' }),
+    resolveOptions: async (field, input, request, values) => {
+      const options = await resolveInputOptions({ deps: {}, ctx: request.context, actionId: null,
+        optionsSourceId: field.optionsSourceId, input, values });
+      return options.ok ? options.result : { status: 'unavailable', reasonCode: options.errorCode };
+    },
   });
   const request = { ref: { surface: { serverId: 'home', accountId: 'account', owner: { kind: 'home' } }, instanceId: 'usage' },
     instance: { v: 1, id: 'usage', definition: { kind: 'installed', surface: { pluginId: example.manifest.id, localId: descriptor.id } },
@@ -213,6 +217,15 @@ test('authors independently bound UsageQuery fields and subscribes to their admi
   assert.deepEqual(JSON.parse(JSON.stringify(second.input.query)), { period: { startMs: 1790812800000, endMs: 1790899200000 },
     ...Object.fromEntries(Object.entries(scope).map(([key, values]) => [key, values[0]])), metric: 'cost', breakdown: ['model'] });
   assert.deepEqual(second.input.query.period, first.input.query.period);
+  const busyTime = await resolver.resolve({ ...request, instance: { ...request.instance,
+    bindings: { ...example.bindings, 'query.metric': { kind: 'value', value: 'busy' } } } });
+  assert.equal(busyTime.status, 'ready', JSON.stringify(busyTime));
+  assert.equal(busyTime.input.query.metric, 'busy');
+  const scalarGrouping = await resolver.resolve({ ...request, instance: { ...request.instance,
+    bindings: { ...example.bindings, 'query.breakdown': { kind: 'value', value: 'model' } } } });
+  assert.equal(scalarGrouping.status, 'invalid', JSON.stringify(scalarGrouping));
+  assert.ok(scalarGrouping.fields.some(field => field.path === 'query.breakdown'
+    && field.reasonCode === 'widget_input_option_unavailable'));
   for (const path of ['query.metric', 'query.breakdown']) {
     const followedPresentation = await resolver.resolve({ ...request, instance: { ...request.instance,
       bindings: { ...example.bindings, [path]: { kind: 'context', slot: 'costBasis' } } } });
