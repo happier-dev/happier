@@ -8818,8 +8818,9 @@ before input effects or refuse the input. The option carries the host-resolved
 public native policy for the current input. The host separately retains its
 immutable causal witness and private caller metadata. The shared ACP session
 uses its existing native mode control when mapped. Without a mapping, it accepts
-`default` or the launch-enforced intent only while that same policy is in force
-and no explicit native mode is set. It refuses an unsupported change before dispatch.
+the Run's launch choice only while that choice is still current and no explicit
+native mode is set. The host answers permission requests as it does for the first
+input of a one-off Run. It refuses an unsupported policy change before dispatch.
 
 In 0.3 development source, `/components` and the package root form one Plugin UI author layer. They expose themed adapters and domain-neutral shared producers from their existing implementation owners. `/presentation` remains the host app's implementation entrypoint, including mounted host controls; plugin UI artifacts cannot import that entrypoint or its nested subpaths, and author API governance excludes them. The package-owned generated reports describe the author exports.
 

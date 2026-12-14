@@ -536,13 +536,10 @@ function projectPermissionModeLaunchTransport(
   transport: PluginAgentAcpTransport,
   request: PublicAcpOpenRequest,
   definition: AgentAcpRuntimeDefinition | undefined,
-): Readonly<{
-  transport: PluginAgentAcpTransport;
-  launchPermissionIntent?: NonNullable<AgentSessionConfigurationSnapshot['permissionIntent']['value']>;
-}> {
+): PluginAgentAcpTransport {
   const permissionIntent = request.configuration?.permissionIntent.value;
   const argv = definition?.permissionModeArgv;
-  if (!permissionIntent || !argv) return { transport };
+  if (!permissionIntent || !argv) return transport;
 
   const baseArgs = transport.kind === 'stdio' ? transport.args ?? [] : [];
   const args = appendAcpPermissionModeArgs({
@@ -551,18 +548,13 @@ function projectPermissionModeLaunchTransport(
     permissionMode: permissionIntent,
     requireMappedValue: permissionIntent !== 'default',
   });
-  // The launch request alone cannot prove enforcement. The argv owner returns
-  // the original array when it has no native arguments to apply.
-  if (args === baseArgs) return { transport };
+  if (args === baseArgs) return transport;
   if (transport.kind !== 'stdio') {
     throw new Error(
       `ACP permission intent '${permissionIntent}' requires a stdio launch transport.`,
     );
   }
-  return {
-    transport: Object.freeze({ ...transport, args: Object.freeze(args) }),
-    launchPermissionIntent: permissionIntent,
-  };
+  return Object.freeze({ ...transport, args: Object.freeze(args) });
 }
 
 async function resolveTransport(
@@ -650,7 +642,7 @@ async function createPublicAcpConversationFromAwaitableAdapter(
     throw Object.assign(new Error('This ACP Agent cannot enforce the hands-off role policy.'), { code: 'role_policy_unenforceable' });
   }
   assertComposerCurrent(dependencies);
-  const { transport, launchPermissionIntent } = projectPermissionModeLaunchTransport(
+  const transport = projectPermissionModeLaunchTransport(
     PluginAgentAcpTransportSchema.parse(options.transport),
     request,
     options.definition,
@@ -2734,8 +2726,10 @@ async function createPublicAcpConversationFromAwaitableAdapter(
           const mappedMode = resolvePermissionMode(permissionMapping?.[permissionIntent], backend.getSessionModeState());
           if (typeof mappedMode !== 'string' || mappedMode.trim().length === 0) {
             const currentPermissionIntent = currentConfiguration?.permissionIntent.value ?? 'default';
-            if (permissionIntent === currentPermissionIntent && currentConfiguration?.mode.value == null
-              && (permissionIntent === 'default' || permissionIntent === launchPermissionIntent)) {
+            const launchPermissionIntent = executionRunRequest.configuration?.permissionIntent.value ?? 'default';
+            // An unchanged policy can use the same permission handling as the finite first input.
+            if (permissionIntent === launchPermissionIntent && permissionIntent === currentPermissionIntent
+              && currentConfiguration?.mode.value == null) {
               return { status: 'applied', changed: [] };
             }
             return { status: 'unsupported', diagnostic: diagnostic('execution_run_permission_intent_unsupported',

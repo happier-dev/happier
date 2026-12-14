@@ -98,7 +98,7 @@ import { requestAcpHistoryExtension } from '@/agent/acp/history/acpHistoryExtens
 import { createAcpToolIdentity } from '@/agent/acp/toolCalls';
 import { SHARED_RAW_ACP_TOOL_TRANSITIONS } from '@/agent/acp/toolCalls/testing/rawTransitionFixture';
 import { createNativeAgentSessionPublications } from '@/agent/runtime/registry/engineRegistry/nativeAgentSessionPublications';
-import { createNativeAgentExecutionRunHostRuntime } from '@/agent/runtime/bridges/executionRun/nativeAgentExecutionRun';
+import { createNativeAgentExecutionRunContextLeaseFactory, createNativeAgentExecutionRunHostRuntime } from '@/agent/runtime/bridges/executionRun/nativeAgentExecutionRun';
 import {
   createExternalContributionFixtures,
   createLease,
@@ -460,9 +460,14 @@ function writePublicComposerAgent(dir: string): string {
             ok(request.id, {});
           } else if (request.method === 'session/cancel' && scenario === 'kimi-plan-review') {
             planReviewCancelled = true;
-          } else if (request.method === undefined && request.id === 'permission-1' && permissionPrompt !== null) {
-            update(permissionSession, JSON.stringify(scenario === 'kimi-plan-review'
-              ? { ...request.result, planReviewCancelled } : request.result));
+          } else if (request.method === undefined && permissionPrompt !== null
+            && request.id === (scenario === 'retained-run-permission' ? 'retained-permission-' + retainedPromptCount : 'permission-1')) {
+            if (scenario === 'retained-run-permission') {
+              appendFileSync(process.env.PUBLIC_ACP_MEDIA_PATH + '.permissions', JSON.stringify(request.result) + '\\n');
+            } else {
+              update(permissionSession, JSON.stringify(scenario === 'kimi-plan-review'
+                ? { ...request.result, planReviewCancelled } : request.result));
+            }
             ok(permissionPrompt, { stopReason: planReviewCancelled ? 'cancelled' : 'end_turn' });
             permissionPrompt = null;
           } else if (request.method === 'initialize') {
@@ -1478,16 +1483,23 @@ function writePublicComposerAgent(dir: string): string {
                 ] },
                 options: ${JSON.stringify(KIMI_PLAN_REVIEW_OPTIONS)},
               } });
-            } else if (scenario === 'permission') {
+            } else if (scenario === 'permission' || scenario === 'retained-run-permission') {
               permissionPrompt = request.id;
               permissionSession = sessionId;
+              if (scenario === 'retained-run-permission') {
+                retainedPromptCount += 1;
+                appendFileSync(process.env.PUBLIC_ACP_MEDIA_PATH, request.params.prompt[0].text + '\\n');
+              }
               send({
                 jsonrpc: '2.0',
-                id: 'permission-1',
+                id: scenario === 'retained-run-permission' ? 'retained-permission-' + retainedPromptCount : 'permission-1',
                 method: 'session/request_permission',
                 params: {
                   sessionId,
-                  toolCall: {
+                  toolCall: scenario === 'retained-run-permission' ? {
+                    toolCallId: 'permission-' + retainedPromptCount,
+                    ...JSON.parse(process.env.PUBLIC_ACP_RUN_TOOL),
+                  } : {
                     toolCallId: 'tool-call-1',
                     kind: 'execute',
                     toolName: 'Bash',
@@ -2936,7 +2948,88 @@ describe('createPublicAcpSession', () => {
     });
   });
 
-  it.each(['launch-applied', 'only-requested'] as const)('requires native launch evidence to reuse an unmapped retained ACP permission intent (%s)', async (enforcement) => {
+  it.each([
+    { agentId: 'auggie', manifest: AUGGIE_PLUGIN_MANIFEST, factory: createAuggieAgentRuntime,
+      permissionMode: 'read_only', launchIntent: 'read-only', differentIntent: 'plan', nativeChoice: 'reject-once',
+      tool: { kind: 'edit', toolName: 'Edit', title: 'str-replace-editor', rawInput: { filePath: 'notes.txt', oldText: 'old', newText: 'new' } } },
+    { agentId: 'copilot', manifest: COPILOT_PLUGIN_MANIFEST, factory: createCopilotAgentRuntime,
+      permissionMode: 'read_only', launchIntent: 'read-only', differentIntent: 'plan', nativeChoice: 'reject-once',
+      tool: { kind: 'edit', toolName: 'Write', title: 'Write', rawInput: { path: 'scratch.txt', content: 'fixture' } } },
+  ] as const)('preserves the Run permission across retained $agentId ACP prompts', async ({
+    agentId, manifest, factory, permissionMode, launchIntent, differentIntent, nativeChoice, tool,
+  }) => {
+    await withTempDir('happier-retained-acp-permission-', async dir => {
+      const pluginId = manifest.id;
+      const runId = `${agentId}-retained-permission`;
+      const start = { intent: 'delegate', runClass: 'long_lived', retentionPolicy: 'resumable', ioMode: 'streaming' } as const;
+      const auditPath = path.join(dir, 'prompts.txt');
+      const scriptPath = writePublicComposerAgent(dir);
+      const { signal } = new AbortController();
+      const lease = { pluginId, pluginVersion: manifest.version, agentId: `${pluginId}/${agentId}`,
+        localAgentId: agentId, occurrenceId: runId, isCurrent: () => true };
+      const runtime = await factory({ plugin: { id: pluginId, version: manifest.version }, agent: { id: agentId }, signal });
+      const unavailable = createUnavailablePluginServices();
+      const services = { ...unavailable,
+        connectedAccounts: { ...unavailable.connectedAccounts, async getBinding() { return null; } },
+        exec: createStablePluginExecService({
+          signal, isOccurrenceCurrent: lease.isCurrent, inheritedEnvironment: {},
+          requesterIdentity: { kind: 'isolated', separationRequired: false,
+            requester: { serverId: 'test-home', accountId: 'test-requester', machineId: 'test-machine', installationId: 'test-installation' } },
+          resolveExecutable: async () => ({ command: process.execPath, args: [scriptPath] }),
+          resolvePath: async () => dir,
+          prepareAgentNativeLaunch: async () => undefined,
+        }),
+      };
+      const host = createNativeAgentExecutionRunHostRuntime({
+        runtime, executionRunContextV1: runtime.sessions?.executionRunContextV1,
+        retainedConversation: true, supportsResume: false, lease, generationSignal: signal,
+        options: { cwd: dir, runId, scope: 'detached', backendId: lease.agentId, permissionMode, start },
+        services: Promise.resolve(services),
+        createExecutionRunContext: createNativeAgentExecutionRunContextLeaseFactory({
+          lease, runId, start, permissionMode, controllerOccurrenceId: runId,
+          callId: `${runId}-call`, sidechainId: `${runId}-sidechain`, runtimeRegistry: null,
+          directory: dir, machineId: 'test-machine', accountSettings: null,
+          // Substitute the ACP executable and leave the host's runtime and
+          // permission exchange with the real child process intact.
+          resolveAcpHostLaunch: async () => ({ command: process.execPath, args: [scriptPath],
+            env: { HOME: dir, PUBLIC_ACP_SCENARIO: 'retained-run-permission', PUBLIC_ACP_MEDIA_PATH: auditPath,
+              PUBLIC_ACP_RUN_TOOL: JSON.stringify(tool) },
+            unsetEnv: [], timeouts: {} }),
+        }),
+      });
+      const replyPath = auditPath + '.permissions';
+      try {
+        await host.provisionRuntime();
+        for (const [index, text] of ['first input', 'second input'].entries()) {
+          await expect(host.deliverInput(runId, { text }, {
+            localId: 'message-' + index,
+            causalPermissionAuthority: { kind: 'admittedSessionInputV1', admittedPermissionCeiling: launchIntent },
+          })).resolves.toMatchObject({ status: 'admitted' });
+          // A denied write cancels this turn, but leaves the retained Run open.
+          const completion = host.waitForTurnCompletion!().then(
+            () => ({ status: 'complete' }), error => ({ status: 'cancelled', error }),
+          );
+          await vi.waitFor(() => {
+            const answers = readFileSync(replyPath, 'utf8').trimEnd().split('\n').map(line => JSON.parse(line));
+            expect(answers).toHaveLength(index + 1);
+            expect(answers[index]).toMatchObject({ outcome: { outcome: 'selected', optionId: nativeChoice } });
+          });
+          await expect(completion).resolves.toMatchObject({ status: 'cancelled', error: { name: 'AbortError' } });
+          // Both attempts still reached the same retained ACP child.
+
+        }
+        await expect(host.deliverInput(runId, { text: 'refused input' }, {
+          localId: 'refused',
+          causalPermissionAuthority: { kind: 'admittedSessionInputV1', admittedPermissionCeiling: differentIntent },
+        })).resolves.toMatchObject({
+          status: 'unsupported', diagnostic: { code: 'execution_run_permission_intent_unsupported' },
+        });
+        expect(readFileSync(auditPath, 'utf8').trimEnd().split('\n')).toEqual(['first input', 'second input']);
+      } finally { await host.dispose(); }
+    });
+  });
+
+  it.each(['launch-applied', 'only-requested'] as const)('reuses the unmapped ACP launch permission across retained inputs (%s)', async (enforcement) => {
     await withTempDir('happier-public-acp-retained-policy-', async dir => {
       await mkdir(path.join(dir, 'generated'), { recursive: true });
       const fixture = createFixture(dir, 'launch-argv');
@@ -2957,16 +3050,11 @@ describe('createPublicAcpSession', () => {
           const result = await conversation.send({ inputIds: [turnId], input: { text: turnId },
             delivery: { kind: 'newTurn', turnId },
           }, { permissionIntent: 'safe-yolo' });
-          if (enforcement === 'only-requested') {
-            expect(result).toMatchObject({ status: 'unsupported', diagnostic: { code: 'execution_run_permission_intent_unsupported' } });
-            expect(events.some(event => 'turnId' in event && event.turnId === turnId)).toBe(false);
-          } else {
-            expect(result).toMatchObject({ status: 'admitted' });
-            await vi.waitFor(() => expect(events).toContainEqual(expect.objectContaining({ kind: 'turn-complete', turnId })));
-            expect(events).toContainEqual(expect.objectContaining({ kind: 'message-delta', turnId,
-              text: JSON.stringify({ turn: index + 1, previousInput: index === 0 ? null : 'first' }),
-            }));
-          }
+          expect(result).toMatchObject({ status: 'admitted' });
+          await vi.waitFor(() => expect(events).toContainEqual(expect.objectContaining({ kind: 'turn-complete', turnId })));
+          expect(events).toContainEqual(expect.objectContaining({ kind: 'message-delta', turnId,
+            text: JSON.stringify({ turn: index + 1, previousInput: index === 0 ? null : 'first' }),
+          }));
         }
         for (const permissionIntent of ['default', 'read-only'] as const) {
           const turnId = `unsupported-${permissionIntent}`;
@@ -2977,6 +3065,39 @@ describe('createPublicAcpSession', () => {
           });
           expect(events.some(event => 'turnId' in event && event.turnId === turnId)).toBe(false);
         }
+      } finally { subscription.dispose(); await conversation.dispose(); }
+    });
+  });
+
+  it('refuses the unmapped ACP launch permission after applying a native plan mode', async () => {
+    await withTempDir('happier-public-acp-changed-policy-', async dir => {
+      const fixture = createFixture(dir, 'configuration-update-input-policy');
+      const conversation = await createPublicAcpExecutionRunConversation({
+        kind: 'create', runId: 'changed-policy', cwd: dir,
+        profile: { pluginId: 'acme.plugin', localId: 'default' }, input: { text: 'host owns this input' },
+        configuration: { mode: { value: null, updatedAtMs: 1 }, model: { value: null, updatedAtMs: 1 },
+          permissionIntent: { value: 'safe-yolo', updatedAtMs: 1 }, options: {} },
+      }, { ...fixture.options, definition: { mcp: { policy: 'drop' }, permissionModeMapping: { plan: 'plan' } } }, fixture.dependencies);
+      const events: AgentExecutionRunConversationEventV1[] = [];
+      const subscription = conversation.watch(event => events.push(event));
+      try {
+        await expect(conversation.send({ inputIds: ['start'], input: { text: 'report configuration' },
+          delivery: { kind: 'newTurn', turnId: 'start' },
+        }, { permissionIntent: 'safe-yolo' })).resolves.toMatchObject({ status: 'admitted' });
+        await vi.waitFor(() => expect(events).toContainEqual(expect.objectContaining({ kind: 'turn-complete', turnId: 'start' })));
+        await expect(conversation.send({ inputIds: ['plan'], input: { text: 'report configuration' },
+          delivery: { kind: 'newTurn', turnId: 'plan' },
+        }, { permissionIntent: 'plan' })).resolves.toMatchObject({ status: 'admitted' });
+        await vi.waitFor(() => expect(events).toContainEqual(expect.objectContaining({ kind: 'turn-complete', turnId: 'plan' })));
+        expect(events).toContainEqual(expect.objectContaining({ kind: 'message-delta', turnId: 'plan',
+          text: JSON.stringify({ selectedMode: 'plan', selectedModel: null, selectedOptions: {} }),
+        }));
+        await expect(conversation.send({ inputIds: ['restore'], input: { text: 'must not prompt' },
+          delivery: { kind: 'newTurn', turnId: 'restore' },
+        }, { permissionIntent: 'safe-yolo' })).resolves.toMatchObject({
+          status: 'unsupported', diagnostic: { code: 'execution_run_permission_intent_unsupported' },
+        });
+        expect(events.some(event => 'turnId' in event && event.turnId === 'restore')).toBe(false);
       } finally { subscription.dispose(); await conversation.dispose(); }
     });
   });
