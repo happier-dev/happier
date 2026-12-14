@@ -31,7 +31,7 @@ import { probeCliDistRuntimeImport } from '../utils/cli/cliDistIntegrity.mjs';
 import { pendingSourceSelectionAwaitsActivation, retainPendingSourcePreparation, updatePendingSourcePreparationPhase } from '../runtime/shared/pending_source_start.mjs';
 import { readBundledPluginPackageResourceRelativePaths } from '../../../../packages/cli-common/bundledPluginResources.mjs';
 import { BUNDLED_PLUGIN_PUBLICATION_FAILURES_RELATIVE_PATH } from '../../../../packages/cli-common/bundledPluginPublicationPolicy.mjs';
-import { HISTORICAL_TEMP_RETENTION_MS, isHistoricalTreeReferenced, observeHistoricalTempProcessReferences, reapHistoricalTempRoots } from '../utils/dev_targets/historical_temp_roots.mjs';
+import { HISTORICAL_TEMP_RETENTION_MS, isHistoricalTreeReferenced, reapHistoricalTempRoots } from '../utils/dev_targets/historical_temp_roots.mjs';
 import { assertWebArtifactPayload } from '../runtime/shared/web_payload.mjs';
 import { readPublishedSourceRuntimeRecord, readSelectedSourceRuntimeRecord, readSourceRuntimeBundleRecord, sourceBundleCandidatePath, sourceRuntimeCandidateKey } from '../runtime/shared/source_bundle_record.mjs';
 import { resolveDependencyInstallRoot, resolveDependencyRefreshMarkerPath, resolveDependencyRefreshLockPath, withDependencyConsumption } from '../utils/proc/dependency_refresh.mjs';
@@ -50,6 +50,7 @@ import { REVISION_DEPENDENCIES_MISMATCH_CODE, cloneTree, readRevisionServerClien
 // Link before the finite worker's top-level await: the tree owner imports this
 // module too, so importing it during retirement would await our own completion.
 import { sweepSourceRevisionBases } from './source_revision_tree.mjs';
+import { observeSourceRuntimePaths, readSourceRuntimeProcessCommands } from './source_runtime_processes.mjs';
 import { applySourceRevision, canResolveSourceRevisions, parseSourceOverlayPaths, readSourceCaptureBuildInputs, readSourceRevisionDescriptor, resolveSourceRevisionIdentity, sourceRevisionIdentity, writeSourceRevisionDescriptor } from './source_revision.mjs';
 
 import { SOURCE_CONDITION, SOURCE_RUNTIME_COMMONJS_BANNER, SOURCE_RUNTIME_COMMONJS_DEFINE, SOURCE_RUNTIME_OUTPUT_OPTIONS, assertSourceRuntimeCode, dropRedundantSourceRuntimeChunkImports, stripUnusedSourceRuntimeBanners, sourceExport, readWorkspacePackages, resolveWorkspaceSource, packageNameOfSpecifier, readCliSourceEntries, createCliSourceProjectionResolver, createWorkspaceSourceResolver, bundleCliSourceSidecars, runtimePackageExports } from '../../../../packages/cli-common/sourceRuntimeEntries.mjs';
@@ -561,41 +562,6 @@ async function readSourceRetentionStack(stackBaseDir) {
   // next start treats a reclaimed selection as absent.
   return { state, pending, active, references: [...references, ...selections],
     sharedReferences: pinsSelections ? [...references, ...selections] : references };
-}
-
-/** The source retention owner observes actual commands, including detached Session hosts.
- * Unavailable observation retains lazy-loadable runtime files. */
-export async function readSourceRuntimeProcessCommands() {
-  let liveCommands = '';
-  try {
-    if (process.platform === 'win32') return null; // No authoritative process command observation here.
-    if (process.platform === 'linux') {
-      for (const pid of (await readdir('/proc')).filter(name => /^\d+$/.test(name))) {
-        try {
-          const status = await readFile(`/proc/${pid}/status`, 'utf8');
-          const uids = /^Uid:[ \t]+(\d+)[ \t]+(\d+)[ \t]+(\d+)[ \t]+(\d+)/m.exec(status);
-          if (uids && !uids.slice(1).some(uid => Number(uid) === process.getuid())) continue;
-          liveCommands += '\n' + await readFile(`/proc/${pid}/cmdline`, 'utf8');
-        } catch (error) {
-          // A process can exit between readdir and the procfs reads.
-          if (error.code !== 'ENOENT' && error.code !== 'ESRCH') throw error;
-        }
-      }
-    } else liveCommands = await runCapture('ps', ['-ax', '-o', 'command=']);
-  } catch (error) {
-    console.error(`[source-runtime] retaining source runtimes: live process observation unavailable (${error.code ?? error.message})`);
-    return null;
-  }
-  return liveCommands;
-}
-
-export function observeSourceRuntimePaths() {
-  try {
-    return observeHistoricalTempProcessReferences('/proc', process.getuid(), { pathnamesOnly: true });
-  } catch (error) {
-    console.error(`[source-bundle] retaining shared runtimes and revision trees: ${error.message}`);
-    return null;
-  }
 }
 
 function canonicalSourceReferences(references) {

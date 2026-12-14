@@ -12,7 +12,8 @@ import { SOURCE_REVISION_TREE_MARKER as TREE_MARKER } from '../../../../packages
 import { withWorkspaceBundleLock } from '../../../../packages/cli-common/workspaceBundleLock.mjs';
 import { isPidAlive } from '../utils/proc/pids.mjs';
 import { isJsonOwnerFileLockActive, JSON_OWNER_FILE_LOCK_BUSY_ERROR_CODE, withJsonOwnerFileLock } from '../utils/proc/jsonOwnerFileLock.mjs';
-import { assertSourceBundleWriteBudget, observeSourceRuntimePaths, readSourceRuntimeProcessCommands, setBundleReadOnly } from './build_source_runtime.mjs';
+import { assertSourceBundleWriteBudget, setBundleReadOnly } from './build_source_runtime.mjs';
+import { observeSourceRuntimePaths, readSourceRuntimeProcessCommands } from './source_runtime_processes.mjs';
 import { removeOwnedDirectorySync } from '../utils/fs/fs.mjs';
 import { readSourceGuestPayloadTargets, sourceGuestPayloadEnvironment, sourceGuestPayloadRetainedRoot } from './source_guest_payload.mjs';
 import { isHistoricalTreeReferenced } from '../utils/dev_targets/historical_temp_roots.mjs';

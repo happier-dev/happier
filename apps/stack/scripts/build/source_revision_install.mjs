@@ -11,6 +11,7 @@ import { isJsonOwnerFileLockActive, JSON_OWNER_FILE_LOCK_BUSY_ERROR_CODE, withJs
 import { inspectDependencyInputs, inspectDependencyRefresh, resolveDependencyInstallRoot } from '../utils/proc/dependency_refresh.mjs';
 import { CURRENT_GENERATION_LINK, createDependencyGeneration, readCurrentDependencyGeneration, resolveDependencyGenerationContainer } from '../utils/proc/dependency_generations.mjs';
 import { resolveServerGeneratedClients } from './server_generated_clients.mjs';
+import { observeSourceRuntimePaths, readSourceRuntimeProcessCommands } from './source_runtime_processes.mjs';
 import { isHistoricalTreeReferenced, reapHistoricalTempRoots } from '../utils/dev_targets/historical_temp_roots.mjs';
 
 /**
@@ -357,7 +358,6 @@ export async function sweepUnreferencedInstalls({ treesRoot, keep = new Set(), d
     .filter(entry => entry.isDirectory());
   const complete = entries.filter(entry => !entry.name.includes('.tmp-') && existsSync(join(root, entry.name, INSTALL_MARKER)));
   if (!entries.length) return result;
-  const { readSourceRuntimeProcessCommands, observeSourceRuntimePaths } = await import('./build_source_runtime.mjs');
   if (liveCommands === undefined) liveCommands = await readSourceRuntimeProcessCommands();
   if (liveCommands === null) return result;
   for (const { name } of entries) {

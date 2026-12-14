@@ -542,6 +542,28 @@ test('a queued component worker from before the producer cutover translates to t
   assert.equal(JSON.parse(await readFile(join(stacks[0], 'source-runtime/selected-daemon.json'), 'utf8')).entrypoint, built.entrypoint);
 });
 
+test('finite producer publishes with an existing revision install store', { skip: process.platform !== 'linux' }, async t => {
+  const { fixture, native, repoDir, env, stacks } = await createProducerFixture(t);
+  const installsRoot = fixture.path('stacks/source-revision-trees/installs');
+  const installs = ['a', 'b', 'c'].map(letter => letter.repeat(64));
+  for (const [index, identity] of installs.entries()) {
+    const directory = join(installsRoot, identity);
+    await mkdir(directory, { recursive: true });
+    await writeFile(join(directory, '.happier-revision-tree.json'), '{}');
+    await utimes(directory, index + 1, index + 1);
+  }
+
+  // Use the real entry URL so every import in the worker sees the same module graph.
+  const scriptPath = fileURLToPath(new URL('./build_source_runtime.mjs', import.meta.url));
+  const resultPath = fixture.path('published.json');
+  await native.runSourceCommand({ repoDir, scriptPath, env, signal: t.signal, captureStderr: true,
+    args: [JSON.stringify({ repoDir, stackBaseDir: stacks[0], consumerStackBaseDir: stacks[0],
+      producerComponents: [{ component: 'daemon' }], select: false, resultPath })] });
+  const result = JSON.parse(await readFile(resultPath, 'utf8'));
+  assert.equal((await import(pathToFileURL(result.daemon.entrypoint))).value, 1);
+  assert.deepEqual((await readdir(installsRoot)).filter(name => installs.includes(name)).sort(), installs.slice(1));
+});
+
 // RELOAD-RETRY-1110: the real producer reads captured bytes while the author fixes live source.
 test('producer JSON entry keeps in-process console diagnostics off stdout', { skip: process.platform !== 'linux' }, async t => {
   const { fixture, native, repoDir, env } = await createProducerFixture(t);
