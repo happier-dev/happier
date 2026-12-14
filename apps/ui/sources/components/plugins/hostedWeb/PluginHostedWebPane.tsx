@@ -605,20 +605,23 @@ export function PluginHostedWebPane(props: Readonly<{
         ?? (hostedRuntime?.state === 'fallback'
             ? readHostedWebRuntimeUnavailableDiagnosticCode(hostedRuntime.diagnostics)
             : null);
+    const artifactCandidatePreparingRef = React.useRef(props.artifactCandidatePreparing);
+    artifactCandidatePreparingRef.current = props.artifactCandidatePreparing;
+    const isPreparing = React.useCallback(() => artifactCandidatePreparingRef.current === true, []);
     const isCurrentRef = React.useRef(props.isCurrent);
     isCurrentRef.current = props.isCurrent;
     const onIntrinsicHeightChangeRef = React.useRef(props.onIntrinsicHeightChange);
     onIntrinsicHeightChangeRef.current = props.onIntrinsicHeightChange;
     const artifactCurrentnessRef = React.useRef<PluginHostedWebArtifactCurrentness | null>(null);
     const isSurfaceCurrent = React.useCallback(() => {
-        if (props.artifactCandidatePreparing) return false;
+        if (artifactCandidatePreparingRef.current) return false;
         if (!rendererMount.isCurrent() || !(isCurrentRef.current?.() ?? true)) return false;
         try {
             return artifactCurrentnessRef.current?.isCurrent() ?? true;
         } catch {
             return false;
         }
-    }, [props.artifactCandidatePreparing, rendererMount.isCurrent]);
+    }, [rendererMount.isCurrent]);
     const surfaceEnvironment = usePluginSurfaceEnvironment(platform);
     const preferredAgent = usePluginSurfacePreferredAgent(props.accountLifetime);
     const policyContext = React.useMemo(() => createPluginUiPolicyEvaluationContext(
@@ -877,9 +880,9 @@ export function PluginHostedWebPane(props: Readonly<{
         if (!accountDataMessageAllowed) {
             kinds.delete(PLUGIN_HOSTED_WEB_ACCOUNT_DATA_BRIDGE_KIND_V1);
         }
-        if (!mountedRender) kinds.delete(PLUGIN_HOSTED_WEB_MOUNTED_RENDER_KIND_V1);
+        if (!mountedRenderDeclared) kinds.delete(PLUGIN_HOSTED_WEB_MOUNTED_RENDER_KIND_V1);
         return kinds;
-    }, [allowedMessageKinds, canonicalHostApi, accountDataMessageAllowed, mountedRender]);
+    }, [allowedMessageKinds, canonicalHostApi, accountDataMessageAllowed, mountedRenderDeclared]);
     // EU-8: the mounted frame lends its host->frame delivery primitive here for
     // as long as it is mounted. The registry is a ref, not state, so attaching a
     // frame never re-creates the bridge handler — a handler churn would retire
@@ -936,8 +939,6 @@ export function PluginHostedWebPane(props: Readonly<{
             canonicalHostApi.identity.instanceId,
             canonicalHostApi.identity.mountNonce,
             getPluginSurfaceTargetAuthorityKey(canonicalHostApi.target),
-            canonicalHostApi.surface.targetedContributions?.target.pluginId ?? '',
-            canonicalHostApi.surface.targetedContributions?.target.occurrenceId ?? '',
         ].join('')
         : null;
     const frameOrigin = (inlineDocument || hasBrowserArtifactSource ? 'null' : null)
@@ -988,7 +989,6 @@ export function PluginHostedWebPane(props: Readonly<{
         occurrenceId,
         handleRequestInstalled,
         accountDataBridgeAllowed,
-        mountedRenderMachineId: mountedRender?.machineId ?? null,
         surfaceIdentity: bridgeSurfaceIdentityKey,
     }), [
         bridgeNonce,
@@ -1002,7 +1002,6 @@ export function PluginHostedWebPane(props: Readonly<{
         occurrenceId,
         handleRequestInstalled,
         accountDataBridgeAllowed,
-        mountedRender,
         bridgeSurfaceIdentityKey,
     ]);
     const heightReporter = React.useMemo(() => createHostedFrameIntrinsicHeightReporter({
@@ -1056,6 +1055,8 @@ export function PluginHostedWebPane(props: Readonly<{
                 ? { createAccountDataBridge }
                 : {}),
             ...(mountedRender ? { mountedRender } : {}),
+            mountedRenderServerId: mountedRenderDeclared ? props.accountLifetime?.scope.serverId : undefined,
+            isPreparing,
             isCurrent: isSurfaceCurrent,
             ...(handleRequestInstalled ? { handleRequest } : {}),
             onReadyStateChange: (state) => {
@@ -1077,7 +1078,8 @@ export function PluginHostedWebPane(props: Readonly<{
         handleRequestInstalled,
         postToFrame,
         accountDataBridgeAllowed,
-        mountedRender,
+        mountedRenderDeclared,
+        isPreparing,
         createAccountDataBridge,
         heightReporter,
         isSurfaceCurrent,
@@ -1138,18 +1140,23 @@ export function PluginHostedWebPane(props: Readonly<{
             // guest. Disposal is lifetime-idempotent and terminal delivery is
             // the one operation intentionally allowed after currentness closes.
             lifecycle.retire();
+            hostApiBridgeHandler?.dispose();
             if (frameSinkRef.current === send) frameSinkRef.current = null;
         };
     }, [hostApiBridgeHandler, lifecycle.retire]);
     // The context producer for this transport (UI-D03), the hosted-web twin of
     // `PluginSurfaceHost`'s. An identical snapshot is not republished, so the
     // push that runs at mount is not a spurious event.
-    React.useEffect(() => {
+    React.useLayoutEffect(() => {
+        if (!hostApiBridgeHandler) return;
         const surface = canonicalHostApi?.surface;
-        if (hostApiBridgeHandler && surface) {
-            hostApiBridgeHandler.pushSurfaceContext(surface, canonicalHostApi.activity);
-        }
-    }, [canonicalHostApi?.activity, canonicalHostApi?.surface, hostApiBridgeHandler]);
+        if (surface) hostApiBridgeHandler.pushSurfaceContext(surface, canonicalHostApi.activity);
+        hostApiBridgeHandler.updateMountedRenderScope(mountedRender);
+        // Promotion publishes the admitted context before releasing the guest's
+        // one ready handshake. It does not replace the physical document.
+        if (!props.artifactCandidatePreparing) hostApiBridgeHandler.activate();
+    }, [canonicalHostApi?.activity, canonicalHostApi?.surface, hostApiBridgeHandler,
+        mountedRender, props.artifactCandidatePreparing]);
     // EU-4b: the mount's one invalidation sink reaches this transport's push
     // channel. The subscription registry stays the bridge handler's.
     const subscribeResourceInvalidations = props.subscribeResourceInvalidations;

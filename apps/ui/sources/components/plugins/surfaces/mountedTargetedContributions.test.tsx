@@ -112,6 +112,79 @@ describe('useMountedTargetedContributions', () => {
         await homes.reset();
     });
 
+    it.each([false, true])('withdraws Machine A facts through no Machine, then selects Machine B: %s', async (selectB) => {
+        const { clearPluginAccountAvailabilityProjection, replacePluginAccountAvailabilityProjection, readPluginAccountAvailability } = await import('@/sync/domains/plugins/availability/projection');
+        onTestFinished(clearPluginAccountAvailabilityProjection);
+        const { PluginAccountAvailabilityIntentReadResponseV1Schema, PluginPortableReleaseManifestV1Schema } = await import('@happier-dev/protocol/plugins/availability');
+        const { readPluginUiAccountExecutableOrigin } = await import('../reactNative/executableModuleHost');
+        const lifetime = captureActiveServerAccountScopeLifetime()!;
+        const manifest = PluginPortableReleaseManifestV1Schema.parse({ schemaVersion: 2, id: 'acme.triage',
+            version: '1.0.0', displayName: 'Account target', runtime: { apiVersion: 1 }, contributes: { actions: [{
+                id: 'aggregate', title: 'Aggregate', scopes: ['global'], surfaces: ['ui'], placementBindings: [],
+                dangerLevel: 'safe', execution: { target: 'account', account: { artifactId: 'aggregate', exportName: 'activate' } },
+            }], ui: { translations: [{ locale: 'en', messages: { 'continuity.title': 'Continuity Work' } }] } } });
+        replacePluginAccountAvailabilityProjection({ scope: lifetime.scope, snapshot: { availabilityCursor: 1,
+            materializations: [], snapshots: [], intentReads: [{ pluginId: manifest.id,
+                response: PluginAccountAvailabilityIntentReadResponseV1Schema.parse({ availabilityCursor: 1,
+                    hostingCapability: { enabled: false }, intent: { pluginId: manifest.id, desiredVersion: manifest.version,
+                        enabled: true, offlineUiHosting: 'disabled', writableCollections: [], revision: 'current' },
+                    release: { ref: { pluginId: manifest.id, version: manifest.version }, normalizedManifest: manifest,
+                        archiveDigestSha256: `sha256:${'a'.repeat(64)}`, collectionContracts: [], uiSlots: [],
+                        packageAssetArchive: { archiveDigestSha256: `sha256:${'b'.repeat(64)}`, resources: [] } },
+                    uiArtifacts: [], packageAssets: [] }) }] } });
+        const action = readPluginAccountAvailability(lifetime.scope).readAccountUiProjection()?.actionsById['acme.triage/aggregate'];
+        const accountExecutionOrigin = action && readPluginUiAccountExecutableOrigin(action);
+        if (!accountExecutionOrigin) throw new Error('Expected admitted Account target');
+        const projectionA = PluginProjectionV2Schema.parse({ v: 2, generation: 71 });
+        const projectionB = PluginProjectionV2Schema.parse({ v: 2, generation: 72 });
+        const machineB = createDeferred<{ supported: true; projection: typeof projectionB }>();
+        onTestFinished(() => machineB.resolve({ supported: true, projection: projectionB }));
+        describeMock.mockImplementation((machineId: string) => machineId === 'machine-b'
+            ? machineB.promise : Promise.resolve({ supported: true, projection: projectionA }));
+        targetedReadMock.mockResolvedValue({ supported: true, targetedContributions: snapshot('occurrence-a'), targetedSurfaceMounts: [] });
+        let machineId: string | null = null;
+        const observations: Array<ReturnType<typeof useMountedTargetedContributions>> = [];
+        const rendered = await renderHook(() => {
+            const state = useMountedTargetedContributions({ machineId, serverId: focusedHomeId,
+                pluginId: manifest.id, mountedOccurrenceId: accountExecutionOrigin.custodyId, enabled: true,
+                accountExecutionOrigin, machineTarget: machineId ? snapshot('occurrence-a').target : null });
+            observations.push(state);
+            return state;
+        });
+        await vi.waitFor(() => expect(rendered.getCurrent().phase).toBe('ready'));
+        const fromA = observations.length;
+        machineId = 'machine-a';
+        await rendered.rerender();
+        await vi.waitFor(() => expect(rendered.getCurrent().projectionInputs?.pluginProjectionV2).toBe(projectionA));
+        for (const state of observations.slice(fromA)) {
+            expect(state.pluginUiProjection).not.toBeNull();
+            expect(state.pluginUiProjection?.translationsByPluginId[manifest.id]?.bundles.en).toEqual({ 'continuity.title': 'Continuity Work' });
+        }
+        const fromRemoval = observations.length;
+        machineId = null;
+        await rendered.rerender();
+        await vi.waitFor(() => expect(rendered.getCurrent().phase).toBe('ready'));
+        expect(observations.slice(fromRemoval).every(state => state.projectionInputs === null)).toBe(true);
+        expect(rendered.getCurrent().projectionInputs).toBeNull();
+        if (selectB) {
+            const accountTarget = rendered.getCurrent().targetedContributions;
+            const fromB = observations.length;
+            machineId = 'machine-b';
+            await rendered.rerender();
+            await vi.waitFor(() => expect(describeMock).toHaveBeenCalledWith('machine-b', expect.anything()));
+            expect(observations.slice(fromB).every(state => state.projectionInputs === null)).toBe(true);
+            expect(observations.slice(fromB).every(state => state.targetedContributions !== null)).toBe(true);
+            expect(rendered.getCurrent().targetedContributions).toEqual(accountTarget);
+            for (const state of observations.slice(fromB)) {
+                expect(state.pluginUiProjection).not.toBeNull();
+                expect(state.pluginUiProjection?.translationsByPluginId[manifest.id]?.bundles.en).toEqual({ 'continuity.title': 'Continuity Work' });
+            }
+            await act(async () => { machineB.resolve({ supported: true, projection: projectionB }); });
+            await vi.waitFor(() => expect(rendered.getCurrent().projectionInputs?.pluginProjectionV2).toBe(projectionB));
+        }
+        await rendered.unmount();
+    });
+
     it('does not describe or reread a presented Home target for unrelated Session stream arrivals', async () => {
         const session = createSessionFixture({ id: 'home-target-stream', serverId: focusedHomeId, owner: 'account-a' });
         storage.getState().applySessions([session]);

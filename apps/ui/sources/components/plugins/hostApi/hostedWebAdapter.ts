@@ -178,6 +178,9 @@ export type HostedFrameHostApiBridgeHandler<TAuthority> = ((
     receipt?: BrowserFrameMessageReceipt,
 ) => Promise<PluginHostedWebBridgeResponseEnvelopeV1>) & Readonly<{
     getReadyState(): PluginUiHostReadyStateSnapshot<TAuthority>;
+    /** Release guest readiness held by the physical candidate's preparation. */
+    activate(): void;
+    updateMountedRenderScope(scope: HostedMountedRenderScope | undefined): void;
     recordReadyTimeout(): PluginUiHostReadyStateSnapshot<TAuthority>;
     /**
      * The mount's context producer for this transport — the hosted-web twin of
@@ -281,6 +284,7 @@ type HostedFrameHostApiBridgeParams<TAuthority> = Readonly<{
      */
     createAccountDataBridge?: PluginHostedWebAccountDataBridgeFactory;
     mountedRender?: HostedMountedRenderScope;
+    mountedRenderServerId?: string;
     canonicalHostApi?: PluginHostedWebCanonicalHostApiBinding;
     /**
      * The mounted owner may change the factual installed-method set without
@@ -305,6 +309,7 @@ type HostedFrameHostApiBridgeParams<TAuthority> = Readonly<{
     }>;
     /** The bound controller owns currentness; this adapter only consults it. */
     isCurrent?: () => boolean;
+    isPreparing?: () => boolean;
     onReadyStateChange?: (state: PluginUiHostReadyStateChange<TAuthority>) => void;
     onGuestError?: () => void;
     onOpenExternal?: (url: string) => void | Promise<void>;
@@ -454,6 +459,9 @@ export function createHostedFrameHostApiBridgeHandler<TAuthority>(
     let pushSequence = 0;
     let disposed = false;
     let mountedRender: ReturnType<typeof createHostedMountedRenderBridge> | undefined;
+    let mountedRenderScope = params.mountedRender;
+    let preparation: Promise<void> | undefined;
+    let finishPreparation: (() => void) | undefined;
 
     function isCurrent(): boolean {
         try {
@@ -1051,6 +1059,10 @@ export function createHostedFrameHostApiBridgeHandler<TAuthority>(
         if (!pluginUiHostApiWireIdentitiesEqual(params.identity, envelope.identity)) {
             return createBridgeError(envelope, 'stale_surface');
         }
+        if (envelope.kind === 'ready' && !disposed && params.isPreparing?.()) {
+            preparation ??= new Promise<void>(resolve => { finishPreparation = resolve; });
+            await preparation;
+        }
         if (!isCurrent()) {
             return createBridgeError(envelope, 'stale_surface');
         }
@@ -1094,11 +1106,13 @@ export function createHostedFrameHostApiBridgeHandler<TAuthority>(
                     && !Array.isArray(envelope.payload)
                     && Reflect.get(envelope.payload, 'bootstrapContext') === true;
                 const sink = params.postToFrame;
-                if (params.mountedRender && sink && params.canonicalHostApi && params.bootstrap
+                const mountedRenderServerId = params.mountedRenderServerId ?? mountedRenderScope?.serverId;
+                if (mountedRenderServerId && sink && params.canonicalHostApi && params.bootstrap
                     && envelope.payload !== null && typeof envelope.payload === 'object'
                     && Reflect.get(envelope.payload, 'mountedRenderV1') === true) {
                     mountedRender = createHostedMountedRenderBridge({
-                        ...params.mountedRender,
+                        serverId: mountedRenderServerId,
+                        scope: mountedRenderScope,
                         isCurrent,
                         push: payload => sink({
                             version: 1, direction: 'hostToFrame', identity: params.identity,
@@ -1175,17 +1189,27 @@ export function createHostedFrameHostApiBridgeHandler<TAuthority>(
 
     const handler = Object.assign(handleBridgeEnvelope, {
         getReadyState: (): PluginUiHostReadyStateSnapshot<TAuthority> => readyState.read(),
+        activate: (): void => {
+            finishPreparation?.();
+            finishPreparation = undefined;
+        },
+        updateMountedRenderScope: (scope: HostedMountedRenderScope | undefined): void => {
+            if (disposed || scope === mountedRenderScope) return;
+            mountedRenderScope = scope;
+            mountedRender?.updateScope(scope);
+        },
         pushSurfaceContext: (
             surface: PluginUiJsonValueV1,
             activity: Readonly<{ active: boolean }> = currentActivity,
         ): void => {
             const binding = params.canonicalHostApi;
-            if (disposed || !binding || !isCurrent()) return;
+            if (disposed || !binding) return;
             const surfaceSemanticKey = stableJsonStringify({ surface, activity });
             if (surfaceSemanticKey === currentSurfaceSemanticKey) return;
             currentSurface = surface;
             currentActivity = Object.freeze({ active: activity.active });
             currentSurfaceSemanticKey = surfaceSemanticKey;
+            if (!isCurrent()) return;
             for (const subscriptionId of [...contextSubscriptions]) {
                 pushToFrame({
                     wireVersion: PLUGIN_UI_HOST_API_WIRE_VERSION_V1,
@@ -1269,6 +1293,8 @@ export function createHostedFrameHostApiBridgeHandler<TAuthority>(
                 }, true);
             }
             disposed = true;
+            finishPreparation?.();
+            finishPreparation = undefined;
             contextSubscriptions.clear();
             for (const [subscriptionId, state] of hostResourceSubscriptions) {
                 if (typeof state === 'object') state.release();

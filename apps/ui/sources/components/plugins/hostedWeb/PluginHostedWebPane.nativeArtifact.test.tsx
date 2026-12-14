@@ -293,6 +293,82 @@ describe('PluginHostedWebPane native Artifact consumer', () => {
         nativeBack.reset();
     });
 
+    it('holds native guest ready before load and bootstraps the promoted document with current context', async () => {
+        frameProps.length = 0;
+        hostMessages.length = 0;
+        const native = createHandle();
+        const adoption = createNativeArtifactAdoption(native.handle);
+        const { PluginHostedWebPane } = await import('./PluginHostedWebPane');
+        const bridgeProjection: PluginUiProjectionModel = {
+            ...projection,
+            hostedWebById: {
+                ...projection.hostedWebById,
+                'hostedWeb:acme.preview:preview-web': {
+                    ...projection.hostedWebById['hostedWeb:acme.preview:preview-web'],
+                    bridge: { allowedMessages: ['hostApi'] },
+                },
+            },
+        };
+        const handleRequest = async () => null;
+        const element = (preparing: boolean, title: string) => (
+            <PluginHostedWebPane mountLifetime={mountLifetime} interactionEnabled
+                contributionId="hostedWeb:acme.preview:preview-web"
+                surfaceContext={surfaceContext}
+                pluginUiProjection={bridgeProjection}
+                platform="ios"
+                artifactCandidatePreparing={preparing}
+                hostApi={{ platform: 'ios', channel: 'internal', handleRequest }}
+                canonicalHostApi={{
+                    authorPlugin: { id: 'acme.preview', version: '1.2.3' },
+                    mount: canonicalMount,
+                    methods: ['context'],
+                    target: { kind: 'session', sessionId: 'session-1' },
+                    accountEncryptionMode: 'e2ee',
+                    translations: { 'preview.frame.title': title },
+                    targetedContributions: canonicalTargetedContributions,
+                }}
+                nativeArtifactAdoption={adoption}
+                mountInstanceKey="native-ready-before-load"
+            />
+        );
+        const screen = await renderScreen(element(true, 'Preparing'));
+        const bridge = findBridge();
+        const mounts = frameMountCount;
+        const unmounts = frameUnmountCount;
+        let response: unknown;
+        const ready = Promise.resolve(bridge.onMessage(createBridgeEnvelope({
+            identity: bridge.identity, sequence: 1, kind: 'ready', payload: { bootstrapContext: true },
+        })));
+        void ready.then(value => { response = value; });
+        await act(async () => { await Promise.resolve(); });
+        expect(response).toBeUndefined();
+        expect(hostMessages).not.toContainEqual(expect.objectContaining({ kind: 'bootstrap' }));
+
+        const loadEnd = frameProps.at(-1)?.onNativeArtifactLoadEnd as (() => void) | undefined;
+        expect(loadEnd).toBeTypeOf('function');
+        await act(async () => { loadEnd!(); });
+        await screen.update(element(false, 'Promoted'));
+        await expect(ready).resolves.toMatchObject({ kind: 'ack', payload: { accepted: true } });
+        expect(hostMessages).toContainEqual(expect.objectContaining({
+            kind: 'bootstrap', payload: expect.objectContaining({
+                initialContext: expect.objectContaining({ surface: expect.objectContaining({
+                    translations: { 'preview.frame.title': 'Promoted' },
+                }) }),
+            }),
+        }));
+        expect(findBridge().identity).toEqual(bridge.identity);
+        expect(frameMountCount).toBe(mounts);
+        expect(frameUnmountCount).toBe(unmounts);
+        await expect(Promise.resolve(bridge.onMessage(createBridgeEnvelope({
+            identity: bridge.identity, sequence: 2, kind: 'hostApi', payload: {
+                wireVersion: 1, kind: 'request', identity: bridge.identity,
+                requestId: 'promoted-native-context', method: 'context',
+            },
+        })))).resolves.toMatchObject({ kind: 'result', payload: {
+            kind: 'result', result: { surface: { translations: { 'preview.frame.title': 'Promoted' } } },
+        } });
+    });
+
     it('keeps the ready native widget visible in its host-declared body room', async () => {
         const { PluginHostedWebPane } = await import('./PluginHostedWebPane');
         const native = createHandle();

@@ -99,7 +99,9 @@ function watchArtifactReceivers(input: HostedMountedRenderScope, artifactId: str
 }
 
 /** One elected renderer per physical hosted document, lent the incumbent bridge and RPC transports. */
-export function createHostedMountedRenderBridge(input: HostedMountedRenderScope & Readonly<{
+export function createHostedMountedRenderBridge(input: Readonly<{
+    serverId: string;
+    scope?: HostedMountedRenderScope;
     isCurrent?: () => boolean;
     push(message: HostedMountedRenderHostMessageV1): void;
 }>) {
@@ -107,6 +109,9 @@ export function createHostedMountedRenderBridge(input: HostedMountedRenderScope 
     const pending = new Map<string, (response: MountedRenderResponseV1) => void>();
     let sequence = 0;
     let disposed = false;
+    let scope: HostedMountedRenderScope | undefined;
+    let lifetime: Readonly<{ dispose(): void }> | undefined;
+    let readyTargets: readonly RenderTarget[] = [];
 
     function render(request: MountedRenderRequestV1, signal: AbortSignal): Promise<MountedRenderResponseV1> {
         if (signal.aborted || input.isCurrent?.() === false) return Promise.resolve(retired);
@@ -133,16 +138,58 @@ export function createHostedMountedRenderBridge(input: HostedMountedRenderScope 
     }
 
     function dispose() {
+        if (disposed) return;
         disposed = true;
+        readyTargets = [];
         retire();
+        lifetime?.dispose();
+        lifetime = undefined;
     }
 
-    const lifetime = input.onRetire(dispose);
-    return {
-        dispose() {
+    function reconcileTargets() {
+        const currentScope = scope;
+        if (!currentScope || disposed) return;
+        const targetsByArtifact = new Map<string, RenderTarget[]>();
+        for (const target of readyTargets) {
+            const targets = targetsByArtifact.get(target.ref.artifactId);
+            if (targets) targets.push(target);
+            else targetsByArtifact.set(target.ref.artifactId, [target]);
+        }
+        for (const [artifactId, watch] of accessWatches) {
+            if (targetsByArtifact.has(artifactId)) continue;
+            accessWatches.delete(artifactId);
+            watch.dispose();
+        }
+        for (const [artifactId, targets] of targetsByArtifact) {
+            let watch = accessWatches.get(artifactId);
+            if (!watch) {
+                watch = watchArtifactReceivers(currentScope, artifactId, render);
+                accessWatches.set(artifactId, watch);
+            }
+            watch.update(targets);
+        }
+    }
+
+    function updateScope(next: HostedMountedRenderScope | undefined) {
+        if (disposed || scope === next) return;
+        lifetime?.dispose();
+        lifetime = undefined;
+        retire();
+        scope = next;
+        if (!scope) return;
+        lifetime = scope.onRetire(dispose);
+        if (disposed) {
             lifetime.dispose();
-            dispose();
-        },
+            lifetime = undefined;
+            return;
+        }
+        reconcileTargets();
+    }
+
+    updateScope(input.scope);
+    return {
+        dispose,
+        updateScope,
         handle(raw: unknown): boolean {
             if (disposed) return false;
             const parsed = HostedMountedRenderGuestMessageV1Schema.safeParse(raw);
@@ -151,28 +198,12 @@ export function createHostedMountedRenderBridge(input: HostedMountedRenderScope 
             switch (message.kind) {
                 case 'ready': {
                     if (message.targets.some(target => target.ref.serverId !== input.serverId)) return false;
-                    const targetsByArtifact = new Map<string, typeof message.targets>();
-                    for (const target of message.targets) {
-                        const targets = targetsByArtifact.get(target.ref.artifactId);
-                        if (targets) targets.push(target);
-                        else targetsByArtifact.set(target.ref.artifactId, [target]);
-                    }
-                    for (const [artifactId, watch] of accessWatches) {
-                        if (targetsByArtifact.has(artifactId)) continue;
-                        accessWatches.delete(artifactId);
-                        watch.dispose();
-                    }
-                    for (const [artifactId, targets] of targetsByArtifact) {
-                        let watch = accessWatches.get(artifactId);
-                        if (!watch) {
-                            watch = watchArtifactReceivers(input, artifactId, render);
-                            accessWatches.set(artifactId, watch);
-                        }
-                        watch.update(targets);
-                    }
+                    readyTargets = message.targets;
+                    reconcileTargets();
                     return true;
                 }
                 case 'retired':
+                    readyTargets = [];
                     retire();
                     return true;
                 case 'result':

@@ -360,7 +360,8 @@ const pluginSurfaceAccountLifetime = {
         ((path: string, init?: RequestInit) => Response | undefined | Promise<Response>) | Readonly<{
             serverIdentityId?: string;
             credentials?: Parameters<typeof restoreServerAccountForTest>[0]['credentials'];
-            encryptedAccount?: Readonly<{ currentness: AccountEncryptionCurrentnessResponse; settings: string; projectRows: ProjectAccountRowListResponseV1 }>;
+            encryptedAccount?: Readonly<{ currentness: AccountEncryptionCurrentnessResponse; settings: string; projectRows: ProjectAccountRowListResponseV1;
+                artifacts?: import('@/dev/testkit/harness/artifactStoreBoundary').ArtifactStoreBoundary }>;
             hostedWebEnabled?: boolean;
             artifactTransfer?: boolean;
             request?: Parameters<typeof restoreServerAccountForTest>[0]['request'];
@@ -389,6 +390,8 @@ const pluginSurfaceAccountLifetime = {
                 surfaceHttpRequests.push(path);
                 const served = request?.(path, init);
                 if (served) return served;
+                const artifactResponse = options.encryptedAccount?.artifacts?.handle(path, init);
+                if (artifactResponse) return artifactResponse;
                 if (path === '/health') return Response.json({});
                 if (path === '/v1/account/profile') return Response.json(AccountProfileSchema.parse({ id: scope.accountId }));
                 if (path === '/v1/account/encryption') return Response.json({ mode: options.encryptedAccount ? 'e2ee' : 'plain', updatedAt: 1 });
@@ -1641,9 +1644,10 @@ vi.mock('react-native-unistyles', async () => {
     };
 });
 
-vi.mock('@/hooks/ui/useReducedMotionPreference', () => ({
-    useReducedMotionPreference: () => surfaceEnvironment.reducedMotion,
-}));
+vi.mock('@/hooks/ui/useReducedMotionPreference', async () => {
+    const { createReducedMotionPreferenceModuleMock } = await import('@/dev/testkit/mocks/reducedMotionPreference');
+    return createReducedMotionPreferenceModuleMock(() => surfaceEnvironment.reducedMotion);
+});
 
 // The physical host resolves runtime form-factor admission through the
 // existing device-type hook. Keep a mutable holder so a test can move the
@@ -2344,6 +2348,7 @@ async function prepareEncryptedAccountHostedWebFixture(input: Readonly<{
     version?: string;
     bundleMarker?: string;
     daemonAction?: boolean;
+    mountedRender?: boolean;
     corruptBytes?: boolean;
     hostedWebEnabled?: boolean;
     daemonOnly?: boolean;
@@ -2383,14 +2388,27 @@ async function prepareEncryptedAccountHostedWebFixture(input: Readonly<{
     const projectRows = ProjectAccountRowListResponseV1Schema.parse({ status: 'listed', coverage: 'complete', rows: [{
         key: graphKey, revision: 0, content: projectRowCipher.seal({ key: graphKey, value: { relationships: [] } }),
     }] });
+    const { createArtifactStoreBoundary } = await import('@/dev/testkit/harness/artifactStoreBoundary');
+    const artifacts = input.mountedRender ? createArtifactStoreBoundary({
+        ownerAccountId: () => 'account-a', encryptionMode: 'e2ee',
+    }) : undefined;
     if (!input.keepAccountLifetime) await pluginSurfaceAccountLifetime.setScope({ serverId: 'server-a', accountId: 'account-a' }, {
         credentials: { token: createAccountTokenForTests('account-a', { currentAccount: true }), secret: encodeBase64(secret, 'base64url') },
-        encryptedAccount: { currentness, settings, projectRows },
+        encryptedAccount: { currentness, settings, projectRows, artifacts },
         hostedWebEnabled: input.hostedWebEnabled,
         artifactTransfer: input.daemonOnly,
     });
     await pluginSurfaceAccountLifetime.assertRequestAuthority();
     const scope = pluginSurfaceAccountLifetime.value!.scope;
+    const workArtifactId = '00000000-0000-4000-8000-000000000048';
+    if (artifacts) {
+        const workEnvelope = await createAccountArtifactStoredEnvelope({ mode: 'e2ee',
+            header: { kind: 'design_work.v1', title: 'Continuity Work' }, body: { body: '{"title":"Continuity Work"}' },
+            encryptDataEncryptionKey: key => encryption.encryptEncryptionKey(key, { suite: 'legacy', purpose: 'session' }) });
+        if (!workEnvelope) throw new Error('Expected encrypted Work Artifact');
+        artifacts.replaceStoredRow({ ...workEnvelope, id: workArtifactId, ownerAccountId: scope.accountId,
+            access: 'owner', encryptionMode: 'e2ee', publicAudience: 'none', headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 });
+    }
     const { storage } = await import('@/sync/domains/state/storage');
     act(() => storage.getState().applyMachines([], true, { sourceServerId: scope.serverId }));
     const pluginId = input.pluginId ?? 'acme.encrypted-web';
@@ -2444,7 +2462,9 @@ async function prepareEncryptedAccountHostedWebFixture(input: Readonly<{
     }
     let cursor = 1;
     let currentIntentRead: ReturnType<typeof PluginAccountAvailabilityIntentReadResponseV1Schema.parse> | undefined;
-    const publish = (state: 'enabled' | 'disabled' | 'withdrawn' = 'enabled', withDaemon = input.daemonOnly && !input.deferMachine) => {
+    const publish = (state: 'enabled' | 'disabled' | 'withdrawn' = 'enabled',
+        withDaemon = input.daemonOnly && !input.deferMachine, machineId = materialization.machineId) => {
+        const publishedMaterialization = machineId === materialization.machineId ? materialization : { ...materialization, machineId };
         const response = PluginAccountAvailabilityIntentReadResponseV1Schema.parse({ availabilityCursor: cursor++,
             hostingCapability: input.daemonOnly ? { enabled: false }
                 : { enabled: true, maxArtifactBytes: 1024 * 1024, maxAccountBytes: 2 * 1024 * 1024 },
@@ -2452,11 +2472,15 @@ async function prepareEncryptedAccountHostedWebFixture(input: Readonly<{
             release: state === 'withdrawn' ? null : { ref: { pluginId, version }, archiveDigestSha256: `sha256:${'c'.repeat(64)}`,
                 normalizedManifest: PluginPortableReleaseManifestV1Schema.parse({ schemaVersion: 2, id: pluginId, version,
                     displayName: 'Encrypted Account plugin', engines: { happier: '^1.0.0' }, runtime: { apiVersion: 1 },
-                    contributes: { ...(input.daemonAction ? { actions: [{ id: 'discover', title: 'Discover', scopes: ['global'],
+                    contributes: { ...(input.mountedRender ? { pluginContributionPoints: [{ id: 'evidence', protocols: [{
+                        id: 'acme.encrypted-web/evidence', version: 1, descriptor: { type: 'object' }, operations: {},
+                    }] }] } : {}), ...(input.daemonAction ? { actions: [{ id: 'discover', title: 'Discover', scopes: ['global'],
                         surfaces: ['ui'], placementBindings: [], dangerLevel: 'safe', execution: { target: 'daemon' },
                         inputSchema: { type: 'object' }, resultSchema: { type: 'object' } }] } : {}),
-                        ui: { renderers: [{ id: 'panel', kind: 'hostedWeb', source: { kind: 'artifact', artifact: 'panel' },
-                            requiredHostMethods: input.daemonAction ? ['executeAction'] : [] }],
+                        ui: { translations: [{ locale: 'en', messages: { 'continuity.title': 'Continuity Work' } }],
+                            renderers: [{ id: 'panel', kind: 'hostedWeb', source: { kind: 'artifact', artifact: 'panel' },
+                            requiredHostMethods: input.daemonAction ? ['executeAction'] : [],
+                            ...(input.mountedRender ? { mountedRender: true } : {}) }],
                         views: [{ id: 'encrypted-page', container: 'appPage', title: 'Encrypted page', target: { kind: 'app' }, renderer: 'panel' }] } } }),
                 collectionContracts: [], uiSlots: [{ contributionId: 'panel', artifactId: graph.artifactId, tier: graph.tier,
                     platform: 'web', artifactDigest: graph.digest, hostUiApiRange: graph.hostUiApiRange, artifactGraph: graph }],
@@ -2465,9 +2489,9 @@ async function prepareEncryptedAccountHostedWebFixture(input: Readonly<{
         });
         currentIntentRead = response;
         replacePluginAccountAvailabilityProjection({ scope, snapshot: { availabilityCursor: response.availabilityCursor,
-            intentReads: [{ pluginId, response }], materializations: withDaemon ? [materialization] : [],
-            snapshots: withDaemon ? [{ serverIdentityId: materialization.serverIdentityId,
-                machineId: materialization.machineId, materializations: [materialization] }] : [] } });
+            intentReads: [{ pluginId, response }], materializations: withDaemon ? [publishedMaterialization] : [],
+            snapshots: withDaemon ? [{ serverIdentityId: publishedMaterialization.serverIdentityId,
+                machineId: publishedMaterialization.machineId, materializations: [publishedMaterialization] }] : [] } });
         return response;
     };
     const { readPluginUiAccountExecutableOrigin } = await import('@/components/plugins/reactNative/executableModuleHost');
@@ -2498,7 +2522,7 @@ async function prepareEncryptedAccountHostedWebFixture(input: Readonly<{
                 generatedUiArtifactsManifest: { version: 2, entries: [graph] } }], diagnosticsByPluginId: {} } }),
         occurrenceIdsByPluginId: { [pluginId]: occurrenceId },
     });
-    const census = PluginProjectionV2Schema.parse(hostedFixtureDaemonProjectionOwners.buildPluginProjectionV2({
+    const daemonProjection = PluginProjectionV2Schema.parse(hostedFixtureDaemonProjectionOwners.buildPluginProjectionV2({
         registry, generation: 1,
         installedPackages: [{ pluginId, title: accountProjection.installedPackagesById[pluginId]!.displayName,
             version, enabled: true, source: { kind: 'path', locator: '/plugins/encrypted-web', resolvedVersion: version }, manifest,
@@ -2511,8 +2535,40 @@ async function prepareEncryptedAccountHostedWebFixture(input: Readonly<{
             desiredOccurrenceId: occurrenceId, appliedOccurrenceId: occurrenceId,
             applied: true, selectedAccess: [],
         }]]),
-    })).installedPackagesById[pluginId];
-    expect(census).toMatchObject({ sourceCustody: accountOrigin.sourceCustody, declaresContributionPoints: false });
+    }));
+    const census = daemonProjection.installedPackagesById[pluginId];
+    if (input.mountedRender) {
+        const { DaemonPluginTargetedSourceDeclarationV1Schema, DaemonPluginUiTargetedContributionsReadRequestSchema } = await import('@happier-dev/protocol/daemon/contributionRegistryProjection');
+        const { projectPluginUiTargetedContributionsV1 } = await import('@happier-dev/protocol/plugins/ui/targetedContributions');
+        const previousRequest = realResourceTransport.request;
+        realResourceTransport.targetedEnabled = true;
+        realResourceTransport.settingsEnabled = true;
+        // Only the external Machine RPC is substituted. Both the package census
+        // and its targeted answer come from the real daemon/Protocol producers.
+        realResourceTransport.request = async (method, payload) => {
+            if (method === RPC_METHODS.DAEMON_PLUGIN_UI_TARGETED_CONTRIBUTIONS_READ) {
+                const request = DaemonPluginUiTargetedContributionsReadRequestSchema.parse(payload);
+                expect(request.pluginId).toBe(pluginId);
+                if (request.readMode === 'sourceDeclarations') return { status: 'sourceDeclarations', pluginId,
+                    sourceDeclarations: [DaemonPluginTargetedSourceDeclarationV1Schema.parse({ occurrenceId,
+                        sourceCustody: accountOrigin.sourceCustody, manifest: { id: pluginId, contributes: {
+                            actions: manifest.contributes.actions,
+                            pluginContributionPoints: manifest.contributes.pluginContributionPoints,
+                            targetedPluginContributions: manifest.contributes.targetedPluginContributions,
+                            ui: { renderers: manifest.contributes.ui.renderers },
+                        } } })] };
+                return { status: 'current', targetedContributions: projectPluginUiTargetedContributionsV1({
+                    target: { pluginId, occurrenceId }, snapshots: [], readSourceCustody: () => accountOrigin.sourceCustody,
+                }), targetedSurfaceMounts: [] };
+            }
+            if (method === RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE) {
+                return { protocolVersion: 1, projection: daemonProjection };
+            }
+            if (previousRequest) return previousRequest(method, payload);
+            return { error: 'Method not found' };
+        };
+    }
+    expect(census).toMatchObject({ sourceCustody: accountOrigin.sourceCustody, declaresContributionPoints: input.mountedRender === true });
     const projection: PluginUiProjectionModel = { ...accountProjection, installedPackagesById: { ...accountProjection.installedPackagesById,
         [pluginId]: { ...accountProjection.installedPackagesById[pluginId]!, sourceCustody: accountOrigin.sourceCustody,
             declaresContributionPoints: census!.declaresContributionPoints } } };
@@ -2542,7 +2598,8 @@ async function prepareEncryptedAccountHostedWebFixture(input: Readonly<{
             tier: 'hostedWeb', platform: 'web' }, mountedExecutionOrigin(pluginId, materialization.machineId,
             materialization.materializationId))).toMatchObject({ kind: 'available' });
     };
-    return { pluginId, marker, projection, placement, publish, response, transfer, graph, materialization, daemonRequests, useInstallationOnly, census };
+    return { pluginId, marker, projection, placement, publish, response, transfer, graph, materialization, daemonRequests,
+        useInstallationOnly, census, daemonProjection, workArtifactId };
 }
 
 function createOpaquePluginFrameSource() {
@@ -2601,27 +2658,29 @@ async function mountEncryptedAccountHostedWeb(
 async function publishEncryptedHostedWebMachine(
     fixture: Awaited<ReturnType<typeof prepareEncryptedAccountHostedWebFixture>>,
     screen: Awaited<ReturnType<typeof mountEncryptedAccountHostedWeb>>,
+    machineId = fixture.materialization.machineId,
 ) {
     const scope = pluginSurfaceAccountLifetime.value!.scope;
     const { storage } = await import('@/sync/domains/state/storage');
     await act(async () => {
-        storage.getState().applyMachines([createMachineFixture({ id: fixture.materialization.machineId,
-            active: true, daemonState: pluginArtifactTransferDaemonState, activeAt: Date.now(),
-            storageMode: 'plain', dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER })], false,
+        storage.getState().applyMachines([createHydratedPlainMachineFixture({ id: machineId, accountId: scope.accountId,
+            machine: { active: true, daemonState: pluginArtifactTransferDaemonState, activeAt: Date.now() } })], false,
         { sourceServerId: scope.serverId });
-        observeMachinePresenceForTest(scope, [fixture.materialization.machineId]);
-        fixture.publish('enabled', true);
+        observeMachinePresenceForTest(scope, [machineId]);
+        fixture.publish('enabled', true, machineId);
     });
     const published = readPluginAccountAvailability(scope).readAccountUiProjection()!;
     const { unionPluginUiProjections, mergeInstalledPluginUiProjections } = await import('@/sync/domains/plugins/ui/projectionUnion');
-    const origin = mountedExecutionOrigin(fixture.pluginId, fixture.materialization.machineId,
+    const origin = mountedExecutionOrigin(fixture.pluginId, machineId,
         fixture.materialization.materializationId, fixture.materialization.serverIdentityId);
+    const { normalizePluginUiProjection } = await import('@/sync/domains/plugins/ui/projection');
+    const machineProjection = normalizePluginUiProjection(fixture.daemonProjection);
     const runtime = unionPluginUiProjections([{
-        machineId: fixture.materialization.machineId, serverId: scope.serverId,
+        machineId, serverId: scope.serverId,
         serverIdentityId: fixture.materialization.serverIdentityId, phase: 'current', interactionEnabled: true,
-        selectableExecutionOrigins: [origin], projection: { ...fixture.projection,
-            installedPackagesById: { ...fixture.projection.installedPackagesById,
-                [fixture.pluginId]: { ...fixture.projection.installedPackagesById[fixture.pluginId]!, executionOrigin: origin } } },
+        selectableExecutionOrigins: [origin], projection: { ...machineProjection,
+            installedPackagesById: { ...machineProjection.installedPackagesById,
+                [fixture.pluginId]: { ...machineProjection.installedPackagesById[fixture.pluginId]!, executionOrigin: origin } } },
     }], new Map([[fixture.pluginId, origin]])).pluginUiProjection;
     const resolvedProjection = mergeInstalledPluginUiProjections([published], runtime)!;
     await screen.update(screen.renderSurface(resolvedProjection));
@@ -2669,6 +2728,74 @@ async function prepareHostedArtifactDocument(
     expect(delivery).toBeDefined();
     return { frame, html: String(delivery?.[0]?.params?.html),
         load: () => notify('ui/notifications/sandbox-document-loaded') };
+}
+
+async function startHostedArtifactSdkGuest(
+    screen: Awaited<ReturnType<typeof mountEncryptedAccountHostedWeb>>,
+    document: Awaited<ReturnType<typeof prepareHostedArtifactDocument>>,
+) {
+    const sdk = await import('../../../../../../packages/plugin-sdk/src/ui/hostedWebClientBootstrapCore');
+    const { createPluginUiHostApiClientFromTransport } = await import('../../../../../../packages/plugin-sdk/src/ui/clientTransport');
+    const { PluginHostedWebBridgeEnvelopeV1Schema, PluginHostedWebBridgeResponseEnvelopeV1Schema } = await import('@happier-dev/protocol/plugins/ui/hostedWebBridge');
+    const encodedConfig = document.html.match(/Object\.freeze\((\{.*?\})\),writable:false/)?.[1];
+    if (!encodedConfig) throw new Error('expected_hosted_artifact_bootstrap_config');
+    const config: unknown = JSON.parse(encodedConfig);
+    const hostWindow = window;
+    const proxy = screen.frameSources.at(-1)!;
+    const channel = createTestMessageChannel();
+    const lifetime = new AbortController();
+    onTestFinished(() => { lifetime.abort(); channel.port1.close(); channel.port2.close(); });
+    const parentMessages: unknown[] = [];
+    // This substitutes the browser document/MessageChannel boundary only. The
+    // SDK itself produces ready sequence 1 and consumes the host's bootstrap.
+    const realm: import('../../../../../../packages/plugin-sdk/src/ui/hostedWebClientBootstrapCore').HostedWebPluginUiClientRealm = {
+        MessageChannel: class {
+            readonly port1 = channel.port1;
+            readonly port2 = channel.port2;
+        },
+        parent: { postMessage(message, _origin, transfer) {
+            parentMessages.push(message);
+            const event = new Event('message');
+            Object.defineProperties(event, { origin: { value: 'null' }, source: { value: proxy },
+                ports: { value: transfer ?? [] }, data: { value: message } });
+            hostWindow.dispatchEvent(event);
+        } },
+        addEventListener() {}, removeEventListener() {},
+    };
+    Object.defineProperty(realm, '__HAPPIER_UI_FRAME_BOOTSTRAP_V1__', { value: config });
+    await act(async () => { expect(sdk.installHostedWebPluginUiHostApiClientBootstrap(realm)).toBe(true); });
+    const ready = PluginHostedWebBridgeEnvelopeV1Schema.parse(parentMessages[0]);
+    expect(ready).toMatchObject({ kind: 'ready', sequence: 1 });
+    const readiness = sdk.awaitHostedWebPluginUiHostApiClientBootstrap(realm, { signal: lifetime.signal });
+    void readiness.catch(() => {});
+    const bootstrapMessages = () => channel.port2PostMessage.mock.calls.map(([message]) => message)
+        .filter(message => message !== null && typeof message === 'object' && Reflect.get(message, 'kind') === 'bootstrap');
+    const client = async () => {
+        // Callers notify document-loaded before opening the client. A promoted
+        // candidate must still own its physical frame and admitted document port.
+        expect(screen.root.findAllByType('iframe'), 'document-loaded must preserve its admitted iframe').toEqual([document.frame]);
+        expect(channel.port1Close, 'document-loaded must preserve the guest document port').not.toHaveBeenCalled();
+        expect(channel.port2Close, 'document-loaded must preserve the host document port').not.toHaveBeenCalled();
+        const readyResponse = () => channel.port2PostMessage.mock.calls.flatMap(([message]) => {
+            const parsed = PluginHostedWebBridgeResponseEnvelopeV1Schema.safeParse(message);
+            return parsed.success && parsed.data.requestSequence === ready.sequence
+                && parsed.data.identity.instanceId === ready.identity.instanceId
+                && parsed.data.identity.mountNonce === ready.identity.mountNonce ? [parsed.data] : [];
+        });
+        await vi.waitFor(() => expect(readyResponse(), 'host must answer the real SDK ready envelope').toHaveLength(1));
+        expect(readyResponse()[0], 'host must admit SDK ready before document-loaded').toMatchObject({
+            version: 1, identity: ready.identity, requestSequence: ready.sequence,
+            kind: 'ack', payload: { accepted: true },
+        });
+        await vi.waitFor(() => expect(bootstrapMessages()).toHaveLength(1));
+        expect(screen.root.findAllByType('iframe'), 'bootstrap must address the admitted iframe').toEqual([document.frame]);
+        expect(channel.port1Close, 'bootstrap must preserve the guest document port').not.toHaveBeenCalled();
+        expect(channel.port2Close, 'bootstrap must preserve the host document port').not.toHaveBeenCalled();
+        const bootstrap = await readiness;
+        const client = await createPluginUiHostApiClientFromTransport({ ...bootstrap, signal: lifetime.signal });
+        return client;
+    };
+    return { realm, channel, parentMessages, bootstrapMessages, client, readiness };
 }
 
 const browserHostedWebPlacement = surfacePlacementFixture({
@@ -7730,6 +7857,155 @@ describe('PluginSurfacePlacementHost', () => {
 
     describe('hosted Artifact mount continuity', () => {
 
+        it('replaces the SDK document and nonce when the admitted Machine changes from A to B', async () => {
+            const fixture = await prepareEncryptedAccountHostedWebFixture({ daemonAction: true, mountedRender: true });
+            const identities = await import('@/components/plugins/hostApi/createUiSurfaceMountIdentity');
+            const mounts = vi.spyOn(identities, 'createUiSurfaceMountIdentity');
+            const screen = await mountEncryptedAccountHostedWeb(fixture);
+            try {
+                await publishEncryptedHostedWebMachine(fixture, screen);
+                await vi.waitFor(() => expect(screen.root.findAllByType('iframe')).toHaveLength(1));
+                const machineA = await prepareHostedArtifactDocument(screen);
+                const guestA = await startHostedArtifactSdkGuest(screen, machineA);
+                await machineA.load();
+                const clientA = await guestA.client();
+                await expect(clientA.executeAction('artifact.get', { artifactId: fixture.workArtifactId })).resolves.toMatchObject({
+                    artifact: { artifactId: fixture.workArtifactId },
+                });
+                const identityA = mounts.mock.results.at(-1)!.value!;
+                mounts.mockClear();
+                await publishEncryptedHostedWebMachine(fixture, screen, 'machine-b');
+                await vi.waitFor(() => expect(screen.root.findAllByType('iframe')).not.toContain(machineA.frame));
+                await vi.waitFor(() => expect(screen.root.findAllByType('iframe')).toHaveLength(1));
+                const machineB = await prepareHostedArtifactDocument(screen);
+                const guestB = await startHostedArtifactSdkGuest(screen, machineB);
+                await machineB.load();
+                const clientB = await guestB.client();
+                await expect(clientB.executeAction('artifact.get', { artifactId: fixture.workArtifactId })).resolves.toMatchObject({
+                    artifact: { artifactId: fixture.workArtifactId },
+                });
+                expect(mounts).toHaveBeenCalledTimes(1);
+                expect(mounts.mock.results[0]!.value?.mountNonce).not.toBe(identityA.mountNonce);
+                expect(machineB.frame).not.toBe(machineA.frame);
+                expect(guestA.bootstrapMessages()).toHaveLength(1);
+                expect(guestB.bootstrapMessages()).toHaveLength(1);
+            } finally { await screen.unmount(); mounts.mockRestore(); }
+        });
+
+        it('answers encrypted Work before Machine arrival and retains its SDK document and targeted identity after arrival', async () => {
+            const fixture = await prepareEncryptedAccountHostedWebFixture({ daemonAction: true, mountedRender: true });
+            const identities = await import('@/components/plugins/hostApi/createUiSurfaceMountIdentity');
+            const mounts = vi.spyOn(identities, 'createUiSurfaceMountIdentity');
+            const hostedPane = await import('@/components/plugins/hostedWeb/PluginHostedWebPane');
+            // Observe the real component's projection input on every render;
+            // the spy calls its existing implementation unchanged.
+            const paneRenders = vi.spyOn(hostedPane, 'PluginHostedWebPane');
+            const { apiSocket } = await import('@/sync/api/session/apiSocket');
+            const registerReceiver = vi.spyOn(apiSocket, 'registerMachineScopedRpcHandler');
+            const { attachSessionHumanPresenceSocket } = await import('@/sync/domains/session/humanPresence/sessionHumanPresenceRuntime');
+            const { SessionHumanPresenceVisibleReplaceV1Schema } = await import('@happier-dev/protocol/sessions');
+            let receivePresence: ((payload: unknown) => void) | undefined;
+            const watchedArtifacts: string[] = [];
+            // Socket transport is the system boundary. The real presence owner
+            // still admits the declared room and consumes its active snapshot.
+            const detachPresence = attachSessionHumanPresenceSocket({ ...pluginSurfaceAccountLifetime.value!.scope, transport: {
+                isConnected: () => true, subscribeStatus: () => () => {}, send() {},
+                subscribeSnapshot(listener) { receivePresence = listener; return () => { receivePresence = undefined; }; },
+                async sendWithAck(_event, payload) {
+                    const declaration = SessionHumanPresenceVisibleReplaceV1Schema.parse(payload);
+                    watchedArtifacts.push(...(declaration.artifactLocations ?? []).map(location => location.artifactId));
+                    return { v: 1, ok: true, admittedSessionIds: declaration.sessionIds,
+                        admittedArtifactLocations: declaration.artifactLocations ?? [] };
+                },
+            } });
+            const screen = await mountEncryptedAccountHostedWeb(fixture);
+            let contextWatch: Awaited<ReturnType<PluginUiHostApi['watchContext']>> | undefined;
+            try {
+                await vi.waitFor(() => expect(screen.root.findAllByType('iframe')).toHaveLength(1));
+                const document = await prepareHostedArtifactDocument(screen);
+                const guest = await startHostedArtifactSdkGuest(screen, document);
+                await document.load();
+                const client = await guest.client();
+                const contexts: SurfaceContext[] = [];
+                contextWatch = await client.watchContext(context => { contexts.push(context); });
+                const before = await client.context();
+                expect(before.translations['continuity.title']).toBe('Continuity Work');
+                expect(before.targetedContributions?.target).toMatchObject({
+                    pluginId: fixture.pluginId, occurrenceId: fixture.placement.occurrenceId,
+                });
+                await expect(client.executeAction('artifact.get', { artifactId: fixture.workArtifactId })).resolves.toMatchObject({
+                    artifact: { artifactId: fixture.workArtifactId, header: { title: 'Continuity Work' },
+                        body: '{"title":"Continuity Work"}' },
+                });
+                const { PLUGIN_UI_MOUNTED_RENDER_TRANSPORT_KEY } = await import('@happier-dev/protocol/plugins/ui/mountedRenderBridgeKindV1');
+                const mountedRender: import('@happier-dev/protocol/plugins/ui/mountedRenderV1').MountedRenderGuestTransport | undefined
+                    = Reflect.get(await guest.readiness, PLUGIN_UI_MOUNTED_RENDER_TRANSPORT_KEY);
+                expect(mountedRender).toBeDefined();
+                const renderTarget = { ref: { serverId: pluginSurfaceAccountLifetime.value!.scope.serverId,
+                    artifactId: fixture.workArtifactId }, revision: { headerVersion: 1, bodyVersion: 1 },
+                    frameId: 'work-frame', frameRevision: 1, viewportId: 'phone', modeId: 'light' };
+                await act(async () => { mountedRender!.send({ kind: 'ready', targets: [renderTarget] }); });
+                expect(registerReceiver).not.toHaveBeenCalled();
+                const identity = mounts.mock.results[0]!.value!;
+                expect(mounts).toHaveBeenCalledTimes(1);
+                await publishEncryptedHostedWebMachine(fixture, screen);
+                await flushHookEffects({ cycles: 3 });
+                await vi.waitFor(() => expect(watchedArtifacts).toContain(fixture.workArtifactId));
+                await act(async () => { receivePresence?.({ v: 1, artifactId: fixture.workArtifactId,
+                    state: 'active', observedAt: 1, viewers: [] }); });
+                const { mountedRenderMethodV1 } = await import('@happier-dev/protocol/plugins/ui/mountedRenderV1');
+                await vi.waitFor(() => expect(registerReceiver).toHaveBeenCalledWith(fixture.materialization.machineId,
+                    mountedRenderMethodV1({ target: renderTarget, requesterAccountId: 'account-a' }),
+                    expect.any(Function), { settleInFlight: true }));
+                const after = await client.context();
+                expect(after.translations['continuity.title']).toBe('Continuity Work');
+                expect(after.targetedContributions?.target).toEqual(before.targetedContributions!.target);
+                expect(contexts.length).toBeGreaterThan(0);
+                expect(contexts.every(context => context.targetedContributions?.target !== undefined)).toBe(true);
+                expect(contexts.map(context => context.translations['continuity.title']))
+                    .toEqual(contexts.map(() => 'Continuity Work'));
+                expect(paneRenders.mock.calls.length).toBeGreaterThan(0);
+                for (const [pane] of paneRenders.mock.calls) {
+                    expect(pane.pluginUiProjection).not.toBeNull();
+                    expect(pane.pluginUiProjection?.translationsByPluginId[fixture.pluginId]?.bundles?.en)
+                        .toMatchObject({ 'continuity.title': 'Continuity Work' });
+                }
+                expect(guest.bootstrapMessages()).toHaveLength(1);
+                expect(mounts).toHaveBeenCalledTimes(1);
+                expect(mounts.mock.results.map(result => result.value?.mountNonce)).toEqual([identity.mountNonce]);
+                expect(screen.root.findAllByType('iframe')).toEqual([document.frame]);
+                await expect(client.executeAction('artifact.get', { artifactId: fixture.workArtifactId })).resolves.toMatchObject({
+                    artifact: { artifactId: fixture.workArtifactId },
+                });
+            } finally { contextWatch?.dispose(); await screen.unmount(); detachPresence(); registerReceiver.mockRestore(); paneRenders.mockRestore(); mounts.mockRestore(); }
+        });
+
+        it('boots a contribution-bearing mounted renderer when Machine arrives before SDK ready and document load', async () => {
+            const fixture = await prepareEncryptedAccountHostedWebFixture({ daemonAction: true, mountedRender: true });
+            const identities = await import('@/components/plugins/hostApi/createUiSurfaceMountIdentity');
+            const mounts = vi.spyOn(identities, 'createUiSurfaceMountIdentity');
+            const screen = await mountEncryptedAccountHostedWeb(fixture);
+            try {
+                await publishEncryptedHostedWebMachine(fixture, screen);
+                await vi.waitFor(() => expect(screen.root.findAllByType('iframe')).toHaveLength(1));
+                const document = await prepareHostedArtifactDocument(screen);
+                const guest = await startHostedArtifactSdkGuest(screen, document);
+                expect(guest.parentMessages[0]).toMatchObject({ sequence: 1, kind: 'ready' });
+                // Real browser order: the module's ready handshake precedes
+                // the sandbox proxy's document-loaded notification.
+                await document.load();
+                const client = await guest.client();
+                await expect(client.context()).resolves.toMatchObject({
+                    targetedContributions: { target: { pluginId: fixture.pluginId,
+                        occurrenceId: fixture.placement.occurrenceId } },
+                });
+                expect(guest.bootstrapMessages()).toHaveLength(1);
+                expect(mounts).toHaveBeenCalledTimes(1);
+                expect(screen.root.findAllByType('iframe')).toEqual([document.frame]);
+                expect(screen.findByTestId('plugin-hosted-web-frame-loading')).toBeNull();
+            } finally { await screen.unmount(); mounts.mockRestore(); }
+        });
+
         it('recovers an unavailable hosted acquisition when its Machine arrives after mount', async () => {
             const fixture = await prepareEncryptedAccountHostedWebFixture({ daemonOnly: true, deferMachine: true, daemonAction: true });
             const identities = await import('@/components/plugins/hostApi/createUiSurfaceMountIdentity');
@@ -7846,7 +8122,7 @@ describe('PluginSurfacePlacementHost', () => {
         });
 
         it.each(['bundle', 'declaration'] as const)('swaps the hosted pane for a real %s change and preserves its loaded candidate on promotion', async (change) => {
-            const fixture = await prepareEncryptedAccountHostedWebFixture();
+            const fixture = await prepareEncryptedAccountHostedWebFixture({ daemonAction: true, mountedRender: true });
             const identities = await import('@/components/plugins/hostApi/createUiSurfaceMountIdentity');
             const mounts = vi.spyOn(identities, 'createUiSurfaceMountIdentity');
             const screen = await mountEncryptedAccountHostedWeb(fixture, undefined, true);
@@ -7860,6 +8136,7 @@ describe('PluginSurfacePlacementHost', () => {
                 // A second release is produced through the same encrypted Artifact and
                 // Account declaration pipeline, retaining the actual Account lifetime.
                 const replacement = await prepareEncryptedAccountHostedWebFixture({ keepAccountLifetime: true,
+                    daemonAction: true, mountedRender: true,
                     version: '1.2.4',
                     bundleMarker: change === 'declaration' ? fixture.marker : 'verified-replacement-bundle' });
                 if (change === 'declaration') expect(replacement.graph.digest).toBe(fixture.graph.digest);
@@ -7872,15 +8149,23 @@ describe('PluginSurfacePlacementHost', () => {
                 const guest = await prepareHostedArtifactDocument(screen, candidatePane);
                 const mountsAtCandidate = mounts.mock.results.length;
                 const candidateNonce = mounts.mock.results.at(-1)!.value?.mountNonce;
+                console.info('[hosted-continuity-count]', { change, count: mountsAtCandidate });
                 expect(mountsAtCandidate).toBeGreaterThan(0);
                 expect(candidateNonce).not.toBe(before.mountNonce);
                 expect(guest.html).toContain(replacement.marker);
+                const replacementSdk = await startHostedArtifactSdkGuest(screen, guest);
                 await guest.load();
+                const replacementClient = await replacementSdk.client();
+                await expect(replacementClient.context()).resolves.toMatchObject({
+                    targetedContributions: { target: { pluginId: fixture.pluginId } },
+                });
                 await flushHookEffects({ cycles: 2 });
                 expect(mounts).toHaveBeenCalledTimes(mountsAtCandidate);
                 expect(mounts.mock.results.at(-1)!.value?.mountNonce).toBe(candidateNonce);
                 expect(screen.root.findAllByType(PluginHostedWebPane)).toHaveLength(1);
                 expect(screen.root.findAllByType('iframe')).toContain(guest.frame);
+                expect(screen.root.findAllByType('iframe')).not.toContain(initial.frame);
+                expect(replacementSdk.bootstrapMessages()).toHaveLength(1);
             } finally { await screen.unmount(); mounts.mockRestore(); }
         });
     });

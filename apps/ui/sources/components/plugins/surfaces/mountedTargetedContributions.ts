@@ -381,6 +381,13 @@ export function useMountedTargetedContributions(params: Readonly<{
         accountLifetime: null,
         state: IDLE_STATE,
     });
+    const accountOnlyTargetKey = active && accountOrigin
+        ? JSON.stringify([serverId, '', pluginId, accountOrigin, null]) : '';
+    const readInitialMachineAccountState = React.useCallback((previous: LoadedState) => (
+        accountLifetime?.isCurrent() && machineId && accountOrigin && previous.accountLifetime === accountLifetime
+            && previous.requestKey === accountOnlyTargetKey
+            ? previous.state : null
+    ), [accountLifetime, accountOnlyTargetKey, accountOrigin, machineId]);
     // The target or its Account lifetime can arrive after the first render (a routed binding resolving).
     if (!recoveringOccurrence && settled && accountLifetime && (loaded.requestKey !== targetKey || loaded.accountLifetime !== accountLifetime)) {
         loaded = seed(settled, accountLifetime);
@@ -475,6 +482,7 @@ export function useMountedTargetedContributions(params: Readonly<{
         const abort = new AbortController();
         const retirement = accountLifetime.onRetire(() => abort.abort());
         setLoaded((previous) => {
+            const accountState = readInitialMachineAccountState(previous);
             const sameTarget = previous.requestKey === targetKey
                 && previous.accountLifetime === accountLifetime;
             // The same authority's answer stays admitted while it is re-read.
@@ -488,12 +496,14 @@ export function useMountedTargetedContributions(params: Readonly<{
                 accountLifetime,
                 state: {
                     phase: 'loading',
-                    targetedContributions: sameTarget && !reacquireOccurrence ? previous.state.targetedContributions : null,
+                    targetedContributions: !reacquireOccurrence
+                        ? sameTarget ? previous.state.targetedContributions : accountState?.targetedContributions ?? null
+                        : null,
                     preparedTargetedSurfaceMounts: sameTarget
                         ? previous.state.preparedTargetedSurfaceMounts
                         : null,
                     projectionInputs: sameTarget ? previous.state.projectionInputs : null,
-                    pluginUiProjection: sameTarget ? previous.state.pluginUiProjection : null,
+                    pluginUiProjection: sameTarget ? previous.state.pluginUiProjection : accountState?.pluginUiProjection ?? null,
                     resourceDeclarationsByPluginId: sameTarget ? previous.state.resourceDeclarationsByPluginId : null,
                     actionInputSelectionFactsKey: sameTarget ? previous.state.actionInputSelectionFactsKey : IDLE_STATE.actionInputSelectionFactsKey,
                     failure: null,
@@ -711,6 +721,7 @@ export function useMountedTargetedContributions(params: Readonly<{
         projectionRevision,
         projectionScope,
         readCurrentSources,
+        readInitialMachineAccountState,
         recoveryTarget,
         serverId,
         targetKey,
@@ -721,7 +732,12 @@ export function useMountedTargetedContributions(params: Readonly<{
     if (!active) currentState = IDLE_STATE;
     else if (!accountLifetime?.isCurrent() || loaded.requestKey !== targetKey || loaded.accountLifetime !== accountLifetime
         || (recoveringOccurrence && (recovery.current?.refreshedScope !== projectionScope || loaded.projectionRevision !== projectionRevision))) {
-        currentState = LOADING_STATE;
+        // Only the Account presentation crosses the first Machine selection.
+        // Every Machine fact remains owned by the new per-Machine publication.
+        const accountState = recoveringOccurrence ? null : readInitialMachineAccountState(loaded);
+        currentState = { ...LOADING_STATE,
+            targetedContributions: accountState?.targetedContributions ?? null,
+            pluginUiProjection: accountState?.pluginUiProjection ?? null };
     }
     // Invalidation withdraws readiness in the render that observes it. Waiting
     // for the read effect would briefly re-admit the retained reply, then mark

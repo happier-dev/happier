@@ -5,7 +5,7 @@ import {
     type MountedRenderResponseV1,
 } from '@happier-dev/protocol/plugins/ui/mountedRenderV1';
 
-import { createHostedMountedRenderBridge } from './mountedRenderReceiver';
+import { createHostedMountedRenderBridge, type HostedMountedRenderScope } from './mountedRenderReceiver';
 
 const opened: MountedRenderRequestV1 = {
     v: 1,
@@ -27,13 +27,13 @@ const measured: MountedRenderResponseV1 = {
     } },
 };
 
-function mount(signal = new AbortController().signal, initiallyAdmitted = true) {
+function mount(signal = new AbortController().signal, initiallyAdmitted = true, initiallyBound = true) {
     let admitted = initiallyAdmitted;
     const watchers = new Set<(admitted: boolean) => void>();
     const handlers = new Map<string, (request: unknown, signal?: AbortSignal) => Promise<MountedRenderResponseV1>>();
     const pushed: Array<{ kind: string; requestId: string }> = [];
     const registrations = { register: 0, unregister: 0 };
-    const bridge = createHostedMountedRenderBridge({
+    const scope: HostedMountedRenderScope = {
         machineId: 'machine', accountId: 'owner', serverId: 'home',
         onRetire(cancel) {
             if (signal.aborted) cancel();
@@ -53,16 +53,41 @@ function mount(signal = new AbortController().signal, initiallyAdmitted = true) 
                 handlers.delete(method);
             };
         },
+    };
+    const bridge = createHostedMountedRenderBridge({
+        serverId: 'home', scope: initiallyBound ? scope : undefined,
         push(message) {
             pushed.push(message);
         },
     });
     const invoke = (request: unknown = opened) => handlers.get(mountedRenderMethodV1(opened))!(request, new AbortController().signal);
-    return { handlers, pushed, bridge, invoke, registrations,
+    return { handlers, pushed, bridge, invoke, registrations, scope,
         setAccess(next: boolean) { admitted = next; for (const watcher of watchers) watcher(next); } };
 }
 
 describe('hosted mount and its exact reverse RPC method', () => {
+    it('retains guest readiness until Machine A arrives and retires its capture when Machine B takes over', async () => {
+        const { bridge, handlers, invoke, scope, pushed } = mount(undefined, true, false);
+        expect(bridge.handle({ kind: 'ready', targets: [opened.target] })).toBe(true);
+        expect(handlers.size).toBe(0);
+        bridge.updateScope(scope);
+        expect(handlers.size).toBe(1);
+        const captureOnA = invoke();
+        const handlersOnB = new Map<string, (request: unknown, signal?: AbortSignal) => Promise<MountedRenderResponseV1>>();
+        bridge.updateScope({ ...scope, machineId: 'machine-b', register(method, handler) {
+            handlersOnB.set(method, handler);
+            return () => { handlersOnB.delete(method); };
+        } });
+        await expect(captureOnA).resolves.toMatchObject({ status: 'unavailable', reason: 'stale_renderer' });
+        expect(handlers.size).toBe(0);
+        expect(handlersOnB.size).toBe(1);
+        const captureOnB = handlersOnB.get(mountedRenderMethodV1(opened))!(opened);
+        bridge.handle({ kind: 'result', requestId: pushed.at(-1)!.requestId, response: measured });
+        await expect(captureOnB).resolves.toEqual(measured);
+        bridge.dispose();
+        expect(handlersOnB.size).toBe(0);
+    });
+
     it('only registers or withdraws the placement that changed, preserving pending captures for siblings', async () => {
         const { bridge, registrations, pushed, invoke } = mount();
         const tablet = { ...opened.target, viewportId: 'tablet' };
