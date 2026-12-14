@@ -165,6 +165,7 @@ test('an overdue web export holds newer jobs even when its host floor is not yet
     readMemory: () => ({ availableMemoryKiB: 60 * gib, totalMemoryKiB: 100 * gib,
       hostAvailableMemoryKiB, hostTotalMemoryKiB: 100 * gib }) });
   const webExport = await acquire(root, 32 * gib, t, { className: 'source-web-export', cpuCost: 2,
+    entry: 'node apps/stack/scripts/build/build_source_web_ui.mjs',
     autoHostMemoryFloorKiB: 70 * gib, arrivedAt: Date.now() - headReservationDelayMs });
   assert.equal((await requestAdmissionSample(root)).head?.className, 'source-web-export');
   const newer = await acquire(root, 10 * gib, t, { className: 'validation', cpuCost: 2 });
@@ -3297,34 +3298,34 @@ test('the head floor survives a stream of small jobs, holding spare memory with 
   await admittedSmall.release();
 });
 
-test('an aged head holds capacity without EASY backfill until it is granted', linux, async t => {
-  // P03 ORCH 2026-12-10 14:01 UTC: superseded Nov-2026 EASY backfill; once a
-  // fitting head waits, new smaller admissions hold until the head is granted.
+for (const resource of ['memory', 'CPU']) test(`an overdue ${resource} head admits only backfills within its projected window`, linux, async t => {
   let now = Date.now();
   t.mock.method(Date, 'now', () => now);
-  const { root } = await fixture(t);
+  const { root } = await fixture(t, { cpuCores: 7, readCpuPressure: () => 0 });
   const timed = p99DurationMs => ({ durationClass: 'targeted-validation', p99DurationMs });
-  await (await acquire(root, 40, t, timed(100_000))).admit();
-  const ending = await (await acquire(root, 20, t, timed(1_000))).admit();
-  const pledger = await (await acquire(root, 30, t, timed(100_000))).admit();
-  const head = await acquire(root, 50, t, { arrivedAt: now - headReservationDelayMs });
-  await pledger.release();
-  const pledged = await requestAdmissionSample(root);
-  assert.equal(pledged.head.reservationKiB, 50);
-  assert.equal(pledged.unreservedMemoryKiB, 0);
-  const long = await acquire(root, 20, t, { ...timed(5_000), noWait: true });
-  assert.equal((await long.next()).reason, 'HSTACK_MEMORY_BUSY', 'a job outliving the head must not backfill');
-  const short = await acquire(root, 20, t, { ...timed(500), noWait: true });
-  assert.equal((await short.next()).reason, 'HSTACK_MEMORY_BUSY', 'even short jobs hold until the waiting head is granted');
+  const cpuBlocked = resource === 'CPU';
+  await (await acquire(root, 40, t, { ...timed(100_000), cpuCost: 2 })).admit();
+  const ending = await (await acquire(root, 20, t, { ...timed(1_000), cpuCost: 3 })).admit();
+  const head = await acquire(root, cpuBlocked ? 20 : 50, t, {
+    arrivedAt: now - headReservationDelayMs, cpuCost: cpuBlocked ? 3 : 1,
+  });
+
+  const reason = cpuBlocked ? 'HSTACK_CPU_BUSY' : 'HSTACK_MEMORY_BUSY';
+  const long = await acquire(root, 10, t, { ...timed(5_000), cpuCost: 1, noWait: true });
+  assert.equal((await long.next()).reason, reason, 'a job outliving the head window must wait');
+  const short = await acquire(root, 10, t, { ...timed(500), cpuCost: 1, noWait: true });
+  const shortSlot = await short.admit();
+  assert.equal(shortSlot.reserved.backfill.headStartInMs, 1_000);
+
   now += 1_000;
+  const late = await acquire(root, 1, t, { ...timed(1), cpuCost: 1, noWait: true });
+  assert.equal((await late.next()).reason, reason, 'the window closes even if the holder and backfill overrun');
   await ending.release();
   await head.admit();
-  assert.equal((await requestAdmissionSample(root)).waitingCount, 0, 'the head starts as soon as its floor fits');
+  assert.equal((await requestAdmissionSample(root)).waitingCount, 0, 'the head starts as soon as its grant fits');
 });
 
-test('windows2-linux 2026-11-18: a waiting head holds smaller arrivals until the long holder finishes', linux, async t => {
-  // P03 ORCH 2026-12-10 14:01 UTC: superseded Nov-2026 EASY backfill past a
-  // waiting head; smaller jobs hold until the head is granted.
+test('windows2-linux: a short backfill can use an overdue head’s pledge during a known long holder', linux, async t => {
   let now = Date.now();
   t.mock.method(Date, 'now', () => now);
   const { root } = await fixture(t, { readMemory: () => ({ availableMemoryKiB: 40, totalMemoryKiB: 40 }) });
@@ -3347,8 +3348,8 @@ test('windows2-linux 2026-11-18: a waiting head holds smaller arrivals until the
   const outliving = await acquire(root, 2, t, { ...timed(3 * hours), noWait: true });
   assert.equal((await outliving.next()).reason, 'HSTACK_MEMORY_BUSY');
   for (const floorKiB of [2, 6, 10]) {
-    const blocked = await acquire(root, floorKiB, t, { ...timed(404_000), noWait: true });
-    assert.equal((await blocked.next()).reason, 'HSTACK_MEMORY_BUSY');
+    const backfill = await acquire(root, floorKiB, t, { ...timed(404_000), noWait: true });
+    await (await backfill.admit()).release();
   }
   now += 1_200_000;
   await holder.report({ kind: 'slot-completed', status: 0 });
@@ -5295,7 +5296,7 @@ test('a host memory floor above physical RAM is a capacity refusal', linux, asyn
 test('a waiting compiler head whose autoHostMemoryFloorKiB exceeds achievable host memory does not block fitting small jobs', { ...linux, timeout: 10_000 }, async t => {
   const gib = 1024 * 1024;
   // External non-admitted pressure leaves only 58 GiB even if all broker slots drain (< 61 GiB required).
-  const baseHostFreeKiB = 58 * gib;
+  let baseHostFreeKiB = 58 * gib;
   const residentByPid = new Map();
   const currentHostAvailable = () => baseHostFreeKiB - [...residentByPid.values()].reduce((sum, v) => sum + v, 0);
   const { root } = await fixture(t, {
@@ -5317,6 +5318,7 @@ test('a waiting compiler head whose autoHostMemoryFloorKiB exceeds achievable ho
   // Compiler head requires 61 GiB hostAvailable, but achievable host memory is only 58 GiB (54 + 4).
   const unachievableCompiler = await acquire(root, 36 * gib, t, {
     className: 'compilation', resourceClass: 'gate-type-coherence', pid: 23002, autoHostMemoryFloorKiB: 61 * gib,
+    queueFirst: true, arrivedAt: Date.now() - headReservationDelayMs,
   });
   const initial = await requestAdmissionSample(root);
   assert.equal(initial.waitingCount, 1);
@@ -5335,8 +5337,11 @@ test('a waiting compiler head whose autoHostMemoryFloorKiB exceeds achievable ho
   assert.equal(after.activeCount, 4, 'fitting small jobs must still admit when compiler head exceeds achievable host memory');
   assert.equal(after.waitingCount, 1, 'unachievable compiler head stays queued');
 
-  unachievableCompiler.socket.destroy();
-  for (const slot of admittedSmall) await slot.release();
+  baseHostFreeKiB = 62 * gib;
   residentByPid.delete(23001);
   await holder.release();
+  const head = await unachievableCompiler.admit();
+  assert.equal(head.admitted.floorKiB, 36 * gib, 'the original compiler takes its turn when host capacity recovers');
+  await head.release();
+  for (const slot of admittedSmall) await slot.release();
 });

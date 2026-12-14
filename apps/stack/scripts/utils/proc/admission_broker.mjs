@@ -739,14 +739,16 @@ export function createAdmissionBroker({ root,
   function slotMemoryAchievable(item) {
     return minimumFloor(item) <= (sample.achievableMemoryKiB ?? sample.availableMemoryKiB);
   }
+  function canHoldHead(item, now) {
+    return !item.blocked && !item.settled && !item.socket.destroyed && memoryCapacityFits(item)
+      && minimumCpuCores(item) <= totalCpuCores && slotMemoryAchievable(item)
+      // An existing offer retains its turn through the ready handshake. Shared
+      // producers retain priority while they wait for outside host pressure.
+      && (item.slot || (item.headPriority >= PRODUCER_RANK && protectedTurn(item, now)) || hostMemoryFloorAchievable(item));
+  }
   function canReserveHead(item, pressure, now) {
-    const minimumCpu = minimumCpuCores(item);
-    if (item.slot || item.blocked || item.socket.destroyed || !memoryCapacityFits(item)
-      || minimumCpu > totalCpuCores || !slotMemoryAchievable(item)) return false;
-    // Keep an overdue head eligible through temporary resource shortages. Its
-    // actual grant still goes through the normal memory, CPU and resource checks.
-    if (protectedTurn(item, now)) return true;
-    return hostMemoryFloorAchievable(item) && minimumCpu <= totalCpuCores - pressure;
+    return !item.slot && canHoldHead(item, now)
+      && (protectedTurn(item, now) || minimumCpuCores(item) <= totalCpuCores - pressure);
   }
   function selectServiceHead(pressure, now) {
     const first = waiting.find(item => canReserveHead(item, pressure, now));
@@ -768,8 +770,7 @@ export function createAdmissionBroker({ root,
   function protectedWaiter(now) {
     // Keep ownership through the client's ready handshake. A workspace block
     // pauses that ownership while preserving the original arrival time.
-    return waiting.find(item => protectedTurn(item, now) && !item.blocked && !item.settled && !item.socket.destroyed
-      && memoryCapacityFits(item) && slotMemoryAchievable(item) && minimumCpuCores(item) <= totalCpuCores);
+    return waiting.find(item => protectedTurn(item, now) && canHoldHead(item, now));
   }
   function status(observation = cpu) {
     const now = Date.now();
@@ -1289,10 +1290,9 @@ export function createAdmissionBroker({ root,
    * above capacity runs alone. The returned `startAt(floorKiB, runMs)` gives the
    * earliest start (ms from now) of a job after those already started, and
    * starts it when `runMs` is given. */
-  function simulateServiceOrder(now, unrecordedMs) {
+  function simulateServiceOrder(now, unrecordedMs, capacityCores = Math.max(1, totalCpuCores - cpu.pressure)) {
     const capacityKiB = sample.achievableMemoryKiB;
-    // Cores left after outside load; admitted slots hold their current charges.
-    const capacityCores = Math.max(1, totalCpuCores - cpu.pressure);
+    // Admitted slots hold their current CPU charges.
     // Running jobs as [end, floor, cores].
     const running = [...slots.values()].map(slot => [
       Math.max(0, remainingSlotTimeMs(slot, now) ?? unrecordedMs), Math.min(slotMemoryChargeKiB(slot), capacityKiB),
@@ -1348,11 +1348,12 @@ export function createAdmissionBroker({ root,
     return Math.ceil(startAt(arrival?.floorKiB ?? (queued.length ? Math.min(...queued.map(entry => entry.floorKiB)) : 1),
       undefined, arrival?.cores ?? 0));
   }
-  /** EASY backfill: when the head's minimum floor fits in that simulation. A
-   * slot without a duration or past its p99 releases now, which only moves the
-   * projection earlier and so never admits a backfill that could delay the head. */
+  /** Use the head's earliest projected CPU and memory grant. Outside CPU
+   * pressure can lift or be bypassed by the head. Slots with unknown or
+   * elapsed durations release immediately in the simulation. Either can
+   * shorten the window available to later work. */
   function projectedHeadStartAt(head, now) {
-    return now + simulateServiceOrder(now, 0)(head.floorOptions?.at(-1).floorKiB ?? head.floorKiB);
+    return now + simulateServiceOrder(now, 0, totalCpuCores)(minimumFloor(head), undefined, minimumCpuCores(head));
   }
   // Only the actual service head may bypass outside CPU pressure. Keep
   // counting live CPU reservations, and carry ownership in the slot address.
@@ -1387,7 +1388,6 @@ export function createAdmissionBroker({ root,
     let availableCpuCores = budget.unreservedCpuCores;
     let cpuCoresWithoutPressure = totalCpuCores - budget.reservedCpuCores;
     let head;
-    let lendableKiB = 0;
     let headStartAt;
     const pressureHead = cpuPressureHead(now);
     let hasExemption = hasCpuPressureExemption();
@@ -1423,9 +1423,11 @@ export function createAdmissionBroker({ root,
       head = item;
       reserveHead(head);
       const reservation = headReservation(head, availableMemoryKiB);
-      // P03 ORCH 2026-12-10: once a fitting head waits, hold new admissions on
-      // this host until the head is granted (no EASY backfill past it).
-      lendableKiB = 0;
+      if (overdue(head, now) && head.headPriority < PRODUCER_RANK) {
+        headStartAt = projectedHeadStartAt(head, now);
+        // Keep the physical budget for duration-qualified followers only.
+        if (headStartAt > now) return;
+      }
       availableMemoryKiB = Math.max(0, availableMemoryKiB - reservation.memoryKiB);
       availableCpuCores = Math.max(0, availableCpuCores - reservation.cpuCores);
     };
@@ -1450,9 +1452,11 @@ export function createAdmissionBroker({ root,
       if (firstProtected && (firstProtected.blocked || firstProtected.settled || firstProtected.socket.destroyed)) {
         return drain({ memoryObserved });
       }
-      if (firstProtected && serviceComparison(item, firstProtected) > 0
-        && !(waitingOnlyForDisk(firstProtected)
-          && (!item.cacheBaseDir || workerDiskAdditionalBytes(diskClassFor(item), item.requiredAdditionalBytes) === 0))) {
+      const followsProtected = firstProtected && serviceComparison(item, firstProtected) > 0;
+      const backfillsHead = followsProtected && firstProtected === head && headStartAt !== undefined
+        && item.p99DurationMs > 0 && Date.now() + item.p99DurationMs <= headStartAt;
+      if (followsProtected && !backfillsHead && !(waitingOnlyForDisk(firstProtected)
+        && (!item.cacheBaseDir || workerDiskAdditionalBytes(diskClassFor(item), item.requiredAdditionalBytes) === 0))) {
         if (item.noWait) refuse(item, backfillBlockedBy ?? 'HSTACK_CPU_BUSY');
         continue;
       }
@@ -1475,30 +1479,24 @@ export function createAdmissionBroker({ root,
         }
         continue;
       }
-      if (backfillBlockedBy) {
+      if (backfillBlockedBy && !backfillsHead) {
         if (item.noWait) refuse(item, backfillBlockedBy);
         continue;
       }
       const extraGate = !protectedTurn(item, now) && isCommitEntry(item) && item !== commitEntry && item !== gateHead;
       const share = commitEntryShare(item);
       const ordinaryCpuCores = Math.max(0, availableCpuCores - share);
-      const offerCpuCores = !hasExemption && item === commitEntry
-        ? Math.min(cpuCoresWithoutPressure, availableCpuCores + COMMIT_ENTRY_CPU_SHARE)
-        : item === pressureHead && !hasExemption
-          ? Math.max(ordinaryCpuCores, cpuCoresWithoutPressure - share) : ordinaryCpuCores;
+      const offerCpuCores = backfillsHead ? ordinaryCpuCores
+        : !hasExemption && item === commitEntry
+          ? Math.min(cpuCoresWithoutPressure, availableCpuCores + COMMIT_ENTRY_CPU_SHARE)
+          : item === pressureHead && !hasExemption
+            ? Math.max(ordinaryCpuCores, cpuCoresWithoutPressure - share) : ordinaryCpuCores;
       const fittingFor = cpuCores => item.floorOptions?.find(option => option.floorKiB <= availableMemoryKiB
         && accountedCpuCores(item, option.workers) <= cpuCores);
       const fitting = fittingFor(ordinaryCpuCores)
         ?? (offerCpuCores > ordinaryCpuCores ? fittingFor(offerCpuCores) : undefined);
-      // A job projected to finish before the head can start may borrow the
-      // head's pledged memory; its release returns it before it is needed.
-      const finishesBeforeHead = headStartAt !== undefined
-        && item.p99DurationMs > 0 && Date.now() + item.p99DurationMs <= headStartAt;
-      const borrowKiB = !item.floorOptions && finishesBeforeHead
-        && item.floorKiB > availableMemoryKiB && item.floorKiB <= availableMemoryKiB + lendableKiB
-        && accountedCpuCores(item) <= ordinaryCpuCores ? item.floorKiB - availableMemoryKiB : 0;
       const fits = item.floorOptions ? fitting !== undefined
-        : item.floorKiB <= availableMemoryKiB + borrowKiB && accountedCpuCores(item) <= offerCpuCores;
+        : item.floorKiB <= availableMemoryKiB && accountedCpuCores(item) <= offerCpuCores;
       if (extraGate && (foundCapacityWaiter || !fits)) {
         item.waitingForMemory = minimumFloorKiB > availableMemoryKiB;
         item.waitingForCpu = !item.waitingForMemory && !foundCapacityWaiter;
@@ -1568,14 +1566,17 @@ export function createAdmissionBroker({ root,
         continue;
       }
       item.waitingForDisk = false;
-      // Announced to the waiter (its client logs it), so a backfill is visible in the run's log.
-      const backfill = borrowKiB > 0 ? { borrowedKiB: borrowKiB, headStartInMs: Math.max(0, headStartAt - Date.now()) } : undefined;
-      if (backfill) {
+      let backfill;
+      if (backfillsHead) {
+        const headStartInMs = headStartAt - Date.now();
+        if (item.p99DurationMs > headStartInMs) {
+          if (item.noWait) refuse(item, backfillBlockedBy);
+          continue;
+        }
+        const pledgedKiB = headReservation(head, availableMemoryKiB).memoryKiB;
+        const freeKiB = Math.max(0, availableMemoryKiB - pledgedKiB);
+        backfill = { borrowedKiB: Math.max(0, floorKiB - freeKiB), headStartInMs };
         backfillCount += 1;
-        availableMemoryKiB += borrowKiB;
-        lendableKiB -= borrowKiB;
-        // The counter can exceed the capped reservation; lend from the cap.
-        headPledge.memoryKiB = Math.min(headPledge.memoryKiB, headReservation(head).memoryKiB) - borrowKiB;
       }
       const slotId = randomUUID();
       const pressureExempt = cpuCores > availableCpuCores;

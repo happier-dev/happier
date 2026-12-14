@@ -821,17 +821,23 @@ reconnecting waiters. A zero or absent legacy charge uses the largest cold class
 cost until the retained client provides a known class identity. The launcher
 does not restart a live broker, stack or daemon.
 
-In current 0.3 development, the Linux broker stops serving newer requests ahead
-of a waiter once it has waited 22m24s. That bound is the nearest-rank p95
-of 63,482 successful targeted-validation wrapper durations measured on
-2026-11-13, including both preparation and admission. Overdue waiters
-are served in arrival order across classes. A temporary CPU or memory shortage
-keeps the overdue head in place until the requested resources fit. While the
-head waits on a workspace lock, other eligible requests can use available
-capacity. The waiter keeps its original arrival time and returns to overdue
-service order when the workspace becomes available. Newer requests wait
-through the overdue head's admission handshake. Requests larger than the
-host's capacity are refused.
+In current 0.3 development, the Linux broker protects a waiter's turn once it
+has waited 22m24s. That bound is the nearest-rank p95 of 63,482 successful
+targeted-validation wrapper durations measured on 2026-11-13, including both
+preparation and admission. Overdue waiters are served in arrival order across
+classes, after named queue-first submissions. When an overdue head waits for
+CPU or memory from running slots, a later job can backfill if it fits today's
+capacity and its recorded duration fits before the head's projected start.
+The broker projects that start using when running slots are expected to release
+their CPU and memory. A slot with an unknown or elapsed estimate contributes no
+backfill time. Shared producer heads keep exclusive reservations.
+
+A waiter above achievable capacity keeps its queue age while capacity recovers.
+An overdue shared producer can still reserve its turn while it waits for the
+host memory floor. While a head waits on a workspace lock, other eligible
+requests can use available capacity. Once eligible, a head retains its place
+through the admission handshake. Requests larger than the host's capacity are
+refused.
 
 A run carries one arrival through every admission it takes: a commit packet's
 original arrival, else its Git worker or remote dispatch time, else its first
@@ -842,8 +848,8 @@ again for its main step. On 2026-12-14 a compile run's install waited at
 position 138 on nl1 and would have rejoined the back of the queue for its
 compile.
 
-Before the bound, the broker considers achievable capacity when choosing which
-waiter can reserve. Subsequent slot releases contribute to the head's pledge.
+The broker considers achievable capacity when choosing which waiter can
+reserve. Subsequent slot releases contribute to the head's pledge.
 The waiting client sends its arrival time and held capacity when it reconnects
 to a successor broker. Status and read-only admission checks apply the same
 overdue rule. The sample exposes head age, `reservationDelayMs`,
@@ -1663,8 +1669,8 @@ minimum floor fits achievable memory. It keeps its pledge while that memory
 remains achievable, even if running jobs exceed their predicted durations.
 A waiter retains its age and becomes eligible when capacity recovers. Once its
 floor fits available capacity, the head receives it first.
-The broker's published `unreservedMemoryKiB` deducts the same pledge, so AUTO
-uses the owner's remaining capacity rather than recomputing head reservations.
+The broker's published `unreservedMemoryKiB` deducts the pledge, so AUTO and
+read-only checks see capacity available without a duration-qualified backfill.
 Full commit-coherence comparisons rank their existing worker pool by the
 coherence compiler's admission class. Each admitted comparison holds its full
 memory reservation through exit and credits the working set already resident.
