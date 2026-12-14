@@ -794,6 +794,8 @@ async function readProviderAccountUsageProjectedQuota(credentials: AuthCredentia
                             body: JSON.stringify(body),
                         }, { includeAuth: false, ...(options.expectedActiveServer ? { expectedActiveServer: options.expectedActiveServer } : {}) })
                             .finally(() => { if (writeScope) usageHttpReads.invalidate(writeScope); });
+                        // The status admits the write. Release its unused acknowledgement body.
+                        if (response.ok) void response.body?.cancel().catch(() => {});
                         if (!active) return;
                         assertCurrent();
                         if (!response.ok) {

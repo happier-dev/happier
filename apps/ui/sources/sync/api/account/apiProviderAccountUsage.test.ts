@@ -1087,13 +1087,15 @@ describe('apiProviderAccountUsage', () => {
             metadata: { fetchedAt: 1, staleAfterMs: 2, status: 'ok' }, sources: [source] };
         const persisted: { value: ReturnType<typeof ProviderAccountUsagePageProjectionWriteV1Schema.parse> | null } = { value: null };
         let exactPages = 0;
+        let releasedWriteBodies = 0;
         let complete = true;
         const cursors: unknown[] = [];
         const request = vi.fn(async (path: string, init?: RequestInit) => {
             if (path.includes('/history')) {
                 if (init?.method === 'PUT') {
                     persisted.value = ProviderAccountUsagePageProjectionWriteV1Schema.parse(JSON.parse(String(init.body)));
-                    return Response.json({ success: true });
+                    // The write status admits the projection. No reader should retain the unused receipt body.
+                    return new Response(new ReadableStream({ cancel: () => { releasedWriteBodies++; } }));
                 }
                 const query = parseQualifiedConnectedAccountV4StructuredQueryValue(QualifiedProviderAccountUsageHistoryRequestV4Schema,
                     new URL(path, 'https://test.invalid').searchParams.get('query')!);
@@ -1142,16 +1144,19 @@ describe('apiProviderAccountUsage', () => {
             id: `witness-${value.fetchedAtMs}`, observedAtMs: value.fetchedAtMs, snapshot: value,
         })), nextCursor: null });
         expect(persisted.value?.content.t).toBe(accountMode === 'plain' ? 'plain' : 'encrypted');
+        expect(releasedWriteBodies).toBe(1);
         const before = exactPages;
         const second = await getProviderAccountUsageQuota({ token: 'test-token' }, input, options);
         expect(second).toEqual(first);
         expect(exactPages).toBe(before);
+        expect(releasedWriteBodies).toBe(1);
         complete = false;
         observations.push({ ...snapshot, observedAtMs: 5, fetchedAtMs: 5, planLabel: 'changed' });
         const extended = await getProviderAccountUsageQuota({ token: 'test-token' }, { ...input,
             projection: { ...input.projection, range: { startAtMs: 0, endAtMs: 6 } } }, options);
         expect(cursors.at(-1)).toEqual({ id: 'witness-4', observedAtMs: 4 });
         expect(extended.pageFacts?.historyStatus).toBe('complete');
+        expect(releasedWriteBodies).toBe(2);
         expect(openProviderAccountUsagePageProjectionV1({ recordId: snapshot.recordId, accountMode, material,
             content: persisted.value!.content }).history.entries.map(entry => entry.id))
             .toEqual(['witness-1', 'witness-2', 'witness-3', 'witness-4', 'witness-5']);
