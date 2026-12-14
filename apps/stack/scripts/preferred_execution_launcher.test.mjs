@@ -172,10 +172,76 @@ test('a local payload keeps the dependency generation it starts on until it exit
   assert.deepEqual(records, [{ pid: Number(pid), generation }], 'the payload process registered the generation it started on');
 });
 
+test('controller tooling tests in a cold sibling bootstrap only when the selected source needs dependencies', { skip: process.platform === 'win32' }, async t => {
+  const fixture = await createTempFixture(t, { prefix: 'hstack-sibling-native-', parentDir: dirname(repoRoot) });
+  const owners = fixture.path('apps/stack/scripts/utils/dev_targets');
+  await mkdir(owners, { recursive: true });
+  await writeFile(fixture.path('package.json'), JSON.stringify({ private: true, packageManager: 'pnpm@12.14.0' }));
+  await writeFile(fixture.path('apps/stack/package.json'), JSON.stringify({ name: '@happier-dev/stack' }));
+  await mkdir(fixture.path('stacks/repo-controller'), { recursive: true });
+  await writeFile(fixture.path('stacks/repo-controller/dev-target-exec-v1.sh'),
+    "command_mode='auto'\ninclude_local='0'\ntarget_count='1'\n");
+  const { binDir } = writeFakeBin({ root: fixture.root, name: 'uname', content: '#!/bin/sh\necho Linux\n' });
+  // The sibling owns this subprocess. Supply the package only on bootstrap.
+  await writeFile(join(owners, 'remote_dependency_bootstrap.mjs'), `
+    import { mkdirSync, writeFileSync } from 'node:fs';
+    const dir = new URL('../../../../../node_modules/fixture-input/', import.meta.url);
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(new URL('index.js', dir), 'module.exports = 42;');
+  `);
+  // The actual sibling validation entry point imports TypeScript even for a
+  // source test. Model that installed-package requirement at the CLI boundary.
+  await writeFile(join(owners, 'remote_validation_preparation.mjs'), 'import "fixture-input";');
+  const entry = 'apps/stack/scripts/fixture.test.mjs';
+  const env = { ...executionNeutralEnv, PATH: `${binDir}:${dirname(process.execPath)}:/usr/bin:/bin`, CI: '1', NODE_OPTIONS: '',
+    HAPPIER_STACK_SKIP_REFRESH_DEPS: '1', HAPPIER_STACK_DISABLE_REFRESH_DEPS: '1',
+    HAPPIER_STACK_HOME_DIR: fixture.root, HAPPIER_STACK_STORAGE_DIR: fixture.path('stacks') };
+  delete env.NODE_TEST_CONTEXT;
+  const run = (...args) => spawnSync('/bin/sh', [launcher, `--repo=${fixture.root}`, '--local',
+    '--allow-local-test=isolated tooling fixture', '--local-reason=isolated sibling', '--', 'node', ...args],
+    { cwd: repoRoot, env, encoding: 'utf8' });
+  await writeFile(fixture.path(entry), 'import test from "node:test"; test("plain sibling ran", () => {});');
+  const plain = run('--test', entry);
+  assert.equal(plain.status, 0, plain.stderr + plain.stdout);
+  assert.match(plain.stdout, /plain sibling ran/);
+  await assert.rejects(access(fixture.path('node_modules')), { code: 'ENOENT' });
+  await writeFile(fixture.path(entry), `
+    import test from 'node:test';
+    import { execFileSync } from 'node:child_process';
+    test('child loaded its dependency', () => {
+      execFileSync(process.execPath, ['--import', 'fixture-input', '--eval', '0']);
+    });
+  `);
+  const child = run('--test', entry);
+  assert.equal(child.status, 0, child.stderr + child.stdout);
+  assert.match(child.stdout, /child loaded its dependency/);
+  await rm(fixture.path('node_modules/fixture-input/index.js'));
+  await writeFile(fixture.path(entry), `// @happier-test-preparation source
+    import test from 'node:test';
+    import assert from 'node:assert/strict';
+    import value from 'fixture-input';
+    test('prepared sibling ran', () => assert.equal(value, 42));
+  `);
+  const prepared = run('--test', entry);
+  assert.equal(prepared.status, 0, prepared.stderr + prepared.stdout);
+  assert.match(prepared.stdout, /prepared sibling ran/);
+  await rm(fixture.path('node_modules/fixture-input/index.js'));
+  const opaque = run('-e', 'console.log(require("fixture-input"))');
+  assert.equal(opaque.status, 0, opaque.stderr);
+  assert.equal(payloadOutput(opaque.stdout).trim(), '42');
+});
+
+async function linkSiblingWorkspaceBuildOwner(fixture) {
+  const owner = 'scripts/workspaces/ensureWorkspacePackagesBuilt.mjs';
+  await mkdir(dirname(fixture.path(owner)), { recursive: true });
+  await symlink(join(repoRoot, owner), fixture.path(owner));
+}
+
 test('a sibling basis prepares its own dependencies on first dispatch even for an unclassified command', { skip: process.platform === 'win32' }, async t => {
   // L12-JOURNEY-ACCEPT 2026-11-17: `--repo <sibling> -- pnpm --dir packages/tests exec node
   // scripts/run-vitest-with-heartbeat.mjs …` reached its runner with no node_modules ("vitest not found").
   const fixture = await createTempFixture(t, { prefix: 'hstack-sibling-first-dispatch-', parentDir: dirname(repoRoot) });
+  await linkSiblingWorkspaceBuildOwner(fixture);
   const owners = fixture.path('apps/stack/scripts/utils/dev_targets');
   await mkdir(owners, { recursive: true });
   await mkdir(fixture.path('packages/tests/scripts'), { recursive: true });
@@ -207,6 +273,7 @@ console.log('Vitest reached'); process.exit(17);
 
 test('sibling basis bootstrap and preparation use the basis UI tool contract', { skip: process.platform === 'win32' }, async t => {
   const fixture = await createTempFixture(t, { prefix: 'hstack-basis-bootstrap-', parentDir: dirname(repoRoot) });
+  await linkSiblingWorkspaceBuildOwner(fixture);
   const ui = fixture.path('apps/ui');
   const owners = fixture.path('apps/stack/scripts/utils/dev_targets');
   await mkdir(join(ui, 'tools'), { recursive: true });

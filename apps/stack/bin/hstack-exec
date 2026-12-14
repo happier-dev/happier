@@ -182,9 +182,8 @@ resolve_command_policy() {
 # A --repo sibling basis is its own checkout with its own lockfile, and its
 # replica may never have been installed: an unclassified payload (`pnpm exec
 # node <runner>`) would otherwise reach a tree without node_modules. Its own
-# bootstrap runs before every worker-eligible sibling payload: it installs on
-# first dispatch and only verifies readiness when warm. Only the preparation
-# step is added; the payload's own policy (admission, locks) is unchanged.
+# bootstrap runs before every worker-eligible sibling payload except locally
+# admitted tooling tests whose native import graph needs no installation.
 sibling_basis_needs_bootstrap() {
   [ "${policy_bootstrap-0}" = 1 ] || { [ -n "${command_repo_root-}" ] && [ "${policy_placement-}" = worker-eligible ]; }
 }
@@ -608,9 +607,15 @@ run_local() {
     if [ "$policy_bootstrap" = 1 ] || [ "$policy_commandClass" = targeted-validation ]; then
       printf '[preferred-execution] waiting for local validation preparation (kind=%s, component=%s); payload admission follows preparation\n' "$policy_kind" "${local_preparation_component:-.}" >&2
     fi
-    # Prefer checkout-owned preparation and its package tools. Older --repo
-    # checkouts may lack either entrypoint; the executor still supports them.
-    if sibling_basis_needs_bootstrap; then
+    local_preparation_tools=$local_preparation_repo
+    # Only the native-source-test class rules out child processes that may
+    # consume installed packages outside the parent test's import graph.
+    if [ "${local_test_override_recorded-0}" = 1 ] && [ "$policy_heavyClass" = native-source-test ] \
+      && [ "$policy_bootstrap" = 0 ]; then
+      # The validation CLI itself imports installed tools. Use the executor's
+      # copy for dependency-free tooling, still targeting the selected checkout.
+      local_preparation_tools=$repo_root
+    elif sibling_basis_needs_bootstrap; then
       local_bootstrap_script="$local_preparation_repo/apps/stack/scripts/utils/dev_targets/remote_dependency_bootstrap.mjs"
       [ -f "$local_bootstrap_script" ] || local_bootstrap_script="$script_dir/../scripts/utils/dev_targets/remote_dependency_bootstrap.mjs"
       node "$local_bootstrap_script" \
@@ -618,7 +623,7 @@ run_local() {
         "--repo-dir=$local_preparation_repo" --execution-placement=local || exit $?
     fi
     if [ "$policy_commandClass" = targeted-validation ]; then
-      local_preparation_script="$local_preparation_repo/apps/stack/scripts/utils/dev_targets/remote_validation_preparation.mjs"
+      local_preparation_script="$local_preparation_tools/apps/stack/scripts/utils/dev_targets/remote_validation_preparation.mjs"
       [ -f "$local_preparation_script" ] || local_preparation_script="$script_dir/../scripts/utils/dev_targets/remote_validation_preparation.mjs"
       node "$local_preparation_script" \
         "--validation-kind=$policy_kind" "--component-relative-dir=$local_preparation_component" \
