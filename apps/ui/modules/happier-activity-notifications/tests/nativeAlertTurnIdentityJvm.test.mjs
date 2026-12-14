@@ -490,11 +490,12 @@ fun main(args: Array<String>) {
       """{"session":{"id":"sess-1","encryptionMode":"$mode","dataEncryptionKey":$envelope,"metadata":$metadata,"metadataLayoutVersion":1,"effectiveAccess":{"v":1,"level":"$level","capabilities":{"readTranscript":true}}}}"""
     } else {
       val metadata = if (mode == "plain") input.getString("plainMetadata") else input.getString("encryptedMetadata")
-      val envelope = if (mode == "plain") input.getString("plainMarker") else if (scenario == "bad_key") "Ag==" else "AQ=="
+      val envelope = if (mode == "plain") input.getString("plainMarker") else "AQ=="
       val custodian = if (scenario == "foreign_machine") "other-account" else "acc-1"
       val kind = if (scenario == "runner") "ephemeral_session_runner" else "persistent"
+      val metadataVersion = if (scenario == "republished_metadata") 8 else 7
       if (scenario == "revoked_preparation") preparedFile.delete()
-      """{"machine":{"id":"machine-1","kind":"$kind","storageMode":"$mode","dataEncryptionKey":"$envelope","metadata":"$metadata","revokedAt":null,"replacedByMachineId":null,"access":{"custodian":{"accountId":"$custodian","displayName":"Alice"},"role":"manage","resourceMode":"$mode","accessState":"ready"}}}"""
+      """{"machine":{"id":"machine-1","kind":"$kind","storageMode":"$mode","dataEncryptionKey":"$envelope","metadata":"$metadata","metadataVersion":$metadataVersion,"revokedAt":null,"replacedByMachineId":null,"access":{"custodian":{"accountId":"$custodian","displayName":"Alice"},"role":"manage","resourceMode":"$mode","accessState":"ready"}}}"""
     }
     val bytes = response.toByteArray()
     val status = if (scenario == "network_failure") 403 else 200
@@ -503,12 +504,13 @@ fun main(args: Array<String>) {
   }
   server.start()
   try {
-    for (case in listOf("plain", "e2ee", "runner", "stale_account", "foreign_machine", "bad_key", "network_failure", "revoked_preparation", "status_only", "recovered")) {
+    for (case in listOf("plain", "e2ee", "runner", "stale_account", "foreign_machine", "republished_metadata", "old_preparation", "network_failure", "revoked_preparation", "status_only", "recovered")) {
       scenario = case
-      mode = if (case in listOf("e2ee", "bad_key")) "e2ee" else "plain"
+      mode = if (case in listOf("e2ee", "republished_metadata")) "e2ee" else "plain"
       requests = 0
-      val machineKey = if (mode == "e2ee") """, "machineKey":"CQ=="""" else ""
-      preparedFile.writeText("""{"v":1,"homes":[{"v":1,"serverId":"srv-1","apiEndpoint":"http://127.0.0.1:\${server.address.port}","accountId":"acc-1","credential":{"token":"test-token","encryptionMode":"$mode"$machineKey},"settingsVersion":1,"accountEncryptionVersion":1,"registrationId":"registration","pushToken":"push","previewCeiling":"include_preview"}]}""")
+      val version = if (case == "old_preparation") 1 else 2
+      val names = """, "machineOfflineNames":{"machine-1":"edge-1"}"""
+      preparedFile.writeText("""{"v":$version,"homes":[{"v":$version,"serverId":"srv-1","apiEndpoint":"http://127.0.0.1:\${server.address.port}","accountId":"acc-1","credential":{"token":"test-token","encryptionMode":"$mode"},"settingsVersion":1,"accountEncryptionVersion":1,"registrationId":"registration","pushToken":"push","previewCeiling":"include_preview","remoteAlertsAllowed":true$names}]}""")
       val phase = if (case == "recovered") "recovered" else "offline"
       val preview = if (case == "status_only") "status_only" else "include_preview"
       val body = """{"type":"machine_alert","v":1,"serverId":"srv-1","accountId":"acc-1","machineId":"machine-1","phase":"$phase","previewBehavior":"$preview"}"""
@@ -540,9 +542,9 @@ fun main(args: Array<String>) {
       val keyMaterial = when (case) {
         "plain_collaborator" -> ""
         "rotated_owner", "other_collaborator", "self_collaborator" -> """, "sessionSelfWrappingKey":"$selfKey""""
-        else -> """, "machineKey":"CQ==""""
+        else -> """, "sessionLegacyEnvelopeKey":"CQ==""""
       }
-      preparedFile.writeText("""{"v":1,"homes":[{"v":1,"serverId":"srv-1","apiEndpoint":"http://127.0.0.1:\${server.address.port}","accountId":"acc-1","credential":{"token":"test-token","encryptionMode":"$mode"$keyMaterial},"settingsVersion":1,"accountEncryptionVersion":1,"registrationId":"registration","pushToken":"push","previewCeiling":"include_preview"}]}""")
+      preparedFile.writeText("""{"v":2,"homes":[{"v":2,"serverId":"srv-1","apiEndpoint":"http://127.0.0.1:\${server.address.port}","accountId":"acc-1","credential":{"token":"test-token","encryptionMode":"$mode"$keyMaterial},"settingsVersion":1,"accountEncryptionVersion":1,"registrationId":"registration","pushToken":"push","previewCeiling":"include_preview","remoteAlertsAllowed":true}]}""")
       val body = """{"type":"activity_alert","v":2,"serverId":"srv-1","sessionId":"sess-1","accountId":"acc-1","event":{"type":"ready","sequenceDomain":"session_transcript","messageSeq":42},"previewBehavior":"title_only"}"""
       val message = RemoteMessage(mapOf("body" to body, "title" to "Happier", "message" to "Generic Session status"))
       val alert = ActivityRemoteAlert.parse(message) ?: error("Session alert rejected")
@@ -685,7 +687,8 @@ class FirebaseMessagingDelegate(val context: android.content.Context) {
       'plain|edge-1|Generic machine status|2', 'e2ee|edge-1|Generic machine status|2',
       'runner|edge-1|Generic machine status|2',
       'stale_account|Happier|Generic machine status|1', 'foreign_machine|Happier|Generic machine status|2',
-      'bad_key|Happier|Generic machine status|2', 'network_failure|Happier|Generic machine status|1',
+      'republished_metadata|edge-1|Generic machine status|2', 'old_preparation|Happier|Generic machine status|0',
+      'network_failure|Happier|Generic machine status|1',
       'revoked_preparation|Happier|Generic machine status|2', 'status_only|Happier|Generic machine status|0',
       'recovered|Happier|Generic machine status|0',
       'plain_collaborator|Session title|Generic Session status|2',

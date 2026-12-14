@@ -225,7 +225,7 @@ test('native capability is published only after strict exact-Home context is loa
     assert.match(source, /accountId/);
     assert.match(source, /registrationId/);
     assert.match(source, /settingsVersion/);
-    assert.match(source, /machineKey/);
+    assert.match(source, /sessionLegacyEnvelopeKey/);
     assert.match(source, /legacy_e2ee/);
     assert.match(source, /e2ee/);
   }

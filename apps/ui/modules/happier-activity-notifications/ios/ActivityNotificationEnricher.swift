@@ -21,16 +21,13 @@ enum ActivityNotificationEnricher {
       let detailURL = prepared.apiEndpoint.appendingPathComponent("v1/machines").appendingPathComponent(alert.machineId)
       requestJSON(url: detailURL, token: prepared.token, machineStoredContent: true) { root in
         guard let machine = root?["machine"] as? [String: Any],
-              let name = openMachineName(machine: machine, alert: alert, prepared: prepared,
-                                        openDataKey: { productionOpenSessionDataKey($0, $1) },
-                                        decryptPayload: productionDecryptMachinePayload) else { completion(nil); return }
+              let name = openMachineName(machine: machine, alert: alert, prepared: prepared) else { completion(nil); return }
         completion(Enrichment(title: name, body: nil))
       }
     }
   }
 
-  static func openMachineName(machine: [String: Any], alert: MachineRemoteAlert, prepared: ActivityPreparedHomeContext,
-                              openDataKey: (String, String?) -> String?, decryptPayload: DecryptSessionPayload) -> String? {
+  static func openMachineName(machine: [String: Any], alert: MachineRemoteAlert, prepared: ActivityPreparedHomeContext) -> String? {
     guard prepared.serverId == alert.serverId, prepared.accountId == alert.accountId,
           machine["id"] as? String == alert.machineId,
           let kind = machine["kind"] as? String, ["persistent", "ephemeral_session_runner"].contains(kind),
@@ -41,43 +38,8 @@ enum ActivityNotificationEnricher {
           exactKeys(custodian, ["accountId", "displayName"]), custodian["displayName"] is String,
           access["accessState"] as? String == "ready",
           let mode = machine["storageMode"] as? String, access["resourceMode"] as? String == mode,
-          let stored = requiredString(machine["metadata"]) else { return nil }
-    let metadata: [String: Any]
-    if prepared.encryptionMode == "plain" {
-      guard mode == "plain", let marker = requiredString(machine["dataEncryptionKey"]),
-            let openedMarker = openPlainMachineEnvelope(marker), openedMarker["v"] is NSNull,
-            let envelope = openPlainMachineEnvelope(stored), let value = envelope["v"] as? [String: Any] else { return nil }
-      metadata = value
-    } else {
-      guard ["e2ee", "legacy_e2ee"].contains(prepared.encryptionMode), mode == "e2ee",
-            let envelope = requiredString(machine["dataEncryptionKey"]), let recipientKey = prepared.machineKey,
-            let key = openDataKey(envelope, recipientKey), let serialized = decryptPayload(stored, key),
-            let data = serialized.data(using: .utf8),
-            let value = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return nil }
-      metadata = value
-    }
-    for key in ["displayName", "host"] {
-      if let value = metadata[key] as? String {
-        let name = value.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !name.isEmpty { return name }
-      }
-    }
-    return nil
-  }
-
-  private static func openPlainMachineEnvelope(_ encoded: String) -> [String: Any]? {
-    guard let data = Data(base64Encoded: encoded),
-          let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-          root["t"] as? String == "plain", root["v"] != nil else { return nil }
-    return root
-  }
-
-  private static func productionDecryptMachinePayload(_ ciphertext: String, _ key: String) -> String? {
-    #if canImport(Clibsodium)
-    return HappierCryptoWorkerSessionCrypto.decryptMachinePayload(ciphertextBase64: ciphertext, machineDataKeyBase64: key)
-    #else
-    return nil
-    #endif
+          mode == (prepared.encryptionMode == "plain" ? "plain" : "e2ee") else { return nil }
+    return prepared.machineOfflineNames?[alert.machineId]
   }
 
   private final class RejectRedirects: NSObject, URLSessionTaskDelegate {
@@ -229,8 +191,8 @@ enum ActivityNotificationEnricher {
     let selfWrappingKey = isOwner ? prepared.sessionSelfWrappingKey : nil
     guard (prepared.encryptionMode == "e2ee" || prepared.encryptionMode == "legacy_e2ee"),
           sessionMode == "e2ee", let envelope = requiredString(session["dataEncryptionKey"]),
-          prepared.machineKey != nil || selfWrappingKey != nil else { return nil }
-    return openSessionDataKey(envelope, prepared.machineKey, selfWrappingKey)
+          prepared.sessionLegacyEnvelopeKey != nil || selfWrappingKey != nil else { return nil }
+    return openSessionDataKey(envelope, prepared.sessionLegacyEnvelopeKey, selfWrappingKey)
   }
 
   private static func fetchMessage(alert: ActivityRemoteAlert, prepared: ActivityPreparedHomeContext,
@@ -305,10 +267,10 @@ enum ActivityNotificationEnricher {
     return title.isEmpty ? nil : title
   }
 
-  private static func productionOpenSessionDataKey(_ envelope: String, _ machineKey: String?, selfWrappingKey: String? = nil) -> String? {
+  private static func productionOpenSessionDataKey(_ envelope: String, _ legacyEnvelopeKey: String?, selfWrappingKey: String? = nil) -> String? {
     #if canImport(Clibsodium)
     return HappierCryptoWorkerSessionCrypto.openSessionDataKey(
-      envelopeBase64: envelope, recipientSecretKeyOrSeedBase64: machineKey, selfWrappingKeyBase64: selfWrappingKey)
+      envelopeBase64: envelope, recipientSecretKeyOrSeedBase64: legacyEnvelopeKey, selfWrappingKeyBase64: selfWrappingKey)
     #else
     return nil
     #endif

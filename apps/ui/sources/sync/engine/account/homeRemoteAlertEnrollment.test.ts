@@ -1,8 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { deriveAccountSigningPublicKey } from '@/auth/flows/challenge';
+import { createMachineFixture, createMachineReadBatchResponseFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createServerAccountConnectionProbeHttpResponse } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { encodeBase64 } from '@/encryption/base64';
+import { Encryption } from '@/sync/encryption/encryption';
 import { resetRuntimeFetch, setRuntimeFetch } from '@/utils/system/runtimeFetch';
 
 const native = vi.hoisted(() => ({
@@ -82,6 +85,8 @@ type EnrollmentOverrides = Readonly<{
     isStillCurrent?: () => Promise<boolean>;
     localSettings?: unknown;
     ordinaryPush?: boolean;
+    accountSettings?: unknown;
+    credentials?: Parameters<typeof reconcileHomeRemoteAlertEnrollment>[0]['credentials'];
 }>;
 
 async function runEnrollment(params: Readonly<{
@@ -89,19 +94,19 @@ async function runEnrollment(params: Readonly<{
     log?: { log: (message: string) => void };
 }> & EnrollmentOverrides): Promise<void> {
     await reconcileHomeRemoteAlertEnrollment({
-        credentials: params.ordinaryPush
+        credentials: params.credentials ?? (params.ordinaryPush
             ? { token: 'home-a-token', secret: encodeBase64(new Uint8Array(32).fill(0x25), 'base64url') }
-            : { token: 'home-a-token' },
+            : { token: 'home-a-token' }),
         token: HOME.token,
         apiEndpoint: HOME.apiEndpoint,
         serverId: HOME.serverId,
         accountId: HOME.accountId,
-        accountSettings: params.ordinaryPush ? {} : ACCOUNT_SETTINGS,
+        accountSettings: params.accountSettings ?? (params.ordinaryPush ? {} : ACCOUNT_SETTINGS),
         ...(params.ordinaryPush ? { homeServerIdentityId: 'srv_portable_a', remoteAlertsEnabled: false } : {}),
         accountConsentKnown: true,
         localSettings: params.localSettings ?? deviceSettings('include_preview'),
         readCurrentPolicyInputs: params.readCurrentPolicyInputs
-            ?? (async () => ({ accountSettings: ACCOUNT_SETTINGS, localSettings: deviceSettings('include_preview') })),
+            ?? (async () => ({ accountSettings: params.accountSettings ?? ACCOUNT_SETTINGS, localSettings: deviceSettings('include_preview') })),
         scheduleReconciliation: params.scheduleReconciliation,
         isStillCurrent: params.isStillCurrent ?? (async () => true),
         log: params.log ?? { log: () => undefined },
@@ -116,6 +121,7 @@ function installHomeResponses(options: Readonly<{
     failPublish?: boolean;
     followingProjectionUnavailable?: boolean;
     encryptionCurrentness?: Record<string, unknown>;
+    readMachines?: (init: RequestInit | undefined) => Response;
 }> = {}): {
     releaseEncryptionRead: () => void;
     encryptionReadStarted: Promise<void>;
@@ -147,6 +153,7 @@ function installHomeResponses(options: Readonly<{
                 recipientEnvelopeReadiness: { status: 'unavailable', reason: 'plain_account' },
             });
         }
+        if (url.endsWith('/v1/machines/read-batch') && options.readMachines) return options.readMachines(params.init);
         return new Response(null, { status: 204 });
     });
     // `retry: 'none'` requests (currentness read, token registration) travel through the canonical HTTP
@@ -277,12 +284,56 @@ describe('exact-Home remote alert enrollment against device policy mutations', (
         }).releaseEncryptionRead();
         await runEnrollment({ ordinaryPush: true, scheduleReconciliation: vi.fn(), localSettings: deviceSettings('status_only') });
         const [serialized] = native.prepareContext.mock.calls[0] ?? [];
-        expect(serialized && JSON.parse(serialized)).toMatchObject({
+        const prepared = serialized && JSON.parse(serialized);
+        expect(prepared).toMatchObject({
             homes: [{ registrationId: HOME.registrationId, homeServerIdentityId: 'srv_portable_a',
                 remoteAlertsAllowed: false, previewCeiling: 'status_only', settingsVersion: 4,
                 credential: { accountNoticeSelfWrappingKey: expect.any(String) } }],
         });
+        expect(prepared.homes[0].credential).toEqual({
+            token: 'home-a-token', encryptionMode: 'legacy_e2ee', accountNoticeSelfWrappingKey: expect.any(String),
+        });
         expect(publishedRemoteAlertBodies()).toEqual([]);
+    });
+
+    it('prepares only the display name for a selected SELF-wrapped own Machine', async () => {
+        const accountSecret = new Uint8Array(32).fill(0x25);
+        const credentials = {
+            token: `e30.${btoa(JSON.stringify({ sub: HOME.accountId }))}.signature`,
+            secret: encodeBase64(accountSecret, 'base64url'),
+            recoveryLocator: encodeBase64(deriveAccountSigningPublicKey(new Uint8Array(32).fill(0x24)), 'base64url'),
+        };
+        const encryption = await Encryption.create(accountSecret);
+        const dataKey = new Uint8Array(32).fill(0x37);
+        const dataEncryptionKey = encodeBase64(await encryption.encryptEncryptionKey(dataKey, { suite: 'self', purpose: 'machine' }));
+        const content = await encryption.openEncryption(dataKey);
+        const base = createMachineFixture({ id: 'own-machine', metadataVersion: 7 });
+        const metadata = encodeBase64((await content.encrypt([{ ...base.metadata, displayName: 'Private laptop', homeDir: '/private/path' }]))[0]!);
+        const row = (id: string, accountId: string) => ({
+            ...createPlainMachineRowFixture({ id, accountId, machine: { ...base, id } }), metadata, dataEncryptionKey, storageMode: 'e2ee' as const,
+            access: { custodian: { accountId, displayName: 'Person' }, role: 'manage' as const, resourceMode: 'e2ee' as const, accessState: 'ready' as const },
+        });
+        installHomeResponses({
+            encryptionCurrentness: {
+                mode: 'e2ee', version: 1, settingsVersion: 1, signingKeyFingerprint: 'signing',
+                contentKeyFingerprint: 'content', updatedAt: 1, recipientEnvelopeReadiness: { status: 'available' },
+            },
+            readMachines: init => createMachineReadBatchResponseFixture(JSON.parse(String(init?.body)), id =>
+                id === 'own-machine' ? row(id, HOME.accountId) : row(id, 'other-account')),
+        }).releaseEncryptionRead();
+        await runEnrollment({ credentials, scheduleReconciliation: vi.fn(), accountSettings: {
+            machineOfflineAlertsV1: { machineIds: ['own-machine', 'shared-machine'] },
+        } });
+        const [serialized] = native.prepareContext.mock.calls[0] ?? [];
+        expect(serialized && JSON.parse(serialized)).toMatchObject({ v: 2, homes: [{ v: 2,
+            machineOfflineNames: { 'own-machine': 'Private laptop' },
+            credential: { token: credentials.token, encryptionMode: 'e2ee' },
+        }] });
+        const prepared = JSON.parse(serialized!).homes[0];
+        expect(prepared.machineOfflineNames).not.toHaveProperty('shared-machine');
+        expect(prepared.credential).toEqual({ token: credentials.token, encryptionMode: 'e2ee' });
+        expect(serialized).not.toContain('/private/path');
+        expect(serialized).not.toContain(dataEncryptionKey);
     });
 
     it('does not reschedule after a failed publish and keeps the current prepared context', async () => {

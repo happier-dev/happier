@@ -1,4 +1,6 @@
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
+import { createEncryptionFromAuthCredentials } from '@/auth/encryption/createEncryptionFromAuthCredentials';
+import { readAccountRemoteAlertSettings } from '@happier-dev/protocol/account/settings/accountRemoteAlertPolicy';
 import {
     areDeviceRemoteAlertPoliciesEqual,
     deriveDeviceRemoteAlertPolicyV1,
@@ -10,12 +12,15 @@ import { readLocalAttentionSettingsMutationToken } from '@/sync/domains/state/se
 import { readAccountSettingsPersistenceMutationToken } from '@/sync/domains/state/accountSettingsPersistence';
 import { createServerRequestForExplicitServerScope } from '@/sync/runtime/orchestration/serverScopedRpc/createServerRequestWithServerScope';
 import { fetchAccountEncryptionCurrentness } from '@/sync/api/account/apiAccountEncryptionMode';
+import { fetchAndApplyMachines } from '@/sync/engine/machines/syncMachines';
+import { readMachineName } from '@/utils/sessions/machineDisplayNames';
 
 import { prepareActivityNotificationStorage, readActivityNotificationCapabilities } from '../../../../modules/happier-activity-notifications';
 import { Platform } from 'react-native';
 import {
     buildHomeRemoteAlertPreparedCredential,
     persistHomeRemoteAlertPreparedContext,
+    type PreparedMachineOfflineNames,
 } from './homeRemoteAlertPreparedContext';
 
 /**
@@ -165,8 +170,13 @@ export async function reconcileHomeRemoteAlertEnrollment(params: Readonly<{
         return;
     }
     const accountEncryption = await fetchAccountEncryptionCurrentness(params.credentials, { request }).catch(() => null);
+    const remoteSettings = provisionalPolicy?.enabled === true ? readAccountRemoteAlertSettings(params.accountSettings) : null;
+    const previewCeiling = provisionalPolicy?.previewCeiling ?? readDeviceRemotePreviewCeiling(params.localSettings);
     const preparedCredential = accountEncryption
-        ? buildHomeRemoteAlertPreparedCredential(params.credentials, accountEncryption, ordinaryPush)
+        ? buildHomeRemoteAlertPreparedCredential(params.credentials, accountEncryption, {
+            accountNotice: ordinaryPush,
+            sessionPreview: previewCeiling !== 'status_only' && remoteSettings?.sessionRemoteAlertsEnabled === true,
+        })
         : null;
     const encryptionReady = accountEncryption?.mode === 'plain'
         || accountEncryption?.recipientEnvelopeReadiness?.status === 'available';
@@ -179,6 +189,40 @@ export async function reconcileHomeRemoteAlertEnrollment(params: Readonly<{
         await publishPolicy(null).catch(() => undefined);
         return;
     }
+    const machineIds = previewCeiling === 'status_only' ? [] : remoteSettings?.machineOfflineAlertsV1.machineIds ?? [];
+    let machineOfflineNames: PreparedMachineOfflineNames | undefined;
+    if (machineIds.length > 0) {
+        const names = new Map<string, string>();
+        try {
+            await fetchAndApplyMachines({
+                credentials: params.credentials,
+                machineIds,
+                exactSelection: true,
+                daemonStateScope: 'active',
+                expectedAccountMode: accountEncryption.mode,
+                encryption: accountEncryption.mode === 'plain' ? null : await createEncryptionFromAuthCredentials(params.credentials),
+                machineDataKeys: new Map(),
+                sourceServerId: serverId,
+                request,
+                applyMachines(machines) {
+                    for (const machine of machines) {
+                        const name = machine.access?.custodian.accountId === accountId && machine.access.role === 'manage'
+                            && machine.access.accessState === 'ready' && machine.revokedAt == null && machine.replacedByMachineId == null
+                            ? readMachineName(machine) : null;
+                        if (name) names.set(machine.id, name);
+                        else names.delete(machine.id);
+                    }
+                },
+            });
+            if (names.size > 0) machineOfflineNames = Object.fromEntries(names);
+        } catch {
+            // A missing display name leaves the Home's generic alert in place.
+        }
+        if (!await params.isStillCurrent()) {
+            persistHomeRemoteAlertPreparedContext({ kind: 'remove', serverId, accountId, registrationId: row.id });
+            return;
+        }
+    }
     // The prepared context carries this cycle's preview ceiling into the native
     // consumer, so a device policy that moved while the Home answered must never
     // be written there — not even for the moment until the comparison below.
@@ -186,17 +230,17 @@ export async function reconcileHomeRemoteAlertEnrollment(params: Readonly<{
         discardStaleCycle();
         return;
     }
-    const previewCeiling = provisionalPolicy?.previewCeiling ?? readDeviceRemotePreviewCeiling(params.localSettings);
     if (!persistHomeRemoteAlertPreparedContext({
         kind: 'upsert',
         context: {
-            v: 1,
+            v: 2,
             serverId,
             apiEndpoint: params.apiEndpoint,
             ...(ordinaryPush ? { homeServerIdentityId: params.homeServerIdentityId } : {}),
             remoteAlertsAllowed: provisionalPolicy?.enabled === true,
             accountId,
             credential: preparedCredential,
+            ...(machineOfflineNames ? { machineOfflineNames } : {}),
             settingsVersion,
             accountEncryptionVersion: accountEncryption.version,
             registrationId: row.id,

@@ -12,7 +12,7 @@ data class ActivityPreparedHomeContext(
   val accountId: String,
   val token: String,
   val encryptionMode: String,
-  val machineKey: String?,
+  val sessionLegacyEnvelopeKey: String?,
   val settingsVersion: Long,
   val accountEncryptionVersion: Long,
   val registrationId: String,
@@ -22,6 +22,7 @@ data class ActivityPreparedHomeContext(
   val accountNoticeSelfWrappingKey: String? = null,
   val homeServerIdentityId: String? = null,
   val remoteAlertsAllowed: Boolean? = null,
+  val machineOfflineNames: Map<String, String>? = null,
 )
 
 object ActivityPreparedContext {
@@ -29,7 +30,7 @@ object ActivityPreparedContext {
 
   @JvmStatic fun parse(serialized: String): List<ActivityPreparedHomeContext>? {
     val root = try { JSONObject(serialized) } catch (_: Throwable) { return null }
-    if (!root.hasExactly("v", "homes") || root.exactLong("v") != 1L) return null
+    if (!root.hasExactly("v", "homes") || root.exactLong("v") != 2L) return null
     val rows = root.optJSONArray("homes") ?: return null
     if (rows.length() == 0) return null
     val seen = mutableSetOf<String>()
@@ -38,8 +39,8 @@ object ActivityPreparedContext {
       val row = rows.opt(index) as? JSONObject ?: return null
       val required = setOf("v", "serverId", "apiEndpoint", "accountId", "credential", "settingsVersion",
         "accountEncryptionVersion", "registrationId", "pushToken", "previewCeiling")
-      if (row.keys().asSequence().toSet() - setOf("homeServerIdentityId", "remoteAlertsAllowed") != required ||
-        row.exactLong("v") != 1L) return null
+      if (row.keys().asSequence().toSet() - setOf("homeServerIdentityId", "remoteAlertsAllowed", "machineOfflineNames") != required ||
+        row.exactLong("v") != 2L) return null
       val homeServerIdentityId = if (row.has("homeServerIdentityId")) row.requiredString("homeServerIdentityId") ?: return null else null
       val remoteAlertsAllowed = if (row.has("remoteAlertsAllowed")) row.opt("remoteAlertsAllowed") as? Boolean ?: return null else null
       val serverId = row.requiredString("serverId") ?: return null
@@ -51,16 +52,16 @@ object ActivityPreparedContext {
       val mode = credential.requiredString("encryptionMode") ?: return null
       var sessionSelfWrappingKey: String? = null
       var accountNoticeSelfWrappingKey: String? = null
-      val machineKey = when (mode) {
+      val sessionLegacyEnvelopeKey = when (mode) {
         "plain" -> {
           if (!credential.hasExactly("token", "encryptionMode")) return null
           null
         }
         "legacy_e2ee", "e2ee" -> {
           val keys = mutableListOf("token", "encryptionMode")
-          val recipient = if (credential.has("machineKey")) {
-            keys.add("machineKey")
-            credential.requiredString("machineKey") ?: return null
+          val recipient = if (credential.has("sessionLegacyEnvelopeKey")) {
+            keys.add("sessionLegacyEnvelopeKey")
+            credential.requiredString("sessionLegacyEnvelopeKey") ?: return null
           } else null
           if (credential.has("sessionSelfWrappingKey")) {
             keys.add("sessionSelfWrappingKey")
@@ -70,7 +71,8 @@ object ActivityPreparedContext {
             keys.add("accountNoticeSelfWrappingKey")
             accountNoticeSelfWrappingKey = credential.wrappingKey("accountNoticeSelfWrappingKey") ?: return null
           }
-          if (!credential.hasExactly(*keys.toTypedArray()) || (recipient == null && sessionSelfWrappingKey == null)) return null
+          if (!credential.hasExactly(*keys.toTypedArray())) return null
+          if ((recipient != null || sessionSelfWrappingKey != null) && remoteAlertsAllowed != true) return null
           recipient
         }
         else -> return null
@@ -83,10 +85,18 @@ object ActivityPreparedContext {
       val pushToken = row.requiredString("pushToken") ?: return null
       val ceiling = row.requiredString("previewCeiling") ?: return null
       if (ceiling !in setOf("status_only", "title_only", "include_preview")) return null
+      val machineOfflineNames = if (row.has("machineOfflineNames")) {
+        if (remoteAlertsAllowed != true) return null
+        val names = row.optJSONObject("machineOfflineNames") ?: return null
+        names.keys().asSequence().associateWith { machineId ->
+          if (machineId.isEmpty() || machineId.trim() != machineId) return null
+          names.requiredString(machineId) ?: return null
+        }
+      } else null
       if (!seen.add("$serverId\u0000$accountId")) return null
-      homes.add(ActivityPreparedHomeContext(serverId, endpoint, accountId, token, mode, machineKey,
+      homes.add(ActivityPreparedHomeContext(serverId, endpoint, accountId, token, mode, sessionLegacyEnvelopeKey,
         settingsVersion, accountEncryptionVersion, registrationId, pushToken, ceiling, sessionSelfWrappingKey,
-        accountNoticeSelfWrappingKey, homeServerIdentityId, remoteAlertsAllowed))
+        accountNoticeSelfWrappingKey, homeServerIdentityId, remoteAlertsAllowed, machineOfflineNames))
     }
     return homes
   }
@@ -114,7 +124,7 @@ object ActivityPreparedContext {
       .filterNot { it.serverId == prepared.serverId && it.accountId == prepared.accountId }
       .plus(prepared)
       .sortedWith(compareBy({ it.serverId }, { it.accountId }))
-    val encoded = JSONObject().put("v", 1).put("homes", org.json.JSONArray(homes.map(::jsonObject))).toString()
+    val encoded = JSONObject().put("v", 2).put("homes", org.json.JSONArray(homes.map(::jsonObject))).toString()
     if (existingText == encoded) return true
     val staging = File(context.filesDir, "$FILE_NAME.staging")
     return try {
@@ -137,7 +147,7 @@ object ActivityPreparedContext {
     }
     if (homes.size == loaded.size) return true
     if (homes.isEmpty()) return !destination.exists() || destination.delete()
-    val encoded = JSONObject().put("v", 1).put("homes", org.json.JSONArray(homes.map(::jsonObject))).toString()
+    val encoded = JSONObject().put("v", 2).put("homes", org.json.JSONArray(homes.map(::jsonObject))).toString()
     val staging = File(context.filesDir, "$FILE_NAME.staging")
     return try {
       staging.writeText(encoded, Charsets.UTF_8)
@@ -152,12 +162,12 @@ object ActivityPreparedContext {
   @JvmStatic fun remove(context: Context) { File(context.filesDir, FILE_NAME).delete() }
 
   private fun jsonObject(home: ActivityPreparedHomeContext): JSONObject = JSONObject()
-    .put("v", 1)
+    .put("v", 2)
     .put("serverId", home.serverId)
     .put("apiEndpoint", home.apiEndpoint)
     .put("accountId", home.accountId)
     .put("credential", JSONObject().put("token", home.token).put("encryptionMode", home.encryptionMode).apply {
-      if (home.machineKey != null) put("machineKey", home.machineKey)
+      if (home.sessionLegacyEnvelopeKey != null) put("sessionLegacyEnvelopeKey", home.sessionLegacyEnvelopeKey)
       if (home.sessionSelfWrappingKey != null) put("sessionSelfWrappingKey", home.sessionSelfWrappingKey)
       if (home.accountNoticeSelfWrappingKey != null) put("accountNoticeSelfWrappingKey", home.accountNoticeSelfWrappingKey)
     })
@@ -168,6 +178,11 @@ object ActivityPreparedContext {
     .put("previewCeiling", home.previewCeiling)
     .put("homeServerIdentityId", home.homeServerIdentityId)
     .put("remoteAlertsAllowed", home.remoteAlertsAllowed)
+    .put("machineOfflineNames", home.machineOfflineNames?.let { names ->
+      JSONObject().apply {
+        names.forEach { (id, name) -> put(id, name) }
+      }
+    })
 
   private fun JSONObject.wrappingKey(key: String): String? {
     val text = requiredString(key) ?: return null

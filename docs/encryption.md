@@ -4531,6 +4531,17 @@ sender at `apps/cli/src/api/pushContentProtection.ts`.
   native reader checks Account currentness and fetches the key envelope through the
   authenticated Home's existing Session access projection. Both readers enforce the
   device preview ceiling and restore answer data only with a full preview.
+- **Prepared preview custody (0.3 source).** The native prepared context uses
+  version 2. Enrollment rebuilds earlier contexts. Ordinary notice enrollment
+  supplies the Account-notice purpose key without Session keys. A device opted
+  into Session previews can receive the Session SELF wrapping key. Only a
+  predecessor Account's Session preview can also receive the legacy Session
+  envelope opener. A rotated Account's context never contains that opener.
+  For a selected own Machine's offline alert, the app opens its metadata and
+  prepares its display name in device-protected storage. The native reader
+  checks the exact Home, Account and current Machine access before presenting
+  the saved name. A rename takes effect at the next enrollment. This purpose
+  uses no Machine key or content root.
 - **Prepared context backups (0.3 source).** iOS marks the App Group context
   for backup exclusion after each write, including rewrites that remove one
   Home. It uses Class B file protection. If the device is locked and the

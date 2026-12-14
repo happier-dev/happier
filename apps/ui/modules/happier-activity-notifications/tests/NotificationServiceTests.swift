@@ -144,7 +144,7 @@ private func serializedBody(_ payload: [AnyHashable: Any]) -> String {
     // open the exact member envelope with the prepared machine key.
     let plainPrepared = ActivityPreparedHomeContext(
       serverId: "home-1", apiEndpoint: URL(string: "https://home.example")!, accountId: "account-1",
-      token: "token", encryptionMode: "plain", machineKey: nil, settingsVersion: 1,
+      token: "token", encryptionMode: "plain", sessionLegacyEnvelopeKey: nil, settingsVersion: 1,
       accountEncryptionVersion: 1, registrationId: "registration", pushToken: "push",
       previewCeiling: "include_preview", sessionSelfWrappingKey: nil)
     precondition(ActivityNotificationEnricher.resolveContentKey(
@@ -155,12 +155,12 @@ private func serializedBody(_ payload: [AnyHashable: Any]) -> String {
       isOwner: false, openSessionDataKey: { _, _, _ in nil }) == nil)
     let encryptedPrepared = ActivityPreparedHomeContext(
       serverId: "home-1", apiEndpoint: URL(string: "https://home.example")!, accountId: "account-1",
-      token: "token", encryptionMode: "e2ee", machineKey: "machine-key", settingsVersion: 1,
+      token: "token", encryptionMode: "e2ee", sessionLegacyEnvelopeKey: "machine-key", settingsVersion: 1,
       accountEncryptionVersion: 1, registrationId: "registration", pushToken: "push",
       previewCeiling: "include_preview", sessionSelfWrappingKey: nil)
     let preparedSelfKey = "fasQCClpeVhSw8rXibFqpZCcmzclNCXlBqdJcsC3eeY="
     let preparedSelf = """
-    {"v":1,"homes":[{"v":1,"serverId":"home-1","apiEndpoint":"https://home.example","accountId":"account-1","credential":{"token":"token","encryptionMode":"e2ee","machineKey":"machine-key","sessionSelfWrappingKey":"\(preparedSelfKey)"},"settingsVersion":1,"accountEncryptionVersion":1,"registrationId":"registration","pushToken":"push","previewCeiling":"include_preview"}]}
+    {"v":2,"homes":[{"v":2,"serverId":"home-1","apiEndpoint":"https://home.example","accountId":"account-1","credential":{"token":"token","encryptionMode":"e2ee","sessionLegacyEnvelopeKey":"machine-key","sessionSelfWrappingKey":"\(preparedSelfKey)"},"settingsVersion":1,"accountEncryptionVersion":1,"registrationId":"registration","pushToken":"push","previewCeiling":"include_preview","remoteAlertsAllowed":true}]}
     """
     precondition(ActivityPreparedContext.parse(Data(preparedSelf.utf8))?.first?.sessionSelfWrappingKey == preparedSelfKey)
     precondition(ActivityPreparedContext.parse(Data(preparedSelf.replacingOccurrences(of: preparedSelfKey, with: "PA==").utf8)) == nil)
@@ -183,11 +183,11 @@ private func serializedBody(_ payload: [AnyHashable: Any]) -> String {
     precondition(filtered && ActivityPreparedContext.load(root: preparedRoot)?.map(\.serverId) == ["home-2"])
     try expectBackupExclusion()
 
-    let currentOnly = preparedSelf.replacingOccurrences(of: #""machineKey":"machine-key","#, with: "")
+    let currentOnly = preparedSelf.replacingOccurrences(of: #""sessionLegacyEnvelopeKey":"machine-key","#, with: "")
     guard let rotatedPrepared = ActivityPreparedContext.parse(Data(currentOnly.utf8))?.first else {
       preconditionFailure("current-only native Session custody was rejected")
     }
-    precondition(rotatedPrepared.machineKey == nil && rotatedPrepared.sessionSelfWrappingKey == preparedSelfKey)
+    precondition(rotatedPrepared.sessionLegacyEnvelopeKey == nil && rotatedPrepared.sessionSelfWrappingKey == preparedSelfKey)
     precondition(ActivityNotificationEnricher.resolveContentKey(
       session: ["dataEncryptionKey": "rotated-self-envelope"], sessionMode: "e2ee", prepared: rotatedPrepared,
       isOwner: true, openSessionDataKey: { envelope, recipient, selfKey in
@@ -219,7 +219,7 @@ private func serializedBody(_ payload: [AnyHashable: Any]) -> String {
       let plain = item.prepared.encryptionMode == "plain"
       ActivityNotificationEnricher.fetchEnrichment(alert: previewAlert, prepared: item.prepared,
         openSessionDataKey: { envelope, recipient, selfKey in
-          if envelope == "legacy" && recipient == encryptedPrepared.machineKey { return "session-key" }
+          if envelope == "legacy" && recipient == encryptedPrepared.sessionLegacyEnvelopeKey { return "session-key" }
           if envelope == "self" && recipient == nil && selfKey == preparedSelfKey {
             return "session-key"
           }
@@ -282,55 +282,44 @@ private func serializedBody(_ payload: [AnyHashable: Any]) -> String {
                    "an invalid Machine envelope gained native admission")
     }
 
-    func plainMachineEnvelope(_ value: Any) -> String {
-      try! JSONSerialization.data(withJSONObject: ["t": "plain", "v": value]).base64EncodedString()
-    }
     var machine: [String: Any] = [
       "id": "machine-1", "kind": "persistent", "storageMode": "plain",
-      "revokedAt": NSNull(), "replacedByMachineId": NSNull(),
-      "dataEncryptionKey": plainMachineEnvelope(NSNull()),
-      "metadata": plainMachineEnvelope(["displayName": " edge-1 ", "host": "host-1"]),
+      "revokedAt": NSNull(), "replacedByMachineId": NSNull(), "metadataVersion": 7,
       "access": ["custodian": ["accountId": "account-1", "displayName": "Alice"],
                  "role": "manage", "resourceMode": "plain", "accessState": "ready"],
     ]
+    var preparedPlainMachine = plainPrepared
+    preparedPlainMachine.machineOfflineNames = ["machine-1": "edge-1"]
     precondition(ActivityNotificationEnricher.openMachineName(
-      machine: machine, alert: machineAlert, prepared: plainPrepared,
-      openDataKey: { _, _ in preconditionFailure("plain Machine opened E2EE material") },
-      decryptPayload: { _, _ in preconditionFailure("plain Machine decrypted ciphertext") }) == "edge-1")
+      machine: machine, alert: machineAlert, prepared: preparedPlainMachine) == "edge-1")
     var runnerMachine = machine
     runnerMachine["kind"] = "ephemeral_session_runner"
     precondition(ActivityNotificationEnricher.openMachineName(
-      machine: runnerMachine, alert: machineAlert, prepared: plainPrepared,
-      openDataKey: { _, _ in nil }, decryptPayload: { _, _ in nil }) == "edge-1",
-      "an own Runner lost the same authenticated metadata reader")
+      machine: runnerMachine, alert: machineAlert, prepared: preparedPlainMachine) == "edge-1")
     var foreignMachine = machine
     foreignMachine["access"] = ["custodian": ["accountId": "account-2", "displayName": "Bob"],
                                 "role": "manage", "resourceMode": "plain", "accessState": "ready"]
     precondition(ActivityNotificationEnricher.openMachineName(
-      machine: foreignMachine, alert: machineAlert, prepared: plainPrepared,
-      openDataKey: { _, _ in nil }, decryptPayload: { _, _ in nil }) == nil,
+      machine: foreignMachine, alert: machineAlert, prepared: preparedPlainMachine) == nil,
       "a different custodian's Machine disclosed its name")
     precondition(ActivityNotificationEnricher.openMachineName(
-      machine: machine, alert: machineAlert, prepared: encryptedPrepared,
-      openDataKey: { _, _ in nil }, decryptPayload: { _, _ in nil }) == nil,
+      machine: machine, alert: machineAlert, prepared: encryptedPrepared) == nil,
       "the Account mode/content mismatch was reinterpreted")
     machine["storageMode"] = "e2ee"
-    machine["dataEncryptionKey"] = "machine-envelope"
-    machine["metadata"] = "machine-ciphertext"
     machine["access"] = ["custodian": ["accountId": "account-1", "displayName": "Alice"],
                          "role": "manage", "resourceMode": "e2ee", "accessState": "ready"]
+    var preparedRotatedMachine = rotatedPrepared
+    preparedRotatedMachine.machineOfflineNames = ["machine-1": "private-name"]
     precondition(ActivityNotificationEnricher.openMachineName(
-      machine: machine, alert: machineAlert, prepared: encryptedPrepared,
-      openDataKey: { envelope, recipientKey in
-        precondition(envelope == "machine-envelope" && recipientKey == "machine-key")
-        return "machine-data-key"
-      }, decryptPayload: { ciphertext, key in
-        precondition(ciphertext == "machine-ciphertext" && key == "machine-data-key")
-        return #"{"displayName":"","host":"encrypted-host"}"#
-      }) == "encrypted-host")
+      machine: machine, alert: machineAlert, prepared: preparedRotatedMachine) == "private-name")
+    machine["metadataVersion"] = 8
     precondition(ActivityNotificationEnricher.openMachineName(
-      machine: machine, alert: machineAlert, prepared: encryptedPrepared,
-      openDataKey: { _, _ in nil }, decryptPayload: { _, _ in preconditionFailure("failed envelope decrypted") }) == nil)
+      machine: machine, alert: machineAlert, prepared: preparedRotatedMachine) == "private-name",
+      "republished metadata hid the name of a still-authorized Machine")
+    machine["revokedAt"] = 1
+    precondition(ActivityNotificationEnricher.openMachineName(
+      machine: machine, alert: machineAlert, prepared: preparedRotatedMachine) == nil,
+      "a revoked Machine disclosed its saved name")
 
     let assignedAlert = ActivityRemoteAlert(localUserInfo: [
       "type": "activity_alert", "v": 1, "serverId": "home-1", "sessionId": "session-1",

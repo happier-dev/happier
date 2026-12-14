@@ -7,7 +7,7 @@ struct ActivityPreparedHomeContext: Equatable {
   let accountId: String
   let token: String
   let encryptionMode: String
-  let machineKey: String?
+  let sessionLegacyEnvelopeKey: String?
   let settingsVersion: Int
   let accountEncryptionVersion: Int
   let registrationId: String
@@ -17,6 +17,7 @@ struct ActivityPreparedHomeContext: Equatable {
   var accountNoticeSelfWrappingKey: String? = nil
   var homeServerIdentityId: String? = nil
   var remoteAlertsAllowed: Bool? = nil
+  var machineOfflineNames: [String: String]? = nil
 }
 
 enum ActivityPreparedContext {
@@ -24,15 +25,15 @@ enum ActivityPreparedContext {
 
   static func parse(_ data: Data) -> [ActivityPreparedHomeContext]? {
     guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-          exactKeys(root, ["v", "homes"]), exactInteger(root["v"]) == 1,
+          exactKeys(root, ["v", "homes"]), exactInteger(root["v"]) == 2,
           let rows = root["homes"] as? [[String: Any]], !rows.isEmpty else { return nil }
     var seen = Set<String>()
     var homes: [ActivityPreparedHomeContext] = []
     for row in rows {
-      let optional = Set(["homeServerIdentityId", "remoteAlertsAllowed"])
+      let optional = Set(["homeServerIdentityId", "remoteAlertsAllowed", "machineOfflineNames"])
       guard Set(row.keys).subtracting(optional) == ["v", "serverId", "apiEndpoint", "accountId", "credential",
               "settingsVersion", "accountEncryptionVersion", "registrationId", "pushToken", "previewCeiling"],
-            exactInteger(row["v"]) == 1,
+            exactInteger(row["v"]) == 2,
             let serverId = requiredString(row["serverId"]),
             let endpointText = requiredString(row["apiEndpoint"]),
             let endpoint = URL(string: endpointText), ["http", "https"].contains(endpoint.scheme?.lowercased() ?? ""),
@@ -50,20 +51,20 @@ enum ActivityPreparedContext {
       let remoteAlertsAllowed = row["remoteAlertsAllowed"] as? NSNumber
       guard row["homeServerIdentityId"] == nil || homeServerIdentityId != nil,
             row["remoteAlertsAllowed"] == nil || remoteAlertsAllowed.map({ CFGetTypeID($0) == CFBooleanGetTypeID() }) == true else { return nil }
-      let machineKey: String?
+      let sessionLegacyEnvelopeKey: String?
       var sessionSelfWrappingKey: String?
       var accountNoticeSelfWrappingKey: String?
       if encryptionMode == "plain" {
         guard exactKeys(credential, ["token", "encryptionMode"]) else { return nil }
-        machineKey = nil
+        sessionLegacyEnvelopeKey = nil
       } else if encryptionMode == "legacy_e2ee" || encryptionMode == "e2ee" {
         var keys: Set<String> = ["token", "encryptionMode"]
-        if credential["machineKey"] != nil {
-          keys.insert("machineKey")
-          guard let text = requiredString(credential["machineKey"]) else { return nil }
-          machineKey = text
+        if credential["sessionLegacyEnvelopeKey"] != nil {
+          keys.insert("sessionLegacyEnvelopeKey")
+          guard let text = requiredString(credential["sessionLegacyEnvelopeKey"]) else { return nil }
+          sessionLegacyEnvelopeKey = text
         } else {
-          machineKey = nil
+          sessionLegacyEnvelopeKey = nil
         }
         if credential["sessionSelfWrappingKey"] != nil {
           keys.insert("sessionSelfWrappingKey")
@@ -77,16 +78,26 @@ enum ActivityPreparedContext {
                 let bytes = Data(base64Encoded: text), bytes.count == 32, bytes.base64EncodedString() == text else { return nil }
           accountNoticeSelfWrappingKey = text
         }
-        guard exactKeys(credential, keys), machineKey != nil || sessionSelfWrappingKey != nil else { return nil }
+        guard exactKeys(credential, keys) else { return nil }
+        if sessionLegacyEnvelopeKey != nil || sessionSelfWrappingKey != nil {
+          guard remoteAlertsAllowed?.boolValue == true else { return nil }
+        }
       } else { return nil }
+      var machineOfflineNames: [String: String]?
+      if let rawNames = row["machineOfflineNames"] {
+        guard remoteAlertsAllowed?.boolValue == true, let names = rawNames as? [String: String],
+              names.allSatisfy({ requiredString($0.key) != nil && requiredString($0.value) != nil }) else { return nil }
+        machineOfflineNames = names
+      }
       let identity = serverId + "\u{0}" + accountId
       guard seen.insert(identity).inserted else { return nil }
       homes.append(ActivityPreparedHomeContext(serverId: serverId, apiEndpoint: endpoint, accountId: accountId,
-        token: token, encryptionMode: encryptionMode, machineKey: machineKey, settingsVersion: settingsVersion,
+        token: token, encryptionMode: encryptionMode, sessionLegacyEnvelopeKey: sessionLegacyEnvelopeKey, settingsVersion: settingsVersion,
         accountEncryptionVersion: accountEncryptionVersion,
         registrationId: registrationId, pushToken: pushToken, previewCeiling: previewCeiling,
         sessionSelfWrappingKey: sessionSelfWrappingKey, accountNoticeSelfWrappingKey: accountNoticeSelfWrappingKey,
-        homeServerIdentityId: homeServerIdentityId, remoteAlertsAllowed: remoteAlertsAllowed?.boolValue))
+        homeServerIdentityId: homeServerIdentityId, remoteAlertsAllowed: remoteAlertsAllowed?.boolValue,
+        machineOfflineNames: machineOfflineNames))
     }
     return homes
   }
@@ -151,7 +162,7 @@ enum ActivityPreparedContext {
   }
 
   private static func encodeHomes(_ homes: [ActivityPreparedHomeContext]) throws -> Data {
-    try JSONSerialization.data(withJSONObject: ["v": 1, "homes": homes.map(jsonObject)], options: [.sortedKeys])
+    try JSONSerialization.data(withJSONObject: ["v": 2, "homes": homes.map(jsonObject)], options: [.sortedKeys])
   }
 
   private static func saveEncoded(_ encoded: Data, to destination: URL) throws {
@@ -170,7 +181,7 @@ enum ActivityPreparedContext {
 
   private static func jsonObject(_ home: ActivityPreparedHomeContext) -> [String: Any] {
     var row: [String: Any] = [
-      "v": 1,
+      "v": 2,
       "serverId": home.serverId,
       "apiEndpoint": home.apiEndpoint.absoluteString,
       "accountId": home.accountId,
@@ -183,12 +194,13 @@ enum ActivityPreparedContext {
     ]
     row["homeServerIdentityId"] = home.homeServerIdentityId
     row["remoteAlertsAllowed"] = home.remoteAlertsAllowed
+    row["machineOfflineNames"] = home.machineOfflineNames
     return row
   }
 
   private static func credentialObject(_ home: ActivityPreparedHomeContext) -> [String: Any] {
     var credential: [String: Any] = ["token": home.token, "encryptionMode": home.encryptionMode]
-    if let machineKey = home.machineKey { credential["machineKey"] = machineKey }
+    if let sessionLegacyEnvelopeKey = home.sessionLegacyEnvelopeKey { credential["sessionLegacyEnvelopeKey"] = sessionLegacyEnvelopeKey }
     if let sessionSelfWrappingKey = home.sessionSelfWrappingKey { credential["sessionSelfWrappingKey"] = sessionSelfWrappingKey }
     credential["accountNoticeSelfWrappingKey"] = home.accountNoticeSelfWrappingKey
     return credential

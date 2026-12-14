@@ -1,4 +1,4 @@
-import { resolveAccountContentSecretKey, type AccountScopedCryptoMaterial } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { resolveAccountContentSecretKey, type AccountScopedContentCryptoMaterial } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { readCanonicalPaddedBase64DecodedLength } from '@happier-dev/protocol/crypto/base64';
 import { ACCOUNT_NOTICE_DATA_KEY_PURPOSE, deriveDataKeySelfWrappingKeyV1 } from '@happier-dev/protocol/crypto/keyDerivation';
 import type { AccountEncryptionIdentity } from '@happier-dev/sync-client';
@@ -15,8 +15,16 @@ import {
     removeActivityNotificationContext,
 } from '../../../../modules/happier-activity-notifications';
 
-export type HomeRemoteAlertPreparedContextV1 = Readonly<{
-    v: 1;
+export type PreparedMachineOfflineNames = Readonly<Record<string, string>>;
+
+type PreparedSessionPreviewKeys = Readonly<{
+    sessionSelfWrappingKey?: string;
+    /** Predecessor Accounts only. Opens Session envelopes only. */
+    sessionLegacyEnvelopeKey?: string;
+}>;
+
+export type HomeRemoteAlertPreparedContextV2 = Readonly<{
+    v: 2;
     serverId: string;
     apiEndpoint: string;
     homeServerIdentityId?: string;
@@ -24,7 +32,8 @@ export type HomeRemoteAlertPreparedContextV1 = Readonly<{
     accountId: string;
     credential:
         | Readonly<{ token: string; encryptionMode: 'plain' }>
-        | Readonly<{ token: string; encryptionMode: 'legacy_e2ee' | 'e2ee'; machineKey?: string; sessionSelfWrappingKey?: string; accountNoticeSelfWrappingKey?: string }>;
+        | (Readonly<{ token: string; encryptionMode: 'legacy_e2ee' | 'e2ee'; accountNoticeSelfWrappingKey?: string }> & PreparedSessionPreviewKeys);
+    machineOfflineNames?: PreparedMachineOfflineNames;
     settingsVersion: number;
     accountEncryptionVersion: number;
     registrationId: string;
@@ -32,13 +41,13 @@ export type HomeRemoteAlertPreparedContextV1 = Readonly<{
     previewCeiling: 'status_only' | 'title_only' | 'include_preview';
 }>;
 
-export type HomeRemoteAlertPreparedContextEnvelopeV1 = Readonly<{
-    v: 1;
-    homes: readonly HomeRemoteAlertPreparedContextV1[];
+export type HomeRemoteAlertPreparedContextEnvelopeV2 = Readonly<{
+    v: 2;
+    homes: readonly HomeRemoteAlertPreparedContextV2[];
 }>;
 
 type Mutation =
-    | Readonly<{ kind: 'upsert'; context: HomeRemoteAlertPreparedContextV1 }>
+    | Readonly<{ kind: 'upsert'; context: HomeRemoteAlertPreparedContextV2 }>
     | Readonly<{ kind: 'remove'; serverId: string; accountId: string; registrationId?: string }>
     | Readonly<{ kind: 'remove_home'; serverId: string }>;
 
@@ -46,7 +55,7 @@ function text(value: unknown): string | null {
     return typeof value === 'string' && value.trim() === value && value.length > 0 ? value : null;
 }
 
-function parseCredential(value: unknown): HomeRemoteAlertPreparedContextV1['credential'] | null {
+function parseCredential(value: unknown): HomeRemoteAlertPreparedContextV2['credential'] | null {
     if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
     const row = value as Record<string, unknown>;
     const token = text(row.token);
@@ -57,24 +66,34 @@ function parseCredential(value: unknown): HomeRemoteAlertPreparedContextV1['cred
     }
     const { encryptionMode } = row;
     if (encryptionMode !== 'e2ee' && encryptionMode !== 'legacy_e2ee') return null;
-    const machineKey = text(row.machineKey);
+    const sessionLegacyEnvelopeKey = text(row.sessionLegacyEnvelopeKey);
     const sessionSelfWrappingKey = text(row.sessionSelfWrappingKey);
     const accountNoticeSelfWrappingKey = text(row.accountNoticeSelfWrappingKey);
-    if (!machineKey && !sessionSelfWrappingKey) return null;
     const credential = { token, encryptionMode,
-        ...(machineKey ? { machineKey } : {}),
+        ...(sessionLegacyEnvelopeKey ? { sessionLegacyEnvelopeKey } : {}),
         ...(sessionSelfWrappingKey ? { sessionSelfWrappingKey } : {}),
-        ...(accountNoticeSelfWrappingKey ? { accountNoticeSelfWrappingKey } : {}) } satisfies HomeRemoteAlertPreparedContextV1['credential'];
+        ...(accountNoticeSelfWrappingKey ? { accountNoticeSelfWrappingKey } : {}) } satisfies HomeRemoteAlertPreparedContextV2['credential'];
     if (keys !== Object.keys(credential).sort().join(',')) return null;
     if (sessionSelfWrappingKey && readCanonicalPaddedBase64DecodedLength(sessionSelfWrappingKey) !== 32) return null;
     if (accountNoticeSelfWrappingKey && readCanonicalPaddedBase64DecodedLength(accountNoticeSelfWrappingKey) !== 32) return null;
     return credential;
 }
 
-function parseContext(value: unknown): HomeRemoteAlertPreparedContextV1 | null {
+function parseMachineOfflineNames(value: unknown): PreparedMachineOfflineNames | null {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+    const names: Array<[string, string]> = [];
+    for (const [machineId, entry] of Object.entries(value)) {
+        const name = text(entry);
+        if (!text(machineId) || !name) return null;
+        names.push([machineId, name]);
+    }
+    return Object.fromEntries(names);
+}
+
+function parseContext(value: unknown): HomeRemoteAlertPreparedContextV2 | null {
     if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
     const row = value as Record<string, unknown>;
-    const { homeServerIdentityId: home, remoteAlertsAllowed, ...required } = row;
+    const { homeServerIdentityId: home, remoteAlertsAllowed, machineOfflineNames: rawNames, ...required } = row;
     if (Object.keys(required).sort().join(',') !== 'accountEncryptionVersion,accountId,apiEndpoint,credential,previewCeiling,pushToken,registrationId,serverId,settingsVersion,v') return null;
     const homeServerIdentityId = text(home);
     if ((Object.hasOwn(row, 'homeServerIdentityId') && !homeServerIdentityId)
@@ -85,6 +104,7 @@ function parseContext(value: unknown): HomeRemoteAlertPreparedContextV1 | null {
     const registrationId = text(row.registrationId);
     const pushToken = text(row.pushToken);
     const credential = parseCredential(row.credential);
+    const machineOfflineNames = parseMachineOfflineNames(rawNames);
     const settingsVersion = typeof row.settingsVersion === 'number' && Number.isSafeInteger(row.settingsVersion) && row.settingsVersion >= 0
         ? row.settingsVersion : null;
     const accountEncryptionVersion = typeof row.accountEncryptionVersion === 'number'
@@ -92,21 +112,25 @@ function parseContext(value: unknown): HomeRemoteAlertPreparedContextV1 | null {
         ? row.accountEncryptionVersion : null;
     const previewCeiling = row.previewCeiling === 'status_only' || row.previewCeiling === 'title_only' || row.previewCeiling === 'include_preview'
         ? row.previewCeiling : null;
-    if (row.v !== 1 || !serverId || !apiEndpoint || !accountId || !registrationId || !pushToken || !credential
+    if (row.v !== 2 || !serverId || !apiEndpoint || !accountId || !registrationId || !pushToken || !credential
         || settingsVersion === null || accountEncryptionVersion === null || !previewCeiling) return null;
+    if ((Object.hasOwn(row, 'machineOfflineNames') && (!machineOfflineNames || remoteAlertsAllowed !== true))
+        || (credential.encryptionMode !== 'plain' && (credential.sessionLegacyEnvelopeKey || credential.sessionSelfWrappingKey)
+            && remoteAlertsAllowed !== true)) return null;
     try {
         const url = new URL(apiEndpoint);
         if (url.protocol !== 'https:' && url.protocol !== 'http:') return null;
     } catch {
         return null;
     }
-    return { v: 1, serverId, apiEndpoint, accountId, credential, settingsVersion, accountEncryptionVersion,
+    return { v: 2, serverId, apiEndpoint, accountId, credential, settingsVersion, accountEncryptionVersion,
         registrationId, pushToken, previewCeiling,
+        ...(machineOfflineNames ? { machineOfflineNames } : {}),
         ...(homeServerIdentityId ? { homeServerIdentityId } : {}),
         ...(typeof remoteAlertsAllowed === 'boolean' ? { remoteAlertsAllowed } : {}) };
 }
 
-export function parseHomeRemoteAlertPreparedContextEnvelope(value: unknown): HomeRemoteAlertPreparedContextEnvelopeV1 | null {
+export function parseHomeRemoteAlertPreparedContextEnvelope(value: unknown): HomeRemoteAlertPreparedContextEnvelopeV2 | null {
     let decoded = value;
     if (typeof decoded === 'string') {
         try {
@@ -117,18 +141,18 @@ export function parseHomeRemoteAlertPreparedContextEnvelope(value: unknown): Hom
     }
     if (!decoded || typeof decoded !== 'object' || Array.isArray(decoded)) return null;
     const row = decoded as Record<string, unknown>;
-    if (Object.keys(row).sort().join(',') !== 'homes,v' || row.v !== 1 || !Array.isArray(row.homes)) return null;
+    if (Object.keys(row).sort().join(',') !== 'homes,v' || row.v !== 2 || !Array.isArray(row.homes)) return null;
     const homes = row.homes.map(parseContext);
     if (homes.some((home) => home === null)) return null;
-    const admitted = homes as HomeRemoteAlertPreparedContextV1[];
+    const admitted = homes as HomeRemoteAlertPreparedContextV2[];
     const identities = new Set(admitted.map((home) => `${home.serverId}\u0000${home.accountId}`));
-    return identities.size === admitted.length ? { v: 1, homes: admitted } : null;
+    return identities.size === admitted.length ? { v: 2, homes: admitted } : null;
 }
 
 export function applyHomeRemoteAlertPreparedContextMutation(
-    current: HomeRemoteAlertPreparedContextEnvelopeV1 | null,
+    current: HomeRemoteAlertPreparedContextEnvelopeV2 | null,
     mutation: Mutation,
-): HomeRemoteAlertPreparedContextEnvelopeV1 | null {
+): HomeRemoteAlertPreparedContextEnvelopeV2 | null {
     const homes = [...(current?.homes ?? [])].filter((row) => {
         if (mutation.kind === 'remove_home') return row.serverId !== mutation.serverId;
         const serverId = mutation.kind === 'upsert' ? mutation.context.serverId : mutation.serverId;
@@ -140,7 +164,7 @@ export function applyHomeRemoteAlertPreparedContextMutation(
     if (mutation.kind === 'upsert') homes.push(mutation.context);
     if (homes.length === 0) return null;
     homes.sort((a, b) => `${a.serverId}\u0000${a.accountId}`.localeCompare(`${b.serverId}\u0000${b.accountId}`));
-    return { v: 1, homes };
+    return { v: 2, homes };
 }
 
 /**
@@ -150,7 +174,7 @@ export function applyHomeRemoteAlertPreparedContextMutation(
  */
 export function persistHomeRemoteAlertPreparedContext(mutation: Mutation): boolean {
     if (mutation.kind === 'upsert') {
-        return prepareActivityNotificationContext(JSON.stringify({ v: 1, homes: [mutation.context] }));
+        return prepareActivityNotificationContext(JSON.stringify({ v: 2, homes: [mutation.context] }));
     }
     return removeActivityNotificationContext(
         mutation.serverId,
@@ -162,45 +186,43 @@ export function persistHomeRemoteAlertPreparedContext(mutation: Mutation): boole
 export function buildHomeRemoteAlertPreparedCredential(
     credentials: AuthCredentials,
     accountEncryption: Pick<AccountEncryptionIdentity, 'mode' | 'rotatedContentKeyFingerprint'>,
-    includeAccountNoticeKey = false,
-): HomeRemoteAlertPreparedContextV1['credential'] | null {
+    purpose: Readonly<{ accountNotice: boolean; sessionPreview: boolean }>,
+): HomeRemoteAlertPreparedContextV2['credential'] | null {
     if (accountEncryption.mode === 'plain') return { token: credentials.token, encryptionMode: 'plain' };
     const storedRoot = isDataKeyAuthCredentials(credentials) ? credentials.encryption.contentRoot : undefined;
     if (storedRoot !== undefined && readCanonicalPaddedBase64DecodedLength(storedRoot) !== 32) return null;
-    let material: AccountScopedCryptoMaterial;
+    const rotated = Boolean(accountEncryption.rotatedContentKeyFingerprint
+        || (isLegacyAuthCredentials(credentials) && credentials.recoveryLocator));
+    let material: AccountScopedContentCryptoMaterial;
     try {
-        material = resolveAccountScopedCryptoMaterialFromCredentials(credentials, true);
+        material = resolveAccountScopedCryptoMaterialFromCredentials(credentials, true, rotated);
     } catch {
         return null;
     }
 
     const encryptionMode = material.type === 'legacy' ? 'legacy_e2ee' : 'e2ee';
-    const rotated = Boolean(accountEncryption.rotatedContentKeyFingerprint
-        || (isLegacyAuthCredentials(credentials) && credentials.recoveryLocator));
     const contentRoot = material.contentRoot;
+    let legacyKey: Uint8Array | undefined;
+    let sessionKey: Uint8Array | undefined;
+    let accountNoticeKey: Uint8Array | undefined;
     try {
-        const legacyKey = rotated ? undefined : resolveAccountContentSecretKey(material);
-        const machineKey = legacyKey ? encodeBase64(legacyKey, 'base64') : undefined;
-        legacyKey?.fill(0);
-        if (!contentRoot) return machineKey ? { token: credentials.token, encryptionMode, machineKey } : null;
-        const wrappingKey = deriveDataKeySelfWrappingKeyV1(contentRoot, 'session');
-        let accountNoticeKey: Uint8Array | undefined;
-        try {
-            accountNoticeKey = includeAccountNoticeKey
-                ? deriveDataKeySelfWrappingKeyV1(contentRoot, ACCOUNT_NOTICE_DATA_KEY_PURPOSE)
-                : undefined;
-            return { token: credentials.token, encryptionMode,
-                ...(machineKey ? { machineKey } : {}),
-                sessionSelfWrappingKey: encodeBase64(wrappingKey, 'base64'),
-                ...(accountNoticeKey ? { accountNoticeSelfWrappingKey: encodeBase64(accountNoticeKey, 'base64') } : {}) };
-        } finally {
-            wrappingKey.fill(0);
-            accountNoticeKey?.fill(0);
-        }
+        legacyKey = purpose.sessionPreview && !rotated && material.type !== 'contentRoot'
+            ? resolveAccountContentSecretKey(material) : undefined;
+        sessionKey = purpose.sessionPreview && contentRoot ? deriveDataKeySelfWrappingKeyV1(contentRoot, 'session') : undefined;
+        accountNoticeKey = purpose.accountNotice && contentRoot
+            ? deriveDataKeySelfWrappingKeyV1(contentRoot, ACCOUNT_NOTICE_DATA_KEY_PURPOSE)
+            : undefined;
+        return { token: credentials.token, encryptionMode,
+            ...(legacyKey ? { sessionLegacyEnvelopeKey: encodeBase64(legacyKey, 'base64') } : {}),
+            ...(sessionKey ? { sessionSelfWrappingKey: encodeBase64(sessionKey, 'base64') } : {}),
+            ...(accountNoticeKey ? { accountNoticeSelfWrappingKey: encodeBase64(accountNoticeKey, 'base64') } : {}) };
     } finally {
+        legacyKey?.fill(0);
+        sessionKey?.fill(0);
+        accountNoticeKey?.fill(0);
         contentRoot?.fill(0);
         if (material.type === 'legacy') material.secret.fill(0);
-        else material.machineKey.fill(0);
+        else if (material.type === 'dataKey') material.machineKey.fill(0);
     }
 }
 

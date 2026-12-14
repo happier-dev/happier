@@ -36,29 +36,9 @@ object ActivityNotificationEnricher {
       || access.opt("role") != "manage") return null
     if (custodian.requiredString("accountId") != alert.accountId || access.opt("accessState") != "ready") return null
     val mode = machine.requiredString("storageMode") ?: return null
-    if (access.opt("resourceMode") != mode) return null
-    val stored = machine.requiredString("metadata") ?: return null
-    val metadata = if (prepared.encryptionMode == "plain") {
-      if (mode != "plain") return null
-      val marker = machine.requiredString("dataEncryptionKey")?.let(::openPlainMachineEnvelope) ?: return null
-      if (!marker.isNull("v")) return null
-      openPlainMachineEnvelope(stored)?.opt("v") as? JSONObject ?: return null
-    } else {
-      if (prepared.encryptionMode !in setOf("e2ee", "legacy_e2ee") || mode != "e2ee") return null
-      val envelope = machine.requiredString("dataEncryptionKey") ?: return null
-      val recipientKey = prepared.machineKey ?: return null
-      val key = HappierCryptoWorkerSessionCrypto.openSessionDataKey(envelope, recipientKey) ?: return null
-      val serialized = HappierCryptoWorkerSessionCrypto.decryptMachinePayload(stored, key) ?: return null
-      try { JSONObject(serialized) } catch (_: Throwable) { return null }
-    }
-    return (metadata.opt("displayName") as? String)?.trim()?.takeIf { it.isNotEmpty() }
-      ?: (metadata.opt("host") as? String)?.trim()?.takeIf { it.isNotEmpty() }
+    if (access.opt("resourceMode") != mode || mode != (if (prepared.encryptionMode == "plain") "plain" else "e2ee")) return null
+    return prepared.machineOfflineNames?.get(alert.machineId)
   }
-
-  private fun openPlainMachineEnvelope(encoded: String): JSONObject? = try {
-    val decoded = android.util.Base64.decode(encoded, android.util.Base64.DEFAULT).toString(Charsets.UTF_8)
-    JSONObject(decoded).takeIf { it.opt("t") == "plain" && it.has("v") }
-  } catch (_: Throwable) { null }
 
   @JvmStatic fun enrichment(context: Context, alert: ActivityRemoteAlert): Enrichment? {
     val prepared = ActivityPreparedContext.home(context, alert.serverId, alert.accountId) ?: return null
@@ -192,8 +172,8 @@ object ActivityNotificationEnricher {
     // The extension can open predecessor member keys and the owner's SELF key.
     // Shared OTHER envelopes have no opener in the extension.
     val selfWrappingKey = prepared.sessionSelfWrappingKey.takeIf { isOwner }
-    if (prepared.machineKey == null && selfWrappingKey == null) return null
-    return HappierCryptoWorkerSessionCrypto.openSessionDataKey(envelope, prepared.machineKey, selfWrappingKey)
+    if (prepared.sessionLegacyEnvelopeKey == null && selfWrappingKey == null) return null
+    return HappierCryptoWorkerSessionCrypto.openSessionDataKey(envelope, prepared.sessionLegacyEnvelopeKey, selfWrappingKey)
   }
 
   private fun openContent(content: JSONObject, contentKey: String): JSONObject? {

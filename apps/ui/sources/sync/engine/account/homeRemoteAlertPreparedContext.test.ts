@@ -14,12 +14,12 @@ import {
     applyHomeRemoteAlertPreparedContextMutation,
     buildHomeRemoteAlertPreparedCredential,
     parseHomeRemoteAlertPreparedContextEnvelope,
-    type HomeRemoteAlertPreparedContextV1,
+    type HomeRemoteAlertPreparedContextV2,
 } from './homeRemoteAlertPreparedContext';
 
-function context(overrides: Partial<HomeRemoteAlertPreparedContextV1> = {}): HomeRemoteAlertPreparedContextV1 {
+function context(overrides: Partial<HomeRemoteAlertPreparedContextV2> = {}): HomeRemoteAlertPreparedContextV2 {
     return {
-        v: 1,
+        v: 2,
         serverId: 'home-a',
         apiEndpoint: 'https://a.example.test',
         accountId: 'account-a',
@@ -29,6 +29,7 @@ function context(overrides: Partial<HomeRemoteAlertPreparedContextV1> = {}): Hom
         registrationId: 'registration-a',
         pushToken: 'ExponentPushToken[a]',
         previewCeiling: 'include_preview',
+        remoteAlertsAllowed: true,
         ...overrides,
     };
 }
@@ -42,7 +43,7 @@ describe('native remote-alert exact-Home prepared context', () => {
                 serverId: 'home-b',
                 apiEndpoint: 'https://b.example.test',
                 accountId: 'account-b',
-                credential: { token: 'token-b', encryptionMode: 'e2ee', machineKey: 'machine-key-b' },
+                credential: { token: 'token-b', encryptionMode: 'e2ee', sessionLegacyEnvelopeKey: 'machine-key-b' },
                 settingsVersion: 9,
                 registrationId: 'registration-b',
                 pushToken: 'ExponentPushToken[b]',
@@ -61,7 +62,7 @@ describe('native remote-alert exact-Home prepared context', () => {
         });
         expect(replaced?.homes.find((row) => row.serverId === 'home-b')).toMatchObject({
             accountId: 'account-b',
-            credential: { token: 'token-b', encryptionMode: 'e2ee', machineKey: 'machine-key-b' },
+            credential: { token: 'token-b', encryptionMode: 'e2ee', sessionLegacyEnvelopeKey: 'machine-key-b' },
         });
     });
 
@@ -75,10 +76,15 @@ describe('native remote-alert exact-Home prepared context', () => {
         })).toBeNull();
 
         expect(parseHomeRemoteAlertPreparedContextEnvelope(JSON.stringify({
-            v: 1,
-            homes: [context({ credential: { token: 'token', encryptionMode: 'plain', machineKey: 'leak' } as never })],
+            v: 2,
+            homes: [context({ credential: { token: 'token', encryptionMode: 'plain', sessionLegacyEnvelopeKey: 'leak' } as never })],
         }))).toBeNull();
         expect(parseHomeRemoteAlertPreparedContextEnvelope('{not-json')).toBeNull();
+        expect(parseHomeRemoteAlertPreparedContextEnvelope({ v: 1, homes: [{ ...context(), v: 1 }] })).toBeNull();
+        expect(parseHomeRemoteAlertPreparedContextEnvelope({ v: 2, homes: [context({
+            remoteAlertsAllowed: false,
+            credential: { token: 'token', encryptionMode: 'e2ee', sessionLegacyEnvelopeKey: 'legacy-key' },
+        })] })).toBeNull();
     });
 
     it('revokes every Account prepared for a Home when its canonical credential changes', () => {
@@ -95,16 +101,16 @@ describe('native remote-alert exact-Home prepared context', () => {
 
     it('admits encrypted custody only with exact mode-bound key material', () => {
         expect(parseHomeRemoteAlertPreparedContextEnvelope(JSON.stringify({
-            v: 1,
-            homes: [context({ credential: { token: 'token', encryptionMode: 'e2ee', machineKey: 'machine-key' } })],
+            v: 2,
+            homes: [context({ credential: { token: 'token', encryptionMode: 'e2ee', sessionLegacyEnvelopeKey: 'machine-key' } })],
         }))?.homes[0]?.credential).toEqual({
-            token: 'token', encryptionMode: 'e2ee', machineKey: 'machine-key',
+            token: 'token', encryptionMode: 'e2ee', sessionLegacyEnvelopeKey: 'machine-key',
         });
         expect(parseHomeRemoteAlertPreparedContextEnvelope(JSON.stringify({
-            v: 1,
-            homes: [context({ credential: { token: 'token', encryptionMode: 'legacy_e2ee', machineKey: 'legacy-seed' } })],
+            v: 2,
+            homes: [context({ credential: { token: 'token', encryptionMode: 'legacy_e2ee', sessionLegacyEnvelopeKey: 'legacy-seed' } })],
         }))?.homes[0]?.credential).toEqual({
-            token: 'token', encryptionMode: 'legacy_e2ee', machineKey: 'legacy-seed',
+            token: 'token', encryptionMode: 'legacy_e2ee', sessionLegacyEnvelopeKey: 'legacy-seed',
         });
     });
 
@@ -123,10 +129,10 @@ describe('native remote-alert exact-Home prepared context', () => {
             const sessionDataKey = bytes(32);
             // The Home seals the viewer's Session data key to the Account content public key.
             const envelope = sealEncryptedDataKeyEnvelopeV1({ purpose: 'session', suite: 'legacy', dataKey: sessionDataKey, recipientPublicKey: contentPublicKey, randomBytes: bytes });
-            const credential = buildHomeRemoteAlertPreparedCredential(credentials, { mode: 'e2ee' });
-            if (!credential || credential.encryptionMode === 'plain' || !credential.machineKey) throw new Error('expected a legacy opener');
+            const credential = buildHomeRemoteAlertPreparedCredential(credentials, { mode: 'e2ee' }, { accountNotice: false, sessionPreview: true });
+            if (!credential || credential.encryptionMode === 'plain' || !credential.sessionLegacyEnvelopeKey) throw new Error('expected a legacy opener');
             // Native opens with the canonical envelope codec from standard base64.
-            expect(openEncryptedDataKeyEnvelopeV1({ envelope, recipientSecretKeyOrSeed: decodeBase64(credential.machineKey, 'base64') }))
+            expect(openEncryptedDataKeyEnvelopeV1({ envelope, recipientSecretKeyOrSeed: decodeBase64(credential.sessionLegacyEnvelopeKey, 'base64') }))
                 .toEqual(sessionDataKey);
         }
     });
@@ -136,12 +142,12 @@ describe('native remote-alert exact-Home prepared context', () => {
         const contentRoot = deriveAccountContentRootV2(secret);
         const credential = buildHomeRemoteAlertPreparedCredential({
             token: 'token', secret: encodeBase64(secret, 'base64url'),
-        }, { mode: 'e2ee' }, true);
+        }, { mode: 'e2ee' }, { accountNotice: true, sessionPreview: false });
         if (!credential || credential.encryptionMode === 'plain' || !credential.accountNoticeSelfWrappingKey) {
             throw new Error('expected Account-notice key');
         }
         const prepared = context({ credential, homeServerIdentityId: 'srv_home_portable', remoteAlertsAllowed: false });
-        const serialized = JSON.stringify({ v: 1, homes: [prepared] });
+        const serialized = JSON.stringify({ v: 2, homes: [prepared] });
         expect(serialized).not.toContain(encodeBase64(contentRoot));
         expect(parseHomeRemoteAlertPreparedContextEnvelope(serialized)?.homes[0]).toEqual(prepared);
         const routing = { homeServerIdentityId: prepared.homeServerIdentityId, accountId: prepared.accountId,
@@ -162,7 +168,7 @@ describe('native remote-alert exact-Home prepared context', () => {
             secret: encodeBase64(currentSecret, 'base64url'),
             recoveryLocator: encodeBase64(tweetnacl.sign.keyPair.fromSeed(previousSecret).publicKey, 'base64url'),
             legacyContentKey: encodeBase64(legacyKey, 'base64url'),
-        }, { mode: 'e2ee' });
+        }, { mode: 'e2ee' }, { accountNotice: false, sessionPreview: true });
         expect(credential).toEqual({
             token: 'token', encryptionMode: 'e2ee',
             sessionSelfWrappingKey: expect.any(String),
@@ -176,7 +182,7 @@ describe('native remote-alert exact-Home prepared context', () => {
             suite: 'self', purpose: 'session', contentRoot: deriveAccountContentRootV2(secret), dataKey,
             randomBytes: (length) => Uint8Array.from({ length }, (_, index) => index),
         });
-        expect(parseHomeRemoteAlertPreparedContextEnvelope({ v: 1, homes: [context({ credential })] })?.homes[0]?.credential)
+        expect(parseHomeRemoteAlertPreparedContextEnvelope({ v: 2, homes: [context({ credential })] })?.homes[0]?.credential)
             .toEqual(credential);
         const wrappingKey = decodeBase64(credential.sessionSelfWrappingKey);
         const open = (envelope: Uint8Array) =>
@@ -192,8 +198,8 @@ describe('native remote-alert exact-Home prepared context', () => {
             publicKey: encodeBase64(dataKeyPair.publicKey),
             machineKey: encodeBase64(dataKeyPair.secretKey),
             contentRoot: encodeBase64(contentRoot),
-        } }, { mode: 'e2ee' });
-        expect(credential).toMatchObject({ encryptionMode: 'e2ee', machineKey: encodeBase64(dataKeyPair.secretKey) });
+        } }, { mode: 'e2ee' }, { accountNotice: false, sessionPreview: true });
+        expect(credential).toMatchObject({ encryptionMode: 'e2ee', sessionLegacyEnvelopeKey: encodeBase64(dataKeyPair.secretKey) });
         if (!credential || !('sessionSelfWrappingKey' in credential) || typeof credential.sessionSelfWrappingKey !== 'string') {
             throw new Error('expected a prepared Session SELF wrapping key');
         }
@@ -204,7 +210,7 @@ describe('native remote-alert exact-Home prepared context', () => {
         });
         const wrappingKey = decodeBase64(credential.sessionSelfWrappingKey, 'base64');
         expect(tweetnacl.secretbox.open(envelope.subarray(25), envelope.subarray(1, 25), wrappingKey)).toEqual(sessionDataKey);
-        const serialized = JSON.stringify({ v: 1, homes: [context({ credential })] });
+        const serialized = JSON.stringify({ v: 2, homes: [context({ credential })] });
         expect(serialized).not.toContain(encodeBase64(contentRoot));
         expect(parseHomeRemoteAlertPreparedContextEnvelope(serialized)?.homes[0]?.credential).toEqual(credential);
         expect(parseHomeRemoteAlertPreparedContextEnvelope(serialized.replace(credential.sessionSelfWrappingKey, 'PA=='))).toBeNull();
