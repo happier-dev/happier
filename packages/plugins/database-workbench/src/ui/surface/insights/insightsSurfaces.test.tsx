@@ -1912,6 +1912,14 @@ describe('Database Insights surfaces', () => {
         // One lead, then the brief, then the quiet actions, in that order.
         const order = ['Open in Console', 'Ask for investigation', 'Send brief', 'Automate…', 'Check for index suggestions'];
         expect(names.filter(name => name !== undefined && order.includes(name))).toEqual(order);
+        const buttons = Array.from(content?.querySelectorAll('[role="button"], button') ?? []);
+        const control = (name: string) => buttons.find(button => button.textContent?.trim() === name);
+        const briefRow = control('Send brief')?.parentElement;
+        const automate = control('Automate…');
+        expect(briefRow).toBeTruthy();
+        expect(briefRow?.contains(control('Ask for investigation') ?? null)).toBe(true);
+        expect(automate).toBeTruthy();
+        expect(briefRow?.contains(automate ?? null)).toBe(false);
       } else {
         // No text to open: no Console action, and no promise of an Explain this detail cannot reach.
         expect(await details.queryByText(hint)).toBeUndefined();

@@ -204,11 +204,13 @@ export function FindingBrief({ target, recordKey, sourceSelection, sourceBaselin
         title={t('plugins.database.insights.askInvestigation', 'Ask for investigation')} variant="secondary" />
       <Action.Control {...directCompose}
         title={t('plugins.database.insights.sendBrief', 'Send brief')} variant="secondary" />
-      {!sourceSelection && !selectedAdvice ? <Button size="small" variant="plain" busy={read.execution.status === 'pending'}
+    </Row>
+    {!sourceSelection && !selectedAdvice ? <Row>
+      <Button size="small" variant="plain" busy={read.execution.status === 'pending'}
         title={finding
           ? t('plugins.database.insights.createWorkflow', 'Create workflow from finding')
-          : t('plugins.database.insights.automateStatement', 'Automate…')} onPress={createWorkflow} /> : null}
-    </Row>
+          : t('plugins.database.insights.automateStatement', 'Automate…')} onPress={createWorkflow} />
+    </Row> : null}
     <BriefFailure error={error} />
   </Stack>;
 }
