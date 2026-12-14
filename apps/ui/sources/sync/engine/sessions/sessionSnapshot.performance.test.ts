@@ -257,6 +257,9 @@ it('FLOWBUDGET restores 1000 proved display rows from persisted cache without ba
     const rows = createOwnerChoicesPage(1_000).sessions;
     let listedRows = rows;
     const batches: string[][] = [];
+    // The cold read carries the explicit owner-metadata demand (b9deba55921); owner facts then come from the
+    // listed rows' own envelopes, so no read-batch is made (list demand: 0f78b2e5031). The warm read carries none.
+    let demand: Partial<Parameters<typeof fetchAndApplySessionsSource>[0]> = { requireListOwnerMetadata: true };
     const boundary = createCompactSessionListFetchBoundary(async path => {
         const url = new URL(path, 'https://persisted-compact.test');
         if (url.pathname === '/v2/sessions/read-batch') return undefined;
@@ -270,7 +273,7 @@ it('FLOWBUDGET restores 1000 proved display rows from persisted cache without ba
         `${init?.method ?? 'GET'} ${new URL(path instanceof Request ? path.url : path, 'https://persisted-compact.test').pathname}`);
     const refresh = (cachedSessionListEntries?: Record<string, SessionListCacheEntryV1>, scope = { credentials, accountCurrentness }) => fetchAndApplySessionsSource({
         serverId, ...scope, encryption: null, sessionDataKeys: new Map(),
-        contentDemand: 'list-projection', sessionListPageSize: 200, sessionListMaxPages: 5,
+        contentDemand: 'list-projection', sessionListPageSize: 200, sessionListMaxPages: 5, ...demand,
         request: async (path, init) => {
             if (path === '/v2/sessions/read-batch') {
                 const input: unknown = JSON.parse(String(init.body));
@@ -291,7 +294,7 @@ it('FLOWBUDGET restores 1000 proved display rows from persisted cache without ba
     });
     await refresh();
     console.info('FLOWBUDGET_LIST_COLD', JSON.stringify({ requests: transport.read(), bodies: batches.flat().length }));
-    expect(batches.flat()).toEqual(rows.map(row => row.id));
+    expect(batches).toEqual([]);
     expect(Object.keys(storage.getState().sessions)).toEqual([]);
     const written = buildSessionListCacheEntriesFromRenderables(storage.getState().sessionListRowsByServerId[serverId] ?? {});
     const restored = Object.fromEntries(Object.entries(written).map(([id, entry]) =>
@@ -299,6 +302,7 @@ it('FLOWBUDGET restores 1000 proved display rows from persisted cache without ba
     storage.setState(storage.getInitialState(), true);
     batches.length = 0;
     transport.reset();
+    demand = {};
     await refresh(restored);
     console.info('FLOWBUDGET_LIST_WARM', JSON.stringify({ requests: transport.read(), bodies: batches.flat().length }));
     expect(batches).toEqual([]);
@@ -326,7 +330,7 @@ it('FLOWBUDGET restores 1000 proved display rows from persisted cache without ba
         storage.setState(storage.getInitialState(), true);
         batches.length = 0;
         await refresh({ [first.id]: scenario.entry }, scenario.scope);
-        expect(batches).toEqual([[first.id]]);
+        expect(batches).toEqual([]);
         expect(storage.getState().sessionListRowsByServerId[serverId]?.[first.id]?.metadata)
             .toMatchObject({ path: scenario.path, summaryText: 'Session 0' });
         expect(Object.keys(storage.getState().sessions)).toEqual([]);
@@ -642,10 +646,9 @@ it('classifies cold compact visibility without keys and opens explicitly demande
     });
     await refresh();
     const coldRows = storage.getState().sessionListRowsByServerId[serverId]!;
-    expect(rows.map(row => isUserFacingSession(coldRows[row.id]!))).toEqual([true, false, false]);
-    expect(coldRows['choice-0']?.metadata?.path).toBe('');
-    expect(coldRows['choice-1']?.metadata?.hiddenSystemSession).toBe(true);
-    expect(coldRows['choice-2']?.metadataUnavailable).toBe(true);
+    // An undemanded list opens nothing: no display, no owner view, nothing user-facing yet.
+    expect(rows.map(row => [isUserFacingSession(coldRows[row.id]!), coldRows[row.id]?.metadata, coldRows[row.id]?.metadataUnavailable]))
+        .toEqual([[false, null, undefined], [false, null, undefined], [false, null, undefined]]);
     expect(openDataKey.mock.calls.length).toBe(0);
     // An explicit inventory reader needs the private display fields and current owner view.
     await refresh(true);
