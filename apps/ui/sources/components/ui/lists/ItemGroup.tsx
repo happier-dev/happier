@@ -919,6 +919,9 @@ export const ItemGroup = React.memo<ItemGroupProps>((props) => {
                 {/* A section with no rows (its only row is conditional and absent) keeps its heading but draws no
                     empty sheet: an empty card reads as a stray rule (QA-RERUN-1113 F7). */}
                 {hasRows ? <SectionLeadingColumnProvider>
+                {/* A section laid out as its own surface (`none`: an index of services, machines, accounts) is always flat,
+                    and so is what it holds: a page list inside takes no card of its own under either section style (R4-18). */}
+                <HappierPageSectionDefaultSurfaceContext.Provider value={surfaceProp === 'none' ? 'flat' : defaultSurface}>
                 <SectionItemDensityProvider value={density}>
                 <SectionRowRoleProvider value={rows}>
                 <BareSectionRowsContext.Provider value={surface === 'none' && !bleedRows}>
@@ -973,6 +976,7 @@ export const ItemGroup = React.memo<ItemGroupProps>((props) => {
                 </BareSectionRowsContext.Provider>
                 </SectionRowRoleProvider>
                 </SectionItemDensityProvider>
+                </HappierPageSectionDefaultSurfaceContext.Provider>
                 </SectionLeadingColumnProvider> : null}
 
                 {/* Footer (grouped presentation only; a page reads it as the section description) */}

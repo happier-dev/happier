@@ -170,7 +170,7 @@ import { Tabs } from './Tabs.js';
 import { HappierText } from '../presentation/text/Text.js';
 import { HAPPIER_PAGE_METRICS } from '../presentation/layout/pageMetrics.js';
 import { HappierColumnEdgeContext } from '../presentation/layout/columnEdge.js';
-import { HappierPageSheet } from '../presentation/layout/PageSection.js';
+import { HappierPageSectionDefaultSurfaceContext, HappierPageSheet } from '../presentation/layout/PageSection.js';
 import { HAPPIER_COLLECTION_LIST_METRICS } from '../presentation/collection/CollectionList.js';
 import { capabilityCollectionAnatomy } from './Capabilities.js';
 import { HappierCollectionNavigationBackClosesDetailContext } from '../presentation/collection/collectionLayout.js';
@@ -584,6 +584,8 @@ function mount(
     columnEdgePx?: number;
     /** The collection sits in a page section's sheet, after these rows (a notice above the table). */
     enclosingSheet?: Readonly<{ before?: React.ReactNode; surface?: 'sheet' | 'flat' }>;
+    /** The person's section style (Appearance), as the host provides it at its root; omitted, the context default. */
+    sectionSurface?: 'sheet' | 'flat';
   }> &
     HarnessOptions = {},
 ) {
@@ -624,6 +626,7 @@ function mount(
         <PluginUiSurfaceNoticeContext.Provider value={options.surfaceNotice ?? null}>
         <PluginUiScrollActivityProvider tracker={options.scrollTracker ?? null}>
           <HappierColumnEdgeContext.Provider value={options.columnEdgePx ?? 0}>
+          <HappierPageSectionDefaultSurfaceContext.Provider value={options.sectionSurface ?? 'sheet'}>
           {options.enclosingSheet === undefined ? (
             <Harness {...harness} openKey={openKey} onOpenChange={(key) => { openChanges.push(key); }} />
           ) : (
@@ -633,6 +636,7 @@ function mount(
               <Harness {...harness} openKey={openKey} onOpenChange={(key) => { openChanges.push(key); }} />
             </HappierPageSheet>
           )}
+          </HappierPageSectionDefaultSurfaceContext.Provider>
           </HappierColumnEdgeContext.Provider>
         </PluginUiScrollActivityProvider>
         </PluginUiSurfaceNoticeContext.Provider>
@@ -3078,6 +3082,30 @@ describe('Collection table', () => {
       expect(borders()).toEqual([]);
     } finally {
       view.unmount();
+    }
+  });
+
+  // R4-18 (UISYS-R4-SHARED-PARTS-1213): a wide page list decided its own card, a second decision beside the person's
+  // section style. It lies flat as a phone does unless the person chose cards; so does a table closing on totals.
+  it.each([
+    { name: 'list', options: { presentation: 'list' as const, scroll: 'page' as const, grouped: false } },
+    { name: 'totals table', options: { presentation: 'table' as const, scroll: 'page' as const, grouped: false, detail: 'none' as const,
+      summaryRows: [{ key: 'total', title: 'Total', cells: {}, testID: 'total' }] } },
+  ])('lays a wide page $name flat unless the section style is cards', ({ options }) => {
+    for (const [sectionSurface, sheeted] of [['flat', false], ['sheet', true]] as const) {
+      const view = mount({ ...options, sectionSurface });
+      try {
+        view.measure(1440);
+        const radius = `${HAPPIER_PAGE_METRICS.sheetRadiusPx}px`;
+        let sheet: HTMLElement | null = null;
+        for (let node = view.container.querySelector<HTMLElement>('[data-testid^="row:"]'); node !== null && sheet === null; node = node.parentElement) {
+          const style = getComputedStyle(node);
+          if (style.borderTopLeftRadius === radius && Number.parseFloat(style.borderTopWidth || '0') > 0) sheet = node;
+        }
+        expect([sectionSurface, sheet !== null]).toEqual([sectionSurface, sheeted]);
+      } finally {
+        view.unmount();
+      }
     }
   });
 

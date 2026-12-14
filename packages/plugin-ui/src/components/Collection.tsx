@@ -32,7 +32,12 @@ import { HappierBodyEdgeContext, HappierColumnEdgeContext, useHappierColumnEdgeP
 import { HAPPIER_PAGE_METRICS, isHappierPageRowNarrow, readHappierVisibleLayoutWidth } from '../presentation/layout/pageMetrics.js';
 import { HAPPIER_PAGE_TEXT, resolveHappierPageTextStyle, resolveHappierTextStepStyle } from '../presentation/layout/pageText.js';
 import { HAPPIER_ROW_TITLE_META_GAP_PX, resolveHappierRowTitleMetaPlacement } from '../presentation/layout/pageRowMetrics.js';
-import { type HappierPageSheetColors, happierPageRowDividerInset, useHappierPageSection } from '../presentation/layout/PageSection.js';
+import {
+  type HappierPageSheetColors,
+  HappierPageSectionDefaultSurfaceContext,
+  happierPageRowDividerInset,
+  useHappierPageSection,
+} from '../presentation/layout/PageSection.js';
 import { HappierPageLargeTitleDrawnContext, useHappierPageChromeInternal } from '../presentation/layout/pageChrome.js';
 import { HappierPageHeader } from '../presentation/layout/PageHeader.js';
 import {
@@ -2602,6 +2607,9 @@ export function HostCollection<Item>(props: HostCollectionProps<Item>): ReactEle
   const pageTracker = useOptionalPluginUiScrollActivityTracker();
   const palette = useOptionalHappierUiPalette();
   const enclosingPageSheet = useHappierPageSection();
+  // The person's section style (Appearance), read where every page section reads it: a page collection draws its own
+  // sheet only when they chose cards (R4-18), never by a rule of its own.
+  const sectionStyleCards = useContext(HappierPageSectionDefaultSurfaceContext) === 'sheet';
   const containingMaterial = useContainingHappierMaterialRole();
   const paintColor = useHappierMaterialColorResolver();
   // A widget's body is the card: its rows stand on the body's edge, parted by hairlines, with no sheet of their own (lab `rw` C, LB).
@@ -2893,11 +2901,12 @@ export function HostCollection<Item>(props: HostCollectionProps<Item>): ReactEle
   const pageGutterInsetPx = useHappierColumnEdgeRemainder(HAPPIER_COLLECTION_LIST_METRICS.rowInset);
   const narrowRows = wrapTitles && isHappierPageRowNarrow(size?.width ?? null);
   // Standalone tables lie on the page. A section's sheet, if present, supplies the one outer frame.
-  // Page-section lists still use their own sheet where the section anatomy calls for it. Totals sum every row, so a
-  // page collection that closes on them is one table on one sheet, wide or listed, grouped or not, rather than gaining
-  // and losing its sheet with its data (lab `rp` Hp, machine-surfaces b2).
+  // Rows lie flat (DESIGN.md "Rows lie flat; a card is for one thing"): a page collection takes its own sheet only when
+  // the person chose card sections, as every page section does. Then a wide page-section list sits on its sheet, and
+  // totals sum every row, so a page collection that closes on them is one table on one sheet, wide or listed, grouped
+  // or not, rather than gaining and losing its sheet with its data (lab `rp` Hp, machine-surfaces b2).
   const totalsTable = pageScroll && (props.summaryRows?.length ?? 0) > 0;
-  const sheetTable = palette !== null && enclosingPageSheet === null && !onBodyEdge && !catalogDirectory
+  const sheetTable = palette !== null && enclosingPageSheet === null && !onBodyEdge && !catalogDirectory && sectionStyleCards
     && (rowGeometry === 'table' ? totalsTable : pageSections && (!narrowRows || totalsTable));
   // A standalone page table has the page sheet edge even when it recomposes as a list, and so does every table in its
   // sheet. A section's sheet already owns that edge (the configurator's size table, a Machine's Sandboxes list): the
@@ -3082,7 +3091,8 @@ export function HostCollection<Item>(props: HostCollectionProps<Item>): ReactEle
   const previousDividedKeys = useRef<ReadonlySet<string> | null>(null);
   // A browse list on a phone lies flat on the page (owner 2026-11-15): its sheet divides its rows in the one list-row
   // rule's ink, and only rows of two or more lines (owner ~20:40Z); one-line rows part by spacing alone.
-  const flatBrowseSheet = enclosingPageSheet === null && narrowRows;
+  // So does a wide page list laid flat by the person's section style.
+  const flatBrowseSheet = enclosingPageSheet === null && (narrowRows || (pageSections && !sheetTable && !catalogDirectory));
   const oneLineRows = rowRole !== 'catalogRow' && isSingleLineListAnatomy(anatomy);
   const flatBrowseColors = useMemo(() => palette === null || palette.listRowRule === undefined ? palette
     : { ...palette, rowDivider: palette.listRowRule }, [palette]);

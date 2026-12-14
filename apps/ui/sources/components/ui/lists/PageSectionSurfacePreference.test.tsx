@@ -19,7 +19,7 @@ const { ItemGroup, ItemGroupDefaultSurfaceProvider } = await import('./ItemGroup
 const { Item } = await import('./Item');
 const { ListPresentationProvider } = await import('./listPresentation');
 const { PageSectionSurfacePreference } = await import('./PageSectionSurfacePreference');
-const { useHappierPageSection, HAPPIER_PAGE_METRICS } = await import('@happier-dev/plugin-ui/presentation');
+const { useHappierPageSection, HAPPIER_PAGE_METRICS, HappierPageSectionDefaultSurfaceContext } = await import('@happier-dev/plugin-ui/presentation');
 
 const initial = storage.getState();
 
@@ -74,6 +74,26 @@ describe('the section style chosen in Appearance', () => {
         expect(drawn).toEqual({ explicit: 'card', nearCard: 'card', nearFlat: 'flat' });
         await choose('sheet');
         expect(drawn).toEqual({ explicit: 'card', nearCard: 'card', nearFlat: 'flat' });
+    });
+
+    // R4-18 (UISYS-R4-SHARED-PARTS-1213): Infrastructure, an index of services, stood on a card while its page lay flat.
+    // A section that indexes entities is always flat, so what it holds (a Collection's page list) reads flat under
+    // either choice; the person's choice still reaches content outside it.
+    it('keeps what an indexing section holds flat under either choice', async () => {
+        const held: Record<string, string> = {};
+        const Reader = (props: Readonly<{ name: string }>) => {
+            held[props.name] = React.useContext(HappierPageSectionDefaultSurfaceContext);
+            return null;
+        };
+        await renderSections(() => (
+            <>
+                <ItemGroup header="none" surface="none"><Reader name="index" /></ItemGroup>
+                <Reader name="page" />
+            </>
+        ));
+        expect(held).toEqual({ index: 'flat', page: 'flat' });
+        await choose('sheet');
+        expect(held).toEqual({ index: 'flat', page: 'sheet' });
     });
 
     it('stands a flat section\'s rows on its heading\'s edge on a page, in a column that owns its padding, and inside another section', async () => {
