@@ -10,7 +10,7 @@ import { HAPPIER_STATE_LINE_METRICS } from '@happier-dev/plugin-ui/presentation'
 import { installWebLayoutBridge, measureWebLayout } from '@/dev/testkit/render/measureWebLayout';
 import { buildCapabilityCollectionAnatomy } from '@/components/capabilities/row/buildCapabilityCollectionAnatomy';
 import { CustomModal } from '@/modal/components/CustomModal';
-import { CapabilityAddModalBody, capabilityAddChrome, type CapabilityAddModalConfig } from './CapabilityAddModal';
+import { CapabilityAddDetailAction, CapabilityAddModalBody, CapabilityListingDetail, capabilityAddChrome, type CapabilityAddModalConfig } from './CapabilityAddModal';
 
 vi.mock('react-native', async () => vi.importActual('react-native-web'));
 vi.mock('react-native-reanimated', async () => {
@@ -79,6 +79,35 @@ const config: CapabilityAddModalConfig<Entry> = {
     detailFooter: () => ({ primary: { label: 'Add', onPress: async () => null } }),
     testID: 'add',
 };
+
+it('gives a retained listing the same full-width phone action as a cold pushed listing, then restores desktop', async () => {
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    let root = createRoot(host);
+    const listing = { ...config, renderDetail: () => <CapabilityAddDetailAction /> };
+    const render = async (width: number, pushed: boolean) => {
+        await act(async () => {
+            setViewport(width);
+            root.render(<CapabilityListingDetail config={listing} item={entries[0]!} pushed={pushed} onClose={() => {}} />);
+        });
+        return measureWebLayout(host, { viewport: { width, height: 800 }, settle: replay => act(replay) });
+    };
+    try {
+        const desktop = await render(1440, false);
+        expect(desktop.rect('add:primary').width).toBeLessThan(desktop.rect('add:detail-action').width);
+        const phone = await render(390, false);
+        expect(phone.rect('add:primary').width).toBeCloseTo(phone.rect('add:detail-action').width, 0);
+        const restored = await render(1440, false);
+        expect(restored.rect('add:primary').width).toBeLessThan(restored.rect('add:detail-action').width);
+        await act(async () => root.unmount());
+        root = createRoot(host);
+        const cold = await render(390, true);
+        expect(cold.rect('add:primary').width).toBeCloseTo(phone.rect('add:primary').width, 0);
+    } finally {
+        await act(async () => root.unmount());
+        host.remove();
+    }
+});
 
 it.each([1440, 390])('lands once on asynchronously admitted results without pushing a phone (%i px)', async (width) => {
     setViewport(width);

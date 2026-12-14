@@ -1152,7 +1152,7 @@ function AddDetail<Item>(
   const afterAdd = props.added ? footer?.afterAdd : undefined;
   // On a phone page each after-add action takes an equal share of the row; the footer slots its children.
   const slot = (node: React.ReactNode) =>
-    props.pushed ? <View style={styles.slot}>{node}</View> : node;
+    narrow ? <View style={styles.slot}>{node}</View> : node;
   const ButtonRow = host.ButtonRow ?? PassThrough;
   // Once added, the next step it needs (Sign in, Open) leads and Done steps back.
   const nextLeads = afterAdd?.open !== undefined;
@@ -1162,7 +1162,7 @@ function AddDetail<Item>(
         <View
           style={[
             styles.row,
-            props.pushed ? styles.slot : null,
+            narrow ? styles.slot : null,
             { gap: space.s8 },
           ]}
         >
@@ -1222,18 +1222,18 @@ function AddDetail<Item>(
       <View
         // A step below the identity's last line, whichever header the details draw (lab `m:mcp`: 16 from the purpose).
         style={
-          props.pushed
+          narrow
             ? [styles.stacked, { gap: space.s12, marginTop: space.s8 }]
             : [styles.row, styles.wrap, { columnGap: space.s16, rowGap: space.s8, marginTop: space.s8 }]
         }
         testID={`${props.testID}:detail-action`}
       >
-        <View style={props.pushed ? styles.stretch : null}>{primary}</View>
+        <View style={narrow ? styles.stretch : null}>{primary}</View>
         {footer.secondary === undefined || afterAdd !== undefined ? null : (
-          <View style={props.pushed ? styles.stretch : null}>{footer.secondary}</View>
+          <View style={narrow ? styles.stretch : null}>{footer.secondary}</View>
         )}
         {note === null ? null : (
-          <View style={props.pushed ? null : narrow ? styles.noteBeneath : styles.noteBeside}>{note}</View>
+          <View style={narrow ? styles.noteBeneath : styles.noteBeside}>{note}</View>
         )}
       </View>
     );
