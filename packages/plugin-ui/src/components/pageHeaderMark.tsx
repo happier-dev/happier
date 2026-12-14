@@ -4,20 +4,26 @@ import { View } from 'react-native';
 import { HAPPIER_PAGE_METRICS } from '../presentation/layout/pageMetrics.js';
 
 /**
- * True inside a page header's mark slot. A `BrandMark` there draws at the glyph step the host's own
- * identity header uses, whatever `size` it asked for, so a plugin's header and the host's loading
- * identity header carry the same mark in the same footprint.
+ * The glyph step of the mark slot a glyph stands in: a page header's mark, or a row's glyph box. An `Icon` or
+ * `BrandMark` there draws at the slot's step whatever `size` it asked for, so the slot owns its mark's footprint (a
+ * plugin's header and the host's identity header carry one mark size; a 20 px icon never overruns a row's 14 px box
+ * into its title).
  */
-const PageHeaderMarkContext = createContext(false);
+const MarkSlotGlyphPxContext = createContext<number | undefined>(undefined);
 
 export function usePageHeaderMarkGlyphPx(): number | undefined {
-  return useContext(PageHeaderMarkContext) ? HAPPIER_PAGE_METRICS.pageHeaderMarkGlyphPx : undefined;
+  return useContext(MarkSlotGlyphPxContext);
+}
+
+/** A row's leading glyph slot: the glyph inside draws at `glyphPx`, the slot's own mark step. */
+export function MarkSlotGlyphPx(props: Readonly<{ glyphPx: number; children: ReactNode }>): ReactElement {
+  return <MarkSlotGlyphPxContext.Provider value={props.glyphPx}>{props.children}</MarkSlotGlyphPxContext.Provider>;
 }
 
 /** The page header's leading mark in its one stable footprint; the mark never resizes the title beside it. */
 export function PageHeaderMarkSlot(props: Readonly<{ children: ReactNode; testID?: string }>): ReactElement {
   return (
-    <PageHeaderMarkContext.Provider value>
+    <MarkSlotGlyphPxContext.Provider value={HAPPIER_PAGE_METRICS.pageHeaderMarkGlyphPx}>
       <View
         testID={props.testID}
         style={{
@@ -31,6 +37,6 @@ export function PageHeaderMarkSlot(props: Readonly<{ children: ReactNode; testID
       >
         {props.children}
       </View>
-    </PageHeaderMarkContext.Provider>
+    </MarkSlotGlyphPxContext.Provider>
   );
 }

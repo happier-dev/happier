@@ -1,4 +1,4 @@
-import type { ReactElement } from 'react';
+import type { ReactElement, ReactNode } from 'react';
 import { View, type ViewStyle } from 'react-native';
 
 import {
@@ -142,3 +142,39 @@ const VALUE_STYLE: HappierPortableStyle = {
   borderRadius: HAPPIER_RADIUS_V1.sm,
 };
 const STRUCK_STYLE: HappierPortableStyle = { textDecorationLine: 'line-through' };
+
+export type ValueChangeMarkProps = Readonly<{
+  /** `edited`: a staged new value; `added`: a value of a staged new row; `removed`: a value of a row staged for removal. */
+  change: 'edited' | 'added' | 'removed';
+  children: ReactNode;
+  testID?: string;
+}>;
+
+/**
+ * A value staged in place (a grid cell edited before Review): the value on its change's soft tint, a bar on its
+ * leading edge (lab dbEdit-staged). It fills its cell's width, so the column reads which values will change.
+ */
+export function ValueChangeMark(props: ValueChangeMarkProps): ReactElement {
+  const theme = usePluginTheme();
+  const palette = useOptionalHappierUiPalette(theme);
+  const [fill, bar] = props.change === 'added'
+    ? [palette?.versionControlAddedFill, palette?.versionControlAdded ?? theme.colors.success]
+    : props.change === 'removed'
+      ? [palette?.versionControlRemovedFill, palette?.versionControlRemoved ?? theme.colors.danger]
+      : [palette?.choiceSelected ?? palette?.selection, theme.colors.accent];
+  return (
+    <View testID={props.testID} style={[MARK_STYLE, { borderLeftColor: bar }, fill ? { backgroundColor: fill } : null]}>
+      {props.children}
+    </View>
+  );
+}
+
+const MARK_STYLE: ViewStyle = {
+  alignSelf: 'stretch',
+  minWidth: 0,
+  borderLeftWidth: 2,
+  borderRadius: HAPPIER_RADIUS_V1.sm,
+  paddingLeft: HAPPIER_SPACE_STEPS.s4,
+  paddingRight: HAPPIER_SPACE_STEPS.s4,
+  paddingVertical: HAPPIER_SPACE_STEPS.s2,
+};

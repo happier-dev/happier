@@ -29,6 +29,7 @@ import {
   useExecutePluginAction,
   usePluginTranslation,
   useSurfaceContext,
+  ValueChangeMark,
   type PluginTranslate,
 } from '@happier-dev/plugin-ui';
 import {
@@ -84,9 +85,9 @@ const StagedCell = React.memo(function StagedCell(
   if (state.kind === 'edited' || state.kind === 'inserted') {
     const cell: DatabaseCellV1 | undefined =
       staged?.kind === 'value' ? staged.cell : undefined;
+    // The staged value on its change's tint and bar (lab dbEdit-staged), ending in an ellipsis inside its column.
     return (
-      <Row gap="xsmall" align="center">
-        <Icon name="edit" tone="attention" size="small" />
+      <ValueChangeMark change={state.kind === 'inserted' ? 'added' : 'edited'}>
         {staged?.kind === 'default' ? (
           <Text
             value={props.translate('plugins.database.cell.default', 'default')}
@@ -94,22 +95,21 @@ const StagedCell = React.memo(function StagedCell(
             variant="code"
           />
         ) : (
-          // The value takes the room the mark leaves and ends in an ellipsis inside its column, never over the next.
-          <Stack grow>
-            <CellText cell={cell} translate={props.translate} identifier={isIdentifierColumn(props.column)} />
-          </Stack>
+          <CellText cell={cell} translate={props.translate} identifier={isIdentifierColumn(props.column)} />
         )}
-      </Row>
+      </ValueChangeMark>
     );
   }
   const cell = props.row.cells[props.index];
   if (state.kind === 'removed')
     return (
-      <Text
-        value={presentCell(cell, props.translate).text}
-        tone="danger"
-        numberOfLines={1}
-      />
+      <ValueChangeMark change="removed">
+        <Text
+          value={presentCell(cell, props.translate).text}
+          tone="danger"
+          numberOfLines={1}
+        />
+      </ValueChangeMark>
     );
   return <CellText cell={cell} translate={props.translate} identifier={isIdentifierColumn(props.column)} />;
 });

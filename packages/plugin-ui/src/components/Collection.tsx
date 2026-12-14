@@ -44,6 +44,7 @@ import { HAPPIER_RADIUS_V1 } from '../environment/radius.js';
 import { HAPPIER_SPACE_STEPS } from '../environment/spacing.js';
 import { HappierStatusDot } from '../presentation/status/StatusDot.js';
 import { PluginUiIconGlyph, type IconName } from './Icon.js';
+import { MarkSlotGlyphPx } from './pageHeaderMark.js';
 import { resolveHappierIconSize } from '../presentation/content/Icon.js';
 import { HAPPIER_TONE_COLOR_TOKEN, type HappierTone } from '../presentation/semantics.js';
 import type { HappierTypeRole, HappierUiTheme, HappierUiTypography } from '../environment/types.js';
@@ -816,6 +817,8 @@ const TABLE = Object.freeze({
   insetEnd: HAPPIER_COLLECTION_LIST_METRICS.contentInset - HAPPIER_COLLECTION_LIST_METRICS.rowInset,
   /** The row's leading glyph box and its gap to the title: the column rows' own, so every list leads alike. */
   glyphBox: HAPPIER_COLLECTION_LIST_METRICS.rowGlyphBox,
+  /** The glyph drawn in that box: an `Icon` or `BrandMark` there steps to it, so it never overruns the box into the title. */
+  glyph: HAPPIER_COLLECTION_LIST_METRICS.rowGlyph,
   glyphGap: HAPPIER_COLLECTION_LIST_METRICS.rowGlyphGap,
   gap: 12,
   /** One nesting level, and the disclosure's own slot before the glyph: the shared disclosure box. */
@@ -1607,7 +1610,7 @@ function TableCells<Item>(props: Readonly<{
       {leadingControl !== null ? (
         <View pointerEvents={layer?.control} style={glyphStyle}>{leadingControl}</View>
       ) : anatomy.loadingGlyph === false ? null : (
-        <View pointerEvents={layer?.leaf} style={glyphStyle}>{item === null || !props.withTitle ? null : anatomy.glyph(item)}</View>
+        <View pointerEvents={layer?.leaf} style={glyphStyle}>{item === null || !props.withTitle ? null : <MarkSlotGlyphPx glyphPx={TABLE.glyph}>{anatomy.glyph(item)}</MarkSlotGlyphPx>}</View>
       )}
       {renderTableRowCells(item, columns, (column, spanWidth) => {
         const cellKey = column.key === 'title' ? null : column.fieldKey;
@@ -1993,7 +1996,7 @@ function ListCells<Item>(props: Readonly<{
       )}
       {leadingControl !== null || (glyph === null && badge === null) ? null : (
         <View pointerEvents={layer?.leaf} style={catalog ? (props.directory ? catalogDirectoryMarkStyle : catalogMarkStyle) : [glyphStyle, { justifyContent: 'flex-start' }, page || restingFlat ? pageRowGlyphStyle : null]}>
-          {badge === null ? glyph : (
+          {badge === null ? catalog || page || restingFlat ? glyph : <MarkSlotGlyphPx glyphPx={TABLE.glyph}>{glyph}</MarkSlotGlyphPx> : (
             <View style={glyphWithBadgeStyle}>
               {glyph}
               <GlyphBadgePlate badge={badge} {...(anatomy.testID === undefined ? {} : { testID: `${anatomy.testID(item)}:glyph-badge` })} />
@@ -3651,6 +3654,10 @@ export function HostCollection<Item>(props: HostCollectionProps<Item>): ReactEle
   const headerBar = (hasRows || loadingFirstWindow || namedOrderHeader || emptyGridHeader) && wide && presentation === 'table';
   const sortableHeader = props.sort !== undefined && (namedOrderHeader || columns.some((column) => column.sortable));
   // Columns with a second header line (a type under a name) stand in a taller bar.
+  // A flat section's table, and a table with no card of its own (one lying on the page: a catalogue's tables, a result
+  // grid), rules its header between its text edges, where its rows' hairlines run, never across the row fills' bleed
+  // past the page text column (DESIGN-ACCEPT-DBW-1213 D-2b: header ruled 581–1384 under a text column 593–1372).
+  const tableRulesOnTextEdges = flatSectionTable || (rowGeometry === 'table' && enclosingPageSheet === null && !sheetTable && !onBodyEdge);
   const headerHeight = columns.some((column) => column.subtitle !== undefined)
     ? TABLE.headerHeight + readCollectionLineHeight('meta', theme, typography, accessibility.textScale) - TABLE.headerSubtitleOverlap
     : TABLE.headerHeight;
@@ -3690,13 +3697,13 @@ export function HostCollection<Item>(props: HostCollectionProps<Item>): ReactEle
     </View>
   ) : (
     <driver.AnimatedView value={progress} tracks={transitionTracks} style={[{ height: headerHeight, borderBottomWidth: 1, borderBottomColor: theme.colors.divider },
-      flatSectionTable ? flatSectionTableRuleStyle : null]}>
+      tableRulesOnTextEdges ? flatSectionTableRuleStyle : null]}>
       <View
         // Titles are read from the rows' own names; only sort buttons are controls a reader reaches here.
         {...(sortableHeader || tableColumnSizing?.renderHandle !== undefined ? {} : { 'aria-hidden': true, accessibilityElementsHidden: true, importantForAccessibility: 'no-hide-descendants' as const })}
         // No press border here: the full inset puts the first label on the rows' glyph edge.
-        style={[tableRowContentStyle, { height: headerHeight - 1, paddingLeft: flatSectionTable ? 0 : TABLE.insetStart,
-          paddingRight: (flatSectionTable ? 0 : TABLE.insetEnd) + rowAccessoryWidth + 1 }]}
+        style={[tableRowContentStyle, { height: headerHeight - 1, paddingLeft: tableRulesOnTextEdges ? 0 : TABLE.insetStart,
+          paddingRight: (tableRulesOnTextEdges ? 0 : TABLE.insetEnd) + rowAccessoryWidth + 1 }]}
       >
         {treeStage === null ? null : <View style={{ width: TABLE.treeIndent }} />}
         {headerColumns.map((column) => (
@@ -3776,8 +3783,15 @@ export function HostCollection<Item>(props: HostCollectionProps<Item>): ReactEle
   const windowLine = statement === undefined ? undefined : typeof statement === 'string' ? [statement] : statement;
   const statusOutlet = useMemo(createCollectionToolbarOutlet, []);
   const hasFooterFacts = hints !== null || windowLine !== undefined || continuations.length > 0;
+  // A collection that scrolls its own rows seats its footer under one rule, below the rows' clip edge, so a record cut
+  // there reads as the list going on under it rather than lying on the footer (DESIGN-ACCEPT-DBW-1213 D-3c, D-5c: the
+  // pager on a clipped record above a phone's tab bar). The window line under a seated footer shares that rule.
+  const footerSeated = props.footer !== undefined && !pageScroll;
+  const seatedFooter = footerSeated
+    ? <View style={[fixedFooterSeatStyle, { borderTopColor: theme.colors.divider }]}>{props.footer}</View>
+    : props.footer;
   const renderFooterLine = (status: ReactNode) => !hasFooterFacts && status == null ? null : (
-    <View style={[footerStyle, { borderTopColor: theme.colors.divider }]} testID={props.testID === undefined ? undefined : `${props.testID}:footer`}>
+    <View style={[footerStyle, { borderTopColor: theme.colors.divider }, footerSeated ? seatedFooterLineStyle : null]} testID={props.testID === undefined ? undefined : `${props.testID}:footer`}>
       {hints === null ? null : (
         <View
           style={[lineStyle, { flexShrink: 0 }]}
@@ -4105,7 +4119,7 @@ export function HostCollection<Item>(props: HostCollectionProps<Item>): ReactEle
                 </>
               ) : (
               <CollectionGridScroll enabled={gridScroll} width={gridRowsWidth} onViewportWidth={setGridViewportWidth}
-                footer={gridScroll && (props.footer !== undefined || footerLine !== null) ? <>{props.footer}{footerLine}</> : null}>
+                footer={gridScroll && (props.footer !== undefined || footerLine !== null) ? <>{seatedFooter}{footerLine}</> : null}>
               <HappierCollectionCellCursorContext.Provider value={hasTableCells ? cellCursor : null}>
               <CollectionStageContext.Provider value={stage as CollectionStage<unknown>}>
               <CollectionColumnsContext.Provider value={columns as readonly ResolvedColumn<unknown>[]}>
@@ -4144,7 +4158,7 @@ export function HostCollection<Item>(props: HostCollectionProps<Item>): ReactEle
                     footer={(pageSections || gridScroll || props.footer === undefined) && (gridScroll || footerLine === null) && summaryRows === null ? undefined : (
                       <>
                         {summaryRows}
-                        {pageSections || gridScroll ? null : props.footer}
+                        {pageSections || gridScroll ? null : seatedFooter}
                         {gridScroll ? null : footerLine}
                       </>
                     )}
@@ -4590,6 +4604,8 @@ const pageHeaderStackStyle: HappierPortableStyle = {
   ...headerStackStyle,
   paddingTop: HAPPIER_PAGE_METRICS.pageHeaderUnderChromePaddingTopPx,
 };
+const fixedFooterSeatStyle: HappierPortableStyle = { borderTopWidth: 1, paddingVertical: HAPPIER_SPACE_STEPS.s8 };
+const seatedFooterLineStyle: HappierPortableStyle = { borderTopWidth: 0 };
 const footerStyle: HappierPortableStyle = {
   minHeight: TABLE.footerHeight,
   flexDirection: 'row',

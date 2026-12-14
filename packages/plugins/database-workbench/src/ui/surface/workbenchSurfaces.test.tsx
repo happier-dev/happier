@@ -1510,6 +1510,29 @@ describe('Database workbench surfaces', () => {
     } finally { await fixture.dispose(); }
   });
 
+  it('opens Filter as one menu of the columns, each named with its type, never a form', async () => {
+    const onChange = vi.fn();
+    const columns = [
+      { name: 'paid_at', typeLabel: 'timestamptz', kind: 'time' },
+      { name: 'total', typeLabel: 'numeric', kind: 'number' },
+    ] as const;
+    const fixture = await createPluginUiTestkit({
+      identity: { instanceId: 'filters-menu', mountNonce: 'filters-menu' },
+      authorPlugin: { id: 'happier.database', version: '0.0.0' },
+      surface: defineUiSurface(() => <RowFilters columns={columns} conditions={undefined} onChange={onChange} />),
+      surfaceContext: createSurfaceContextFixture(), adapter: createPluginUiRnwSemanticSurfaceAdapter({ overlays: true }),
+    });
+    try {
+      await fixture.press(await fixture.getByRole('button', { name: 'Filter' }));
+      // No form: the menu lists the columns, each opening its own typed conditions in the host's submenu (lab
+      // dbBrowse/filter); a value field appears only under a comparison.
+      expect(await fixture.queryByRole('button', { name: 'Add filter' })).toBeUndefined();
+      expect(await fixture.findByRole('menuitem', { name: 'paid_at · timestamptz' })).toBeTruthy();
+      expect(await fixture.findByRole('menuitem', { name: 'total · numeric' })).toBeTruthy();
+      expect(onChange).not.toHaveBeenCalled();
+    } finally { await fixture.dispose(); }
+  });
+
   it('applies and removes grid filters through the same addressed Action an agent calls', async () => {
     const mountId = 'grid-filter-navigation';
     const sharedScope = createMountedTestScope();

@@ -29,6 +29,8 @@ import { resolveHappierCollectionSpaceStripRevealX } from '../collection/Collect
 import type { HappierUiTheme } from '../../environment/types.js';
 import type { HappierScrollEvent } from '../portableTypes.js';
 import { HappierScrollArea } from '../layout/Layout.js';
+import { HappierHorizontalScrollEdgeMask } from '../layout/HorizontalScrollEdgeMask.js';
+import { resolveHorizontalScrollEdgeMaskRamps } from '../layout/scrollEdgeMask.js';
 import { useHappierColumnEdgePx, useHappierColumnEdgeRemainder } from '../layout/columnEdge.js';
 import { HAPPIER_PAGE_METRICS } from '../layout/pageMetrics.js';
 import { useOptionalPluginUiPresentationHost } from '../../presentationHost/context.js';
@@ -51,6 +53,20 @@ import { useHappierTabSelection } from './tabSelection.js';
 
 /** A tab's pointer height (lab `.tabs .tb`); a native touch platform's floor still wins. */
 const TAB_STRIP_HEIGHT = 38;
+const NO_HIDDEN_STRIP_EDGES = Object.freeze({ left: false, right: false });
+
+/** The strip's edge fade: the web mask, or the host's native alpha mask (as `HorizontalScrollEdgeMask` draws it). */
+function StripEdgeMask(props: Readonly<{
+  ramps: ReturnType<typeof resolveHorizontalScrollEdgeMaskRamps>;
+  width: number;
+  host: ReturnType<typeof useOptionalPluginUiPresentationHost>;
+  children: ReactNode;
+}>): ReactElement {
+  if (Platform.OS !== 'web' && props.host?.renderHorizontalScrollEdgeMask) {
+    return <>{props.host.renderHorizontalScrollEdgeMask({ ramps: props.ramps, width: props.width, children: props.children })}</>;
+  }
+  return <HappierHorizontalScrollEdgeMask ramps={props.ramps} width={props.width}>{props.children}</HappierHorizontalScrollEdgeMask>;
+}
 
 /**
  * Whether leaving a panel keeps its subtree, declared per tab.
@@ -425,11 +441,22 @@ export function HappierTabs(props: Readonly<{
   const pageTextRemainderPx = useHappierColumnEdgeRemainder(HAPPIER_PAGE_METRICS.pageTextInsetPx);
   const stripLeadPx = pageStrip || columnEdgePx === 0 ? 0 : pageTextRemainderPx;
   const stripWidths = useRef<{ content: number | null; viewport: number | null }>({ content: null, viewport: null });
+  // A strip narrower than its tabs fades the edge that hides more, so a tab cut by the edge reads as "more this way"
+  // rather than a clipped word (DESIGN-ACCEPT-DBW-1213 D-7d: "Finding" cut, Queries out of sight on a phone).
+  const [stripEdges, setStripEdges] = useState<Readonly<{ left: boolean; right: boolean }>>(NO_HIDDEN_STRIP_EDGES);
+  const updateStripEdges = (): void => {
+    const { content, viewport } = stripWidths.current;
+    const x = stripScrollX.current;
+    const left = content !== null && viewport !== null && x > 0.5;
+    const right = content !== null && viewport !== null && x + viewport < content - 0.5;
+    setStripEdges((current) => (current.left === left && current.right === right ? current : { left, right }));
+  };
   const reportStrip = (part: 'content' | 'viewport', width: number): void => {
     stripWidths.current[part] = width;
     const { content, viewport } = stripWidths.current;
     if (content !== null && viewport !== null) props.onStripLayout?.({ contentWidth: content, viewportWidth: viewport });
     revealShownTab();
+    updateStripEdges();
   };
   const localization = useOptionalHappierUiLocalization();
   const typography = useOptionalHappierUiTypography();
@@ -490,6 +517,7 @@ export function HappierTabs(props: Readonly<{
       if (target !== null) {
         stripScroller.current?.scrollTo({ x: target, animated: stripRevealed.current && !reducedMotion });
         stripScrollX.current = target;
+        updateStripEdgesRef.current();
       }
       stripRevealed.current = true;
     }, () => {});
@@ -497,10 +525,19 @@ export function HappierTabs(props: Readonly<{
   const revealShownTabRef = useRef(revealShownTab);
   revealShownTabRef.current = revealShownTab;
   useEffect(() => { revealShownTabRef.current(); }, [shown?.value]);
+  const updateStripEdgesRef = useRef(updateStripEdges);
+  updateStripEdgesRef.current = updateStripEdges;
   const recordStripScroll = useCallback((event: HappierScrollEvent) => {
     const x = (event.nativeEvent as { contentOffset?: { x?: unknown } } | null)?.contentOffset?.x;
-    if (typeof x === 'number') stripScrollX.current = x;
+    if (typeof x === 'number') {
+      stripScrollX.current = x;
+      updateStripEdgesRef.current();
+    }
   }, []);
+  const stripMaskRamps = resolveHorizontalScrollEdgeMaskRamps(
+    { top: false, bottom: false, left: stripEdges.left, right: stripEdges.right }, { fadeSize: stripGap });
+  const stripMaskHost = useOptionalPluginUiPresentationHost();
+  const [stripViewportWidth, setStripViewportWidth] = useState(0);
   // Which TAB currently holds focus — its trigger or anything inside its panel —
   // published by the part that holds it while that part still exists. A removed
   // node cannot be identified afterwards, which is why this is recorded as the
@@ -614,9 +651,13 @@ export function HappierTabs(props: Readonly<{
           is visual only, so the strip's measured room does not change. */}
       <View style={[props.trailing === undefined ? undefined : { flex: 1, minWidth: 0 },
         pageStrip ? { position: 'relative', [rtl ? 'right' : 'left']: -plain.paddingHorizontalPx } : undefined]}>
+      <StripEdgeMask ramps={stripMaskRamps} width={stripViewportWidth} host={stripMaskHost}>
       <HappierScrollArea horizontal testID={`${props.testID ?? 'tabs'}:viewport`} scrollerRef={stripScroller}
         onScroll={recordStripScroll} scrollEventThrottle={32}
-        onLayout={(event) => { reportStrip('viewport', event.nativeEvent.layout.width); }}>
+        onLayout={(event) => {
+          setStripViewportWidth(event.nativeEvent.layout.width);
+          reportStrip('viewport', event.nativeEvent.layout.width);
+        }}>
         <View
           ref={stripList}
           testID={`${props.testID ?? 'tabs'}:strip`}
@@ -714,6 +755,7 @@ export function HappierTabs(props: Readonly<{
           })}
         </View>
       </HappierScrollArea>
+      </StripEdgeMask>
       </View>
       {trailingBeforeTabs ? null : props.trailing}
       </View>;

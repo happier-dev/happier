@@ -2,12 +2,12 @@ import * as React from 'react';
 import type { DatabaseFilterV1 } from '@happier-dev/plugin-sdk/database';
 import {
   Button,
-  Popover,
   Row,
-  Select,
+  SheetMenu,
   Stack,
   TextField,
   usePluginTranslation,
+  type MenuItem,
   type PluginTranslate,
 } from '@happier-dev/plugin-ui';
 import { CollectionConditionTokens } from '@happier-dev/plugin-ui/components';
@@ -187,6 +187,11 @@ export function RowFilters(
   );
 }
 
+/**
+ * Filter (lab dbBrowse/filter): one menu of the columns, each opening its own typed conditions beside it (pushed into
+ * the same sheet on a phone). A test that needs no value applies in one press; one that compares opens its value field
+ * in place. The shared menu owner draws it, as every list's filter menu.
+ */
 function FilterAdder(
   props: Readonly<{
     columns: readonly GridColumn[];
@@ -195,101 +200,112 @@ function FilterAdder(
 ) {
   const translate = usePluginTranslation();
   const [open, setOpen] = React.useState(false);
-  const [columnName, setColumnName] = React.useState<string | null>(null);
-  const column = open
-    ? (props.columns.find((candidate) => candidate.name === columnName) ?? props.columns[0])
-    : undefined;
-  const operators = column ? operatorsFor(column.kind, translate) : [];
-  const [operator, setOperator] = React.useState<Operator | null>(null);
-  const chosen =
-    operators.find((candidate) => candidate.value === operator)?.value ??
-    operators[0]?.value;
-  const [text, setText] = React.useState('');
-  const needsValue = chosen !== 'empty' && chosen !== 'notEmpty';
-  const value =
-    column && needsValue
-      ? readConsoleParameter(valueInput(column, text))
-      : undefined;
-  const ready =
-    column !== undefined &&
-    chosen !== undefined &&
-    (!needsValue || value !== undefined);
-  const add = () => {
-    if (!column || !chosen) return;
-    if (chosen === 'empty' || chosen === 'notEmpty')
-      props.onAdd({
-        kind: 'null',
-        column: column.name,
-        isNull: chosen === 'empty',
-      });
-    else if (value)
-      props.onAdd({
-        kind: 'comparison',
-        column: column.name,
-        operator: chosen,
-        value,
-      });
-    setText('');
-    setOpen(false);
-  };
+  const [query, setQuery] = React.useState('');
+  const { columns, onAdd } = props;
+  const setMenuOpen = React.useCallback((next: boolean) => {
+    if (!next) setQuery('');
+    setOpen(next);
+  }, []);
+  // Closed, the menu holds nothing: no column's conditions are built until Filter opens.
+  const items = React.useMemo<readonly MenuItem[]>(() => !open ? NO_MENU_ITEMS : columns.map((column) => ({
+    id: `column:${column.name}`,
+    label: column.name,
+    meta: column.typeLabel,
+    submenu: {
+      title: `${column.name} · ${column.typeLabel}`,
+      items: operatorsFor(column.kind, translate).map(({ value, label }): MenuItem => {
+        if (value === 'empty' || value === 'notEmpty') return { id: conditionId(column.name, value), label };
+        return {
+          id: conditionId(column.name, value),
+          label: `${label}…`,
+          submenu: {
+            title: `${column.name} ${label}`,
+            items: NO_MENU_ITEMS,
+            content: ({ close }) => (
+              <FilterValue column={column} operator={value} onAdd={(leaf) => {
+                onAdd(leaf);
+                close();
+                setMenuOpen(false);
+              }} />
+            ),
+          },
+        };
+      }),
+    },
+  })), [columns, onAdd, open, setMenuOpen, translate]);
+  const onSelect = React.useCallback((id: string) => {
+    const picked = readValueFreeConditionId(id);
+    if (picked === null) return;
+    onAdd({ kind: 'null', column: picked.column, isNull: picked.operator === 'empty' });
+    setMenuOpen(false);
+  }, [onAdd, setMenuOpen]);
   const label = translate('plugins.database.filter.add', 'Filter');
   return (
-    <Popover
+    <SheetMenu
       open={open}
-      onOpenChange={setOpen}
+      onOpenChange={setMenuOpen}
       trigger={label}
       triggerAccessibilityLabel={label}
       triggerIcon="filter"
       // A bordered control keeps the word beside the glyph; a text trigger with a glyph draws the glyph alone.
       triggerAppearance="control"
       triggerSize="small"
-    >
-      {open ? <Stack gap="small">
-        <Select
-          label={translate('plugins.database.filter.column', 'Column')}
-          presentation="field"
-          options={props.columns.map((candidate) => ({
-            value: candidate.name,
-            label: `${candidate.name} · ${candidate.typeLabel}`,
-          }))}
-          value={column?.name ?? ''}
-          onChange={(next) => {
-            const picked = props.columns.find((candidate) => candidate.name === next);
-            if (!picked) return;
-            setColumnName(picked.name);
-            setOperator(null);
-          }}
-        />
-        <Select
-          label={translate('plugins.database.filter.operator', 'Condition')}
-          presentation="field"
-          options={operators}
-          value={chosen ?? ''}
-          onChange={(next) => {
-            const picked = operators.find((candidate) => candidate.value === next);
-            if (picked) setOperator(picked.value);
-          }}
-        />
-        {needsValue ? (
-          <TextField
-            label={translate('plugins.database.filter.value', 'Value')}
-            placeholder={translate('plugins.database.filter.value', 'Value')}
-            value={text}
-            onChange={setText}
-            autoCorrect={false}
-            autoCapitalize="none"
-            onSubmitEditing={() => {
-              if (ready) add();
-            }}
-          />
-        ) : null}
-        <Button
-          size="small"
-          title={translate('plugins.database.filter.apply', 'Add filter')}
-          disabled={!ready}
-          onPress={add}
-        />
-      </Stack> : null}
-    </Popover>
+      placement="bottom"
+      sheet={{ title: label }}
+      items={items}
+      search={{ value: query, onValueChange: setQuery, when: 'long', placeholder: translate('plugins.database.filter.column', 'Column') }}
+      onSelect={onSelect}
+    />
+  );
+}
+
+const NO_MENU_ITEMS: readonly MenuItem[] = Object.freeze([]);
+const CONDITION_PREFIX = 'condition:';
+/** A condition row's id: its operator and its column, the column last so any name round-trips whole. */
+function conditionId(column: string, operator: Operator): string {
+  return `${CONDITION_PREFIX}${operator}:${column}`;
+}
+/** The value-free tests a condition row applies in one press; a comparison opens its value form instead. */
+function readValueFreeConditionId(id: string): Readonly<{ column: string; operator: 'empty' | 'notEmpty' }> | null {
+  if (!id.startsWith(CONDITION_PREFIX)) return null;
+  const rest = id.slice(CONDITION_PREFIX.length);
+  const at = rest.indexOf(':');
+  const operator = rest.slice(0, at);
+  return at < 0 || (operator !== 'empty' && operator !== 'notEmpty') ? null : { operator, column: rest.slice(at + 1) };
+}
+
+/** The value a comparison needs, typed for its column (the Console parameter owner parses it). */
+function FilterValue(
+  props: Readonly<{
+    column: GridColumn;
+    operator: Exclude<Operator, 'empty' | 'notEmpty'>;
+    onAdd: (leaf: DatabaseFilterV1) => void;
+  }>,
+) {
+  const translate = usePluginTranslation();
+  const [text, setText] = React.useState('');
+  const value = readConsoleParameter(valueInput(props.column, text));
+  const add = () => {
+    if (value) props.onAdd({ kind: 'comparison', column: props.column.name, operator: props.operator, value });
+  };
+  return (
+    <Stack gap="small">
+      <TextField
+        label={translate('plugins.database.filter.value', 'Value')}
+        presentation="field"
+        placeholder={translate('plugins.database.filter.value', 'Value')}
+        value={text}
+        onChange={setText}
+        autoCorrect={false}
+        autoCapitalize="none"
+        onSubmitEditing={add}
+      />
+      <Button
+        size="small"
+        title={translate('plugins.database.filter.apply', 'Add filter')}
+        disabled={value === undefined}
+        onPress={add}
+      />
+    </Stack>
   );
 }

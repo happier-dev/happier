@@ -30,16 +30,23 @@ const KIND_WIDTH: Readonly<Record<GridColumn['kind'], Readonly<{ min: number; ma
 const BYLINE_VALUES = 3;
 
 /**
- * A character of a header or a value at the table's text size, at the width of its digits and capitals so a code
- * such as "INV-2026-04808" stands whole (7.5 cut it by two pixels), a little more in the mono face keys are drawn in,
- * plus the sort arrow's room beside a header (lab dbBrowse/grid shows every header and value whole).
+ * A character of a value at the table's text size, at the width of its digits and capitals so a code such as
+ * "INV-2026-04808" stands whole (7.5 cut it by two pixels), a little more in the mono face keys are drawn in. A header
+ * is set smaller (its name in the 12 px meta role, its type in the 11 px code face), so its characters are narrower,
+ * plus the sort arrow's room beside the name (lab dbBrowse/grid: "customer_id" over four-digit keys, every header and
+ * value whole). Measuring a header at the values' width made each key column about 50% wider than its name
+ * (DESIGN-ACCEPT-DBW-1213 D-3b: six of twelve columns fit).
  */
 const CHARACTER_WIDTH = 8;
 const IDENTIFIER_CHARACTER_WIDTH = 8.4;
-const HEADER_SORT_ROOM = 20;
+const HEADER_CHARACTER_WIDTH = 6.6;
+const HEADER_SORT_ROOM = 12;
+function headerWidth(column: GridColumn): number {
+    return Math.max(column.name.length, column.typeLabel.length) * HEADER_CHARACTER_WIDTH + HEADER_SORT_ROOM;
+}
 function gridColumnWidth(column: GridColumn, longestValue: number): number {
     const bounds = KIND_WIDTH[column.kind];
-    const header = Math.max(column.name.length, column.typeLabel.length) * CHARACTER_WIDTH + HEADER_SORT_ROOM;
+    const header = headerWidth(column);
     const values = longestValue * (isIdentifierColumn(column) ? IDENTIFIER_CHARACTER_WIDTH : CHARACTER_WIDTH);
     return Math.ceil(Math.max(header, Math.min(bounds.max, Math.max(bounds.min, values))));
 }
@@ -51,7 +58,7 @@ function measureColumnWidth<Row extends GridRow>(
     translate: PluginTranslate,
 ): number {
     const bounds = KIND_WIDTH[column.kind];
-    const header = Math.max(column.name.length, column.typeLabel.length) * CHARACTER_WIDTH + HEADER_SORT_ROOM;
+    const header = headerWidth(column);
     if (header >= bounds.max) return Math.ceil(header);
     const identifier = isIdentifierColumn(column);
     const charWidth = identifier ? IDENTIFIER_CHARACTER_WIDTH : CHARACTER_WIDTH;

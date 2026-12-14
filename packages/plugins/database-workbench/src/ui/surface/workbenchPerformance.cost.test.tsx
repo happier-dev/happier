@@ -123,8 +123,8 @@ describe('Database Workbench UI render & measurement cost contracts', () => {
     it('short-circuits useGridAnatomy column width measurement on header-dominated and width-saturated columns', async () => {
         const rowCount = 2000;
         const columns: GridColumn[] = [
-            // Header = max(9, 7) * 8 + 20 = 92 >= bool.max (72) -> 0 rows should ever be read.
-            { name: 'is_active', typeLabel: 'boolean', kind: 'bool' },
+            // Header = max(19, 7) * 6.6 + 12 = 137.4 >= bool.max (72) -> 0 rows should ever be read.
+            { name: 'is_currently_active', typeLabel: 'boolean', kind: 'bool' },
             // text.max = 320 -> 40 chars saturates immediately on row 0.
             { name: 'bio', typeLabel: 'text', kind: 'text' },
             // integer non-identifier: small numbers <= floor should skip countLabel / Intl.NumberFormat.
@@ -165,9 +165,9 @@ describe('Database Workbench UI render & measurement cost contracts', () => {
             await act(async () => root.render(createElement(Probe)));
 
             // Exact bit-for-bit widths preserved:
-            expect(capturedAnatomy!.titleMinWidth).toBe(92);
+            expect(capturedAnatomy!.titleMinWidth).toBe(138);
             expect(capturedAnatomy!.fields?.[0]?.minWidth).toBe(320);
-            expect(capturedAnatomy!.fields?.[1]?.minWidth).toBe(76);
+            expect(capturedAnatomy!.fields?.[1]?.minWidth).toBe(59);
 
             // Cost contracts:
             expect(boolCellReads).toBe(0);
