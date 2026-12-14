@@ -438,6 +438,11 @@ export function createCliActionDeps(params: CliActionDepsParams,
     if (!projection) return resolveServerRequestHeaders(context, effectActionId, request);
     return projection.createRequestHeaders({ ...request, effectActionId, ...(context.signal ? { signal: context.signal } : {}) });
   };
+  const requireAccountStorageHeaders = async (...args: Parameters<typeof resolveAccountStorageHeaders>) => {
+    const headers = await resolveAccountStorageHeaders(...args);
+    if (headers === null) throw createActionExecuteFailureError(executionRunActionFailure('action_forbidden'));
+    return headers;
+  };
   const prepareSourceKeyAfterCommit = async (input: Readonly<{
     effectActionId: 'session.manager.set' | 'session.spawn_new';
     sourceSessionId: string;
@@ -884,11 +889,9 @@ export function createCliActionDeps(params: CliActionDepsParams,
       if (!store) return executionRunActionFailure('client_required');
       const handle = await withProjectHome(() => store.readForUpdate(environment.contentArtifactId, { signal: context.signal,
         prepareRecipients: false, includeSharedAudience: false,
-        ...(authorization && !requester ? { authorizationHeaders: async request => {
-          const headers = await resolveAccountStorageHeaders(context, DEPLOYMENT_ENVIRONMENT_TELEMETRY_SET_ACTION_ID_V1, request);
-          if (!headers) throw createActionExecuteFailureError(executionRunActionFailure('action_forbidden'));
-          return headers;
-        } } : {}),
+        ...(authorization && !requester ? { authorizationHeaders: request =>
+          requireAccountStorageHeaders(context, DEPLOYMENT_ENVIRONMENT_TELEMETRY_SET_ACTION_ID_V1, request),
+        } : {}),
       }));
       if (!handle) return executionRunActionFailure('deployment_content_unavailable');
       if (handle.storageMode === 'plain') return {};
@@ -1257,7 +1260,7 @@ export function createCliActionDeps(params: CliActionDepsParams,
           definition: { kind: 'installed', surface: target.surface }, context, ...(context.signal ? { signal: context.signal } : {}) }) ?? null,
       artifactStore: { create: (request: Parameters<ReportDigestArtifactStore['create']>[0]) =>
         runArtifactOperation(() => input.artifactStore.create(request)) },
-      resolveAuthorizationHeaders: resolveAccountStorageHeaders,
+      resolveAuthorizationHeaders: requireAccountStorageHeaders,
     };
   };
   const reportBoardDigest = roleArtifactStore && homeAccountId && widgetDeps.definition.widgetDefinitionArtifacts
@@ -1278,7 +1281,7 @@ export function createCliActionDeps(params: CliActionDepsParams,
           ...accountStore,
           read: (artifactId: string, options?: Parameters<ReportDigestArtifactStore['read']>[1]) => accountStore.read(artifactId, {
             ...options, prepareRecipients: false, includeSharedAudience: false,
-            authorizationHeaders: request => resolveAccountStorageHeaders(context, REPORTS_BOARD_DIGEST_ACTION_ID_V1, request),
+            authorizationHeaders: request => requireAccountStorageHeaders(context, REPORTS_BOARD_DIGEST_ACTION_ID_V1, request),
           }),
         };
         const requesterWidgetDefinitionArtifacts = createCliWidgetDefinitionActionDepsV1({
@@ -1642,7 +1645,7 @@ export function createCliActionDeps(params: CliActionDepsParams,
         const body = { ...input, serverId: homeId };
         const response = await axios.request({ method: 'POST', url: new URL(path, todoHomeBaseUrl).href,
           data: body, signal: context.signal, validateStatus: () => true,
-          headers: await resolveAccountStorageHeaders(context, DEPLOYMENT_TARGET_CHECK_ACTION_ID_V1, { method: 'POST', path, body }) });
+          headers: await requireAccountStorageHeaders(context, DEPLOYMENT_TARGET_CHECK_ACTION_ID_V1, { method: 'POST', path, body }) });
         await assertDeploymentCredentialCurrent(context);
         if (isActionExecuteFailure(response.data)) return response.data;
         const parsed = DeploymentTargetCheckResultV1Schema.safeParse(response.data);
@@ -1673,7 +1676,7 @@ export function createCliActionDeps(params: CliActionDepsParams,
           const body = { serverId: homeId, scope, selection, ...(cursor ? { cursor } : {}) };
           const response = await axios.request({ method: 'POST', url: new URL(path, todoHomeBaseUrl).href,
             data: body, signal: context.signal, validateStatus: () => true,
-            headers: await resolveAccountStorageHeaders(context, DEPLOYMENT_TARGET_CHECK_ACTION_ID_V1, { method: 'POST', path, body }) });
+            headers: await requireAccountStorageHeaders(context, DEPLOYMENT_TARGET_CHECK_ACTION_ID_V1, { method: 'POST', path, body }) });
           return DeploymentTargetLinksListResultV1Schema.parse(response.data);
         },
         artifact: link => readAdmittedDeploymentArtifact(link.contentArtifactId, context),
@@ -2083,7 +2086,7 @@ export function createCliActionDeps(params: CliActionDepsParams,
         ? REVIEW_START_ACTION_ID_V1
         : binding?.actionId ?? REVIEW_START_ACTION_ID_V1;
       const authorizationHeaders = (request: Readonly<{ method: string; path: string; body?: unknown }>) =>
-        resolveAccountStorageHeaders(context, effectActionId, request);
+        requireAccountStorageHeaders(context, effectActionId, request);
       const invoke = <T>(operation: () => Promise<T>) => params.serverHttpBaseUrl
         ? runWithServerHttpBaseUrl(params.serverHttpBaseUrl, operation) : operation();
       return createReviewRecordPortV1(createAcknowledgedAccountArtifactTransport({

@@ -64,6 +64,8 @@ import { createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/se
 import { buildWorkBoardArtifactHeaderV1 } from '@happier-dev/protocol/boards/workBoardArtifactV1';
 import { WorkBoardV1Schema } from '@happier-dev/protocol/boards/workBoardV1';
 import { REPORTS_BOARD_DIGEST_ACTION_ID_V1 } from '@happier-dev/protocol/reports/reportDigestActionV1';
+import { REVIEW_NEW_ROUND_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { requesterAccountEncryptionMode } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { REPORT_SNAPSHOT_RENDER_PATH_V1 } from '@happier-dev/protocol/reports/reportRenderV1';
 import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
@@ -103,6 +105,129 @@ describe('Account Artifact Actions through the real CLI host composition', () =>
       rawSession: { machineId: 'local-machine', path: join(root, 'workspace'),
         metadata: JSON.stringify({ machineId: 'local-machine', path: join(root, 'workspace') }) } });
   }
+  function requesterArtifactFixture(actionId: typeof REPORTS_BOARD_DIGEST_ACTION_ID_V1 | typeof REVIEW_NEW_ROUND_ACTION_ID_V1) {
+    const accountId = 'artifact-requester';
+    const custodianAccountId = 'daemon-owner';
+    const serverIdentityId = 'srv_requester-home';
+    const serverHttpBaseUrl = 'https://requester-home.test';
+    const target = { kind: 'machine' as const, machineId: 'local-machine' };
+    const credential = { accountId, principalId: accountId, credentialId: '33333333-3333-4333-8333-333333333333',
+      grant: API_TOKEN_FULL_GRANT_V1 };
+    let refused = false;
+    const authorization: ExternalActionExecutionAuthorizationV1 = { v: 1, token: 'requester-root-proof', binding: {
+      ...credential, accountEncryptionMode: 'plain', serverIdentityId, machineId: target.machineId,
+      custodianAccountId, installationId: 'installation', actionId, requestId: 'artifact-request', requestEnvelopeDigest: 'd'.repeat(43), target,
+    }, requesterHttpProjection: { accountId, serverId: 'home', serverIdentityId, serverHttpBaseUrl,
+      accountEncryptionMode: 'plain', isCurrent: async () => true,
+      createRequestHeaders: async request => {
+        expect(request.effectActionId).toBe(actionId);
+        return refused ? null : { 'x-test-requester': accountId, [requesterAccountEncryptionMode]: 'plain' };
+      } } };
+    const assertRequester = (headers?: Record<string, string>) => {
+      expect(headers?.['x-test-requester']).toBe(accountId);
+      expect(headers?.Authorization).toBeUndefined();
+    };
+    const fetchBoundary = vi.fn<typeof fetch>(async () => Response.json({ features: {}, capabilities: {} }));
+    vi.stubGlobal('fetch', fetchBoundary);
+    const rows = new Map<string, Record<string, unknown> & { bodyVersion: number; headerVersion: number }>();
+    http.get.mockImplementation(async (url: string, config) => {
+      assertRequester(config?.headers);
+      expect(new URL(url).pathname).toBe(`/v1/artifacts/${artifactId}`);
+      const row = rows.get(artifactId);
+      return row ? { status: 200, data: row } : { status: 404 };
+    });
+    http.post.mockImplementation(async (url: string, body, config) => {
+      assertRequester(config?.headers);
+      const path = new URL(url).pathname;
+      if (path === REPORT_SNAPSHOT_RENDER_PATH_V1) {
+        expect(rows.has(body.artifactId)).toBe(true);
+        return { status: 200, data: { html: '<p>Private Board</p>', attachments: [] } };
+      }
+      const mutation = readCarrierMutation(body);
+      const isCreate = path === '/v1/artifacts';
+      const id = isCreate ? mutation.id : artifactId;
+      if (typeof id !== 'string') throw new Error('Artifact mutation must carry an id');
+      if (!isCreate) expect(path).toBe(`/v1/artifacts/${id}`);
+      const previous = rows.get(id);
+      const version = (previous?.bodyVersion ?? 0) + 1;
+      const row = { ...previous, ...mutation, id, ownerAccountId: accountId, access: 'owner',
+        encryptionMode: 'plain', publicAudience: 'none', seq: version, createdAt: 1, updatedAt: version,
+        headerVersion: version, bodyVersion: version };
+      rows.set(id, row);
+      return { status: 200, data: { ...row, success: true } };
+    });
+    const token = `header.${Buffer.from(JSON.stringify({ sub: custodianAccountId })).toString('base64url')}.signature`;
+    const host = createCliActionDeps({ token, credentials: { token, encryption: null }, sessionId: '', mode: 'plain',
+      ctx: null, serverId: 'home', serverIdentityId, serverHttpBaseUrl });
+    const context = { surface: 'agent', authority: 'account_automation', approvedActionReplay: {},
+      externalActionExecutionAuthorization: authorization, externalActionTarget: target } satisfies ActionExecutorContext;
+    return { authorization, credential, host, context, rows, serverHttpBaseUrl, executor: createActionExecutor(host),
+      refuseHeaders: () => { refused = true; },
+      httpRequestCount: () => [http.get, http.post, http.put, http.delete, http.request, fetchBoundary]
+        .reduce((count, boundary) => count + boundary.mock.calls.length, 0) };
+  }
+
+  it('refuses a Board Digest before HTTP when the requester’s headers are unavailable', async () => {
+    const actionId = REPORTS_BOARD_DIGEST_ACTION_ID_V1;
+    const f = requesterArtifactFixture(actionId);
+    const board = WorkBoardV1Schema.parse({ id: artifactId, name: 'Private Board',
+      source: { picked: [] }, positionsByItemRef: {}, pinnedInSessions: false, widgets: [] });
+    const custody = await prepareApiTokenDeploymentAccountProjection(f.authorization);
+    if (!custody) throw new Error('Missing Board requester custody');
+    try {
+      const store = readRequesterDeploymentArtifactStore(f.authorization);
+      if (!store) throw new Error('Missing Board requester store');
+      await runWithServerHttpBaseUrl(f.serverHttpBaseUrl, () => store.create({
+        artifactId, header: buildWorkBoardArtifactHeaderV1(board), body: JSON.stringify(board),
+        authorizationHeaders: async () => ({ 'x-test-requester': f.credential.accountId }),
+      }));
+      const runtime = await createAdmittedPluginRuntimeFixture({ controller: pluginReloadController, runtimeOptions: { pluginIds: [] } });
+      try {
+        const input = { boardId: artifactId, channels: [] };
+        await expect(f.executor.execute(actionId, input, f.context)).resolves.toMatchObject({
+          ok: true, result: { artifactId: expect.any(String), attemptedChannels: 0, deliveredChannels: 0 },
+        });
+        expect(f.rows.size).toBe(2);
+
+        const previous = new Map(f.rows);
+        const requestCount = f.httpRequestCount();
+        f.refuseHeaders();
+        const result = await f.executor.execute(actionId, input, f.context);
+        expect.soft(result).toMatchObject({ ok: false, errorCode: 'action_forbidden' });
+        expect.soft(f.httpRequestCount()).toBe(requestCount);
+        expect(f.rows).toEqual(previous);
+      } finally { await runtime.dispose(); }
+    } finally { custody.dispose(); }
+  });
+
+  it('refuses a Review round save before HTTP when the requester’s headers are unavailable', async () => {
+    const actionId = REVIEW_NEW_ROUND_ACTION_ID_V1;
+    const f = requesterArtifactFixture(actionId);
+    const records = f.host.reviewRecords?.(f.context);
+    if (!records) throw new Error('Missing Review record owner');
+    await records.start({ reviewId: artifactId, title: 'Private Review', subjectKind: 'repository',
+      sourceKind: 'direct', reviewerIds: [], startedAt: 1, initialState: 'completed' });
+    const input = { reviewId: artifactId };
+    await expect(f.executor.execute(actionId, input, f.context)).resolves.toMatchObject({
+      ok: true, result: { reviewRound: { reviewId: artifactId, roundOrdinal: 2 } },
+    });
+    const saved = f.rows.get(artifactId);
+    expect(saved).toMatchObject({ bodyVersion: 2 });
+    const requestCount = f.httpRequestCount();
+
+    f.refuseHeaders();
+    const result = await f.executor.execute(actionId, input, f.context);
+    expect.soft(result).toMatchObject({ ok: false, errorCode: 'action_forbidden' });
+    const withoutAuthorization = await f.executor.execute(actionId, input, {
+      surface: 'agent', authority: 'account_automation', approvedActionReplay: {}, externalActionCredential: f.credential,
+    });
+    expect(withoutAuthorization).toMatchObject({ ok: false,
+      details: { authorizationRefusalReason: 'external_credential_without_authorization' },
+    });
+    expect.soft(f.httpRequestCount()).toBe(requestCount);
+    expect(f.rows.get(artifactId)).toEqual(saved);
+  });
+
   function workspaceArtifactExecutor(host: ReturnType<typeof createCliActionDeps>) {
     // These source-custody fixtures model Account-waived Agent operations, not
     // a CLI confirmation that could override authenticated Session identity.

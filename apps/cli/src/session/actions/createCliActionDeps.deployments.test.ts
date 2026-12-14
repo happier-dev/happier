@@ -16,7 +16,11 @@ import { createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/se
 import { EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER, ExternalActionExecutionAuthorizationRequestV1Schema, ExternalActionExecutionAuthorizationV1Schema, ExternalActionResponseEnvelopeV1Schema,
   projectDeploymentReadAdmissionV1, projectDeploymentNativeAdmissionV1, createDeploymentCandidatePublicationV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
-import { isDeploymentChildRootActionIdV1, isDeploymentPromoteActionIdV1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
+import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { ActionInvokeInputSchema } from '@happier-dev/protocol/actions/actionInvokeInput';
+import { API_TOKEN_FULL_GRANT_V1 } from '@happier-dev/protocol/auth/apiTokenGrant';
+import { DEPLOYMENT_TARGET_CHECK_ACTION_ID_V1, isDeploymentChildRootActionIdV1, isDeploymentPromoteActionIdV1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
+import { DEPLOYMENT_TARGET_HOSTED_CHECK_HTTP_PATH_V1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { createCliActionDeps } from './createCliActionDeps';
 import { createCliActionExecutorFromCredentials } from './createCliActionExecutorFromCredentials';
 import { projectRequesterAccountActionAuthorization } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
@@ -238,6 +242,68 @@ it('sends collectorless Product events setup from the CLI through the Home and p
   });
   expect(result).toMatchObject({ ok: false, errorCode: 'hosted_analytics_not_included' });
   expect(requests.mock.calls.at(-1)?.[0].method).toBe('POST');
+});
+
+it.each([
+  { effect: 'hosted check', path: DEPLOYMENT_TARGET_HOSTED_CHECK_HTTP_PATH_V1 },
+  { effect: 'target list', path: '/v1/deployments/targets/list' },
+])('refuses the $effect before HTTP when the requester’s headers are unavailable', async ({ effect, path }) => {
+  const serverId = `srv_${'c'.repeat(32)}`;
+  const serverHttpBaseUrl = 'https://deployment-home.test';
+  const accountId = 'deployment-requester';
+  const machineId = 'owned-controller';
+  const externalActionTarget = { kind: 'machine' as const, machineId };
+  const projectSourceId = 'worker-source';
+  const sourcePath = `/v1/projects/sources/${projectSourceId}`;
+  const target = { pluginId: 'happier.deploy.cloudflare', localId: 'workers' };
+  const credentialRef = { service: { pluginId: target.pluginId, localId: 'cloudflare' }, accountId: 'saved-credential' };
+  const providerEnvironment = { kind: 'native', selection: { kind: 'script', scriptName: 'owned-worker' } };
+  const providerIdentity = { providerAccountId: 'cloudflare-account', providerResourceId: 'native-tag', providerEnvironment: 'script:owned-worker' };
+  const actionId = DEPLOYMENT_TARGET_CHECK_ACTION_ID_V1;
+  const hosted = effect === 'hosted check';
+  const input = { serverId, projectSourceId, target, fields: { sourceMethod: 'upload', providerEnvironment, providerIdentity },
+    ...(hosted ? { controllerMachineId: null, hostedCredential: { resourceId: 'hosted-secret-id', resourceRevision: 1 } }
+      : { controllerMachineId: machineId, credentialRef }) };
+  const rootProof = 'deployment-requester-proof';
+  const home = vi.spyOn(axios, 'request').mockImplementation(async request => {
+    if (new URL(request.url!).pathname !== sourcePath) return { status: 401, data: { error: 'unauthenticated' } };
+    expect(request.headers).toMatchObject({ [EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER]: rootProof });
+    expect(request.headers).not.toHaveProperty('Authorization');
+    return { status: 200, data: { ok: true, canManage: true, source: { id: projectSourceId, revision: 1,
+      name: 'Worker', owner: { kind: 'account', accountId }, audience: [], createdByAccountId: accountId } } };
+  });
+  const refuse = vi.fn<(method: string, effectActionId: string) => null>(() => null);
+  const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: rootProof, binding: {
+    accountId, principalId: accountId, credentialId: '00000000-0000-4000-8000-000000000099', grant: API_TOKEN_FULL_GRANT_V1,
+    accountEncryptionMode: 'plain', serverIdentityId: serverId, machineId, installationId: 'deployment-installation',
+    custodianAccountId: 'deployment-account', actionId, requestId: 'deployment-check', requestEnvelopeDigest: 'a'.repeat(43),
+    target: externalActionTarget,
+  } });
+  const deps = createCliActionDeps({ token, credentials: { token, encryption: null }, sessionId: 'cli-global', mode: 'plain', ctx: null,
+    serverId, serverIdentityId: serverId, serverHttpBaseUrl });
+  const executor = createActionExecutor({ ...deps,
+    // The provider Inspection runs on another process. Keep the CLI target check and its Home reads real.
+    routeHostChildAction: async request => {
+      if (request.actionId !== ACTION_INVOKE_ACTION_ID_V1) return null;
+      const { input: inspection } = ActionInvokeInputSchema.parse(request.input);
+      if (!inspection || typeof inspection !== 'object' || !('credentialPrincipal' in inspection)) {
+        throw new Error('Missing requester principal on provider inspection');
+      }
+      return { ok: true, result: { credentialPrincipal: inspection.credentialPrincipal, providerIdentity, providerEnvironment } };
+    },
+  });
+  const result = await executor.execute(actionId, input, { surface: 'agent', authority: 'account_automation', serverId,
+    externalActionTarget, externalActionExecutionAuthorization: { ...authorization, requesterHttpProjection: {
+      accountId, serverId, serverIdentityId: serverId, serverHttpBaseUrl, accountEncryptionMode: 'plain', isCurrent: async () => true,
+      createRequestHeaders: async request => request.path === path ? refuse(request.method, request.effectActionId)
+        : { [EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER]: rootProof },
+    } },
+  });
+  expect(refuse).toHaveBeenCalledTimes(1);
+  expect(refuse).toHaveBeenCalledWith('POST', actionId);
+  expect.soft(result).toMatchObject({ ok: false, errorCode: 'action_forbidden' });
+  // The list needs the signed source read first. Neither refused POST may reach Home.
+  expect(home.mock.calls.map(([request]) => new URL(request.url!).pathname)).toEqual(hosted ? [] : [sourcePath]);
 });
 
 it.each(['exact tag', 'script name'] as const)('checks an owned Cloudflare Worker by %s when the connection profile differs from Home', async selection => {
