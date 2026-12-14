@@ -189,7 +189,7 @@ export function resolveKnownDeploymentDataSizeMachineId(
 export function createUiDeploymentActionDeps(account: LazyActionAccountContext): Pick<ActionExecutorDeps,
     'deploymentAction' | 'deploymentTargetCheck' | 'deploymentSuggestionTargets' | 'deploymentSuggestionForges' | 'resolveEnvironmentApprovalScope' | 'prepareDeploymentEnvironmentCreate'
     | 'deploymentPrepare' | 'deploymentTemplateInstantiate' | 'prepareDeploymentTemplateInstantiation' | 'deploymentMoveToRepository'
-    | 'deploymentBrokerCredential'> & Readonly<{
+    | 'deploymentBrokerCredential' | 'deploymentReadArtifactHeaders'> & Readonly<{
         readEnvironmentCreateController(input: DeploymentEnvironmentCreateInputV1 | DeploymentEnvironmentCreateIntentInputV1, context: ActionExecutorContext):
             ReturnType<typeof resolveDeploymentPreviewExecutionMachineIdV1>;
         readEnvironmentController(input: Readonly<{ serverId: string; environmentId: string }>, context: ActionExecutorContext):
@@ -385,6 +385,19 @@ export function createUiDeploymentActionDeps(account: LazyActionAccountContext):
         return read.declarations;
     };
     return { readEnvironmentController, readEnvironmentCreateController,
+        deploymentReadArtifactHeaders: async (artifactIds, { signal }) => {
+            const results = await account.readArtifactHeaders(artifactIds, { signal });
+            return results.map(result => {
+                if (result.status === 'rejected') return result;
+                const artifact = result.value;
+                return { status: 'fulfilled' as const,
+                    value: artifact?.isDecrypted && artifact.rawHeader && artifact.bodyVersion !== undefined ? {
+                        artifactId: artifact.id,
+                        revision: { headerVersion: artifact.headerVersion, bodyVersion: artifact.bodyVersion },
+                        header: artifact.rawHeader,
+                    } : null };
+            });
+        },
         // Plain Environment GET dispatch uses the same storage request. Check the
         // captured Account and signal again before disclosing the retained response.
         resolveEnvironmentApprovalScope: createDeploymentApprovalScopeResolverV1(storage, undefined,

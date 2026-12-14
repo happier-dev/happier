@@ -162,11 +162,16 @@ describe('deployments.environments.telemetry.routes options', () => {
 
   it("offers every route the chosen Environment's collector served, once each, named METHOD /route", async () => {
     const invoked: unknown[] = [];
+    const headerReads: string[][] = [];
     // The deployments transport and the contributed-Action host adapter are the boundaries; the executor stays real.
     const deps = {
       deploymentAction: async () => ({ ok: true, nextCursor: null, items: [
         environment('env-production', { name: 'Production', telemetryMachineId: 'collector-1' }),
       ] }),
+      deploymentReadArtifactHeaders: async (artifactIds: readonly string[]) => {
+        headerReads.push([...artifactIds]);
+        return [];
+      },
       invokeContributedAction: async ({ input, context: invocation }: { input: Record<string, unknown>; context: Record<string, unknown> }) => {
         invoked.push([input, invocation.externalActionTarget]);
         const page = input.page as { before?: unknown };
@@ -185,6 +190,7 @@ describe('deployments.environments.telemetry.routes options', () => {
       { value: { method: 'POST', route: '/checkout' }, label: 'POST /checkout' },
       { value: { method: 'GET', route: '/api/cart' }, label: 'GET /api/cart' },
     ] });
+    expect(headerReads).toEqual([]);
     expect(invoked).toHaveLength(2);
     expect(invoked[0]).toEqual([expect.objectContaining({ source: { kind: 'environment', serverId: 'home-1', environmentId: 'env-production' } }),
       { kind: 'machine', machineId: 'collector-1' }]);

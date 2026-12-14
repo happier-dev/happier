@@ -4302,6 +4302,7 @@ function deferActionPort<T>(create: () => T): () => T {
       ? createUiProjectSessionDefaultsActionDeps(accountContext, homeDomainAction) : {}),
     get projectSourcesMoveToTeam() { return readProjectSourceTeamMove()?.projectSourcesMoveToTeam; },
     get deploymentAction() { return readDeploymentActionDeps?.()?.deploymentAction; },
+    get deploymentReadArtifactHeaders() { return readDeploymentActionDeps?.()?.deploymentReadArtifactHeaders; },
     get deploymentTargetCheck() { return readDeploymentActionDeps?.()?.deploymentTargetCheck; },
     get deploymentBrokerCredential() { return readDeploymentActionDeps?.()?.deploymentBrokerCredential; },
     get deploymentSuggestionTargets() { return readDeploymentActionDeps?.()?.deploymentSuggestionTargets; },
@@ -5975,7 +5976,11 @@ function deferActionPort<T>(create: () => T): () => T {
     get widgetConnectedAccountOptions() { return readWidgetActionDeps().widgetConnectedAccountOptions; },
     get widgetRefresh() { return readWidgetActionDeps().widgetRefresh; },
   } satisfies ActionExecutorDeps, deps);
-  const executor = createActionExecutor(executionDeps, { ...(opts?.artifactView ? { artifactGetAudience: 'addressed' } : {}), requireExplicitApprovalRequestId: true });
+  const executor = createActionExecutor(executionDeps, {
+    ...(opts?.artifactView ? { artifactGetAudience: 'addressed' } : {}),
+    environmentListProjection: 'metadata',
+    requireExplicitApprovalRequestId: true,
+  });
 
   // Surface attribution is owned by the host that constructs the executor, mirroring
   // `apps/cli/src/session/actions/createCliActionExecutor.ts` (`?? 'cli'`). This factory is the

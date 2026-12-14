@@ -113,10 +113,12 @@ export async function executeDeploymentAction(
     && deps.deploymentReadArtifactHeaders) {
     const page = DeploymentEnvironmentListResultV1Schema.parse(result);
     if (!page.ok) return { ok: false, errorCode: page.error, error: page.error };
-    const headers = await deps.deploymentReadArtifactHeaders(page.items.map(row => row.contentArtifactId), context);
+    const artifactIds = [...new Set(page.items.flatMap(row => row.contentRedacted ? [] : [row.contentArtifactId]))];
+    const headers = await deps.deploymentReadArtifactHeaders(artifactIds, context);
+    const headersByArtifactId = new Map(artifactIds.map((id, index) => [id, headers[index]]));
     let coverage = page.coverage;
-    const items = page.items.map((row, index) => {
-      const read = headers[index];
+    const items = page.items.map(row => {
+      const read = row.contentRedacted ? undefined : headersByArtifactId.get(row.contentArtifactId);
       const label = readDeploymentArtifactHeaderV1(row, read?.status === 'fulfilled' ? read.value : null,
         DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1);
       const { name: _name, ...environment } = row;

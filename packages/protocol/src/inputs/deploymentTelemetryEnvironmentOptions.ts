@@ -99,7 +99,7 @@ export async function resolveDeploymentTelemetryRouteOptionsV1(
       details: { requiredDraftPath: 'environment' } };
   }
   const { createActionExecutor } = await import('../actions/actionExecutor.js');
-  const executor = createActionExecutor(params.deps);
+  const executor = createActionExecutor(params.deps, { environmentListProjection: 'metadata' });
   const listed = await executor.execute('deployments.environments.list', { serverId, environmentIds: [environmentId] }, params.ctx);
   if (!listed.ok) return listed;
   const listFailure = params.readFailure(listed.result);

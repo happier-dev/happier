@@ -836,6 +836,8 @@ function readConfirmedRequesterDisclosureV1(preview: unknown) {
 export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Readonly<{
   /** The ordinary Artifact viewer uses the addressed audience without the Inbox's private notice admission. */
   artifactGetAudience?: 'addressed';
+  /** Deployment collection hosts open content themselves after consuming the admitted metadata page. */
+  environmentListProjection?: 'metadata';
   /** This host binds its own unsigned approval request IDs; do not fabricate one for unhosted surfaces. */
   requireExplicitApprovalRequestId?: boolean;
 }>): Readonly<{
@@ -8049,7 +8051,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
             {
               // The admitted Usage read consumes Home's metadata and has no private Artifact projection.
               environmentListProjection: (ctx as UsageReadChildContext)[admittedUsageReadChild]?.actionId === DEPLOYMENT_ENVIRONMENT_LIST_ACTION_ID_V1
-                ? 'metadata' : undefined,
+                ? 'metadata' : hostOptions?.environmentListProjection,
               retireRemovedEnvironmentApprovals: environmentId => retireOpenSubjectApprovals({ kind: 'deploymentEnvironment',
                 serverId: normalizeId(readRecord(data).serverId), environmentId }, ctx),
             });
