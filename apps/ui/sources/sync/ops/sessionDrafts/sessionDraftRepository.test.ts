@@ -2456,7 +2456,7 @@ describe('sessionDraftRepository', () => {
             transport: { ...remote.transport, mutate: async () => { throw new HappyError('Rejected draft', false, { status: 400, kind: 'server' }); } },
             syncEnabled: true, cipher: plainCipher() });
         repository.writeExistingSessionDraft({ scope, sessionId: sessionAddress.sessionId, patch: { text: 'keep the rejected edit' } });
-        expect(await repository.flushSessionDraft({ scope, address: sessionAddress })).toEqual({ status: 'error' });
+        expect(await repository.flushSessionDraft({ scope, address: sessionAddress })).toMatchObject({ status: 'error', failureCause: { phase: 'session_draft.save', httpStatus: 400 } });
         expect(repository.getSessionDraftSnapshot(scope, sessionAddress)).toMatchObject({
             status: 'error', errorReason: 'transport', document: { composer: { text: { value: 'keep the rejected edit' } } },
         });
@@ -2482,7 +2482,7 @@ describe('sessionDraftRepository', () => {
         });
         repository.writeExistingSessionDraft({ scope, sessionId: 'session-a', patch: { text: 'recover me' } });
 
-        expect(await repository.flushSessionDraft({ scope, address: sessionAddress })).toEqual({ status: 'error' });
+        expect(await repository.flushSessionDraft({ scope, address: sessionAddress })).toMatchObject({ status: 'error', failureCause: { phase: 'session_draft.seal' } });
         expect(repository.getSessionDraftSnapshot(scope, sessionAddress)).toMatchObject({ status: 'error', errorReason: 'crypto' });
         expect(transport.mutate).not.toHaveBeenCalled();
     });
@@ -2804,7 +2804,7 @@ describe('sessionDraftRepository', () => {
         repository.writeExistingSessionDraft({ scope, sessionId: 'session-a', patch: { text: 'hello world' } });
         operationReleased.resolve();
 
-        expect(await flush).toEqual({ status: expectedStatus });
+        expect(await flush).toMatchObject({ status: expectedStatus });
         expect(repository.getSessionDraftSnapshot(scope, sessionAddress)).toMatchObject({
             status: expectedStatus,
             conflict: null,

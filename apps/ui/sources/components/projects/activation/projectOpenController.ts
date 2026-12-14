@@ -1,4 +1,4 @@
-import { isActionOutcomeUnknownErrorCodeV1, type ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { isActionOutcomeUnknownErrorCodeV1, type ActionExecuteResult, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { OpenProjectRefusalV1Schema, OpenProjectResultV1Schema, type OpenProjectInputV1, type OpenProjectResultV1 } from '@happier-dev/protocol/projects/openProjectV1';
 import { isManagedWorkspaceRefV2, type WorkspaceAddressV2, type WorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import { ProjectOpenDraftDocumentV2Schema, type OpenProjectDraftSelectionV1 } from '@happier-dev/protocol/projects/openProjectDraftV1';
@@ -9,6 +9,7 @@ import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/ser
 import { ActionOperationGetV1ResponseSchema } from '@happier-dev/protocol/actions/operations/v1';
 import type { createDefaultActionExecutor } from '@/sync/ops/actions/defaultActionExecutor';
 import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
+import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 
 export type ProjectOpenOutcome = OpenProjectResultV1 | Extract<ActionExecuteResult, { ok: false }>;
 export type ProjectOpenAttempt = Readonly<{ input: OpenProjectInputV1; result: ProjectOpenOutcome }>;
@@ -92,12 +93,17 @@ export function createProjectOpenController(options: ProjectOpenControllerOption
         for (const listener of listeners) listener();
     };
     publish(snapshot);
-    const failure = (errorCode: string) => ({ ok: false as const, errorCode, error: errorCode });
+    const failure = (errorCode: string, failureCause?: ActionFailureCauseV1) => ({ ok: false as const, errorCode, error: errorCode,
+        ...(failureCause ? { failureCause } : {}) });
     const refresh = () => {
         const latest = read();
         if (!latest) return;
+        // The draft can't hold a failed request, only this view can: a later save of the same choices keeps it shown.
+        const shown = snapshot.result;
+        const failed = !unavailable && shown && 'ok' in shown
+            && sameStrictJsonValue(snapshot.draft, latest.selection.value, { omitUndefinedObjectMembers: true }) ? shown : null;
         unavailable = false;
-        publish({ ...snapshot, draft: latest.selection.value, result: latest.result.value,
+        publish({ ...snapshot, draft: latest.selection.value, result: latest.result.value ?? failed,
             retiredAttempt: latest.retiredAttempt.value });
     };
     const write = (patch: ProjectOpenDraftPatch) => {
@@ -237,10 +243,13 @@ export function createProjectOpenController(options: ProjectOpenControllerOption
                 let issued = false;
                 try {
                     write({ uncertainInputs: [input], result: { kind: 'outcomeUnknown' } });
-                    await repository.flushProjectOpenDraftForAdmission({ scope, draftId });
+                    const saved = await repository.flushProjectOpenDraftForAdmission({ scope, draftId });
                     if (retired || !lifetime.isCurrent()
                         || !areSessionDraftCurrentnessCapturesEqual(capture, selectionCurrentness())) {
                         result = failure('cancelled');
+                    } else if (saved.status !== 'clean') {
+                        result = failure(saved.status === 'offline' ? 'server_unreachable' : 'project_open_draft_unavailable',
+                            'failureCause' in saved ? saved.failureCause : undefined);
                     } else {
                         issued = true;
                         const executed = await options.executor.executeConfirmed('projects.open', input, {

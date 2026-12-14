@@ -19996,6 +19996,7 @@ settingsSession: {
         refMissingHint: "选择另一个分支，然后重新打开。",
         sourceUnavailableHint: "选择另一个来源。",
         failed: "无法打开项目。",
+        choicesNotSaved: "无法保存你的选择，因此未打开项目。",
         failedHint: "请重试。如果仍然发生，详情会说明失败原因。",
         setupFailed: ({ project }: { project: string }) => `${project} 已打开，但设置失败。`,
         filesKept: "检出已保留。修复设置或打开“脚本”后重试。",

@@ -20377,6 +20377,7 @@ settingsSession: {
         refMissingHint: "Elige otra rama y vuelve a abrir.",
         sourceUnavailableHint: "Elige otro origen.",
         failed: "No se pudo abrir el proyecto.",
+        choicesNotSaved: "No se pudieron guardar tus opciones, así que el proyecto no se abrió.",
         failedHint: "Inténtalo de nuevo. Si sigue pasando, Detalles indica qué falló.",
         setupFailed: ({ project }: { project: string }) => `${project} se abrió, pero la configuración falló.`,
         filesKept: "El checkout se conserva. Corrige la configuración o abre Scripts para volver a intentarlo.",

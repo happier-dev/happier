@@ -16,7 +16,7 @@ import { SYNCED_SESSION_AUTHORING_FIELD_IDS_V2, SyncedSessionAuthoringValueV2Sch
 import { StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
 import { ProjectOpenDraftDocumentV2Schema, type ProjectOpenDraftDocumentV2 } from '@happier-dev/protocol/projects/openProjectDraftV1';
 import { ActionResolvedSessionTargetsV1Schema, ActionSessionAddressV1Schema } from '@happier-dev/protocol/actions/sessionTargetV1';
-import { createActionExecuteResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { createActionExecuteResultSchema, projectActionFailureCauseV1, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { SessionMessageSendResultV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 
 import { randomUUID as platformRandomUUID } from '@/platform/randomUUID';
@@ -380,7 +380,9 @@ export function areSessionDraftCurrentnessCapturesEqual(
 
 export type SessionDraftFlushResult =
     | Readonly<{ status: 'clean' | 'local-only' | 'pending' }>
-    | Readonly<{ status: 'conflict' | 'offline' | 'error'; code?: 'session_draft_epoch_unavailable' }>;
+    | Readonly<{ status: 'conflict' | 'offline' | 'error'; code?: 'session_draft_epoch_unavailable';
+        /** What stopped the save, where this save saw it: closed facts only, never content or messages. */
+        failureCause?: ActionFailureCauseV1 }>;
 
 export type NewSessionDraftScopeMoveResult = Readonly<{
     status: 'moved' | 'already_moved' | 'source_changed' | 'source_unavailable' | 'target_conflict';
@@ -1855,10 +1857,9 @@ export class SessionDraftRepository {
         this.notify(params.scope, params.address);
     }
 
-    /** Unsupported/offline Homes preserve choices but cannot admit an Open effect. */
-    async flushProjectOpenDraftForAdmission(params: Readonly<{ scope: SessionDraftRepositoryScope; draftId: string }>): Promise<void> {
-        const result = await this.flushSessionDraft({ scope: params.scope, address: { kind: 'projectOpen', draftId: params.draftId } });
-        if (result.status !== 'clean') throw new Error('project_open_draft_unavailable');
+    /** Only a `clean` save admits an Open effect; every other status keeps the choices and says why it can't. */
+    flushProjectOpenDraftForAdmission(params: Readonly<{ scope: SessionDraftRepositoryScope; draftId: string }>): Promise<SessionDraftFlushResult> {
+        return this.flushSessionDraft({ scope: params.scope, address: { kind: 'projectOpen', draftId: params.draftId } });
     }
 
     captureSessionDraftCurrentness(params: Readonly<{
@@ -2408,11 +2409,11 @@ export class SessionDraftRepository {
                         this.writeLatestReplicaStatus(params.scope, params.address, { status: 'offline' });
                         scoped?.onTransportError?.(error.cause);
                         runtime.onFlushRetryRequested?.(error.cause);
-                        return { status: 'offline' };
+                        return { status: 'offline', failureCause: projectActionFailureCauseV1(error.cause, 'session_draft.seal') };
                     }
                 }
                 this.writeLatestReplicaStatus(params.scope, params.address, { status: 'error', errorReason: 'crypto' });
-                return { status: 'error' };
+                return { status: 'error', failureCause: projectActionFailureCauseV1(error, 'session_draft.seal') };
             }
             if (!isCurrent()) return { status: 'pending' };
             let response: SessionDraftMutateResponseV2;
@@ -2430,12 +2431,12 @@ export class SessionDraftRepository {
                 }
                 if (!shouldRetryError(error)) {
                     this.writeLatestReplicaStatus(params.scope, params.address, { status: 'error', errorReason: 'transport' });
-                    return { status: 'error' };
+                    return { status: 'error', failureCause: projectActionFailureCauseV1(error, 'session_draft.save') };
                 }
                 this.writeLatestReplicaStatus(params.scope, params.address, { status: 'offline' });
                 scoped?.onTransportError?.(error);
                 runtime.onFlushRetryRequested?.(error);
-                return { status: 'offline' };
+                return { status: 'offline', failureCause: projectActionFailureCauseV1(error, 'session_draft.save') };
             }
             if (!isCurrent()) return { status: 'pending' };
             if (response.status === 'updated') {

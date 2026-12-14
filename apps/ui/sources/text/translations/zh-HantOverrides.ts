@@ -15769,6 +15769,7 @@ settingsSession: {
             refMissingHint: "選擇另一個分支，然後重新開啟。",
             sourceUnavailableHint: "選擇另一個來源。",
             failed: "無法開啟專案。",
+            choicesNotSaved: "無法儲存你的選擇，因此未開啟專案。",
             failedHint: "請重試。如果仍然發生，詳細資料會說明失敗原因。",
             setupFailed: ({ project }: { project: string }) => `${project} 已開啟，但設定失敗。`,
             filesKept: "簽出已保留。修正設定或開啟「指令碼」後重試。",

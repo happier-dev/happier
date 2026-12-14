@@ -23125,6 +23125,7 @@ const enProjects = {
       refMissingHint: "Choose another branch, then open again.",
       sourceUnavailableHint: "Choose another source.",
       failed: "Couldn’t open the project.",
+      choicesNotSaved: "Couldn’t save your choices, so the project wasn’t opened.",
       failedHint: "Try again. If it keeps happening, Details says what failed.",
       setupFailed: ({ project }: { project: string }) => `${project} opened, but setup failed.`,
       filesKept: "The checkout is kept. Fix setup or open Scripts to try again.",

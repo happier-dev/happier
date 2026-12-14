@@ -20290,6 +20290,7 @@ settingsSession: {
         refMissingHint: "別のブランチを選んでから、もう一度開いてください。",
         sourceUnavailableHint: "別のソースを選んでください。",
         failed: "プロジェクトを開けませんでした。",
+        choicesNotSaved: "選択内容を保存できなかったため、プロジェクトは開かれませんでした。",
         failedHint: "もう一度お試しください。続く場合は、詳細に失敗した内容が表示されます。",
         setupFailed: ({ project }: { project: string }) => `${project} を開きましたが、セットアップに失敗しました。`,
         filesKept: "チェックアウトは保持されます。セットアップを修正するか、スクリプトを開いて再試行してください。",

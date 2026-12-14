@@ -10,8 +10,13 @@ export async function completeUiProjectOpenResult(account: LazyActionAccountCont
     if (approval.success && approval.data.actionId === 'projects.open') return approval.data;
     const result = OpenProjectResultV1Schema.parse(response);
     if (account && result.kind === 'opened') {
-        await withActionAccountRequestSignal(account, options.signal,
-            ownedSignal => createUiProjectAccountRowsClient(account).waitForWorkspaceRef(result.workspace, ownedSignal));
+        try {
+            await withActionAccountRequestSignal(account, options.signal,
+                ownedSignal => createUiProjectAccountRowsClient(account).waitForWorkspaceRef(result.workspace, ownedSignal));
+        } catch (error) {
+            // The Home already opened it. A withdrawn press or a left Account ends only the wait for its row.
+            if (!options.signal?.aborted && account.accountLifetime.isCurrent()) throw error;
+        }
     }
     // Leave the native review operand to the Action's existing confirmation path.
     if (result.kind === 'refused' && result.code !== 'workspace_private_checkout_review_required' && options.requestId) {

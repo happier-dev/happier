@@ -20206,6 +20206,7 @@ settingsSession: {
         refMissingHint: "Wybierz inną gałąź i otwórz ponownie.",
         sourceUnavailableHint: "Wybierz inne źródło.",
         failed: "Nie udało się otworzyć projektu.",
+        choicesNotSaved: "Nie udało się zapisać Twoich wyborów, więc projekt nie został otwarty.",
         failedHint: "Spróbuj ponownie. Jeśli to się powtarza, Szczegóły pokazują, co się nie udało.",
         setupFailed: ({ project }: { project: string }) => `${project} otwarto, ale konfiguracja się nie powiodła.`,
         filesKept: "Checkout zostaje. Popraw konfigurację lub otwórz Skrypty, by spróbować ponownie.",

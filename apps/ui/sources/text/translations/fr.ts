@@ -20252,6 +20252,7 @@ settingsSession: {
         refMissingHint: "Choisissez une autre branche, puis ouvrez à nouveau.",
         sourceUnavailableHint: "Choisissez une autre source.",
         failed: "Impossible d’ouvrir le projet.",
+        choicesNotSaved: "Impossible d’enregistrer vos choix, le projet n’a donc pas été ouvert.",
         failedHint: "Réessayez. Si cela se reproduit, Détails indique ce qui a échoué.",
         setupFailed: ({ project }: { project: string }) => `${project} est ouvert, mais la configuration a échoué.`,
         filesKept: "Le checkout est conservé. Corrige la configuration ou ouvre Scripts pour réessayer.",

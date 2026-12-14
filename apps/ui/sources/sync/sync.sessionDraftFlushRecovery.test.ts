@@ -85,7 +85,7 @@ describe('draft flush recovery through the connected Account', () => {
         vi.spyOn(Math, 'random').mockReturnValue(0);
         const address = { kind: 'newSession', draftId: '00000000-0000-4000-8000-000000000885' } as const;
         drafts.writeNewSessionDraft({ scope, draftId: address.draftId, materializationIntent: 'userEdit', patch: { text: 'retain and synchronize this' } });
-        expect(await drafts.flushSessionDraft({ scope, address })).toEqual({ status: 'offline' });
+        expect(await drafts.flushSessionDraft({ scope, address })).toMatchObject({ status: 'offline', failureCause: { phase: 'session_draft.save', httpStatus: 500 } });
         expect(storage.getState().socketStatus).toBe('connected');
         await flushHookEffects({ cycles: 12, turns: 2 });
         expect(submissions).toBe(2);
@@ -105,7 +105,7 @@ describe('draft flush recovery through the connected Account', () => {
         failureStatus = 400;
         const rejectedAddress = { kind: 'newSession', draftId: '00000000-0000-4000-8000-000000000887' } as const;
         drafts.writeNewSessionDraft({ scope, draftId: rejectedAddress.draftId, materializationIntent: 'userEdit', patch: { text: 'retain after a permanent rejection' } });
-        expect(await drafts.flushSessionDraft({ scope, address: rejectedAddress })).toEqual({ status: 'error' });
+        expect(await drafts.flushSessionDraft({ scope, address: rejectedAddress })).toMatchObject({ status: 'error', failureCause: { httpStatus: 400 } });
         await flushHookEffects({ cycles: 12, turns: 2 });
         await flushHookEffects({ cycles: 1, turns: 2, advanceTimersMs: loadSyncTuning().invalidateSyncBackoffMinDelayMs });
         expect(submissions).toBe(1);

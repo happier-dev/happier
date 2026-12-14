@@ -64,7 +64,8 @@ beforeEach(async () => {
 afterEach(async () => { await homes.reset(); });
 const folder: OpenProjectInputV1 = { serverId: 'srv_project_home', machineId: 'machine', source: { kind: 'folder', path: '/repo' }, materialization: { kind: 'attach' } };
 const opened: OpenProjectResultV1 = { kind: 'opened', workspace: { serverId: 'srv_project_home', machineId: 'machine', workspaceId: 'workspace', rootPath: '/repo' }, directory: '/repo', setup: 'approvalRequired' };
-function draftRepository(storage?: SessionDraftRepositoryStorage) {
+/** `refuseSave` answers a draft save in the Home's place, or lets the Home take it (null). */
+function draftRepository(storage?: SessionDraftRepositoryStorage, refuseSave: () => Response | null = () => null) {
     const values = new Map<string, string>();
     let sequence = 100;
     let row: SessionDraftRecordV2 | null = null;
@@ -80,6 +81,8 @@ function draftRepository(storage?: SessionDraftRepositoryStorage) {
                 ? { status: row.content ? 'present' : 'deleted', record: row } : { status: 'absent' };
             else if (path === '/v2/account/session-drafts/list') response = { items: row ? [row] : [] };
             else if (path === '/v2/account/session-drafts/mutate') {
+                const refused = refuseSave();
+                if (refused) return refused;
                 const request = SessionDraftMutateRequestV2Schema.parse(JSON.parse(String(init?.body)));
                 if (request.expectedRevision !== (row?.revision ?? 'absent')) response = { status: 'conflict', current: row ?? { status: 'absent' } };
                 else {
@@ -345,6 +348,14 @@ describe('Project Open screen behavior', () => {
         await pending;
         expect(navigation).toEqual([]);
         expect(controller.getSnapshot()).toMatchObject({ draft: { machineId: 'another-machine' }, retiredAttempt: { input: folder, result: opened } });
+        // The Home answered, so nothing is left to reconcile: the next choices open on their own press.
+        const requests: OpenProjectInputV1[] = [];
+        openEffect = async input => { requests.push(input); return opened; };
+        const next = { ...folder, source: { kind: 'folder' as const, path: '/next' } };
+        controller.setDraft(next);
+        await controller.submit();
+        expect(requests).toEqual([next]);
+        expect(navigation).toEqual([opened]);
     });
     it('keeps a late unknown handle visible for inspection of the retired original attempt', async () => {
         const delay = delayedTransport();
@@ -430,17 +441,28 @@ describe('Project Open screen behavior', () => {
         expect(effects).toBe(1);
     });
     it('keeps the draft and exact result after its Home lifetime retires or is canceled', async () => {
+        const repository = draftRepository();
         const delay = delayedTransport();
-        const { controller, navigation } = harness(delay.transport);
+        const { controller, navigation } = harness(delay.transport, repository);
         const pending = controller.submit();
         await delay.started;
-        await homes.addHome({ name: 'Another Home', serverUrl: 'https://another-home.test', serverIdentityId: 'srv_another_project_home',
-            accountId: 'account', currentAccount: true });
+        const nextHomeId = await homes.addHome({ name: 'Another Home', serverUrl: 'https://another-home.test', serverIdentityId: 'srv_another_project_home',
+            accountId: 'next-account', currentAccount: true });
         controller.cancel();
         delay.resolve(opened);
         await pending;
         expect(navigation).toEqual([]);
         expect(controller.getSnapshot()).toMatchObject({ draft: folder, retiredAttempt: { input: folder, result: opened } });
+        // The answer stays with the Account that asked: the next one starts empty, even at the same draft address.
+        const nextAccount = await captureLazyActionAccountContext(nextHomeId);
+        const next = createProjectOpenController({ executor: createDefaultActionExecutor(), repository,
+            scope: { serverId: 'srv_another_project_home', accountId: 'next-account' }, draftId: '00000000-0000-4000-8000-000000000050',
+            captureLifetime: () => nextAccount.accountLifetime, onOpened: result => { navigation.push(result); } });
+        expect(next.getSnapshot()).toMatchObject({ result: null, retiredAttempt: null, uncertainInput: null });
+        expect(JSON.stringify(next.getSnapshot())).not.toMatch(/repo|workspace|srv_project_home/u);
+        expect(navigation).toEqual([]);
+        next.dispose();
+        nextAccount.dispose();
     });
     it('does not replay unknown acceptance even after a semantically identical draft edit', async () => {
         let effects = 0;
@@ -485,6 +507,38 @@ describe('Project Open screen behavior', () => {
         await controller.submit();
         expect(effects).toBe(0);
         expect(controller.getSnapshot()).toMatchObject({ draft: folder, result: { ok: false, errorCode: 'project_open_draft_unavailable' } });
+    });
+    it.each([
+        { answer: 'out of reach', status: 503, errorCode: 'server_unreachable' },
+        { answer: 'a refused save', status: 400, errorCode: 'project_open_draft_unavailable' },
+    ])('keeps why nothing opened on screen through later draft saves, and opens on the next press ($answer)', async ({ status, errorCode }) => {
+        let refusing = true;
+        const requests: OpenProjectInputV1[] = [];
+        const repository = draftRepository(undefined, () => refusing ? Response.json({ error: 'refused' }, { status }) : null);
+        const { controller, navigation } = harness(async input => { requests.push(input); return opened; }, repository);
+        const unsubscribe = controller.subscribe(() => {});
+        const failure = { ok: false, errorCode, failureCause: { phase: 'session_draft.save', httpStatus: status } };
+        await controller.submit();
+        expect(requests).toEqual([]);
+        expect(controller.getSnapshot()).toMatchObject({ pending: false, draft: folder, result: failure });
+        // The app's own background retry saves the draft and tells every open view about it.
+        refusing = false;
+        await repository.retryPendingSessionDrafts({ serverId: 'srv_project_home', accountId: 'account' });
+        expect(controller.getSnapshot()).toMatchObject({ pending: false, draft: folder, result: failure });
+        await controller.submit();
+        expect(requests).toEqual([folder]);
+        expect(navigation).toEqual([opened]);
+        expect(controller.getSnapshot().result).toEqual(opened);
+        unsubscribe();
+    });
+    it('clears why nothing opened once the person changes the choices', async () => {
+        const { controller } = harness(async () => opened, draftRepository(undefined, () => Response.json({ error: 'refused' }, { status: 400 })));
+        const unsubscribe = controller.subscribe(() => {});
+        await controller.submit();
+        expect(controller.getSnapshot().result).toMatchObject({ ok: false });
+        controller.setDraft({ ...folder, source: { kind: 'folder', path: '/other' } });
+        expect(controller.getSnapshot().result).toBeNull();
+        unsubscribe();
     });
     it('preserves an offline/refused draft and never focuses an unqualified Machine result', async () => {
         const refused = harness(async () => ({ kind: 'refused', code: 'machine_offline' }));

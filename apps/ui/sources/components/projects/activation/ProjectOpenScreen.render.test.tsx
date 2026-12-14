@@ -1,3 +1,4 @@
+import { HappyError } from '@/utils/errors/errors';
 import { createSessionDraftAccountStorageFixture } from '@/dev/testkit/fixtures/sessionDraftFixtures';
 import * as React from 'react';
 import { act } from 'react-test-renderer';
@@ -655,6 +656,38 @@ describe('Project Open rendered choices', () => {
         expect(banner()!.props.description).toBe(t('errors.machineNotAnswering'));
         expect(banner()!.props.details.join(' ')).toContain('rpc.admission.machine');
         expect(banner()!.props.details.join(' ')).toContain(refusalRequestId);
+    });
+    it('says the choices could not be saved when that is why the project was not opened, and lets it be tried again', async () => {
+        const draftId = '00000000-0000-4000-8000-000000000081';
+        await seedOpenDraft(draftId, undefined, { mutate: async () => {
+            // What a failed request can carry besides its status: none of it belongs on screen.
+            throw Object.assign(new HappyError('refused /repo/private-folder "Private title"', false, { status: 400, kind: 'server' }),
+                { code: '/repo/private-folder', response: { status: 400, data: { error: 'Private title', code: 'Private title' } } });
+        } });
+        const { writeProjectOpenDraft } = await import('@/sync/ops/sessionDrafts/sessionDraftRepository');
+        writeProjectOpenDraft({ scope: { serverId: 'home', accountId: 'account' }, draftId, patch: { selection: { serverId: 'home', machineId: 'machine',
+            source: { kind: 'folder', path: '/repo' }, materialization: { kind: 'attach' } } } });
+        const { AttentionBanner } = await import('@/components/ui/lists/AttentionBanner');
+        // Scrolling a host is the platform's; what is under test is that each press brings the notice there.
+        const scrollIntoView = vi.fn();
+        const screen = await renderScreen(<ProjectOpenScreen />, { createNodeMock: (element: { props: { testID?: string } }) =>
+            element.props.testID === 'projects.open.outcome' ? { scrollIntoView } : null });
+        expect(scrollIntoView).not.toHaveBeenCalled();
+        await screen.pressByTestIdAsync('projects.open.submit');
+        const banner = () => screen.findAllByType(AttentionBanner).find(node => node.props.testID === 'projects.open.failed');
+        await vi.waitFor(() => expect(banner()).toBeDefined());
+        expect(banner()!.props.title).toBe(t('projects.open.choicesNotSaved'));
+        expect(banner()!.props.description).toBe(t('projects.open.failedHint'));
+        // Details say what the Home answered, as code, phase, class and status only: never a path, a title or a message.
+        const label = (key: 'causePhase' | 'errorClass' | 'httpStatus') => t(`approvals.failureTechnicalLabels.${key}`);
+        expect(banner()!.props.details).toEqual([`${t('workflows.run.technical.failureCode')}: project_open_draft_unavailable`, `${label('causePhase')}: session_draft.save`,
+            `${label('errorClass')}: Error`, `${label('httpStatus')}: 400`]);
+        expect(screen.findAll(node => node.props.role === 'alert' && node.props.testID === 'projects.open.failed')).not.toHaveLength(0);
+        await vi.waitFor(() => expect(scrollIntoView).toHaveBeenCalledTimes(1));
+        expect(screen.findByTestId('projects.open.submit')?.props.disabled).toBeFalsy();
+        await screen.pressByTestIdAsync('projects.open.submit');
+        await vi.waitFor(() => expect(scrollIntoView).toHaveBeenCalledTimes(2));
+        expect(banner()).toBeDefined();
     });
     it('says an unclassified Open failure honestly, with what failed behind Details instead of the Action id', async () => {
         const draftId = '00000000-0000-4000-8000-000000000081';

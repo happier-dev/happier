@@ -20380,6 +20380,7 @@ settingsSession: {
         refMissingHint: "Scegli un altro branch, poi apri di nuovo.",
         sourceUnavailableHint: "Scegli un’altra sorgente.",
         failed: "Impossibile aprire il progetto.",
+        choicesNotSaved: "Impossibile salvare le tue scelte, quindi il progetto non è stato aperto.",
         failedHint: "Riprova. Se continua a succedere, Dettagli indica cosa non è riuscito.",
         setupFailed: ({ project }: { project: string }) => `${project} è aperto, ma la configurazione non è riuscita.`,
         filesKept: "Il checkout resta. Correggi la configurazione o apri Script per riprovare.",

@@ -29,6 +29,10 @@ import { usePageBackControl } from '@/components/ui/layout/usePageBackControl';
 import { safeRouterBack } from '@/utils/navigation/safeRouterBack';
 import { PagePinnedBar } from '@/components/ui/layout/PagePinnedBar';
 import { PopoverBoundaryProvider } from '@/components/ui/popover/PopoverBoundary';
+import { usePopoverScrollSourceRef } from '@/components/ui/popover/PopoverScrollSource';
+import { revealInScrollSource } from '@/components/ui/popover/revealInScrollSource';
+import { useEventCallback } from '@/hooks/ui/useEventCallback';
+import { useReducedMotionPreference } from '@/hooks/ui/useReducedMotionPreference';
 import { AttentionBanner } from '@/components/ui/lists/AttentionBanner';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
@@ -373,9 +377,11 @@ const ProjectOpenForm = React.memo(function ProjectOpenForm(
   const pageBack = usePageBackControl('projects.open.back', cancel);
   // What Open would send: the stored draft, or the draft with the shown default once the rows are complete.
   const effectiveDraft = draft && defaultsPending && rowsCensusComplete ? buildProjectOpenDraft(choiceBase) : draft;
-  const submit = () => {
+  const [settledPress, setSettledPress] = React.useState<object | null>(null);
+  const submit = async () => {
     if (effectiveDraft && effectiveDraft !== draft) open.setDraft(effectiveDraft);
-    return open.submit();
+    await open.submit();
+    setSettledPress({});
   };
   const submitDisabled = !effectiveDraft || (!(open.result && 'kind' in open.result && open.result.kind === 'opened')
       && !buildProjectOpenInput(effectiveDraft, checkouts, machineHomeDir)) || open.pending
@@ -620,7 +626,7 @@ const ProjectOpenForm = React.memo(function ProjectOpenForm(
             /> : null}
           />
           <ProjectOpenSubfolderRow subject={subject} subdir={choiceBase.subdir ?? ''} onChangeSubdir={setSubdir} />
-          <ProjectOpenOutcome open={open} gitRef={ref} repository={refusalRepository} subfolder={choiceBase.subdir ?? null}
+          <ProjectOpenOutcome open={open} settledPress={settledPress} gitRef={ref} repository={refusalRepository} subfolder={choiceBase.subdir ?? null}
             place={{ serverId: props.scope.serverId, machineId, machineHomeDir }}
             destination={effectiveDestination}
             onUseDestination={setDestination}
@@ -934,7 +940,20 @@ function describeProjectOpenUse(
 }
 
 /** What the last confirmation came to, while it stays on this screen: its step, or the outcome and next action. */
-function ProjectOpenOutcome(props: Readonly<{ open: ReturnType<typeof useProjectOpen>; gitRef: string | null;
+function ProjectOpenOutcome(props: ProjectOpenOutcomeProps & Readonly<{
+    /** The last press that settled. Its outcome ends the scrolled choices, often below the fold, so each press brings it into view. */
+    settledPress: object | null }>) {
+    const { settledPress } = props;
+    const hostRef = React.useRef<View>(null);
+    const scrollSource = usePopoverScrollSourceRef();
+    const reducedMotion = useReducedMotionPreference();
+    const reveal = useEventCallback(() => revealInScrollSource(hostRef.current, scrollSource, { reducedMotion }));
+    React.useEffect(() => { if (settledPress) reveal(); }, [settledPress, reveal]);
+    const outcome = renderProjectOpenOutcome(props);
+    return outcome ? <View ref={hostRef} testID="projects.open.outcome" collapsable={false}>{outcome}</View> : null;
+}
+
+type ProjectOpenOutcomeProps = Readonly<{ open: ReturnType<typeof useProjectOpen>; gitRef: string | null;
     /** The repository being opened, as the Source row shows it, so a refusal can name it. */
     repository: string | null;
     /** The subfolder this Open asked for, so a refusal can name it. */
@@ -946,9 +965,12 @@ function ProjectOpenOutcome(props: Readonly<{ open: ReturnType<typeof useProject
     /** The Use section's folder, which the private folder review fills before the person confirms. */
     destination: string;
     onUseDestination(path: string): void;
-    onChooseCandidate(candidate: WorkspaceRefV1): void }>) {
+    onChooseCandidate(candidate: WorkspaceRefV1): void }>;
+
+function renderProjectOpenOutcome(props: ProjectOpenOutcomeProps): React.ReactElement | null {
     const result = props.open.result;
-    if (props.open.pending) return <AttentionBanner testID="projects.open.pending" tone="neutral" title={t('projects.open.resolving')} />;
+    // Keyed apart from what follows: a refusal is announced when its alert appears, not when this notice changes words.
+    if (props.open.pending) return <AttentionBanner key="pending" testID="projects.open.pending" tone="neutral" title={t('projects.open.resolving')} />;
     if (!result) {
         // A retired attempt is history: it says what happened and never offers to navigate from it.
         const retired = props.open.retiredAttempt;
@@ -958,8 +980,10 @@ function ProjectOpenOutcome(props: Readonly<{ open: ReturnType<typeof useProject
     }
     if ('ok' in result && result.ok === false) {
         const failure = presentActionExecutionFailure(result, t('projects.open.failedHint'));
-        return <AttentionBanner testID="projects.open.failed"
-            title={resolveActionExecutionFailureTitle(result, t('projects.open.failed'))}
+        // Choices that are here but could not be saved stop the Open before it is sent; a missing draft has none to name.
+        const choicesNotSaved = result.errorCode === 'project_open_draft_unavailable' && props.open.draft !== null;
+        return <AttentionBanner testID="projects.open.failed" announce="alert"
+            title={resolveActionExecutionFailureTitle(result, t(choicesNotSaved ? 'projects.open.choicesNotSaved' : 'projects.open.failed'))}
             description={failure.reason}
             details={failure.technicalDetails.map(line => `${line.label}: ${line.value}`)} />;
     }
@@ -980,7 +1004,7 @@ function ProjectOpenOutcome(props: Readonly<{ open: ReturnType<typeof useProject
                     onPress={() => props.onChooseCandidate(candidate)} showChevron={false} />)}
             </ItemGroup>;
         case 'outcomeUnknown':
-            return <AttentionBanner testID="projects.open.unknown" title={t('projects.open.checkingOutcome')}
+            return <AttentionBanner testID="projects.open.unknown" announce="alert" title={t('projects.open.checkingOutcome')}
                 description={props.open.canCheck ? undefined : t('projects.open.inspectUnknown')}
                 details={props.open.uncertainInput ? [props.open.uncertainInput.serverId,
                     props.machineName(props.open.uncertainInput.machineId),
@@ -991,7 +1015,7 @@ function ProjectOpenOutcome(props: Readonly<{ open: ReturnType<typeof useProject
                 action={props.open.canCheck ? { label: t('projects.open.check'), onPress: () => { void props.open.check(); },
                     disabled: props.open.checking, loading: props.open.checking } : undefined} />;
         case 'refused':
-            if (result.code === 'REMOTE_RATE_LIMITED') return <AttentionBanner testID="projects.open.refused" tone="danger"
+            if (result.code === 'REMOTE_RATE_LIMITED') return <AttentionBanner testID="projects.open.refused" tone="danger" announce="alert"
                 title={result.retryNotBeforeMs !== undefined
                     ? t('projects.open.githubRateLimitedUntil', { time: formatResetAtTime(result.retryNotBeforeMs) })
                     : t('projects.open.githubRateLimited')}
@@ -1000,12 +1024,12 @@ function ProjectOpenOutcome(props: Readonly<{ open: ReturnType<typeof useProject
             {
                 // A Machine that keeps each person's work separate proposes the member's own folder: a review, not an error.
                 const review = readProjectOpenPrivateDestinationReview(result, props.place);
-                if (review) return <AttentionBanner testID="projects.open.privateDestination" tone="warning"
+                if (review) return <AttentionBanner testID="projects.open.privateDestination" tone="warning" announce="alert"
                     title={review.title} description={review.description} details={review.details}
                     action={props.destination.trim() === review.destination ? undefined
                         : { label: t('projects.open.privateDestinationUse'), onPress: () => props.onUseDestination(review.destination) }} />;
             }
-            return <AttentionBanner testID="projects.open.refused" tone="danger"
+            return <AttentionBanner testID="projects.open.refused" tone="danger" announce="alert"
                 {...projectOpenRefusalPresentation(result.code, props.gitRef, result.remediation, props.repository, result.failureCause, props.subfolder)} />;
     }
 }

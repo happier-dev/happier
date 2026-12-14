@@ -940,7 +940,7 @@ describe('session draft repository V2 addresses', () => {
             syncEnabled: true,
         });
         repository.writeExistingSessionDraft({ scope, sessionId: runAddress.sessionId, runId: runAddress.runId, patch: { text: 'unsent' } });
-        expect(await repository.flushSessionDraft({ scope, address: runAddress })).toEqual({ status: 'offline' });
+        expect(await repository.flushSessionDraft({ scope, address: runAddress })).toMatchObject({ status: 'offline' });
         const snapshot = repository.getSessionDraftSnapshot(scope, runAddress);
         expect(requireComposerDraftDocument(snapshot?.document)?.composer.text.value).toBe('unsent');
         expect(snapshot?.status).toBe('offline');
