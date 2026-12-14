@@ -50,6 +50,8 @@ const socketBoundary = vi.hoisted(() => ({
     result: null as SessionSpawnNewResultV1 | null,
     providerProjection: null as import('@happier-dev/protocol/rpc').DaemonProviderModelProjectionResponseV1 | null,
     exactTeamProjection: null as ReturnType<typeof buildDeferredDaemonProjectionSections> | null,
+    cliInventory: null as (() => Promise<void>) | null,
+    machineRpcCipher: null as import('@/sync/encryption/machineEncryption').MachineEncryption | null,
     nativeSignInStatus: 'signedIn' as 'signedIn' | 'signedOut',
     controls: new Map<string, Readonly<{ disconnect: () => void; reconnect: () => void }>>(),
 }));
@@ -188,32 +190,40 @@ vi.mock('socket.io-client', async () => {
                 if (typeof payload === 'object' && payload !== null
                     && 'method' in payload && typeof payload.method === 'string'
                     && 'params' in payload) {
+                    const cipher = typeof payload.params === 'string' ? socketBoundary.machineRpcCipher : null;
+                    const { socketRpcCodec } = await import('@happier-dev/sync-client/rpc/socketRpcCodec');
+                    const content = cipher ? { mode: 'e2ee' as const, cipher } : { mode: 'plain' as const };
+                    const request = await socketRpcCodec.decodeRequestParams(content, payload.params, payload.method);
+                    const reply = async (result: unknown) => ({
+                        ok: true, result: await socketRpcCodec.encodeResponse(content, result, request.callId),
+                    });
                     if (payload.method.endsWith(`:${RPC_METHODS.DAEMON_SESSION_CREATION_DIRECTORY_PREFLIGHT}`)) {
-                        return { ok: true, result: createExistingSessionDirectoryPreflightResult(payload.params) };
+                        return reply(createExistingSessionDirectoryPreflightResult(request.params));
                     }
                     if (payload.method.endsWith(`:${RPC_METHODS.DAEMON_PROVIDERS_MODEL_PROJECTION}`) && socketBoundary.providerProjection) {
-                        const request = DaemonProviderModelProjectionRequestV1Schema.parse(payload.params);
-                        return { ok: true, result: socketBoundary.providerProjection.status === 'success' && request.teamCredentialResources
-                            ? { ...socketBoundary.providerProjection, teamCredentialResources: request.teamCredentialResources }
-                            : socketBoundary.providerProjection };
+                        const projectionRequest = DaemonProviderModelProjectionRequestV1Schema.parse(request.params);
+                        return reply(socketBoundary.providerProjection.status === 'success' && projectionRequest.teamCredentialResources
+                            ? { ...socketBoundary.providerProjection, teamCredentialResources: projectionRequest.teamCredentialResources }
+                            : socketBoundary.providerProjection);
                     }
                     if (payload.method.includes('contributionRegistryProjection.describe')) {
                         const exact = socketBoundary.exactTeamProjection;
                         if (exact) {
-                            const { sectionRead } = DaemonContributionRegistryProjectionDescribeRequestSchema.parse(payload.params);
-                            if (!sectionRead) return { ok: true, result: exact.manifest };
+                            const { sectionRead } = DaemonContributionRegistryProjectionDescribeRequestSchema.parse(request.params);
+                            if (!sectionRead) return reply(exact.manifest);
                             if ([sectionRead.digest, ...sectionRead.includeDigests ?? []].includes(exact.manifest.sections.settingsById!)) {
                                 return { ok: false, error: 'Machine settings section unavailable' };
                             }
-                            return { ok: true, result: exact.read(sectionRead.digest, sectionRead.offset, sectionRead.includeDigests) };
+                            return reply(exact.read(sectionRead.digest, sectionRead.offset, sectionRead.includeDigests));
                         }
                         const { BUNDLED_CANONICAL_AGENT_DECLARATIONS } = await import('@/agents/registry/generatedBundledPluginEntries');
-                        return { ok: true, result: { protocolVersion: 1, projection: PluginProjectionV2Schema.parse({
+                        return reply({ protocolVersion: 1, projection: PluginProjectionV2Schema.parse({
                             v: 2, generation: 1, installedPackagesById: {},
                             agentsById: Object.fromEntries(Object.entries(BUNDLED_AGENT_CONTRIBUTION_IDENTITIES).map(([id, identity]) => [id, {
                                 id, identity, title: id,
                                 // The real daemon projects the Agent's binding requirements.
                                 // Omitting them makes Team readiness unknown even after consent.
+                                cli: socketBoundary.cliInventory ? BUNDLED_CANONICAL_AGENT_DECLARATIONS[id as keyof typeof BUNDLED_CANONICAL_AGENT_DECLARATIONS]?.cli ?? undefined : undefined,
                                 providerRequirements: BUNDLED_CANONICAL_AGENT_DECLARATIONS[id as keyof typeof BUNDLED_CANONICAL_AGENT_DECLARATIONS]?.providerRequirements ?? undefined,
                                 // Match projection/v2.ts: manifest-local services become qualified on the wire.
                                 connectedAccounts: (BUNDLED_CANONICAL_AGENT_DECLARATIONS[id as keyof typeof BUNDLED_CANONICAL_AGENT_DECLARATIONS]?.connectedAccounts ?? [])
@@ -222,19 +232,20 @@ vi.mock('socket.io-client', async () => {
                                 capabilities: { surfaces: [], sessions: { open: ['create'], delivery: ['newTurn'], cancel: true } },
                             }])),
                             actionsById: {}, familiesById: {}, resourcesById: {}, settingsById: {}, diagnostics: [],
-                        }) } };
+                        }) });
                     }
                     if (payload.method.endsWith(`:${RPC_METHODS.CAPABILITIES_DETECT}`)) {
-                        return { ok: true, result: { protocolVersion: 1,
+                        await socketBoundary.cliInventory?.();
+                        return reply({ protocolVersion: 1,
                             results: Object.fromEntries(Object.keys(BUNDLED_AGENT_CONTRIBUTION_IDENTITIES).map(agentId => [`cli.${agentId}`, {
                                 ok: true, checkedAt: Date.now(), data: { agentId, title: agentId, installed: true,
                                     version: '1', latestVersion: null, update: { supported: false, command: null },
                                     signIn: { status: socketBoundary.nativeSignInStatus, loginSupport: 'status_only' }, platform: { supported: true },
                                     install: { available: false, mode: 'manual', sizeBytes: null, guideUrl: null }, dependencies: [] },
                             }])),
-                        } };
+                        });
                     }
-                    if (payload.method.includes('agentInstallJobs.list')) return { ok: true, result: { jobs: [] } };
+                    if (payload.method.includes('agentInstallJobs.list')) return reply({ jobs: [] });
                 }
                 return {
                     ok: true,
@@ -405,6 +416,9 @@ describe('multi-Home Session creation composition', () => {
         socketBoundary.result = null;
         socketBoundary.providerProjection = null;
         socketBoundary.exactTeamProjection = null;
+        socketBoundary.cliInventory = null;
+        socketBoundary.machineRpcCipher = null;
+        modalBoundary.confirm.mockClear();
         socketBoundary.nativeSignInStatus = 'signedIn';
         routeBoundary.replace.mockClear();
         routeBoundary.push.mockClear();
@@ -518,7 +532,7 @@ describe('multi-Home Session creation composition', () => {
         socketBoundary.controls.clear();
     });
 
-    async function arrangeFocusedHomeA(fixtureSuffix = '', options: Readonly<{ applyConnectionManager?: boolean }> = {}) {
+    async function arrangeFocusedHomeA(fixtureSuffix = '', options: Readonly<{ applyConnectionManager?: boolean; recoverySecret?: string }> = {}) {
         const normalizedSuffix = fixtureSuffix ? `_${fixtureSuffix.replace(/-/g, '_')}` : '';
         const urlSuffix = fixtureSuffix ? `-${fixtureSuffix}` : '';
         const homeA = await profiles.adoptHomeProfile({
@@ -534,10 +548,11 @@ describe('multi-Home Session creation composition', () => {
         });
         const homeAScopeId = profiles.resolveServerProfileScopeId(homeA);
         const homeAToken = tokenFor('account-a');
+        const credentials = options.recoverySecret ? { token: homeAToken, secret: options.recoverySecret } : { token: homeAToken };
         await expect(TokenStorage.setCredentialsForServerUrl(
             homeA.serverUrl,
             { serverId: homeAScopeId },
-            { token: homeAToken },
+            credentials,
         )).resolves.toBe(true);
         await profiles.setActiveServerId(homeAScopeId, { scope: 'device' });
         await profiles.setActiveServerId(homeAScopeId, { scope: 'tab' });
@@ -553,7 +568,7 @@ describe('multi-Home Session creation composition', () => {
             const { syncSwitchServer } = await import('@/sync/sync');
             const { restoreConnectionToActiveServer } = await import('@/sync/runtime/orchestration/connectionManager');
             await syncSwitchServer(null);
-            await restoreConnectionToActiveServer({ token: homeAToken });
+            await restoreConnectionToActiveServer(credentials);
         } else {
             await sync!.switchServer({ token: homeAToken });
             // Hook-only creation journeys drive the applied-scope producer;
@@ -561,7 +576,7 @@ describe('multi-Home Session creation composition', () => {
             const { publishAppliedActiveServerSnapshot } = await import('@/sync/runtime/orchestration/appliedActiveServerRuntime');
             publishAppliedActiveServerSnapshot(profiles.getActiveServerSnapshot());
         }
-        return { profiles, homeA, homeAScopeId, homeAToken };
+        return { profiles, homeA, homeAScopeId, homeAToken, credentials };
     }
 
     async function createDraftSurfaceCoreHttpBoundary() {
@@ -1543,6 +1558,155 @@ describe('multi-Home Session creation composition', () => {
             await vi.waitFor(() => expect(screen.findByTestId('hub-composer.open')).toBeNull());
             expect(boundary.ref.current).not.toBeNull();
         } finally { await screen.unmount(); }
+    });
+
+    it.each(['plain', 'e2ee'] as const)('starts twice from fresh %s Home with Claude installed on the newly paired Machine', async mode => {
+        const { createLegacyAccountEncryptionCurrentnessFixture } = await import('@/dev/testkit/fixtures/accountEncryptionCurrentness');
+        const { createMachineFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
+        const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
+        const { storage } = await import('@/sync/domains/state/storage');
+        const { HubComposerSection } = await import('@/components/hub/composer/HubComposerSection');
+        const { AtmosphereBandBoundary } = await import('@/components/atmosphere/atmosphereBandBoundary');
+        const { DestinationInstanceContext } = await import('@/components/appShell/workspace/destinationInstanceContext');
+        const { AgentInput } = await import('@/components/sessions/agentInput');
+
+        routeBoundary.params = {};
+        const coreHttp = await createDraftSurfaceCoreHttpBoundary();
+        const secret = mode === 'e2ee' ? new Uint8Array(32).fill(17) : null;
+        const recoverySecret = secret ? Buffer.from(secret).toString('base64url') : undefined;
+        const { createConnectedPurposeCatalogHttpBoundary } = await import('@/dev/testkit/harness/connectedAccountCatalogBoundary');
+        const purposes = createConnectedPurposeCatalogHttpBoundary({
+            mode, material: secret ? { type: 'legacy', secret } : null,
+        });
+        const { Encryption } = await import('@/sync/encryption/encryption');
+        const fixtureEncryption = secret ? await Encryption.create(secret) : null;
+        if (fixtureEncryption) {
+            const { MachineEncryption } = await import('@/sync/encryption/machineEncryption');
+            const { EncryptionCache } = await import('@/sync/encryption/encryptionCache');
+            socketBoundary.machineRpcCipher = new MachineEncryption('machine-b', await fixtureEncryption.openEncryption(null), new EncryptionCache());
+        }
+        const { createPlainSessionCurrentProjectionRecordFixture, createSessionDataKeyFixture } = await import('@/dev/testkit/fixtures/sessionFixtures');
+        const { sealSessionOwnerMetadataEnvelopeV1 } = await import('@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1');
+        const { PREDECESSOR_ACCOUNT_WRITE_POLICY_FIXTURE } = await import('@/dev/testkit/fixtures/accountEncryptionCurrentness');
+        const { encodeBase64 } = await import('@/encryption/base64');
+        const sessions = new Map<string, ReturnType<typeof createPlainSessionCurrentProjectionRecordFixture>>();
+        let paired: Awaited<ReturnType<typeof createSessionCreationActionHttpBoundary>> | undefined;
+        sessionHttpBoundary = async (url, init) => {
+            const path = new URL(url).pathname;
+            if (path === purposes.path) return purposes.handle(url, init);
+            if (path.startsWith('/v2/sessions/alpha-start-')) {
+                const session = sessions.get(path.slice('/v2/sessions/'.length));
+                if (session) return Response.json({ session });
+            }
+            const transcriptSessionId = /^\/v1\/sessions\/(alpha-start-\d+)\/messages$/.exec(path)?.[1];
+            if (transcriptSessionId && sessions.has(transcriptSessionId)) {
+                return Response.json({ messages: [], hasMore: false, nextBeforeSeq: null, nextAfterSeq: null });
+            }
+            if (path === '/v1/account/encryption') return Response.json({ mode, updatedAt: 1 });
+            if (path === '/v1/account/encryption/currentness' && secret) {
+                return Response.json(createLegacyAccountEncryptionCurrentnessFixture({ secret }));
+            }
+            if (path === '/v1/account/project-rows/list' && secret) {
+                return Response.json({ status: 'listed', coverage: 'complete', rows: [] });
+            }
+            if (path === '/v1/machines') return Response.json(paired ? [paired.projectMachineRow(init)] : []);
+            if (path === '/v1/machines/read-batch') {
+                return createMachineReadBatchResponseFixture(init?.body, id => paired && id === paired.machine.id
+                    ? paired.projectMachineRow(init) : null);
+            }
+            if (paired && path === '/v1/machines/machine-b') return paired.handle(new URL(url), init);
+            return coreHttp(path);
+        };
+        const arranged = await arrangeFocusedHomeA(`alpha-first-start-${mode}`, { applyConnectionManager: true, recoverySecret });
+        const { homeAScopeId, homeA, credentials } = arranged;
+        const account = await captureLazyActionAccountContext(homeAScopeId);
+        onTestFinished(account.dispose);
+        const machine = createMachineFixture({ id: 'machine-b', activeAt: Date.now(),
+            metadata: { host: 'newly-paired', platform: 'linux', happyCliVersion: '0.0.0-test',
+                happyHomeDir: '/workspace/.happy', homeDir: '/workspace' },
+        });
+        const born: unknown[] = [];
+        paired = await createSessionCreationActionHttpBoundary({
+            account, machineId: machine.id, machine, tokenEpoch: 1,
+            prepareSessionSpawnNewInput: createPrepareSessionSpawnInput({ token: credentials.token, sessionId: '', mode, ctx: null },
+                { serverId: homeA.serverIdentityId!, serverHttpBaseUrl: homeA.serverUrl }, {
+                    spawnConnectedServicesList: (input, context) => listSpawnConnectedServicesForActions({ ...input, signal: context?.signal }),
+                }),
+            sessionSpawnNew: async ({ admittedInput }) => {
+                const sessionId = `alpha-start-${born.length + 1}`;
+                const row = createPlainSessionCurrentProjectionRecordFixture({
+                    id: sessionId, active: true, activeAt: Date.now(),
+                    metadata: { path: '/workspace', host: 'newly-paired', machineId: machine.id, flavor: 'claude' },
+                });
+                if (fixtureEncryption && secret && row.ownerMetadata?.t === 'plain') {
+                    const key = createSessionDataKeyFixture(born.length + 7);
+                    await fixtureEncryption.initializeSessions(new Map([[sessionId, key]]));
+                    const cipher = fixtureEncryption.getSessionEncryption(sessionId);
+                    if (!cipher) throw new Error('Expected the new Session cipher');
+                    sessions.set(sessionId, {
+                        ...row, encryptionMode: 'e2ee',
+                        dataEncryptionKey: encodeBase64(await fixtureEncryption.encryptEncryptionKey(key, { suite: 'legacy', purpose: 'session' }), 'base64'),
+                        metadata: await cipher.encryptRaw(JSON.parse(row.metadata)),
+                        ownerMetadata: sealSessionOwnerMetadataEnvelopeV1({
+                            material: { type: 'legacy', secret }, ownerMetadata: row.ownerMetadata.v,
+                            writePolicy: PREDECESSOR_ACCOUNT_WRITE_POLICY_FIXTURE,
+                            randomBytes: length => new Uint8Array(length).fill(17),
+                        }),
+                    });
+                } else {
+                    sessions.set(sessionId, row);
+                }
+                born.push(admittedInput);
+                return { type: 'success', disposition: 'created', sessionId,
+                    executionTarget: { serverId: homeAScopeId, machineId: machine.id },
+                    organizationPlacement: { folderId: null, tagIds: [] },
+                    initialInput: { status: 'accepted', localId: `input-${born.length}` } };
+            },
+        });
+        sessionCreationHttpBoundaries.set(new URL(homeA.serverUrl).origin, paired);
+        const inventory = createDeferred<void>();
+        socketBoundary.cliInventory = () => inventory.promise;
+        // The account had no Machine until its just-paired row arrived through Sync.
+        await sync!.refreshMachinesThrottled({ force: true });
+        await vi.waitFor(() => expect(storage.getState().machines[machine.id]?.metadata?.host).toBe('newly-paired'));
+        const navigation = { push: routeBoundary.push, replace: routeBoundary.replace, back: () => {} };
+        const band = { ref: React.createRef<View>(), onLayout: () => {}, onFocusChange: () => {} };
+        const mountHome = () => renderScreen(<InjectedAuthProvider credentials={credentials}>
+            <DestinationInstanceContext.Provider value={{ tabId: 'home', ref: { kind: 'home', params: {} },
+                pathname: '/', focused: true, isFocused: () => true, visible: true, navigation }}>
+                <AtmosphereBandBoundary.Provider value={band}>
+                    <HubComposerSection suggestions="none" />
+                </AtmosphereBandBoundary.Provider>
+            </DestinationInstanceContext.Provider>
+        </InjectedAuthProvider>, { createNodeMock: ({ props }) => props.testID === 'new-session-composer-band' ? {} : null });
+        for (const [index, prompt] of ['First prompt from Home', 'Second prompt after the first Session'].entries()) {
+            const screen = await mountHome();
+            try {
+                const input = screen.findByTestId('hub-composer.open')!;
+                await act(async () => { input.props.onFocus(); input.props.onChangeText(prompt); });
+                const composer = () => screen.root.findByType(AgentInput);
+                const start = () => screen.findHostByTestId('new-session-composer-send');
+                await vi.waitFor(() => {
+                    expect(composerText(composer())).toBe(prompt);
+                    expect(composer().props.agentType).toBe('claude');
+                    expect(start()?.props.accessibilityState?.disabled, composer().props.connectionStatus?.text).toBe(false);
+                }, { timeout: 5000 });
+                screen.pressByTestId('new-session-composer-send');
+                await vi.waitFor(() => {
+                    expect(born.length + modalBoundary.confirm.mock.calls.length, composer().props.connectionStatus?.text).toBeGreaterThan(index);
+                }, { timeout: 5000 });
+                expect(modalBoundary.confirm, 'An unanswered inventory check must not ask to install the Agent').not.toHaveBeenCalled();
+                expect(born).toHaveLength(index + 1);
+                expect(born.at(-1)).toMatchObject({ initialInput: { text: prompt } });
+                // Embedded Home pushes the Session so the Home composer remains in navigation history.
+                await vi.waitFor(() => expect(routeBoundary.push.mock.calls.at(-1)?.[0]).toEqual(
+                    expect.stringContaining(`alpha-start-${index + 1}`)), { timeout: 5000 });
+                inventory.resolve();
+            } finally {
+                inventory.resolve();
+                await screen.unmount();
+            }
+        }
     });
 
     it('opens a stored draft after reload with its text in the first editor and appends a typed key once', async () => {

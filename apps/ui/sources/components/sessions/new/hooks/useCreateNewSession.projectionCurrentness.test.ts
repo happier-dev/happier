@@ -511,7 +511,7 @@ describe('shared guest Send through the screen action caller', () => {
 });
 
 describe('useCreateNewSession (projection currentness admission)', () => {
-    it.each(['Team currentness refresh', 'Team availability refresh', 'launch attempt persistence', 'Send composer flush', 'Send composer flush with retained attempt', 'Instructions materialization', 'Instructions edit during preparation',
+    it.each(['Team currentness refresh', 'Team availability refresh', 'launch attempt persistence', 'Send composer flush', 'Send composer flush with retained attempt', 'Instructions materialization', 'Instructions edit during preparation', 'Instructions preparation with a new folder',
         'authored text edit', 'authored text edit without render', 'draft switch', 'draft deletion', 'Account scope change', 'Home change', 'unmount'] as const)(
         'respects admitted authored intent through %s during custody', async cause => {
         const { installWebLockManagerMock } = await import('@/auth/storage/tokenStorage.web.testHelpers');
@@ -541,7 +541,7 @@ describe('useCreateNewSession (projection currentness admission)', () => {
             agentType: agentId, backendTarget: spawnTarget,
             selectedProfileId: null, selectedSecretId: null, permissionMode: 'default', acpSessionModeId: null,
             ...(cause.startsWith('Instructions') ? { instructionsDraft: { title: 'Launch instructions', markdown: 'Keep the authored requirements.' } } : {}), updatedAt: 1 } });
-        if (cause === 'Instructions edit during preparation') {
+        if (cause === 'Instructions edit during preparation' || cause === 'Instructions preparation with a new folder') {
             instructionsCreateGate = createDeferred<void>();
             instructionsCreateReached = createDeferred<void>();
         }
@@ -630,6 +630,17 @@ describe('useCreateNewSession (projection currentness admission)', () => {
                 expect(spawnRequests).toEqual([]);
                 expect(readNewSessionDraftFromRepository({ scope, draftId })?.instructionsDraft).toEqual(edited);
                 expect(hook.params.setIsCreating).toHaveBeenLastCalledWith(false);
+                return;
+            }
+            if (cause === 'Instructions preparation with a new folder') {
+                await instructionsCreateReached!.promise;
+                await hook.rerender({ ...hook.params, selectedPath: '/another-folder' });
+                instructionsCreateGate!.resolve();
+                await act(async () => { await send; });
+                expect(spawnRequests).toEqual([]);
+                expect(hook.params.setIsCreating).toHaveBeenLastCalledWith(false);
+                expect(hook.getCurrent()).toMatchObject({ launchPreparationFailure: 'target_changed' });
+                expect(readNewSessionDraftFromRepository({ scope, draftId })?.input).toBe('Original prompt');
                 return;
             }
             await custodyReached.promise;

@@ -833,8 +833,15 @@ describe('useCreateNewSession (daemon unavailable UX)', () => {
     await hook.unmount();
   });
 
-  it('requires vendor consent before first Session readiness and restores the editable draft when declined', async () => {
+  it('requires vendor consent for a known missing CLI and restores the editable draft when declined', async () => {
     const { useCreateNewSession, sessionSpawnNewActionBoundarySpy, storageState, modalAlertSpy, scope } = await setupCurrentAccountSessionActionHarness();
+    const { machineAgentInventoryStore } = await import('@/agents/machineAgents/machineAgentInventoryStore');
+    const { serverAccountScopedResourceKey } = await import('@/sync/domains/scope/serverAccountScope');
+    const key = serverAccountScopedResourceKey(scope, 'machine-agents', 'm1');
+    const item = { agentId: 'claude', title: 'Claude', installed: false, version: null, latestVersion: null,
+      update: { supported: false, command: null }, signIn: { status: 'unknown' as const, loginSupport: 'login_terminal' as const },
+      platform: { supported: true as const }, install: { available: true, mode: 'vendor_recipe' as const, sizeBytes: null, guideUrl: null }, dependencies: [] };
+    machineAgentInventoryStore.publish(key, { status: 'ready', items: [item], lastCheckedAt: Date.now() });
     const { Modal } = await import('@/modal');
     const confirm = vi.mocked(Modal.confirm);
     confirm.mockResolvedValueOnce(false).mockResolvedValueOnce(true);

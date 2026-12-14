@@ -4618,6 +4618,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
         handleCreateSession,
         newSessionAfterSendMode,
         handOffLaunchToBackground,
+        launchPreparationFailure,
         providerLaunchError,
         profileLaunchFailure,
         retryProviderLaunch,
@@ -5018,10 +5019,12 @@ export function useNewSessionScreenModel(input?: Readonly<{
         ? discoveredConnectedAccountDefaultsBlockLine : null;
     const launchStatus = React.useMemo(
         () => buildNewSessionLaunchStatus({ isCreating: isCreating || temporaryComputerLaunchActive, launchPresentation,
-            disabledReason: createAdmission.disabledReason, translate: t,
+            disabledReason: createAdmission.disabledReason
+                ?? (launchPreparationFailure === 'target_changed' ? t('newSession.startTargetChanged') : null),
+            translate: t,
             agentStartBlock: teamModelBlockLine ?? credentialDefaultsBlockLine ?? (teamCredentialModelRequirement.ready ? agentStartBlock : null),
             requesterDisclosure }),
-        [isCreating, temporaryComputerLaunchActive, launchPresentation, createAdmission.disabledReason, agentStartBlock, credentialDefaultsBlockLine, teamCredentialModelRequirement.ready, teamCredentialModelRequirement.providerErrorCode, agentLabel, requestComposerPicker, requesterDisclosure],
+        [isCreating, temporaryComputerLaunchActive, launchPresentation, createAdmission.disabledReason, launchPreparationFailure, agentStartBlock, credentialDefaultsBlockLine, teamCredentialModelRequirement.ready, teamCredentialModelRequirement.providerErrorCode, agentLabel, requestComposerPicker, requesterDisclosure],
     );
     // One cause, one line: the machine's own state leads (it is the cause of a blocked launch), then the
     // launch's blocker or progress, on the status line above the card where a session states its status.

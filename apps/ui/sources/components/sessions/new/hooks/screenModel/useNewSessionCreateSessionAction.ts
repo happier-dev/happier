@@ -17,6 +17,7 @@ export function useNewSessionCreateSessionAction(params: UseNewSessionCreateSess
     handleCreateSession: UseCreateNewSessionResult['handleCreateSession'];
     newSessionAfterSendMode: UseCreateNewSessionResult['newSessionAfterSendMode'];
     handOffLaunchToBackground: UseCreateNewSessionResult['handOffLaunchToBackground'];
+    launchPreparationFailure: UseCreateNewSessionResult['launchPreparationFailure'];
     providerLaunchError: UseCreateNewSessionResult['providerLaunchError'];
     profileLaunchFailure: UseCreateNewSessionResult['profileLaunchFailure'];
     retryProviderLaunch: UseCreateNewSessionResult['retryProviderLaunch'];

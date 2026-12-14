@@ -9588,6 +9588,7 @@ const enNewSession = {
   sessionStarted: 'Session Started',
   sessionStartedMessage: 'The session has been started successfully.',
   startingSession: 'Starting session...',
+  startTargetChanged: 'The launch target changed. Review it and press Start again.',
   startNewSessionInFolder: 'New session here',
   failedToStart:
     'Couldn’t start the session. Try again or review the selected machine and session settings.',

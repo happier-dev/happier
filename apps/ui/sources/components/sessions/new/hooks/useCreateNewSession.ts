@@ -17,7 +17,7 @@ import { presentMachineAgentStartRefusal, presentMachineAgentUpdateNotice } from
 import { resolveServerScopedMachine } from '@/sync/domains/machines/resolveServerScopedMachine';
 import { confirmAgentInstallChange } from '@/components/settings/agents/install/agentInstallChangeConfirm';
 import { readMachineAgentsForScope, type MachineAgentsSnapshot } from '@/agents/machineAgents/useMachineAgents';
-import { resolveMachineAgentAcquireIntentV1, resolveMachineAgentExecutionStateV1 } from '@happier-dev/protocol/capabilities/machineAgentInventory';
+import { resolveMachineAgentAcquireIntentV1 } from '@happier-dev/protocol/capabilities/machineAgentInventory';
 import { sync } from '@/sync/sync';
 import { actionOperationPresentationCoordinator } from '@/components/inbox/actionOperations/actionOperationPresentationRuntime';
 import { actionOperationStore } from '@/sync/domains/actionOperations/actionOperationStore';
@@ -82,7 +82,7 @@ import type { SessionManagedCreationV1 } from '@happier-dev/protocol/sessions/cr
 import type { AttachmentDraft } from '@/components/sessions/attachments/attachmentDraftModel';
 import type { ReviewCommentDraft } from '@/sync/domains/input/reviewComments/reviewCommentTypes';
 import type { WorkspaceScopeBase } from '@/sync/domains/workspaces/workspaceScope';
-import { parsePermissionIntentAlias } from '@happier-dev/agents';
+import { areSameAgentRoutingIdentity, parsePermissionIntentAlias } from '@happier-dev/agents';
 import { nowServerMs } from '@/sync/runtime/time';
 import { syncReliabilityTelemetry } from '@/sync/runtime/syncReliabilityTelemetry';
 import { canInvokePromptTemplate, resolveSessionComposerSend } from '@/sync/domains/input/slashCommands/resolveSessionComposerSend';
@@ -308,6 +308,8 @@ export type HandleCreateSessionOptions = Readonly<{
 }>;
 
 type LaunchErrorScopeParams = Readonly<{
+    draftId?: string | null;
+    draftScope?: ServerAccountScope | null;
     selectedMachineId: string | null;
     targetServerId?: string | null;
     allowedTargetServerIds?: ReadonlyArray<string>;
@@ -326,6 +328,7 @@ type LaunchErrorScopeParams = Readonly<{
 }>;
 
 type NewSessionLaunchFailure = Readonly<{ scopeKey: string }> & (
+    | Readonly<{ kind: 'preparation'; cause: 'target_changed' }>
     | Readonly<{ kind: 'provider'; error: ProviderErrorV1 }>
     | Readonly<{ kind: 'profile'; profileId: string; message: string; profile: AIBackendProfile | null }>
 );
@@ -402,6 +405,7 @@ function buildLaunchErrorScopeKey(
         resolveBackendTargetKeyV2(backendTarget),
         params.useProfiles,
         normalizeLaunchScopePart(params.selectedProfileId),
+        ...(kind === 'preparation' ? [params.draftScope?.serverId, params.draftScope?.accountId, params.draftId] : []),
         ...(kind === 'provider' ? [modelRef
             ? sessionModelSelectionKey(sessionModelPickerValueFromRef(modelRef)) : params.modelMode] : []),
     ]);
@@ -410,7 +414,7 @@ function buildLaunchErrorScopeKey(
 function readCurrentLaunchFailure(failure: NewSessionLaunchFailure | null,
     params: LaunchErrorScopeParams & Readonly<{ profileMap: ReadonlyMap<string, AIBackendProfile> }>): NewSessionLaunchFailure | null {
     if (!failure || failure.scopeKey !== buildLaunchErrorScopeKey(params, undefined, failure.kind)) return null;
-    if (failure.kind === 'provider') return failure;
+    if (failure.kind !== 'profile') return failure;
     const profile = params.useProfiles && params.selectedProfileId
         ? params.profileMap.get(params.selectedProfileId) ?? getBuiltInProfile(params.selectedProfileId) ?? null : null;
     return failure.profile === profile || isLaunchProfileReviewCurrent(failure.profile, profile) ? failure : null;
@@ -807,7 +811,9 @@ export function useCreateNewSession(params: Readonly<{
         let managedCreation: SessionManagedCreationV1 | undefined;
         let managedAgentUpdate: SessionAgentUpdateNoticeV1 | undefined;
         let agentInstallConsent: SessionSpawnNewInputV2['agentInstallConsent'];
-        const collectAgentInstallConsent = async (machineName: string, knownAgents?: MachineAgentsSnapshot): Promise<boolean> => {
+        const collectAgentInstallConsent = async (machine: Readonly<{
+            name: string;
+        }> & ({ kind: 'newMachine' } | { kind: 'existingMachine'; inventory?: MachineAgentsSnapshot })): Promise<boolean> => {
             if (poolSuppliesAgent) return true;
             if (agentInstallConsent?.vendorRecipe) return true;
             const target = current.backendTarget ?? current.spawnBackendTarget ?? { kind: 'backend', backendId: current.agentType };
@@ -815,12 +821,16 @@ export function useCreateNewSession(params: Readonly<{
                 enabledAgentIds: [], ...current.daemonMergedProjectionInputs,
             });
             if (agent.cli?.install.manual.kind !== 'vendor_recipe') return true;
-            const definitionId = typeof target !== 'string' && 'definitionId' in target ? target.definitionId : undefined;
-            const knownAgent = knownAgents?.status === 'ready' ? knownAgents.agents.find(row =>
-                row.agentId === agent.agentId && row.definitionId === definitionId) : undefined;
-            if (knownAgent && (resolveMachineAgentAcquireIntentV1(knownAgent) === null
-                || resolveMachineAgentExecutionStateV1({ ...knownAgent, authenticationRequired: false }) === 'ready')) return true;
-            if (!await confirmAgentInstallChange({ name: agent.title, nowMachines: [], firstUseMachines: [machineName], vendorRecipe: true })) return false;
+            if (machine.kind === 'existingMachine') {
+                const definitionId = typeof target !== 'string' && 'definitionId' in target ? target.definitionId : undefined;
+                const knownAgent = machine.inventory?.status === 'ready' ? machine.inventory.agents.find(row =>
+                    areSameAgentRoutingIdentity(row.agentId, agent.agentId) && row.definitionId === definitionId) : undefined;
+                // Unknown inventory cannot authorize an install prompt. The Start Action owns
+                // native readiness and can start the installed CLI or present its typed refusal.
+                if (knownAgent?.state !== 'notInstalled' || knownAgent.stale || !knownAgent.install.requiresVendorConsent
+                    || resolveMachineAgentAcquireIntentV1(knownAgent) !== 'install') return true;
+            }
+            if (!await confirmAgentInstallChange({ name: agent.title, nowMachines: [], firstUseMachines: [machine.name], vendorRecipe: true })) return false;
             agentInstallConsent = { vendorRecipe: true };
             return true;
         };
@@ -1022,7 +1032,7 @@ export function useCreateNewSession(params: Readonly<{
                     reportAfterCreatedSettlement({ status: 'rejected' });
                     return;
                 }
-                if (!createsMachineOnly && !acquisition.managedId && (!await collectAgentInstallConsent(readManagedMachineSelectionName(managedDraft) ?? t('managedMachines.picker.newMachine')) || !isCurrent())) {
+                if (!createsMachineOnly && !acquisition.managedId && (!await collectAgentInstallConsent({ kind: 'newMachine', name: readManagedMachineSelectionName(managedDraft) ?? t('managedMachines.picker.newMachine') }) || !isCurrent())) {
                     reportAfterCreatedSettlement({ status: 'rejected' });
                     return;
                 }
@@ -1527,6 +1537,19 @@ export function useCreateNewSession(params: Readonly<{
             const isLaunchScopeStillActive = (): boolean => (
                 (mountedRef.current || launchOutlivesSurfaceRef.current) && isLaunchScopeStillCurrent()
             );
+            const settleStalePreparation = (): void => {
+                if (!mountedRef.current) return;
+                const latest = latestParamsRef.current;
+                latest.setIsCreating(false);
+                if (submittedLaunch.isSubmittedDraftShown()
+                    && areServerAccountScopesEqual(current.draftScope, latest.draftScope)) {
+                    setLaunchFailure({
+                        kind: 'preparation',
+                        cause: 'target_changed',
+                        scopeKey: buildLaunchErrorScopeKey(latest, undefined, 'preparation'),
+                    });
+                }
+            };
             const sessionPrompt = opts?.inputTextOverride ?? current.promptStore.getPrompt();
             const shouldSendInitialMessage = (opts?.initialMessage ?? 'send') !== 'skip';
             const shouldPrepareInitialMessage = shouldSendInitialMessage && sessionPrompt.trim();
@@ -1534,11 +1557,18 @@ export function useCreateNewSession(params: Readonly<{
             // Only a `/token` prompt reads the catalog, so any other launch never waits on it.
             if (shouldPrepareInitialMessage && invocationScope && canInvokePromptTemplate(sessionPrompt)) await readCurrentPromptLibraryCatalogValue(invocationScope, 'invocations');
             if (!isLaunchScopeStillActive() || (invocationScope && !areServerAccountScopesEqual(invocationScope,
-                latestParamsRef.current.draftScope ?? selectActiveServerAccountScopeForServer(getActiveServerAccountScope(), resolvedTargetServerId)))) return;
+                latestParamsRef.current.draftScope ?? selectActiveServerAccountScopeForServer(getActiveServerAccountScope(), resolvedTargetServerId)))) {
+                settleStalePreparation();
+                return;
+            }
             const inventoryLifetime = targetLaunchLifetime ?? sourceDraftLifetime ?? captureActiveServerAccountScopeLifetime();
             const knownAgents = inventoryLifetime && areServerAccountScopesEqual(inventoryLifetime.scope, executionAccountScope)
                 ? readMachineAgentsForScope(inventoryLifetime, selectedMachineId) : undefined;
-            if (!await collectAgentInstallConsent(current.selectedMachine ? getMachineSentenceName(current.selectedMachine) : selectedMachineId, knownAgents)
+            if (!await collectAgentInstallConsent({
+                kind: 'existingMachine',
+                name: current.selectedMachine ? getMachineSentenceName(current.selectedMachine) : selectedMachineId,
+                inventory: knownAgents,
+            })
                 || !isLaunchScopeStillActive() || sourceDraftCancellation.signal.aborted
                 || readLaunchIntent(latestParamsRef.current) !== submittedIntent.signature) {
                 reportAfterCreatedSettlement({ status: 'rejected' });
@@ -1617,13 +1647,19 @@ export function useCreateNewSession(params: Readonly<{
                 }
             }
             await prepareSubmittedInstructions();
-            if (!isLaunchScopeStillActive()) return;
+            if (!isLaunchScopeStillActive()) {
+                settleStalePreparation();
+                return;
+            }
             const preparedOrganizationPlacement = await prepareNewSessionSpaceMembership({
                 spaceMembership: current.spaceMembership,
                 organizationPlacement: current.authoringDraft?.organizationPlacement ?? { folderId: null, tagIds: [] },
                 scope: executionAccountScope, signal: sourceDraftCancellation.signal,
             });
-            if (!isLaunchScopeStillActive()) return;
+            if (!isLaunchScopeStillActive()) {
+                settleStalePreparation();
+                return;
+            }
             if (insertsPromptTemplate) {
                 const expanded = await expandPromptTemplateInvocation({
                     targetArtifactId: resolvedInitialMessage.targetArtifactId,
@@ -3056,6 +3092,7 @@ export function useCreateNewSession(params: Readonly<{
             setLaunchFailure(current => current === launchFailure ? null : current);
         }
     }, [launchFailure, visibleLaunchFailure]);
+    const launchPreparationFailure = visibleLaunchFailure?.kind === 'preparation' ? visibleLaunchFailure.cause : null;
     const providerLaunchError = visibleLaunchFailure?.kind === 'provider' ? visibleLaunchFailure.error : null;
     const profileLaunchFailure = React.useMemo(() => visibleLaunchFailure?.kind === 'profile'
         ? { profileId: visibleLaunchFailure.profileId, message: visibleLaunchFailure.message } : null, [visibleLaunchFailure]);
@@ -3145,7 +3182,7 @@ export function useCreateNewSession(params: Readonly<{
         backgroundable: true,
     }) : undefined;
 
-    return { handleCreateSession, newSessionAfterSendMode, handOffLaunchToBackground, providerLaunchError, profileLaunchFailure, retryProviderLaunch, managedMachineCreationProgress, retainedManagedMachine,
+    return { handleCreateSession, newSessionAfterSendMode, handOffLaunchToBackground, launchPreparationFailure, providerLaunchError, profileLaunchFailure, retryProviderLaunch, managedMachineCreationProgress, retainedManagedMachine,
         retryManagedMachineInstallation, retryManagedMachineCreation, retryManagedMachineSetup, continueWithoutManagedMachineSetup,
         deleteManagedMachineAfterFailedCreation, releaseFailedCreationThen, cancelManagedMachineCreation };
 }
