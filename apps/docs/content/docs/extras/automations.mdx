@@ -305,11 +305,14 @@ For classification or routing in 0.3 development builds, open an Agent step’s
 bounds you set. These steps run without tools. Later steps can branch on the
 typed value and use the optional reason. In Workflow definitions, these modes
 are `yesno`, `choice`, and `score`.
-Sessions and Runs started from external Event, Webhook, Channel, or Workflow
-sources default to the built-in **External / Restricted** approval profile,
-which holds mutating Actions for your approval until you choose a different
-profile or trust the thread. After configuring an Event or Webhook source,
-use its **Approval profile** field to choose what applies to future Sessions.
+New Sessions and background agent runs created by Workflows from external Events,
+Webhooks or Channels default to the built-in **External / Restricted** approval
+profile. It holds mutating Actions for your approval until you choose another
+profile or trust the thread. Where the source offers an **Approval profile** field,
+you can choose a profile for future firings. A Workflow delivering into an existing
+Session keeps that Session's settings. If the Workflow or source explicitly selects
+a different profile, including **Account default**, delivery reports the mismatch.
+Owner-authored schedules use the Account default for their source profile.
 
 In current 0.3 development source, **Check-first CI failure** uses a GitHub
 pull-request checks-completed trigger. Select the GitHub source and checks to

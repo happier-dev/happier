@@ -5,6 +5,22 @@ import { createProfileActionExecuteV1 } from '../../profiles/profileActionsV1.js
 import { createProfileOperations } from '../../profiles/profileOperations.js';
 import { ProfileRecordV1Schema } from '../../profiles/profileRecordSchemaV1.js';
 import { SessionCapabilitySelectionAuthoringV1Schema } from '../../reach/sessionCapabilitySelectionV1.js';
+import { buildSessionSpawnNewArgs } from './sessionSpawn.js';
+
+it.each([
+  { admitted: 'builtin:external_restricted', requested: undefined, expected: 'builtin:external_restricted' },
+  { admitted: 'builtin:external_restricted', requested: null, expected: null },
+] as const)('starts a Session using the Workflow admission even without its original Event ($requested)', ({ admitted, requested, expected }) => {
+  const context = {
+    surface: 'agent' as const, authority: 'account_automation' as const, serverId: 'home',
+    actionCaller: { kind: 'workflowRun' as const, runId: 'child-run', authorization: {
+      principal: { kind: 'host' as const }, admittedPermissionCeiling: 'default' as const,
+    } },
+    newSessionApprovalProfileId: admitted,
+  };
+  expect(buildSessionSpawnNewArgs({ creationKey: 'session-lifetime', approvalProfileId: requested }, context))
+    .toMatchObject({ approvalProfileId: expected });
+});
 
 describe('Profile seeds at new Session admission', () => {
   it.each([false, true])('refuses an unknown explicit Profile without Session birth or approval (inherited target=%s)', async inherited => {

@@ -925,18 +925,21 @@ describe('scoped workflow claim admission', () => {
     expect(read).not.toHaveBeenCalled();
   });
 
-  it('carries the stored Event Approval Profile into Workflow admission', async () => {
+  it('admits a webhook Session creation default separately from retained delivery and explicit Event profiles', async () => {
     const triggerId = AutomationTriggerIdSchema.parse('profile-source-trigger');
-    const base = { v: 1 as const, kind: 'pluginEvent' as const,
-      eventRef: { pluginId: 'happier.scm.github', localId: 'push' },
+    const event = normalizeGithubWebhookDelivery({ rawBody: new TextEncoder().encode(JSON.stringify({
+      ref: 'refs/heads/main', before: 'a'.repeat(40), after: 'b'.repeat(40), repository: { id: 77, full_name: 'acme/widgets' },
+    })), eventType: 'push', providerDeliveryId: 'profile-source-occ', receivedAtMs: 1 }).automationEvent!;
+    const base = { v: 1 as const, kind: 'pluginEvent' as const, eventRef: event.eventRef,
       sourceSelectorId: AutomationSourceSelectorIdV1Schema.parse('9d5af559-2c82-4c22-b6a0-ecabce38a631'),
-      occurrenceId: 'profile-source-occ', occurredAt: 1, payload: { number: 42 } };
+      occurrenceId: event.occurrenceId, occurredAt: event.occurredAtMs,
+      payload: PluginJsonValueV2Schema.parse(event.payload) };
     const evidence = AutomationRunPluginEventTriggerEvidenceV1Schema.parse({ ...base,
-      sourceInstanceId: 'github-hooks', sourceContractVersion: 1, observationReceivedAt: 1,
+      sourceInstanceId: event.sourceInstanceId, sourceContractVersion: 1, observationReceivedAt: 1,
       filter: { version: null, result: 'matched' } });
     const pluginCause = {
       kind: 'trigger' as const, triggerKind: 'pluginEvent' as const, triggerId, triggerRevision: 1,
-      occurredAt: 1, occurrenceKey: deriveAutomationOccurrenceKeyV1({ triggerId, evidence: base }),
+      occurredAt: base.occurredAt, occurrenceKey: deriveAutomationOccurrenceKeyV1({ triggerId, evidence: base }),
       evidence: { eventRef: base.eventRef, sourceSelectorId: base.sourceSelectorId },
     };
     const storedProfile = (defaultApprovalProfileId: string | null, triggerRevision = 1) => JSON.stringify(sealAutomationTriggerDefinitionStoredEnvelopeV1({
@@ -945,7 +948,7 @@ describe('scoped workflow claim admission', () => {
         v: 1, automationId: 'automation-1', triggerId, triggerRevision, triggerKind: 'pluginEvent',
         eventRef: base.eventRef, sourceSelectorId: base.sourceSelectorId,
       },
-      definition: { v: 1, sourceInstanceId: 'github-hooks', displayLabel: 'GitHub push', filter: null, maximumObservationAgeMs: 60_000,
+      definition: { v: 1, sourceInstanceId: event.sourceInstanceId, displayLabel: 'GitHub push', filter: null, maximumObservationAgeMs: 60_000,
         sourceConfig: {}, defaultApprovalProfileId },
     }));
 
@@ -955,8 +958,11 @@ describe('scoped workflow claim admission', () => {
         inspectLocation: async () => ({ inspection: { rootPath: '/repo' } }),
       }));
       const request: WorkflowClaimForCoordination = {
-        ...claim(definition),
-        scopeSessionId: null,
+        ...claim({ ...definition, blocks: [
+          { kind: 'step', id: 'retain', execution: { conversation: { kind: 'origin_session' } },
+            document: { text: 'Read this event', references: [], attachments: [] }, input: [], result: { kind: 'text' } },
+          ...definition.blocks,
+        ] }),
         automationEvidenceEnvelope: JSON.stringify({ t: 'plain', v: evidence }),
         automationCause: pluginCause,
         triggerDefinitionEnvelope,
@@ -966,7 +972,7 @@ describe('scoped workflow claim admission', () => {
     const runCase = async (triggerDefinitionEnvelope: string | null) => {
       const { harness, request } = configureCase(triggerDefinitionEnvelope);
       await expect(harness.coordinate(request)).rejects.toBe(captured);
-      return harness.snapshots[0] as { origin?: { actionPolicy?: { approvalProfileId?: string | null } } };
+      return harness.snapshots[0] as WorkflowAcceptedSnapshotV1;
     };
 
     // Custom trigger defaultApprovalProfileId is selected at admission.
@@ -977,9 +983,14 @@ describe('scoped workflow claim admission', () => {
     const optOutSnapshot = await runCase(storedProfile(null));
     expect(optOutSnapshot.origin?.actionPolicy?.approvalProfileId).toBeNull();
 
-    // Omitted defaultApprovalProfileId on an external pluginEvent source defaults to builtin:external_restricted.
+    // The creation default belongs to the accepted Run and cannot leak into a delivery or Action recipe.
     const defaultExternalSnapshot = await runCase(null);
-    expect(defaultExternalSnapshot.origin?.actionPolicy?.approvalProfileId).toBe('builtin:external_restricted');
+    expect(defaultExternalSnapshot.origin?.newSessionApprovalProfileId).toBe('builtin:external_restricted');
+    expect(defaultExternalSnapshot.origin?.actionPolicy).toBeUndefined();
+    expect(defaultExternalSnapshot.materializedLeaves.find(leaf => leaf.blockId === 'retain')?.selection)
+      .toMatchObject({ conversation: { kind: 'origin_session' } });
+    expect(defaultExternalSnapshot.materializedLeaves.find(leaf => leaf.blockId === 'retain')?.selection.approvalProfileId)
+      .toBeUndefined();
 
     const stale = configureCase(storedProfile(null, 2));
     await expect(stale.harness.coordinate(stale.request)).resolves.toMatchObject({

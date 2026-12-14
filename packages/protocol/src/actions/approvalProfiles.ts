@@ -102,7 +102,7 @@ const UNTRUSTED_EXTERNAL_SESSION_SOURCE_KINDS: ReadonlySet<SessionOriginSourceKi
 ]);
 
 /**
- * Resolves the default `approvalProfileId` attached when a source creates or delivers into
+ * Resolves the default `approvalProfileId` attached when a source creates
  * a Session: honors an explicit per-source `defaultApprovalProfileId` (including `null` to
  * opt out to the Account default), defaults untrusted external sources to
  * `EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID`, and leaves interactive/scheduled Sessions `undefined`.

@@ -157,6 +157,29 @@ function baseParams(overrides: Record<string, unknown> = {}) {
 }
 
 describe('workflow detached Execution Run step executor', () => {
+  it.each([undefined, null] as const)('uses the admitted external profile for a new detached agent (explicit profile %s)', async approvalProfileId => {
+    let localInputId = '';
+    const profiles: (string | null | undefined)[] = [];
+    const executionRunStart: NonNullable<ActionExecutorDeps['executionRunStart']> = async (_sessionId, request) => {
+      profiles.push(request.approvalProfileId);
+      localInputId = String(request.localInputId);
+      return { runId: 'native', callId: 'call', sidechainId: 'side' };
+    };
+    const execute = createWorkflowDetachedExecutionRunStepExecutor({
+      actionExecutor: createActionExecutor({ executionRunStart,
+        executionRunCheckProtocolV2: async () => ({ ok: true, exactMachineId: 'machine-1' }),
+        executionRunGet: async () => completedRun('native', localInputId, { done: true }) }),
+      workDepth: 0, buildActionContext: execution => buildWorkflowActionContext(execution),
+      resolveSharedRunConversation: async () => null, resolveProducerConversation: async () => null,
+    });
+    const result = await execute(baseParams({
+      origin: { kind: 'direct', newSessionApprovalProfileId: 'builtin:external_restricted' },
+      execution: { agentTarget: CLAUDE_TARGET, permissionMode: 'default', approvalProfileId, conversation: { kind: 'fresh' } },
+    }));
+    expect(result, JSON.stringify(result)).toMatchObject({ kind: 'completed', result: { done: true } });
+    expect(profiles).toEqual([approvalProfileId === null ? null : 'builtin:external_restricted']);
+  });
+
   it.each([
     { approvalProfileId: 'builtin:full-trust', decision: 'approve', fallback: false },
     { approvalProfileId: null, decision: 'approve', fallback: false },

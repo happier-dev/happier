@@ -34,6 +34,7 @@ export function buildWorkflowActionContext(execution: Readonly<{
   const starter = execution.origin?.authenticatedStarterV1;
   const starterSurface = execution.origin?.actionPolicy?.surface;
   const originSessionId = execution.origin?.originSessionId;
+  const newSessionApprovalProfileId = execution.origin?.newSessionApprovalProfileId;
   const approvalProfileId = execution.approvalProfileId !== undefined
     ? execution.approvalProfileId : execution.origin?.actionPolicy?.approvalProfileId;
   const approvalProfileTeamOrGroupDerived = execution.approvalProfileId === undefined
@@ -67,6 +68,7 @@ export function buildWorkflowActionContext(execution: Readonly<{
       runtimeAccountId: binding.accountId,
     } : {}),
     ...(approvalProfileId === undefined ? {} : { approvalProfileId }),
+    ...(newSessionApprovalProfileId === undefined ? {} : { newSessionApprovalProfileId }),
     ...(approvalProfileId === undefined ? {} : { approvalProfileTeamOrGroupDerived }),
     ...(approvalProfileChange ? { approvalProfileChange: true } : {}),
     actionCaller: {
@@ -104,7 +106,7 @@ export function buildWorkflowActionContext(execution: Readonly<{
 
 export type WorkflowActionPolicyContextFields = Pick<
   ActionExecutorContext,
-  'actionCaller' | 'actionRequestAttributionV1' | 'approvalProfileId' | 'approvalProfileTeamOrGroupDerived'
+  'actionCaller' | 'actionRequestAttributionV1' | 'approvalProfileId' | 'approvalProfileTeamOrGroupDerived' | 'newSessionApprovalProfileId'
   | 'approvalProfileChange' | 'callerPermissionMode' | 'workflowSessionInput' | 'workflowAutomationCause'
   | 'sessionAttentionProjectId' | 'agentStartContext' | 'machineDriveReach' | 'machineDriveReachCallerMachineId'
 >;
@@ -169,6 +171,7 @@ export async function readWorkflowActionPolicyAdmissionContext(input: Readonly<{
       actionCaller: policy.actionCaller,
       actionRequestAttributionV1: policy.actionRequestAttributionV1,
       approvalProfileId: policy.approvalProfileId,
+      newSessionApprovalProfileId: policy.newSessionApprovalProfileId,
       approvalProfileTeamOrGroupDerived: policy.approvalProfileTeamOrGroupDerived,
       approvalProfileChange: policy.approvalProfileChange,
       callerPermissionMode: policy.callerPermissionMode,

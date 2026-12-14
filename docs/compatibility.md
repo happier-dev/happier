@@ -11738,6 +11738,22 @@ entry. A predecessor result that omits the binding uses the existing exact
 refresh. Strict predecessor readers require a matching Channels declaration to
 accept the new receipt. The enablement Action keeps its existing result shape.
 
+## Workflow Session and background agent approval profiles (unreleased 0.3)
+
+A newly accepted external Workflow records its implicit approval profile in
+the optional `origin.newSessionApprovalProfileId` field. New Sessions and
+background agents consume that admitted default, including when a parent Workflow
+starts a child. When an Action requires approval, its private execution origin
+retains the admitted default for continuation. Contained Actions keep their own
+approval policy. Delivery to an existing Session keeps that Session's settings.
+A profile explicitly selected on the source or Workflow takes precedence and
+reports a typed refusal if it conflicts with the existing Session.
+
+Earlier accepted Runs keep their admitted policy and remain readable. Use
+matching 0.3 daemon, UI and Protocol readers for newly accepted Runs and
+approvals. The earlier development readers for both closed origins reject the
+field.
+
 ## Channels source approval profiles (unreleased 0.3)
 
 A Channel binding can set `defaultApprovalProfileId` to a saved Approval Profile or to

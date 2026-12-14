@@ -379,6 +379,8 @@ export function resolveApprovalExecutionOriginV1(params: ApprovalExecutionOrigin
     surface,
     ...(params.context.callerSurface ? { callerSurface: params.context.callerSurface } : {}),
     ...(params.context.approvalProfileId === undefined ? {} : { approvalProfileId: params.context.approvalProfileId }),
+    ...(caller.kind === 'workflowRun' && params.context.newSessionApprovalProfileId !== undefined
+      ? { newSessionApprovalProfileId: params.context.newSessionApprovalProfileId } : {}),
     ...(admittedWorkflowLeafDepth === undefined ? {} : { agentStartWorkDepth: admittedWorkflowLeafDepth }),
     caller,
     ...(grantCallerMaterialization ? { pluginPermissionGrantCallerMaterializationV1: grantCallerMaterialization } : {}),

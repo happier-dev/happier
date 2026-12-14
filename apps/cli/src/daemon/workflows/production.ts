@@ -2545,10 +2545,9 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
       const explicitSourceApprovalProfileId = storedDefinition.data.approvalProfileId !== undefined
         ? storedDefinition.data.approvalProfileId
         : triggerDefaultApprovalProfileId;
-      const admittedApprovalProfileId = resolveDefaultSessionApprovalProfileIdForSource({
-        sourceKind: admissionSourceKind,
-        defaultApprovalProfileId: explicitSourceApprovalProfileId,
-      });
+      const newSessionApprovalProfileId = explicitSourceApprovalProfileId === undefined
+        ? resolveDefaultSessionApprovalProfileIdForSource({ sourceKind: admissionSourceKind }) ?? undefined
+        : undefined;
       try {
         created = await materializeWorkflowAcceptedSnapshotV1({
           definition: source.definition,
@@ -2577,8 +2576,9 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
               requester: { serverId: params.execution.serverIdentityId ?? params.execution.serverId, accountId: params.accountId },
             },
               ...(originSessionId ? { originSessionId } : {}),
-              ...(admittedApprovalProfileId === undefined ? {} : { actionPolicy: {
-                authority: 'account_automation', approvalProfileId: admittedApprovalProfileId,
+              ...(newSessionApprovalProfileId === undefined ? {} : { newSessionApprovalProfileId }),
+              ...(explicitSourceApprovalProfileId === undefined ? {} : { actionPolicy: {
+                authority: 'account_automation', approvalProfileId: explicitSourceApprovalProfileId,
               } }),
             },
             ...(storedDefinition.data.onComplete?.kind === 'originating_session' && originSessionId ? {

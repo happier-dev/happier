@@ -26,6 +26,7 @@ import type { ProviderBoundModelRef } from '../../providers/selection/v1.js';
 import { PersonalSessionModelRefSchema } from '../../providers/selection/v2.js';
 import type { SessionModelRefV2 } from '../../providers/selection/v2.js';
 import { resolveInheritedApprovalProfileIdV1 } from '../approvalProfiles.js';
+import { resolveWorkflowAgentBirthApprovalProfileIdV1 } from '../../workflows/workflowDefinitionV1.js';
 import { actionStartTargetUnavailableV1, stampAgentStartSelectionV1 } from './agentStartAdmission.js';
 import { refuseAgentStartWhenNotReadyV1 } from './agents/agentBackendReadiness.js';
 
@@ -54,13 +55,16 @@ export async function startExecutionRunWithSelectionV1(
   const machineId = opts?.targetMachineId ?? context.executionRunTargetMachineId;
   const current = resolved && machineId && machineId !== resolved.baseline.machineId
     ? { ...resolved, baseline: { machineId: resolved.baseline.machineId, directory: resolved.baseline.directory } } : resolved;
-  // Only the attached Session host can inherit its captured profile when the caller has no context.
+  const birthDefault = sessionId === null ? context.newSessionApprovalProfileId : undefined;
+  const inheritedProfile = resolveWorkflowAgentBirthApprovalProfileIdV1(context.approvalProfileId, birthDefault);
+  // An attached host can inherit the Session profile. A detached host can use
+  // its default when neither the caller nor its admission chose a profile.
   const leaveProfileToHost = input.approvalProfileId === undefined && (sessionId === null
-    ? !input.resumeHandle && context.approvalProfileId == null
-    : context.approvalProfileId === undefined);
+    ? !input.resumeHandle && birthDefault === undefined && inheritedProfile == null
+    : inheritedProfile === undefined);
   const { approvalProfileId, ...startInput } = input;
   const request = leaveProfileToHost ? startInput : { ...startInput,
-    approvalProfileId: resolveInheritedApprovalProfileIdV1(approvalProfileId, context.approvalProfileId) };
+    approvalProfileId: resolveInheritedApprovalProfileIdV1(approvalProfileId, inheritedProfile) };
   const admitted = current
     ? stampAgentStartSelectionV1(request, { workDepth: context.agentStartWorkDepth ?? 0 }, 'execution_run', current) : request;
   // The refusal-only baseline cannot admit other selections that previously

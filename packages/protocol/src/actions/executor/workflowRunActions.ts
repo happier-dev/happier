@@ -1981,6 +1981,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
         : !callerAuthorization ? await deps.resolveLocalAuthenticatedStarter?.(args.context) : undefined
         : undefined;
       let replaySnapshot = replaySource?.accepted;
+      const newSessionApprovalProfileId = args.context.newSessionApprovalProfileId;
       if (replaySnapshot) {
         // A new Run reuses the frozen program, not its previous
         // requester. Retain the origin location without editing the prior Run.
@@ -1989,7 +1990,9 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
         const { approvalProfileId: _priorProfile, approvalProfileTeamOrGroupDerived: _priorProfileSource, ...actionPolicy } = origin.actionPolicy
           ?? { authority: args.context.authority ?? 'account_automation' as const };
         const { executionSeed: _priorSeed, ...base } = 'executionSeed' in replaySnapshot ? replaySnapshot : { ...replaySnapshot, executionSeed: undefined };
+        const replayBirthDefault = newSessionApprovalProfileId ?? origin.newSessionApprovalProfileId;
         replaySnapshot = { ...base, origin: { ...origin,
+          ...(replayBirthDefault === undefined ? {} : { newSessionApprovalProfileId: replayBirthDefault }),
           actionPolicy: { ...actionPolicy,
             ...(args.context.approvalProfileId === undefined ? {} : { approvalProfileId: args.context.approvalProfileId }),
             ...(args.context.approvalProfileTeamOrGroupDerived === undefined ? {}
@@ -2024,6 +2027,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
         executionTarget,
         workspaceTarget: { ...preparedWorkspace.workspaceTarget, ...(projectFiles ? { projectFiles } : {}) },
         origin: { kind: 'direct', ...(originSessionId ? { originSessionId } : {}),
+          ...(newSessionApprovalProfileId === undefined ? {} : { newSessionApprovalProfileId }),
           ...(discussionOrigin ? { discussion: discussionOrigin } : {}),
           ...(authenticatedStarter ? { authenticatedStarterV1: authenticatedStarter } : {}),
           actionPolicy: { ...(args.context.surface ? { surface: args.context.surface } : {}),

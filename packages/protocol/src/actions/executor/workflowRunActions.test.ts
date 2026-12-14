@@ -121,6 +121,47 @@ it('retains validation field paths when admission storage throws a schema error'
     context: { surface: 'cli', authority: 'present_user', serverId: 'home', externalActionTarget: { kind: 'machine', machineId: 'machine-a', project: { machineId: 'machine-a', directory: '/repo' } } },
   })).resolves.toMatchObject({ ok: false, errorCode: 'invalid_input', details: { issues: [{ path: '/actionContract/inputSchema' }] } });
 });
+it.each([false, true])('retains the parent Workflow birth profile in the admitted child (replay: %s)', async (replay) => {
+  const childRunId = replay ? '22222222-2222-4222-8222-222222222222' : runId;
+  let acceptedEnvelope = '';
+  const caller = { kind: 'workflowRun' as const, runId: 'parent-run', authorization: {
+    principal: { kind: 'host' as const }, admittedPermissionCeiling: 'default' as const,
+  } };
+  const owner = createWorkflowAccountRunActionOwner({ ...ownerDeps({ execute: async operation => {
+    if (replay && operation.operation === 'get' && operation.runId === runId) return runSnapshot();
+    if (operation.operation === 'get') throw Object.assign(new Error('run_not_found'), { code: 'run_not_found' });
+    if (operation.operation !== 'admit') throw new Error('unexpected_storage_operation');
+    acceptedEnvelope = String(operation.acceptedEnvelope);
+    return { kind: 'created', run: { ...runSnapshot().run, id: childRunId } };
+  } }),
+    resolveMaterializationContext: async () => ({ effects: { resolveTargetAvailability: async () => true } }),
+    prepareWorkspace: async () => ({ ok: true, workspaceTarget: { project: { machineId: 'machine-a', directory: '/repo', checkoutRootPath: '/repo' } } }),
+  });
+  const context = {
+    surface: 'agent' as const, authority: 'account_automation' as const, actionCaller: caller,
+    callerPermissionMode: 'default', executionRunWorkflowRunId: caller.runId, agentStartWorkDepth: 0,
+    externalActionTarget: { kind: 'machine' as const, machineId: 'machine-a', project: { machineId: 'machine-a', directory: '/repo' } },
+    sessionAgentSpawnPolicyV1: SessionAgentSpawnPolicyV1StrictSchema.parse({}),
+    agentStartContext: { caller: { kind: 'originless' as const, runId: caller.runId, runDepth: 0 },
+      baseline: { machineId: 'machine-a', directory: '/repo' }, roles: {}, ledSubtreeSessionIds: [],
+      workDepthLimit: 4, callerPermissionCeiling: 'default' as const },
+    newSessionApprovalProfileId: 'builtin:external_restricted',
+  };
+  const input = WorkflowRunStartRequestV1Schema.parse({ runId: childRunId,
+    source: { kind: 'inline', definition, ...(replay ? { replay: { runId } } : {}) },
+  });
+  await expect(owner.execute({ actionId: 'workflow.run.start', input, context }))
+    .resolves.toMatchObject({ admission: 'created' });
+  const opened = openWorkflowAcceptedSnapshotStoredEnvelopeV1({ mode: 'plain',
+    binding: { v: 1, purpose: 'accepted_snapshot', accountId: 'account-1', runId: childRunId },
+    envelope: parseWorkflowStoredContentEnvelopeV1(acceptedEnvelope) });
+  expect(opened).toMatchObject({ kind: 'available', content: { origin: {
+    newSessionApprovalProfileId: 'builtin:external_restricted',
+  } } });
+  if (opened.kind !== 'available') throw new Error('accepted_snapshot_unavailable');
+  expect(opened.content.origin?.actionPolicy?.approvalProfileId).toBeUndefined();
+});
+
 it.each(['literal', 'text'] as const)('admits a real machines.command.run leaf through the current Action contract (%s)', async (bindingKind) => {
   const deps = ownerDeps({ execute: async (op) => {
     if (op.operation === 'get') throw Object.assign(new Error('run_not_found'), { code: 'run_not_found' });

@@ -11,6 +11,9 @@ import { projectActionWorkflowSelectionInputV1 } from './executor/agentStartAdmi
 import { createInMemoryReviewRecordPortV1 } from '../reviews/reviewArtifactV1.testkit.js';
 import { ReviewEngineInventorySchema } from '../reviews/reviewEngines.js';
 import { createCanonicalJsonSigningInput } from '../crypto/canonicalJson.js';
+import { ApprovalRequestV2Schema, type ApprovalRequestV2 } from '../approvals/approvalRequestV1.js';
+import { decideApprovalRequestTransition } from '../approvals/approvalRequestTransition.js';
+import { ActionsSettingsV1Schema } from './actionSettings.js';
 
 function createDeps(overrides: Partial<ActionExecutorDeps> = {}): ActionExecutorDeps {
   const reviews = createInMemoryReviewRecordPortV1();
@@ -115,6 +118,63 @@ const RUN_START_BASE = {
   runClass: 'bounded',
   ioMode: 'request_response',
 } as const;
+
+it.each([
+  { sessionId: null, requestProfile: undefined, expected: 'builtin:external_restricted' },
+  { sessionId: null, requestProfile: null, expected: null },
+  { sessionId: 's1', requestProfile: undefined, expected: undefined },
+  { sessionId: null, requestProfile: undefined, expected: 'builtin:external_restricted', replay: true },
+] as const)('uses the admitted birth profile only for a Session-less Action start ($sessionId, $requestProfile, review $replay)', async testCase => {
+  const { sessionId, requestProfile, expected } = testCase;
+  const replay = 'replay' in testCase;
+  const artifactId = 'run-approval';
+  let stored: ApprovalRequestV2 | null = null;
+  const deps = createDeps({
+    approvalsCreate: async ({ request }) => { stored = ApprovalRequestV2Schema.parse(request); return { artifactId }; },
+    approvalsGet: async () => stored,
+    approvalsUpdate: async ({ request, expectedStatus }) => {
+      if (!stored) throw new Error('Missing Run approval');
+      const transition = decideApprovalRequestTransition(stored, request, { expectedStatus });
+      if (!transition.ok) return transition;
+      stored = ApprovalRequestV2Schema.parse(request);
+      return { ok: true };
+    },
+    isApprovalExecutionOriginCurrent: async () => true,
+  });
+  const executor = createActionExecutor(deps);
+  const account = { serverId: 'home', serverIdentityId: 'home', runtimeAccountId: 'account' };
+  const caller = { kind: 'workflowRun' as const, runId: 'workflow-1', authorization: {
+    principal: { kind: 'host' as const }, admittedPermissionCeiling: 'read-only' as const,
+  }, ...(replay ? { authenticatedStarterV1: {
+    requestRef: 'workflow-1', requester: { serverId: account.serverIdentityId, accountId: account.runtimeAccountId },
+  } } : {}) };
+  const result = await executor.execute('execution.run.start', {
+    ...RUN_START_BASE, sessionId, intent: 'agent', cwd: '/workspace',
+    ...(requestProfile === undefined ? {} : { approvalProfileId: requestProfile }),
+  }, { surface: 'agent', authority: 'account_automation', actionCaller: caller, callerPermissionMode: 'read-only',
+    executionRunWorkflowRunId: caller.runId, executionRunTargetMachineId: 'm1', defaultSessionId: 's1',
+    causalPermissionAuthority: ACTIVE_TURN_AUTHORITY, newSessionApprovalProfileId: 'builtin:external_restricted',
+    ...(replay ? { ...account, actionRequestId: 'start-from-workflow',
+      externalActionTarget: { kind: 'machine', machineId: 'm1' },
+      actionsSettings: ActionsSettingsV1Schema.parse({ v: 1, actions: {
+        'execution.run.start': { approvalRequiredSurfaces: ['agent'] },
+      } }) } : {}),
+  });
+  expect(result, JSON.stringify(result)).toMatchObject({ ok: true });
+  if (replay) {
+    expect(result).toMatchObject({ result: { kind: 'approval_request_created', artifactId } });
+    expect(deps.executionRunStart).not.toHaveBeenCalled();
+    const decision = await executor.execute('approval.request.decide', { artifactId, decision: 'approve' }, {
+      ...account, surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' },
+      actionRequestId: 'decide-run-approval',
+    });
+    expect(decision, JSON.stringify(decision)).toMatchObject({ ok: true });
+    expect(stored).toMatchObject({ status: 'executed', execution: { ok: true } });
+  }
+  const [deliveredSession, launched] = vi.mocked(deps.executionRunStart!).mock.calls[0]!;
+  expect(deliveredSession).toBe(sessionId);
+  expect(launched.approvalProfileId).toBe(expected);
+});
 
 const START_CONTEXT = {
   caller: { kind: 'session', sessionId: 's1', starterDepth: 0, turnDepth: 0 },

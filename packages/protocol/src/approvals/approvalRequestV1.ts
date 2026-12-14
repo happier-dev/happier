@@ -259,6 +259,8 @@ export const ApprovalExecutionOriginV1Schema = lazyZodSchema(() => z.strictObjec
   callerSurface: z.optional(ActionCallerSurfaceV1Schema),
   /** Original admitted preference reference; replay must not inherit the deciding caller's selection. */
   approvalProfileId: z.optional(z.nullable(ApprovalProfileIdV1Schema)),
+  /** Accepted Workflow agent birth default, separate from the approved Action's profile. */
+  newSessionApprovalProfileId: z.optional(ApprovalProfileIdV1Schema),
   /** Host-admitted native Workflow leaf depth, retained through its approval. */
   agentStartWorkDepth: z.optional(SessionWorkDepthV1Schema),
   caller: ApprovalExecutionOriginCallerV1Schema,

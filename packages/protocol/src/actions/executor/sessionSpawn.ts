@@ -24,6 +24,7 @@ import { createPersonalSessionModelSelection, type SessionModelSelection } from 
 import type { MachineIsolationPolicyV1 } from '../../machines/machineIsolationV1.js';
 import { readRetainedProviderSessionIdV1 } from '../../runtime/agentSessionConfigurationV1.js';
 import type { AgentStartContextV1 } from '../../account/settings/admitAgentStartV1.js';
+import { resolveWorkflowAgentBirthApprovalProfileIdV1 } from '../../workflows/workflowDefinitionV1.js';
 
 type SpawnConfigurationInput = Pick<SessionSpawnNewActionInputV2,
   'sourceContext' | 'configuration' | 'projectContext' | 'roleId' | 'discussionParticipant'>;
@@ -128,9 +129,7 @@ export function materializeSessionCreationActionInput(
 function resolveSessionSpawnSourceKind(ctx: ActionExecutorContext): SessionOriginSourceKindV1 {
   const cause = ctx.actionCaller?.kind === 'automationRun'
     ? ctx.actionCaller.cause
-    : ctx.actionCaller?.kind === 'workflowRun'
-      ? ctx.actionCaller.automation?.cause ?? ctx.workflowAutomationCause
-      : ctx.workflowAutomationCause;
+    : ctx.workflowAutomationCause;
   if (cause?.kind === 'trigger') {
     if (cause.triggerKind === 'pluginEvent') return 'plugin_event';
     if (cause.triggerKind === 'schedule') return 'schedule';
@@ -200,25 +199,18 @@ export function buildSessionSpawnNewArgs(
     ? deriveSessionCreationTagV1({ callerCreationNamespace, creationKey }) : null);
   if (!sessionCreationTag) return null;
   const selectsNewProject = selectsNewSessionProject(data);
-  const sourceKind = resolveSessionSpawnSourceKind(ctx);
-  const isUntrustedExternalSource = resolveDefaultSessionApprovalProfileIdForSource({ sourceKind }) !== undefined;
+  const birthDefault = ctx.actionCaller?.kind === 'workflowRun'
+    ? ctx.newSessionApprovalProfileId
+    : resolveDefaultSessionApprovalProfileIdForSource({ sourceKind: resolveSessionSpawnSourceKind(ctx) }) ?? undefined;
+  const inheritedProfile = resolveWorkflowAgentBirthApprovalProfileIdV1(ctx.approvalProfileId, birthDefault);
   const args: Record<string, unknown> = {
     ...data,
-    // Verified external Channel / Event births resolve through the source-kind
-    // default owner (External / Restricted unless explicitly overridden, including
-    // explicit null). A new interactive Project launch selects its own defaults;
-    // ordinary attached or retained launches inherit their Session's choice.
-    approvalProfileId: isUntrustedExternalSource
-      ? resolveDefaultSessionApprovalProfileIdForSource({
-        sourceKind,
-        defaultApprovalProfileId: data.approvalProfileId !== undefined
-          ? data.approvalProfileId
-          : ctx.approvalProfileId,
-      })
-      : data.approvalProfileId === undefined
-          && (selectsNewProject || (!normalizeId(ctx.defaultSessionId) && ctx.approvalProfileId == null))
+    // Interactive Project launches select their own defaults. A Workflow's
+    // external birth default was already decided at admission.
+    approvalProfileId: data.approvalProfileId === undefined && birthDefault === undefined
+        && (selectsNewProject || (!normalizeId(ctx.defaultSessionId) && ctx.approvalProfileId == null))
         ? undefined
-        : resolveInheritedApprovalProfileIdV1(data.approvalProfileId, ctx.approvalProfileId),
+        : resolveInheritedApprovalProfileIdV1(data.approvalProfileId, inheritedProfile),
     ...(!discussionParticipant && isAgentCaller(ctx) && data.manager === undefined && ctx.defaultSessionId
       ? { manager: { sessionId: normalizeId(ctx.defaultSessionId) } } : {}),
     creationKey,
