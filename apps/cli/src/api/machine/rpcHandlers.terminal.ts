@@ -89,6 +89,7 @@ export type ProjectTerminalRuntime = ProjectFiniteActionRuntime & Readonly<{
 export type MachineTerminalRpcRegistration = Readonly<{
   /** Host-private access to the same lazy process/output owner used by terminal RPC. */
   getSessionManager: () => TerminalBridgeSessionManager;
+  readRecordedProgramFailures: TerminalPtySessionManager['readRecordedProgramFailures'];
   cleanupRequesterMachineTerminals: (input: Readonly<{
     serverId: string;
     requesterAccountId: string;
@@ -944,6 +945,7 @@ export function registerMachineTerminalRpcHandlers(params: Readonly<{
       ...(params.deps?.admissionDrain ? { admissionDrain: params.deps.admissionDrain } : {}),
       terminalKey: parsed.data.terminalKey,
       cwd: cwd.cwd,
+      ...(sessionId && launchProcess?.recordedShellCommand ? { requesterAccountId: requesterIdentity.requester.accountId } : {}),
       ...('custody' in cwd && cwd.custody ? { custody: { ...cwd.custody,
         ...(homeServerIdentityId ? { homeServerIdentityId } : {}) } } : {}),
       cols: parsed.data.cols,
@@ -1178,6 +1180,7 @@ export function registerMachineTerminalRpcHandlers(params: Readonly<{
         ...(params.deps?.admissionDrain ? { admissionDrain: params.deps.admissionDrain } : {}),
         terminalKey: parsed.data.terminalKey,
         cwd: restartCwd.cwd,
+        ...(sessionId && launchProcess?.recordedShellCommand ? { requesterAccountId: requesterIdentity.requester.accountId } : {}),
         ...('custody' in restartCwd && restartCwd.custody ? { custody: { ...restartCwd.custody,
           ...(homeServerIdentityId ? { homeServerIdentityId } : {}) } } : {}),
         cols: parsed.data.cols,
@@ -1200,6 +1203,7 @@ export function registerMachineTerminalRpcHandlers(params: Readonly<{
 
   return {
     getSessionManager,
+    readRecordedProgramFailures: accountId => sessionManager?.readRecordedProgramFailures(accountId) ?? [],
     cleanupRequesterMachineTerminals: async (input) => {
       // Selection comes only from the actual PTY owner. Unknown predecessor
       // attribution is not inferred from cwd, key spelling or caller payload.

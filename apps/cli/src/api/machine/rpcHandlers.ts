@@ -484,6 +484,7 @@ export type MachineRpcLifecycleRegistration = Readonly<{
   liveWorkProducers?: readonly LiveWorkProducerV1[];
   cleanupRequesterMachineTerminals: MachineTerminalRpcRegistration['cleanupRequesterMachineTerminals'];
   getFiniteTerminalSessions: MachineTerminalRpcRegistration['getSessionManager'];
+  readRecordedProgramFailures: MachineTerminalRpcRegistration['readRecordedProgramFailures'];
   readActiveProjectCommands?: import('@/daemon/actionOperations/actionOperationStore').ActionOperationStore['readActiveProjectCommands'];
   projectFiniteExecutionInstalled: boolean;
   /** The same installed PTY/operation factory consumed by finite and Service effects. */
@@ -1253,6 +1254,7 @@ function registerMachineRpcHandlersOnce(params: Readonly<{
       detachedExecutionRunManager?.captureResumeMaterialization(runId, occurrenceId) ?? null,
     captureExecutionRunWorkflowRequester: runId => detachedExecutionRunManager?.captureWorkflowRequester(runId) ?? null,
     getFiniteTerminalSessions: terminalRegistration.getSessionManager,
+    readRecordedProgramFailures: terminalRegistration.readRecordedProgramFailures,
     liveWorkProducers: [
       executionBudgetRegistry.getLiveWorkProducer(),
       terminalRegistration.getSessionManager().getLiveWorkProducer(),

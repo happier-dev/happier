@@ -11,6 +11,7 @@ import type { createManagedServicesOwner } from '@/plugins/runtime/invocation/se
 import type { createProcessOwnershipRuntime } from '@/daemon/processes/ownership/processOwnershipRuntime';
 import { invalidateProcessLaunchDiscovery, subscribeProcessLaunchDiscovery } from '@/processes/launchNotification';
 import type { HappierProcessRootSource } from '@/daemon/processes/roots/listHappierProcessRoots';
+import type { TerminalPtySessionManager } from '@/terminal/pty/sessions';
 import { localServiceFactsSnapshot, resolveLocalServiceOwnership } from '@/daemon/processes/ownership/resolveLocalServiceOwnership';
 import { waitForChangeOrDeadline } from '@/daemon/lifecycle/waitForChangeOrDeadline';
 import { isDeepStrictEqual } from 'node:util';
@@ -242,6 +243,7 @@ export function createLocalServicesDaemonRuntime(params: Readonly<{
     onError?: (error: unknown) => void;
     workspaceFacts?: LocalServiceWorkspaceFactsProvider;
     terminalRegistry?: TerminalProcessRegistry;
+    readRecordedProgramFailures?: TerminalPtySessionManager['readRecordedProgramFailures'];
     processOwnershipRuntime?: ReturnType<typeof createProcessOwnershipRuntime>;
     readEndedProcessRoots?: () => readonly HappierProcessRootSource[];
     /** The daemon's tracked Session map also identifies its lifecycle notifications. */
@@ -712,11 +714,14 @@ export function createLocalServicesDaemonRuntime(params: Readonly<{
         publishedLauncherTargets = launcher.targets;
         // Only native scans replace listener facts. The registry's public snapshot
         // omits forgotten entries and cannot replace its retained scan authority.
-        if (snapshot) inventoryRegistry.replaceSnapshot({ ...snapshot, diagnostics: [
-            ...snapshot.diagnostics.filter(item => item.code !== 'local_services_declaration_observation_unavailable'),
-            ...(declarationObservationFailure ? [declarationObservationFailure] : []),
-        ] }, { invalidate });
-        else if (invalidate) inventoryRegistry.invalidate(previewRegistrationChanged ? 'preview' : undefined);
+        if (snapshot) {
+            const recordedProgramFailures = params.accountId && isInventoryEnabled()
+                ? params.readRecordedProgramFailures?.(params.accountId) : undefined;
+            inventoryRegistry.replaceSnapshot({ ...snapshot, recordedProgramFailures, diagnostics: [
+                ...snapshot.diagnostics.filter(item => item.code !== 'local_services_declaration_observation_unavailable'),
+                ...(declarationObservationFailure ? [declarationObservationFailure] : []),
+            ] }, { invalidate });
+        } else if (invalidate) inventoryRegistry.invalidate(previewRegistrationChanged ? 'preview' : undefined);
         if (snapshot) lastInventoryObservationAt = snapshot.generatedAt;
         return inventoryRegistry.getSnapshot();
     };

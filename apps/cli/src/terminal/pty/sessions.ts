@@ -236,6 +236,7 @@ export type TerminalPtySessionManager = Readonly<{
   isServiceOwned: (terminalId: string) => boolean;
   ensure: (input: TerminalPtyEnsureInput) => Promise<EnsureResult>;
   getRecordedRestartInput: (terminalId: string) => TerminalPtyEnsureInput | undefined;
+  readRecordedProgramFailures: (accountId: string) => readonly DaemonTerminalListEntryV1[];
   spawnManagedService(input: Readonly<{ terminalKey: string; custody: TerminalPtyProjectCustody;
     launch: HostAuthorizedPluginExecLaunch; signal?: AbortSignal }>): Promise<ReturnType<typeof createTerminalServiceProcess> & Readonly<{ terminalId: string; cwd: string; windowsJobName?: string }>>;
   waitForExit: (input: Readonly<{ terminalId: string; signal?: AbortSignal; onOutcomeUncertain?: () => void }>) => Promise<TerminalProcessExitObservation>;
@@ -346,6 +347,11 @@ type PtySession = {
   /** The size each viewer last asked for. */
   viewerSizes: Map<string, Readonly<{ cols: number; rows: number }>>;
 };
+
+function isRecordedProgramFailure(session: PtySession): boolean {
+  const exit = session.exit;
+  return Boolean(session.recordedRestart && exit && ((exit.exitCode !== null && exit.exitCode !== 0) || exit.signal));
+}
 
 function resolveTerminalSpawnEnv(env: ProcessEnvInput): Record<string, string> {
   const configuredPromptEolMark = env.HAPPIER_DAEMON_TERMINAL_PROMPT_EOL_MARK;
@@ -597,6 +603,7 @@ export function createTerminalPtySessionManager(params: Readonly<{
     session.byteRing.clear();
     sessionsById.delete(session.terminalId);
     endedSessionsById.delete(session.terminalId);
+    if (terminalRegistry && isRecordedProgramFailure(session)) invalidateProcessLaunchDiscovery(terminalRegistry);
     if (terminalIdByKey.get(session.storageKey) === session.terminalId) {
       terminalIdByKey.delete(session.storageKey);
     }
@@ -1642,6 +1649,9 @@ export function createTerminalPtySessionManager(params: Readonly<{
       const terminal = sessionsById.get(terminalId);
       return terminal?.recordedRestart && { ...terminal.recordedRestart, cols: terminal.cols, rows: terminal.rows };
     },
+    readRecordedProgramFailures: accountId => allSessions()
+      .filter(session => session.requesterAccountId === accountId && isRecordedProgramFailure(session))
+      .map(projectListEntry),
     async spawnManagedService(input) {
       const opened = await ensure({ terminalKey: input.terminalKey, cwd: input.launch.cwd ?? input.custody.rootPath,
         custody: input.custody, serviceProcess: true, authorizedProjectLaunch: input.launch, signal: input.signal });

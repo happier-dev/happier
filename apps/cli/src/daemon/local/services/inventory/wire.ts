@@ -61,6 +61,9 @@ export function projectLocalServiceInventorySnapshotDeltaV1(
         ...(next.backgroundPrograms !== base.backgroundPrograms
             ? { backgroundPrograms: next.backgroundPrograms ?? [] }
             : {}),
+        ...(next.recordedProgramFailures !== base.recordedProgramFailures
+            ? { recordedProgramFailures: next.recordedProgramFailures ?? [] }
+            : {}),
         diagnostics: next.diagnostics,
     });
 }

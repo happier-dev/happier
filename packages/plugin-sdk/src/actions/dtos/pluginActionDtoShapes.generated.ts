@@ -955,6 +955,9 @@ export type ActionDtoShape_03c787cc7314c2da = [
 export type ActionDtoShape_03c8674f605145b1 = [
     ActionDtoShape_dbc63f9cc78eb407 | ActionDtoShape_f5ce2f6483121807
 ][0];
+export type ActionDtoShape_03d15ea8116a4051 = [
+    undefined | ActionDtoShape_9cfe0f1bfa6d57f5
+][0];
 export type ActionDtoShape_03d19e54a2d72af4 = [
     {
         source: 'native';
@@ -1780,6 +1783,19 @@ export type ActionDtoShape_06ec0d41747ce9d0 = [
 export type ActionDtoShape_06efb3ad7b79502f = [
     {
         kind: 'current';
+    }
+][0];
+export type ActionDtoShape_06f5b43f86eee5eb = [
+    {
+        v: 1;
+        machineId: string;
+        generatedAt: number;
+        refreshState: 'error' | 'idle' | 'refreshing';
+        entries: ActionDtoShape_a0ccff357e94b1a7[];
+        diagnostics: ActionDtoShape_720985b81d56dab8[];
+        previewChangedAt?: number | undefined;
+        backgroundPrograms?: ActionDtoShape_b32b8a7483284d6e;
+        recordedProgramFailures?: ActionDtoShape_7fa61b0a39947253;
     }
 ][0];
 export type ActionDtoShape_07016955c3d43d02 = [
@@ -16688,6 +16704,9 @@ export type ActionDtoShape_479fde77ca70ac48 = [
         items: (ActionDtoShape_8c11a77627d4b881)[];
     }
 ][0];
+export type ActionDtoShape_47b9e800877bba21 = [
+    null | ActionDtoShape_dc635e184b216420
+][0];
 export type ActionDtoShape_47c0b3b50abace19 = [
     {
         agentId: string;
@@ -30191,6 +30210,9 @@ export type ActionDtoShape_7f9e1ad29076f42a = [
         coverage: ActionDtoShape_e0b2ffacd8421b65;
     }
 ][0];
+export type ActionDtoShape_7fa61b0a39947253 = [
+    undefined | ActionDtoShape_bc97deaba32aec09[]
+][0];
 export type ActionDtoShape_7fb1a0c93e79d2cf = [
     undefined | ActionDtoShape_2e687bf83908c72e
 ][0];
@@ -36797,6 +36819,14 @@ export type ActionDtoShape_9cf967ed9cc1f116 = [
         executableNames: string[];
         versionArguments?: string[] | undefined;
         minimumVersion?: string | undefined;
+    }
+][0];
+export type ActionDtoShape_9cfe0f1bfa6d57f5 = [
+    {
+        v: 1;
+        kind: 'stopping';
+        rule: 'idle_terminals';
+        stopAt: number;
     }
 ][0];
 export type ActionDtoShape_9cffb98c2c472830 = [
@@ -44177,6 +44207,17 @@ export type ActionDtoShape_bc91e7b43cd3bc05 = [
         memoryDemand?: ActionDtoShape_bb415ea32b4e9a54;
     }
 ][0];
+export type ActionDtoShape_bc97deaba32aec09 = [
+    {
+        terminalId: string;
+        terminalKey: string;
+        cwd: string;
+        ended: boolean;
+        exit: ActionDtoShape_47b9e800877bba21;
+        sessionId?: string | undefined;
+        terminalGuardStateV1?: ActionDtoShape_03d15ea8116a4051;
+    }
+][0];
 export type ActionDtoShape_bc9acad5ada2fbd7 = [
     {
         kind: 'session';
@@ -51396,6 +51437,12 @@ export type ActionDtoShape_dc43655e1af9e991 = [
 export type ActionDtoShape_dc51e1b16be213cf = [
     ActionDtoShape_e7a6c9dd905ed60a | ActionDtoShape_9925fb9bddd860dc | ActionDtoShape_4f8b5f604ff05a03
 ][0];
+export type ActionDtoShape_dc635e184b216420 = [
+    {
+        exitCode: null | number;
+        signal: null | number;
+    }
+][0];
 export type ActionDtoShape_dc671eb83f3f3122 = [
     undefined | ActionDtoShape_9b3525ee274cb63d | ActionDtoShape_1eff6d163a23750a | ActionDtoShape_d9ee2ebcbb5adb9e | ActionDtoShape_e99b3cbe6ff78910 | ActionDtoShape_da1aa2da40db92fd
 ][0];
@@ -56960,18 +57007,6 @@ export type ActionDtoShape_f4eaa4ef29dbd0bc = [
 ][0];
 export type ActionDtoShape_f4f229805e132697 = [
     undefined | ActionDtoShape_2b4c7f88e5152065[]
-][0];
-export type ActionDtoShape_f4fd29054532788b = [
-    {
-        v: 1;
-        machineId: string;
-        generatedAt: number;
-        refreshState: 'error' | 'idle' | 'refreshing';
-        entries: ActionDtoShape_a0ccff357e94b1a7[];
-        diagnostics: ActionDtoShape_720985b81d56dab8[];
-        previewChangedAt?: number | undefined;
-        backgroundPrograms?: ActionDtoShape_b32b8a7483284d6e;
-    }
 ][0];
 export type ActionDtoShape_f500e2d331fc23c9 = [
     undefined | ActionDtoShape_9d5c87c6ea12c567

@@ -12,6 +12,7 @@ import { isPidAlive, spawnInlineNodeTestProcess, waitForProcessExit } from '@/te
 import { createLocalServicesDaemonRuntime } from '../runtime';
 import { createLocalServicesDaemonRuntimeActionExecutor } from '../actions/runtimeActionExecutor';
 import { createTerminalProcessRegistry } from './terminalRegistry';
+import { projectLocalServiceInventorySnapshotV1 } from './wire';
 
 it.skipIf(process.platform !== 'linux' && process.platform !== 'darwin')('discovers and stops real Session PTY programs and opens the correlated HTTP preview through Actions', async () => {
     await withTempDir('FINAL-V4-MCP-BROWSER-pine-', async cwd => {
@@ -107,6 +108,53 @@ it.skipIf(process.platform !== 'linux' && process.platform !== 'darwin')('discov
             manager.dispose();
             await runtime.stop();
             foreign.kill('SIGKILL');
+            vi.unstubAllEnvs();
+        }
+    });
+});
+
+it.skipIf(process.platform !== 'linux' && process.platform !== 'darwin')('publishes the retained recorded Session failure and its exact terminal without exposing another requester', async () => {
+    await withTempDir('session-program-exit-', async cwd => {
+        if (process.platform === 'darwin') {
+            await symlink('/usr/sbin/lsof', join(cwd, 'lsof'));
+            vi.stubEnv('PATH', `${cwd}${delimiter}${process.env.PATH ?? ''}`);
+        }
+        const accountId = 'installed-program-account';
+        const sessionId = 'session-with-program-output';
+        const machineId = 'machine-with-program-output';
+        const terminalRegistry = createTerminalProcessRegistry();
+        const ptyProvider = createPythonPtyRelayProvider({ pythonExecutable: '/usr/bin/python3' });
+        if (!ptyProvider) throw new Error('POSIX PTY relay is unavailable');
+        const manager = createTerminalPtySessionManager({
+            config: readDaemonTerminalPtyConfig({}).sessionManager, ptyProvider, terminalRegistry,
+        });
+        const options = { machineId, accountId, terminalRegistry, inventoryEnabled: () => true,
+            readRecordedProgramFailures: manager.readRecordedProgramFailures, startLoop: false };
+        const runtime = createLocalServicesDaemonRuntime(options);
+        async function launch(terminalKey: string, requesterAccountId: string, exitCode: number) {
+            const terminal = await manager.ensure({ sessionId, terminalKey, cwd, requesterAccountId,
+                launchProcess: { file: process.execPath, args: ['-e', `console.log('program outcome'); process.exit(${exitCode});`],
+                    recordedShellCommand: true } });
+            if (!terminal.ok) throw new Error(terminal.errorCode);
+            await expect(manager.waitForExit({ terminalId: terminal.terminalId })).resolves.toMatchObject({ kind: 'exited', exit: { exitCode } });
+            return terminal.terminalId;
+        }
+        try {
+            const terminalId = await launch('failed-recorded-command', accountId, 17);
+            await launch('successful-recorded-command', accountId, 0);
+            await launch('other-account-command', 'other-program-account', 19);
+            const snapshot = await runtime.refreshInventoryNow();
+            expect(projectLocalServiceInventorySnapshotV1(snapshot)).toMatchObject({ recordedProgramFailures: [{
+                terminalId, terminalKey: 'failed-recorded-command', sessionId, cwd, exit: { exitCode: 17, signal: null },
+            }] });
+            expect(manager.readBytes({ terminalId, byteOffset: 0, maxBytes: 1024, maxChunks: 16 })).toMatchObject({
+                ok: true, terminalId, done: true, exit: { exitCode: 17 },
+            });
+            expect(manager.close({ terminalId })).toEqual({ ok: true });
+            expect((await runtime.refreshInventoryNow()).recordedProgramFailures).toBeUndefined();
+        } finally {
+            manager.dispose();
+            await runtime.stop();
             vi.unstubAllEnvs();
         }
     });

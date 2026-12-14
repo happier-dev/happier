@@ -275,14 +275,19 @@ export function createLocalServiceInventoryRegistry(
                     materialBackgroundProgram(item),
                     materialBackgroundProgram(nextBg[index]!),
                 ));
-            const changed = replaceOptions?.invalidate === true || entriesChanged || bgChanged
+            const previousFailures = snapshot.recordedProgramFailures ?? [];
+            const { recordedProgramFailures, ...nextFacts } = nextSnapshot;
+            const nextFailures = recordedProgramFailures ?? [];
+            const failuresChanged = !isDeepStrictEqual(previousFailures, nextFailures);
+            const changed = replaceOptions?.invalidate === true || entriesChanged || bgChanged || failuresChanged
                 || snapshot.machineId !== nextSnapshot.machineId || snapshot.refreshState !== nextSnapshot.refreshState
                 || !isDeepStrictEqual(snapshot.diagnostics, nextSnapshot.diagnostics);
             snapshot = {
-                ...nextSnapshot,
+                ...nextFacts,
                 generatedAt: changed ? Math.max(nextSnapshot.generatedAt, snapshot.generatedAt + 1) : snapshot.generatedAt,
                 entries,
                 ...(nextBg.length > 0 ? { backgroundPrograms: bgChanged ? nextBg : previousBg } : {}),
+                ...(nextFailures.length > 0 ? { recordedProgramFailures: failuresChanged ? nextFailures : previousFailures } : {}),
                 ...(snapshot.previewChangedAt !== undefined ? { previewChangedAt: snapshot.previewChangedAt } : {}),
             };
             if (changed) publish(createLocalServiceInventorySnapshotEvent(snapshot));

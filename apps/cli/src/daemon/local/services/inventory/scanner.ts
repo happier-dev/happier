@@ -12,6 +12,7 @@ import {
 import type { TerminalProcessRegistry } from './terminalRegistry';
 import type { LocalServiceEndpointFact } from './endpoint';
 import type { SessionBackgroundProgramV1 } from '@happier-dev/protocol/local/services/inventory/v1';
+import type { DaemonTerminalListEntryV1 } from '@happier-dev/protocol';
 import { isLiteralLoopbackHostname, normalizeHostnameForLoopbackCheck } from '@happier-dev/protocol/server/urls/loopbackHostname';
 
 export type LocalServiceInventoryDiagnostic = Readonly<{
@@ -85,6 +86,7 @@ export type NormalizedLocalServiceInventorySnapshot = Readonly<{
     refreshState: 'idle' | 'refreshing' | 'error';
     entries: readonly NormalizedLocalServiceInventoryEntry[];
     backgroundPrograms?: readonly SessionBackgroundProgramV1[];
+    recordedProgramFailures?: readonly DaemonTerminalListEntryV1[];
     diagnostics: readonly LocalServiceInventoryDiagnostic[];
 }>;
 

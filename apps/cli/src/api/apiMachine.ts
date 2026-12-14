@@ -995,6 +995,10 @@ export class ApiMachineClient {
         return this.projectionSchedulingClosed ? null : this.rpcLifecycleRegistrations.at(-1)?.getFiniteTerminalSessions() ?? null;
     }
 
+    readRecordedProgramFailures(accountId: string) {
+        return this.projectionSchedulingClosed ? [] : this.rpcLifecycleRegistrations.at(-1)?.readRecordedProgramFailures(accountId) ?? [];
+    }
+
     /** Host-private C42 input; requester display authority remains with C41 ingress. */
     async readLiveWorkInventory(): Promise<LiveWorkInventoryV1> {
         return await this.lifecycleDependencies.managedActivity?.activity.read()

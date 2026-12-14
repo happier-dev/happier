@@ -1,5 +1,6 @@
 import { lazyZodSchema } from '../../../lazyZodSchema.js';
 import { z } from '../../../zodRuntimePolicy.js';
+import { DaemonTerminalListEntryV1Schema } from '../../../daemon/terminal.js';
 import { localServiceListenerGroupKey } from './listeners.js';
 import {
   DaemonLocalServiceLauncherSnapshotRequestV1Schema,
@@ -173,6 +174,7 @@ export const LocalServiceInventorySnapshotV1Schema = lazyZodSchema(() => z.stric
   refreshState: LocalServiceInventoryRefreshStateV1Schema,
   entries: z.array(LocalServiceInventoryEntryV1Schema),
   backgroundPrograms: z.optional(z.array(SessionBackgroundProgramV1Schema)),
+  recordedProgramFailures: z.optional(z.array(DaemonTerminalListEntryV1Schema)),
   diagnostics: z._default(z.array(LocalServiceInventoryDiagnosticV1Schema), []),
 }));
 export type LocalServiceInventorySnapshotV1 = z.infer<typeof LocalServiceInventorySnapshotV1Schema>;
@@ -364,6 +366,7 @@ export const LocalServiceInventorySnapshotDeltaV1Schema = lazyZodSchema(() => z.
   order: z.optional(z.array(z.string().check(z.trim(), z.minLength(1)))),
   backgroundPrograms: z.optional(z.array(SessionBackgroundProgramV1Schema)),
   diagnostics: z._default(z.array(LocalServiceInventoryDiagnosticV1Schema), []),
+  recordedProgramFailures: LocalServiceInventorySnapshotV1Schema.shape.recordedProgramFailures,
 }));
 export type LocalServiceInventorySnapshotDeltaV1 = z.infer<typeof LocalServiceInventorySnapshotDeltaV1Schema>;
 
