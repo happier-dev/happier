@@ -4,6 +4,7 @@ import {
 } from '@/cloud/connectedServices/resolveConnectedServiceCredentials';
 import {
   AccountProfileSchema,
+  type ConnectedServiceCredentialHealthStatusV1,
   type ConnectedServiceCredentialRevisionV1,
   type ConnectedServiceId,
 } from '@happier-dev/protocol';
@@ -34,6 +35,14 @@ export type ConnectedServiceProjectedCredential = Readonly<{
   boundary: ConnectedServiceProjectedCredentialBoundary;
 }>;
 
+export type ConnectedServiceProjectedAccountPoolOauthProfile = Readonly<{
+  serviceId: ConnectedServiceId;
+  profileId: string;
+  status: ConnectedServiceCredentialHealthStatusV1;
+  expiresAt: number | null;
+  credentialRevision?: string | null;
+}>;
+
 export type ConnectedServiceProjectionSnapshot = Readonly<{
   groups: readonly ConnectedServiceProjectedAuthGroup[];
   credentials: readonly ConnectedServiceProjectedCredential[];
@@ -43,6 +52,7 @@ export type ConnectedServiceProjectionSnapshot = Readonly<{
   ) => ConnectedServiceProjectedCredentialBoundary;
   resolveCredentialHealth: (serviceId: ConnectedServiceId, profileId: string) => ConnectedServiceProfileHealth;
   resolveCredentialRevision: (serviceId: ConnectedServiceId, profileId: string) => string | null;
+  listAccountPoolOauthProfiles: () => ReadonlyArray<ConnectedServiceProjectedAccountPoolOauthProfile>;
 }>;
 
 export type ConnectedServiceProjectionDelta = Readonly<{
@@ -144,6 +154,14 @@ export function parseConnectedServiceProjectionSnapshot(input: Readonly<{
   })));
   const credentialsByScope = new Map<string, ConnectedServiceProjectedCredential>();
   const healthByScope = new Map<string, ConnectedServiceProfileHealth>();
+  const poolMemberKeys = new Set<string>();
+  for (const service of profile.connectedServicesV2) {
+    for (const group of service.groups) {
+      for (const memberProfileId of group.memberProfileIds) {
+        poolMemberKeys.add(credentialScopeKey(service.serviceId, memberProfileId));
+      }
+    }
+  }
   for (const service of profile.connectedServicesV2) {
     for (const credential of service.profiles) {
       const key = credentialScopeKey(service.serviceId, credential.profileId);
@@ -170,6 +188,28 @@ export function parseConnectedServiceProjectionSnapshot(input: Readonly<{
       },
     });
   }
+  const accountPoolOauthProfiles: ConnectedServiceProjectedAccountPoolOauthProfile[] = [];
+  for (const service of profile.connectedServicesV2) {
+    for (const credential of service.profiles) {
+      const key = credentialScopeKey(service.serviceId, credential.profileId);
+      if (credential.kind !== 'oauth' || !poolMemberKeys.has(key)) continue;
+      const boundary = credentialsByScope.get(key)?.boundary;
+      const credentialRevision = boundary?.status === 'present' && boundary.revisionSemantics === 'revisioned'
+        ? boundary.credentialRevision
+        : null;
+      accountPoolOauthProfiles.push({
+        serviceId: service.serviceId,
+        profileId: credential.profileId,
+        status: credential.status,
+        expiresAt: credential.expiresAt ?? null,
+        credentialRevision,
+      });
+    }
+  }
+  accountPoolOauthProfiles.sort((left, right) => (
+    credentialScopeKey(left.serviceId, left.profileId)
+      .localeCompare(credentialScopeKey(right.serviceId, right.profileId))
+  ));
   const credentials = [...credentialsByScope.values()].sort((left, right) => (
     credentialScopeKey(left.serviceId, left.profileId)
       .localeCompare(credentialScopeKey(right.serviceId, right.profileId))
@@ -195,5 +235,6 @@ export function parseConnectedServiceProjectionSnapshot(input: Readonly<{
         ? boundary.credentialRevision
         : null;
     },
+    listAccountPoolOauthProfiles: () => accountPoolOauthProfiles,
   };
 }

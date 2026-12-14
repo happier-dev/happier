@@ -49,7 +49,7 @@ export function buildSessionHandoffTargetMetadata(params: Readonly<{
     },
     target: { agentId: providerId, updatedAtMs: params.completedAtMs },
     nativeResumeId: params.prepared.remoteSessionId,
-    agentScopedCurrentState: 'carry',
+    agentScopedCurrentState: 'handoff',
   }) as Record<string, unknown>;
   // Final binding can run after the target has already published fresh evidence.
   const repository = readSessionRepositoryV1FromMetadata(params.metadata);

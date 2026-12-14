@@ -5,14 +5,14 @@ import test from 'node:test';
 import { parse } from 'yaml';
 
 test('nightly dev schedule avoids top-of-hour GitHub Actions load', () => {
-  const workflow = parse(readFileSync('.github/workflows/nightly-dev.yml', 'utf8')) as {
+  const workflow = parse(readFileSync('.github/workflows/release.yml', 'utf8')) as {
     on?: {
       schedule?: Array<{ cron?: string }>;
     };
   };
 
   const schedules = workflow.on?.schedule ?? [];
-  assert.ok(schedules.length > 0, 'nightly-dev.yml should define a schedule');
+  assert.ok(schedules.length > 0, 'release.yml should define the nightly dev schedule');
 
   for (const schedule of schedules) {
     const cron = String(schedule.cron ?? '').trim();

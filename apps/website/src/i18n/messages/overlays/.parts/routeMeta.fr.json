@@ -162,9 +162,9 @@
   },
   "/plans": {
     "title": "Forfaits et soutien",
-    "description": "Compare l’auto-hébergement gratuit, les limites d’historique de Happier Cloud, les forfaits mensuels Lite et Plus et le Pack Soutien.",
+    "description": "Compare l’auto-hébergement gratuit, les limites d’historique de Happier Cloud, le forfait mensuel Plus et le Pack Soutien.",
     "ogTitle": "Forfaits Happier Cloud et Pack Soutien",
-    "ogDescription": "Héberge Happier gratuitement ou compare les limites d’historique de Happier Cloud. Découvre les forfaits mensuels Lite et Plus et le Pack Soutien.",
+    "ogDescription": "Héberge Happier gratuitement ou compare les limites d’historique de Happier Cloud. Découvre le forfait mensuel Plus et le Pack Soutien.",
     "ogImageAlt": "Comparatif des forfaits Happier et du Pack Soutien"
   }
 }

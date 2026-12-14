@@ -162,9 +162,9 @@
   },
   "/plans": {
     "title": "Plans i col·laboració",
-    "description": "Compara l’allotjament propi gratuït, els límits d’historial de Happier Cloud, els plans mensuals Lite i Plus i el Paquet de Col·laborador.",
+    "description": "Compara l’allotjament propi gratuït, els límits d’historial de Happier Cloud, el pla mensual Plus i el Paquet de Col·laborador.",
     "ogTitle": "Plans de Happier Cloud i Paquet de Col·laborador",
-    "ogDescription": "Allotja Happier de franc o compara quant d’historial conserva Happier Cloud. Coneix els plans mensuals Lite i Plus i el Paquet de Col·laborador.",
+    "ogDescription": "Allotja Happier de franc o compara quant d’historial conserva Happier Cloud. Coneix el pla mensual Plus i el Paquet de Col·laborador.",
     "ogImageAlt": "Comparativa dels plans de Happier i el Paquet de Col·laborador"
   }
 }

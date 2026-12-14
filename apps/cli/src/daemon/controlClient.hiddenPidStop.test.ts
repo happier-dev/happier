@@ -17,6 +17,75 @@ beforeAll(async () => {
 // The HTTP service and child are real. Only the caller's PID namespace is an OS boundary fixture.
 describe('confirmed stop across a hidden daemon PID namespace', () => {
 
+  it('keeps an authenticated daemon protected when its PID names an unrelated local process and Stop fails', async () => {
+    await withConfiguredDaemonTestHome({ prefix: 'daemon-hidden-colliding-pid-' }, async ({ homeDir }) => {
+      const port = await reserveEphemeralPort();
+      const unrelated = spawnSleepyDetachedProcess();
+      const daemon = spawnStoppableHttpDaemon(port, 503, { controlToken: 'owned-token' });
+      try {
+        expect(await waitForHttpReady(port)).toBe(true);
+        const state = await writeDaemonStateFixture(homeDir, configuration.activeServerId, {
+          pid: unrelated.pid, httpPort: port, controlToken: 'owned-token',
+        });
+        writeFileSync(configuration.daemonLockFile, String(unrelated.pid));
+        await expect(controlClient.stopDaemon()).rejects.toMatchObject({
+          code: 'daemon_stop_incomplete', reason: 'process_identity_unverified', pid: unrelated.pid,
+        });
+        expect(() => process.kill(unrelated.pid, 0)).not.toThrow();
+        expect(existsSync(state)).toBe(true);
+        expect(readFileSync(configuration.daemonLockFile, 'utf8')).toBe(String(unrelated.pid));
+      } finally {
+        await daemon.kill();
+        await unrelated.kill();
+      }
+    });
+  });
+
+  it.each(['refused control', 'no publication'])('preserves a legacy lock for a colliding PID with %s', async (scenario) => {
+    await withConfiguredDaemonTestHome({ prefix: 'daemon-ambiguous-legacy-lock-' }, async ({ homeDir }) => {
+      const unrelated = spawnSleepyDetachedProcess();
+      const { acquireDaemonLock, releaseDaemonLock } = await import('@/persistence');
+      try {
+        mkdirSync(dirname(configuration.daemonLockFile), { recursive: true });
+        writeFileSync(configuration.daemonLockFile, String(unrelated.pid));
+        if (scenario === 'refused control') {
+          await writeDaemonStateFixture(homeDir, configuration.activeServerId, {
+            pid: unrelated.pid, httpPort: await reserveEphemeralPort(), controlToken: 'owned-token',
+          });
+        }
+        const acquired = await acquireDaemonLock(2, 1);
+        if (acquired) await releaseDaemonLock(acquired);
+        expect(acquired).toBeNull();
+        expect(readFileSync(configuration.daemonLockFile, 'utf8')).toBe(String(unrelated.pid));
+      } finally {
+        await unrelated.kill();
+      }
+    });
+  });
+
+  it.each([200, 503])('preserves a published daemon lock for a colliding PID when /ping returns %i', async (pingStatus) => {
+    await withConfiguredDaemonTestHome({ prefix: 'daemon-colliding-lock-' }, async ({ homeDir }) => {
+      const port = await reserveEphemeralPort();
+      const unrelated = spawnSleepyDetachedProcess();
+      const daemon = spawnStoppableHttpDaemon(port, 503, { controlToken: 'owned-token', pingStatus });
+      const { acquireDaemonLock, releaseDaemonLock } = await import('@/persistence');
+      try {
+        expect(await waitForHttpReady(port)).toBe(true);
+        await writeDaemonStateFixture(homeDir, configuration.activeServerId, {
+          pid: unrelated.pid, httpPort: port, controlToken: 'owned-token',
+        });
+        writeFileSync(configuration.daemonLockFile, String(unrelated.pid));
+        const acquired = await acquireDaemonLock(2, 1);
+        if (acquired) await releaseDaemonLock(acquired);
+        expect(acquired).toBeNull();
+        expect(readFileSync(configuration.daemonLockFile, 'utf8')).toBe(String(unrelated.pid));
+      } finally {
+        await daemon.kill();
+        await unrelated.kill();
+      }
+    });
+  });
+
   it('preserves another departed lock owner when force stop targets a different PID', async () => {
     await withConfiguredDaemonTestHome({ prefix: 'daemon-dead-other-lock-' }, async () => {
       const target = spawnSleepyDetachedProcess();
@@ -39,6 +108,33 @@ describe('confirmed stop across a hidden daemon PID namespace', () => {
       writeFileSync(configuration.daemonLockFile, String(child.pid));
       await expect(mode === 'single' ? controlClient.stopDaemon() : multiDaemon.stopAllDaemonsBestEffort()).resolves.toEqual({ status: 'not_running' });
       expect(existsSync(configuration.daemonLockFile)).toBe(false);
+    });
+  });
+
+  it('preserves both publications when a successor replaces the lock with the same PID during Stop', async () => {
+    await withConfiguredDaemonTestHome({ prefix: 'daemon-same-pid-successor-' }, async ({ homeDir }) => {
+      const previous = spawnSleepyDetachedProcess();
+      expect(await previous.kill()).toBe(true);
+      await writeDaemonStateFixture(homeDir, configuration.activeServerId, {
+        pid: previous.pid,
+        httpPort: 43123,
+        controlToken: 'old-token',
+      });
+      const lockPath = configuration.daemonLockFile;
+      const successorPath = `${lockPath}.successor`;
+      writeFileSync(lockPath, String(previous.pid));
+      writeFileSync(successorPath, String(previous.pid));
+      const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => {
+        renameSync(successorPath, lockPath);
+        throw Object.assign(new Error('control endpoint refused'), { cause: { code: 'ECONNREFUSED' } });
+      });
+      try {
+        await expect(controlClient.stopDaemon()).resolves.toEqual({ status: 'not_running' });
+        expect(readFileSync(lockPath, 'utf8')).toBe(String(previous.pid));
+        expect(existsSync(configuration.daemonStateFile)).toBe(true);
+      } finally {
+        fetchSpy.mockRestore();
+      }
     });
   });
 

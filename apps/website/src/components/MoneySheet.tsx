@@ -52,8 +52,25 @@ const isNumber = (value: unknown): value is number => typeof value === 'number' 
 const isCount = (value: unknown): value is number => isNumber(value) && value >= 0 && Number.isInteger(value);
 const isText = (value: unknown): value is string => typeof value === 'string' && value.trim().length > 0;
 
+function isCalendarDate(value: unknown): value is string {
+    if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+    const date = new Date(`${value}T00:00:00Z`);
+    return Number.isFinite(date.getTime()) && date.toISOString().slice(0, 10) === value;
+}
+
+function parseFx(raw: unknown): Finances['fx'] {
+    if (!isObject(raw) || !isText(raw.source) || !isText(raw.sourceUrl)) return null;
+    try {
+        const sourceUrl = new URL(raw.sourceUrl);
+        return sourceUrl.protocol === 'https:' ? { source: raw.source, sourceUrl: sourceUrl.href } : null;
+    } catch {
+        return null;
+    }
+}
+
 function parseMonth(raw: unknown): FinancesMonth | null {
     if (!isObject(raw) || typeof raw.month !== 'string' || !/^\d{4}-(0[1-9]|1[0-2])$/.test(raw.month)) return null;
+    if (!isNumber(raw.chfPerUsd) || raw.chfPerUsd <= 0) return null;
     const { costs, earnedUsd, people } = raw;
     if (!isObject(costs) || !isObject(earnedUsd)) return null;
     if (![costs.ai, costs.servers, costs.marketing, costs.software].every(isNumber)) return null;
@@ -91,6 +108,7 @@ const GOAL_IDS = new Set(['servers', 'ai', 'everything']);
 
 function parseGoal(raw: unknown): FinancesGoal | null {
     if (!isObject(raw) || typeof raw.id !== 'string' || !GOAL_IDS.has(raw.id)) return null;
+    if (!isNumber(raw.costUsd)) return null;
     if (!isNumber(raw.coveredPercent) || raw.coveredPercent < 0 || raw.coveredPercent > 100) return null;
     if (raw.plusMembersToCover !== null && !isCount(raw.plusMembersToCover)) return null;
     return {
@@ -108,8 +126,11 @@ function parseGoal(raw: unknown): FinancesGoal | null {
  */
 export function parseFinances(raw: unknown): Finances | null {
     if (!isObject(raw) || raw.schemaVersion !== 1) return null;
-    if (!isText(raw.asOf) || !/^\d{4}-\d{2}-\d{2}$/.test(raw.asOf)) return null;
-    if (!isText(raw.currency) || !/^[A-Z]{3}$/.test(raw.currency) || !isText(raw.scope)) return null;
+    if (!isCalendarDate(raw.asOf) || raw.currency !== 'USD' || !isText(raw.scope)) return null;
+    if (typeof raw.generatedAt !== 'string' || raw.generatedAt[10] !== 'T' ||
+            !isCalendarDate(raw.generatedAt.slice(0, 10)) || !Number.isFinite(Date.parse(raw.generatedAt))) return null;
+    const fx = parseFx(raw.fx);
+    if (!fx) return null;
     if (!Array.isArray(raw.months) || raw.months.length === 0 || !Array.isArray(raw.goals)) return null;
     const months = raw.months.map(parseMonth);
     const goals = raw.goals.map(parseGoal);
@@ -117,12 +138,6 @@ export function parseFinances(raw: unknown): Finances | null {
     const ordered = months as FinancesMonth[];
     for (let i = 1; i < ordered.length; i += 1) {
         if (ordered[i - 1].month >= ordered[i].month) return null;
-    }
-    let fx: Finances['fx'] = null;
-    if (raw.fx !== null && raw.fx !== undefined) {
-        if (!isObject(raw.fx) || !isText(raw.fx.source)) return null;
-        const url = typeof raw.fx.sourceUrl === 'string' && raw.fx.sourceUrl.startsWith('https://') ? raw.fx.sourceUrl : null;
-        fx = { source: raw.fx.source, sourceUrl: url };
     }
     return { asOf: raw.asOf, currency: raw.currency, scope: raw.scope.trim(), fx, months: ordered, goals: goals as FinancesGoal[] };
 }

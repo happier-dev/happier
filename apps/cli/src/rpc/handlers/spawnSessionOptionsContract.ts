@@ -15,6 +15,7 @@ import {
 import { PERMISSION_MODES } from '@/api/types';
 import { CATALOG_AGENT_IDS, type CatalogAgentId } from '@/backends/types';
 import { expandHomeDirPath } from '@/utils/path/expandHomeDirPath';
+import { readNonBlankDirectory } from '@/agent/runtime/resolveRequestedSessionDirectory';
 import { resolveCanonicalCodexBackendMode } from './codexBackendMode';
 
 import type { SpawnSessionOptions } from './registerSessionHandlers';
@@ -117,10 +118,8 @@ export function normalizeSpawnSessionDirectory(
   directory: string,
   env: NodeJS.ProcessEnv = process.env,
 ): string {
-  if (!directory.trim()) {
-    return '';
-  }
-  return expandHomeDirPath(directory, env);
+  const path = readNonBlankDirectory(directory);
+  return path === null ? '' : expandHomeDirPath(path, env);
 }
 
 const SPAWN_SESSION_OPTION_KEYS = [

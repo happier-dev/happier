@@ -10,6 +10,7 @@ import {
   type ConnectedServiceUsageSourceV1,
   type ProviderAccountUsageRecordId,
   type ProviderAccountUsageSnapshotV1,
+  type ProviderAccountUsageSourceLinkOutcome,
   type SealedProviderAccountUsageSnapshotV1,
 } from '@happier-dev/protocol';
 
@@ -43,14 +44,14 @@ export type ProviderAccountUsageApi = Readonly<{
     source?: ConnectedServiceUsageSourceV1;
     content: { t: 'plain'; v: ProviderAccountUsageSnapshotV1 };
     metadata: ProviderAccountUsagePersistenceMetadata;
-  }>) => Promise<void>;
+  }>) => Promise<void | ProviderAccountUsageSourceLinkOutcome>;
   registerProviderAccountUsageSnapshotSealed?: (args: Readonly<{
     recordId: ProviderAccountUsageRecordId;
     recordKey: ProviderAccountUsageSnapshotV1['recordKey'];
     source?: ConnectedServiceUsageSourceV1;
     sealed: SealedProviderAccountUsageSnapshotV1;
     metadata: ProviderAccountUsagePersistenceMetadata;
-  }>) => Promise<void>;
+  }>) => Promise<void | ProviderAccountUsageSourceLinkOutcome>;
 }>;
 
 type ProviderAccountUsagePersistenceMaterialState = Readonly<{
@@ -73,12 +74,20 @@ export type ProviderAccountUsageInBandSnapshotOptions = Readonly<{
   forceFreshness?: boolean;
   source?: ConnectedServiceUsageSourceV1;
   sources?: readonly ConnectedServiceUsageSourceV1[];
-  /**
-   * Called once a write for this record lands on the server, including on a retry. Not called
-   * when nothing was queued (`already_persisted`) or when the queued write is dropped unrun.
-   */
-  onPersisted?: () => void;
-}>;
+}> & (
+  | Readonly<{ confirmationKey?: never; confirmationSource?: never; onPersisted?: never; onConfirmationQueued?: never }>
+  | Readonly<{
+    confirmationKey: string;
+    confirmationSource?: ConnectedServiceUsageSourceV1;
+    /**
+     * Confirms a queued write after it lands on the relay. A source-specific confirmation
+     * waits for the matching observation on that source.
+     */
+    onPersisted: () => void;
+    /** Keeps retrying the same queued observation while confirmation is outstanding. */
+    onConfirmationQueued?: (resume: () => boolean) => void;
+  }>
+);
 
 export type ProviderAccountUsagePersistenceScheduler = Readonly<{
   recordInBandSnapshot(
@@ -87,6 +96,7 @@ export type ProviderAccountUsagePersistenceScheduler = Readonly<{
   ): Promise<
     | Readonly<{ status: 'enqueued'; enqueue: 'accepted' | 'coalesced' }>
     | Readonly<{ status: 'already_persisted'; reason: string }>
+    | Readonly<{ status: 'not_persisted'; reason: string }>
   >;
   flush(timeoutMs: number): Promise<unknown>;
   dispose(): void;
@@ -207,7 +217,7 @@ export function createProviderAccountUsagePersistenceScheduler(params: Readonly<
   );
   const stateByPersistenceKey = new Map<string, ProviderAccountUsagePersistenceMaterialState>();
 
-  async function persistPayload(_key: string, payload: ProviderAccountUsagePersistencePayload): Promise<void> {
+  async function persistPayload(payload: ProviderAccountUsagePersistencePayload): Promise<void | ProviderAccountUsageSourceLinkOutcome> {
     const accountMode = await params.api.getAccountEncryptionMode();
     const metadata: ProviderAccountUsagePersistenceMetadata = {
       fetchedAt: payload.snapshot.fetchedAtMs,
@@ -217,14 +227,13 @@ export function createProviderAccountUsagePersistenceScheduler(params: Readonly<
     };
 
     if (accountMode === 'plain' && params.api.registerProviderAccountUsageSnapshotPlain) {
-      await params.api.registerProviderAccountUsageSnapshotPlain({
+      const source = await params.api.registerProviderAccountUsageSnapshotPlain({
         recordId: payload.recordId,
         ...(payload.source ? { source: payload.source } : {}),
         content: { t: 'plain', v: payload.snapshot },
         metadata,
       });
-      stateByPersistenceKey.set(_key, payload.materialState);
-      return;
+      return source;
     }
 
     if (accountMode !== 'e2ee' || !params.api.registerProviderAccountUsageSnapshotSealed) {
@@ -244,7 +253,7 @@ export function createProviderAccountUsagePersistenceScheduler(params: Readonly<
       randomBytes: params.randomBytes,
     });
     const refreshErrorAt = getProviderAccountUsageRefreshErrorAt(payload.snapshot);
-    await params.api.registerProviderAccountUsageSnapshotSealed({
+    const source = await params.api.registerProviderAccountUsageSnapshotSealed({
       recordId: payload.recordId,
       recordKey: payload.snapshot.recordKey,
       ...(payload.source ? { source: payload.source } : {}),
@@ -253,30 +262,40 @@ export function createProviderAccountUsagePersistenceScheduler(params: Readonly<
       // servers derive failure completion from the already-supported snapshot diagnostics.
       metadata: { ...metadata, ...(refreshErrorAt !== undefined ? { refreshErrorAt } : {}) },
     });
-    stateByPersistenceKey.set(_key, payload.materialState);
+    return source;
   }
 
-  // Confirmation callbacks of queued writes. Any write that lands for a key proves its record
-  // exists, so it releases every callback waiting on that key. A failed write is retried (or kept
-  // for a later flush), so its callbacks stay pending; they are dropped only with the payload.
-  const persistedCallbacksByKey = new Map<string, Array<() => void>>();
-  function releasePersistedCallbacks(key: string): void {
+  // Existence checks can share any write for the key. A refresh outcome must
+  // be confirmed by its own source write even when work is coalesced.
+  type PersistenceConfirmation = Readonly<{
+    confirm: () => void;
+    material?: ProviderAccountUsagePersistenceMaterialState;
+  }>;
+  const coversObservation = (persisted: ProviderAccountUsagePersistenceMaterialState, requested: ProviderAccountUsagePersistenceMaterialState) => (
+    persisted.fingerprint === requested.fingerprint && persisted.fetchedAt >= requested.fetchedAt
+  );
+  const persistedCallbacksByKey = new Map<string, Map<string, PersistenceConfirmation>>();
+  function releasePersistedCallbacks(key: string, persisted: ProviderAccountUsagePersistenceMaterialState, source: void | ProviderAccountUsageSourceLinkOutcome): void {
     const callbacks = persistedCallbacksByKey.get(key);
-    persistedCallbacksByKey.delete(key);
-    for (const callback of callbacks ?? []) callback();
+    if (!callbacks) return;
+    for (const [confirmationKey, { confirm, material }] of callbacks) {
+      if (material && !coversObservation(persisted, material)) continue;
+      callbacks.delete(confirmationKey);
+      if (!material || source?.status !== 'skipped') confirm();
+    }
+    if (callbacks.size === 0) persistedCallbacksByKey.delete(key);
   }
 
   const scheduler = createConnectedServiceQuotaPersistenceScheduler<string, ProviderAccountUsagePersistencePayload>({
     run: async (key, payload) => {
-      try {
-        await persistPayload(key, payload);
-      } catch (error) {
+      const source = await persistPayload(payload).catch((error: unknown) => {
         // Keep scheduler retries and confirmation callbacks intact while making transport
         // failures observable without logging account identifiers or provider payloads.
         logger.warnFile('[accountUsage] Failed to persist provider account usage; queued for retry');
         throw error;
-      }
-      releasePersistedCallbacks(key);
+      });
+      if (source?.status !== 'skipped') stateByPersistenceKey.set(key, payload.materialState);
+      releasePersistedCallbacks(key, payload.materialState, source);
     },
     maxConcurrent: 2,
     minKeyIntervalMs: 0,
@@ -308,7 +327,9 @@ export function createProviderAccountUsagePersistenceScheduler(params: Readonly<
       let accepted = false;
       let coalesced = false;
       let lastSuppressionReason = 'unchanged';
+      let confirmedSuppressionReason: string | null = null;
       const onPersisted = options?.onPersisted;
+      const confirmationSourceKey = options?.confirmationSource ? sourcePersistenceKey(options.confirmationSource) : null;
       let confirmed = false;
       // One observation may queue a write per source; it is confirmed by the first that lands.
       const confirmOnce = (): void => {
@@ -317,15 +338,21 @@ export function createProviderAccountUsagePersistenceScheduler(params: Readonly<
         onPersisted?.();
       };
       for (const source of normalizePersistenceSources(options)) {
-        const persistenceKey = `${snapshot.recordId}\u0000${sourcePersistenceKey(source)}`;
+        const sourceKey = sourcePersistenceKey(source);
+        const persistenceKey = `${snapshot.recordId}\u0000${sourceKey}`;
+        const confirmsSource = confirmationSourceKey === sourceKey;
+        const previous = stateByPersistenceKey.get(persistenceKey) ?? null;
         const decision = shouldPersistProviderAccountUsageSnapshot({
-          previous: stateByPersistenceKey.get(persistenceKey) ?? null,
+          previous,
           next: materialState,
           minFreshnessMs,
           nowMs: normalizeNonNegativeInteger(params.now()),
         });
-        if (!decision.persist && !(options?.forceFreshness && decision.reason === 'unchanged')) {
+        const alreadyCoversObservation = previous && coversObservation(previous, materialState);
+        if (!decision.persist && !(decision.reason === 'unchanged' && (options?.forceFreshness || (confirmsSource && !alreadyCoversObservation)))) {
           lastSuppressionReason = decision.reason;
+          if (previous) confirmedSuppressionReason = decision.reason;
+          if (confirmsSource && alreadyCoversObservation) confirmOnce();
           continue;
         }
 
@@ -342,17 +369,32 @@ export function createProviderAccountUsagePersistenceScheduler(params: Readonly<
         if (enqueue.type === 'suppressed') {
           throw new Error(`provider_account_usage_persistence_${enqueue.reason}`);
         }
-        if (onPersisted) {
-          persistedCallbacksByKey.set(persistenceKey, [
-            ...(persistedCallbacksByKey.get(persistenceKey) ?? []),
-            confirmOnce,
-          ]);
+        if (options?.onPersisted && (confirmationSourceKey === null || confirmsSource)) {
+          const callbacks = persistedCallbacksByKey.get(persistenceKey) ?? new Map<string, PersistenceConfirmation>();
+          const confirmation = {
+            confirm: confirmOnce,
+            ...(confirmsSource ? { material: materialState } : {}),
+          };
+          callbacks.set(options.confirmationKey, confirmation);
+          persistedCallbacksByKey.set(persistenceKey, callbacks);
+          if (confirmsSource) {
+            const confirmationKey = options.confirmationKey;
+            options.onConfirmationQueued?.(() => {
+              if (persistedCallbacksByKey.get(persistenceKey)?.get(confirmationKey) !== confirmation) return false;
+              if (scheduler.resumePendingKey(persistenceKey)) return true;
+              callbacks.delete(confirmationKey);
+              if (callbacks.size === 0) persistedCallbacksByKey.delete(persistenceKey);
+              return false;
+            });
+          }
         }
       }
       if (accepted || coalesced) {
         return { status: 'enqueued', enqueue: accepted ? 'accepted' : 'coalesced' };
       }
-      return { status: 'already_persisted', reason: lastSuppressionReason };
+      return confirmedSuppressionReason === null
+        ? { status: 'not_persisted', reason: lastSuppressionReason }
+        : { status: 'already_persisted', reason: confirmedSuppressionReason };
     },
     flush: async (timeoutMs) => await scheduler.flushAll(timeoutMs),
     dispose: () => {

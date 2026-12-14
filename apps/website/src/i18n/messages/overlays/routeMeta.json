@@ -1658,72 +1658,72 @@
   "/plans": {
     "ca": {
       "title": "Plans i col·laboració",
-      "description": "Compara l’allotjament propi gratuït, els límits d’historial de Happier Cloud, els plans mensuals Lite i Plus i el Paquet de Col·laborador.",
+      "description": "Compara l’allotjament propi gratuït, els límits d’historial de Happier Cloud, el pla mensual Plus i el Paquet de Col·laborador.",
       "ogTitle": "Plans de Happier Cloud i Paquet de Col·laborador",
-      "ogDescription": "Allotja Happier de franc o compara quant d’historial conserva Happier Cloud. Coneix els plans mensuals Lite i Plus i el Paquet de Col·laborador.",
+      "ogDescription": "Allotja Happier de franc o compara quant d’historial conserva Happier Cloud. Coneix el pla mensual Plus i el Paquet de Col·laborador.",
       "ogImageAlt": "Comparativa dels plans de Happier i el Paquet de Col·laborador"
     },
     "es": {
       "title": "Planes y colaboración",
-      "description": "Compara el alojamiento propio gratuito, los límites de historial de Happier Cloud, los planes mensuales Lite y Plus y el Pack de Colaborador.",
+      "description": "Compara el alojamiento propio gratuito, los límites de historial de Happier Cloud, el plan mensual Plus y el Pack de Colaborador.",
       "ogTitle": "Planes de Happier Cloud y Pack de Colaborador",
-      "ogDescription": "Aloja Happier gratis o compara cuánto historial guarda Happier Cloud. Descubre los planes mensuales Lite y Plus y el Pack de Colaborador.",
+      "ogDescription": "Aloja Happier gratis o compara cuánto historial guarda Happier Cloud. Descubre el plan mensual Plus y el Pack de Colaborador.",
       "ogImageAlt": "Comparativa de los planes de Happier y el Pack de Colaborador"
     },
     "fr": {
       "title": "Forfaits et soutien",
-      "description": "Compare l’auto-hébergement gratuit, les limites d’historique de Happier Cloud, les forfaits mensuels Lite et Plus et le Pack Soutien.",
+      "description": "Compare l’auto-hébergement gratuit, les limites d’historique de Happier Cloud, le forfait mensuel Plus et le Pack Soutien.",
       "ogTitle": "Forfaits Happier Cloud et Pack Soutien",
-      "ogDescription": "Héberge Happier gratuitement ou compare les limites d’historique de Happier Cloud. Découvre les forfaits mensuels Lite et Plus et le Pack Soutien.",
+      "ogDescription": "Héberge Happier gratuitement ou compare les limites d’historique de Happier Cloud. Découvre le forfait mensuel Plus et le Pack Soutien.",
       "ogImageAlt": "Comparatif des forfaits Happier et du Pack Soutien"
     },
     "it": {
       "title": "Piani e Sostenitore",
-      "description": "Confronta l’uso gratuito sul tuo server, i limiti di cronologia di Happier Cloud, i piani mensili Lite e Plus e il pacchetto Sostenitore.",
+      "description": "Confronta l’uso gratuito sul tuo server, i limiti di cronologia di Happier Cloud, il piano mensile Plus e il pacchetto Sostenitore.",
       "ogTitle": "Piani e Sostenitore",
-      "ogDescription": "Usa Happier gratis sul tuo server o nel cloud, confronta Lite e Plus e scopri il pacchetto Sostenitore.",
+      "ogDescription": "Usa Happier gratis sul tuo server o nel cloud, scopri il piano Plus e il pacchetto Sostenitore.",
       "ogImageAlt": "Piani di Happier e pacchetto Sostenitore"
     },
     "ja": {
       "title": "プランとサポーター",
-      "description": "無料のセルフホストと Happier Cloud の履歴上限を比較できます。Lite と Plus の月額プランや、どのサーバーでも使えるサポーターパックの内容もご覧いただけます。",
+      "description": "無料のセルフホストと Happier Cloud の履歴上限を比較できます。Plus の月額プランや、どのサーバーでも使えるサポーターパックの内容もご覧いただけます。",
       "ogTitle": "Happier のプランとサポーターパック",
-      "ogDescription": "セルフホストと Happier Cloud の履歴の上限、Lite、Plus、サポーターパックを比較できます。",
+      "ogDescription": "セルフホストと Happier Cloud の履歴の上限、Plus、サポーターパックを比較できます。",
       "ogImageAlt": "Happier Cloud のプラン、セルフホスト、サポーターパックの比較"
     },
     "pl": {
       "title": "Plany i pakiet wspierającego",
-      "description": "Porównaj bezpłatny własny serwer, limity historii w Happier Cloud, miesięczne plany Lite i Plus oraz pakiet wspierającego.",
+      "description": "Porównaj bezpłatny własny serwer, limity historii w Happier Cloud, miesięczny plan Plus oraz pakiet wspierającego.",
       "ogTitle": "Plany Happier i wsparcie projektu",
       "ogDescription": "Korzystaj z Happier bezpłatnie, wybierz dłuższą historię w chmurze lub wesprzyj rozwój projektu.",
       "ogImageAlt": "Plany Happier i pakiet wspierającego"
     },
     "pt": {
       "title": "Planos e Apoiador",
-      "description": "Compare a hospedagem gratuita no seu servidor, os limites de histórico do Happier Cloud, os planos mensais Lite e Plus e o pacote de Apoiador.",
+      "description": "Compare a hospedagem gratuita no seu servidor, os limites de histórico do Happier Cloud, o plano mensal Plus e o pacote de Apoiador.",
       "ogTitle": "Planos e Apoiador",
-      "ogDescription": "Use o Happier de graça no seu servidor ou na nuvem, compare Lite e Plus e conheça o pacote de Apoiador.",
+      "ogDescription": "Use o Happier de graça no seu servidor ou na nuvem, conheça o plano Plus e o pacote de Apoiador.",
       "ogImageAlt": "Planos do Happier e pacote de Apoiador"
     },
     "ru": {
       "title": "Тарифы и набор сторонника",
-      "description": "Сравните бесплатную установку на своём сервере, лимиты истории Happier Cloud, ежемесячные тарифы Lite и Plus и набор сторонника.",
+      "description": "Сравните бесплатную установку на своём сервере, лимиты истории Happier Cloud, ежемесячный тариф Plus и набор сторонника.",
       "ogTitle": "Тарифы Happier и поддержка проекта",
       "ogDescription": "Пользуйтесь Happier бесплатно, храните больше истории в облаке или поддержите разработку.",
       "ogImageAlt": "Тарифы Happier и набор сторонника"
     },
     "zh-Hans": {
       "title": "套餐与支持者",
-      "description": "比较免费自行部署与 Happier Cloud 的历史记录上限，了解 Lite 和 Plus 月度套餐能多保留哪些记录，以及适用于任意服务器的支持者礼包。",
+      "description": "比较免费自行部署与 Happier Cloud 的历史记录上限，了解 Plus 月度套餐能多保留哪些记录，以及适用于任意服务器的支持者礼包。",
       "ogTitle": "Happier 套餐与支持者礼包",
-      "ogDescription": "比较自行部署和 Happier Cloud 的历史记录额度，了解 Lite、Plus 和支持者礼包。",
+      "ogDescription": "比较自行部署和 Happier Cloud 的历史记录额度，了解 Plus 和支持者礼包。",
       "ogImageAlt": "Happier Cloud 套餐、自行部署与支持者礼包一览"
     },
     "zh-Hant": {
       "title": "方案與支持者",
-      "description": "比較免費自行架設和 Happier Cloud 的歷史紀錄上限，看看 Lite 與 Plus 月繳方案能多保留哪些紀錄，並了解可搭配任何伺服器使用的支持者禮包。",
+      "description": "比較免費自行架設和 Happier Cloud 的歷史紀錄上限，看看 Plus 月繳方案能多保留哪些紀錄，並了解可搭配任何伺服器使用的支持者禮包。",
       "ogTitle": "Happier 方案與支持者禮包",
-      "ogDescription": "比較自行架設與 Happier Cloud 的歷史紀錄上限，認識 Lite、Plus 和支持者禮包。",
+      "ogDescription": "比較自行架設與 Happier Cloud 的歷史紀錄上限，認識 Plus 和支持者禮包。",
       "ogImageAlt": "Happier Cloud 方案、自行架設與支持者禮包比較"
     }
   }

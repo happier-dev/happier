@@ -1,7 +1,7 @@
 import { readdir, stat } from 'node:fs/promises';
 import { join } from 'node:path';
 
-import type { DirectSessionsSource } from '@happier-dev/protocol';
+import { DirectSessionsSourceSchema, type DirectSessionsSource } from '@happier-dev/protocol';
 
 import { resolveClaudeConfigDir } from './resolveClaudeConfigDir';
 
@@ -25,10 +25,26 @@ function resolvePreferredProjectId(source: DirectSessionsSource): string | null 
   return isSafePathSegment(raw) ? raw : null;
 }
 
+export function readRecordedClaudeDirectSessionSource(
+  binding: unknown,
+  sessionId: string,
+  metadataSessionId: unknown,
+): Extract<DirectSessionsSource, { kind: 'claudeConfig' }> | null {
+  if (!binding || typeof binding !== 'object' || Array.isArray(binding)) return null;
+  const record = binding as Record<string, unknown>;
+  if (record.providerId !== undefined && record.providerId !== 'claude') return null;
+  if ((record.remoteSessionId ?? metadataSessionId) !== sessionId) return null;
+  const source = DirectSessionsSourceSchema.safeParse(record.source);
+  if (!source.success || source.data.kind !== 'claudeConfig' || !resolvePreferredProjectId(source.data)) return null;
+  return source.data;
+}
+
 export async function resolveClaudeDirectSessionFile(params: Readonly<{
   source: DirectSessionsSource;
   env?: NodeJS.ProcessEnv;
   remoteSessionId: string;
+  /** Resuming a recorded conversation must not silently select a different project's file. */
+  lookup?: 'recorded-project';
 }>): Promise<ResolvedClaudeDirectSessionFile | null> {
   const env = params.env ?? process.env;
   const remoteSessionId = String(params.remoteSessionId ?? '').trim();
@@ -55,6 +71,7 @@ export async function resolveClaudeDirectSessionFile(params: Readonly<{
     const resolved = await resolveInProject(preferredProjectId);
     if (resolved) return resolved;
   }
+  if (params.lookup === 'recorded-project') return null;
 
   let projectEntries: any[];
   try {

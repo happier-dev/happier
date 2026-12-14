@@ -24,7 +24,7 @@ import type { ClaudeRemotePermissionOptions } from '@/backends/claude/utils/perm
 import { getDefaultClaudeCodePathForAgentSdk } from '@/backends/claude/sdk/utils';
 import { normalizeAvailableCommands } from '@/agent/acp/commands/publishSlashCommands';
 import type { SessionHookData } from '@/backends/claude/utils/startHookServer';
-import { getProjectPath } from '@/backends/claude/utils/path';
+import { resolveClaudeSessionTranscriptPath } from '@/backends/claude/utils/claudeCheckSession';
 import { getClaudeRemoteSystemPrompt } from '@/backends/claude/utils/remoteSystemPrompt';
 import { parseClaudeSdkFlagOverridesFromArgs } from '@/backends/claude/remote/sdkFlagOverrides';
 import { resolveClaudeRemoteSessionStartPlan } from '@/backends/claude/remote/sessionStartPlan';
@@ -379,6 +379,7 @@ export async function claudeRemoteAgentSdk(opts: {
 		    const recordSessionFound = (sessionId: string, data?: SessionHookData) => {
 		        const normalized = typeof sessionId === 'string' ? sessionId.trim() : '';
 		        if (normalized.length > 0) {
+		            const previousPath = normalized === latestClaudeSessionId ? latestTranscriptPath : null;
 		            latestClaudeSessionId = normalized;
 		            // The one chokepoint where provider session identity moves (`init`, compact
 		            // boundary, hook-reported resume). The ledger accumulates the lineage so a
@@ -386,23 +387,10 @@ export async function claudeRemoteAgentSdk(opts: {
 		            // Safe despite the later `const`: this closure only ever runs after the query
 		            // options are built.
 		            providerActivityLedger.noteOwnedSessionId(normalized);
-		            const explicitTranscriptPath = (() => {
-		                if (!data || typeof data !== 'object') return '';
-		                const obj: any = data;
-		                const raw = typeof obj.transcriptPath === 'string'
-		                    ? obj.transcriptPath
-		                    : typeof obj.transcript_path === 'string'
-		                        ? obj.transcript_path
-		                        : '';
-		                return typeof raw === 'string' ? raw.trim() : '';
-		            })();
-		            if (explicitTranscriptPath.length > 0) {
-		                latestTranscriptPath = explicitTranscriptPath;
-		            } else if (!latestTranscriptPath) {
-		                latestTranscriptPath = join(getProjectPath(opts.path, claudeConfigDir), `${normalized}.jsonl`);
-		            }
+		            const hookPath = readNonBlankOpaqueIdentifier(data?.transcriptPath ?? data?.transcript_path);
+		            latestTranscriptPath = resolveClaudeSessionTranscriptPath(normalized, opts.path, hookPath ?? previousPath, claudeConfigDir);
 		        }
-		        opts.onSessionFound(normalized, data as any);
+		        opts.onSessionFound(normalized, data);
 		    };
 
     const mergedMcp = tryMergeUserMcpConfigArgsIntoHappierMcp({
@@ -612,9 +600,7 @@ Current model: ${lastAppliedRuntimeSettings.model ?? 'provider default'}.${messa
         nativePrompt: true,
     });
     const { hooks } = buildClaudeAgentSdkHooks({
-        cwd: opts.path,
-        claudeConfigDir,
-        onSessionFound: (sessionId, data) => recordSessionFound(sessionId, data as SessionHookData),
+        onSessionFound: recordSessionFound,
         onSessionHook: (data) => {
             if (isLivePrimaryClaudeProviderHook(data, latestClaudeSessionId)) opts.onProviderEvent?.();
             opts.onSessionHook?.(data);
@@ -2240,9 +2226,7 @@ Current model: ${lastAppliedRuntimeSettings.model ?? 'provider default'}.${messa
 
                     if (subtype === 'init' || subtype === 'compact_boundary') {
                         if (system.session_id) {
-                            const transcriptPath = latestClaudeSessionId === system.session_id && latestTranscriptPath
-                                ? latestTranscriptPath
-                                : join(getProjectPath(opts.path, claudeConfigDir), `${system.session_id}.jsonl`);
+                            const transcriptPath = latestClaudeSessionId === system.session_id ? latestTranscriptPath : null;
                             logger.debug(
                                 subtype === 'compact_boundary'
                                     ? '[claudeRemoteAgentSdk] Compact boundary'
@@ -2253,8 +2237,7 @@ Current model: ${lastAppliedRuntimeSettings.model ?? 'provider default'}.${messa
                                 },
                             );
                             recordSessionFound(system.session_id, {
-                                transcript_path: transcriptPath,
-                                transcriptPath,
+                                ...(transcriptPath ? { transcript_path: transcriptPath, transcriptPath } : {}),
                                 ...(subtype === 'compact_boundary' ? { source: 'compact' } : {}),
                             });
                         }

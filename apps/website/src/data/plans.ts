@@ -7,7 +7,6 @@ const usd = (amount: number) => `$${Number.isInteger(amount) ? amount : amount.t
 
 export const CLOUD_PLANS = [
     { id: 'free', name: 'Free', monthlyUsd: 0, sessionDays: 60, subagentDays: 7, pins: 50, fileStorage: '500 MB', includesSupporter: false },
-    { id: 'lite', name: 'Lite', monthlyUsd: 2.99, sessionDays: 90, subagentDays: 14, pins: 100, fileStorage: '1 GB', includesSupporter: true },
     { id: 'plus', name: 'Plus', monthlyUsd: 6.99, sessionDays: 365, subagentDays: 30, pins: 500, fileStorage: '5 GB', includesSupporter: true },
 ] as const;
 
@@ -19,7 +18,6 @@ export const SUPPORTER_PACK = {
         'Your Supporter pass and badge in the app',
         'An optional listing on the supporters wall, in Credits and in the README',
     ],
-    cloudNote: `On Happier Cloud, Lite includes this pack and keeps more history, for ${usd(CLOUD_PLANS[1].monthlyUsd)}.`,
 } as const;
 
 export const TEAMS_PLAN = { freeMembers: 3, monthlyUsdPerAdditionalMember: 10 } as const;
@@ -63,6 +61,13 @@ const purchaseHref = (query = '') => (plansRelease.purchasesLive ? `${WEB_PLAN_U
 
 /** Shown on a paid card while plansRelease.purchasesLive is false. */
 export const PURCHASES_PENDING = 'Purchases coming soon';
+
+/** The Supporter card's own checkout, shown when the build has both Polar checkout links. */
+export const SUPPORTER_CHECKOUT = {
+    once: 'Give once',
+    monthly: 'Give monthly',
+    storageError: 'Allow this site to save data in your browser, then try again. Your browser saves the private code you need to claim the purchase.',
+} as const;
 
 const cloudCard = (plan: (typeof CLOUD_PLANS)[number]): PlanCardCopy => {
     const free = plan.monthlyUsd === 0;
@@ -120,7 +125,7 @@ export const PLAN_GROUPS = [
                 per: 'monthly or once',
                 lines: SUPPORTER_PACK.perks,
                 includesPack: false,
-                note: SUPPORTER_PACK.cloudNote,
+                note: null,
                 cta: 'Support Happier',
                 href: purchaseHref('?offer=supporter'),
                 featured: false,
@@ -139,7 +144,7 @@ export const PLANS_PAGE = {
     // The page's promise is the headline (lab sp3Web:plans); the page keeps its name in the
     // document title and navigation.
     title: 'Every feature, free. Pay only to keep more.',
-    lead: `Set your own limits on a self-hosted server, or use Happier Cloud for free. Lite and Plus keep more of your history on our servers. The ${SUPPORTER_PACK.name} is for anyone, on any server.`,
+    lead: `Set your own limits on a self-hosted server, or use Happier Cloud for free. Plus keeps more of your history on our servers. The ${SUPPORTER_PACK.name} is for anyone, on any server.`,
     ribbonTitle: 'History on Happier Cloud',
     ribbonCaption: 'An example history: each tick is a session, gold dots are pinned.',
     ribbonAxisAgo: 'days ago',
@@ -167,14 +172,7 @@ export const PLANS_FAQ = [
     {
         id: 'locked',
         q: 'Which features come with Free?',
-        a: [`Every feature is free. Free, Lite, Plus, the ${SUPPORTER_PACK.name} and self-hosted run the same features. Lite and Plus change how much history our servers keep.`],
-    },
-    {
-        id: 'lite-vs-pack',
-        q: `What’s the difference between Lite and the ${SUPPORTER_PACK.name}?`,
-        a: [
-            `Lite is Happier Cloud history: sessions kept ${CLOUD_PLANS[1].sessionDays} days after their last activity, ${CLOUD_PLANS[1].pins} pins and subagent transcripts for ${CLOUD_PLANS[1].subagentDays} days, with the ${SUPPORTER_PACK.name} included. The ${SUPPORTER_PACK.name} on its own changes no limits. It’s a thank-you anyone can buy, on any server, self-hosted included.`,
-        ],
+        a: [`Every feature is free. Free, Plus, the ${SUPPORTER_PACK.name} and self-hosted run the same features. Plus keeps more of your history on Happier Cloud.`],
     },
     {
         id: 'session-limit',

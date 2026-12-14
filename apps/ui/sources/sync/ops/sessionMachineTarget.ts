@@ -1,4 +1,4 @@
-import { isSameMachineLocality, resolveSessionWorkspaceRootForMachine } from '@happier-dev/protocol';
+import { isSameMachineLocality } from '@happier-dev/protocol';
 import {
   isRpcMethodNotAvailableError,
   isRpcMethodNotFoundError,
@@ -6,13 +6,18 @@ import {
   type RpcErrorCarrier,
 } from '@happier-dev/protocol/rpcErrors';
 import { resolveSessionMachineRpcTarget } from '@/sync/domains/session/resolveSessionReachableMachineId';
-import { resolveSessionBasePathForMachine, resolveSessionDisplayTarget } from '@/sync/domains/machines/identity/resolveSessionMachineTargets';
+import {
+  resolveSessionBasePathForMachine,
+  resolveSessionDisplayTarget,
+  resolveWorkspaceLocationForMachineTarget,
+} from '@/sync/domains/machines/identity/resolveSessionMachineTargets';
 import { storage } from '@/sync/domains/state/storage';
 import type { Machine } from '@/sync/domains/state/storageTypes';
 import type { MachineDisplayRenderable } from '@/sync/domains/machines/machineDisplayRenderable';
 import { resolveSessionMachineId } from '@/sync/domains/session/directSessions/resolveSessionMachineId';
 import { normalizeKnownProjectMachineId } from '@/sync/runtime/orchestration/projectKeyIdentity';
 import { resolvePathRelativeToRoot } from '@/utils/path/resolvePathRelativeToRoot';
+import { readNonBlankPath } from '@/utils/path/pathUtils';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 
 type SessionTargetMetadataLike = Readonly<{
@@ -144,10 +149,10 @@ export function resolveMachineTargetForSessionFromState(
     sessionId,
     sessionActive: session?.active === true,
     sessionMachineId: resolveSessionMachineId(metadata),
-    sessionPath: normalizeNonEmptyString(metadata?.path),
+    sessionPath: metadata?.path,
     sessionWorkspaceMetadata: metadata,
     projectMachineId,
-    projectPath: normalizeNonEmptyString(project?.key?.path),
+    projectPath: project?.key?.path,
     machines: machinesById,
   });
   // Only the legacy host-match fallback needs to *scan* machines, and `??` reaches it only when
@@ -157,25 +162,7 @@ export function resolveMachineTargetForSessionFromState(
     projectMachineId,
     machines: Object.values(machinesById) as Machine[],
   });
-  return resolveWorkspaceLocationForMachineTarget(metadata, resolvedTarget);
-}
-
-function resolveWorkspaceLocationForMachineTarget(
-  metadata: SessionTargetMetadataLike,
-  target: Readonly<{ machineId: string; basePath: string }> | null,
-): SessionMachineTarget | null {
-  if (!target) return null;
-  const resolved = resolveSessionWorkspaceRootForMachine({
-    metadata,
-    machineId: target.machineId,
-    candidatePath: target.basePath,
-  });
-  if (!resolved.agentPath || resolved.machinePath === resolved.agentPath) return target;
-  return {
-    machineId: target.machineId,
-    basePath: resolved.machinePath,
-    agentBasePath: resolved.agentPath,
-  };
+  return resolvedTarget ? resolveWorkspaceLocationForMachineTarget(metadata, resolvedTarget) : null;
 }
 
 function hasKnownUnavailableMachineState(machine: MachineControlCandidate | undefined): boolean {
@@ -256,7 +243,7 @@ export function resolveMachineControlTargetForSessionFromState(
       });
       if (!basePath) return null;
       const workspaceTarget = resolveWorkspaceLocationForMachineTarget(metadata, { machineId: replacement.id, basePath });
-      return workspaceTarget ? { ...workspaceTarget, confidence: 'reachable' } : null;
+      return { ...workspaceTarget, confidence: 'reachable' };
     }
     if (knownMachine) return null;
   }
@@ -282,7 +269,6 @@ export function resolveMachineControlTargetForSessionFromState(
   }
 
   const workspaceTarget = resolveWorkspaceLocationForMachineTarget(session?.metadata ?? null, displayTarget);
-  if (!workspaceTarget) return null;
   return {
     ...workspaceTarget,
     confidence: 'metadata_direct',
@@ -320,10 +306,10 @@ export function resolveDisplayMachineTargetForSessionFromState(input: Readonly<{
     return resolveSessionDisplayTarget({
       sessionActive: session?.active === true,
       sessionMachineId: resolveSessionMachineId(metadata),
-      sessionPath: normalizeNonEmptyString(metadata?.path),
+      sessionPath: metadata?.path,
       sessionWorkspaceMetadata: metadata,
       projectMachineId: project?.key?.machineId ?? null,
-      projectPath: normalizeNonEmptyString(project?.key?.path),
+      projectPath: project?.key?.path,
       // The store's own id-keyed record, handed over as-is. This resolver is called once per
       // session inside store-write loops, so materialising a list here rebuilt the machine index
       // per session — O(sessions x machines) allocation on the hottest write path in the app.
@@ -335,7 +321,7 @@ export function resolveDisplayMachineTargetForSessionFromState(input: Readonly<{
   return resolveSessionDisplayTarget({
     sessionActive: false,
     sessionMachineId: resolveSessionMachineId(metadata),
-    sessionPath: normalizeNonEmptyString(metadata?.path),
+    sessionPath: metadata?.path,
     sessionWorkspaceMetadata: metadata,
     projectMachineId: null,
     projectPath: null,
@@ -382,7 +368,7 @@ export function resolveDisplayIdentityForSessionFromState(input: Readonly<{
   });
   return {
     machineId: target?.machineId || resolveSessionMachineId(input.metadata) || '',
-    basePath: target?.basePath || normalizeNonEmptyString(input.metadata?.path) || '',
+    basePath: target?.basePath || readNonBlankPath(input.metadata?.path) || '',
   };
 }
 

@@ -88,6 +88,13 @@ export type ModelId = keyof typeof PRICING;
 // Default to Sonnet 3.5 if unknown
 const DEFAULT_MODEL = 'claude-3-5-sonnet-20241022';
 
+// API model ids write the version with a dash ("claude-haiku-4-5-20251001"),
+// aliases with a dot ("claude-4.5-haiku"); match either form.
+function hasVersion(modelId: string, version: string): boolean {
+    const [major, minor] = version.split('.');
+    return new RegExp(`(^|\\D)${major}[.-]${minor}(?!\\d)`).test(modelId);
+}
+
 /**
  * Calculate cost for usage
  * @param usage - Usage stats
@@ -100,19 +107,19 @@ export function calculateCost(usage: Usage, modelId?: string): { total: number, 
     if (!pricing) {
         // Try fuzzy matching for common aliases
         if (modelId?.includes('opus')) {
-            if (modelId.includes('4.5')) pricing = PRICING['claude-4.5-opus'];
-            else if (modelId.includes('4.1')) pricing = PRICING['claude-4.1-opus'];
+            if (hasVersion(modelId, '4.5')) pricing = PRICING['claude-4.5-opus'];
+            else if (hasVersion(modelId, '4.1')) pricing = PRICING['claude-4.1-opus'];
             else if (modelId.includes('4')) pricing = PRICING['claude-4-opus'];
             else pricing = PRICING['claude-3-opus-20240229'];
         }
         else if (modelId?.includes('sonnet')) {
-            if (modelId.includes('4.5')) pricing = PRICING['claude-4.5-sonnet'];
+            if (hasVersion(modelId, '4.5')) pricing = PRICING['claude-4.5-sonnet'];
             else if (modelId.includes('4')) pricing = PRICING['claude-4-sonnet'];
             else pricing = PRICING['claude-3-5-sonnet-20241022'];
         }
         else if (modelId?.includes('haiku')) {
-            if (modelId.includes('4.5')) pricing = PRICING['claude-4.5-haiku'];
-            else if (modelId.includes('3.5')) pricing = PRICING['claude-3-5-haiku-20241022'];
+            if (hasVersion(modelId, '4.5')) pricing = PRICING['claude-4.5-haiku'];
+            else if (hasVersion(modelId, '3.5')) pricing = PRICING['claude-3-5-haiku-20241022'];
             else pricing = PRICING['claude-3-haiku-20240307'];
         }
         else pricing = PRICING[DEFAULT_MODEL];

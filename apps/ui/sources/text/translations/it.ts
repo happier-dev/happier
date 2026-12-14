@@ -1531,6 +1531,11 @@ export const it: TranslationStructure = {
     moreActions: "Altre azioni",
     moreActionsHint: "Apre un menu con altre azioni",
     cancel: "Annulla",
+    primaryModifierBypassWarning: {
+        title: 'Avviso',
+        body: ({ modifier }: { modifier: string }) => `Mantenendo ${modifier} mentre fai clic su questo controllo, la conferma verrà bypassata. Devi confermarlo una sola volta su questo dispositivo. Vale per l’interruzione delle sessioni, la rimozione dei messaggi e l’invio immediato dei messaggi.`,
+        acknowledge: 'Ho capito',
+    },
     close: "Chiudi",
     minimizeWindow: "Riduci a icona la finestra",
     maximizeWindow: "Ingrandisci la finestra",
@@ -7756,6 +7761,7 @@ export const it: TranslationStructure = {
       title: "MODALITÀ PERMESSI",
       effectiveLabel: ({ label }: { label: string }) => `Effettivo: ${label}`,
       nativeModeOverrides: ({ mode }: { mode: string }) => `La modalità agente ${mode} ha priorità su questa impostazione dei permessi. Cancella la selezione di Modalità per usare i permessi.`,
+      agentDefaultPermissions: ({ agent }: { agent: string }) => `La modalità predefinita usa le impostazioni di approvazione di ${agent}.`,
       default: "Predefinito",
       readOnly: "Sola lettura",
       acceptEdits: "Accetta modifiche",
@@ -11118,6 +11124,7 @@ settingsSession: {
   },
 
     navigation: {
+        sessionDocumentTitle: ({ name }: { name: string }) => `Happier - ${name}`,
       // Navigation titles and screen headers
       connectTerminal: "Connetti terminale",
       linkNewDevice: "Collega nuovo dispositivo",

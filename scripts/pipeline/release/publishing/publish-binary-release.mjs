@@ -23,6 +23,7 @@ import {
 import { withCurrentVersionLine } from '../lib/rolling-release-notes.mjs';
 import { resolveGitHubRepoSlug } from '../../github/resolve-github-repo-slug.mjs';
 import { getBinaryPublishProductSpec } from './product-specs.mjs';
+import { resolvePublishedCandidate } from '../verify-release-candidate-identity.mjs';
 import { inspectServerRuntimeCandidate } from './server-runtime-candidate.mjs';
 
 const GITHUB_RELEASE_SCRIPT_RELATIVE_PATH = 'scripts/pipeline/github/publish-release.mjs';
@@ -230,7 +231,15 @@ export async function publishBinaryReleaseMain(options = {}) {
   if (phase === 'promote-rolling' && !explicitVersion) {
     throw new Error('--version is required for same-version rolling promotion');
   }
-  const version =
+  const authorizedSource = String(values['authorized-sha'] ?? '').trim();
+  const publishedCandidate = explicitVersion && authorizedSource && phase !== 'promote-rolling'
+    && (!opts.dryRun || process.env.GITHUB_TOKEN || process.env.GH_TOKEN)
+    ? await resolvePublishedCandidate({
+        repository: resolveGitHubRepoSlug({ repoRoot, env: process.env }),
+        channel: formatPublicReleaseChannel(channel), product: productSpec.id, version: explicitVersion, sourceSha: authorizedSource,
+      })
+    : null;
+  const version = publishedCandidate?.version ?? (
     phase === 'promote-rolling'
       ? (
           await resolveRollingRecoveryVersion({
@@ -250,11 +259,19 @@ export async function publishBinaryReleaseMain(options = {}) {
             explicitVersion,
             dryRun: opts.dryRun,
           },
-        );
+        ));
   if (values['resolve-version-only'] === true) {
     const githubOutput = String(values['github-output'] ?? '').trim();
     if (!githubOutput) throw new Error('--github-output is required with --resolve-version-only');
     fs.appendFileSync(githubOutput, `version=${version}\n`, 'utf8');
+    return;
+  }
+  if (publishedCandidate && phase !== 'build-candidate') {
+    console.log(`[pipeline] reusing published candidate: ${publishedCandidate.tag} source=${publishedCandidate.sourceSha}`);
+    // Reuse only confirms the version. Rolling promotion keeps its own ordering check
+    // (resolveRollingRecoveryVersion), so a re-run of an older job cannot move a channel back.
+    const githubOutput = String(values['github-output'] ?? '').trim();
+    if (githubOutput) fs.appendFileSync(githubOutput, `version=${version}\n`, 'utf8');
     return;
   }
   const rollingTag = `${productSpec.rollingTagPrefix}-${resolveRollingReleaseTagSuffix(channel)}`;

@@ -1,9 +1,25 @@
 import type { Machine } from '@/sync/domains/state/storageTypes';
 import { resolveSessionWorkspaceRootForMachine } from '@happier-dev/protocol';
+import { readNonBlankPath } from '@/utils/path/pathUtils';
 
 import { findMachineInCollection, type MachineCollection } from './machineCollection';
 import { normalizeMachineIdentityString, type MachineTargetResolution } from './machineIdentityTypes';
 import { resolveCanonicalMachineId } from './resolveCanonicalMachineId';
+
+export function resolveWorkspaceLocationForMachineTarget(
+    metadata: unknown,
+    target: Readonly<{ machineId: string; basePath: string }>,
+): Readonly<{ machineId: string; basePath: string; agentBasePath?: string }> {
+    const resolved = resolveSessionWorkspaceRootForMachine({
+        metadata,
+        machineId: target.machineId,
+        candidatePath: target.basePath,
+    });
+    if (!resolved.agentPath || resolved.machinePath === resolved.agentPath) {
+        return resolved.machinePath === target.basePath ? target : { ...target, basePath: resolved.machinePath };
+    }
+    return { machineId: target.machineId, basePath: resolved.machinePath, agentBasePath: resolved.agentPath };
+}
 
 export function resolveSessionBasePathForMachine(input: Readonly<{
     sessionActive?: boolean | null;
@@ -15,13 +31,15 @@ export function resolveSessionBasePathForMachine(input: Readonly<{
     targetMachineId?: string | null;
 }>): string | null {
     const targetMachineId = normalizeMachineIdentityString(input.targetMachineId);
-    const sessionPath = normalizeMachineIdentityString(input.sessionPath)
-        ?? (targetMachineId ? resolveSessionWorkspaceRootForMachine({
-            metadata: input.sessionWorkspaceMetadata,
+    let sessionPath = readNonBlankPath(input.sessionPath);
+    if (!sessionPath && targetMachineId) {
+        const workspace = resolveWorkspaceLocationForMachineTarget(input.sessionWorkspaceMetadata, {
             machineId: targetMachineId,
-            candidatePath: '',
-        }).agentPath ?? null : null);
-    const projectPath = normalizeMachineIdentityString(input.projectPath);
+            basePath: '',
+        });
+        sessionPath = workspace.agentBasePath ?? (workspace.basePath || null);
+    }
+    const projectPath = readNonBlankPath(input.projectPath);
     const projectMachineId = normalizeMachineIdentityString(input.projectMachineId);
     const originMachineId = normalizeMachineIdentityString(input.originMachineId);
 

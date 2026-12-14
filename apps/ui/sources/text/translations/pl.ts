@@ -1557,6 +1557,11 @@ export const pl: TranslationStructure = {
     moreActions: "Więcej działań",
     moreActionsHint: "Otwiera menu z dodatkowymi działaniami",
     cancel: "Anuluj",
+    primaryModifierBypassWarning: {
+        title: 'Ostrzeżenie',
+        body: ({ modifier }: { modifier: string }) => `Przytrzymanie ${modifier} podczas klikania tego elementu spowoduje pominięcie potwierdzenia. Wystarczy potwierdzić to raz na tym urządzeniu. Dotyczy to zatrzymywania sesji, usuwania wiadomości oraz natychmiastowego wysyłania wiadomości.`,
+        acknowledge: 'Rozumiem',
+    },
     close: "Zamknij",
     minimizeWindow: "Minimalizuj okno",
     maximizeWindow: "Maksymalizuj okno",
@@ -7429,6 +7434,7 @@ export const pl: TranslationStructure = {
       title: "TRYB UPRAWNIEŃ",
       effectiveLabel: ({ label }: { label: string }) => `Obowiązuje: ${label}`,
       nativeModeOverrides: ({ mode }: { mode: string }) => `Tryb agenta ${mode} ma pierwszeństwo przed tym ustawieniem uprawnień. Usuń wybór trybu, aby użyć ustawienia uprawnień.`,
+      agentDefaultPermissions: ({ agent }: { agent: string }) => `Tryb domyślny używa ustawień zatwierdzania dla ${agent}.`,
       default: "Domyślny",
       readOnly: "Tylko do odczytu",
       acceptEdits: "Akceptuj edycje",
@@ -10791,6 +10797,7 @@ settingsSession: {
   },
 
     navigation: {
+        sessionDocumentTitle: ({ name }: { name: string }) => `Happier - ${name}`,
       // Navigation titles and screen headers
       connectTerminal: "Połącz terminal",
       linkNewDevice: "Połącz nowe urządzenie",

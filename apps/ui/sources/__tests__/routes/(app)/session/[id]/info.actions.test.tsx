@@ -1,6 +1,7 @@
 import React from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { act } from 'react-test-renderer';
 import { createSessionFixture, renderScreen } from '@/dev/testkit';
 import type { Session } from '@/sync/domains/state/storageTypes';
 import {
@@ -22,7 +23,9 @@ installSessionActionsCommonModuleMocks({
     },
     storage: async () => {
         const { createStorageModuleStub } = await import('@/dev/testkit/mocks/storage');
+        const actual = await vi.importActual<typeof import('@/sync/domains/state/storage')>('@/sync/domains/state/storage');
         return createStorageModuleStub({
+            storage: actual.storage,
             useSession: () => testState.session,
             useIsDataReady: () => true,
         });
@@ -173,5 +176,59 @@ describe('session info lifecycle actions', () => {
 
         expect(screen.findByTestId('sessionInfo.stopSession')).toBeNull();
         expect(Boolean(screen.findByTestId('sessionInfo.deleteSession'))).toBe(deleteVisible);
+    });
+    describe('Ctrl+click on Stop', () => {
+        let confirm: any;
+        const servable = {
+            v: 1 as const,
+            attachmentId: 'attachment-servable',
+            state: 'servable' as const,
+            observedAt: 124,
+        };
+
+        async function renderStopItem() {
+            testState.session = createOwnedSessionWithTerminalControl(servable);
+            const { Modal } = await import('@/modal');
+            confirm = vi.mocked(Modal.confirm);
+            confirm.mockReset();
+            confirm.mockResolvedValue(false);
+            const { default: SessionInfoRoute } = await import('@/app/(app)/session/[id]/info');
+            const screen = await renderScreen(<SessionInfoRoute />);
+            return screen.findByTestId('sessionInfo.stopSession') as any;
+        }
+
+        it('acknowledges the first modified pointer press, then skips later stop confirmations', async () => {
+            const stop = await renderStopItem();
+            confirm.mockResolvedValue(true);
+            await act(async () => {
+                await stop.props.onPress({ nativeEvent: { detail: 1, ctrlKey: true, metaKey: true } });
+            });
+            expect(confirm).toHaveBeenCalledWith(
+                'common.primaryModifierBypassWarning.title',
+                'common.primaryModifierBypassWarning.body',
+                expect.objectContaining({
+                    cancelText: 'common.cancel',
+                    confirmText: 'common.primaryModifierBypassWarning.acknowledge',
+                }),
+            );
+
+            confirm.mockClear();
+            await act(async () => {
+                await stop.props.onPress({ nativeEvent: { detail: 1, ctrlKey: true, metaKey: true } });
+            });
+            expect(confirm).not.toHaveBeenCalled();
+        });
+
+        it('confirms a keyboard activation even with Ctrl held', async () => {
+            const stop = await renderStopItem();
+            await act(async () => {
+                await stop.props.onPress({ nativeEvent: { detail: 0, ctrlKey: true, metaKey: true } });
+            });
+            expect(confirm).toHaveBeenCalledWith(
+                'sessionInfo.stopSession',
+                'sessionInfo.stopSessionConfirm',
+                expect.anything(),
+            );
+        });
     });
 });

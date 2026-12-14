@@ -3,14 +3,14 @@ import { describe, expect, it } from 'vitest';
 import { resolveSessionResumeMachineTarget } from './sessionResumeMachineTarget';
 
 describe('resolveSessionResumeMachineTarget', () => {
-    it('uses the validated control target for resume machine routing', () => {
+    it('uses the exact workspace from the validated control target', () => {
         expect(resolveSessionResumeMachineTarget({
             machineId: 'm-current',
-            basePath: '/Users/test/workspace/repo',
+            basePath: '/Users/test/workspace/repo ',
             confidence: 'reachable',
         })).toEqual({
             machineId: 'm-current',
-            directory: '/Users/test/workspace/repo',
+            directory: '/Users/test/workspace/repo ',
         });
     });
 

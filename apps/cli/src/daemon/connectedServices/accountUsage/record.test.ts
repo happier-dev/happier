@@ -176,44 +176,46 @@ describe('recordProviderAccountUsageSnapshotForSession', () => {
     expect(readProviderAccountUsageRecordIdsFromMetadata(metadata)).toEqual([]);
   });
 
-  it('publishes the metadata ref once a queued persistence write is confirmed', async () => {
-    const module = await loadRecordModule();
-    expect(module).not.toBeNull();
+  it('publishes one metadata ref for the tracked session after a queued write is confirmed', async () => {
+    const { recordProviderAccountUsageSnapshotForSession } = await import('./record');
+    const { createProviderAccountUsagePersistenceScheduler } = await import('./persistence');
+    const { createProviderAccountUsageStore } = await import('./store');
     const snapshot = createSnapshot();
-    const queuedWrite: { confirm?: () => void } = {};
-    const persistence = {
-      recordInBandSnapshot: vi.fn(async (
-        _snapshot: ProviderAccountUsageSnapshotV1,
-        options?: Readonly<{ onPersisted?: () => void }>,
-      ) => {
-        queuedWrite.confirm = options?.onPersisted;
-        return { status: 'enqueued' as const, enqueue: 'accepted' as const };
-      }),
-    };
-    const publishRecordId = vi.fn(async () => {});
-
-    await expect(module!.recordProviderAccountUsageSnapshotForSession({
-      getChildren: () => [{ happySessionId: 'sess_1' }],
-      store: {
-        recordSnapshot: () => ({ status: 'snapshot_advanced' as const, recordId: snapshot.recordId }),
-        resolveRecordId: () => snapshot,
+    let acceptWrite!: () => void;
+    const writeGate = new Promise<void>((resolve) => { acceptWrite = resolve; });
+    const persistence = createProviderAccountUsagePersistenceScheduler({
+      api: {
+        getAccountEncryptionMode: async () => 'plain',
+        registerProviderAccountUsageSnapshotPlain: async () => await writeGate,
       },
+      now: () => snapshot.fetchedAtMs,
+      fingerprintKey: new Uint8Array(32).fill(9),
+    });
+    const publishRecordId = vi.fn(async () => {});
+    const input = {
+      getChildren: () => [{ happySessionId: 'sess_1' }],
+      store: createProviderAccountUsageStore(),
       persistence,
       publishRecordId,
-      sessionId: 'sess_1',
       snapshot,
-    })).resolves.toEqual({
-      status: 'snapshot_advanced',
-      recordId: snapshot.recordId,
-      persisted: false,
-    });
-    expect(publishRecordId).not.toHaveBeenCalled();
+    };
 
-    queuedWrite.confirm?.();
-    await vi.waitFor(() => expect(publishRecordId).toHaveBeenCalledWith({
-      sessionId: 'sess_1',
-      recordId: snapshot.recordId,
-    }));
+    try {
+      await recordProviderAccountUsageSnapshotForSession({ ...input, sessionId: 'sess_1' });
+      await recordProviderAccountUsageSnapshotForSession({ ...input, sessionId: ' sess_1 ' });
+      expect(publishRecordId).not.toHaveBeenCalled();
+
+      acceptWrite();
+      await persistence.flush(1_000);
+
+      expect(publishRecordId.mock.calls).toEqual([[{
+        sessionId: 'sess_1',
+        recordId: snapshot.recordId,
+      }]]);
+    } finally {
+      acceptWrite();
+      persistence.dispose();
+    }
   });
 
   it('persists all observed connected-service sources for a session usage snapshot', async () => {

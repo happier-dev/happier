@@ -37,7 +37,7 @@ describe('bug report selected diagnostics', () => {
     expect(JSON.stringify(result)).not.toContain('private');
   });
 
-  it('includes the local daemon log by default without choosing a session runner', async () => {
+  it('includes the opted-in local daemon log without choosing a session runner', async () => {
     const { configuration } = await import('@/configuration');
     const { writeDaemonState } = await import('@/persistence');
     const { collectBugReportMachineDiagnosticsSnapshotForBugReport } = await import('./bugReportMachineDiagnosticsRecipe');
@@ -46,7 +46,7 @@ describe('bug report selected diagnostics', () => {
     await writeFile(daemonLogPath, 'daemon diagnostic content');
     await writeFile(join(configuration.logsDir, 'newest-runner.log'), 'unrelated runner content');
     writeDaemonState({ pid: process.pid, httpPort: 12345, startedAt: 1, startedWithCliVersion: 'test', daemonLogPath, controlToken: 'private-control-token' });
-    const result = await collectBugReportMachineDiagnosticsSnapshotForBugReport({ logSelection: {} });
+    const result = await collectBugReportMachineDiagnosticsSnapshotForBugReport({ logSelection: { daemon: true, session: true } });
     expect(result.sessionDiagnostics?.logs.find((entry) => entry.kind === 'daemon')?.artifact?.content).toBe('daemon diagnostic content');
     expect(result.sessionDiagnostics?.logs.find((entry) => entry.kind === 'session')?.status).toBe('unavailable');
     expect(JSON.stringify(result)).not.toContain('unrelated runner content');
@@ -69,13 +69,15 @@ describe('bug report selected diagnostics', () => {
       flavor: 'codex', sessionLogPath: logPath, codexSessionId: 'selected-native', summary: { text: 'private summary' },
     } });
     const defaults = await collectBugReportMachineDiagnosticsSnapshotForBugReport({ sessionId: 'selected-session' });
-    expect(defaults.sessionDiagnostics?.logs.find((entry) => entry.kind === 'session')?.artifact?.content).toBe('selected Happier session content');
+    expect(defaults.sessionDiagnostics?.logs.find((entry) => entry.kind === 'session')?.status).toBe('disabled');
+    expect(JSON.stringify(defaults)).not.toContain('selected Happier session content');
     expect(defaults.sessionDiagnostics?.logs.find((entry) => entry.kind === 'provider')?.status).toBe('disabled');
     expect(JSON.stringify(defaults)).not.toContain('private summary');
     expect(JSON.stringify(defaults)).not.toContain('unrelated content');
     const optedIn = await collectBugReportMachineDiagnosticsSnapshotForBugReport({
-      sessionId: 'selected-session', logSelection: { provider: true, daemon: false, session: false },
+      sessionId: 'selected-session', logSelection: { provider: true, session: true },
     });
+    expect(optedIn.sessionDiagnostics?.logs.find((entry) => entry.kind === 'session')?.artifact?.content).toBe('selected Happier session content');
     expect(optedIn.sessionDiagnostics?.logs.find((entry) => entry.kind === 'provider')?.artifact?.content).toBe('provider conversation content');
     const missing = await collectBugReportMachineDiagnosticsSnapshotForBugReport({ sessionId: 'missing-session' });
     expect(missing.sessionDiagnostics?.logs.filter((entry) => entry.status === 'collected')).toEqual([]);
@@ -92,7 +94,7 @@ describe('bug report selected diagnostics', () => {
     await symlink(outside, linked);
     for (const sessionLogPath of [outside, linked]) {
       await writeSessionMarker({ pid: 12345, happySessionId: 'selected-session', metadata: { sessionLogPath } });
-      const result = await collectBugReportMachineDiagnosticsSnapshotForBugReport({ sessionId: 'selected-session', logSelection: { daemon: false } });
+      const result = await collectBugReportMachineDiagnosticsSnapshotForBugReport({ sessionId: 'selected-session', logSelection: { session: true } });
       expect(result.sessionDiagnostics?.logs.find((entry) => entry.kind === 'session')?.status).toBe('unavailable');
       expect(JSON.stringify(result)).not.toContain('outside content');
     }
@@ -105,18 +107,27 @@ describe('bug report selected diagnostics', () => {
     const { collectBugReportMachineDiagnosticsSnapshotForBugReport } = await import('./bugReportMachineDiagnosticsRecipe');
     const project = join(claudeConfig, 'projects', 'workspace');
     await mkdir(project, { recursive: true });
-    const transcript = join(project, 'claude-thread.jsonl');
-    await writeFile(transcript, 'Claude conversation body');
+    const nativeSessionId = 'claude-thread';
+    const nativeEntry = {
+      type: 'user',
+      uuid: 'claude-message',
+      sessionId: nativeSessionId,
+      message: { role: 'user', content: 'Claude conversation body' },
+    };
+    const transcript = join(project, `${nativeSessionId}.jsonl`);
+    await writeFile(transcript, `${JSON.stringify(nativeEntry)}\n`);
     await writeSessionMarker({ pid: 12345, happySessionId: 'claude-session', metadata: {
-      flavor: 'claude', claudeSessionId: 'claude-thread', claudeTranscriptPath: transcript,
+      flavor: 'claude', claudeSessionId: nativeSessionId, claudeTranscriptPath: transcript,
     } });
     const selection = { daemon: false, session: false, provider: true };
     const result = await collectBugReportMachineDiagnosticsSnapshotForBugReport({ sessionId: 'claude-session', logSelection: selection });
-    expect(result.sessionDiagnostics?.logs.find((entry) => entry.kind === 'provider')?.artifact?.content).toBe('Claude conversation body');
-    const outside = join(directory, 'claude-thread.jsonl');
-    await writeFile(outside, 'unowned file content');
+    const collected = result.sessionDiagnostics?.logs.find((entry) => entry.kind === 'provider');
+    expect(collected?.status).toBe('collected');
+    expect(JSON.parse(collected?.artifact?.content ?? 'null')).toEqual({ ...nativeEntry, sessionId: '[REDACTED]' });
+    const outside = join(directory, `${nativeSessionId}.jsonl`);
+    await writeFile(outside, `${JSON.stringify({ ...nativeEntry, message: { role: 'user', content: 'unowned file content' } })}\n`);
     await writeSessionMarker({ pid: 12345, happySessionId: 'claude-session', metadata: {
-      flavor: 'claude', claudeSessionId: 'claude-thread', claudeTranscriptPath: outside,
+      flavor: 'claude', claudeSessionId: nativeSessionId, claudeTranscriptPath: outside,
     } });
     const refused = await collectBugReportMachineDiagnosticsSnapshotForBugReport({ sessionId: 'claude-session', logSelection: selection });
     expect(refused.sessionDiagnostics?.logs.find((entry) => entry.kind === 'provider')?.status).toBe('unavailable');
@@ -141,7 +152,7 @@ describe('bug report selected diagnostics', () => {
       metadataVersion: 1, agentState: null, agentStateVersion: 0, dataEncryptionKey: null,
     } } });
     const credentials = { token: 'test-token', encryption: { type: 'legacy' as const, secret: key } };
-    const result = await collectBugReportMachineDiagnosticsSnapshotForBugReport({ sessionId, logSelection: { daemon: false } }, { credentials, machineId: 'machine-a' });
+    const result = await collectBugReportMachineDiagnosticsSnapshotForBugReport({ sessionId, logSelection: { session: true } }, { credentials, machineId: 'machine-a' });
     expect(result.sessionDiagnostics?.context.metadataStatus).toBe('available');
     expect(result.sessionDiagnostics?.logs.find((entry) => entry.kind === 'session')?.artifact?.content).toBe('exact server-selected session content');
     expect(JSON.stringify(result)).not.toContain('private metadata summary');

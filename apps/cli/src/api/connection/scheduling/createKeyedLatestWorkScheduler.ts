@@ -24,6 +24,7 @@ export type KeyedLatestWorkEnqueueResult =
 
 export type KeyedLatestWorkScheduler<TKey extends string, TPayload> = {
   enqueue: (key: TKey, payload: TPayload, opts?: Readonly<{ material?: boolean }>) => KeyedLatestWorkEnqueueResult;
+  hasPendingWork: (key: TKey) => boolean;
   flushKey: (key: TKey, timeoutMs: number) => Promise<boolean>;
   flushAll: (timeoutMs: number) => Promise<void>;
   cancelKey: (key: TKey) => void;
@@ -320,6 +321,11 @@ export function createKeyedLatestWorkScheduler<TKey extends string, TPayload>(
     entry.inFlight = inFlight;
   }
 
+  function hasPendingWork(key: TKey): boolean {
+    const entry = entries.get(key);
+    return !!entry && !!(entry.pending || entry.inFlight || entry.timer || entry.queued);
+  }
+
   function waitForKeySettled(key: TKey, timeoutMs: number): Promise<boolean> {
     const timeout = normalizeNonNegativeMs(timeoutMs);
     return new Promise((resolve) => {
@@ -340,13 +346,13 @@ export function createKeyedLatestWorkScheduler<TKey extends string, TPayload>(
       };
       const poll = () => {
         pollTimer = null;
-        const entry = entries.get(key);
-        if (!entry || (!entry.pending && !entry.inFlight && !entry.timer && !entry.queued)) {
+        if (!hasPendingWork(key)) {
           finish(true);
           return;
         }
-        if (entry.inFlight) {
-          void entry.inFlight.finally(schedulePoll);
+        const inFlight = entries.get(key)?.inFlight;
+        if (inFlight) {
+          void inFlight.finally(schedulePoll);
           return;
         }
         schedulePoll();
@@ -357,6 +363,7 @@ export function createKeyedLatestWorkScheduler<TKey extends string, TPayload>(
   }
 
   return {
+    hasPendingWork,
     enqueue: (key, payload, opts) => {
       if (disposed || !key) return { type: 'suppressed', reason: 'disposed' };
       const nowMs = now();

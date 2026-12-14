@@ -41,7 +41,7 @@ describe('emitSessionMetadataUpdateWithServerScope', () => {
     it('uses the active socket when the preferred owner server is active', async () => {
         resolvePreferredServerIdForSessionIdSpy.mockReturnValue('server-a');
         getActiveServerSnapshotSpy.mockReturnValue({ serverId: 'server-a' });
-        resolveContextSpy.mockResolvedValue({ scope: 'active', timeoutMs: 4000 });
+        resolveContextSpy.mockResolvedValue({ scope: 'active', accountScope: null, isCurrent: () => true, timeoutMs: 4000 });
         emitWithAckSpy.mockResolvedValue({ result: 'success' });
 
         const { emitSessionMetadataUpdateWithServerScope } = await import('./emitSessionMetadataUpdateWithServerScope');
@@ -65,11 +65,94 @@ describe('emitSessionMetadataUpdateWithServerScope', () => {
         expect(createSocketSpy).not.toHaveBeenCalled();
     });
 
+    it.each(['server', 'account'])('refuses to emit a prepared metadata update after its active %s changes', async (part) => {
+        const { storage } = await import('@/sync/domains/state/storage');
+        const previousScope = storage.getState().profileScope;
+        getActiveServerSnapshotSpy.mockReturnValue({ serverId: 'server-a', generation: 1 });
+        storage.setState({ profileScope: { serverId: 'server-a', accountId: 'account-a' } });
+        try {
+            const { resolveServerScopedSessionContext } = await vi.importActual<typeof import('./resolveServerScopedSessionContext')>(
+                './resolveServerScopedSessionContext',
+            );
+            const context = await resolveServerScopedSessionContext({ serverId: 'server-a' });
+            if (part === 'server') {
+                getActiveServerSnapshotSpy.mockReturnValue({ serverId: 'server-b', generation: 2 });
+            } else {
+                storage.setState({ profileScope: { serverId: 'server-a', accountId: 'account-b' } });
+            }
+
+            const { emitSessionMetadataUpdateWithServerScope } = await import('./emitSessionMetadataUpdateWithServerScope');
+            await expect(emitSessionMetadataUpdateWithServerScope({
+                sessionId: 'session-1',
+                expectedVersion: 3,
+                metadata: 'prepared metadata',
+                context,
+            })).rejects.toMatchObject({ name: 'StaleServerGenerationError' });
+            expect(emitWithAckSpy).not.toHaveBeenCalled();
+            expect(createSocketSpy).not.toHaveBeenCalled();
+        } finally {
+            storage.setState({ profileScope: previousScope });
+        }
+    });
+
+    it.each(['account-a', 'account-b'])('keeps an explicit write on its initiating Home with scoped credentials for %s', async (accountId) => {
+        const { storage } = await import('@/sync/domains/state/storage');
+        const previousScope = storage.getState().profileScope;
+        getActiveServerSnapshotSpy.mockReturnValue({ serverId: 'server-a', generation: 1 });
+        storage.setState({ profileScope: { serverId: 'server-a', accountId: 'account-a' } });
+        try {
+            const { resolveServerScopedSessionContext } = await vi.importActual<typeof import('./resolveServerScopedSessionContext')>(
+                './resolveServerScopedSessionContext',
+            );
+            const context = await resolveServerScopedSessionContext({ serverId: 'server-a' });
+            getActiveServerSnapshotSpy.mockReturnValue({ serverId: 'server-b', generation: 2 });
+            resolveContextSpy.mockResolvedValue({
+                scope: 'scoped', targetServerId: 'server-a', targetServerUrl: 'https://server-a.example',
+                targetAccountId: accountId, token: 'scoped-credential', timeoutMs: 30_000,
+            });
+            const emitWithAck = vi.fn(async () => ({ result: 'success', version: 4 }));
+            createSocketSpy.mockResolvedValue({ timeout: () => ({ emitWithAck }), disconnect: vi.fn() });
+
+            const { emitSessionMetadataUpdateWithServerScope } = await import('./emitSessionMetadataUpdateWithServerScope');
+            const pending = emitSessionMetadataUpdateWithServerScope({
+                sessionId: 'session-1', serverId: 'server-a', expectedVersion: 3, metadata: 'prepared metadata', context,
+            });
+            if (accountId === 'account-a') {
+                await expect(pending).resolves.toEqual({ result: 'success', version: 4 });
+                expect(createSocketSpy).toHaveBeenCalledWith(expect.objectContaining({ serverUrl: 'https://server-a.example' }));
+            } else {
+                await expect(pending).rejects.toMatchObject({ name: 'StaleServerGenerationError' });
+                expect(createSocketSpy).not.toHaveBeenCalled();
+            }
+            expect(emitWithAckSpy).not.toHaveBeenCalled();
+        } finally {
+            storage.setState({ profileScope: previousScope });
+        }
+    });
+
+    it('returns an accepted write when its Home changes while waiting for the acknowledgment', async () => {
+        getActiveServerSnapshotSpy.mockReturnValue({ serverId: 'server-a', generation: 1 });
+        const { resolveServerScopedSessionContext } = await vi.importActual<typeof import('./resolveServerScopedSessionContext')>(
+            './resolveServerScopedSessionContext',
+        );
+        const context = await resolveServerScopedSessionContext({ serverId: 'server-a' });
+        const ack = { result: 'success', version: 4, metadata: 'accepted metadata' };
+        emitWithAckSpy.mockImplementation(async () => {
+            getActiveServerSnapshotSpy.mockReturnValue({ serverId: 'server-b', generation: 2 });
+            return ack;
+        });
+
+        const { emitSessionMetadataUpdateWithServerScope } = await import('./emitSessionMetadataUpdateWithServerScope');
+        await expect(emitSessionMetadataUpdateWithServerScope({
+            sessionId: 'session-1', expectedVersion: 3, metadata: 'prepared metadata', context,
+        })).resolves.toEqual(ack);
+    });
+
     it('rejects an active metadata update when the ack never settles before the resolved timeout', async () => {
         vi.useFakeTimers();
         resolvePreferredServerIdForSessionIdSpy.mockReturnValue('server-a');
         getActiveServerSnapshotSpy.mockReturnValue({ serverId: 'server-a' });
-        resolveContextSpy.mockResolvedValue({ scope: 'active', timeoutMs: 10 });
+        resolveContextSpy.mockResolvedValue({ scope: 'active', accountScope: null, isCurrent: () => true, timeoutMs: 10 });
         emitWithAckSpy.mockImplementation((_event: string, _payload: unknown, opts?: { timeoutMs?: number }) => {
             if (typeof opts?.timeoutMs !== 'number') {
                 return new Promise<never>(() => {});

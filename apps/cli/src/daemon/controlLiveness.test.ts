@@ -1,11 +1,25 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import { probeDaemonAuthenticatedControl } from './controlLiveness';
+import { inspectDaemonPublicationPresence, probeDaemonAuthenticatedControl } from './controlLiveness';
 
 describe('probeDaemonAuthenticatedControl', () => {
   afterEach(() => {
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
+  });
+
+  it('uses the visible PID for inventory without forwarding its control token', async () => {
+    const fetchMock = vi.fn(async () => new Response('{"status":"ok"}'));
+    vi.stubGlobal('fetch', fetchMock);
+
+    await expect(inspectDaemonPublicationPresence({
+      pid: process.pid,
+      httpPort: 43213,
+      controlToken: 'token-123',
+      timeoutMs: 1_000,
+      verifyVisiblePid: false,
+    })).resolves.toEqual({ status: 'running', hiddenPid: false, controlVerified: false });
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 
   it('keeps hidden ownership unverified when the control request fails without evidence of absence', async () => {

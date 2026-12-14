@@ -1,8 +1,9 @@
 import { afterAll, afterEach, describe, expect, it } from 'vitest';
-import { appendFile, mkdir, writeFile } from 'node:fs/promises';
+import { appendFile, mkdir, stat, symlink, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { randomBytes, randomUUID } from 'node:crypto';
 
+import { SPAWN_SESSION_ERROR_CODES } from '@happier-dev/protocol';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 
 import { createRunDirs } from '../../src/testkit/runDir';
@@ -16,7 +17,7 @@ import { createDataKeyRpcClient, createRpcClient, unwrapDataKeyRpcResult, unwrap
 import { waitFor } from '../../src/testkit/timing';
 import {
   fakeClaudeFixturePath,
-  waitForFakeClaudeInvocation,
+  readFakeClaudeLogEvents,
   waitForFakeClaudeUserText,
 } from '../../src/testkit/fakeClaude';
 import { fetchJson } from '../../src/testkit/http';
@@ -259,13 +260,16 @@ describe('core e2e: direct Claude sessions browse/link/tail', () => {
     }
   }, 240_000);
 
-  it('converts a linked direct Claude session to persisted mode and resumes it through the persisted runner', async () => {
-    const testDir = run.testDir('direct-sessions-claude-takeover-persist');
+  it.each(process.platform === 'win32' ? ['native'] : ['native', 'Windows history on POSIX'])(
+    'converts a linked direct Claude session to persisted mode and resumes it (%s)', async (variant) => {
+    const foreignWorkspace = variant !== 'native';
+    const testDir = run.testDir(foreignWorkspace ? 'direct-claude-cross-platform-takeover' : 'direct-sessions-claude-takeover-persist');
     const daemonHomeDir = resolve(join(testDir, 'daemon-home'));
     const claudeConfigDir = resolve(join(testDir, '.claude'));
-    const workspaceDir = resolve('/tmp/direct-persist-project');
+    const workspaceDir = resolve(join(testDir, foreignWorkspace ? 'selected-workspace ' : 'selected-workspace'));
     await mkdir(workspaceDir, { recursive: true });
-    const claudeProjectId = resolveClaudeProjectId(workspaceDir);
+    const originalWorkspace = foreignWorkspace ? 'C:\\Users\\me' : workspaceDir;
+    const claudeProjectId = foreignWorkspace ? 'C--Users-me' : resolveClaudeProjectId(workspaceDir);
     const claudeSessionFile = resolve(join(claudeConfigDir, 'projects', claudeProjectId, 'sess-direct-persist.jsonl'));
     const fakeClaudeLogPath = resolve(join(testDir, 'fake-claude.jsonl'));
 
@@ -276,11 +280,12 @@ describe('core e2e: direct Claude sessions browse/link/tail', () => {
       [
         jsonlLine({ type: 'queue-operation', operation: 'enqueue', sessionId: 'sess-direct-persist' }),
         jsonlLine({ type: 'queue-operation', operation: 'dequeue', sessionId: 'sess-direct-persist' }),
-        jsonlLine({ type: 'user', uuid: 'persist-u1', cwd: workspaceDir, message: { content: 'direct import hello' } }),
+        jsonlLine({ type: 'user', uuid: 'persist-u1', sessionId: 'sess-direct-persist', cwd: originalWorkspace, message: { content: 'direct import hello' } }),
         jsonlLine({
           type: 'assistant',
           uuid: 'persist-a1',
-          cwd: workspaceDir,
+          sessionId: 'sess-direct-persist',
+          cwd: originalWorkspace,
           message: {
             model: 'claude-test',
             content: [{ type: 'text', text: 'direct import reply' }],
@@ -357,7 +362,7 @@ describe('core e2e: direct Claude sessions browse/link/tail', () => {
         providerId: 'claude',
         remoteSessionId: 'sess-direct-persist',
         titleHint: 'Direct persist fixture',
-        directoryHint: workspaceDir,
+        directoryHint: originalWorkspace,
         source: { kind: 'claudeConfig', configDir: claudeConfigDir, projectId: claudeProjectId },
       });
       const linkResult = unwrapRpcResult(link, 'direct Claude persisted link');
@@ -367,9 +372,20 @@ describe('core e2e: direct Claude sessions browse/link/tail', () => {
       }));
       const sessionId = (linkResult as { sessionId: string }).sessionId;
 
+      if (foreignWorkspace) {
+        const refused = await machineRpc.call(`${seeded.machineId}:${RPC_METHODS.DAEMON_DIRECT_SESSION_TAKEOVER_PERSIST}`, {
+          machineId: seeded.machineId,
+          sessionId,
+        }, 60_000);
+        expect(unwrapRpcResult(refused, 'foreign Claude workspace selection')).toMatchObject({
+          ok: false,
+          errorDetail: { kind: 'workspace_path_platform_mismatch' },
+        });
+      }
       const takeoverPersist = await machineRpc.call(`${seeded.machineId}:${RPC_METHODS.DAEMON_DIRECT_SESSION_TAKEOVER_PERSIST}`, {
         machineId: seeded.machineId,
         sessionId,
+        ...(foreignWorkspace ? { workspaceDirectory: workspaceDir } : {}),
       }, 60_000);
       const takeoverPersistResult = unwrapRpcResult(takeoverPersist, 'direct Claude takeover persist');
       expect(takeoverPersistResult).toEqual({ ok: true, converted: true });
@@ -436,9 +452,35 @@ describe('core e2e: direct Claude sessions browse/link/tail', () => {
       expect(stopped.status).toBe(200);
       expect(['stopped', 'requested']).toContain(stopped.data.status);
       await waitFor(
-        async () => (await fetchSessionV2(server!.baseUrl, auth.token, sessionId)).active === false,
-        { timeoutMs: 30_000, context: 'converted direct session becomes inactive before queued resume' },
+        async () => {
+          const listed = await daemonControlPostJson<{ children: Array<{ happySessionId: string }> }>({
+            port: daemon!.state.httpPort,
+            path: '/list',
+            controlToken: daemon!.state.controlToken,
+          });
+          return listed.status === 200 && !listed.data.children.some((child) => child.happySessionId === sessionId);
+        },
+        { timeoutMs: 30_000, context: 'daemon releases the converted session runner before queued resume' },
       );
+
+      const resumeIn = (directory: string) => machineRpc.call(`${seeded.machineId}:${RPC_METHODS.SPAWN_HAPPY_SESSION}`, {
+        type: 'resume-session',
+        sessionId,
+        directory,
+        approvedNewDirectoryCreation: false,
+        attachMetadataIdentityPolicy: 'replace_with_runtime_identity',
+        backendTarget: { kind: 'builtInAgent', agentId: 'claude' },
+        terminal: { mode: 'plain' },
+      }, 60_000);
+      if (foreignWorkspace) {
+        const missingDirectory = join(workspaceDir, 'missing-at-resume');
+        const missing = await resumeIn(missingDirectory);
+        expect(unwrapRpcResult(missing, 'resume after the selected directory disappears')).toEqual({
+          type: 'requestToApproveDirectoryCreation',
+          directory: missingDirectory,
+        });
+        await expect(stat(missingDirectory)).rejects.toMatchObject({ code: 'ENOENT' });
+      }
 
       const localId = `persisted-post-${randomUUID()}`;
       const postPersistPrompt = await fetchJson<any>(`${server.baseUrl}/v2/sessions/${sessionId}/pending`, {
@@ -472,19 +514,8 @@ describe('core e2e: direct Claude sessions browse/link/tail', () => {
       });
       expect(postPersistPrompt.status).toBe(200);
 
-      const resumed = await daemonControlPostJson<{ success: boolean; sessionId?: string }>({
-        port: daemon.state.httpPort,
-        path: '/spawn-session',
-        controlToken: daemon.state.controlToken,
-        body: {
-          directory: workspaceDir,
-          existingSessionId: sessionId,
-          backendTarget: { kind: 'builtInAgent', agentId: 'claude' },
-          terminal: { mode: 'plain' },
-        },
-      });
-      expect(resumed.status).toBe(200);
-      expect(resumed.data).toMatchObject({ success: true, sessionId });
+      const resumed = await resumeIn(workspaceDir);
+      expect(unwrapRpcResult(resumed, 'resume in the selected workspace')).toMatchObject({ type: 'success', sessionId });
 
       const deliveredText = await waitForFakeClaudeUserText(
         fakeClaudeLogPath,
@@ -492,6 +523,45 @@ describe('core e2e: direct Claude sessions browse/link/tail', () => {
         { timeoutMs: 60_000, pollMs: 100 },
       );
       expect(deliveredText).toContain('persisted follow-up prompt');
+      if (foreignWorkspace) {
+        const events = await readFakeClaudeLogEvents(fakeClaudeLogPath);
+        const promptEvent = events.find((event) =>
+          event.type === 'sdk_stdin' && event.userTextPreview === deliveredText);
+        expect(promptEvent?.invocationId).toEqual(expect.any(String));
+        const invocation = events.find((event) =>
+          event.type === 'invocation' && event.invocationId === promptEvent?.invocationId);
+        expect(invocation?.cwd).toBe(workspaceDir);
+        const argv = Array.isArray(invocation?.argv) ? invocation.argv : [];
+        const resumeIndex = argv.indexOf('--resume');
+        expect(resumeIndex).toBeGreaterThanOrEqual(0);
+        expect(argv[resumeIndex + 1]).toBe('sess-direct-persist');
+
+        const missingDirectory = join(workspaceDir, 'missing-at-resume');
+        const whileRunning = await resumeIn(missingDirectory);
+        expect(unwrapRpcResult(whileRunning, 'resume when another runner has started')).toEqual({
+          type: 'requestToApproveDirectoryCreation',
+          directory: missingDirectory,
+        });
+        await expect(stat(missingDirectory)).rejects.toMatchObject({ code: 'ENOENT' });
+
+        const otherWorkspace = join(testDir, 'selected-workspace');
+        await mkdir(otherWorkspace);
+        const conflicting = await resumeIn(otherWorkspace);
+        expect(unwrapRpcResult(conflicting, 'replace the workspace of a running session')).toMatchObject({
+          type: 'error',
+          errorCode: SPAWN_SESSION_ERROR_CODES.INVALID_REQUEST,
+        });
+        const workspaceAlias = join(testDir, 'workspace-alias');
+        await symlink(workspaceDir, workspaceAlias);
+        for (const spelling of [workspaceDir, workspaceDir + '/', workspaceAlias]) {
+          const matching = await resumeIn(spelling);
+          expect(unwrapRpcResult(matching, 'resume in the running session workspace'), spelling).toMatchObject({
+            type: 'success',
+            sessionId,
+            runnerAcceptance: 'preexisting_or_adopted',
+          });
+        }
+      }
     } finally {
       ui.close();
     }

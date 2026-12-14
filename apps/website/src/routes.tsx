@@ -554,7 +554,7 @@ const PLAN_ROUTES: Route[] = [
     {
         path: '/plans',
         title: PLANS_TITLE,
-        description: 'Compare free self-hosting and Happier Cloud history limits, Lite and Plus monthly plans, and the Supporter Pack.',
+        description: 'Compare free self-hosting and Happier Cloud history limits, the monthly Plus plan, and the Supporter Pack.',
         render: () => <PlansPage />,
     },
     {

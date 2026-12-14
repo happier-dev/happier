@@ -71,7 +71,6 @@ export type ClaudeUnifiedTerminalSessionBinding<Mode extends EnhancedMode = Enha
   recordProviderStartupBlocked(): Promise<boolean>;
   recordProviderStartupReady(): Promise<void>;
   recordPromptTurnProgress(): Promise<void>;
-  recordPromptTurnCompleted(): Promise<void>;
   recordPromptTurnCancelled(): Promise<void>;
   recordPromptTurnFailed(): Promise<void>;
   notePromptTurnTerminal(): void;
@@ -418,7 +417,6 @@ export function bindClaudeUnifiedTerminalSession<Mode extends EnhancedMode = Enh
     recordProviderStartupBlocked,
     recordProviderStartupReady,
     recordPromptTurnProgress,
-    recordPromptTurnCompleted,
     recordPromptTurnCancelled,
     recordPromptTurnFailed,
     notePromptTurnTerminal,

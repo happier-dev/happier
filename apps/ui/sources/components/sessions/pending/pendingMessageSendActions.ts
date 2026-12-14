@@ -3,6 +3,7 @@ import { canSteerUserMessageNow } from '@/sync/domains/session/control/submitMod
 import { deriveSessionRuntimePresentationState } from '@/sync/domains/session/attention/deriveSessionRuntimePresentationState';
 import { sync } from '@/sync/sync';
 import { Modal } from '@/modal';
+import { confirmPrimaryModifierConfirmationBypass } from '@/components/ui/interaction/primaryModifierConfirmationBypass';
 import { t } from '@/text';
 import { canUseDirectPendingDeliveryActions } from './pendingMessageVisualState';
 
@@ -29,14 +30,19 @@ export async function sendPendingMessageWithIntent(opts: {
     session: Session | null;
     message: PendingMessage | DiscardedPendingMessage;
     deliveryIntent: 'steer_now' | 'interrupt_and_send';
+    primaryModifier?: boolean;
 }): Promise<void> {
     const { message } = opts;
     const discarded = 'discardedAt' in message;
     if (!discarded && !canUseDirectPendingDeliveryActions(message)) return;
     if (opts.deliveryIntent === 'interrupt_and_send') {
-        const presentation = getPendingMessageSendPresentation(opts.session);
-        if (!await Modal.confirm(presentation.sendNowConfirmationTitle, presentation.sendNowConfirmationBody,
-            { confirmText: presentation.sendNowActionLabel })) return;
+        if (opts.primaryModifier === true) {
+            if (!await confirmPrimaryModifierConfirmationBypass()) return;
+        } else {
+            const presentation = getPendingMessageSendPresentation(opts.session);
+            if (!await Modal.confirm(presentation.sendNowConfirmationTitle, presentation.sendNowConfirmationBody,
+                { confirmText: presentation.sendNowActionLabel })) return;
+        }
     }
     try {
         const result = await sync.sendPendingMessageNow(opts.sessionId, {

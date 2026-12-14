@@ -2,6 +2,8 @@ import { describe, expect, it, vi } from 'vitest';
 import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpc';
 import { createRpcCallError } from '@/sync/runtime/rpcErrors';
 import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { createProjectForSessionResolver } from '@/sync/runtime/orchestration/projectForSessionResolver';
 import type { SessionMachineTargetState } from './sessionMachineTarget';
 
 const getStateSpy = vi.fn();
@@ -16,6 +18,26 @@ vi.mock('@/sync/domains/state/storage', async () => {
 });
 
 describe('sessionMachineTarget', () => {
+    it('keeps a saved workspace distinct from its unpadded sibling for inactive resume', async () => {
+        const { resolveMachineControlTargetForSessionFromState } = await import('./sessionMachineTarget');
+        const machine = createMachineFixture({ id: 'm1' });
+        const workspace = '/repo/workspace ';
+        const session = createSessionFixture({
+            id: 's1',
+            active: false,
+            metadata: { ...createSessionFixture().metadata!, machineId: machine.id, path: workspace },
+        });
+        const sessions = { [session.id]: session };
+        const getProjectForSession = createProjectForSessionResolver(sessions);
+
+        expect(getProjectForSession(session.id)?.key.path).toBe(workspace);
+        expect(resolveMachineControlTargetForSessionFromState({
+            sessions,
+            machines: { [machine.id]: machine },
+            getProjectForSession,
+        }, session.id)).toMatchObject({ machineId: machine.id, basePath: workspace });
+    });
+
     it.each(['replacement', 'locality'] as const)('does not recover an old workspace on a %s target', async (kind) => {
         const { resolveMachineControlTargetForSessionFromState } = await import('./sessionMachineTarget');
         const current = createMachineFixture({ id: 'machine-new' });

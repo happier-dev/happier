@@ -55,9 +55,9 @@ export function applyReachableTargetsToSessionListRenderables(
         const target = resolveSessionDisplayTarget({
             sessionActive: sessionRecord.active === true,
             sessionMachineId: resolveSessionMachineId(metadata),
-            sessionPath: normalizeNonEmptyString(metadata?.path),
+            sessionPath: metadata?.path,
             projectMachineId: normalizeNonEmptyString(project?.key?.machineId),
-            projectPath: normalizeNonEmptyString(project?.key?.path),
+            projectPath: project?.key?.path,
             machines,
         });
 

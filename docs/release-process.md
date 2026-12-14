@@ -653,10 +653,16 @@ the initial SDK are operator prerequisites, not actions performed by source CI.
 
 ### Release scheduling and dependency caches
 
-Standard and dev desktop finalization may overlap candidate verification;
+Standard desktop finalization may overlap candidate verification;
 desktop publication and rolling promotion wait for both. The dev iOS build runs
 as its own `BUILD — UI Mobile` run, started once the candidates verify. It
 reports its own result and does not hold the dev release or delay the next one.
+Dev desktop delivery is optional: unavailable or failed desktop candidates remain
+visible as not delivered with a recovery hint, while required publications and
+post-promotion verification still determine release success. Desktop runs
+separately after CLI verification, using the admitted source SHA and CLI version. Dispatch is reported as pending delivery, never as publication.
+Rerun the separate BUILD — Desktop workflow after a runner shortage, or resume
+the exact-source release. Other channels retain their desktop rules.
 Unsigned candidate preparation may overlap source validation; signing,
 candidate verification and publication retain their source-validation gates.
 Docker publication consumes verified immutable candidates independently of their

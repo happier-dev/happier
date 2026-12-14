@@ -1513,6 +1513,11 @@ export const ja: TranslationStructure = {
     moreActions: "その他の操作",
     moreActionsHint: "追加の操作メニューを開きます",
     cancel: "キャンセル",
+    primaryModifierBypassWarning: {
+        title: '警告',
+        body: ({ modifier }: { modifier: string }) => `${modifier} を押しながらこのコントロールをクリックすると、確認がスキップされます。この確認はこのデバイスで一度だけ必要です。セッションの停止、メッセージの削除、メッセージの今すぐ送信に適用されます。`,
+        acknowledge: '了解',
+    },
     close: "閉じる",
     minimizeWindow: "ウィンドウを最小化",
     maximizeWindow: "ウィンドウを最大化",
@@ -7685,6 +7690,7 @@ localTailscale: {
       title: "権限モード",
       effectiveLabel: ({ label }: { label: string }) => `適用中: ${label}`,
       nativeModeOverrides: ({ mode }: { mode: string }) => `エージェントモード ${mode} がこの権限設定より優先されます。権限設定を使うにはモードの上書きを解除してください。`,
+      agentDefaultPermissions: ({ agent }: { agent: string }) => `デフォルトでは ${agent} の承認設定が使われます。`,
       default: "デフォルト",
       readOnly: "読み取り専用",
       acceptEdits: "編集を許可",
@@ -11021,6 +11027,7 @@ settingsSession: {
   },
 
   navigation: {
+      sessionDocumentTitle: ({ name }: { name: string }) => `Happier - ${name}`,
     // Navigation titles and screen headers
     connectTerminal: "ターミナルを接続",
     linkNewDevice: "新しいデバイスをリンク",

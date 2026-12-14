@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 
 import type { Tx } from "@/storage/inTx";
-import { acquireTrustedPendingPublisherAuthority } from "./pendingPublisherAuthority";
+import { acquireTrustedPendingPublisherAuthority } from "@/app/presence/publisherWriteAuthority";
 
 describe("pending publisher authority", () => {
     it("fails closed when replacement changes the Session row after validation but before the commit-time CAS", async () => {
@@ -23,6 +23,8 @@ describe("pending publisher authority", () => {
                     active: true,
                     archivedAt: null,
                     lastActiveAt: committedFence,
+                    publisherGeneration: 1n,
+                    publisherGenerationLastActiveAt: committedFence,
                     updatedAt,
                 })),
                 update: sessionUpdate,
@@ -37,7 +39,7 @@ describe("pending publisher authority", () => {
                 accountId: "account-1",
                 machineId: "machine-1",
                 sessionId: "session-1",
-                committedFence,
+                publisherGeneration: 1n,
             },
         })).resolves.toBe(false);
         expect(sessionUpdate).toHaveBeenCalledWith({
@@ -47,6 +49,8 @@ describe("pending publisher authority", () => {
                 active: true,
                 archivedAt: null,
                 lastActiveAt: committedFence,
+                publisherGeneration: 1n,
+                publisherGenerationLastActiveAt: committedFence,
                 updatedAt,
             },
             data: { lastActiveAt: committedFence, updatedAt },

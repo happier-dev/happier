@@ -272,8 +272,9 @@ function deriveSurfaceState(requested, observed) {
 /**
  * @param {RequestedSurface[]} requestedSurfaces
  * @param {Map<string, ObservedSurface>} observedSurfaces
+ * @param {readonly string[]} nonBlockingSurfaceIds
  */
-function projectSurfaces(requestedSurfaces, observedSurfaces) {
+function projectSurfaces(requestedSurfaces, observedSurfaces, nonBlockingSurfaceIds) {
   let hasSelectedFailure = false;
   let hasPartial = false;
   let hasPublished = false;
@@ -297,13 +298,15 @@ function projectSurfaces(requestedSurfaces, observedSurfaces) {
         projected.recoveryHint = cloneBoundedMetadata(observed.recoveryHint, `surfaces.${requested.id}.recoveryHint`);
       }
     }
-    if (requested.requested && state === 'failed') {
+    // The channel owner may make an optional surface informational without hiding its result.
+    const blocking = requested.required || !nonBlockingSurfaceIds.includes(requested.id);
+    if (blocking && requested.requested && state === 'failed') {
       hasSelectedFailure = true;
     }
     if (requested.requested && state === 'published') {
       hasPublished = true;
     }
-    if (requested.requested && (state === 'partial' || (!requested.required && state === 'failed'))) {
+    if (blocking && requested.requested && (state === 'partial' || (!requested.required && state === 'failed'))) {
       hasPartial = true;
     }
     return projected;
@@ -320,8 +323,9 @@ function projectSurfaces(requestedSurfaces, observedSurfaces) {
  * and output order follows that catalog exactly.
  *
  * @param {unknown} value
+ * @param {{ nonBlockingSurfaceIds?: readonly string[] }} [options]
  */
-export function summarizeReleaseStatus(value) {
+export function summarizeReleaseStatus(value, { nonBlockingSurfaceIds = [] } = {}) {
   if (!isRecord(value)) throw new Error('[release] input must be a JSON object');
   rejectUnknownKeys(value, TOP_LEVEL_KEYS, 'input');
   const operationId = normalizeOperationId(value.operationId);
@@ -331,7 +335,7 @@ export function summarizeReleaseStatus(value) {
   const requestedSurfaces = parseRequestedSurfaces(value.requestedSurfaces);
   const declaredIds = new Set(requestedSurfaces.map((surface) => surface.id));
   const observedSurfaces = parseObservedSurfaces(value.surfaces, declaredIds);
-  const projection = projectSurfaces(requestedSurfaces, observedSurfaces);
+  const projection = projectSurfaces(requestedSurfaces, observedSurfaces, nonBlockingSurfaceIds);
 
   return {
     schemaVersion: 1,

@@ -11,7 +11,7 @@ import {
 import { claudeRemoteAgentSdk } from './claudeRemoteAgentSdk';
 import { makeMode } from './claudeRemoteAgentSdk.testkit';
 import type { EnhancedMode } from '../loop';
-import type { Query } from '@anthropic-ai/claude-agent-sdk';
+import type { Options, Query } from '@anthropic-ai/claude-agent-sdk';
 import { resolveClaudeProjectId } from '../utils/path';
 import type { SessionWorkflowRunSnapshotV1 } from '@happier-dev/protocol';
 import { createClaudeWorkflowActivitySource } from '../workflows/claudeWorkflowActivitySource';
@@ -1230,6 +1230,7 @@ describe('claudeRemoteAgentSdk options and hooks', () => {
             JSON.stringify({
                 type: 'assistant',
                 uuid: 'asst_1',
+                sessionId: 'sess_1',
                 isSidechain: false,
                 message: {
                     role: 'assistant',
@@ -3061,16 +3062,28 @@ describe('claudeRemoteAgentSdk options and hooks', () => {
         );
     });
 
-    it('derives a transcript path when SessionStart hook omits transcript_path/transcriptPath', async () => {
-        const onSessionFound = vi.fn();
+    it.each(['session_id', 'sessionId'] as const)(
+        'offers the derived transcript path on result after SessionStart reports %s without a path',
+        async (sessionIdKey) => {
+            const onSessionFound = vi.fn();
+            const sessionId = 'sess_999';
+            const cwd = tmpdir();
+            const claudeConfigDir = join(cwd, 'claude-hook-test-config');
+            process.env.CLAUDE_CONFIG_DIR = claudeConfigDir;
 
-        let capturedHooks: any = null;
-
-        const createQuery = vi.fn((_params: any) => {
-            capturedHooks = _params.options?.hooks;
-            return {
+            // The mock is the external SDK boundary. Its query emits the hook before its result.
+            const createQuery = vi.fn(({ options }: { options?: Record<string, unknown> }) => ({
                 async *[Symbol.asyncIterator]() {
-                    yield { type: 'result' } as any;
+                    const hooks = options?.hooks as Options['hooks'];
+                    const sessionStart = hooks?.SessionStart?.[0]?.hooks?.[0];
+                    if (!sessionStart) throw new Error('Expected Claude SessionStart hook');
+                    await sessionStart(
+                        { hook_event_name: 'SessionStart', [sessionIdKey]: sessionId, cwd } as Parameters<typeof sessionStart>[0],
+                        undefined,
+                        { signal: new AbortController().signal },
+                    );
+                    expect(onSessionFound).toHaveBeenLastCalledWith(sessionId, { hook_event_name: 'SessionStart' });
+                    yield { type: 'result' };
                 },
                 close: vi.fn(),
                 setPermissionMode: vi.fn(),
@@ -3078,116 +3091,37 @@ describe('claudeRemoteAgentSdk options and hooks', () => {
                 setMaxThinkingTokens: vi.fn(),
                 supportedCommands: vi.fn(async () => []),
                 supportedModels: vi.fn(async () => []),
-            } as any;
-        });
-
-        let didSendFirst = false;
+            }) as unknown as Query);
+            let didSendFirst = false;
             const nextMessage = vi.fn(async () => {
                 if (didSendFirst) return null;
                 didSendFirst = true;
                 return { message: 'hello', mode: makeMode() };
             });
 
-            process.env.CLAUDE_CONFIG_DIR = '/tmp/claude_cfg';
-
             await claudeRemoteAgentSdk({
                 sessionId: null,
                 transcriptPath: null,
-                path: '/tmp',
+                path: cwd,
                 claudeArgs: [],
-                claudeExecutablePath: '/tmp/claude',
+                claudeExecutablePath: join(cwd, 'claude'),
                 canCallTool: async () => ({ behavior: 'allow', updatedInput: {} }),
                 isAborted: () => false,
                 nextMessage,
-            onReady: () => {},
-            onSessionFound,
-            onMessage: () => {},
-            createQuery,
-        } as any);
-
-        expect(capturedHooks?.SessionStart?.[0]?.hooks?.length).toBe(1);
-
-        await capturedHooks.SessionStart[0].hooks[0](
-            {
-                hook_event_name: 'SessionStart',
-                session_id: 'sess_999',
-                cwd: '/tmp',
-            },
-            undefined,
-            { signal: new AbortController().signal },
-        );
-
-        expect(onSessionFound).toHaveBeenCalledWith(
-            'sess_999',
-            expect.objectContaining({
-                transcript_path: `/tmp/claude_cfg/projects/${resolveClaudeProjectId('/tmp')}/sess_999.jsonl`,
-            }),
-        );
-    });
-
-    it('supports SessionStart hook sessionId (camelCase) when publishing transcript path', async () => {
-        const onSessionFound = vi.fn();
-
-        let capturedHooks: any = null;
-
-        const createQuery = vi.fn((_params: any) => {
-            capturedHooks = _params.options?.hooks;
-            return {
-                async *[Symbol.asyncIterator]() {
-                    yield { type: 'result' } as any;
-                },
-                close: vi.fn(),
-                setPermissionMode: vi.fn(),
-                setModel: vi.fn(),
-                setMaxThinkingTokens: vi.fn(),
-                supportedCommands: vi.fn(async () => []),
-                supportedModels: vi.fn(async () => []),
-            } as any;
-        });
-
-        let didSendFirst = false;
-            const nextMessage = vi.fn(async () => {
-                if (didSendFirst) return null;
-                didSendFirst = true;
-                return { message: 'hello', mode: makeMode() };
+                onReady: () => {},
+                onSessionFound,
+                onMessage: () => {},
+                createQuery,
             });
 
-            process.env.CLAUDE_CONFIG_DIR = '/tmp/claude_cfg';
-
-            await claudeRemoteAgentSdk({
-                sessionId: null,
-                transcriptPath: null,
-                path: '/tmp',
-                claudeArgs: [],
-                claudeExecutablePath: '/tmp/claude',
-                canCallTool: async () => ({ behavior: 'allow', updatedInput: {} }),
-                isAborted: () => false,
-                nextMessage,
-            onReady: () => {},
-            onSessionFound,
-            onMessage: () => {},
-            createQuery,
-        } as any);
-
-        expect(capturedHooks?.SessionStart?.[0]?.hooks?.length).toBe(1);
-
-        await capturedHooks.SessionStart[0].hooks[0](
-            {
-                hook_event_name: 'SessionStart',
-                sessionId: 'sess_abc',
-                cwd: '/tmp',
-            },
-            undefined,
-            { signal: new AbortController().signal },
-        );
-
-        expect(onSessionFound).toHaveBeenCalledWith(
-            'sess_abc',
-            expect.objectContaining({
-                transcript_path: `/tmp/claude_cfg/projects/${resolveClaudeProjectId('/tmp')}/sess_abc.jsonl`,
-            }),
-        );
-    });
+            expect(onSessionFound).toHaveBeenLastCalledWith(
+                sessionId,
+                expect.objectContaining({
+                    transcript_path: join(claudeConfigDir, 'projects', resolveClaudeProjectId(cwd), `${sessionId}.jsonl`),
+                }),
+            );
+        },
+    );
 
     it('supports SessionStart hook transcriptPath (camelCase) when publishing transcript path', async () => {
         const onSessionFound = vi.fn();

@@ -6,6 +6,7 @@ export const DEFAULT_AGENT_ID: AgentId = 'claude';
 const NO_NATIVE_IMAGE_GENERATION = 'unsupported' as const;
 const GENERIC_SESSION_MEDIA_OUTPUT = 'supported' as const;
 const EXPERIMENTAL_SESSION_MEDIA_OUTPUT = 'experimental' as const;
+const CLAUDE_TRANSCRIPT_PATH_METADATA_KEY = 'claudeTranscriptPath';
 
 function providerDetectKey(agentId: AgentId): string {
     return getProviderCliRuntimeSpec(agentId).binaryName;
@@ -53,7 +54,7 @@ export const AGENTS_CORE = {
             // The Agent's own session-log POINTER for the handoff brief, not a
             // resume gate (`AM-24`). The predecessor key name is retained
             // deliberately — see `AgentResumeConfig`.
-            vendorResumeContinuityProofField: 'claudeTranscriptPath',
+            vendorResumeContinuityProofField: CLAUDE_TRANSCRIPT_PATH_METADATA_KEY,
         },
         sessionStorage: { direct: true, persisted: true },
         sessionCapabilities: {
@@ -62,7 +63,15 @@ export const AGENTS_CORE = {
             sessionRollback: { conversation: 'unsupported' },
             usageLimitRecovery: { checkNow: 'supported' },
         },
-        handoff: { vendorStateTransfer: 'supported', existingState: true },
+        handoff: {
+            vendorStateTransfer: 'supported',
+            existingState: true,
+            sourcePlacementMetadataKeys: [
+                CLAUDE_TRANSCRIPT_PATH_METADATA_KEY,
+                'claudeLastCheckpointId',
+                'claudeLastAssistantUuid',
+            ],
+        },
         localControl: { supported: true, topology: 'exclusive', attachStrategy: 'tmux' },
         runtimeInput: {
             inFlightSteerSupported: true,

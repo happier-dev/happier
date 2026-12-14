@@ -82,7 +82,7 @@ export const FAQ_ITEMS: ReadonlyArray<FaqItem> = [
         id: 'free',
         q: 'Is Happier free?',
         a: [
-            'Yes. Every feature is free. The CLI, mobile apps, desktop app, web app and relay are MIT-licensed. You can self-host with your own limits or use Happier Cloud for free. Optional Lite and Plus plans keep more of your history on Happier Cloud.',
+            'Yes. Every feature is free. The CLI, mobile apps, desktop app, web app and relay are MIT-licensed. You can self-host with your own limits or use Happier Cloud for free. The optional Plus plan keeps more of your history on Happier Cloud.',
             'Happier runs the CLI you already have on your own computer, using the subscription or API key you already pay for. Your AI provider still bills you directly.',
         ],
     },

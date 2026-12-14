@@ -6,7 +6,7 @@ export {
   type SessionRepositoryV1,
 } from './sessionMetadata/sessionRepositoryV1.js';
 export { lazySchema } from './lazySchema.js';
-export { normalizeLiteralFileSystemPath } from './normalizeLiteralFileSystemPath.js';
+export { isAbsoluteWindowsFileSystemPath, normalizeLiteralFileSystemPath } from './normalizeLiteralFileSystemPath.js';
 export {
   SessionPermissionResponseSchema,
   SessionPermissionResponseToOccurrenceV1Schema,
@@ -587,6 +587,8 @@ export {
   isProviderAccountUsageRefreshRequestSettled,
   ProviderAccountUsageQuotaScopeV1Schema,
   ProviderAccountUsageRecordIdSchema,
+  ProviderAccountUsageSourceLinkOutcomeSchema,
+  type ProviderAccountUsageSourceLinkOutcome,
   ProviderAccountUsageRecordKeyV1Schema,
   ProviderAccountUsageSnapshotV1Schema,
   ProviderAccountUsageSourceV1Schema,
@@ -1464,6 +1466,7 @@ export {
   isConnectedServiceUxDiagnosticSpawnErrorDetail,
   isConnectedServiceResumeUnreachableSpawnErrorDetail,
   isSpawnSessionErrorDetail,
+  isWorkspacePathPlatformMismatchSpawnErrorDetail,
   normalizeSpawnSessionErrorDetail,
   type ConnectedServiceResumeUnreachableContinuityCode,
   type PendingFirstInputV1,
@@ -2057,7 +2060,7 @@ export {
   createProviderSessionInfoV1Schema,
 } from './sessionMetadata/providerSessionInfoV1.js';
 
-export { hasSessionTitleInMetadata } from './sessionMetadata/sessionTitle.js';
+export { createFirstMessageTitleMetadataUpdater, hasSessionTitleInMetadata, readFirstMessageTitle } from './sessionMetadata/sessionTitle.js';
 
 export {
   WINDOWS_REMOTE_SESSION_LAUNCH_MODES,

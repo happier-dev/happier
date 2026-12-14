@@ -216,8 +216,9 @@ permissions:
 
 concurrency:
   group: tests-${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}${{ inputs.artifact_namespace != '' && format('-{0}', inputs.artifact_namespace) || '' }}
-  # New pushes supersede source CI on the busy development branches only.
-  cancel-in-progress: ${{ github.event_name == 'pull_request' || (github.event_name == 'push' && (github.ref_name == 'dev' || github.ref_name == 'v0.3')) }}
+  # A running push CI always finishes so a busy branch still gets a result. GitHub keeps
+  # one pending run per group, so a newer push replaces only the waiting run.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   # Speed up CI: UI postinstall vendors large web-only assets (Monaco/Kokoro/Skia web).

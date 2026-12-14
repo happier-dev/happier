@@ -309,3 +309,54 @@ printf '#!/usr/bin/env bash\\nexit 0\\n' > "$destination/minisign-win64/aarch64/
   await rm(root, { recursive: true, force: true });
 });
 }
+
+test('bootstrap-minisign extracts the Windows archive with the system tar when Git Bash has no unzip', async () => {
+  const { readdir, symlink } = await import('node:fs/promises');
+  const root = await mkdtemp(join(tmpdir(), 'bootstrap-minisign-win-tar-'));
+  const binDir = join(root, 'bin');
+  const sysDir = join(root, 'sys');
+  const systemRoot = join(root, 'Windows');
+  const runnerTemp = join(root, 'runner-temp');
+  const fixtureDir = join(root, 'fixture');
+  for (const dir of [binDir, sysDir, join(systemRoot, 'System32'), runnerTemp, fixtureDir]) {
+    await mkdir(dir, { recursive: true });
+  }
+  // The host's own tools, minus unzip: Windows runner images ship Git Bash without it.
+  for (const hostDir of ['/usr/bin', '/bin']) {
+    for (const name of await readdir(hostDir).catch(() => [])) {
+      if (name === 'unzip') continue;
+      await symlink(join(hostDir, name), join(sysDir, name)).catch(() => {});
+    }
+  }
+
+  const expectedSha = '37b600344e20c19314b2e82813db2bfdcc408b77b876f7727889dbd46d539479';
+  const fixtureArchivePath = join(fixtureDir, 'minisign-0.12-win64.zip');
+  await writeFile(fixtureArchivePath, 'dummy-minisign-zip', 'utf8');
+  const stubs = {
+    uname: `#!/usr/bin/env bash\nif [[ "$1" = "-m" ]]; then echo x86_64; else echo MINGW64_NT-10.0; fi\n`,
+    curl: `#!/usr/bin/env bash\nset -euo pipefail\nout=""\nfor ((i=1; i<=$#; i++)); do if [[ "\${!i}" = "-o" ]]; then j=$((i+1)); out="\${!j}"; fi; done\ncp ${JSON.stringify(fixtureArchivePath)} "$out"\n`,
+    sha256sum: `#!/usr/bin/env bash\necho "${expectedSha}  $1"\n`,
+  };
+  for (const [name, body] of Object.entries(stubs)) {
+    await writeFile(join(binDir, name), body, 'utf8');
+    await chmod(join(binDir, name), 0o755);
+  }
+  // Windows' bsdtar (System32\tar.exe) reads zip archives: tar.exe -xf <archive> -C <dir>.
+  const systemTar = join(systemRoot, 'System32', 'tar.exe');
+  await writeFile(
+    systemTar,
+    `#!/usr/bin/env bash\nset -euo pipefail\n[[ "$1" = "-xf" && "$3" = "-C" ]] || exit 2\nmkdir -p "$4/minisign-win64/x86_64"\nprintf '#!/usr/bin/env bash\\nexit 0\\n' > "$4/minisign-win64/x86_64/minisign.exe"\nchmod +x "$4/minisign-win64/x86_64/minisign.exe"\n`,
+    'utf8',
+  );
+  await chmod(systemTar, 0o755);
+
+  const result = spawnSync('/bin/bash', [join(repoRoot, '.github', 'actions', 'bootstrap-minisign', 'bootstrap-minisign.sh')], {
+    cwd: repoRoot,
+    env: { HOME: root, PATH: `${binDir}:${sysDir}`, SYSTEMROOT: systemRoot, RUNNER_TEMP: runnerTemp, GITHUB_PATH: '' },
+    encoding: 'utf8',
+  });
+
+  assert.equal(result.status, 0, `stdout=${result.stdout}\nstderr=${result.stderr}`);
+  assert.match(String(result.stdout).trim(), /minisign-win64[\\/]x86_64$/);
+  await rm(root, { recursive: true, force: true });
+});

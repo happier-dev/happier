@@ -51,6 +51,7 @@ describe('claudeRemoteAgentSdk abort repair', () => {
                 `${JSON.stringify({
                     type: 'assistant',
                     uuid: 'asst_1',
+                    sessionId: 'sess_1',
                     isSidechain: false,
                     message: {
                         role: 'assistant',
@@ -180,6 +181,7 @@ describe('claudeRemoteAgentSdk abort repair', () => {
                 `${JSON.stringify({
                     type: 'assistant',
                     uuid: 'asst_1',
+                    sessionId: 'sess_1',
                     isSidechain: false,
                     message: {
                         role: 'assistant',
@@ -227,6 +229,7 @@ describe('claudeRemoteAgentSdk abort repair', () => {
                         `${JSON.stringify({
                             type: 'user',
                             uuid: 'toolu_1',
+                            sessionId: 'sess_1',
                             isSidechain: false,
                             message: {
                                 role: 'user',
@@ -605,6 +608,7 @@ describe('claudeRemoteAgentSdk abort repair', () => {
                 `${JSON.stringify({
                     type: 'assistant',
                     uuid: 'asst_1',
+                    sessionId: 'sess_1',
                     isSidechain: false,
                     message: {
                         role: 'assistant',
@@ -717,6 +721,7 @@ describe('claudeRemoteAgentSdk abort repair', () => {
                 `${JSON.stringify({
                     type: 'assistant',
                     uuid: 'asst_1',
+                    sessionId: 'sess_1',
                     isSidechain: false,
                     message: {
                         role: 'assistant',
@@ -839,6 +844,7 @@ describe('claudeRemoteAgentSdk abort repair', () => {
                 `${JSON.stringify({
                     type: 'assistant',
                     uuid: 'asst_1',
+                    sessionId: 'sess_1',
                     isSidechain: false,
                     message: {
                         role: 'assistant',
@@ -874,6 +880,7 @@ describe('claudeRemoteAgentSdk abort repair', () => {
                         `${JSON.stringify({
                             type: 'system',
                             uuid: `tick_${Date.now()}`,
+                            sessionId: 'sess_1',
                             isSidechain: false,
                             message: { role: 'system', content: [{ type: 'text', text: 'busy' }] },
                         })}\n`,

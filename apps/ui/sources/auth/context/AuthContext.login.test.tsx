@@ -153,14 +153,16 @@ describe('AuthContext.login', () => {
         }
     });
 
-    it('keeps the mobile brand hero dismissed after logout', async () => {
-        const seenAt = 1_789_222_000_000;
+    it.each([
+        { brandHeroSeenAt: 1_789_222_000_000, primaryModifierConfirmationBypassAcknowledged: false },
+        { brandHeroSeenAt: null, primaryModifierConfirmationBypassAcknowledged: true },
+    ])('keeps device dismissal history after logout (%j)', async (savedDeviceHistory) => {
         const { localSettingsDefaults } = await import('@/sync/domains/settings/localSettings');
         const { clearPersistence, loadLocalSettings, saveLocalSettings } = await import('@/sync/domains/state/persistence');
         await clearPersistence();
         saveLocalSettings({
             ...localSettingsDefaults,
-            brandHeroSeenAt: seenAt,
+            ...savedDeviceHistory,
         });
 
 
@@ -181,7 +183,7 @@ describe('AuthContext.login', () => {
                 await auth.logout();
             });
 
-            expect(loadLocalSettings().brandHeroSeenAt).toBe(seenAt);
+            expect(loadLocalSettings()).toMatchObject(savedDeviceHistory);
             expect(storage.getState().sessionArchiveOperations).toEqual({});
         } finally {
             await screen.unmount();

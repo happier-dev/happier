@@ -135,6 +135,11 @@ describe('getProjectPath', () => {
     expect(result).toContain('my-project');
   });
 
+  it.skipIf(process.platform === 'win32')('treats a leading backslash as part of a POSIX workspace name', () => {
+    process.env.CLAUDE_CONFIG_DIR = '/test/home/.claude';
+    expect(getProjectPath('\\repo')).toBe(getProjectPath(resolve('\\repo')));
+  });
+
   it('should handle empty directory path', () => {
     process.env.CLAUDE_CONFIG_DIR = '/test/home/.claude';
     const workingDir = '';

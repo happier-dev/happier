@@ -2,6 +2,9 @@ import type { PlanCardCopy } from '../data/plans';
 import { useLocalePath } from '../i18n';
 import { useSiteData } from '../i18n/siteData';
 import { plansRelease } from '../data/plansRelease';
+import { Island } from '../islands';
+import { readSupporterCheckoutLinks } from '../data/supporterCheckout';
+import { SupporterCheckout } from './SupporterCheckout';
 
 export const CheckIcon = () => (
     <svg aria-hidden viewBox="0 0 16 16" className="mt-[3px] h-[15px] w-[15px] shrink-0" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" style={{ color: 'var(--fg)' }}>
@@ -16,8 +19,9 @@ export const PackStar = () => (
 );
 
 /**
- * One plan on /plans. Static: a card is prose and a link, so it prerenders and
- * ships no JavaScript. Every number in it comes from src/data/plans.ts.
+ * One plan on /plans. The Supporter card mounts the anonymous checkout island when this build has
+ * both checkout links, and links to Plans & Supporter in the web app otherwise.
+ * Every number in the cards comes from src/data/plans.ts.
  *
  * A paid card's action has nowhere to go until purchases are live
  * (plansRelease), and a button with nowhere to go is worse than no button, so
@@ -28,6 +32,7 @@ export function PlanCard({ card }: { card: PlanCardCopy }) {
     const { plans: { PLANS_PAGE, PURCHASES_PENDING } } = useSiteData();
     const href = card.href === null ? null : localeHref(card.href);
     const pending = href === null && !plansRelease.purchasesLive;
+    const checkout = card.id === 'supporter' && plansRelease.purchasesLive && readSupporterCheckoutLinks() !== null;
     return (
         <article
             id={`plan-${card.id}`}
@@ -66,7 +71,9 @@ export function PlanCard({ card }: { card: PlanCardCopy }) {
                 </p>
             ) : null}
             <span className="flex-1" />
-            {href !== null ? (
+            {checkout ? (
+                <Island name="supporter-checkout" component={SupporterCheckout} />
+            ) : href !== null ? (
                 <a href={href} className={`plan-pill w-full ${card.featured ? 'plan-pill--pri' : ''}`}>
                     {card.cta}
                 </a>

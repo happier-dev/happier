@@ -51,8 +51,8 @@ test('unsigned desktop preparation overlaps source validation while each channel
   const devPrepare = jobs.prepare_desktop_production;
   const devNeeds = { release_preflight: { result: 'skipped', outputs: {} }, plan_production: { result: 'skipped', outputs: {} }, plan_dev: { result: 'success' }, prepare_release_candidate: { outputs: { source_sha: 'b'.repeat(40) } } };
   const github = { event_name: 'schedule' };
-  assert.equal(evaluate(devPrepare.if, {}, devNeeds, github), true);
-  assert.equal(evaluate(devPrepare.with.environment, {}, devNeeds, github), 'dev');
+  assert.equal(evaluate(devPrepare.if, {}, devNeeds, github), false, 'dev desktop builds run separately after verification');
+  assert.equal(devPrepare.with.environment, 'production');
   assert.equal(evaluate(devPrepare.with.source_ref, {}, devNeeds, github), 'b'.repeat(40));
   assert.equal(evaluate(devPrepare.if, {}, { ...devNeeds, plan_dev: { result: 'failure' } }, github), false);
 });

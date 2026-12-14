@@ -4,7 +4,7 @@ import { Modal } from '@/modal';
 import { t } from '@/text';
 import { useHappyAction } from '@/hooks/ui/useHappyAction';
 import { HappyError } from '@/utils/errors/errors';
-import type { DropdownMenuItem } from '@/components/ui/forms/dropdown/DropdownMenu';
+import type { DropdownMenuItem, DropdownMenuSelection } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { confirmSessionStop, executeSessionAction } from '@/components/sessions/actions/sessionActionExecution';
 import {
     SESSION_ACTION_ARCHIVE_ID,
@@ -195,8 +195,8 @@ export function useSessionRowActionMenu(params: Readonly<{
         });
     });
 
-    const confirmStopSession = React.useCallback(async () => {
-        if (!await confirmSessionStop()) return;
+    const confirmStopSession = React.useCallback(async (selection?: DropdownMenuSelection) => {
+        if (!await confirmSessionStop(selection)) return;
         performStopMutation();
     }, [performStopMutation]);
 
@@ -281,7 +281,7 @@ export function useSessionRowActionMenu(params: Readonly<{
         [params.leadingMenuItems, params.trailingMenuItems],
     );
 
-    const handleMoreMenuSelect = React.useCallback(async (itemId: string) => {
+    const handleMoreMenuSelect = React.useCallback(async (itemId: string, selection?: DropdownMenuSelection) => {
         if (itemId === 'selection.select') {
             params.onEnterSelectionMode?.();
             return;
@@ -362,7 +362,7 @@ export function useSessionRowActionMenu(params: Readonly<{
                 await handleRenameSession();
                 break;
             case SESSION_ACTION_STOP_ID:
-                await confirmStopSession();
+                await confirmStopSession(selection);
                 break;
             case SESSION_ACTION_ARCHIVE_ID:
                 await confirmArchiveSession();

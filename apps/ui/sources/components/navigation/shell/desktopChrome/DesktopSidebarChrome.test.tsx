@@ -99,6 +99,29 @@ describe('DesktopSidebarChrome', () => {
         itemRowActionsState.lastActionIds = [];
     });
 
+    it('keeps Happier navigation and filtering available with the native Windows frame', async () => {
+        const { DesktopSidebarChrome } = await import('./DesktopSidebarChrome');
+        native.invoke.mockImplementation(async (command: string) => {
+            if (command === 'desktop_get_window_chrome_policy') return { strategy: 'native-windows-frame' };
+            if (command === 'desktop_get_window_state') return { isMaximized: false };
+            return true;
+        });
+        const back = vi.fn();
+        const screen = await renderScreen(<DesktopSidebarChrome
+            headerHeightPx={56} onPressHome={vi.fn()} onPressBack={back} onPressForward={vi.fn()}
+            onPressCollapse={vi.fn()} environmentBadge={null} headerActions={[]}
+            topUtilityActions={[{ id: 'settings', title: 'Filter sessions', inlineTestID: 'nav-settings', icon: 'sliders-horizontal', onPress: vi.fn() }]}
+            renderHeaderOverflowVisual={() => <View />} popoverBoundaryRef={{ current: null }}
+        />);
+        for (const id of ['sidebar-back-button', 'sidebar-forward-button', 'nav-settings', 'sidebar-collapse-button']) {
+            expect(screen.findHostByTestId(id), id).toBeTruthy();
+        }
+        expect(screen.findByTestId('desktop-window-controls-host')).toBeNull();
+        await React.act(async () => screen.pressByTestId('sidebar-back-button'));
+        expect(back).toHaveBeenCalledOnce();
+        await screen.unmount();
+    });
+
     it('shows each rail and overflow tooltip from its accessible name on hover', async () => {
         const { DesktopSidebarChrome } = await import('./DesktopSidebarChrome');
         await withPopoverWebGlobals(async () => {

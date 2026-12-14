@@ -330,7 +330,7 @@ jobs:
 
   finalize_ui:
     name: Finalize and validate prepared desktop candidates
-    if: ${{ !cancelled() && inputs.dry_run != true && needs.plan.result == 'success' && ((inputs.environment == 'dev' && inputs.shared_desktop_prepared && fromJSON(needs.plan.outputs.value || '{}').resume_desktop_complete != 'true') || (inputs.environment != 'dev' && needs.prepare_ui.result == 'success' && fromJSON(needs.plan.outputs.value || '{}').deploy_ui_desktop_mode != 'none')) && (needs.publish_cli_binaries.result == 'success' || fromJSON(needs.plan.outputs.value || '{}').publish_cli_binaries_needed != 'true') }}
+    if: ${{ !cancelled() && inputs.dry_run != true && needs.plan.result == 'success' && ((inputs.environment != 'dev' && needs.prepare_ui.result == 'success' && fromJSON(needs.plan.outputs.value || '{}').deploy_ui_desktop_mode != 'none')) && (needs.publish_cli_binaries.result == 'success' || fromJSON(needs.plan.outputs.value || '{}').publish_cli_binaries_needed != 'true') }}
     needs: [plan, prepare_ui, publish_cli_binaries]
     permissions:
       contents: write
@@ -431,21 +431,26 @@ jobs:
           echo "Started the iOS build for $SOURCE_SHA; follow it in the BUILD — UI Mobile workflow." >> "$GITHUB_STEP_SUMMARY"
 
   publish_ui_desktop:
-    name: Publish verified dev desktop candidates
-    if: ${{ !cancelled() && inputs.environment == 'dev' && needs.finalize_ui.result == 'success' && needs.verify_candidates.outputs.cli_verified == 'true' }}
-    needs: [plan, finalize_ui, verify_candidates]
+    name: Start desktop build and publication (separate run)
+    if: ${{ !cancelled() && inputs.environment == 'dev' && inputs.dry_run != true && needs.plan.result == 'success' && needs.verify_candidates.outputs.cli_verified == 'true' && fromJSON(needs.plan.outputs.value || '{}').resume_desktop_complete != 'true' }}
+    needs: [plan, verify_candidates, publish_cli_binaries]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
     permissions:
-      contents: write
-      actions: read
-    uses: ./.github/workflows/build-tauri.yml
-    secrets: inherit
-    with:
-      environment: dev
-      source_ref: ${{ fromJSON(needs.plan.outputs.value || '{}').source_sha }}
-      use_prepared: true
-      publication_only: true
-      publish_release: true
-      release_message: ${{ fromJSON(needs.plan.outputs.value || '{}').release_notes_github_markdown }}
+      actions: write
+    steps:
+      - name: Dispatch the exact-source desktop build
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE_SHA: ${{ fromJSON(needs.plan.outputs.value || '{}').source_sha }}
+          CLI_VERSION: ${{ needs.publish_cli_binaries.outputs.version || fromJSON(needs.plan.outputs.value || '{}').resume_cli_version }}
+          RELEASE_MESSAGE: ${{ fromJSON(needs.plan.outputs.value || '{}').release_notes_github_markdown }}
+        run: |
+          set -euo pipefail
+          gh workflow run build-tauri.yml --repo "$GITHUB_REPOSITORY" --ref "$GITHUB_REF_NAME" \
+            -f source_ref="$SOURCE_SHA" -f environment=dev -f publish_release=true \
+            -f candidate_cli_version="$CLI_VERSION" -f release_message="$RELEASE_MESSAGE"
+          echo "Desktop not delivered yet: started a separate BUILD — Desktop run for $SOURCE_SHA. Rerun that build if runners are unavailable." >> "$GITHUB_STEP_SUMMARY"
 
   deploy_server:
     if: ${{ inputs.dry_run != true && (always() && needs.plan.result == 'success' && fromJSON(needs.plan.outputs.value || '{}').resume_deploy_server_complete != 'true' && needs.plan.result == 'success' && ((needs.publish_server_runtime.result == 'success' && needs.verify_candidates.outputs.server_verified == 'true') || fromJSON(needs.plan.outputs.value || '{}').resume_server_rolling_complete == 'true') && inputs.dry_run != true && fromJSON(needs.plan.outputs.value || '{}').deploy_server_requested == 'true') }}
@@ -783,7 +788,7 @@ jobs:
       - publish_homebrew_tap
       - publish_ui_native
       - publish_ui_apk
-    if: (inputs.environment != 'dev' && (always() && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled') && inputs.dry_run != true && needs.plan.result == 'success' && (needs.plan.result == 'success' || needs.plan.result == 'skipped') && needs.verify_release_candidates.result == 'success' && (needs.promote_cli_binaries.result == 'success' || fromJSON(needs.plan.outputs.value || '{}').resume_cli_rolling_complete == 'true' || (fromJSON(needs.plan.outputs.value || '{}').publish_cli_binaries_needed != 'true' && needs.promote_cli_binaries.result == 'skipped')) && (needs.promote_hstack_binaries.result == 'success' || fromJSON(needs.plan.outputs.value || '{}').resume_stack_rolling_complete == 'true' || (fromJSON(needs.plan.outputs.value || '{}').publish_stack != 'true' && needs.promote_hstack_binaries.result == 'skipped')) && (needs.promote_server_runtime.result == 'success' || fromJSON(needs.plan.outputs.value || '{}').resume_server_rolling_complete == 'true' || (fromJSON(needs.plan.outputs.value || '{}').publish_server_runtime_needed != 'true' && needs.promote_server_runtime.result == 'skipped')) && (needs.promote_ui_web.result == 'success' || fromJSON(needs.plan.outputs.value || '{}').resume_ui_web_rolling_complete == 'true' || (fromJSON(needs.plan.outputs.value || '{}').publish_ui_web_needed != 'true' && needs.promote_ui_web.result == 'skipped')) && (needs.deploy_server.result == 'success' || fromJSON(needs.plan.outputs.value || '{}').resume_deploy_server_complete == 'true' || (fromJSON(needs.plan.outputs.value || '{}').deploy_server_requested != 'true' && needs.deploy_server.result == 'skipped')))) || (always() && inputs.dry_run != true && inputs.environment == 'dev' && needs.plan.result == 'success' && needs.verify_release_candidates.result == 'success' && (needs.promote_cli_binaries.result == 'success' || fromJSON(needs.plan.outputs.value || '{}').resume_cli_rolling_complete == 'true') && (needs.promote_hstack_binaries.result == 'success' || fromJSON(needs.plan.outputs.value || '{}').resume_stack_rolling_complete == 'true') && (needs.promote_server_runtime.result == 'success' || fromJSON(needs.plan.outputs.value || '{}').resume_server_rolling_complete == 'true') && (needs.promote_ui_web.result == 'success' || fromJSON(needs.plan.outputs.value || '{}').resume_ui_web_rolling_complete == 'true') && (needs.publish_ui_mobile.result == 'success' || fromJSON(needs.plan.outputs.value || '{}').resume_mobile_complete == 'true') && (needs.publish_ui_desktop.result == 'success' || fromJSON(needs.plan.outputs.value || '{}').resume_desktop_complete == 'true'))
+    if: (inputs.environment != 'dev' && (always() && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled') && inputs.dry_run != true && needs.plan.result == 'success' && (needs.plan.result == 'success' || needs.plan.result == 'skipped') && needs.verify_release_candidates.result == 'success' && (needs.promote_cli_binaries.result == 'success' || fromJSON(needs.plan.outputs.value || '{}').resume_cli_rolling_complete == 'true' || (fromJSON(needs.plan.outputs.value || '{}').publish_cli_binaries_needed != 'true' && needs.promote_cli_binaries.result == 'skipped')) && (needs.promote_hstack_binaries.result == 'success' || fromJSON(needs.plan.outputs.value || '{}').resume_stack_rolling_complete == 'true' || (fromJSON(needs.plan.outputs.value || '{}').publish_stack != 'true' && needs.promote_hstack_binaries.result == 'skipped')) && (needs.promote_server_runtime.result == 'success' || fromJSON(needs.plan.outputs.value || '{}').resume_server_rolling_complete == 'true' || (fromJSON(needs.plan.outputs.value || '{}').publish_server_runtime_needed != 'true' && needs.promote_server_runtime.result == 'skipped')) && (needs.promote_ui_web.result == 'success' || fromJSON(needs.plan.outputs.value || '{}').resume_ui_web_rolling_complete == 'true' || (fromJSON(needs.plan.outputs.value || '{}').publish_ui_web_needed != 'true' && needs.promote_ui_web.result == 'skipped')) && (needs.deploy_server.result == 'success' || fromJSON(needs.plan.outputs.value || '{}').resume_deploy_server_complete == 'true' || (fromJSON(needs.plan.outputs.value || '{}').deploy_server_requested != 'true' && needs.deploy_server.result == 'skipped')))) || (always() && inputs.dry_run != true && inputs.environment == 'dev' && needs.plan.result == 'success' && needs.verify_release_candidates.result == 'success' && (needs.promote_cli_binaries.result == 'success' || fromJSON(needs.plan.outputs.value || '{}').resume_cli_rolling_complete == 'true') && (needs.promote_hstack_binaries.result == 'success' || fromJSON(needs.plan.outputs.value || '{}').resume_stack_rolling_complete == 'true') && (needs.promote_server_runtime.result == 'success' || fromJSON(needs.plan.outputs.value || '{}').resume_server_rolling_complete == 'true') && (needs.promote_ui_web.result == 'success' || fromJSON(needs.plan.outputs.value || '{}').resume_ui_web_rolling_complete == 'true') && (needs.publish_ui_mobile.result == 'success' || fromJSON(needs.plan.outputs.value || '{}').resume_mobile_complete == 'true'))
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
@@ -811,7 +816,7 @@ jobs:
           UI_WEB_PROMOTED: ${{ needs.promote_ui_web.result == 'success' || fromJSON(needs.plan.outputs.value || '{}').resume_ui_web_rolling_complete == 'true' }}
           # The rolling APK tag moves only when the native fingerprint changed; an OTA-only release keeps the last native build.
           MOBILE_PROMOTED: ${{ inputs.environment == 'dev' && needs.publish_ui_mobile.result == 'success' && needs.publish_ui_mobile.outputs.android_apk_published == 'true' }}
-          DESKTOP_PROMOTED: ${{ inputs.environment == 'dev' && (needs.publish_ui_desktop.result == 'success' || fromJSON(needs.plan.outputs.value || '{}').resume_desktop_complete == 'true') }}
+          DESKTOP_PROMOTED: ${{ inputs.environment == 'dev' && fromJSON(needs.plan.outputs.value || '{}').resume_desktop_complete == 'true' }}
         run: |
           set -euo pipefail
           for tag in server-$CHANNEL_SUFFIX stack-$CHANNEL_SUFFIX cli-$CHANNEL_SUFFIX ui-web-$CHANNEL_SUFFIX ui-mobile-$CHANNEL_SUFFIX ui-desktop-$CHANNEL_SUFFIX; do
@@ -1058,7 +1063,7 @@ jobs:
           REQUEST_UI_MOBILE: ${{ fromJSON(needs.plan.outputs.value || '{}').ui_mobile_requested == 'true' }}
           REQUEST_UI_DESKTOP: ${{ fromJSON(needs.plan.outputs.value || '{}').ui_desktop_requested == 'true' }}
           MOBILE_RESULT: ${{ needs.publish_ui_mobile.result }}
-          DESKTOP_RESULT: ${{ needs.publish_ui_desktop.result }}
+          DESKTOP_RESULT: ${{ needs.publish_ui_desktop.result == 'success' && 'pending' || needs.publish_ui_desktop.result }}
           UI_MOBILE_RESUME_COMPLETE: ${{ fromJSON(needs.plan.outputs.value || '{}').resume_mobile_complete }}
           UI_DESKTOP_RESUME_COMPLETE: ${{ fromJSON(needs.plan.outputs.value || '{}').resume_desktop_complete }}
           DESKTOP_ORIGIN_RUN_ID: ${{ fromJSON(needs.plan.outputs.value || '{}').resume_desktop_origin_run_id || github.run_id }}

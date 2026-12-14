@@ -1,16 +1,7 @@
-import { join } from 'node:path';
-
-import { getProjectPath } from '@/backends/claude/utils/path';
+import type { SessionHookData } from '@/backends/claude/utils/startHookServer';
 
 export function buildClaudeAgentSdkHooks(params: Readonly<{
-  cwd: string;
-  claudeConfigDir: string | null;
-  onSessionFound: (sessionId: string, data: {
-    transcript_path: string;
-    transcriptPath: string;
-    hook_event_name?: string;
-    source?: string;
-  }) => void;
+  onSessionFound: (sessionId: string, data: SessionHookData) => void;
   onSessionHook: (data: Record<string, unknown>) => void;
 }>): Readonly<{
   hooks: Record<string, unknown>;
@@ -43,8 +34,6 @@ export function buildClaudeAgentSdkHooks(params: Readonly<{
                   : typeof input.transcriptPath === 'string'
                     ? input.transcriptPath
                     : undefined;
-              const transcriptPathFallback =
-                transcriptRaw ?? join(getProjectPath(params.cwd, params.claudeConfigDir), `${sessionId}.jsonl`);
               const hookEventName = typeof input.hook_event_name === 'string'
                 ? input.hook_event_name
                 : typeof input.hookEventName === 'string'
@@ -52,8 +41,7 @@ export function buildClaudeAgentSdkHooks(params: Readonly<{
                   : undefined;
               const source = typeof input.source === 'string' ? input.source : undefined;
               params.onSessionFound(sessionId, {
-                transcript_path: transcriptPathFallback,
-                transcriptPath: transcriptPathFallback,
+                ...(transcriptRaw ? { transcript_path: transcriptRaw, transcriptPath: transcriptRaw } : {}),
                 ...(hookEventName ? { hook_event_name: hookEventName } : {}),
                 ...(source ? { source } : {}),
               });

@@ -162,9 +162,9 @@
   },
   "/plans": {
     "title": "Planos e Apoiador",
-    "description": "Compare a hospedagem gratuita no seu servidor, os limites de histórico do Happier Cloud, os planos mensais Lite e Plus e o pacote de Apoiador.",
+    "description": "Compare a hospedagem gratuita no seu servidor, os limites de histórico do Happier Cloud, o plano mensal Plus e o pacote de Apoiador.",
     "ogTitle": "Planos e Apoiador",
-    "ogDescription": "Use o Happier de graça no seu servidor ou na nuvem, compare Lite e Plus e conheça o pacote de Apoiador.",
+    "ogDescription": "Use o Happier de graça no seu servidor ou na nuvem, conheça o plano Plus e o pacote de Apoiador.",
     "ogImageAlt": "Planos do Happier e pacote de Apoiador"
   }
 }

@@ -76,7 +76,6 @@ const PATH_OVERRIDES: ReadonlyMap<string, 'copy' | 'not-copy'> = new Map([
     // names or short lowercase text otherwise look like identifiers.
     ['open.*.costsScopeMonthly', 'copy'],
     ['open.*.paidUnit', 'copy'],
-    ['plans.*.ribbonRows.lite.caption', 'copy'],
     ['plans.*.ribbonRows.plus.caption', 'copy'],
     ['plans.PLAN_GROUPS.any-server.cards.self-hosted.name', 'copy'],
     ['plans.PLAN_GROUPS.any-server.cards.self-hosted.per', 'copy'],

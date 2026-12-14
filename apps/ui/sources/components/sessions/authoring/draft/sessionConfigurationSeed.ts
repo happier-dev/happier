@@ -1,3 +1,4 @@
+import { resolveWorkspaceLocationForMachineTarget } from '@/sync/domains/machines/identity/resolveSessionMachineTargets';
 import { deriveSessionAuthoringSnapshot } from '@/sync/domains/sessionAuthoring/deriveSessionAuthoringSnapshot';
 import {
     normalizeOptionalString,
@@ -23,8 +24,15 @@ export function buildNewSessionTempDataFromSessionConfiguration(params: Readonly
         session: params.session,
     });
     const directoryOverride = normalizeOptionalString(params.directoryOverride);
+    const metadata = params.session.metadata;
+    const directory = directoryOverride ?? (params.machineId
+        ? normalizeOptionalString(resolveWorkspaceLocationForMachineTarget(metadata, {
+            machineId: params.machineId,
+            basePath: metadata?.path ?? '',
+        }).basePath)
+        : null) ?? snapshot.directory;
     const draft = buildNewSessionAuthoringDraft({
-        directory: directoryOverride ?? snapshot.directory,
+        directory,
         checkoutCreationDraft: null,
         prompt: '',
         displayText: '',

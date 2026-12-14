@@ -2329,6 +2329,11 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
       common: {
           // Simple string constants
           cancel: '取消',
+          primaryModifierBypassWarning: {
+              title: '警告',
+              body: ({ modifier }: { modifier: string }) => `按住 ${modifier} 並按一下此控制項將略過確認。你只需在此裝置上確認一次。它適用於停止工作階段、移除訊息和立即傳送訊息。`,
+              acknowledge: '知道了',
+          },
           close: '關閉',
           minimizeWindow: "最小化視窗",
           maximizeWindow: "最大化視窗",
@@ -6342,6 +6347,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
         },
         permissionMode: {
             nativeModeOverrides: ({ mode }: { mode: string }) => `代理程式模式 ${mode} 優先於此權限設定。清除模式覆寫後即可使用權限設定。`,
+            agentDefaultPermissions: ({ agent }: { agent: string }) => `預設模式使用 ${agent} 的核准設定。`,
             title: '權限模式',
             default: '預設',
             acceptEdits: '接受編輯',
@@ -8870,6 +8876,7 @@ settingsSession: {
     },
 
     navigation: {
+        sessionDocumentTitle: ({ name }: { name: string }) => `Happier - ${name}`,
         // Navigation titles and screen headers
         connectTerminal: '連線終端',
         linkNewDevice: '連結新裝置',

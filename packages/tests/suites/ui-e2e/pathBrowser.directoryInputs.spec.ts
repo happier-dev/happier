@@ -1,5 +1,5 @@
 import { test, expect, type Page } from '@playwright/test';
-import { mkdir } from 'node:fs/promises';
+import { mkdir, realpath } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 
 import { createRunDirs } from '../../src/testkit/runDir';
@@ -21,6 +21,7 @@ async function ensureSignedInAndConnected(params: Readonly<{
     suiteDir: string;
     cliHomeDir: string;
     flowDirName: string;
+    browseRoot?: string;
 }>): Promise<StartedDaemon> {
     const { page, server, uiBaseUrl, suiteDir, cliHomeDir, flowDirName } = params;
 
@@ -66,6 +67,7 @@ async function ensureSignedInAndConnected(params: Readonly<{
         env: {
             ...process.env,
             CI: '1',
+            ...(params.browseRoot ? { HAPPIER_MACHINE_RPC_WORKING_DIRECTORY: params.browseRoot } : {}),
             HAPPIER_E2E_PROVIDER_USE_CLI_SOURCE_ENTRYPOINT: '1',
             HAPPIER_HOME_DIR: cliHomeDir,
             HAPPIER_SERVER_URL: server.baseUrl,
@@ -321,6 +323,14 @@ test.describe('ui e2e: directory path browser reuse', () => {
         await daemon?.stop().catch(() => {});
         daemon = null;
 
+        let browseRoot: string | undefined;
+        if (process.platform !== 'win32') {
+            const fixture = join(suiteDir, 'literal-path-fixture');
+            await mkdir(join(fixture, 'folder', 'ordinary-child'), { recursive: true });
+            await mkdir(join(fixture, 'folder ', 'literal-child'), { recursive: true });
+            browseRoot = await realpath(fixture);
+        }
+
         await page.setViewportSize({ width: 1440, height: 900 });
         daemon = await ensureSignedInAndConnected({
             page,
@@ -329,16 +339,38 @@ test.describe('ui e2e: directory path browser reuse', () => {
             suiteDir,
             cliHomeDir,
             flowDirName: 'connect-daemon-mcp-settings',
+            browseRoot,
         });
 
         await gotoDomContentLoadedWithRetries(page, `${uiBaseUrl}/settings/mcp`);
         await expect(page.getByTestId('settings.mcpServers.segment:detected')).toHaveCount(1, { timeout: 180_000 });
         await page.getByTestId('settings.mcpServers.segment:detected').click();
-        await expect(page.getByTestId('settings.mcpServers.detect.directoryInput')).toHaveCount(1, { timeout: 60_000 });
+        const directoryInput = page.getByTestId('settings.mcpServers.detect.directoryInput');
+        await expect(directoryInput).toHaveCount(1, { timeout: 60_000 });
         const settingsPathBrowserTrigger = page.getByTestId('path-browser-trigger').first();
         await expect(settingsPathBrowserTrigger).toHaveCount(1, { timeout: 60_000 });
+
+        if (!browseRoot) {
+            await settingsPathBrowserTrigger.click();
+            const selectedPath = await selectDirectoryFromPathBrowser(page, { allowRootFallback: true });
+            await expect(directoryInput).toHaveValue(selectedPath, { timeout: 30_000 });
+            return;
+        }
+
+        const literalPath = join(browseRoot, 'folder ');
+        await directoryInput.fill(browseRoot);
         await settingsPathBrowserTrigger.click();
-        const selectedPath = await selectDirectoryFromPathBrowser(page, { allowRootFallback: true });
-        await expect(page.getByTestId('settings.mcpServers.detect.directoryInput')).toHaveValue(selectedPath, { timeout: 30_000 });
+
+        const browser = page.getByTestId('path-browser-modal');
+        await expect(browser.getByTestId(`path-browser-row:${join(browseRoot, 'folder')}`)).toBeVisible();
+        await browser.getByTestId(`path-browser-toggle:${literalPath}`).click();
+        await expect(browser.getByTestId(`path-browser-row:${join(literalPath, 'literal-child')}`)).toBeVisible();
+        await browser.getByTestId(`path-browser-row:${literalPath}`).click();
+
+        const confirm = browser.getByTestId('path-browser-confirm');
+        await expect(confirm).toBeEnabled();
+        await confirm.click();
+        await expect(browser).toBeHidden();
+        await expect.poll(() => directoryInput.inputValue()).toBe(literalPath);
     });
 });

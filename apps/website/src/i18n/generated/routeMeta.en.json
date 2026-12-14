@@ -162,9 +162,9 @@
   },
   "/plans": {
     "title": "Plans & Supporter",
-    "description": "Compare free self-hosting and Happier Cloud history limits, Lite and Plus monthly plans, and the Supporter Pack.",
+    "description": "Compare free self-hosting and Happier Cloud history limits, the monthly Plus plan, and the Supporter Pack.",
     "ogTitle": "Plans & Supporter",
-    "ogDescription": "Compare free self-hosting and Happier Cloud history limits, Lite and Plus monthly plans, and the Supporter Pack.",
+    "ogDescription": "Compare free self-hosting and Happier Cloud history limits, the monthly Plus plan, and the Supporter Pack.",
     "ogImageAlt": "Happier running on desktop and mobile"
   }
 }

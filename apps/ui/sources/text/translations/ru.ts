@@ -1563,6 +1563,11 @@ export const ru: TranslationStructure = {
     moreActions: "Другие действия",
     moreActionsHint: "Открывает меню с другими действиями",
     cancel: "Отмена",
+    primaryModifierBypassWarning: {
+        title: 'Предупреждение',
+        body: ({ modifier }: { modifier: string }) => `Если удерживать ${modifier} при нажатии на этот элемент, подтверждение будет пропущено. Это нужно подтвердить только один раз на этом устройстве. Это относится к остановке сеансов, удалению сообщений и немедленной отправке сообщений.`,
+        acknowledge: 'Понятно',
+    },
     close: "Закрыть",
     minimizeWindow: "Свернуть окно",
     maximizeWindow: "Развернуть окно",
@@ -7412,6 +7417,7 @@ export const ru: TranslationStructure = {
       title: "РЕЖИМ РАЗРЕШЕНИЙ",
       effectiveLabel: ({ label }: { label: string }) => `Эффективно: ${label}`,
       nativeModeOverrides: ({ mode }: { mode: string }) => `Режим агента ${mode} имеет приоритет над этой настройкой разрешений. Сбросьте выбор режима, чтобы использовать настройку разрешений.`,
+      agentDefaultPermissions: ({ agent }: { agent: string }) => `В режиме по умолчанию используются настройки подтверждения ${agent}.`,
       default: "По умолчанию",
       readOnly: "Только чтение",
       acceptEdits: "Принимать правки",
@@ -10750,6 +10756,7 @@ settingsSession: {
   },
 
     navigation: {
+        sessionDocumentTitle: ({ name }: { name: string }) => `Happier - ${name}`,
       // Navigation titles and screen headers
       connectTerminal: "Подключить терминал",
       linkNewDevice: "Связать новое устройство",

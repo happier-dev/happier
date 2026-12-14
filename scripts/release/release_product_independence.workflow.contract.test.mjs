@@ -109,59 +109,23 @@ test('dev publishes each verified sibling with dev references and no standard si
   assert.equal(evaluateCondition(workflow.jobs.publish_docker.with.channel, inputs, needs), 'dev');
   assert.equal(evaluateCondition(workflow.jobs.publish_docker.with.push_latest, inputs, needs), false);
   assert.equal(workflow.jobs.publish_ui_mobile.uses, './.github/workflows/publish-ui-mobile-dev.yml');
-  assert.equal(workflow.jobs.publish_ui_desktop.uses, './.github/workflows/build-tauri.yml');
-  assert.equal(workflow.jobs.publish_ui_desktop.with.environment, 'dev');
+  assert.equal(workflow.jobs.publish_ui_desktop['runs-on'], 'ubuntu-24.04');
   assert.ok(workflow.jobs.release_verify.needs.includes('publish_ui_mobile'));
   assert.ok(workflow.jobs.release_verify.needs.includes('publish_ui_desktop'));
 });
 
 
-test('desktop finalization overlaps verification and only verified CLI candidates reach dev publication', () => {
-  const finalize = workflow.jobs.finalize_ui;
-  const publish = workflow.jobs.publish_ui_desktop;
+// Dev desktop dispatch is covered by dev_desktop_optional.contract.test.mjs.
+test('standard desktop finalization retains preparation and later publication barriers', () => {
   const needs = Object.fromEntries(Object.keys(workflow.jobs).map((id) => [id, { result: 'failure', outputs: {} }]));
-  const devPlan = JSON.stringify(createAdmittedDevPlan());
-  needs.plan = { result: 'success', outputs: { value: devPlan } };
-  needs.prepare_ui.result = 'skipped';
-  needs.publish_cli_binaries = { result: 'success', outputs: { version: '1.2.3-dev.4' } };
-  needs.verify_candidates.result = 'pending';
-  const inputs = { environment: 'dev', dry_run: false, shared_desktop_prepared: true };
-  assert.equal(evaluateCondition(finalize.if, inputs, needs), true, 'dev signs and notarizes while its candidates verify, despite unrelated failures');
-  assert.ok(!finalize.needs.includes('verify_candidates'));
-  assert.equal(evaluateCondition(finalize.with.candidate_cli_version, inputs, needs), '1.2.3-dev.4');
-  for (const [label, change, undo] of [
-    ['unsigned preparation failed', () => inputs.shared_desktop_prepared = false, () => inputs.shared_desktop_prepared = true],
-    ['CLI publication failed', () => needs.publish_cli_binaries.result = 'failure', () => needs.publish_cli_binaries.result = 'success'],
-    ['source admission failed', () => needs.plan.result = 'failure', () => needs.plan.result = 'success'],
-    ['dry run', () => inputs.dry_run = true, () => inputs.dry_run = false],
-    ['desktop already published on the resumed run', () => needs.plan.outputs.value = JSON.stringify({ ...JSON.parse(devPlan), resume_desktop_complete: 'true' }), () => needs.plan.outputs.value = devPlan],
-  ]) {
-    change(); assert.equal(evaluateCondition(finalize.if, inputs, needs), false, label); undo();
-  }
-  needs.finalize_ui.result = 'success';
-  needs.verify_candidates.outputs.cli_verified = 'true';
-  assert.equal(evaluateCondition(publish.if, inputs, needs), true, 'dev desktop survives unrelated artifact failures after its CLI verifies');
-  for (const job of Object.values(workflow.jobs).filter(job => job.uses === './.github/workflows/build-tauri.yml')) {
-    assert.ok(!(job.with.resume_run_id && job.with.resume_source_sha), 'build-tauri refuses a resume that names both a run and its forwarded evidence');
-  }
-  assert.equal(publish.with.publication_only, true, 'publication consumes the finalized bytes instead of signing them again');
-  assert.equal(publish.with.publish_release, true);
-  needs.verify_candidates.outputs.cli_verified = 'false';
-  assert.equal(evaluateCondition(publish.if, inputs, needs), false, 'CLI identity or signature failed');
-  needs.verify_candidates.outputs.cli_verified = 'true';
-  for (const result of ['failure', 'skipped', 'cancelled']) {
-    needs.finalize_ui.result = result;
-    assert.equal(evaluateCondition(publish.if, inputs, needs), false, `finalization ${result}`);
-  }
-  inputs.environment = 'production';
-  inputs.shared_desktop_prepared = false;
-  needs.plan.outputs.value = JSON.stringify({ deploy_ui_desktop_mode: 'build_and_publish', publish_cli_binaries_needed: 'true' });
+  const inputs = { environment: 'production', dry_run: false, shared_desktop_prepared: false };
+  needs.plan = { result: 'success', outputs: { value: JSON.stringify({ deploy_ui_desktop_mode: 'build_and_publish', publish_cli_binaries_needed: 'true' }) } };
+  needs.publish_cli_binaries = { result: 'success', outputs: { version: '1.2.3' } };
   needs.prepare_ui.result = 'success';
-  needs.verify_candidates.outputs.cli_verified = 'false';
   const standardDesktop = workflow.jobs.finalize_ui;
-  assert.equal(evaluateCondition(standardDesktop.if, inputs, needs), true, 'standard signs before its existing later verification/publication barrier');
-  assert.equal(standardDesktop.with.publish_release, false, 'standard leaves publication at its existing owner');
-  assert.ok(!standardDesktop.needs.includes('verify_candidates'), 'standard finalization overlaps candidate verification');
+  assert.equal(evaluateCondition(standardDesktop.if, inputs, needs), true);
+  assert.equal(standardDesktop.with.publish_release, false);
+  assert.ok(!standardDesktop.needs.includes('verify_candidates'));
   needs.prepare_ui.result = 'failure';
-  assert.equal(evaluateCondition(standardDesktop.if, inputs, needs), false, 'standard preparation still required');
+  assert.equal(evaluateCondition(standardDesktop.if, inputs, needs), false);
 });

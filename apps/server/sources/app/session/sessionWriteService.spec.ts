@@ -200,7 +200,10 @@ describe("sessionWriteService", () => {
             currentTx.session.findUnique.mockResolvedValue({
                 active: true,
                 archivedAt: null,
+                accountId: "u1",
                 lastActiveAt: new Date(2_000),
+                publisherGeneration: 2n,
+                publisherGenerationLastActiveAt: new Date(2_000),
             });
 
             const res = await createSessionMessage({
@@ -212,7 +215,7 @@ describe("sessionWriteService", () => {
                     accountId: "u1",
                     machineId: "machine-1",
                     sessionId: "s1",
-                    committedFence: new Date(1_000),
+                    publisherGeneration: 1n,
                 },
                 trustedSourceTimestamps: { createdAt: 100, updatedAt: 200 },
                 trustedTranscriptObservationProvenance: {

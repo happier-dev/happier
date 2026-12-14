@@ -54,7 +54,7 @@ import {
     parseStoredSessionTurns,
     type SessionTurnStoredRow,
 } from "./turns/parseSessionTurnState";
-import { hasCurrentSessionScopedMachineAccessInTx } from "@/app/api/socket/sessionScopedBinding";
+import { readTrustedPublisherSession, type TrustedPublisherFence } from "@/app/presence/publisherWriteAuthority";
 import { loadSessionRollbackEligibleTurnStartsInTx } from "./turns/sessionRollbackEligibilityProjection";
 
 type ParticipantCursor = SessionParticipantCursor;
@@ -942,13 +942,8 @@ type CreateSessionMessageParamsBase = Readonly<{
     messageRole?: unknown;
     trustedSessionEventType?: "ready";
     trustedAttentionImpact?: SessionMessageAttentionImpact;
-    /** Exact publisher-presence fence, revalidated in the same transaction as the write. */
-    trustedPublisherFence?: Readonly<{
-        accountId: string;
-        machineId: string;
-        sessionId: string;
-        committedFence: Date;
-    }>;
+    /** Publisher registration resolved from the socket and checked inside the transcript write. */
+    trustedPublisherFence?: TrustedPublisherFence;
     /** Source chronology accepted only from an authenticated, fenced transcript-observation producer. */
     trustedSourceTimestamps?: Readonly<{ createdAt: number; updatedAt: number }>;
     trustedTranscriptObservationProvenance?: SessionTranscriptObservationProvenanceV1;
@@ -1138,32 +1133,9 @@ export async function createSessionMessage(
             if (!access.ok) return { ok: false, error: access.error };
         }
         return await inSessionWriteTx(sessionId, async (tx) => {
-            if (params.trustedPublisherFence) {
-                const fence = params.trustedPublisherFence;
-                if (
-                    fence.accountId !== actorUserId
-                    || fence.sessionId !== sessionId
-                    || !await hasCurrentSessionScopedMachineAccessInTx({
-                        tx,
-                        accountId: fence.accountId,
-                        machineId: fence.machineId,
-                        sessionId: fence.sessionId,
-                    })
-                ) {
-                    return { ok: false, error: "forbidden" };
-                }
-                const currentPublisherSession = await tx.session.findUnique({
-                    where: { id: sessionId },
-                    select: { active: true, archivedAt: true, lastActiveAt: true },
-                });
-                if (
-                    !currentPublisherSession
-                    || currentPublisherSession.archivedAt !== null
-                    || !currentPublisherSession.active
-                    || currentPublisherSession.lastActiveAt.getTime() !== fence.committedFence.getTime()
-                ) {
-                    return { ok: false, error: "forbidden" };
-                }
+            if (params.trustedPublisherFence
+                && !await readTrustedPublisherSession({ tx, actorUserId, sessionId, fence: params.trustedPublisherFence })) {
+                return { ok: false, error: "forbidden" };
             }
             const access = await ensureSessionEditAccess(tx, { actorUserId, sessionId });
             if (!access.ok) {
@@ -1334,32 +1306,9 @@ export async function createSessionMessage(
             }
             try {
                 return await inSessionWriteTx(sessionId, async (tx) => {
-                    if (params.trustedPublisherFence) {
-                        const fence = params.trustedPublisherFence;
-                        if (
-                            fence.accountId !== actorUserId
-                            || fence.sessionId !== sessionId
-                            || !await hasCurrentSessionScopedMachineAccessInTx({
-                                tx,
-                                accountId: fence.accountId,
-                                machineId: fence.machineId,
-                                sessionId: fence.sessionId,
-                            })
-                        ) {
-                            return { ok: false, error: "forbidden" } as const;
-                        }
-                        const currentPublisherSession = await tx.session.findUnique({
-                            where: { id: sessionId },
-                            select: { active: true, archivedAt: true, lastActiveAt: true },
-                        });
-                        if (
-                            !currentPublisherSession
-                            || currentPublisherSession.archivedAt !== null
-                            || !currentPublisherSession.active
-                            || currentPublisherSession.lastActiveAt.getTime() !== fence.committedFence.getTime()
-                        ) {
-                            return { ok: false, error: "forbidden" } as const;
-                        }
+                    if (params.trustedPublisherFence
+                        && !await readTrustedPublisherSession({ tx, actorUserId, sessionId, fence: params.trustedPublisherFence })) {
+                        return { ok: false, error: "forbidden" } as const;
                     }
                     const access = await ensureSessionEditAccess(tx, { actorUserId, sessionId });
                     if (!access.ok) return { ok: false, error: access.error };

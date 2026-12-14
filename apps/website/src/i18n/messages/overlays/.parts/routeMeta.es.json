@@ -162,9 +162,9 @@
   },
   "/plans": {
     "title": "Planes y colaboración",
-    "description": "Compara el alojamiento propio gratuito, los límites de historial de Happier Cloud, los planes mensuales Lite y Plus y el Pack de Colaborador.",
+    "description": "Compara el alojamiento propio gratuito, los límites de historial de Happier Cloud, el plan mensual Plus y el Pack de Colaborador.",
     "ogTitle": "Planes de Happier Cloud y Pack de Colaborador",
-    "ogDescription": "Aloja Happier gratis o compara cuánto historial guarda Happier Cloud. Descubre los planes mensuales Lite y Plus y el Pack de Colaborador.",
+    "ogDescription": "Aloja Happier gratis o compara cuánto historial guarda Happier Cloud. Descubre el plan mensual Plus y el Pack de Colaborador.",
     "ogImageAlt": "Comparativa de los planes de Happier y el Pack de Colaborador"
   }
 }

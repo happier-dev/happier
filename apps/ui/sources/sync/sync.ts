@@ -384,7 +384,7 @@ import {
     createSessionRequestWithServerScope,
     resolveSessionRequestForServerAccountScope,
 } from '@/sync/runtime/orchestration/serverScopedRpc/createSessionRequestWithServerScope';
-import { resolveServerScopedSessionContext } from '@/sync/runtime/orchestration/serverScopedRpc/resolveServerScopedSessionContext';
+import { resolveServerScopedSessionContext, type ResolvedServerSessionRpcContext } from '@/sync/runtime/orchestration/serverScopedRpc/resolveServerScopedSessionContext';
 import { prepareScopedPendingSessionEncryption } from '@/sync/runtime/orchestration/serverScopedRpc/resolveScopedPendingSessionEncryption';
 import { getServerFeaturesSnapshot } from '@/sync/api/capabilities/serverFeaturesClient';
 import { sessionRpcWithPreferredSessionScope } from '@/sync/runtime/orchestration/serverScopedRpc/sessionRpcWithPreferredSessionScope';
@@ -448,7 +448,7 @@ import {
     materializeExactSessionDraft,
 } from '@/sync/ops/sessionDrafts/sessionDraftRepository';
 import { migrateLegacySessionDrafts } from '@/sync/domains/input/drafts/sessionDraftLegacyMigration';
-import { abortServerFetches, serverFetch, type ServerReadRequestInit } from './http/client';
+import { abortServerFetches, serverFetch, StaleServerGenerationError, type ServerReadRequestInit } from './http/client';
 import { logNativeUpdateFetchFailure } from '@/sync/runtime/nativeUpdate/logNativeUpdateFetchFailure';
 import {
     buildUpdatedSessionFromSocketUpdate,
@@ -781,6 +781,8 @@ function createSessionRouteHydrationInFlightKey(sessionId: string, serverId?: st
     return `${serverId ?? ''}\n${sessionId}`;
 }
 
+type SessionRouteHydrationListener = (result: EnsureSessionVisibleForRouteResult) => void;
+
 function canUseSessionUserMessageRuntimeRpc(session: Readonly<{
     metadata?: { version?: unknown } | null;
 }> | null | undefined): boolean {
@@ -1041,6 +1043,7 @@ class Sync {
         context: Promise<ResolvedPendingQueueOwnerContext>;
     }>();
       private sessionByIdHydrationInFlight = new Map<string, Promise<EnsureSessionVisibleForRouteResult>>();
+      private sessionRouteHydrationListeners = new Map<string, Set<SessionRouteHydrationListener>>();
       private sessionReceivedMessages = new Map<string, Map<string, number>>();
       private sessionMessagesBeforeSeqByKey = new Map<string, number>();
       private sessionMessagesHasMoreOlderByKey = new Map<string, boolean>();
@@ -2438,6 +2441,21 @@ class Sync {
             }
         }
 
+        subscribeToSessionRouteHydration = (
+            sessionId: string,
+            serverId: string | null,
+            listener: SessionRouteHydrationListener,
+        ): (() => void) => {
+            const key = createSessionRouteHydrationInFlightKey(sessionId, resolveMessageRouteHydrationServerId(sessionId, serverId));
+            const listeners = this.sessionRouteHydrationListeners.get(key) ?? new Set<SessionRouteHydrationListener>();
+            listeners.add(listener);
+            this.sessionRouteHydrationListeners.set(key, listeners);
+            return () => {
+                listeners.delete(listener);
+                if (listeners.size === 0) this.sessionRouteHydrationListeners.delete(key);
+            };
+        };
+
         /**
          * Hydrate a visible session by id for deep links / hard refreshes.
          *
@@ -2631,8 +2649,11 @@ class Sync {
             });
 
             const result = await inFlight;
-            if (result.kind !== 'available' && hadDeferredSessionState && isRouteHydrationScopeCurrent()) {
-                this.markSessionStateHydrationDeferred(normalized);
+            if (isRouteHydrationScopeCurrent()) {
+                if (result.kind !== 'available' && hadDeferredSessionState) this.markSessionStateHydrationDeferred(normalized);
+                for (const listener of this.sessionRouteHydrationListeners.get(inFlightKey) ?? []) {
+                    listener(result);
+                }
             }
             if (result.kind === 'available') {
                 // A message invalidation may have observed the session before this route
@@ -3452,42 +3473,59 @@ class Sync {
     private async updateSessionMetadataWithRetry(
         sessionId: string,
         updater: (metadata: Metadata) => Metadata,
-        options?: Readonly<{ serverId?: string | null; shouldContinue?: () => boolean; skipUnchanged?: boolean }>,
+        options?: Readonly<{ serverId?: string | null; shouldContinue?: () => boolean; skipUnchanged?: boolean; context?: ResolvedServerSessionRpcContext }>,
     ): Promise<void> {
-        const resolvedServerIdOverride =
-            typeof options?.serverId === 'string' && options.serverId.trim().length > 0
-                ? options.serverId.trim()
-                : null;
-
+        const preferredServerId = options?.serverId?.trim() || resolvePreferredServerIdForSessionId(sessionId);
+        let context = options?.context ?? await resolveServerScopedSessionContext({ serverId: preferredServerId });
+        const serverId = context.scope === 'scoped' ? context.targetServerId : getActiveServerSnapshot().serverId;
+        const getActiveSession = (id: string) => {
+            const session = storage.getState().sessions[id];
+            if (session?.serverId && !areServerProfileIdentifiersEquivalent(session.serverId, serverId)) return null;
+            return session ?? null;
+        };
+        let scopedSession: Pick<Session, 'metadata' | 'metadataVersion' | 'encryptionMode'> | null = null;
         const fetchLatestSession = async () => {
+            const currentContext = context;
+            const scoped = currentContext.scope === 'scoped' ? currentContext : null;
             const credentials = this.credentials;
-            if (!credentials) {
-                throw new Error('Sync credentials not available');
-            }
-            const serverId = resolvedServerIdOverride ?? resolvePreferredServerIdForSessionId(sessionId);
+            const fetchCredentials = scoped ? { token: scoped.token, secret: '' } : credentials;
+            if (!fetchCredentials) throw new Error('Sync credentials not available');
+            if (currentContext.scope === 'active' && !currentContext.isCurrent()) throw new StaleServerGenerationError();
             const hydrationResult = await fetchSessionByIdWithServerScope({
                 sessionId,
                 serverId,
-                activeCredentials: credentials,
+                context: currentContext,
+                includeTurnsProjection: false,
+                activeCredentials: fetchCredentials,
                 activeEncryption: this.encryption,
-                sessionDataKeys: this.sessionDataKeys,
-                sessionDataKeyEnvelopes: this.sessionDataKeyEnvelopes,
+                sessionDataKeys: scoped ? new Map() : this.sessionDataKeys,
+                sessionDataKeyEnvelopes: scoped ? undefined : this.sessionDataKeyEnvelopes,
                 activeRequest: (path, init) => apiSocket.request(path, init),
-                applySessions: (sessions) => this.applySessions(sessions),
-                getExistingSession: (targetSessionId) => storage.getState().sessions[targetSessionId] ?? null,
+                applySessions: currentContext.scope === 'active' ? (sessions) => {
+                    if (!currentContext.isCurrent()) throw new StaleServerGenerationError();
+                    this.applySessions(sessions);
+                } : undefined,
+                getExistingSession: scoped ? undefined : getActiveSession,
                 log,
             });
-            if (!hydrationResult.ok && hydrationResult.errorCode === 'not_found'
+            if (!scoped && !hydrationResult.ok && hydrationResult.errorCode === 'not_found'
                 && this.credentials === credentials && options?.shouldContinue?.() !== false) {
                 this.retireLocalSession(sessionId, serverId);
             }
             throwForFailedSessionHydration(hydrationResult);
+            if (scoped) scopedSession = hydrationResult.session;
         };
 
+        const getSession = () => {
+            if (context.scope === 'scoped') return scopedSession;
+            if (!context.isCurrent()) throw new StaleServerGenerationError();
+            return getActiveSession(sessionId);
+        };
         const resolvePatchContext = () => {
-            const session = storage.getState().sessions[sessionId] ?? null;
-            const sessionEncryptionMode: 'e2ee' | 'plain' = session?.encryptionMode === 'plain' ? 'plain' : 'e2ee';
-            const encryption = sessionEncryptionMode === 'plain' ? null : this.encryption.getSessionEncryption(sessionId);
+            const session = getSession();
+            const sessionEncryptionMode = session?.encryptionMode === 'plain' ? 'plain' : 'e2ee';
+            const encryption = sessionEncryptionMode === 'plain' ? null
+                : context.scope === 'scoped' ? context.encryption.getSessionEncryption(sessionId) : this.encryption.getSessionEncryption(sessionId);
             return { session, sessionEncryptionMode, encryption };
         };
 
@@ -3504,7 +3542,7 @@ class Sync {
         await updateSessionMetadataWithRetryRpc<Metadata>({
             sessionId,
             getSession: () => {
-                const s = storage.getState().sessions[sessionId];
+                const s = getSession();
                 if (!s?.metadata) return null;
                 return { metadataVersion: s.metadataVersion, metadata: s.metadata };
             },
@@ -3538,18 +3576,29 @@ class Sync {
             },
             emitUpdateMetadata: async (payload) => await emitSessionMetadataUpdateWithServerScope({
                 sessionId,
+                context,
+                serverId: options?.serverId,
+                ...(context.scope === 'active' && options?.serverId?.trim() ? {
+                    onScopedFallback: (scopedContext) => {
+                        scopedSession = patchContext.session;
+                        context = scopedContext;
+                    },
+                } : {}),
                 expectedVersion: payload.expectedVersion,
                 metadata: payload.metadata,
-                ...(resolvedServerIdOverride ? { serverId: resolvedServerIdOverride } : {}),
             }),
             applySessionMetadata: ({ metadataVersion, metadata }) => {
-                const currentSession = storage.getState().sessions[sessionId];
-                if (!currentSession) return;
-                this.applySessions([{
-                    ...currentSession,
-                    metadata,
-                    metadataVersion,
-                }]);
+                const state = storage.getState();
+                const currentSession = state.sessions[sessionId];
+                if (context.scope === 'scoped') {
+                    if (scopedSession) scopedSession = { ...scopedSession, metadataVersion, metadata };
+                    if (!currentSession?.serverId
+                        || !areServerProfileIdentifiersEquivalent(currentSession.serverId, context.targetServerId)) return;
+                    state.applySessions([{ ...currentSession, metadataVersion, metadata }]);
+                } else if (context.scope === 'active' && context.isCurrent()) {
+                    const activeSession = getActiveSession(sessionId);
+                    if (activeSession) this.applySessions([{ ...activeSession, metadataVersion, metadata }]);
+                }
             },
             updater,
             maxAttempts: 8,
@@ -5289,7 +5338,7 @@ class Sync {
     public patchSessionMetadataWithRetry = async (
         sessionId: string,
         updater: (metadata: Metadata) => Metadata,
-        options?: Readonly<{ serverId?: string | null; skipUnchanged?: boolean }>,
+        options?: Readonly<{ serverId?: string | null; skipUnchanged?: boolean; context?: ResolvedServerSessionRpcContext }>,
     ): Promise<void> => {
         await this.updateSessionMetadataWithRetry(sessionId, updater, options);
     }

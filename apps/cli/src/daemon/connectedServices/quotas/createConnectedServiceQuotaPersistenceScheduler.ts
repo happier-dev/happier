@@ -18,6 +18,7 @@ export type ConnectedServiceQuotaPersistenceFlushResult = Readonly<{
 
 export type ConnectedServiceQuotaPersistenceScheduler<TKey extends string, TPayload extends ConnectedServiceQuotaPersistencePayload> =
   Omit<KeyedLatestWorkScheduler<TKey, TPayload>, 'flushAll'> & Readonly<{
+    resumePendingKey: (key: TKey) => boolean;
     flushAll: (timeoutMs: number) => Promise<ConnectedServiceQuotaPersistenceFlushResult>;
   }>;
 
@@ -93,6 +94,7 @@ export function createConnectedServiceQuotaPersistenceScheduler<
       if (!oldestKey) return;
       pausedByKey.delete(oldestKey);
       forceFlushKeys.delete(oldestKey);
+      emitSuppressed(oldestKey, 'max_keys');
     }
   }
 
@@ -114,6 +116,10 @@ export function createConnectedServiceQuotaPersistenceScheduler<
 
   const scheduler = createKeyedLatestWorkScheduler<TKey, TPayload>({
     ...options,
+    onEvent: (event) => {
+      if (event.type === 'suppressed' && event.reason === 'max_keys' && forceFlushKeys.has(event.key)) return;
+      options.onEvent?.(event);
+    },
     run: async (key, payload) => {
       const forced = forceFlushKeys.delete(key);
       try {
@@ -150,12 +156,24 @@ export function createConnectedServiceQuotaPersistenceScheduler<
   });
 
   function enqueuePausedPayloadForFlush(key: TKey, paused: PausedQuotaPersistencePayload<TPayload>): void {
-    if (paused.reason === 'nonretryable_failure') return;
+    if (paused.reason === 'nonretryable_failure' || scheduler.hasPendingWork(key)) return;
     forceFlushKeys.add(key);
-    scheduler.enqueue(key, paused.payload);
+    if (scheduler.enqueue(key, paused.payload).type === 'suppressed') {
+      forceFlushKeys.delete(key);
+    } else {
+      pausedByKey.delete(key);
+    }
   }
 
   return {
+    hasPendingWork: scheduler.hasPendingWork,
+    resumePendingKey: (key) => {
+      if (scheduler.hasPendingWork(key)) return true;
+      const paused = pausedByKey.get(key);
+      if (paused?.reason !== 'retryable_failures') return false;
+      enqueuePausedPayloadForFlush(key, paused);
+      return true;
+    },
     enqueue: (key, payload, opts): KeyedLatestWorkEnqueueResult => {
       const paused = pausedByKey.get(key);
       if (paused && paused.materialFingerprint === payload.materialFingerprint) {

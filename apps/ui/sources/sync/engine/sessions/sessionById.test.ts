@@ -335,7 +335,7 @@ describe('fetchAndApplySessionById', () => {
     expect(applySessions).not.toHaveBeenCalled();
   });
 
-  it('announces new fetched agent requests relative to existing session state', async () => {
+  it.each([true, false])('announces new agent requests only when publishing the hydrated row (%s)', async (publish) => {
     onAgentRequest.mockReset();
     const applySessions = vi.fn();
     const request = vi.fn(async () => new Response(JSON.stringify({
@@ -378,7 +378,7 @@ describe('fetchAndApplySessionById', () => {
       },
       sessionDataKeys: new Map<string, Uint8Array>(),
       request,
-      applySessions,
+      applySessions: publish ? applySessions : undefined,
       getExistingSession: () => ({
         id: 's1',
         agentState: {
@@ -390,6 +390,10 @@ describe('fetchAndApplySessionById', () => {
       log: { log: () => {} },
     });
 
+    if (!publish) {
+      expect(onAgentRequest).not.toHaveBeenCalled();
+      return;
+    }
     expect(onAgentRequest).toHaveBeenCalledWith(
       's1',
       'req_1',

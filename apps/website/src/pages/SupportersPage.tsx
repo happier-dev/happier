@@ -30,7 +30,7 @@ export function SupportersPage() {
                     .
                 </p>
                 <div className="mt-[26px]">
-                    <a href="/plans#any-server" className="plan-pill plan-pill--pri">
+                    <a href="/plans#plan-supporter" className="plan-pill plan-pill--pri">
                         {SUPPORTERS_PAGE.cta}
                     </a>
                 </div>

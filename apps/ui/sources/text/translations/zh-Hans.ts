@@ -1513,6 +1513,11 @@ export const zhHans: TranslationStructure = {
     moreActions: "更多操作",
     moreActionsHint: "打开包含更多操作的菜单",
     cancel: "取消",
+    primaryModifierBypassWarning: {
+        title: '警告',
+        body: ({ modifier }: { modifier: string }) => `按住 ${modifier} 并点击此控件将绕过确认。你只需在此设备上确认一次。它适用于停止会话、移除消息和立即发送消息。`,
+        acknowledge: '知道了',
+    },
     close: "关闭",
     minimizeWindow: "最小化窗口",
     maximizeWindow: "最大化窗口",
@@ -7200,6 +7205,7 @@ export const zhHans: TranslationStructure = {
       title: "权限模式",
       effectiveLabel: ({ label }: { label: string }) => `生效：${label}`,
       nativeModeOverrides: ({ mode }: { mode: string }) => `智能体模式 ${mode} 优先于此权限设置。清除模式覆盖后即可使用权限设置。`,
+      agentDefaultPermissions: ({ agent }: { agent: string }) => `默认模式使用 ${agent} 的审批设置。`,
       default: "默认",
       readOnly: "只读",
       acceptEdits: "接受编辑",
@@ -10424,6 +10430,7 @@ settingsSession: {
   },
 
   navigation: {
+      sessionDocumentTitle: ({ name }: { name: string }) => `Happier - ${name}`,
     // Navigation titles and screen headers
     connectTerminal: "连接终端",
     linkNewDevice: "链接新设备",

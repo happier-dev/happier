@@ -227,6 +227,7 @@ describe('collectBugReportDiagnosticsArtifacts', () => {
     const result = await collectBugReportDiagnosticsArtifacts({
       machines: [createMachineFixture({ id: 'unrelated' }), createMachineFixture({ id: 'selected-machine' })],
       includeDiagnostics: true,
+      logSelection: { daemon: true, session: true, provider: false },
       acceptedKinds: ['daemon', 'session-log', 'ui-mobile'],
       maxArtifactBytes: 128_000,
       sessionTarget: { sessionId: 'chosen-session', serverId: 'cloud', machineId: 'selected-machine' },
@@ -242,7 +243,7 @@ describe('collectBugReportDiagnosticsArtifacts', () => {
   it('does not fall back to another machine when the selected machine is missing', async () => {
     const result = await collectBugReportDiagnosticsArtifacts({
       machines: [createMachineFixture({ id: 'unrelated' })],
-      includeDiagnostics: true, acceptedKinds: ['daemon', 'session-log', 'ui-mobile'], maxArtifactBytes: 128_000,
+      includeDiagnostics: true, logSelection: { daemon: false, session: true, provider: false }, acceptedKinds: ['daemon', 'session-log', 'ui-mobile'], maxArtifactBytes: 128_000,
       sessionTarget: { sessionId: 'chosen-session', serverId: 'other-server' },
     });
     expect(machineCollectBugReportDiagnosticsMock).not.toHaveBeenCalled();
@@ -252,7 +253,7 @@ describe('collectBugReportDiagnosticsArtifacts', () => {
   it('does not guess a machine or a recent session for an app-only report', async () => {
     const result = await collectBugReportDiagnosticsArtifacts({
       machines: [createMachineFixture({ id: 'unrelated-online-machine' })],
-      includeDiagnostics: true, acceptedKinds: ['daemon', 'server', 'ui-mobile'], maxArtifactBytes: 128_000,
+      includeDiagnostics: true, logSelection: { daemon: true, session: false, provider: false }, acceptedKinds: ['daemon', 'server', 'ui-mobile'], maxArtifactBytes: 128_000,
     });
     expect(machineCollectBugReportDiagnosticsMock).not.toHaveBeenCalled();
     expect(result.artifacts.map((artifact) => artifact.filename)).toEqual(['app-context.json']);
@@ -311,12 +312,11 @@ describe('collectBugReportDiagnosticsArtifacts', () => {
     });
   });
 
-  it('keeps technical-only diagnostics to structured facts even with an older daemon', async () => {
+  it('defaults diagnostics to structured facts even with an older daemon', async () => {
     const result = await collectBugReportDiagnosticsArtifacts({
       sessionTarget: { sessionId: 'selected', serverId: 'cloud', machineId: 'machine-1' },
       machines: [createMachineFixture({ id: 'machine-1' })],
       includeDiagnostics: true, acceptedKinds: ['daemon', 'stack-service', 'ui-mobile', 'server'], maxArtifactBytes: 128_000,
-      logSelection: { daemon: false, session: false, provider: false },
     });
     expect(result.artifacts.map((artifact) => artifact.filename)).toEqual(['selected-session-summary.json', 'machine-1-daemon-summary.json', 'app-context.json']);
     expect(machineGetBugReportLogTailMock).not.toHaveBeenCalled();
@@ -344,6 +344,7 @@ describe('collectBugReportDiagnosticsArtifacts', () => {
     const result = await collectBugReportDiagnosticsArtifacts({
       machines: [],
       includeDiagnostics: true,
+      logSelection: { daemon: true, session: false, provider: false },
       acceptedKinds: ['ui-mobile'],
       maxArtifactBytes: 128_000,
       nowMs,
@@ -401,6 +402,7 @@ describe('collectBugReportDiagnosticsArtifacts', () => {
     const result = await collectBugReportDiagnosticsArtifacts({
       machines: [],
       includeDiagnostics: true,
+      logSelection: { daemon: true, session: false, provider: false },
       acceptedKinds: ['ui-mobile'],
       maxArtifactBytes: 128_000,
       nowMs,
@@ -437,7 +439,7 @@ describe('collectBugReportDiagnosticsArtifacts', () => {
     const result = await collectBugReportDiagnosticsArtifacts({
       sessionTarget: { sessionId: 'selected', serverId: 'cloud', machineId: 'machine-1' },
       machines: [createMachineFixture({ id: 'machine-1' })],
-      includeDiagnostics: true, acceptedKinds: ['stack-service', 'daemon', 'ui-mobile', 'server'], maxArtifactBytes: 128_000,
+      includeDiagnostics: true, logSelection: { daemon: true, session: false, provider: false }, acceptedKinds: ['stack-service', 'daemon', 'ui-mobile', 'server'], maxArtifactBytes: 128_000,
     });
     const daemonSummary = result.artifacts.find((artifact) => artifact.filename.includes('daemon-summary'));
     expect(daemonSummary?.content).toContain('"platform": "darwin"');
@@ -461,7 +463,7 @@ describe('collectBugReportDiagnosticsArtifacts', () => {
       },
     });
     const result = await collectBugReportDiagnosticsArtifacts({
-      machines: [], includeDiagnostics: true, acceptedKinds: ['daemon', 'session-log', 'ui-mobile'], maxArtifactBytes: 128_000,
+      machines: [], includeDiagnostics: true, logSelection: { daemon: false, session: true, provider: false }, acceptedKinds: ['daemon', 'session-log', 'ui-mobile'], maxArtifactBytes: 128_000,
       sessionTarget: { sessionId: 'chosen-session', serverId: 'cloud', machineId: 'selected-machine' },
     });
     expect(result.artifacts.find((artifact) => artifact.filename === 'session.log')?.content).toBe('session details');
@@ -494,6 +496,7 @@ describe('collectBugReportDiagnosticsArtifacts', () => {
     const result = await collectBugReportDiagnosticsArtifacts({
       machines: [createMachineFixture({ id: 'machine-1' })],
       includeDiagnostics: true,
+      logSelection: { daemon: true, session: false, provider: false },
       acceptedKinds: ['daemon', 'ui-mobile'],
       maxArtifactBytes: 128_000,
       pastedCliDoctorSnapshotJson: JSON.stringify({
@@ -537,6 +540,7 @@ describe('collectBugReportDiagnosticsArtifacts', () => {
     const result = await collectBugReportDiagnosticsArtifacts({
       machines: [createMachineFixture({ id: 'machine-1' })],
       includeDiagnostics: true,
+      logSelection: { daemon: true, session: false, provider: false },
       acceptedKinds: ['ui-mobile', 'daemon'],
       maxArtifactBytes: 128_000,
     });
@@ -567,6 +571,7 @@ describe('collectBugReportDiagnosticsArtifacts', () => {
     const result = await collectBugReportDiagnosticsArtifacts({
       machines: [],
       includeDiagnostics: true,
+      logSelection: { daemon: true, session: false, provider: false },
       acceptedKinds: ['ui-mobile'],
       maxArtifactBytes: 128_000,
     });
@@ -587,6 +592,7 @@ describe('collectBugReportDiagnosticsArtifacts', () => {
         sessionTarget: { sessionId: 'selected', serverId: 'cloud', machineId: 'machine-1' },
       machines: [createMachineFixture({ id: 'machine-1' })],
         includeDiagnostics: true,
+        logSelection: { daemon: true, session: false, provider: false },
         acceptedKinds: ['daemon'],
         maxArtifactBytes: 128_000,
         machineDiagnosticsTimeoutMs: 20,
@@ -610,6 +616,7 @@ describe('collectBugReportDiagnosticsArtifacts', () => {
         sessionTarget: { sessionId: 'selected', serverId: 'cloud' },
       machines: [],
         includeDiagnostics: true,
+        logSelection: { daemon: true, session: false, provider: false },
         acceptedKinds: ['server'],
         maxArtifactBytes: 128_000,
         serverDiagnosticsTimeoutMs: 20,
@@ -636,6 +643,7 @@ describe('collectBugReportDiagnosticsArtifacts', () => {
       sessionTarget: { sessionId: 'selected', serverId: 'cloud' },
       machines: [],
       includeDiagnostics: true,
+      logSelection: { daemon: true, session: false, provider: false },
       acceptedKinds: ['server'],
       maxArtifactBytes: 128_000,
       contextWindowMs: 45_000,
@@ -656,6 +664,7 @@ describe('collectBugReportDiagnosticsArtifacts', () => {
       sessionTarget: { sessionId: 'selected', serverId: 'cloud' },
       machines: [],
       includeDiagnostics: true,
+      logSelection: { daemon: true, session: false, provider: false },
       acceptedKinds: ['server', 'ui-mobile'],
       maxArtifactBytes: 128_000,
     });

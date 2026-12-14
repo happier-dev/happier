@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import * as directSessionsRpc from './daemonRpcV1';
 import {
   DirectSessionsSourceSchema,
+  DirectSessionTakeoverRequestSchema,
   DirectTranscriptRawMessageV1Schema,
   DirectTranscriptPageResponseSchema,
   DirectTranscriptReadAfterResponseSchema,
@@ -36,6 +37,14 @@ describe('DirectSessionsSourceSchema', () => {
       connectedServiceProfileId: 'work',
       homePath: '/tmp/connected/work/codex-home',
     });
+  });
+});
+
+describe('DirectSessionTakeoverRequestSchema', () => {
+  it('preserves the literal workspace selected by the user', () => {
+    const request = { machineId: 'm1', sessionId: 's1', workspaceDirectory: '/tmp/worktree ' };
+    expect(DirectSessionTakeoverRequestSchema.parse(request)).toEqual(request);
+    expect(DirectSessionTakeoverRequestSchema.safeParse({ ...request, workspaceDirectory: ' ' }).success).toBe(false);
   });
 });
 

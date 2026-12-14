@@ -263,7 +263,7 @@ describe('ApiClient connected services v2', () => {
 
     const api = await ApiClient.create(createTestCredentials());
 
-    await api.registerProviderAccountUsageSnapshotSealed({
+    const outcome = await api.registerProviderAccountUsageSnapshotSealed({
       recordId,
       recordKey,
       source: {
@@ -277,6 +277,7 @@ describe('ApiClient connected services v2', () => {
 
     expect(logger.debug).toHaveBeenCalledWith(expect.stringContaining('Provider account usage source link skipped'));
     expect(logger.debug).toHaveBeenCalledWith(expect.stringContaining('binding_unavailable'));
+    expect(outcome).toEqual({ status: 'skipped', reason: 'binding_unavailable' });
   });
 
   it('gets sealed provider account usage snapshots from the v2 canonical endpoint by record id', async () => {

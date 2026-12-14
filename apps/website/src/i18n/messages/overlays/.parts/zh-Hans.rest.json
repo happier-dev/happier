@@ -158,7 +158,7 @@
   "enterprise.ENTERPRISE_ZDR.0": "如果你在读这一页，你可能已经从另一个方向撞上过这堵墙。Anthropic 自己的 Remote Control 文档说得很明确：有 Zero Data Retention 这类合规要求的组织无法启用它。在那种状态下，Claude Code 管理控制台里的开关是灰的，所以这不是 Owner 能另作决定的事。它在 Amazon Bedrock、Google Cloud 的 Agent Platform 和 Microsoft Foundry 上同样不可用，并且当流量被指向某个 LLM 网关而不是 api.anthropic.com 时会被禁用。",
   "enterprise.ENTERPRISE_ZDR.1": "这些都不是批评。Remote Control 把会话记录留在 Anthropic 服务器上，好让它能在你的各台设备之间同步，而一个签了零留存合同的组织理所当然地排除了这一点。这只是对另一个问题的另一个答案；如果你的组织正处在那个位置，那么剩下的那种形态的答案，就是一个由你自己运行的 relay。",
   "faq.FAQ_ITEMS.free.q": "Happier 免费吗？",
-  "faq.FAQ_ITEMS.free.a.0": "是的。所有功能均免费。CLI、应用和中继服务均采用 MIT 许可证。你可以自托管，也可以免费使用 Happier Cloud。可选的 Lite 和 Plus 方案会在云端保留更多历史记录。",
+  "faq.FAQ_ITEMS.free.a.0": "是的。所有功能均免费。CLI、应用和中继服务均采用 MIT 许可证。你可以自托管，也可以免费使用 Happier Cloud。可选的 Plus 方案会在云端保留更多历史记录。",
   "faq.FAQ_ITEMS.free.a.1": "它在你自己的电脑上运行你已经有的那个 CLI —— Claude Code、Codex、OpenCode —— 用的是你本来就在付费的 Claude 或 ChatGPT 订阅，或者 API 密钥。AI 服务商仍直接向你收费。",
   "faq.FAQ_ITEMS.openSource.q": "它开源吗？",
   "faq.FAQ_ITEMS.openSource.a.0": "开源 —— 全部采用 MIT 许可：CLI、各个应用和 relay 服务器。github.com/happier-dev/happier。",

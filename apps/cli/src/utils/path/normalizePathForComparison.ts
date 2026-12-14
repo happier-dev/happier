@@ -52,3 +52,14 @@ export async function resolvePathForComparison(
     return lexical;
   }
 }
+
+// Workspace admission needs native filesystem identity, including literal path spelling.
+export async function isSameExistingDirectory(first: string, second: string): Promise<boolean> {
+  if (first === second) return true;
+  try {
+    const [firstPath, secondPath] = await Promise.all([realpath(first), realpath(second)]);
+    return firstPath === secondPath;
+  } catch {
+    return false;
+  }
+}

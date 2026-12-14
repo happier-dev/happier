@@ -79,8 +79,19 @@ case "${asset}" in
     tar -xzf "${archive_path}" -C "${extract_dir}"
     ;;
   *.zip)
+    # Windows runner images ship Git Bash without unzip; Windows' own bsdtar
+    # (System32\tar.exe) reads zip archives.
+    windows_tar=""
+    if [[ -n "${SYSTEMROOT:-}" ]]; then
+      windows_tar="${SYSTEMROOT}/System32/tar.exe"
+      if command -v cygpath >/dev/null 2>&1; then
+        windows_tar="$(cygpath -u "${windows_tar}")"
+      fi
+    fi
     if command -v unzip >/dev/null 2>&1; then
       unzip -q "${archive_path}" -d "${extract_dir}"
+    elif [[ "${os}" == msys* || "${os}" == mingw* || "${os}" == cygwin* ]] && [[ -n "${windows_tar}" && -x "${windows_tar}" ]]; then
+      "${windows_tar}" -xf "${archive_path}" -C "${extract_dir}"
     else
       echo "unzip is required to extract ${asset} but was not found." >&2
       exit 1

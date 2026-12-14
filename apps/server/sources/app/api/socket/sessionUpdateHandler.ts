@@ -215,7 +215,7 @@ export function sessionUpdateHandler(
                 messageRole: observation.messageRole,
                 trustedPublisherFence: {
                     ...trustedTranscriptObservationPublisher!.binding,
-                    committedFence: publisher.committedFence,
+                    publisherGeneration: publisher.publisherGeneration,
                 },
                 trustedSourceTimestamps: { createdAt: observation.createdAt, updatedAt: observation.updatedAt },
                 trustedTranscriptObservationProvenance: observation.provenance,
@@ -235,7 +235,7 @@ export function sessionUpdateHandler(
                 messageRole: observation.messageRole,
                 trustedPublisherFence: {
                     ...trustedTranscriptObservationPublisher!.binding,
-                    committedFence: publisher.committedFence,
+                    publisherGeneration: publisher.publisherGeneration,
                 },
                 trustedSourceTimestamps: { createdAt: observation.createdAt, updatedAt: observation.updatedAt },
                 trustedTranscriptObservationProvenance: observation.provenance,
@@ -824,7 +824,7 @@ export function sessionUpdateHandler(
                         ? {
                             trustedPublisherFence: {
                                 ...trustedTranscriptObservationPublisher!.binding,
-                                committedFence: currentTranscriptPublisher.committedFence,
+                                publisherGeneration: currentTranscriptPublisher.publisherGeneration,
                             },
                         }
                         : {}),
@@ -927,7 +927,7 @@ export function sessionUpdateHandler(
                         ...(request.v === 2 ? { outcome: request.outcome } : {}),
                         trustedPublisherFence: {
                             ...trusted.binding,
-                            committedFence: publisher.committedFence,
+                            publisherGeneration: publisher.publisherGeneration,
                         },
                     }),
                 });
@@ -1056,7 +1056,7 @@ export function sessionUpdateHandler(
                         tx,
                         trustedPublisherFence: {
                             ...trusted.binding,
-                            committedFence: publisher.committedFence,
+                            publisherGeneration: publisher.publisherGeneration,
                         },
                     }),
                 });

@@ -15,9 +15,9 @@ describe('plan cards', () => {
         // Paid plans are bought in the web app, where the account is.
         const plan = new URL('settings/plan', WEB_APP_URL).toString();
         expect(cards.find((card) => card.id === 'supporter')?.href).toBe(`${plan}?offer=supporter`);
-        // Lite and Plus: the paid Cloud plans, which carry the Supporter Pack.
+        // Plus includes the Supporter Pack.
         const paid = cards.filter((candidate) => candidate.includesPack);
-        expect(paid.length).toBeGreaterThan(0);
+        expect(paid.map((card) => card.id)).toEqual(['plus']);
         for (const card of paid) expect(card.href, card.id).toBe(plan);
     });
 
@@ -26,5 +26,6 @@ describe('plan cards', () => {
             <LocaleProvider locale="en" path="/plans"><PlansPage /></LocaleProvider>,
         );
         expect(html).not.toContain('plan-pill--pending');
+        expect(html).not.toMatch(/\bLite\b/i);
     });
 });

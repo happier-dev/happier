@@ -186,7 +186,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("P
                 publisherEntered.resolve();
                 await allowClaim.promise;
                 return await materializeNextPendingMessageForCurrentPublisherInTx({
-                    ...scope, tx, trustedPublisherFence: { ...binding, committedFence: current.committedFence },
+                    ...scope, tx, trustedPublisherFence: { ...binding, publisherGeneration: current.publisherGeneration },
                     deliveryTiming: "after_foreground_ready", foregroundState: "ready",
                 });
             },
@@ -502,7 +502,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("P
                 claim = publisher.runAsCurrentPublisherInTx({
                     socket, binding, deadlineAtMs: Date.now() + 5_000,
                     action: (current, tx) => materializeNextPendingMessageForCurrentPublisherInTx({
-                        ...scope, tx, trustedPublisherFence: { ...binding, committedFence: current.committedFence },
+                        ...scope, tx, trustedPublisherFence: { ...binding, publisherGeneration: current.publisherGeneration },
                         deliveryTiming: "after_foreground_ready", foregroundState: "ready",
                     }),
                 });
@@ -554,7 +554,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("P
                     return property === "sessionPendingMessage" ? pending : Reflect.get(client, property, receiver);
                 } });
                 return materializeNextPendingMessageForCurrentPublisherInTx({
-                    ...scope, tx: observed, trustedPublisherFence: { ...binding, committedFence: current.committedFence },
+                    ...scope, tx: observed, trustedPublisherFence: { ...binding, publisherGeneration: current.publisherGeneration },
                     deliveryTiming: "after_foreground_ready", foregroundState: "ready",
                 });
             },
@@ -580,7 +580,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("P
                     await tx.$executeRaw`SET LOCAL statement_timeout = 150`;
                 }
                 return await materializeNextPendingMessageForCurrentPublisherInTx({
-                    ...scope, tx, trustedPublisherFence: { ...binding, committedFence: current.committedFence },
+                    ...scope, tx, trustedPublisherFence: { ...binding, publisherGeneration: current.publisherGeneration },
                     deliveryTiming: "after_foreground_ready", foregroundState: "ready",
                 });
             },
