@@ -834,14 +834,15 @@ export function commitChangedPaths({ repo, base, tree, git = gitIn(repo) }) {
  * Walk the producer resolver's transitive imports from the packet. A newly
  * added file can shadow a resolved path or satisfy a previously missing edge.
  */
-function visitCommitImports(paths, view, affected = () => false, follow = () => true) {
+function visitCommitImports(paths, view, affected = () => false, follow = () => true, runtimeOnly = false) {
   let frontier = paths.filter(({ status, path }) => status !== 'D' && COMMIT_SOURCE_PATH.test(path)).map(({ path }) => path);
   const seen = new Set(frontier);
   while (frontier.length) {
     view.prefetch(frontier);
     const next = [];
     for (const file of frontier) {
-      for (const { specifier } of view.importsOf(file).imports) {
+      for (const { specifier, names, typeNames } of view.importsOf(file).imports) {
+        if (runtimeOnly && typeNames && typeNames.length === names.length) continue;
         const target = view.resolveImport(file, specifier);
         if (affected(file, specifier, target)) return true;
         if (target.kind !== 'file' || seen.has(target.path) || !COMMIT_SOURCE_PATH.test(target.path) || !follow(target.path)) continue;
@@ -854,7 +855,7 @@ function visitCommitImports(paths, view, affected = () => false, follow = () => 
   return false;
 }
 
-export function rootsDependingOnSources({ roots, changed, view, follow, matched }) {
+export function rootsDependingOnSources({ roots, changed, view, follow, matched, runtimeOnly }) {
   if (!roots.length || !changed.length) return [];
   const parents = new Map();
   visitCommitImports(roots.map(path => ({ path })), view, (file, _specifier, target) => {
@@ -863,7 +864,7 @@ export function rootsDependingOnSources({ roots, changed, view, follow, matched 
     if (readers) readers.add(file);
     else parents.set(target.path, new Set([file]));
     return false;
-  }, follow);
+  }, follow, runtimeOnly);
   const affected = new Set(changed);
   if (matched) for (const file of changed) {
     if (parents.has(file)) matched.add(file);

@@ -12,7 +12,7 @@ import { withJsonOwnerFileLock } from '../../apps/stack/scripts/utils/proc/jsonO
 import { ACTION_TYPE_MAP_ENTRY, ACTION_TYPE_MAP_REPAIR, actionDtoPathsTouched, isActionDtoOutput, readActionDtoOutputInventory, sdkApiPathsTouched, TEST_OR_DOC, SDK_API_CENSUS, SDK_ROOT, SDK_TOOLCHAIN_OUTPUT, PROTOCOL_POLICY_INPUTS } from './actionDtoCommitInputs.mjs';
 import { BUNDLED_MANIFEST_ASSET, selectBundledManifestChecks } from './commitPluginManifests.mjs';
 import { COMMIT_GATE_DISK_LOW } from './commitGateScratch.mjs';
-import { createRevisionViewReader, rootsDependingOnSources } from './commitProducerClosure.mjs';
+import { COMMIT_SOURCE_PATH, createRevisionViewReader, rootsDependingOnSources } from './commitProducerClosure.mjs';
 import { parsePnpmWorkspacePackages } from '../../apps/stack/scripts/utils/proc/workspace_package_manifests.mjs';
 import { BUNDLED_MANIFEST_GRAPH, ENTRY_GRAPHS } from '../../apps/stack/scripts/perf/entry-graphs.mjs';
 import { TEST_FILE_RE } from '../testing/lib/testFileNames.mjs';
@@ -572,7 +572,7 @@ export async function checkCommitBundledPluginManifestFreshness({ repo, base, tr
   reportParentCacheHit, reportCandidateInputs, measure = (_check, run) => run() }) {
   const git = gitAt(repo);
   const candidateDrift = await measure('bundled manifest candidate', () =>
-    readBundledManifestDrift({ repo, git, tree, paths, env, recordInputs, reportCandidateInputs }));
+    readBundledManifestDrift({ repo, git, base, tree, paths, env, recordInputs, reportCandidateInputs }));
   return await compareBundledManifestDrift(candidateDrift, { repo, git, base, paths, env, recordInputs,
     reportPreexisting, reportParentCacheHit, measure });
 }
@@ -618,7 +618,46 @@ export function sameBundledManifestDrift(left, right) {
     && (!left.digest || !right.digest || left.digest === right.digest);
 }
 
-export async function planBundledManifestCheck({ repo, git = gitAt(repo), tree, paths, includeOutputChanges }) {
+function bundledPluginsReadingSharedSource({ repo, git, base, tree, paths, bundled }) {
+  const readView = createRevisionViewReader(repo, { trackedOnly: true });
+  const result = new Set();
+  const entry = BUNDLED_MANIFEST_GRAPH.entry;
+  const pluginRoots = [...bundled.values()].map(({ root }) => root);
+  const candidate = readView(tree);
+  // A deleted target can only be resolved in the parent. For a live target,
+  // the candidate contains the changed import edges and all their inputs.
+  const views = base && base !== tree && paths.some(path => !candidate.blobs.has(path))
+    ? [candidate, readView(base)] : [candidate];
+  for (const view of views) {
+    const rev = view.tree;
+    const generator = view.read(entry) ?? '';
+    // These imports use the source runtime's canonical workspace loader, so
+    // they are roots alongside the static imports of the generator itself.
+    const generatorRoots = [entry, ...[...generator.matchAll(
+      /importCanonicalWorkspaceModule\(\s*['"]([^'"]+)['"]\s*,\s*['"]([^'"]+)['"]/gu,
+    )].flatMap(([, name, subpath]) => {
+      const resolved = view.resolveImport(entry, name + '/' + subpath);
+      return resolved.kind === 'file' ? [resolved.path] : [];
+    })];
+    const directInput = paths.some(path => generator.includes(JSON.stringify(path)) || generator.includes("'" + path + "'"));
+    if (directInput || rootsDependingOnSources({ roots: generatorRoots, changed: paths, view, runtimeOnly: true,
+      follow: path => !path.startsWith('packages/plugins/') && !isPluginProductOutput(path),
+    }).length) return new Set(bundled.keys());
+
+    // Include all plugin authoring sources. The generator chooses additional
+    // entrypoints using the evaluated declaration (Agent, UI, daemon, voice).
+    const candidates = git(['ls-tree', '-r', '--name-only', '-z', rev, '--', ...pluginRoots])
+      .toString().split('\0').filter(path => COMMIT_SOURCE_PATH.test(path) && !TEST_OR_DOC.test(path));
+    const affected = rootsDependingOnSources({ roots: candidates, changed: paths, view, runtimeOnly: true });
+    for (const file of affected) {
+      const root = /^packages\/plugins\/[^/]+/u.exec(file)?.[0];
+      if (root) result.add(root);
+    }
+  }
+  return new Set([...bundled].filter(([, { root }]) => result.has(root)).map(([name]) => name));
+}
+
+export async function planBundledManifestCheck({ repo, git = gitAt(repo), base, tree, paths, includeOutputChanges }) {
   const { selected, sharedRoots, generatorChanged } = selectBundledManifestChecks(paths, { includeOutputChanges });
   if (!selected.size && !sharedRoots.size && !generatorChanged) return;
   const graph = BUNDLED_MANIFEST_GRAPH;
@@ -626,16 +665,29 @@ export async function planBundledManifestCheck({ repo, git = gitAt(repo), tree, 
   const workspaces = treeWorkspacePackages(git, tree);
   if (generatorChanged || sharedRoots.size) {
     const { bundledPluginPackageName } = await import(new URL('apps/cli/scripts/build-owned/bundledPluginMembership.ts', tooling).href);
-    const generatorRoots = [...workspaces].filter(([, { root }]) =>
-      !root.startsWith('packages/plugins/') && graph.commitInputs.workspaceRoots.test(root)).map(([name]) => name);
-    const reachesChangedSource = roots => [...workspaceSourcePackageClosure(workspaces, roots)]
-      .some(name => sharedRoots.has(workspaces.get(name)?.root));
-    const regenerateAll = generatorChanged || reachesChangedSource(generatorRoots);
-    for (const [name, { root, manifest }] of workspaces) {
-      const id = /^packages\/plugins\/([^/]+)$/u.exec(root)?.[1];
-      if (id && bundledPluginPackageName(id, manifest)
-        && (regenerateAll || reachesChangedSource([name]))) {
-        selected.add(name.replace(/^@happier-dev\//u, ''));
+    const bundled = new Map([...workspaces].filter(([, { root, manifest }]) => {
+      const id = /^packages\/plugins\/([a-z0-9-]+)$/u.exec(root)?.[1];
+      return id && bundledPluginPackageName(id, manifest);
+    }));
+    if (bundled.size) {
+      // A package export map can redirect an import without touching either
+      // resolved source file, so keep the workspace dependency check for it.
+      const packageManifests = new Set(paths.filter(path => path.endsWith('/package.json')).map(posix.dirname));
+      const generatorPackages = [...workspaces].filter(([, { root }]) =>
+        !root.startsWith('packages/plugins/') && graph.commitInputs.workspaceRoots.test(root)).map(([name]) => name);
+      const manifestAffects = names => packageManifests.size && [...workspaceSourcePackageClosure(workspaces, names)]
+        .some(name => packageManifests.has(workspaces.get(name)?.root));
+      const sharedSources = paths.filter(path => !TEST_OR_DOC.test(path)
+        && sharedRoots.has(path.split('/').slice(0, 2).join('/')));
+      let affected = [];
+      if (generatorChanged || manifestAffects(generatorPackages)) {
+        affected = bundled.keys();
+      } else if (sharedSources.length) {
+        affected = bundledPluginsReadingSharedSource({ repo, git, base, tree, paths: sharedSources, bundled });
+      }
+      for (const name of affected) selected.add(name.replace(/^@happier-dev\//u, ''));
+      for (const name of bundled.keys()) {
+        if (manifestAffects([name])) selected.add(name.replace(/^@happier-dev\//u, ''));
       }
     }
   }
@@ -660,9 +712,9 @@ export async function planBundledManifestCheck({ repo, git = gitAt(repo), tree, 
     ...(generatorChanged || sharedRoots.size ? ['packages/plugins'] : [])] };
 }
 
-async function prepareBundledManifestCheck({ repo, git = gitAt(repo), tree, paths, env = process.env, recordInputs,
+async function prepareBundledManifestCheck({ repo, git = gitAt(repo), base, tree, paths, env = process.env, recordInputs,
   reportCandidateInputs, includeOutputChanges }) {
-  const candidate = await planBundledManifestCheck({ repo, git, tree, paths, includeOutputChanges });
+  const candidate = await planBundledManifestCheck({ repo, git, base, tree, paths, includeOutputChanges });
   recordInputs?.(candidate?.inputs ?? []);
   reportCandidateInputs?.();
   if (!candidate) return;
@@ -701,11 +753,11 @@ class BundledManifestPublicationValidationError extends Error {
   }
 }
 
-export async function planBundledManifestPublication({ repo, tree, paths, includeOutputChanges = false, selection }) {
+export async function planBundledManifestPublication({ repo, base, tree, paths, includeOutputChanges = false, selection }) {
   const git = gitAt(repo);
   const graph = BUNDLED_MANIFEST_GRAPH;
   if (!git(['ls-tree', '--name-only', tree, '--', graph.entry]).length) return;
-  const candidate = selection ?? await planBundledManifestCheck({ repo, git, tree, paths, includeOutputChanges });
+  const candidate = selection ?? await planBundledManifestCheck({ repo, git, base, tree, paths, includeOutputChanges });
   if (!candidate) return;
   const { bundledPluginPackageName } = await import(new URL('apps/cli/scripts/build-owned/bundledPluginMembership.ts', tooling).href);
   const manifestPath = id => `apps/cli/assets/bundled-plugin-manifests/${id}.json`;
@@ -724,8 +776,8 @@ export async function planBundledManifestPublication({ repo, tree, paths, includ
   return { ...candidate, outputs, retired };
 }
 
-export async function renderBundledManifestPublication({ repo, tree, paths, env, installDir = repo, includeOutputChanges, recordInputs }) {
-  const candidate = await planBundledManifestPublication({ repo, tree, paths, includeOutputChanges });
+export async function renderBundledManifestPublication({ repo, base, tree, paths, env, installDir = repo, includeOutputChanges, recordInputs, selection }) {
+  const candidate = await planBundledManifestPublication({ repo, base, tree, paths, includeOutputChanges, selection });
   if (!candidate) return;
   const git = gitAt(repo);
   const { outputs, retired, inputs, capturePaths } = candidate;
@@ -1348,24 +1400,29 @@ export function needsProductPublicationRender({ repo, base, tree, paths }) {
   return dto || protocolExports;
 }
 
-export async function renderBundledProductOutputs({ repo, tree, paths, env }) {
+export async function renderBundledProductOutputs({ repo, base, tree, paths, env }) {
   const git = gitAt(repo);
   const has = path => git(['ls-tree', '--name-only', tree, '--', path]).length > 0;
   if (!has(BUNDLED_MANIFEST_GRAPH.entry)) return;
   const entryPacket = paths.some(isBundledProductEntry);
-  const plan = await planBundledManifestCheck({ repo, tree, paths, includeOutputChanges: true });
-  if (!plan && !entryPacket) return;
+  const plan = await planBundledManifestCheck({ repo, base, tree, paths, includeOutputChanges: true });
+  if (!plan && !entryPacket) {
+    // Movement in an importer can change an initially empty selection.
+    const { sharedRoots } = selectBundledManifestChecks(paths);
+    if (sharedRoots.size) return { files: [], inputs: ['packages', 'apps/cli/scripts/build-owned'], verified: () => false };
+    return;
+  }
   const uiEntry = 'apps/ui/sources/agents/registry/generatedBundledPluginEntries.ts';
   if (!has(uiEntry) && !entryPacket) {
     if (!has('apps/cli/assets/bundled-plugin-manifests') && !paths.some(path => BUNDLED_MANIFEST_ASSET.test(path))) return;
-    const packet = await renderBundledManifestPublication({ repo, tree, paths, env, includeOutputChanges: true });
+    const packet = await renderBundledManifestPublication({ repo, base, tree, paths, env, includeOutputChanges: true, selection: plan });
     if (packet) return { ...packet, verified: path => packet.files?.some(([file]) => path === file) };
     return;
   }
 
   const membershipChanged = paths.some(path => path === 'apps/cli/package.json' || /^packages\/plugins\/[^/]+\/package\.json$/u.test(path));
   const publication = plan && !membershipChanged
-    ? await planBundledManifestPublication({ repo, tree, paths, includeOutputChanges: true, selection: plan }) : undefined;
+    ? await planBundledManifestPublication({ repo, base, tree, paths, includeOutputChanges: true, selection: plan }) : undefined;
   const scoped = publication && publication.outputs.length === plan.selected.size;
   const workspaceArgs = scoped
     ? [...publication.selected].sort().flatMap(name => ['--workspace', name]) : [];
@@ -1625,7 +1682,7 @@ export async function checkRollingGeneratedFreshness({ repo, base, tree, paths, 
   const git = gitAt(repo);
   const manifestCheck = 'bundled plugin manifest freshness';
   const generatedCheck = 'generated output freshness';
-  const manifest = await prepareBundledManifestCheck({ repo, git, tree, paths, env, includeOutputChanges: true });
+  const manifest = await prepareBundledManifestCheck({ repo, git, base, tree, paths, env, includeOutputChanges: true });
   const generated = await prepareGeneratedOutputCheck({ repo, tree, paths, env,
     rollingBroad: true, protocolOnly: rollingOwnsOutputs });
   async function check({ dir, readerEnv } = {}) {
