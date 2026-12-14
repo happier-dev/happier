@@ -485,7 +485,7 @@ function ArtifactsList({
         href:
           kind === 'workflows'
             ? createWorkflowDefinitionRoute(row.artifactId, serverId)
-            : artifactViewRoute(row.artifactId),
+            : artifactViewRoute(row.artifactId, { serverId }),
       };
     });
   }, [kind, list.rows, phone, serverId]);

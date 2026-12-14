@@ -17,6 +17,9 @@ import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { Text } from '@/components/ui/text/Text';
 import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
 import { t } from '@/text';
+import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import { artifactEditRoute } from './artifactViewRoute';
 import { ArtifactBodyReadFailure } from './ArtifactBodyReadFailure';
 
 import {
@@ -59,6 +62,7 @@ export function ArtifactView(props: Readonly<{
     artifact: DecryptedArtifact | null;
     presentation: 'pane' | 'page';
     onDeleted?: () => void;
+    lifetime?: ServerAccountScopeLifetime;
     /** Opened at this passage thread (`artifactViewRoute(…, { thread })`): its passage is marked and its card brought beside it. */
     focusThreadId?: string;
     pluginPageSelection?: PluginReviewPageSelection | null;
@@ -90,8 +94,13 @@ export function ArtifactView(props: Readonly<{
  * Every other kind reads as a Document.
  */
 function ArtifactKindView(props: React.ComponentProps<typeof ArtifactView>): React.ReactElement {
-    const body = useArtifactBody(props.artifactId, props.artifact, { readPolicy: 'addressed' });
+    const body = useArtifactBody(props.artifactId, props.artifact, { readPolicy: 'addressed', lifetime: props.lifetime });
     const artifact = body.result?.artifact ?? props.artifact;
+    if (props.lifetime && artifact?.isDecrypted) {
+        const serverId = props.lifetime.scope.serverId;
+        const href = resolveArtifactOpenRoute(artifact, serverId);
+        if (href !== artifactViewRoute(artifact.id, { serverId })) return <Redirect href={href as Href} />;
+    }
     if (artifact && artifact.isDecrypted !== false && isReviewArtifact(artifact)) {
         // The Artifact read owns opening failures; a kind reader starts only after that read settles.
         if (body.state !== 'ready') {
@@ -105,7 +114,7 @@ function ArtifactKindView(props: React.ComponentProps<typeof ArtifactView>): Rea
             </>;
         }
         return <ReviewDetailHost artifact={artifact} openedContent={body.result?.openedReviewContent} bodyState={body.state} onRetry={body.retry}
-            focusThreadId={props.focusThreadId} pluginPageSelection={props.pluginPageSelection} onDeleted={props.onDeleted} />;
+            addressedScope={props.lifetime?.scope} focusThreadId={props.focusThreadId} pluginPageSelection={props.pluginPageSelection} onDeleted={props.onDeleted} />;
     }
     return <ArtifactDocumentView {...props} body={body} />;
 }
@@ -120,11 +129,13 @@ function ArtifactDocumentView(props: React.ComponentProps<typeof ArtifactView> &
     const router = useRouter();
     const [bodyActions, publishBodyActions] = useArtifactBodyActionsHost();
     // Deleting the row retires its toolbar, not this destination's pending operation.
-    const operations = useArtifactOperations(artifact, props.onDeleted);
+    const addressedScope = props.lifetime?.scope;
+    const operations = useArtifactOperations(artifact, props.onDeleted, addressedScope);
     // Membership is an independent authenticated read: the known Artifact identity starts it
     // beside the body read, while prose-dependent thread placement waits for opened content.
-    const collaboration = useDocCollaboration(artifact, operations.canEdit);
-    const scope = useActiveServerAccountScope();
+    const collaboration = useDocCollaboration(artifact, operations.canEdit, addressedScope);
+    const activeScope = useActiveServerAccountScope();
+    const scope = addressedScope ?? activeScope;
     const menuKey = collaboration && scope ? JSON.stringify([scope.serverId, scope.accountId, props.artifactId]) : null;
     const [threadMenu, setThreadMenu] = React.useState<Readonly<{ key: string | null; open: boolean }>>({ key: null, open: false });
     const onThreadMenuOpenChange = React.useCallback((open: boolean) => setThreadMenu({ key: menuKey, open }), [menuKey]);
@@ -211,14 +222,15 @@ function ArtifactDocumentView(props: React.ComponentProps<typeof ArtifactView> &
         </ArtifactBodyActionsProvider>
     ));
 
-    const unreachable = <DocHomeUnreachable />;
+    const unreachable = <DocHomeUnreachable serverId={addressedScope?.serverId} />;
     if (props.presentation === 'pane') {
         return (
             <ItemList testID="artifact:pane">
                 <View style={styles.paneColumn}>
                     <ArtifactFacts artifact={artifact} collaboration={collaboration} />
                     <ArtifactActions artifact={artifact} presentation="pane" operations={operations} collaboration={collaboration}
-                        threadMenuOpen={threadMenuOpen} onThreadMenuOpenChange={onThreadMenuOpenChange} bodyActions={bodyActions} />
+                        threadMenuOpen={threadMenuOpen} onThreadMenuOpenChange={onThreadMenuOpenChange}
+                        addressedScope={addressedScope} bodyActions={bodyActions} />
                     <View style={styles.paneRule} />
                     {unreachable}
                     {content}
@@ -233,7 +245,8 @@ function ArtifactDocumentView(props: React.ComponentProps<typeof ArtifactView> &
             <ItemGroup surface="none">
                 {/* The title keeps the whole column; the artifact's operations sit under its facts, as in the pane. */}
                 <ArtifactActions artifact={artifact} presentation="page" operations={operations} collaboration={collaboration}
-                    threadMenuOpen={threadMenuOpen} onThreadMenuOpenChange={onThreadMenuOpenChange} bodyActions={bodyActions} />
+                    threadMenuOpen={threadMenuOpen} onThreadMenuOpenChange={onThreadMenuOpenChange}
+                        addressedScope={addressedScope} bodyActions={bodyActions} />
                 <View style={styles.paneRule} />
                 {unreachable}
                 {content}
@@ -320,14 +333,14 @@ function ArtifactPageHeader(props: Readonly<{ artifact: DecryptedArtifact; colla
 function ArtifactActions(props: Readonly<{ artifact: DecryptedArtifact; presentation: 'pane' | 'page'; operations: ReturnType<typeof useArtifactOperations>; collaboration: DocCollaboration | null;
     threadMenuOpen: boolean; onThreadMenuOpenChange: (open: boolean) => void;
     /** A file body's View full screen and Download, quiet beside History. */
-    bodyActions: ArtifactBodyActions | null }>) {
+    bodyActions: ArtifactBodyActions | null; addressedScope?: ServerAccountScope }>) {
     const { theme } = useUnistyles();
     const router = useRouter();
     const styles = stylesheet;
     const { artifact } = props;
     const { canEdit, canManage, canShare, deleting, remove, history, share } = props.operations;
     const anchorRef = React.useRef<View>(null);
-    const network = useArtifactNetworkEditor(artifact, canEdit, anchorRef);
+    const network = useArtifactNetworkEditor(artifact, canEdit, anchorRef, props.addressedScope);
     const menu: PageHeaderMenuAction[] = [
         // What a saved HTML page may reach is changed here, as on its Board card (UD1028-03).
         ...(network.available ? [{ id: 'network', title: t('sessionBoard.item.actions.network'), loading: network.opening,
@@ -337,7 +350,7 @@ function ArtifactActions(props: Readonly<{ artifact: DecryptedArtifact; presenta
     return (
         <View ref={anchorRef} collapsable={false} style={[styles.actions, props.presentation === 'pane' ? styles.paneActions : null]} testID="artifact:actions">
             {/* Only a text document opens the text editor; a saved widget or a dashboard is edited where it lives. */}
-            {canEdit && classifyArtifactBrowserKind(artifact) !== 'widget' && isArtifactTextDocument(artifact) && (artifact.body === undefined || artifact.body === null || typeof artifact.body === 'string') ? (
+            {canEdit && (!props.addressedScope || opensInArtifactView(artifact)) && classifyArtifactBrowserKind(artifact) !== 'widget' && isArtifactTextDocument(artifact) && (artifact.body === undefined || artifact.body === null || typeof artifact.body === 'string') ? (
                 <RoundButton
                     testID="artifact:edit"
                     size="small"
@@ -345,7 +358,7 @@ function ArtifactActions(props: Readonly<{ artifact: DecryptedArtifact; presenta
                     title={t('artifacts.browser.actions.edit')}
                     leading={<Icon name="pencil-simple" size={14} color={theme.colors.text.secondary} />}
                     textStyle={{ color: theme.colors.text.secondary }}
-                    onPress={() => router.push(`/artifacts/edit/${encodeURIComponent(artifact.id)}` as never)}
+                    onPress={() => router.push(artifactEditRoute(artifact.id, props.addressedScope?.serverId) as never)}
                 />
             ) : null}
             {props.collaboration ? <ArtifactThreadsMenu collaboration={props.collaboration} open={props.threadMenuOpen} onOpenChange={props.onThreadMenuOpenChange} /> : null}
@@ -484,10 +497,10 @@ function ArtifactThreadsMenu(props: Readonly<{ collaboration: DocCollaboration; 
 }
 
 /** The Doc stays readable from what the app already holds; one quiet line says why nothing new arrives. */
-function DocHomeUnreachable() {
+function DocHomeUnreachable({ serverId }: Readonly<{ serverId?: string }>) {
     const unavailable = useActiveHomeUnavailable();
     if (!unavailable) return null;
-    return <View style={stylesheet.unreachable}><HomeReachabilityGate variant="line">{null}</HomeReachabilityGate></View>;
+    return <View style={stylesheet.unreachable}><HomeReachabilityGate variant="line" relevantServerIds={serverId ? [serverId] : undefined}>{null}</HomeReachabilityGate></View>;
 }
 
 /** The comments column without thread cards (lab L8 ST loading / none): coming, none yet, or unavailable. */

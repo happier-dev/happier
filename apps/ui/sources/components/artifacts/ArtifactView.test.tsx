@@ -2,7 +2,7 @@ import * as React from 'react';
 import { Platform } from 'react-native';
 import { act } from 'react-test-renderer';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
+import { ARTIFACT_PLAIN_DATA_KEY_MARKER, decodePlainArtifactStoredContent, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { createDeferred, flushHookEffects, renderHook, renderScreen } from '@/dev/testkit';
 import { serveActionHomes, type ServedHomeRequest } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { createArtifactStoreBoundary, createPlainArtifactHttpFixture } from '@/dev/testkit/harness/artifactStoreBoundary';
@@ -40,6 +40,8 @@ import { deriveReviewCommentStructuralMutationV1, ReviewCommentPrepareMutationRe
 import { DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1 } from '@happier-dev/deployment-protocol/v1';
 import { Modal } from '@/modal';
 import { waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
+import { TeamSharedKindScreen } from '@/components/settings/teams/shared/TeamSharedKindScreen';
+import { teamCapabilitiesFixture, teamSummaryFixture } from '@/dev/testkit';
 import { PluginSurfaceFocusEligibilityProvider } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { useArtifactNetworkEditor } from './useArtifactNetworkEditor';
 import { FeaturesResponseSchema } from '@happier-dev/protocol/features/payload/featuresResponseSchema';
@@ -66,13 +68,13 @@ import { ReviewGetResponseV1Schema } from '@happier-dev/protocol/reviews/reviewL
 import { ReviewEngineInventorySchema } from '@happier-dev/protocol/reviews/reviewEngines';
 import { createExternalActionAccountHttpBoundary } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
 
-const reviewDestinationNavigation = vi.hoisted(() => ({ push: vi.fn() }));
+const reviewDestinationNavigation = vi.hoisted(() => ({ push: vi.fn(), params: {} as Record<string, string> }));
 // Native recycler geometry is an OS boundary; keep the real list adapter and a three-row viewport.
 vi.mock('@legendapp/list/react-native', async () =>
     (await import('@/dev/testkit/mocks/legendList')).createLegendListModuleMock({ renderItemLimit: 3 }));
 vi.mock('expo-router', async () => {
     const { createExpoRouterMock } = await import('@/dev/testkit/mocks/router');
-    return createExpoRouterMock({ router: reviewDestinationNavigation }).module;
+    return createExpoRouterMock({ router: reviewDestinationNavigation, params: () => reviewDestinationNavigation.params }).module;
 });
 vi.mock('@/modal', async () => {
     const { createModalModuleMock } = await import('@/dev/testkit/mocks/modal');
@@ -96,8 +98,8 @@ vi.mock('@/components/ui/code/editor/CodeEditor', async () => {
 import { ArtifactView } from './ArtifactView';
 import { useArtifactOperations } from './useArtifactOperations';
 import { useArtifactTitleProjections } from './useArtifactTitleProjections';
-import { ArtifactDetailContent } from '@/app/(app)/artifacts/[id]';
-import { EditArtifactContent } from '@/app/(app)/artifacts/edit/[id]';
+import { ArtifactDetailContent, ArtifactDetailScreen } from '@/app/(app)/artifacts/[id]';
+import { EditArtifactContent, EditArtifactScreen } from '@/app/(app)/artifacts/edit/[id]';
 
 const initialState = getStorage().getState();
 const platform = Platform.OS;
@@ -111,6 +113,7 @@ afterEach(async () => {
         getStorage().setState(initialState, true);
     });
     Object.defineProperty(Platform, 'OS', { configurable: true, value: platform });
+    reviewDestinationNavigation.params = {};
     vi.restoreAllMocks();
 });
 
@@ -974,6 +977,172 @@ describe('Artifact composed view reads', () => {
             expect(hook.getCurrent()).toMatchObject({ canEdit, canManage, canShare });
         } finally {
             await hook.unmount();
+        }
+    });
+
+    it('saves and reopens the Team document on its selected Home when a focused Home has the same Artifact id', async () => {
+        const id = 'same-document-id';
+        const teamId = 'team-a';
+        const firstBody = 'The Team garden keeps two cedar trees.';
+        const secondBody = 'The Team garden planted one more cedar.';
+        const serverIdentityId = 'srv_team_document';
+        let stored = {
+            id, ownerAccountId: 'original-publisher', access: 'admin',
+            publicAudience: 'none', encryptionMode: 'plain', headerVersion: 1, bodyVersion: 1,
+            seq: 1, createdAt: 1, updatedAt: 1,
+            header: encodePlainArtifactStoredContent({ kind: 'markdown', title: 'Team garden' }),
+            body: encodePlainArtifactStoredContent({ body: firstBody }), dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER,
+        };
+        const served = await serveActionHomes({
+            homes: [
+                { key: 'team', serverUrl: 'https://team-doc-home.test', accountId: 'team-admin', serverIdentityId },
+                { key: 'active', serverUrl: 'https://active-doc-home.test', accountId: 'active-owner' },
+            ],
+            route: request => {
+                if (request.home === 'team') {
+                    if (request.path === '/v1/features' || request.path === '/v1/features/authenticated') {
+                        return Response.json(FeaturesResponseSchema.parse({ features: {
+                            teams: { enabled: true }, encryption: { plaintextStorage: { enabled: true }, accountOptOut: { enabled: true } },
+                        }, capabilities: { serverIdentity: { serverIdentityId } } }));
+                    }
+                    if (request.path === '/v1/teams/get') {
+                        return Response.json(teamSummaryFixture({ id: teamId, name: 'Team garden',
+                            capabilities: teamCapabilitiesFixture({ viewRoster: true }) }));
+                    }
+                    if (request.path === '/v1/artifacts' && request.method === 'GET') {
+                        return Response.json({ items: [stored], hasUnclassified: false,
+                            coverage: { status: 'complete', unclassifiedCount: 0 } });
+                    }
+                    if (request.path === `/v1/artifacts/${id}`) {
+                        if (request.method === 'POST') {
+                            const update = request.body as { header?: string; body: string; expectedHeaderVersion: number; expectedBodyVersion: number };
+                            expect(update).toMatchObject({ expectedHeaderVersion: 1, expectedBodyVersion: 1 });
+                            stored = { ...stored, header: update.header ?? stored.header, body: update.body,
+                                headerVersion: 2, bodyVersion: 2, seq: 2, updatedAt: 2 };
+                            return Response.json({ success: true, headerVersion: 2, bodyVersion: 2 });
+                        }
+                        return Response.json(stored);
+                    }
+                }
+                return createEmptyAccountBootstrapHttpResponse(request.url.pathname + request.url.search, { method: request.method,
+                    ...(request.body === undefined ? {} : { body: JSON.stringify(request.body) }) }) ?? undefined;
+            },
+        });
+        disposeHome = served.dispose;
+        expect(await sync.awaitBootstrapForegroundAcquisition()).toBe(true);
+        const home = served.homes.team!.id;
+        const activeDocument: DecryptedArtifact = { id, title: 'Personal notes', header: { kind: 'markdown', title: 'Personal notes' },
+            isDecrypted: true, body: 'Private notes from the focused Home.', storageMode: 'plain', ownerAccountId: 'active-owner',
+            access: 'owner', headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 };
+        getStorage().getState().addArtifact(activeDocument);
+        getStorage().setState({ settings: { ...getStorage().getState().settings, markdownDefaultEditMode: 'raw' } });
+
+        const lastRoute = () => {
+            const href = reviewDestinationNavigation.push.mock.calls.at(-1)?.[0];
+            expect(href).toBeDefined();
+            const link = new URL(String(href), 'https://route.test');
+            expect(link.searchParams.get('serverId')).toBe(home);
+            return { id: decodeURIComponent(link.pathname.split('/').at(-1)!), ...Object.fromEntries(link.searchParams) };
+        };
+        reviewDestinationNavigation.push.mockClear();
+        const list = await renderScreen(<TeamSharedKindScreen serverId={home} teamId={teamId} kind="projectDocuments" />);
+        let documentParams: Record<string, string>;
+        try {
+            const rowId = `team-shared-kind-row:${id}`;
+            await waitForHomeGovernance(() => expect(list.findHostByTestId(rowId)).toBeTruthy());
+            await act(async () => { list.findHostByTestId(rowId)!.props.onPress(); });
+            documentParams = lastRoute();
+        } finally {
+            await list.unmount();
+        }
+
+        reviewDestinationNavigation.params = documentParams;
+        const document = await renderScreen(<ArtifactDetailScreen />);
+        try {
+            await waitForHomeGovernance(() => expect(document.getTextContent()).toContain(firstBody));
+            reviewDestinationNavigation.push.mockClear();
+            await document.pressByTestIdAsync('artifact:edit');
+            reviewDestinationNavigation.params = lastRoute();
+        } finally {
+            await document.unmount();
+        }
+
+        const editor = await renderScreen(<EditArtifactScreen />);
+        try {
+            await waitForHomeGovernance(() => expect(editor.findByTestId('artifact-editor:body:source')?.props.value).toBe(firstBody));
+            await act(async () => editor.changeTextByTestId('artifact-editor:body:source', secondBody));
+            await editor.pressByTestIdAsync('artifact-editor:save');
+            await waitForHomeGovernance(() => expect(decodePlainArtifactStoredContent(stored.body)).toEqual({ body: secondBody }));
+        } finally {
+            await editor.unmount();
+        }
+
+        reviewDestinationNavigation.params = documentParams;
+        const reopened = await renderScreen(<ArtifactDetailScreen />);
+        try {
+            await waitForHomeGovernance(() => expect(reopened.getTextContent()).toContain(secondBody));
+            expect(reopened.getTextContent()).not.toContain(firstBody);
+            const requests = served.requests.filter(request => request.path === `/v1/artifacts/${id}`);
+            expect(requests.filter(request => request.method === 'GET').length).toBeGreaterThanOrEqual(3);
+            expect(requests.filter(request => request.method === 'POST')).toEqual([
+                expect.objectContaining({ home: 'team', accountId: 'team-admin' }),
+            ]);
+            expect(requests.every(request => request.home === 'team')).toBe(true);
+            expect(getStorage().getState().artifacts[id]?.body).toBe(activeDocument.body);
+        } finally {
+            await reopened.unmount();
+        }
+    });
+
+    it('opens Review metadata on the Team Home when the focused Home has the same Artifact id', async () => {
+        const reviewId = 'same-review-id';
+        const record = JSON.stringify({ v: 1, rounds: [] });
+        const served = await serveActionHomes({
+            homes: [
+                { key: 'team', serverUrl: 'https://team-review-scope.test', accountId: 'team-admin' },
+                { key: 'active', serverUrl: 'https://active-review-scope.test', accountId: 'active-owner' },
+            ],
+            route: request => {
+                if (request.home === 'team' && request.path === `/v1/artifacts/${reviewId}`) {
+                    return Response.json({ id: reviewId, ownerAccountId: 'team-other-owner', access: 'admin',
+                        publicAudience: 'none', encryptionMode: 'plain', headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1,
+                        header: encodePlainArtifactStoredContent({ kind: 'review.v1', v: 1, reviewId, title: 'Team Review' }),
+                        body: encodePlainArtifactStoredContent({ body: record }), dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER });
+                }
+                if (request.path === '/v1/reviews/get') return Response.json({
+                    review: { reviewId, projectSourceId: null, workflowId: null, subjectKind: 'repository',
+                        sourceKind: 'direct', state: 'completed', currentRoundOrdinal: 1, startedAt: 1, finishedAt: 2,
+                        createdAt: 1, updatedAt: 2, counts: { total: 0, needsDecision: 0 } },
+                    human: { reviewId, roundOrdinal: 1, requests: [], verdicts: [], needsYou: {
+                        reviewId, roundOrdinal: 1, reason: 'review_needs_you', needsYou: false,
+                        requestedVerdict: false, pendingDecisions: false, canSubmitVerdict: false,
+                    } },
+                });
+                return createEmptyAccountBootstrapHttpResponse(request.url.pathname + request.url.search, { method: request.method,
+                    ...(request.body === undefined ? {} : { body: JSON.stringify(request.body) }) }) ?? undefined;
+            },
+        });
+        disposeHome = served.dispose;
+        expect(await sync.awaitBootstrapForegroundAcquisition()).toBe(true);
+        getStorage().getState().addArtifact({ id: reviewId, title: 'Personal Review', isDecrypted: true,
+            header: { kind: 'review.v1', v: 1, reviewId, title: 'Personal Review' }, body: record, storageMode: 'plain',
+            ownerAccountId: 'active-owner', sourceServerId: served.homes.active!.id, access: 'owner',
+            headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 });
+        reviewDestinationNavigation.params = { id: reviewId, serverId: served.homes.team!.id };
+        const screen = await renderScreen(<ArtifactDetailScreen />);
+        try {
+            await waitForHomeGovernance(() => expect(served.requests).toContainEqual(expect.objectContaining({
+                home: 'team', path: `/v1/artifacts/${reviewId}`, method: 'GET',
+            })));
+            await waitForHomeGovernance(() => {
+                const reads = served.requests.filter(request => request.path === '/v1/reviews/get');
+                expect(reads, `Mounted review: ${screen.getTextContent()}`).toMatchObject([
+                    { home: 'team', accountId: 'team-admin', body: { reviewId } },
+                ]);
+            });
+            expect(screen.getTextContent()).not.toContain('Personal Review');
+        } finally {
+            await screen.unmount();
         }
     });
 

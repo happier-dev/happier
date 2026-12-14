@@ -323,6 +323,7 @@ export function projectPeople(input: Readonly<{
 type ReviewDetailHostProps = Readonly<({ artifact: DecryptedArtifact; reviewId?: string }
   | { reviewId: string; artifact?: DecryptedArtifact | null }) & {
   openedContent?: OpenedArtifactViewContent;
+  addressedScope?: ServerAccountScope;
   bodyState?: 'ready' | 'loading' | 'missing' | 'failed';
   onRetry?: () => void;
   pluginPageSelection?: PluginReviewPageSelection | null;
@@ -334,7 +335,7 @@ export function ReviewDetailHost(props: ReviewDetailHostProps): React.ReactEleme
   const reviewId = props.artifact?.id ?? props.reviewId ?? '';
   const artifactScope = useActiveServerAccountScope(props.artifact?.sourceServerId ?? null);
   const needsRecord = typeof props.artifact?.body !== 'string';
-  const detail = useReviewDetail(reviewId, { scope: props.artifact ? artifactScope : undefined,
+  const detail = useReviewDetail(reviewId, { scope: props.addressedScope ?? (props.artifact ? artifactScope : undefined),
     includeRecord: needsRecord, openedContent: props.openedContent });
   const artifact = needsRecord ? detail.data?.artifact ?? props.artifact : props.artifact;
   if (!artifact) {
@@ -428,11 +429,11 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
     enabled: presented && activeTab !== 'runs' });
   const { binding } = useServerCredentialAccountScopeBinding(scope?.serverId);
   // Share and Delete are the Artifact owner's operations, as on every other Artifact page (plan 04 D parity).
-  const operations = useArtifactOperations(artifact, props.onDeleted);
+  const operations = useArtifactOperations(artifact, props.onDeleted, props.addressedScope);
   const audienceResource = React.useMemo(() => ({ artifactId: artifact.id, header: {}, ownerAccountId: artifact.ownerAccountId,
     access: artifact.access, ...(artifact.publicAudience ? { publicAudience: artifact.publicAudience } : {}) }),
   [artifact.access, artifact.id, artifact.ownerAccountId, artifact.publicAudience]);
-  const audience = useArtifactAudience(audienceResource, artifact.sourceServerId);
+  const audience = useArtifactAudience(audienceResource, props.addressedScope?.serverId ?? artifact.sourceServerId);
   const lastRoundPeople = React.useMemo(
     () => human ? projectPeople({ human, round: lastOrdinal, names, viewerAccountId: scope?.accountId ?? null }) : null,
     [human, lastOrdinal, names, scope?.accountId],

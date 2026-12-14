@@ -101,23 +101,30 @@ export function classifyArtifactViewKind(artifact: ArtifactBrowserArtifact): Art
 }
 
 /** Where opening an artifact goes: its kind's own page, else the Artifacts view. */
-export function resolveArtifactOpenRoute(artifact: Pick<ArtifactBrowserArtifact, 'id' | 'header' | 'rawHeader'> & Pick<DecryptedArtifact, 'sourceServerId'>): string {
+export function resolveArtifactOpenRoute(artifact: Pick<ArtifactBrowserArtifact, 'id' | 'header' | 'rawHeader'> & Pick<DecryptedArtifact, 'sourceServerId'>,
+    addressedServerId?: string): string {
     const header = artifact.rawHeader ?? artifact.header ?? {};
     const target = getArtifactUseTargetV1({ artifactId: artifact.id, header, body: null });
+    // These destination owners accept and open their own explicit Home. Other
+    // kinds remain in the exact Artifact reader until their owner can use it.
+    if (addressedServerId !== undefined && target.kind !== 'prompt_doc' && target.kind !== 'prompt_bundle' && target.kind !== 'bot_template') {
+        return artifactViewRoute(artifact.id, { serverId: addressedServerId });
+    }
+    const serverId = addressedServerId ?? artifact.sourceServerId;
     switch (target.kind) {
         case 'bot_template': {
-            if (!artifact.sourceServerId) return artifactViewRoute(artifact.id);
+            if (!serverId) return artifactViewRoute(artifact.id);
             const route = buildBotTemplateRecipientRoute(resolveBotTemplateArtifactReleaseSourceV2({
-                serverId: artifact.sourceServerId, artifactId: artifact.id, header,
-            }), artifact.sourceServerId);
+                serverId, artifactId: artifact.id, header,
+            }), serverId);
             return `${route.pathname}?${new URLSearchParams(route.params)}`;
         }
         case 'approval': {
             const route = createInboxItemRoute({ kind: 'approval', id: artifact.id, serverId: readInboxApprovalServerId(header) });
             return `${route.pathname}?${new URLSearchParams(route.params)}`;
         }
-        case 'prompt_doc': return promptCollectionItemHref('doc', artifact.id, { serverId: artifact.sourceServerId });
-        case 'prompt_bundle': return promptCollectionItemHref('bundle', artifact.id, { serverId: artifact.sourceServerId });
+        case 'prompt_doc': return promptCollectionItemHref('doc', artifact.id, { serverId });
+        case 'prompt_bundle': return promptCollectionItemHref('bundle', artifact.id, { serverId });
         case 'memory': return memoryDocumentHref({ artifactId: artifact.id });
         // The Boards owner names its own route.
         case 'board': return readBoardArtifactRoute(artifact) ?? artifactViewRoute(artifact.id);

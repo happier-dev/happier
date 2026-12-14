@@ -2,17 +2,28 @@ import * as React from 'react';
 import { Redirect, useLocalSearchParams, type Href } from '@/components/appShell/workspace/destinationRoute';
 import { WorkspaceRouteEntry } from '@/components/appShell/workspace/createWorkspaceRouteEntry';
 
-import { resolveArtifactEditRedirect } from '@/components/artifacts/artifactBrowserModel';
+import { artifactViewRoute, resolveArtifactEditRedirect } from '@/components/artifacts/artifactBrowserModel';
 import { ArtifactEditor } from '@/components/artifacts/ArtifactEditor';
 import { useArtifactBody } from '@/components/artifacts/useArtifactBody';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
+import { AddressedArtifactRoute } from '@/components/artifacts/AddressedArtifactRoute';
+import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { useArtifact } from '@/sync/domains/state/storage';
 import { t } from '@/text';
 import { ArtifactBodyReadFailure } from '@/components/artifacts/ArtifactBodyReadFailure';
 
 export function EditArtifactScreen(): React.ReactElement {
-    const { id } = useLocalSearchParams<{ id: string }>();
+    const { id, serverId } = useLocalSearchParams<{ id: string; serverId?: string }>();
+    if (serverId !== undefined) {
+        return <AddressedArtifactRoute key={serverId} serverId={serverId}>
+            {lifetime => <EditArtifactContent id={id} artifact={null} lifetime={lifetime} />}
+        </AddressedArtifactRoute>;
+    }
+    return <ActiveArtifactEditor id={id} />;
+}
+
+function ActiveArtifactEditor({ id }: Readonly<{ id: string }>) {
     const artifact = useArtifact(id);
     return <EditArtifactContent id={id} artifact={artifact} />;
 }
@@ -21,15 +32,15 @@ export { EditArtifactScreen as WorkspaceRouteBody };
 export default function RouteEntry() { return <WorkspaceRouteEntry Body={EditArtifactScreen} />; }
 
 /** A kind with its own editor (a board, a workflow, a prompt…) edits there; a document edits here. */
-export function EditArtifactContent(props: Readonly<{ id: string; artifact: DecryptedArtifact | null }>): React.ReactElement {
+export function EditArtifactContent(props: Readonly<{ id: string; artifact: DecryptedArtifact | null; lifetime?: ServerAccountScopeLifetime }>): React.ReactElement {
     // A held row is delegated before any reader mounts; an unopened one once its header arrives.
     const redirect = props.artifact ? resolveArtifactEditRedirect(props.artifact) : null;
     if (redirect) return <Redirect href={redirect as Href} />;
-    return <EditDocument id={props.id} artifact={props.artifact} />;
+    return <EditDocument {...props} />;
 }
 
-function EditDocument(props: Readonly<{ id: string; artifact: DecryptedArtifact | null }>): React.ReactElement {
-    const body = useArtifactBody(props.id, props.artifact, { readPolicy: 'addressed' });
+function EditDocument(props: Readonly<{ id: string; artifact: DecryptedArtifact | null; lifetime?: ServerAccountScopeLifetime }>): React.ReactElement {
+    const body = useArtifactBody(props.id, props.artifact, { readPolicy: 'addressed', lifetime: props.lifetime });
     const artifact = body.result?.artifact ?? props.artifact;
     if (body.state === 'failed') return <ArtifactBodyReadFailure
         failure={body.failure} onRetry={body.retry} testID="artifact-editor:failed" />;
@@ -38,8 +49,11 @@ function EditDocument(props: Readonly<{ id: string; artifact: DecryptedArtifact 
         return <SurfaceStateCard testID="artifact-editor:unavailable" kind="empty" title={t('artifacts.notFound')} />;
     }
     const redirect = resolveArtifactEditRedirect(artifact);
-    if (redirect) return <Redirect href={redirect as Href} />;
+    if (redirect) {
+        const serverId = props.lifetime?.scope.serverId;
+        return <Redirect href={(serverId ? artifactViewRoute(artifact.id, { serverId }) : redirect) as Href} />;
+    }
     // The editor keeps its fields from the first body it sees, so it waits for the body rather than flashing empty.
     if (body.state === 'loading') return <SurfaceStateCard testID="artifact-editor:loading" kind="loading" title={t('common.loading')} />;
-    return <ArtifactEditor key={props.id} artifact={artifact} mode="edit" />;
+    return <ArtifactEditor key={props.id} artifact={artifact} mode="edit" addressedScope={props.lifetime?.scope} />;
 }

@@ -16,6 +16,7 @@ import { PageContentColumn } from '@/components/ui/lists/PageContentColumn';
 import { AttentionBanner } from '@/components/ui/lists/AttentionBanner';
 import { Modal } from '@/modal';
 import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
+import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { useActiveServerAccountScope } from '@/sync/domains/state/storage';
 import { t } from '@/text';
 import { resolveActionExecutionErrorMessage, resolveActionExecutionFailureTitle } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
@@ -37,12 +38,13 @@ const mountedEditInput = z.strictObject({ expectedText: z.string(), replacement:
  * Writing a document: its title edited in the page header, its body below, one Save. A save the
  * server refuses for a budget keeps every edit and names the size and the cap (lab A8p).
  */
-export function ArtifactEditor(props: Readonly<{ artifact: DecryptedArtifact | null; mode: 'new' | 'edit' }>): React.ReactElement {
+export function ArtifactEditor(props: Readonly<{ artifact: DecryptedArtifact | null; mode: 'new' | 'edit'; addressedScope?: ServerAccountScope }>): React.ReactElement {
     const router = useRouter();
     const navigation = useNavigation();
     const { artifact, mode } = props;
-    const client = useArtifactActionsClient();
-    const scope = useActiveServerAccountScope();
+    const client = useArtifactActionsClient(props.addressedScope);
+    const activeScope = useActiveServerAccountScope();
+    const scope = props.addressedScope ?? activeScope;
     // Draft fields, metadata and CAS belong to the same opening read, never a later socket head.
     const [opening] = React.useState(artifact);
     const [title, setTitle] = React.useState(artifact?.title ?? '');

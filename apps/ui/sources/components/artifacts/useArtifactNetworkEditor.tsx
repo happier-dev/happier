@@ -11,6 +11,7 @@ import {
 } from '@/components/sharing/documents/artifactPublicNetworkPreparation';
 import type { WidgetSetupSubmitResult } from '@/components/widgets/add/widgetSetupModel';
 import { WidgetFlowShell } from '@/components/widgets/flow/WidgetFlowShell';
+import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
 import { WidgetDefinitionV1Schema } from '@happier-dev/protocol/widgets';
 import { createActionExecuteFailureError, parseActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -45,8 +46,9 @@ export function useArtifactNetworkEditor(
   artifact: DecryptedArtifact,
   canEdit: boolean,
   anchorRef: React.RefObject<View | null>,
+  addressedScope?: ServerAccountScope,
 ) {
-  const client = useArtifactActionsClient();
+  const client = useArtifactActionsClient(addressedScope);
   const [state, setState] = React.useState<Readonly<
     | { artifactId: string; phase: 'opening' }
     | ({ artifactId: string; phase: 'open' } & Opened)

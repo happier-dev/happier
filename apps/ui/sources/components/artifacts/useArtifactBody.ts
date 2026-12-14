@@ -4,6 +4,8 @@ import { isArtifactHtmlHeaderV1 } from '@happier-dev/protocol/artifacts/artifact
 import { isAddressedArtifactReadAllowedV1 } from '@happier-dev/protocol/artifacts/artifactSharingV1';
 
 import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
+import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import { isArtifactWakeAwaitingClassifiedFeed, subscribeHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
 import { storage, useActiveServerAccountScopeLifetime } from '@/sync/domains/state/storage';
 import { sync, retainArtifactBodies } from '@/sync/sync';
 import type { ArtifactViewRead } from '@/sync/engine/artifacts/syncArtifacts';
@@ -12,12 +14,14 @@ export type ArtifactBodyState = 'ready' | 'loading' | 'missing' | 'failed';
 
 /** A preview's opened row and content come from one finite authenticated operation, not the global store. */
 export function useArtifactBody(artifactId: string, artifact: DecryptedArtifact | null, options?: Readonly<{
-    readMissing?: boolean; readPolicy?: 'addressed';
+    readMissing?: boolean; readPolicy?: 'addressed'; lifetime?: ServerAccountScopeLifetime;
 }>): Readonly<{
     state: ArtifactBodyState; result: ArtifactViewRead | null; failure?: unknown; retry: () => void;
 }> {
-    const lifetime = useActiveServerAccountScopeLifetime();
-    const retentionId = artifactId && (artifact !== null || options?.readMissing !== false) ? artifactId : null;
+    const activeLifetime = useActiveServerAccountScopeLifetime();
+    const addressedLifetime = options?.lifetime;
+    const lifetime = addressedLifetime ?? activeLifetime;
+    const retentionId = !addressedLifetime && artifactId && (artifact !== null || options?.readMissing !== false) ? artifactId : null;
     React.useEffect(() => {
         if (retentionId && lifetime) return retainArtifactBodies([retentionId], lifetime);
     }, [retentionId, lifetime]);
@@ -42,6 +46,15 @@ export function useArtifactBody(artifactId: string, artifact: DecryptedArtifact 
         state: requiresRead ? 'loading' : 'ready', result: null,
     });
     const [attempt, setAttempt] = React.useState(0);
+    React.useEffect(() => {
+        if (!addressedLifetime) return;
+        return subscribeHomeAccountChange(event => {
+            if (isArtifactWakeAwaitingClassifiedFeed(event)) return;
+            if (event.changeKinds && !event.changeKinds.includes('artifact')) return;
+            if (event.entityIds && !event.entityIds.includes(artifactId)) return;
+            setAttempt(value => value + 1);
+        }, { serverIds: [addressedLifetime.scope.serverId] });
+    }, [addressedLifetime, artifactId]);
     // The first inventory head fills in an unknown opening revision; it is not
     // a second open. A deletion or a genuinely superseding revision is.
     const sourceRef = React.useRef({ artifactId, artifact });
@@ -61,6 +74,7 @@ export function useArtifactBody(artifactId: string, artifact: DecryptedArtifact 
         completed.current = null;
         if (!requiresRead) { setRead({ state: 'ready', result: null }); return; }
         const controller = new AbortController();
+        const retirement = addressedLifetime?.onRetire(() => controller.abort());
         setRead({ state: 'loading', result: null });
         const readView = async () => {
             if (readPolicy !== 'addressed') return sync.fetchArtifactForView(artifactId, { signal: controller.signal });
@@ -74,14 +88,16 @@ export function useArtifactBody(artifactId: string, artifact: DecryptedArtifact 
             if (full) {
                 // Acknowledge this operation before publishing its own row, so
                 // synchronous store consumers cannot turn that result into a read.
-                source.artifact = full.artifact;
                 completed.current = { source, attempt, lifetime };
-                storage.getState().updateArtifact(full.artifact);
+                if (!addressedLifetime) {
+                    source.artifact = full.artifact;
+                    storage.getState().updateArtifact(full.artifact);
+                }
             }
             setRead({ state: full ? 'ready' : 'missing', result: full });
         }, failure => { if (!controller.signal.aborted) setRead({ state: 'failed', result: null, failure }); });
-        return () => controller.abort();
-    }, [artifactId, source, requiresRead, readPolicy, attempt, lifetime]);
+        return () => { controller.abort(); retirement?.dispose(); };
+    }, [addressedLifetime, artifactId, source, requiresRead, readPolicy, attempt, lifetime]);
     const current = completed.current?.source === source && completed.current.attempt === attempt && completed.current.lifetime === lifetime;
     const retry = React.useCallback(() => setAttempt((value) => value + 1), []);
     if (cachedReadRefused) return { state: 'failed', result: null, failure: { code: 'artifact_kind_internal' }, retry };

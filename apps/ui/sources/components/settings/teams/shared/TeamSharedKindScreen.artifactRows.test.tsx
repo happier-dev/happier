@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { REVIEW_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
+import { PROMPT_DOC_ARTIFACT_KIND_V2, REVIEW_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 
 import {
   act,
@@ -149,6 +149,25 @@ describe('Team shared Artifact rows', () => {
     expect(destination.pathname).toBe('/projects/sources');
     expect(destination.searchParams.get('source')).toBe(id);
     expect(destination.searchParams.get('serverId'), 'Team Source row carries its Home to the ordinary editor').toBe(serverId);
+  });
+
+  it.each([
+    ['projectDocuments', { kind: 'markdown', title: 'Selected notes' }],
+    ['prompts', { kind: PROMPT_DOC_ARTIFACT_KIND_V2, title: 'Selected prompt' }],
+    ['reviews', { kind: REVIEW_ARTIFACT_KIND_V1, v: 1, reviewId: 'on-two-homes', title: 'Selected review' }],
+    ['otherArtifacts', { kind: 'markdown', title: 'Another shared document' }],
+  ] as const)('opens a %s row with the selected Home', async (kind, header) => {
+    const serverId = await addHome();
+    const id = 'on-two-homes';
+    answerArtifacts(serverId, header, id);
+    const screen = await renderScreen(<TeamSharedKindScreen serverId={serverId} teamId="team-1" kind={kind} />);
+    const rowId = `team-shared-kind-row:${id}`;
+    await waitForHomeGovernance(() => expect(screen.findHostByTestId(rowId)).toBeTruthy());
+    await screen.pressByTestIdAsync(rowId);
+    const [href] = push.mock.calls[0]!;
+    const destination = new URL(href, HOME_URL);
+    expect(destination.pathname).toBe(`/artifacts/${id}`);
+    expect(destination.searchParams.get('serverId')).toBe(serverId);
   });
 
   it('names a shared workflow by its authored title', async () => {

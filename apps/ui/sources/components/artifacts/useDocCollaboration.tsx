@@ -8,6 +8,7 @@ import {
 import { buildDiscussionRouteHref } from '@/components/discussions/discussionRoutes';
 import { resolveDiscussionMessageAuthorLabel, resolveDiscussionMessageSpeakerLabel } from '@/components/discussions/discussionTimelineProjection';
 import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
+import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { useActiveServerAccountScope } from '@/sync/domains/state/storage';
 import { useDiscussionListRows } from '@/sync/ops/discussions/useDiscussionListRows';
 import { t } from '@/text';
@@ -77,9 +78,10 @@ export type DocCollaboration = Readonly<{
  * being read, the header's comment count and accepted-edit line, and the margin's thread cards.
  * `null` for anything that is not a prose Doc read at a known version.
  */
-export function useDocCollaboration(artifact: DecryptedArtifact | null, canRestore: boolean): DocCollaboration | null {
+export function useDocCollaboration(artifact: DecryptedArtifact | null, canRestore: boolean, addressedScope?: ServerAccountScope): DocCollaboration | null {
   const commandBridge = useCurrentUiContextCommandBridge();
-  const scope = useActiveServerAccountScope();
+  const activeScope = useActiveServerAccountScope();
+  const scope = addressedScope ?? activeScope;
   const openedProse = artifact !== null && typeof artifact.body === 'string';
   const knownDocIdentity = artifact !== null && artifact.body === undefined
     && (artifact.rawHeader ?? artifact.header)?.kind === 'markdown';

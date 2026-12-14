@@ -10,6 +10,7 @@ import { useMountedActionExecution } from '@/components/approvals/useMountedActi
 import { Modal } from '@/modal';
 import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
 import { readArtifactAccessCapabilities } from '@/sync/domains/artifacts/artifactAccessCapabilities';
+import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { useActiveServerAccountScope } from '@/sync/domains/state/storage';
 import { captureLazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 import { t } from '@/text';
@@ -56,11 +57,11 @@ export function readArtifactOperationCapabilities(artifact: DecryptedArtifact | 
 }
 
 /** The same access, sharing, history and confirmed delete operations for a row, pane and page. */
-export function useArtifactOperations(artifact: DecryptedArtifact | null, onDeleted?: (artifactId: string) => void) {
+export function useArtifactOperations(artifact: DecryptedArtifact | null, onDeleted?: (artifactId: string) => void, addressedScope?: ServerAccountScope) {
     const commandBridge = useCurrentUiContextCommandBridge();
     const router = useRouter();
     const activeScope = useActiveServerAccountScope();
-    const mounted = useMountedActionExecution(artifact?.sourceServerId ?? activeScope);
+    const mounted = useMountedActionExecution(addressedScope ?? artifact?.sourceServerId ?? activeScope);
     const scope = mounted.binding?.scope ?? null;
     const client = React.useMemo(() => scope ? createArtifactActionsClient(scope,
         createMountedArtifactActionExecute(mounted.execute)) : null, [scope, mounted.execute]);
