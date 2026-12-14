@@ -367,11 +367,21 @@ test('the rolling publisher names a runtime file submitted with informational ou
 });
 
 test('a public SDK rename can land with its required generated browser export', async t => {
+  allowFixtureCapture(t);
   const producer = 'packages/plugin-sdk/src/machineSetup.ts';
   const browser = 'packages/plugin-sdk/src/index.browser.ts';
   const { repo, git, base, commit } = fixture(t, {
     [producer]: 'export const originalName = 1;\n',
     [browser]: "export { originalName } from './machineSetup.js';\n",
+    'packages/plugin-sdk/package.json': '{"name":"@happier-dev/plugin-sdk"}',
+    'packages/plugin-sdk/scripts/apiSurfaceCli.mjs': `
+      import { readFileSync } from 'node:fs';
+      import { join } from 'node:path';
+      export function projectTrackedBrowserSource({ packageRoot }) {
+        const name = /export const (\\w+)/u.exec(readFileSync(join(packageRoot, 'src/machineSetup.ts'), 'utf8'))[1];
+        return "export { " + name + " } from './machineSetup.js';\\n";
+      }
+    `,
   });
   const ref = 'refs/heads/v0.3';
   git('update-ref', ref, base);
@@ -784,6 +794,7 @@ for (const [family, entry, input, outputs] of standaloneProductFixtures) {
       'packages/cli-common/package.json': '{"name":"@happier-dev/cli-common"}',
       'packages/cli-common/registerSourceRuntime.mjs': 'export {};',
       'packages/protocol/package.json': '{"name":"@happier-dev/protocol"}',
+      'packages/protocol/scripts/generate-embedded-feature-policies.mjs': 'export function writeEmbeddedFeaturePolicies() {}',
     });
     const ref = 'refs/heads/v0.3';
     git('update-ref', ref, base);
@@ -966,7 +977,7 @@ for (const policy of ['accept', 'refuse', 'bootstrap']) {
     const toolingPath = policy === 'bootstrap' ? bootstrapPath : gatePath;
     let tooling = readFileSync(join(repo, toolingPath), 'utf8');
     if (policy === 'refuse') {
-      const marker = '  const paths = commitChangedPaths({ repo, base, tree });';
+      const marker = '  const paths = commitChangedPaths({ repo, base, tree, git });';
       assert.ok(tooling.includes(marker));
       tooling = tooling.replace(marker, `${marker}
   if (paths.some(({ path }) => path === '${authorPath}')) return refusal('fixture policy', ['queued path refused']);`);
@@ -1073,7 +1084,7 @@ for (const writer of ['shell', 'private index']) {
       if (path === gatePath) replacement = replacement.replace(
         "label = 'commit-partial'", "label = 'newly committed gate'");
       if (policy === 'refuse') {
-        const marker = '  const paths = commitChangedPaths({ repo, base, tree });';
+        const marker = '  const paths = commitChangedPaths({ repo, base, tree, git });';
         assert.ok(replacement.includes(marker));
         replacement = replacement.replace(marker, `${marker}
   if (paths.some(({ path }) => path === 'shared.txt')) return refusal('fixture policy', ['declined']);`);

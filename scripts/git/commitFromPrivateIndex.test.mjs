@@ -157,10 +157,9 @@ export const value = [absent, present, addedLater, widget, lazy];`);
   const paths = ['src/consumer.ts', 'src/script.mjs'];
   await assert.rejects(commitFromPrivateIndex({ ...f, paths }), error => {
     assert.match(error.message, /local import closure/);
-    for (const expected of ['./absent.js', '@/missing', 'addedLater', 'unshipped']) {
+    for (const expected of ['./absent.js', '@/missing', 'addedLater', 'unshipped', '@fixture/widget/missing']) {
       assert.ok(error.message.includes(expected), expected);
     }
-    assert.ok(!error.message.includes('@fixture/widget/missing'));
     return true;
   });
   assert.equal(f.git('rev-parse', 'HEAD'), before);
@@ -309,9 +308,11 @@ test('refuses an unresolved module-scope require and permits relocated createReq
   f.write('src/relocated.mjs', `import { createRequire } from 'node:module';
 const require = createRequire(new URL('../package.json', import.meta.url));
 require('./metro.config.js');`);
-  f.write('src/native.cjs', `require('./missing.js');
+  f.write('src/native.cjs', `const { createRequire } = require('node:module');
+const { resolve } = require('node:path');
+require('./missing.js');
 function relocated() {
-  const require = createRequire(new URL('../package.json', import.meta.url));
+  const require = createRequire(resolve(__dirname, '../package.json'));
   require('./outside-this-module.js');
 }`);
   const paths = ['package.json', 'metro.config.js', 'src/relocated.mjs', 'src/native.cjs'];
@@ -322,8 +323,10 @@ function relocated() {
     return true;
   });
   assert.equal(f.git('rev-parse', 'HEAD').trim(), base);
-  f.write('src/native.cjs', `function relocated() {
-  const require = createRequire(new URL('../package.json', import.meta.url));
+  f.write('src/native.cjs', `const { createRequire } = require('node:module');
+const { resolve } = require('node:path');
+function relocated() {
+  const require = createRequire(resolve(__dirname, '../package.json'));
   require('./outside-this-module.js');
 }`);
   await commitFromPrivateIndex({ ...f, paths });
@@ -751,28 +754,44 @@ export const actions = ${JSON.stringify(actions)};
   assert.equal(fs.readFileSync(path.join(f.cwd, projection), 'utf8'), output(['second Action']));
 });
 
-test('an approval schema packet lands without materializing its Action DTO projection', { skip: !hasFlock }, async t => {
+test('an approval schema packet lands with its Action DTO projection', { skip: !hasFlock }, async t => {
   const f = fixture(t);
   const source = 'packages/protocol/src/approvals/fixture.ts';
   const projection = 'packages/plugin-sdk/src/actions/dtos/approvalsActionDtos.generated.ts';
   const generator = 'packages/plugin-sdk/scripts/generateActionTypeMap.mjs';
-  for (const name of [source, projection, generator]) fs.mkdirSync(path.dirname(path.join(f.cwd, name)), { recursive: true });
+  const map = 'packages/plugin-sdk/src/actions/actionTypeMap.generated.ts';
+  const policyWriter = 'packages/protocol/scripts/generate-embedded-feature-policies.mjs';
+  const runtime = 'packages/cli-common/registerSourceRuntime.mjs';
+  const manifests = {
+    'packages/cli-common/package.json': '@happier-dev/cli-common',
+    'packages/protocol/package.json': '@happier-dev/protocol',
+    'packages/plugin-sdk/package.json': '@happier-dev/plugin-sdk',
+  };
+  const tracked = [source, projection, map, generator, policyWriter, runtime, ...Object.keys(manifests)];
+  for (const name of tracked) fs.mkdirSync(path.dirname(path.join(f.cwd, name)), { recursive: true });
+  for (const [manifest, name] of Object.entries(manifests)) f.write(manifest, JSON.stringify({ name }));
+  f.write(runtime, 'export {};');
+  f.write(policyWriter, 'export function writeEmbeddedFeaturePolicies() {}');
+  f.write(map, 'export const version = 1;\n');
   f.write(source, 'export const version = 1;\n');
   f.write(projection, 'export const version = 1;\n');
   f.write(generator, `
+    import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
     import { resolve } from 'node:path';
-    export async function prepareActionTypeMap() {
-      return { outputs: new Map([[resolve('${projection}'), 'export const version = 2;\\n']]) };
-    }
+    const outputs = ['${projection}', '${map}'].map(path => resolve('..', '..', path));
+    for (const file of outputs) writeFileSync(file, readFileSync('../../${source}'));
+    mkdirSync('node_modules/.cache', { recursive: true });
+    writeFileSync('node_modules/.cache/happier-action-type-map.json',
+      JSON.stringify({ version: 1, outputPath: outputs[1], outputDigests: outputs.map(path => [path, 'fixture']) }));
   `);
-  f.git('add', '--', source, projection, generator);
+  f.git('add', '--', ...tracked);
   f.git('commit', '-qm', 'test: paired Action source and projection');
   f.write(source, 'export const version = 2;\n');
 
   const commit = await commitFromPrivateIndex({ ...f, paths: [source] });
 
   assert.equal(f.git('show', `${commit}:${source}`), 'export const version = 2;\n');
-  assert.equal(f.git('show', `${commit}:${projection}`), 'export const version = 1;\n');
+  assert.equal(f.git('show', `${commit}:${projection}`), 'export const version = 2;\n');
 });
 
 function treeGraphReplayFixture(t, { uiGraph = false, winnerInput = 'apps/cli/src/index.mjs' } = {}) {
@@ -922,7 +941,7 @@ test('refuses a replay whose new parent removed its producer', { skip: !hasFlock
   assert.equal(result.status, 1, result.stderr);
   assert.match(result.stderr, /local import closure[\s\S]*consumer\.mjs.*producer\.mjs/);
   assert.equal(f.git('rev-parse', 'HEAD').trim(), winner);
-  assert.deepEqual(acquisitions, [base]);
+  assert.deepEqual(acquisitions, [base, winner]);
   assert.equal(spawnSync(flock, ['-n', lock, 'true']).status, 0);
 });
 
