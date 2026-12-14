@@ -49,6 +49,7 @@ describe('website anonymous Supporter checkout', () => {
 
         expect(navigate.mock.calls.map(([url]) => url.split('?')[0])).toEqual([ONCE, MONTHLY]);
         expect(new Set(observed).size).toBe(2);
+        expect(document.querySelector('[data-addon="supporter"] a[href*="offer=supporter"]')).toBeNull();
     });
 
     it('uses the one-time product with the catalog amount for the Company Pass', () => {
@@ -71,12 +72,16 @@ describe('website anonymous Supporter checkout', () => {
         expect(form.querySelector('[role="status"]')?.textContent?.trim()).toBeTruthy();
     });
 
-    it('shows no purchase controls when either public checkout destination is unavailable', () => {
-        vi.stubEnv('VITE_POLAR_SUPPORTER_MONTHLY_CHECKOUT_URL', MONTHLY);
-        vi.stubEnv('VITE_POLAR_SUPPORTER_ONCE_CHECKOUT_URL', 'https://other.invalid/once');
+    it.each([
+        ['neither link is set', undefined, undefined],
+        ['one link is missing', undefined, MONTHLY],
+        ['a link is not a Polar checkout link', 'https://other.invalid/once', MONTHLY],
+    ])('keeps the web app offer when %s', (_case, once, monthly) => {
+        vi.stubEnv('VITE_POLAR_SUPPORTER_MONTHLY_CHECKOUT_URL', monthly);
+        vi.stubEnv('VITE_POLAR_SUPPORTER_ONCE_CHECKOUT_URL', once);
         document.body.innerHTML = renderPlans(CATALOG.analytics);
 
         expect(document.querySelector('[data-supporter-checkout]')).toBeNull();
-        expect(document.querySelector('[data-addon="supporter"] a[href*="offer=supporter"]')).toBeNull();
+        expect(document.querySelector('[data-addon="supporter"] a[href*="offer=supporter"]')).not.toBeNull();
     });
 });

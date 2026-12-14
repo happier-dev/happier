@@ -121,3 +121,37 @@ test('promote-website builds without deploy secrets and publishes only the built
   const download = deploy.steps.find((step) => step?.name === 'Download the exact built site');
   assert.equal(download?.with?.name, upload.with?.name);
 });
+
+// A sandbox checkout link on the live site would take test payments from real visitors.
+test('promote-website refuses a non-production Supporter checkout link for production', async () => {
+  const { parse } = await import('yaml');
+  const parsed = parse(await loadWorkflow('promote-website.yml'));
+  const build = parsed.jobs.validate_candidate.steps.find((step) => step?.name === 'Build website');
+  assert.equal(build.env.WEBSITE_TARGET, '${{ inputs.environment }}');
+
+  // Runs the step's own script with the build command stubbed.
+  const runStep = (target, once, monthly) =>
+    spawnSync('bash', ['-e', '-c', `pnpm() { echo built; }\n${build.run}`], {
+      encoding: 'utf8',
+      env: {
+        ...process.env,
+        WEBSITE_TARGET: target,
+        VITE_POLAR_SUPPORTER_ONCE_CHECKOUT_URL: once,
+        VITE_POLAR_SUPPORTER_MONTHLY_CHECKOUT_URL: monthly,
+      },
+    });
+  const live = 'https://buy.polar.sh/fixture';
+  const sandbox = 'https://sandbox-api.polar.sh/v1/checkout-links/fixture/redirect';
+
+  for (const [target, once, monthly, builds] of [
+    ['production', live, live, true],
+    ['production', '', '', true],
+    ['production', sandbox, live, false],
+    ['production', live, sandbox, false],
+    ['preview', sandbox, sandbox, true],
+  ]) {
+    const result = runStep(target, once, monthly);
+    assert.equal(result.stdout.includes('built'), builds, `${target} ${once} ${monthly}`);
+    assert.equal(result.status === 0, builds);
+  }
+});

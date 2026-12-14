@@ -377,7 +377,17 @@ jobs:
           # Each public checkout link must return to /thanks on this target's origin.
           VITE_POLAR_SUPPORTER_ONCE_CHECKOUT_URL: ${{ vars[format('VITE_POLAR_SUPPORTER_ONCE_CHECKOUT_URL_{0}', inputs.environment)] }}
           VITE_POLAR_SUPPORTER_MONTHLY_CHECKOUT_URL: ${{ vars[format('VITE_POLAR_SUPPORTER_MONTHLY_CHECKOUT_URL_{0}', inputs.environment)] }}
-        run: pnpm --filter @happier-dev/website run build
+          WEBSITE_TARGET: ${{ inputs.environment }}
+        run: |
+          if [ "$WEBSITE_TARGET" = production ]; then
+            for link in "$VITE_POLAR_SUPPORTER_ONCE_CHECKOUT_URL" "$VITE_POLAR_SUPPORTER_MONTHLY_CHECKOUT_URL"; do
+              case "$link" in
+                '' | https://buy.polar.sh/*) ;;
+                *) echo '::error::Production Supporter checkout links must start with https://buy.polar.sh/.'; exit 1 ;;
+              esac
+            done
+          fi
+          pnpm --filter @happier-dev/website run build
       - name: Upload built site across the trust boundary
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:

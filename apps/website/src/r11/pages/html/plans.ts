@@ -110,7 +110,7 @@ export function renderPlans(
             ${supportChoice('company', copy.supporterCompanyPass, company.href)}
             <p role="status"></p>
         </form>`;
-    })() : `<p class="mate__note">${esc(copy.supporterCheckoutUnavailable)}</p>`;
+    })() : null;
     const PAIR = [
         {
             mark: 'selfhosted', k: esc(copy.yourServer), id: 'self-hosted', name: esc(copy.selfHosted), price: esc(copy.free), per: esc(copy.yourOwnServer),
@@ -121,6 +121,8 @@ export function renderPlans(
             badge: true, addon: 'supporter', k: esc(copy.anyServer), id: 'supporter', name: esc(copy.supporterPack), price: esc(substitute(copy.from, { supporterPrice })), per: esc(copy.monthlyOrOnce),
             lines: [esc(copy.aPermanentSupporterNumber), esc(copy.yourSupporterPassAndBadge), esc(copy.anOptionalListingOnThe)],
             note: esc(substitute(copy.companyPassNote, { price: companyPrice })),
+            checkout: supporterCheckout,
+            cta: [esc(copy.supportHappier), `${WEB_PLAN_URL}?offer=supporter`],
         },
     ];
     const PAIR_HTML = PAIR.map((c) => `<article class="mate sheet" aria-labelledby="mate-${c.id}"${c.addon ? ` data-addon="${c.addon}"` : ''}>
@@ -131,7 +133,7 @@ export function renderPlans(
           </div>
           <ul>${c.lines.map((l) => `<li>${l}</li>`).join('')}</ul>
           ${c.note ? `<p class="mate__note">${c.note}</p>` : '<span aria-hidden="true"></span>'}
-          <div class="mate__cta">${c.cta ? `<a class="btn btn--ghost" href="${c.cta[1]}"${ext(c.cta[1]!)}>${c.cta[0]}${ARROW}</a>` : supporterCheckout}</div>
+          <div class="mate__cta">${c.checkout ?? `<a class="btn btn--ghost" href="${c.cta[1]}"${ext(c.cta[1]!)}>${c.cta[0]}${ARROW}</a>`}</div>
         </article>`).join('');
 
     /* ── When Happier runs it for you: each service, Happier Cloud's way and your own way, equal ── */

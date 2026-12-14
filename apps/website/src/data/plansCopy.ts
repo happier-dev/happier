@@ -24,7 +24,6 @@ export const PLANS_COPY = {
     "supporterOneTime": "Give once",
     "supporterMonthly": "Give monthly",
     "supporterCompanyPass": "Get the Company Pass",
-    "supporterCheckoutUnavailable": "Online Supporter checkout is currently unavailable.",
     "supporterCheckoutStorageError": "Allow this site to save data in your browser, then try again. Your browser saves the private code you need to claim the purchase.",
     "aPermanentSupporterNumber": "A permanent supporter number",
     "yourSupporterPassAndBadge": "Your Supporter pass and badge in the app",
