@@ -679,4 +679,18 @@ describe('resolveTreeInstruction', () => {
             visual: { kind: 'none' },
         });
     });
+
+    it('keeps a tall container’s reorder edge no wider than the domain’s, and nests from there', () => {
+        const at = (y: number, rules: Partial<Parameters<typeof resolveTreeInstruction>[0]['rules']> = {}) => resolveTreeInstruction({
+            rows: [{ ...baseRows[0], bounds: { x: 0, y: 0, width: 320, height: 80 } }],
+            dropZones: [], source: source({ id: 'folder:b', kind: 'container', excludedDescendantIds: new Set(['folder:b']) }),
+            pointer: { x: 40, y }, rules: { ...allowRules, ...rules },
+        }).instruction.kind;
+        expect(at(15)).toBe('reorder-before');
+        expect([9, 15, 69, 71].map(y => at(y, { containerEdgeBandMaxPx: 10 })))
+            .toEqual(['reorder-before', 'nest-into', 'nest-into', 'reorder-after']);
+        // A row whose quarter is already narrower keeps its quarter.
+        expect(at(19, { containerEdgeBandMaxPx: 30 })).toBe('reorder-before');
+        expect(at(21, { containerEdgeBandMaxPx: 30 })).toBe('nest-into');
+    });
 });

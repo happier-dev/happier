@@ -62,6 +62,11 @@ export type TreeDropRules = Readonly<{
      * containers only, so this rule owns every limit of the relationship it grants.
      */
     canAdoptLeaf?: (source: TreeDragSource, target: TreeRow) => boolean;
+    /**
+     * The most of a container row's top and bottom that stays a reorder edge, where a container can draw more
+     * than its own heading (an empty folder's hint): the extra height is room to drop inside, not a wider edge.
+     */
+    containerEdgeBandMaxPx?: number;
     maxDepth?: number;
 }>;
 

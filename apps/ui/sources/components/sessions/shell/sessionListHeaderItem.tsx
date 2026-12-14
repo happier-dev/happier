@@ -38,10 +38,12 @@ import {
     type UseSessionInlineDragResolveDropResultEvent,
 } from './useSessionInlineDrag';
 import { useSessionListOrganizeMode } from './organize/SessionListOrganizeMode';
+import { SessionListHeaderDragGripContext } from './organize/sessionListHeaderDragGrip';
 import { EntityDragGrip } from '@/components/ui/treeDragDrop/ui/EntityReleasePreview';
 import { resolveWorkspaceRootTreeRowId, treeRowId } from './drop-resolution/treeRowId';
-import { Platform } from 'react-native';
+import { Platform, View } from 'react-native';
 import { useHappierTouchPrimaryPointer } from '@happier-dev/plugin-ui/environment';
+import { HAPPIER_COLLECTION_LIST_TEXT } from '@happier-dev/plugin-ui/presentation';
 
 type SessionListHeaderItemProps = Readonly<{
     item: Extract<SessionListIndexItem, { type: 'header' }>;
@@ -307,6 +309,9 @@ const SessionListGroupHeaderItem = React.memo((rawProps: SessionListHeaderItemPr
     return header;
 });
 
+// The grip keeps the label's line and overhangs it, as the label's other actions do, so Organize never grows a heading.
+const HEADER_GRIP_LINE_STYLE = { height: HAPPIER_COLLECTION_LIST_TEXT.groupTitle.lineHeight, justifyContent: 'center' } as const;
+
 const DraggableFolderHeaderFrame = React.memo(function DraggableFolderHeaderFrame(props: Readonly<{
     title: string;
     sessionKey: string;
@@ -334,16 +339,18 @@ const DraggableFolderHeaderFrame = React.memo(function DraggableFolderHeaderFram
         resolveDropResult: props.resolveDropResult,
         onDropResult: props.onDropResult,
     });
-    const content = (
-        <Animated.View ref={dragSourceRef} style={[animatedStyle, { flexDirection: 'row', alignItems: 'center' }]}>
-            <Animated.View style={{ flex: 1 }}>{props.children}</Animated.View>
-            {touchPrimary && organize.active && gesture ? (
-                <GestureDetector gesture={gesture}>
-                    <EntityDragGrip density="touch" accessibilityLabel={t('entityDragDrop.organize.grip', { item: props.title })}
-                        testID={`session-list-header-drag-grip:${props.sessionKey}`} />
-                </GestureDetector>
-            ) : null}
+    const showGrip = touchPrimary && organize.active;
+    const grip = React.useMemo(() => showGrip && gesture ? (
+        <View style={HEADER_GRIP_LINE_STYLE}>
+            <GestureDetector gesture={gesture}>
+                <EntityDragGrip density="touch" accessibilityLabel={t('entityDragDrop.organize.grip', { item: props.title })}
+                    testID={`session-list-header-drag-grip:${props.sessionKey}`} />
+            </GestureDetector>
+        </View>
+    ) : null, [gesture, props.sessionKey, props.title, showGrip]);
+    return (
+        <Animated.View ref={dragSourceRef} style={animatedStyle}>
+            <SessionListHeaderDragGripContext.Provider value={grip}>{props.children}</SessionListHeaderDragGripContext.Provider>
         </Animated.View>
     );
-    return content;
 });

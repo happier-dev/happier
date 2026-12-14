@@ -1,3 +1,4 @@
+import { HAPPIER_COLLECTION_LIST_METRICS } from '@happier-dev/plugin-ui/presentation';
 import { resolveTreeInstruction, type TreeDropResult, type WindowPointer } from '@/components/ui/treeDragDrop';
 import { resolveSessionListItemOrganizationEligibility } from '@/sync/domains/sessionList/sessionListIndex';
 import { SESSION_FOLDER_MAX_DEPTH } from '@/sync/domains/session/folders/constants';
@@ -11,6 +12,12 @@ import type {
     SessionListTreeModel,
     SessionListTreeRowMetadata,
 } from './sessionListTreeTypes';
+
+/**
+ * An ordinary heading's reorder edge: the quarter of its label and the gap above it. An empty folder also draws
+ * its hint, which is room to drop inside, so its edges stay as wide as every other heading's.
+ */
+const HEADING_EDGE_BAND_PX = (HAPPIER_COLLECTION_LIST_METRICS.groupLabelHeight + HAPPIER_COLLECTION_LIST_METRICS.subgroupLabelPaddingTop) / 4;
 
 function blocked(reason: SessionListInstructionBlockReason): SessionListTreeDropResult {
     return {
@@ -105,6 +112,7 @@ export function resolveSessionListInstruction(params: Readonly<{
         pointer: params.pointer,
         rules: {
             maxDepth: params.maxDepth ?? SESSION_FOLDER_MAX_DEPTH,
+            containerEdgeBandMaxPx: HEADING_EDGE_BAND_PX,
             canMoveToRoot: (_source, zone) => {
                 if (params.source.metadata.kind === 'workspace-root') {
                     return params.tree.containerMetadataById.get(zone.containerId)?.kind === 'workspace-order'

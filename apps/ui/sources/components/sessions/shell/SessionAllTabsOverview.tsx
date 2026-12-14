@@ -4,6 +4,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { HappierPressable, useHappierMaterialColorResolver } from '@happier-dev/plugin-ui/presentation';
 
+import { SideChatTitleRowLauncherSlot, useSideChatLauncherReservePx } from '@/components/sessions/sideChat/sideChatLauncherReserve';
 import { SessionAgentCatalogIdentityIcon } from '@/components/sessions/presentation/SessionAgentCatalogIdentityIcon';
 import { Icon } from '@/components/ui/icons/Icon';
 import type { SessionSwitcherRow } from '@/components/navigation/mobile/chrome/lateralSwipe/sessionSwitcherRows';
@@ -44,7 +45,7 @@ const styles = StyleSheet.create((theme) => ({
     pageHeader: {
         flexDirection: 'row',
         alignItems: 'center',
-        justifyContent: 'space-between',
+        gap: theme.space.s12,
         paddingHorizontal: theme.space.s16,
         paddingTop: theme.space.s12,
         paddingBottom: theme.space.s8,
@@ -52,6 +53,8 @@ const styles = StyleSheet.create((theme) => ({
     pageTitle: {
         ...Typography.variant('display'),
         color: theme.colors.text.primary,
+        flex: 1,
+        minWidth: 0,
     },
     done: {
         alignItems: 'flex-end',
@@ -307,6 +310,7 @@ export function SessionAllTabsPageView(props: Readonly<{
     const insets = useSafeAreaInsets();
     const { theme } = useUnistyles();
     const materialColor = useHappierMaterialColorResolver();
+    const launcherReservePx = useSideChatLauncherReservePx();
     return (
         <View style={[styles.page, { paddingTop: insets.top, backgroundColor: materialColor(theme.colors.surface.base, 'transparent') }]} testID="session-all-tabs-page">
             <View style={styles.pageHeader}>
@@ -314,6 +318,11 @@ export function SessionAllTabsPageView(props: Readonly<{
                 <HappierPressable style={styles.done} onPress={props.onDone} accessibilityRole="button" testID="session-all-tabs-done">
                     <Text style={styles.doneText}>{t('common.done')}</Text>
                 </HappierPressable>
+                {/* The row stands in the page's top corner, so it holds the Side Chat launcher after Done. */}
+                {launcherReservePx > 0 ? (
+                    <SideChatTitleRowLauncherSlot testID="session-all-tabs-side-chat-reserve"
+                        spacerWidthPx={Math.max(0, launcherReservePx - theme.space.s12)} />
+                ) : null}
             </View>
             <SessionAllTabsOverviewBody sections={props.sections} currentKey={props.currentKey} onOpen={props.onOpen} />
         </View>

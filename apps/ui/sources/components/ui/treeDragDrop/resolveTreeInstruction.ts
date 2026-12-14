@@ -22,6 +22,12 @@ import type {
  */
 const CONTAINER_NEST_BAND_RATIO = 0.5;
 
+/** The middle share of a container row, its edges held to the domain's widest reorder edge when it names one. */
+function resolveContainerNestRatio(height: number, edgeBandMaxPx: number | undefined): number {
+    if (edgeBandMaxPx === undefined || height <= 0) return CONTAINER_NEST_BAND_RATIO;
+    return Math.max(CONTAINER_NEST_BAND_RATIO, 1 - (2 * edgeBandMaxPx) / height);
+}
+
 const noneVisual: TreeInstructionVisual = Object.freeze({ kind: 'none' as const });
 const idleResult: TreeDropResult = Object.freeze({
     instruction: Object.freeze({ kind: 'idle' as const }),
@@ -80,7 +86,8 @@ function resolveRowInstruction(params: ResolveTreeInstructionParams, target: Tre
     const verticalThird = classifyVerticalThird(
         target.bounds,
         params.pointer!,
-        canHaveChildren ? CONTAINER_NEST_BAND_RATIO : undefined,
+        isContainer ? resolveContainerNestRatio(target.bounds.height, params.rules.containerEdgeBandMaxPx)
+            : adoptsLeaf ? CONTAINER_NEST_BAND_RATIO : undefined,
     );
     // A container the source cannot order around is one target, edge to edge: nesting decides it, with its own refusal.
     const canReorder = params.rules.canReorderAround(params.source, target, target.parentId);

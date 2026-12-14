@@ -163,6 +163,24 @@ function buildTree(items = mixedWorkspaceItems()) {
     });
 }
 
+// F15: an empty folder's row also holds its hint. A folder dropped on its heading's upper half went before it.
+it('puts a folder inside an empty folder from its heading, keeping the edge above it and every Session drop', () => {
+    const empty = treeRowId.folder('server-a', 'folder-b');
+    const dragged = treeRowId.folder('server-a', 'folder-a');
+    const session = treeRowId.session('server-a', 'root-a');
+    // The gap above the label (12), the label (28), then the hint under it.
+    const tree = buildSessionListTreeRows({ items: mixedWorkspaceItems(), rowBoundsById: {
+        [dragged]: bounds(0), [empty]: { x: 0, y: 100, width: 320, height: 72 }, [session]: bounds(200),
+    } });
+    const kindAt = (sourceRowId: string, y: number) => resolveSessionListInstruction({ tree,
+        source: buildSessionListDragSource({ tree, sourceRowId }), pointer: pointer(y), foldersFeatureEnabled: true }).instruction.kind;
+    expect(kindAt(dragged, 104)).toBe('reorder-before');
+    expect(kindAt(dragged, 115)).toBe('nest-into');
+    expect(kindAt(dragged, 150)).toBe('nest-into');
+    expect(kindAt(dragged, 170)).toBe('reorder-after');
+    expect([101, 115, 150, 171].map(y => kindAt(session, y))).toEqual(['nest-into', 'nest-into', 'nest-into', 'nest-into']);
+});
+
 describe('resolveSessionListInstruction', () => {
     describe('moving a folder with children', () => {
         function tryMove(sourceId: string, targetId: string) {

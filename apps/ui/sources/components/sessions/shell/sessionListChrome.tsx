@@ -17,6 +17,7 @@ import {
     type SessionFolderWorkspaceRefV1,
 } from '@/sync/domains/session/folders';
 import { useSessionListOrganizeMode } from './organize/SessionListOrganizeMode';
+import { useSessionListHeaderDragGrip } from './organize/sessionListHeaderDragGrip';
 
 import {
     useSessionListLayoutChoice,
@@ -437,6 +438,7 @@ export const ProjectGroupHeader = React.memo(function ProjectGroupHeader(props: 
         actionIconColor,
     });
     const projectColor = props.appearanceColor ?? null;
+    const dragGrip = useSessionListHeaderDragGrip();
     const canSetColor = typeof props.onSetColor === 'function';
     // Colours in use are detail data: read only while this header's menu is open.
     const customColors = useCustomSessionAppearanceColors(props.appearanceServerId ?? null, { enabled: menuOpen && canSetColor });
@@ -576,6 +578,7 @@ export const ProjectGroupHeader = React.memo(function ProjectGroupHeader(props: 
                 disclosure={{ expanded: !collapsed, onToggle: onToggleCollapse }}
                 actions={actions}
                 actionsHeld={menuOpen}
+                trailing={dragGrip}
             />
         </View>
     );
@@ -718,6 +721,7 @@ export const SessionSectionHeader = React.memo(function SessionSectionHeader(pro
                 break;
         }
     }, [actionsDisabled, props]);
+    const dragGrip = useSessionListHeaderDragGrip();
     const sectionKey = props.item.folderId ?? props.title;
     const headerTestId = `session-folder-header-${sectionKey}`;
     const touchPrimary = useHappierTouchPrimaryPointer(Platform.OS);
@@ -743,6 +747,7 @@ export const SessionSectionHeader = React.memo(function SessionSectionHeader(pro
                     disabled: actionsDisabled,
                 }}
                 actionsHeld={menuOpen}
+                trailing={dragGrip}
                 actions={(
                     <>
                         <DropdownMenu
