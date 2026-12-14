@@ -8,6 +8,7 @@ import { assertValidationPackagesAvailable } from '../../apps/stack/scripts/util
 import { inspectDependencyInputs } from '../../apps/stack/scripts/utils/proc/dependency_refresh.mjs';
 import { runExactTreeValidation, runGitTypecheckWorker } from '../workspaces/commitPackageTypecheck.mjs';
 import { prepareExactTreeInput } from './lib/exactTreeInput.mjs';
+import { runTest } from './runExactTree.mjs';
 
 function fixture(t, { component = 'component', setupSource } = {}) {
   const repo = mkdtempSync(join(tmpdir(), 'happier-exact-input-'));
@@ -55,6 +56,32 @@ function fixture(t, { component = 'component', setupSource } = {}) {
 }
 
 const command = ['--', 'node', '-e', 'process.exitCode = 0'];
+
+test('named CLI tests collect both unit and source integration files and judge RED across the whole selection', async t => {
+  const component = 'apps/cli';
+  const { repo, base } = fixture(t, { component });
+  const cwd = join(repo, component);
+  const input = prepareExactTreeInput(repo, ['--base', base, '--component', component,
+    '--test', 'src/unit.test.ts', '--test', 'src/attached.integration.test.ts']);
+  // Substitute only the Vitest executable. Its default config excludes integration files.
+  const executable = [process.execPath, '-e', `
+    const args = process.argv.slice(1);
+    const integration = args.includes('vitest.source.integration.config.ts');
+    const files = args.filter(file => file.endsWith('.test.ts') && integration === file.endsWith('.integration.test.ts'));
+    const fail = files.includes(process.env.FAIL_FILE);
+    const testResults = files.map(name => ({ name, assertionResults: [{ status: fail ? 'failed' : 'passed' }] }));
+    require('node:fs').writeFileSync(args.find(arg => arg.startsWith('--outputFile.json=')).split('=')[1],
+      JSON.stringify({ testResults, numFailedTests: Number(fail), numPassedTests: fail ? 0 : files.length }));
+    process.exitCode = fail || !files.length ? 1 : 0;
+  `, '--', ...input.command.slice(4)];
+  const check = (phase, failFile) => runTest({ ...input, cwd, phase, expected: phase === 'RED' ? 1 : 0,
+    report: join(repo, phase + '.json'), command: executable, env: { ...process.env, FAIL_FILE: failFile } });
+  await check('GREEN', '');
+  await check('RED', input.tests[1]);
+  await check('RED', input.tests[0]);
+  await assert.rejects(check('RED', ''), /expected exit 1/);
+  await assert.rejects(check('GREEN', input.tests[1]), /expected exit 0/);
+});
 
 test('reads only the named commit or tree and the supplied RED and GREEN patches', t => {
   const { repo, git, source, bytes, base, baseTree, patch, greenPatch, expectedGreen } = fixture(t);

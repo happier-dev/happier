@@ -8,6 +8,7 @@ import { isRoutedCommandScratch } from '../../apps/stack/scripts/utils/proc/depe
 import { runCommand } from '../../apps/stack/scripts/utils/proc/proc.mjs';
 import { commitLockfile, DEPENDENCY_INPUT } from '../workspaces/commitLockfile.mjs';
 import { prepareExactTreeInput } from './lib/exactTreeInput.mjs';
+import { CLI_INTEGRATION_RE } from './lib/testFileNames.mjs';
 
 const entry = fileURLToPath(import.meta.url);
 const toolingRoot = resolve(dirname(entry), '../..');
@@ -21,21 +22,33 @@ const run = async (command, args, options) => {
   return result.status;
 };
 
-async function runTest({ phase, expected, cwd, report, tests, command, env, signal }) {
+export async function runTest({ phase, expected, cwd, report, tests, command, component, env, signal }) {
   const started = Date.now();
-  const status = await run(command[0], command.slice(1), { cwd, env, signal });
-  console.log(`[exact-tree] ${phase} exit=${status} tests=${seconds(Date.now() - started)}s`);
-  if (status !== expected) throw new Error(`${phase} expected exit ${expected}, received ${status}`);
-  if (report) {
-    const result = await readFile(report, 'utf8').then(JSON.parse, () => undefined);
+  // Named CLI files share the admission and checkout. The unit config excludes
+  // integration files, and either group may contain the intended RED assertion.
+  const groups = component === 'apps/cli' && report
+    ? Map.groupBy(tests, file => CLI_INTEGRATION_RE.test(file))
+    : new Map([[false, tests]]);
+  let status = 0;
+  for (const [integration, files] of groups) {
+    const output = integration ? report + '.integration.json' : report;
+    const args = files === tests ? command : [...command.slice(0, -tests.length),
+      ...(integration ? ['--config', 'vitest.source.integration.config.ts'] : []), ...files];
+    const argv = output ? [...args, '--reporter=default', '--reporter=json', '--outputFile.json=' + output] : args;
+    const exit = await run(argv[0], argv.slice(1), { cwd, env, signal });
+    status = Math.max(status, exit);
+    if (!output) continue;
+    const result = await readFile(output, 'utf8').then(JSON.parse, () => undefined);
     const executed = new Set(result?.testResults
       ?.filter(file => file.assertionResults?.some(test => ['passed', 'failed'].includes(test.status)))
       .map(file => resolve(cwd, file.name)));
-    const untested = tests.filter(file => !executed.has(resolve(cwd, file)));
-    if (untested.length || (phase === 'RED' ? !result?.numFailedTests : !result?.numPassedTests)) {
+    const untested = files.filter(file => !executed.has(resolve(cwd, file)));
+    if (untested.length || (exit === 1 ? !result?.numFailedTests : !result?.numPassedTests)) {
       throw new Error(`${phase} did not run the expected tests${untested.length ? ` (${untested.join(', ')})` : ''}`);
     }
   }
+  console.log(`[exact-tree] ${phase} exit=${status} tests=${seconds(Date.now() - started)}s`);
+  if (status !== expected) throw new Error(`${phase} expected exit ${expected}, received ${status}`);
 }
 
 function readWorkerRequest() {
@@ -76,9 +89,7 @@ async function runAdmittedPhase([name, tree, revision, expected, requestedAt], s
           preparationScope: cli && !tests.length ? 'host-native' : undefined, env, signal });
       }
       const report = tests.length ? join(scratch, `${name}.json`) : '';
-      const argv = report
-        ? [...command, '--reporter=default', '--reporter=json', '--outputFile.json=' + report] : command;
-      await runTest({ phase: name, expected: Number(expected), cwd, report, tests, command: argv,
+      await runTest({ phase: name, expected: Number(expected), cwd, report, tests, command, component,
         env: { ...env, HAPPIER_ROUTED_VALIDATION_BORROWED: '1' }, signal });
     });
   } finally {
