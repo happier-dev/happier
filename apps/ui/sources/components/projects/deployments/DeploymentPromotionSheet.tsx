@@ -111,7 +111,8 @@ function DeploymentPromotionSheet(props: DeploymentPromotionSheetInput & CustomM
     },
   } : undefined;
   const busy = press.running || press.reviewPending;
-  // Own servers offer a separately reviewed rebuild only when the exact images cannot reach the destination.
+  // Own servers offer a separately reviewed rebuild only when the exact images cannot reach the destination,
+  // which happens for a Production destination.
   const [artifact, setArtifact] = React.useState<'image' | 'rebuild'>('image');
   const request = (choice: 'image' | 'rebuild') => {
     if (!destination || busy) return;
@@ -121,11 +122,13 @@ function DeploymentPromotionSheet(props: DeploymentPromotionSheetInput & CustomM
     void press.press(() => props.promote({ environmentId: destination, sourceEnvironmentId: props.sourceEnvironmentId,
       sourceDeploymentId: props.sourceDeploymentId, artifact: choice }, { signal: operation.signal }), { signal: operation.signal });
   };
-  const confirm = () => request('image');
   const target = props.target;
   const ownServer = target.kind === 'ownServer';
-  const exactImageUnavailable = ownServer && !production && artifact === 'image' && press.outcome?.kind === 'refused'
+  const exactImageUnavailable = ownServer && artifact === 'image' && press.outcome?.kind === 'refused'
     && press.outcome.code === 'rollback_image_unavailable';
+  // Once the images can't arrive, the main button rebuilds; the explanation stays while that request runs.
+  const offerRebuild = exactImageUnavailable || (ownServer && artifact === 'rebuild' && press.running);
+  const confirm = () => request(offerRebuild ? 'rebuild' : 'image');
   // What the promotion carries is one sentence of the lead, not a bordered row without a control (R13 leftover).
   const effect = ownServer ? t('projects.deployments.promotion.imageBody') : target.consequence ?? null;
   const onCancel = useEventCallback(cancel);
@@ -133,10 +136,11 @@ function DeploymentPromotionSheet(props: DeploymentPromotionSheetInput & CustomM
   const confirmDisabled = busy || destination === null;
   const footer = React.useMemo(() => (
     <ModalCardFooterActions cancel={{ onPress: onCancel, testID: 'project-deployments.promote.cancel' }}>
-      <RoundButton testID="project-deployments.promote.confirm" title={t('projects.deployments.promotion.review')}
+      <RoundButton testID={offerRebuild ? 'project-deployments.promote.rebuild.confirm' : 'project-deployments.promote.confirm'}
+        title={t(offerRebuild ? 'projects.deployments.receipt.rebuildAction' : 'projects.deployments.promotion.review')}
         disabled={confirmDisabled} loading={press.running} onPress={onConfirm} />
     </ModalCardFooterActions>
-  ), [onCancel, confirmDisabled, press.running, onConfirm]);
+  ), [onCancel, offerRebuild, confirmDisabled, press.running, onConfirm]);
   const { setChrome } = props;
   const chrome = React.useMemo(() => ({ kind: 'card' as const, footer }), [footer]);
   useModalCardChrome(setChrome, chrome);
@@ -174,10 +178,8 @@ function DeploymentPromotionSheet(props: DeploymentPromotionSheetInput & CustomM
           diagnosticCode={gaps.result.reason}
           action={gaps.result.retryable ? { label: t('common.retry'), onPress: () => { void gaps.retry(); } } : undefined} />
           : null}
-        {exactImageUnavailable ? <SurfaceStateCard testID="project-deployments.promote.rebuild" size="line" kind="error"
-          title={t('projects.deployments.receipt.rebuildTitle')} reason={t('projects.deployments.receipt.rebuildBody')}
-          action={{ label: t('projects.deployments.receipt.rebuildAction'), testID: 'project-deployments.promote.rebuild.confirm',
-            onPress: () => request('rebuild') }} />
+        {offerRebuild ? <SurfaceStateCard testID="project-deployments.promote.rebuild" size="line" kind="error"
+          title={t('projects.deployments.receipt.rebuildTitle')} reason={t('projects.deployments.receipt.rebuildBody')} />
           : press.outcome?.kind === 'refused'
             ? <DeployOutcomeBanner controller={press.banner} machine={null} copy="promote" placement="inline" />
             : null}

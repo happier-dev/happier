@@ -130,8 +130,8 @@ async function answerPromotion(
   return inputs;
 }
 
-const intent = (artifact: 'image' | 'rebuild') => ({
-  serverId: homeIdentity, environmentId: 'production', sourceEnvironmentId: 'staging', sourceDeploymentId, artifact,
+const intent = (artifact: 'image' | 'rebuild', sourceEnvironmentId = 'staging') => ({
+  serverId: homeIdentity, environmentId: 'production', sourceEnvironmentId, sourceDeploymentId, artifact,
 });
 
 async function waitForRow(screen: Awaited<ReturnType<typeof renderScreen>>, id: string) {
@@ -142,8 +142,12 @@ async function waitForRow(screen: Awaited<ReturnType<typeof renderScreen>>, id: 
 }
 
 describe('Promote', () => {
-  it('asks for the exact images first and offers a reviewed rebuild only after they cannot reach the destination', async () => {
-    const mounted = await renderPromotion();
+  it.each([
+    { destination: 'another Environment', preview: false, source: 'staging' },
+    // Only a Production destination refuses the images, so the offer has to reach it there too.
+    { destination: 'Production', preview: true, source: 'preview-12' },
+  ])('asks for the exact images first and offers a reviewed rebuild for $destination only after they cannot reach it', async ({ preview, source }) => {
+    const mounted = await renderPromotion({ preview });
     const { screen, open, review } = mounted;
     const imageUnavailable = { errorCode: 'rollback_image_unavailable', error: 'rollback_image_unavailable', effectAttempted: false };
     try {
@@ -157,11 +161,41 @@ describe('Promote', () => {
       await screen.pressByTestIdAsync(destinationRow);
       await screen.pressByTestIdAsync(confirm);
       await waitForRow(screen, 'project-deployments.promote.rebuild');
-      expect(inputs).toEqual([intent('image')]);
+      expect(inputs).toEqual([intent('image', source)]);
+      // The sheet's one main button now names the rebuild; nothing else offers the images again.
+      expect(screen.findByTestId(confirm)).toBeNull();
       await screen.pressByTestIdAsync('project-deployments.promote.rebuild.confirm');
       await waitForHomeGovernance(() => expect(review.request).toHaveBeenCalledWith('rebuild-review'));
-      expect(inputs).toEqual([intent('image'), intent('rebuild')]);
+      expect(inputs).toEqual([intent('image', source), intent('rebuild', source)]);
     } finally { await mounted.dispose(); }
+  });
+
+  it('keeps the rebuild explanation while the rebuild is requested, then shows why it was refused', async () => {
+    const mounted = await renderPromotion({ preview: true });
+    const { screen, open } = mounted;
+    const imageUnavailable = { errorCode: 'rollback_image_unavailable', error: 'rollback_image_unavailable', effectAttempted: false };
+    const rebuildRefused = { errorCode: 'target_unavailable', error: 'target_unavailable', effectAttempted: false,
+      details: { diagnostic: { reason: 'machine_offline', requiredFact: 'machine_online', remedy: 'reconnect_machine' } } };
+    const held = createDeferred<void>();
+    try {
+      await answerPromotion(mounted, async ({ artifact }) => {
+        if (artifact === 'image') return imageUnavailable;
+        await held.promise;
+        return rebuildRefused;
+      }, result => result === imageUnavailable || result === rebuildRefused ? result : null);
+      await open();
+      await waitForRow(screen, destinationRow);
+      await screen.pressByTestIdAsync(destinationRow);
+      await screen.pressByTestIdAsync(confirm);
+      await waitForRow(screen, 'project-deployments.promote.rebuild');
+      await screen.pressByTestIdAsync('project-deployments.promote.rebuild.confirm');
+      await act(async () => {});
+      expect(screen.findByTestId('project-deployments.promote.rebuild')).not.toBeNull();
+      await act(async () => { held.resolve(); });
+      const { t } = await import('@/text');
+      await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain(t('errors.machineNotAnswering')));
+      expect(screen.findByTestId('project-deployments.promote.rebuild')).toBeNull();
+    } finally { held.resolve(); await mounted.dispose(); }
   });
 
   it('cancels a pending review and ignores a late receipt', async () => {
