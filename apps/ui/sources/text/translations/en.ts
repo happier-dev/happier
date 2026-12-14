@@ -24052,6 +24052,7 @@ const enProjects = {
       factStopsDomains: ({ domains }: { domains: string }) => `${domains} no longer reachable`,
       removedTitle: "This environment was removed",
       removedBody: "Its services, route and release folders are gone. Past deployments stay in history.",
+      removedNeverDeployedBody: "It was removed before anything was deployed.",
       removedOn: ({ when }: { when: string }) => `Removed ${when}`,
       adminPassword: "Admin password",
       healthServers: ({ healthy, count }: { healthy: number; count: number }) => `${healthy} of ${count} servers healthy`,

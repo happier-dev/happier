@@ -21398,6 +21398,7 @@ settingsSession: {
             factStopsDomains: ({ domains }: { domains: string }) => `${domains} nicht mehr erreichbar`,
             removedTitle: "Diese Umgebung wurde entfernt",
             removedBody: "Ihre Dienste, die Route und die Release-Ordner sind weg. Frühere Deployments bleiben im Verlauf.",
+            removedNeverDeployedBody: "Sie wurde entfernt, bevor etwas bereitgestellt wurde.",
             removedOn: ({ when }: { when: string }) => `Entfernt ${when}`,
             adminPassword: "Admin-Passwort",
             healthServers: ({ healthy, count }: { healthy: number; count: number }) => `${healthy} von ${count} Servern gesund`,

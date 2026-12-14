@@ -21408,6 +21408,7 @@ settingsSession: {
         factStopsDomains: ({ domains }: { domains: string }) => `${domains} deixa de estar acessível`,
         removedTitle: "Este ambiente foi removido",
         removedBody: "Os seus serviços, a rota e as pastas de versão já não existem. As implementações anteriores permanecem no histórico.",
+        removedNeverDeployedBody: "Foi removido antes de qualquer implementação.",
         removedOn: ({ when }: { when: string }) => `Removido ${when}`,
         adminPassword: "Palavra-passe de administrador",
         healthServers: ({ healthy, count }: { healthy: number; count: number }) => `${healthy} de ${count} servidores saudáveis`,

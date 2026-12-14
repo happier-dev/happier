@@ -1320,7 +1320,7 @@ function controllerFor<TDetail extends OpenedEnvironmentDetailFixture = MachineB
 }
 
 describe('A removed Environment (PAGE-ACCEPT-100 D17)', () => {
-  it('says it is gone instead of drawing a live page', async () => {
+  it('says it is gone instead of drawing a live page, using accurate copy when it had past deployments', async () => {
     const base = environmentDetailForHome();
     const detail = { ...base, environment: { ...base.environment, deletedAtMs: 1_700_000_000_000 } };
     const { controller } = controllerFor({ detail });
@@ -1334,6 +1334,32 @@ describe('A removed Environment (PAGE-ACCEPT-100 D17)', () => {
         (node) => node !== null);
       expect(screen.findByTestId('project-deployments.environment.serving.none')).toBeNull();
       expect(screen.findByTestId('project-deployments.environment.data')).toBeNull();
+      expect(screen.getTextContent()).toContain('Its services, route and release folders are gone. Past deployments stay in history.');
+    } finally { await screen.unmount(); controller.retire(); }
+  });
+
+  it('does not claim services, route, and release folders are gone when the removed Environment never deployed', async () => {
+    const base = environmentDetailForHome();
+    const detail = {
+      ...base,
+      environment: { ...base.environment, deletedAtMs: 1_700_000_000_000 },
+      targetLinks: base.targetLinks.map((entry) => ({
+        ...entry,
+        targetLink: { ...entry.targetLink, activeDeploymentId: undefined, state: 'configured' as const },
+      })),
+    };
+    const { controller } = controllerFor({ detail, history: [] });
+    const screen = await renderScreen(
+      <DeploymentEnvironmentDetail controller={controller} environmentId={detail.environment.id}
+        demand={{ mounted: true, visible: true, focused: true }} accountId={scope.accountId} serverId={scope.serverId}
+        phone={false} deploy={null} review={{ pendingId: null, request: () => {}, open: () => {} }} onOpenReceipt={() => {}} />,
+    );
+    try {
+      await waitForTestEvent(screen.subscribe, () => screen.findByTestId('project-deployments.environment.removed'),
+        (node) => node !== null);
+      await waitForTestEvent(screen.subscribe, () => screen.getTextContent(),
+        (text) => text.includes('It was removed before anything was deployed.'));
+      expect(screen.getTextContent()).not.toContain('Its services, route and release folders are gone');
     } finally { await screen.unmount(); controller.retire(); }
   });
 });

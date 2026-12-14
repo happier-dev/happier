@@ -21215,6 +21215,7 @@ settingsSession: {
         factStopsDomains: ({ domains }: { domains: string }) => `${domains} に到達できなくなります`,
         removedTitle: "この環境は削除されました",
         removedBody: "サービス、ルート、リリースフォルダーはなくなりました。過去のデプロイは履歴に残ります。",
+        removedNeverDeployedBody: "何もデプロイされる前に削除されました。",
         removedOn: ({ when }: { when: string }) => `${when} に削除`,
         adminPassword: "管理者パスワード",
         healthServers: ({ healthy, count }: { healthy: number; count: number }) => `${healthy}/${count} 台のサーバーが正常`,

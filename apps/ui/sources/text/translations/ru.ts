@@ -21260,6 +21260,7 @@ settingsSession: {
         factStopsDomains: ({ domains }: { domains: string }) => `${domains} больше недоступен`,
         removedTitle: "Это окружение удалено",
         removedBody: "Его сервисы, маршрут и папки релизов удалены. Прошлые развёртывания остаются в истории.",
+        removedNeverDeployedBody: "Оно было удалено до первого развёртывания.",
         removedOn: ({ when }: { when: string }) => `Удалено ${when}`,
         adminPassword: "Пароль администратора",
         healthServers: ({ healthy, count }: { healthy: number; count: number }) => `${healthy} из ${count} серверов в норме`,

@@ -20921,6 +20921,7 @@ settingsSession: {
         factStopsDomains: ({ domains }: { domains: string }) => `${domains} 将无法访问`,
         removedTitle: "此环境已移除",
         removedBody: "其服务、路由和发布文件夹已不存在。过去的部署保留在历史记录中。",
+        removedNeverDeployedBody: "在部署任何内容之前已被移除。",
         removedOn: ({ when }: { when: string }) => `已于 ${when} 移除`,
         adminPassword: "管理员密码",
         healthServers: ({ healthy, count }: { healthy: number; count: number }) => `${healthy}/${count} 台服务器正常`,

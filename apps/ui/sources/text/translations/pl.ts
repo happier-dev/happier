@@ -21130,6 +21130,7 @@ settingsSession: {
         factStopsDomains: ({ domains }: { domains: string }) => `${domains} przestaje być dostępne`,
         removedTitle: "To środowisko zostało usunięte",
         removedBody: "Jego usługi, trasa i foldery wydań zniknęły. Wcześniejsze wdrożenia pozostają w historii.",
+        removedNeverDeployedBody: "Zostało usunięte zanim cokolwiek wdrożono.",
         removedOn: ({ when }: { when: string }) => `Usunięto ${when}`,
         adminPassword: "Hasło administratora",
         healthServers: ({ healthy, count }: { healthy: number; count: number }) => `${healthy} z ${count} serwerów sprawnych`,

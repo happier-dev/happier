@@ -21176,6 +21176,7 @@ settingsSession: {
         factStopsDomains: ({ domains }: { domains: string }) => `${domains} n'est plus joignable`,
         removedTitle: "Cet environnement a été supprimé",
         removedBody: "Ses services, sa route et ses dossiers de version ne sont plus là. Les déploiements passés restent dans l'historique.",
+        removedNeverDeployedBody: "Il a été supprimé avant tout déploiement.",
         removedOn: ({ when }: { when: string }) => `Supprimé ${when}`,
         adminPassword: "Mot de passe administrateur",
         healthServers: ({ healthy, count }: { healthy: number; count: number }) => `${healthy} sur ${count} serveurs en bonne santé`,

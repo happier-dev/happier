@@ -679,6 +679,13 @@ export const DeploymentEnvironmentDetail = React.memo(
 
     // A removed Environment keeps its address and record; the page says it is gone instead of drawing a live one.
     if (detail.environment.deletedAtMs !== undefined) {
+      const removedHistoryPage = history.snapshot.status === 'ready' ? history.snapshot.value : null;
+      const neverDeployed = !activeId
+        && removedHistoryPage !== null
+        && !removedHistoryPage.hasPreviousPage
+        && !removedHistoryPage.hasNextPage
+        && removedHistoryPage.coverage !== 'partial'
+        && removedHistoryPage.items.length === 0;
       return (
         <ItemList testID="project-deployments.environment.removed">
           <PageHeader
@@ -692,7 +699,7 @@ export const DeploymentEnvironmentDetail = React.memo(
             <Item
               testID="project-deployments.environment.removed.notice"
               title={t('projects.deployments.removedTitle')}
-              subtitle={t('projects.deployments.removedBody')}
+              subtitle={t(neverDeployed ? 'projects.deployments.removedNeverDeployedBody' : 'projects.deployments.removedBody')}
               subtitleLines={0}
               mode="info"
               showChevron={false}

@@ -21304,6 +21304,7 @@ settingsSession: {
         factStopsDomains: ({ domains }: { domains: string }) => `${domains} non è più raggiungibile`,
         removedTitle: "Questo ambiente è stato rimosso",
         removedBody: "I suoi servizi, la route e le cartelle di release non ci sono più. I deploy precedenti restano nella cronologia.",
+        removedNeverDeployedBody: "È stato rimosso prima che venisse effettuato alcun deploy.",
         removedOn: ({ when }: { when: string }) => `Rimosso ${when}`,
         adminPassword: "Password amministratore",
         healthServers: ({ healthy, count }: { healthy: number; count: number }) => `${healthy} di ${count} server in salute`,
