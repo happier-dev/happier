@@ -1,6 +1,5 @@
 import { logger } from '@/ui/logger';
 import {
-    isRecoveredHistoryTranscriptObservationProvenance,
     type SessionRuntimeActivityProjection,
     type SessionRuntimeActivitySnapshot,
 } from '@happier-dev/protocol';
@@ -48,6 +47,7 @@ import type {
 } from './sessionMutationTypes';
 import {
     hasSameTranscriptMessageAppendMutationProvenance,
+    isRecoveredHistorySessionMutation,
     resolveTranscriptMessageAppendMutationId,
     validateTranscriptMessageAppendMutationProvenance,
 } from './sessionMutationTypes';
@@ -111,6 +111,7 @@ export type SessionMutationOutbox = Readonly<{
         persisted: boolean;
         delivered: boolean;
     }>>;
+    enqueueRecoveredTranscriptMessages(mutations: readonly TranscriptMessageAppendMutationV1[]): Promise<boolean>;
     enqueueRuntimeActivitySnapshot(mutation: RuntimeActivitySnapshotMutationV1): Promise<Readonly<{
         persisted: boolean;
         delivered: boolean;
@@ -199,9 +200,8 @@ function resolveReleasedServerParkedMutation(
     mutation: QueuedSessionMutation,
     serverContract: SessionSyncPendingInputServerContractResult | null,
 ): 'turn' | 'recovered_history' | null {
-    if (mutation.kind === 'transcript_message_append'
-        && serverContract?.pendingInput === 'released_server_v0_2_1'
-        && isRecoveredHistoryTranscriptObservationProvenance(mutation.payload.provenance)) {
+    if (serverContract?.pendingInput === 'released_server_v0_2_1'
+        && isRecoveredHistorySessionMutation(mutation)) {
         return 'recovered_history';
     }
     return mutation.kind === 'session_turn' && serverContract?.mode === 'released_server_v0_2_1'
@@ -393,6 +393,10 @@ export function createSessionMutationJournal(params: CreateSessionMutationJourna
             () => sharedEntry.outbox.enqueueTranscriptMessage(mutation),
             { persisted: false, delivered: false },
         ),
+        enqueueRecoveredTranscriptMessages: async (mutations) => await enqueueIfOpen(
+            () => sharedEntry.outbox.enqueueRecoveredTranscriptMessages(mutations),
+            false,
+        ),
         enqueueRuntimeActivitySnapshot: async (mutation) => await enqueueIfOpen(
             () => sharedEntry.outbox.enqueueRuntimeActivitySnapshot(mutation),
             { persisted: false, delivered: false },
@@ -568,6 +572,7 @@ function logUnsupportedSessionTurnMutationDiagnostic(diagnostic: UnsupportedSess
 function mergeQueuedSessionMutations(
     earlier: readonly QueuedSessionMutation[],
     later: readonly QueuedSessionMutation[],
+    validateTranscriptProvenance = false,
 ): QueuedSessionMutation[] {
     const merged = [...earlier];
     const indexByCoalesceKey = new Map<string, number>();
@@ -591,6 +596,7 @@ function mergeQueuedSessionMutations(
             : indexByMutationId.get(mutation.mutationId);
         if (existingIndex !== undefined) {
             const existing = merged[existingIndex];
+            if (validateTranscriptProvenance) assertTranscriptCoalescingCompatibleWithCandidate(mutation, existing);
             if (shouldReplaceCoalescedMutation(existing, mutation)) {
                 if (
                     existing.mutationId !== mutation.mutationId
@@ -786,9 +792,11 @@ function createSessionMutationOutboxInstance(params: CreateSessionMutationJourna
     }
 
     let quarantinedLoadedMutationCount = 0;
+    let historyMigrationRequired = false;
     const loaded = loadSessionMutationOutbox(
         persistenceContext,
         (count) => { quarantinedLoadedMutationCount += count; },
+        () => { historyMigrationRequired = true; },
     )
         .then(async (loaded) => {
             setMutations(mergeQueuedSessionMutations([], loaded));
@@ -818,7 +826,7 @@ function createSessionMutationOutboxInstance(params: CreateSessionMutationJourna
                     settlement: null,
                 };
             }
-            loadedMutationsNeedPersist = quarantinedLoadedMutationCount > 0
+            loadedMutationsNeedPersist = historyMigrationRequired || quarantinedLoadedMutationCount > 0
                 || mutations.length !== loaded.length;
             if (loadedMutationsNeedPersist) {
                 await persist();
@@ -1377,10 +1385,7 @@ function createSessionMutationOutboxInstance(params: CreateSessionMutationJourna
             }
             didChangeQueue = true;
         }
-        try {
-            await persist();
-            mutationsNeedPersistBeforeDelivery = false;
-        } catch (error) {
+        await persistAdmission(() => {
             runtimeActivitySnapshotInitialized = wasRuntimeActivitySnapshotInitialized;
             // Transcript mutations describe provider output that has already been
             // observed. When storage is temporarily unavailable, retain that
@@ -1403,11 +1408,27 @@ function createSessionMutationOutboxInstance(params: CreateSessionMutationJourna
             } else if (didChangeQueue) {
                 mutationsNeedPersistBeforeDelivery = true;
             }
+        });
+        opts.onPersisted?.();
+        return await flushAdmission(mutation, opts.awaitFlush === true);
+    }
+
+    async function persistAdmission(onFailure: () => void): Promise<void> {
+        try {
+            await persist();
+            mutationsNeedPersistBeforeDelivery = false;
+        } catch (error) {
+            onFailure();
             throw new SessionMutationJournalAdmissionBlockedError(error);
         } finally {
             finishPendingEnqueuePersistence();
         }
-        opts.onPersisted?.();
+    }
+
+    async function flushAdmission(
+        mutation: QueuedSessionMutation,
+        awaitFlush: boolean,
+    ): Promise<SessionMutationEnqueueResult> {
         const parkedKind = resolveReleasedServerParkedMutation(mutation, sessionSyncPendingInputServerContract);
         if (
             parkedKind === 'recovered_history'
@@ -1431,12 +1452,21 @@ function createSessionMutationOutboxInstance(params: CreateSessionMutationJourna
                 error: serializeAxiosErrorForLog(error),
             });
         });
-        if (opts.awaitFlush === true) {
+        if (awaitFlush) {
             await flushPromise;
         } else {
             void flushPromise;
         }
         return { persisted: true, delivered: !hasQueuedMutation(mutation.mutationId) };
+    }
+
+    function createTranscriptAdmission(mutation: TranscriptMessageAppendMutationV1) {
+        if (mutation.sessionId !== params.sessionId) {
+            throw new Error('Transcript append mutation sessionId must match outbox sessionId');
+        }
+        const order = nextTranscriptIntentOrder;
+        nextTranscriptIntentOrder = Math.min(Number.MAX_SAFE_INTEGER, order + 1);
+        return createQueuedTranscriptMessage(mutation, order);
     }
 
     void ready.then(() => flush('startup')).catch((error) => {
@@ -1460,13 +1490,26 @@ function createSessionMutationOutboxInstance(params: CreateSessionMutationJourna
             });
         },
         async enqueueTranscriptMessage(mutation) {
-            if (mutation.sessionId !== params.sessionId) {
-                throw new Error('Transcript append mutation sessionId must match outbox sessionId');
-            }
-            const intentOrder = nextTranscriptIntentOrder;
-            nextTranscriptIntentOrder = Math.min(Number.MAX_SAFE_INTEGER, nextTranscriptIntentOrder + 1);
-            const result = await enqueue(createQueuedTranscriptMessage(mutation, intentOrder), { awaitFlush: true });
-            return { persisted: result.persisted, delivered: result.delivered };
+            return await enqueue(createTranscriptAdmission(mutation), { awaitFlush: true });
+        },
+        async enqueueRecoveredTranscriptMessages(batch) {
+            await ready;
+            if (closed) return false;
+            if (batch.length === 0) return true;
+            const queued = batch.map((mutation) => {
+                const entry = createTranscriptAdmission(mutation);
+                if (!isRecoveredHistorySessionMutation(entry)) {
+                    throw new Error('Recovered transcript admission requires history provenance');
+                }
+                return entry;
+            });
+            const inFlight = readInFlightMutations();
+            if (inFlight.length > 0) mergeQueuedSessionMutations(inFlight, queued, true);
+            setMutations(mergeQueuedSessionMutations(mutations, queued, true));
+            pendingEnqueuePersistenceCount += 1;
+            await persistAdmission(() => { mutationsNeedPersistBeforeDelivery = true; });
+            await flushAdmission(queued[0], false);
+            return true;
         },
         async enqueueRuntimeActivitySnapshot(mutation) {
             const previousAdmission = runtimeActivityAdmissionTail;

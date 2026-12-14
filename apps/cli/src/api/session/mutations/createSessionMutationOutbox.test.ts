@@ -1424,8 +1424,9 @@ describe('createSessionMutationOutbox', () => {
         const socket = createApiSessionSocketStub({ connected: false });
         const { createSessionMutationOutbox } = await import('./createSessionMutationOutbox');
         const { createSessionTurnMutation, createTranscriptMessageAppendMutation } = await import('./sessionMutationTypes');
-        const { saveSessionMutationOutbox } = await import('./sessionMutationPersistence');
+        const { loadSessionMutationOutbox, saveSessionMutationOutbox } = await import('./sessionMutationPersistence');
         const sessionId = 's-authoritative-blocked-warning';
+        const context = await createRuntimePersistenceContext(sessionId);
         const blocked = createSessionTurnMutation({
             sessionId,
             action: 'begin',
@@ -1443,7 +1444,7 @@ describe('createSessionMutationOutbox', () => {
             createdAt: 1_100,
             updatedAt: 1_100,
         });
-        await saveSessionMutationOutbox(await createRuntimePersistenceContext(sessionId), [
+        await saveSessionMutationOutbox(context, [
             {
                 kind: 'session_turn',
                 mutationId: blocked.mutationId,
@@ -1491,15 +1492,14 @@ describe('createSessionMutationOutbox', () => {
                     blockedMutationKinds: { transcript_message_append: 1 },
                 }),
             );
-            const persisted = await readPersistedOutboxMutations(sessionId);
+            const persisted = await loadSessionMutationOutbox(context);
             expect(persisted).toEqual([
                 expect.objectContaining({
                     mutationId: blocked.mutationId,
                 }),
                 expect.objectContaining({ mutationId: following.mutationId }),
             ]);
-            expect((persisted[0] as { attempts?: unknown }).attempts).toEqual(expect.any(Number));
-            expect((persisted[0] as { attempts: number }).attempts).toBeGreaterThanOrEqual(2);
+            expect(persisted[0].attempts).toBeGreaterThanOrEqual(2);
             await expect(readDeadLetterEntries(sessionId)).resolves.toEqual([]);
         } finally {
             infoFileSpy.mockRestore();
@@ -2919,6 +2919,39 @@ describe('createSessionMutationOutbox', () => {
         await outbox.close();
     });
 
+    it('restores recovered history in order after the released CLI drains an ordinary row', async () => {
+        const { createSessionTurnMutation, createTranscriptMessageAppendMutation } = await import('./sessionMutationTypes');
+        const { loadSessionMutationOutbox, saveSessionMutationOutbox } = await import('./sessionMutationPersistence');
+        const context = await createRuntimePersistenceContext('s1');
+        const history = (localId: string, createdAt: number) => {
+            const payload = createTranscriptMessageAppendMutation({
+                sessionId: 's1', localId, createdAt, updatedAt: createdAt, messageRole: 'agent',
+                provenance: { kind: 'non_dependent', source: 'history' },
+                content: { t: 'plain', v: { role: 'agent', content: { type: 'text', text: localId } } },
+            });
+            return { kind: 'transcript_message_append' as const, mutationId: payload.mutationId, payload, createdAt, attempts: 0, nextAttemptAt: 0 };
+        };
+        const turn = (mutationId: string, createdAt: number) => {
+            const payload = createSessionTurnMutation({
+                sessionId: 's1', mutationId, action: 'cancel', turnId: mutationId, observedAt: createdAt,
+            });
+            return { kind: 'session_turn' as const, mutationId, payload, createdAt, attempts: 0, nextAttemptAt: 0 };
+        };
+        const firstHistory = history('first-history', 1_000);
+        const drainedTurn = turn('drained-turn', 2_000);
+        const secondHistory = history('second-history', 3_000);
+        const pendingTurn = turn('pending-turn', 4_000);
+        await saveSessionMutationOutbox(context, [firstHistory, drainedTurn, secondHistory, pendingTurn]);
+
+        // cli-v0.2.27 persists remaining ordinary mutations to this v1 file after its flush.
+        await writeFile(context.paths.queuePath, JSON.stringify({ v: 1, mutations: [pendingTurn] }), 'utf8');
+
+        const restored = await loadSessionMutationOutbox(context);
+        expect(restored.map((mutation) => mutation.mutationId)).toEqual([
+            firstHistory.mutationId, secondHistory.mutationId, pendingTurn.mutationId,
+        ]);
+    });
+
     it('does not manufacture a no-turn terminal mutation from incomplete dead-letter evidence', async () => {
         const deliveredUrls: string[] = [];
         vi.mocked(axios.post).mockImplementation(async (url) => {
@@ -3736,8 +3769,7 @@ describe('createSessionMutationOutbox', () => {
         await outbox.setSessionSyncPendingInputServerContract(serverContract('released_server_v0_2_1'));
 
         const recoveryCallsBeforeAdmissions = deadLetterRecoveryCalls;
-        for (let index = 0; index < rowCount; index += 1) {
-            const mutation = createTranscriptMessageAppendMutation({
+        const batch = Array.from({ length: rowCount }, (_, index) => createTranscriptMessageAppendMutation({
                 sessionId,
                 provenance: { kind: 'non_dependent', source: 'history' },
                 localId: `parked-history-${index}`,
@@ -3745,13 +3777,10 @@ describe('createSessionMutationOutbox', () => {
                 content: { t: 'plain', v: { role: 'agent', content: { type: 'text', text: `History ${index}` } } },
                 createdAt: 100 + index,
                 updatedAt: 200 + index,
-            });
-            // eslint-disable-next-line no-await-in-loop
-            const res = await outbox.enqueueTranscriptMessage(mutation);
-            expect(res).toEqual({ persisted: true, delivered: false });
-        }
+            }));
+        await expect(outbox.enqueueRecoveredTranscriptMessages(batch)).resolves.toBe(true);
 
-        expect(saveCalls).toBe(rowCount);
+        expect(saveCalls).toBe(1);
         expect(deadLetterRecoveryCalls).toBe(recoveryCallsBeforeAdmissions);
         expect(emitted).toEqual([]);
         expect(persistedRows).toHaveLength(rowCount);

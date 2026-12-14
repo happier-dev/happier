@@ -62,7 +62,13 @@ In 0.2 development, the CLI keeps recovered transcript history in its durable
 session outbox while connected to `server-v0.2.1`. That relay's message event has
 no fields for the original timestamps or history provenance. Live messages still
 use the released event. After the CLI reconnects to a relay with transcript
-observations, it delivers the queued history with its original metadata.
+observations, it delivers the queued history with its original metadata. The
+runtime outbox stores these rows under `session-mutations/recovered-history/`
+regardless of the current relay version. CLI v0.2.27 reads the original session
+journal filename during rollback, so ordinary pending mutations remain available
+and recovered transcript rows are held for the next upgrade. If the newer CLI
+finds history in the original file, it moves that history before trying to send
+it. The outbox restores the recorded queue order when it loads both files.
 
 - New readers accept supported old shapes; new writes use the canonical current shape.
 - Old readers need to accept new writes only when coexistence, independent component rollout, or rollback makes that direction reachable.

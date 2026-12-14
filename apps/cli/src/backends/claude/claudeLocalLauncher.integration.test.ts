@@ -214,10 +214,7 @@ function createLocalHarness(options?: {
     },
     sendClaudeSessionMessage: vi.fn(),
     sendClaudeSessionMessageCommittedExact: vi.fn(async () => {}),
-    sendClaudeSessionMessageCommitted: vi.fn(async () => ({
-      persisted: true,
-      delivered: true,
-    })),
+    sendRecoveredClaudeTranscriptMessages: vi.fn(async () => true),
     fetchCommittedClaudeJsonlMessageBaseline: vi.fn(async () => ({
       keys: new Set<string>(),
       complete: true,
@@ -334,9 +331,9 @@ describe('claudeLocalLauncher', () => {
         // The first file read may be the startup snapshot or the live follower;
         // both paths provide committed custody for the same visible transcript.
         const committedMessages = [
-          ...vi.mocked(client.sendClaudeSessionMessageCommitted!).mock.calls,
-          ...vi.mocked(client.sendClaudeSessionMessageCommittedExact!).mock.calls,
-        ].map(([message]) => message);
+          ...vi.mocked(client.sendRecoveredClaudeTranscriptMessages!).mock.calls.flatMap(([rows]) => rows.map(({ message }) => message)),
+          ...vi.mocked(client.sendClaudeSessionMessageCommittedExact!).mock.calls.map(([message]) => message),
+        ];
         expect(committedMessages).toEqual(expect.arrayContaining([
           expect.objectContaining({ uuid: 'fresh-local-user' }),
           expect.objectContaining({ uuid: 'fresh-local-assistant' }),
@@ -2246,10 +2243,10 @@ describe('claudeLocalLauncher', () => {
         .filter((key): key is string => Boolean(key)),
     );
     const finishHistoricalAdmission = createDeferred<void>();
-    const sendClaudeSessionMessageCommitted = vi.fn<NonNullable<DeferredApiSessionTarget['sendClaudeSessionMessageCommitted']>>(
+    const sendRecoveredClaudeTranscriptMessages = vi.fn<NonNullable<DeferredApiSessionTarget['sendRecoveredClaudeTranscriptMessages']>>(
       async () => {
         await finishHistoricalAdmission.promise;
-        return { persisted: true, delivered: false };
+        return true;
       },
     );
     const sendClaudeSessionMessageCommittedExact = vi.fn<NonNullable<DeferredApiSessionTarget['sendClaudeSessionMessageCommittedExact']>>(
@@ -2260,7 +2257,7 @@ describe('claudeLocalLauncher', () => {
       rpcHandlerManager: { registerHandler: vi.fn(), invokeLocal: vi.fn(async () => ({})) },
       sendSessionEvent: vi.fn(),
       sendClaudeSessionMessage: vi.fn(),
-      sendClaudeSessionMessageCommitted,
+      sendRecoveredClaudeTranscriptMessages,
       sendClaudeSessionMessageCommittedExact,
       fetchCommittedClaudeJsonlMessageBaseline: vi.fn(async () => ({
         keys: committedBaselineKeys,
@@ -2330,12 +2327,16 @@ describe('claudeLocalLauncher', () => {
       await localStarted.promise;
 
       // The exact live path must be usable while historical admission is still pending.
-      expect(sendClaudeSessionMessageCommitted.mock.calls.map(([msg]) => msg)).toEqual(
-        expect.arrayContaining([
-          expect.objectContaining({ uuid: 'pre-happier-user' }),
-          expect.objectContaining({ uuid: 'pre-happier-assistant' }),
-        ]),
-      );
+      expect(sendRecoveredClaudeTranscriptMessages).toHaveBeenCalledExactlyOnceWith([
+        {
+          message: expect.objectContaining({ uuid: 'pre-happier-user' }),
+          observedAt: Date.parse(preHappierUser.timestamp),
+        },
+        {
+          message: expect.objectContaining({ uuid: 'pre-happier-assistant' }),
+          observedAt: Date.parse(preHappierAssistant.timestamp),
+        },
+      ]);
 
       // Subsequent terminal messages written to the JSONL after switching back to local must still sync live.
       await appendFile(

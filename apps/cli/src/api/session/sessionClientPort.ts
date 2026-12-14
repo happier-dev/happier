@@ -81,6 +81,8 @@ export type SessionUserMessageDeliveryInfo = Readonly<{
   pendingRequestedAction?: PendingRequestedActionV1 | undefined;
 }>;
 
+export type RecoveredClaudeTranscriptMessage = Readonly<{ message: RawJSONLines; observedAt: number }>;
+
 export interface SessionClientPort {
   sessionId: string;
   updateAgentStateRequestSettlement(updater: (state: AgentState) => AgentState): Promise<void>;
@@ -98,15 +100,8 @@ export interface SessionClientPort {
     message: RawJSONLines,
     meta?: Record<string, unknown>,
   ): Promise<void>;
-  sendClaudeSessionMessageCommitted?(
-    message: RawJSONLines,
-    opts: Readonly<{
-      createdAt: number;
-      updatedAt?: number;
-      provenance: SessionTranscriptObservationProvenanceV1;
-      meta?: Record<string, unknown>;
-    }>,
-  ): Promise<Readonly<{ persisted: boolean; delivered: boolean }>>;
+  /** Waits for durable local admission. Delivery can continue after this resolves. */
+  sendRecoveredClaudeTranscriptMessages?(messages: readonly RecoveredClaudeTranscriptMessage[]): Promise<boolean>;
   recordClaudeJsonlMessageConsumed?(identity: import('@/backends/claude/utils/claudeJsonlMessageKey').ClaudeJsonlMessageIdentity, meta?: Record<string, unknown>): void;
   setSessionRuntimeControls?(controls: SessionRuntimeControls | null): void;
   registerSessionRuntimeControls?(controls: Partial<SessionRuntimeControls> | null): () => void;

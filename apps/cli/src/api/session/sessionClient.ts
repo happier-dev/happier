@@ -312,6 +312,7 @@ import type {
     MaterializeNextPendingOptions,
     MaterializeNextPendingResult,
     PendingMaterializationDiagnosticPhase,
+    RecoveredClaudeTranscriptMessage,
     SessionUserMessageDeliveryInfo,
 } from './sessionClientPort';
 import {
@@ -4271,29 +4272,27 @@ export class ApiSessionClient extends EventEmitter {
         });
     }
 
-    async sendClaudeSessionMessageCommitted(
-        body: RawJSONLines,
-        opts: Readonly<{
-            createdAt: number;
-            updatedAt?: number;
-            provenance: SessionTranscriptObservationProvenanceV1;
-            meta?: Record<string, unknown>;
-        }>,
-    ): Promise<Readonly<{ persisted: boolean; delivered: boolean }>> {
-        const { content, localId, sidechainId } = await this.prepareClaudeSessionMessage(body, opts.meta);
-        requireExactCommitLocalId(localId);
+    async sendRecoveredClaudeTranscriptMessages(
+        messages: readonly RecoveredClaudeTranscriptMessage[],
+    ): Promise<boolean> {
+        const batch = [];
+        for (const { message, observedAt } of messages) {
+            const { content, localId, sidechainId } = await this.prepareClaudeSessionMessage(message);
+            requireExactCommitLocalId(localId);
 
-        this.logSendWhileDisconnected('Claude session message', { type: body.type });
-        return await this.sessionMutationOutbox.enqueueTranscriptMessage(createTranscriptMessageAppendMutation({
-            sessionId: this.sessionId,
-            localId,
-            content: this.buildOutboundSessionMessagePayload(content),
-            sidechainId,
-            messageRole: resolveClaudeSessionMessageRole(body),
-            createdAt: opts.createdAt,
-            updatedAt: opts.updatedAt ?? opts.createdAt,
-            provenance: opts.provenance,
-        }));
+            this.logSendWhileDisconnected('Claude session message', { type: message.type });
+            batch.push(createTranscriptMessageAppendMutation({
+                sessionId: this.sessionId,
+                localId,
+                content: this.buildOutboundSessionMessagePayload(content),
+                sidechainId,
+                messageRole: resolveClaudeSessionMessageRole(message),
+                createdAt: observedAt,
+                updatedAt: observedAt,
+                provenance: { kind: 'non_dependent', source: 'history' },
+            }));
+        }
+        return await this.sessionMutationOutbox.enqueueRecoveredTranscriptMessages(batch);
     }
 
     recordClaudeJsonlMessageConsumed(identity: ClaudeJsonlMessageIdentity, meta?: Record<string, unknown>): void {

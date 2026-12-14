@@ -89,16 +89,23 @@ describe('sessionScanner onMessage errors', () => {
     const pendingReplay = new Promise<void>((resolve) => { releaseReplay = resolve })
     let replayObserved = false
     const liveMessages: string[] = []
+    const admitHistory = async () => {
+      replayObserved = true
+      await pendingReplay
+    }
     const starting = createSessionScanner({
       sessionId,
       transcriptPath: sessionFile,
       workingDirectory: testDir,
       replayInitialMessages: true,
       transcriptMissingWarningMs: 0,
+      prepareHistoricalMessages: (messages) => {
+        expect([...messages].map((message) => message.uuid)).toEqual(['historical'])
+        return admitHistory
+      },
       onMessage: async (message, observation) => {
         if (observation?.historicalReplay) {
-          replayObserved = true
-          await pendingReplay
+          await admitHistory()
         } else if (message.type === 'user' && message.uuid) {
           liveMessages.push(message.uuid)
         }

@@ -35,7 +35,7 @@ export type DeferredApiSessionTarget = Readonly<{
   sendSessionEvent: (event: unknown, id?: string) => void;
   sendClaudeSessionMessage: (message: unknown, meta?: unknown) => void;
   sendClaudeSessionMessageCommittedExact?: (message: unknown, meta?: Record<string, unknown>) => Promise<void>;
-  sendClaudeSessionMessageCommitted?: SessionClientPort['sendClaudeSessionMessageCommitted'];
+  sendRecoveredClaudeTranscriptMessages?: SessionClientPort['sendRecoveredClaudeTranscriptMessages'];
   recordClaudeJsonlMessageConsumed?: (message: unknown, meta?: unknown) => void;
   setProviderOwnedUserMessageEchoClassifier?: (classifier: ProviderOwnedUserMessageEchoClassifier | null) => void;
   fetchCommittedClaudeJsonlMessageBaseline?: (opts?: { take?: number }) => Promise<import('@/backends/claude/utils/claudeJsonlMessageKey').CommittedClaudeJsonlMessageBaseline>;
@@ -234,17 +234,14 @@ export class DeferredApiSessionClient {
     }, 'sendClaudeSessionMessageCommittedExact');
   }
 
-  sendClaudeSessionMessageCommitted(
-    message: Parameters<NonNullable<SessionClientPort['sendClaudeSessionMessageCommitted']>>[0],
-    opts: Parameters<NonNullable<SessionClientPort['sendClaudeSessionMessageCommitted']>>[1],
-  ): ReturnType<NonNullable<SessionClientPort['sendClaudeSessionMessageCommitted']>> {
-    return this.forwardCommittedCall(async (target) => {
-      const commit = target.sendClaudeSessionMessageCommitted;
-      if (!commit) {
-        throw new Error('Attached session client does not support committed Claude transcript observations');
-      }
-      return await commit.call(target, message, opts);
-    }, 'sendClaudeSessionMessageCommitted', { persisted: false, delivered: false });
+  sendRecoveredClaudeTranscriptMessages(
+    messages: Parameters<NonNullable<SessionClientPort['sendRecoveredClaudeTranscriptMessages']>>[0],
+  ): Promise<boolean> {
+    return this.withAttachedTarget(async (target) => {
+      const admit = target.sendRecoveredClaudeTranscriptMessages;
+      if (!admit) throw new Error('Attached session client does not support recovered Claude transcripts');
+      return await admit.call(target, messages);
+    }, false);
   }
 
   bindProviderInputOutcomeProducer(producer: SessionProviderInputOutcomeProducer): SessionProviderInputOutcomeObserver {

@@ -104,10 +104,7 @@ function createSessionFixture(): Readonly<{
       getMetadataSnapshot: () => metadata,
       sendClaudeSessionMessage: vi.fn(),
       sendClaudeSessionMessageCommittedExact: vi.fn(async () => {}),
-      sendClaudeSessionMessageCommitted: vi.fn(async () => ({
-        persisted: true,
-        delivered: true,
-      })),
+      sendRecoveredClaudeTranscriptMessages: vi.fn(async () => true),
       sendSessionEvent: vi.fn((event: unknown, id?: string) => {
         sessionEventCalls.push({ event, id });
       }),
@@ -298,16 +295,11 @@ describe('createClaudeSessionTranscriptProjector model adoption', () => {
       timestamp,
     });
 
-    await projector.observeCommitted(historicalRow);
+    await projector.prepareCommitted([historicalRow])();
 
-    expect(fixture.session.client.sendClaudeSessionMessageCommitted).toHaveBeenCalledWith(
-      historicalRow,
-      {
-        createdAt: Date.parse(timestamp),
-        updatedAt: Date.parse(timestamp),
-        provenance: { kind: 'non_dependent', source: 'history' },
-      },
-    );
+    expect(fixture.session.client.sendRecoveredClaudeTranscriptMessages).toHaveBeenCalledWith([
+      { message: historicalRow, observedAt: Date.parse(timestamp) },
+    ]);
     expect(fixture.getMetadata().sessionModelsV1).toBeUndefined();
     expect(fixture.getUpdateMetadataCallCount()).toBe(0);
     expect(fixture.getSessionEventCalls()).toEqual([]);
@@ -320,12 +312,12 @@ describe('createClaudeSessionTranscriptProjector model adoption', () => {
       logPrefix: '[test]',
     });
 
-    await projector.observeCommitted(buildAssistantRow({
+    await projector.prepareCommitted([buildAssistantRow({
       uuid: 'historical-assistant-without-timestamp',
       model: 'claude-stale-model',
-    }));
+    })])();
 
-    expect(fixture.session.client.sendClaudeSessionMessageCommitted).not.toHaveBeenCalled();
+    expect(fixture.session.client.sendRecoveredClaudeTranscriptMessages).not.toHaveBeenCalled();
   });
 
   it('does not fabricate a durable identity for historical rows without a provider id', async () => {
@@ -335,30 +327,30 @@ describe('createClaudeSessionTranscriptProjector model adoption', () => {
       logPrefix: '[test]',
     });
 
-    await projector.observeCommitted({
+    await projector.prepareCommitted([{
       type: 'progress',
       timestamp: '2026-08-04T10:11:12.345Z',
       status: 'running',
-    } as RawJSONLines);
+    } as RawJSONLines])();
 
-    expect(fixture.session.client.sendClaudeSessionMessageCommitted).not.toHaveBeenCalled();
+    expect(fixture.session.client.sendRecoveredClaudeTranscriptMessages).not.toHaveBeenCalled();
   });
 
-  it('releases file replay after durable local custody even when server delivery is still pending', async () => {
+  it('retries the prepared batch when local custody is unavailable', async () => {
     const fixture = createSessionFixture();
-    vi.mocked(fixture.session.client.sendClaudeSessionMessageCommitted!).mockResolvedValueOnce({
-      persisted: true,
-      delivered: false,
-    });
+    const admit = vi.mocked(fixture.session.client.sendRecoveredClaudeTranscriptMessages!);
+    admit.mockResolvedValueOnce(false);
     const projector = createClaudeSessionTranscriptProjector({
       session: fixture.session,
       logPrefix: '[test]',
     });
-
-    await expect(projector.observeCommitted(buildAssistantRow({
+    const admission = projector.prepareCommitted([buildAssistantRow({
       uuid: 'historical-assistant-awaiting-delivery',
       timestamp: '2026-08-04T10:11:12.345Z',
-    }))).resolves.toBeUndefined();
+    })]);
+    await expect(admission()).rejects.toThrow('durable custody');
+    await expect(admission()).resolves.toBeUndefined();
+    expect(admit.mock.calls[0]).toEqual(admit.mock.calls[1]);
   });
 
   it('adopts the effective model from non-sidechain assistant transcript rows into session models metadata', async () => {
