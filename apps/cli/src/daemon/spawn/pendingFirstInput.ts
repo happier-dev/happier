@@ -1,9 +1,12 @@
 import { createHash } from 'node:crypto';
 import {
   PendingFirstInputV1Schema,
+  createFirstMessageTitleMetadataUpdater,
+  readFirstMessageTitle,
   type PendingFirstInputV1,
 } from '@happier-dev/protocol';
 
+import type { Metadata } from '@/api/types';
 import type { ApiSessionClient } from '@/api/session/sessionClient';
 import { resolveSessionUserMessageRequestedAction } from '@/session/services/resolveSessionUserMessageRequestedAction';
 
@@ -59,13 +62,17 @@ export function clearPendingFirstInputFromEnv(env: NodeJS.ProcessEnv = process.e
 
 export type PendingFirstInputCommitter = Readonly<{
   hasPendingInput: boolean;
+  prepareNewSessionMetadata(metadata: Metadata): Metadata;
   commit(session: Pick<ApiSessionClient, 'enqueueSessionUserMessage'>, signal?: AbortSignal): Promise<void>;
 }>;
 
 export function createPendingFirstInputCommitter(
   env: NodeJS.ProcessEnv = process.env,
+  options?: Readonly<{ existingSession?: boolean }>,
 ): PendingFirstInputCommitter {
   const pendingFirstInput = readPendingFirstInputFromEnv(env);
+  const directive = pendingFirstInput && !options?.existingSession ? readFirstMessageTitle(pendingFirstInput.text) : null;
+  const applyInitialTitle = directive ? createFirstMessageTitleMetadataUpdater(directive.title) : null;
   let committed = pendingFirstInput === null;
   let inFlight: Promise<void> | null = null;
 
@@ -73,18 +80,21 @@ export function createPendingFirstInputCommitter(
     get hasPendingInput() {
       return !committed;
     },
+    prepareNewSessionMetadata: (metadata) => applyInitialTitle ? applyInitialTitle(metadata) : metadata,
     commit: (session, signal) => {
       if (committed || pendingFirstInput === null) return Promise.resolve();
       if (inFlight) return inFlight;
 
       const attempt = (async () => {
-        const result = await session.enqueueSessionUserMessage({
-          text: pendingFirstInput.text,
+        signal?.throwIfAborted();
+        const text = directive?.body ?? pendingFirstInput.text;
+        const result = text ? await session.enqueueSessionUserMessage({
+          text,
           localId: pendingFirstInput.localId,
           meta: { ...pendingFirstInput.meta, source: 'ui', sentFrom: 'cli' },
           requestedAction: resolveSessionUserMessageRequestedAction({ deliveryIntent: 'runtime_bootstrap' }),
           firstInput: signal ? { signal } : {},
-        });
+        }) : undefined;
         if (result?.recoveryBlocked) {
           throw new Error(`Pending first input was blocked: ${result.recoveryBlocked.status}`);
         }

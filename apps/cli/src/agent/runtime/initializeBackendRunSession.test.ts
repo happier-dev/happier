@@ -734,13 +734,14 @@ describe('initializeBackendRunSession', () => {
     })
   })
 
-  it('commits daemon-carried first input after real session creation and before daemon report', async () => {
+  it.each([null, 'Directive title'])('creates the session with title %s before admitting the daemon-carried input', async (title) => {
     vi.stubEnv('HAPPIER_DAEMON_PENDING_FIRST_INPUT', JSON.stringify({
-      text: 'Commit me through Pending.',
+      text: title ? 'TITLE: ' + title + '\nCommit me through Pending.' : 'Commit me through Pending.',
       localId: 'spawn-first:stable-nonce',
       meta: { model: 'opus', profileId: 'profile-work' },
     }))
     const metadata = {} as Metadata
+    const metadataAtCreation: Metadata[] = []
     const state = { controlledByUser: false } as AgentState
     const events: string[] = []
     const enqueueSessionUserMessage = vi.fn(async () => {
@@ -752,7 +753,10 @@ describe('initializeBackendRunSession', () => {
       await initializeBackendRunSession(
         {
           api: {
-            getOrCreateSession: async () => createSessionResponse('new-session-with-first-input', metadata, state),
+            getOrCreateSession: async ({ metadata: initialMetadata }) => {
+              metadataAtCreation.push(initialMetadata)
+              return createSessionResponse('new-session-with-first-input', initialMetadata, state)
+            },
             sessionSyncClient: () => session,
           },
           sessionTag: 'tag-first-input',
@@ -774,6 +778,7 @@ describe('initializeBackendRunSession', () => {
         },
       )
 
+      expect(metadataAtCreation[0]?.summary?.text).toBe(title ?? undefined)
       expect(enqueueSessionUserMessage).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
         text: 'Commit me through Pending.',
         localId: 'spawn-first:stable-nonce',

@@ -324,7 +324,7 @@ export async function runClaude(credentials: Credentials, options: StartOptions 
         return;
     }
 
-    const pendingFirstInputCommitter = createPendingFirstInputCommitter();
+    const pendingFirstInputCommitter = createPendingFirstInputCommitter(process.env, { existingSession: Boolean(existingSessionId) });
 
     logger.infoFile('[CLAUDE_STARTUP] stage=backend_api_context_started');
     const { api, machineId } = await initializeBackendApiContext({
@@ -373,7 +373,7 @@ export async function runClaude(credentials: Credentials, options: StartOptions 
         options.modelUpdatedAt = initialModelUpdatedAt;
     }
 
-    const { state, metadata } = createSessionMetadata({
+    const { state, metadata: baseMetadata } = createSessionMetadata({
         flavor: 'claude',
         transcriptStorage: existingSessionId ? undefined : readSessionTranscriptStorage(),
         nativeAgentEnvironment: resolveClaudeConfigDirEnvOverlay(process.env),
@@ -388,6 +388,8 @@ export async function runClaude(credentials: Credentials, options: StartOptions 
         modelId: initialModelId,
         modelUpdatedAt: initialModelUpdatedAt,
     });
+
+    const metadata = pendingFirstInputCommitter.prepareNewSessionMetadata(baseMetadata);
 
     // Let the daemon track externally started terminal sessions immediately, even if
     // upstream session creation is delayed. A later report with the real session id
@@ -555,7 +557,7 @@ export async function runClaude(credentials: Credentials, options: StartOptions 
         } else {
             await applyStartupMetadataUpdateToSession({
                 session,
-                next: metadata,
+                next: baseMetadata,
                 nowMs: Date.now(),
                 permissionModeOverride: buildPermissionModeOverride({
                     permissionMode: explicitPermissionMode,
@@ -572,7 +574,7 @@ export async function runClaude(credentials: Credentials, options: StartOptions 
     } else {
         await applyStartupMetadataUpdateToSession({
             session,
-            next: metadata,
+            next: { ...baseMetadata, sessionRepositoryV1: metadata.sessionRepositoryV1 },
             nowMs: Date.now(),
             permissionModeOverride: buildPermissionModeOverride({
                 permissionMode: explicitPermissionMode,

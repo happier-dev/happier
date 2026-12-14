@@ -33,7 +33,7 @@ import type { NewSessionPromptStore } from '@/components/sessions/new/hooks/scre
 import type { UseMachineEnvPresenceResult } from '@/hooks/machine/useMachineEnvPresence';
 import { getMachineCapabilitiesSnapshot } from '@/hooks/server/useMachineCapabilitiesCache';
 import type { PermissionMode, ModelMode } from '@/sync/domains/permissions/permissionTypes';
-import { SPAWN_SESSION_ERROR_CODES, type ActionOperationSnapshotV1, type BackendTargetRefV1, type WindowsRemoteSessionLaunchMode } from '@happier-dev/protocol';
+import { readFirstMessageTitle, SPAWN_SESSION_ERROR_CODES, type ActionOperationSnapshotV1, type BackendTargetRefV1, type WindowsRemoteSessionLaunchMode } from '@happier-dev/protocol';
 import type { AcpConfigOptionOverridesV1 } from '@happier-dev/protocol';
 import type { SessionSpawnSourceContextV1 } from '@happier-dev/protocol';
 import { parsePermissionIntentAlias } from '@happier-dev/agents';
@@ -902,7 +902,7 @@ export function useCreateNewSession(params: Readonly<{
                         argsText: resolvedInitialMessage.rest,
                     })).trim();
                 } else if (resolvedInitialMessage.kind === 'send') {
-                    daemonFirstTurnText = resolvedInitialMessage.text.trim();
+                    daemonFirstTurnText = resolvedInitialMessage.text.trim() ? resolvedInitialMessage.text.trimEnd() : '';
                 }
             }
             let handedFirstTurnToDaemon = false;
@@ -1378,9 +1378,8 @@ export function useCreateNewSession(params: Readonly<{
                     ensureSessionVisibleForMessageRoute: sync.ensureSessionVisibleForMessageRoute,
                 });
 
-                const firstTurnTextForRoute = handedFirstTurnToDaemon
-                    ? daemonFirstTurnText
-                    : initialMessageText.trim();
+                const firstTurnInput = handedFirstTurnToDaemon ? daemonFirstTurnText : initialMessageText;
+                const firstTurnTextForRoute = (readFirstMessageTitle(firstTurnInput)?.body ?? firstTurnInput).trim();
                 if (firstTurnTextForRoute && !preserveLaunchAttemptForFirstTurnRetry) {
                     const state = storage.getState();
                     const session = state.sessions[createdSessionId] ?? null;

@@ -6,7 +6,7 @@ import { storage } from '@/sync/domains/state/storage';
 import { resolveUiClientEncryptionRequirement } from '@/sync/domains/settings/clientEncryptionRequirement';
 import { createNotAuthenticatedError, isAuthenticationResponseStatus } from '@/sync/runtime/connectivity/authErrors';
 
-import { resolveServerScopedSessionContext } from './resolveServerScopedSessionContext';
+import { resolveServerScopedSessionContext, type ResolvedServerSessionRpcContext } from './resolveServerScopedSessionContext';
 
 type AppliedSession = Omit<Session, 'presence'> & { presence?: 'online' | number };
 
@@ -37,8 +37,8 @@ function getScopedSessionByIdEncryption(context: Readonly<{
             }
 
             return {
-                decryptAgentState: maybeEncryption.decryptAgentState,
-                decryptMetadata: maybeEncryption.decryptMetadata,
+                decryptAgentState: maybeEncryption.decryptAgentState.bind(candidate),
+                decryptMetadata: maybeEncryption.decryptMetadata.bind(candidate),
             };
         },
     };
@@ -68,18 +68,19 @@ export async function fetchSessionByIdWithServerScope(params: Readonly<{
     sessionDataKeys: Map<string, Uint8Array>;
     sessionDataKeyEnvelopes?: Map<string, string>;
     activeRequest: (path: string, init: RequestInit) => Promise<Response>;
-    applySessions: (sessions: AppliedSession[]) => void;
+    applySessions?: (sessions: AppliedSession[]) => void;
     getExistingSession?: (sessionId: string) => Session | null | undefined;
     log: { log: (message: string) => void };
     timeoutMs?: number;
     includeTurnsProjection?: boolean;
+    context?: ResolvedServerSessionRpcContext;
 }>): Promise<Awaited<ReturnType<typeof fetchAndApplySessionById>>> {
     const currentSettings = storage.getState().settings;
     const clientEncryptionRequirement = resolveUiClientEncryptionRequirement({
         syncedSettings: currentSettings,
         localSettings: currentSettings,
     });
-    const context = await resolveServerScopedSessionContext({
+    const context = params.context ?? await resolveServerScopedSessionContext({
         serverId: params.serverId ?? null,
         timeoutMs: params.timeoutMs,
     });

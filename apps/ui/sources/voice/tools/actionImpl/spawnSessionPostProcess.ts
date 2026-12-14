@@ -16,19 +16,7 @@ export async function postprocessSpawnedSession(params: Readonly<{
   const sessionId = normalizeNonEmptyString(params.sessionId);
   if (!sessionId) return;
   const tag = normalizeNonEmptyString(params.tag);
-  const initialMessage = normalizeNonEmptyString(params.initialMessage);
-
-  if (tag) {
-    try {
-      await sync.refreshSessions();
-      await sync.patchSessionMetadataWithRetry(sessionId, (metadata: any) => ({
-        ...metadata,
-        summary: { text: metadata?.summary?.text ?? `Session ${tag}`, updatedAt: Date.now() },
-      }));
-    } catch {
-      // best-effort
-    }
-  }
+  const initialMessage = typeof params.initialMessage === 'string' ? params.initialMessage.trimEnd() : '';
 
   if (initialMessage) {
     await followUpSpawnedSessionWithServerScope({
@@ -37,5 +25,17 @@ export async function postprocessSpawnedSession(params: Readonly<{
       initialMessageText: initialMessage,
       messageLocalId: normalizeNonEmptyString(params.firstTurnLocalId),
     });
+  }
+
+  if (tag) {
+    try {
+      await sync.refreshSessions();
+      await sync.patchSessionMetadataWithRetry(sessionId, (metadata) => metadata.summary?.text ? metadata : ({
+        ...metadata,
+        summary: { text: `Session ${tag}`, updatedAt: Date.now() },
+      }), { serverId: params.serverId, skipUnchanged: true });
+    } catch {
+      // best-effort
+    }
   }
 }

@@ -1,3 +1,4 @@
+import { createFirstMessageTitleMetadataUpdater, readFirstMessageTitle } from '@happier-dev/protocol';
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
 import type { Session } from '@/sync/domains/state/storageTypes';
 import { storage } from '@/sync/domains/state/storage';
@@ -179,6 +180,7 @@ function getDefaultActiveSync() {
                 await sync.ensureSessionVisibleForMessageRoute(sessionId, options);
             }
         },
+        patchSessionMetadata: (...args: Parameters<typeof sync.patchSessionMetadataWithRetry>) => sync.patchSessionMetadataWithRetry(...args),
         refreshSessions: async () => {
             if (typeof sync.refreshSessions === 'function') {
                 await sync.refreshSessions();
@@ -271,13 +273,22 @@ export function createFollowUpSpawnedSessionWithServerScope(deps?: Readonly<{
                     enqueuePendingMessageActive: activeSync.enqueuePendingMessage,
                     getSession: getStoredSession,
                 }).sendSessionMessageWithServerScope;
-            const trimmedInitialMessage = String(params.initialMessageText ?? '').trim();
+            const initialMessage = params.initialMessageText ?? '';
+            const directive = readFirstMessageTitle(initialMessage);
+            const message = (directive?.body ?? initialMessage).trim();
+            const displayText = typeof params.displayText === 'string'
+                ? readFirstMessageTitle(params.displayText)?.body ?? params.displayText
+                : undefined;
+            const applyInitialTitle = async (): Promise<void> => {
+                if (!directive) return;
+                await activeSync.patchSessionMetadata(sessionId, createFirstMessageTitleMetadataUpdater(directive.title),
+                    { serverId: params.targetServerId, skipUnchanged: true, context });
+            };
 
             if (context.scope === 'active') {
                 const explicitTargetServerId = String(params.targetServerId ?? '').trim();
-                if (trimmedInitialMessage.length > 0) {
-                    const sessionWasAlreadyStored = Boolean(getStoredSession(sessionId));
-                    if (!sessionWasAlreadyStored) {
+                if (message || directive) {
+                    if (!getStoredSession(sessionId)) {
                         await ensureSessionHydratedForNavigation({
                             sessionId,
                             serverId: explicitTargetServerId,
@@ -290,11 +301,14 @@ export function createFollowUpSpawnedSessionWithServerScope(deps?: Readonly<{
                         });
                     }
 
+                    await applyInitialTitle();
+                    if (!message) return;
+
                     const result = await sendScopedMessage({
                         sessionId,
-                        message: trimmedInitialMessage,
+                        message,
                         serverId: params.targetServerId ?? null,
-                        displayText: typeof params.displayText === 'string' ? params.displayText : undefined,
+                        displayText,
                         metaOverrides: params.metaOverrides ?? undefined,
                         profileId: params.profileId,
                         localId: params.messageLocalId,
@@ -331,17 +345,19 @@ export function createFollowUpSpawnedSessionWithServerScope(deps?: Readonly<{
                     throw new Error(`Unexpected active scoped request for ${path}`);
                 },
                 applySessions,
+                context,
                 getExistingSession: (targetSessionId) => getStoredSession(targetSessionId),
                 log: { log: () => {} },
             });
             throwForFailedSessionHydration(hydrationResult);
+            await applyInitialTitle();
 
-            if (trimmedInitialMessage.length > 0) {
+            if (message) {
                 const result = await sendScopedMessage({
                     sessionId,
-                    message: trimmedInitialMessage,
+                    message,
                     serverId: context.targetServerId,
-                    displayText: typeof params.displayText === 'string' ? params.displayText : undefined,
+                    displayText,
                     metaOverrides: params.metaOverrides ?? undefined,
                     profileId: params.profileId,
                     localId: params.messageLocalId,
