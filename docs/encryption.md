@@ -5137,6 +5137,19 @@ reader, which checks the Run/caller, storage access and recipient census before
 opening its accepted snapshot. The Action grant and ordinary Machine setup approval
 still decide authority.
 
+Remote MCP OAuth delegates no E2EE Account content custody. Its signed `homeMcp`
+root can perform metadata operations, but the requester projection carries no
+Account content keys. An existing encrypted Artifact read returns the typed
+`e2ee_machine_required` refusal, unchanged through nested plugin Actions, daemon
+HTTP dispatch and the MCP presenter: the content is end-to-end encrypted and
+cannot be read by a remote assistant through Home. Missing Artifacts still return
+null, and plain Account content remains readable through the same signed path.
+Installed Machine keys are not used to turn this request into a plaintext relay.
+Signed SDK and remote MCP metadata Actions still receive the requester's Account
+identity and persisted mode, without opening token content access. This includes
+Local History status with `includeTotals:false`; Project admission consumes that
+projection without treating the installed Machine custodian as the requester.
+
 Deferred approval retains the existing signed-bound private request ciphertext.
 Only the original receiver reopens it to restore the same PAT content access.
 Public approval reads omit that ciphertext, settlement removes it, and the

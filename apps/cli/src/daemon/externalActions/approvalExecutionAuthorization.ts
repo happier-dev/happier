@@ -67,22 +67,25 @@ export function createDaemonApprovalExecutionAuthorizationPreparer(input: Readon
             resolveAccountId: () => resolveAuthenticatedOwnAccountId(signal),
           };
         }
-      } else if (plain) {
+      } else {
         if (originalActionEnvelope?.v === 1) actionInput = originalActionEnvelope.input;
         else if (approvedAction?.actionId === binding.actionId) actionInput = approvedAction.actionArgs;
       }
-      if ((!plain && !access) || !doesExternalActionConsumeRequesterAccountContentV1({
+      const consumesContent = doesExternalActionConsumeRequesterAccountContentV1({
         actionId: binding.actionId, input: actionInput, target: binding.target,
-      })) return { authorization: projected };
-      // Plain Accounts can construct the same projection without a key. For
-      // E2EE, transport keys open the envelope and the PAT supplies content access.
+      });
+      // Preserve the plain PAT replay contract: metadata needs no content custody.
+      if (plain && !consumesContent) return { authorization: projected };
+      // Rebuild the ingress owner's projection from the stored binding. It owns
+      // keyless metadata and typed content refusal as well as PAT content custody.
       projected = Object.defineProperties({ ...projected }, Object.getOwnPropertyDescriptors(projected));
       const releaseAccess = access ? retainApiTokenDeploymentContentAccess(projected, access, accessSource) : undefined;
       try {
-        const content = await prepareApiTokenDeploymentAccountProjection(projected, signal);
+        const content = await prepareApiTokenDeploymentAccountProjection(projected, signal,
+          consumesContent ? undefined : { metadataOnly: true });
         if (!content) {
           releaseAccess?.();
-          return null;
+          return !plain && !access ? { authorization: projected } : null;
         }
         return { authorization: projected, dispose: async () => { content.dispose(); releaseAccess?.(); } };
       } catch (error) {

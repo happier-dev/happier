@@ -7,6 +7,7 @@ import {
   EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER,
   bindExternalActionExecutionAuthorizationVerifyHttpPathV1,
   ExternalActionExecutionAuthorizationRequestV1Schema,
+  ExternalActionRequestEnvelopeV1Schema,
   parseExternalActionDaemonDispatchResult,
   projectExternalActionApprovalDecisionAdmissionV1,
 } from '@happier-dev/protocol/actions/externalActionApi';
@@ -21,7 +22,10 @@ import { verifyExternalActionExecutionAuthorizationCurrent } from '@/api/externa
 import { rebindRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { createRequesterCurrentnessSocketHarness } from '@/testkit/backends/requesterCurrentnessSocketHarness';
 import { installAxiosFastifyAdapter } from '@/testkit/http/axiosAdapter';
-import { registerAccountHomeHttp, registerPlainArtifactRoutes } from '@/session/actions/widgetApproval.testkit';
+import { registerAccountHomeHttp, registerPlainArtifactRoutes, registerAccountArtifactRoutes } from '@/session/actions/widgetApproval.testkit';
+import { createResourceDataKey } from '@/api/encryption/resourceDataKey';
+import { encryptWithDataKey } from '@/api/encryption';
+import { readRequesterTokenAccountKvCredentials } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
 import { withConfiguredDaemonTestHome } from '@/daemon/testkit/fakeDaemonLifecycle.testkit';
 import { updateMachineRegistration } from '@/daemon/machineIdentity/machineRegistrationStore';
 import { ReviewCommentActionInputSchemasV1 } from '@happier-dev/protocol/reviews/comments/actions';
@@ -3278,6 +3282,114 @@ describe('createDaemonExternalActionContributedInvoker', () => {
         await socket?.close();
         await app.close();
       }
+    }));
+
+  it.each(['missing', 'encrypted'] as const)('replays stored Home MCP approval without installed content custody (%s)', scenario =>
+    withConfiguredDaemonTestHome({ prefix: 'home-mcp-replay-', env: { HAPPIER_ACTIONS_SETTINGS_V1: undefined } }, async () => {
+      const source = createSharedBotContributedContext('pat');
+      const installation = source.readInstallationIdentity();
+      await writeFile(configuration.installationIdentityFile, JSON.stringify(installation), { mode: 0o600 });
+      await updateMachineRegistration(() => ({ machineId: 'machine-local' }));
+      const original = source.context.externalActionExecutionAuthorization!;
+      const home = 'https://mcp-replay.example.test';
+      const action = { pluginId: 'acme.mcp-replay', localId: 'inspect' };
+      const artifactId = 'private-artifact';
+      const envelope = ExternalActionRequestEnvelopeV1Schema.parse({ v: 1,
+        requestId: original.binding.requestId, target: original.binding.target, input: { action, input: { artifactId } } });
+      const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ ...original, binding: { ...original.binding,
+        accountEncryptionMode: 'e2ee', homeMcp: true,
+        contributedActionId: formatQualifiedPluginActionId(action),
+        requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope) } });
+      const machineKey = new Uint8Array(32).fill(71);
+      const installed = { token: `header.${Buffer.from(JSON.stringify({ sub: authorization.binding.accountId })).toString('base64url')}.signature`,
+        encryption: { type: 'dataKey' as const, machineKey, contentRoot: new Uint8Array(32).fill(72),
+          publicKey: tweetnacl.box.keyPair.fromSecretKey(machineKey).publicKey } };
+      const app = fastify();
+      const features = registerAccountHomeHttp(app, { accountId: authorization.binding.accountId,
+        serverId: authorization.binding.serverIdentityId, encryptionMode: 'e2ee' });
+      app.post(bindExternalActionExecutionAuthorizationVerifyHttpPathV1('action.invoke'), async request => {
+        expect(request.headers[EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER]).toBe(authorization.token);
+        expect(request.body).toMatchObject({ binding: authorization.binding });
+        return { ok: true };
+      });
+      const artifacts = registerAccountArtifactRoutes(app, authorization.binding.accountId, { encryptionMode: 'e2ee' });
+      const key = await createResourceDataKey({ credentials: installed, mode: 'e2ee', suite: 'self', purpose: 'artifact' });
+      if (key.mode !== 'e2ee') throw new Error('Expected private Artifact key');
+      if (scenario === 'encrypted') artifacts.seed(artifactId,
+        Buffer.from(encryptWithDataKey({ title: 'Private' }, key.dataKey)).toString('base64'),
+        Buffer.from(encryptWithDataKey({ body: 'private body' }, key.dataKey)).toString('base64'), key.dataEncryptionKey);
+      const artifactRequests: Array<{ hasBearer: boolean; hasExecutionProof: boolean }> = [];
+      app.addHook('preValidation', async request => {
+        if (request.url.startsWith('/v1/artifacts/')) artifactRequests.push({ hasBearer: request.headers.authorization !== undefined,
+          hasExecutionProof: request.headers[EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER] === authorization.token });
+      });
+      const restoreHttp = installAxiosFastifyAdapter({ app, origin: home });
+      vi.stubGlobal('fetch', async () => Response.json(features));
+      let replayAuthorization: ActionExecutorContext['externalActionExecutionAuthorization'];
+      let opened: unknown = 'not-read';
+      const runtime = createExternalActionRuntime('global', action.pluginId, async () => {
+        const admitted = replayAuthorization;
+        if (!admitted?.requesterAccountProjection) throw new Error('Expected replay requester projection');
+        expect(readRequesterTokenAccountKvCredentials(admitted)).toBeUndefined();
+        opened = await admitted.requesterAccountProjection.readArtifact!({ serverId: admitted.binding.serverIdentityId, artifactId },
+          { authorization: admitted });
+      }, undefined, undefined, seed => { replayAuthorization = seed.approvalContext?.externalActionExecutionAuthorization; },
+      undefined, 'writesRemote', undefined, { surfaces: ['cli', 'mcp'] });
+      const acquireRuntimeRegistryLease = async (): Promise<PluginRuntimeRegistryLease> => ({ registry: runtime,
+        source: 'ephemeral', durableRevision: -1, release: async () => {} });
+      let stored: TargetActionApprovalRequestV1 | null = null;
+      const store = (request: TargetActionApprovalRequestV1) => {
+        stored = TargetActionApprovalRequestV1Schema.parse(JSON.parse(JSON.stringify(request)));
+      };
+      const read = async () => stored;
+      const approvalDiagnostics: string[] = [];
+      const currentIntent = createTargetActionCurrentIntentAdapter({ create: async (request: TargetActionApprovalRequestV1) => {
+        store(request); return { artifactId: 'mcp-approval' };
+      }, read });
+      const invoke = createDaemonExternalActionContributedInvoker({ acquireRuntimeRegistryLease,
+        requestCurrentIntent: request => currentIntent({ ...request, reportUnavailable: reason => { approvalDiagnostics.push(reason); } }) });
+      const prepareApprovalExecutionAuthorization = createDaemonApprovalExecutionAuthorizationPreparer({
+        machineId: authorization.binding.machineId, serverId: 'server-external', serverBaseUrl: home,
+        daemonWorkSignal: new AbortController().signal,
+        resolveCurrentMachineExecutionOriginContext: async () => ({ machineId: authorization.binding.machineId,
+          serverIdentityId: authorization.binding.serverIdentityId }),
+        resolveEncryption: async () => { throw new Error('V1 Home MCP replay must not acquire installed content keys'); },
+      });
+      const replay = createDaemonExternalActionContributedApprovalReplay({ credentials: installed, acquireRuntimeRegistryLease,
+        prepareApprovalExecutionAuthorization,
+        isApprovalExecutionOriginCurrent: createDaemonApprovalExecutionOriginCurrentness({
+          accountId: authorization.binding.accountId, machineId: authorization.binding.machineId, serverId: 'server-external',
+          resolveCurrentMachineExecutionOriginContext: async () => ({ machineId: authorization.binding.machineId,
+            serverIdentityId: authorization.binding.serverIdentityId }),
+          resolveTarget: async () => authorization.binding.target, isAccountCurrent: async () => true,
+          listAccountApiTokens: async () => { throw new Error('Signed root uses the Home proof'); },
+          externalActionMachinePublicKey: source.publicKey,
+          verifyExternalExecutionAuthorization: args => verifyExternalActionExecutionAuthorizationCurrent({ ...args,
+            privateKey: installation.privateKey, installationId: installation.installationId, serverHttpBaseUrl: home }),
+        }),
+        targetActionApprovals: { targetActionApprovalsGet: read,
+          targetActionApprovalsUpdate: async ({ request }) => { store(request); return { ok: true }; } },
+      });
+      try {
+        const executor = createActionExecutor({ invokeContributedAction: invoke, approvalsGet: read, targetActionApprovalReplay: replay });
+        const created = await executor.execute('action.invoke', { action, input: { artifactId } }, { ...source.context, surface: 'api',
+          externalActionExecutionAuthorization: authorization, originalActionEnvelope: envelope });
+        expect(created, JSON.stringify({ created, approvalDiagnostics }))
+          .toMatchObject({ ok: true, result: { kind: 'approval_request_created' } });
+        expect(await read()).toMatchObject({ executionOriginV1: { originalActionEnvelope: envelope,
+          externalActionExecutionAuthorization: { binding: { homeMcp: true } } } });
+        expect((await read())?.executionOriginV1?.externalActionExecutionAuthorization?.requesterAccountProjection).toBeUndefined();
+        expect(artifactRequests).toEqual([]);
+        const result = await executor.execute('approval.request.decide', { artifactId: 'mcp-approval', decision: 'approve' }, {
+          surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' }, runtimeAccountId: authorization.binding.accountId });
+        expect(result, JSON.stringify(result)).toMatchObject(scenario === 'missing'
+          ? { ok: true, result: { status: 'executed' } } : { ok: false, errorCode: 'e2ee_machine_required' });
+        if (scenario === 'missing') expect(opened).toBeNull();
+        expect(artifactRequests.length).toBeGreaterThan(0);
+        expect(artifactRequests.every(request => !request.hasBearer && request.hasExecutionProof)).toBe(true);
+        expect(machineKey).toEqual(new Uint8Array(32).fill(71));
+        await expect(replayAuthorization!.requesterAccountProjection!.isCurrent()).resolves.toBe(false);
+      } finally { await runtime.dispose(); restoreHttp(); vi.unstubAllGlobals(); await app.close(); }
     }));
 
   it('asks the Person again when the same Ask-first write repeats after an approved replay', async () => {

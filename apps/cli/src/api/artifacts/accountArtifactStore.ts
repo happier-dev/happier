@@ -267,9 +267,15 @@ export class ArtifactEncryptionMaterialUnavailableError extends Error {
   constructor() { super('Artifact encryption material is unavailable'); this.name = 'ArtifactEncryptionMaterialUnavailableError'; }
 }
 
-type ContentEncryption = Pick<StoredCredentials, 'encryption'>;
+type ContentEncryption = Pick<StoredCredentials, 'encryption'> & Readonly<{
+  /** The admitted content owner may carry its typed unavailable cause without keys. */
+  encryptionUnavailable?: ActionExecuteFailure;
+}>;
 function requireCredentials(credentials: ContentEncryption): Pick<Credentials, 'encryption'> {
-  if (!credentials.encryption) throw new ArtifactEncryptionMaterialUnavailableError();
+  if (!credentials.encryption) {
+    if (credentials.encryptionUnavailable) throw createActionExecuteFailureError(credentials.encryptionUnavailable);
+    throw new ArtifactEncryptionMaterialUnavailableError();
+  }
   return { encryption: credentials.encryption };
 }
 
@@ -494,7 +500,7 @@ export function createAccountArtifactStore(params: Readonly<{
   resolveServerFeaturesSnapshot?: ArtifactQueryHintFeatures;
   serverIdentityId?: string;
 }> & (Readonly<{ credentials: StoredCredentials; accountContent?: never }>
-  | Readonly<{ credentials?: never; accountContent: Readonly<{ accountId: string; encryption: StoredCredentials['encryption'] }> }>)) {
+  | Readonly<{ credentials?: never; accountContent: ContentEncryption & Readonly<{ accountId: string }> }>)) {
   // An admitted signed-request owner may supply content-only custody. It cannot
   // manufacture or fall back to an Account/daemon Authorization credential.
   const contentCredentials: ContentEncryption = params.accountContent ?? params.credentials;

@@ -1115,12 +1115,12 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
     Object.defineProperty(admittedAuthorization, 'requesterAccountExecutor', { value: requesterContext?.executor ?? input.executor, enumerable: false });
   }
   // The Action spec decides once whether this PAT root carries the requester's
-  // Account content. Deploy and same-token access refuse without it; any other
-  // demanding Action runs unprojected and its content hop refuses with its own cause.
+  // Account content. Metadata roots still carry requester identity and mode,
+  // without opening content custody. Demanding roots keep their content cause.
   const tokenAccountProjection = admittedAuthorization && 'credentialId' in admittedAuthorization.binding
     ? hasProtectedTokenContentAccess || admittedAuthorization.binding.actionId === 'deployments.deploy' ? 'required'
       : doesExternalActionConsumeRequesterAccountContentV1({ actionId: actionId.data, input: decodedInput,
-          target: admittedAuthorization.binding.target }) ? 'demanded' : undefined
+          target: admittedAuthorization.binding.target }) ? 'demanded' : 'metadata'
     : undefined;
   if (admittedAuthorization && tokenAccountProjection) {
     // The signed HTTP projector freezes its carrier. Retain its exact immutable
@@ -1136,7 +1136,8 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
     let projected: Awaited<ReturnType<typeof prepareApiTokenDeploymentAccountProjection>> = null;
     let homeRefusal: ActionExecuteFailure | null = null;
     try {
-      projected = await prepareApiTokenDeploymentAccountProjection(admittedAuthorization, input.signal);
+      projected = await prepareApiTokenDeploymentAccountProjection(admittedAuthorization, input.signal,
+        tokenAccountProjection === 'metadata' ? { metadataOnly: true } : undefined);
     } catch (error) {
       homeRefusal = parseActionExecuteFailure(error);
       if (!homeRefusal) throw error;
@@ -1144,7 +1145,7 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
     // The projection refused. Home's typed refusal passes through; an encrypted
     // Account root without same-token access is the caller's missing credential;
     // every other refusal stays unavailable.
-    if (!projected && tokenAccountProjection === 'required') return prepare({ v: 1, actionId: actionId.data, requestId: envelope.data.requestId,
+    if (!projected && (homeRefusal || tokenAccountProjection === 'required')) return prepare({ v: 1, actionId: actionId.data, requestId: envelope.data.requestId,
       execution: homeRefusal ?? (admittedAuthorization.binding.accountEncryptionMode === 'e2ee' && !hasProtectedTokenContentAccess
         ? apiTokenEncryptionAccessRequired()
         : { ok: false, errorCode: 'content_unavailable', error: 'api_token_encryption_access_unavailable' }) });

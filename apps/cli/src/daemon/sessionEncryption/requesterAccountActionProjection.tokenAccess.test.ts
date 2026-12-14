@@ -9,7 +9,7 @@ import { wrapApiTokenEncryptionAccessV2 } from '@happier-dev/protocol/crypto/api
 import { deriveAccountXWingDraft11PublicKey } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { retainApiTokenDeploymentContentAccess } from '@/auth/apiTokenDeploymentCustody';
 import { parseActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { prepareApiTokenDeploymentAccountProjection, readRequesterTokenAccountKvCredentials } from './requesterAccountActionProjection';
+import { hasAdmittedRequesterApiTokenContentCustody, prepareApiTokenDeploymentAccountProjection, readRequesterTokenAccountKvCredentials } from './requesterAccountActionProjection';
 
 afterEach(() => {
   vi.restoreAllMocks();
@@ -144,4 +144,31 @@ describe('v2 PAT content custody', () => {
       expect(contentRoot).toEqual(new Uint8Array(32).fill(51));
     } finally { custody?.dispose(); release(); }
   });
+});
+
+it('keeps metadata-only MCP custody out of credential-backed content callers', async () => {
+  const { authorization, release } = createTokenRoot();
+  release();
+  authorization.binding = { ...authorization.binding, homeMcp: true };
+  const custody = await prepareApiTokenDeploymentAccountProjection(authorization);
+  try {
+    expect(custody).not.toBeNull();
+    expect(authorization.requesterAccountProjection).toMatchObject({ accountId, accountEncryptionMode: 'e2ee' });
+    expect(readRequesterTokenAccountKvCredentials(authorization)).toBeUndefined();
+    expect(hasAdmittedRequesterApiTokenContentCustody(authorization)).toBe(false);
+  } finally { custody?.dispose(); }
+});
+
+it.each([
+  { sessionActionOrigin: { v: 1, caller: { kind: 'session', sessionId: 'requester-session', starterDepth: 0, turnDepth: 0 },
+    sourceTurnId: 'turn', callerPermissionMode: null, requestId: 'request' } },
+  { workflowActionOrigin: { runId: 'requester-run', requestId: 'request' } },
+] as const)('keeps the typed E2EE MCP content refusal for an originated root (%j)', async origin => {
+  const { authorization, release } = createTokenRoot();
+  release();
+  authorization.binding = { ...authorization.binding, homeMcp: true, ...origin };
+  const failure = await prepareApiTokenDeploymentAccountProjection(authorization).then(() => null, (error: unknown) => error);
+  expect(parseActionExecuteFailure(failure)).toMatchObject({ ok: false, errorCode: 'e2ee_machine_required' });
+  expect(authorization.requesterAccountProjection).toBeUndefined();
+  expect(readRequesterTokenAccountKvCredentials(authorization)).toBeUndefined();
 });

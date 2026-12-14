@@ -153,13 +153,21 @@ type TokenProjection = ExternalActionRequesterAccountProjectionV1 & {
 /** Exact token content custody uses the incumbent signed HTTP and Artifact codecs.
  * No Account credential, Session bootstrap or general delegation is invented. */
 export async function prepareApiTokenDeploymentAccountProjection(authorization: ExternalActionExecutionAuthorizationV1,
-  signal?: AbortSignal): Promise<Readonly<{ dispose(): void }> | null> {
+  signal?: AbortSignal, options?: Readonly<{ metadataOnly: true }>): Promise<Readonly<{ dispose(): void }> | null> {
   const root = authorization.binding;
   const http = authorization.requesterHttpProjection;
-  if (!('credentialId' in root) || root.sessionActionOrigin || root.workflowActionOrigin
+  if (!('credentialId' in root)
     || !http || http.accountId !== root.accountId
     || http.serverIdentityId !== root.serverIdentityId || !root.accountEncryptionMode) return null;
   const mode = root.accountEncryptionMode;
+  // Remote assistants through Home receive metadata custody, never E2EE content keys.
+  const contentRefusal = root.homeMcp && mode === 'e2ee'
+    ? { ok: false, errorCode: 'e2ee_machine_required', error: 'e2ee_machine_required' } as const
+    : undefined;
+  if (root.sessionActionOrigin || root.workflowActionOrigin) {
+    if (contentRefusal && !options?.metadataOnly) throw createActionExecuteFailureError(contentRefusal);
+    return null;
+  }
   let live = true;
   let key: Uint8Array | null = null;
   let contentRoot: Uint8Array | undefined;
@@ -180,7 +188,7 @@ export async function prepareApiTokenDeploymentAccountProjection(authorization: 
     return response.data;
   };
   try {
-    if (mode === 'e2ee') {
+    if (mode === 'e2ee' && !contentRefusal && !options?.metadataOnly) {
       const access = readApiTokenDeploymentContentAccess(authorization);
       if (!access) return null;
       const wrapped = AccountApiTokenEncryptionAccessResponseV1Schema.parse(await request('POST', ACCOUNT_API_TOKEN_ENCRYPTION_ACCESS_HTTP_PATH_V1, {}));
@@ -209,7 +217,8 @@ export async function prepareApiTokenDeploymentAccountProjection(authorization: 
     const encryption: StoredCredentials['encryption'] = material
       ? { ...material, publicKey: tweetnacl.box.keyPair.fromSecretKey(material.machineKey).publicKey } : null;
     const { createAccountArtifactStore } = await import('@/api/artifacts/accountArtifactStore');
-    const artifacts = createAccountArtifactStore({ accountContent: { accountId: root.accountId, encryption },
+    const artifacts = createAccountArtifactStore({ accountContent: { accountId: root.accountId, encryption,
+      ...(contentRefusal ? { encryptionUnavailable: contentRefusal } : {}) },
       resolveServerFeaturesSnapshot: async () => {
         const path = '/v1/features/authenticated';
         const headers = await http.createRequestHeaders({ method: 'GET', path, effectActionId: root.actionId,
@@ -224,7 +233,12 @@ export async function prepareApiTokenDeploymentAccountProjection(authorization: 
       } });
     const projection: TokenProjection = {
       accountId: root.accountId, serverId: http.serverId, accountEncryptionMode: mode, isCurrent,
-      projectAccountRowCipher: createProjectAccountRowReaderV1({ mode, material }),
+      projectAccountRowCipher: mode === 'e2ee' && !material ? {
+        open: (rowKey, content) => {
+          if (contentRefusal) throw createActionExecuteFailureError(contentRefusal);
+          return createProjectAccountRowReaderV1({ mode, material }).open(rowKey, content);
+        },
+      } : createProjectAccountRowReaderV1({ mode, material }),
       resolveMachineContentEncryptionContext: async row => {
         if (!live || !await isCurrent()) throw new MachineContentKeyUnavailableError(row.id);
         const context = await resolvePublishedMachineEncryptionContext({
@@ -271,7 +285,9 @@ export async function prepareApiTokenDeploymentAccountProjection(authorization: 
     // The execution token keys the storage identity read. The KV transport must
     // authorize every request with the bound signature instead of a bearer.
     const storage = { token: authorization.token, encryption } satisfies StoredCredentials;
-    Object.defineProperty(projection, requesterTokenStorage, { get: () => live ? storage : undefined, enumerable: false });
+    Object.defineProperty(projection, requesterTokenStorage, {
+      get: () => live && (mode === 'plain' || encryption) ? storage : undefined, enumerable: false,
+    });
     Object.defineProperty(projection, requesterDeploymentArtifacts, { get: () => live ? artifacts : undefined, enumerable: false });
     Object.defineProperty(authorization, 'requesterAccountProjection', { value: Object.freeze(projection), enumerable: false });
     const retainedKey = key;

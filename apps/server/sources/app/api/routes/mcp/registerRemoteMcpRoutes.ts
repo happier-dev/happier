@@ -290,7 +290,7 @@ function formatMcpToolError(
                     errorCode,
                     error: errorCode,
                     ...(errorCode === "e2ee_machine_required"
-                        ? { message: "This MCP request can’t access encrypted content, so open it in the signed-in Happier app." }
+                        ? { message: "This content is end-to-end encrypted and can’t be read by a remote assistant through Home. Open it in the signed-in Happier app." }
                         : {}),
                     ...(extra ?? {}),
                 }),
