@@ -81,7 +81,7 @@ test('rejects a patch that cannot apply exactly and a component outside the tree
   assert.equal(git('write-tree'), inheritedIndex);
 });
 
-async function workerFixture(t, { component = 'component', setupSource } = {}) {
+async function workerFixture(t, { component = 'component', setupSource, workspaceLinks } = {}) {
   const { repo, git, baseTree, patch, greenPatch } = fixture(t, { component, setupSource });
   const request = prepareExactTreeInput(repo, ['--base', baseTree, '--component', component,
     '--red-patch', patch, '--patch', greenPatch, ...command]);
@@ -96,7 +96,7 @@ async function workerFixture(t, { component = 'component', setupSource } = {}) {
   const { installIdentity } = await inspectDependencyInputs({ installDir: repo });
   const install = join(storage, 'source-revision-trees', 'installs', installIdentity);
   mkdirSync(join(install, 'node_modules'), { recursive: true });
-  writeFileSync(join(install, '.happier-revision-tree.json'), JSON.stringify({ installIdentity, binPaths: [] }));
+  writeFileSync(join(install, '.happier-revision-tree.json'), JSON.stringify({ installIdentity, binPaths: [], workspaceLinks }));
 
   const toolingRoot = new URL('../../', import.meta.url).pathname;
   const toolingTree = process.env.HAPPIER_EXACT_TREE_TEST_TOOLING
@@ -168,6 +168,49 @@ workerTest('runs the exact worker trees in RED/GREEN order and retires the execu
   assert.ok(scratch, output);
   assert.equal(existsSync(scratch), false);
   assert.equal(git('--git-dir', remote, 'for-each-ref', `refs/heads/${ref}`), '');
+});
+
+workerTest('generates Server provider outputs from each mounted judgment tree', async t => {
+  const { start } = await workerFixture(t, {
+    component: 'apps/server',
+    workspaceLinks: { 'node_modules/@happier-dev/protocol': 'packages/protocol' },
+    setupSource(repo) {
+      writeFileSync(join(repo, 'packages/protocol/package.json'), JSON.stringify({
+        name: '@happier-dev/protocol',
+        type: 'module',
+        exports: { './env/parseBooleanEnv': { 'happier-source': './src/parseBooleanEnv.ts', default: './dist/parseBooleanEnv.js' } },
+      }));
+      mkdirSync(join(repo, 'packages/protocol/src'));
+      writeFileSync(join(repo, 'packages/protocol/src/parseBooleanEnv.ts'),
+        'export const parseBooleanEnv = (value: string): boolean => value === "true";');
+      const directory = join(repo, 'apps/stack/scripts/utils/proc');
+      mkdirSync(directory, { recursive: true });
+      writeFileSync(join(directory, 'pm.mjs'), `
+        import assert from 'node:assert/strict';
+        import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+        import { join } from 'node:path';
+        import { parseBooleanEnv } from '@happier-dev/protocol/env/parseBooleanEnv';
+        export async function ensureServerGeneratedProviderOutputs(componentDir, repoDir, { runLocalOnly }) {
+          assert.equal(componentDir, join(repoDir, 'apps/server'));
+          assert.equal(runLocalOnly, true);
+          assert.ok(existsSync(join(repoDir, 'node_modules')));
+          assert.ok(parseBooleanEnv('true'));
+          writeFileSync(join(componentDir, 'prisma-ready'), readFileSync(join(componentDir, 'value')));
+          console.log('SERVER_PROVIDER_READY');
+        }
+      `);
+    },
+  });
+  let output = '';
+  const result = await start([process.execPath, '-e', `
+    const assert = require('node:assert/strict');
+    const fs = require('node:fs');
+    const bytes = fs.readFileSync('value');
+    assert.deepEqual(fs.readFileSync('prisma-ready'), bytes);
+    process.exitCode = bytes.toString() === 'red\\n' ? 1 : 0;
+  `], undefined, data => { output += data; });
+  assert.equal(result.status, 0, output);
+  assert.match(output, /^SERVER_PROVIDER_READY$[\s\S]*^\[exact-tree\] RED wait=[\s\S]*^SERVER_PROVIDER_READY$[\s\S]*^\[exact-tree\] GREEN wait=/mu);
 });
 
 workerTest('losing the controller lifetime stream stops the worker and retires its scratch', async t => {

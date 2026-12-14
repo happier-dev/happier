@@ -111,10 +111,22 @@ export async function withRemoteValidationDependencies({
       // Borrowed validation skips the install bootstrap. Server schema outputs
       // still belong to this replica, and need to exist before source imports.
       if (componentRelativeDir === 'apps/server') {
-        const { ensureServerGeneratedProviderOutputs } = await import('../proc/pm.mjs');
-        await ensureServerGeneratedProviderOutputs(join(repoDir, componentRelativeDir), repoDir, {
-          env: packetEnv, signal, runLocalOnly: true,
-        });
+        const componentDir = join(repoDir, componentRelativeDir);
+        if (workerRepoDir) {
+          const { ensureServerGeneratedProviderOutputs } = await import('../proc/pm.mjs');
+          await ensureServerGeneratedProviderOutputs(componentDir, repoDir, { env: packetEnv, signal, runLocalOnly: true });
+        } else {
+          // Exact runs borrow dependencies into a clean source tree whose
+          // workspace packages have no built outputs yet.
+          const preparer = pathToFileURL(join(repoDir, 'apps/stack/scripts/utils/proc/pm.mjs')).href;
+          const result = await runCommand(process.execPath, ['--conditions=happier-source', '--input-type=module', '--eval', `
+            const [preparer, componentDir, repoDir] = process.argv.slice(1);
+            const { ensureServerGeneratedProviderOutputs } = await import(preparer);
+            await ensureServerGeneratedProviderOutputs(componentDir, repoDir, { runLocalOnly: true });
+          `, '--', preparer, componentDir, repoDir], { cwd: repoDir, env: packetEnv, signal, stdio: 'inherit', ownedProcessGroup: true });
+          if (result.error) throw result.error;
+          if (result.status !== 0) throw new Error(`Exact Server provider preparation exited with ${result.signal ?? result.status}`);
+        }
       }
       if (checkPackages) await assertValidationPackagesAvailable({ repoDir, componentRelativeDir, packages });
       return { value: await runValidation({ borrowed: true, env: packetEnv }) };
