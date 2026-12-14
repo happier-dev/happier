@@ -101,6 +101,7 @@ import {
 } from './WorkflowBlockHeading';
 import { LazyMountOnScreen } from '@/components/ui/performance/LazyMountOnScreen';
 import { WorkflowBlockSummary, WORKFLOW_SUMMARY_ROW_ESTIMATE } from './WorkflowBlockSummary';
+import { WorkflowStepListCard } from './WorkflowStepListCard';
 import {
   createWorkflowRowEngagement,
   useWorkflowRowReached,
@@ -168,6 +169,14 @@ export type WorkflowBlockListEditorProps = Readonly<{
   onSelect: (blockId: string | null) => void;
   /** Opens a block's Step options hung from the control that asked (`anchorRef`, where focus returns). */
   onCustomize: (
+    blockId: string,
+    anchorRef: React.RefObject<View | null>,
+  ) => void;
+  /**
+   * A phone's List (lab wcv2 `canvas-authoring-390`): every step is one compact card that opens its Step page here,
+   * and the List mounts no step editor of its own. Nested lists inherit it.
+   */
+  onOpenStep?: (
     blockId: string,
     anchorRef: React.RefObject<View | null>,
   ) => void;
@@ -314,6 +323,7 @@ function WorkflowBlockList(
   const testIDPrefix = props.testIDPrefix ?? 'workflow-editor';
   const editable = props.presentation?.editable !== false;
   const slotsFor = props.presentation?.step;
+  const stepsAsCards = props.onOpenStep !== undefined;
   const scopeLabel = props.scopeLabel ?? t('workflows.a11y.blockList');
   // Only a top-level list narrows to one block; nested lists (which inherit these props) keep every row.
   const onlyBlockId = isTopLevelList(props.list) ? props.onlyBlockId : undefined;
@@ -433,6 +443,7 @@ function WorkflowBlockList(
       listKind: list.kind,
       scopeLabel,
       editable,
+      stepsAsCards,
       revealInserters,
       revealIssues: props.revealIssues,
       currentWorkflowRef: props.currentWorkflowRef,
@@ -454,6 +465,7 @@ function WorkflowBlockList(
       list.kind,
       scopeLabel,
       editable,
+      stepsAsCards,
       revealInserters,
       props.revealIssues,
       props.currentWorkflowRef,
@@ -502,6 +514,7 @@ function WorkflowBlockList(
           props.editingBlockId !== undefined &&
           props.onRequestEditBlock !== undefined &&
           editable &&
+          !stepsAsCards &&
           slotsFor === undefined &&
           (candidate.kind === 'step' || candidate.kind === 'wait') &&
           props.editingBlockId !== candidate.id &&
@@ -512,8 +525,13 @@ function WorkflowBlockList(
             && workflowPromptFirstLine(block.document.text) !== null
             ? block.document.text.trim()
             : null;
+        const container =
+          block.kind === 'parallel' ||
+          block.kind === 'loop' ||
+          block.kind === 'if' ||
+          block.kind === 'group';
         const waitIssue =
-          (block.kind === 'wait' || summary !== null) &&
+          (block.kind === 'wait' || summary !== null || (stepsAsCards && !container)) &&
           editable &&
           props.revealIssues !== false
             ? workflowIssuesForBlock(validation, block.id, draft)[0]
@@ -525,11 +543,6 @@ function WorkflowBlockList(
           (block.kind === 'wait' && block.onlyWhen === undefined)
             ? null
             : draft;
-        const container =
-          block.kind === 'parallel' ||
-          block.kind === 'loop' ||
-          block.kind === 'if' ||
-          block.kind === 'group';
         const leadingGap = onlyBlockId === undefined && (index > 0 || (block.runWhen !== undefined && block.runWhen !== 'success'));
         const row = (
           <WorkflowBlockListItem
@@ -584,7 +597,7 @@ function WorkflowBlockList(
         return block.kind === 'step' || block.kind === 'wait' ? (
           <LazyMountOnScreen
             key={block.id}
-            initiallyVisible={summary === null}
+            initiallyVisible={stepsAsCards ? selectedBlockId === block.id : summary === null}
             placeholder={(
               <>
                 {leadingGap ? <View style={grid.blockGap} /> : null}
@@ -700,6 +713,7 @@ type WorkflowBlockListRowContext = Readonly<{
   listKind: WorkflowBlockListRef['kind'];
   scopeLabel: string;
   editable: boolean;
+  stepsAsCards: boolean;
   revealInserters: boolean;
   revealIssues: boolean | undefined;
   currentWorkflowRef: string | null | undefined;
@@ -764,7 +778,7 @@ const WorkflowBlockListItem = React.memo(function WorkflowBlockListItem(
     summary: string | null;
     /** Whether the block before this one is a summary row too: then this gap's Add waits to be reached. */
     previousSummarized: boolean;
-    /** The first issue of a Wait, or of a block shown as its summary. */
+    /** The first issue of a Wait, or of a block shown as its summary or its card. */
     waitIssue: string | null;
     /** Agent steps consume these facts; containers forward them to nested lists. */
     authoringFacts?: SessionAuthoringControlFacts;
@@ -785,6 +799,7 @@ const WorkflowBlockListItem = React.memo(function WorkflowBlockListItem(
     depth,
     scopeLabel,
     editable,
+    stepsAsCards,
     revealInserters,
     testIDPrefix,
     registerPromptRef,
@@ -831,7 +846,8 @@ const WorkflowBlockListItem = React.memo(function WorkflowBlockListItem(
       readDraft,
       onChange,
       onSelect,
-      ...(requestPromptFocus === undefined ? {} : { requestPromptFocus }),
+      // Where a step is a card, focusing its prompt opens its Step page: a copy or a removal stays in the List.
+      ...(requestPromptFocus === undefined || stepsAsCards ? {} : { requestPromptFocus }),
       onBlockRemoved: (removal) => row.owner.current.onBlockRemoved?.(removal),
     };
     actions.push(duplicateWorkflowBlockAction(editContext, block));
@@ -973,13 +989,30 @@ const WorkflowBlockListItem = React.memo(function WorkflowBlockListItem(
         />
       </Text>
     ) : null;
+  // A phone's step: one card that opens its Step page, for a listed step and for a loop's deciding step.
+  const stepCard = (
+    step: WorkflowBlock,
+    facts: Pick<React.ComponentProps<typeof WorkflowStepListCard>, 'ordinal' | 'visibleOrdinal' | 'total' | 'actions' | 'issue' | 'accessory'>,
+  ) => (
+    <WorkflowStepListCard
+      block={step}
+      draft={row.definition}
+      {...(row.stepPresentation === undefined ? {} : { stepPresentation: row.stepPresentation })}
+      {...(row.authoringFacts === undefined ? {} : { authoringFacts: row.authoringFacts })}
+      onOpen={(blockId, anchorRef) => row.owner.current.onOpenStep?.(blockId, anchorRef)}
+      {...(registerPromptRef === undefined ? {} : { registerPromptRef })}
+      testIDPrefix={testIDPrefix}
+      {...facts}
+    />
+  );
   const isLast = index === blocks.length - 1;
   // The Sentence view's one card (`onlyBlockId`) stands alone: a leaf draws no spine to blocks it does not show.
   const failureSteps = workflowFailureSteps(block);
   const lonelyLeaf = isTopLevelList(list) && props.onlyBlockId !== undefined
     && block.kind !== 'parallel' && block.kind !== 'loop' && block.kind !== 'if' && failureSteps.length === 0;
   // A lane's last container closes the lane with it: the lane's end inserter and join share its own closing (P2).
-  const closesWithLane = editable && isLast && list.kind !== 'root' && workflowContainerEndsOnLaneInserter(block);
+  // Where every Add shows (a phone), each lane keeps its own closing, so no two sit on one another.
+  const closesWithLane = editable && !stepsAsCards && isLast && list.kind !== 'root' && workflowContainerEndsOnLaneInserter(block);
   const spineReach: WorkflowSpineReach | null =
     lonelyLeaf ? null : list.kind === 'root'
       ? !isLast
@@ -997,7 +1030,8 @@ const WorkflowBlockListItem = React.memo(function WorkflowBlockListItem(
           ? closesWithLane ? 'endAtClosingJoin' : 'endPastInserter'
           : 'end';
   // A lone card (the compact grid) runs under its number (`blockCard`); its spine then links its end to the next mark.
-  const cardUnderNumber = compactGrid && (block.kind === 'action' || block.kind === 'workflow' || block.kind === 'code' || block.kind === 'finish'
+  const drawsStepCard = stepsAsCards && !holdsSteps(block);
+  const cardUnderNumber = drawsStepCard || compactGrid && (block.kind === 'action' || block.kind === 'workflow' || block.kind === 'code' || block.kind === 'finish'
     || (block.kind === 'step' && row.summary === null));
   const SummaryRowFrame = Platform.OS === 'web' ? View : React.Fragment;
   // The block's own condition, as the document reads it everywhere: one sentence, every arm in it, values as tokens
@@ -1038,10 +1072,10 @@ const WorkflowBlockListItem = React.memo(function WorkflowBlockListItem(
             testID={`${testIDPrefix}-${block.id}-run-when`}
           />
           {editable && previous !== undefined && !restingGap ? (
-            <View style={workflowEditorStyles.blockGapInserter}>
+            <View style={stepsAsCards ? workflowEditorStyles.spineAdd : workflowEditorStyles.blockGapInserter}>
               <WorkflowAddBlockMenu
                 composerScope={composerScope}
-                variant="inserter"
+                variant={stepsAsCards ? 'connection' : 'inserter'}
                 revealed={revealInserters}
                 onAdd={(request) => addBlock(request, previous.id)}
                 {...(props.currentWorkflowRef === undefined
@@ -1113,7 +1147,12 @@ const WorkflowBlockListItem = React.memo(function WorkflowBlockListItem(
             </SummaryRowFrame>
           ) : null}
 
-          {block.kind === 'step' && row.summary === null ? (
+          {drawsStepCard ? stepCard(block, {
+            ordinal, visibleOrdinal: row.visibleOrdinal, total: blocks.length, actions, issue: row.waitIssue,
+            accessory: slots?.occurrenceSelector ?? slots?.state,
+          }) : null}
+
+          {block.kind === 'step' && !drawsStepCard && row.summary === null ? (
             <WorkflowStepEditor
               nameEditor={nameEditorFor(block)}
               draft={row.definition}
@@ -1388,6 +1427,13 @@ const WorkflowBlockListItem = React.memo(function WorkflowBlockListItem(
                           { kind: 'evaluate' }
                         >
                       ).evaluator;
+                      if (stepsAsCards) {
+                        const total = block.body.length + 1;
+                        const evaluatorIssue = editable && props.revealIssues !== false
+                          ? workflowIssuesForBlock(validation, evaluator.id, draft)[0] : undefined;
+                        return stepCard(evaluator, { ordinal: total, visibleOrdinal: row.evaluatorOrdinal, total, actions: [],
+                          issue: evaluatorIssue === undefined ? null : formatWorkflowIssueText(evaluatorIssue, draft) });
+                      }
                       // The one who decides may be an Agent step or an Action step (U4).
                       if (evaluator.kind === 'action') {
                         return (
@@ -1497,7 +1543,7 @@ const WorkflowBlockListItem = React.memo(function WorkflowBlockListItem(
             />
           ) : null}
 
-          {block.kind === 'action' ? (
+          {block.kind === 'action' && !drawsStepCard ? (
             <WorkflowActionBlockEditor
               referenceLabels={row.actionPresentation?.referenceLabels}
               nameEditor={nameEditorFor(block)}
@@ -1536,7 +1582,7 @@ const WorkflowBlockListItem = React.memo(function WorkflowBlockListItem(
             />
           ) : null}
 
-          {block.kind === 'workflow' ? (
+          {block.kind === 'workflow' && !drawsStepCard ? (
             <WorkflowNestedWorkflowBlockEditor
               nameEditor={nameEditorFor(block)}
               {...(focusRegistration === undefined
@@ -1570,7 +1616,7 @@ const WorkflowBlockListItem = React.memo(function WorkflowBlockListItem(
             />
           ) : null}
 
-          {block.kind === 'code' || block.kind === 'finish' ? (
+          {(block.kind === 'code' || block.kind === 'finish') && !drawsStepCard ? (
             <WorkflowCodeFinishBlockEditor
               nameEditor={nameEditorFor(block)}
               {...(focusRegistration === undefined
@@ -1598,7 +1644,7 @@ const WorkflowBlockListItem = React.memo(function WorkflowBlockListItem(
             />
           ) : null}
 
-          {block.kind === 'wait' && row.summary === null ? (
+          {block.kind === 'wait' && !drawsStepCard && row.summary === null ? (
             <WorkflowWaitBlockEditor
               nameEditor={nameEditorFor(block)}
               {...(focusRegistration === undefined
@@ -1751,6 +1797,12 @@ const WorkflowBlockListItem = React.memo(function WorkflowBlockListItem(
 
           {failureSteps.length === 0 || !supportsWorkflowFailureHandler(block) ? null : (
             // The step's own "If it fails" (C24, lab phone list): a lane under it that says how the run goes on.
+            <View style={[grid.blockCard, grid.cardAlone]}>
+            {/* Under a full-width card the spine runs on beside this lane, which forks off it. */}
+            {cardUnderNumber ? (
+              <View testID={`${testIDPrefix}-${block.id}-failure-spine`} pointerEvents="none" accessibilityElementsHidden importantForAccessibility="no-hide-descendants"
+                style={[workflowEditorStyles.spineSegment, workflowEditorStyles.spineBesideLane]} />
+            ) : null}
             <WorkflowContainerBody>
               <WorkflowContainerLane
                 label={t('workflows.stepFailure.title')}
@@ -1767,6 +1819,7 @@ const WorkflowBlockListItem = React.memo(function WorkflowBlockListItem(
                 />
               </WorkflowContainerLane>
             </WorkflowContainerBody>
+            </View>
           )}
         </View>
         </WorkflowBlockConditionContext.Provider>
@@ -1777,10 +1830,11 @@ const WorkflowBlockListItem = React.memo(function WorkflowBlockListItem(
       {/* A nested list's last gap appends there; the root's end row adds after its last block. */}
       {editable && index === blocks.length - 1 && list.kind !== 'root'
         && !(isTopLevelList(list) && props.onlyBlockId !== undefined) ? (
-        <View style={closesWithLane ? [grid.laneEndInserter, workflowEditorStyles.laneEndInserterClosing] : grid.laneEndInserter}>
+        <View style={stepsAsCards ? workflowEditorStyles.laneEndAdd
+          : closesWithLane ? [grid.laneEndInserter, workflowEditorStyles.laneEndInserterClosing] : grid.laneEndInserter}>
         <WorkflowAddBlockMenu
           composerScope={composerScope}
-          variant="inserter"
+          variant={stepsAsCards ? 'connection' : 'inserter'}
           revealed={revealInserters}
           onAdd={(request) => addBlock(request, block.id)}
           {...(props.currentWorkflowRef === undefined

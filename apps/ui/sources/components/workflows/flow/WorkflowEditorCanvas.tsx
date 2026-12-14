@@ -51,14 +51,14 @@ import { InlineTextField } from '@/components/ui/text/InlineTextField';
 import { StatusPill } from '@/components/ui/status/StatusPill';
 import { Typography } from '@/constants/Typography';
 import { useEventCallback } from '@/hooks/ui/useEventCallback';
-import { workflowBlockReferenceLabel } from '@/sync/domains/workflows/workflowBlockLabel';
+import { workflowBlockCardSubtitle, workflowBlockReferenceLabel } from '@/sync/domains/workflows/workflowBlockLabel';
 import type { WorkflowEditorDraft } from '@/sync/domains/workflows/workflowEditorDraft';
 import { t } from '@/text';
 
 import { WorkflowAddBlockMenu } from '../editor/WorkflowAddBlockMenu';
 import { WorkflowAgentChangeTint } from '../editor/WorkflowAgentChangeTint';
 import { addWorkflowEditorBlock } from '../editor/WorkflowBlockListEditor';
-import { useWorkflowStepEngineSummary } from '../editor/WorkflowBlockSummary';
+import { useWorkflowStepEngineSummary, WorkflowRetryPill } from '../editor/WorkflowBlockSummary';
 import { WorkflowBlockActionsMenu, type WorkflowBlockAction } from '../editor/WorkflowBlockActionsMenu';
 import {
   duplicateWorkflowBlockAction,
@@ -364,21 +364,7 @@ export function WorkflowEditorCanvas(props: Props): React.ReactElement {
         );
       }
       const block = ownBlock(node);
-      const attempts =
-        block !== null && 'retry' in block
-          ? block.retry?.maxAttempts
-          : undefined;
-      // "Retry ×N" is what is configured (N retries after the first attempt); a Run's own attempts
-      // are its occurrences' facts ("Attempt 2 of 3"), never this chip.
-      return attempts === undefined || attempts <= 1 ? null : (
-        <StatusPill
-          testID={`${testIDPrefix}-node-${node.nodeId}-retry`}
-          variant="neutral"
-          hideDot
-          size="compact"
-          label={t('workflows.canvas.retryCount', { count: attempts - 1 })}
-        />
-      );
+      return block === null ? null : <WorkflowRetryPill block={block} testID={`${testIDPrefix}-node-${node.nodeId}-retry`} />;
     },
     [blocksById, ownBlock, testIDPrefix],
   );
@@ -387,9 +373,17 @@ export function WorkflowEditorCanvas(props: Props): React.ReactElement {
   const renderSubtitle = React.useCallback(
     (node: WorkflowFlowNode) => {
       const block = node.nodeId === node.blockId ? blocksById.get(node.blockId) : undefined;
-      return block?.kind !== 'step' ? null : (
-        <WorkflowCanvasStepEngine step={block} definition={props.definition} authoringFacts={authoringFacts}
-          testID={`${testIDPrefix}-node-${node.nodeId}-engine`} />
+      if (block?.kind === 'step') {
+        return (
+          <WorkflowCanvasStepEngine step={block} definition={props.definition} authoringFacts={authoringFacts}
+            testID={`${testIDPrefix}-node-${node.nodeId}-engine`} />
+        );
+      }
+      // An Action, a Wait, a Code step and a Finish say what they run, as the List's cards do.
+      if (block?.kind !== 'action' && block?.kind !== 'wait' && block?.kind !== 'code' && block?.kind !== 'finish') return null;
+      const line = workflowBlockCardSubtitle(block, node.label);
+      return line === null ? null : (
+        <Text testID={`${testIDPrefix}-node-${node.nodeId}-kind`} numberOfLines={1} style={styles.stepEngine}>{line}</Text>
       );
     },
     [authoringFacts, blocksById, props.definition, testIDPrefix],
@@ -723,7 +717,8 @@ const WorkflowCanvasSlot = React.memo(function WorkflowCanvasSlot(
       )
     ) : (
       <WorkflowAddBlockMenu
-        variant="connection"
+        // An empty list's one place to add says so in words (lab `.wc-slot`); between steps the + is enough.
+        variant={count === 0 ? 'place' : 'connection'}
         testID={testID}
         scopeLabel={t('workflows.editor.addAccessibility')}
         {...(props.composerScope === undefined

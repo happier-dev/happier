@@ -2,7 +2,7 @@ import * as React from 'react';
 import { readWorkflowEngineChoiceV1 } from '@happier-dev/protocol/workflows/workflowStepSelectionV1';
 import { Pressable, View } from 'react-native';
 
-import type { WorkflowStep } from '@happier-dev/protocol/workflows/workflowV1';
+import type { WorkflowBlock, WorkflowStep } from '@happier-dev/protocol/workflows/workflowV1';
 import type { WorkflowWaitLeafV1 } from '@happier-dev/protocol/workflows/workflowLeafV1';
 
 import { useSessionAuthoringEngineSummary } from '@/components/sessions/authoring/controls/SessionAuthoringControls';
@@ -10,6 +10,7 @@ import type { SessionAuthoringControlFacts } from '@/components/sessions/authori
 import { resolveEffectiveWorkflowStepExecution } from '@/sync/domains/workflows/workflowAuthoring';
 import type { WorkflowEditorDraft } from '@/sync/domains/workflows/workflowEditorDraft';
 
+import { StatusPill } from '@/components/ui/status/StatusPill';
 import { Text } from '@/components/ui/text/Text';
 import { t } from '@/text';
 import {
@@ -200,6 +201,18 @@ export function useWorkflowStepEngineSummary(params: Readonly<{
     workflowRoles: params.workflowRoles,
     ...(params.authoringFacts === undefined ? {} : { facts: params.authoringFacts }),
   });
+}
+
+/**
+ * "Retry ×N" on a step's card, in the List and on the Canvas: what is configured (N retries after the first
+ * attempt); a Run's own attempts are its occurrences' facts ("Attempt 2 of 3"), never this pill.
+ */
+export function WorkflowRetryPill(props: Readonly<{ block: WorkflowBlock; testID: string }>): React.ReactElement | null {
+  const attempts = 'retry' in props.block ? props.block.retry?.maxAttempts : undefined;
+  return attempts === undefined || attempts <= 1 ? null : (
+    <StatusPill testID={props.testID} variant="neutral" hideDot size="compact"
+      label={t('workflows.canvas.retryCount', { count: attempts - 1 })} />
+  );
 }
 
 /**

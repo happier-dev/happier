@@ -65,11 +65,8 @@ it("keeps a card with no number column on its host's edge on a phone grid", asyn
   expect(Math.abs(card.right - edge.right)).toBeLessThanOrEqual(0.5);
 });
 
-/**
- * The phone's first cards (WF-ACCEPT-1119 item 4): each card's mark stands in the number column on the page edge,
- * beside its card rather than under it, and the cards keep the steps' name edge.
- */
-it('stands a first card beside its mark on the phone grid', async () => {
+/** The phone's first cards (lab wcv2 `canvas-authoring-390`): each takes the column's whole width, as its steps do. */
+it("gives a first card the phone column's whole width", async () => {
   const { WorkflowCardGutterRow, WorkflowKindCard } =
     await import('./WorkflowKindCard');
   const { WorkflowDocumentGridContext } =
@@ -81,7 +78,7 @@ it('stands a first card beside its mark on the phone grid', async () => {
     root!.render(
       <View style={{ width: 390, paddingLeft: 18, paddingRight: 18 }}>
         <View testID="edge" style={{ height: 1 }} />
-        <WorkflowDocumentGridContext.Provider value="phone">
+        <WorkflowDocumentGridContext.Provider value="compact">
           <WorkflowCardGutterRow icon="clock" spineTo="card">
             <WorkflowKindCard testID="card" title="When it runs" />
           </WorkflowCardGutterRow>
@@ -95,10 +92,7 @@ it('stands a first card beside its mark on the phone grid', async () => {
   });
   const edge = layout.rect('edge');
   const card = layout.rect('card');
-  // The card starts one number column (22) and the header's mark gap in, leaving the mark its column (never
-  // under the card, as the lone card's grid draws it), and ends on the page's edge.
-  expect(card.left - edge.left).toBeGreaterThan(22);
-  expect(card.left - edge.left).toBeLessThanOrEqual(34);
+  expect(Math.abs(card.left - edge.left)).toBeLessThanOrEqual(0.5);
   expect(Math.abs(card.right - edge.right)).toBeLessThanOrEqual(0.5);
 });
 
@@ -112,12 +106,12 @@ it("stacks a card row's label above its value on the phone grid, and keeps it be
   const { renderWorkflowCardFieldRow } = await import('./workflowCardFieldRow');
   const { WorkflowDocumentGridContext } = await import('./workflowEditorStyles');
   const { Text } = await import('@/components/ui/text/Text');
-  const render = async (grid: 'phone' | 'wide') => {
+  const render = async (grid: 'compact' | 'wide') => {
     host = document.createElement('div');
     document.body.appendChild(host);
     root = createRoot(host);
     await act(async () => root!.render(
-      <View style={{ width: grid === 'phone' ? 390 : 720, paddingLeft: 18, paddingRight: 18 }}>
+      <View style={{ width: grid === 'compact' ? 390 : 720, paddingLeft: 18, paddingRight: 18 }}>
         <WorkflowDocumentGridContext.Provider value={grid}>
           <WorkflowCardGutterRow icon="laptop">
             <WorkflowKindCard testID="card" title="How and where it runs" disclosure={{ expanded: true, onExpandedChange: () => {} }}>
@@ -140,7 +134,7 @@ it("stacks a card row's label above its value on the phone grid, and keeps it be
     host = null;
     return { label, value, nextLabel };
   };
-  const phone = await render('phone');
+  const phone = await render('compact');
   expect(phone.value.top).toBeGreaterThanOrEqual(phone.label.bottom - 0.5);
   // A pair reads as one thing and the next pair stands clearly apart (DESIGN-7 N5).
   const withinPair = phone.value.top - phone.label.bottom;

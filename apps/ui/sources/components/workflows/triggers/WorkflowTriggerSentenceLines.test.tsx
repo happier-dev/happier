@@ -98,6 +98,22 @@ it('collapses the Input tab for a schedule and retains that trigger’s Settings
   } finally { await screen.unmount(); }
 });
 
+it('heads a trigger’s editor with the trigger’s own sentence and reads its destination on the card’s label track', async () => {
+  const screen = await renderScreen(<WorkflowTriggerSentenceLines testIDPrefix="p" startOptions={[]}
+    onAdd={() => {}} onStartsOpenChange={() => {}} editable={false}
+    lines={[{ key: 'schedule', startId: null, startTitle: 'On a schedule', sentence: 'Weekdays at 09:00', detail: 'Weekdays at 09:00',
+      enabled: true, incomplete: false, payloadless: true, onSelectStart: () => {}, onRemove: () => {}, renderRows: () => null }]}
+  />);
+  try {
+    await screen.pressByTestIdAsync('p-sentence-trigger:schedule-detail');
+    const editor = screen.findByTestId('p-sentence-trigger:schedule-detail-step-io');
+    expect(editor?.findAll((node) => node.props.children === 'Weekdays at 09:00').length).toBeGreaterThan(0);
+    expect(editor?.findAll((node) => node.props.children === 'On a schedule')).toHaveLength(0);
+    const rows = screen.root.findAllByType(WorkflowFieldPair).map((row) => row.props.label);
+    expect(rows).toContain(t('workflows.sentence.rows.do'));
+  } finally { await screen.unmount(); }
+});
+
 it('shows the fixed Workflow destination in a trigger’s Settings without an action control', async () => {
   const screen = await renderScreen(<WorkflowTriggerSentenceLines testIDPrefix="p" startOptions={[]}
     onAdd={() => {}} onStartsOpenChange={() => {}} editable={false}

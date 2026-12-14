@@ -25,7 +25,7 @@ import {
 } from '@happier-dev/protocol/workflows/workflowV1';
 
 import type { WorkflowBlockAction } from './WorkflowBlockActionsMenu';
-import { WorkflowBlockHeading, type WorkflowBlockNameEditor } from './WorkflowBlockHeading';
+import { WorkflowBlockConditionContext, WorkflowBlockHeading, type WorkflowBlockNameEditor } from './WorkflowBlockHeading';
 import { formatWorkflowConditionSentence, resolveWorkflowConditionProse } from '../presentation/workflowConditionPresentation';
 import { WorkflowConditionEditor } from './WorkflowConditionEditor';
 import { WorkflowContainerBody, WorkflowContainerLane, WorkflowContainerOptionsControl, WorkflowSpineSegment } from './WorkflowContainerBody';
@@ -443,7 +443,10 @@ export function WorkflowLoopEditor(props: Readonly<{
                         {/* The deciding step sits on its lane's grid like a listed block: ordinal in the gutter. */}
                         <View>
                             <WorkflowSpineSegment reach="end" />
-                            <View style={grid.blockColumn}>{props.renderContinuation?.()}</View>
+                            <View style={grid.blockColumn}>
+                                {/* The loop's own condition stands under its heading, never on its deciding step. */}
+                                <WorkflowBlockConditionContext.Provider value={null}>{props.renderContinuation?.()}</WorkflowBlockConditionContext.Provider>
+                            </View>
                         </View>
                     </WorkflowContainerLane>
                 ) : null}

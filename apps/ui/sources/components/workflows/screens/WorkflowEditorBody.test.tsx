@@ -577,6 +577,151 @@ it('keeps a failed child Workflow occurrence distinct from a same-id step in the
     await screen.unmount();
 });
 
+// Owner 12-14: a step without its own approval profile says the one it really gets, never a guess.
+it('says on a step that its approval profile depends on how the Workflow starts, and claims nothing it has not read', async () => {
+    const harness = await loadHarness();
+    const COPY = 'workflows.triggers.guided.profile';
+    const known = { profiles: [], machineDefaultName: null };
+    const textWith = async (approvals: object) => {
+        const screen = await renderBody(harness, { approvals });
+        const text = screen.getTextContent();
+        await screen.unmount();
+        return text;
+    };
+    expect(await textWith({ ...known, starts: [{ sourceKind: 'interactive' }, { sourceKind: 'external_channel' }] })).toContain(`${COPY}.applies.dependsOnStart`);
+    const unread = await textWith({ ...known, starts: null });
+    expect(unread).toContain(`${COPY}.title`);
+    expect(unread).not.toContain(`${COPY}.machineDefault`);
+    expect(unread).not.toContain(`${COPY}.applies.`);
+});
+
+/** A phone's step card: its press target, with the words a reader hears and sees. */
+function phoneStepCard(screen: Awaited<ReturnType<typeof renderScreen>>, rowId: string) {
+    const card = screen.findByTestId(`workflow-editor-${rowId}-open`);
+    if (card === null) throw new Error(`No step card ${rowId}`);
+    return card;
+}
+
+it('opens an Action on the Canvas where its fields are written', async () => {
+    const harness = await loadHarness();
+    const screen = await renderBody(harness, { view: 'flow', onRunNow: () => {}, draft: { ...buildDraft(harness), blocks: [
+        { kind: 'action', id: 'notify', actionId: 'notifications.notify_me', input: { message: { kind: 'literal', value: 'Done' } } },
+    ] } });
+    await screen.pressByTestIdAsync('workflow-editor-flow-node-notify');
+    expect(screen.findByTestId('workflow-editor-step-io-action-notify-field-message')).not.toBeNull();
+    await screen.unmount();
+});
+
+describe('the phone List (lab canvas-authoring-390)', () => {
+    beforeEach(() => {
+        viewport.window = { width: 390, height: 844 };
+        paneState.detailsAvailable = false;
+    });
+
+    it('draws each step as one compact card, with no prompt editor in the List', async () => {
+        const harness = await loadHarness();
+        const draft = buildDraft(harness);
+        const screen = await renderBody(harness, { draft: { ...draft, blocks: [
+            { ...draft.blocks[0]!, name: 'Extract cards', retry: { maxAttempts: 3 } },
+            { kind: 'code', id: 'read-board', name: 'Read the release board', code: 'return 1;', input: [] },
+        ] } });
+        const words = (rowId: string) => JSON.stringify(screen.findByTestId(`workflow-editor-${rowId}-card`)
+            ?.findAll(node => node.props.children !== undefined)
+            .flatMap(node => [node.props.children].flat().filter(child => typeof child === 'string')));
+        expect(words('step-analyze')).toContain('Extract cards');
+        expect(screen.findByTestId('workflow-editor-step-analyze-engine')).not.toBeNull();
+        expect(screen.findByTestId('workflow-editor-step-analyze-retry')).not.toBeNull();
+        expect(words('code-read-board')).toContain('Read the release board');
+        expect(screen.findHostByTestId('workflow-editor-code-read-board-retry')).toBeNull();
+        // The prompt and the code are written on the Step page, never twice.
+        expect(liveComposerCount(screen)).toBe(0);
+        expect(screen.findByTestId('workflow-editor-code-read-board-source')).toBeNull();
+        await screen.unmount();
+    });
+
+    it('tells unnamed steps apart by what they ask for', async () => {
+        const harness = await loadHarness();
+        const screen = await renderBody(harness);
+        expect(phoneStepCard(screen, 'step-analyze').props.accessibilityLabel).toBeTruthy();
+        expect(screen.getTextContent()).toContain('Analyze the repository');
+        await screen.unmount();
+    });
+
+    it('opens a card on its Step page, where its prompt is written, and comes back to the List', async () => {
+        const harness = await loadHarness();
+        const screen = await renderBody(harness);
+        expect(screen.findHostByTestId('workflow-editor-step-io-close')).toBeNull();
+        await act(async () => { phoneStepCard(screen, 'step-analyze').props.onPress(); });
+        await flushHookEffects();
+        expect(screen.findByTestId('workflow-editor-step-io-close')).not.toBeNull();
+        expect(liveComposerCount(screen)).toBe(1);
+        await screen.pressByTestIdAsync('workflow-editor-step-io-close');
+        expect(screen.findHostByTestId('workflow-editor-step-io-close')).toBeNull();
+        await screen.unmount();
+    });
+
+    it('opens a step inside a Group the same way', async () => {
+        const harness = await loadHarness();
+        const draft = buildDraft(harness);
+        const screen = await renderBody(harness, { draft: { ...draft, blocks: [{
+            kind: 'group', id: 'release-group', body: [...draft.blocks,
+                { kind: 'wait', id: 'approve', document: { text: 'Ship it?', references: [], attachments: [] } }],
+        }] } });
+        // Nothing but its card holds a Wait on a phone, so its prompt is written on the page it opens.
+        await act(async () => { phoneStepCard(screen, 'wait-approve').props.onPress(); });
+        await flushHookEffects();
+        expect(screen.root.findAllByType(AgentInput).map(input => input.props.value)).toEqual(['Ship it?']);
+        await screen.pressByTestIdAsync('workflow-editor-step-io-close');
+        await act(async () => { phoneStepCard(screen, 'step-analyze').props.onPress(); });
+        await flushHookEffects();
+        expect(liveComposerCount(screen)).toBe(1);
+        await screen.unmount();
+    });
+
+    it('writes an Action and a Run a workflow step on the page their cards open', async () => {
+        const harness = await loadHarness();
+        const onChange = vi.fn();
+        const screen = await renderBody(harness, { onChange, draft: { ...buildDraft(harness), blocks: [
+            { kind: 'action', id: 'notify', actionId: 'notifications.notify_me', input: { message: { kind: 'literal', value: 'Done' } } },
+            { kind: 'workflow', id: 'child', workflowRef: 'builtin:review-and-converge', input: { goal: { kind: 'literal', value: 'Ship' } } },
+        ] } });
+        await act(async () => { phoneStepCard(screen, 'action-notify').props.onPress(); });
+        const message = screen.findAllByTestId('workflow-editor-step-io-action-notify-field-message-text')
+            .find(node => typeof node.props.onChangeText === 'function');
+        await act(async () => { message!.props.onChangeText('Done: shipped'); });
+        expect(onChange.mock.lastCall?.[0].blocks[0]).toMatchObject({ id: 'notify', input: { message: { value: 'Done: shipped' } } });
+        // The page's head names the block once: its row's heading and number stay in the List.
+        expect(screen.findByTestId('workflow-editor-step-io-action-notify-label')).toBeNull();
+        await screen.pressByTestIdAsync('workflow-editor-step-io-close');
+        await act(async () => { phoneStepCard(screen, 'workflow-child').props.onPress(); });
+        expect(screen.findByTestId('workflow-editor-step-io-workflow-child-input-goal')).not.toBeNull();
+        await screen.unmount();
+    });
+
+    it('opens the Step page of a step just added, and none after one is removed', async () => {
+        const harness = await loadHarness();
+        const body = (draft: WorkflowEditorDraft, onChange: (next: WorkflowEditorDraft) => void, selected: string | null) => (
+            <harness.WorkflowEditorBody draft={draft} onChange={onChange} machineName="Mac Studio" composerScope={MACHINE_COMPOSER_SCOPE}
+                selectedBlockId={selected} onSelectBlock={() => {}} onCustomizeBlock={() => {}} view="steps" onChangeView={() => {}} onRunNow={() => {}} />);
+        let draft: WorkflowEditorDraft = { ...buildDraft(harness), blocks: [...buildDraft(harness).blocks,
+            { ...buildDraft(harness).blocks[0]!, id: 'report' } as never] };
+        const onChange = (next: WorkflowEditorDraft) => { draft = next; };
+        const screen = await renderScreen(body(draft, onChange, null));
+        await screen.pressByTestIdAsync('workflow-editor-step-report-actions');
+        await screen.pressByTestIdAsync('workflow-editor-step-report-actions-remove');
+        await screen.update(body(draft, onChange, 'analyze'));
+        expect(draft.blocks.map(block => block.id)).toEqual(['analyze']);
+        expect(screen.findHostByTestId('workflow-editor-step-io-close')).toBeNull();
+
+        await screen.pressByTestIdAsync('workflow-editor-add-root');
+        await screen.pressByTestIdAsync('selection-list:add-root:option:workflow-editor-add-root-step');
+        await screen.update(body(draft, onChange, draft.blocks[1]!.id));
+        await flushHookEffects();
+        expect(screen.findByTestId('workflow-editor-step-io-close')).not.toBeNull();
+        await screen.unmount();
+    });
+});
+
 it('shows a Group body and its first Always insertion point in the phone List', async () => {
     viewport.window = { width: 390, height: 900 };
     paneState.detailsAvailable = false;
@@ -1683,7 +1828,7 @@ describe('workflow editor body', () => {
         expect(screen.findByTestId('workflow-editor-step-io-tabs')).toBeNull();
     });
 
-    it('keeps one page tree across the phone breakpoint: the same scroll, step card and open Step options', async () => {
+    it('keeps one page tree across the phone breakpoint: the same scroll, list rows and open Step options', async () => {
         const harness = await loadHarness();
         const { KeyboardAwareScrollView } = await import('@/components/ui/keyboardAvoidance/KeyboardAwareScrollView');
         const cardNodes: object[] = [];
@@ -1699,12 +1844,7 @@ describe('workflow editor body', () => {
             if (isCard) cardNodes.push(platformNode);
             return platformNode;
         } });
-        const { WorkflowStepIoOverlay } = await import('../editor/stepIo/WorkflowStepIoOverlay');
-        const currentAnchor = () => screen.findAllByType(WorkflowStepIoOverlay)[0]?.props.anchorRef.current;
         await screen.pressByTestIdAsync('workflow-editor-step-analyze-customize');
-        // Step options hang from the "…" that opened them; the same control keeps them across the breakpoint.
-        const firstCard = currentAnchor();
-        expect(firstCard).toBeTruthy();
         const firstScroll = screen.findAllByType(KeyboardAwareScrollView as never)[0];
         const cardCount = cardNodes.length;
 
@@ -1726,7 +1866,6 @@ describe('workflow editor body', () => {
         expect(screen.findHostByTestId('workflow-editor-how-where') === howWhereCard).toBe(true);
         expect(screen.findAllByType(KeyboardAwareScrollView as never)[0] === firstScroll).toBe(true);
         expect(cardNodes.length).toBe(cardCount);
-        expect(currentAnchor() === firstCard).toBe(true);
         expect(screen.findHostByTestId('workflow-editor-step-io-close')).not.toBeNull();
     });
 
@@ -1802,7 +1941,8 @@ describe('workflow editor body', () => {
         viewport.window = { width: 390, height: 844 };
         getStorage().setState({ localSettings: { ...getStorage().getState().localSettings, uiMultiPanePanelsEnabled: false } });
         const phone = await renderBody(harness, { selectedBlockId: 'analyze' });
-        await phone.pressByTestIdAsync('workflow-editor-step-analyze-customize');
+        await phone.pressByTestIdAsync('workflow-editor-step-analyze-open');
+        await phone.pressByTestIdAsync('workflow-editor-step-io-tabs:settings');
         expect(labelBasis(phone)).toBe('100%');
     });
 
@@ -1887,11 +2027,11 @@ describe('workflow editor body', () => {
         const screen = await renderBody(harness, { onChange: changed });
 
         expect(screen.findByTestId('workflow-editor-inspector')).toBeNull();
-        await activatePromptPreview(screen, 'workflow-editor-step-analyze-prompt');
-        await screen.pressByTestIdAsync('workflow-editor-step-analyze-customize');
+        await screen.pressByTestIdAsync('workflow-editor-step-analyze-open');
+        await screen.pressByTestIdAsync('workflow-editor-step-io-tabs:settings');
 
         // One presentation owner: the Step I/O overlay, which a phone shows as one page with one level of tabs
-        // (no centred card modal beside it), opened on Settings by the Step options control.
+        // (no centred card modal beside it); its Settings hold the Step options.
         expect(screen.visibleModals()).toEqual([]);
         expect(screen.findByTestId('workflow-editor-step-io-tabs')).not.toBeNull();
         expect(screen.findByTestId('workflow-editor-step-io-input-pane')).toBeNull();
@@ -1989,22 +2129,6 @@ describe('workflow editor body', () => {
         expect(screen.findByTestId('workflow-editor-flow-node-fetch')).not.toBeNull();
         expect(screen.findByTestId('workflow-editor-flow-slot-root-1')).not.toBeNull();
         expect(screen.findByTestId('workflow-editor-flow-unavailable')?.props.accessibilityRole).toBe('alert');
-    });
-
-    it('draws an unfinished draft in the phone Flow instead of only naming what it still needs', async () => {
-        viewport.window = { width: 390, height: 844 };
-        paneState.detailsAvailable = false;
-        const harness = await loadHarness();
-        // A new workflow: its first step has no prompt yet.
-        const draft = harness.setWorkflowDefaultField(harness.createWorkflowEditorDraft({
-            draftId: 'phone-draft', name: '', blocks: [{
-                kind: 'step', id: 'first', document: { text: '', references: [], attachments: [] }, input: [], result: { kind: 'text' },
-            }],
-        } as never), 'agentTarget', AGENT_TARGET);
-        const screen = await renderBody(harness, { draft, view: 'flow', onRunNow: () => {} });
-        expect(screen.findByTestId('workflow-editor-flow-node-first')).not.toBeNull();
-        expect(screen.findByTestId('workflow-editor-flow-unavailable')).toBeNull();
-        await screen.unmount();
     });
 
     it('opens the evaluator step on its Step tab when its Flow node is pressed', async () => {
@@ -3295,7 +3419,7 @@ describe('workflow editor body', () => {
         await screen.unmount();
     });
 
-    it('switches to Flow and restores the exact prompt focus through the existing focus owner', async () => {
+    it('opens a step from a narrow page\'s Flow where its prompt is written', async () => {
         const harness = await loadHarness();
         function ControlledBody() {
             const [view, setView] = React.useState<React.ComponentProps<typeof harness.WorkflowEditorBody>['view']>('flow');
@@ -3313,14 +3437,15 @@ describe('workflow editor body', () => {
                 onRunNow: () => {},
             });
         }
-        // The Steps | Flow switch is the phone's; wide layouts show Flow as a pane.
+        // A narrow window that is no phone still reads the Flow map; its List is step cards.
         paneState.detailsAvailable = false;
         const screen = await renderScreen(React.createElement(ControlledBody));
 
         expect(screen.findByTestId('workflow-editor-flow-node-analyze')).not.toBeNull();
         await screen.pressByTestIdAsync('workflow-editor-flow-edit-step');
-        expect(screen.findByTestId('workflow-editor-step-analyze-prompt')).not.toBeNull();
-        expect(promptFocus).toHaveBeenCalledTimes(1);
+        await flushHookEffects();
+        expect(screen.findByTestId('workflow-editor-step-io-close')).not.toBeNull();
+        expect(liveComposerCount(screen)).toBe(1);
     });
 
     it('offers Each step runs in as one value choice and states an unavailable class instead of downgrading it', async () => {
@@ -3372,7 +3497,7 @@ describe('workflow editor body', () => {
         }
     });
 
-    it('keeps the active step composer mounted across Steps and Flow instead of remounting it', async () => {
+    it('keeps a narrow page\'s List mounted and out of reach while Flow shows', async () => {
         const harness = await loadHarness();
         function ControlledBody() {
             const [view, setView] = React.useState<React.ComponentProps<typeof harness.WorkflowEditorBody>['view']>('steps');
@@ -3391,14 +3516,13 @@ describe('workflow editor body', () => {
         }
         paneState.detailsAvailable = false;
         const screen = await renderScreen(React.createElement(ControlledBody));
-        await activatePromptPreview(screen, 'workflow-editor-step-analyze-prompt');
-        const originalComposer = stepComposer(screen, 'analyze');
-        const originalRef = stepComposerRef(screen, 'analyze');
+        const originalCard = screen.findHostByTestId('workflow-editor-step-analyze-card');
+        expect(originalCard).not.toBeNull();
 
         await selectColumnTab('main', 'flow');
-        // The document stays mounted so caret, selection and any active IME or
-        // dictation binding survive the reading-mode switch, but it must not be
-        // reachable by pointer or assistive technology while Flow is showing.
+        // The document stays mounted so its place and its open cards survive the
+        // reading-mode switch, but it must not be reachable by pointer or
+        // assistive technology while Flow is showing.
         const hiddenSteps = screen.findByTestId('workflow-editor-steps-presentation');
         expect(hiddenSteps).not.toBeNull();
         expect(hiddenSteps?.props.accessibilityElementsHidden).toBe(true);
@@ -3406,8 +3530,7 @@ describe('workflow editor body', () => {
         expect(hiddenSteps?.props.pointerEvents).toBe('none');
 
         await selectColumnTab('main', 'steps');
-        expect(stepComposer(screen, 'analyze')).toBe(originalComposer);
-        expect(stepComposerRef(screen, 'analyze')).toBe(originalRef);
+        expect(screen.findHostByTestId('workflow-editor-step-analyze-card')).toBe(originalCard);
     });
 
     /**
@@ -4616,8 +4739,7 @@ describe('Step I/O overlay (Plan D UD4)', () => {
         paneState.detailsAvailable = false;
         const harness = await loadHarness();
         const screen = await renderBody(harness);
-        await activatePromptPreview(screen, 'workflow-editor-step-analyze-prompt');
-        await screen.pressByTestIdAsync('workflow-editor-step-analyze-customize');
+        await screen.pressByTestIdAsync('workflow-editor-step-analyze-open');
         const tabs = screen.findAll((node) => node.props?.testIDPrefix === 'workflow-editor-step-io-tabs' && Array.isArray(node.props?.tabs))[0];
         expect((tabs?.props.tabs as ReadonlyArray<{ id: string }>).map((tab) => tab.id)).toEqual(['input', 'step', 'settings', 'output']);
         expect(screen.findByTestId('workflow-editor-step-io-output')).toBeNull();
@@ -4664,6 +4786,11 @@ describe('Step I/O overlay (Plan D UD4)', () => {
         expect(screen.findByTestId('workflow-editor-inspector-group-where')).not.toBeNull();
         expect(screen.findByTestId('workflow-editor-inspector-workspace-row')).toBeNull();
         expect(screen.getTextContent()).toContain('workflows.run.stepIo.usesWorkflows');
+        // The line already says these are the workflow's, so its Workspace reads by name, never "same as the workflow" again.
+        const where = screen.findByTestId('workflow-editor-inspector-group-where');
+        const whereText = JSON.stringify(where?.findAll((node) => typeof node.props?.description === 'string').map((node) => node.props.description));
+        expect(whereText).toContain('workflows.workspace.projectCheckout');
+        expect(whereText).not.toContain('workflows.workspace.sameAsWorkflow');
         expect(screen.findByTestId('workflow-editor-step-io-step-prompt')).toBeNull();
         await screen.pressByTestIdAsync('workflow-editor-step-io-centre-tabs:step');
         expect(screen.findByTestId('workflow-editor-step-io-step-prompt')).not.toBeNull();

@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { describe, expect, it, vi, beforeAll, beforeEach, afterEach } from 'vitest';
-import { Alert, View } from 'react-native';
+import { Alert, StyleSheet, View } from 'react-native';
 import { invokeTestInstanceHandler, renderScreen as renderTestScreen } from '@/dev/testkit/render/renderScreen';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
@@ -1265,6 +1265,61 @@ describe('editor workflow composer', () => {
         }
     });
 
+    it.each(['saved', 'repository', 'builtin'] as const)('reads the %s editor as its List on a phone, and as its Canvas again once wide', async (host) => {
+        const { answerExternalActionAccountForHome } = await import('@/dev/testkit/harness/externalActionAccountHttpBoundary');
+        const { storeRepositoryWorkflowTargetSeed } = await import('@/sync/domains/workflows/workflowRepositoryEditorSeed');
+        const { WorkflowRepositoryEditorRoute } = await import('./WorkflowRepositoryEditor');
+        const { WorkflowEditorBody } = await import('./WorkflowEditorBody');
+        const lifetime = captureActiveServerAccountScopeLifetime();
+        if (!lifetime) throw new Error('Expected the active Account');
+        const definitionId = '8fab3a81-5e64-4000-8000-000000000003';
+        const path = '.happier/workflows/checks.yaml';
+        const project = { machineId: 'repository-machine', directory: '/repository' };
+        if (host === 'saved') await seedSavedDefinition(definitionId);
+        if (host === 'repository') runBoundaries.set(new URL(appliedHome.serverUrl).origin,
+            await answerExternalActionAccountForHome(home, appliedHome.serverId, {
+                machineId: project.machineId, tokenEpoch: 0, actionId: 'workflow.definition.get',
+                execute: () => ({ workflow: `repo:${path}`, path, digest: 'a'.repeat(64), consent: 'review_required',
+                    document: { kind: 'happier.workflow', version: 1, definition: savedAgentDefinition() }, yaml: 'version: 1\n' }),
+            }));
+        const prefix = host === 'saved' ? 'workflow-editor' : host === 'repository' ? 'workflow-repository-editor' : 'workflow-builtin';
+        let seedId = '';
+        const editor = () => <AppPaneProvider>{host === 'saved' ? <WorkflowEditorHostScreen source={{ kind: 'saved', definitionId }} />
+            : host === 'repository' ? <WorkflowRepositoryEditorRoute seedId={seedId} lifetime={lifetime} />
+                : <WorkflowBuiltinEditorHostScreen workflow="builtin:plan-with-a-panel" />}</AppPaneProvider>;
+        const open = async (width: number) => {
+            viewport.width = width;
+            // A mounted editor takes its seed with it, so each opening brings its own.
+            seedId = storeRepositoryWorkflowTargetSeed({ workflow: `repo:${path}`, project }, lifetime);
+            const screen = await renderScreen(editor());
+            await waitForHomeGovernance(() => expect(screen.root.findAllByType(WorkflowEditorBody)).toHaveLength(1));
+            return screen;
+        };
+        const shown = (screen: Awaited<ReturnType<typeof open>>) => ({
+            list: StyleSheet.flatten(screen.findHostByTestId(`${prefix}-steps-presentation`)?.props.style)?.display !== 'none',
+            canvas: screen.findHostByTestId(`${prefix}-flow-starts-when`) !== null,
+        });
+        const resize = async (screen: Awaited<ReturnType<typeof open>>, width: number) => {
+            viewport.width = width;
+            await screen.update(editor());
+        };
+
+        const wide = await open(1280);
+        await act(async () => wide.root.findByType(WorkflowEditorBody).props.onChangeView('flow'));
+        expect(shown(wide)).toEqual({ list: false, canvas: true });
+        await resize(wide, 390);
+        expect(shown(wide)).toEqual({ list: true, canvas: false });
+        expect(wide.findHostByTestId(`${prefix}-list-root`)).not.toBeNull();
+        // Narrowing never changed the choice: the Canvas is back with the room for it.
+        await resize(wide, 1280);
+        expect(shown(wide)).toEqual({ list: false, canvas: true });
+        await wide.unmount();
+
+        const phone = await open(390);
+        expect(shown(phone)).toEqual({ list: true, canvas: false });
+        await phone.unmount();
+    });
+
     it('opens the same Result from the Agent Step and its editable Settings', async () => {
         viewport.width = 390;
         const definitionId = '8fab3a81-5e64-4000-8000-000000000001';
@@ -1279,8 +1334,7 @@ describe('editor workflow composer', () => {
             }],
         }));
         const screen = await renderScreen(<AppPaneProvider><WorkflowEditorHostScreen source={{ kind: 'saved', definitionId }} /></AppPaneProvider>);
-        await screen.pressByTestIdAsync('workflow-editor-step-prompt-summary-prompt');
-        await screen.pressByTestIdAsync('workflow-editor-step-prompt-customize');
+        await screen.pressByTestIdAsync('workflow-editor-step-prompt-open');
         const tabs = 'workflow-editor-step-io-tabs';
         const result = 'workflow-editor-step-io-output-result-field-reportTitle';
         await screen.pressByTestIdAsync(`${tabs}:step`);
@@ -2231,6 +2285,8 @@ describe('editor workflow composer', () => {
             expect(screen.findByTestId('workflow-editor-save')).toBeNull();
             expect(screen.findByTestId('workflow-editor-edit-with-agent')).toBeNull();
             expect(screen.findByTestId('workflow-editor-prompt-review')).toBeNull();
+            // A phone's List is cards: the whole prompt reads on the Step page its card opens.
+            if (width === 390) await screen.pressByTestIdAsync('workflow-editor-wait-review-open');
             const prompts = screen.root.findAllByType(AgentInput);
             expect(prompts).toHaveLength(1);
             expect(prompts[0]?.props).toMatchObject({ value: 'Read the complete shared prompt', disabled: true });

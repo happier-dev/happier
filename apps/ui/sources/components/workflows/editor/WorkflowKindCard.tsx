@@ -47,6 +47,11 @@ export function WorkflowKindCard(props: Readonly<{
      * `resolveWorkflowUnnamedHeading` → `card`): the card is its rows and foot, so the title is said once.
      */
     header?: boolean;
+    /**
+     * The Step page's pane is the card here: the same identity line, rows and foot with no edge of their own, on the
+     * pane's label column.
+     */
+    flat?: boolean;
     /** A card that opens and closes on its header (the page's first cards): closed, it is its header alone. */
     disclosure?: Readonly<{ expanded: boolean; onExpandedChange: (expanded: boolean) => void }>;
     children?: React.ReactNode;
@@ -66,6 +71,7 @@ export function WorkflowKindCard(props: Readonly<{
             setTrackWidth((current) => (current === null || widest > current ? widest : current));
         },
     }), [trackWidth]);
+    const paneTrack = React.useContext(WorkflowKindCardLabelTrack);
     const disclosure = props.disclosure;
     const expanded = disclosure === undefined || disclosure.expanded;
     const hasBody = expanded && props.children !== undefined && props.children !== null;
@@ -113,9 +119,10 @@ export function WorkflowKindCard(props: Readonly<{
     return (
         // Phones recompose (DESIGN.md, the inspector label column): on a phone's page or a narrow pane each row's label
         // stands above its value, so a 390 card never squeezes its fields beside a label column (DESIGN-7 N5).
-        <WorkflowKindCardLabelTrack.Provider value={compactGrid ? WORKFLOW_STACKED_LABEL_TRACK : track}>
+        <WorkflowKindCardLabelTrack.Provider value={props.flat === true ? paneTrack ?? track : compactGrid ? WORKFLOW_STACKED_LABEL_TRACK : track}>
         {/* In flow on the page's paper: a flat card (DESIGN.md Materials), no glass material. */}
-        <View testID={props.testID} style={[workflowEditorStyles.kindCard, workflowEditorStyles.kindCardPaper, grid.blockCard]}>
+        <View testID={props.testID} style={props.flat === true ? undefined
+            : [workflowEditorStyles.kindCard, workflowEditorStyles.kindCardPaper, grid.blockCard]}>
             {props.header === false ? null : (
                 <View style={[workflowEditorStyles.kindCardHeader, props.summary === undefined ? null : workflowEditorStyles.kindCardHeaderTall,
                     stacksAction ? workflowEditorStyles.kindCardHeaderStacked : null,
@@ -147,7 +154,8 @@ export function WorkflowKindCard(props: Readonly<{
                     {actionBelow ? <View style={workflowEditorStyles.kindCardHeaderActionBelow}>{props.headerAction}</View> : null}
                 </View>
             )}
-            {hasBody ? <View testID={`${props.testID}-body`} style={workflowEditorStyles.kindCardBody}>{props.children}</View> : null}
+            {hasBody ? <View testID={`${props.testID}-body`} style={[workflowEditorStyles.kindCardBody,
+                props.flat === true ? workflowEditorStyles.kindCardBodyFlat : null]}>{props.children}</View> : null}
             {hasFoot ? (
                 <View style={workflowEditorStyles.kindCardFoot}>
                     {props.note === undefined ? null : <Text style={[workflowEditorStyles.kindCardNote, workflowEditorStyles.kindCardFootNote]}>{props.note}</Text>}
@@ -162,6 +170,8 @@ export function WorkflowKindCard(props: Readonly<{
 /**
  * A page card on the document's grid (the first cards): its mark hangs in the ordinal gutter as a
  * container's does, so the cards and the steps under them share one spine column and one text edge.
+ * The compact grid has no column to spare, so the card stands alone at its whole width; the tree stays
+ * the same, so crossing the breakpoint never remounts what the card holds.
  */
 export function WorkflowCardGutterRow(props: Readonly<{
     /** The card's mark in the document's number column; `null`: a host with no column draws the card alone. */
@@ -173,21 +183,23 @@ export function WorkflowCardGutterRow(props: Readonly<{
 }>): React.ReactElement {
     const { theme } = useUnistyles();
     const grid = useWorkflowDocumentGridStyles();
-    if (props.icon === null) return <View testID={props.testID} style={grid.cardAlone}>{props.children}</View>;
+    const alone = React.useContext(WorkflowDocumentGridContext) === 'compact' || props.icon === null;
     return (
-        <View testID={props.testID} style={grid.blockColumn}>
-            <View style={[grid.heading, workflowEditorStyles.cardGutterRow]}>
-                {props.spineTo === undefined ? null : (
+        <View testID={props.testID} style={alone ? grid.cardAlone : grid.blockColumn}>
+            <View style={alone ? undefined : [grid.heading, workflowEditorStyles.cardGutterRow]}>
+                {alone || props.spineTo === undefined ? null : (
                     <View pointerEvents="none" style={[workflowEditorStyles.cardSpine,
                         props.spineTo === 'card' ? workflowEditorStyles.cardSpineToCard : workflowEditorStyles.cardSpineToSteps]} />
                 )}
-                <View style={[workflowEditorStyles.ordinalColumn, workflowEditorStyles.cardGutterMark]}
-                    accessibilityElementsHidden importantForAccessibility="no-hide-descendants">
-                    <View style={workflowEditorStyles.ordinalMark}>
-                        <Icon name={props.icon} size={ICON_SIZE.xxs} color={theme.colors.text.secondary} />
+                {alone || props.icon === null ? null : (
+                    <View style={[workflowEditorStyles.ordinalColumn, workflowEditorStyles.cardGutterMark]}
+                        accessibilityElementsHidden importantForAccessibility="no-hide-descendants">
+                        <View style={workflowEditorStyles.ordinalMark}>
+                            <Icon name={props.icon} size={ICON_SIZE.xxs} color={theme.colors.text.secondary} />
+                        </View>
                     </View>
-                </View>
-                <View style={workflowEditorStyles.cardGutterBody}>{props.children}</View>
+                )}
+                <View style={alone ? undefined : workflowEditorStyles.cardGutterBody}>{props.children}</View>
             </View>
         </View>
     );

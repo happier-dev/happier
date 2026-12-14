@@ -51,6 +51,8 @@ type WorkflowWaitBlockEditorProps = Readonly<{
     /** The first issue on this step, once the page reveals issues; named in its own words (P3). */
     issue?: string | null;
     slots?: WorkflowDocumentStepSlots | null;
+    /** `false` on the Step page, whose head already names and numbers the block: only what it does is written here. */
+    heading?: false;
     /** Opens this block's Step options, anchored beside its options control; absent when read-only. */
     onOpenOptions?: (anchorRef: React.RefObject<View | null>) => void;
     /**
@@ -99,7 +101,7 @@ export const WorkflowWaitBlockEditor = React.memo(function WorkflowWaitBlockEdit
 
     return (
         <View testID={rowPrefix} style={workflowEditorStyles.blockBody}>
-            <WorkflowBlockHeading
+            {props.heading === false ? null : <WorkflowBlockHeading
                 nameEditor={props.nameEditor}
                 kindMark={<Icon name={WORKFLOW_BLOCK_KIND_GLYPH.wait} size={ICON_SIZE.sm} />}
                 ordinal={props.ordinal}
@@ -114,7 +116,7 @@ export const WorkflowWaitBlockEditor = React.memo(function WorkflowWaitBlockEdit
                 onSelect={props.onSelect}
                 testID={`${rowPrefix}-label`}
                 actionsTestID={`${rowPrefix}-actions`}
-            />
+            />}
             {props.slots?.occurrenceSelector ?? null}
             <View testID={`${rowPrefix}-prompt`} style={workflowEditorStyles.promptFrame}>
                 <ScopedAuthoringComposer

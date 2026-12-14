@@ -38,7 +38,7 @@ const definition = createWorkflowDefinitionFixture({
     { kind: 'step', id: 'fetch', document: { text: 'Fetch the board', references: [], attachments: [] },
       input: [], result: { kind: 'text' }, retry: { maxAttempts: 3 } },
     { kind: 'group', id: 'group', body: [wait('draft')] },
-    wait('post'),
+    { ...wait('post'), name: 'Approve the list' },
   ],
 } as never);
 
@@ -125,6 +125,9 @@ describe('workflow canvas authoring', () => {
     // No Agent is chosen in this draft, so the engine owner says so in its own words.
     expect(engine?.props.children).toBe('agentInput.agent.unselected');
     expect(screen.findHostByTestId('canvas-node-post-engine')).toBeNull();
+    // A named step of another kind says what it is there; an unnamed one is already called that.
+    expect(screen.findHostByTestId('canvas-node-post-kind')?.props.children).toBe('workflows.page.blocks.waitTitle');
+    expect(screen.findHostByTestId('canvas-node-draft-kind')).toBeNull();
   });
 
   it('keeps accepted Run statuses on their step IDs after the draft order changes', async () => {
@@ -269,13 +272,9 @@ describe('workflow canvas authoring', () => {
   it('says a configured retry apart from any observed attempt', async () => {
     const canvas = await renderCanvas(null);
     const chip = canvas.screen.root.find(
-      (node) => node.props.testID === 'canvas-node-fetch-retry',
+      (node) => node.props.testID === 'canvas-node-fetch-retry' && node.props.label !== undefined,
     );
     expect(chip.props.label).toBe('workflows.canvas.retryCount:{"count":2}');
-    expect(
-      canvas.screen.root.findAll(
-        (node) => node.props.testID === 'canvas-node-post-retry',
-      ),
-    ).toHaveLength(0);
+    expect(canvas.screen.findHostByTestId('canvas-node-post-retry')).toBeNull();
   });
 });

@@ -46,6 +46,24 @@ const draft = {
 };
 
 describe('WorkflowSaveStatus', () => {
+    it.each([['tablet', true], ['phone', false]] as const)('on a %s, Save names its key: %s', async (device, shown) => {
+        const { WorkflowSaveStatus } = await import('./WorkflowSaveStatus');
+        const { KeyboardShortcutLabelsContext } = await import('@/keyboard/shortcutLabels');
+        const { createStore } = await import('zustand/vanilla');
+        const { Dimensions } = await import('react-native');
+        const size = vi.spyOn(Dimensions, 'get').mockReturnValue(device === 'phone'
+            ? { width: 390, height: 844, scale: 1, fontScale: 1 } : { width: 1280, height: 900, scale: 1, fontScale: 1 });
+        try {
+            const screen = await renderScreen(React.createElement(KeyboardShortcutLabelsContext.Provider,
+                { value: createStore(() => ({ 'workflow.save': '⌘S' })) },
+                React.createElement(WorkflowSaveStatus, { state: { kind: 'unsaved' }, localDraft: draft, onSave: vi.fn(),
+                    onSaveAsCopy: vi.fn(), testIDPrefix: 'workflow-editor' })));
+            expect(screen.findByTestId('workflow-editor-save')).not.toBeNull();
+            expect(screen.getTextContent().includes('⌘S')).toBe(shown);
+            await screen.unmount();
+        } finally { size.mockRestore(); }
+    });
+
     it.each(['local', 'current', 'identical', 'non-role'] as const)(
         'compares canonical authored definitions after a %s edit', async (change) => {
             const { WorkflowSaveStatus } = await import('./WorkflowSaveStatus');

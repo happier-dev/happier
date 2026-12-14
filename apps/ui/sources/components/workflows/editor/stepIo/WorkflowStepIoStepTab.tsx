@@ -171,6 +171,7 @@ function StepTabBody(
             trackKey="agent"
             labelAlign="control"
           >
+            <View style={workflowEditorStyles.chipFieldValue}>
             <WorkflowStepEngineChip
               draft={draft}
               workflowRoles={draft.roles}
@@ -207,6 +208,7 @@ function StepTabBody(
                 : { authoringFacts: props.inspector.authoringFacts })}
               testIDPrefix={`${testIDPrefix}-step-engine`}
             />
+            </View>
           </WorkflowFieldPair>
         </View>
         <View style={[workflowEditorStyles.actionFieldRow, stacked ? workflowEditorStyles.actionFieldRowStacked : null]}>

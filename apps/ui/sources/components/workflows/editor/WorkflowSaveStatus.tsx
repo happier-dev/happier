@@ -11,6 +11,7 @@ import { useLayoutPresentationActive } from '@/components/ui/presentation/Plugin
 import { Typography } from '@/constants/Typography';
 import { readDocumentFocusReturnTarget, type FocusReturnTarget } from '@/keyboard/focusReturn';
 import { useKeyboardShortcutLabel } from '@/keyboard/shortcutLabels';
+import { useDeviceType } from '@/utils/platform/responsive';
 import { t } from '@/text';
 import type { WorkflowArtifactRevisionV1 } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
 import type { WorkflowDefinitionGetResultV1 } from '@happier-dev/protocol/workflows/actionsV1';
@@ -392,7 +393,8 @@ export function WorkflowSaveStatus(props: Readonly<{
     const { state, testIDPrefix } = props;
     const [comparing, setComparing] = React.useState(false);
     const comparisonFocusReturnRef = React.useRef<FocusReturnTarget>(null);
-    const saveKeyHint = useKeyboardShortcutLabel('workflow.save');
+    // A phone has no keyboard to press it on.
+    const saveKeyHint = useKeyboardShortcutLabel(useDeviceType() === 'phone' ? undefined : 'workflow.save');
     const presented = useLayoutPresentationActive();
     const nowMs = useSaveAgeClock(presented && state.kind === 'saved' && !state.discarded ? state.savedAtMs : null, props.nowMs);
     // The status line hangs in the page header's action column, too narrow for two documents: Compare opens

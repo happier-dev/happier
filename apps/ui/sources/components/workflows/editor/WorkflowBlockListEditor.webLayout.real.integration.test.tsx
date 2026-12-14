@@ -108,7 +108,8 @@ async function applyHomeFixture() {
     clearDaemonMergedProjectionCacheForTests();
 }
 
-async function renderDocument(blocks: readonly unknown[], width: number, selectedBlockId: string | null = null, documentGrid: 'wide' | 'phone' | 'compact' = 'wide') {
+async function renderDocument(blocks: readonly unknown[], width: number, selectedBlockId: string | null = null, documentGrid: 'wide' | 'compact' = 'wide',
+    overrides: Record<string, unknown> = {}) {
     await applyHomeFixture();
     const editor = await import('./WorkflowBlockListEditor');
     const { WorkflowDocumentGridContext } = await import('./workflowEditorStyles');
@@ -130,7 +131,7 @@ async function renderDocument(blocks: readonly unknown[], width: number, selecte
             composerCustody: custody.createWorkflowAuthoringComposerCustody(draft.draftId),
             selectedBlockId,
             validation: authoring.validateWorkflowEditorDraft(draft),
-            onChange: () => {}, onSelect: () => {}, onCustomize: () => {},
+            onChange: () => {}, onSelect: () => {}, onCustomize: () => {}, ...overrides,
         }))));
     });
     return host;
@@ -235,31 +236,67 @@ describe('the document grid, as a browser lays it out', () => {
     });
 });
 
-describe('the phone document, as a browser lays it out', () => {
-    it('stands the marks in one column on the page edge with names and cards on the next edge, joined by the spine (WF-ACCEPT-1119 item 4)', async () => {
-        const container = await renderDocument([
-            step('find', 'Find the cause', 'Run the checks and find what broke.'),
+describe('the phone List, as a browser lays it out (lab canvas-authoring-390)', () => {
+    const phone = async (blocks: readonly unknown[]) => {
+        const container = await renderDocument(blocks, 350, null, 'compact', { onOpenStep: () => {} });
+        return { container, layout: await measureWebLayout(container, { viewport: { width: 390, height: 1600 }, settle }) };
+    };
+    const centreX = (rect: Readonly<{ left: number; width: number }>) => rect.left + rect.width / 2;
+
+    it('gives every step the whole column, one short card each, with an Add on the spine between them', async () => {
+        const { container, layout } = await phone([
+            { ...step('find', 'Find the cause', 'Run the checks and find what broke.'), retry: { maxAttempts: 3 } },
             { kind: 'action', id: 'notify', name: 'Tell me', actionId: 'notifications.notify_me', input: { message: { kind: 'literal', value: 'Checks fixed' } } },
-        ], 390, null, 'phone');
-        const layout = await measureWebLayout(container, { viewport: { width: 390, height: 1200 }, settle });
+        ]);
         const page = container.getBoundingClientRect();
-        const findRing = layout.rect('workflow-editor-step-find-label-ordinal');
-        const notifyRing = layout.rect('workflow-editor-action-notify-label-ordinal');
-        const nameEdge = layout.rect('workflow-editor-step-find-label').left;
-        // The marks stand in one column on the page's edge (lab 1116b phone: centre ≈ 28 at a page edge of 18)...
-        for (const ring of [findRing, notifyRing]) expect(Math.abs(ring.left - page.left)).toBeLessThanOrEqual(1);
-        // ...and every name and card shares the one edge after it: a card never runs under its number.
-        for (const id of ['workflow-editor-step-find-card', 'workflow-editor-action-notify-label', 'workflow-editor-action-notify-card']) {
-            expect(Math.abs(layout.rect(id).left - nameEdge), id).toBeLessThanOrEqual(1);
+        const find = layout.rect('workflow-editor-step-find-card');
+        const notify = layout.rect('workflow-editor-action-notify-card');
+        for (const card of [find, notify]) {
+            expect(Math.abs(card.left - page.left)).toBeLessThanOrEqual(1);
+            expect(Math.abs(card.width - 350)).toBeLessThanOrEqual(1);
+            expect(card.height).toBeGreaterThanOrEqual(56);
+            expect(card.height).toBeLessThanOrEqual(64);
         }
-        // The name follows its mark at the header's mark-to-title gap, the phone's own gutter (not the wide one).
-        expect(nameEdge - findRing.right).toBeGreaterThan(4);
-        expect(nameEdge - findRing.right).toBeLessThanOrEqual(12);
-        // The spine leaves from under the first mark and reaches the next, beside the card rather than under it.
+        // Both names start on one edge, after marks of one size, whatever runs the step.
+        expect(Math.abs(layout.rect('workflow-editor-step-find-ordinal').left - layout.rect('workflow-editor-action-notify-ordinal').left))
+            .toBeLessThanOrEqual(1);
+        // The spine joins the two cards and the Add sits on it, touching neither.
         const spine = layout.rects.get('workflow-editor-find-spine')![0]!;
-        expect(Math.abs(spine.top - findRing.bottom)).toBeLessThanOrEqual(1);
-        expect(Math.abs(spine.bottom - notifyRing.top)).toBeLessThanOrEqual(1);
-        expect(spine.right).toBeLessThan(nameEdge);
+        expect(Math.abs(spine.top - find.bottom)).toBeLessThanOrEqual(1);
+        expect(Math.abs(spine.bottom - notify.top)).toBeLessThanOrEqual(1);
+        const add = layout.rect('workflow-editor-insert-after-find');
+        expect(Math.abs(centreX(add) - centreX(spine))).toBeLessThanOrEqual(1);
+        expect(add.top).toBeGreaterThan(find.bottom);
+        expect(add.bottom).toBeLessThan(notify.top);
+    });
+
+    it("hangs a step's failure steps off the spine that runs on to the next step", async () => {
+        const { layout } = await phone([
+            { ...step('find', 'Find the cause', 'Run the checks.'), onFailure: { then: 'stop', steps: [step('tell', 'Tell me', 'Say what broke.')] } },
+            step('fix', 'Fix it', 'Fix one thing.'),
+        ]);
+        const find = layout.rect('workflow-editor-step-find-card');
+        const tell = layout.rect('workflow-editor-step-tell-card');
+        const fix = layout.rect('workflow-editor-step-fix-card');
+        expect(tell.left).toBeGreaterThan(find.left);
+        expect(Math.abs(tell.right - find.right)).toBeLessThanOrEqual(1);
+        // Beside the lane, the line from this step reaches the gap before the next one.
+        const beside = layout.rect('workflow-editor-find-failure-spine');
+        expect(Math.abs(beside.top - find.bottom)).toBeLessThanOrEqual(1);
+        expect(Math.abs(beside.bottom - layout.rects.get('workflow-editor-find-spine')![0]!.top)).toBeLessThanOrEqual(1);
+        expect(beside.right).toBeLessThan(tell.left);
+        // The lane's own Add sits clear of its last card and of the next step.
+        const laneAdd = layout.rect('workflow-editor-add-stepFailure');
+        expect(laneAdd.top).toBeGreaterThan(tell.bottom);
+        expect(laneAdd.bottom).toBeLessThan(fix.top);
+    });
+
+    it('keeps the Adds of nested lanes apart', async () => {
+        const when = { kind: 'exists', value: { kind: 'input', name: 'issues' } };
+        const { layout } = await phone([{ kind: 'if', id: 'outer', name: 'If it is open', when, otherwise: [],
+            then: [{ kind: 'if', id: 'inner', name: 'If it has a fix', when, otherwise: [], then: [step('deep', 'Review', 'Review it.')] }] }]);
+        const [inner, outer] = layout.rects.get('workflow-editor-add-ifThen')!;
+        expect(outer!.top).toBeGreaterThanOrEqual(inner!.bottom);
     });
 });
 
@@ -270,7 +307,7 @@ describe('nesting, as a browser lays it out', () => {
                 then: [{ kind: 'if', id: 'inner', name: 'If it has a fix', when: { kind: 'exists', value: { kind: 'input', name: 'issues' } }, otherwise: [],
                     then: [step('deep', 'Review the fix', 'Review the proposed fix.')] }] }] },
     ];
-    async function measureNesting(width: number, grid: 'wide' | 'phone') {
+    async function measureNesting(width: number, grid: 'wide' | 'compact') {
         const container = await renderDocument(nested, width, null, grid);
         const layout = await measureWebLayout(container, { viewport: { width, height: 1600 }, settle });
         const marks = [
@@ -289,7 +326,7 @@ describe('nesting, as a browser lays it out', () => {
     const axis = (rect: Readonly<{ left: number; width: number }>) => rect.left + rect.width / 2;
 
     it('on a phone, keeps the first level at the full gutter and steps each nested level in by half of it, spine and fork attached (owner 2026-11-23)', async () => {
-        const { gutter, indents, forks } = await measureNesting(390, 'phone');
+        const { gutter, indents, forks } = await measureNesting(390, 'compact');
         expect(gutter).toBeGreaterThan(0);
         for (const indent of indents) expect(Math.abs(indent - gutter / 2)).toBeLessThanOrEqual(1);
         for (const { fork, parent, lane } of forks) {
@@ -326,7 +363,7 @@ describe('nested closings, as a browser lays it out (FIN-DESIGN-ACCEPT-9 P2, X1)
         return [{ kind: 'loop', id: 'each', name: 'Each item', body: lane,
             repetition: { kind: 'items', items: { kind: 'input', name: 'issues' }, execution: 'sequential', failurePolicy: 'fail_stop' } }];
     };
-    async function measureClosing(ifs: number, width: number, grid: 'wide' | 'phone') {
+    async function measureClosing(ifs: number, width: number, grid: 'wide' | 'compact') {
         const container = await renderDocument(document(ifs), width, null, grid);
         const layout = await measureWebLayout(container, { viewport: { width, height: 2000 }, settle });
         const card = layout.rect('workflow-editor-action-notify-card');
@@ -336,8 +373,8 @@ describe('nested closings, as a browser lays it out (FIN-DESIGN-ACCEPT-9 P2, X1)
         return { layout, card, closing: add.top - card.bottom, joins };
     }
 
-    it.each([[1440, 'wide'], [390, 'phone']] as const)('takes one closing after the innermost card at any depth at %i px', async (width, grid) => {
-        pointer.coarse = grid === 'phone';
+    it.each([[1440, 'wide'], [390, 'compact']] as const)('takes one closing after the innermost card at any depth at %i px', async (width, grid) => {
+        pointer.coarse = grid === 'compact';
         try {
             const three = await measureClosing(2, width, grid);
             await act(async () => root?.unmount());
@@ -354,7 +391,7 @@ describe('nested closings, as a browser lays it out (FIN-DESIGN-ACCEPT-9 P2, X1)
     });
 
     it("says a block's own condition once, under its heading and above its card (X1)", async () => {
-        const { layout } = await measureClosing(3, 390, 'phone');
+        const { layout } = await measureClosing(3, 390, 'compact');
         const lines = layout.rects.get('workflow-editor-action-notify-only-when') ?? [];
         expect(lines).toHaveLength(1);
         expect(lines[0]!.top).toBeGreaterThanOrEqual(layout.rect('workflow-editor-action-notify-label').bottom - 1);

@@ -23,6 +23,8 @@ import {
   WorkflowSentenceWord,
 } from '../sentence/WorkflowSentenceChip';
 import { listWorkflowEventPayloadFields } from '../editor/workflowConditionValueOptions';
+import { WorkflowFieldPair } from '../editor/WorkflowStepDataEditor';
+import { workflowEditorStyles } from '../editor/workflowEditorStyles';
 import { WorkflowStepIoFrame } from '../editor/stepIo/WorkflowStepIoOverlay';
 import { WorkflowStepIoPaneHeading, WorkflowStepIoPaneNote } from '../editor/stepIo/WorkflowStepIoPane';
 import { workflowSentenceStyles } from '../sentence/workflowSentenceStyles';
@@ -37,6 +39,8 @@ export type WorkflowTriggerSentenceLine = Readonly<{
   startId: string | null;
   /** The start as a menu names it ("A pull request opens"). */
   startTitle: string;
+  /** The trigger's whole sentence (`formatTriggerSummary`), which heads its editor; absent while it is not set up. */
+  sentence?: string;
   /** The trigger's own sentence (`formatTriggerSummary`), when it says more than its start. */
   detail: string | null;
   /** The settled schedule sentence is read as supplied by its presenter. */
@@ -208,6 +212,7 @@ export function WorkflowTriggerSentenceLines(
                 placeholder={line.incomplete}
                 struck={!line.enabled}
                 title={line.startTitle}
+                sentence={line.sentence}
                 glyph={props.startOptions.find((option) => option.id === line.startId)?.glyph ?? 'lightning'}
                 renderRows={line.renderRows}
                 open={openLineKey === line.key}
@@ -313,6 +318,7 @@ function WorkflowSentenceRowsChip(
     testID: string;
     label: string;
     title: string;
+    sentence?: string;
     glyph: IconName;
     placeholder: boolean;
     struck: boolean;
@@ -342,7 +348,7 @@ function WorkflowSentenceRowsChip(
   const overlay = open ? (
     <WorkflowStepIoFrame
       testID={`${props.testID}-step-io`}
-      label={stepping ? t('workflows.triggers.popover.configureEvent') : props.title}
+      label={stepping ? t('workflows.triggers.popover.configureEvent') : props.sentence ?? props.title}
       glyph={props.glyph}
       kindLine={t('workflows.destination.columns.trigger')}
       initialTab="settings"
@@ -356,12 +362,13 @@ function WorkflowSentenceRowsChip(
         <TriggerEventStepProvider editing={stepping} onEditingChange={setStepping}>
           {props.renderRows()}
         </TriggerEventStepProvider>
-        {stepping ? null : <Item
-          testID={`${props.testID}-destination`}
-          title={t('workflows.sentence.rows.do')}
-          detail={t('workflows.inputs.runSheetTitle')}
-          mode="info"
-        />}
+        {stepping ? null : (
+          <View testID={`${props.testID}-destination`} style={workflowEditorStyles.actionFieldRow}>
+            <WorkflowFieldPair label={t('workflows.sentence.rows.do')} trackKey="destination">
+              <Text variant="body">{t('workflows.inputs.runSheetTitle')}</Text>
+            </WorkflowFieldPair>
+          </View>
+        )}
         {props.payloadless ? <Text variant="meta" style={styles.note}>{t('workflows.run.stepIo.triggerNoPayload')}</Text> : null}
       </ScrollView>}
     />

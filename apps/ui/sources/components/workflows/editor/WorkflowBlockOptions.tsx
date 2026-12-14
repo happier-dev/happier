@@ -785,8 +785,9 @@ function StepMainPage(props: WorkflowInspectorProps & Readonly<{
                     {...(props.onChangeGroupDisclosure === undefined ? {} : { onChangeDisclosure: props.onChangeGroupDisclosure })}
                     groupId={`block:${step.id}:where`}
                     title={t('workflows.page.sections.whereTitle')}
+                    // Named, not "same as the workflow": the line already says whose these are.
                     summary={t('workflows.run.stepIo.usesWorkflows', { value: `${runsInLabel(workflowTarget)} · ${formatWorkflowContinuitySummary({ draft,
-                        conversation: effectiveExecution.conversation, workspace: effectiveExecution.workspace, existingSessions: props.existingSessions,
+                        conversation: effectiveExecution.conversation, workspace: draft.defaults.workspace ?? { kind: 'project_checkout' }, existingSessions: props.existingSessions,
                         sessionLabel: continuedSessionLabel })}` })}
                     attention={false}
                     valueSet={false}

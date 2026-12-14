@@ -28,6 +28,8 @@ const LANE_LINE = Number(Typography.variant('meta').lineHeight);
  * it, so a chip's words start on the card's text edge as the prompt's do (lab round 1116b bstep-v-A).
  */
 const CHIP_CONTENT_INSET = HAPPIER_FILTER_CHIP_METRICS.paddingHorizontalPx + 1;
+/** The mark's slot on a step's card: the Canvas card's (`useWorkflowFlowNodeSlots`). */
+export const WORKFLOW_STEP_CARD_MARK_PX = 28;
 /** The spine's stroke: a hairline-weight line that still reads at a glance. */
 const SPINE_WIDTH = 1;
 
@@ -164,6 +166,11 @@ export const workflowEditorStyles = StyleSheet.create((theme) => ({
     /** Through a whole row on the spine's way (the root's end row, on the way to the Result). */
     spineAcross: {
         top: 0,
+        bottom: 0,
+    },
+    /** Beside a full-width card's failure lane: from the card's edge, across the column's gap (`blockColumn`). */
+    spineBesideLane: {
+        top: -theme.space.s4,
         bottom: 0,
     },
     /** A lane's last block while editing: past the lane's end inserter, to where the lane joins back. */
@@ -642,6 +649,33 @@ export const workflowEditorStyles = StyleSheet.create((theme) => ({
     connectionTarget: {
         borderColor: theme.colors.text.primary,
     },
+    /** The canvas's empty list: "+ Add" in quiet words on the dashed place the map draws (lab `.wc-slot`). */
+    placeAdd: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        gap: theme.space.s6,
+        paddingHorizontal: theme.space.s12,
+        paddingVertical: theme.space.s6,
+        borderRadius: theme.borderRadius.md,
+    },
+    placeAddLabel: {
+        ...Typography.variant('meta', 'semiBold'),
+        color: theme.colors.text.secondary,
+    },
+    /** A phone's Add between two steps: the same disc, on the spine in the middle of the gap. */
+    spineAdd: {
+        position: 'absolute',
+        left: ORDINAL_SIZE / 2 - theme.space.s20 / 2,
+        zIndex: 1,
+    },
+    /** A phone's Add at a lane's end: on the lane's line, a step clear of the card above it. */
+    laneEndAdd: {
+        top: theme.space.s4,
+        height: theme.space.s20,
+        marginLeft: ORDINAL_SIZE / 2 - theme.space.s20 / 2,
+        alignItems: 'flex-start',
+        zIndex: 1,
+    },
     addLabel: {
         ...Typography.variant('label', 'semiBold'),
         color: theme.colors.text.primary,
@@ -769,6 +803,50 @@ export const workflowEditorStyles = StyleSheet.create((theme) => ({
         alignItems: 'center',
         marginLeft: -CHIP_CONTENT_INSET,
     },
+    /** A phone's step in the List (lab wcv2 `canvas-authoring-390`): mark, number and name over one quiet line, then its facts. */
+    stepCardRow: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        gap: theme.space.s4,
+        paddingRight: theme.space.s8,
+    },
+    stepCardPress: {
+        flex: 1,
+        minWidth: 0,
+        minHeight: 56,
+        flexDirection: 'row',
+        alignItems: 'center',
+        gap: theme.space.s8,
+        paddingLeft: theme.space.s12,
+        paddingVertical: theme.space.s8,
+        borderRadius: theme.borderRadius.md,
+        borderWidth: 1,
+        borderColor: 'transparent',
+    },
+    /** The step's condition and first issue, on the name's edge under its row. */
+    stepCardFoot: {
+        gap: theme.space.s4,
+        paddingLeft: theme.space.s12 + WORKFLOW_STEP_CARD_MARK_PX + theme.space.s8,
+        paddingRight: theme.space.s12,
+        paddingBottom: theme.space.s8,
+    },
+    stepCardMark: {
+        width: WORKFLOW_STEP_CARD_MARK_PX,
+        height: WORKFLOW_STEP_CARD_MARK_PX,
+        alignItems: 'center',
+        justifyContent: 'center',
+    },
+    stepCardWords: {
+        flex: 1,
+        minWidth: 0,
+        gap: theme.space.s2,
+    },
+    stepCardOrdinal: {
+        ...Typography.tabular(),
+        color: theme.colors.text.tertiary,
+    },
+    /** A chip as a labelled row's value: its words start on the row's value column, as a plain value's do. */
+    chipFieldValue: { marginLeft: -CHIP_CONTENT_INSET },
     /** An Agent step's foot (round 1116b, step options A): its changed chips, then "…" at the trailing edge. */
     stepOptionChips: {
         flex: 1,
@@ -806,6 +884,11 @@ export const workflowEditorStyles = StyleSheet.create((theme) => ({
         // Pairs breathe apart while a label and its value stay together (DESIGN-6 N5).
         gap: theme.space.s8,
         minWidth: 0,
+    },
+    /** The same rows standing in a pane with no card around them (a Step page): the pane's own rhythm. */
+    kindCardBodyFlat: {
+        paddingVertical: theme.space.s16,
+        gap: theme.space.s16,
     },
     kindCardFoot: {
         flexDirection: 'row',
@@ -1073,31 +1156,25 @@ export const workflowEditorStyles = StyleSheet.create((theme) => ({
  * through `useWorkflowDocumentGridStyles`, so names, cards, lanes and the spine move together.
  *
  * - `wide`: numbers hang under the header's mark and names start on the title's edge.
- * - `phone`: the Steps document on a phone (lab round 1116b `page-proposed-open-390`). The numbers and the first
- *   cards' marks stand in one column on the page edge; names and cards share the next edge, at the header's own
- *   mark-to-title gap, so each step reads on one left edge with the spine running down the marks (WF-ACCEPT-1119).
- * - `compact`: one card on its own (the Sentence view's card, the Automate builder; lab round 1116c): its number on
- *   its heading line and the card running under it, the column's full width.
- *
- * `phone` and `compact` are both narrow: their cards recompose for a narrow column.
+ * - `compact`: every narrow column (a phone's page, the Sentence view's card, the settings drawer; lab rounds 1116c and
+ *   wcv2 `canvas-authoring-390`): cards take the column's whole width, their rows recomposed for it, and a container's
+ *   mark and lanes keep a small gutter on the column's edge.
  */
-export type WorkflowDocumentGrid = 'wide' | 'phone' | 'compact';
+export type WorkflowDocumentGrid = 'wide' | 'compact';
 export const WorkflowDocumentGridContext = React.createContext<WorkflowDocumentGrid>('wide');
 
 const COMPACT_ORDINAL_GAP_PX = HAPPIER_PAGE_METRICS.pageHeaderMarkGapPx;
 const COMPACT_GUTTER_PX = ORDINAL_SIZE + COMPACT_ORDINAL_GAP_PX;
 /**
- * A nested list's indent from its parent's edge on the narrow grids (owner 2026-11-23): half the gutter, so the
+ * A nested list's indent from its parent's edge on the compact grid (owner 2026-11-23): half the gutter, so the
  * innermost card keeps a usable width at three and four levels. The root list keeps its full gutter, and every
  * list keeps it between its own numbers and names; only the step in from a container to its lanes halves. The
  * wide grid indents a full gutter. The body's pull, the fork and the join all derive from this one value.
  */
 const NARROW_NESTED_INDENT_PX = COMPACT_GUTTER_PX / 2;
 const COMPACT_LANE_LEFT_PX = -(NARROW_NESTED_INDENT_PX - ORDINAL_SIZE / 2) - SPINE_WIDTH / 2;
-/** The phone document's name edge from its column (its number column and the gap after it): where the page's own words start in the Steps view. */
-export const WORKFLOW_PHONE_NAME_EDGE_PX = COMPACT_GUTTER_PX;
 
-/** The narrow grids' columns: the number on the column's edge, the name at the header's mark-to-title gap after it. */
+/** The compact grid's columns: the number on the column's edge, the name at the header's mark-to-title gap after it. */
 const narrowDocumentGrid = StyleSheet.create({
     blockColumn: { paddingLeft: COMPACT_GUTTER_PX },
     blockGap: { paddingLeft: COMPACT_GUTTER_PX },
@@ -1111,7 +1188,7 @@ const narrowDocumentGrid = StyleSheet.create({
     laneJoinBend: { left: COMPACT_LANE_LEFT_PX, width: NARROW_NESTED_INDENT_PX + SPINE_WIDTH },
     heading: { gap: COMPACT_ORDINAL_GAP_PX, marginLeft: -COMPACT_GUTTER_PX },
 });
-/** `compact` only: the lone card takes the column's whole width, running under its number. */
+/** A card takes the column's whole width, running under its number. */
 const cardUnderNumberGrid = StyleSheet.create({
     blockCard: { marginLeft: -COMPACT_GUTTER_PX },
     // A card with no number column has nothing to run under: its host's edge cancels the run-under, so the card
@@ -1135,10 +1212,10 @@ const WIDE_GRID_STYLES = {
     cardAlone: workflowEditorStyles.cardAlone,
 };
 /**
- * The phone's rows: the narrow columns layered on, key for key (the compiler checks every key); cards keep the
- * name column. Each pair is a plain (mutable) tuple because React Native's `StyleProp` accepts arrays, not readonly ones.
+ * The compact rows: the narrow columns layered on, key for key (the compiler checks every key).
+ * Each pair is a plain (mutable) tuple because React Native's `StyleProp` accepts arrays, not readonly ones.
  */
-const PHONE_GRID_STYLES = {
+const COMPACT_GRID_STYLES = {
     blockColumn: [workflowEditorStyles.blockColumn, narrowDocumentGrid.blockColumn],
     blockGap: [workflowEditorStyles.blockGap, narrowDocumentGrid.blockGap],
     listEnd: [workflowEditorStyles.listEnd, narrowDocumentGrid.listEnd],
@@ -1150,16 +1227,10 @@ const PHONE_GRID_STYLES = {
     laneFork: [workflowEditorStyles.laneFork, narrowDocumentGrid.laneFork],
     laneJoinBend: [workflowEditorStyles.laneJoinBend, narrowDocumentGrid.laneJoinBend],
     heading: [workflowEditorStyles.heading, narrowDocumentGrid.heading],
-    blockCard: workflowEditorStyles.blockCard,
-    cardAlone: workflowEditorStyles.cardAlone,
-} satisfies { readonly [Key in keyof typeof WIDE_GRID_STYLES]: unknown };
-/** The lone card's rows: the phone's, with the card running under its number. */
-const COMPACT_GRID_STYLES = {
-    ...PHONE_GRID_STYLES,
     blockCard: [workflowEditorStyles.blockCard, cardUnderNumberGrid.blockCard],
     cardAlone: [workflowEditorStyles.cardAlone, cardUnderNumberGrid.cardAlone],
 } satisfies { readonly [Key in keyof typeof WIDE_GRID_STYLES]: unknown };
-const GRID_STYLES = { wide: WIDE_GRID_STYLES, phone: PHONE_GRID_STYLES, compact: COMPACT_GRID_STYLES } as const;
+const GRID_STYLES = { wide: WIDE_GRID_STYLES, compact: COMPACT_GRID_STYLES } as const;
 
 /** The grid-dependent document styles for the grid the editor publishes (stable per grid). */
 export function useWorkflowDocumentGridStyles(): (typeof GRID_STYLES)[WorkflowDocumentGrid] {

@@ -54,9 +54,10 @@ export function WorkflowAddBlockMenu(props: Readonly<{
      * a hairline with a centred (+), revealed on hover or keyboard focus, and
      * shown on touch while a block in this list is selected (`revealed`). Both
      * open the same menu at the exact insertion position the caller binds. `connection`: the canvas's
-     * (+) on a line between two cards, always shown while authoring.
+     * (+) on a line between two cards, always shown while authoring. `place`: the canvas's empty list, whose one
+     * place to add is drawn by the map, so this is its "+ Add" in words alone.
      */
-    variant?: 'row' | 'inserter' | 'connection';
+    variant?: 'row' | 'inserter' | 'connection' | 'place';
     revealed?: boolean;
     /** `row` only: the host's own bar holds Add (a phone), so this row offers only Start from an example. */
     examplesOnly?: boolean;
@@ -96,7 +97,8 @@ export function WorkflowAddBlockMenu(props: Readonly<{
         );
     }
 
-    if (props.variant === 'connection') {
+    if (props.variant === 'connection' || props.variant === 'place') {
+        const place = props.variant === 'place';
         return (
             <View ref={anchorRef} collapsable={false}>
                 <HappierPressable
@@ -107,12 +109,13 @@ export function WorkflowAddBlockMenu(props: Readonly<{
                     onPress={() => setOpen((value) => !value)}
                     expanded={open}
                     hasPopup="menu"
-                    style={(state) => [workflowEditorStyles.connectionAdd,
-                        open || state.hovered ? workflowEditorStyles.connectionTarget : null,
+                    style={(state) => [place ? workflowEditorStyles.placeAdd : workflowEditorStyles.connectionAdd,
+                        !place && (open || state.hovered) ? workflowEditorStyles.connectionTarget : null,
                         state.pressed ? { opacity: HAPPIER_PRESS_FEEDBACK_V1.opacitySubtle } : null,
                         focusRingStyle({ focused: state.focused, color: theme.colors.border.focus })]}
                 >
-                    <Icon name="plus" size={ICON_SIZE.xxs} color={theme.colors.text.secondary} />
+                    <Icon name="plus" size={place ? ICON_SIZE.xs : ICON_SIZE.xxs} color={theme.colors.text.secondary} />
+                    {place ? <Text style={workflowEditorStyles.placeAddLabel}>{t('workflows.editor.add')}</Text> : null}
                 </HappierPressable>
                 {open ? (
                     <WorkflowAddBlockMenuPopover

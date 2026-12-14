@@ -95,6 +95,8 @@ export function WorkflowNestedWorkflowBlockEditor(props: Readonly<{
     /** Each input's revealed issue, by input name, in the editor's words (DESIGN-6 P3). */
     fieldIssues?: Readonly<Record<string, string>>;
     slots?: WorkflowDocumentStepSlots | null;
+    /** `false` on the Step page, whose head already names and numbers the block: only what it does is written here. */
+    heading?: false;
     /** Opens this block's Step options, anchored beside its options control; absent when read-only. */
     onOpenOptions?: (anchorRef: React.RefObject<View | null>) => void;
     testIDPrefix: string;
@@ -120,7 +122,7 @@ export function WorkflowNestedWorkflowBlockEditor(props: Readonly<{
     }, [block.input, declared]);
     const rowPrefix = `${testIDPrefix}-workflow-${block.id}`;
     // Unnamed, the heading carries the card's identity (mark, title, Built-in, Open ›); the card shows its rows.
-    const headingCarriesCard = resolveWorkflowUnnamedHeading(block) === 'card';
+    const headingCarriesCard = props.heading !== false && resolveWorkflowUnnamedHeading(block) === 'card';
     const openAction = known === null ? undefined
         : <WorkflowNestedOpenAction workflowRef={block.workflowRef} workflowName={childName} testID={`${rowPrefix}-open`} />;
 
@@ -131,7 +133,7 @@ export function WorkflowNestedWorkflowBlockEditor(props: Readonly<{
 
     return (
         <View testID={rowPrefix} style={workflowEditorStyles.blockBody}>
-            <WorkflowBlockHeading
+            {props.heading === false ? null : <WorkflowBlockHeading
                 nameEditor={props.nameEditor}
                 kindMark={<Icon name={WORKFLOW_BLOCK_KIND_GLYPH.workflow} size={ICON_SIZE.sm} />}
                 ordinal={props.ordinal}
@@ -148,7 +150,7 @@ export function WorkflowNestedWorkflowBlockEditor(props: Readonly<{
                 onSelect={props.onSelect}
                 testID={`${rowPrefix}-label`}
                 actionsTestID={`${rowPrefix}-actions`}
-            />
+            />}
             {props.slots?.occurrenceSelector ?? null}
             <WorkflowKindCard
                 testID={`${rowPrefix}-card`}
@@ -157,6 +159,7 @@ export function WorkflowNestedWorkflowBlockEditor(props: Readonly<{
                 {...(known?.origin === 'builtin' ? { source: t('workflows.page.blocks.builtin') } : {})}
                 {...(openAction === undefined || headingCarriesCard ? {} : { headerAction: openAction })}
                 header={!headingCarriesCard}
+                flat={props.heading === false}
                 note={t('workflows.page.blocks.workflowSub')}
                 footAccessory={props.onOpenOptions === undefined || !editable ? undefined : (
                     <WorkflowStepOptionsMore onOpen={props.onOpenOptions} blockLabel={childName} testID={`${rowPrefix}-options`} />

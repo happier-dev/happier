@@ -594,7 +594,7 @@ export function WorkflowTriggerSection(props: WorkflowTriggerSectionProps): Reac
                     ? resolveTriggerEditorHref({ automationId: props.set.automationId, triggerId: row.triggerId,
                         serverId, scopeSessionId: props.set.scopeSessionId, view: 'history' })
                     : undefined;
-                return { key: row.key, startId, startTitle: title, enabled: row.enabled, incomplete: edited !== undefined,
+                return { key: row.key, startId, startTitle: title, ...(edited === undefined ? { sentence: summary } : {}), enabled: row.enabled, incomplete: edited !== undefined,
                     // A session event's summary is its start again ("When a turn ends"), so the chip says where it listens,
                     // from the trigger's stored subject: "When a session finishes a turn in any session" (NF-29).
                     ...(startId !== null && row.trigger.kind === 'sessionLifecycle'

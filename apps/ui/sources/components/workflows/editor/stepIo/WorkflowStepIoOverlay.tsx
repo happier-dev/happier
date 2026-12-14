@@ -133,7 +133,7 @@ export function WorkflowStepIoOverlay(
     compact: boolean;
     /** The control that opened it: focus returns here. */
     anchorRef: React.RefObject<View | null>;
-    /** The Step tab, for a prompt step; `null` for every other block. */
+    /** The Step tab, where the block is written (`workflowBlockHasStepTab`); `null` for a block that is all settings. */
     renderStepTab:
       | ((navigation: WorkflowStepIoNavigation) => React.ReactNode)
       | null;
@@ -200,7 +200,7 @@ export function WorkflowStepIoOverlay(
   const pins = props.pinScope === null ? NO_PINS : livePins;
   const [kind, name, label] =
     facts === null ? [null, '', ''] : (JSON.parse(facts) as [string, string, string]);
-  const renderStepTab = kind === 'step' || kind === 'code' ? props.renderStepTab : null;
+  const renderStepTab = props.renderStepTab;
 
   if (facts === null) return null;
 

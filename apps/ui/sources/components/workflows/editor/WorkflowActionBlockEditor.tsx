@@ -126,6 +126,8 @@ export function WorkflowActionBlockEditor(props: Readonly<{
     fieldIssues?: Readonly<Record<string, string>>;
     referenceLabels?: Readonly<Record<string, readonly string[]>>;
     slots?: WorkflowDocumentStepSlots | null;
+    /** `false` on the Step page, whose head already names and numbers the block: only what it does is written here. */
+    heading?: false;
     /** Opens this block's Step options, anchored beside its options control; absent when read-only. */
     onOpenOptions?: (anchorRef: React.RefObject<View | null>) => void;
     testIDPrefix: string;
@@ -167,7 +169,7 @@ export function WorkflowActionBlockEditor(props: Readonly<{
     const rowPrefix = `${testIDPrefix}-action-${block.id}`;
     const actionGlyph = spec?.plugin ? resolvePluginContributedActionIconName(spec.plugin.icon) : WORKFLOW_BLOCK_KIND_GLYPH.action;
     // Unnamed, the heading carries the card's identity and the card shows only its rows.
-    const headingCarriesCard = resolveWorkflowUnnamedHeading(block) === 'card';
+    const headingCarriesCard = props.heading !== false && resolveWorkflowUnnamedHeading(block) === 'card';
     const catalogReadLabel = !needsCatalog || catalog.phase === 'ready' ? null : catalog.phase === 'error'
         ? t('common.requestFailed') : catalog.phase === 'loading' ? t('common.loading') : t('common.unavailable');
     // While the catalog cannot be read, the card's note says so once; the source line does not repeat it.
@@ -190,7 +192,7 @@ export function WorkflowActionBlockEditor(props: Readonly<{
     return (
         <View testID={rowPrefix} style={workflowEditorStyles.blockBody}>
             {props.slots?.occurrenceSelector ?? null}
-            <WorkflowBlockHeading
+            {props.heading === false ? null : <WorkflowBlockHeading
                 nameEditor={props.nameEditor}
                 kindMark={<Icon name={actionGlyph} size={ICON_SIZE.sm} />}
                 ordinal={props.ordinal}
@@ -206,16 +208,17 @@ export function WorkflowActionBlockEditor(props: Readonly<{
                 onSelect={props.onSelect}
                 testID={`${rowPrefix}-label`}
                 actionsTestID={`${rowPrefix}-actions`}
-            />
+            />}
             <WorkflowKindCard
                 testID={`${rowPrefix}-card`}
                 mark={<Icon name={actionGlyph} size={ICON_SIZE.sm} />}
                 title={actionTitle}
                 {...(actionSource === undefined ? {} : { source: actionSource })}
                 header={!headingCarriesCard}
+                flat={props.heading === false}
                 note={spec === null
                     ? catalogReadLabel ?? t('workflows.page.blocks.actionUnavailable', { action: displayName })
-                    : t('workflows.page.blocks.actionSub')}
+                    : props.heading === false ? undefined : t('workflows.page.blocks.actionSub')}
                 footAccessory={props.onOpenOptions === undefined || !editable ? undefined : (
                     <WorkflowStepOptionsMore onOpen={props.onOpenOptions} blockLabel={displayName} testID={`${rowPrefix}-options`} />
                 )}

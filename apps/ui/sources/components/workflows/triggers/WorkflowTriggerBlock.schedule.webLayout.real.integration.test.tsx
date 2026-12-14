@@ -56,7 +56,7 @@ it('keeps all six repeat choices readable and selectable when the grid context s
         current = when;
         return <AppPresentationPlatformProvider><ModalProvider>
             <View style={{ width: phone ? 358 : 720, margin: 16 }}>
-                <WorkflowDocumentGridContext.Provider value={phone ? 'phone' : 'wide'}>
+                <WorkflowDocumentGridContext.Provider value={phone ? 'compact' : 'wide'}>
                     <WorkflowKindCard testID="vx1-card" title="Schedule" header={false}>
                         <WorkflowTriggerBlock testID={ID} title="Schedule" when={when} enabled incomplete={false}
                             startOptions={[]} onSelectStart={() => {}} onChangeWhen={setWhen} onRemove={() => {}}
