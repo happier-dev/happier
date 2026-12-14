@@ -30,7 +30,7 @@ vi.mock('react-native', async () => {
     const { createReactNativeWebMock } = await import('@/dev/testkit/mocks/reactNative');
     const module = await createReactNativeWebMock();
     Object.defineProperty(module.Platform, 'OS', { configurable: true, get: () => route.platform });
-    module.Platform.select = values => values[route.platform] ?? values.default;
+    module.Platform.select = (values: Readonly<Record<string, unknown>>) => values[route.platform] ?? values.default;
     return module;
 });
 // Virtualized lists (the phone rail among them) are a third-party rendering boundary; the testkit's recycler renders their cells.

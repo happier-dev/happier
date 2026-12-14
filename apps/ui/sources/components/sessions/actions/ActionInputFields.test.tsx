@@ -10,6 +10,7 @@ import {
 import {
     getActionSpec} from '@happier-dev/protocol/actions/actionSpecs';
 import { findTestInstanceByTypeContainingText, pressTestInstanceAsync, renderScreen } from '@/dev/testkit';
+import type { ReactTestInstance } from 'react-test-renderer';
 import type { DropdownMenuProps } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { installSessionActionsCommonModuleMocks } from './sessionActionsTestHelpers';
 
@@ -29,6 +30,9 @@ function effectiveField(
         disabled: state.disabled ?? false,
     };
 }
+
+// The renderer types every instance's props as an open record; the Dropdown owner's props type is read once here.
+const readDropdownProps = (instance: ReactTestInstance) => instance.props as DropdownMenuProps;
 
 it('runs a create choice in an empty project picker without writing it into the draft', async () => {
     const field = effectiveField({ path: 'projectId', title: 'Railway project', widget: 'select', optionsSourceId: 'railway.projects' });
@@ -58,7 +62,7 @@ it('ends each marked account row with its state and closes the menu with the hos
         resolveChoiceFooter={() => note}
         resolveFieldTestID={() => 'account'}
         onPatch={vi.fn()} />);
-    const dropdown: DropdownMenuProps = screen.findByType(DropdownMenu).props;
+    const dropdown = readDropdownProps(screen.findByType(DropdownMenu));
     const [fathom, maya] = dropdown.items;
     expect(fathom!.rightElement).toBeDefined();
     expect(maya!.accessibilityLabel ?? '').toContain('Signed out');
@@ -77,7 +81,7 @@ it('places the resource mode switch last and uses the plugin mark on the choice 
         resolveFieldOptions={() => [{ value: 'storefront', label: 'Storefront', icon: 'terminal' }]}
         resolveChoiceAction={() => ({ label: 'New Worker…', run: newResource, presentation: 'dropdown' })}
         onPatch={onPatch} />);
-    const dropdown: DropdownMenuProps = screen.findByType(DropdownMenu).props;
+    const dropdown = readDropdownProps(screen.findByType(DropdownMenu));
     const [worker, create] = dropdown.items;
     expect(dropdown.items.map(item => item.title)).toEqual(['Storefront', 'New Worker…']);
     expect(worker?.icon).toBeTruthy();
