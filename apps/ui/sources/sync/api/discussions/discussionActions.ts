@@ -1,3 +1,4 @@
+import { projectDiscussionGrantRecipientPreparationFailureV1 } from '@happier-dev/protocol/discussions/errors';
 import { ENCRYPTED_DATA_KEY_OTHER_TAG, readEncryptedDataKeyEnvelopeV1Base64Tag } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
 import { readAccountResourceSealRecipient } from '@/sync/api/account/readAccountResourceSealRecipient';
 import type { z } from 'zod/mini';
@@ -631,7 +632,9 @@ export function createDiscussionActionAdapter(options: AdapterOptions): Discussi
             return discussionActionOutputSchemaV1(actionId).parse(payload);
         } catch (error) {
             const retiredEffect = dispatched && isActionEffectResult(getActionSpec(actionId).sideEffectClass) && isActionAccountScopeChangedError(error);
-            const code = preparingRecipients || retiredEffect ? 'outcome_unknown' : error instanceof Error && 'code' in error && typeof error.code === 'string' ? error.code
+            const code = retiredEffect ? 'outcome_unknown'
+                : preparingRecipients ? actionId === 'discussion.create' ? 'outcome_unknown' : projectDiscussionGrantRecipientPreparationFailureV1(error)
+                : error instanceof Error && 'code' in error && typeof error.code === 'string' ? error.code
                 : dispatched ? 'outcome_unknown' : signal?.aborted ? 'canceled' : 'discussion_invalid_content';
             return { ...failure(code), ...(context.actionRequestId ? { requestId: context.actionRequestId } : {}),
                 failureCause: projectActionFailureCauseV1(error, actionId) };

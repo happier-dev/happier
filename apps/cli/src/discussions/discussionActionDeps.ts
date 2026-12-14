@@ -1,3 +1,4 @@
+import { projectDiscussionGrantRecipientPreparationFailureV1 } from '@happier-dev/protocol/discussions/errors';
 import { ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1 } from '@happier-dev/protocol/account/encryptionMode';
 import { AccountRecipientKeyUnavailableError } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import { resolveServerProfileHomeIdentityId } from '@/server/serverProfiles';
@@ -687,7 +688,7 @@ export function createDiscussionActionDeps(options: Readonly<{
       const value = discussionActionOutputSchemaV1(actionId).parse(await request(bound));
       if (resource) {
         try { await prepareRecipients(resource, key); }
-        catch { return failure('outcome_unknown'); }
+        catch (error) { return failure(projectDiscussionGrantRecipientPreparationFailureV1(error)); }
       }
       return value;
     } catch (error) {

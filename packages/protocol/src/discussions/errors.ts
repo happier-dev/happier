@@ -58,6 +58,12 @@ export const DiscussionErrorCodeV1Schema = lazyZodSchema(() => z.union([
 ]));
 export type DiscussionErrorCodeV1 = z.infer<typeof DiscussionErrorCodeV1Schema>;
 
+/** A committed share can report a definite recipient refusal. Other preparation failures leave delivery uncertain. */
+export function projectDiscussionGrantRecipientPreparationFailureV1(error: unknown) {
+  const code = error && typeof error === 'object' && 'code' in error ? error.code : null;
+  return code === 'recipient_key_unavailable' || code === 'discussion_data_key_changed' ? code : 'outcome_unknown';
+}
+
 export const MESSAGE_REACTION_MUTATION_ERROR_CODES_V1 = [
   'reaction_content_mode_mismatch',
   'reaction_invalid_content',
