@@ -907,10 +907,7 @@ export const DeploymentEnvironmentDraft = React.memo(
           // A folder is opened on its Machine (Open's attach) only now, on the person's Save; the definition names it.
           const folderWorkspaceId = definitionKind === 'folder' && folderPath !== null
             ? await openDeploymentFolderWorkspace(props.lifetime, { machineId: place.machine.id, path: folderPath }) : null;
-          createdNewProject = Boolean(
-            (projectSelection && 'newProject' in projectSelection)
-            || (!projectSelection && resolvedPastedSource !== null),
-          );
+          createdNewProject = Boolean(projectSelection && 'newProject' in projectSelection);
           const next = await actions.prepareCreate({
             ...(projectSelection && 'newProject' in projectSelection ? { newProject: projectSelection.newProject }
               : projectSelection ? { projectSourceId: projectSelection.projectSourceId }

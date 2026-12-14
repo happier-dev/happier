@@ -8,11 +8,11 @@ import type { DeploymentEnvironmentDeleteInputV1, DeploymentTargetUnlinkInputV1,
     DeploymentEnvironmentDeleteResultV1, DeploymentTargetUnlinkResultV1 } from '@happier-dev/protocol';
 import type { DeploymentTargetLinkHeaderV1 } from '@happier-dev/protocol';
 import { readTransactionDatabaseTime } from '@/storage/transactionDatabaseTime';
-import { defaultRepeatKeyExpiresAt, fetchRepeatKey, saveRepeatKey } from '@/storage/queue/repeatKey';
+import { defaultRepeatKeyExpiresAt, deleteRepeatKeyExact, fetchRepeatKey, saveRepeatKey } from '@/storage/queue/repeatKey';
 import { disableDeploymentEnvironmentAutomationsInTx } from '@/app/automations/automationDeploymentEnvironment';
 import { deploymentFailure, admitDeploymentDefinitionMachinesWithResultInTx, projectDeploymentDefinitionMachines,
     type DeploymentAuthentication, type DeploymentFailure } from './deploymentAdmission';
-import { deploymentIntentDigest, loadDeploymentEnvironmentInTx, lockDeploymentEnvironmentInTx,
+import { deploymentIntentDigest, environmentCreatedProjectRepeatKey, loadDeploymentEnvironmentInTx, lockDeploymentEnvironmentInTx,
     type DeploymentEnvironmentRow, type AdmittedDeploymentEnvironment } from './deploymentEnvironmentService';
 import { DEPLOYMENT_SKIPPED_STATE_V1 } from '@happier-dev/protocol/deployments/deploymentStateV1';
 import { isUnstartedDeploymentFirstDeployFailureV1 } from '@happier-dev/deployments';
@@ -380,21 +380,25 @@ export async function deleteDeploymentEnvironmentInTx(tx: Tx, actorAccountId: st
         source: loaded.admission.source, now, detachKeepRunning: input.detachKeepRunning, transferredLinkIds, forwardManagedWebhook });
     if (typeof revision !== 'number') return revision;
     if (input.removeEmptyProject) {
-        // Discarding a draft whose save created its Project removes that Project only when no other active Environment remains,
-        // through the canonical Project Source delete owner so cross-person and Team management authority are enforced identically.
-        const remainingEnvironment = await tx.deploymentEnvironment.findFirst({
-            where: { projectSourceId: loaded.row.projectSourceId, deletedAt: null },
-            select: { id: true },
-        });
-        if (!remainingEnvironment) {
-            const removedSource = await deleteProjectSourceInTx(tx, actorAccountId, {
-                serverId: input.serverId,
-                sourceId: loaded.row.projectSourceId,
-                expectedRevision: loaded.admission.source.revision,
-            }, authentication);
-            if (!removedSource.ok && removedSource.error !== 'source_unavailable'
-                && removedSource.error !== 'source_conflict' && removedSource.error !== 'source_access_denied') {
-                throw new Error(`Project Source cleanup failed: ${removedSource.error}`);
+        // Server authority: remove the Project only when this Environment's own create atomically minted it and no other active
+        // Environment remains, through the canonical Project Source delete owner so cross-person and Team authority stay identical.
+        const mintedByThisEnvironment = await deleteRepeatKeyExact(tx, environmentCreatedProjectRepeatKey(loaded.row.id),
+            loaded.row.projectSourceId, now);
+        if (mintedByThisEnvironment) {
+            const remainingEnvironment = await tx.deploymentEnvironment.findFirst({
+                where: { projectSourceId: loaded.row.projectSourceId, deletedAt: null },
+                select: { id: true },
+            });
+            if (!remainingEnvironment) {
+                const removedSource = await deleteProjectSourceInTx(tx, actorAccountId, {
+                    serverId: input.serverId,
+                    sourceId: loaded.row.projectSourceId,
+                    expectedRevision: loaded.admission.source.revision,
+                }, authentication);
+                if (!removedSource.ok && removedSource.error !== 'source_unavailable'
+                    && removedSource.error !== 'source_conflict' && removedSource.error !== 'source_access_denied') {
+                    throw new Error(`Project Source cleanup failed: ${removedSource.error}`);
+                }
             }
         }
     }

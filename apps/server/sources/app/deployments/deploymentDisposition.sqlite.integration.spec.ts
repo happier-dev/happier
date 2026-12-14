@@ -5,6 +5,7 @@ import nacl from 'tweetnacl';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent,
     computeDeploymentTransitionRequestDigestV1, signMachineInstallationProof, DeploymentPendingDeployV1Schema,
     type DeploymentTransitionInputV1 } from '@happier-dev/protocol';
+import { createDeploymentEnvironmentV1 } from '@happier-dev/deployments/testing/v1';
 import { AutomationDefinitionCreateRequestSchema } from '@happier-dev/protocol/automations/automationApiV3';
 import { ExternalActionExecutionAuthorizationBindingV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { db } from '@/storage/db';
@@ -15,6 +16,8 @@ import { createProjectSourceInTx } from '@/app/projects/sources/projectSourceSer
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { observeSqliteRequests } from '@/testkit/observeSqliteRequests';
 import { unlinkDeploymentTargetInTx, deleteDeploymentEnvironmentInTx, hasCompleteTeardownInTx } from './deploymentDispositionService';
+import { createDeploymentEnvironmentInTx } from './deploymentEnvironmentService';
+import { setArtifactAccessGrantInTx } from '@/app/artifacts/artifactAccessService';
 import { PROJECT_SOURCES_ACCOUNT_CHANGE_ENTITY_ID_V1 } from '@happier-dev/protocol/projects/sources/projectSourceV1';
 import { createDeploymentInTx, requestCancelDeploymentInTx, transitionDeploymentInTx } from './deploymentService';
 import { linkDeploymentTargetInTx } from './deploymentTargetLinkService';
@@ -1037,35 +1040,110 @@ it('publishes a machine change for telemetryMachineId when unlinking a selected 
     } })).toBeNull();
 });
 
-it('removes an empty newly created Project through deleteEnvironment when removeEmptyProject is set, keeping non-empty and default deletes intact (R4-6)', async () => {
-    // 1. Single-environment Project with removeEmptyProject: true removes both Environment and Project Source (personal and team).
+it('removes an empty Project through deleteEnvironment only when this Environment create minted it, preserving pre-existing, non-empty, and default deletes (R4-6, G1)', async () => {
+    const createMinted = async (isTeam: boolean, existingProjectRequestKey?: string) => {
+        const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const reader = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const foreign = await db.account.create({ data: { encryptionMode: 'plain' } });
+        await db.userRelationship.create({ data: { fromUserId: owner.id, toUserId: reader.id, status: 'friend' } });
+        const team = isTeam ? await db.team.create({ data: { name: 'Minted disposition team' } }) : null;
+        if (team) await db.teamMembership.create({ data: { teamId: team.id, accountId: owner.id, role: 'owner' } });
+        const keys = nacl.sign.keyPair();
+        const machine = await db.machine.create({ data: { id: crypto.randomUUID(), accountId: owner.id,
+            ...publishedMachine, installationId: crypto.randomUUID(), installationPublicKey: new Uint8Array(keys.publicKey) } });
+        if (team) await db.machineGrant.create({ data: { ...teamResourceGrantFixture({ teamId: team.id, accessLevel: 'view', createdByAccountId: owner.id }), accessLevel: 'view', machineId: machine.id } });
+        const content = async (kind: string) => {
+            const environmentContent = createDeploymentEnvironmentV1().content;
+            if (environmentContent.t !== 'plain') throw new Error('Expected plain deployment fixture');
+            const created = await createArtifact({ actorUserId: owner.id, artifactId: crypto.randomUUID(),
+                header: privacyKit.decodeBase64(encodePlainArtifactStoredContent({ kind, title: 'Minted disposition' })),
+                body: privacyKit.decodeBase64(encodePlainArtifactStoredContent({ body: JSON.stringify(environmentContent.v) })),
+                dataEncryptionKey: privacyKit.decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER) });
+            if (!created.ok) throw new Error(created.error);
+            if (team) {
+                const grant = await inTx(tx => setArtifactAccessGrantInTx(tx, {
+                    actorAccountId: owner.id, artifactId: created.artifact.id,
+                    principal: { kind: 'team', teamId: team.id }, accessLevel: 'admin',
+                }));
+                if (!grant.ok) throw new Error(grant.error);
+            }
+            return { contentArtifactId: created.artifact.id, contentHeaderVersion: 1, contentBodyVersion: 1 };
+        };
+        const projectRequestKey = existingProjectRequestKey ?? crypto.randomUUID();
+        const newProject = {
+            requestKey: projectRequestKey,
+            name: 'Minted project',
+            ...(team ? { owner: { kind: 'team' as const, teamId: team.id } } : { owner: { kind: 'account' as const, accountId: owner.id } }),
+            audience: [{ principal: { kind: 'account' as const, accountId: reader.id }, level: 'view' as const }],
+        };
+        if (existingProjectRequestKey) {
+            const preExisting = await inTx(tx => createProjectSourceInTx(tx, owner.id, { ...newProject, serverId }));
+            if (!preExisting.ok) throw new Error(preExisting.error);
+        }
+        const envContent = await content('deployment-environment.v1');
+        const createdEnv = await inTx(tx => createDeploymentEnvironmentInTx(tx, owner.id, {
+            serverId,
+            requestKey: crypto.randomUUID(),
+            newProject,
+            protection: 'nonProduction',
+            purpose: 'standard',
+            deployerMode: 'managers',
+            controllerMachineId: machine.id,
+            ...envContent,
+        }));
+        if (!createdEnv.ok) throw new Error(createdEnv.error);
+        const base = { serverId, environmentId: createdEnv.environmentId, expectedRevision: createdEnv.revision, requestKey: crypto.randomUUID() };
+        return { owner, reader, foreign, team, machine, content, sourceId: createdEnv.projectSourceId, environmentId: createdEnv.environmentId, base };
+    };
+
+    // 1. Single-environment Project minted by createDeploymentEnvironmentInTx removes both Environment and Project Source (personal and team).
     for (const isTeam of [false, true]) {
-        const f = await fixture(isTeam);
-        // Foreign actor and non-manager reader are refused and leave both Environment and Project intact.
+        const f = await createMinted(isTeam);
+        // Foreign actor (no existence oracle) and non-manager reader are refused with typed codes and leave both Environment and Project intact.
         expect(await inTx(tx => deleteDeploymentEnvironmentInTx(tx, f.foreign.id, {
             ...f.base, removeEmptyProject: true,
-        }))).toMatchObject({ ok: false });
+        }))).toMatchObject({ ok: false, error: 'deployment_unavailable' });
         expect(await inTx(tx => deleteDeploymentEnvironmentInTx(tx, f.reader.id, {
             ...f.base, removeEmptyProject: true,
-        }))).toMatchObject({ ok: false });
-        expect((await db.projectSource.findUniqueOrThrow({ where: { id: f.source.id } })).deletedAt).toBeNull();
+        }))).toMatchObject({ ok: false, error: 'deployment_access_denied' });
+        expect((await db.projectSource.findUniqueOrThrow({ where: { id: f.sourceId } })).deletedAt).toBeNull();
 
         const beforeCursor = (await db.account.findUniqueOrThrow({ where: { id: f.owner.id }, select: { seq: true } })).seq;
         const deleted = await inTx(tx => deleteDeploymentEnvironmentInTx(tx, f.owner.id, {
             ...f.base, removeEmptyProject: true,
         }));
-        expect(deleted).toMatchObject({ ok: true, environmentId: f.environment.id, detached: false });
-        expect((await db.deploymentEnvironment.findUniqueOrThrow({ where: { id: f.environment.id } })).deletedAt).toBeInstanceOf(Date);
-        expect((await db.projectSource.findUniqueOrThrow({ where: { id: f.source.id } })).deletedAt).toBeInstanceOf(Date);
+        expect(deleted).toMatchObject({ ok: true, environmentId: f.environmentId, detached: false });
+        expect((await db.deploymentEnvironment.findUniqueOrThrow({ where: { id: f.environmentId } })).deletedAt).toBeInstanceOf(Date);
+        expect((await db.projectSource.findUniqueOrThrow({ where: { id: f.sourceId } })).deletedAt).toBeInstanceOf(Date);
         expect(await db.accountChange.findFirst({ where: {
             accountId: f.owner.id, entityId: PROJECT_SOURCES_ACCOUNT_CHANGE_ENTITY_ID_V1, cursor: { gt: beforeCursor },
         } })).not.toBeNull();
     }
 
-    // 2. Project with another active Environment keeps the Project Source alive even when removeEmptyProject is true.
-    const shared = await fixture(false);
+    // 2. Pre-existing Project (personal and team, even with no other active Environment) is NEVER deleted by removeEmptyProject: true (G1).
+    for (const isTeam of [false, true]) {
+        const preExisting = await fixture(isTeam);
+        const deleted = await inTx(tx => deleteDeploymentEnvironmentInTx(tx, preExisting.owner.id, {
+            ...preExisting.base, removeEmptyProject: true,
+        }));
+        expect(deleted).toMatchObject({ ok: true, environmentId: preExisting.environment.id, detached: false });
+        expect((await db.deploymentEnvironment.findUniqueOrThrow({ where: { id: preExisting.environment.id } })).deletedAt).toBeInstanceOf(Date);
+        expect((await db.projectSource.findUniqueOrThrow({ where: { id: preExisting.source.id } })).deletedAt).toBeNull();
+    }
+
+    // 2b. Replayed newProject.requestKey belonging to an already-existing Project is NOT treated as minted by this Environment create.
+    const replayedProject = await createMinted(false, crypto.randomUUID());
+    const replayedDeleted = await inTx(tx => deleteDeploymentEnvironmentInTx(tx, replayedProject.owner.id, {
+        ...replayedProject.base, removeEmptyProject: true,
+    }));
+    expect(replayedDeleted).toMatchObject({ ok: true, environmentId: replayedProject.environmentId, detached: false });
+    expect((await db.deploymentEnvironment.findUniqueOrThrow({ where: { id: replayedProject.environmentId } })).deletedAt).toBeInstanceOf(Date);
+    expect((await db.projectSource.findUniqueOrThrow({ where: { id: replayedProject.sourceId } })).deletedAt).toBeNull();
+
+    // 3. Minted Project with another active Environment keeps the Project Source alive even when removeEmptyProject is true.
+    const shared = await createMinted(false);
     await db.deploymentEnvironment.create({ data: {
-        projectSourceId: shared.source.id,
+        projectSourceId: shared.sourceId,
         createdByAccountId: shared.owner.id,
         protection: 'nonProduction',
         purpose: 'standard',
@@ -1076,12 +1154,12 @@ it('removes an empty newly created Project through deleteEnvironment when remove
     const sharedDeleted = await inTx(tx => deleteDeploymentEnvironmentInTx(tx, shared.owner.id, {
         ...shared.base, removeEmptyProject: true,
     }));
-    expect(sharedDeleted).toMatchObject({ ok: true, environmentId: shared.environment.id });
-    expect((await db.projectSource.findUniqueOrThrow({ where: { id: shared.source.id } })).deletedAt).toBeNull();
+    expect(sharedDeleted).toMatchObject({ ok: true, environmentId: shared.environmentId });
+    expect((await db.projectSource.findUniqueOrThrow({ where: { id: shared.sourceId } })).deletedAt).toBeNull();
 
-    // 3. Default delete (without removeEmptyProject) keeps an empty Project Source alive.
-    const defaultDelete = await fixture(false);
+    // 4. Default delete (without removeEmptyProject) keeps an empty minted Project Source alive.
+    const defaultDelete = await createMinted(false);
     expect(await inTx(tx => deleteDeploymentEnvironmentInTx(tx, defaultDelete.owner.id, defaultDelete.base)))
-        .toMatchObject({ ok: true, environmentId: defaultDelete.environment.id });
-    expect((await db.projectSource.findUniqueOrThrow({ where: { id: defaultDelete.source.id } })).deletedAt).toBeNull();
+        .toMatchObject({ ok: true, environmentId: defaultDelete.environmentId });
+    expect((await db.projectSource.findUniqueOrThrow({ where: { id: defaultDelete.sourceId } })).deletedAt).toBeNull();
 });

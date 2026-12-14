@@ -422,6 +422,11 @@ function environmentCreationRepeatKey(actorAccountId: string, requestKey: string
     return `deployments.environments.create:${actorAccountId}:${requestKey}`;
 }
 
+/** Records that an Environment create atomically minted its Project Source so draft discard can only remove that Project. */
+export function environmentCreatedProjectRepeatKey(environmentId: string): string {
+    return `deployments.environments.created_project:${environmentId}`;
+}
+
 /** The host commitment covers private authored content; random Artifact materialization is not a new reviewed intent. */
 function environmentCreationIntentDigest(input: DeploymentEnvironmentCreateAdmissionInputV1): string {
     const hasCommitment = 'definitionCommitment' in input && Boolean(input.definitionCommitment)
@@ -525,12 +530,19 @@ export async function createDeploymentEnvironmentInTx(tx: Tx, actorAccountId: st
     const { newProject, projectSourceId, ...prepared } = input;
     if (!newProject) return projectSourceId ? createDeploymentEnvironmentForSourceInTx(tx, actorAccountId,
         { ...prepared, projectSourceId }, authentication, digest) : deploymentFailure('deployment_invalid');
+    const projectRequestKey = `projects.sources.create:${actorAccountId}:${newProject.requestKey}`;
+    await lockPostgresRepeatKeyInTx(tx, projectRequestKey);
+    const now = await readTransactionDatabaseTime(tx);
+    const projectExisted = (await fetchRepeatKey(tx, projectRequestKey, now)) !== null;
     const created = await createProjectSourceInTx(tx, actorAccountId, { ...newProject, serverId: input.serverId }, authentication);
     if (!created.ok) return deploymentFailure(created.error === 'source_conflict' ? 'deployment_conflict' : 'deployment_access_denied');
     const result = await createDeploymentEnvironmentForSourceInTx(tx, actorAccountId,
         { ...prepared, projectSourceId: created.source.id }, authentication, digest);
     // The same transaction owns both records. A refused Environment must not leave an orphan Project.
     if (!result.ok) throw new DeploymentEnvironmentCreationError(result);
+    if (!projectExisted && !result.replayed) {
+        await saveRepeatKey(tx, environmentCreatedProjectRepeatKey(result.environmentId), created.source.id, defaultRepeatKeyExpiresAt(now));
+    }
     return result;
 }
 
