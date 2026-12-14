@@ -1122,12 +1122,13 @@ Current model: ${lastAppliedRuntimeSettings.model ?? 'provider default'}.${messa
 	                    didRequestTurnInterrupt = true;
                         deferredInterruptedReason = deferredInterruptedReason ?? 'turn-interrupt';
 	                    awaitingRequestedTurnInterruptResult = true;
-                        didRequestProviderInterruptThisTurn = true;
 	                    await interrupt.call(response);
+                        // Only an accepted interrupt ends the turn; a rejected one leaves Abort restorable.
+                        didRequestProviderInterruptThisTurn = true;
 	                }
-	            } catch {
+	            } catch (error) {
 	                awaitingRequestedTurnInterruptResult = false;
-	                // Best-effort: interrupt is optional and should not crash cancellation.
+                    logger.warnFile('[claudeRemoteAgentSdk] Turn interrupt failed; the turn may still be running', { error });
 	            } finally {
 	                // Ensure UI thinking state is released even if Claude does not emit a clean result.
 	                updateThinking(false);

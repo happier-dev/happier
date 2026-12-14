@@ -400,4 +400,102 @@ describe('claudeRemoteAgentSdk abort during Claude background tasks (#1211)', ()
         await runPromise;
     });
 
+    it('keeps Abort restorable when response.interrupt() rejects and Claude keeps working', async () => {
+        const dir = await mkdtemp(join(tmpdir(), 'happier-bg-fix-e-'));
+        const transcriptPath = join(dir, 'sess_fix_e.jsonl');
+        await mkdir(dir, { recursive: true });
+        await writeFile(transcriptPath, '', 'utf8');
+
+        const { evidence, adapter } = makeRuntimeActivityTracker();
+        let interruptHandler: (() => Promise<void>) | null = null;
+        const taskStarted = createDeferred<void>();
+        const continueAfterFailedInterrupt = createDeferred<void>();
+        const finishAll = createDeferred<void>();
+
+        const interrupt = vi.fn(async () => {
+            throw new Error('interrupt transport failed');
+        });
+
+        const createQuery = vi.fn((params: any) => ({
+            async *[Symbol.asyncIterator]() {
+                const input = (params.prompt as AsyncIterable<any>)[Symbol.asyncIterator]();
+                const first = await input.next();
+                yield { type: 'system', subtype: 'init', session_id: 'sess_fix_e' } as any;
+                yield { type: 'system', subtype: 'task_started', task_id: 'task_1', task_type: 'local_bash', session_id: 'sess_fix_e' } as any;
+                taskStarted.resolve(undefined);
+
+                await continueAfterFailedInterrupt.promise;
+                // The interrupt failed, so Claude is still working on the same turn.
+                yield {
+                    type: 'stream_event',
+                    session_id: 'sess_fix_e',
+                    parent_tool_use_id: null,
+                    event: { type: 'content_block_start', index: 1, content_block: { type: 'text', text: '' } },
+                } as any;
+                await finishAll.promise;
+                yield {
+                    type: 'result',
+                    subtype: 'success',
+                    session_id: 'sess_fix_e',
+                    result: 'done',
+                    is_error: false,
+                    user_message_uuid: first.value?.uuid,
+                } as any;
+            },
+            stopTask: vi.fn(async () => {}),
+            interrupt,
+            close: vi.fn(),
+            setPermissionMode: vi.fn(),
+            setModel: vi.fn(),
+            setMaxThinkingTokens: vi.fn(),
+        }));
+
+        let sentInitial = false;
+        const thinkingEvents: boolean[] = [];
+        const runPromise = claudeRemoteAgentSdk({
+            sessionId: null,
+            transcriptPath,
+            path: dir,
+            onThinkingChange: (thinking: boolean) => {
+                thinkingEvents.push(thinking);
+            },
+            claudeArgs: [],
+            claudeExecutablePath: '/tmp/claude',
+            canCallTool: async () => ({ behavior: 'allow', updatedInput: {} }),
+            isAborted: () => false,
+            nextMessage: async () => {
+                if (!sentInitial) {
+                    sentInitial = true;
+                    return { message: 'initial', mode: makeMode() };
+                }
+                await finishAll.promise;
+                return null;
+            },
+            onReady: () => {},
+            onSessionFound: () => {},
+            onMessage: () => {},
+            setTurnInterrupt: (handler: (() => Promise<void>) | null) => {
+                interruptHandler = handler;
+            },
+            providerRuntimeActivityEvidence: evidence,
+            runtimeActivityAdapter: adapter,
+            createQuery,
+        } as any);
+
+        await taskStarted.promise;
+        await new Promise((resolve) => setTimeout(resolve, 0));
+
+        const handler = await waitForInterruptHandler(() => interruptHandler);
+        await handler();
+        expect(interrupt).toHaveBeenCalledTimes(1);
+        expect(thinkingEvents).toEqual([true, false]);
+
+        continueAfterFailedInterrupt.resolve(undefined);
+        await vi.waitFor(() => {
+            expect(thinkingEvents).toEqual([true, false, true]);
+        });
+
+        finishAll.resolve(undefined);
+        await runPromise;
+    });
 });
