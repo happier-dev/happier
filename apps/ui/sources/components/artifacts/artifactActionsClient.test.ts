@@ -6,7 +6,7 @@ import { invalidateAccountEncryptionModeCache } from '@/sync/api/account/apiAcco
 import { retireActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { getStorage } from '@/sync/domains/state/storage';
 import { useArtifacts } from '@/sync/store/hooks';
-import { useArtifactStorageUsage, useStorageInventoryRead } from './artifactActionsClient';
+import { useStorageInventoryRead } from './artifactActionsClient';
 import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
 
 // Settle the lazy executor import before measuring the hook's reads and renders.
@@ -42,7 +42,7 @@ describe('Artifacts storage meter', () => {
             header: { title: 'Notes' }, headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1,
             ownerAccountId: 'owner', access: 'owner', storageMode: 'plain' };
         getStorage().getState().addArtifact(header);
-        const hook = await renderHook(useArtifactStorageUsage);
+        const hook = await renderHook(() => useStorageInventoryRead({ kinds: [] }));
         const countReads = () => served.requests.filter(request => request.path === '/v1/artifacts/storage/usage').length;
         await vi.waitFor(() => expect(countReads()).toBe(1));
         expect(served.requests.find(request => request.path === '/v1/artifacts/storage/usage')
@@ -81,31 +81,31 @@ describe('Artifacts storage meter', () => {
         const artifact: DecryptedArtifact = { id: 'document', title: 'Notes', isDecrypted: true,
             header: { title: 'Notes' }, headerVersion: 1, bodyVersion: 1, seq: 1,
             body: 'Notes', createdAt: 1, updatedAt: 1, access: 'owner', storageMode: 'plain' };
-        const hook = await renderHook(useArtifactStorageUsage);
-        await vi.waitFor(() => expect(hook.getCurrent()?.totalBytes).toBe(100));
+        const hook = await renderHook(() => useStorageInventoryRead({ kinds: [] }));
+        await vi.waitFor(() => expect(hook.getCurrent().inventory?.totalBytes).toBe(100));
 
         usedBytes = 300;
         await act(async () => { getStorage().getState().addArtifact(artifact); });
-        await vi.waitFor(() => expect(hook.getCurrent()?.totalBytes).toBe(300));
+        await vi.waitFor(() => expect(hook.getCurrent().inventory?.totalBytes).toBe(300));
 
         usedBytes = 550;
         await act(async () => { getStorage().getState().updateArtifact({ ...artifact, body: 'Updated', bodyVersion: 2 }); });
-        await vi.waitFor(() => expect(hook.getCurrent()?.totalBytes).toBe(550));
+        await vi.waitFor(() => expect(hook.getCurrent().inventory?.totalBytes).toBe(550));
 
         usageUnavailable = true;
         await act(async () => { getStorage().getState().updateArtifact({ ...artifact, bodyVersion: 3 }); });
         await flushHookEffects();
-        expect(hook.getCurrent()?.totalBytes).toBe(550);
+        expect(hook.getCurrent().inventory?.totalBytes).toBe(550);
 
         // Revision restore uses the same canonical updateArtifact writer as an ordinary update.
         usedBytes = 800;
         usageUnavailable = false;
         await act(async () => { getStorage().getState().updateArtifact({ ...artifact, bodyVersion: 4 }); });
-        await vi.waitFor(() => expect(hook.getCurrent()?.totalBytes).toBe(800));
+        await vi.waitFor(() => expect(hook.getCurrent().inventory?.totalBytes).toBe(800));
 
         usedBytes = 0;
         await act(async () => { getStorage().getState().deleteArtifact(artifact.id); });
-        await vi.waitFor(() => expect(hook.getCurrent()?.totalBytes).toBe(0));
+        await vi.waitFor(() => expect(hook.getCurrent().inventory?.totalBytes).toBe(0));
         await hook.unmount();
     });
 
@@ -124,13 +124,13 @@ describe('Artifacts storage meter', () => {
         const firstScope = { serverId: served.homes.first!.id, accountId: 'first-owner' };
         const secondScope = { serverId: served.homes.second!.id, accountId: 'second-owner' };
         getStorage().setState({ profileScope: firstScope, settingsScope: firstScope });
-        const hook = await renderHook(useArtifactStorageUsage);
-        await vi.waitFor(() => expect(hook.getCurrent()).toEqual(usage));
+        const hook = await renderHook(() => useStorageInventoryRead({ kinds: [] }));
+        await vi.waitFor(() => expect(hook.getCurrent().inventory).toEqual(usage));
 
         await act(async () => { getStorage().setState({ profileScope: secondScope, settingsScope: secondScope }); });
         await hook.rerender();
         await flushHookEffects();
-        expect(hook.getCurrent()).toBeNull();
+        expect(hook.getCurrent().inventory).toBeNull();
         await vi.waitFor(() => expect(served.requests.filter((request) => request.path === '/v1/artifacts/storage/usage')
             .map((request) => [request.home, request.accountId])).toEqual([
                 ['first', 'first-owner'], ['second', 'second-owner'],

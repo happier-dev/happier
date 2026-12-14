@@ -132,12 +132,6 @@ export type ActionDtoShape_00ca140c24de8326 = [
         username?: string | undefined;
     }
 ][0];
-export type ActionDtoShape_00d26ddc7cdd3350 = [
-    {
-        items: ActionDtoShape_c894a60855f2061b[];
-        nextCursor?: string | undefined;
-    }
-][0];
 export type ActionDtoShape_00d2bfbe3c6b429b = [
     {
         kind: 'postThread';
@@ -34631,6 +34625,18 @@ export type ActionDtoShape_92a79ec13f9ca08c = [
         hostMediated?: ActionDtoShape_c9c7cd749c9dc411;
     }
 ][0];
+export type ActionDtoShape_92b3b4e7481650b1 = [
+    {
+        id: string;
+        kind: 'accountPets' | 'artifactOldVersions' | 'artifacts' | 'avatars' | 'discussionAttachments' | 'pluginArtifacts' | 'pluginCollections' | 'profilePictures' | 'teamLogos';
+        storedSizeBytes: null | number;
+        createdAt: null | number;
+        location: ActionDtoShape_e84a16bbd5bd6f2a;
+        viewerMayRemove?: boolean | undefined;
+        viewerMayTrim?: boolean | undefined;
+        trimPreviewBytes?: number | undefined;
+    }
+][0];
 export type ActionDtoShape_92bf7399602dcdac = [
     {
         kind: 'usage';
@@ -47026,17 +47032,6 @@ export type ActionDtoShape_c8919f76d2b1be30 = [
         name: string;
     }
 ][0];
-export type ActionDtoShape_c894a60855f2061b = [
-    {
-        id: string;
-        kind: 'accountPets' | 'artifactOldVersions' | 'artifacts' | 'avatars' | 'discussionAttachments' | 'pluginArtifacts' | 'pluginCollections' | 'profilePictures' | 'teamLogos';
-        storedSizeBytes: null | number;
-        createdAt: null | number;
-        location: ActionDtoShape_e84a16bbd5bd6f2a;
-        viewerMayRemove?: boolean | undefined;
-        viewerMayTrim?: boolean | undefined;
-    }
-][0];
 export type ActionDtoShape_c8a5d575e110ee31 = [
     {
         totals: ActionDtoShape_ee68802e5c6ba8f4;
@@ -51306,6 +51301,12 @@ export type ActionDtoShape_dc51e1b16be213cf = [
 ][0];
 export type ActionDtoShape_dc671eb83f3f3122 = [
     undefined | ActionDtoShape_9b3525ee274cb63d | ActionDtoShape_1eff6d163a23750a | ActionDtoShape_d9ee2ebcbb5adb9e | ActionDtoShape_e99b3cbe6ff78910 | ActionDtoShape_da1aa2da40db92fd
+][0];
+export type ActionDtoShape_dc67e04299ec1e40 = [
+    {
+        items: ActionDtoShape_92b3b4e7481650b1[];
+        nextCursor?: string | undefined;
+    }
 ][0];
 export type ActionDtoShape_dc692fafe02b1efe = [
     {

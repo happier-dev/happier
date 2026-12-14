@@ -9,7 +9,7 @@ import { SurfaceFreshnessLine } from '@/components/ui/surfaces/SurfaceFreshnessL
 import { t } from '@/text';
 import { showActionFailureDetails } from '@/utils/errors/alertActionFailure';
 
-function useStorageReadCommand(key: string, title: string, onPress: (() => void) | null) {
+export function useStorageReadCommand(key: string, title: string, onPress: (() => void) | null) {
   useCurrentUiContextLocalCommands(React.useMemo(
     () => onPress ? [{ key, title, invoke: onPress }] : [],
     [key, onPress, title],

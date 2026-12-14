@@ -115,7 +115,8 @@ vi.mock('@/configuration', async (importOriginal) => {
 describe('createAccountArtifactStore', () => {
   it('reads an opted-in Account continuation through one authorized Action request', async () => {
     const token = `header.${Buffer.from(JSON.stringify({ sub: 'owner' })).toString('base64url')}.signature`;
-    const page = { items: [], nextCursor: 'next-page' };
+    const page = { items: [{ id: 'design', kind: 'artifactOldVersions', storedSizeBytes: 97, trimPreviewBytes: 47,
+      createdAt: null, viewerMayTrim: true, location: { kind: 'artifact', artifactId: 'design' } }], nextCursor: 'next-page' };
     const requests: unknown[] = [];
     mockGet.mockImplementation(async (url: string, config?: { headers?: Record<string, string> }) => {
       requests.push({ path: new URL(url).pathname, cursor: new URL(url).searchParams.get('cursor'),

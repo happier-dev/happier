@@ -5,12 +5,13 @@ import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import * as privacyKit from 'privacy-kit';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
-import { ArtifactStorageUsageV1Schema, STORAGE_INVENTORY_PAGE_ACCEPT_V1, StorageInventoryContinuationV1Schema,
+import { ArtifactRevisionTrimResultV1Schema, ArtifactStorageUsageV1Schema, STORAGE_INVENTORY_PAGE_ACCEPT_V1, StorageInventoryContinuationV1Schema,
     StorageInventoryV1Schema } from '@happier-dev/protocol/artifacts/artifactActionsV1';
 import { APPROVAL_ARTIFACT_KINDS_V1 } from '@happier-dev/protocol/approvals/approvalArtifactKindV1';
-import { deriveArtifactStoredKindV1, encodeArtifactKindV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
+import { DESIGN_SYSTEM_ARTIFACT_KIND_V1, deriveArtifactStoredKindV1, encodeArtifactKindV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { db, initDbMysql, initDbPostgres, shutdownDbClient } from '@/storage/db';
-import { inReadSnapshot } from '@/storage/inTx';
+import { inReadSnapshot, inTx } from '@/storage/inTx';
+import { createProjectSourceInTx, updateProjectSourceInTx } from '@/app/projects/sources/projectSourceService';
 import { checkArtifactBlobUploadBudgetInSnapshot, readStorageInventoryInTx } from './artifactStorageService';
 import { createLightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { observePrismaRequests } from '@/testkit/observeSqliteRequests';
@@ -125,6 +126,10 @@ describe('Account storage and admitted Artifact page', () => {
                 { kind: 'discussionAttachments', storedSizeBytes: 41 },
                 { kind: 'artifactOldVersions', storedSizeBytes: historyBytes },
             ].sort((left, right) => right.storedSizeBytes - left.storedSizeBytes));
+            const biggestItems = StorageInventoryV1Schema.parse(biggest.json()).page?.items;
+            expect(biggestItems?.find(item => item.kind === 'artifactOldVersions')?.trimPreviewBytes).toBe(historyBytes);
+            expect(biggestItems?.filter(item => item.trimPreviewBytes !== undefined).map(item => item.kind))
+                .toEqual(['artifactOldVersions']);
             const cursor = Buffer.from(JSON.stringify([Number.MAX_SAFE_INTEGER, 'artifacts', '', ''])).toString('base64url');
             const continuationUrl = `${inventoryPath}&paged=true&kinds=artifacts&cursor=${cursor}`;
             let continuationQueries = 0;
@@ -482,6 +487,105 @@ describe('Account storage and admitted Artifact page', () => {
             expect(sparse.items).toEqual(beforeGrowth.items);
             expect(sparse.nextCursor).toBe(beforeGrowth.nextCursor);
             expect(await fullContinuation()).toEqual(beforeWithholding);
+
+            const keptBody = encoded({ body: 'Pinned design version' });
+            const trimmableBody = encoded({ body: 'Old design version' });
+            const blobBytes = 17;
+            async function makeDesignHistory(label: string, pin: boolean, blobUse?: 'shared' | 'head' | 'orphan' | 'removed') {
+                const design = await makeArtifact(owner.id, label);
+                let blob: { id: string; storageKey: string } | undefined;
+                if (blobUse) {
+                    const id = randomUUID();
+                    const storageKey = `artifacts/${design.id}/${id}`;
+                    await writePrivateFile(storageKey, Buffer.alloc(blobBytes, 4));
+                    blob = await db.artifactBlob.create({ data: { id, artifactId: design.id,
+                        storedSizeBytes: BigInt(blobBytes), storageKey, encryptionMode: 'plain' } });
+                }
+                await db.artifact.update({ where: { id: design.id }, data: {
+                    header: encoded({ v: 1, title: label, kind: DESIGN_SYSTEM_ARTIFACT_KIND_V1 }),
+                    kind: deriveArtifactStoredKindV1({ kind: DESIGN_SYSTEM_ARTIFACT_KIND_V1 }),
+                    bodyVersion: 3,
+                    currentBlobId: blobUse === 'head' ? blob?.id : null,
+                } });
+                await db.artifactRevision.createMany({ data: [
+                    { artifactId: design.id, bodyVersion: 1, body: keptBody,
+                        blobId: blobUse === 'shared' ? blob?.id : null },
+                    { artifactId: design.id, bodyVersion: 2, body: trimmableBody,
+                        blobId: blobUse === 'shared' || blobUse === 'head' || blobUse === 'removed' ? blob?.id : null },
+                ] });
+                if (pin) {
+                    const serverId = 'home';
+                    const openedSource = await inTx(tx => createProjectSourceInTx(tx, owner.id, {
+                        serverId, name: 'Design project', requestKey: randomUUID(),
+                    }));
+                    if (!openedSource.ok) throw new Error(openedSource.error);
+                    expect(await inTx(tx => updateProjectSourceInTx(tx, owner.id, {
+                        serverId, sourceId: openedSource.source.id, expectedRevision: openedSource.source.revision,
+                        patch: { attachment: { kind: 'attach', attachment: {
+                            purpose: 'design_system', ref: { kind: 'design_system', artifactId: design.id, serverId },
+                            revision: { kind: 'pinned', bodyVersion: 1 },
+                        } } },
+                    }))).toMatchObject({ ok: true });
+                }
+                return { design, blob };
+            }
+
+            async function readHistoryPage() {
+                let queries = 0;
+                const stop = observePrismaRequests(db, { before: ({ action }) => { if (action === 'queryRaw') queries += 1; } });
+                const result = await app.inject({ url: `${inventoryPath}&paged=true&kinds=artifactOldVersions`,
+                    headers: { ...headers, accept: STORAGE_INVENTORY_PAGE_ACCEPT_V1 } }).finally(stop);
+                expect(result.statusCode, result.body).toBe(200);
+                return { items: StorageInventoryContinuationV1Schema.parse(result.json()).page.items, queries };
+            }
+            const emptyHistory = await readHistoryPage();
+            expect(emptyHistory).toEqual({ items: [], queries: 1 });
+            const pinned = await makeDesignHistory('Pinned design', true);
+            const oneHistory = await readHistoryPage();
+            expect(oneHistory.items).toHaveLength(1);
+            const cases = [
+                { label: 'pinned version', target: pinned, pin: true, extraFrees: 0, extraHistory: 0 },
+                { label: 'shared retained blob', target: await makeDesignHistory('Shared blob', true, 'shared'),
+                    pin: true, extraFrees: 0, extraHistory: blobBytes },
+                { label: 'head blob', target: await makeDesignHistory('Head blob', true, 'head'),
+                    pin: true, extraFrees: 0, extraHistory: 0 },
+                { label: 'pre-orphaned blob', target: await makeDesignHistory('Orphan blob', true, 'orphan'),
+                    pin: true, extraFrees: blobBytes, extraHistory: 0 },
+                { label: 'removed revision owns the blob', target: await makeDesignHistory('Removed revision blob', true, 'removed'),
+                    pin: true, extraFrees: blobBytes, extraHistory: blobBytes },
+                { label: 'design with no pins', target: await makeDesignHistory('Unpinned design', false),
+                    pin: false, extraFrees: keptBody.byteLength, extraHistory: 0 },
+            ];
+            const designInventory = await app.inject({ url: `${inventoryPath}&paged=true&kinds=artifactOldVersions`, headers });
+            expect(designInventory.statusCode, designInventory.body).toBe(200);
+            const designRows = StorageInventoryV1Schema.parse(designInventory.json()).page?.items;
+            expect(designRows).toHaveLength(cases.length);
+            for (const { label, target: { design, blob }, pin, extraFrees, extraHistory } of cases) {
+                const designTrim = await app.inject({ method: 'DELETE', url: `/v1/artifacts/${design.id}/revisions`, headers });
+                expect(designTrim.statusCode, designTrim.body).toBe(200);
+                const trimmedDesign = ArtifactRevisionTrimResultV1Schema.parse(designTrim.json());
+                expect(trimmedDesign).toMatchObject({ artifactId: design.id, freedBytes: trimmableBody.byteLength + extraFrees });
+                expect(await db.artifactRevision.findMany({ where: { artifactId: design.id }, select: { bodyVersion: true } }))
+                    .toEqual(pin ? [{ bodyVersion: 1 }] : []);
+                if (blob) {
+                    if (extraFrees === blobBytes) await expect(readPrivateFile(blob.storageKey)).rejects.toThrow();
+                    else await expect(readPrivateFile(blob.storageKey)).resolves.toEqual(new Uint8Array(blobBytes).fill(4));
+                }
+                expect.soft(designRows?.find(row => row.id === design.id), label).toMatchObject({
+                    kind: 'artifactOldVersions', viewerMayTrim: true,
+                    storedSizeBytes: keptBody.byteLength + trimmableBody.byteLength + extraHistory,
+                    trimPreviewBytes: trimmedDesign.freedBytes,
+                });
+            }
+            // Five pinned rows remain after trim. Add five more pinned designs to fill the page.
+            for (let index = 0; index < 5; index++) await makeDesignHistory(`Pinned page design ${index}`, true);
+            const fullHistoryPage = await readHistoryPage();
+            expect(fullHistoryPage.items).toHaveLength(10);
+            expect.soft(oneHistory.queries, 'one history row adds one pin and one grouped bytes query').toBe(emptyHistory.queries + 2);
+            expect.soft(fullHistoryPage.queries, 'ten history rows use the same query count').toBe(oneHistory.queries);
+            expect.soft(fullHistoryPage.items).toEqual(Array.from({ length: 10 }, () => expect.objectContaining({
+                kind: 'artifactOldVersions', viewerMayTrim: true, trimPreviewBytes: expect.any(Number),
+            })));
         } finally {
             await app.close();
             await harness.close();

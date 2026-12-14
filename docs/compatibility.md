@@ -6971,6 +6971,12 @@ Protocol, CLI, Plugin SDK and app sources for this closed read projection.
 The current app reads the physical Artifact amount when an earlier Home omits
 the billed field.
 
+On history rows where the viewer can trim, the Home includes
+`trimPreviewBytes` in the same inventory and Action result. It projects what
+a trim would free from that snapshot with successful file cleanup. Project-pinned
+versions and blobs the current or kept versions use stay out of the preview.
+`storedSizeBytes` still reports stored history and sets the row's sort order.
+
 A client holding a usable summary for the same Account or Discussion
 inventory can request `application/vnd.happier.storage-inventory-page+json`
 with a continuation cursor or on the first page of a different kind

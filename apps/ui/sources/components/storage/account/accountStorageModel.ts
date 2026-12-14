@@ -131,6 +131,7 @@ export type AccountStorageItem = Readonly<{
     viewerMayRemove: boolean;
     /** The server admits this viewer clearing the Artifact's old versions (`viewerMayTrim`). */
     viewerMayTrim: boolean;
+    trimPreviewBytes?: number;
 }>;
 
 /** Where a Discussion file lives: its name in its message, its Discussion's title and who sent it ("from Mika Tanaka"). */
@@ -190,6 +191,7 @@ export function projectAccountStorageItems(items: readonly StorageInventoryItemV
             // Absent on the wire means not admitted: the view offers only what the producer grants.
             viewerMayRemove: item.viewerMayRemove === true,
             viewerMayTrim: item.viewerMayTrim === true,
+            trimPreviewBytes: item.trimPreviewBytes,
         };
     });
 }

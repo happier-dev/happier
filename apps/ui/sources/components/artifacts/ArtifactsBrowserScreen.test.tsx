@@ -11,7 +11,7 @@ import { captureLazyActionAccountContext } from '@/sync/ops/actions/actionAccoun
 import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
 import { retireActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { getStorage } from '@/sync/domains/state/storage';
-import { useArtifactStorageUsage } from './artifactActionsClient';
+import { useStorageInventoryRead } from './artifactActionsClient';
 import { useArtifactOperations } from './useArtifactOperations';
 import { AppPaneProvider } from '@/components/appShell/panes/AppPaneProvider';
 import { InjectedAuthProvider } from '@/auth/context/AuthContext';
@@ -67,9 +67,10 @@ afterEach(async () => {
 });
 
 function MeterBrowser() {
-    const usage = useArtifactStorageUsage();
+    const { inventory, status, failure, retry } = useStorageInventoryRead({ kinds: [] });
     const artifacts = getStorage()((state) => state.artifacts);
-    return <ArtifactsBrowser artifacts={Object.values(artifacts)} loaded loadFailed={false} onRetry={() => {}} usage={usage} />;
+    return <ArtifactsBrowser artifacts={Object.values(artifacts)} loaded loadFailed={false} onRetry={() => {}}
+        usage={inventory} storageStatus={status} storageFailure={failure} onStorageRetry={retry} />;
 }
 
 function RecoveryBrowser({ loadFailed, onRetry, artifacts = [] }: Readonly<{
@@ -569,6 +570,99 @@ describe('Artifacts browser row operations', () => {
 });
 
 describe('Artifacts browser recovery', () => {
+    it('replaces a refused first Storage read with header recovery and reads the meter on Retry', async () => {
+        const firstRead = createDeferred<Response>();
+        const document = createPlainArtifactHttpFixture(artifactFixture('11111111-1111-4111-8111-111111111111'), 'owner');
+        let inventoryReads = 0;
+        const served = await serveActionHomes({
+            homes: [{ key: 'owner', serverUrl: 'https://artifact-storage-first-read.test', accountId: 'owner' }],
+            route: request => {
+                if (request.path === '/v1/artifacts' && request.method === 'GET') {
+                    return createArtifactListHttpResponse(request.url, [document]);
+                }
+                if (request.path !== '/v1/artifacts/storage/usage' || request.method !== 'GET') return undefined;
+                inventoryReads += 1;
+                if (inventoryReads === 1) return firstRead.promise;
+                if (inventoryReads === 3) return Response.json({ error: 'database_connection_unavailable' }, { status: 503 });
+                return Response.json({
+                    totalBytes: 120, artifactLimitBytes: null, unmeasuredKinds: [],
+                    byKind: { artifacts: 120, pluginArtifacts: 0, discussionAttachments: 0, accountPets: 0, pluginCollections: 0 },
+                });
+            },
+        });
+        disposeHome = served.dispose;
+        const disconnect = await served.restoreActiveConnection();
+        try {
+            const { sync } = await import('@/sync/sync');
+            await sync.fetchArtifactsList();
+            const screen = await renderScreen(<AppPaneProvider><ArtifactsBrowserScreen /></AppPaneProvider>);
+            try {
+                await vi.waitFor(() => expect(inventoryReads).toBe(1));
+                expect(screen.findHostByTestId('artifacts:storagePending')).not.toBeNull();
+                await act(async () => {
+                    firstRead.resolve(Response.json({ error: 'database_connection_unavailable' }, { status: 503 }));
+                });
+                await flushHookEffects();
+                expect(screen.findHostByTestId('artifacts:storagePending'), 'a settled Storage refusal is no longer pending').toBeNull();
+                expect(screen.findHostByTestId('artifacts:storageTotal')).toBeNull();
+                expect(screen.findByTestId('artifacts:storageRead:retry')).not.toBeNull();
+                expect(inventoryReads).toBe(1);
+                await screen.pressByTestIdAsync('artifacts:storageRead:retry');
+                await vi.waitFor(() => expect(screen.findHostByTestId('artifacts:storageTotal')).not.toBeNull());
+                expect(screen.findByTestId('artifacts:storageRead:retry')).toBeNull();
+                expect(inventoryReads).toBe(2);
+                const row = getStorage().getState().artifacts[document.id]!;
+                await act(async () => { getStorage().getState().updateArtifact({ ...row, headerVersion: row.headerVersion + 1 }); });
+                await vi.waitFor(() => expect(inventoryReads).toBe(3));
+                await flushHookEffects();
+                expect(screen.findHostByTestId('artifacts:storageTotal')).not.toBeNull();
+                expect(screen.findHostByTestId('artifacts:storageOpen')).not.toBeNull();
+                expect(screen.findByTestId('artifacts:storageRead:retry')).toBeNull();
+                expect(inventoryReads).toBe(3);
+            } finally { await screen.unmount(); }
+        } finally { await disconnect(); }
+    });
+
+    it.each([
+        { collection: 'empty', collectionTestId: 'artifacts:empty' },
+        { collection: 'failed', collectionTestId: 'artifacts:failed' },
+    ])('omits cold Storage recovery when the collection is $collection', async ({ collection, collectionTestId }) => {
+        const storageRead = createDeferred<Response>();
+        let inventoryReads = 0;
+        const served = await serveActionHomes({
+            homes: [{ key: 'owner', serverUrl: 'https://artifact-storage-no-slot.test', accountId: 'owner' }],
+            route: request => {
+                if (request.path === '/v1/artifacts' && request.method === 'GET') {
+                    return collection === 'empty'
+                        ? createArtifactListHttpResponse(request.url, [])
+                        : Response.json({ error: 'database_connection_unavailable' }, { status: 503 });
+                }
+                if (request.path !== '/v1/artifacts/storage/usage' || request.method !== 'GET') return undefined;
+                inventoryReads += 1;
+                return storageRead.promise;
+            },
+        });
+        disposeHome = served.dispose;
+        const disconnect = await served.restoreActiveConnection();
+        try {
+            const screen = await renderScreen(<AppPaneProvider><ArtifactsBrowserScreen /></AppPaneProvider>);
+            try {
+                await vi.waitFor(() => {
+                    expect(screen.findHostByTestId(collectionTestId)).not.toBeNull();
+                    expect(inventoryReads).toBe(1);
+                });
+                expect(screen.findHostByTestId('artifacts:storagePending')).toBeNull();
+                await act(async () => {
+                    storageRead.resolve(Response.json({ error: 'database_connection_unavailable' }, { status: 503 }));
+                });
+                await flushHookEffects();
+                expect(screen.findByTestId('artifacts:storageRead:retry')).toBeNull();
+                expect(screen.findHostByTestId(collectionTestId)).not.toBeNull();
+                expect(inventoryReads).toBe(1);
+            } finally { await screen.unmount(); }
+        } finally { await disconnect(); }
+    });
+
     it('demands attribution while mounted, refreshes newer background revisions and releases the read on unmount', async () => {
         const id = '11111111-1111-4111-8111-111111111111';
         const persisted = createArtifactStoreBoundary({ ownerAccountId: () => 'owner', encryptionMode: 'plain' });

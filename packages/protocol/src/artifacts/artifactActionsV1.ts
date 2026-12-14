@@ -222,6 +222,7 @@ export const StorageInventoryItemV1Schema = lazyZodSchema(() => {
     ]),
     viewerMayRemove: z.optional(z.boolean()),
     viewerMayTrim: z.optional(z.boolean()),
+    trimPreviewBytes: z.optional(nonnegativeInteger),
   });
 });
 export type StorageInventoryItemV1 = z.infer<typeof StorageInventoryItemV1Schema>;

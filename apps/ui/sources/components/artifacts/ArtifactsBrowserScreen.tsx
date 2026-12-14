@@ -14,10 +14,12 @@ import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { IconButton } from '@/components/ui/buttons/IconButton';
 import { TactilePressable } from '@/components/ui/interactions/TactilePressable';
 import { StorageSizeCell } from '@/components/storage/StorageSizeBar';
+import { useStorageReadCommand } from '@/components/storage/StorageReadRetryLine';
 import { projectArtifactLimit, type StorageQuotaState } from '@/components/storage/storageQuotaState';
 import { usageSignatureAccent } from '@/components/settings/usage/usageAccent';
 import { ToolbarButton } from '@/components/ui/buttons/ToolbarButton';
 import { EmptyState } from '@/components/ui/empty/EmptyState';
+import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { CompactSearchField } from '@/components/ui/forms/CompactSearchField';
 import { SelectionListFilterChip } from '@/components/ui/selectionList';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
@@ -47,7 +49,7 @@ import { formatHappierDataBytes, HAPPIER_COLLECTION_LIST_METRICS } from '@happie
 import { useDeviceType } from '@/utils/platform/responsive';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 
-import { useArtifactStorageUsage } from './artifactActionsClient';
+import { useStorageInventoryRead, type StorageInventoryRead } from './artifactActionsClient';
 import {
     ARTIFACT_BROWSER_KINDS,
     artifactViewRoute,
@@ -140,11 +142,12 @@ function countSavedTodayRows(rows: readonly ArtifactBrowserRow[], nowMs: number)
 export function ArtifactsBrowserScreen(): React.ReactElement {
     const artifacts = useArtifacts('browserListed');
     const loaded = useArtifactsLoaded('browserListed');
-    const usage = useArtifactStorageUsage();
+    const { inventory, status, failure, retry: retryStorage } = useStorageInventoryRead({ kinds: [] });
     const { value: folders } = usePromptLibraryCatalogValue('folders');
     // The browser opening is the intent to read the list; the sync owner keeps it fresh after that.
     const { failed: loadFailed, retry } = useArtifactInventoryRead(true, 'browserListed', { includeProvenance: true });
-    return <ArtifactsBrowser artifacts={artifacts} folders={folders} loaded={loaded} loadFailed={loadFailed} onRetry={retry} usage={usage} />;
+    return <ArtifactsBrowser artifacts={artifacts} folders={folders} loaded={loaded} loadFailed={loadFailed} onRetry={retry}
+        usage={inventory} storageStatus={status} storageFailure={failure} onStorageRetry={retryStorage} />;
 }
 
 /** The browser itself, over the artifacts and budget it is given (the screen binds the store; `/dev/artifacts` binds fixtures). */
@@ -155,6 +158,9 @@ export function ArtifactsBrowser(props: Readonly<{
     loadFailed: boolean;
     onRetry: () => void;
     usage: StorageInventoryV1 | null;
+    storageStatus?: StorageInventoryRead['status'];
+    storageFailure?: StorageInventoryRead['failure'];
+    onStorageRetry?: StorageInventoryRead['retry'];
     /** Opens this artifact beside the grid on arrival (the specimen's selected state). */
     initialOpenId?: string;
 }>): React.ReactElement {
@@ -281,6 +287,9 @@ export function ArtifactsBrowser(props: Readonly<{
                 wholeLibrary={!query.trim() && (kind === 'home' || kind === 'all')}
                 savedToday={savedToday}
                 usage={usage}
+                storageStatus={props.storageStatus}
+                storageFailure={props.storageFailure}
+                onStorageRetry={props.onStorageRetry}
                 // A count is a fact about a list that has been read: never "0 artifacts" over the skeleton. The
                 // unread list keeps the line's space, so the toolbar and grid do not move when it arrives.
                 showPresent={total > 0}
@@ -554,6 +563,9 @@ function BrowserHeader(props: Readonly<{
     wholeLibrary: boolean;
     savedToday: number;
     usage: StorageInventoryV1 | null;
+    storageStatus?: StorageInventoryRead['status'];
+    storageFailure?: StorageInventoryRead['failure'];
+    onStorageRetry?: StorageInventoryRead['retry'];
     showPresent: boolean;
     reservePresent: boolean;
     create: PageCreateAction;
@@ -583,11 +595,19 @@ function BrowserHeader(props: Readonly<{
     const shownUsage = props.usage !== null && (props.showPresent || (limit === null && props.usage.totalBytes > 0)) ? props.usage : null;
     const openStorage = useOpenArtifactStorage(shownUsage !== null || overQuota, t('artifacts.browser.storageView.openStorage'));
     const usageAction = { label: t('artifacts.browser.storageView.seeUsage'), onPress: openStorage };
+    const hasPendingStorageSlot = props.usage === null && (props.showPresent || props.reservePresent);
+    const retryStorage = hasPendingStorageSlot && props.storageStatus === 'failed' && props.storageFailure
+        ? props.onStorageRetry ?? null : null;
+    const retryLabel = t('common.retry');
+    const retryId = 'artifacts:storageRead:retry';
+    useStorageReadCommand(retryId, retryLabel, retryStorage);
     const meter = shownUsage !== null
         ? limit !== null
             ? <StorageMeter usedBytes={limit.usedBytes} limitBytes={limit.limitBytes} state={limit.state} usageAction={usageAction} />
             : <StorageTotal inventory={shownUsage} onOpenStorage={openStorage} />
-        : props.usage === null && (props.showPresent || props.reservePresent) ? <StorageLinePending /> : null;
+        : retryStorage ? <SurfaceStateCard testID="artifacts:storageRead" kind="error" size="line" lineLayout="after"
+            title={t('artifacts.browser.storageView.say.failed')} action={{ label: retryLabel, onPress: retryStorage, testID: retryId }} />
+            : hasPendingStorageSlot ? <StorageLinePending /> : null;
     return (
         // The main-screen head (owner 11-11): the title row ends with the magnifier and the "+" (the bar's "+" runs the
         // same action); the kind and order chips sit right under it on every width (owner O5), the count line last.

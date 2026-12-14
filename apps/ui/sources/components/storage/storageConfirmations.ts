@@ -11,8 +11,8 @@ const formatBytes = (bytes: number) => formatHappierDataBytes(bytes, { kind: 'st
  */
 export async function confirmTrimOldVersions(input: Readonly<{
     title: string;
-    freesBytes: number;
-    /** The client projects remaining Artifact allowance from quota and the displayed freesBytes. Null when uncapped. */
+    freesBytes?: number;
+    /** The client projects remaining Artifact allowance from quota and the displayed freesBytes. */
     limitAfter: Readonly<{ leftBytes: number; limitBytes: number }> | null;
 }>): Promise<boolean> {
     return Modal.confirm(t('artifacts.browser.storageView.confirm.trimTitle', { title: input.title }), undefined, {
@@ -20,7 +20,9 @@ export async function confirmTrimOldVersions(input: Readonly<{
         confirmText: t('artifacts.browser.storageView.confirm.trimConfirm'),
         messageParagraphs: [{ text: t('artifacts.browser.storageView.confirm.trimBody') }],
         facts: [
-            { label: t('artifacts.browser.storageView.confirm.freesLabel'), value: formatBytes(input.freesBytes) },
+            ...(input.freesBytes === undefined ? [] : [
+                { label: t('artifacts.browser.storageView.confirm.freesLabel'), value: formatBytes(input.freesBytes) },
+            ]),
             ...(input.limitAfter ? [{ label: t('artifacts.browser.storageView.confirm.limitAfterLabel'),
                 value: t('artifacts.browser.storageView.confirm.limitAfterValue', {
                     left: formatBytes(input.limitAfter.leftBytes), limit: formatBytes(input.limitAfter.limitBytes) }) }] : []),

@@ -309,8 +309,3 @@ export function useStorageInventoryRead(selection?: StorageInventorySelection): 
     return React.useMemo(() => ({ inventory, items, status, failure, retry, more: nextCursor ? more : null, loadingMore, moreFailure }),
         [inventory, items, status, failure, retry, nextCursor, more, loadingMore, moreFailure]);
 }
-
-/** The Account's stored numbers alone (the Artifacts page header), from the same read. */
-export function useArtifactStorageUsage(): StorageInventoryV1 | null {
-    return useStorageInventoryRead({ kinds: [] }).inventory;
-}

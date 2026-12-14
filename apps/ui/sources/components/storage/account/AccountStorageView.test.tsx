@@ -180,7 +180,7 @@ const PAGE_1 = [
   { id: LARGE, kind: 'artifacts' as const, storedSizeBytes: 192_000_000, createdAt: 2, location: { kind: 'artifact' as const, artifactId: LARGE } },
   { id: BLOB, kind: 'discussionAttachments' as const, storedSizeBytes: 50_000_000, createdAt: 3, viewerMayRemove: true,
     location: { kind: 'discussion' as const, discussionId: 'discussion-1', messageId: 'message-1', attachmentId: BLOB } },
-  { id: SMALL, kind: 'artifactOldVersions' as const, storedSizeBytes: 8_000_000, createdAt: 3, viewerMayTrim: true,
+  { id: SMALL, kind: 'artifactOldVersions' as const, storedSizeBytes: 8_000_000, trimPreviewBytes: 5_000_000, createdAt: 3, viewerMayTrim: true,
     location: { kind: 'artifact' as const, artifactId: SMALL } },
   { id: OTHER_BLOB, kind: 'discussionAttachments' as const, storedSizeBytes: 6_000_000, createdAt: 3, viewerMayRemove: false,
     location: { kind: 'discussion' as const, discussionId: 'discussion-1', messageId: 'message-2', attachmentId: OTHER_BLOB } },
@@ -947,7 +947,7 @@ describe('Settings › Storage (storage-view lab scenes 1–4)', () => {
   });
 
   it.each([
-    { limit: 500_000_000, billed: 205_000_000, expectedLeft: 303_000_000 },
+    { limit: 500_000_000, billed: 205_000_000, expectedLeft: 300_000_000 },
     { limit: null, billed: undefined, expectedLeft: null },
   ])('shows the remaining billed Artifact allowance for a capped Account (limit $limit)', async ({ limit, billed, expectedLeft }) => {
     const disconnect = await serve(limit, { artifactBilledBytes: billed });
@@ -964,7 +964,7 @@ describe('Settings › Storage (storage-view lab scenes 1–4)', () => {
       confirm.mockResolvedValueOnce(false);
       await act(async () => { await menu()!.props.onSelect('trim'); });
       const facts = confirm.mock.calls[0]?.[2]?.facts;
-      expect(facts).toContainEqual({ label: 'artifacts.browser.storageView.confirm.freesLabel', value: storage(8_000_000) });
+      expect(facts).toContainEqual({ label: 'artifacts.browser.storageView.confirm.freesLabel', value: storage(5_000_000) });
       const limitFact = facts?.find(fact => fact.label === 'artifacts.browser.storageView.confirm.limitAfterLabel');
       if (expectedLeft !== null && limit !== null) {
         expect(limitFact, 'Known billed usage and history should yield a quota allowance estimate').toBeDefined();

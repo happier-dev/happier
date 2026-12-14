@@ -244,6 +244,7 @@ export function StorageSpecimen(
       ...artifacts.map((artifact) => ({ id: artifact.id, kind: 'artifacts' as const, storedSizeBytes: artifact.storedSizeBytes ?? null,
         createdAt: artifact.updatedAt, location: { kind: 'artifact' as const, artifactId: artifact.id } })),
       { id: 's2', kind: 'artifactOldVersions', storedSizeBytes: 186 * MB, createdAt: now - 2 * DAY, viewerMayTrim: true,
+        trimPreviewBytes: 186 * MB,
         location: { kind: 'artifact', artifactId: 's2' } },
       { id: 'blob-repro', kind: 'discussionAttachments', storedSizeBytes: 64.2 * MB, createdAt: now - 8 * DAY, viewerMayRemove: true,
         location: { kind: 'discussion', discussionId: 'specimen-discussion', messageId: 'specimen-message', attachmentId: 'blob-repro' } },

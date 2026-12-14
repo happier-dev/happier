@@ -11,6 +11,7 @@ import { deletePrivateFile } from '@/storage/blob/files';
 import { normalizePrivateFileKey } from '@/storage/privateFiles/privateFileKeys';
 import { preparePrivateBinaryContent, openPrivateBinaryContent, type PrivateBinaryContentInput } from '@/storage/privateFiles/privateBinaryContent';
 import { projectPlainArtifactSharingResourceV1, readArtifactForCallerInTx } from './artifactAccessService';
+import { selectArtifactOrphanBlobs } from './artifactOrphanBlobs';
 import { artifactBlobRejectedUploadPrefix, artifactBlobWritingUploadPrefix,
     writeAccountPrivateFileCandidate, settleAccountPrivateFileUploadInTx,
     isAccountPrivateFileUploadActiveInTx, deleteAccountPrivateFileUploads, discardAccountPrivateFileCandidate } from '@/storage/privateFiles/accountPrivateFileCustody';
@@ -193,8 +194,7 @@ export async function captureArtifactOrphanBlobsInTx(tx: Tx, artifactId: string)
     if (blobs.length === 0) return [];
     const head = await tx.artifact.findUnique({ where: { id: artifactId }, select: { currentBlobId: true } });
     const revisions = await tx.artifactRevision.findMany({ where: { artifactId }, select: { blobId: true } });
-    const retainedIds = new Set([head?.currentBlobId, ...revisions.map(row => row.blobId)]);
-    return blobs.filter(row => !retainedIds.has(row.id));
+    return selectArtifactOrphanBlobs(blobs, head?.currentBlobId, revisions.map(row => row.blobId));
 }
 
 const ARTIFACT_ORPHAN_BLOB_DELETE_CONCURRENCY = 8;

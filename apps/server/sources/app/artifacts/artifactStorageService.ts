@@ -2,7 +2,7 @@ import { inReadSnapshot, type Tx } from "@/storage/inTx";
 import { isApprovalRequestV2TerminalStatus } from '@happier-dev/protocol/approvals/approvalRequestStatus';
 import { getDbProviderFromEnv } from "@/storage/prisma";
 import { portableQueryChunks, portableQueryMaxChunkSize } from "@/storage/portableQueryChunks";
-import { storageSql, storedDateTimestamp } from "@/storage/storageSql";
+import { sqlTextSetSubquery, storageSql, storedDateTimestamp } from "@/storage/storageSql";
 import { readHomeEffectiveEnv } from "@/app/features/catalog/serverFeatureGate";
 import { winningTeamAccountIdsSql } from "@/app/plans/accountEntitlementSql";
 import { readAccountPlanEntitlementInTx } from "@/app/plans/accountPlanEntitlement";
@@ -13,6 +13,7 @@ import { approvalStoredKindPrefixes, approvalStoredKinds, artifactOrdinarySqlPre
 import { decodeArtifactKindV1, DESIGN_SYSTEM_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { viewerMayRemoveDiscussionAttachment } from '@/app/discussions/attachmentRemovalAuthority';
 import { storePlainArtifactDbBytes } from "./artifactStoredContent";
+import { selectArtifactOrphanBlobs } from "./artifactOrphanBlobs";
 import { uploadedPublicImageUrlReuseKeyPrefix } from "@/storage/blob/uploadImage";
 import { publicProfilePictureAppliedReuseKey, publicProfilePictureRejectedReuseKey,
     publicProfilePictureWritingReuseKey } from "@/storage/privateFiles/accountPrivateFileCustody";
@@ -376,19 +377,28 @@ export async function readStorageInventoryInTx(tx: Tx, accountId: string, select
     };
     const positionOf = (row: InventoryItemRow): InventoryCursor => [row.storedSizeBytes === null ? -1 : storageSize(row.storedSizeBytes),
         row.kind, row.parentKey, row.itemId];
-    const projectPage = (found: readonly InventoryItemRow[]): StorageInventoryContinuationV1['page'] => {
+    const projectPage = async (found: readonly InventoryItemRow[]): Promise<StorageInventoryContinuationV1['page']> => {
         const visible = found.slice(0, inventoryPageSize);
         const last = visible.at(-1);
         const nextCursor = found.length > inventoryPageSize && last
             ? Buffer.from(JSON.stringify(positionOf(last))).toString('base64url') : undefined;
-        return { items: visible.map(row => projectInventoryItem(row, accountId)),
-            ...(nextCursor ? { nextCursor } : {}) };
+        const items = visible.map(row => projectInventoryItem(row, accountId));
+        const eligible = items.flatMap((item, index) => {
+            if (item.kind !== 'artifactOldVersions' || !item.viewerMayTrim) return [];
+            return [{ id: item.id, kindHint: decodeArtifactKindV1(visible[index]!.artifactStoredKind).kindHint }];
+        });
+        if (eligible.length === 0) return { items, ...(nextCursor ? { nextCursor } : {}) };
+        const previews = await readArtifactTrimPreviewsInTx(tx, eligible);
+        return { items: items.map(item => {
+            const trimPreviewBytes = item.kind === 'artifactOldVersions' ? previews.get(item.id) : undefined;
+            return trimPreviewBytes === undefined ? item : { ...item, trimPreviewBytes };
+        }), ...(nextCursor ? { nextCursor } : {}) };
     };
     if (rowsOnly && selection) {
-        if (!wantsItems) return { page: projectPage([]) };
+        if (!wantsItems) return { page: { items: [] } };
         const inventory = inventoryRows(discussionId ? undefined : selection.kinds);
         const readCandidates = (after: InventoryCursor | undefined) => tx.$queryRaw<InventoryItemRow[]>(sql.sql`${inventory} ${pageQuery(after)}`);
-        if (!readWithheld) return { page: projectPage(await readCandidates(after)) };
+        if (!readWithheld) return { page: await projectPage(await readCandidates(after)) };
         const found: InventoryItemRow[] = [];
         let scanAfter = after;
         while (found.length <= inventoryPageSize) {
@@ -402,7 +412,7 @@ export async function readStorageInventoryInTx(tx: Tx, accountId: string, select
             if (candidates.length <= inventoryPageSize) break;
             scanAfter = positionOf(last);
         }
-        return { page: projectPage(found) };
+        return { page: await projectPage(found) };
     }
 
     const budget = discussionId ? null : await readArtifactBudgetInTx(tx, accountId, await readHomeEffectiveEnv({ tx }));
@@ -443,7 +453,7 @@ export async function readStorageInventoryInTx(tx: Tx, accountId: string, select
     }
     const summary = { totalBytes: storageSize(totalBytes), byKind, artifactLimitBytes: quota?.limitBytes ?? null, unmeasuredKinds,
         ...(quota ? { artifactBilledBytes: quota.usedBytes } : {}) };
-    return selection ? { ...summary, kinds, page: projectPage(rows.filter(row => row.rowType === 'item')) } : summary;
+    return selection ? { ...summary, kinds, page: await projectPage(rows.filter(row => row.rowType === 'item')) } : summary;
 }
 
 /** Same snapshot as the admitted page. Work is proportional to page rows and their stored versions. */
@@ -626,28 +636,105 @@ export async function checkArtifactBlobUploadBudgetInSnapshot(input: Readonly<{
 /** Source admission serializes replacement with the same Artifact write lock. */
 export async function readProjectPinnedArtifactBodyVersionsInTx(tx: Tx, artifactId: string,
     kindHint: string | null | undefined): Promise<number[]> {
-    if (kindHint != null && kindHint !== DESIGN_SYSTEM_ARTIFACT_KIND_V1) return [];
-    const { sql } = storageSql();
-    const provider = getDbProviderFromEnv(process.env, 'postgres');
-    const rows = provider === 'mysql' ? await tx.$queryRaw<Array<{ bodyVersion: ByteCount }>>(sql.sql`
-        SELECT DISTINCT attachment.bodyVersion FROM \`ProjectSource\` s
+    const pins = await readProjectPinnedArtifactBodyVersionsForArtifactsInTx(tx, [{ id: artifactId, kindHint }]);
+    return pins.get(artifactId) ?? [];
+}
+
+type ArtifactPinScope = { id: string; kindHint: string | null | undefined };
+
+async function readProjectPinnedArtifactBodyVersionsForArtifactsInTx(tx: Tx, artifacts: readonly ArtifactPinScope[]) {
+    const ids = artifacts
+        .filter(({ kindHint }) => kindHint == null || kindHint === DESIGN_SYSTEM_ARTIFACT_KIND_V1)
+        .map(({ id }) => id);
+    const pins = new Map<string, number[]>();
+    if (ids.length === 0) return pins;
+    const { sql, dialect } = storageSql();
+    type PinRow = { artifactId: string; bodyVersion: ByteCount };
+    const rows = dialect === 'mysql' ? await tx.$queryRaw<PinRow[]>(sql.sql`
+        SELECT DISTINCT requested.id AS artifactId, attachment.bodyVersion FROM \`ProjectSource\` s
         CROSS JOIN JSON_TABLE(IF(JSON_TYPE(s.attachments) = 'ARRAY', s.attachments, JSON_EXTRACT(s.attachments, '$.items')),
             '$[*]' COLUMNS (purpose VARCHAR(32) PATH '$.purpose', artifactId VARCHAR(191) PATH '$.ref.artifactId',
                 bodyVersion INT PATH '$.revision.bodyVersion')) attachment
-        WHERE s.deletedAt IS NULL AND attachment.purpose = 'design_system' AND attachment.artifactId = ${artifactId}`)
-        : provider === 'sqlite' ? await tx.$queryRaw<Array<{ bodyVersion: ByteCount }>>(sql.sql`
-        SELECT DISTINCT json_extract(attachment.value, '$.revision.bodyVersion') AS "bodyVersion"
+        INNER JOIN JSON_TABLE(${JSON.stringify(ids)}, '$[*]' COLUMNS (id VARCHAR(191) PATH '$')) requested
+            ON requested.id COLLATE utf8mb4_unicode_ci = attachment.artifactId COLLATE utf8mb4_unicode_ci
+        WHERE s.deletedAt IS NULL AND attachment.purpose = 'design_system'`)
+        : dialect === 'sqlite' ? await tx.$queryRaw<PinRow[]>(sql.sql`
+        SELECT DISTINCT json_extract(attachment.value, '$.ref.artifactId') AS "artifactId",
+            json_extract(attachment.value, '$.revision.bodyVersion') AS "bodyVersion"
         FROM "ProjectSource" s CROSS JOIN json_each(CASE WHEN json_type(s."attachments") = 'array'
             THEN s."attachments" ELSE json_extract(s."attachments", '$.items') END) attachment
         WHERE s."deletedAt" IS NULL AND json_extract(attachment.value, '$.purpose') = 'design_system'
-            AND json_extract(attachment.value, '$.ref.artifactId') = ${artifactId}`)
-        : await tx.$queryRaw<Array<{ bodyVersion: ByteCount }>>(sql.sql`
-        SELECT DISTINCT attachment.value->'revision'->>'bodyVersion' AS "bodyVersion"
+            AND json_extract(attachment.value, '$.ref.artifactId') IN (${sqlTextSetSubquery(dialect, ids, 'utf8mb4_unicode_ci')})`)
+        : await tx.$queryRaw<PinRow[]>(sql.sql`
+        SELECT DISTINCT attachment.value->'ref'->>'artifactId' AS "artifactId",
+            attachment.value->'revision'->>'bodyVersion' AS "bodyVersion"
         FROM "ProjectSource" s CROSS JOIN LATERAL jsonb_array_elements(CASE WHEN jsonb_typeof(s."attachments"::jsonb) = 'array'
             THEN s."attachments"::jsonb ELSE s."attachments"::jsonb->'items' END) attachment(value)
         WHERE s."deletedAt" IS NULL AND attachment.value->>'purpose' = 'design_system'
-            AND attachment.value->'ref'->>'artifactId' = ${artifactId}`);
-    return rows.map(row => Number(row.bodyVersion)).filter(version => Number.isSafeInteger(version) && version > 0);
+            AND attachment.value->'ref'->>'artifactId' IN (${sqlTextSetSubquery(dialect, ids, 'utf8mb4_unicode_ci')})`);
+    for (const row of rows) {
+        const version = Number(row.bodyVersion);
+        if (!Number.isSafeInteger(version) || version <= 0) continue;
+        const existing = pins.get(row.artifactId);
+        if (existing) existing.push(version);
+        else pins.set(row.artifactId, [version]);
+    }
+    return pins;
+}
+
+/** Project a trim in the inventory snapshot using the same pin and orphan owners as the mutation. */
+async function readArtifactTrimPreviewsInTx(tx: Tx, artifacts: readonly ArtifactPinScope[]) {
+    const { sql, identifier: name, bytes, dialect, mysql } = storageSql();
+    const scope = sqlTextSetSubquery(dialect, artifacts.map(({ id }) => id), 'utf8mb4_unicode_ci');
+    const pins = await readProjectPinnedArtifactBodyVersionsForArtifactsInTx(tx, artifacts);
+    const pinKeys = [...pins].flatMap(([id, versions]) => versions.map(version => `${id}:${version}`));
+    const key = mysql ? sql.sql`CONCAT(r.${name('artifactId')}, ':', r.${name('bodyVersion')})`
+        : sql.sql`(r.${name('artifactId')} || ':' || r.${name('bodyVersion')})`;
+    const kept = pinKeys.length > 0
+        ? sql.sql`CASE WHEN ${key} IN (${sqlTextSetSubquery(dialect, pinKeys, 'utf8mb4_unicode_ci')}) THEN 1 ELSE 0 END`
+        : sql.sql`0`;
+    type PreviewRow = {
+        artifactId: string; blobId: string | null; kind: 'revision' | 'head' | 'blob'; bytes: ByteCount; kept: ByteCount;
+    };
+    // Group revisions by blob before returning counts and bytes. No stored content leaves the database.
+    const rows = await tx.$queryRaw<PreviewRow[]>(sql.sql`
+        WITH revision_bytes AS (
+            SELECT r.${name('artifactId')}, r.${name('blobId')}, ${kept} AS kept,
+                ${bytes('body', 'r')} + COALESCE(${bytes('provenance', 'r')}, 0) AS content_bytes
+            FROM ${name('ArtifactRevision')} r WHERE r.${name('artifactId')} IN (${scope})
+        )
+        SELECT ${name('artifactId')}, ${name('blobId')}, 'revision' AS kind,
+            SUM(CASE WHEN kept = 0 THEN content_bytes ELSE 0 END) AS bytes, MAX(kept) AS kept
+        FROM revision_bytes GROUP BY ${name('artifactId')}, ${name('blobId')}
+        UNION ALL
+        SELECT ${name('id')}, ${name('currentBlobId')}, 'head', 0, 0
+        FROM ${name('Artifact')} WHERE ${name('id')} IN (${scope})
+        UNION ALL
+        SELECT ${name('artifactId')}, ${name('id')}, 'blob', ${name('storedSizeBytes')}, 0
+        FROM ${name('ArtifactBlob')} WHERE ${name('artifactId')} IN (${scope})`);
+    type Preview = { headBlobId: string | null; keptBlobIds: string[]; blobs: { id: string; bytes: number }[]; revisionBytes: number };
+    const byArtifact = new Map(artifacts.map(({ id }): [string, Preview] =>
+        [id, { headBlobId: null, keptBlobIds: [], blobs: [], revisionBytes: 0 }]));
+    for (const row of rows) {
+        const preview = byArtifact.get(row.artifactId)!;
+        switch (row.kind) {
+            case 'head':
+                preview.headBlobId = row.blobId;
+                break;
+            case 'blob':
+                preview.blobs.push({ id: row.blobId!, bytes: storageSize(row.bytes) });
+                break;
+            case 'revision':
+                preview.revisionBytes += storageSize(row.bytes);
+                if (row.blobId !== null && Number(row.kept) === 1) preview.keptBlobIds.push(row.blobId);
+                break;
+        }
+    }
+    return new Map([...byArtifact].map(([id, { headBlobId, keptBlobIds, blobs, revisionBytes }]) => {
+        const orphanBytes = selectArtifactOrphanBlobs(blobs, headBlobId, keptBlobIds)
+            .reduce((total, blob) => total + blob.bytes, 0);
+        return [id, storageSize(revisionBytes + orphanBytes)];
+    }));
 }
 
 /** Successful body CAS writes retain the displaced stored bytes in the same transaction. */
