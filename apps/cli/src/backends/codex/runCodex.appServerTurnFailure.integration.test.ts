@@ -304,6 +304,84 @@ describe('runCodex app-server turn failure ownership', () => {
     expect(online.close).toHaveBeenCalled();
   });
 
+  it('publishes the thread id through the reconnected session when the runner started offline', async () => {
+    const root = await createTempDir('happier-codex-run-offline-swap-');
+    tempRoots.add(root);
+    const fakeAppServer = await writeFakeCodexAppServerScript({
+      dir: root,
+      bodyLines: [
+        'for await (const line of rl) {',
+        '  if (!line.trim()) continue;',
+        '  const msg = JSON.parse(line);',
+        '  if (msg.method === "initialize") {',
+        '    process.stdout.write(JSON.stringify({ id: msg.id, result: { serverInfo: { name: "fake-codex-app-server", version: "0.0.0" } } }) + "\\n");',
+        '    continue;',
+        '  }',
+        '  if (msg.method === "initialized") continue;',
+        '  if (msg.method === "thread/start") {',
+        '    process.stdout.write(JSON.stringify({ id: msg.id, result: { threadId: "thread-started", model: "gpt-5.4", serviceTier: null } }) + "\\n");',
+        '    continue;',
+        '  }',
+        '  if (msg.method === "turn/start") {',
+        '    const threadId = msg.params?.threadId ?? null;',
+        '    process.stdout.write(JSON.stringify({ id: msg.id, result: { turn: { id: "turn-1" }, threadId } }) + "\\n");',
+        '    setTimeout(() => {',
+        '      process.stdout.write(JSON.stringify({ method: "turn/completed", params: { threadId, turn: { id: "turn-1", status: "completed" } } }) + "\\n");',
+        '    }, 5);',
+        '    continue;',
+        '  }',
+        '  if (msg.id !== undefined) {',
+        '    process.stdout.write(JSON.stringify({ id: msg.id, error: { code: -32601, message: "method not found" } }) + "\\n");',
+        '  }',
+        '}',
+      ],
+    });
+    envScope.patch({
+      HAPPIER_CODEX_APP_SERVER_BIN: fakeAppServer,
+      HAPPIER_CODEX_APP_SERVER_RPC_TIMEOUT_MS: '10000',
+    });
+    const metadata = { path: root, host: 'localhost', flavor: 'codex' };
+    const withLifecycle = <T extends { sessionId: string }>(session: T) => Object.assign(session, {
+      sessionTurnLifecycle: createSessionTurnLifecycle({
+        sessionId: session.sessionId,
+        createId: () => `turn-${session.sessionId}`,
+        enqueueSessionTurn: async () => undefined,
+      }),
+    });
+    const offline = withLifecycle({ ...createRunCodexFakeSession(metadata).session, sessionId: 'offline-runner' });
+    const online = withLifecycle(createRunCodexFakeSession(metadata).session);
+    let swapToOnline: (() => Promise<void>) | null = null;
+    initializeBackendRunSessionImpl = async ({ onSessionSwap }) => {
+      swapToOnline = async () => { await onSessionSwap(online); };
+      return { session: offline, reconnectionHandle: null, reportedSessionId: null, attachedToExistingSession: false };
+    };
+    let waitCallCount = 0;
+    sessionInputConsumerWaitForNextInputImpl = async () => {
+      waitCallCount += 1;
+      if (waitCallCount > 1) return null;
+      // The server comes back after the runtime was created against the offline session.
+      await swapToOnline?.();
+      return { message: 'hello', mode: { permissionMode: 'default', permissionModeUpdatedAt: 1 }, isolate: false, hash: 'hash-1' };
+    };
+
+    const { runCodex } = await import('./runCodex');
+    await runCodex({
+      credentials: { token: 'test' } as Credentials,
+      startedBy: 'terminal',
+      startingMode: 'remote',
+      permissionMode: 'default',
+      permissionModeUpdatedAt: 1,
+      codexBackendMode: 'appServer',
+      directory: root,
+    });
+
+    const publishedThreadIds = (session: typeof online) => session.updateMetadata.mock.calls
+      .map(([updater]) => (updater as (current: Record<string, unknown>) => Record<string, unknown>)({ ...metadata }).codexSessionId)
+      .filter((value) => value !== undefined);
+    expect(publishedThreadIds(online)).toContain('thread-started');
+    expect(publishedThreadIds(offline)).not.toContain('thread-started');
+  }, 240_000);
+
   it('records a missing Codex CLI as one classified failed turn per prompt', async () => {
     const root = await createTempDir('happier-codex-run-missing-cli-');
     tempRoots.add(root);
