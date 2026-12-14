@@ -5080,10 +5080,11 @@ export class ConnectedServiceQuotasCoordinator {
             if (!forcedRefresh) continue;
             const verified = resolvedCredential
               ?? await this.readCurrentCredentialForQuota({ accountMode, serviceId, profileId }).catch(() => null);
-            if (!verified?.record || !verified.credentialRevision || !pendingSettlement?.failure) continue;
+            if (!verified?.record || !verified.credentialRevision) continue;
             // Profile health can be older than credential storage. Reuse an outcome only
-            // for the original credential, and let a replacement get its own quota attempt.
-            if (verified.credentialRevision === pendingSettlement.failure.credentialRevision) {
+            // for the original credential; a replacement, or a request whose attempt ended
+            // before any quota verdict, gets its own quota attempt.
+            if (verified.credentialRevision === pendingSettlement?.failure?.credentialRevision) {
               failureToSettle = pendingSettlement.failure;
             }
             resolvedCredential = verified;

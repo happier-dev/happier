@@ -14906,6 +14906,107 @@ describe('ConnectedServiceQuotasCoordinator', () => {
     }
   });
 
+  it('retries a manual quota refresh that failed before its quota call once the profile turns needs_reauth', async () => {
+    const now = 1_700_000_000_000;
+    const credentials = {
+      token: 'happy-token',
+      encryption: { type: 'legacy', secret: new Uint8Array(32).fill(9) },
+    } satisfies Credentials;
+    const record = buildConnectedServiceCredentialRecord({
+      now: now - 60_000,
+      serviceId: 'claude-subscription',
+      profileId: 'backup',
+      kind: 'oauth',
+      expiresAt: now + 3_600_000,
+      oauth: {
+        accessToken: 'access-a',
+        refreshToken: 'refresh-a',
+        idToken: null,
+        scope: CLAUDE_SUBSCRIPTION_OAUTH_SCOPE,
+        tokenType: 'Bearer',
+        providerAccountId: 'acct-backup',
+        providerEmail: 'backup@example.com',
+        raw: { claudeAiOauth: { organizationUuid: 'org-backup' } },
+      },
+    });
+    const quotaSnapshot: ConnectedServiceQuotaSnapshotV1 = {
+      v: 1,
+      serviceId: 'claude-subscription',
+      profileId: 'backup',
+      fetchedAt: now,
+      staleAfterMs: 300_000,
+      planLabel: 'Max',
+      accountLabel: 'backup@example.com',
+      activeAccountId: 'acct-backup',
+      providerOrganizationId: 'org-backup',
+      meters: [],
+    };
+    const persisted: ProviderUsageRegisterPlainArgs[] = [];
+    const registerProviderAccountUsageSnapshotPlain = vi.fn(async (args: ProviderUsageRegisterPlainArgs) => {
+      persisted.push(args);
+    });
+    let profileStatus: 'connected' | 'needs_reauth' = 'connected';
+    let credentialStoreUp = false;
+    const api = {
+      getAccountEncryptionMode: vi.fn(async () => 'plain' as const),
+      listConnectedServiceProfiles: vi.fn(async () => ({
+        serviceId: 'claude-subscription' as const,
+        profiles: [{ profileId: 'backup', status: profileStatus }],
+      })),
+      getConnectedServiceQuotaSnapshotPlain: vi.fn(async () => ({
+        content: { t: 'plain' as const, v: { ...quotaSnapshot, fetchedAt: now - 10_000 } },
+        metadata: {
+          fetchedAt: now - 10_000,
+          staleAfterMs: 300_000,
+          status: 'ok' as const,
+          refreshRequestedAt: now - 500,
+        },
+      })),
+      getConnectedServiceQuotaSnapshotSealed: vi.fn(async () => null),
+      getConnectedServiceCredentialPlain: vi.fn(async () => {
+        if (!credentialStoreUp) throw new Error('transient credential read failure');
+        return {
+          revisionSemantics: 'revisioned' as const,
+          credentialRevision: 'csr_prequotaaaaaaaaaaaa0001',
+          content: { t: 'plain' as const, v: record },
+        };
+      }),
+      getConnectedServiceCredentialSealed: vi.fn(async () => null),
+      registerProviderAccountUsageSnapshotPlain,
+    } as unknown as QuotaApi;
+    const fetcher: ConnectedServiceQuotaFetcher = {
+      serviceId: 'claude-subscription',
+      fetch: vi.fn(async () => quotaSnapshot),
+    };
+    const coordinator = new ConnectedServiceQuotasCoordinator({
+      api,
+      credentials,
+      accountUsageStore: createProviderAccountUsageStore(),
+      quotaFetchers: [fetcher],
+      now: () => now,
+      randomBytes: (length: number) => randomBytes(length),
+      credentialRefreshWindowMs: 10 * 60_000,
+    });
+    coordinator.registerSpawnTarget({
+      pid: 123,
+      connectedServicesBindingsRaw: {
+        v: 1,
+        bindingsByServiceId: { 'claude-subscription': { source: 'connected', profileId: 'backup' } },
+      },
+    });
+
+    await coordinator.tickOnce();
+    expect(fetcher.fetch).not.toHaveBeenCalled();
+
+    // The credential store recovers while another daemon marks the profile for reconnection.
+    credentialStoreUp = true;
+    profileStatus = 'needs_reauth';
+    await coordinator.tickOnce();
+
+    expect(fetcher.fetch).toHaveBeenCalledTimes(1);
+    expect(persisted).toHaveLength(1);
+  });
+
   it.each([
     { scenario: 'recovers from failed credential verification', nextStatus: 'needs_reauth', quotaNetworkError: false },
     { scenario: 'stops retrying a deleted profile', nextStatus: 'deleted', quotaNetworkError: false },

@@ -6470,6 +6470,70 @@ afterEach(() => {
     },
   );
 
+  it('keeps a quota tick from rotating a backed-off revision through the provider-context lookup', async () => {
+    const baseDir = await mkdtemp(join(tmpdir(), 'happier-context-backoff-'));
+    const activeServerDir = await mkdtemp(join(tmpdir(), 'happier-context-backoff-server-'));
+    const now = 1_000_000;
+    const credentials = {
+      token: 'happy-token',
+      encryption: { type: 'legacy', secret: new Uint8Array(32).fill(9) },
+    } satisfies Credentials;
+    const storedRecord = buildConnectedServiceCredentialRecord({
+      now: now - 100,
+      serviceId: 'claude-subscription', profileId: 'work', kind: 'oauth', expiresAt: now + 30_000,
+      oauth: {
+        accessToken: 'near-expiry-access', refreshToken: 'near-expiry-refresh', idToken: null,
+        scope: 'user:profile', tokenType: 'Bearer', providerAccountId: 'acct', providerEmail: 'user@example.com',
+        raw: null,
+      },
+    });
+    const credentialRevision = 'csr_abcdefghijklmnopqrstuv';
+    // The API persistence/lease transport and the provider HTTP endpoint are the genuine boundaries.
+    const api = {
+      getAccountEncryptionMode: async () => 'plain' as const,
+      getConnectedServiceCredentialPlain: async () => ({
+        revisionSemantics: 'revisioned' as const, credentialRevision,
+        content: { t: 'plain' as const, v: storedRecord },
+      }),
+      acquireConnectedServiceRefreshLease: async () => ({
+        acquired: true, leaseUntil: now + 60_000, ownerId: 'machine-context-backoff', credentialRevision,
+      }),
+      registerConnectedServiceCredentialPlain: vi.fn(async () => ({ success: true as const, credentialRevision })),
+      updateConnectedServiceCredentialHealth: vi.fn(async () => ({ success: true as const })),
+      getConnectedServiceQuotaSnapshotPlain: async () => null,
+      getConnectedServiceQuotaSnapshotSealed: async () => null,
+    } as unknown as ApiClient;
+    const tokenRequests: string[] = [];
+    vi.stubGlobal('fetch', vi.fn(async (url: string | URL | Request, init?: RequestInit) => {
+      if ((init?.method ?? 'GET') === 'POST') {
+        tokenRequests.push(String(url));
+        return new Response(JSON.stringify({ error: 'server_error' }), { status: 500, headers: { 'content-type': 'application/json' } });
+      }
+      return new Response('{}', { status: 503 });
+    }));
+    const coordinator = new ConnectedServiceRefreshCoordinator({
+      api, credentials, machineIdProvider: () => 'machine-context-backoff', activeServerDir, baseDir,
+      refreshWindowMs: 60_000, refreshLeaseMs: 30_000, now: () => now,
+    });
+    const quotaCoordinator = new ConnectedServiceQuotasCoordinator({
+      api, credentials, now: () => now, randomBytes,
+      credentialRefreshWindowMs: 60_000,
+      quotaFetchers: [{ serviceId: 'claude-subscription', fetch: async () => null }],
+      refreshConnectedServiceCredentialForQuota: async (input) => await coordinator.refreshConnectedServiceCredentialForQuota(input),
+    });
+    quotaCoordinator.registerSpawnTarget({
+      pid: 123,
+      connectedServicesBindingsRaw: { v: 1, bindingsByServiceId: {
+        'claude-subscription': { source: 'connected', profileId: 'work' },
+      } },
+    });
+
+    await quotaCoordinator.tickOnce();
+
+    // The near-expiry rotation failed and armed the revision's backoff; the context lookup must not rotate again.
+    expect(tokenRequests).toHaveLength(1);
+  });
+
   it('preserves stored OAuth scope and token type when refresh omits them', async () => {
     const baseDir = await mkdtemp(join(tmpdir(), 'happier-connected-services-refresh-scope-preserve-'));
     const activeServerDir = await mkdtemp(join(tmpdir(), 'happier-connected-services-server-refresh-scope-preserve-'));
