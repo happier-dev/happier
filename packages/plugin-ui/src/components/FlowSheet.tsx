@@ -1,8 +1,9 @@
+import { isHostedGuestRealm } from '@happier-dev/plugin-sdk/ui/client';
 import type { ReactElement, ReactNode } from 'react';
 import { View } from 'react-native';
 import { useOptionalPluginUiPresentationHost } from '../presentationHost/context.js';
 import { HAPPIER_STACKED_FIELD_LAYOUT, HappierPageRowFieldLayoutContext } from '../presentation/layout/pageRowField.js';
-import { HostedFlowSheet, isHostedGuestRealm } from './HostedFlowSheet.js';
+import { HostedFlowSheet } from './HostedFlowSheet.js';
 import { ModalHeader } from './ModalHeader.js';
 import { usePluginTranslation } from './PluginUiProvider.js';
 import { resolveAuthorText } from './resolveAuthorText.js';

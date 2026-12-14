@@ -8,7 +8,6 @@ import {
 } from 'react';
 import { View, useWindowDimensions } from 'react-native';
 
-import { PLUGIN_UI_PRIVATE_HOSTED_WEB_GUEST_CONTROLLER_KEY } from '../privateCarrierKeys.js';
 import {
   resolveHappierUiPalette,
   useOptionalHappierUiAccessibility,
@@ -27,15 +26,6 @@ import { ModalHeader } from './ModalHeader.js';
 import { usePluginTheme } from './PluginUiProvider.js';
 import { Surface } from './Surface.js';
 import type { FlowSheetProps } from './FlowSheet.js';
-
-/** The SDK bootstrap installs one controller per hosted guest realm; its presence is the one signal a document is hosted. */
-export function isHostedGuestRealm(): boolean {
-  return (
-    typeof document !== 'undefined' &&
-    typeof window !== 'undefined' &&
-    Reflect.has(window, PLUGIN_UI_PRIVATE_HOSTED_WEB_GUEST_CONTROLLER_KEY)
-  );
-}
 
 /**
  * A hosted guest's FlowSheet: the same framed sheet the app presents (question head, bounded body, pinned footer,

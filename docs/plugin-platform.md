@@ -7,8 +7,9 @@ Plugin UI's additive `FlowSheet` component delegates to the optional
 and its real `ModalCardFrame`, retaining the host's question head, medium width,
 per-step content fit, phone bottom sheet, footer and BaseModal dismissal/focus
 owners. No plugin-owned sheet or browser Back handler is introduced. A hosted
-guest document (one whose realm holds the SDK bootstrap's controller) has no
-presentation host, so Plugin UI draws the same framed sheet there: a native modal
+guest document has no presentation host. Plugin UI calls the SDK's read-only
+`isHostedGuestRealm` from `@happier-dev/plugin-sdk/ui/client` to detect the
+bootstrap controller before drawing the framed sheet as a native modal
 dialog (focus containment, the Escape and platform Back close request, and the
 top layer) around the question head, bounded body and pinned footer, with a
 phone's bottom sheet, the scrim closing it and an exit motion that reduced

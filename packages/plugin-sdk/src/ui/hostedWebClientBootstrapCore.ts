@@ -87,10 +87,16 @@ type HostedWebBootstrapController = Readonly<{
 // private contract is awaitReady(options?) -> the accepted client bootstrap.
 const HOSTED_WEB_GUEST_CONTROLLER_KEY = PLUGIN_UI_PRIVATE_HOSTED_WEB_GUEST_CONTROLLER_KEY;
 
-function readHostedWebBootstrapController(realm: HostedWebPluginUiClientRealm): HostedWebBootstrapController | undefined {
+function readHostedWebBootstrapController(realm: object): HostedWebBootstrapController | undefined {
     const value: unknown = Reflect.get(realm, HOSTED_WEB_GUEST_CONTROLLER_KEY);
     if (!value || typeof value !== 'object' || typeof Reflect.get(value, 'awaitReady') !== 'function') return undefined;
     return value as HostedWebBootstrapController;
+}
+
+/** Reads whether this document has a hosted Plugin UI controller. Presence grants no authority. */
+export function isHostedGuestRealm(): boolean {
+    return typeof document !== 'undefined' && typeof window !== 'undefined'
+        && readHostedWebBootstrapController(window) !== undefined;
 }
 
 /**
