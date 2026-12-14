@@ -3,6 +3,7 @@ import { mkdtemp, mkdir, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, it } from 'vitest';
+import type { ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readClaudeMcpConfigServers } from '../../../../../packages/plugins/claude/src/agent/mcp/configServers';
 import { readOpenCodeMcpConfigServers } from '../../../../../packages/plugins/opencode/src/agent/mcp/discovery';
 import type { ResolvedExecutablePluginRuntimeRegistry } from '@/plugins/runtime/resolveExecutablePluginRuntimeRegistry';
@@ -12,7 +13,7 @@ import { createRunnerPluginMcpPort } from '@/agent/runtime/session/process/runne
 import { legacyPidSessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
 
 it('preserves the daemon preparation refusal and typed response cause when the follow-up close also fails', async () => {
-  const failureCause = { phase: 'agent_runtime.daemon_response', errorClass: 'HttpStatusError', errorCode: null, httpStatus: 503 };
+  const failureCause = { phase: 'agent_runtime.daemon_response', errorClass: 'HttpStatusError', errorCode: null, httpStatus: 503 } satisfies ActionFailureCauseV1;
   const runner = createRunnerPluginMcpPort({ sessionId: 'session-1', signal: new AbortController().signal,
     // Both responses are from the daemon transport boundary.
     dispatch: async operation => ({ ok: false, error: operation.kind === 'mcp.plugin.prepare'
