@@ -205,6 +205,7 @@ async function readProjectSourceTeamMoveInventory(account: ProjectSourceTeamMove
     const triggerSets: WorkflowTriggerSetV1[] = [];
     if (headers.length) {
         const triggerResponse = await ports.workflowAction({ actionId: 'workflow.trigger.list', input: { scope: 'account_all' }, context, ...(context.signal ? { signal: context.signal } : {}) });
+        if (triggerResponse === null) refuse('source_unavailable');
         if ('errorCode' in triggerResponse) throw new ProjectSourceTeamMoveReadFailure(triggerResponse);
         triggerSets.push(...WorkflowTriggerListResultV1Schema.parse(triggerResponse).sets);
     }
