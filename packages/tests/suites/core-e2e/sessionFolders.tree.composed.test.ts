@@ -205,7 +205,7 @@ describe('Session Folders through the CLI and native Agent Actions', () => {
     expect(organizationWrites()).toEqual([]);
   });
 
-  it.fails('creates and files a nested tree through successive native Agent Actions (Session Core U2)', async () => {
+  it('creates and files a nested tree through successive native Agent Actions', async () => {
     const machine = await prepareSession();
     const second = machine.sessionControl;
     const first = await fixture.assertKnownGoodSessionControl(account, machine, { permissionMode: 'default' });
