@@ -91,6 +91,7 @@ export type AutomationClaimRunResponse =
 export type AutomationAssignmentChanges = Readonly<{
   automationIds: readonly string[];
   definitionIds: readonly string[];
+  assignmentResidencyChanged?: true;
 }>;
 
 export type AutomationWorkerAssignmentsResponse = Readonly<{
@@ -98,6 +99,7 @@ export type AutomationWorkerAssignmentsResponse = Readonly<{
   /** Omission is unknown deadline evidence from an older V3 server. */
   directRunClaimDeadlines?: AutomationV3WorkerAssignmentsResponse['directRunClaimDeadlines'];
   assignments: AutomationV3WorkerAssignmentsResponse['assignments'];
+  hasAdditionalAssignmentResidency?: AutomationV3WorkerAssignmentsResponse['hasAdditionalAssignmentResidency'];
   /** Current server-owned execution capacity. */
   settings: Readonly<{
     maxActiveRunsPerMachine: number;

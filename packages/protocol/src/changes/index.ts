@@ -103,6 +103,17 @@ export type ChangeKind = z.infer<typeof ChangeKindSchema>;
 
 export const AUTOMATION_SOURCE_STATUS_CHANGE_ENTITY_ID = 'automation-source-status';
 export const AUTOMATION_SETTINGS_CHANGE_ENTITY_ID = 'automation-settings';
+
+const MACHINE_AUTOMATION_ASSIGNMENT_RESIDENCY_PREFIX_V1 = 'automation-assignment-residency:';
+
+/** A Machine's installed worker needs only a content-free residency invalidation. */
+export function buildMachineAutomationAssignmentResidencyChangeEntityIdV1(machineId: string): string {
+  return `${MACHINE_AUTOMATION_ASSIGNMENT_RESIDENCY_PREFIX_V1}${machineId}`;
+}
+
+export function isMachineAutomationAssignmentResidencyChangeEntityIdV1(entityId: string): boolean {
+  return entityId.startsWith(MACHINE_AUTOMATION_ASSIGNMENT_RESIDENCY_PREFIX_V1);
+}
 const AUTOMATION_RUN_SUMMARY_CHANGE_PREFIX_V1 = 'automation-run-summary:';
 
 /** Both the legacy per-Automation key and the current per-Run key identify a wake projection. */

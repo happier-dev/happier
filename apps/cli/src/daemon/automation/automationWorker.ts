@@ -678,7 +678,7 @@ export function startAutomationWorker(params: {
             }
             maxActiveRunsPerMachine = response.settings.maxActiveRunsPerMachine;
             wakeCapacityWaiters();
-            assignments.replace(response.assignments);
+            assignments.replace(response.assignments, response.hasAdditionalAssignmentResidency);
             const forceAllFreshness = wakeReason === 'work-catch-up' || wakeReason === 'resumed';
             const nextKnownRecipeVersions = new Map<string, 2 | null | undefined>();
             const freshnessAutomationIds: string[] = [];
@@ -745,11 +745,17 @@ export function startAutomationWorker(params: {
     while (assignmentReadInFlight) await assignmentReadInFlight;
   };
 
-  const reconcileAssignments = async (automationIds: readonly string[], definitionIds: readonly string[] = []) => {
+  const reconcileAssignments = async (
+    automationIds: readonly string[], definitionIds: readonly string[] = [], residencyChanged = false,
+  ) => {
     if (stopped || paused) return;
     for (const id of automationIds) pendingAssignmentIds.add(id);
     for (const id of definitionIds) pendingDefinitionIds.add(id);
-    if (pendingAssignmentIds.size > 0) await refreshAssignments('exact-assignment-change', 'exact');
+    if (residencyChanged) {
+      await refreshAssignments('assignment-residency-change', 'changed');
+    } else if (pendingAssignmentIds.size > 0) {
+      await refreshAssignments('exact-assignment-change', 'exact');
+    }
   };
 
   const runTick = async (reason: string, forceCapacityRefill = false) => {
@@ -1092,40 +1098,40 @@ export function startAutomationWorker(params: {
     assignmentRead?: Promise<void>,
   ): Promise<void> => {
     if (stopped) return;
-    if (changes) await reconcileAssignments(changes.automationIds, changes.definitionIds);
+    if (changes) await reconcileAssignments(changes.automationIds, changes.definitionIds, changes.assignmentResidencyChanged);
     // Progress from work this worker still owns does not create a new claim.
     // Unknown or released Runs still need the ordinary recovery path.
     if (changedRunIds?.every(runId => {
       const active = activeExecutions.get(runId);
       return active && !active.materialWorkReleased && !active.controller.signal.aborted;
     })) return;
-    const host = params.requesterWorkAttributionV1;
-    if (host) {
-      const scopes = await listWorkflowRequesterCredentialScopes({ happyHomeDir: configuration.happyHomeDir,
-        serverId: host.serverId, machineId: params.machineId, installationId: host.installationId });
-      if (scopes.status === 'unavailable') throw new Error(scopes.reason);
-      const foreignScopes = scopes.bindings.filter(scope => scope.attribution.accountId !== host.accountId);
-      await Promise.all(foreignScopes.map(async (scope) => {
-        await reconcileWorkflowRequesterCredentialScope({ happyHomeDir: configuration.happyHomeDir,
-          serverId: host.serverId, machineId: params.machineId, installationId: host.installationId,
-          scopeId: scope.sessionId, serverHttpBaseUrl: resolveServerHttpBaseUrl(), signal: workerCancellation.signal,
-          ...(params.requesterHomeServerIdentityId ? { homeServerIdentityId: params.requesterHomeServerIdentityId } : {}) });
-        requesterWakes.set(scope.sessionId, { key: scope.sessionId, scope: { kind: 'exact', id: scope.sessionId }, nextClaimAt: Date.now() });
-      }));
-    }
-    if (changedRunIds && changedRunIds.length > 0) {
-      for (const runId of changedRunIds) pendingKnownQueuedRunIds.add(runId);
-    } else {
-      hasUnknownQueueDepth = true;
-    }
-    pendingQueuedWake = true;
-    // Startup and resume already start the installed assignment read. Exact
-    // feed changes likewise reconcile their own rows. Other recovery edges
-    // supersede an earlier read with a fresh snapshot.
-    if (assignmentRead) {
-      await assignmentRead;
-    } else if (!changes || assignmentReadFailed) {
-      await refreshAssignments('work-catch-up', 'supersede');
+    // Installed assignment recovery must start even when requester Run custody is unavailable.
+    // Startup and resume already start this read. Exact feed changes reconcile their own rows.
+    const installedAssignments = assignmentRead ?? (!changes || assignmentReadFailed
+      ? refreshAssignments('work-catch-up', 'supersede') : undefined);
+    try {
+      const host = params.requesterWorkAttributionV1;
+      if (host) {
+        const scopes = await listWorkflowRequesterCredentialScopes({ happyHomeDir: configuration.happyHomeDir,
+          serverId: host.serverId, machineId: params.machineId, installationId: host.installationId });
+        if (scopes.status === 'unavailable') throw new Error(scopes.reason);
+        const foreignScopes = scopes.bindings.filter(scope => scope.attribution.accountId !== host.accountId);
+        await Promise.all(foreignScopes.map(async (scope) => {
+          await reconcileWorkflowRequesterCredentialScope({ happyHomeDir: configuration.happyHomeDir,
+            serverId: host.serverId, machineId: params.machineId, installationId: host.installationId,
+            scopeId: scope.sessionId, serverHttpBaseUrl: resolveServerHttpBaseUrl(), signal: workerCancellation.signal,
+            ...(params.requesterHomeServerIdentityId ? { homeServerIdentityId: params.requesterHomeServerIdentityId } : {}) });
+          requesterWakes.set(scope.sessionId, { key: scope.sessionId, scope: { kind: 'exact', id: scope.sessionId }, nextClaimAt: Date.now() });
+        }));
+      }
+      if (changedRunIds && changedRunIds.length > 0) {
+        for (const runId of changedRunIds) pendingKnownQueuedRunIds.add(runId);
+      } else {
+        hasUnknownQueueDepth = true;
+      }
+      pendingQueuedWake = true;
+    } finally {
+      await installedAssignments;
     }
     if (assignmentReadFailed || assignmentRetryAfter > Date.now()) return;
     await runTick('work-catch-up');

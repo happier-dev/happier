@@ -1,7 +1,8 @@
 import type { AccountStatusV1 } from '@happier-dev/protocol/home/governance';
 import { afterTx, TransactionReplayRequiredError, type Tx } from "@/storage/inTx";
 import { auth } from "@/app/auth/auth";
-import { markAccountChanged } from "@/app/changes/markAccountChanged";
+import { readAccountAssignmentResidencyChangesInTx } from "@/app/automations/automationAssignmentService";
+import { markAccountChanged, markAccountChangesBatch } from "@/app/changes/markAccountChanged";
 import { eventRouter } from "@/app/events/connectionEventRouter";
 import {
     applySessionAccessAccountStatusImpactInTx,
@@ -28,10 +29,12 @@ export async function acquireAccountLifecycleAdmissionInTx(
         additionalSessionIds?: readonly string[]; includeLifecyclePublications?: boolean;
         accountErasure?: true }>,
 ): Promise<ReadonlySet<string>> {
-    const [homeAudience, teamAudience] = await Promise.all([
+    const [homeAudience, teamAudience, residencyChanges] = await Promise.all([
         readHomeGovernanceChangeAccountIdsInTx(tx),
         readAccountTeamMembershipsChangeAudienceInTx(tx, { accountId: input.accountId }),
+        readAccountAssignmentResidencyChangesInTx(tx, input.accountId, { includeTransferred: input.accountErasure }),
     ]);
+    const residencyAudience = residencyChanges.flatMap(change => change.accountIds);
     const admittedSessionIds = await acquireSessionAccountStatusCursorLocksInTx(tx, {
         accountId: input.accountId,
         additionalAccountIds: [input.accountId, ...(input.additionalAccountIds ?? []), ...teamAudience,
@@ -39,7 +42,7 @@ export async function acquireAccountLifecycleAdmissionInTx(
         // Erasure needs exclusive admission for authority and resources. A
         // Home administrator who only receives the roster change needs a
         // cursor fence, compatible with unrelated Session content admission.
-        publicationOnlyAccountIds: input.accountErasure ? homeAudience : undefined,
+        publicationOnlyAccountIds: [...residencyAudience, ...(input.accountErasure ? homeAudience : [])],
         intent: "exclusive",
         additionalSessionIds: input.additionalSessionIds,
         includeLifecyclePublications: input.includeLifecyclePublications,
@@ -116,6 +119,9 @@ export async function setAccountStatusInTx(tx: Tx, input: AccountLifecycleInput)
     });
     await tx.account.update({ where: { id: target.accountId }, data: { status: input.status }, select: { id: true } });
     await applySessionAccessAccountStatusImpactInTx(tx, { impact: sessionAccessImpact });
+    if (target.status === "active" || input.status === "active") {
+        await markAccountChangesBatch(tx, await readAccountAssignmentResidencyChangesInTx(tx, target.accountId));
+    }
     if (input.authority === "home_administration") {
         await recordHomeAdministrationEventInTx(tx, {
             actor: { kind: "account", accountId: input.actorAccountId },

@@ -2,6 +2,7 @@ import { GITHUB_MANAGED_PREVIEW_EVENT_LOCAL_ID_V1 } from '@happier-dev/protocol/
 import { removeUnusedManagedRepositoryWebhook, type DeletedManagedWebhookConsumer } from "@/app/plugins/webhooks/removeUnusedManagedRepositoryWebhook";
 import { admitManagedRepositoryWebhookSaves, settleManagedWebhookSaves } from "@/app/plugins/webhooks/settleManagedRepositoryWebhookSaves";
 import { AutomationTriggerEventDeclarationsRequestSchema, AutomationTriggerEventDeclarationsResponseSchema } from '@happier-dev/protocol/automations/automationApiV3';
+import { hasActiveDeploymentControllerAssignment } from '@/app/deployments/deploymentControllerService';
 import { readAutomationTriggerEventDeclarations } from '@/app/automations/automationEventPayloadSchemaProjection';
 import { z } from "zod/mini";
 import { AutomationSchedulePreviewRequestSchema } from '@happier-dev/protocol/automations/automationSchedule';
@@ -59,7 +60,7 @@ import {
     listDirectRunClaimDeadlines,
     toAutomationV3WorkerClaimResponse,
 } from "@/app/automations/automationClaimService";
-import { listDaemonAssignments } from "@/app/automations/automationAssignmentService";
+import { hasAdmittedAdditionalAutomationAssignmentInTx, listDaemonAssignments } from "@/app/automations/automationAssignmentService";
 import { resolveAutomationRecipeFeaturePolicy } from '@/app/automations/automationRecipeFeaturePolicy';
 import {
     getAutomationHostedEscrowSetting,
@@ -900,16 +901,18 @@ export function registerAutomationV3Routes(
                 automationId: z.optional(z.string().check(z.trim(), z.minLength(1))),
                 includeLegacyBackfillPending: z.optional(z.enum(["true", "false"])),
                 includeAssignmentResidency: z.optional(z.literal("true")),
+                includeAdditionalAssignmentResidency: z.optional(z.literal("true")),
             }),
         },
     }, async (request, reply) => {
-        if (!await resolveExactAutomationWorkerPublisher({
+        const publisher = await resolveExactAutomationWorkerPublisher({
             dependencies: workerPublisherDependencies,
             accountId: request.userId,
             request,
             path: "/v3/automations/worker/assignments",
             machineId: request.query.machineId,
-        })) return reply.code(401).send(null);
+        });
+        if (!publisher) return reply.code(401).send(null);
         const recipeFeaturePolicy = await resolveAutomationRecipeFeaturePolicy({ request });
         const { machineId, automationId } = request.query;
         const readAssignments = () => listDaemonAssignments({
@@ -929,7 +932,13 @@ export function registerAutomationV3Routes(
         if (automationId !== undefined) {
             return { assignments: await readAssignments() } satisfies z.infer<typeof AutomationV3WorkerExactAssignmentsResponseSchema>;
         }
-        const [assignments, directRunClaimDeadlines, settings, legacyBackfillPending] = await Promise.all([
+        const residency = request.query.includeAdditionalAssignmentResidency === "true"
+            ? inReadSnapshot(async tx => await hasActiveDeploymentControllerAssignment(tx, machineId)
+                || await hasAdmittedAdditionalAutomationAssignmentInTx(tx, {
+                    machineId, machineInstallationId: publisher.machineInstallationId, installedAccountId: request.userId,
+                }))
+            : undefined;
+        const [assignments, directRunClaimDeadlines, settings, legacyBackfillPending, hasAdditionalAssignmentResidency] = await Promise.all([
             readAssignments(),
             listDirectRunClaimDeadlines({
                 accountId: request.userId,
@@ -941,11 +950,13 @@ export function registerAutomationV3Routes(
             request.query.includeLegacyBackfillPending === "false"
                 ? undefined
                 : hasPendingAutomationBackfill(request.userId),
+            residency,
         ]);
         if (!settings) return reply.code(404).send(null);
         return {
             assignments,
             directRunClaimDeadlines,
+            ...(hasAdditionalAssignmentResidency === undefined ? {} : { hasAdditionalAssignmentResidency }),
             settings: {
                 maxActiveRunsPerMachine: settings.maxActiveRunsPerMachine,
             },

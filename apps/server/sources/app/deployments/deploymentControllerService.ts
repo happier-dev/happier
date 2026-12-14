@@ -4,6 +4,27 @@ import { admitDeploymentMachineInTx, admitDeploymentDefinitionMachinesInTx, read
 import { loadDeploymentEnvironmentInTx, lockDeploymentEnvironmentInTx } from './deploymentEnvironmentService';
 import { publishDeploymentChangesInTx } from './deploymentPublication';
 import { reassignDeploymentEnvironmentAutomationsInTx } from '@/app/automations/automationDeploymentController';
+import { readProjectSourcesCustodyInTx } from '@/app/projects/sources/projectSourceService';
+import { publishAutomationAssignmentResidencyChangesInTx } from '@/app/automations/automationChangePublisher';
+
+export async function hasActiveDeploymentControllerAssignment(tx: Tx, machineId: string): Promise<boolean> {
+    const controllers = await tx.deploymentEnvironment.findMany({
+        where: { controllerMachineId: machineId, deletedAt: null },
+        select: { projectSourceId: true },
+        distinct: ['projectSourceId'],
+    });
+    const sources = await readProjectSourcesCustodyInTx(tx, controllers.map(({ projectSourceId }) => projectSourceId), { includeDeleted: true });
+    const checkedOwners = new Set<string>();
+    for (const { owner } of sources.values()) {
+        const key = owner.kind === 'team' ? `team:${owner.teamId}` : `account:${owner.accountId}`;
+        if (checkedOwners.has(key)) continue;
+        checkedOwners.add(key);
+        if (!await admitDeploymentMachineInTx(tx, owner, machineId, 'controller')) return true;
+    }
+    return false;
+}
+
+
 
 /** Change future controller placement under current Source authority without dispatching or moving existing work. */
 export async function setDeploymentEnvironmentControllerInTx(tx: Tx, actorAccountId: string,
@@ -27,6 +48,7 @@ export async function setDeploymentEnvironmentControllerInTx(tx: Tx, actorAccoun
         data: { controllerMachineId: input.controllerMachineId, revision: { increment: 1 } } });
     if (changed.count !== 1) throw new Error('Locked deployment Environment changed during controller CAS');
     await reassignDeploymentEnvironmentAutomationsInTx(tx, actorAccountId, loaded.row.id, input.controllerMachineId, authentication);
+    await publishAutomationAssignmentResidencyChangesInTx(tx, [loaded.row.controllerMachineId, input.controllerMachineId]);
     await publishDeploymentChangesInTx(tx, loaded.admission, loaded.row.id, loaded.row.revision + 1);
     return { ok: true as const, environmentId: loaded.row.id, revision: loaded.row.revision + 1 };
 }

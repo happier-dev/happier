@@ -130,15 +130,56 @@ function decodeCursor(cursor: string): StoredDefinitionCursor | null {
     }
 }
 
+const activeEventDefinition = {
+    automation: { enabled: true, deletedAt: null },
+    enabled: true,
+    deletedAt: null,
+    kind: "pluginEvent",
+} as const;
+
+const machineEventTransports = ["socket", "checkpointedPull"] as const;
+
+export async function listAssignedAutomationSourceOwnerIds(
+    tx: Pick<Tx, "automationTrigger">,
+    assignment: Readonly<{ machineId: string; machineInstallationId: string }>,
+): Promise<readonly string[]> {
+    const rows = await tx.automationTrigger.findMany({
+        where: {
+            ...activeEventDefinition,
+            observationTransport: { in: [...machineEventTransports] },
+            watcherMachineId: assignment.machineId,
+            watcherMachineInstallationId: assignment.machineInstallationId,
+        },
+        select: { automation: { select: { accountId: true } } },
+        distinct: ["automationId"],
+    });
+    return rows.map(({ automation }) => automation.accountId);
+}
+
+export async function listAssignedAutomationSourceMachinesForAccount(
+    tx: Pick<Tx, "automationTrigger">,
+    accountId: string,
+): Promise<string[]> {
+    const rows = await tx.automationTrigger.findMany({
+        where: {
+            ...activeEventDefinition,
+            automation: { ...activeEventDefinition.automation, accountId },
+            observationTransport: { in: [...machineEventTransports] },
+            watcherMachineId: { not: null },
+        },
+        select: { watcherMachineId: true },
+        distinct: ["watcherMachineId"],
+    });
+    return rows.flatMap(row => row.watcherMachineId === null ? [] : [row.watcherMachineId]);
+}
+
 function activeEventDefinitionWhere(params: Readonly<{
     accountId: string;
     caller: AutomationEventStoredDefinitionsReadCallerV1;
 }>) {
     return {
-        automation: { accountId: params.accountId, enabled: true, deletedAt: null },
-        enabled: true,
-        deletedAt: null,
-        kind: "pluginEvent" as const,
+        ...activeEventDefinition,
+        automation: { ...activeEventDefinition.automation, accountId: params.accountId },
         eventPluginId: params.caller.pluginId,
     };
 }
@@ -150,6 +191,28 @@ function assignedEventWatcherWhere(caller: AutomationEventStoredDefinitionsReadC
         watcherPluginId: caller.pluginId,
         watcherMaterializationId: caller.materializationId,
     };
+}
+
+export function readAssignedAutomationSourceTargets(definition: Readonly<{
+    enabled: boolean;
+    deletedAt?: Date | null;
+    triggers: readonly Readonly<{
+        kind: string; enabled: boolean; deletedAt: Date | null;
+        observationTransport?: string | null;
+        watcherMachineId?: string | null;
+        watcherMachineInstallationId?: string | null;
+    }>[];
+}> | null): ReadonlyMap<string, string> {
+    const targets = new Map<string, string>();
+    if (!definition?.enabled || definition.deletedAt) return targets;
+    for (const trigger of definition.triggers) {
+        if (trigger.kind === "pluginEvent" && trigger.enabled && trigger.deletedAt === null
+            && machineEventTransports.some(transport => transport === trigger.observationTransport)
+            && trigger.watcherMachineId && trigger.watcherMachineInstallationId) {
+            targets.set(JSON.stringify([trigger.watcherMachineId, trigger.watcherMachineInstallationId]), trigger.watcherMachineId);
+        }
+    }
+    return targets;
 }
 
 function exactEventDefinitionWhere(definition: AutomationEventAdmitDefinitionSelectorV1) {

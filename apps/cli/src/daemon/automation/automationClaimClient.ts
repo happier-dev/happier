@@ -62,6 +62,7 @@ function toWorkerAssignmentResponseFromV3(
 ): AutomationWorkerAssignmentsResponse {
   return {
     assignments: response.assignments,
+    ...(response.hasAdditionalAssignmentResidency === undefined ? {} : { hasAdditionalAssignmentResidency: response.hasAdditionalAssignmentResidency }),
     ...(response.directRunClaimDeadlines === undefined ? {} : { directRunClaimDeadlines: response.directRunClaimDeadlines }),
     settings: response.settings,
     ...(response.legacyBackfillPending === undefined ? {} : { legacyBackfillPending: response.legacyBackfillPending }),
@@ -171,6 +172,7 @@ export function createAutomationClaimClient(params: {
     machineId: string;
     automationId?: string;
     includeLegacyBackfillPending?: boolean;
+    includeAdditionalAssignmentResidency?: true;
   }>, signal?: AbortSignal) {
     signal?.throwIfAborted();
     const headers = await workerHeaders({ method: 'GET', path: assignmentsPath, body: null });
@@ -216,7 +218,7 @@ export function createAutomationClaimClient(params: {
       const { signal, includeLegacyBackfillPending } = options ?? {};
       signal?.throwIfAborted();
       const [response, sources] = await Promise.all([
-        readAssignments({ machineId, ...(includeLegacyBackfillPending === undefined ? {} : { includeLegacyBackfillPending }) }, signal),
+        readAssignments({ machineId, includeAdditionalAssignmentResidency: true, ...(includeLegacyBackfillPending === undefined ? {} : { includeLegacyBackfillPending }) }, signal),
         fetchRunLifecycleSources(machineId, signal),
       ]);
       signal?.throwIfAborted();

@@ -21,7 +21,10 @@ import { resolveResourceGrantAccessFromFacts } from '@/app/teams/resourceGrantAc
 import { automationConsentReferenceSelect, readAutomationDefinitionConsentFor } from './automationActionTriggerConfiguration';
 import { automationActionIndexSelect, canProjectSharedAutomationTriggerSummary, readAutomationActionWorkflowRevisionsInTx, projectAutomationActionIndexRows,
     type AutomationActionIndexDefinition } from './automationActionIndex';
-import { emitAutomationUpsert } from './automationChangePublisher';
+import { emitAutomationUpsert, publishAutomationAssignmentResidencyChangesInTx, type AutomationAssignmentResidencyTarget } from './automationChangePublisher';
+import { isRunnableAutomationSchedule } from './automationSchedulingService';
+import type { AutomationListItem, AutomationTriggerItem } from './automationTypes';
+import { readAssignedAutomationSourceTargets } from './automationEventStoredDefinitionService';
 import { ACCOUNT_DISPLAY_PROFILE_SELECT, resolveAccountDisplayLabelV1 } from '@/app/account/profile/accountDisplayProfile';
 import type { ActionAutomationIndexSelectionV1 } from '@happier-dev/protocol/automations/automationActionTriggerV1';
 import type { Prisma } from '@prisma/client';
@@ -487,7 +490,15 @@ export async function readAutomationActorConsentReferencesInTx(tx: Tx, input: Re
     return [...references.values()];
 }
 
-type PublishedAutomationDefinition = AutomationActionIndexDefinition & Readonly<{ deploymentEnvironmentId?: string | null }>;
+type PublishedAutomationDefinition = AutomationActionIndexDefinition & Pick<AutomationListItem, 'deploymentEnvironmentId' | 'assignments'> & Readonly<{
+    triggers: readonly (AutomationActionIndexDefinition['triggers'][number] & Pick<AutomationTriggerItem,
+        'scheduleKind' | 'remainingOccurrences' | 'observationTransport' | 'watcherMachineId' | 'watcherMachineInstallationId'>)[];
+}>;
+
+function readScheduleResidencyMachines(definition: PublishedAutomationDefinition | null): ReadonlySet<string> {
+    if (!definition?.enabled || definition.deletedAt || !definition.triggers.some(isRunnableAutomationSchedule)) return new Set();
+    return new Set(definition.assignments.flatMap(assignment => assignment.enabled ? [assignment.machineId] : []));
+}
 
 export type AutomationMutationPublication = Readonly<{
     previous: PublishedAutomationDefinition | null;
@@ -510,7 +521,7 @@ export async function publishAutomationMutationsBatchInTx(
     if (active.length === 0) return;
 
     const allDefinitions = active.flatMap(({ input }) =>
-        [input.previous, input.current].filter((row): row is AutomationActionIndexDefinition => row !== null),
+        [input.previous, input.current].filter((row): row is PublishedAutomationDefinition => row !== null),
     );
     const revisions = await readAutomationActionWorkflowRevisionsInTx(tx, allDefinitions);
 
@@ -524,8 +535,25 @@ export async function publishAutomationMutationsBatchInTx(
     }>;
     const sharedPending: SharedPending[] = [];
     const workflowIdsToResolve = new Set<string>();
+    const residencyChanges: AutomationAssignmentResidencyTarget[] = [];
 
     for (const { input, definition } of active) {
+        const previousSources = readAssignedAutomationSourceTargets(input.previous);
+        const currentSources = readAssignedAutomationSourceTargets(input.current);
+        for (const [target, machineId] of previousSources) {
+            if (!currentSources.has(target)) residencyChanges.push(machineId);
+        }
+        for (const [target, machineId] of currentSources) {
+            if (!previousSources.has(target)) residencyChanges.push(machineId);
+        }
+        const previousSchedules = readScheduleResidencyMachines(input.previous);
+        const currentSchedules = readScheduleResidencyMachines(input.current);
+        for (const machineId of previousSchedules) {
+            if (!currentSchedules.has(machineId)) residencyChanges.push({ machineId, excludingAccountId: definition.accountId });
+        }
+        for (const machineId of currentSchedules) {
+            if (!previousSchedules.has(machineId)) residencyChanges.push({ machineId, excludingAccountId: definition.accountId });
+        }
         const oldOwn = input.previous ? projectAutomationActionIndexRows(input.previous, revisions) : [];
         const newOwn = input.current ? projectAutomationActionIndexRows(input.current, revisions) : [];
         const currentDefinition = input.current;
@@ -547,6 +575,7 @@ export async function publishAutomationMutationsBatchInTx(
         if (newWorkflowId) workflowIdsToResolve.add(newWorkflowId);
         sharedPending.push({ definition, oldShared, newShared, oldWorkflowId, newWorkflowId, targetWorkflowId });
     }
+    await publishAutomationAssignmentResidencyChangesInTx(tx, residencyChanges);
     if (sharedPending.length === 0) return;
 
     const audiencesByWorkflowId = await resolveArtifactAudiencesInTx(tx, [...workflowIdsToResolve]);

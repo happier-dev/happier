@@ -1,10 +1,13 @@
-import { buildAutomationRunSummaryChangeEntityIdV1 } from '@happier-dev/protocol/changes';
+import { buildAutomationRunSummaryChangeEntityIdV1, buildMachineAutomationAssignmentResidencyChangeEntityIdV1 } from '@happier-dev/protocol/changes';
 import {
     markAccountChanged,
+    markAccountChangesBatch,
+    type MarkAccountChangeBatchEntry,
     markAccountProjectionChanges,
     type AccountChangePublication,
 } from '@/app/changes/markAccountChanged';
 import { afterTx, type Tx } from '@/storage/inTx';
+import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { randomKeyNaked } from "@/utils/keys/randomKeyNaked";
 import { eventRouter, type UpdatePayload } from "@/app/events/eventRouter";
 import type { AutomationRunStateChangedHostEventV1 } from '@happier-dev/protocol/plugins/events/hostReferencesV1';
@@ -21,6 +24,42 @@ import type {
 import { decodeAutomationRunCause } from "./automationRunCauseCodec";
 import { projectAutomationRunState } from "./automationTypes";
 import { emitAutomationReplyHandoffWake } from "./automationScheduleWake";
+
+export type AutomationAssignmentResidencyTarget = string | null | Readonly<{
+    machineId: string;
+    excludingAccountId: string;
+}>;
+
+/** Publish only to the installed worker's Account, without a definition or requester identity. */
+export async function publishAutomationAssignmentResidencyChangesInTx(
+    tx: Tx,
+    targets: readonly AutomationAssignmentResidencyTarget[],
+): Promise<void> {
+    await markAccountChangesBatch(tx, await readAutomationAssignmentResidencyChangesInTx(tx, targets));
+}
+
+export async function readAutomationAssignmentResidencyChangesInTx(
+    tx: Tx,
+    targets: readonly AutomationAssignmentResidencyTarget[],
+): Promise<MarkAccountChangeBatchEntry[]> {
+    const excludedAccountByMachine = new Map<string, string | null>();
+    for (const target of targets) {
+        if (target === null) continue;
+        const machineId = typeof target === "string" ? target : target.machineId;
+        const exclusion = typeof target === "string" ? null : target.excludingAccountId;
+        const previous = excludedAccountByMachine.get(machineId);
+        // Any unconditional wake, or two distinct owners, reach this Machine's custodian.
+        excludedAccountByMachine.set(machineId, previous === undefined || previous === exclusion ? exclusion : null);
+    }
+    const chunks = portableQueryChunks({ values: [...excludedAccountByMachine.keys()], bindingsPerValue: 1, fixedBindings: 2 });
+    const batches = await Promise.all(chunks.map(ids => tx.machine.findMany({
+        where: { id: { in: [...ids] }, revokedAt: null },
+        select: { id: true, accountId: true },
+    })));
+    return batches.flat().flatMap(machine => excludedAccountByMachine.get(machine.id) === machine.accountId ? [] : [{
+        entityId: buildMachineAutomationAssignmentResidencyChangeEntityIdV1(machine.id), accountIds: [machine.accountId],
+    }]);
+}
 
 export function markAutomationRunSummaryChangedTx(tx: Tx, params: Readonly<{
     accountId: string;

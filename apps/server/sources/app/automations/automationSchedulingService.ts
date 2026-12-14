@@ -2,15 +2,33 @@ import type { Prisma } from "@prisma/client";
 import type { AutomationScheduleKind } from "./automationTypes";
 import { CronExpressionParser } from "cron-parser";
 
+const recurringScheduleKinds = ["cron", "interval"] as const satisfies readonly AutomationScheduleKind[];
+const pendingOneTimeSchedule = { scheduleKind: "once", remainingOccurrences: 1 } as const;
+
 export const runnableAutomationScheduleWhere = {
     kind: "schedule",
     enabled: true,
     deletedAt: null,
     OR: [
-        { scheduleKind: { in: ["cron", "interval"] } },
-        { scheduleKind: "once", remainingOccurrences: 1 },
+        { scheduleKind: { in: [...recurringScheduleKinds] } },
+        pendingOneTimeSchedule,
     ],
 } satisfies Prisma.AutomationTriggerWhereInput;
+
+export function isRunnableAutomationSchedule(trigger: Readonly<{
+    kind: string;
+    enabled: boolean;
+    deletedAt: Date | null;
+    scheduleKind?: string | null;
+    remainingOccurrences?: number | null;
+}>): boolean {
+    return trigger.kind === runnableAutomationScheduleWhere.kind
+        && trigger.enabled === runnableAutomationScheduleWhere.enabled
+        && trigger.deletedAt === runnableAutomationScheduleWhere.deletedAt
+        && (recurringScheduleKinds.some(kind => kind === trigger.scheduleKind)
+            || trigger.scheduleKind === pendingOneTimeSchedule.scheduleKind
+                && trigger.remainingOccurrences === pendingOneTimeSchedule.remainingOccurrences);
+}
 
 export function computeNextDueAtForAutomation(params: {
     now: Date;

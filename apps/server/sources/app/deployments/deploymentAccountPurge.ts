@@ -2,6 +2,7 @@ import { DEPLOYMENT_RECEIPT_ARTIFACT_STORED_KIND_V1 } from '@happier-dev/protoco
 import type { AccountErasureDeploymentBlockerV1 } from '@happier-dev/protocol/home/governance';
 import type { AccountErasurePreviewResponseV1 } from '@happier-dev/protocol/auth/accountErasureReview';
 import type { Tx } from '@/storage/inTx';
+import { publishAutomationAssignmentResidencyChangesInTx } from '@/app/automations/automationChangePublisher';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { resolveProjectSourceAudiencesInTx, sourceFromRow, sourceOwner } from '@/app/projects/sources/projectSourceService';
 import { readProjectSourceContentReferencesInTx } from '@/app/projects/sources/projectSourceContentReferences';
@@ -272,6 +273,9 @@ export async function purgeRetiredAccountDeploymentGraphInTx(tx: Tx, input: Read
     await forIds(linkIds, ids => tx.deploymentTargetLink.deleteMany({ where: { id: { in: ids } } }));
     await forIds(environmentIds, ids => tx.deploymentEnvironmentDeployer.deleteMany({ where: { environmentId: { in: ids } } }));
     await forIds(environmentIds, ids => tx.deploymentEnvironment.deleteMany({ where: { id: { in: ids } } }));
+    await publishAutomationAssignmentResidencyChangesInTx(tx, environments.flatMap(environment =>
+        environment.deletedAt === null && environment.controllerMachineId
+            ? [{ machineId: environment.controllerMachineId, excludingAccountId: accountId }] : []));
     await forIds([...sourceIds], ids => tx.projectDeploymentDefaults.deleteMany({ where: { projectSourceId: { in: ids } } }));
     return { status: 'ok' as const };
 }

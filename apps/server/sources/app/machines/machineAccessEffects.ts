@@ -5,6 +5,7 @@ import { MACHINE_RECIPIENT_ACCESS_CHANGE_KIND_V1 } from '@happier-dev/protocol/c
 
 import { acquireAccountChangePublicationLocksInTx, markAccountProjectionChanges } from "@/app/changes/markAccountChanged";
 import { eventRouter } from "@/app/events/connectionEventRouter";
+import { publishAutomationAssignmentResidencyChangesInTx } from "@/app/automations/automationChangePublisher";
 import { afterTx, type Tx } from "@/storage/inTx";
 import { log } from "@/utils/logging/log";
 import { dispatchMachineAccessLossCustody } from "./machineAccessCustody";
@@ -198,15 +199,18 @@ export async function applyMachineAccessImpactsWithPostStateInTx(
     const changedAccountIds = new Set<string>();
     const revokedAccountIds = new Set<string>();
     const publications: Array<{ machineId: string; recipients: string[]; revoked: Set<string>; manageLost: Set<string> }> = [];
+    const residencyChanges: string[] = [];
     for (const [machineId, before] of beforeByMachine) {
         const changed = new Set<string>();
         const revoked = new Set<string>();
         const manageLost = new Set<string>();
+        let residencyChanged = input.grantRosterChanged === true;
         for (const [accountId, beforeAccess] of before) {
             const afterAccess = after.get(machineId)!.get(accountId)!;
             const beforeRole = beforeAccess.role;
             const afterRole = afterAccess.role;
             if (isDeepStrictEqual(beforeAccess, afterAccess)) continue;
+            residencyChanged = true;
             changed.add(accountId);
             changedAccountIds.add(accountId);
             if (beforeRole !== null && afterRole === null) {
@@ -215,6 +219,7 @@ export async function applyMachineAccessImpactsWithPostStateInTx(
             }
             if (beforeRole === 'manage' && afterRole === 'use') manageLost.add(accountId);
         }
+        if (residencyChanged) residencyChanges.push(machineId);
         if (changed.size === 0 && !input.grantRosterChanged) continue;
 
         // Current Manage holders consume the same changed-Machine projection to
@@ -223,9 +228,16 @@ export async function applyMachineAccessImpactsWithPostStateInTx(
         publications.push({ machineId, recipients: [...changed], revoked, manageLost });
     }
 
-    await acquireAccountChangePublicationLocksInTx(tx, publications.flatMap(publication => publication.recipients));
+    const residencyRecipients = residencyChanges.flatMap(machineId => {
+        const custodian = graph.get(machineId)?.accountId;
+        return custodian === undefined ? [] : [custodian];
+    });
+    await acquireAccountChangePublicationLocksInTx(tx, [
+        ...publications.flatMap(publication => publication.recipients), ...residencyRecipients,
+    ]);
     await markAccountProjectionChanges(tx, MACHINE_RECIPIENT_ACCESS_CHANGE_KIND_V1,
         new Map(publications.map(({ machineId, recipients }) => [machineId, recipients])));
+    await publishAutomationAssignmentResidencyChangesInTx(tx, residencyChanges);
     for (const { machineId, revoked, manageLost } of publications) {
         const machine = graph.get(machineId);
         if (!machine) continue;

@@ -10,12 +10,13 @@ import { listHostedManagedMachineIdsForAccountInTx } from "@/app/machines/manage
 import { buildPluginDomainAccountChangeEntityId } from '@happier-dev/protocol/changes/pluginDomain';
 import { endCollectionSharingInTx, readCollectionSharingAudienceInTx } from './collections/sharingStorage';
 
-import { acquireAccountChangePublicationLocksInTx, enqueueAccountChangePublication, markAccountChanged } from "@/app/changes/markAccountChanged";
+import { acquireAccountChangePublicationLocksInTx, enqueueAccountChangePublication, markAccountChangesBatch, markAccountChanged } from "@/app/changes/markAccountChanged";
 import { withdrawPublicProfileInTx } from '@/app/account/profile/publicProfileWithdrawal';
 import { withdrawHostedEscrowArmsInTx } from '@/app/automations/automationArmingGrant';
 import { eraseCommunityIndexAccountInTx } from '@/app/communityIndex/erase';
 import { eraseAccountSupporterProfileInTx } from '@/app/supporter/supporterPerks';
 import { releaseErasedAccountCloudGrowthUsageInTx } from '@/app/automations/automationCloudGrowthUsage';
+import { readAccountAssignmentResidencyChangesInTx } from '@/app/automations/automationAssignmentService';
 import { eraseMachineRecoveryNoticeRequestsForAccountInTx } from '@/app/activity/remoteAlerts/submitMachineRemoteAlerts';
 import { clearBillingReconcileEpochInTx } from '@/app/billing/reconcileBilling';
 import { clearAccountPlanAddOnsInTx } from '@/app/plans/accountPlanAddOns';
@@ -1180,6 +1181,7 @@ async function eraseAccount(input: AccountErasureRequest, invocation: "request" 
         // exception: allocate queued invalidations before the Account and its
         // retained rows disappear through their existing FK cascades/SET NULL.
         const deletedAccountId = input.accountId;
+        await markAccountChangesBatch(tx, await readAccountAssignmentResidencyChangesInTx(tx, deletedAccountId, { includeTransferred: true }));
         enqueueAccountChangePublication(tx, [deletedAccountId], async publicationTx => {
             const usageResources = await publicationTx.usageEvent.groupBy({
                 by: ['teamCredentialResourceId'], _min: { observedAt: true }, _max: { observedAt: true },

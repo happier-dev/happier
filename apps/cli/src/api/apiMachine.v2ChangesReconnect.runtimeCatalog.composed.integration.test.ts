@@ -4,6 +4,7 @@ import { mkdtemp, readFile, rm, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { ReadinessProbeResult } from '@happier-dev/connection-supervisor';
+import { buildMachineAutomationAssignmentResidencyChangeEntityIdV1 } from '@happier-dev/protocol/changes';
 import { buildConnectedServiceCredentialRecord, FeaturesResponseSchema, QualifiedConnectedAccountCredentialHealthPatchV4Schema } from '@happier-dev/protocol';
 import { QualifiedConnectedAccountCredentialSnapshotV4Schema } from '@happier-dev/protocol/connect/qualified-connected-account-projections';
 import { QualifiedConnectedAccountGroupResponseV4Schema } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
@@ -178,9 +179,10 @@ vi.mock('socket.io-client', () => ({
     io: mockIo,
 }));
 
-vi.mock('axios', () => ({
+vi.mock('axios', async importOriginal => ({
     default: {
         defaults: {}, // The credential-safe HTTP decorator reads Axios defaults before dispatch.
+        interceptors: (await importOriginal<typeof import('axios')>()).default.interceptors,
         get: axiosGet,
         post: axiosPost,
         put: axiosPut,
@@ -1162,6 +1164,18 @@ describe('ApiMachineClient /v2/changes reconnect', () => {
             kind: 'exact', runIds: [], automationIds: ['automation-a', 'automation-b', 'automation-c'],
             definitionIds: ['automation-a'],
         });
+        workInvalidated.mockClear();
+        changes = [{ cursor: 1, kind: 'account', entityId: buildMachineAutomationAssignmentResidencyChangeEntityIdV1('another-machine'),
+            changedAt: 1, hint: null }];
+        await sync('live');
+        expect(workInvalidated).not.toHaveBeenCalled();
+        changes = [{ cursor: 1, kind: 'account', entityId: buildMachineAutomationAssignmentResidencyChangeEntityIdV1(machine.id),
+            changedAt: 1, hint: null }];
+        await sync('live');
+        expect.soft(workInvalidated).toHaveBeenCalledExactlyOnceWith({
+            kind: 'exact', runIds: [], automationIds: [], definitionIds: [], assignmentResidencyChanged: true,
+        });
+        expect(notified).toHaveBeenCalledTimes(1);
         // A plugin's availability/webhook change can change only that plugin's
         // admitted definitions (first-boot claims emit one per bundled plugin).
         changes = [

@@ -42,7 +42,7 @@ async function waitForClaim(check: () => boolean) {
 }
 
 async function harness(withSession = false, failedInitialAssignments = false, initialAssignments: unknown[] = [],
-    unavailableRequesterCustody = false) {
+    unavailableRequesterCustody = false, initialAdditionalAssignmentResidency?: boolean) {
     const directory = await mkdtemp(join(tmpdir(), 'qb64-idle-'));
     const claims: ServerResponse[] = [];
     let holdClaims = false;
@@ -51,6 +51,7 @@ async function harness(withSession = false, failedInitialAssignments = false, in
     let holdSessions = false;
     const sessionReads: ServerResponse[] = [];
     let assignmentRows = initialAssignments;
+    let hasAdditionalAssignmentResidency = initialAdditionalAssignmentResidency;
     const assignmentReads: string[] = [];
     const sessionReply = (response: ServerResponse) => response.end(JSON.stringify({
         session: 'settled', input: 'settled', agents: 'settled', attention: 'settled', settledAt: 1,
@@ -64,7 +65,7 @@ async function harness(withSession = false, failedInitialAssignments = false, in
                 response.end(JSON.stringify({ error: 'assignments_unavailable' }));
                 return;
             }
-            response.end(JSON.stringify({ assignments: assignmentRows, settings: {
+            response.end(JSON.stringify({ assignments: assignmentRows, hasAdditionalAssignmentResidency, settings: {
                 maxActiveRunsPerMachine: DEFAULT_AUTOMATION_V3_MAX_ACTIVE_RUNS_PER_MACHINE,
             } }));
         } else if (request.url?.startsWith('/v3/automations/worker/run-lifecycle')) {
@@ -115,6 +116,7 @@ async function harness(withSession = false, failedInitialAssignments = false, in
     if (!unavailableRequesterCustody) await worker.refreshAssignments();
     return { since, origin, directory, worker, inventory, drain, claims, publications, operations, sessionReads, assignmentReads,
         replaceAssignments(rows: unknown[]) { assignmentRows = rows; },
+        replaceAdditionalAssignmentResidency(resident: boolean) { hasAdditionalAssignmentResidency = resident; },
         holdClaims() { holdClaims = true; },
         failClaims(value: boolean) { failClaims = value; },
         failAssignments(value: boolean) { failAssignments = value; },
@@ -146,6 +148,18 @@ describe('Automation observation and managed unused retention', () => {
         } finally { await owner.close(); }
     });
 
+    it('recovers installed assignment residency from a missed push when requester custody is unavailable', async () => {
+        const owner = await harness(false, false, [], true, true);
+        try {
+            expect(await owner.inventory.readDecision()).toEqual({ kind: 'busy', reasons: ['automation_assignment'] });
+            owner.replaceAdditionalAssignmentResidency(false);
+
+            await expect(owner.worker.catchUp()).rejects.toThrow();
+            expect(await owner.inventory.readDecision()).toEqual({ kind: 'idle', since: Date.now() });
+            expect(owner.claims).toHaveLength(0);
+        } finally { await owner.close(); }
+    });
+
     it('keeps an assigned Machine in use between runs without blocking maintenance', async () => {
         const assignment = { machineId: 'guest', automationId: 'active-schedule', nextClaimAt: null, keepsMachineInUse: true };
         const frozenRunWake = { machineId: 'guest', automationId: 'frozen', nextClaimAt: null, keepsMachineInUse: false };
@@ -168,6 +182,21 @@ describe('Automation observation and managed unused retention', () => {
                 await nextIdle.promise;
                 expect(owner.inventory.getCurrentDecision()).toEqual({ kind: 'idle', since: Date.now() });
             } finally { unsubscribe(); }
+        } finally { await owner.close(); }
+    });
+
+    it('refreshes only the installed assignment projection when a controller or source moves', async () => {
+        const owner = await harness(false, false, [], false, true);
+        try {
+            expect.soft(await owner.inventory.readDecision()).toEqual({ kind: 'busy', reasons: ['automation_assignment'] });
+            expect(await readMachineMaintenanceAdmission(owner.inventory)).toEqual({ kind: 'eligible' });
+            owner.replaceAdditionalAssignmentResidency(false);
+            const previousReads = owner.assignmentReads.length;
+            const change = { automationIds: [], definitionIds: [], assignmentResidencyChanged: true } as const;
+            await owner.worker.catchUp([], change);
+            expect.soft(await owner.inventory.readDecision()).toEqual({ kind: 'idle', since: Date.now() });
+            expect.soft(owner.assignmentReads.length - previousReads).toBe(1);
+            expect(owner.claims).toHaveLength(0);
         } finally { await owner.close(); }
     });
 

@@ -10,6 +10,7 @@ import type { DeploymentTargetLinkHeaderV1 } from '@happier-dev/protocol';
 import { readTransactionDatabaseTime } from '@/storage/transactionDatabaseTime';
 import { defaultRepeatKeyExpiresAt, deleteRepeatKeyExact, fetchRepeatKey, saveRepeatKey } from '@/storage/queue/repeatKey';
 import { disableDeploymentEnvironmentAutomationsInTx } from '@/app/automations/automationDeploymentEnvironment';
+import { publishAutomationAssignmentResidencyChangesInTx } from '@/app/automations/automationChangePublisher';
 import { deploymentFailure, admitDeploymentDefinitionMachinesWithResultInTx, projectDeploymentDefinitionMachines,
     type DeploymentAuthentication, type DeploymentFailure } from './deploymentAdmission';
 import { deploymentIntentDigest, environmentCreatedProjectRepeatKey, loadDeploymentEnvironmentInTx, lockDeploymentEnvironmentInTx,
@@ -493,6 +494,7 @@ export async function removeAdmittedDeploymentEnvironmentInTx(tx: Tx, input: Rea
     if (telemetryAudiences) {
         await publishDeploymentTelemetryMachinesInTx(tx, [environment.telemetryMachineId], telemetryAudiences);
     }
+    if (environment.controllerMachineId) await publishAutomationAssignmentResidencyChangesInTx(tx, [environment.controllerMachineId]);
     await publishDeploymentChangesInTx(tx, input, environment.id, revision, undefined, true, knownAccountIds);
     return revision;
 }

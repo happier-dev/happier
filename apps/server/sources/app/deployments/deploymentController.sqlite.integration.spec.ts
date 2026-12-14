@@ -1,15 +1,17 @@
 import { teamResourceGrantFixture } from '@/testkit/resourceGrant.testkit';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import * as privacyKit from 'privacy-kit';
+import { buildMachineAutomationAssignmentResidencyChangeEntityIdV1 } from '@happier-dev/protocol/changes';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol';
 import { createDeploymentEnvironmentV1, createDeploymentTargetLinkV1, createDeploymentV1 } from '@happier-dev/deployments/testing/v1';
 import { db } from '@/storage/db';
 import { makeShareEligibleForTest } from '@/testkit/shareEligibility.testkit';
 import { inTx } from '@/storage/inTx';
 import { createArtifact } from '@/app/artifacts/artifactWriteService';
-import { createProjectSourceInTx } from '@/app/projects/sources/projectSourceService';
+import { createProjectSourceInTx, deleteProjectSourceInTx } from '@/app/projects/sources/projectSourceService';
 import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { registerDeploymentRoutes } from '@/app/api/routes/deployments/deploymentRoutes';
+import { registerAutomationV3Routes } from '@/app/api/routes/automations/registerAutomationV3Routes';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { observeSqliteRequests } from '@/testkit/observeSqliteRequests';
 import { encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/machines/machineStoredContent';
@@ -17,6 +19,10 @@ import { createDeploymentEnvironmentInTx } from './deploymentEnvironmentService'
 import { auth } from '@/app/auth/auth';
 import { setArtifactAccessGrantInTx } from '@/app/artifacts/artifactAccessService';
 import { setEligibleMachineAccessGrantInTx } from '@/testkit/machineAccessGrant.testkit';
+import { removeMachineAccessGrantInTx } from '@/app/machines/machineAccess';
+import { removeTeamMemberForActorInTx } from '@/app/teams/memberships/memberAdministration';
+import { hasActiveDeploymentControllerAssignment } from './deploymentControllerService';
+import { listAccountEnvironmentControllersInTx } from './deploymentAdmission';
 
 const publishedMachine = { metadata: encodePlainMachineStoredContent({ host: 'Controller', platform: 'linux',
     happyCliVersion: 'test', homeDir: '/home/test', happyHomeDir: '/home/test/.happier' }),
@@ -118,10 +124,28 @@ describe('storage-only Environment controller assignment', () => {
         const beforeContent = await db.artifact.findUniqueOrThrow({ where: { id: content.contentArtifactId } });
         const beforeEnvironment = await db.deploymentEnvironment.findUniqueOrThrow({ where: { id: environmentId } });
         const beforeSequence = (await db.account.findUniqueOrThrow({ where: { id: owner.id } })).seq;
-        await withAuthenticatedTestApp(registerDeploymentRoutes, async app => {
+        await withAuthenticatedTestApp(app => {
+            registerDeploymentRoutes(app);
+            registerAutomationV3Routes(app, {
+                verifyPublisher: async request => {
+                    if (request.accountId !== owner.id) return null;
+                    const machine = [first, next].find(item => item.id === request.expectedMachineId);
+                    return machine?.installationId ? { machineId: machine.id, installationId: machine.installationId,
+                        requestNonce: crypto.randomUUID(), proofExpiresAt: new Date(Date.now() + 60_000) } : null;
+                },
+            });
+        }, async app => {
             const url = `/v1/deployments/environments/${environmentId}/controller`;
             const input = { serverId, environmentId, expectedRevision: created.revision, controllerMachineId: next.id };
             const headers = { 'x-test-user-id': owner.id };
+            const readResidency = async (machineId: string) => {
+                const response = await app.inject({ method: 'GET', url: '/v3/automations/worker/assignments',
+                    query: { machineId, includeAdditionalAssignmentResidency: 'true' }, headers });
+                expect(response.statusCode).toBe(200);
+                expect(response.body).not.toContain(environmentId);
+                return response.json().hasAdditionalAssignmentResidency;
+            };
+            expect.soft(await readResidency(first.id)).toBe(true);
             const accepted = await app.inject({ method: 'POST', url, headers, payload: input });
             expect(accepted.statusCode, accepted.body).toBe(200);
             expect(accepted.json()).toEqual({ ok: true, environmentId, revision: 2 });
@@ -132,6 +156,12 @@ describe('storage-only Environment controller assignment', () => {
             expect(await db.artifact.findUniqueOrThrow({ where: { id: content.contentArtifactId } })).toEqual(beforeContent);
             const sequence = (await db.account.findUniqueOrThrow({ where: { id: owner.id } })).seq;
             expect(sequence).toBeGreaterThan(beforeSequence);
+            expect.soft(await Promise.all([readResidency(first.id), readResidency(next.id)])).toEqual([false, true]);
+            const changedMachines = await db.accountChange.findMany({ where: { accountId: owner.id, kind: 'account',
+                cursor: { gt: beforeSequence }, entityId: { in: [first, next].map(machine =>
+                    buildMachineAutomationAssignmentResidencyChangeEntityIdV1(machine.id)) } }, select: { entityId: true } });
+            expect(changedMachines).toEqual(expect.arrayContaining([first, next].map(machine =>
+                ({ entityId: buildMachineAutomationAssignmentResidencyChangeEntityIdV1(machine.id) }))));
             const read = await app.inject({ method: 'GET',
                 url: `/v1/deployments/environments/${environmentId}?serverId=${serverId}`, headers });
             expect(read.json()).toMatchObject({ ok: true, environment: { controllerMachineId: next.id, revision: 2 } });
@@ -162,6 +192,42 @@ describe('storage-only Environment controller assignment', () => {
             expect((await app.inject({ method: 'POST', url, headers,
                 payload: { ...input, expectedRevision: 2, serverId: `srv_${'e'.repeat(32)}` } })).statusCode).toBe(404);
         });
+    });
+
+    it('keeps the controller of an Environment with a deleted Source until its owner loses Machine access', async () => {
+        const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const custodian = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const source = await inTx(tx => createProjectSourceInTx(tx, owner.id, {
+            serverId, requestKey: crypto.randomUUID(), name: 'Account controller', audience: [],
+        }));
+        if (!source.ok) throw new Error(source.error);
+        const machine = await db.machine.create({ data: { id: crypto.randomUUID(), accountId: custodian.id,
+            ...publishedMachine, installationId: crypto.randomUUID(), active: false } });
+        const content = createDeploymentEnvironmentV1().content;
+        if (content.t !== 'plain') throw new Error('Expected plain deployment fixture');
+        const artifact = await createArtifact({ actorUserId: owner.id, artifactId: crypto.randomUUID(),
+            header: privacyKit.decodeBase64(encodePlainArtifactStoredContent({ kind: 'deployment-environment.v1', title: 'Account controller' })),
+            body: privacyKit.decodeBase64(encodePlainArtifactStoredContent({ body: JSON.stringify(content.v) })),
+            dataEncryptionKey: privacyKit.decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER) });
+        if (!artifact.ok) throw new Error(artifact.error);
+        const principal = { kind: 'account', accountId: owner.id } as const;
+        expect(await inTx(tx => setEligibleMachineAccessGrantInTx(tx, { actorAccountId: custodian.id,
+            machineId: machine.id, principal, level: 'admin' }))).toMatchObject({ kind: 'saved' });
+        const created = await inTx(tx => createDeploymentEnvironmentInTx(tx, owner.id, {
+            serverId, requestKey: crypto.randomUUID(), projectSourceId: source.source.id,
+            protection: 'nonProduction', purpose: 'standard', deployerMode: 'members',
+            controllerMachineId: machine.id, contentArtifactId: artifact.artifact.id, contentHeaderVersion: 1, contentBodyVersion: 1,
+        }));
+        if (!created.ok) throw new Error(created.error);
+        const resident = () => inTx(tx => hasActiveDeploymentControllerAssignment(tx, machine.id));
+        await expect(resident()).resolves.toBe(true);
+        expect(await inTx(tx => deleteProjectSourceInTx(tx, owner.id, {
+            serverId, sourceId: source.source.id, expectedRevision: source.source.revision,
+        }))).toMatchObject({ ok: true });
+        await expect.soft(resident()).resolves.toBe(true);
+        await expect.soft(inTx(tx => listAccountEnvironmentControllersInTx(tx, owner.id))).resolves.toContain(machine.id);
+        await inTx(tx => removeMachineAccessGrantInTx(tx, { actorAccountId: custodian.id, machineId: machine.id, principal }));
+        await expect(resident()).resolves.toBe(false);
     });
 
     it('requires the current Source Team grant rather than the manager personal Machine ownership', async () => {
@@ -196,13 +262,24 @@ describe('storage-only Environment controller assignment', () => {
             await db.machineGrant.create({ data: { ...teamResourceGrantFixture({ teamId: team.id, accessLevel: 'view', createdByAccountId: owner.id }), accessLevel: 'view', machineId: next.id } });
             expect((await app.inject({ method: 'POST', url, headers, payload: input })).json())
                 .toEqual({ ok: true, environmentId: environment.id, revision: 2 });
+            const resident = () => inTx(tx => hasActiveDeploymentControllerAssignment(tx, next.id));
+            await expect(resident()).resolves.toBe(true);
             await db.machineGrant.deleteMany({ where: { principalKind: 'team', machineId: next.id, teamId: team.id } });
+            await expect(resident()).resolves.toBe(false);
             const retainedPlacement = await app.inject({ method: 'POST', url, headers, payload: { ...input, expectedRevision: 2 } });
             expect(retainedPlacement.statusCode).toBe(503);
             expect(retainedPlacement.json()).toMatchObject({ ok: false, error: 'machine_unavailable',
                 diagnostic: { reason: 'source_machine_access_missing', requiredFact: 'source_machine_use',
                     remedy: 'share_machine_with_source_owner' } });
             expect(retainedPlacement.json()).not.toHaveProperty('effectAttempted');
+            expect(await inTx(tx => setEligibleMachineAccessGrantInTx(tx, { actorAccountId: owner.id,
+                machineId: next.id, principal: { kind: 'team', teamId: team.id }, level: 'view' }))).toMatchObject({ kind: 'saved' });
+            const remainingOwner = await db.account.create({ data: { encryptionMode: 'plain' } });
+            await db.teamMembership.create({ data: { accountId: remainingOwner.id, teamId: team.id, role: 'owner' } });
+            const creatorMembership = await db.teamMembership.findFirstOrThrow({ where: { accountId: owner.id, teamId: team.id } });
+            expect(await inTx(tx => removeTeamMemberForActorInTx(tx, { teamId: team.id, actorAccountId: owner.id,
+                membershipId: creatorMembership.id, authentication: { authenticationAuthority: 'present_user' } }))).toMatchObject({ ok: true });
+            await expect(resident()).resolves.toBe(true);
             await db.teamMembership.deleteMany({ where: { teamId: team.id, accountId: owner.id } });
             expect((await app.inject({ method: 'POST', url, headers, payload: { ...input, expectedRevision: 2 } })).statusCode).toBe(404);
         });

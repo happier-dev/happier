@@ -1000,6 +1000,8 @@ export const AutomationV3WorkerExactAssignmentsResponseSchema = lazyZodSchema(()
 
 export const AutomationV3WorkerAssignmentsResponseSchema = lazyZodSchema(() => z.strictObject({
   assignments: z.array(AutomationV3WorkerAssignmentSchema),
+  /** Installed assignment residency that does not expose a requester or definition. */
+  hasAdditionalAssignmentResidency: z.optional(z.boolean()),
   /** Server-owned direct lease wake facts; older V3 omission means unknown, never a polling request. */
   directRunClaimDeadlines: z.optional(z.array(z.strictObject({
     runId: IDENTIFIER_SCHEMA,

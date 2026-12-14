@@ -4,10 +4,12 @@ type Assignment = AutomationWorkerAssignmentsResponse['assignments'][number];
 
 export function createAutomationAssignmentCache() {
   let assignments = new Map<string, Assignment>();
+  let hasAdditionalAssignmentResidency = false;
 
   return {
-    replace(nextAssignments: readonly Assignment[]): void {
+    replace(nextAssignments: readonly Assignment[], additionalAssignmentResidency = false): void {
       assignments = new Map(nextAssignments.map(row => [row.automationId, row]));
+      hasAdditionalAssignmentResidency = additionalAssignmentResidency;
     },
 
     reconcile(automationId: string, assignment: Assignment | undefined): void {
@@ -28,6 +30,7 @@ export function createAutomationAssignmentCache() {
     },
 
     readResidency(): 'active' | 'settled' | 'unknown' {
+      if (hasAdditionalAssignmentResidency) return 'active';
       let unknown = false;
       for (const assignment of assignments.values()) {
         if (assignment.keepsMachineInUse === true) return 'active';

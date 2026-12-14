@@ -34,7 +34,7 @@ import { SCM_DIFF_SUMMARY_RESULT_UPDATED_EVENT, type ScmDiffSummaryResultPublish
 import type { ExecutionRunResumeMaterializationAuthority } from '@/agent/runtime/bridges/executionRun/resumeBackendController';
 import type { ProviderBrokerRetainedCurrentnessInvalidation } from '@/providers/broker/brokerRetainedCurrentnessInvalidation';
 import type { AutomationAssignmentChanges } from '@/daemon/automation/automationTypes';
-import { ACCOUNT_CHANGES_PAGE_LIMIT_V1, AUTOMATION_SETTINGS_CHANGE_ENTITY_ID, AUTOMATION_SOURCE_STATUS_CHANGE_ENTITY_ID, changeRowsAlreadyHeld, isAutomationDefinitionChangeV1, isChangesPageFull, readAutomationRunSummaryAutomationIdV1, readConnectedServicesAccountChangeV1, readPushedAccountChangesPageV1, readProviderAccountUsageRefreshRecordIdV1, readSessionWorkflowOriginChangedV1, readWorkflowRunChangeHintV1 } from '@happier-dev/protocol/changes';
+import { ACCOUNT_CHANGES_PAGE_LIMIT_V1, AUTOMATION_SETTINGS_CHANGE_ENTITY_ID, AUTOMATION_SOURCE_STATUS_CHANGE_ENTITY_ID, buildMachineAutomationAssignmentResidencyChangeEntityIdV1, changeRowsAlreadyHeld, isAutomationDefinitionChangeV1, isChangesPageFull, readAutomationRunSummaryAutomationIdV1, readConnectedServicesAccountChangeV1, readPushedAccountChangesPageV1, readProviderAccountUsageRefreshRecordIdV1, readSessionWorkflowOriginChangedV1, readWorkflowRunChangeHintV1 } from '@happier-dev/protocol/changes';
 import type { QualifiedConnectedAccountServiceRef } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
 import { PluginDomainChangeEntrySchema } from '@happier-dev/protocol/changes/pluginDomain';
 import { ManagedMachinePolicyChangeHintV1Schema } from '@happier-dev/protocol/machines/managed/managedPolicyV1';
@@ -7857,6 +7857,8 @@ export class ApiMachineClient {
         const persistedCursor = after;
         let consumedPage = false;
         let automationWorkNeedsCatchUp = false;
+        let assignmentResidencyChanged = false;
+        const residencyChangeEntityId = buildMachineAutomationAssignmentResidencyChangeEntityIdV1(this.machine.id);
         const automationWorkRunIds = new Set<string>();
         const automationWorkIds = new Set<string>();
         const automationDefinitionIds = new Set<string>();
@@ -8460,6 +8462,10 @@ export class ApiMachineClient {
                 after = nextCursor;
                 consumedPage = true;
                 for (const change of changes) {
+                    if (change.kind === 'account' && change.entityId === residencyChangeEntityId) {
+                        assignmentResidencyChanged = true;
+                        continue;
+                    }
                     if (change.kind !== 'automation' || change.entityId === AUTOMATION_SOURCE_STATUS_CHANGE_ENTITY_ID) continue;
                     if (opts.reason !== 'live' || change.entityId === AUTOMATION_SETTINGS_CHANGE_ENTITY_ID) {
                         automationWorkNeedsCatchUp = true;
@@ -8492,13 +8498,14 @@ export class ApiMachineClient {
         } finally {
             // Retain work demand before acknowledging a consumed prefix, even
             // when a later page fails. The incumbent feed retry owns refusal.
-            if ((automationWorkNeedsCatchUp || automationWorkRunIds.size > 0 || automationWorkIds.size > 0)
+            if ((assignmentResidencyChanged || automationWorkNeedsCatchUp || automationWorkRunIds.size > 0 || automationWorkIds.size > 0)
                 && !signal.aborted && !this.projectionSchedulingClosed && this.isActiveTransportGeneration(transportGeneration)) {
                 await this.notifyAutomationWorkInvalidated(signal, automationWorkNeedsCatchUp ? { kind: 'catch-up' } : {
                     kind: 'exact',
                     runIds: [...automationWorkRunIds],
                     automationIds: [...automationWorkIds],
                     definitionIds: [...automationDefinitionIds],
+                    ...(assignmentResidencyChanged ? { assignmentResidencyChanged: true as const } : {}),
                 });
             }
             // Publish once at the operation boundary, including on failure or

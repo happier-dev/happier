@@ -5,7 +5,7 @@ import type { DeploymentMachinePlacementDiagnosticV1 } from '@happier-dev/protoc
 import { DEPLOYMENT_MACHINE_INSTALLATION_REPLACED_REASON_V1 } from '@happier-dev/protocol/deployments/deploymentFailureRecoveryV1';
 import { DEPLOYMENT_MACHINE_REINSTALL_ACTION_IDS_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import type { ProjectSourceV1, ProjectSourceOwnerV1 } from '@happier-dev/protocol/projects/sources/projectSourceV1';
-import { resolveProjectSourceAccessInTx, type ProjectSourceAccess, type ProjectSourceAccessResult } from '@/app/projects/sources/projectSourceService';
+import { readProjectSourcesCustodyInTx, resolveProjectSourceAccessInTx, type ProjectSourceAccess, type ProjectSourceAccessResult } from '@/app/projects/sources/projectSourceService';
 import { readCurrentServerIdentityId } from '@/app/serverIdentity/serverIdentity';
 import { resolveMachinePrincipalAccessForMachinesInTx, resolveMachineAdmissionsWithPrincipalAccessInTx } from '@/app/machines/machineAccess';
 import { evaluateStoredMachineMaintenanceWindow } from '../machines/machineMaintenancePolicy';
@@ -168,6 +168,26 @@ export function projectDeploymentSourceAdmissionRead(read: ProjectSourceAccessRe
         causeKind: read?.failure.error === 'source_invalid' ? 'incomplete' : 'not_found',
     });
     return { ok: true, admission: projectDeploymentSourceAdmission(read) };
+}
+
+/**
+ * The Account's personally owned Environments change eligibility with its
+ * lifecycle. Physical erasure also removes Sources that it transferred to a Team.
+ */
+export async function listAccountEnvironmentControllersInTx(tx: Tx, accountId: string,
+    options: Readonly<{ includeTransferred?: boolean }> = {},
+): Promise<string[]> {
+    const environments = await tx.deploymentEnvironment.findMany({
+        where: { controllerMachineId: { not: null }, deletedAt: null, projectSource: { createdByAccountId: accountId } },
+        select: { controllerMachineId: true, projectSourceId: true },
+        distinct: ['controllerMachineId', 'projectSourceId'],
+    });
+    if (options.includeTransferred) return environments.flatMap(({ controllerMachineId }) => controllerMachineId ? [controllerMachineId] : []);
+    const sources = await readProjectSourcesCustodyInTx(tx, environments.map(({ projectSourceId }) => projectSourceId), { includeDeleted: true });
+    return environments.flatMap(({ controllerMachineId, projectSourceId }) => {
+        const owner = sources.get(projectSourceId)?.owner;
+        return controllerMachineId && owner?.kind === 'account' && owner.accountId === accountId ? [controllerMachineId] : [];
+    });
 }
 
 type DeploymentMachineRole = Extract<DeploymentFailure, { error: 'machine_unavailable' }>['role'];

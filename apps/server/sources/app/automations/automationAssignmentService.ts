@@ -27,7 +27,9 @@ import { resolveAutomationRecipeFeaturePolicy, type AutomationRecipeFeaturePolic
 import { buildMachineAdmissionFactsSelect, resolveMachineAdmissionsFromFactsInTx } from '@/app/machines/machineAccess';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { runnableAutomationScheduleWhere } from './automationSchedulingService';
-import { emitAutomationAssignmentUpdated } from './automationChangePublisher';
+import { listAccountEnvironmentControllersInTx } from '@/app/deployments/deploymentAdmission';
+import { emitAutomationAssignmentUpdated, publishAutomationAssignmentResidencyChangesInTx, readAutomationAssignmentResidencyChangesInTx, type AutomationAssignmentResidencyTarget } from './automationChangePublisher';
+import { listAssignedAutomationSourceMachinesForAccount, listAssignedAutomationSourceOwnerIds } from './automationEventStoredDefinitionService';
 
 type AutomationAssignmentWakeRun = Readonly<{
     triggerId: string | null;
@@ -396,6 +398,58 @@ export async function replaceAutomationAssignmentsTx(params: {
     return { assignments: await readAssignments(), changed: true };
 }
 
+/** Only owners with current access can make this Machine resident through an assignment. */
+export async function hasAdmittedAdditionalAutomationAssignmentInTx(
+    tx: Tx,
+    target: Readonly<{ machineId: string; machineInstallationId: string; installedAccountId: string }>,
+): Promise<boolean> {
+    const { machineId, installedAccountId } = target;
+    const [watcherOwners, schedules] = await Promise.all([
+        listAssignedAutomationSourceOwnerIds(tx, target),
+        tx.automationAssignment.findMany({
+            where: { machineId, enabled: true, automation: {
+                accountId: { not: installedAccountId }, enabled: true, deletedAt: null,
+                triggers: { some: runnableAutomationScheduleWhere },
+            } },
+            select: { automation: { select: { accountId: true } } },
+        }),
+    ]);
+    const owners = new Set([...watcherOwners, ...schedules.map(({ automation }) => automation.accountId)]);
+    for (const actorAccountId of owners) {
+        const rows = await tx.machine.findMany({
+            where: { id: machineId, ...persistentMachineWhere },
+            select: withMachineContentSelect(buildMachineAdmissionFactsSelect(actorAccountId)),
+        }).then(decodeMachineStoredContent);
+        const admitted = await resolveMachineAdmissionsFromFactsInTx(tx, rows, {
+            actorAccountId, machineIds: [machineId], purpose: 'workflow',
+        });
+        if (admitted.get(machineId)?.kind === 'admitted') return true;
+    }
+    return false;
+}
+
+/** Read only the installed-worker publication audience for an Account's retained assignments. */
+export async function readAccountAssignmentResidencyChangesInTx(tx: Tx, accountId: string,
+    options: Readonly<{ includeTransferred?: boolean }> = {},
+) {
+    const [watcherMachineIds, schedules, environmentControllers] = await Promise.all([
+        listAssignedAutomationSourceMachinesForAccount(tx, accountId),
+        tx.automationAssignment.findMany({
+            where: { enabled: true, automation: {
+                accountId, enabled: true, deletedAt: null, triggers: { some: runnableAutomationScheduleWhere },
+            } },
+            select: { machineId: true },
+            distinct: ["machineId"],
+        }),
+        listAccountEnvironmentControllersInTx(tx, accountId, options),
+    ]);
+    return readAutomationAssignmentResidencyChangesInTx(
+        tx,
+        [...watcherMachineIds, ...schedules.map(schedule => schedule.machineId), ...environmentControllers]
+            .map(machineId => ({ machineId, excludingAccountId: accountId })),
+    );
+}
+
 /** Only the final remaining schedule changes this Automation's Machine residency. */
 export async function publishSpentScheduleAssignmentChangesInTx(
     tx: Tx,
@@ -424,6 +478,9 @@ export async function publishSpentScheduleAssignmentChangesInTx(
             }
         });
     });
+    await publishAutomationAssignmentResidencyChangesInTx(tx, [...spent.values()].flatMap(({ accountId, assignments }) =>
+        assignments.map(({ machineId }) => ({ machineId, excludingAccountId: accountId })),
+    ));
 }
 
 export async function listDaemonAssignments(params: {

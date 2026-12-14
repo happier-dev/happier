@@ -10,6 +10,7 @@ import {
     ChangeEntrySchema,
     ChangeKindSchema,
     buildAccountIdentitiesChangeV1,
+    buildMachineAutomationAssignmentResidencyChangeEntityIdV1,
     buildConnectedServicesAccountChangeV1,
     buildProviderAccountUsageRefreshChangeV1,
     ACCOUNT_SCOPED_RESEAL_ACCOUNT_CHANGE_ENTITY_ID_V1,
@@ -415,6 +416,17 @@ describe('planSyncActionsFromChanges', () => {
         expect(plannedChangesAffectUsageAccounting(coach)).toBe(false);
         expect(plannedChangesAffectUsageQuery(plan(['todo.index']))).toBe(false);
     });
+    it('leaves application reads alone when only the installed worker assignment changes', () => {
+        const change = buildChange({ cursor: 1, kind: 'account',
+            entityId: buildMachineAutomationAssignmentResidencyChangeEntityIdV1('machine-a') });
+        const planned = planSyncActionsFromChanges([change]);
+        expect(Object.values(planned.invalidate)).not.toContain(true);
+        expect(plannedChangesAffectUsageQuery(planned)).toBe(false);
+        expect(plannedChangesAffectUsageAccounting(planned)).toBe(false);
+        const mixed = planSyncActionsFromChanges([change, buildChange({ cursor: 2, kind: 'account', entityId: 'public-profile' })]);
+        expect(mixed.invalidate.publicProfile).toBe(true);
+    });
+
     it('routes public-profile publication changes to their reader without invalidating unrelated domains', async () => {
         const change = buildChange({ cursor: 1, kind: 'account', entityId: 'public-profile' });
         const planned = planSyncActionsFromChanges([change]);
