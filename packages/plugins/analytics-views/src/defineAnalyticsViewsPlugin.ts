@@ -41,8 +41,8 @@ export function defineAnalyticsViewsPlugin(queryReadAction: PluginContributionRe
                 home: { default: 'available' },
                 sizeDeclaration: { sizes: ['wide'], defaultSize: 'wide' },
                 inputs: { fields: [artifactInput,
-                    { path: 'range', title: 'Period', widget: 'json' },
-                    { path: 'parameters', title: 'Query parameters', widget: 'json' },
+                    { path: 'range', title: 'Period', widget: 'date_range' },
+                    { path: 'parameters', title: 'Query parameters', widget: 'database_values' },
                 ] },
                 inputSchema: widgetInputSchema,
             }, {

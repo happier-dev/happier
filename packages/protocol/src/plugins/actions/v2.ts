@@ -537,6 +537,10 @@ function widgetMatchesInputLeaf(
       return inputLeaf.type === 'array' && !Array.isArray(inputLeaf.items) && inputLeaf.items?.type === 'string';
     case 'boolean':
       return type === 'boolean';
+    case 'date_range':
+      return type === 'object';
+    case 'database_values':
+      return type === 'array';
     case 'json':
       return true;
   }

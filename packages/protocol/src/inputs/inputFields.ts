@@ -35,6 +35,8 @@ export const InputWidgetSchema = lazyZodSchema(() => z.enum([
   'select',
   'multiselect',
   'boolean',
+  'date_range',
+  'database_values',
   'json',
 ]));
 export type InputWidget = z.infer<typeof InputWidgetSchema>;

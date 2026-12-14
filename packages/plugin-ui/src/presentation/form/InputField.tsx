@@ -16,6 +16,8 @@ import {
 } from './Fields.js';
 import { HappierChoiceField } from './ChoiceField.js';
 import { HappierSegmentedChoice } from './SegmentedChoice.js';
+import { HappierDatabaseValuesField, HappierDateRangeField } from './StructuredInputField.js';
+import type { HappierLocalDateTimePickerHost } from './LocalDateTimeField.js';
 import { HappierInputPickerButton, useHappierInputPicker } from './inputPicker.js';
 import { HappierStatus } from '../status/Status.js';
 import { HappierBodyEdgeContext } from '../layout/columnEdge.js';
@@ -82,6 +84,8 @@ export type HappierInputFieldProps<Value> = Readonly<{
   /** Bind a custom picker's existing opener without replacing its picker or value admission. */
   renderPicker?: (control: Readonly<{ label: string; disabled: boolean; open: () => Promise<void>;
     render: (open: () => Promise<void>) => ReactNode }>) => ReactNode;
+  /** The app's calendar and clock when this field is mounted outside a plugin presentation host. */
+  localDateTimePicker?: HappierLocalDateTimePickerHost;
   style?: HappierStyleProp;
   theme: HappierUiTheme;
 }>;
@@ -147,7 +151,12 @@ export function HappierInputField<Value>(props: HappierInputFieldProps<Value>): 
     ? props.renderPicker({ label: picker.affordance.label, disabled: disabled || !optionsSettled, open: picker.open, render })
     : render(picker.open);
   let control: ReactNode;
-  if (presentation.kind === 'toggle') {
+  if (presentation.kind === 'structured') {
+    const Field = presentation.widget === 'date_range' ? HappierDateRangeField : HappierDatabaseValuesField;
+    control = <Field value={presentation.value} disabled={disabled} onChange={props.onChange}
+      localDateTimePicker={props.localDateTimePicker}
+      controlRef={props.controlRef} testID={props.testID ?? field.path} theme={theme} />;
+  } else if (presentation.kind === 'toggle') {
     control = (
       <HappierToggle
         label={props.toggleLabel ?? label}

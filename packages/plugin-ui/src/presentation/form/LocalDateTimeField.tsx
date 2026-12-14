@@ -61,8 +61,12 @@ export type HappierLocalDateTimeFieldProps = Readonly<{
    * draft's time stays the caller's. Default: the day and the time.
    */
   parts?: 'date';
+  /** Use the calendar to edit the day when the host supplies one. */
+  dateEntry?: 'picker';
   /** Distinguishes this field's controls from any other on the same screen. */
   testIDPrefix: string;
+  disabled?: boolean;
+  controlRef?: Parameters<typeof HappierTextField>[0]['controlRef'];
   picker?: HappierLocalDateTimePickerHost;
   theme: HappierUiTheme;
 }>;
@@ -97,9 +101,11 @@ export function HappierLocalDateTimeField(
 
   const part = (mode: HappierLocalDateTimePickerMode) => {
     const label = props.labels[mode];
+    const pickDate = mode === 'date' && props.dateEntry === 'picker' && picker !== undefined;
     return (
       <HappierField
         label={label}
+        readOnly={pickDate}
         theme={theme}
         style={
           mode === 'date'
@@ -113,11 +119,13 @@ export function HappierLocalDateTimeField(
         >
           <HappierTextField
             label={label}
+            controlRef={mode === 'date' && !pickDate ? props.controlRef : undefined}
+            disabled={props.disabled}
             value={props.value[mode]}
             onChangeText={(text) =>
               props.onChange({ ...props.value, [mode]: text })
             }
-            placeholder={mode === 'date' ? 'YYYY-MM-DD' : '09:00'}
+            placeholder={mode === 'date' ? pickDate ? undefined : 'YYYY-MM-DD' : '09:00'}
             autoCapitalize="none"
             autoCorrect={false}
             {...(mode === 'time'
@@ -126,9 +134,10 @@ export function HappierLocalDateTimeField(
             testID={`${props.testIDPrefix}-${mode}-input`}
             theme={theme}
           />
-          {picker ? (
+          {picker && !props.disabled ? (
             <HappierPressable
               testID={`${props.testIDPrefix}-${mode}-picker-button`}
+              controlRef={pickDate ? props.controlRef : undefined}
               accessibilityRole="button"
               accessibilityLabel={label}
               expanded={pickerMode === mode}
@@ -165,7 +174,7 @@ export function HappierLocalDateTimeField(
         {part('date')}
         {props.parts === 'date' ? null : part('time')}
       </View>
-      {picker && pickerMode
+      {picker && pickerMode && !props.disabled
         ? picker.renderPicker({
             mode: pickerMode,
             anchorRef: pickerMode === 'date' ? dateAnchorRef : timeAnchorRef,

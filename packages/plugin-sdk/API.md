@@ -2232,6 +2232,7 @@
 | `./database` | `DatabaseTaskEvidenceV1Schema` | value | any |
 | `./database` | `DatabaseTelemetryMetricIntervalV1` | type | any |
 | `./database` | `DatabaseTelemetryMetricIntervalV1Schema` | value | any |
+| `./database` | `DatabaseValueDraft` | type | any |
 | `./database` | `DatabaseValueRangeV1` | type | any |
 | `./database` | `DatabaseValueRangeV1Schema` | value | any |
 | `./database` | `DatabaseValueV1` | type | any |
@@ -2298,8 +2299,10 @@
 | `./database` | `hasUniqueDeploymentTelemetryFunnelIdsV1` | value | any |
 | `./database` | `isTelemetryCollectorDestructiveActionV1` | value | any |
 | `./database` | `projectTelemetryMetricsActionReadResultV1` | value | any |
+| `./database` | `readDatabaseValueDraft` | value | any |
 | `./database` | `readProductionCaptureFindingGroupKeyV1` | value | any |
 | `./database` | `resolveDeploymentTelemetryFunnelsV1` | value | any |
+| `./database` | `toDatabaseValueDraft` | value | any |
 | `./deployment-targets` | `DeploymentTargetOwnedVariableV1` | type | any |
 | `./deployment-targets` | `DeploymentTargetVariableMetadataV1` | type | any |
 | `./deployment-targets` | `DeploymentTargetVariablesSyncInputV1` | type | any |

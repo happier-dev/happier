@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { act } from 'react-test-renderer';
 import { HappierInputPickerProvider, HappierValidationMessage } from '@happier-dev/plugin-ui/presentation';
 import type { ResolvedInputTypeV1 } from '@happier-dev/protocol/inputs/runtime';
+import { PluginPortableReleaseManifestV1Schema } from '@happier-dev/protocol/plugins/availability';
 
 import { flattenTestStyle, renderScreen, standardCleanup } from '@/dev/testkit';
 import { createInputTypePickerPort } from '@/components/sessions/actions/inputTypePickerPort';
@@ -14,6 +15,8 @@ import {
     repositoryInputTypeRef,
     repositoryInputTypes,
 } from '../../../../../../packages/plugin-sdk/examples/public-authoring/inputTypes';
+import { ANALYTICS_VIEW_WIDGET_ID } from '../../../../../../packages/plugins/analytics-views/src/actionIds';
+import { readIndexedBundledDeclarationManifest } from '../../../../../cli/src/plugins/projection/registry/builtIn/declarationAssetFormat.mjs';
 import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { WidgetSetupFieldRow, type WidgetSetupFieldChange } from './WidgetSetupFieldRow';
 import type { WidgetSetupField } from './widgetSetupModel';
@@ -23,6 +26,9 @@ import type { WidgetSetupField } from './widgetSetupModel';
 // The field's choices float in the host's Popover; render it in place so the real rows are driven.
 vi.mock('@/components/ui/popover/Popover', async (importOriginal) =>
     (await import('@/dev/testkit/mocks/popover')).createInlinePopoverModuleMock(importOriginal as never) as never);
+// Select the actual browser picker as Metro does on web.
+vi.mock('@/components/ui/dateTime/DateTimePickerPopover', () =>
+    vi.importActual('@/components/ui/dateTime/DateTimePickerPopover.web'));
 vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
 vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
 vi.mock('@/text', async () => (await import('@/dev/testkit/mocks/text')).createTextModuleMock({
@@ -47,6 +53,44 @@ const declared: ResolvedInputTypeV1 = {
 const review = { repositoryId: 'example/review-assistant' };
 
 describe('widget setup fields share the typed-field owners', () => {
+    it('edits the bundled Analytics View period and exact SQL bindings through the Board controls', async () => {
+        const manifest = PluginPortableReleaseManifestV1Schema.parse(readIndexedBundledDeclarationManifest(
+            new URL('../../../../../cli/assets/bundled-plugin-manifests/analytics-views.json', import.meta.url),
+        ));
+        const fields = manifest.contributes.ui?.views?.find(view => view.id === ANALYTICS_VIEW_WIDGET_ID)?.inputs?.fields;
+        const range = fields?.find(field => field.path === 'range');
+        const parameters = fields?.find(field => field.path === 'parameters');
+        if (!range || !parameters) throw new Error('The bundled Board View requires both override fields');
+        const from = new Date(2026, 9, 3, 10, 15, 5, 120).getTime();
+        const to = new Date(2026, 9, 7, 11, 0).getTime();
+        const interval = { from, to };
+        const bindings = [{ type: 'integer', value: '9007199254740993' }];
+        const changeRange = vi.fn();
+        const changeParameters = vi.fn();
+        const screen = await renderScreen(<>
+            <WidgetSetupFieldRow entry={{ field: range }} row={{ kind: 'pinned', value: interval, label: 'Period' }}
+                plainValue={interval} options={[]} optionsStatus="ready" phone={false} onChange={changeRange} testID="board.range" />
+            <WidgetSetupFieldRow entry={{ field: parameters }} row={{ kind: 'pinned', value: bindings, label: 'Query parameters' }}
+                plainValue={bindings} options={[]} optionsStatus="ready" phone={false} onChange={changeParameters} testID="board.parameters" />
+        </>);
+        try {
+            const end = screen.findByTestId('board.range.control-to-date-input');
+            const parameter = screen.findByTestId('board.parameters.control-1-value');
+            expect(end?.props.value).toBe('2026-10-07');
+            expect(end?.props.editable).toBe(false);
+            expect(parameter?.props.value).toBe('9007199254740993');
+            await screen.pressByTestIdAsync('board.range.control-to-date-picker-button');
+            await screen.pressByTestIdAsync('date-time-picker-calendar-day-2026-10-8');
+            screen.changeTextByTestId('board.parameters.control-1-value', '9007199254740994');
+            expect(changeRange).toHaveBeenLastCalledWith({ kind: 'pin', value: { from, to: new Date(2026, 9, 8, 11, 0).getTime() } });
+            expect(changeParameters).toHaveBeenLastCalledWith({ kind: 'pin', value: [{ type: 'integer', value: '9007199254740994' }] });
+            await screen.pressByTestIdAsync('board.parameters.control-reset');
+            expect(changeParameters).toHaveBeenLastCalledWith({ kind: 'clear' });
+        } finally {
+            await screen.unmount();
+        }
+    });
+
     it('keeps the child preview out of the binding choices', async () => {
         const field = { path: 'note', title: 'Note', widget: 'text' as const };
         const option = { value: 'Shared note', label: 'Shared note' };

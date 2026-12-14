@@ -10,6 +10,7 @@ import type { ActionExecutorContext } from '@happier-dev/protocol/actions/execut
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { usePluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemeProjection';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
+import { resolveAppLocalDateTimePicker } from '@/components/ui/dateTime/LocalDateTimeEditor';
 import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { renderDropdownItemTriggerRightElement } from '@/components/ui/forms/dropdown/renderDropdownItemTriggerRightElement';
 import { resolveFieldBoxColors } from '@/components/ui/forms/fieldBox';
@@ -319,7 +320,7 @@ function InputFieldRow(props: React.ComponentProps<typeof WidgetSetupFieldRow>):
     // there is room, and multi-line text beneath it.
     // A value the choices cannot name (a period) is read from the row's own label.
     const valueLabel = row.kind === 'pinned' ? row.label : row.kind === 'invalid' ? row.label ?? undefined : undefined;
-    const stacked = props.phone || (presentation.kind === 'text' && presentation.multiline);
+    const stacked = props.phone || presentation.kind === 'structured' || (presentation.kind === 'text' && presentation.multiline);
     // A source that settled with nothing to offer and nothing chosen: no choice field that cannot succeed, but what is
     // missing and, where the source names one, the place to make the first choice (DESIGN-1118-B M6).
     if (inherited === undefined && field.optionsSourceId !== undefined && isNothingToChoose({ field, optionsStatus: props.optionsStatus,
@@ -371,6 +372,7 @@ function InputFieldRow(props: React.ComponentProps<typeof WidgetSetupFieldRow>):
                     choiceFooterAction={props.choiceFooterAction}
                     renderChoiceControls={control => <WidgetChoiceControls control={control} label={field.prompt ?? field.title} />}
                     renderPicker={control => <WidgetPickerControl control={control} label={field.prompt ?? field.title} />}
+                    localDateTimePicker={field.widget === 'date_range' ? resolveAppLocalDateTimePicker() : undefined}
                     {...(valueLabel === undefined ? {} : { valueLabel })}
                     // A repair, or ↵ with this input still needed, opens its choices where the request lands.
                     openRequest={openRequest}

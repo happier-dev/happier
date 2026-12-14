@@ -30,6 +30,7 @@ export function patchHappierActionInputPath(input: InputRecord, path: string, va
 
 export type HappierActionFieldPresentation<OptionValue = unknown> =
   | Readonly<{ kind: 'toggle'; value: boolean }>
+  | Readonly<{ kind: 'structured'; widget: 'date_range' | 'database_values'; value: unknown }>
   | Readonly<{
       kind: 'select';
       value: OptionValue | readonly OptionValue[] | undefined;
@@ -134,6 +135,7 @@ export function resolveHappierActionFieldPresentation<OptionValue = unknown>(
   selection?: OptionValue | readonly OptionValue[],
 ): HappierActionFieldPresentation<OptionValue> {
   if (field.widget === 'boolean') return { kind: 'toggle', value: value === true };
+  if (field.widget === 'date_range' || field.widget === 'database_values') return { kind: 'structured', widget: field.widget, value };
   if (field.widget === 'select') {
     return {
       kind: 'select',

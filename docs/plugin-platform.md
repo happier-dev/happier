@@ -523,6 +523,13 @@ publishes ordinary context snapshots, preventing account and page requests from
 sharing bytes. UI row reuse and equal-page publication suppression remain in
 `inputFieldOptionsStore`, independently of Resource transport.
 
+The Analytics Views Board field resolves saved Views through `artifact.list`
+under the selected Home and Account. The widget setup can load additional
+pages and validates a pinned View by reading its Artifact header by ID. The
+widget's Period editor uses local dates and times and keeps epoch milliseconds
+in its bindings. Its Query parameters editor keeps ordered database values
+and lets a user clear overrides to use the saved defaults.
+
 Bundled and installed plugins contribute through the same manifest, registration and projection contracts. The host owns installation, admission, currentness, invocation and cleanup; a plugin owns its integration's declarations and executable leaves. The SDK exposes that boundary without becoming another runtime or persistence owner.
 
 ### First-party npm namespace (unreleased 0.3)

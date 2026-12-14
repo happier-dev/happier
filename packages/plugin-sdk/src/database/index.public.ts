@@ -1,4 +1,5 @@
 export { DatabaseAccessReadResultV1Schema, type DatabaseAccessReadResultV1 } from './accessRead.js';
+export { readDatabaseValueDraft, toDatabaseValueDraft, type DatabaseValueDraft } from './valueDraft.js';
 export {
     DatabaseStatementReadSavedQueryInputV1Schema, SavedDatabaseQueryReadResultV1Schema,
     SavedDatabaseQueryRefV1Schema, SavedDatabaseQueryRevisionContentV1Schema, SavedDatabaseQueryStatementOperandV1Schema,
