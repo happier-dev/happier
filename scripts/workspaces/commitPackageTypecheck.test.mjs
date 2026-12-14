@@ -2217,6 +2217,55 @@ for (const [failure, refused] of [
   });
 }
 
+test('an unavailable rolling comparison never reports zero new diagnostics', async t => {
+  const { repo, commit } = await workspace(t);
+  const state = await mkdtemp(join(tmpdir(), 'happier-rolling-missing-'));
+  t.after(() => rm(state, { recursive: true, force: true }));
+  const env = { ...process.env, HAPPIER_COMMIT_TYPECHECK_DIR: state };
+  await commit('apps/ui/package.json', '{"name":"@x/ui"}');
+  const run = remote => rollingHeadTypecheckPass({ repo, env, scope: 'apps/ui', remote, log: () => {} });
+  await run(async () => new Map([['apps/ui', []]]));
+  await commit('apps/ui/src/index.ts', 'export const value = 2;');
+  const missing = await run(async () => new Map([['apps/ui', null]]));
+  assert.deepEqual(missing.unavailable, ['apps/ui']);
+  const ledger = readFileSync(join(state, 'verdicts.log'), 'utf8');
+  assert.match(ledger, /ROLLING-INCOMPLETE scope=apps\/ui .* new=unavailable .*unavailable=apps\/ui/u);
+});
+
+test('repeated unavailable app rounds alert the typecheck owner until a judged comparison', async t => {
+  const { runRollingHeadBatches } = await import('./commitPackageTypecheck.mjs');
+  const { repo, commit } = await workspace(t);
+  const state = await mkdtemp(join(tmpdir(), 'happier-rolling-alert-'));
+  t.after(() => rm(state, { recursive: true, force: true }));
+  const env = { ...process.env, HAPPIER_COMMIT_TYPECHECK_DIR: state };
+  await commit('apps/ui/package.json', '{"name":"@x/ui"}');
+  const posts = [];
+  const round = async (version, mode) => {
+    const revision = await commit('apps/ui/src/index.ts', 'export const value = ' + version + ';');
+    const remoteForScope = scope => async (_tree, dirs, side) => {
+      if (scope === 'apps/ui' && mode === 'worker') throw new Error('worker disconnected');
+      return new Map(dirs.map(dir => [dir, dir !== 'apps/ui' || mode === 'good' ? []
+        : mode === 'baseline' && side === 'head'
+          ? [{ file: 'apps/ui/src/index.ts', line: 1, column: 1, code: 2322, text: 'worker row' }] : null]));
+    };
+    const status = await runRollingHeadBatches({ repo, env, remoteForScope, post: text => posts.push(text), log: () => {} });
+    assert.equal(status, mode === 'good' ? 0 : 2);
+    return posts.filter(text => text.includes('— URGENT —') && text.includes(revision));
+  };
+  assert.deepEqual(await round(1, 'baseline'), []);
+  assert.ok(posts.some(text => text.includes('apps/ui: baseline-compiler-incomplete')));
+  const second = await round(2, 'worker');
+  assert.equal(second.length, 1);
+  assert.match(second[0], /ITERATION-SPEED-1212.*URGENT[\s\S]*apps\/ui: worker-execution-failed/u);
+  assert.equal((await round(3, 'missing')).length, 1);
+  assert.deepEqual(await round(4, 'good'), []);
+  await appendFile(join(state, 'verdicts.log'), '2026-12-14T20:01:00Z ROLLING-HEAD status=INCOMPLETE failures=["apps/cli: worker-compile-incomplete"] dependencies=["apps/ui: 1 installed dependency diagnostic(s)"]\n');
+  assert.deepEqual(await round(5, 'missing'), []);
+  const quoted = ['apps/cli: declaration failed at "apps/ui: ready"'];
+  await appendFile(join(state, 'verdicts.log'), `2026-12-14T20:02:00Z ROLLING-HEAD status=INCOMPLETE failures=${JSON.stringify(quoted)}\n`);
+  assert.deepEqual(await round(6, 'missing'), []);
+});
+
 test('a rolling worker declaration failure retains its typed stage in the verdict', async t => {
   const { repo, commit } = await workspace(t);
   const state = await mkdtemp(join(tmpdir(), 'happier-commit-typed-failure-'));

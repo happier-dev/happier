@@ -1752,6 +1752,11 @@ function isUnjudgedAppCheckpoint(state, scope, commit) {
   return !match?.includes(' headTree=') && / (?:incomplete|unavailable)=apps\/(?:server|cli|ui)(?:[, ]|$)/u.test(match ?? '');
 }
 
+function rollingDiagnosticDelta(result) {
+  const known = result.fresh ?? result.attributions.reduce((sum, entry) => sum + entry.rows.length, 0);
+  return !known && (result.incomplete.length || result.unavailable.length || result.failures.length) ? 'unavailable' : known;
+}
+
 /**
  * One pass of the rolling HEAD typecheck (owner ruling 2026-11-15; replaces the per-commit warn-only
  * checks). It typechecks the newest HEAD against the last HEAD it checked, so every commit in between
@@ -1792,7 +1797,7 @@ export async function rollingHeadTypecheckPass({ repo, env = process.env, log = 
     const details = result.failures.filter(failure => failure.detail);
     const retry = result.failures.length && result.failures.every(deterministicRollingFailure) ? ' retryable=false' : '';
     const failureDetail = details.length ? ` failureDetail=${JSON.stringify(details)}` : '';
-    appendFileSync(join(state, 'verdicts.log'), `${new Date().toISOString()} ROLLING-${verdict} scope=${scope} base=${base} head=${head} packages=${result.packages.join(',') || '-'} new=${result.fresh ?? result.attributions.reduce((sum, entry) => sum + entry.rows.length, 0)}${gaps}${failures}${staleSignal}${invalidated}${evidence}${retry} ${((Date.now() - started) / 1000).toFixed(1)}s${result.attributions.map(entry => ` | ${entry.commit.slice(0, 11)}: ${entry.rows.length}`).join('')}${failureDetail}\n`);
+    appendFileSync(join(state, 'verdicts.log'), `${new Date().toISOString()} ROLLING-${verdict} scope=${scope} base=${base} head=${head} packages=${result.packages.join(',') || '-'} new=${rollingDiagnosticDelta(result)}${gaps}${failures}${staleSignal}${invalidated}${evidence}${retry} ${((Date.now() - started) / 1000).toFixed(1)}s${result.attributions.map(entry => ` | ${entry.commit.slice(0, 11)}: ${entry.rows.length}`).join('')}${failureDetail}\n`);
   };
   const ledger = join(state, 'verdicts.log');
   const readLedger = () => existsSync(ledger) ? readFileSync(ledger, 'utf8').split('\n') : [];
@@ -4154,7 +4159,7 @@ async function judgeRollingBatch({ repo, state, env, revision, verified, baselin
       rows = await rowsAt(tree, dirs, 'head');
     } catch (error) {
       log(`[rolling-head-typecheck] ${scope} worker failed at ${revision}: ${error.message}`);
-      return { scope, red: [], failures: ['worker-execution-failed'] };
+      return { scope, red: [], failures: [`${scope}: worker-execution-failed`] };
     }
     const red = [];
     const failures = [];
@@ -4206,7 +4211,7 @@ async function judgeRollingBatch({ repo, state, env, revision, verified, baselin
         baselineRows = await rowsAt(baselineTree, red, 'base');
       } catch (error) {
         log(`[rolling-head-typecheck] ${scope} baseline worker failed at ${baseline}: ${error.message}`);
-        return { scope, red: [], failures: ['baseline-worker-execution-failed'], mismatches, dependencies };
+        return { scope, red: [], failures: [`${scope}: baseline-worker-execution-failed`], mismatches, dependencies };
       }
       const baselineFiles = new Set(nulList(git(['ls-tree', '-r', '-z', '--name-only', baselineTree])));
       let baselineLockfile;
@@ -4238,9 +4243,9 @@ export async function runRollingHeadBatches({ repo, env = process.env, log = con
   const ledger = join(state, 'verdicts.log');
   const readLedger = () => existsSync(ledger) ? readFileSync(ledger, 'utf8').split('\n') : [];
   const append = line => appendFileSync(ledger, `${new Date(now()).toISOString()} ${line}\n`);
-  const announce = (kind, subject, body) => {
+  const announce = (kind, subject, body, to = 'P03 ORCH') => {
     try {
-      post(`### ${new Date(now()).toISOString().slice(0, 16).replace('T', ' ')} UTC — ROLLING-VERIFIER-1208 → P03 ORCH — ${kind} — ${subject}\n\n${body}\n`);
+      post(`### ${new Date(now()).toISOString().slice(0, 16).replace('T', ' ')} UTC — ROLLING-VERIFIER-1208 → ${to} — ${kind} — ${subject}\n\n${body}\n`);
       return true;
     } catch (error) {
       log(`[rolling-head-typecheck] board post failed: ${error.message}`);
@@ -4395,9 +4400,25 @@ export async function runRollingHeadBatches({ repo, env = process.env, log = con
             catch (error) { log(`[rolling-head-typecheck] gate report prune unavailable: ${error.message}`); }
           }
           log(`[rolling-head-typecheck] ${result}`);
-          announce('CLAIM', `Rolling HEAD ${verdict} at ${attempted.slice(0, 11)}`,
-            [`Batch: ${base} through ${attempted}.`, ...failures.slice(0, 4), ...dependencies.slice(0, 4),
-              ...red.map(({ scope, red: dirs }) => `${scope}: ${dirs.join(', ')}`)].join('\n'));
+          // A package can finish before its baseline fails. Only batch verdicts
+          // establish whether the same app comparison was unavailable twice.
+          const previous = lines.findLast(line => line.includes(' ROLLING-HEAD status='));
+          const priorFailures = new Set();
+          if (previous?.includes(' ROLLING-HEAD status=INCOMPLETE ')) {
+            const encoded = / failures=(\[.*?\])(?: dependencies=|$)/u.exec(previous)?.[1];
+            if (encoded) {
+              try {
+                for (const failure of JSON.parse(encoded)) priorFailures.add(failure.split(':', 1)[0]);
+              } catch { /* An incomplete ledger line cannot establish a repeat. */ }
+            }
+          }
+          const urgent = verdicts.filter(({ scope, failures }) => isAppScope(scope) && failures.length
+            && priorFailures.has(scope))
+            .flatMap(item => item.failures);
+          announce(urgent.length ? 'URGENT' : 'CLAIM', `Rolling HEAD ${verdict} at ${attempted.slice(0, 11)}`,
+            [`Batch: ${base} through ${attempted}.`, ...urgent, ...failures.filter(item => !urgent.includes(item)).slice(0, 4), ...dependencies.slice(0, 4),
+              ...red.map(({ scope, red: dirs }) => `${scope}: ${dirs.join(', ')}`)].join('\n'),
+            urgent.length ? 'ITERATION-SPEED-1212 (act), P03 ORCH (info)' : undefined);
           if (verdict === 'RED' && diagnosticBase !== EMPTY_TREE) {
             for (const { scope, red: packages } of red) {
               const pending = { base: diagnosticBase, head: attempted, packages, batch: true };
@@ -4504,7 +4525,7 @@ export async function commitPackageTypecheckMain(argv, entry = fileURLToPath(imp
     if (!result) return 0;
     if (result.deferred) return TYPECHECK_ATTRIBUTION_DEFERRED_EXIT;
     const failures = result.failures.length ? ` failures=${result.failures.length}` : '';
-    console.log(`[rolling-head-typecheck] ${result.scope} ${result.base.slice(0, 11)}..${result.head.slice(0, 11)} packages=${result.packages.length} new=${result.fresh ?? 0} attributions=${result.attributions.map(entry => `${entry.commit.slice(0, 11)}:${entry.rows.length}`).join(',') || 'none'}${failures}`);
+    console.log(`[rolling-head-typecheck] ${result.scope} ${result.base.slice(0, 11)}..${result.head.slice(0, 11)} packages=${result.packages.length} new=${rollingDiagnosticDelta(result)} attributions=${result.attributions.map(entry => `${entry.commit.slice(0, 11)}:${entry.rows.length}`).join(',') || 'none'}${failures}`);
     return result.failures.length ? TYPECHECK_INCOMPLETE_EXIT : 0;
   }
   const admitted = argv.includes('--compiler-admitted') && process.env.HAPPIER_COMMIT_TYPECHECK_REQUEST;
