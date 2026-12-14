@@ -295,7 +295,7 @@ export async function readProductAnalytics(
     signal?: AbortSignal;
   }>,
 ): Promise<Readonly<{
-  data: Omit<ProductAnalyticsData, 'funnel'>;
+  data: Omit<ProductAnalyticsData, 'funnel' | 'offlineSince'>;
   visitors: number | null;
   initialBreakdowns: InitialBreakdowns;
 }>> {
@@ -353,11 +353,10 @@ export async function readProductAnalytics(
     },
   }));
   const deviceTotal = device.rows.reduce((sum, row) => sum + actorsOf(row), 0);
-  const data: Omit<ProductAnalyticsData, 'funnel'> = {
+  const data: Omit<ProductAnalyticsData, 'funnel' | 'offlineSince'> = {
     readiness: readiness(trend, input.lastEventAt, input.collectorReadiness),
     totalEvents: trend.totalEvents,
     lastEventAt: input.lastEventAt,
-    offlineSince: null,
     actorsAvailable: visitors !== null,
     kpis,
     trendBucketMs: query.bucketMs,

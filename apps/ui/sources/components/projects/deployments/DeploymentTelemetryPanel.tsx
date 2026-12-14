@@ -58,10 +58,9 @@ import { TelemetryMetrics } from './TelemetryMetrics';
 import { formatTelemetryCapabilityStatus } from './telemetryCapabilityStatus';
 import { TelemetryCapabilityReadiness } from './TelemetryCapabilityReadiness';
 import { Typography } from '@/constants/Typography';
-import { isMachineOnline } from '@/sync/domains/machines/reachability/machinePresence';
-import type { Machine } from '@/sync/domains/state/storageTypes';
+import { useMachinePresenceSummary, type MachinePresenceSummary } from '@/sync/domains/machines/reachability/useMachinePresenceSummary';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
-import { useServerScopedMachine, useServerScopedMachineLabel } from '@/sync/store/hooks';
+import { useServerScopedMachineLabel } from '@/sync/store/hooks';
 import { getPreferredLanguage, t } from '@/text';
 import { formatWithCachedDateTimeFormatter } from '@/utils/datetime/cachedIntlFormatters';
 import { presentActionFailureOutcome } from '@/components/tools/shell/approvals/approvalFailureOutcome';
@@ -333,7 +332,8 @@ const TAB_LABELS: Readonly<Record<TelemetryTab, () => string>> = {
 };
 
 /** Only presence decides the offline words; an unanswered presence (null) is never offline. */
-const selectCollectorOnline = (machine: Machine | null): boolean | null => (machine ? isMachineOnline(machine) : null);
+const sameCollectorPresence = (left: MachinePresenceSummary, right: MachinePresenceSummary) =>
+  left.presenceOnline === right.presenceOnline;
 
 type KeyFlowRoute = Pick<DatabaseCaptureEndpointV1, 'serviceName' | 'method' | 'route'>;
 
@@ -490,7 +490,7 @@ const DeploymentTelemetryTabs = React.memo(function DeploymentTelemetryTabs(prop
   const locale = getPreferredLanguage();
   const collectorLabel = useServerScopedMachineLabel(serverId, collectorId);
   const machine = collectorLabel ?? t('projects.deployments.aMachine');
-  const collectorOnline = useServerScopedMachine(serverId, collectorId, selectCollectorOnline);
+  const { presenceOnline: collectorOnline } = useMachinePresenceSummary(serverId, collectorId, lifetime, sameCollectorPresence);
   const fixtures = React.useContext(TelemetryCaptureTransportContext);
   const { createResourceClient } = fixtures;
   const transport = React.useMemo(() => lifetime ? createTelemetryCaptureTransport(
@@ -695,6 +695,7 @@ const DeploymentTelemetryTabs = React.memo(function DeploymentTelemetryTabs(prop
       reads={reads} active={active} environmentName={props.environmentName} collectorName={machine}
       window={{ label: windowTabs.find(entry => entry.id === windowId)?.label ?? '', ms: WINDOW_MS[windowId] }}
       refreshKey={collectorStatus?.pending === 'initial' ? undefined : status?.capabilityLastSampleAt?.events ?? null}
+      offlineSince={offline ? status?.capabilityLastSampleAt?.events ?? null : null}
       lifetime={lifetime} createResourceClient={createResourceClient} servingDeploymentId={servingDeploymentId}
       projectSourceId={environment.projectSourceId} environmentId={environment.id}
       collectorReadiness={waitsForDeploy ? 'redeploy_required' : null}

@@ -1758,15 +1758,21 @@ describe('Environment Telemetry capability views', () => {
             lastReceivedAt: eventAt ?? metricAt, capabilityLastSampleAt: { metrics: metricAt, appLlmCost: null, exceptions: null, events: eventAt } };
         case TELEMETRY_EVENTS_OVERVIEW_ACTION_ID_V1: {
           const trend = { totalEvents: events, uniqueActors: events, buckets: [{ at: now - 60_000, events, uniqueActors: events }] };
+          const previous = { totalEvents: 4, uniqueActors: 4, buckets: [{ at: now - 86_460_000, events: 4, uniqueActors: 4 }] };
           const empty = { rows: [], hasMore: false };
-          return { trend, previous: trend, pageviews: trend, breakdowns: {
+          return { trend, previous, pageviews: trend, breakdowns: {
             device: empty, service: empty, path: empty, referrer: empty, event: empty, browser: empty,
           } };
         }
         case TELEMETRY_EVENTS_BREAKDOWN_ACTION_ID_V1:
           return { rows: [], hasMore: false };
-        case TELEMETRY_FUNNEL_READ_ACTION_ID_V1:
-          return { definition: null, steps: [] };
+        case TELEMETRY_FUNNEL_READ_ACTION_ID_V1: {
+          const steps = [{ event: 'visit' }, { event: 'purchase' }];
+          return { definition: { revision: 1, steps }, previousConversionFromStart: 0.75,
+            steps: steps.map(({ event }, index) => ({ index, event, actors: index === 0 ? events : 0,
+              conversionFromStart: index === 0 ? 1 : 0, dropoffFromPrevious: index === 0 ? 0 : 1,
+              medianSecondsFromPrevious: null })) };
+        }
         case TELEMETRY_EVENTS_LIVE_ACTION_ID_V1:
           return { since: now - 30 * 60_000, until: now, buckets: [{ at: now - 60_000, events, uniqueActors: events }],
             activePages: [], recentEvents: [] };
@@ -1799,6 +1805,29 @@ describe('Environment Telemetry capability views', () => {
       expect(reads(TELEMETRY_EVENTS_BREAKDOWN_ACTION_ID_V1)).toBe(0);
       expect(screen.findByTestId('project-deployments.telemetry.product.trend')).toBeTruthy();
       expect(reads(TELEMETRY_EVENTS_LIVE_ACTION_ID_V1)).toBe(0);
+      const offlineNotice = 'project-deployments.telemetry.product.offline';
+      const visitors = () => screen.findByTestId('project-deployments.telemetry.product.kpi.visitors');
+      const conversion = () => screen.findByTestId('project-deployments.telemetry.product.kpi.conversionRate');
+      expect(visitors()?.props.accessibilityLabel).toContain('↓');
+      expect(conversion()?.props.accessibilityLabel).toContain('↓');
+      const collectorMachine = createMachineFixture({ id: 'collector', presenceProtocolVersion: 1 });
+      await publishMachineInventoryForTest(lifetime.scope, [{ ...collectorMachine, active: false }]);
+      await settle();
+      expect(screen.findByTestId(offlineNotice)).not.toBeNull();
+      expect(screen.findByTestId('project-deployments.telemetry.collector-offline')).not.toBeNull();
+      expect(visitors()?.props.accessibilityLabel).not.toContain('↓');
+      expect(visitors()?.props.accessibilityLabel).toContain('1');
+      expect(conversion()?.props.accessibilityLabel).not.toContain('↓');
+      await screen.pressByTestIdAsync('project-deployments.telemetry.open-collector');
+      expect(router.spies.push).toHaveBeenLastCalledWith(`/machines/collector?serverId=${encodeURIComponent(lifetime.scope.serverId)}`);
+      expect(reads(TELEMETRY_EVENTS_OVERVIEW_ACTION_ID_V1)).toBe(2);
+      await publishMachineInventoryForTest(lifetime.scope, [{ ...collectorMachine, activeAt: Date.now() }]);
+      await settle();
+      expect(screen.findByTestId(offlineNotice)).toBeNull();
+      expect(screen.findByTestId('project-deployments.telemetry.collector-offline')).toBeNull();
+      expect(visitors()?.props.accessibilityLabel).not.toContain('↓');
+      expect(conversion()?.props.accessibilityLabel).not.toContain('↓');
+      expect(reads(TELEMETRY_EVENTS_OVERVIEW_ACTION_ID_V1)).toBe(2);
       await screen.pressByTestIdAsync('project-deployments.telemetry.product.live');
       await settle();
       expect(reads(TELEMETRY_EVENTS_LIVE_ACTION_ID_V1)).toBe(1);
@@ -1809,6 +1838,9 @@ describe('Environment Telemetry capability views', () => {
       await settle();
       expect(reads(TELEMETRY_EVENTS_LIVE_ACTION_ID_V1)).toBe(2);
       expect(screen.getTextContent()).toContain('2 live now');
+      expect(visitors()?.props.accessibilityLabel).toContain('↓');
+      expect(visitors()?.props.accessibilityLabel).toContain('2');
+      expect(conversion()?.props.accessibilityLabel).toContain('↓');
       await screen.pressByTestIdAsync('project-deployments.telemetry.product.live');
       await settle();
       expect(transport.watchers).toBe(1);

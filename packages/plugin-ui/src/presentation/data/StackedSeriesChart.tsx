@@ -127,7 +127,7 @@ export type StackedSeriesChartProps = Readonly<{
   unknownLabel?: string;
   /** Names the hatch in the bar chart legend. */
   gapLabel?: string;
-  /** Bar bucket IDs to hatch. Omit to hatch all-null buckets. */
+  /** Unobserved bucket IDs. Bars and stacked areas hatch all-null buckets by default. */
   gapBucketIds?: readonly string[];
   /** Bar bucket IDs whose figure is incomplete (an at-least reading): their segments carry the paper hatch (lab d2top "Partial"). */
   partialBucketIds?: readonly string[];
@@ -499,7 +499,7 @@ export function StackedSeriesChart(props: StackedSeriesChartProps) {
     const bucket = geometry.buckets[i]!;
     if (!bucketIndexById.has(bucket.id)) bucketIndexById.set(bucket.id, i);
   }
-  const marksGaps = props.variant === 'bar' || (props.variant === 'area' && hasMultipleNonOverlaySeries);
+  const marksGaps = props.variant === 'bar' || (props.variant === 'area' && (hasMultipleNonOverlaySeries || !!gapBucketIds));
   const gapKey = props.gapLabel && marksGaps && geometry.buckets.some(showsGap) ? props.gapLabel : null;
   const partialBuckets = props.variant === 'bar' && props.partialBucketIds?.length ? new Set(props.partialBucketIds) : undefined;
   const partialKey = props.partialLabel && partialBuckets
@@ -856,18 +856,17 @@ export function StackedSeriesChart(props: StackedSeriesChartProps) {
   const pathInk = props.variant === 'line' && props.renderLinePath
     ? <>{bandPaths.length ? <Svg width={plotWidth} height={height}>{bandPaths}</Svg> : null}{paths}</>
     : <Svg width={plotWidth} height={height}>{hasAreaHatch ? <Defs><HatchPattern id={patternId} color={props.theme.colors.surface} /></Defs> : null}{bandPaths}{paths}</Svg>;
-  // A stacked area's not-recorded buckets carry the bars' baseline hatch across their slot, so the break reads as
-  // "not recorded" and its key entry names something drawn.
+  // Stacked areas use the baseline hatch. A single area's explicit coverage gaps span the plot.
   const gapPatternId = `${patternId}-gap`;
-  const areaGapHeight = Math.min(height, HAPPIER_DATA_METRICS.blockGapPx);
+  const areaGapHeight = hasMultipleNonOverlaySeries ? Math.min(height, HAPPIER_DATA_METRICS.blockGapPx) : height;
   const areaGapMarks = props.variant === 'area' && marksGaps && plotWidth > 0 ? geometry.buckets.flatMap((bucket, index) => {
     if (!showsGap(bucket)) return [];
     const slot = geometry.hitRangeAt(index);
     return <G key={bucket.id} x={slot.left}><Rect testID={props.testID ? `${props.testID}-gap-${bucket.id}` : undefined}
       width={slot.width} height={areaGapHeight} fill={`url(#${gapPatternId})`} /></G>;
   }) : [];
-  const areaGapInk = areaGapMarks.length > 0 ? <Svg width={plotWidth} height={areaGapHeight}
-    style={{ position: 'absolute', left: 0, top: plotTop + Math.max(0, geometry.yAt(0) - HAPPIER_DATA_METRICS.blockGapPx) }}>
+  const areaGapInk = areaGapMarks.length > 0 ? <Svg width={plotWidth} height={areaGapHeight} pointerEvents="none"
+    style={{ position: 'absolute', left: 0, top: plotTop + (hasMultipleNonOverlaySeries ? Math.max(0, geometry.yAt(0) - areaGapHeight) : 0) }}>
     <Defs><HatchPattern id={gapPatternId} color={props.theme.colors.secondaryText} /></Defs>{areaGapMarks}
   </Svg> : null;
   const thresholdInk = thresholdPaths.length ? <Svg width={plotWidth} height={height} style={{ position: 'absolute', left: 0, top: 0 }}>

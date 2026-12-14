@@ -149,6 +149,60 @@ it('puts only the code on a card while the tab waits for its first event', async
   }
 });
 
+it('marks the unobserved tail of the Product trend when the collector is offline', async () => {
+  const host = document.createElement('div');
+  document.body.append(host);
+  const root = createRoot(host);
+  const trend = 'project-deployments.telemetry.product.trend';
+  const chart = `${trend}.chart`;
+  const hour = 3_600_000;
+  const lastBucket = Math.floor(PRODUCT_ANALYTICS_NOW / hour) * hour;
+  try {
+    for (const state of ['overview', 'offline'] as const) {
+      await act(async () =>
+        root.render(<AppPresentationPlatformProvider><ModalProvider><ProductAnalyticsSpecimen key={state} state={state} phone /></ModalProvider></AppPresentationPlatformProvider>),
+      );
+      const layout = await measureWebLayout(host, {
+        viewport: { width: 390, height: 844 },
+        settle: (replay) => act(replay),
+        ...shot(`${state}-trend-phone`),
+      });
+      // The SVG host adapter preserves native testID and authored geometry.
+      const gapAt = (at: number) => host.querySelector(`[testid="${chart}-gap-${at}"]`);
+      expect(gapAt(lastBucket - 4 * hour)).toBeNull();
+      const lastGap = gapAt(lastBucket);
+      if (state === 'offline') {
+        expect(Number(lastGap?.getAttribute('width'))).toBeGreaterThan(0);
+        expect(lastGap?.getAttribute('fill')).toMatch(/^url\(#/);
+        const coverage = layout.rect(`${trend}.coverage`);
+        expect(coverage?.width).toBeGreaterThan(0);
+        expect(coverage?.clipped ?? false).toBe(false);
+        const history = host.querySelector<HTMLElement>(`[data-testid="${chart}-history-control"]`);
+        expect(history).not.toBeNull();
+        const key = (key: string) => act(async () => {
+          history?.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true }));
+        });
+        const readout = () => {
+          const result = host.querySelector(`[data-testid="${trend}.readout"]`);
+          expect(result).not.toBeNull();
+          return result?.textContent;
+        };
+        await key('End');
+        for (let offset = 0; offset < 5; offset++) await key('ArrowLeft');
+        expect(readout()).toContain('vs previous');
+        await key('ArrowRight');
+        expect(readout()).not.toContain('vs previous');
+      } else {
+        expect(lastGap).toBeNull();
+        expect(host.querySelector(`[data-testid="${trend}.coverage"]`)).toBeNull();
+      }
+    }
+  } finally {
+    await act(async () => root.unmount());
+    host.remove();
+  }
+});
+
 it('keeps the active filters on a fixed-height scrolling rail with Clear all visible on a 390 px phone', async () => {
   const host = document.createElement('div');
   document.body.append(host);

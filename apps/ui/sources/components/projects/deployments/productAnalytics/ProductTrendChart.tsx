@@ -57,6 +57,7 @@ export const PRODUCT_PLOT_HEIGHT_PHONE_PX = 196;
 
 const DAY_MS = 86_400_000;
 const HOUR_MS = 3_600_000;
+type TrendReading = Readonly<{ at: number; value: number | null; previous: number | null }>;
 
 type ValueDomain = Readonly<{ min: number; max: number }>;
 
@@ -170,11 +171,28 @@ export function ProductTrendChart(
 ) {
   const { theme } = useUnistyles();
   const chartTheme = usePluginUiTheme(theme);
-  const { metric, trend, locale, impact } = props;
+  const { metric, locale, impact, offlineSince, now } = props;
+  const bucketMs = impact?.windowMs ?? props.bucketMs;
+  const { trend, gapBucketIds } = React.useMemo(() => {
+    const gapBucketIds: string[] = [];
+    const unobserved = (at: number): TrendReading => {
+      gapBucketIds.push(String(at));
+      return { at, value: null, previous: null };
+    };
+    const cut = impact ? null : offlineSince;
+    const trend = props.trend.map(bucket => cut !== null && bucket.at > cut
+      ? unobserved(bucket.at)
+      : {
+          at: bucket.at,
+          value: bucket.values[metric],
+          previous: cut !== null && bucket.at + bucketMs > cut ? null : bucket.previous[metric],
+        });
+    if (cut !== null && now > cut && !gapBucketIds.length) trend.push(unobserved(now));
+    return { trend, gapBucketIds: gapBucketIds.length ? gapBucketIds : undefined };
+  }, [bucketMs, impact, metric, offlineSince, now, props.trend]);
   const label = t(
     `deploymentTelemetry.product.metrics.${impact ? 'conversionRate' : metric}`,
   );
-  const bucketMs = impact?.windowMs ?? props.bucketMs;
   const bucketWord =
     bucketMs >= DAY_MS
       ? t('deploymentTelemetry.product.bucket.day')
@@ -203,7 +221,6 @@ export function ProductTrendChart(
         },
       ];
     }
-    const cut = props.offlineSince;
     const current: HappierSeries = {
       id: metric,
       label,
@@ -211,7 +228,7 @@ export function ProductTrendChart(
       points: trend.map((bucket) => ({
         id: String(bucket.at),
         x: bucket.at,
-        y: cut !== null && bucket.at > cut ? null : bucket.values[metric],
+        y: bucket.value,
       })),
     };
     if (!props.vsPrevious) return [current];
@@ -226,7 +243,7 @@ export function ProductTrendChart(
         points: trend.map((bucket) => ({
           id: String(bucket.at),
           x: bucket.at,
-          y: cut !== null && bucket.at > cut ? null : bucket.previous[metric],
+          y: bucket.previous,
         })),
       },
     ];
@@ -237,7 +254,6 @@ export function ProductTrendChart(
     trend,
     props.form,
     props.vsPrevious,
-    props.offlineSince,
     theme.colors.text.tertiary,
   ]);
   const rate = impact ? true : isProductRateMetric(metric);
@@ -442,6 +458,7 @@ export function ProductTrendChart(
             )
           }
           axisTicks={axisTicks}
+          gapBucketIds={gapBucketIds}
           renderPlotOverlay={renderOverlay}
           testID={`${props.testID}.chart`}
         />
@@ -465,7 +482,7 @@ function TrendOverlay(
   props: Readonly<{
     plot: Plot;
     ats: readonly number[];
-    trend: readonly ProductTrendBucket[];
+    trend: readonly TrendReading[];
     markers: readonly ProductDeployMarker[];
     metric: ProductMetricId;
     locale: string;
@@ -613,7 +630,7 @@ function ScrubReadout(
     width: number;
     height: number;
     time: string;
-    bucket: ProductTrendBucket;
+    bucket: TrendReading;
     metric: ProductMetricId;
     locale: string;
     rate: boolean;
@@ -622,8 +639,7 @@ function ScrubReadout(
     testID: string;
   }>,
 ) {
-  const value = props.bucket.values[props.metric];
-  const previous = props.bucket.previous[props.metric];
+  const { value, previous } = props.bucket;
   const change =
     value === null || previous === null
       ? null

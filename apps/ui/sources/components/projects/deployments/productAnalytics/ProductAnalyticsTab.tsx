@@ -78,7 +78,7 @@ type ProductSelection = Readonly<{
 type FunnelSelection = Readonly<{ product: ProductSelection; funnelId: string | null }>;
 type ReadFailure = Readonly<{ code: string; detail?: string }>;
 type ProductRead<Selection, Value> = Readonly<{ selection: Selection }> & (
-  | Readonly<{ kind: 'ready'; value: Value }>
+  | Readonly<{ kind: 'ready'; value: Value; observationInterrupted?: true }>
   | Readonly<{ kind: 'failed'; failure: ReadFailure }>
 );
 type OverviewRead = Awaited<ReturnType<typeof readProductAnalytics>> & Readonly<{
@@ -125,6 +125,7 @@ export function ProductAnalyticsTab(
     /** Undefined while the collector's first status is pending. Later changes are pushed. */
     refreshKey: number | null | undefined;
     refreshRevision?: number;
+    offlineSince?: number | null;
     collectorReadiness: ProductReadiness | null;
     lifetime?: ServerAccountScopeLifetime | null;
     projectSourceId?: string;
@@ -137,7 +138,7 @@ export function ProductAnalyticsTab(
     canDeleteActor?: boolean;
   }>,
 ) {
-  const { reads, active, refreshKey, collectorReadiness } = props;
+  const { reads, active, refreshKey, collectorReadiness, offlineSince = null } = props;
   const canDeleteActor = props.canDeleteActor ?? props.canEditFunnel;
   const { servingDeploymentId, lifetime, projectSourceId, environmentId } = props;
   const [markers, setMarkers] = React.useState(NO_MARKERS);
@@ -176,6 +177,15 @@ export function ProductAnalyticsTab(
   const retentionSelection = React.useMemo(() => ({ source: reads, filters }), [reads, filters]);
   const overview = overviewResult?.selection === selection ? overviewResult : null;
   const selectedFunnel = funnelResult?.selection === funnelSelection ? funnelResult : null;
+  // Keep the observed values. Presence recovery alone cannot restore comparisons on an interrupted read.
+  if (offlineSince !== null) {
+    if (overview?.kind === 'ready' && !overview.observationInterrupted) {
+      setOverviewResult({ ...overview, observationInterrupted: true });
+    }
+    if (selectedFunnel?.kind === 'ready' && !selectedFunnel.observationInterrupted) {
+      setFunnelResult({ ...selectedFunnel, observationInterrupted: true });
+    }
+  }
   const read = overview?.kind === 'ready' ? overview.value : null;
   const funnel = selectedFunnel?.kind === 'ready' ? selectedFunnel.value : null;
   const failure = overview?.kind === 'failed' ? overview.failure
@@ -387,7 +397,12 @@ export function ProductAnalyticsTab(
       throw error;
     }
   }, [authoringSource, currentSelection, lifetime, reads.targetMachineId]);
-  const kpis = React.useMemo(() => read && funnel ? [...read.data.kpis, funnel.kpi] : null, [read, funnel]);
+  const overviewInterrupted = overview?.kind === 'ready' && overview.observationInterrupted;
+  const funnelInterrupted = selectedFunnel?.kind === 'ready' && selectedFunnel.observationInterrupted;
+  const kpis = React.useMemo(() => read && funnel ? [
+    ...(overviewInterrupted ? read.data.kpis.map(kpi => ({ ...kpi, previous: null })) : read.data.kpis),
+    funnelInterrupted ? { ...funnel.kpi, previous: null } : funnel.kpi,
+  ] : null, [read, funnel, overviewInterrupted, funnelInterrupted]);
   const trend = React.useMemo(() => {
     if (!read) return null;
     if (!funnel?.conversionBuckets.length) return read.data.trend;
@@ -399,9 +414,9 @@ export function ProductAnalyticsTab(
   const liveNow = hasHostedUpdates ? hostedLive : live?.value ?? null;
   // One page object per real change: a Live now tick replaces only `live`, so the view's other inputs keep identity.
   const data = React.useMemo<ProductAnalyticsData | null>(() => read && funnel && kpis && trend
-    ? { ...read.data, kpis, trend, funnel: funnel.funnel, funnels: funnel.funnels, activeFunnelId, markers, live: liveNow }
+    ? { ...read.data, offlineSince, kpis, trend, funnel: funnel.funnel, funnels: funnel.funnels, activeFunnelId, markers, live: liveNow }
     : null,
-  [read, funnel, kpis, trend, activeFunnelId, markers, liveNow]);
+  [read, offlineSince, funnel, kpis, trend, activeFunnelId, markers, liveNow]);
   return (
     <ProductAnalyticsView
       data={data}
