@@ -10,7 +10,7 @@ import {
   ExternalActionAccountServerPrincipalV1Schema,
 } from '@happier-dev/protocol/actions/externalActionApi';
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
-import { sealExternalActionRequestV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
+import { openExternalActionResponseV2, sealExternalActionRequestV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
 import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
 import {
   projectExternalActionRequesterInvocationV1,
@@ -25,7 +25,9 @@ import { createRequesterSessionControlRuntimeFixture } from '../testkit/requeste
 import { ConnectedServiceRuntimeRegistry } from '../connectedServices/runtimeRegistry/registry';
 import { createMachineSessionDirectTargetTransport } from '@/rpc/handlers/sessionServerStartLifecycleAdapter';
 import { createSpawnNewSessionLifecycleActionHandler } from '@/session/actions/lifecycle/createSpawnNewSessionLifecycleActionHandler';
+import { createPrepareSessionSpawnInput } from '@/session/creation/prepareSessionSpawnInput';
 import { logger } from '@/ui/logger';
+import { createAvailableSessionSpawnMachineSnapshot } from '@/testkit/backends/apiSessionSocketHarness';
 import { createRequesterCurrentnessSocketHarness } from '@/testkit/backends/requesterCurrentnessSocketHarness';
 import {
   encodeRequesterCredentials,
@@ -48,6 +50,8 @@ type Scenario = Readonly<{
   name: string;
   settingsVersion?: number;
   tamper?: 'digest' | 'profile' | 'key';
+  /** The CLI authors no Session defaults; the receiver resolves them without the guest's Settings. */
+  emptyDefaults?: true;
   expectRefusal?: Readonly<{ errorCode: string; reason: string | RegExp }>;
 }>;
 
@@ -55,6 +59,10 @@ type Scenario = Readonly<{
 // Start can be diagnosed without the daemon's private log.
 const scenarios: readonly Scenario[] = [
   { name: 'admits a request that sends the Settings version its approval decision came from', settingsVersion: 1 },
+  {
+    name: 'authors a CLI request with empty defaults without the guest Saved Secret Settings',
+    settingsVersion: 1, emptyDefaults: true,
+  },
   {
     name: 'names the requester Settings refusal for a client older than the receiver, never an envelope refusal',
     expectRefusal: { errorCode: 'requester_account_material_unavailable', reason: /^$/u },
@@ -78,7 +86,7 @@ const scenarios: readonly Scenario[] = [
 
 it.each(scenarios)(
   "an e2ee guest Session start on the owner's Machine through the real daemon ingress $name",
-  async ({ settingsVersion, tamper, expectRefusal }) => {
+  async ({ settingsVersion, tamper, emptyDefaults, expectRefusal }) => {
     const directory = await mkdtemp(join(tmpdir(), 'happier-row4-guest-start-'));
     const homeId = 'srv_row4_guest_start';
     const endpoint = 'https://row4-guest-start.test';
@@ -94,18 +102,26 @@ it.each(scenarios)(
       if (path === '/v1/account/profile') return Response.json({ id: requesterAccountId });
       throw new Error(`Unexpected Home fetch: ${path}`);
     }));
-    vi.spyOn(axios, 'get').mockImplementation(async (url: string) => {
+    const settingsReads: string[] = [];
+    const machineReads: string[] = [];
+    vi.spyOn(axios, 'get').mockImplementation(async (url: string, config?: { headers?: Record<string, unknown> }) => {
       if (url.endsWith('/v1/account/profile')) return { status: 200, data: { id: requesterAccountId } };
       if (url.endsWith('/v1/account/encryption/currentness')) {
         return { status: 200, data: { mode: 'e2ee', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null,
           updatedAt: 1, settingsVersion: 1, accountScopedWriteV2At: 1 } };
       }
+      if (url.endsWith('/v2/account/settings')) settingsReads.push(String(config?.headers?.Authorization));
       if (url.endsWith('/v2/account/settings')) return { status: 200, data: { content: { t: 'plain', v: {} }, version: 1 } };
       if (url.includes('/v2/session-organization')) {
         return { status: 200, data: { snapshot: { schemaVersion: 1, version: 1, pins: [], folders: [], folderAssignments: [],
           tags: [], tagAssignments: [], orderEntries: [], labels: [] } } };
       }
       if (url.includes('/v2/sessions')) return { status: 200, data: { sessions: [], hasNext: false } };
+      if (url.endsWith('/v1/machines/machine')) {
+        machineReads.push(JSON.stringify(config));
+        return { status: 200, data: { machine: { ...createAvailableSessionSpawnMachineSnapshot('machine'),
+          access: { custodian: { accountId: 'alice', displayName: 'Alice' }, role: 'use', resourceMode: 'plain', accessState: 'ready' } } } };
+      }
       throw new Error(`Unexpected Home read: ${new URL(url).pathname}`);
     });
     vi.spyOn(axios, 'post').mockImplementation(async (url: string) => {
@@ -151,10 +167,10 @@ it.each(scenarios)(
       const authentication = ExternalActionSignedAuthenticationV1Schema.parse({ kind: 'account', tokenEpoch: 0 });
       const transportMaterial = { type: 'dataKey' as const, machineKey: nacl.randomBytes(32) };
       const sealedWith = tamper === 'key' ? { type: 'dataKey' as const, machineKey: nacl.randomBytes(32) } : transportMaterial;
+      const binding = { serverIdentityId: homeId, accountId: 'bob', actionId: 'session.spawn_new' as const, requestId, target, authentication };
       const envelope = sealExternalActionRequestV2({
         input, writePolicy: 'invocation', projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
-        material: sealedWith, randomBytes: nacl.randomBytes,
-        binding: { serverIdentityId: homeId, accountId: 'bob', actionId: 'session.spawn_new', requestId, target, authentication },
+        material: sealedWith, randomBytes: nacl.randomBytes, binding,
       });
       const signedDigest = computeExternalActionRequestEnvelopeDigestV1(
         tamper === 'digest' ? { ...envelope, requestId: 'another-request' } : envelope,
@@ -170,7 +186,7 @@ it.each(scenarios)(
       });
       const invocation = projectExternalActionRequesterInvocationV1({
         actionId: 'session.spawn_new', account: { accountId: 'bob', serverId: homeId }, target, authentication,
-        context: {
+        context: emptyDefaults ? { surface: 'cli', actionCaller: { kind: 'host' }, authority: 'present_user' } : {
           surface: 'ui', actionCaller: { kind: 'host' }, authority: 'present_user',
           // The app captures the Account's Session defaults on its own device and carries them.
           sessionCreationDefaults: {
@@ -204,6 +220,32 @@ it.each(scenarios)(
         // Admission passed and the executor answered with a sealed result.
         expect(outcome, JSON.stringify({ outcome, refusedPhases })).toMatchObject({ kind: 'response' });
         expect(refusedPhases).toEqual([]);
+        const answered = outcome.kind === 'response'
+          ? openExternalActionResponseV2({ envelope: outcome.response, binding, request: envelope, material: transportMaterial }) : null;
+        // Authoring is complete for both origins: the Start reached the target step, read the
+        // Machine under the guest's signed authorization, and opened nobody's Settings. This fixture connects no Machine socket.
+        expect(answered).toMatchObject({ ok: false, errorCode: 'spawn_failed', effectAttempted: false,
+          failureCause: { phase: 'session.target_preparation' } });
+        expect(machineReads.length).toBeGreaterThan(0);
+        for (const read of machineReads) {
+          expect(read).toContain('"x-happier-action-execution-authorization":"home-root"');
+          expect(read).not.toContain(aliceToken);
+        }
+        expect(settingsReads).toEqual([]);
+        if (!emptyDefaults) return;
+        const requester = await ingress.prepareRequesterAccountContext({ authorization: boxed });
+        if (!requester) throw new Error('Missing admitted guest context');
+        try {
+          const prepared = await createPrepareSessionSpawnInput({ token: aliceToken, mode: 'plain', sessionId: '', ctx: null,
+            serverId: homeId, serverHttpBaseUrl: endpoint, credentials: { token: aliceToken, encryption: null } }, { serverId: homeId, serverHttpBaseUrl: endpoint },
+          { spawnConnectedServicesList: async () => { throw new Error('no connected-services intent'); } })(input, {
+            surface: 'cli', authority: 'present_user', externalActionTarget: target,
+            externalActionExecutionAuthorization: requester.authorization });
+          // The guest's unread defaults are reported, never replaced by the custodian's.
+          expect(prepared.defaults.unavailableDefaults).toContainEqual(expect.objectContaining({
+            errorCode: 'requester_account_material_unavailable', details: { requirement: 'requester_account_settings' } }));
+          expect(settingsReads).toEqual([]);
+        } finally { await requester.dispose(); }
         return;
       }
       expect(outcome).toMatchObject({ kind: 'invalid_request', errorCode: expectRefusal.errorCode, requestId });
