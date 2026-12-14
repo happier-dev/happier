@@ -3,8 +3,11 @@ import type { LanguageIntelligenceQueryResult, LanguageIntelligenceRange } from 
 export type CodeSemanticRole = 'function' | 'keyword' | 'string' | 'number' | 'comment';
 export type CodeLineSemanticToken = Readonly<{ start: number; end: number; role: CodeSemanticRole }>;
 
+/** The token types a language server names, as Monaco's legend registers them. */
+export const CODE_SEMANTIC_TOKEN_TYPES: readonly string[] = ['namespace', 'type', 'class', 'enum', 'interface', 'struct', 'typeParameter', 'parameter', 'variable', 'property', 'enumMember', 'event', 'function', 'method', 'macro', 'keyword', 'modifier', 'comment', 'string', 'number', 'regexp', 'operator', 'decorator'];
+
 /** Engine-neutral theme roles; unknown server types leave the syntax baseline intact. */
-function semanticRole(type: string | undefined): CodeSemanticRole | null {
+export function semanticRole(type: string | undefined): CodeSemanticRole | null {
     if (type && ['function', 'method', 'class', 'interface', 'type', 'typeParameter', 'enum', 'namespace', 'property'].includes(type)) return 'function';
     if (type && ['keyword', 'modifier', 'operator'].includes(type)) return 'keyword';
     if (type === 'string' || type === 'regexp') return 'string';

@@ -2,15 +2,15 @@ import type * as Monaco from 'monaco-editor';
 import type { CodeEditorCompletionSource, CodeEditorLanguageCommand, CodeEditorLanguageIntelligence } from '../codeEditorTypes';
 import type { LanguageIntelligenceCompletionItem, LanguageIntelligenceRange } from '@happier-dev/protocol/machines/languageIntelligence';
 import { applyWorkspaceFileTextEdits } from '@happier-dev/protocol/machines/workspaceFilesReplace';
+import { CODE_SEMANTIC_TOKEN_TYPES } from '../../model/codeSemanticTokens';
 
 const position = (value: Monaco.IPosition) => ({ line: value.lineNumber - 1, character: value.column - 1 });
 const range = (value: Monaco.IRange): LanguageIntelligenceRange => ({ start: { line: value.startLineNumber - 1, character: value.startColumn - 1 }, end: { line: value.endLineNumber - 1, character: value.endColumn - 1 } });
 const engineRange = (value: LanguageIntelligenceRange): Monaco.IRange => ({ startLineNumber: value.start.line + 1, startColumn: value.start.character + 1, endLineNumber: value.end.line + 1, endColumn: value.end.character + 1 });
 const markdown = (value: string | undefined): Monaco.IMarkdownString | undefined => value === undefined ? undefined : ({ value, isTrusted: false, supportHtml: false });
 // LSP's standard token vocabulary, translated by name instead of assuming a server's legend order.
-const tokenTypes = ['namespace', 'type', 'class', 'enum', 'interface', 'struct', 'typeParameter', 'parameter', 'variable', 'property', 'enumMember', 'event', 'function', 'method', 'macro', 'keyword', 'modifier', 'comment', 'string', 'number', 'regexp', 'operator', 'decorator'];
 const tokenModifiers = ['declaration', 'definition', 'readonly', 'static', 'deprecated', 'abstract', 'async', 'modification', 'documentation', 'defaultLibrary'];
-const tokenTypeIndexByName = new Map<string, number>(tokenTypes.map((name, index) => [name, index]));
+const tokenTypeIndexByName = new Map<string, number>(CODE_SEMANTIC_TOKEN_TYPES.map((name, index) => [name, index]));
 const tokenModifierBitByName = new Map<string, number>(tokenModifiers.map((name, index) => [name, 1 << index]));
 
 /** Public engine providers only translate shapes. Requests, sync, capabilities and server state belong to the controller. */
@@ -190,7 +190,7 @@ export function bindMonacoLanguageIntelligence(monaco: typeof Monaco, editor: Mo
             },
         }));
         if ((caps?.semanticTokensRange || caps?.semanticTokensDelta) && port?.semanticHighlighting !== false) providers.push(monaco.languages.registerDocumentRangeSemanticTokensProvider(selector, {
-            getLegend: () => ({ tokenTypes, tokenModifiers }),
+            getLegend: () => ({ tokenTypes: [...CODE_SEMANTIC_TOKEN_TYPES], tokenModifiers }),
             async provideDocumentRangeSemanticTokens(candidate, requested, token) {
                 const clipped = visible(requested); if (!clipped) return null;
                 const result = await request(candidate, token, 'semanticTokens', { range: clipped });

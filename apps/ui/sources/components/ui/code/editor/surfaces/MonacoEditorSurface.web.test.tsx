@@ -945,7 +945,7 @@ describe('MonacoEditorSurface (web)', () => {
             'happier-editor-dark',
             expect.objectContaining({
                 base: 'vs-dark',
-                inherit: true,
+                inherit: false,
                 colors: expect.objectContaining({
                     'editor.background': '#1f1f1f',
                     'editor.foreground': '#f8f8f2',

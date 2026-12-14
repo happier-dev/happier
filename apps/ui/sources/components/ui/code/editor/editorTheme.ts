@@ -1,5 +1,6 @@
 import type { Theme } from '@/theme';
 import { parseThemeColor } from '@/theme/parseThemeColor';
+import { CODE_SEMANTIC_TOKEN_TYPES, semanticRole, type CodeSemanticRole } from '../model/codeSemanticTokens';
 
 export type CodeEditorSyntaxTheme = Readonly<{
     defaultColor: string;
@@ -39,8 +40,8 @@ export type CodeEditorTheme = Readonly<{
 
 type MonacoThemeData = Readonly<{
     base: 'vs' | 'vs-dark';
-    inherit: true;
-    rules: ReadonlyArray<Readonly<{ token: string; foreground: string }>>;
+    inherit: false;
+    rules: ReadonlyArray<Readonly<{ token: string; foreground?: string; fontStyle?: 'italic' | 'bold' }>>;
     colors: Readonly<Record<string, string>>;
 }>;
 
@@ -143,21 +144,61 @@ function toMonacoHex(value: string): string | null {
     return hexa === undefined ? null : hexa.endsWith('ff') ? hexa.slice(0, 7) : hexa;
 }
 
+/**
+ * Monaco's own token names (its Monarch grammars), given the role the read view's TextMate theme gives the same code
+ * (`buildHappierShikiTheme`). A longer name wins over a shorter one; a name without a rule draws as plain code.
+ */
+const MONACO_TOKEN_ROLES: ReadonlyArray<readonly [token: string, role: CodeSemanticRole | 'default']> = [
+    ['predefined', 'function'],
+    ['annotation', 'keyword'],
+    ['key', 'keyword'],
+    ['tag', 'keyword'],
+    ['metatag', 'keyword'],
+    ['metatag.content', 'function'],
+    ['attribute.name', 'function'],
+    ['attribute.value', 'string'],
+    ['attribute.value.number', 'number'],
+    ['attribute.value.unit', 'keyword'],
+    ['attribute.value.hex', 'default'],
+    // Names these grammars use for something else: stylesheet words are not quoted, JSON and YAML keys are names,
+    // and JSON's only keywords are its literals.
+    ['attribute.value.css', 'default'],
+    ['attribute.value.scss', 'default'],
+    ['attribute.value.less', 'default'],
+    ['string.key.json', 'function'],
+    ['keyword.json', 'default'],
+    ['type.yaml', 'keyword'],
+    // One name, another thing: a shebang is a comment, a decorator names a function, a shell flag is a word, an INI
+    // section is a title, and Ruby's `@name` is a variable.
+    ['metatag.shell', 'comment'],
+    ['tag.python', 'function'],
+    ['attribute.name.shell', 'string'],
+    ['metatag.ini', 'default'],
+    ['namespace.instance.identifier.ruby', 'default'],
+    ['namespace.class.identifier.ruby', 'default'],
+    // Markup brackets stay quiet beside their tags; all other punctuation is plain.
+    ['delimiter.html', 'comment'],
+    ['delimiter.xml', 'comment'],
+];
+
+/** The other copies of the selected text: Monaco's own wash, named here because the theme inherits nothing. */
+const MONACO_SELECTION_HIGHLIGHT = { light: '#add6ff4d', dark: '#add6ff26' } as const;
+
+/**
+ * The theme inherits nothing from Monaco's `vs` and `vs-dark`: their language-specific rules (`string.sql`) outrank
+ * general ones (`string`), so inheriting them paints parts of some languages in Monaco's colours.
+ */
 export function buildMonacoEditorThemeData(editorTheme: CodeEditorTheme): MonacoThemeData {
     const syntax = editorTheme.syntax;
     return {
         base: editorTheme.isDark ? 'vs-dark' : 'vs',
-        inherit: true,
+        inherit: false,
         rules: [
             { token: '', foreground: withoutHash(syntax.defaultColor) },
-            { token: 'comment', foreground: withoutHash(syntax.commentColor) },
-            { token: 'string', foreground: withoutHash(syntax.stringColor) },
-            { token: 'number', foreground: withoutHash(syntax.numberColor) },
-            { token: 'keyword', foreground: withoutHash(syntax.keywordColor) },
-            { token: 'operator', foreground: withoutHash(syntax.keywordColor) },
-            { token: 'type', foreground: withoutHash(syntax.functionColor) },
-            { token: 'function', foreground: withoutHash(syntax.functionColor) },
-            { token: 'delimiter', foreground: withoutHash(syntax.defaultColor) },
+            ...[...CODE_SEMANTIC_TOKEN_TYPES.map((type) => [type, semanticRole(type) ?? 'default'] as const), ...MONACO_TOKEN_ROLES]
+                .map(([token, role]) => ({ token, foreground: withoutHash(syntax[`${role}Color`]) })),
+            { token: 'emphasis', fontStyle: 'italic' },
+            { token: 'strong', fontStyle: 'bold' },
         ],
         colors: Object.fromEntries(Object.entries({
             'editor.background': editorTheme.backgroundColor,
@@ -168,6 +209,7 @@ export function buildMonacoEditorThemeData(editorTheme: CodeEditorTheme): Monaco
             'editorCursor.foreground': editorTheme.textColor,
             'editor.selectionBackground': editorTheme.selectionColor,
             'editor.inactiveSelectionBackground': editorTheme.activeLineColor,
+            'editor.selectionHighlightBackground': editorTheme.isDark ? MONACO_SELECTION_HIGHLIGHT.dark : MONACO_SELECTION_HIGHLIGHT.light,
             'editor.lineHighlightBackground': editorTheme.activeLineColor,
             'editor.lineHighlightBorder': '#00000000',
             'editorIndentGuide.background1': editorTheme.dividerColor,
