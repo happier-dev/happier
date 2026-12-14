@@ -3467,7 +3467,12 @@ describe('declared settings owner', () => {
             humanConfirmation.confirm.mockResolvedValue(true);
             onTestFinished(() => { humanConfirmation.confirm.mockResolvedValue(false); });
             // Desktop setting commits reach the native window, which is the only substituted boundary.
-            const invoke = vi.spyOn(desktopHostBoundary, 'invokeDesktopHost').mockResolvedValue(undefined);
+            // The native process answers the window-chrome commands with its effective policy; other commands return nothing.
+            const desktopHost = vi.spyOn(desktopHostBoundary, 'isDesktopHost').mockReturnValue(host.desktop);
+            onTestFinished(() => desktopHost.mockRestore());
+            const invoke = vi.spyOn(desktopHostBoundary, 'invokeDesktopHost').mockImplementation(async (command: string) =>
+                command === 'desktop_get_window_chrome_policy' || command === 'desktop_set_native_title_bar'
+                    ? { strategy: 'native-windows-frame', canSetNativeTitleBar: true, useNativeTitleBar: false } : undefined);
             onTestFinished(() => invoke.mockRestore());
             const value = await supportedSummaryPreference();
             // Voice preparation also needs the Account identity of this settings fixture.
