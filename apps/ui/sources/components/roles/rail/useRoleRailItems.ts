@@ -37,6 +37,7 @@ export function useRoleRailCatalog(
 ): Readonly<{
     items: ReadonlyArray<RoleRailItem>;
     status: RoleCatalogState['status'];
+    refresh: RoleCatalogState['refresh'];
 }> {
     const catalog = useRoleCatalog(serverId);
     const presentEngine = useRoleEnginePresentation(serverId);
@@ -71,5 +72,5 @@ export function useRoleRailCatalog(
                 ...(role.engine && engine.unavailable ? { unavailable: 'engine' as const } : {}),
             }];
         }), [catalog.entries, forSession, presentEngine, sessionRoles, workflowRoles]);
-    return React.useMemo(() => ({ items, status: catalog.status }), [items, catalog.status]);
+    return React.useMemo(() => ({ items, status: catalog.status, refresh: catalog.refresh }), [items, catalog.status, catalog.refresh]);
 }

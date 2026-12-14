@@ -1,7 +1,6 @@
 import * as React from 'react';
 import { useUnistyles } from 'react-native-unistyles';
 
-import { useRoleCatalog } from '@/components/roles/catalog/useRoleCatalog';
 import { useRoleRailCatalog } from '@/components/roles/rail/useRoleRailItems';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { t } from '@/text';
@@ -16,7 +15,6 @@ import type { StartAsRow, StartAsSource } from './startAsPickerTypes';
 export function useStartAsRoleSource(serverId?: string | null): StartAsSource {
   const { theme } = useUnistyles();
   const catalog = useRoleRailCatalog(undefined, serverId);
-  const { refresh } = useRoleCatalog(serverId);
   return React.useMemo((): StartAsSource => {
     if (catalog.items.length === 0 && catalog.status === 'loading')
       return { status: 'loading' };
@@ -24,7 +22,7 @@ export function useStartAsRoleSource(serverId?: string | null): StartAsSource {
       return {
         status: 'failed',
         message: t('roles.settings.loadFailed'),
-        retry: refresh,
+        retry: catalog.refresh,
       };
     }
     const rows = catalog.items.map((item): StartAsRow => {
@@ -77,5 +75,5 @@ export function useStartAsRoleSource(serverId?: string | null): StartAsSource {
       };
     });
     return { status: 'ready', rows };
-  }, [catalog.items, catalog.status, refresh, theme.colors.text.secondary]);
+  }, [catalog.items, catalog.status, catalog.refresh, theme.colors.text.secondary]);
 }
