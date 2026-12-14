@@ -18,7 +18,7 @@ import { DEPLOYMENT_DEPLOY_ACTION_ID_V1 } from '@happier-dev/protocol/deployment
 import type { AutomationActionConsentTrigger, AutomationActionTrigger } from '@happier-dev/protocol/automations/automationActionTriggerV1';
 import { findActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import type { AutomationPluginEventTrigger } from '@happier-dev/protocol/automations/automationTriggerProjectionV1';
-import { readOfflineAutomationEventName, type AutomationPluginEventDefinitionTrigger } from '@happier-dev/protocol/automations/automationTriggerDefinition';
+import type { AutomationPluginEventDefinitionTrigger } from '@happier-dev/protocol/automations/automationTriggerDefinition';
 
 import { getPreferredLanguage, t } from '@/text';
 import { readCachedDaemonMergedProjectionCacheEntry, type DaemonMergedProjectionInputs } from '@/agents/backendCatalog/loadDaemonMergedProjectionInputs';
@@ -31,6 +31,7 @@ import { HAPPIER_CLOCK_TIME_FORMAT } from '@happier-dev/plugin-ui/presentation';
 import { joinList } from '@/utils/text/joinList';
 import { resolveActionTitle } from '@/text/actionTitles';
 
+import { readOfflineTriggerEventName } from './readOfflineTriggerEventName';
 import type { ScheduleHoldPresentation } from './scheduleHoldPresentation';
 import { formatCalendarDate, formatClockTime, formatMonthName, formatOnceScheduleInstant, parseCalendarSchedule, presentSpentOnceSchedule, type OnceScheduleSource } from './triggerSchedule';
 
@@ -300,17 +301,6 @@ function readHealthEventSummary(event: Extract<TriggerSummarySource, { kind: 'pl
         if (event.localId === health.recovered.localId) return t('workflows.triggers.summary.offlineHealthRecovered');
         if (event.localId === health.status.localId) return t('workflows.triggers.summary.offlineHealthStatus');
     }
-}
-
-/**
- * An Event's name while its Machine's declaration is not loaded: a built-in event by its own name (the Folder event
- * reads as its picker does, never "Folder file arrived"), any other by its humanized id. The chip and a pending
- * start's title both read it here.
- */
-export function readOfflineTriggerEventName(event: AutomationPluginEventDefinitionTrigger['eventRef']): string | null {
-    return isFolderFileArrivedEventRefV1(event)
-        ? t('workflows.triggers.summary.folderFileArrivedName')
-        : readOfflineAutomationEventName(event, getPreferredLanguage());
 }
 
 function readBuiltInEventClause(event: Extract<TriggerSummarySource, { kind: 'pluginEvent' }>['eventRef']): string | undefined {

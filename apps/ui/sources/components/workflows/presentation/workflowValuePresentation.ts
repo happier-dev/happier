@@ -10,7 +10,7 @@ import { humanizeIdentifier } from '@/components/settings/home/governance/homeFe
 import { workflowBlockReferenceLabel } from '@/sync/domains/workflows/workflowBlockLabel';
 import { t } from '@/text';
 import { en } from '@/text/translations/en';
-import { readOfflineTriggerEventName } from '@/components/workflows/triggers/formatTriggerSummary';
+import { readOfflineTriggerEventName } from '@/components/workflows/triggers/readOfflineTriggerEventName';
 
 export type WorkflowValuePresentationContext = Pick<WorkflowDefinitionV1, 'blocks'>;
 

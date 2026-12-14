@@ -46,8 +46,8 @@ import {
     formatSessionLifecycleScope,
     formatTriggerSummary,
     readNextScheduledRunRefreshAtMs,
-    readOfflineTriggerEventName,
 } from './formatTriggerSummary';
+import { readOfflineTriggerEventName } from './readOfflineTriggerEventName';
 import { readTriggerScheduleHold } from './scheduleHoldPresentation';
 import { isSessionLifecycleWhen, readScheduleWhen, readTriggerWhen, type TriggerWhenValue } from './sessionTriggerForm';
 import { presentSpentOnceSchedule } from './triggerSchedule';

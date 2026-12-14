@@ -17,7 +17,7 @@ import { configureConnectedServerSocketBoundary, restoreServerAccountForTest } f
 import { createAutomationRunFixture, createWorkflowRunSummaryFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
 import { t } from '@/text';
 import { createSourceProducedMcpEventFixture } from './workflowMcpEvent.composed.testSupport';
-import { readOfflineTriggerEventName } from '../triggers/formatTriggerSummary';
+import { readOfflineTriggerEventName } from '../triggers/readOfflineTriggerEventName';
 
 vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
 const routerPush = vi.hoisted(() => vi.fn());
