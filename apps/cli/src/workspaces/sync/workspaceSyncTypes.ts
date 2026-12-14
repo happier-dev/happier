@@ -29,6 +29,14 @@ export function computeWorkspaceSyncPolicyDigest(policy: Omit<WorkspaceContentPo
   return computeCanonicalWorkspaceSyncPolicyDigest(policy);
 }
 
+type ManagedSourceSeedReader = Pick<import('@/workspaces/activation/privateProjectSyncEffect').PrivateProjectNativeSync,
+  'prepareSourceSeedExport' | 'readSourceSeedBlob'>
+  & Partial<Pick<import('@/workspaces/activation/privateProjectSyncEffect').PrivateProjectNativeSync, 'releaseSourceSeedExport'>>;
+export type WorkspaceSyncSourceSeedEndpoints = Readonly<{
+  acceptedTarget?: WorkspaceRefV1;
+  managedSource?: Readonly<{ workspace: ManagedWorkspaceRefV2; ownership: WorkspaceRootOwnershipHandle; reader?: ManagedSourceSeedReader }>;
+}>;
+
 export type WorkspaceSyncRelationshipPreparation = Readonly<{
   transient: true;
   targetBootstrap: 'use_existing' | 'materialize_from_source_workspace';
@@ -105,7 +113,7 @@ export interface ManagedWorkspaceSync {
       targetMachineId: string;
       contentPolicy: WorkspaceContentPolicyV1;
     }>,
-    exportSource: (canonicalSourcePath: string) => Promise<T>,
+    exportSource: (canonicalSourcePath: string, managedSource?: WorkspaceSyncSourceSeedEndpoints['managedSource']) => Promise<T>,
   ): Promise<T>;
   withSourceSeedAuthorization<T>(
     operation: WorkspaceSyncRelationshipV1 | WorkspaceSyncCopyOnceV1,

@@ -142,8 +142,10 @@ export type ProjectAccountRowsInput = Readonly<({ credentials: StoredCredentials
     publication?: 'installed';
     /** A host-owned effect also retains its captured Machine/lifecycle authority at each HTTP admission. */
     assertCurrentAuthority?: () => Promise<void> }>;
+type ProjectAccountRowKinds = Readonly<NonNullable<ProjectAccountRowListRequestV1['kinds']>>;
+type ProjectAccountRowListSelection = Omit<ProjectAccountRowListRequestV1, 'kinds'> & Readonly<{ kinds?: ProjectAccountRowKinds }>;
 export type ProjectAccountRowsSelection = Readonly<{ key: ProjectAccountRowKeyV1 }>
-  | Readonly<{ kinds: NonNullable<ProjectAccountRowListRequestV1['kinds']>; serverId?: string }>;
+  | Readonly<{ kinds: ProjectAccountRowKinds; serverId?: string }>;
 export type ProjectAccountRowsReadInput = ProjectAccountRowsInput & (
   Readonly<{ selection: ProjectAccountRowsSelection; changedKeys?: never }>
   // Only the installed owner establishes or recovers completeness. A finite
@@ -387,7 +389,7 @@ export async function mutateProjectAccountRows(input: ReadInput & Readonly<{
     return result;
   });
 }
-async function fetchRows(input: ReadInput, mode: 'plain' | 'e2ee', selection: ProjectAccountRowListRequestV1 | Readonly<{ key: ProjectAccountRowKeyV1 }>): Promise<readonly OpenedProjectAccountRow[]> {
+async function fetchRows(input: ReadInput, mode: 'plain' | 'e2ee', selection: ProjectAccountRowListSelection | Readonly<{ key: ProjectAccountRowKeyV1 }>): Promise<readonly OpenedProjectAccountRow[]> {
   const path = `${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/${'key' in selection ? 'read' : 'list'}`;
   const admittedHeaders = await timeWebLatencyPhase('projectRows.requestAdmission', () => requestHeaders(input, path, selection));
   const send = (signal?: AbortSignal) => axios.post<unknown>(`${baseUrl(input)}${path}`, selection, {
@@ -448,7 +450,7 @@ async function fetchRows(input: ReadInput, mode: 'plain' | 'e2ee', selection: Pr
   let nextPayload = 0;
   return selectedRows.map(row => ({ key: row.key, revision: row.revision, payload: row.content === null ? null : payloads[nextPayload++]! }));
 }
-async function fetchSnapshot(input: ReadInput, mode: 'plain' | 'e2ee', selection: ProjectAccountRowListRequestV1 | Readonly<{ key: ProjectAccountRowKeyV1 }>): Promise<ActiveProjectAccountRowsSnapshot> {
+async function fetchSnapshot(input: ReadInput, mode: 'plain' | 'e2ee', selection: ProjectAccountRowListSelection | Readonly<{ key: ProjectAccountRowKeyV1 }>): Promise<ActiveProjectAccountRowsSnapshot> {
   return projectSnapshotFromRows(await fetchRows(input, mode, selection), scopeKey(input), mode);
 }
 async function fetchChangedSnapshot(input: ProjectAccountRowsReadInput, mode: 'plain' | 'e2ee', keys: readonly ProjectAccountRowKeyV1[]): Promise<ActiveProjectAccountRowsSnapshot> {
@@ -536,7 +538,7 @@ function invalidateHeldSessionProjectRows(held: HeldSessionProjectRows): void {
 }
 
 /** Share the wire result. Each Session still admits the request and opens the rows under its own custody. */
-async function readHeldSessionProjectRowList(input: ReadInput, selection: ProjectAccountRowListRequestV1,
+async function readHeldSessionProjectRowList(input: ReadInput, selection: ProjectAccountRowListSelection,
   send: (signal?: AbortSignal) => Promise<AxiosResponse<unknown>>): Promise<AxiosResponse<unknown>> {
   const held = input.sessionCustody && heldSessionProjectRows.get(heldSessionScopeKey(input.sessionCustody));
   if (!held || !input.credentials) return send(input.signal);

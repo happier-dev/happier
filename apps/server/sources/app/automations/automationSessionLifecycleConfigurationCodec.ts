@@ -1,5 +1,6 @@
 import { AutomationSessionLifecycleConfigurationSchema, AutomationSessionLifecycleEventsSchema, canonicalizeAutomationSessionLifecycleEvents, initialAutomationSessionLifecycleRemainingOccurrences } from '@happier-dev/protocol/automations/automationSessionLifecycle';
 import { AutomationSessionLifecycleStructuralTriggerSchema, type AutomationSessionLifecycleStructuralTrigger } from '@happier-dev/protocol/automations/automationTriggerDefinition';
+import type { AutomationActionTriggerColumns } from './automationActionTriggerConfiguration';
 
 type SessionLifecycleConfigurationRow = Readonly<{
     sessionLifecycleEventsJson: string | null;
@@ -7,11 +8,9 @@ type SessionLifecycleConfigurationRow = Readonly<{
     sessionLifecyclePolicyKind: 'currentTurn' | 'firstMatch' | 'nextMatches' | 'everyMatch' | null;
     sessionLifecycleMatchCount: number | null;
     remainingOccurrences: number | null;
-    subjectKind: string | null;
-    subjectKey: string | null;
     sourceSessionId: string | null;
     sourceTurnId: string | null;
-}>;
+}> & Readonly<Pick<AutomationActionTriggerColumns, 'subjectKind' | 'subjectKey'>>;
 
 export type StoredAutomationSessionLifecycleConfiguration = Readonly<{
     definition: AutomationSessionLifecycleStructuralTrigger;

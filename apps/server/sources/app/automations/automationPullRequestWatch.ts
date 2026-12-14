@@ -18,7 +18,7 @@ export function automationPullRequestWatchDeadlineId(triggerId: string): string 
 export type AutomationPullRequestWatchProjectionTrigger = Readonly<{
     id: string;
     kind: string;
-    scheduledAt: Date | null;
+    scheduledAt?: Date | null;
     nextRunAt: Date | null;
     remainingOccurrences: number | null;
     watchDeadline?: Readonly<{
@@ -31,7 +31,7 @@ export type AutomationPullRequestWatchProjectionTrigger = Readonly<{
 export function projectAutomationPullRequestWatches<
     TTrigger extends AutomationPullRequestWatchProjectionTrigger,
     TItem extends Readonly<{ triggers: readonly TTrigger[] }>,
->(item: TItem): Omit<TItem, "triggers"> & { triggers: TTrigger[] } {
+>(item: TItem & Readonly<{ triggers: readonly TTrigger[] }>): Omit<TItem, "triggers"> & { triggers: TTrigger[] } {
     const deadlines = new Map(item.triggers.filter(trigger => isPullRequestWatchDeadlineId(trigger.id))
         .map(trigger => [trigger.id, trigger]));
     if (!deadlines.size) return item as Omit<TItem, "triggers"> & { triggers: TTrigger[] };
