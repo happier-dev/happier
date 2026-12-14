@@ -50,6 +50,8 @@ describe('SessionComposerSettingsView', () => {
         } finally { write.mockRestore(); }
     });
     it('counts remembered hides and clears them without closing an explicitly opened default-closed banner', async () => {
+        // The restored Account's settings hydrate after its scope mounts and would replace a local write made before then.
+        await vi.waitFor(() => expect(storage.getState().settingsVersion).not.toBeNull());
         storage.getState().applySettingsLocal({ sessionComposerRememberBannerVisibility: true });
         writeComposerBannerCollapse({});
         const { SessionComposerSettingsView } = await import('./SessionComposerSettingsView');
