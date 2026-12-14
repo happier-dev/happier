@@ -637,6 +637,75 @@ describe.sequential('claudeRemoteLauncher legacy Runtime Activity subscriber', (
     await expect(session.closeProviderInputAdmissionAndWaitForDispatches()).resolves.toBeUndefined();
   });
 
+  it('keeps the turn the runner reopened while Abort waited for a rejected interrupt (#1211)', async () => {
+    const { session } = createHarness(undefined, { providerSessionId: null });
+    Object.assign(session.client, {
+      getStoredContentEncryptionContext: () => ({ mode: 'plain' }),
+      upsertSessionSystemRecord: async () => {},
+    });
+    const handlers = new Map<string, RpcHandler>();
+    vi.mocked(session.client.rpcHandlerManager.registerHandler).mockImplementation((method: string, handler: RpcHandler) => {
+      handlers.set(method, handler);
+    });
+    const turnRunning = createDeferred<void>();
+    const turnReleased = createDeferred<void>();
+    const finishQuery = createDeferred<void>();
+    const sendAgentMessage = vi.mocked(session.client.sendAgentMessage);
+    sendAgentMessage.mockImplementation((_provider: ACPProvider, body: ACPMessageData) => {
+      if (body.type === 'task_complete') turnReleased.resolve();
+    });
+    const createQuery: NonNullable<Parameters<typeof actualClaudeRemoteAgentSdk.claudeRemoteAgentSdk>[0]['createQuery']> = ({ prompt }) => ({
+      async *[Symbol.asyncIterator]() {
+        if (typeof prompt === 'string') throw new Error('Expected SDK prompt stream');
+        const input = prompt[Symbol.asyncIterator]();
+        const first = await input.next();
+        yield { type: 'system', subtype: 'init', session_id: 'sess_reopen' };
+        // Streamed text gives the interrupt's transcript flush real work, as in a live turn.
+        for (const event of [
+          { type: 'message_start', message: { id: 'msg_reopen', role: 'assistant', content: [] } },
+          { type: 'content_block_start', index: 0, content_block: { type: 'text', text: '' } },
+          { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: 'Working on it' } },
+        ]) yield { type: 'stream_event', session_id: 'sess_reopen', parent_tool_use_id: null, event };
+        turnRunning.resolve();
+        // The rejected interrupt released the turn, but Claude keeps working on it.
+        await turnReleased.promise;
+        yield { type: 'stream_event', session_id: 'sess_reopen', parent_tool_use_id: null,
+          event: { type: 'content_block_start', index: 1, content_block: { type: 'text', text: '' } } };
+        await finishQuery.promise;
+        yield { type: 'result', subtype: 'success', session_id: 'sess_reopen', result: 'done', is_error: false,
+          user_message_uuid: first.value?.uuid };
+      },
+      // The SDK control channel is the external boundary: its interrupt request fails.
+      interrupt: async () => { throw new Error('interrupt transport failed'); },
+      close: () => {},
+      setPermissionMode: async () => {}, setModel: async () => {}, setMaxThinkingTokens: async () => {},
+      supportedCommands: async () => [], supportedModels: async () => [],
+    } as unknown as Query);
+    mockClaudeRemoteAgentSdk.mockImplementation((opts: Parameters<typeof actualClaudeRemoteAgentSdk.claudeRemoteAgentSdk>[0]) => (
+      actualClaudeRemoteAgentSdk.claudeRemoteAgentSdk({ ...opts, claudeExecutablePath: '/tmp/claude', createQuery })
+    ));
+    session.queue.push('hello', { permissionMode: 'default', claudeRemoteAgentSdkEnabled: true, claudeUnifiedTerminalEnabled: false },
+      { userMessageLocalId: 'reopened-abort' });
+    const termination = new AbortController();
+    const launcher = claudeRemoteLauncher(session, { signal: termination.signal });
+    try {
+      await turnRunning.promise;
+      await vi.waitFor(() => expect(handlers.has('abort')).toBe(true));
+      await vi.waitFor(() => expect(session.thinking).toBe(true));
+
+      await handlers.get('abort')?.({});
+
+      await vi.waitFor(() => expect(session.thinking).toBe(true));
+      const lifecycle = sendAgentMessage.mock.calls.map(([, body]) => body.type);
+      // Abort may land before or after the reopen; either way the open task is Claude's live turn.
+      expect(lifecycle.at(-1)).toBe('task_started');
+    } finally {
+      finishQuery.resolve();
+      termination.abort('test-finished');
+      await launcher;
+    }
+  });
+
   it.each([false, true])('surfaces idle process cleanup failure and exits without replacement when issue publication fails: %s', async (publicationFails) => {
     const { session } = createHarness();
     const transcriptDir = await mkdtemp(join(tmpdir(), 'claude-cleanup-health-'));

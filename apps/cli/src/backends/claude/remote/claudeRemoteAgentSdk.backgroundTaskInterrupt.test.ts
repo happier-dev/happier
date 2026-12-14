@@ -498,4 +498,118 @@ describe('claudeRemoteAgentSdk abort during Claude background tasks (#1211)', ()
         finishAll.resolve(undefined);
         await runPromise;
     });
+
+    it('keeps the next turn restorable when an earlier interrupt resolves after that turn started', async () => {
+        const dir = await mkdtemp(join(tmpdir(), 'happier-bg-fix-f-'));
+        const transcriptPath = join(dir, 'sess_fix_f.jsonl');
+        await mkdir(dir, { recursive: true });
+        await writeFile(transcriptPath, '', 'utf8');
+
+        const { evidence, adapter } = makeRuntimeActivityTracker();
+        let interruptHandler: (() => Promise<void>) | null = null;
+        const firstTurnStarted = createDeferred<void>();
+        const interruptRequested = createDeferred<void>();
+        const interruptAccepted = createDeferred<void>();
+        const secondTurnStarted = createDeferred<void>();
+        const continueSecondTurn = createDeferred<void>();
+        const finishAll = createDeferred<void>();
+
+        const interrupt = vi.fn(async () => {
+            interruptRequested.resolve(undefined);
+            await interruptAccepted.promise;
+        });
+
+        const createQuery = vi.fn((params: any) => ({
+            async *[Symbol.asyncIterator]() {
+                const input = (params.prompt as AsyncIterable<any>)[Symbol.asyncIterator]();
+                const first = await input.next();
+                yield { type: 'system', subtype: 'init', session_id: 'sess_fix_f' } as any;
+                firstTurnStarted.resolve(undefined);
+                await interruptRequested.promise;
+                // The first turn ends before the provider acknowledges the interrupt.
+                yield {
+                    type: 'result',
+                    subtype: 'error_during_execution',
+                    session_id: 'sess_fix_f',
+                    errors: ['Interrupted by user'],
+                    user_message_uuid: first.value?.uuid,
+                } as any;
+                const second = await input.next();
+                secondTurnStarted.resolve(undefined);
+                await continueSecondTurn.promise;
+                // Claude is still working on the second turn.
+                yield {
+                    type: 'stream_event',
+                    session_id: 'sess_fix_f',
+                    parent_tool_use_id: null,
+                    event: { type: 'content_block_start', index: 0, content_block: { type: 'text', text: '' } },
+                } as any;
+                await finishAll.promise;
+                yield {
+                    type: 'result',
+                    subtype: 'success',
+                    session_id: 'sess_fix_f',
+                    result: 'done',
+                    is_error: false,
+                    user_message_uuid: second.value?.uuid,
+                } as any;
+            },
+            stopTask: vi.fn(async () => {}),
+            interrupt,
+            close: vi.fn(),
+            setPermissionMode: vi.fn(),
+            setModel: vi.fn(),
+            setMaxThinkingTokens: vi.fn(),
+        }));
+
+        let sentMessages = 0;
+        const thinkingEvents: boolean[] = [];
+        const runPromise = claudeRemoteAgentSdk({
+            sessionId: null,
+            transcriptPath,
+            path: dir,
+            onThinkingChange: (thinking: boolean) => {
+                thinkingEvents.push(thinking);
+            },
+            claudeArgs: [],
+            claudeExecutablePath: '/tmp/claude',
+            canCallTool: async () => ({ behavior: 'allow', updatedInput: {} }),
+            isAborted: () => false,
+            nextMessage: async () => {
+                sentMessages += 1;
+                if (sentMessages === 1) return { message: 'initial', mode: makeMode() };
+                if (sentMessages === 2) return { message: 'follow-up', mode: makeMode() };
+                await finishAll.promise;
+                return null;
+            },
+            onReady: () => {},
+            onSessionFound: () => {},
+            onMessage: () => {},
+            setTurnInterrupt: (handler: (() => Promise<void>) | null) => {
+                interruptHandler = handler;
+            },
+            providerRuntimeActivityEvidence: evidence,
+            runtimeActivityAdapter: adapter,
+            createQuery,
+        } as any);
+
+        await firstTurnStarted.promise;
+        const handler = await waitForInterruptHandler(() => interruptHandler);
+        const pendingInterrupt = handler();
+        await secondTurnStarted.promise;
+        await vi.waitFor(() => {
+            expect(thinkingEvents.at(-1)).toBe(true);
+        });
+
+        interruptAccepted.resolve(undefined);
+        await pendingInterrupt;
+
+        continueSecondTurn.resolve(undefined);
+        await vi.waitFor(() => {
+            expect(thinkingEvents.at(-1)).toBe(true);
+        });
+
+        finishAll.resolve(undefined);
+        await runPromise;
+    });
 });

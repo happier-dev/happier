@@ -529,6 +529,7 @@ export async function claudeRemoteLauncher(
             didUserAbortThisLaunch = true;
             await permissionHandler?.abortPendingRequestsAndFlush('Aborted by user');
 	        if (turnInterrupt) {
+                const interruptedTaskTurnId = session.currentTaskTurnId;
 	            try {
 	                await turnInterrupt();
             } catch (error) {
@@ -540,7 +541,9 @@ export async function claudeRemoteLauncher(
                 return;
             }
             await recordUnifiedPromptTurnCancelled?.();
-            session.abortCurrentTaskTurn();
+            // Claude kept working and the runner reopened the turn while Abort waited: keep it open.
+            const reopenedTaskTurnId = session.currentTaskTurnId;
+            if (reopenedTaskTurnId === null || reopenedTaskTurnId === interruptedTaskTurnId) session.abortCurrentTaskTurn();
             session.client.sendSessionEvent({ type: 'message', message: 'Aborted by user' });
             return;
         }

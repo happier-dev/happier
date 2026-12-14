@@ -1083,6 +1083,8 @@ Current model: ${lastAppliedRuntimeSettings.model ?? 'provider default'}.${messa
         const stoppedProviderTaskIds = new Set<string>();
         // Once interrupt() is requested the turn is ending; late buffered events must not reopen it.
         let didRequestProviderInterruptThisTurn = false;
+        // Identifies the foreground turn so a late interrupt acknowledgement cannot mark its successor.
+        let foregroundTurnSerial = 0;
         let deferredInterruptedReason: string | null = null;
         const resolveProviderStopTaskFn = (): ((taskId: string) => Promise<void>) | null => {
             if (!isRecordObject(response) || typeof response.stopTask !== 'function') return null;
@@ -1122,9 +1124,10 @@ Current model: ${lastAppliedRuntimeSettings.model ?? 'provider default'}.${messa
 	                    didRequestTurnInterrupt = true;
                         deferredInterruptedReason = deferredInterruptedReason ?? 'turn-interrupt';
 	                    awaitingRequestedTurnInterruptResult = true;
+                        const interruptedTurnSerial = foregroundTurnSerial;
 	                    await interrupt.call(response);
                         // Only an accepted interrupt ends the turn; a rejected one leaves Abort restorable.
-                        didRequestProviderInterruptThisTurn = true;
+                        if (interruptedTurnSerial === foregroundTurnSerial) didRequestProviderInterruptThisTurn = true;
 	                }
 	            } catch (error) {
 	                awaitingRequestedTurnInterruptResult = false;
@@ -1284,6 +1287,7 @@ Current model: ${lastAppliedRuntimeSettings.model ?? 'provider default'}.${messa
             didSettleRuntimeActivityForCurrentTurn = false;
             foregroundTaskInterruptId = null;
             didRequestProviderInterruptThisTurn = false;
+            foregroundTurnSerial += 1;
         };
 
         const markAssistantTextPublished = (text: string | null | undefined, sidechainId: string | null) => {
