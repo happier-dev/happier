@@ -384,6 +384,11 @@ export const PLUGIN_SERVICE_DESCRIPTORS = Object.freeze({
         createUnavailable(): PluginServices['deploymentDatabases'] { return undefined; },
         createAvailable({ seed }): PluginServices['deploymentDatabases'] | null { return seed.deploymentDatabases ?? null; },
     },
+    decideCanvasEditProposal: {
+        id: 'decideCanvasEditProposal', publicProperty: 'decideCanvasEditProposal', unavailableCode: PLUGIN_SERVICE_UNAVAILABLE_CODE, deniedCode: PLUGIN_SERVICE_RESOURCE_NOT_SELECTED_CODE,
+        createUnavailable(): undefined { return undefined; },
+        createAvailable(): null { return null; },
+    },
     reportAutomationReplyDelivered: {
         id: 'reportAutomationReplyDelivered', publicProperty: 'reportAutomationReplyDelivered', requiredInvocationPlacement: 'daemon',
         unavailableCode: PLUGIN_SERVICE_UNAVAILABLE_CODE, deniedCode: PLUGIN_SERVICE_RESOURCE_NOT_SELECTED_CODE,
