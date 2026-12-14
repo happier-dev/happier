@@ -96,6 +96,12 @@ export function presentCapabilityStatus(
   );
 }
 
+/** Whether a row draws this status as needing the person (amber) or failed (rose); neutral and silent ones do not. */
+export function capabilityStatusNeedsPerson(status: CapabilityStatus): boolean {
+  const tone = presentCapabilityStatus(status, 'row').tone;
+  return tone === 'needs_you' || tone === 'failed';
+}
+
 export const pickMostBlockingCapabilityStatus =
   pickMostBlockingHappierCapabilityStatus;
 

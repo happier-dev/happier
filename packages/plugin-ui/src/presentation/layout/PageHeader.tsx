@@ -425,7 +425,8 @@ export function HappierPageHeader(props: HappierPageHeaderProps) {
       ]}
     >
       {renderBack({})}
-      {actionsOnBackLine ? <View style={{ marginLeft: 'auto' }}>{props.actions}</View> : null}
+      {/* Everything that ends the line stands side by side on it, as in the title's actions row (D6-7). */}
+      {actionsOnBackLine ? <View style={{ marginLeft: 'auto', flexDirection: 'row', alignItems: 'center', gap: 8 }}>{props.actions}</View> : null}
     </View>
   ) : null;
   const gutterBack = renderBack && (backPlacement === 'gutter' || (measuring && !measuringOnLine)) ? (

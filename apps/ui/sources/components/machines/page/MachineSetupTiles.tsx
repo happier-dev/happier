@@ -89,7 +89,7 @@ export const MachineSetupTiles = React.memo(function MachineSetupTiles(
     const sandboxCount = sandboxes.sandboxes.filter(
       (sandbox) => !sandbox.archivedAt,
     ).length;
-    const agentsTile = describeMachineAgentsTile(agents.agents);
+    const agentsTile = describeMachineAgentsTile(agents.agents, agents.status);
     return [
       {
         key: 'isolation',
@@ -160,6 +160,7 @@ export const MachineSetupTiles = React.memo(function MachineSetupTiles(
     computerRows,
     guardPolicy,
     agents.agents,
+    agents.status,
     props.onOpenIsolation,
     props.onOpenSandboxes,
     props.onOpenComputer,

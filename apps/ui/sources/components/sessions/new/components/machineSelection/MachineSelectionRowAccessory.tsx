@@ -43,19 +43,21 @@ export function MachinePickerStatusLine({ serverId, machineId, parts }: Readonly
     // a reason that lands while the picker is open never wraps the row onto a second line. The status gives way by
     // whole facts (D5-6): each later fact wraps onto a clipped second line when it does not fit, so a narrow row reads
     // "Online · System disk nearly full", never "Online · r… · System disk nearly full". The first fact always stays.
+    // A separator opens its own text box, where the web drops a leading plain space ("Online· macOS", D6-1), so the
+    // space before it is a non-breaking one.
     return (
         <View style={statusLineStyles.line}>
             <View style={[statusLineStyles.status, lineHeight ? { maxHeight: lineHeight } : null]}>
                 {parts.map((part, index) => (
                     <Text key={`${index}:${part}`} numberOfLines={1}
                         style={[rowSubtitleStyle, index === 0 ? statusLineStyles.leading : statusLineStyles.fact]}>
-                        {index === 0 ? part : ` · ${part}`}
+                        {index === 0 ? part : `\u00A0· ${part}`}
                     </Text>
                 ))}
             </View>
             {reason ? (
                 <Text numberOfLines={1} style={[rowSubtitleStyle, statusLineStyles.reason, { color: resolveMachineAttentionWordColor(theme.colors) }]}>
-                    {`${parts.length > 0 ? ' · ' : ''}${describeMachineAttentionWord(reason)}`}
+                    {`${parts.length > 0 ? '\u00A0· ' : ''}${describeMachineAttentionWord(reason)}`}
                 </Text>
             ) : null}
         </View>

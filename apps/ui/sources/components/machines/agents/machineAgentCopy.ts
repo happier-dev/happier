@@ -48,6 +48,7 @@ export function formatMachineAgentStatus(status: MachineAgentStatus): string {
                 case 'signedIn': return t('machineAgents.offlineSignedIn');
                 case 'signedOut': return t('machineAgents.offlineSignedOut');
                 case 'notInstalled': return t('machineAgents.offlineNotInstalled');
+                case 'installed':
                 case 'unknown': return t('machineAgents.offlineUnknown');
             }
             return t('machineAgents.offlineUnknown');
@@ -67,6 +68,7 @@ export function formatMachineAgentLastKnown(status: Extract<MachineAgentStatus, 
         case 'signedIn': return t('machineAgents.lastSeenSignedIn');
         case 'signedOut': return t('machineAgents.lastSeenSignedOut');
         case 'notInstalled': return t('machineAgents.lastSeenNotInstalled');
+        case 'installed': return t('machineAgents.signInUnknown');
         case 'unknown': return null;
     }
 }

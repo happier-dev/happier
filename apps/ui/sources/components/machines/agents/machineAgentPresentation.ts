@@ -71,7 +71,7 @@ export type MachineAgentStatus =
     | Readonly<{ kind: 'installing'; tone: 'quiet'; stepLabel: string | null; bytesDone: number | null; bytesTotal: number | null }>
     | Readonly<{ kind: 'failed'; tone: 'bad'; failure: MachineAgentJobFailure }>
     | Readonly<{ kind: 'checking'; tone: 'quiet' }>
-    | Readonly<{ kind: 'offline'; tone: 'quiet'; lastKnown: 'signedIn' | 'signedOut' | 'notInstalled' | 'unknown' }>
+    | Readonly<{ kind: 'offline'; tone: 'quiet'; lastKnown: 'signedIn' | 'signedOut' | 'notInstalled' | 'installed' | 'unknown' }>
     | Readonly<{ kind: 'unavailable'; tone: 'quiet'; reason: NonNullable<MachineAgent['unavailableReason']> }>
     | Readonly<{ kind: 'signInUnknown'; tone: 'quiet' }>
     | Readonly<{ kind: 'unknown'; tone: 'quiet' }>;
@@ -192,7 +192,7 @@ export function resolveMachineAgentStatus(
         if (agent.staleReason !== 'offline' && inventoryStatus !== 'offline') return { kind: 'checking', tone: 'quiet' };
         const lastKnown = !agent.installed
             ? 'notInstalled'
-            : agent.signIn.status === 'signedIn' ? 'signedIn' : agent.signIn.status === 'signedOut' ? 'signedOut' : 'unknown';
+            : agent.signIn.status === 'signedIn' ? 'signedIn' : agent.signIn.status === 'signedOut' ? 'signedOut' : 'installed';
         return { kind: 'offline', tone: 'quiet', lastKnown };
     }
     const phase = resolveAgentSetupPhase(agent, session);

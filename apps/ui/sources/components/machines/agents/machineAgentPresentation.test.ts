@@ -208,6 +208,9 @@ describe('machine agent presentation', () => {
         });
         expect(resolveMachineAgentRowAction(offline, idleSession)).toBeNull();
         expect(resolveMachineAgentStatus(offline, idleSession)).toMatchObject({ kind: 'offline', lastKnown: 'signedIn' });
+        // Its sign-in was never read, but that it is installed was: that fact is the last known one.
+        const unread = agent({ ...offline, signIn: { ...offline.signIn, status: 'unknown', via: null } });
+        expect(resolveMachineAgentStatus(unread, idleSession)).toMatchObject({ kind: 'offline', lastKnown: 'installed' });
     });
 
     it('puts an agent that is not on the machine in its own rail group that opens setup, even when a dependency of it is installed', () => {

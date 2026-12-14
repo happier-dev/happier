@@ -1,6 +1,6 @@
 import type { useInboxArtifactItems } from '@/hooks/inbox/useInboxArtifactSource';
 import type { MachineNeedingAttention } from '@/components/machines/attention/useMachinesNeedingAttention';
-import type { CapabilityStatus } from '@/components/capabilities/status/capabilityStatusPresentation';
+import { capabilityStatusNeedsPerson, type CapabilityStatus } from '@/components/capabilities/status/capabilityStatusPresentation';
 import type { SkillNeedsALookEntry } from '@/components/settings/skills/status/skillStatus';
 import type { StoreInstalledInput } from '../catalog/storeKinds';
 import type { ManagedInventoryRow as InstalledRow } from './useManagedInventory';
@@ -21,9 +21,18 @@ export type ManagedInventoryAttention =
             | Readonly<{ kind: 'agent'; value: AgentCollectionRow }>;
         href: string }>;
 
-/** Tools count their own conditions; Machine health and Services notices keep their existing homes. */
+/**
+ * What Agents & tools shows as needing the person: the conditions its rows draw in the attention or failure ink. A
+ * neutral one (a waiting update) is no claim on them, a skill that cannot be read has no row there, and notices, a
+ * plugin's included, are Inbox's (D6-9: 78 triage notices read as 78 tools). Machine health keeps its own home.
+ */
 export function countManagedInventoryToolsAttention(attention: readonly ManagedInventoryAttention[]): number {
-    return attention.filter(entry => entry.kind === 'capability' || entry.kind === 'notice' && entry.row !== undefined).length;
+    return attention.filter(entry => {
+        if (entry.kind !== 'capability' || !entry.row || entry.native.kind === 'unreadable') return false;
+        // The provider and Agent owners list only the rows they already present as trouble.
+        if (entry.native.kind === 'provider' || entry.native.kind === 'agent') return true;
+        return capabilityStatusNeedsPerson({ kind: entry.native.kind });
+    }).length;
 }
 
 export function collectManagedInventoryAttention(input: Readonly<{

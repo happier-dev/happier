@@ -5,6 +5,7 @@ import { StyleSheet } from 'react-native-unistyles';
 import { HAPPIER_DATA_METRICS, HappierPressable } from '@happier-dev/plugin-ui/presentation';
 
 import { MachineSheetRule } from '@/components/machines/MachineSheetRule';
+import { BareSectionContent } from '@/components/ui/lists/BareSectionContent';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { PAGE_LIST_METRICS } from '@/components/ui/lists/pageListMetrics';
 import { Text } from '@/components/ui/text/Text';
@@ -47,6 +48,8 @@ export const VitalsSheet = React.memo(function VitalsSheet(
   for (let index = 0; index < tiles.length; index += columns)
     rows.push(tiles.slice(index, index + columns));
   return (
+    // Inside a section of the page (the Processes tab's, which caps the table) the sheet stands on the page's text edge too.
+    <BareSectionContent>
     <ItemGroup header="none">
       <VitalsHeldContext.Provider value={props.held === true}>
       <VitalsSheetStackedContext.Provider value={stacked}>
@@ -74,6 +77,7 @@ export const VitalsSheet = React.memo(function VitalsSheet(
       </VitalsSheetStackedContext.Provider>
       </VitalsHeldContext.Provider>
     </ItemGroup>
+    </BareSectionContent>
   );
 });
 

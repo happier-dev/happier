@@ -2,7 +2,7 @@ import type { McpServerCatalogEntryV1 } from '@happier-dev/protocol/mcp/servers/
 import { listValueRefSecretIdsV1 } from '@happier-dev/protocol/valueRefs/valueRefV1';
 import type { SavedSecretCatalogProjection } from '@/components/secrets/useSavedSecretCatalog';
 
-import { pickMostBlockingCapabilityStatus, presentCapabilityStatus, type CapabilityStatus } from '@/components/capabilities/status/capabilityStatusPresentation';
+import { capabilityStatusNeedsPerson, pickMostBlockingCapabilityStatus, type CapabilityStatus } from '@/components/capabilities/status/capabilityStatusPresentation';
 import type { SessionCapabilityNoticeV1 } from '@happier-dev/protocol/sessions/messages/sessionCapabilityNoticeV1';
 import { describeCapabilityNoticeReason, readCapabilityNoticeReason } from '@/components/capabilities/status/capabilityNoticeReason';
 
@@ -142,10 +142,7 @@ export function mcpServerAttentionStatus(input: Pick<McpServerStatusInput, 'entr
         tests: input.tests ?? {},
         machines: input.machines ?? [],
         fixes: { signIn: go, reconnect: go, grantAccess: go, addKey: go, howToFix: go, tryAgain: go },
-    }).filter((status) => {
-        const tone = presentCapabilityStatus(status, 'row').tone;
-        return tone === 'needs_you' || tone === 'failed';
-    });
+    }).filter(capabilityStatusNeedsPerson);
     const top = pickMostBlockingCapabilityStatus(needsYou, 'row');
     if (top === null || input.open !== undefined) return top;
     return { kind: top.kind, ...(top.detail ? { detail: top.detail } : {}),

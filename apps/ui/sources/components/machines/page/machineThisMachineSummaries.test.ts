@@ -24,15 +24,30 @@ describe('Sharing row summary', () => {
         const { describeMachineAgentsTile } = await import('./machineThisMachineSummaries');
         const agent = (title: string, state: string) => ({ title, state }) as never;
         // Nothing listed yet, or every listed agent still being checked: the tile is blank, not "0 ready".
-        expect(describeMachineAgentsTile([])).toEqual({ value: null, signedOut: null });
-        expect(describeMachineAgentsTile([agent('Codex', 'checking'), agent('Claude', 'unknown')])).toEqual({ value: null, signedOut: null });
+        expect(describeMachineAgentsTile([], 'ready')).toEqual({ value: null, signedOut: null });
+        expect(describeMachineAgentsTile([agent('Codex', 'checking'), agent('Claude', 'unknown')], 'loading')).toEqual({ value: null, signedOut: null });
         // While some still check, a count would grow under the reader: stay blank until the inventory settles.
-        expect(describeMachineAgentsTile([agent('Codex', 'ready'), agent('Claude', 'checking')]).value).toBeNull();
+        expect(describeMachineAgentsTile([agent('Codex', 'ready'), agent('Claude', 'checking')], 'loading').value).toBeNull();
         // A settled inventory counts its ready agents, zero included, and names one that needs a sign-in.
-        expect(describeMachineAgentsTile([agent('Codex', 'ready'), agent('Claude', 'updateAvailable'), agent('Gemini', 'notInstalled')]).value)
+        expect(describeMachineAgentsTile([agent('Codex', 'ready'), agent('Claude', 'updateAvailable'), agent('Gemini', 'notInstalled')], 'ready').value)
             .toContain('agentsReady(count=2)');
-        expect(describeMachineAgentsTile([agent('Gemini', 'notInstalled')]).value).toContain('agentsReady(count=0)');
-        expect(describeMachineAgentsTile([agent('Codex', 'needsSignIn'), agent('Claude', 'checking')]).signedOut).toBe('Codex');
+        expect(describeMachineAgentsTile([agent('Gemini', 'notInstalled')], 'ready').value).toContain('agentsReady(count=0)');
+        expect(describeMachineAgentsTile([agent('Codex', 'needsSignIn'), agent('Claude', 'checking')], 'loading').signedOut).toBe('Codex');
+    });
+
+    it('settles on the known count once checks end, though some agents never answered (D5-3)', async () => {
+        const { describeMachineAgentsTile } = await import('./machineThisMachineSummaries');
+        const agent = (title: string, state: string) => ({ title, state }) as never;
+        const mixed = [agent('Codex', 'ready'), agent('Claude', 'updateAvailable'), agent('Grok', 'unknown'), agent('Kilo', 'unknown')];
+        // The same unanswered agents are still in flight while the read runs, or has not been asked for at all.
+        expect(describeMachineAgentsTile(mixed, 'loading').value).toBeNull();
+        expect(describeMachineAgentsTile(mixed, 'idle').value).toBeNull();
+        // Once the read has ended, "unknown" is an answer: the known agents are counted.
+        for (const status of ['ready', 'error', 'offline'] as const) {
+            expect(describeMachineAgentsTile(mixed, status).value).toContain('agentsReady(count=2)');
+        }
+        // Nothing is known at all: no claim of zero.
+        expect(describeMachineAgentsTile([agent('Grok', 'unknown'), agent('Kilo', 'unknown')], 'ready').value).toBeNull();
     });
 
     it('states whether the default computer provider is really there, not only its name (D5-11)', async () => {

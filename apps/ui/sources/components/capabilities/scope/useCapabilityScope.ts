@@ -4,7 +4,7 @@ import type { ReachRulesV1 } from '@happier-dev/protocol/reach/reachRuleV1';
 
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import {
-  presentCapabilityStatus,
+  capabilityStatusNeedsPerson,
   pickMostBlockingCapabilityStatus,
   type CapabilityStatus,
 } from '@/components/capabilities/status/capabilityStatusPresentation';
@@ -107,9 +107,7 @@ function isHere(rules: ReachRulesV1, place: ScopePlace): boolean {
 
 /** Needs the person (needs you or failed); healthy, quiet and neutral statuses stay out of a switch row. */
 function needsPerson(status: CapabilityStatus | null): CapabilityStatus | null {
-  if (!status) return null;
-  const tone = presentCapabilityStatus(status, 'row').tone;
-  return tone === 'needs_you' || tone === 'failed' ? status : null;
+  return status && capabilityStatusNeedsPerson(status) ? status : null;
 }
 
 /**

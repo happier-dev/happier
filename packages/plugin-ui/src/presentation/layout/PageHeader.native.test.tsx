@@ -34,6 +34,23 @@ function measuringAncestor(node: ReactTestInstance): ReactTestInstance {
   return typeof parent.props.onLayout === 'function' ? parent : measuringAncestor(parent);
 }
 
+// D6-7: a phone page whose only control is "⋯" also holds the Side Chat launcher on its Back line. Stacked, the two
+// outgrew the line and "⋯" was cut above it.
+it('keeps everything that ends the Back line side by side on it', () => {
+  let renderer!: ReactTestRenderer;
+  act(() => {
+    renderer = create(<HappierPageHeader testID="header" title="Studio" overflowOnly initialFrameWidthPx={390}
+      columnMaxWidthPx={760} renderBack={() => <Pressable testID="back" />}
+      actions={<><Pressable testID="more" /><View testID="launcher" /></>} />);
+  });
+  onTestFinished(() => { act(() => renderer.unmount()); });
+  const line = renderer.root.findAllByType('View').find(node => node.props.testID === 'header-back-line')!;
+  const slot = line.findByProps({ testID: 'more' }).parent!;
+  expect(slot.findAllByProps({ testID: 'launcher' })).toHaveLength(1);
+  // React Native stacks children unless told otherwise.
+  expect(slot.props.style.flexDirection).toBe('row');
+});
+
 describe('page header action continuity', () => {
   it.each(['plain', 'leading identity', 'compact centered'] as const)('keeps an open control mounted while a %s header narrows and widens', presentation => {
     let mounts = 0;

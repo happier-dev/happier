@@ -2,6 +2,7 @@ import type { InstallablesSummary } from '@/capabilities/installablesSummary';
 import { t } from '@/text';
 import type { ComputerProviderIdV1, ComputerUseSettingsV1 } from '@happier-dev/protocol/computer/v1';
 import type { MachineAgent } from '@/agents/machineAgents/machineAgentTypes';
+import type { MachineAgentsSnapshot } from '@/agents/machineAgents/machineAgentInventoryStore';
 import { COMPUTER_PROVIDER_DISPLAY_NAMES, type ComputerProviderSettingsRow } from '@/sync/domains/computer/computerProviderSettings';
 import { formatAsOfTime } from '@/utils/time/formatAsOfTime';
 
@@ -32,11 +33,18 @@ export function describeMachineSharingSummary(
 /**
  * How it's set up › Agents: how many agents are ready, and one that needs a sign-in. A count is a claim about a finished
  * check, so while any listed agent is still being checked (or nothing is listed yet) the value is null, never "0 ready".
+ * An agent whose check ended without an answer (`unknown` once the read settled) holds nothing back: the known ones are
+ * counted (D5-3). Only when no agent answered is there no count to state.
  */
-export function describeMachineAgentsTile(agents: readonly Pick<MachineAgent, 'title' | 'state'>[]): Readonly<{ value: string | null; signedOut: string | null }> {
+export function describeMachineAgentsTile(
+    agents: readonly Pick<MachineAgent, 'title' | 'state'>[],
+    status: MachineAgentsSnapshot['status'],
+): Readonly<{ value: string | null; signedOut: string | null }> {
     const signedOut = agents.find((agent) => agent.state === 'needsSignIn')?.title ?? null;
-    const resolving = agents.length === 0 || agents.some((agent) => agent.state === 'checking' || agent.state === 'unknown');
-    if (resolving) return { value: null, signedOut };
+    const reading = status === 'idle' || status === 'loading';
+    const unanswered = agents.every((agent) => agent.state === 'unknown');
+    const checking = agents.some((agent) => agent.state === 'checking' || (reading && agent.state === 'unknown'));
+    if (unanswered || checking) return { value: null, signedOut };
     const ready = agents.filter((agent) => agent.state === 'ready' || agent.state === 'updateAvailable').length;
     return { value: t('machineDetailPage.setupTiles.agentsReady', { count: ready }), signedOut };
 }

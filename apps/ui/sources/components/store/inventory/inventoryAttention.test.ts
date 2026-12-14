@@ -69,7 +69,9 @@ it('joins only admitted managed notices, keeps read unresolved conditions and fo
     const notices = project([open, independent, foreign, unowned, usage]);
     const query = { scope, machine: null, projectKey: null };
     const attention = collectManagedInventoryAttention({ query, rows: [row], notices: notices.openAccountNotices, machines: [], capabilities: [] });
-    expect(countManagedInventoryToolsAttention(attention)).toBe(2);
+    // Agents & tools draws no notice (Inbox is its home), so its count leaves them out: 78 triage notices once read as
+    // 78 tools needing the person (D6-9).
+    expect(countManagedInventoryToolsAttention(attention)).toBe(0);
     expect(attention.map(entry => entry.key)).toEqual([`notice:${scope.serverId}:independent`, `notice:${scope.serverId}:open`]);
     expect(open.header?.readAt).toBe(5);
     const settled = createAccountNoticeArtifactFixture({ ...open, header: { ...open.header, resolved: true } });
@@ -78,6 +80,21 @@ it('joins only admitted managed notices, keeps read unresolved conditions and fo
     expect(collectManagedInventoryAttention({ query: { ...query, machine: { serverIdentityId: 'srv_other', machineId: 'a' } },
         rows: [], notices: notices.openAccountNotices, machines: [], capabilities: [] })).toEqual([]);
     expect(rpc.state.requests).toHaveLength(0);
+});
+
+it('counts for Agents & tools only the rows that tab draws as needing the person (D6-9)', () => {
+    const scope = { serverId: 'srv', accountId: 'account' };
+    const entry = (native: unknown, row: unknown = { key: 'row' }) => ({ kind: 'capability', key: JSON.stringify(native), scope, href: '/x',
+        native, ...(row ? { row } : {}) }) as unknown as Parameters<typeof countManagedInventoryToolsAttention>[0][number];
+    // A sign-in, a missing key and a failure take the attention or failure ink on their rows.
+    const needs = [entry({ kind: 'signin' }), entry({ kind: 'key' }), entry({ kind: 'error' }),
+        entry({ kind: 'provider', status: 'needsAttention' }), entry({ kind: 'agent', value: { status: 'needsSignIn', trouble: true } })];
+    expect(countManagedInventoryToolsAttention(needs)).toBe(needs.length);
+    // A waiting update, a source that dropped the skill and a local copy that wins read neutral there, and a skill whose
+    // content cannot be read has no row on the tab at all.
+    const quiet = [entry({ kind: 'update' }), entry({ kind: 'removed' }), entry({ kind: 'masked', machineName: 'Studio' }),
+        entry({ kind: 'unreadable', unavailable: {} }, null)];
+    expect(countManagedInventoryToolsAttention([...needs, ...quiet])).toBe(needs.length);
 });
 
 it('says one reason with one fix once for every Machine it holds on, keeping each Machine reachable', () => {
