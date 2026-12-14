@@ -2690,10 +2690,14 @@ const ca: Shared_capabilityKitTranslations.CapabilityKitTranslation = {
       `${machine} està fora de línia. El rebrà quan torni.`,
     offlineNoteMany: ({ count }) =>
       `${count} màquines fora de línia ho rebran quan tornin.`,
-    cantTake: ({ agent, kind }) =>
+    cantTake: ({ agent, kind, count = 1 }) =>
       kind === 'skill'
-        ? `${agent} no pot carregar habilitats.`
-        : `${agent} no pot fer servir servidors MCP.`,
+        ? `${agent} ${count === 1 ? 'no pot' : 'no poden'} carregar habilitats.`
+        : `${agent} ${count === 1 ? 'no pot' : 'no poden'} fer servir servidors MCP.`,
+    cantTakeCount: ({ count, kind }) =>
+      kind === 'skill'
+        ? `${count} agents no poden carregar habilitats.`
+        : `${count} agents no poden fer servir servidors MCP.`,
   },
   control: {
     title: 'On està actiu',

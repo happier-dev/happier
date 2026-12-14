@@ -2622,6 +2622,10 @@ const zhHant: Shared_capabilityKitTranslations.CapabilityKitTranslation = {
       kind === 'skill'
         ? `${agent} 無法載入技能。`
         : `${agent} 無法使用 MCP 伺服器。`,
+    cantTakeCount: ({ count, kind }) =>
+      kind === 'skill'
+        ? `${count} 個代理無法載入技能。`
+        : `${count} 個代理無法使用 MCP 伺服器。`,
   },
   control: {
     title: '啟用範圍',

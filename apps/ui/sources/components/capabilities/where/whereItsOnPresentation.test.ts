@@ -4,6 +4,10 @@ import type { ReachPlaceV1 } from '@happier-dev/protocol/reach/reachPlaceV1';
 import { resolveReachV1, type ReachContextV1 } from '@happier-dev/protocol/reach/resolveReachV1';
 import { projectReachForMachinesV1 } from '@happier-dev/protocol/reach/projectReachV1';
 import { t } from '@/text';
+import { AGENT_IDS, getAgentToolsCapability, normalizeBundledAgentRoutingId } from '@happier-dev/agents';
+import { agentReceivesUserMcpServersV1 } from '@happier-dev/protocol/plugins/contributions/v2';
+import { resolveAgentCatalogProjection } from '@/agents/backendCatalog/agentCatalogProjection';
+import { joinList } from '@/utils/text/joinList';
 import {
     describeReach,
     describeOfflineMachines,
@@ -101,6 +105,22 @@ describe('describeReachRule', () => {
 });
 
 describe('describeReach', () => {
+    it.each([3, 4])('summarizes %i unsupported MCP agents once, folding four into a count', count => {
+        const unsupported = AGENT_IDS.filter(id => !agentReceivesUserMcpServersV1(getAgentToolsCapability(id)?.delivery)).slice(0, count);
+        expect(unsupported).toHaveLength(count);
+        const title = (id: string) => resolveAgentCatalogProjection(id, { enabledAgentIds: unsupported }).title;
+        const catalogNames: WhereItsOnNames = { ...names, agentName: title, agentNames: ids => ids.map(title) };
+        const projection = projectReachForMachinesV1([everywhere(true)], {
+            machines: [{ machineId: 'mbp', platform: 'posix', agentIds: unsupported }],
+        });
+        const consequence = describeReach(projection, [{ machineId: 'mbp', online: true }], catalogNames,
+            id => agentReceivesUserMcpServersV1(getAgentToolsCapability(normalizeBundledAgentRoutingId(id))?.delivery) ? 'full' : 'none', 'mcp_server');
+        expect(consequence.availableAgentIds).toEqual([]);
+        expect(consequence.notes, 'unsupported MCP agent summary uses one joined line or count').toEqual([count === 3
+            ? t('capabilities.where.cantTake', { agent: joinList(unsupported.map(title)), kind: 'mcp_server', count })
+            : t('capabilities.where.cantTakeCount', { count, kind: 'mcp_server' })]);
+    });
+
     it.each(['skill', 'mcp_server'] as const)('does not call unknown empty %s inventory unavailable while preserving confirmed reach', kind => {
         const machines = [{ machineId: 'mbp', online: true }];
         const incomplete = [{ machineId: 'mbp', agents: [], agentInventoryComplete: false }];

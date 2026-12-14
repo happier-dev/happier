@@ -2699,10 +2699,14 @@ const ru: Shared_capabilityKitTranslations.CapabilityKitTranslation = {
       `${machine} не в сети. Получит, когда вернётся.`,
     offlineNoteMany: ({ count }) =>
       `${count} машин не в сети получат это, когда вернутся.`,
-    cantTake: ({ agent, kind }) =>
+    cantTake: ({ agent, kind, count = 1 }) =>
       kind === 'skill'
-        ? `${agent} не может загружать навыки.`
-        : `${agent} не может использовать MCP-серверы.`,
+        ? `${agent} ${count === 1 ? 'не может' : 'не могут'} загружать навыки.`
+        : `${agent} ${count === 1 ? 'не может' : 'не могут'} использовать MCP-серверы.`,
+    cantTakeCount: ({ count, kind }) =>
+      kind === 'skill'
+        ? `Агенты (${count}) не могут загружать навыки.`
+        : `Агенты (${count}) не могут использовать MCP-серверы.`,
   },
   control: {
     title: 'Где включено',

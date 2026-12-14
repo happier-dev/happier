@@ -23,7 +23,6 @@ import type { CustomModalDismissGuard, CustomModalInjectedProps } from '@/modal/
 import { ModalCardHeader } from '@/modal/components/card/ModalCardHeader';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { useRegistryItems } from '@/registries/useRegistryItems';
-import { useRegistrySuggestions } from '@/registries/useRegistrySuggestions';
 import { admitRegistrySummaryMark } from '@/registries/registryBrandMark';
 import { useRegistrySources } from '@/registries/useRegistrySources';
 import { useRegistrySourcesSlot } from '@/registries/useRegistrySourcesSlot';
@@ -468,22 +467,13 @@ function McpAddModalContent(props: McpAddContentProps & Readonly<{ inputs: McpAd
   const seedItem = seed ? drafts.get(`${seed.sourceId}|${seed.itemId}`)?.item : null;
   const selectedSummary = seed && seedItem?.summary.sourceId === seed.sourceId && seedItem.summary.itemId === seed.itemId
     && (!seed.version || seedItem.summary.version === seed.version) ? seedItem.summary : null;
-  const authoredTitle = seedItem?.payload.kind === 'mcpServer' ? seedItem.payload.server.title?.trim() : undefined;
-  const needsCuratedTitle = selectedSummary !== null && !authoredTitle && selectedSummary.title === selectedSummary.itemId;
-  // Only the admitted selected detail needs its existing editorial display facts; no sibling body is opened.
-  const curated = useRegistrySuggestions('mcpServer', { enabled: seedActive && needsCuratedTitle });
   const registryItems = React.useMemo(() => {
     if (!seedActive || !seed) return catalog.items;
     const listed = catalog.items.find(row => row.sourceId === seed.sourceId && row.itemId === seed.itemId && row.version === seed.version);
-    const choice = needsCuratedTitle
-      ? curated.items.find(item => item.sourceId === selectedSummary.sourceId && item.itemId === selectedSummary.itemId
-        && (item.version === selectedSummary.version || item.version === undefined)) : undefined;
-    const title = authoredTitle || choice?.title;
-    const summary = selectedSummary && title ? { ...selectedSummary, title } : selectedSummary;
-    const row = summary ? admitRegistrySummaryMark(summary, listed)
+    const row = selectedSummary ? admitRegistrySummaryMark(selectedSummary, listed)
       : listed ?? admitRegistrySummaryMark({ ...seed, kind: 'mcpServer', title: seed.itemId });
     return [row, ...catalog.items.filter(item => rowKey(item) !== rowKey(row))];
-  }, [seedActive, seed, selectedSummary, authoredTitle, needsCuratedTitle, curated.items, catalog.items]);
+  }, [seedActive, seed, selectedSummary, catalog.items]);
   const items = React.useMemo<readonly Row[]>(() => {
     const visibleSuggestions = !seedActive && (slot.selection === 'all' || slot.selection === HAPPIER_PICKS_SOURCE_ID)
       ? suggestions.rows.filter(row => !query.trim() || `${row.title} ${row.description ?? ''} ${row.suggestionId}`.toLowerCase().includes(query.trim().toLowerCase()))

@@ -2652,6 +2652,10 @@ const ja: Shared_capabilityKitTranslations.CapabilityKitTranslation = {
       kind === 'skill'
         ? `${agent} はスキルを読み込めません。`
         : `${agent} は MCP サーバーを使えません。`,
+    cantTakeCount: ({ count, kind }) =>
+      kind === 'skill'
+        ? `${count} エージェントはスキルを読み込めません。`
+        : `${count} エージェントは MCP サーバーを使えません。`,
   },
   control: {
     title: '有効な場所',

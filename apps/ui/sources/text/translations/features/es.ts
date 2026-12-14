@@ -2584,10 +2584,14 @@ const es: Shared_capabilityKitTranslations.CapabilityKitTranslation = {
       `${machine} está sin conexión. Lo recibirá cuando vuelva.`,
     offlineNoteMany: ({ count }) =>
       `${count} máquinas sin conexión lo recibirán cuando vuelvan.`,
-    cantTake: ({ agent, kind }) =>
+    cantTake: ({ agent, kind, count = 1 }) =>
       kind === 'skill'
-        ? `${agent} no puede cargar habilidades.`
-        : `${agent} no puede usar servidores MCP.`,
+        ? `${agent} ${count === 1 ? 'no puede' : 'no pueden'} cargar habilidades.`
+        : `${agent} ${count === 1 ? 'no puede' : 'no pueden'} usar servidores MCP.`,
+    cantTakeCount: ({ count, kind }) =>
+      kind === 'skill'
+        ? `${count} agentes no pueden cargar habilidades.`
+        : `${count} agentes no pueden usar servidores MCP.`,
   },
   control: {
     title: 'Dónde está activo',

@@ -52,6 +52,7 @@ const LABELS: HappierWhereItsOnLabels = {
     offlineNote: (machine) => `${machine} offline`,
     offlineNoteMany: (count) => `${count} machines offline`,
     cantTake: (agent) => `${agent} cannot take`,
+    cantTakeCount: (count) => `${count} agents cannot take`,
     moreMachines: (count) => `${count} more machines`,
   },
   joinList: (parts) => parts.join(', '),
@@ -120,7 +121,7 @@ describe('W9 whereItsOn & WhereItsOnControl cost contracts', () => {
       const result = describeHappierReach(projection, machines, NAMES, agentTakes, 'skill', LABELS);
       expect(result.onlineMachineNames).toHaveLength(64);
       expect(result.availableAgentIds).toHaveLength(36);
-      expect(result.notes).toHaveLength(5); // 1 offlineNoteMany + 4 cannotTake agents (a-0, a-10, a-20, a-30)
+      expect(result.notes).toHaveLength(2); // 1 offline summary + 1 count: the approved >=4 unsupported-agent rule folds their names.
 
       // Cost contract: 0 Array.includes scans (HEAD runs thousands) and at most 1 agentTakes call per unique agentId.
       expect(includesSpy.mock.calls.length).toBe(0);

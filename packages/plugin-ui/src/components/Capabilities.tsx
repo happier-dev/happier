@@ -556,8 +556,10 @@ function whereItsOnLabels(translate: PluginTranslate): HappierWhereItsOnControlL
       availableNowhere: () => translate(`${k}.availableNowhere`, 'Not available anywhere yet'),
       offlineNote: (machine) => translate(`${k}.offlineNote`, `${machine} is offline. It gets this when it’s back.`, { machine }),
       offlineNoteMany: (count) => translate(`${k}.offlineNoteMany`, `${count} offline machines get it when they’re back.`, { count }),
-      cantTake: (agent, kind) =>
-        translate(`${k}.cantTake`, kind === 'skill' ? `${agent} can’t load skills.` : `${agent} can’t use MCP servers.`, { agent, kind }),
+      cantTake: (agent, kind, count = 1) =>
+        translate(`${k}.cantTake`, kind === 'skill' ? `${agent} can’t load skills.` : `${agent} can’t use MCP servers.`, { agent, kind, count }),
+      cantTakeCount: (count, kind) =>
+        translate(`${k}.cantTakeCount`, kind === 'skill' ? `${count} agents can’t load skills.` : `${count} agents can’t use MCP servers.`, { count, kind }),
       moreMachines: (count) => translate(`${k}.moreMachines`, count === 1 ? '1 more machine' : `${count} more machines`, { count }),
     },
     control: {

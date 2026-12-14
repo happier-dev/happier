@@ -99,7 +99,8 @@ export type HappierWhereItsOnLabels = Readonly<{
     availableNowhere: () => string;
     offlineNote: (machine: string) => string;
     offlineNoteMany: (count: number) => string;
-    cantTake: (agent: string, kind: HappierWhereItsOnItemKind) => string;
+    cantTake: (agents: string, kind: HappierWhereItsOnItemKind, count?: number) => string;
+    cantTakeCount: (count: number, kind: HappierWhereItsOnItemKind) => string;
     /** "2 more machines" when a long machine list folds. */
     moreMachines: (count: number) => string;
   }>;
@@ -134,6 +135,8 @@ export type HappierWhereItsOnConsequence = Readonly<{
   availableAgentIds: readonly string[];
   onlineMachineNames: readonly string[];
   notes: readonly string[];
+  /** Names folded out of a long note, revealed by the existing reach disclosure. */
+  details?: readonly string[];
   onlyProjectNames: readonly string[];
 }>;
 
@@ -425,8 +428,13 @@ export function describeHappierReach(
   );
   const notes: string[] = [];
   if (offlineNote) notes.push(offlineNote);
-  for (const agentId of cannotTakeSet) {
-    notes.push(labels.where.cantTake(names.agentName(agentId), kind));
+  const cannotTakeIds = [...cannotTakeSet];
+  const cannotTakeNames = labels.joinList(happierWhereItsOnAgentNames(cannotTakeIds, names));
+  const foldCannotTake = cannotTakeIds.length >= 4;
+  if (cannotTakeIds.length > 0) {
+    notes.push(foldCannotTake
+      ? labels.where.cantTakeCount(cannotTakeIds.length, kind)
+      : labels.where.cantTake(cannotTakeNames, kind, cannotTakeIds.length));
   }
   return {
     availabilityUnknown: available.length === 0 && hasUnknownRow,
@@ -436,6 +444,7 @@ export function describeHappierReach(
       ? []
       : [...projectKeys].map(names.projectName),
     notes,
+    ...(foldCannotTake ? { details: [cannotTakeNames] } : {}),
   };
 }
 

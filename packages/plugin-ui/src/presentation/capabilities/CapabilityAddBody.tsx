@@ -3,6 +3,8 @@ import { ScrollView, StyleSheet, View } from 'react-native';
 
 import { HAPPIER_SPACE_STEPS } from '../../environment/spacing.js';
 import { HappierColumnEdgeContext } from '../layout/columnEdge.js';
+import { resolveHappierContentInsetEdgePx } from '../layout/ContentInset.js';
+import { HAPPIER_PAGE_METRICS } from '../layout/pageMetrics.js';
 import { HappierPageHeaderFlushTopContext } from '../layout/shellTitleRow.js';
 import {
   HappierCollectionNavigationBackClosesDetailContext,
@@ -134,7 +136,7 @@ export type HappierCapabilityAddConfig<
   subtitle?: string;
   modes: readonly HappierCapabilityAddMode<Icon>[];
   initialModeKey?: string;
-  /** A deliberate item identity; unlike a row press this never pushes a cold phone list. */
+  /** A deliberate item identity: its details stay open on a phone, like a pressed row. */
   initialItemKey?: string;
   /** The person presented another mode. */
   onModeChange?: (key: string) => void;
@@ -378,10 +380,11 @@ export function HappierCapabilityAddBody<Item, Icon extends string = string>(
       setSelections((previous) => {
         const current = previous.get(modeKey);
         if (current?.key === key) return previous;
-        return new Map(previous).set(modeKey, { key, explicit: false });
+        const explicit = key !== null && key === config.initialItemKey;
+        return new Map(previous).set(modeKey, { key, explicit, chosen: explicit });
       });
     },
-    [modeKey],
+    [modeKey, config.initialItemKey],
   );
   const [registries, setRegistries] = React.useState<'manage' | 'add' | null>(
     null,
@@ -1127,6 +1130,7 @@ function AddDetail<Item>(
 ): React.ReactElement {
   const { edge, space, host, labels } = useShared();
   const narrow = useAddBodyNarrow();
+  const contentEdgePx = resolveHappierContentInsetEdgePx(edge.paddingHorizontal);
   const scrollRef = React.useRef<ScrollView>(null);
   const { detailScrollOffset } = props;
   const restoreScroll = React.useCallback(() => {
@@ -1252,16 +1256,20 @@ function AddDetail<Item>(
             if (props.detailScrollOffset) props.detailScrollOffset.current = event.nativeEvent.contentOffset.y;
           },
         } : {})}
-        // The details' header carries its own top space; the title row then sits level with the close button.
+        // Pushed details use the normal under-chrome gap; beside the tools, the title stays level with them.
         contentContainerStyle={[
-          { paddingTop: props.besideTools ? 0 : space.s8, paddingBottom: space.s24, gap: space.s24 },
-          edge,
+          {
+            paddingTop: props.besideTools ? 0 : narrow ? HAPPIER_PAGE_METRICS.pageHeaderUnderChromePaddingTopPx : space.s8,
+            paddingBottom: space.s24,
+            gap: space.s24,
+          },
+          { paddingHorizontal: contentEdgePx },
         ]}
       >
         <ContainedPage>
-          {/* The details pad their content by the body's edge: a public page header or section inside adds none. */}
-          <HappierColumnEdgeContext.Provider value={edge.paddingHorizontal}>
-            <HappierPageHeaderFlushTopContext.Provider value={props.besideTools === true}>
+          {/* This body draws the whole text edge; nested headers, sections and actions share it. */}
+          <HappierColumnEdgeContext.Provider value={contentEdgePx}>
+            <HappierPageHeaderFlushTopContext.Provider value={props.besideTools === true || narrow}>
               <DetailActionContext.Provider value={headAction}>
                 {props.renderDetail(props.item, {
                   pushed: props.pushed,

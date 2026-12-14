@@ -73,7 +73,8 @@ export type CapabilityKitTranslation = Readonly<{
     offlineNote: (params: Readonly<{ machine: string }>) => string;
     /** Several offline machines, said once. */
     offlineNoteMany: (params: Readonly<{ count: number }>) => string;
-    cantTake: (params: Readonly<{ agent: string } & ItemKind>) => string;
+    cantTake: (params: Readonly<{ agent: string; count?: number } & ItemKind>) => string;
+    cantTakeCount: (params: Readonly<{ count: number } & ItemKind>) => string;
   }>;
   control: Readonly<{
     title: string;
@@ -219,6 +220,10 @@ const en: CapabilityKitTranslation = {
       kind === 'skill'
         ? `${agent} can’t load skills.`
         : `${agent} can’t use MCP servers.`,
+    cantTakeCount: ({ count, kind }) =>
+      kind === 'skill'
+        ? `${count} agents can’t load skills.`
+        : `${count} agents can’t use MCP servers.`,
   },
   control: {
     title: 'Where it’s on',

@@ -11,15 +11,20 @@ import { buildCapabilityCollectionAnatomy } from '@/components/capabilities/row/
   globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
 ).IS_REACT_ACT_ENVIRONMENT = true;
 
-// Keep responsive classification real; only React Native's window measurements are a boundary.
+// Keep responsive classification real; React Native's viewport and list cell mounting are OS boundaries.
 const viewport = vi.hoisted(() => ({ width: 1200, height: 800 }));
 vi.mock('react-native', async () => {
   const { createReactNativeWebMock } =
     await import('@/dev/testkit/mocks/reactNative');
+  const { createCapturingFlatListMock, createCapturingSectionListMock } =
+    await import('@/dev/testkit/mocks/virtualizedList');
   const dimensions = () => ({ ...viewport, scale: 1, fontScale: 1 });
   return createReactNativeWebMock({
     Dimensions: { get: dimensions },
     useWindowDimensions: dimensions,
+    // The host renderer has no OS list viewport; mount its cells through the real Collection row renderer.
+    ...createCapturingFlatListMock({ renderItems: true }).module,
+    ...createCapturingSectionListMock({ renderItems: true }).module,
   });
 });
 vi.mock('react-native-unistyles', async () => {
@@ -133,6 +138,44 @@ async function renderBody(
 }
 
 describe('CapabilityAddModalBody', () => {
+  it.each([
+    { entry: 'MCP shelf', selected: 'io.github.microsoft/playwright-mcp', initialItem: true },
+    { entry: 'skill row', selected: 'docx', initialItem: false },
+  ])('keeps the person-chosen $entry through desktop and phone width inputs', async ({ selected, initialItem }) => {
+    const items: readonly Skill[] = [{ name: selected, description: 'The chosen listing.' }, ...SKILLS.filter(item => item.name !== selected)];
+    const query = initialItem ? 'playwright' : 'doc';
+    const onQueryChange = vi.fn();
+    const body = await renderBody(async item => ({ itemId: item.name }), { items, query, onQueryChange }, {},
+      initialItem ? { initialItemKey: selected } : {});
+    const resize = async (width: number) => {
+      viewport.width = width;
+      await body.updateItems(items, query);
+      // Report the platform's same measured width to the real Collection; no layout decision is mocked.
+      const stage = body.screen.findAll(node => node.props.testID === 'add:collection:stage'
+        && typeof node.props.onLayout === 'function')[0]!;
+      await act(async () => stage.props.onLayout({ nativeEvent: { layout: { x: 0, y: 0, width, height: 800 } } }));
+    };
+    await resize(1440);
+    if (!initialItem) await body.screen.pressByTestIdAsync(`row:${selected}`);
+    expect(body.nodes(`add:detail:${selected}`).length).toBeGreaterThan(0);
+    await resize(390);
+    expect(body.nodes(`add:detail:${selected}`).length, 'person-chosen detail survives phone width 390').toBeGreaterThan(0);
+    expect(body.nodes('add:primary').length).toBeGreaterThan(0);
+    await resize(1440);
+    expect(body.nodes(`add:detail:${selected}`).length).toBeGreaterThan(0);
+    await resize(390);
+    await body.press('add:back');
+    expect(body.nodes(`add:detail:${selected}`)).toHaveLength(0);
+    expect(body.nodes(`row:${selected}`).length).toBeGreaterThan(0);
+    // The real search field owns composition through onChange at the native input boundary.
+    const searchInputs = body.screen.findAllHostsByTestId('add:search')
+      .filter(node => typeof node.props.onChange === 'function');
+    expect(searchInputs).toHaveLength(1);
+    expect(searchInputs[0]!.props.value).toBe(query);
+    expect(onQueryChange).not.toHaveBeenCalled();
+    expect(body.onClose).not.toHaveBeenCalled();
+  });
+
   it('draws an editor page in an input mode without its own header, its Save in the dialog footer', async () => {
     const { AddDialogEditorPage } = await import('./AddDialogEditorPage');
     const save = vi.fn();

@@ -28,6 +28,8 @@ import { SkeletonRows } from '@/components/ui/lists/SkeletonRows';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { useRegistryItem } from '@/registries/useRegistryItem';
+import { useRegistrySuggestions } from '@/registries/useRegistrySuggestions';
+import { admitRegistrySummaryMark } from '@/registries/registryBrandMark';
 import {
   projectReachOnMachines,
   type ReachMachine,
@@ -123,6 +125,18 @@ export const McpAddDetail = React.memo(function McpAddDetail(
   }, [version, item?.summary.version]);
   const server =
     item?.payload.kind === 'mcpServer' ? item.payload.server : null;
+  const summary = item?.summary ?? registryRow;
+  const authoredTitle = server?.title?.trim();
+  const needsCuratedTitle = summary !== null && !authoredTitle && summary.title === summary.itemId;
+  // Every entry opens this selected detail: editorial metadata names it without reading sibling bodies.
+  const curated = useRegistrySuggestions('mcpServer', { enabled: needsCuratedTitle });
+  const choice = summary && needsCuratedTitle
+    ? curated.items.find(candidate => candidate.sourceId === summary.sourceId && candidate.itemId === summary.itemId
+      && (candidate.version === summary.version || candidate.version === undefined)) : undefined;
+  const title = authoredTitle || choice?.title || summary?.title || props.row.title;
+  const namedRow = React.useMemo(() => summary
+    ? admitRegistrySummaryMark({ ...registryRow, ...summary, title }, registryRow ?? undefined) : null,
+  [summary, registryRow, title]);
   const model = React.useMemo(
     () => suggestion ? buildMcpSuggestionDetailModel(suggestion) : server ? buildMcpAddDetailModel(server) : null,
     [server, suggestion],
@@ -221,12 +235,12 @@ export const McpAddDetail = React.memo(function McpAddDetail(
         testID={`${props.testID}.detail.header`}
         mark={
           <HappierBrandMark
-            brand={props.row.brandMark ?? { displayName: props.row.title }}
+            brand={namedRow?.brandMark ?? { displayName: title }}
             externallyLabelled
             pixelSize={28}
           />
         }
-        title={props.row.title}
+        title={title}
         {...(purpose ? { purpose } : {})}
         facts={{
           ...(props.sourceTitle ? { source: { kind: 'registry' as const, label: props.sourceTitle } } : {}),
@@ -241,7 +255,7 @@ export const McpAddDetail = React.memo(function McpAddDetail(
             ...(props.row.version ? [`v${props.row.version}`] : []),
           ],
         }}
-        {...(props.row.itemId && props.row.itemId !== props.row.title
+        {...(props.row.itemId && props.row.itemId !== title
           ? { mono: props.row.itemId, monoVerified: Boolean(props.row.publisher?.verification) }
           : {})}
       />
@@ -370,7 +384,7 @@ export const McpAddDetail = React.memo(function McpAddDetail(
               </SectionContentRow>
             )}
             {/* The browser sign-in is a need whether or not the server also asks for values (as in a paste). */}
-            {supported.signIn ? <McpAddSignInItem name={props.row.title} /> : null}
+            {supported.signIn ? <McpAddSignInItem name={title} /> : null}
           </ItemGroup>
 
           <WhereItsOnControl

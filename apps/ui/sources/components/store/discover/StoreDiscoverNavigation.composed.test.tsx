@@ -75,6 +75,15 @@ const nav = vi.hoisted(() => {
 });
 
 installPromptRegistriesCommonModuleMocks({
+  reactNative: async () => {
+    const { createReactNativeWebMock } = await import('@/dev/testkit/mocks/reactNative');
+    const { createCapturingFlatListMock, createCapturingSectionListMock } = await import('@/dev/testkit/mocks/virtualizedList');
+    // The host renderer has no OS list viewport; mount the real Collection rows for catalog presses.
+    return createReactNativeWebMock({
+      ...createCapturingFlatListMock({ renderItems: true }).module,
+      ...createCapturingSectionListMock({ renderItems: true }).module,
+    });
+  },
   storage: (original) => original(),
   router: async () => {
     const { createExpoRouterMock } = await import('@/dev/testkit/mocks/router');
@@ -629,6 +638,67 @@ it.each(mcpIdentityCases)('names the shared MCP detail from $name without openin
   await waitForHomeGovernance(() => expect(bodyReads).toHaveLength(testCase.selectionVersion ? 1 : 2));
   for (const path of bodyReads) expect(decodeURIComponent(path)).toContain(`/servers/${reference.itemId}/versions/`);
   if (testCase.selectionVersion) expect(bodyReads.every(path => decodeURIComponent(path).endsWith(`/versions/${testCase.selectionVersion}`))).toBe(true);
+});
+
+it('keeps the editorial MCP name after a catalog row opens its resolved registry body', async () => {
+  const reference = { type: 'registryItem' as const, kind: 'mcpServer' as const,
+    sourceId: 'builtin:mcp-registry', itemId: 'io.github.microsoft/playwright-mcp' };
+  const server = { name: reference.itemId, description: 'Catalog browser automation', version: '0.0.86',
+    packages: [{ registryType: 'npm', identifier: '@playwright/mcp', version: '0.0.86',
+      runtimeHint: 'npx', transport: { type: 'stdio' } }] };
+  const curated = MarketplaceIndexSourceSnapshotV1Schema.parse({
+    source: { id: HAPPIER_PICKS_SOURCE_ID, title: 'Picks', kind: 'curated', sourceUrl: DEFAULT_CURATED_MARKETPLACE_SOURCE_URL },
+    freshness: { state: 'fresh', fetchedAtMs: 1 }, entries: [], diagnostics: [],
+    discovery: { items: [
+      { id: 'playwright', title: 'Playwright', reference },
+      { id: 'unused', title: 'Unused sibling', reference: { ...reference, itemId: 'unused-sibling' } },
+    ], categories: [], jobs: [] },
+  });
+  const bodyReads: string[] = [];
+  const fixture = await createPlainPromptLibraryCatalogHomeFixture(`https://mcp-catalog-name-${++fixtureSequence}.test`,
+    { key: 'registry-sources', value: { v: 2, sources: [], disabledSourceIds: [] } }, 'updated', {
+      handleExternalRequest: async href => {
+        if (href === DEFAULT_CURATED_MARKETPLACE_SOURCE_URL) return Response.json(curated);
+        const url = new URL(href);
+        if (url.hostname !== 'registry.modelcontextprotocol.io') return new Response(null, { status: 503 });
+        if (url.pathname.endsWith('/v0.1/servers')) return Response.json({ servers: [{ server }], metadata: { count: 1 } });
+        bodyReads.push(decodeURIComponent(url.pathname));
+        return Response.json({ server: { ...server, description: 'Resolved Playwright browser automation' } });
+      },
+    });
+  onTestFinished(async () => { await standardCleanup(); await fixture.dispose(); nav.reset(); });
+  nav.reset();
+  const { McpAddModal } = await import('@/components/settings/mcpServers/add/openMcpAddModal');
+  const { renderInCollectionLayout, measureMountedCollections } = await import('@/dev/testkit/render/renderInCollectionLayout');
+  const sources = await renderHook(() => useRegistrySources(undefined));
+  try {
+    await waitForHomeGovernance(() => expect(sources.getCurrent().hasValue).toBe(true));
+  } finally {
+    await sources.unmount();
+  }
+  const screen = await renderInCollectionLayout(
+    <PluginSurfaceFocusEligibilityProvider active presentationActive>
+      <AppPaneProvider><McpAddModal params={{ modeKey: 'catalog', sourceId: reference.sourceId, query: 'Playwright' }} onClose={() => {}} /></AppPaneProvider>
+    </PluginSurfaceFocusEligibilityProvider>, 'stacked');
+  const row = `mcp.add.row.${reference.itemId}`;
+  await waitForHomeGovernance(() => expect(screen.findByTestId(row)).not.toBeNull());
+  await measureMountedCollections(screen, { width: 390 });
+  await press(screen, row);
+  await measureMountedCollections(screen, { width: 390 });
+  // The selected HTTP body supplies different purpose text: assert it has arrived before naming the detail.
+  await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('Resolved Playwright browser automation'));
+  expect(bodyReads.some(path => path.endsWith(`/servers/${reference.itemId}/versions/0.0.86`))).toBe(true);
+  await waitForHomeGovernance(() => {
+    const header = screen.findHostByTestId('mcp.add.detail.header');
+    const heading = header?.findAll(node => typeof node.type === 'string'
+      && node.props.accessibilityRole === 'header' && node.props['aria-level'] === 1)[0];
+    expect(heading, 'selected catalog detail has a real heading').toBeDefined();
+    expect(heading?.children.filter(child => typeof child === 'string').join(''), 'selected catalog body retains its editorial MCP name').toBe('Playwright');
+  });
+  const header = screen.findHostByTestId('mcp.add.detail.header');
+  expect(header?.findAll(node => typeof node.type === 'string' && node.children.includes('P')).length).toBeGreaterThan(0);
+  expect(screen.getTextContent().replace(/\s/g, '')).toContain(reference.itemId);
+  for (const path of bodyReads) expect(path).toContain(`/servers/${reference.itemId}/versions/`);
 });
 
 it('hands native MCP Text edits through a lazy pane-to-page transition without URL disclosure', async () => {

@@ -493,6 +493,7 @@ const ConsequenceLine = React.memo(function ConsequenceLine(
     agentTakes: (agentId: string) => 'full' | 'index' | 'none';
     /** Whether any rule turns the item on. With none, it is known to be available nowhere, whatever machines report. */
     anyRuleOn: boolean;
+    expanded: boolean;
     gap: number;
     testID: string;
   }>,
@@ -590,6 +591,11 @@ const ConsequenceLine = React.memo(function ConsequenceLine(
           {note}
         </Text>
       ))}
+      {props.expanded ? consequence.details?.map((detail) => (
+        <Text key={detail} variant="meta" tone="tertiary">
+          {detail}
+        </Text>
+      )) : null}
     </View>
   );
 });
@@ -1073,6 +1079,7 @@ export const HappierWhereItsOnControl = React.memo(
             host={host}
             agentTakes={props.agentTakes ?? takesEverything}
             anyRuleOn={anyRuleOn}
+            expanded={expanded}
             gap={space.s4}
             testID={`${props.testID}:consequence`}
           />

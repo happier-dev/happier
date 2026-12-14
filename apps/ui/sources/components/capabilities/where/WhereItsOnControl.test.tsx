@@ -9,8 +9,11 @@ import {
   type ReachRulesChangeV1,
 } from '@happier-dev/protocol/reach/reachRulesChangeV1';
 
-import { renderScreen, standardCleanup } from '@/dev/testkit';
+import { renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
 import { t } from '@/text';
+import { AGENT_IDS, getAgentToolsCapability } from '@happier-dev/agents';
+import { agentReceivesUserMcpServersV1 } from '@happier-dev/protocol/plugins/contributions/v2';
+import { resolveAgentCatalogProjection } from '@/agents/backendCatalog/agentCatalogProjection';
 
 (
   globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
@@ -86,6 +89,8 @@ async function renderControl(
     status?: 'ready' | 'loading' | 'unavailable';
     valueAvailable?: boolean;
     defaultEnabled?: boolean;
+    agentIds?: readonly string[];
+    agentTakes?: React.ComponentProps<typeof WhereItsOnControl>['agentTakes'];
   }>,
 ) {
   const changes: Replace[] = [];
@@ -102,8 +107,9 @@ async function renderControl(
       status={input.status ?? 'ready'}
       valueAvailable={input.valueAvailable}
       defaultEnabled={input.defaultEnabled}
+      {...(input.agentTakes ? { agentTakes: input.agentTakes } : {})}
       projection={input.projection ?? projectionFor(input.rules, input.projectKey ?? null)}
-      places={{ agentIds: AGENTS, machines: MACHINES, projects: PROJECTS }}
+      places={{ agentIds: input.agentIds ?? AGENTS, machines: MACHINES, projects: PROJECTS }}
       onChange={async (change) => {
         const result = await onChange(change);
         if (input.onChange) changes.push(change);
@@ -163,6 +169,28 @@ const ruleKey = (target: ReachRuleV1['target'], agentId?: string) =>
   `where:rule:${reachRuleKeyV1({ target, ...(agentId ? { agentId } : {}) })}`;
 
 describe('WhereItsOnControl', () => {
+  it('keeps four unsupported MCP agent names behind the existing reach disclosure', async () => {
+    const unsupported = AGENT_IDS.filter(id => !agentReceivesUserMcpServersV1(getAgentToolsCapability(id)?.delivery)).slice(0, 4);
+    expect(unsupported).toHaveLength(4);
+    const { useMcpAgentTakes } = await import('@/components/settings/mcpServers/add/useMcpAddPlaces');
+    const takes = await renderHook(() => useMcpAgentTakes([]));
+    const control = await renderControl({ kind: 'mcp_server', rules: [everywhere(true)], agentIds: unsupported, agentTakes: takes.getCurrent(),
+      projection: projectReachForMachinesV1([everywhere(true)], {
+        machines: [{ machineId: 'mbp', platform: 'posix', agentIds: unsupported }],
+      }) });
+    const titles = unsupported.map(id => resolveAgentCatalogProjection(id, { enabledAgentIds: unsupported }).title);
+    const consequenceText = () => control.byTestId('where:consequence')
+      .find(node => typeof node.type === 'string')!.findAll(node => typeof node.type === 'string')
+      .flatMap(node => node.children.filter((child): child is string => typeof child === 'string')).join(' ');
+    expect(consequenceText(), 'unsupported MCP agent count is visible before opening details').toContain(t('capabilities.where.cantTakeCount', { count: unsupported.length, kind: 'mcp_server' }));
+    for (const title of titles) expect(consequenceText()).not.toContain(title);
+    await control.open();
+    for (const title of titles) expect(consequenceText()).toContain(title);
+    await control.open();
+    for (const title of titles) expect(consequenceText()).not.toContain(title);
+    expect(control.changes).toEqual([]);
+  });
+
   it('turns an implicit built-in Everywhere default off with one explicit rule and no write on read', async () => {
     const control = await renderControl({ rules: [], defaultEnabled: true });
     expect(control.changes).toEqual([]);

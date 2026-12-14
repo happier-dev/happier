@@ -2721,10 +2721,14 @@ const fr: Shared_capabilityKitTranslations.CapabilityKitTranslation = {
       `${machine} est hors ligne. Il la recevra à son retour.`,
     offlineNoteMany: ({ count }) =>
       `${count} machines hors ligne la recevront à leur retour.`,
-    cantTake: ({ agent, kind }) =>
+    cantTake: ({ agent, kind, count = 1 }) =>
       kind === 'skill'
-        ? `${agent} ne peut pas charger de compétences.`
-        : `${agent} ne peut pas utiliser de serveurs MCP.`,
+        ? `${agent} ${count === 1 ? 'ne peut pas' : 'ne peuvent pas'} charger de compétences.`
+        : `${agent} ${count === 1 ? 'ne peut pas' : 'ne peuvent pas'} utiliser de serveurs MCP.`,
+    cantTakeCount: ({ count, kind }) =>
+      kind === 'skill'
+        ? `${count} agents ne peuvent pas charger de compétences.`
+        : `${count} agents ne peuvent pas utiliser de serveurs MCP.`,
   },
   control: {
     title: 'Où c’est actif',

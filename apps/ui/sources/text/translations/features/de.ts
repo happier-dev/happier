@@ -2700,10 +2700,14 @@ const de: Shared_capabilityKitTranslations.CapabilityKitTranslation = {
       `${machine} ist offline. Es bekommt dies, sobald es zurück ist.`,
     offlineNoteMany: ({ count }) =>
       `${count} Geräte sind offline. Sie bekommen dies, sobald sie zurück sind.`,
-    cantTake: ({ agent, kind }) =>
+    cantTake: ({ agent, kind, count = 1 }) =>
       kind === 'skill'
-        ? `${agent} kann keine Skills laden.`
-        : `${agent} kann keine MCP-Server nutzen.`,
+        ? `${agent} ${count === 1 ? 'kann' : 'können'} keine Skills laden.`
+        : `${agent} ${count === 1 ? 'kann' : 'können'} keine MCP-Server nutzen.`,
+    cantTakeCount: ({ count, kind }) =>
+      kind === 'skill'
+        ? `${count} Agenten können keine Skills laden.`
+        : `${count} Agenten können keine MCP-Server nutzen.`,
   },
   control: {
     title: 'Wo es aktiv ist',
