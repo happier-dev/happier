@@ -2,12 +2,13 @@ import type { StorageReasonV1 } from '@happier-dev/protocol/storage/storageV1';
 import { lstat, stat } from 'node:fs/promises';
 import { posix, win32 } from 'node:path';
 import { homedir } from 'node:os';
+import { resolveCanonicalAbsolutePathComparisonIdentity } from '@happier-dev/cli-common/path';
 import { resolveCanonicalAbsolutePath } from '@/utils/path/expandHomeDirPath';
 import { physicalStoragePathWithoutFollowingLeaf as physicalPathWithoutFollowingLeaf,
   physicalStoragePathsWithoutFollowingLeaf,
   realStoragePathWithAbsentSuffix as realpathWithAbsentSuffix, storageAbsolutePath, storagePathToFs,
-  storagePathDirname, storagePathLeaf, storagePathContains } from '../storagePath';
-import { createStoragePathComparator, type StoragePathComparator } from '../storagePath';
+  storagePathComparisonBytes, storagePathDirname, storagePathLeaf, storagePathContains } from '../storagePath';
+import { createStoragePathComparator, createStoragePathIndex, type StoragePathComparator } from '../storagePath';
 import { timeWebLatencyPhase } from '@/daemon/externalActions/webLatencyTrace';
 import { readOwnServerDeploymentStorageRootForPathForHost, type OwnServerDeploymentStoragePaths } from '@/deployments/targets/ownServer/paths';
 
@@ -112,14 +113,47 @@ export function storageProtectionRules(facts: StorageProtectionFacts): readonly 
     if (seenHolders.has(key)) return false;
     seenHolders.add(key); return true;
   });
-  const comparator = createStoragePathComparator(platform);
-  for (const path of new Set(facts.inUsePaths ?? [])) {
-    const sessions = holders.filter(holder => holder.tree !== false && comparator.equal(holder.path, path));
+  type Holder = (typeof holders)[number];
+  type Binding = { holder: Holder; order: number };
+  const inUsePaths = new Set(facts.inUsePaths ?? []);
+  const inUseCwds = new Set(facts.inUseCwds ?? []);
+  const isBytePath = (path: string) => path.startsWith('bytes:');
+  const byIdentity = new Map<string, Binding[]>();
+  const byNativeBytes = new Map<string, Binding[]>();
+  const hasBytePaths = holders.some(holder => isBytePath(holder.path))
+    || [...inUsePaths, ...inUseCwds].some(isBytePath);
+  const holderKey = (tree: boolean, identity: string) => JSON.stringify([tree, identity]);
+  const bytesKey = (path: string) => storagePathComparisonBytes(path).toString('base64');
+  const addBinding = (index: Map<string, Binding[]>, key: string, binding: Binding) => {
+    const group = index.get(key);
+    if (group) group.push(binding);
+    else index.set(key, [binding]);
+  };
+  for (const [order, holder] of holders.entries()) {
+    const tree = holder.tree !== false;
+    if (!(tree ? inUsePaths : inUseCwds).size) continue;
+    const identity = resolveCanonicalAbsolutePathComparisonIdentity(holder.path);
+    if (identity !== null) addBinding(byIdentity, holderKey(tree, identity), { holder, order });
+    // Text pairs use lexical identity. Only pairs with a byte spelling use
+    // filesystem bytes, which do not fold case or infer Windows path syntax.
+    if (hasBytePaths) addBinding(byNativeBytes, holderKey(tree, bytesKey(holder.path)), { holder, order });
+  }
+  const sessionsAt = (path: string, tree: boolean) => {
+    const native = hasBytePaths ? byNativeBytes.get(holderKey(tree, bytesKey(path))) ?? [] : [];
+    if (isBytePath(path)) return native.map(binding => binding.holder);
+    const identity = resolveCanonicalAbsolutePathComparisonIdentity(path);
+    const lexical = identity === null ? [] : byIdentity.get(holderKey(tree, identity)) ?? [];
+    const byteHolders = native.filter(binding => isBytePath(binding.holder.path));
+    return (byteHolders.length ? [...lexical, ...byteHolders].sort((a, b) => a.order - b.order) : lexical)
+      .map(binding => binding.holder);
+  };
+  for (const path of inUsePaths) {
+    const sessions = sessionsAt(path, true);
     if (sessions.length) for (const holder of sessions) rules.push({ path, tier: 'keep', code: 'in_use', tree: true, sessionId: holder.sessionId });
     else add([path], 'keep', 'in_use');
   }
-  for (const path of new Set(facts.inUseCwds ?? [])) {
-    const sessions = holders.filter(holder => holder.tree === false && comparator.equal(holder.path, path));
+  for (const path of inUseCwds) {
+    const sessions = sessionsAt(path, false);
     if (sessions.length) for (const holder of sessions) rules.push({ path, tier: 'keep', code: 'in_use', tree: true, cwd: true, sessionId: holder.sessionId });
     else rules.push({ path, tier: 'keep', code: 'in_use', tree: true, cwd: true });
   }
@@ -149,7 +183,33 @@ export function storagePhysicalPathComparisonKey(path: string, platform: NodeJS.
 
 /** Pure decision over physical facts, also used by platform fixture tables. */
 export function classifyPhysicalPath(path: string, facts: StorageProtectionFacts): StoragePathClassification {
-  return classifyAgainstRules(path, facts, storageProtectionRules(facts));
+  const platform = facts.platform ?? process.platform;
+  const readKey = physicalComparisonKeys(platform);
+  const relatedRules = createRuleLookup(storageProtectionRules(facts), readKey, platform);
+  return classifyAgainstRules(path, facts, relatedRules(path), readKey);
+}
+
+function createRuleLookup(rules: readonly Rule[], readKey: (path: string) => string, platform: NodeJS.Platform) {
+  const indexPath = (path: string) => {
+    const key = readKey(path);
+    if (key.startsWith('bytes:')) return platform === 'win32' ? null : key;
+    const canonical = resolveCanonicalAbsolutePath(key, { platform });
+    // win32.relative resolves a drive-less absolute path against the host drive.
+    return canonical && (platform === 'win32' ? win32.resolve(canonical.path) : canonical.path);
+  };
+  const entries = rules.flatMap(rule => {
+    const path = indexPath(rule.path);
+    return path === null ? [] : [{ rule, path }];
+  });
+  const index = createStoragePathIndex(entries, entry => entry.path, platform);
+  return (path: string): readonly Rule[] => {
+    const indexed = indexPath(readKey(path));
+    // Native byte containment can resolve otherwise unindexable rule spellings.
+    // Legacy exact equality can also interpret a mixed-separator POSIX name as UNC.
+    if (indexed === null || (platform !== 'win32' && indexed.startsWith('/\\'))
+        || (indexed.startsWith('bytes:') && entries.length !== rules.length)) return rules;
+    return index.related(indexed).map(entry => entry.rule);
+  };
 }
 
 function physicalComparisonKeys(platform: NodeJS.Platform) {
@@ -197,9 +257,16 @@ function classifyAgainstRules(path: string, facts: StorageProtectionFacts, rules
   if (deployment) return inUse ? { ...deployment, inUse: true } : deployment;
   if (match?.tier === 'keep' || match?.tier === 'caution') {
     const loses = matches.flatMap(value => value.loses ?? []);
-    return { ...match, ...(inUse ? { inUse: true as const } : {}), loses: loses.filter((value, index) => loses.findIndex(previous => previous.code === value.code
-      && equal(String(previous.detail?.path), String(value.detail?.path)) && previous.detail?.sessionId === value.detail?.sessionId
-      && previous.detail?.cloudSynced === value.detail?.cloudSynced) === index) };
+    const seen = new Set<string>();
+    return { ...match, ...(inUse ? { inUse: true as const } : {}), loses: loses.filter(value => {
+      const path = key(String(value.detail?.path));
+      const identity = path.startsWith('bytes:') ? path : resolveCanonicalAbsolutePathComparisonIdentity(path);
+      if (identity === null) return false;
+      const loss = JSON.stringify([value.code, identity, value.detail?.sessionId, value.detail?.cloudSynced]);
+      if (seen.has(loss)) return false;
+      seen.add(loss);
+      return true;
+    }) };
   }
   if (match) return match;
   if (managed) return { tier: null };
@@ -276,6 +343,7 @@ export async function classifyPaths(candidates: readonly Readonly<{ path: string
   const readKey = physicalComparisonKeys(platform);
   const comparison = createStoragePathComparator(platform);
   return timeWebLatencyPhase('storage.classification.candidates', async () => {
+    const relatedRules = createRuleLookup(physicalRules, readKey, platform);
     const expanded = candidates.map(candidate => ({ path: expand(candidate.path),
       managedItemPath: candidate.managedItemPath ?? facts.managedItemPath }));
     const paths = await physicalStoragePathsWithoutFollowingLeaf(expanded.flatMap(candidate => [candidate.path,
@@ -286,7 +354,7 @@ export async function classifyPaths(candidates: readonly Readonly<{ path: string
       const physical = paths.get(candidate.path)!;
       const candidateFacts = { ...resolved, managedItemPath: candidate.managedItemPath
         ? paths.get(expand(candidate.managedItemPath)) : undefined };
-      const direct = classifyAgainstRules(physical, candidateFacts, physicalRules, readKey, comparison, cwdExemptKeys);
+      const direct = classifyAgainstRules(physical, candidateFacts, relatedRules(physical), readKey, comparison, cwdExemptKeys);
       if (direct.tier === 'forbidden') return direct;
       if (resolved.deploymentPaths) {
         try {

@@ -54,14 +54,16 @@ export function storagePathJoin(root: string, ...parts: readonly (string | Buffe
 }
 export function storagePathsEqual(left: string, right: string, platform: NodeJS.Platform = process.platform): boolean {
     if (!left.startsWith('bytes:') && !right.startsWith('bytes:')) return canonicalAbsolutePathsEqual(left, right);
-    const bytes = (path: string) => { const value = storagePathToFs(storageAbsolutePath(path)); return typeof value === 'string' ? Buffer.from(value) : value; };
-    return bytes(left).equals(bytes(right));
+    return storagePathComparisonBytes(left).equals(storagePathComparisonBytes(right));
+}
+export function storagePathComparisonBytes(path: string): Buffer {
+    const value = storagePathToFs(storageAbsolutePath(path));
+    return typeof value === 'string' ? Buffer.from(value) : value;
 }
 export function storagePathContains(parent: string, child: string, platform: NodeJS.Platform = process.platform): boolean {
     if (!parent.startsWith('bytes:') && !child.startsWith('bytes:')) return storagePathsEqual(parent, child, platform)
         || isCanonicalAbsolutePathInsideRoot(parent, child, { platform });
-    const bytes = (path: string) => { const value = storagePathToFs(storageAbsolutePath(path)); return typeof value === 'string' ? Buffer.from(value) : value; };
-    const root = bytes(parent); const path = bytes(child);
+    const root = storagePathComparisonBytes(parent); const path = storagePathComparisonBytes(child);
     return root.equals(path) || path.subarray(0, root.length).equals(root) && (root.length === 1 || path[root.length] === 47);
 }
 /** Per-read lexical reuse; native byte paths keep their existing lossless comparator. */
@@ -137,6 +139,13 @@ export function createStoragePathIndex<T>(items: readonly T[], pathOf: (item: T)
         }
         return false;
     };
+    function collectDescendants(node: Branch, entries: Entry[]): void {
+        const pending = [...node.children.values()];
+        for (const child of pending) {
+            for (const entry of child.entries) entries.push(entry);
+            for (const next of child.children.values()) pending.push(next);
+        }
+    }
     return {
         exact(path: string): T | undefined { return find(path)?.entries[0]?.item; },
         ancestors(path: string): T[] {
@@ -150,11 +159,19 @@ export function createStoragePathIndex<T>(items: readonly T[], pathOf: (item: T)
         },
         descendants(path: string): T[] {
             const node = find(path); if (!node) return [];
-            const entries: Entry[] = []; const pending = [...node.children.values()];
-            for (const child of pending) {
-                for (const entry of child.entries) entries.push(entry);
-                for (const next of child.children.values()) pending.push(next);
+            const entries: Entry[] = [];
+            collectDescendants(node, entries);
+            return ordered(entries);
+        },
+        /** Exact and related paths in input order, including all entries at a shared path. */
+        related(path: string): T[] {
+            const entries: Entry[] = []; let node = root;
+            for (const segment of segments(path)) {
+                const child = node.children.get(segment); if (!child) return ordered(entries);
+                node = child;
+                for (const entry of node.entries) entries.push(entry);
             }
+            collectDescendants(node, entries);
             return ordered(entries);
         },
         hasAncestor,

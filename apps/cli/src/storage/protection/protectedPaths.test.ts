@@ -1,10 +1,9 @@
 import { mkdtemp, mkdir, realpath, rm, symlink } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join, win32 } from 'node:path';
+import { join, posix, win32 } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { classifyPath, classifyPaths, classifyPhysicalPath, storageSystemPartitionReason, type StorageProtectionFacts } from './protectedPaths';
 import { physicalPathWithoutFollowingLeaf } from '@/utils/path/physicalAncestorPath';
-import { createDaemonEventLoopStallMonitor } from '@/daemon/diagnostics/daemonEventLoopStallMonitor';
 import { createEnvKeyScope } from '@/testkit/env/envScope';
 import { logger } from '@/ui/logger';
 import { withStorageReadTrace } from '@/daemon/externalActions/webLatencyTrace';
@@ -25,6 +24,77 @@ async function fixture() {
 }
 afterEach(async () => { await Promise.all(fixtures.splice(0).map(path => rm(path, { recursive: true, force: true }))); });
 describe('storage physical path protection', () => {
+  it.skipIf(process.platform === 'win32')('does not compare unrelated candidates and rules pairwise', async () => {
+    const { root, home } = await fixture();
+    const used = join(root, 'used');
+    const candidates = Array.from({ length: 96 }, (_, index) => ({ path: join(root, `cache-${index}`) }));
+    const relative = posix.relative;
+    let comparisons = 0;
+    const observe = vi.spyOn(posix, 'relative').mockImplementation((from, to) => {
+      if (from.startsWith(used) || to.startsWith(used)) comparisons++;
+      return relative(from, to);
+    });
+    try {
+      const measure = async (count: number) => {
+        const inUsePaths = Array.from({ length: count }, (_, index) => join(used, `file-${index}`));
+        comparisons = 0;
+        const result = await classifyPaths([...candidates, { path: inUsePaths[0] }], { homeDir: home, inUsePaths });
+        expect(result.slice(0, -1)).toEqual(candidates.map(() => ({ tier: null })));
+        expect(result.at(-1)).toMatchObject({ tier: 'keep', inUse: true });
+        return comparisons;
+      };
+      const small = await measure(128);
+      const large = await measure(512);
+      expect({ small, large }).toEqual({ small, large: small });
+    } finally { observe.mockRestore(); }
+  });
+  it.each(['linux', 'darwin', 'win32'] as const)('keeps verdict and loss order across related branches on %s', platform => {
+    const path = (value: string) => platform === 'win32' ? `D:${value.replaceAll('/', '\\')}` : value;
+    const child = path('/work/Café/child');
+    const directory = path('/work/Café');
+    const other = path('/work/Café/another');
+    const parent = path('/work');
+    const facts: StorageProtectionFacts = { platform, homeDir: path('/people/Alice'),
+      inUsePaths: [child, other, parent], inUseCwds: [parent],
+      inUseSessions: [{ path: child, sessionId: 'first' }, { path: other, sessionId: 'second' },
+        { path: parent, sessionId: 'third' }, { path: parent, sessionId: 'cwd', tree: false }],
+      cwdExemptWorktreePaths: [directory] };
+    const candidate = platform === 'linux' ? directory : path('/WORK/CAFE\u0301');
+    const result = classifyPhysicalPath(candidate, facts);
+    expect(result).toEqual({ tier: 'keep', inUse: true,
+      reason: { code: 'contains', detail: { path: child, sessionId: 'first', contains: 'in_use' } },
+      loses: [child, other, parent].map((path, index) => ({ code: 'in_use', detail: { path, sessionId: ['first', 'second', 'third'][index] } })) });
+  });
+  it('finds UNC rules through extended and mixed slash spelling without crossing shares', () => {
+    const root = '\\\\Server\\Share\\Protected';
+    const facts: StorageProtectionFacts = { platform: 'win32', homeDir: 'D:\\People\\Alice', userProtectedFolders: [root], env: {} };
+    expect(classifyPhysicalPath('\\\\?\\UNC\\SERVER\\SHARE\\PROTECTED\\child', facts))
+      .toMatchObject({ tier: 'keep', reason: { code: 'user_protected' } });
+    expect(classifyPhysicalPath('//server/share/ProtectedSibling', facts).tier).toBeNull();
+    expect(classifyPhysicalPath('//server/another/Protected', facts).tier).toBeNull();
+  });
+  it.each(['darwin', 'win32'] as const)('protects paths whose lowercase spelling composes on %s', platform => {
+    const root = platform === 'win32' ? 'D:\\work\\' : '/work/';
+    const separator = platform === 'win32' ? '\\' : '/';
+    const decomposed = `${root}J\u030Corf`;
+    const composed = `${root}ǰorf`;
+    const facts: StorageProtectionFacts = { platform, homeDir: `${root}home`, inUsePaths: [composed] };
+    expect(classifyPhysicalPath(decomposed, facts).tier).toBe('keep');
+    expect(classifyPhysicalPath(`${decomposed}${separator}child`, facts).tier).toBe('keep');
+  });
+  it.skipIf(process.platform === 'win32')('joins byte-spelled holder facts without losing Session order or names', () => {
+    const path = '/projects/held';
+    const byteAlias = `bytes:${Buffer.from(path).toString('base64')}`;
+    const nativePath = storagePathFromBytes(Buffer.concat([Buffer.from('/projects/native-'), Buffer.from([255])]));
+    const facts: StorageProtectionFacts = { platform: 'linux', homeDir: '/people/alice', inUsePaths: [path, nativePath],
+      inUseSessions: [{ path: byteAlias, sessionId: 'first' }, { path, sessionId: 'second' },
+        { path: nativePath, sessionId: 'native' }] };
+    expect(classifyPhysicalPath('/projects', facts).loses).toEqual([
+      { code: 'in_use', detail: { path, sessionId: 'first' } },
+      { code: 'in_use', detail: { path, sessionId: 'second' } },
+      { code: 'in_use', detail: { path: nativePath, sessionId: 'native' } },
+    ]);
+  });
   it.each(['linux', 'darwin', 'win32'] as const)('protects ordinary cwd descendants and exempts only the exact child worktree on %s', platform => {
     const path = (value: string) => platform === 'win32' ? `C:${value.replaceAll('/', '\\')}` : value;
     const cwd = path('/workspace/parent');
@@ -121,22 +191,12 @@ describe('storage physical path protection', () => {
       expect(stages[1]).toBe(stages[0]);
     } finally { debug.mockRestore(); traceEnv.restore(); }
   });
-  it('projects repeated Session process bindings without starving the daemon or losing a holder', async () => {
+  it('projects each holding Session once when many processes share the same paths', () => {
     const paths = Array.from({ length: 1500 }, (_, index) => `/projects/work-${index % 15}`);
-    const warnings: Readonly<Record<string, unknown>>[] = [];
-    const monitor = createDaemonEventLoopStallMonitor({ getActiveRpcOperations: () => [],
-      warn: (_message, data) => warnings.push(data) });
-    const traceEnv = createEnvKeyScope(['HAPPIER_WEB_LATENCY_TRACE']);
-    try {
-      traceEnv.patch({ HAPPIER_WEB_LATENCY_TRACE: '1' });
-      monitor.start();
-      const result = classifyPhysicalPath('/projects', { homeDir: '/people/alice', platform: 'linux',
-        inUsePaths: paths, inUseSessions: paths.map((path, index) => ({ path, sessionId: `session-${index % 15}` })) });
-      await new Promise(resolve => setTimeout(resolve, 0));
-      expect(result.loses).toHaveLength(15);
-      expect(new Set(result.loses?.map(reason => reason.detail?.sessionId)).size).toBe(15);
-      expect(warnings).toEqual([]);
-    } finally { monitor.stop(); traceEnv.restore(); }
+    const result = classifyPhysicalPath('/projects', { homeDir: '/people/alice', platform: 'linux',
+      inUsePaths: paths, inUseSessions: paths.map((path, index) => ({ path, sessionId: `session-${index % 15}` })) });
+    expect(result.loses).toHaveLength(15);
+    expect(new Set(result.loses?.map(reason => reason.detail?.sessionId)).size).toBe(15);
   });
   it('shares only one read’s physical rules, preserving managed children, aliases and fresh protection', async () => {
     const { root, home } = await fixture();

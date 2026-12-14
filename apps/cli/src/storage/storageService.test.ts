@@ -28,6 +28,7 @@ import { watcherCount } from '@/daemon/lifecycle/parkWatch';
 import { createMinuteHistoryStore } from '@/daemon/vitals/history/minuteHistoryStore';
 import { STORAGE_CHART_MAX_DRAWABLE_NODES,
     DiskScanStateV1Schema, type DiskScanStateV1, HappierStorageSummaryV1Schema, MachineStorageScanGetResultV1Schema, MachineStoragePileResultV1Schema,
+    StoragePathCapacityV1Schema,
     MachineStorageTrashMoveInputV1Schema, MachineStorageDeleteNowInputV1Schema, PileReviewV1Schema, PileApplyResultV1Schema,
     MachineStorageCategoryListResultV1Schema, TrashEntryV1Schema, TrashRestoreResultV1Schema } from '@happier-dev/protocol/storage/storageV1';
 import { createStorageScanIndex } from './scan/scanIndex';
@@ -37,8 +38,6 @@ import { createScmBackendRegistry } from '@/scm/registry';
 import { createHostScmHostingProviderRuntimeServices } from '@/scm/hostingProviders/runtimeServices';
 import { readStorageWorktrees } from '@/daemon/resources/readStorageWorktrees';
 import { createStorageWorktreeOperations } from './worktrees/storageWorktreeOperations';
-import { createDaemonEventLoopStallMonitor } from '@/daemon/diagnostics/daemonEventLoopStallMonitor';
-import { createEnvKeyScope } from '@/testkit/env/envScope';
 import { createTrashStore, resolveTrashOsUserId } from './trash/trashStore';
 import { createMachineResourcesPolicyRuntime } from '@/daemon/resources/machineResourcesPolicy';
 import { startNativeDiskScan, measureNativeDisk } from './measure/nativeDiskMeasure';
@@ -525,29 +524,56 @@ describe.skipIf(process.platform !== 'linux' && process.platform !== 'darwin')('
         } finally { service.dispose(); }
     });
 
-    it('serves retained logs with process protection facts without starving the daemon', async () => {
+    it('shares one measurement across overlapping Storage summary and refresh RPCs', async () => {
         const home = join(scratch, 'protected-log-inventory');
         await mkdir(join(home, 'logs'), { recursive: true });
         for (let index = 0; index < 650; index++) await writeFile(join(home, 'logs', `${index}.log`), 'fixture');
-        // The OS process owner emits repeated cwd/executable paths for descendants.
-        // The isolated full-summary profile reproduced a 2186ms stall at this inventory.
-        const paths = Array.from({ length: 1_800 }, (_, index) => join(scratch, 'work', `project-${index % 180}`));
-        const sessions = paths.map((path, index) => ({ path, sessionId: `session-${index % 180}` }));
-        const warnings: Readonly<Record<string, unknown>>[] = [];
-        const monitor = createDaemonEventLoopStallMonitor({ getActiveRpcOperations: () => [],
-            warn: (_message, data) => warnings.push(data) });
-        const service = createStorageService({ resourcesPolicy: await createStoragePolicyFixture(), homeDir: scratch, readVolumes: () => [],
-            catalog: { happyHomeDir: home, activeServerDir: home, tempRoot: join(scratch, 'no-log-temp'),
-                readProjects: () => ({ status: 'ready', projects: [] }), readInUsePaths: () => ({ reliable: true, paths, sessions }) } });
-        const traceEnv = createEnvKeyScope(['HAPPIER_WEB_LATENCY_TRACE']);
+        const paths = Array.from({ length: 2_600 }, (_, index) => join(scratch, 'work', `project-${index}`));
+        const sessions = paths.map((path, index) => ({ path, sessionId: `session-${index}` }));
+        const identity = { serverId: 'home', machineId: 'machine', installationId: 'install', custodianAccountId: 'owner' };
+        const routes = createDaemonStorageRoutes({ target: () => identity, readOwnSessionIds: () => new Set(),
+            deps: async () => ({ resourcesPolicy: await createStoragePolicyFixture(), homeDir: scratch, readVolumes: () => [],
+                catalog: { happyHomeDir: home, activeServerDir: home, tempRoot: join(scratch, 'no-log-temp'),
+                    readProjects: () => ({ status: 'ready', projects: [] }), readInUsePaths: () => ({ reliable: true, paths, sessions }) } }) });
+        const handlers: RpcHandlerMap = new Map();
+        registerDaemonStorageRpcHandlers({ registerHandler: (method, handler) => { handlers.set(method, handler); } }, routes);
+        const context: RpcHandlerContext = {
+            signal: new AbortController().signal,
+            machineAdmission: { ...identity, actorAccountId: 'owner', role: 'manage', encryptionMode: 'plain' },
+            verifyMachineAdmissionCurrent: async () => true,
+        };
+        const request = { machineId: identity.machineId };
+        const entered = Promise.withResolvers<void>();
+        const release = Promise.withResolvers<void>();
+        const realFs = await vi.importActual<typeof filesystem>('node:fs/promises');
+        const resolvePath = vi.mocked(filesystem.realpath);
+        resolvePath.mockImplementation(async (...args) => {
+            if (args[0] === paths[0]) { entered.resolve(); await release.promise; }
+            return realFs.realpath(...args);
+        });
+        let refresh: Promise<unknown> | undefined;
         try {
-            traceEnv.patch({ HAPPIER_WEB_LATENCY_TRACE: '1' });
-            monitor.start();
-            const summary = await service.refresh();
-            await new Promise(resolve => setTimeout(resolve, 0));
+            const measurements = () => vi.mocked(childProcess.spawn).mock.calls.filter(([, args]) => args?.[0] === 'disk-measure').length;
+            const before = measurements();
+            const readSummary = async () => HappierStorageSummaryV1Schema.parse(
+                await handlers.get(RPC_METHODS.DAEMON_STORAGE_SUMMARY_GET)!(request, context));
+            expect((await readSummary()).measurement).toEqual({ status: 'measuring', hasMeasured: false });
+            await entered.promise;
+            const [during, capacity] = await Promise.all([readSummary(),
+                handlers.get(RPC_METHODS.DAEMON_STORAGE_PATH_CAPACITY_GET)!({ ...request, path: home }, context)]);
+            expect(during.measurement).toEqual({ status: 'measuring', hasMeasured: false });
+            expect(StoragePathCapacityV1Schema.parse(capacity)).toMatchObject({ status: 'known', path: home });
+            refresh = handlers.get(RPC_METHODS.DAEMON_STORAGE_SIZE_REFRESH)!(request, context);
+            release.resolve();
+            const summary = HappierStorageSummaryV1Schema.parse(await refresh);
             expect(summary.categories.find(category => category.categoryId === 'logs')?.count).toBe(650);
-            expect(warnings).toEqual([]);
-        } finally { monitor.stop(); service.dispose(); traceEnv.restore(); }
+            expect(measurements() - before).toBe(1);
+        } finally {
+            release.resolve();
+            await refresh?.catch(() => {});
+            resolvePath.mockImplementation(realFs.realpath);
+            routes.dispose();
+        }
     }, 60_000);
 
     it('bounds summary suggestion rows at widget demand while reusing sized catalog facts for Account-qualified RPCs', async () => {
