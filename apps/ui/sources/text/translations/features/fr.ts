@@ -24039,6 +24039,10 @@ const fr = translated(workflowValueReferenceTranslations.fr, {
         machineRequired: 'Choisis la machine et le dossier du projet pour les prochaines exécutions.',
     },
     save: {
+        storeUpdateAvailable: ({ version }: { version: string }) => `La version ${version} est disponible`,
+        storeUpdateAvailableEdited: ({ version }: { version: string }) => `La version ${version} est disponible. Tu as modifié ta copie.`,
+        storeUpdateReplaceEdits: "La mise à jour remplace ta copie par cette version. Tes modifications seront perdues.",
+        storeUpdateKeepCopy: "Garder la copie",
         conflictTitle: 'Une version plus récente a été enregistrée',
         conflictBody: 'Tes modifications sont toujours là.',
         compare: 'Comparer',

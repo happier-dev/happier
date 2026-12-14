@@ -23895,6 +23895,10 @@ const ja = translated(workflowValueReferenceTranslations.ja, {
         machineRequired: '今後の実行に使うマシンとプロジェクトフォルダーを選んでください。',
     },
     save: {
+        storeUpdateAvailable: ({ version }: { version: string }) => `バージョン ${version} を利用できます`,
+        storeUpdateAvailableEdited: ({ version }: { version: string }) => `バージョン ${version} を利用できます。あなたのコピーは変更されています。`,
+        storeUpdateReplaceEdits: "更新すると、あなたのコピーがこのバージョンに置き換わり、編集内容は失われます。",
+        storeUpdateKeepCopy: "コピーを保持",
         conflictTitle: 'より新しいバージョンが保存されています',
         conflictBody: 'あなたの編集内容は残っています。',
         compare: '比較',

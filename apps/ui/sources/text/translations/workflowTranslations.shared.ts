@@ -1167,6 +1167,10 @@ export const en = {
         machineRequired: 'Choose the machine and project folder future runs should use.',
     },
     save: {
+        storeUpdateAvailable: ({ version }: { version: string }) => `Version ${version} is available`,
+        storeUpdateAvailableEdited: ({ version }: { version: string }) => `Version ${version} is available. You changed your copy.`,
+        storeUpdateReplaceEdits: "Updating replaces your copy with this version. Your edits will be lost.",
+        storeUpdateKeepCopy: "Keep copy",
         conflictTitle: 'A newer version was saved',
         conflictBody: 'Your edits are still here.',
         compare: 'Compare',

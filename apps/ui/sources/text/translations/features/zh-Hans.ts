@@ -23835,6 +23835,10 @@ const zhHans = translated(workflowValueReferenceTranslations.zh, {
         machineRequired: '请选择后续运行使用的机器和项目文件夹。',
     },
     save: {
+        storeUpdateAvailable: ({ version }: { version: string }) => `版本 ${version} 已可用`,
+        storeUpdateAvailableEdited: ({ version }: { version: string }) => `版本 ${version} 已可用。你修改过自己的副本。`,
+        storeUpdateReplaceEdits: "更新会用此版本替换你的副本。你的修改将会丢失。",
+        storeUpdateKeepCopy: "保留副本",
         conflictTitle: '已经保存了一个更新的版本',
         conflictBody: '你的编辑仍然还在。',
         compare: '对比',

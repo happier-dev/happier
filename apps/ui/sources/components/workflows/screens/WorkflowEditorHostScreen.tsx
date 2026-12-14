@@ -21,6 +21,8 @@ import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
+import { ModalCardFooterActions } from '@/modal/components/card/ModalCardFooterActions';
+import { readDocumentFocusReturnTarget, type FocusReturnTarget } from '@/keyboard/focusReturn';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { useActiveServerAccountScope, useActiveServerAccountScopeLifetime, useActiveMachineFacts, useSetting } from '@/sync/domains/state/storage';
 import { areServerAccountScopesEqual, serverAccountScopeKeySuffix } from '@/sync/domains/scope/serverAccountScope';
@@ -2100,12 +2102,7 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
         if (storeCopyUpdate === null || saved === null || lineage === undefined) return storeCopyUpdate;
         return updateStoreCopyStatusForSavedWorkflow({ checked: storeCopyUpdate, lineage, definition: saved.definition });
     }, [saved, storeCopyUpdate]);
-    useWorkflowDraftComparison({
-        comparison: storeCopyComparison,
-        title: t('workflows.save.compare'),
-        testIDPrefix: 'workflow-editor-store-update',
-        onRequestClose: () => setStoreCopyComparison(null),
-    });
+    const storeCopyComparisonFocusReturnRef = React.useRef<FocusReturnTarget>(null);
     React.useEffect(() => {
         const opening = savedRef.current;
         const lifetime = accountLifetime;
@@ -2133,7 +2130,7 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
         if (!lifetime.isCurrent() || !sourceIsCurrent()) return;
         if (mode === 'copy_separate' && update.state !== 'needs_choice') return;
         if (mode === 'replace' && update.state === 'needs_choice') {
-            const replace = await Modal.confirm(t('common.update'), undefined, {
+            const replace = await Modal.confirm(t('common.update'), t('workflows.save.storeUpdateReplaceEdits'), {
                 confirmText: t('common.update'), cancelText: t('common.cancel'),
             });
             if (!replace || !lifetime.isCurrent() || !sourceIsCurrent()) return;
@@ -2151,10 +2148,12 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
                 return;
             }
             if (applied.kind === 'separate') {
+                setStoreCopyComparison(null);
                 router.push(createWorkflowDefinitionRoute(applied.definitionId, lifetime.scope.serverId) as never);
                 return;
             }
             acceptSavedRevision(applied.receipt);
+            setStoreCopyComparison(null);
             setStoreCopyUpdate({ state: 'up_to_date', currentVersion: update.latestVersion, locallyModified: false });
         } catch (cause) {
             if (lifetime.isCurrent() && sourceIsCurrent()) await Modal.alert(t('common.error'), formatWorkflowProblemMessage(cause));
@@ -2167,6 +2166,7 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
         const lifetime = accountLifetime;
         const lineage = saved?.metadata.storeCopy?.lineage;
         if (update?.state !== 'needs_choice' || saved === null || lineage === undefined || lifetime === null || routeDraftDirty) return;
+        storeCopyComparisonFocusReturnRef.current = typeof document === 'undefined' ? null : readDocumentFocusReturnTarget(document);
         const sourceIsCurrent = captureSourceGeneration();
         if (!lifetime.isCurrent() || !sourceIsCurrent()) return;
         setStoreCopyUpdatePending(true);
@@ -2185,6 +2185,23 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
             if (lifetime.isCurrent() && sourceIsCurrent()) setStoreCopyUpdatePending(false);
         }
     }, [accountLifetime, captureSourceGeneration, currentStoreCopyUpdate, draftStore, routeDraftDirty, saved]);
+    const storeCopyComparisonFooter = React.useMemo(() => <ModalCardFooterActions>
+        <RoundButton display="secondary" title={t('workflows.save.storeUpdateKeepCopy')}
+            testID="workflow-editor-store-update-comparison-keep"
+            disabled={!canEditDefinition || routeDraftDirty || storeCopyUpdatePending}
+            onPress={() => { void applyStoreCopyUpdate('copy_separate'); }} />
+        <RoundButton title={t('common.update')} testID="workflow-editor-store-update-comparison-update"
+            disabled={!canEditDefinition || routeDraftDirty || storeCopyUpdatePending} loading={storeCopyUpdatePending}
+            onPress={() => { void applyStoreCopyUpdate('replace'); }} />
+    </ModalCardFooterActions>, [applyStoreCopyUpdate, canEditDefinition, routeDraftDirty, storeCopyUpdatePending]);
+    useWorkflowDraftComparison({
+        comparison: storeCopyComparison,
+        title: t('workflows.save.compare'),
+        testIDPrefix: 'workflow-editor-store-update',
+        focusReturnRef: storeCopyComparisonFocusReturnRef,
+        footer: storeCopyComparisonFooter,
+        onRequestClose: () => setStoreCopyComparison(null),
+    });
     const matchesAcceptedRevision = useEventCallback((current: Awaited<ReturnType<typeof readWorkflowDefinitionRevision>>) =>
         current !== null && saved?.definitionId === current.definitionId
         && contentScopeKey === accountScopeKey && definitionAccess === current.access
@@ -3103,8 +3120,10 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
                     onPress: saveFromUi, disabled: savePending, testID: 'workflow-editor-upgrade-cleanup' } } : {})}
             />}
             {saved !== null && (currentStoreCopyUpdate?.state === 'update_available' || currentStoreCopyUpdate?.state === 'needs_choice') ? <SurfaceStateCard
-                testID="workflow-editor-store-update-notice" size="line" kind="warning"
-                title={`${t('updateBanner.updateAvailable')} · ${currentStoreCopyUpdate.latestTitle ?? saved.metadata.title} · ${currentStoreCopyUpdate.latestVersion}`}
+                testID="workflow-editor-store-update-notice" size="line" kind="empty" iconName="info"
+                title={t(currentStoreCopyUpdate.state === 'needs_choice'
+                    ? 'workflows.save.storeUpdateAvailableEdited' : 'workflows.save.storeUpdateAvailable',
+                    { version: currentStoreCopyUpdate.latestVersion })}
                 accessibilitySemantics="status"
                 action={{ label: t(currentStoreCopyUpdate.state === 'needs_choice' ? 'workflows.save.compare' : 'common.update'),
                     testID: currentStoreCopyUpdate.state === 'needs_choice' ? 'workflow-editor-store-update-compare' : 'workflow-editor-store-update-apply',

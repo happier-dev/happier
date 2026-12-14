@@ -1723,7 +1723,7 @@ describe('WorkflowEditorHostScreen composition', () => {
         ]);
     });
 
-    it('compares a locally changed Store Workflow with the pinned upstream version', async () => {
+    it.each(['keep', 'replace', 'cancel'] as const)('compares a locally changed Store Workflow with the pinned upstream version and chooses %s', async (choice) => {
         const { freezeRegistryWorkflowV1, hashRegistryCopyContentV1 } = await import('@happier-dev/protocol/registries');
         const v1Definition = WorkflowDefinitionV1Schema.parse({ version: 1, inputs: [], defaults: {}, blocks: [{
             kind: 'wait', id: 'review', document: { text: 'Review version one', references: [], attachments: [] },
@@ -1769,6 +1769,25 @@ describe('WorkflowEditorHostScreen composition', () => {
             'GET /v1/community-index/listings/weekly-review/versions',
             'GET /v1/community-index/listings/weekly-review/versions/2',
         ]);
+        expect(screen.findHostByTestId('workflow-editor-store-update-comparison-keep')).not.toBeNull();
+        expect(screen.findHostByTestId('workflow-editor-store-update-comparison-update')).not.toBeNull();
+        if (choice === 'keep') {
+            await screen.pressByTestIdAsync('workflow-editor-store-update-comparison-keep');
+            await vi.waitFor(() => expect(boundary.creates).toHaveLength(1));
+            expect(boundary.updates).toHaveLength(0);
+        } else {
+            void screen.pressByTestIdAsync('workflow-editor-store-update-comparison-update');
+            await vi.waitFor(() => expect(readConfirmation()).toBeDefined());
+            expect(readConfirmation()?.message).toEqual(expect.any(String));
+            expect(readConfirmation()?.message).not.toBe('');
+            await pressConfirmation(choice === 'replace');
+            if (choice === 'replace') await vi.waitFor(() => expect(boundary.updates).toHaveLength(1));
+            else expect(boundary.updates).toHaveLength(0);
+            expect(boundary.creates).toHaveLength(0);
+        }
+        const storedBody = decodePlainArtifactStoredContent(boundary.artifact.body) as { body: string };
+        expect(WorkflowDefinitionArtifactBodyV1Schema.parse(JSON.parse(storedBody.body)).definition)
+            .toEqual(choice === 'replace' ? v2Definition : localDefinition);
     });
 
     it('publishes a named Account Action Machine Skip after native Save and leaves agent refusals with their caller', async () => {

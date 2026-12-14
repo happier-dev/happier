@@ -22,6 +22,8 @@ import { useActiveServerAccountScope, useUser } from '@/sync/store/hooks';
 import type { WorkflowEditorDraft } from '@/sync/domains/workflows/workflowEditorDraft';
 import { buildWorkflowDefinitionCandidate } from '@/sync/domains/workflows/workflowAuthoring';
 import type { CustomModalInjectedProps } from '@/modal';
+import type { CustomModalChromeCardConfig } from '@/modal/types';
+import { useModalCardChrome } from '@/modal/components/card/useModalCardChrome';
 import { listWorkflowDraftDifferences } from '@/sync/domains/workflows/workflowDraftDifferences';
 import { TechnicalDetailsDisclosure } from '@/components/ui/lists/TechnicalDetailsDisclosure';
 import { useWorkflowCardModal } from '../run/useWorkflowCardModal';
@@ -154,6 +156,7 @@ function readableDraft(draft: WorkflowEditorDraft, description: string | undefin
 }
 
 type WorkflowSaveComparisonProps = Readonly<{
+    footer?: React.ReactNode;
     basis?: 'savedRevisions';
     localDraft: WorkflowEditorDraft;
     localDescription?: string | undefined;
@@ -173,11 +176,12 @@ export function useWorkflowDraftComparison(params: Readonly<{
     title: string;
     testIDPrefix: string;
     focusReturnRef?: Parameters<typeof useWorkflowCardModal>[0]['focusReturnRef'];
+    footer?: React.ReactNode;
     onRequestClose: () => void;
 }>): void {
     const { comparison, testIDPrefix } = params;
     const props = React.useMemo(() => comparison === null ? null
-        : { ...comparison, testID: `${testIDPrefix}-comparison-sheet` }, [comparison, testIDPrefix]);
+        : { ...comparison, footer: params.footer, testID: `${testIDPrefix}-comparison-sheet` }, [comparison, params.footer, testIDPrefix]);
     useWorkflowCardModal({
         open: props !== null,
         component: WorkflowSaveComparisonSheet,
@@ -204,6 +208,7 @@ const DIFFERENCE_WORD = {
  * their names, the Workflow's name and its settings. The exact documents stay behind Technical details.
  */
 function WorkflowSaveComparisonSheet(props: CustomModalInjectedProps & WorkflowSaveComparisonProps): React.ReactElement {
+    useModalCardChrome(props.setChrome, React.useMemo((): CustomModalChromeCardConfig => ({ kind: 'card', footer: props.footer }), [props.footer]));
     const { localDraft, localDescription, currentDraft, currentDescription, currentRevision, savedBy, savedAt } = props;
     const savedRevisions = props.basis === 'savedRevisions';
     const leftLabel = t(savedRevisions ? 'workflows.page.saveStatus.previousSavedVersion' : 'workflows.page.saveStatus.yourEdits');

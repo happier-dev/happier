@@ -23998,6 +23998,10 @@ const ru = translated(workflowValueReferenceTranslations.ru, {
         machineRequired: 'Выберите машину и папку проекта для будущих запусков.',
     },
     save: {
+        storeUpdateAvailable: ({ version }: { version: string }) => `Доступна версия ${version}`,
+        storeUpdateAvailableEdited: ({ version }: { version: string }) => `Доступна версия ${version}. Вы изменили свою копию.`,
+        storeUpdateReplaceEdits: "Обновление заменит вашу копию этой версией. Ваши изменения будут потеряны.",
+        storeUpdateKeepCopy: "Сохранить копию",
         conflictTitle: 'Сохранена более новая версия',
         conflictBody: 'Ваши правки на месте.',
         compare: 'Сравнить',

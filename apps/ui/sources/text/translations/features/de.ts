@@ -23461,6 +23461,10 @@ const de = translated(workflowValueReferenceTranslations.de, {
         machineRequired: 'Wähl den Rechner und den Projektordner für künftige Ausführungen.',
     },
     save: {
+        storeUpdateAvailable: ({ version }: { version: string }) => `Version ${version} ist verfügbar`,
+        storeUpdateAvailableEdited: ({ version }: { version: string }) => `Version ${version} ist verfügbar. Du hast deine Kopie geändert.`,
+        storeUpdateReplaceEdits: "Das Update ersetzt deine Kopie durch diese Version. Deine Änderungen gehen verloren.",
+        storeUpdateKeepCopy: "Kopie behalten",
         conflictTitle: 'Es wurde eine neuere Version gespeichert',
         conflictBody: 'Deine Änderungen sind weiterhin da.',
         compare: 'Vergleichen',

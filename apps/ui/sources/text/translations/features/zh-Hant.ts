@@ -23855,6 +23855,10 @@ const zhHant = translated(workflowValueReferenceTranslations['zh-Hant'], {
         machineRequired: '請選擇後續執行要使用的機器與專案資料夾。',
     },
     save: {
+        storeUpdateAvailable: ({ version }: { version: string }) => `版本 ${version} 已可用`,
+        storeUpdateAvailableEdited: ({ version }: { version: string }) => `版本 ${version} 已可用。你修改過自己的副本。`,
+        storeUpdateReplaceEdits: "更新會用此版本取代你的副本。你的修改將會遺失。",
+        storeUpdateKeepCopy: "保留副本",
         conflictTitle: '已經儲存了一個較新的版本',
         conflictBody: '你的編輯仍然還在。',
         compare: '比較',
