@@ -292,6 +292,14 @@ describe('Action failure presentation', () => {
             .toBe(t('errors.networkError'));
         expect(resolveActionExecutionFailureMessage(failure, 'fallback')).toBe(t('errors.networkError'));
     });
+    it('says the Home did not answer when a Home read fails in transport or behind its proxy, never its code', () => {
+        for (const code of ['network_error', 'http_error']) {
+            expect(resolveActionExecutionErrorMessage(new HappyError(code, false, { kind: 'network', code }), 'fallback'))
+                .toBe(t('server.homes.unavailableDescription'));
+            expect(resolveActionExecutionFailureMessage({ ok: false, errorCode: code, error: code }, 'fallback'))
+                .toBe(t('server.homes.unavailableDescription'));
+        }
+    });
     it('keeps consumer refusal reasons and recovery in prose, with correlation in Details', () => {
         const cases = [
             { consumer: 'plugin action', errorCode: 'credential_unavailable', message: 'Sign in to the provider.',

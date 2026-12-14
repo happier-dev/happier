@@ -185,7 +185,7 @@ installDisconnectedServerSocketBoundary((socket) => {
             throw new Error('Malformed question daemon RPC');
         }
         const method = raw.method.slice(raw.method.indexOf(':') + 1);
-        if (method === RPC_METHODS.SESSION_USER_ACTION_ANSWER && questionRpcFailure) {
+        if (method === RPC_METHODS.SESSION_USER_ACTION_ANSWER) {
             questionRpcRequests.push(raw.params);
             return { ok: true, result: questionRpcFailure };
         }
@@ -663,6 +663,28 @@ describe('AskUserQuestionView', () => {
             requestCreatedAt: 1, approved: true, answers: { 'Which file should I inspect?': ['Keep this draft'] } })]);
         expect(screen.findByProps({ testID: 'ask-user-question.freeform:0' }).props.value).toBe('Keep this draft');
         expect(screen.findAllHostsByTestId('ask-user-question.answer-unconfirmed')).toHaveLength(0);
+    });
+
+    it.each([
+        { failure: 'a 503 from the Home', answer: { status: 503, body: { error: 'service_unavailable' } }, message: 'server.homes.unavailableDescription' },
+        { failure: 'a 500 from the Home', answer: { status: 500, body: { error: 'internal_error' } }, message: 'errors.unreadableReply' },
+        { failure: 'a lost connection', answer: { dispatchThenFail: true }, message: 'server.homes.unavailableDescription' },
+    ] as const)('says in words that $failure stopped the answer, and sends the kept draft on the next try', async ({ answer, message }) => {
+        homes.answer(account.serverId, 'GET /v2/sessions/s1', answer);
+        const { createAppSessionTranscriptActions } = await import('@/components/sessions/transcript/source/appSessionTranscriptActions');
+        sessionAllowWithAnswers.mockImplementation(createAppSessionTranscriptActions('s1', account.serverId).answerUserAction);
+        const screen = await renderView(makeFreeformTool());
+        await fillFreeformAndSubmit(screen, 'Keep this draft');
+
+        expect(questionRpcRequests).toEqual([]);
+        expectAlert(screen, message);
+        expect(screen.findByProps({ testID: 'ask-user-question.freeform:0' }).props.value).toBe('Keep this draft');
+        expect(screen.findAllHostsByTestId('ask-user-question.answer-unconfirmed')).toHaveLength(0);
+
+        serveQuestionSession();
+        await pressPressableByLabel(screen, 'tools.askUserQuestion.submit');
+        expect(questionRpcRequests).toEqual([expect.objectContaining({ id: 'toolu_1', approved: true,
+            answers: { 'Which file should I inspect?': ['Keep this draft'] } })]);
     });
 
     describe('when Check again finds the question already settled', () => {
@@ -1708,7 +1730,7 @@ describe('AskUserQuestionView', () => {
         expect(sessionAllowWithAnswers).toHaveBeenCalledTimes(1);
         expect(sessionDeny).toHaveBeenCalledTimes(0);
         expect(sendMessage).toHaveBeenCalledTimes(0);
-        expectAlert(screen, 'boom');
+        expectAlert(screen, 'errors.failedToSendMessage');
     });
 
     it('uses permission approval when answers-in-permission capability is unavailable but the matching request is still active', async () => {
@@ -2091,7 +2113,8 @@ describe('AskUserQuestionView', () => {
         const pending = (turnId: string) => ({ tool: 'AskUserQuestion', kind: 'user_action', turnId, createdAt: 1, arguments: {} });
         askUserQuestionSessionState.current = { agentState: { requests: { toolu_1: pending('turn-1'), toolu_2: pending('turn-2') } } };
         sessionAllowWithAnswers.mockImplementation(async ({ id }) => {
-            if (id === 'toolu_2') throw new Error('Second answer refused');
+            // The answer Action's refusal as requireActionSuccess throws it: its code, in words on that answer.
+            if (id === 'toolu_2') throw new HappyError('invalid_response', false, { code: 'invalid_response' });
         });
         const first = makeFreeformTool();
         const second = makeFreeformTool({ id: 'toolu_2', permission: { id: 'toolu_2', status: 'pending' } });
@@ -2110,7 +2133,7 @@ describe('AskUserQuestionView', () => {
             { id: 'toolu_2', turnId: 'turn-2', requestCreatedAt: 1, answers: { 'Which file should I inspect?': ['second draft'] } },
         ]);
         expect(screen.getTextContent()).toContain('sessionWork.questions.sent');
-        expect(screen.getTextContent()).toContain('Second answer refused');
+        expect(screen.getTextContent()).toContain('errors.unreadableReply');
         expect(screen.findByProps({ testID: 'ask-user-question.freeform:0' }).props.value).toBe('second draft');
     });
 

@@ -36,6 +36,9 @@ import {
     persistDeclaredAskUserQuestionSetting,
     type DeclaredAskUserQuestionSettingMutation,
 } from '@/sync/domains/plugins/settings/askUserQuestionSettings';
+import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
+import { alertActionFailure } from '@/utils/errors/alertActionFailure';
+import { readActionErrorCodeV1 } from '@happier-dev/protocol/actions/actionErrorClassV1';
 import { resolvePermissionDisabledMessage } from '@/components/tools/shell/permissions/permissionDisabledMessage';
 import { usePendingPromptPrimaryFocus, markTranscriptPromptAnswered } from '@/components/tools/shell/permissions/usePendingPromptPrimaryFocus';
 import { PermissionDecisionButton } from '@/components/tools/shell/permissions/PermissionDecisionButton';
@@ -419,11 +422,16 @@ function isDismissedQuestion(tool: ToolViewProps['tool']): boolean {
         || (tool.state === 'completed' && readAskUserQuestionResult(tool.result)?.status === 'declined');
 }
 
+/** Why an answer did not go out, in words: the failure's own code belongs to Technical details. */
+function describeQuestionResponseFailure(error: unknown): string {
+    return resolveActionExecutionErrorMessage(error, t('errors.failedToSendMessage'));
+}
+
 function reportQuestionResponseFailure(error: unknown, requestKey: string): void {
     if (readPermissionActionDisposition(error) === 'outcomeUnknown') {
         markPermissionAnswerUnconfirmed(requestKey, error);
     } else {
-        Modal.alert(t('common.error'), error instanceof Error ? error.message : t('errors.failedToSendMessage'));
+        alertActionFailure({ code: readActionErrorCodeV1(error), reason: describeQuestionResponseFailure(error) });
     }
 }
 
@@ -1109,7 +1117,7 @@ export const AskUserQuestionView = React.memo<ToolViewProps>(({ tool, messageId,
             }
             if (!grouped) reportQuestionResponseFailure(error, answerRequestKey);
             if (isRecord(error) && error.code === 'permission_request_not_found') return 'replaced';
-            return { failure: error instanceof Error ? error.message : t('errors.failedToSendMessage') };
+            return { failure: describeQuestionResponseFailure(error) };
         } finally {
             updateForm(current => ({ ...current, busy: false }));
         }
