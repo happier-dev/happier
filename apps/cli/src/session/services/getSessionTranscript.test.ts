@@ -135,6 +135,17 @@ describe('getSessionTranscript', () => {
     expect(transcriptRequests()).toHaveLength(2);
   });
 
+  it("keeps the Home's typed 403 refusal instead of returning an empty transcript", async () => {
+    const { getSessionTranscript } = await import('./getSessionTranscript');
+    const answer = get.getMockImplementation()!;
+    // The refusal body is one of the transcript route's published 403 answers.
+    get.mockImplementation(async (url, config) => new URL(String(url)).pathname.endsWith('/messages')
+      ? { status: 403, data: { error: 'team_authentication_required' } } : answer(url, config));
+    await expect(getSessionTranscript({ credentials, idOrPrefix: sessionId }))
+      .rejects.toMatchObject({ code: 'team_authentication_required', response: { status: 403 } });
+    expect(transcriptRequests()).toHaveLength(1);
+  });
+
   it('settles an absent exact message without opening any history page', async () => {
     const { getSessionTranscript } = await import('./getSessionTranscript');
     transcriptResponse.mockResolvedValue({ messages: [], hasMore: false, nextBeforeSeq: null, nextAfterSeq: null });
