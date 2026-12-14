@@ -44,6 +44,7 @@ import { describeMachineSharingSummary } from './machineThisMachineSummaries';
 import { useMachinesDoor } from './machinesDoor';
 import { MachineResourcesAskBlock } from '@/components/machines/resources/ask/MachineResourcesAskBlock';
 import { useMachineShareController } from '@/components/sharing/machines/useMachineShareController';
+import { isNewerVersion } from '@/updates/items/updateItem';
 
 /**
  * Settings (machine-surfaces-1204 b5): the machine's own settings as cards in four groups (Sessions here, Work here,
@@ -148,9 +149,9 @@ function MachineSettingsBody(
     ? (['memory', 'disk', 'cpu'] as const).some((rule) => alerts[rule].enabled)
     : null;
   const cliUpdate = machine.metadata?.cliUpdate ?? null;
+  // The CLI's cached check is already filtered to this Machine's channel; only a strictly newer release is an update.
   const updateWaiting =
-    cliUpdate?.latestVersion &&
-    cliUpdate.latestVersion !== cliUpdate.currentVersion
+    cliUpdate && isNewerVersion(cliUpdate.currentVersion, cliUpdate.latestVersion)
       ? cliUpdate.latestVersion
       : null;
   const openAlerts = () =>
@@ -219,7 +220,7 @@ function MachineSettingsBody(
           icon="users"
           title={t(`${s}.shareTitle`)}
           subtitle={t(`${s}.share`)}
-          value={describeMachineSharingSummary(machine) ?? sharing.grantCount?.toLocaleString()}
+          value={describeMachineSharingSummary(machine, sharing.grantCount)}
           onPress={() => setParams({ id: 'security', page: 'sharing' })}
         />
       </ItemGroup>

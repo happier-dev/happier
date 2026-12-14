@@ -248,11 +248,11 @@ export function useAgentInputPopoverLayout(input: Readonly<{
         ...(caretAnchored && Platform.OS === 'web' ? { placementMinSpace: AGENT_INPUT_CARET_MENU_ROOMIER_SIDE_WINS }
             : { placementMinSpace: input.contentRoom ?? maxHeightCap ?? POPOVER_PREFERRED_ROOM_PX }),
         flip: true,
-        // The popover now anchors correctly on every platform (Popover resolves the portal-relative
-        // anchor via window-deltas on Android — see `resolvePortalRelativeAnchorRect`), so the gap is
-        // the same snug value everywhere. Previously Android over-padded (32) to mask an anchor that
-        // was resolved in the wrong coordinate space and overlapped the chip.
-        gap: DEFAULT_POPOVER_GAP,
+        // A chip's picker stands on its chip: it covers the composer it overlaps, and any gap would show a clipped
+        // band of the draft between them (R4-4, UI SYSTEM ORCH 12-14). A caret menu clears the whole composer
+        // (`clearanceRef`), so its gap shows nothing. The anchor resolves alike on every platform
+        // (`resolvePortalRelativeAnchorRect`), so neither needs a platform pad.
+        gap: caretAnchored ? DEFAULT_POPOVER_GAP : 0,
         edgePadding,
         portal,
         ...(caretAnchored ? { clearanceRef } : pickerWidth === 'window' ? {} : { horizontalBoundaryRef: columnRef }),

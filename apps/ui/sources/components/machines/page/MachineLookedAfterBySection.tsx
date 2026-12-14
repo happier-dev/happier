@@ -44,33 +44,29 @@ export function MachineLookedAfterBySection(props: Readonly<{
     if (!alwaysOn.field || !alwaysOn.current) return null;
     const { current } = alwaysOn;
     const charge = alwaysOn.chargeTitle(false);
+    // One section: the current caretaker heads its own choice sheet directly (a title-only section above it left an
+    // empty band). The choice is its own box, so the section draws no sheet or rule around it.
     return (
-        <>
-            <ItemGroup testID="machine-detail.alwaysOn.current" surface="none"
-                title={t('alwaysOnLookAfter.lookedAfterBy', { who: current.name })}>
-                {null}
-            </ItemGroup>
-            {/* The choice is its own box, so its section draws no sheet or rule around it. */}
-            <ItemGroup title={t('alwaysOnLookAfter.whoLooksAfterIt')} titleRole="label" surface="none" testID="machine-detail.alwaysOn">
-                <View style={styles.body}>
-                    {alwaysOn.field}
-                    {alwaysOn.notice}
-                    {alwaysOn.repairSetup}
-                    {alwaysOn.changed && !alwaysOn.waitsForPurchase ? (
-                        <View testID="machine-detail.alwaysOn.footer" style={styles.footer}>
-                            {charge ? (
-                                <Text variant="meta" style={styles.note}>{t('planSurface.billedMonthlyCancel')}</Text>
-                            ) : <View style={styles.spacer} />}
-                            <RoundButton testID="machine-detail.alwaysOn.cancel" size="small" display="inverted"
-                                title={t('common.cancel')} disabled={busy} onPress={alwaysOn.reset} />
-                            <RoundButton testID="machine-detail.alwaysOn.apply" size="small"
-                                title={charge ?? t('common.save')} loading={busy}
-                                disabled={busy || accountScope === null} onPress={() => void onApply()} />
-                        </View>
-                    ) : null}
-                </View>
-            </ItemGroup>
-        </>
+        <ItemGroup title={t('alwaysOnLookAfter.lookedAfterBy', { who: current.name })}
+            description={t('alwaysOnLookAfter.whoLooksAfterIt')} surface="none" testID="machine-detail.alwaysOn">
+            <View style={styles.body}>
+                {alwaysOn.field}
+                {alwaysOn.notice}
+                {alwaysOn.repairSetup}
+                {alwaysOn.changed && !alwaysOn.waitsForPurchase ? (
+                    <View testID="machine-detail.alwaysOn.footer" style={styles.footer}>
+                        {charge ? (
+                            <Text variant="meta" style={styles.note}>{t('planSurface.billedMonthlyCancel')}</Text>
+                        ) : <View style={styles.spacer} />}
+                        <RoundButton testID="machine-detail.alwaysOn.cancel" size="small" display="inverted"
+                            title={t('common.cancel')} disabled={busy} onPress={alwaysOn.reset} />
+                        <RoundButton testID="machine-detail.alwaysOn.apply" size="small"
+                            title={charge ?? t('common.save')} loading={busy}
+                            disabled={busy || accountScope === null} onPress={() => void onApply()} />
+                    </View>
+                ) : null}
+            </View>
+        </ItemGroup>
     );
 }
 

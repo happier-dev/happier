@@ -52,7 +52,7 @@ export function useMachineThisMachineSummaries(props: Readonly<{
     // fact yet is its title alone, and the line appears when the cache has state; nothing here fetches.
     const summaries: Readonly<Record<Exclude<MachineThisMachinePageId, 'terminal'>, string | undefined>> = {
         agents: agentsReady ?? undefined,
-        computer: describeMachineComputerUse(computerUse),
+        computer: describeMachineComputerUse(computerUse) ?? undefined,
         connection,
         doctor: describeMachineDoctorSummary(doctor),
         details: describeMachineDetailsSummary({ host, platform, managed: props.machine.managedMachineRef != null }),

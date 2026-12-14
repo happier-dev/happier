@@ -24,6 +24,7 @@ import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { SubjectTriggersSection } from '@/components/workflows/triggers/SubjectTriggersSection';
 import { ListPresentationProvider } from '@/components/ui/lists/listPresentation';
+import { PAGE_LIST_METRICS } from '@/components/ui/lists/pageListMetrics';
 import { SurfaceFreshnessLine } from '@/components/ui/surfaces/SurfaceFreshnessLine';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { Text } from '@/components/ui/text/Text';
@@ -173,14 +174,14 @@ function MachineServicePresent(props: Readonly<{
   const environments = useMachineServiceEnvironments({ serverId: props.serverId, environmentIds, active: props.active });
   const header = environments.headers.get(environmentId ?? '') ?? null;
   const sourceName = useMachineServiceSourceName(props.serverId, header?.projectSourceId ?? null, props.active);
+  // The kind leads, named as the Services list names the service's group ("Infrastructure", "Watched"), or the
+  // Environment that keeps a deployed one ("shop · Production"); then what it is ("systemd · caddy.service").
   const keeper = environmentId === null
-    ? t(`machineServices.purpose.${group as Exclude<typeof group, `environment:${string}`>}`)
+    ? t(`machineServices.groups.${group as Exclude<typeof group, `environment:${string}`>}`)
     : header ? (sourceName ? `${sourceName} · ${header.title}` : header.title)
       : environments.settled ? t('machineServices.groups.environmentUnavailable') : t('machineServices.groups.deployed');
   const identity = machineServiceIdentityLine(service);
-  // Who keeps it leads for a deployed service ("shop · Production · Compose"), trails for a watched one
-  // ("systemd · postgresql@16-main.service · watched").
-  const meta = (environmentId === null ? [identity, keeper] : [keeper, identity]).filter(Boolean).join(' · ');
+  const meta = [keeper, identity].filter(Boolean).join(' · ');
   const { facts: detail, measuring, measure } = useMachineServiceDetail({ serverId: props.serverId, machineId: props.machineId,
     serviceId: service.serviceId, generation: service.generation, active: props.active });
   const usage = React.useMemo(() => usageFacts(detail), [detail]);
@@ -242,12 +243,28 @@ function MachineServicePresent(props: Readonly<{
   return (
     <View testID="machine-service-page">
       <MachineTabSubHead
+        testID="machine-service-head"
         title={serviceName}
         mark={<Icon name={machineServiceIcon(service)} size={ICON_SIZE.md} color={theme.colors.text.secondary} />}
         back={props.back}
         description={meta || null}
+        // ⋯ is the head's own action on the name's line; the visible controls follow in one row beneath.
+        actions={menuStop || menuStart || runCommand || serviceActions.shell || serviceActions.addCheck || serviceActions.unwatch ? (
+          <ServiceMoreMenu
+            serviceName={serviceName}
+            stop={menuStop}
+            start={menuStart}
+            onRunCommand={runCommand}
+            onOpenShell={serviceActions.shell}
+            shellMembers={serviceActions.members}
+            onAddCheck={serviceActions.addCheck}
+            onUnwatch={serviceActions.unwatch}
+            disabled={control.pending !== null || serviceActions.pending}
+            onRun={control.run}
+          />
+        ) : null}
       >
-        {investigateSubject || visible || portOpen || adopt || menuStop || menuStart || runCommand || serviceActions.shell || serviceActions.addCheck || serviceActions.unwatch ? (
+        {investigateSubject || visible || portOpen || adopt ? (
           <View style={styles.controls} testID="machine-service-controls">
             {investigateSubject ? <InvestigationAgentActionButtons
               actions={investigation.actions ?? fallbackInvestigate}
@@ -288,20 +305,6 @@ function MachineServicePresent(props: Readonly<{
               disabled={control.pending !== null}
               onPress={() => control.run(visible)}
             /> : null}
-            {menuStop || menuStart || runCommand || serviceActions.shell || serviceActions.addCheck || serviceActions.unwatch ? (
-              <ServiceMoreMenu
-                serviceName={serviceName}
-                stop={menuStop}
-                start={menuStart}
-                onRunCommand={runCommand}
-                onOpenShell={serviceActions.shell}
-                shellMembers={serviceActions.members}
-                onAddCheck={serviceActions.addCheck}
-                onUnwatch={serviceActions.unwatch}
-                disabled={control.pending !== null || serviceActions.pending}
-                onRun={control.run}
-              />
-            ) : null}
           </View>
         ) : null}
       </MachineTabSubHead>
@@ -325,7 +328,7 @@ function MachineServicePresent(props: Readonly<{
             ? serviceActions.outcome.failure?.failureCause?.errorCode ?? serviceActions.outcome.code : undefined}
         /> : null}
         {portOpen?.reason ? (
-          <Text variant="meta" testID="machine-service-open-reason" style={[styles.outcome, { color: theme.colors.text.secondary }]}>
+          <Text variant="meta" testID="machine-service-open-reason" style={[styles.outcome, styles.words, { color: theme.colors.text.secondary }]}>
             {portOpen.reason}
           </Text>
         ) : null}
@@ -605,6 +608,11 @@ const styles = StyleSheet.create((theme) => ({
   },
   since: {
     marginTop: theme.space.s12,
+    // The page's words stand with its name and description, a step in from the sheets (MachineTabSubHead).
+    paddingLeft: PAGE_LIST_METRICS.headingOpticalInsetPx,
+  },
+  words: {
+    paddingLeft: PAGE_LIST_METRICS.headingOpticalInsetPx,
   },
   outcome: {
     marginTop: theme.space.s8,

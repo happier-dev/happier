@@ -22,6 +22,9 @@ export type ComputerUseTranslations = Readonly<{
         loadFailedTitle: string;
         saveFailed: string;
         summaryPair: (params: Readonly<{ first: string; second: string }>) => string;
+        /** "Cua, not installed": the default provider named with why agents cannot use it yet. */
+        summaryNotInstalled: (params: Readonly<{ name: string }>) => string;
+        summaryUnavailable: (params: Readonly<{ name: string }>) => string;
     }>;
     approval: Readonly<{
         /** The approval page section that says what happens on the computer. */
@@ -256,6 +259,8 @@ export const computerUseTranslationsEnglish = { en: {
             loadFailedTitle: "Can’t load computer control settings",
             saveFailed: "Couldn’t save the change",
             summaryPair: ({ first, second }) => `${first} and ${second}`,
+            summaryNotInstalled: ({ name }) => `${name}, not installed`,
+            summaryUnavailable: ({ name }) => `${name}, not available here`,
         },
         approval: {
             sectionTitle: 'On the computer',

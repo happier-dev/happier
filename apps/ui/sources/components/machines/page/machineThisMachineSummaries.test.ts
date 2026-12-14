@@ -10,6 +10,48 @@ describe('Sharing row summary', () => {
         expect(describeMachineSharingSummary({})).toBeUndefined();
     });
 
+    it('says who can use an owned machine in words: no grants reads "Only you", never a bare 0 (R4-23)', async () => {
+        const { describeMachineSharingSummary } = await import('./machineThisMachineSummaries');
+        expect(describeMachineSharingSummary({}, 0)).toContain('onlyYou');
+        expect(describeMachineSharingSummary({}, 3)).toContain('sharedWithCount(count=3)');
+        // Before the grants are read there is no value at all.
+        expect(describeMachineSharingSummary({}, undefined)).toBeUndefined();
+        // A machine shared with you still names its owner, whatever the grant count.
+        expect(describeMachineSharingSummary({ isShared: true, access: { custodian: { displayName: 'Ben' } } }, 0)).toContain('sharedByOwner');
+    });
+
+    it('never counts agents still being checked as zero ready (D5-3)', async () => {
+        const { describeMachineAgentsTile } = await import('./machineThisMachineSummaries');
+        const agent = (title: string, state: string) => ({ title, state }) as never;
+        // Nothing listed yet, or every listed agent still being checked: the tile is blank, not "0 ready".
+        expect(describeMachineAgentsTile([])).toEqual({ value: null, signedOut: null });
+        expect(describeMachineAgentsTile([agent('Codex', 'checking'), agent('Claude', 'unknown')])).toEqual({ value: null, signedOut: null });
+        // While some still check, a count would grow under the reader: stay blank until the inventory settles.
+        expect(describeMachineAgentsTile([agent('Codex', 'ready'), agent('Claude', 'checking')]).value).toBeNull();
+        // A settled inventory counts its ready agents, zero included, and names one that needs a sign-in.
+        expect(describeMachineAgentsTile([agent('Codex', 'ready'), agent('Claude', 'updateAvailable'), agent('Gemini', 'notInstalled')]).value)
+            .toContain('agentsReady(count=2)');
+        expect(describeMachineAgentsTile([agent('Gemini', 'notInstalled')]).value).toContain('agentsReady(count=0)');
+        expect(describeMachineAgentsTile([agent('Codex', 'needsSignIn'), agent('Claude', 'checking')]).signedOut).toBe('Codex');
+    });
+
+    it('states whether the default computer provider is really there, not only its name (D5-11)', async () => {
+        const { describeMachineComputerUse } = await import('./machineThisMachineSummaries');
+        const settings = { v: 1, defaultProvider: 'cua', enabledProviders: ['cua', 'agent-desktop'] } as never;
+        const rows = (cua: string, desktop: string) => [
+            { provider: 'cua', availability: cua }, { provider: 'agent-desktop', availability: desktop },
+        ] as never;
+        expect(describeMachineComputerUse(settings, rows('not_installed', 'ready'))).toContain('summaryNotInstalled(name=Cua)');
+        expect(describeMachineComputerUse(settings, rows('unavailable', 'ready'))).toContain('summaryUnavailable(name=Cua)');
+        // A provider that is enabled but missing is not offered as usable beside the default.
+        expect(describeMachineComputerUse(settings, rows('ready', 'not_installed'))).toBe('Cua');
+        expect(describeMachineComputerUse(settings, rows('ready', 'ready'))).toContain('summaryPair(first=Cua,second=Agent Desktop)');
+        // The first read is still out: no claim yet.
+        expect(describeMachineComputerUse(settings, rows('loading', 'loading'))).toBeNull();
+        // Never read (offline, nothing cached): the preference is what is known.
+        expect(describeMachineComputerUse(settings, rows('unknown', 'unknown'))).toContain('summaryPair(first=Cua,second=Agent Desktop)');
+    });
+
     it('gives a cold row its title alone: no summary for Agents and Doctor until their caches hold state', async () => {
         const { describeMachineAgentsReady, describeMachineDoctorSummary } = await import('./machineThisMachineSummaries');
         expect(describeMachineAgentsReady([])).toBeNull();

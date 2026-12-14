@@ -15,6 +15,7 @@ import {
 import { formatVitalsPercent, resolveVitalsAxis, vitalsAreaWash } from '@/components/machines/vitals/vitalsFormat';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
+import { presentActionExecutionFailure } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { useMachineServiceUsageHistory } from '@/sync/domains/machines/resources/useMachineVitalsHistory';
 import { t } from '@/text';
 import { usePreferredLanguage } from '@/text/usePreferredLanguage';
@@ -47,6 +48,10 @@ export const MachineServiceUsageHistory = React.memo(function MachineServiceUsag
   const axis = React.useMemo(() => resolveVitalsAxis(range, timeline, false), [range, timeline, language]);
   const accent = usageSignatureAccent(theme);
   const charts = React.useMemo(() => timeline ? serviceCharts(timeline, accent, theme.dark) : null, [timeline, accent, theme.dark, language]);
+  // The Machine's typed refusal is said as itself (the same presentation as Processes); only a cause-less failure is generic.
+  const failure = usage.status === 'error' && usage.failure?.errorCode
+    ? presentActionExecutionFailure({ ...usage.failure, errorCode: usage.failure.errorCode }, t('common.requestFailed'), { closedCodesOnly: true })
+    : null;
   // The range picker shows with a history to draw; a service with none says so in one line, without a picker over nothing.
   return (
     <>
@@ -74,7 +79,8 @@ export const MachineServiceUsageHistory = React.memo(function MachineServiceUsag
       {usage.status === 'error' ? (
         <ItemGroup header="none" surface="none">
           <SurfaceStateCard testID="machine-service-usage-history-error" size="line" kind="error"
-            title={t('common.requestFailed')} action={{ label: t('common.retry'), onPress: usage.retry }} />
+            title={failure?.reason ?? t('common.requestFailed')}
+            action={{ label: t('common.retry'), onPress: usage.retry }} />
         </ItemGroup>
       ) : timeline && charts || usage.status === 'loading' ? null : (
         // An older Machine, or one that kept no minute for this service in the range: said, never drawn empty.

@@ -466,11 +466,10 @@ describe('Machine page Always-On ("Looked after by", lab f-f1)', () => {
   it('opens on the current caretaker, under "Who looks after it", with no "Always-On" section (lab f-f1/f-f5)', async () => {
     Platform.OS = 'web';
     const view = await mount('free');
-    const titles = view.screen.root.findAll(node => typeof node.props.title === 'string' && node.props.testID?.startsWith?.('machine-detail.alwaysOn'))
-      .map(node => node.props.title as string);
-    expect(titles).toContain(t('alwaysOnLookAfter.lookedAfterBy', { who: 'hetzner-vps' }));
-    expect(titles).toContain(t('alwaysOnLookAfter.whoLooksAfterIt'));
-    expect(titles).not.toContain('Always-On');
+    const section = view.screen.root.findAll(node => node.props.testID === 'machine-detail.alwaysOn' && typeof node.props.title === 'string')[0];
+    expect(section?.props.title).toBe(t('alwaysOnLookAfter.lookedAfterBy', { who: 'hetzner-vps' }));
+    expect(section?.props.description).toBe(t('alwaysOnLookAfter.whoLooksAfterIt'));
+    expect(view.screen.getTextContent()).not.toContain('Always-On');
     await view.choose({ kind: 'home' });
     // The purchase closes with its quiet billing note beside the press that names the charge.
     expect(view.text('machine-detail.alwaysOn.footer')).toContain(t('planSurface.billedMonthlyCancel'));
@@ -558,13 +557,14 @@ describe('Machine page Always-On ("Looked after by", lab f-f1)', () => {
     ]));
   });
 
-  it('does not repeat the chosen row explanation in the Looked after by header', async () => {
+  it('heads the choice sheet with the caretaker directly: no empty header-only section before it (D5-10)', async () => {
     const view = await mount('free');
-    const currentHeader = view.screen.root.findAll(
-      candidate => candidate.props.testID === 'machine-detail.alwaysOn.current',
-    )[0];
-    expect(currentHeader?.props.title).toBe(t('alwaysOnLookAfter.lookedAfterBy', { who: 'hetzner-vps' }));
-    expect(currentHeader?.props.description).toBeUndefined();
+    // A title-only section with no rows left an empty band between "Looked after by" and the choices.
+    expect(view.screen.root.findAll(candidate => candidate.props.testID === 'machine-detail.alwaysOn.current')).toHaveLength(0);
+    const section = view.screen.root.findAll(candidate => candidate.props.testID === 'machine-detail.alwaysOn'
+      && typeof candidate.props.title === 'string')[0];
+    // The chosen row's explanation is not repeated under the title (R3-17): the line only introduces the choices.
+    expect(section?.props.description).toBe(t('alwaysOnLookAfter.whoLooksAfterIt'));
   });
 
   it('says the Home\'s typed refusal in place', async () => {

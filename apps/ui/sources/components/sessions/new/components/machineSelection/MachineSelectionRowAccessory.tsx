@@ -4,7 +4,7 @@ import { MachineSummaryStrip } from '@/components/machines/summary/MachineSummar
 import { describeMachineAttentionWord } from '@/components/machines/summary/machineResourceSentences';
 import { resolveMachineAttentionWordColor } from '@/components/machines/summary/machineSummaryStripModel';
 import { useMachineResourceSummary } from '@/sync/domains/machines/resources/useMachineResourceSummary';
-import { Platform, View } from 'react-native';
+import { Platform, StyleSheet as NativeStyleSheet, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
 import { StatusDot } from '@/components/ui/status/StatusDot';
@@ -29,22 +29,33 @@ import { MachineSelectionRowColumns } from './MachineSelectionRowColumns';
 
 type AccessoryPressEvent = Readonly<{ stopPropagation?: () => void; nativeEvent?: unknown }>;
 
-export function MachinePickerStatusLine({ serverId, machineId, line }: Readonly<{
+export function MachinePickerStatusLine({ serverId, machineId, parts }: Readonly<{
     serverId: string;
     machineId: string;
-    line: string;
+    /** The status facts, highest priority first ("Online", "Linux", …). */
+    parts: readonly string[];
 }>): React.ReactElement {
     const reason = useMachinePublishedHeadlineReason(serverId, machineId);
     const rowSubtitleStyle = useItemSubtitleTextStyle();
+    const lineHeight = NativeStyleSheet.flatten(rowSubtitleStyle)?.lineHeight;
     const { theme } = useUnistyles();
     // One line beside the columns (R4-6): the status gives way first, so the attention reason is always read whole and
-    // a reason that lands while the picker is open never wraps the row onto a second line.
+    // a reason that lands while the picker is open never wraps the row onto a second line. The status gives way by
+    // whole facts (D5-6): each later fact wraps onto a clipped second line when it does not fit, so a narrow row reads
+    // "Online · System disk nearly full", never "Online · r… · System disk nearly full". The first fact always stays.
     return (
         <View style={statusLineStyles.line}>
-            <Text numberOfLines={1} style={[rowSubtitleStyle, statusLineStyles.status]}>{line}</Text>
+            <View style={[statusLineStyles.status, lineHeight ? { maxHeight: lineHeight } : null]}>
+                {parts.map((part, index) => (
+                    <Text key={`${index}:${part}`} numberOfLines={1}
+                        style={[rowSubtitleStyle, index === 0 ? statusLineStyles.leading : statusLineStyles.fact]}>
+                        {index === 0 ? part : ` · ${part}`}
+                    </Text>
+                ))}
+            </View>
             {reason ? (
                 <Text numberOfLines={1} style={[rowSubtitleStyle, statusLineStyles.reason, { color: resolveMachineAttentionWordColor(theme.colors) }]}>
-                    {`${line ? ' · ' : ''}${describeMachineAttentionWord(reason)}`}
+                    {`${parts.length > 0 ? ' · ' : ''}${describeMachineAttentionWord(reason)}`}
                 </Text>
             ) : null}
         </View>
@@ -53,7 +64,9 @@ export function MachinePickerStatusLine({ serverId, machineId, line }: Readonly<
 
 const statusLineStyles = StyleSheet.create({
     line: { flexDirection: 'row', alignItems: 'baseline', minWidth: 0 },
-    status: { flexShrink: 1, minWidth: 0 },
+    status: { flexDirection: 'row', flexWrap: 'wrap', overflow: 'hidden', flexShrink: 1, minWidth: 0 },
+    leading: { flexShrink: 1, minWidth: 0 },
+    fact: { flexShrink: 0 },
     reason: { flexShrink: 0 },
 });
 

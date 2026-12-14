@@ -179,6 +179,21 @@ describe('machine agent inventory recovery', () => {
         expect(screen.findByTestId('machine-agents.empty')).not.toBeNull();
     });
 
+    it('lets installed rows that are being checked say so themselves: no second loader in the section head (R3-17, D5-8)', async () => {
+        const checking = definitions.map(agent => ({ ...agent, installed: true, state: 'checking' as const }));
+        const render = (agents: typeof checking) => renderSettingsView(<ListPresentationProvider value="page"><MachineAgentsSectionView
+            testID="machine-agents" agents={agents} status="loading" lastCheckedAt={1} machineName="Workstation"
+            renderMark={() => null} sessionFor={() => null} renderForm={() => null}
+            expandedAgentIds={new Set()} onExpandedChange={() => {}} onAction={() => {}} onCheckAgain={() => {}} /></ListPresentationProvider>);
+        const screen = await render(checking);
+        expect(screen.findAllByType(MachineAgentRow)).toHaveLength(2);
+        expect(screen.findByTestId('machine-agents.checkAgain')).toBeNull();
+        // A refresh over settled rows has no row that says it, so the head's Check again carries the one spinner.
+        const settled = await render(checking.map(agent => ({ ...agent, state: 'ready' as const })));
+        const { RoundButton } = await import('@/components/ui/buttons/RoundButton');
+        expect(settled.findAllByType(RoundButton).find(button => button.props.testID === 'machine-agents.checkAgain')?.props.loading).toBe(true);
+    });
+
     it('keeps the last installed row alongside the offline line', async () => {
         const held = { ...definitions[0]!, installed: true, state: 'ready' as const, stale: true };
         const screen = await renderSettingsView(<ListPresentationProvider value="page"><MachineAgentsSectionView testID="machine-agents"

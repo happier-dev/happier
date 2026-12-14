@@ -1,7 +1,8 @@
 import type { InstallablesSummary } from '@/capabilities/installablesSummary';
 import { t } from '@/text';
-import type { ComputerUseSettingsV1 } from '@happier-dev/protocol/computer/v1';
-import { COMPUTER_PROVIDER_DISPLAY_NAMES } from '@/sync/domains/computer/computerProviderSettings';
+import type { ComputerProviderIdV1, ComputerUseSettingsV1 } from '@happier-dev/protocol/computer/v1';
+import type { MachineAgent } from '@/agents/machineAgents/machineAgentTypes';
+import { COMPUTER_PROVIDER_DISPLAY_NAMES, type ComputerProviderSettingsRow } from '@/sync/domains/computer/computerProviderSettings';
 import { formatAsOfTime } from '@/utils/time/formatAsOfTime';
 
 /** "Claude and Codex are ready": the agents the last inventory read found ready, from what the app holds. */
@@ -12,13 +13,32 @@ export function describeMachineAgentsReady(titles: readonly string[]): string | 
     return t('machineDetailPage.summaries.agentsReadyCount', { count: titles.length });
 }
 
-/** Sharing's row says who it is shared with from what the machine record holds: a machine shared with you names its owner. */
-export function describeMachineSharingSummary(machine: Readonly<{ isShared?: boolean; access?: Readonly<{ custodian: Readonly<{ displayName?: string | null }> }> | null }>): string | undefined {
+/**
+ * Sharing's row says who can use the machine: a machine shared with you names its owner; one you own says "Only you" or how
+ * many people it is shared with once its grants are read (never a bare count).
+ */
+export function describeMachineSharingSummary(
+    machine: Readonly<{ isShared?: boolean; access?: Readonly<{ custodian: Readonly<{ displayName?: string | null }> }> | null }>,
+    grantCount?: number,
+): string | undefined {
     if (machine.isShared) {
         const owner = machine.access?.custodian.displayName?.trim();
         return owner ? t('machineDetailPage.summaries.sharedByOwner', { owner }) : t('machineDetailPage.summaries.sharedWithYou');
     }
-    return undefined;
+    if (grantCount === undefined) return undefined;
+    return grantCount === 0 ? t('machineDetailPage.summaries.onlyYou') : t('machineDetailPage.summaries.sharedWithCount', { count: grantCount });
+}
+
+/**
+ * How it's set up › Agents: how many agents are ready, and one that needs a sign-in. A count is a claim about a finished
+ * check, so while any listed agent is still being checked (or nothing is listed yet) the value is null, never "0 ready".
+ */
+export function describeMachineAgentsTile(agents: readonly Pick<MachineAgent, 'title' | 'state'>[]): Readonly<{ value: string | null; signedOut: string | null }> {
+    const signedOut = agents.find((agent) => agent.state === 'needsSignIn')?.title ?? null;
+    const resolving = agents.length === 0 || agents.some((agent) => agent.state === 'checking' || agent.state === 'unknown');
+    if (resolving) return { value: null, signedOut };
+    const ready = agents.filter((agent) => agent.state === 'ready' || agent.state === 'updateAvailable').length;
+    return { value: t('machineDetailPage.setupTiles.agentsReady', { count: ready }), signedOut };
 }
 
 /** "Checked <time>" from the persisted last Doctor snapshot; a machine never checked has no summary. */
@@ -33,9 +53,23 @@ export function describeMachineToolsSummary(summary: InstallablesSummary): strin
     return t('machineDetailPage.summaries.toolsInstalledReady', { installed: summary.installed, ready: summary.ready });
 }
 
-/** Computer control's row names the providers agents may use, the default first ("Cua", "Cua and Agent Desktop"). */
-export function describeMachineComputerUse(settings: ComputerUseSettingsV1): string {
-    const names = [settings.defaultProvider, ...settings.enabledProviders.filter((provider) => provider !== settings.defaultProvider)]
+/**
+ * Computer control's row names the providers agents may use, the default first ("Cua", "Cua and Agent Desktop"). With the
+ * machine's provider rows it states real availability: a default that is not installed (or cannot run here) says so, an
+ * enabled provider that is missing is not offered beside it, and the first read still out is no claim (null). Rows never
+ * read (offline, nothing cached) leave the preference as what is known.
+ */
+export function describeMachineComputerUse(
+    settings: ComputerUseSettingsV1,
+    rows?: readonly Pick<ComputerProviderSettingsRow, 'provider' | 'availability'>[],
+): string | null {
+    const availability = (provider: ComputerProviderIdV1) => rows?.find((row) => row.provider === provider)?.availability ?? 'unknown';
+    const unusable = (provider: ComputerProviderIdV1) => availability(provider) === 'not_installed' || availability(provider) === 'unavailable';
+    const name = COMPUTER_PROVIDER_DISPLAY_NAMES[settings.defaultProvider];
+    if (availability(settings.defaultProvider) === 'loading') return null;
+    if (availability(settings.defaultProvider) === 'not_installed') return t('computerUse.providers.summaryNotInstalled', { name });
+    if (availability(settings.defaultProvider) === 'unavailable') return t('computerUse.providers.summaryUnavailable', { name });
+    const names = [settings.defaultProvider, ...settings.enabledProviders.filter((provider) => provider !== settings.defaultProvider && !unusable(provider))]
         .map((provider) => COMPUTER_PROVIDER_DISPLAY_NAMES[provider]);
     return names.length === 2 ? t('computerUse.providers.summaryPair', { first: names[0]!, second: names[1]! }) : names[0]!;
 }

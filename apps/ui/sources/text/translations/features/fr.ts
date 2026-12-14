@@ -4407,6 +4407,8 @@ const artifactsBrowserTranslations = { fr: {
             sharedWithTeam: ({ team }) => `Partagé avec ${team}`,
             shared: 'Partagé',
             onlyYou: 'Vous seul',
+                sharedWithCount: ({ count }) => count === 1 ? 'Partagée avec 1 personne' : `Partagée avec ${count} personnes`,
+            onlyYou: 'Vous seul',
             suggestions: ({ count }) => count === 1 ? '1 suggestion' : `${count} suggestions`,
         },
         passage: {
@@ -5197,6 +5199,8 @@ const computerUseTranslations = { fr: {
             loadFailedTitle: "Impossible de charger les réglages de contrôle de l’ordinateur",
             saveFailed: "Impossible d’enregistrer la modification",
             summaryPair: ({ first, second }) => `${first} et ${second}`,
+            summaryNotInstalled: ({ name }) => `${name}, non installé`,
+            summaryUnavailable: ({ name }) => `${name}, indisponible ici`,
         },
         approval: {
             sectionTitle: 'Sur l’ordinateur',
@@ -11967,7 +11971,7 @@ const machineDetailPageTranslations = { fr: translated({
                 logsKeptForever: "Conservés jusqu’à ce que tu les effaces",
                 agentHomes: "Réglages et connexions",
                 temporaryUnused: "Aucun n’est utilisé",
-                temporaryInUse: ({ count }) => `${count} en cours d’utilisation`,
+                temporaryInUse: ({ count }) => `${count.toLocaleString()} ${count === 1 ? 'élément' : 'éléments'} en cours d’utilisation`,
                 nothing: "Rien ici",
                 recordings: ({ count }) => `${count} ${count < 2 ? 'enregistrement' : 'enregistrements'}`,
                 trash: ({ count }) => `${count} ${count < 2 ? 'élément' : 'éléments'} · l’espace est libéré quand elle est vidée`,

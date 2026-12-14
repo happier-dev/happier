@@ -1242,6 +1242,39 @@ describe('MachineServicesTab rendered production wiring', () => {
         expect(screen.findHostByTestId('machine-service-usage-history-error')).toBeNull();
     });
 
+    it('says the Machine\'s typed refusal of a service history read, not a generic request failure (D5-4)', async () => {
+        const row = service('Refused');
+        answerResource(MachineServicesListResultV1Schema.parse({ kind: 'snapshot', services: [row] }));
+        machineTransport.rpc.mockImplementation(async ({ method }: { method: string }) => {
+            if (method !== RPC_METHODS.MACHINES_VITALS_HISTORY_GET) return { kind: 'service', service: row };
+            return { ok: false, errorCode: 'access_denied', error: 'foreign diagnostic prose' };
+        });
+        const { screen } = await mount({ params: { id: 'services', page: 'service', service: row.serviceId } });
+        await vi.waitFor(() => expect(screen.findHostByTestId('machine-service-usage-history-error')).not.toBeNull());
+        const card = screen.findHostByTestId('machine-service-usage-history-error')!;
+        const text = card.findAll(node => typeof node.children?.[0] === 'string').map(node => node.children.join('')).join(' ');
+        expect(text).toContain(t('errors.permissionDenied'));
+        expect(text).not.toContain(t('common.requestFailed'));
+    });
+
+    it('heads a service page with its kind by name and keeps ⋯ among the head actions (D5-4)', async () => {
+        // Stop and Run a command sit in ⋯; with Restart withheld the menu is the only control.
+        const row = service('Watched', { capabilities: { exec: true, start: true, stop: true, restart: false, logs: true, accounting: true } });
+        answerResource(MachineServicesListResultV1Schema.parse({ kind: 'snapshot', services: [row] }));
+        machineTransport.rpc.mockImplementation(async () => ({ kind: 'service', service: row }));
+        const { screen } = await mount({ params: { id: 'services', page: 'service', service: row.serviceId } });
+        await vi.waitFor(() => expect(screen.findHostByTestId('machine-service-more')).not.toBeNull());
+        const head = screen.findHostByTestId('machine-service-head');
+        if (!head) throw new Error('Expected the service head');
+        // The kind is named as the Services list names its group ("Watched"), never a lower-case purpose word.
+        const headText = head.findAll(node => typeof node.children?.[0] === 'string').map(node => node.children.join('')).join(' ');
+        expect(headText).toContain(t('machineServices.groups.watched'));
+        // ⋯ stands with the page's head actions, on the title's line, not alone on a line of its own.
+        const actions = screen.findHostByTestId('machine-service-head-actions');
+        expect(actions?.findAll(node => node.props.testID === 'machine-service-more').length ?? 0).toBeGreaterThan(0);
+        expect(screen.findHostByTestId('machine-service-controls')).toBeNull();
+    });
+
     it('qualifies a retained service detail when its pushed list refresh fails', async () => {
         await shareWith('use');
         const row = service('Retained');

@@ -17,6 +17,7 @@ import {
   type ComputerProviderSettingsRow,
 } from '@/sync/domains/computer/computerProviderSettings';
 import {
+  useComputerProviderRows,
   useComputerProviderSettings,
   type ComputerProviderSettingsMutation,
 } from '@/sync/domains/computer/useComputerProviderSettings';
@@ -51,16 +52,8 @@ function statusText(kind: ComputerProviderStatusKind): string | null {
  * screen, each installed when turned on, and the one they use by default. The provider resolver on
  * the machine owns admission; this page only presents and changes the Account's preference.
  */
-/** Computer control's facts and changes for one machine, shared by its page and its Settings card. */
-export function useMachineComputerUseController(
-  props: Readonly<{
-    serverId: string;
-    machineId: string;
-    machineName: string;
-    online: boolean;
-  }>,
-): MachineComputerUseSectionViewProps {
-  const canManage = useServerScopedMachine(props.serverId, props.machineId, canManageMachine);
+/** The exact Account's Computer control preferences for one machine; another Account's machine reads none. */
+function useMachineComputerUseAccount(props: Readonly<{ serverId: string; machineId: string }>) {
   const activeAccountScope = useActiveServerAccountScope();
   const sameAccount =
     activeAccountScope !== null &&
@@ -74,6 +67,34 @@ export function useMachineComputerUseController(
   const accountLifetime = accountBindings.values().next().value ?? null;
   const machinePreferences = useSettingsSelector(settings => sameAccount
     ? readComputerUseSettingsForMachine(settings, props.machineId) : null, ['computerUseByMachineId']);
+  return { sameAccount, accountLifetime, machinePreferences };
+}
+
+/** The providers' availability rows for a summary (Overview's How it's set up): the same read Settings uses, no mutations. */
+export function useMachineComputerProviderRows(
+  props: Readonly<{ serverId: string; machineId: string; online: boolean }>,
+): readonly ComputerProviderSettingsRow[] {
+  const { accountLifetime, machinePreferences } = useMachineComputerUseAccount(props);
+  return useComputerProviderRows({
+    machineId: props.machineId,
+    serverId: props.serverId,
+    accountLifetime,
+    preferences: machinePreferences,
+    enabled: props.online,
+  }).providers;
+}
+
+/** Computer control's facts and changes for one machine, shared by its page and its Settings card. */
+export function useMachineComputerUseController(
+  props: Readonly<{
+    serverId: string;
+    machineId: string;
+    machineName: string;
+    online: boolean;
+  }>,
+): MachineComputerUseSectionViewProps {
+  const canManage = useServerScopedMachine(props.serverId, props.machineId, canManageMachine);
+  const { sameAccount, accountLifetime, machinePreferences } = useMachineComputerUseAccount(props);
   const settings = useComputerProviderSettings({
     machineId: props.machineId,
     serverId: props.serverId,

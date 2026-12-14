@@ -20,7 +20,8 @@ import { usePreferredLanguage } from '@/text/usePreferredLanguage';
 import { useMachineIsolationPresets } from '@/components/machines/security/isolation/useMachineIsolationSummary';
 import { describeMachineIsolationTile } from '@/components/machines/security/isolation/machineIsolationSummary';
 import { MACHINE_SUB_PAGE_TITLE_KEYS } from './machineSubPages';
-import { describeMachineComputerUse } from './machineThisMachineSummaries';
+import { describeMachineAgentsTile, describeMachineComputerUse } from './machineThisMachineSummaries';
+import { useMachineComputerProviderRows } from '@/components/machines/computer/MachineComputerUseSection';
 
 /**
  * How it's set up (machine-surfaces-1204 b1): five facts that decide what work here can do, each read from its owner
@@ -32,6 +33,7 @@ export const MachineSetupTiles = React.memo(function MachineSetupTiles(
   props: Readonly<{
     serverId: string;
     machine: Machine;
+    online: boolean;
     onOpenIsolation: () => void;
     onOpenSandboxes: () => void;
     onOpenComputer: () => void;
@@ -70,6 +72,12 @@ export const MachineSetupTiles = React.memo(function MachineSetupTiles(
     machineId,
     load: false,
   });
+  // Computer control states real availability from the same provider rows as Settings (one shared capability read).
+  const computerRows = useMachineComputerProviderRows({
+    serverId: props.serverId,
+    machineId,
+    online: props.online,
+  });
   const cells = React.useMemo((): readonly MachineFactCell[] => {
     const isolation =
       policy && presets.settled
@@ -81,11 +89,7 @@ export const MachineSetupTiles = React.memo(function MachineSetupTiles(
     const sandboxCount = sandboxes.sandboxes.filter(
       (sandbox) => !sandbox.archivedAt,
     ).length;
-    const ready = agents.agents.filter(
-      (agent) => agent.state === 'ready' || agent.state === 'updateAvailable',
-    );
-    const signedOut =
-      agents.agents.find((agent) => agent.state === 'needsSignIn') ?? null;
+    const agentsTile = describeMachineAgentsTile(agents.agents);
     return [
       {
         key: 'isolation',
@@ -114,7 +118,7 @@ export const MachineSetupTiles = React.memo(function MachineSetupTiles(
         testID: 'machine-setup-tile-computer',
         icon: 'cursor',
         label: t(MACHINE_SUB_PAGE_TITLE_KEYS.computer),
-        value: describeMachineComputerUse(computerUse),
+        value: describeMachineComputerUse(computerUse, computerRows) ?? ' ',
         onPress: props.onOpenComputer,
       },
       {
@@ -135,18 +139,13 @@ export const MachineSetupTiles = React.memo(function MachineSetupTiles(
         testID: 'machine-setup-tile-agents',
         icon: 'sparkle',
         label: t(MACHINE_SUB_PAGE_TITLE_KEYS.agents),
-        value:
-          agents.agents.length === 0
-            ? ' '
-            : t('machineDetailPage.setupTiles.agentsReady', {
-                count: ready.length,
-              }),
-        detail: signedOut
+        value: agentsTile.value ?? ' ',
+        detail: agentsTile.signedOut
           ? t('machineDetailPage.setupTiles.agentNeedsSignIn', {
-              agent: signedOut.title,
+              agent: agentsTile.signedOut,
             })
           : null,
-        detailNeedsYou: signedOut !== null,
+        detailNeedsYou: agentsTile.signedOut !== null,
         onPress: props.onOpenAgents,
       },
     ];
@@ -158,6 +157,7 @@ export const MachineSetupTiles = React.memo(function MachineSetupTiles(
     sandboxes.sandboxes,
     sandboxes.firstAnswerPending,
     computerUse,
+    computerRows,
     guardPolicy,
     agents.agents,
     props.onOpenIsolation,

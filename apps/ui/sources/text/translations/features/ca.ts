@@ -4370,6 +4370,8 @@ const artifactsBrowserTranslations = { ca: {
             sharedWithTeam: ({ team }) => `Compartit amb ${team}`,
             shared: 'Compartit',
             onlyYou: 'Només tu',
+                sharedWithCount: ({ count }) => count === 1 ? 'Compartida amb 1 persona' : `Compartida amb ${count} persones`,
+            onlyYou: 'Només tu',
             suggestions: ({ count }) => count === 1 ? '1 suggeriment' : `${count} suggeriments`,
         },
         passage: {
@@ -5160,6 +5162,8 @@ const computerUseTranslations = { ca: {
             loadFailedTitle: "No es pot carregar la configuració del control de l’ordinador",
             saveFailed: "No s’ha pogut desar el canvi",
             summaryPair: ({ first, second }) => `${first} i ${second}`,
+            summaryNotInstalled: ({ name }) => `${name}, no instal·lat`,
+            summaryUnavailable: ({ name }) => `${name}, no disponible aquí`,
         },
         approval: {
             sectionTitle: 'A l’ordinador',
@@ -11932,7 +11936,7 @@ const machineDetailPageTranslations = { ca: translated({
                 logsKeptForever: "Es conserven fins que els esborris",
                 agentHomes: "Configuració i inicis de sessió",
                 temporaryUnused: "Cap en fa ús",
-                temporaryInUse: ({ count }) => `${count} en ús`,
+                temporaryInUse: ({ count }) => `${count.toLocaleString()} ${count === 1 ? 'element' : 'elements'} en ús`,
                 nothing: "Res aquí",
                 recordings: ({ count }) => `${count} ${count === 1 ? 'enregistrament' : 'enregistraments'}`,
                 trash: ({ count }) => `${count} ${count === 1 ? 'element' : 'elements'} · l’espai es recupera quan es buida`,

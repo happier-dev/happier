@@ -4294,6 +4294,8 @@ const artifactsBrowserTranslations = { 'zh-Hant': {
             sharedWithTeam: ({ team }) => `已與 ${team} 共享`,
             shared: '已共享',
             onlyYou: '僅限你自己',
+                sharedWithCount: ({ count }) => `已與 ${count} 人共享`,
+            onlyYou: '僅限你自己',
             suggestions: ({ count }) => `${count} 則建議`,
         },
         passage: {
@@ -5079,6 +5081,8 @@ const computerUseTranslations = { 'zh-Hant': {
             loadFailedTitle: "無法載入電腦控制設定",
             saveFailed: "無法儲存變更",
             summaryPair: ({ first, second }) => `${first}、${second}`,
+            summaryNotInstalled: ({ name }) => `${name}，未安裝`,
+            summaryUnavailable: ({ name }) => `${name}，此處無法使用`,
         },
         approval: {
             sectionTitle: '在電腦上',
@@ -11846,7 +11850,7 @@ const machineDetailPageTranslations = { 'zh-Hant': translated({
                 logsKeptForever: "保留到你清除為止",
                 agentHomes: "設定和登入資訊",
                 temporaryUnused: "沒有任何內容在使用",
-                temporaryInUse: ({ count }) => `${count} 個正在使用`,
+                temporaryInUse: ({ count }) => `${count.toLocaleString()} 項正在使用`,
                 nothing: "這裡沒有內容",
                 recordings: ({ count }) => `${count} 段錄製`,
                 trash: ({ count }) => `${count} 項 · 清空後空間會釋放`,

@@ -4382,6 +4382,8 @@ const artifactsBrowserTranslations = { pl: {
             sharedWithTeam: ({ team }) => `Udostępniono: ${team}`,
             shared: 'Udostępniony',
             onlyYou: 'Tylko ty',
+                sharedWithCount: ({ count }) => `Udostępniono osobom: ${count}`,
+            onlyYou: 'Tylko ty',
             suggestions: ({ count }) => count === 1 ? '1 sugestia' : `Sugestie: ${count}`,
         },
         passage: {
@@ -5183,6 +5185,8 @@ const computerUseTranslations = { pl: {
             loadFailedTitle: "Nie można wczytać ustawień sterowania komputerem",
             saveFailed: "Nie udało się zapisać zmiany",
             summaryPair: ({ first, second }) => `${first} i ${second}`,
+            summaryNotInstalled: ({ name }) => `${name}, niezainstalowany`,
+            summaryUnavailable: ({ name }) => `${name}, niedostępny tutaj`,
         },
         approval: {
             sectionTitle: 'Na komputerze',
@@ -11966,7 +11970,7 @@ const machineDetailPageTranslations = { pl: translated({
                 logsKeptForever: "Przechowywane, dopóki ich nie wyczyścisz",
                 agentHomes: "Ustawienia i logowania",
                 temporaryUnused: "Nic ich nie używa",
-                temporaryInUse: ({ count }) => `W użyciu: ${count}`,
+                temporaryInUse: ({ count }) => `Elementy w użyciu: ${count.toLocaleString()}`,
                 nothing: "Nic tu nie ma",
                 recordings: ({ count }) => `Nagrania: ${count}`,
                 trash: ({ count }) => `Elementy: ${count} · miejsce wróci po opróżnieniu`,

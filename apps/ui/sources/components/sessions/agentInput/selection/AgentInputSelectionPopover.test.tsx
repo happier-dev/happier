@@ -108,6 +108,25 @@ describe('AgentInputSelectionPopover', () => {
         expect(screen.findByTestId('content:312')).toBeTruthy();
     });
 
+    it('keeps the menus opened inside a picker within the picker\'s width (a Filter\'s Kind submenu, R4-5)', async () => {
+        const { AgentInputSelectionPopover } = await import('./AgentInputSelectionPopover');
+        const { usePopoverBoundary } = await import('@/components/ui/popover/PopoverBoundary');
+        const seen: { current: ReturnType<typeof usePopoverBoundary> } = { current: null };
+        function NestedMenu() {
+            seen.current = usePopoverBoundary();
+            return React.createElement('View', { testID: 'nested-menu' });
+        }
+        const screen = await renderScreen(<AgentInputSelectionPopover open anchorRef={{ current: { nodeType: 'View' } } as any} onRequestClose={() => {}}>
+            {() => <NestedMenu />}
+        </AgentInputSelectionPopover>);
+
+        expect(screen.findByTestId('nested-menu')).toBeTruthy();
+        // The width is the picker's; the window still sets the height, so a short picker never cramps a menu.
+        expect(seen.current?.axis).toBe('horizontal');
+        expect(screen.findByTestId('agent-input-selection-surface')).toBeTruthy();
+        expect(seen.current?.ref).toBeTruthy();
+    });
+
     it('does not override an existing modal portal target on web', async () => {
         const { AgentInputSelectionPopover } = await import('./AgentInputSelectionPopover');
         const externalTarget = { tag: 'external-modal-portal-target' } as any;
@@ -168,6 +187,8 @@ describe('AgentInputSelectionPopover', () => {
         );
         // The chip itself is the vertical anchor: the picker may overlap the composer's text.
         expect(capturedPopoverProps.current?.clearanceRef).toBeUndefined();
+        // It stands on its chip, so no band of the composer it covers (a clipped draft line) shows between them (R4-4).
+        expect(capturedPopoverProps.current?.gap).toBe(0);
         // Horizontally it stays inside the composer: a chip near its end does not hang a wide picker past it.
         expect(capturedPopoverProps.current?.horizontalBoundaryRef).toBe(columnRef);
         const decide = (available: Readonly<{ top: number; bottom: number }>) => resolveHappierPopoverPlacement({

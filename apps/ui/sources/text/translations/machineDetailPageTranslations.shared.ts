@@ -840,6 +840,8 @@ export const english = {
         summaries: {
             sharedByOwner: ({ owner }: { owner: string }) => `Shared with you by ${owner}`,
             sharedWithYou: "Shared with you",
+            onlyYou: "Only you",
+            sharedWithCount: ({ count }: { count: number }) => count === 1 ? "Shared with 1 person" : `Shared with ${count} people`,
             agentReady: ({ agent }: { agent: string }) => `${agent} is ready`,
             agentsReadyPair: ({ first, second }: { first: string; second: string }) => `${first} and ${second} are ready`,
             agentsReadyCount: ({ count }: { count: number }) => `${count} agents are ready`,
@@ -1419,7 +1421,7 @@ export const english = {
             logsKeptForever: 'Kept until you clear them',
             agentHomes: 'Settings and sign-ins',
             temporaryUnused: 'Nothing is using them',
-            temporaryInUse: ({ count }: { count: number }) => `${count} in use`,
+            temporaryInUse: ({ count }: { count: number }) => `${count.toLocaleString()} ${count === 1 ? 'item' : 'items'} in use`,
             nothing: 'Nothing here',
             recordings: ({ count }: { count: number }) => `${count} ${count === 1 ? 'recording' : 'recordings'}`,
             trash: ({ count }: { count: number }) => `${count} ${count === 1 ? 'item' : 'items'} · the space comes back when it empties`,

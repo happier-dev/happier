@@ -154,7 +154,7 @@ export function MachineOverview(props: MachinePageTabBodyProps) {
             {vitals}
 
             {/* How it's set up: five facts from their owners, each opening its setting. */}
-            <MachineSetupTiles serverId={props.serverId} machine={machine} onOpenIsolation={openIsolation} onOpenSandboxes={openSecurity}
+            <MachineSetupTiles serverId={props.serverId} machine={machine} online={props.online === true} onOpenIsolation={openIsolation} onOpenSandboxes={openSecurity}
                 onOpenComputer={openComputer} onOpenGuard={openGuard} onOpenAgents={openTools} onOpenSettings={openSettings} />
 
             {/* Work here: sessions, terminals, and runs and workflows, each one row pushing its full list. */}

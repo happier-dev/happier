@@ -2,6 +2,7 @@ import * as React from 'react';
 
 import { Platform, View } from 'react-native';
 import { Popover } from '@/components/ui/popover';
+import { PopoverBoundaryProvider } from '@/components/ui/popover/PopoverBoundary';
 import { SessionModelSourceBrowseHandoffContext } from '@/components/sessions/modelPicker/SessionModelSourceBrowseHandoff';
 import { handleSubmenuBackKey } from '@/components/ui/forms/dropdown/useSubmenuHoverIntent';
 import { AgentInputActionMenuSubmenuContext } from './agentInputActionMenuSubmenu';
@@ -84,6 +85,9 @@ function OpenAgentInputSelectionPopover(props: AgentInputSelectionPopoverProps) 
             anchorRef.current?.focus?.();
         });
     }, [anchorRef, requestPopoverClose]);
+    // The picker's own surface: a menu opened inside it (Filter, then its Kind submenu) opens on the side with
+    // room within the picker's width, never past its edge (machine-pick-1204 p-menu); the window sets its height.
+    const surfaceRef = React.useRef<View>(null);
     return (
         <Popover
             open={props.open}
@@ -138,19 +142,32 @@ function OpenAgentInputSelectionPopover(props: AgentInputSelectionPopoverProps) 
                     ...(pushesSubmenus ? { pushesSubmenus: true } : {}),
                     ...(submenu ? { dismiss: requestPopoverClose } : {}),
                 });
+                // A sheet pushes the menus opened inside it in place; it needs no width to keep them within.
+                if (presentation === 'sheet') {
+                    return (
+                        <SessionModelSourceBrowseHandoffContext.Provider value={modelSourceBrowseHandoff}>
+                            {content}
+                        </SessionModelSourceBrowseHandoffContext.Provider>
+                    );
+                }
+                const submenuSurface = submenu && Platform.OS === 'web';
                 return (
                     <SessionModelSourceBrowseHandoffContext.Provider value={modelSourceBrowseHandoff}>
-                        {submenu && Platform.OS === 'web' && presentation !== 'sheet' ? (
+                        <PopoverBoundaryProvider boundaryRef={surfaceRef} axis="horizontal">
                             <View
-                                testID="agent-input-submenu-surface"
-                                onPointerEnter={(event: unknown) => submenu.onSurfacePointerChange(true, event)}
-                                onPointerLeave={(event: unknown) => submenu.onSurfacePointerChange(false, event)}
-                                // react-native-web forwards key events on a View; RN's ViewProps does not declare them.
-                                {...{ onKeyDown: handleSubmenuKeyDown }}
+                                ref={surfaceRef}
+                                collapsable={false}
+                                testID={submenuSurface ? 'agent-input-submenu-surface' : 'agent-input-selection-surface'}
+                                {...(submenuSurface ? {
+                                    onPointerEnter: (event: unknown) => submenu.onSurfacePointerChange(true, event),
+                                    onPointerLeave: (event: unknown) => submenu.onSurfacePointerChange(false, event),
+                                    // react-native-web forwards key events on a View; RN's ViewProps does not declare them.
+                                    onKeyDown: handleSubmenuKeyDown,
+                                } : {})}
                             >
                                 {content}
                             </View>
-                        ) : content}
+                        </PopoverBoundaryProvider>
                     </SessionModelSourceBrowseHandoffContext.Provider>
                 );
             }}

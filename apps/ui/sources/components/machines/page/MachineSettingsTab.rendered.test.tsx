@@ -6,6 +6,7 @@ import { afterEach, beforeEach, expect, it, onTestFinished, vi } from 'vitest';
 import { renderScreen, standardCleanup } from '@/dev/testkit';
 import {
   createHydratedPlainMachineFixture,
+  createMachineMetadataFixture,
   createMachineReadBatchResponseFixture,
   createPlainMachineRowFixture,
 } from '@/dev/testkit/fixtures/machineFixtures';
@@ -90,13 +91,14 @@ afterEach(() => {
   probe.rpc.mockReset();
 });
 
-async function mountSettings() {
+async function mountSettings(options: Readonly<{ metadata?: Parameters<typeof createMachineMetadataFixture>[0] }> = {}) {
   const serverId = 'srv_machine_settings';
   await prepareSessionDraftPersistenceStorage();
   const machine = createHydratedPlainMachineFixture({
     id: 'settings-machine',
     accountId: 'account-a',
-    machine: { active: true, activeAt: Date.now(), isShared: false },
+    machine: { active: true, activeAt: Date.now(), isShared: false,
+      ...(options.metadata ? { metadata: createMachineMetadataFixture(options.metadata) } : {}) },
   });
   const row = createPlainMachineRowFixture({
     id: machine.id,
@@ -169,10 +171,31 @@ it('Settings (b5) says every setting in words, never a raw copy key', async () =
   expect(text).not.toMatch(/\bmachine[A-Za-z]*\.[A-Za-z]+\.[A-Za-z.]+/);
 });
 
-it('Settings Share shows the authoritative grant count for an owned machine', async () => {
+it('Settings Share says who the authoritative grants share an owned machine with, in words (R4-23)', async () => {
   const screen = await mountSettings();
   await vi.waitFor(() => expect(screen.findAllByType(SettingCard)
-    .find(card => card.props.testID === 'machine-settings-share')?.props.value).toBe('1'));
+    .find(card => card.props.testID === 'machine-settings-share')?.props.value)
+    .toBe(t('machineDetailPage.summaries.sharedWithCount', { count: 1 })));
+});
+
+function updatesLabel(screen: Awaited<ReturnType<typeof mountSettings>>): unknown {
+  const card = screen.findAllByType(SettingCard).find(node => node.props.testID === 'machine-settings-updates');
+  return (card?.props.control as React.ReactElement<{ label?: string }> | undefined)?.props.label;
+}
+
+const cliUpdate = (currentVersion: string, latestVersion: string | null) => ({
+  currentVersion, latestVersion, channel: 'stable' as const, installSource: 'managed' as const,
+  updateCommand: null, canUpdateRemotely: true, lastUpdate: null,
+});
+
+it('Settings › Updates never offers an older release as an update (D5-5)', async () => {
+  const screen = await mountSettings({ metadata: { cliUpdate: cliUpdate('0.3.0', '0.2.26') } });
+  expect(updatesLabel(screen)).toBe(t('machineDetailPage.settingsTab.upToDate'));
+});
+
+it('Settings › Updates offers a strictly newer release on the Machine channel', async () => {
+  const screen = await mountSettings({ metadata: { cliUpdate: cliUpdate('0.3.0', '0.3.1') } });
+  expect(updatesLabel(screen)).toBe(t('machineDetailPage.settingsTab.updateAvailable', { version: '0.3.1' }));
 });
 
 it('Settings → This machine offers Remove beside Rename (lab b5: Rename · Replace · Remove)', async () => {

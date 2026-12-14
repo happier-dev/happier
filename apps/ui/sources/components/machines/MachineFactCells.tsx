@@ -30,7 +30,7 @@ export type MachineFactCell = Readonly<{
 /**
  * A row of fact cells in one sheet, parted by hairlines (the machine page's "More from" and "How it's set up"): on a
  * wide page each fact is a cell with its name over its value and one quiet line; on a phone each is a row with its
- * value at the end. A cell that opens a setting carries a chevron by its name.
+ * value at the end, or beneath its name when the two do not fit on one line. A cell that opens a setting carries a chevron by its name.
  */
 export const MachineFactCells = React.memo(function MachineFactCells(
   props: Readonly<{
@@ -173,15 +173,22 @@ const styles = StyleSheet.create((theme) => ({
   chevron: {
     marginLeft: 'auto',
   },
+  // A value that cannot stand beside its name on the phone's line ("Terminals 14 of 4,096 · Processes …") wraps whole
+  // beneath it instead of being cut (D5-7): the name keeps its natural width as its basis, so the row breaks before it
+  // shrinks either one; a short value still ends the name's line.
   phoneRow: {
     flexDirection: 'row',
+    flexWrap: 'wrap',
     alignItems: 'center',
-    gap: theme.space.s12,
+    columnGap: theme.space.s12,
+    rowGap: theme.space.s2,
     paddingHorizontal: PAGE_LIST_METRICS.rowPaddingHorizontalPx,
     paddingVertical: PAGE_LIST_METRICS.rowPaddingVerticalPx,
   },
   phoneText: {
-    flex: 1,
+    flexGrow: 1,
+    flexShrink: 1,
+    flexBasis: 'auto',
     minWidth: 0,
     gap: theme.space.s2,
   },
@@ -197,6 +204,8 @@ const styles = StyleSheet.create((theme) => ({
     color: theme.colors.text.primary,
   },
   phoneValue: {
+    flexShrink: 1,
+    minWidth: 0,
     ...Typography.variant('meta'),
     ...Typography.default('medium'),
     ...Typography.tabular(),

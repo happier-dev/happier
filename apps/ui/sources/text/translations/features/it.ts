@@ -4377,6 +4377,8 @@ const artifactsBrowserTranslations = { it: {
             sharedWithTeam: ({ team }) => `Condiviso con ${team}`,
             shared: 'Condiviso',
             onlyYou: 'Solo tu',
+                sharedWithCount: ({ count }) => count === 1 ? 'Condivisa con 1 persona' : `Condivisa con ${count} persone`,
+            onlyYou: 'Solo tu',
             suggestions: ({ count }) => count === 1 ? '1 suggerimento' : `${count} suggerimenti`,
         },
         passage: {
@@ -5167,6 +5169,8 @@ const computerUseTranslations = { it: {
             loadFailedTitle: "Impossibile caricare le impostazioni di controllo del computer",
             saveFailed: "Impossibile salvare la modifica",
             summaryPair: ({ first, second }) => `${first} e ${second}`,
+            summaryNotInstalled: ({ name }) => `${name}, non installato`,
+            summaryUnavailable: ({ name }) => `${name}, non disponibile qui`,
         },
         approval: {
             sectionTitle: 'Sul computer',
@@ -11939,7 +11943,7 @@ const machineDetailPageTranslations = { it: translated({
                 logsKeptForever: "Conservati finché non li cancelli",
                 agentHomes: "Impostazioni e accessi",
                 temporaryUnused: "Nessuno li sta usando",
-                temporaryInUse: ({ count }) => `${count} in uso`,
+                temporaryInUse: ({ count }) => `${count.toLocaleString()} ${count === 1 ? 'elemento' : 'elementi'} in uso`,
                 nothing: "Niente qui",
                 recordings: ({ count }) => `${count} ${count === 1 ? 'registrazione' : 'registrazioni'}`,
                 trash: ({ count }) => `${count} ${count === 1 ? 'elemento' : 'elementi'} · lo spazio torna libero quando viene svuotato`,

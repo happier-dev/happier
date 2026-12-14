@@ -4381,6 +4381,8 @@ const artifactsBrowserTranslations = { ru: {
             sharedWithTeam: ({ team }) => `Доступно: ${team}`,
             shared: 'Общий доступ',
             onlyYou: 'Только вы',
+                sharedWithCount: ({ count }) => `Открыт доступ: ${count}`,
+            onlyYou: 'Только вы',
             suggestions: ({ count }) => count === 1 ? '1 предложение' : `Предложений: ${count}`,
         },
         passage: {
@@ -5193,6 +5195,8 @@ const computerUseTranslations = { ru: {
             loadFailedTitle: "Не удалось загрузить настройки управления компьютером",
             saveFailed: "Не удалось сохранить изменение",
             summaryPair: ({ first, second }) => `${first} и ${second}`,
+            summaryNotInstalled: ({ name }) => `${name}, не установлен`,
+            summaryUnavailable: ({ name }) => `${name}, здесь недоступен`,
         },
         approval: {
             sectionTitle: 'На компьютере',
@@ -11975,7 +11979,7 @@ const machineDetailPageTranslations = { ru: translated({
                 logsKeptForever: "Хранятся, пока вы их не очистите",
                 agentHomes: "Настройки и входы в аккаунты",
                 temporaryUnused: "Никто их не использует",
-                temporaryInUse: ({ count }) => `Используется: ${count}`,
+                temporaryInUse: ({ count }) => `Используется элементов: ${count.toLocaleString()}`,
                 nothing: "Здесь ничего нет",
                 recordings: ({ count }) => `Записи: ${count}`,
                 trash: ({ count }) => `Элементы: ${count} · место освободится после очистки`,

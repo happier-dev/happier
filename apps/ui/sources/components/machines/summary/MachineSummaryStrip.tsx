@@ -466,9 +466,11 @@ const MachineSummaryColumns = React.memo(function MachineSummaryColumns(props: R
                 const meter = <MachineSummaryMeter used={instrument?.used ?? null} color={meterColor} trackColor={theme.colors.border.subtle}
                     width={props.readings ? undefined : sized ? SIZE_COLUMN_WIDTH : COLUMN_METER_WIDTH} height={props.readings ? READING_METER_HEIGHT : ROW_METER_HEIGHT} />;
                 if (!props.readings) {
+                    // A free-disk figure carries its unit ("23.8 GB"): it takes the size cell, so the unit is never cut.
+                    const wide = sized || (metric === 'disk' && diskFree);
                     return (
                         <Tooltip key={metric} label={instrument?.exact ?? ''}>
-                            <View style={[styles.column, sized ? styles.sizeColumn : null]}>
+                            <View style={[styles.column, wide ? styles.sizeColumn : null]}>
                                 <Text numberOfLines={1} style={[styles.columnFigure, { color: toneColor }]}>{figure ?? ' '}</Text>
                                 {instrument?.used == null ? <View style={[styles.columnMeterSlot, sized ? styles.sizeColumn : null]} /> : meter}
                             </View>
@@ -507,7 +509,8 @@ export const MachineSummaryColumnCaptions = React.memo(function MachineSummaryCo
     return (
         <View style={[styles.columns, sized ? styles.sizeColumns : null]} testID="machines.summary.column-captions">
             {shown.map(metric => (
-                <View key={metric} style={[styles.columnCaptionCell, sized ? styles.sizeCaptionCell : null]}>
+                <View key={metric} style={[styles.columnCaptionCell,
+                    sized || (metric === 'disk' && props.shape?.disk === 'free') ? styles.sizeCaptionCell : null]}>
                     <Text numberOfLines={1} style={styles.columnCaption}>
                         {metric === 'disk' && props.shape?.disk === 'free' ? t('machineSummary.diskFree') : machineSummaryMetricTitle(metric)}
                     </Text>

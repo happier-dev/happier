@@ -4328,6 +4328,8 @@ const artifactsBrowserTranslations = { ja: {
             sharedWithTeam: ({ team }) => `${team} と共有`,
             shared: '共有中',
             onlyYou: '自分のみ',
+                sharedWithCount: ({ count }) => `${count}人と共有中`,
+            onlyYou: '自分のみ',
             suggestions: ({ count }) => `提案 ${count} 件`,
         },
         passage: {
@@ -5118,6 +5120,8 @@ const computerUseTranslations = { ja: {
             loadFailedTitle: "コンピューター操作の設定を読み込めません",
             saveFailed: "変更を保存できませんでした",
             summaryPair: ({ first, second }) => `${first}、${second}`,
+            summaryNotInstalled: ({ name }) => `${name}（未インストール）`,
+            summaryUnavailable: ({ name }) => `${name}（このマシンでは利用不可）`,
         },
         approval: {
             sectionTitle: 'コンピュータ上で',
@@ -11886,7 +11890,7 @@ const machineDetailPageTranslations = { ja: translated({
                 logsKeptForever: "消去するまで保持",
                 agentHomes: "設定とサインイン",
                 temporaryUnused: "使用中のものはありません",
-                temporaryInUse: ({ count }) => `${count} 件は使用中`,
+                temporaryInUse: ({ count }) => `${count.toLocaleString()} 件の項目が使用中`,
                 nothing: "ここには何もありません",
                 recordings: ({ count }) => `録画 ${count} 件`,
                 trash: ({ count }) => `${count} 件 · 空にすると容量が戻ります`,

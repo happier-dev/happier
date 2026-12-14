@@ -76,12 +76,14 @@ installHomeGovernanceBoundaries(home);
 const { ModalProvider } = await import('@/modal');
 const { AuthProvider } = await import('@/auth/context/AuthContext');
 const { storage } = await import('@/sync/domains/state/storageStore');
+const { publishMachineInventoryForTest } = await import('@/dev/testkit/harness/machinePresence');
 const { machineProcessesStore } =
   await import('@/sync/domains/machines/processes/machineProcessesStore');
 const { MachinePageStateContext } =
   await import('@/components/machines/page/machinePageContext');
 const { MachinePortActionsProvider, useMachinePortEntry } = await import('@/components/machines/localServices/MachinePortActions');
 const { MachineProcessesTab, ProcessesBarAccessory } = await import('./MachineProcessesTab');
+await import('@/sync/ops/actions/defaultActionExecutor');
 const { machineResourceStore } = await import('@/sync/domains/machines/resources/machineResourceStore');
 const { measureMountedCollections } = await import('@/dev/testkit/render/renderInCollectionLayout');
 const { PROCESS_ROW_EXIT_MS } = await import('./processesMotion');
@@ -170,11 +172,7 @@ async function mount(
     },
   });
   const current = machine(options.machine);
-  storage.setState({
-    machines: {},
-    machineListByServerId: { [serverId]: [current] },
-    machineListStatusByServerId: { [serverId]: 'idle' },
-  });
+  await publishMachineInventoryForTest({ serverId, accountId: 'owner' }, [current]);
   const answer = options.answer ?? createProcessesAnswer();
   transport.rpc.mockImplementation(async (rpc: Rpc) => {
     const reply = options.reply?.(rpc);
@@ -302,7 +300,7 @@ it('keeps the vitals above "Nothing running" while the machine is short on memor
   const short = await mount({ answer: nothing, machine: { daemonState: { resources: { v: 1, vitals: { state: 'reporting' },
     host: { logicalCores: 18, memoryTotalBytes: 128 * GB, bootedAt: 1 },
     attention: { level: 'needs_you', reasons: [{ key: 'memory', kind: 'memory_pressure', level: 'needs_you', since: 1, metric: 'memory',
-      nextStep: 'review_processes', pressure: 'critical', swapping: true }] } } } } });
+      pressure: 'critical', swapping: true }] } } } } });
   expect(short.screen.findByTestId('machine-processes-nothing')).not.toBeNull();
   expect(short.screen.findByTestId('machine-processes-tile-memory')).not.toBeNull();
 });
@@ -697,6 +695,25 @@ describe('MachineProcessesTab', () => {
       const { screen } = await mount();
       expect(textOf(screen.findByTestId('machine-processes-memory-o:session:refactor'))).toBe('3.75 GiB');
       expect(textOf(screen.findByTestId('machine-processes-total-happier-memory'))).toBe('5.13 GiB');
+    } finally {
+      device.type = null;
+    }
+  });
+
+  it('keeps Memory, CPU with its load and Started by Happier in the one stat card on a phone (D5-12)', async () => {
+    device.type = 'phone';
+    try {
+      const { screen } = await mount({ reply: ({ method }) => method === RPC_METHODS.MACHINES_VITALS_GET ? {
+        state: 'reporting', sample: { v: 1, sampledAt: Date.now(), intervalMs: 15_000,
+          cpu: { reported: true, busyPct: 39, load1: 2.5 },
+          memory: { reported: true, totalBytes: 128 * GB, availableBytes: 71 * GB, usedBytes: 57 * GB, pressure: { level: 'calm', source: 'psi' } },
+          disk: { reported: true, volumes: [] }, network: { reported: true, rxBps: 0, txBps: 0 } },
+        series5m: { cpu: [], memory: [], networkRx: [], networkTx: [] }, attention: { level: 'calm', reasons: [] },
+      } : undefined });
+      await vi.waitFor(() => expect(textOf(screen.findByTestId('machine-processes-tile-cpu'))).toContain('39'));
+      expect(textOf(screen.findByTestId('machine-processes-tile-cpu'))).toContain('2.5');
+      expect(screen.findByTestId('machine-processes-tile-memory')).not.toBeNull();
+      expect(screen.findByTestId('machine-processes-tile-happier')).not.toBeNull();
     } finally {
       device.type = null;
     }

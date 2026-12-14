@@ -4364,6 +4364,8 @@ const artifactsBrowserTranslations = { pt: {
             sharedWithTeam: ({ team }) => `Partilhado com ${team}`,
             shared: 'Partilhado',
             onlyYou: 'Só tu',
+                sharedWithCount: ({ count }) => count === 1 ? 'Compartilhada com 1 pessoa' : `Compartilhada com ${count} pessoas`,
+            onlyYou: 'Só tu',
             suggestions: ({ count }) => count === 1 ? '1 sugestão' : `${count} sugestões`,
         },
         passage: {
@@ -5154,6 +5156,8 @@ const computerUseTranslations = { pt: {
             loadFailedTitle: "Não foi possível carregar as configurações de controle do computador",
             saveFailed: "Não foi possível salvar a alteração",
             summaryPair: ({ first, second }) => `${first} e ${second}`,
+            summaryNotInstalled: ({ name }) => `${name}, não instalado`,
+            summaryUnavailable: ({ name }) => `${name}, indisponível aqui`,
         },
         approval: {
             sectionTitle: 'No computador',
@@ -11926,7 +11930,7 @@ const machineDetailPageTranslations = { pt: translated({
                 logsKeptForever: "Mantidos até serem apagados",
                 agentHomes: "Definições e inícios de sessão",
                 temporaryUnused: "Nada os está a usar",
-                temporaryInUse: ({ count }) => `${count} em uso`,
+                temporaryInUse: ({ count }) => `${count.toLocaleString()} ${count === 1 ? 'item' : 'itens'} em uso`,
                 nothing: "Nada aqui",
                 recordings: ({ count }) => `${count} ${count === 1 ? 'gravação' : 'gravações'}`,
                 trash: ({ count }) => `${count} ${count === 1 ? 'item' : 'itens'} · o espaço volta quando for esvaziada`,

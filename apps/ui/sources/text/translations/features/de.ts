@@ -4383,6 +4383,8 @@ const artifactsBrowserTranslations = { de: {
             sharedWithTeam: ({ team }) => `Geteilt mit ${team}`,
             shared: 'Geteilt',
             onlyYou: 'Nur du',
+                sharedWithCount: ({ count }) => count === 1 ? 'Mit 1 Person geteilt' : `Mit ${count} Personen geteilt`,
+            onlyYou: 'Nur du',
             suggestions: ({ count }) => count === 1 ? '1 Vorschlag' : `${count} Vorschläge`,
         },
         passage: {
@@ -5173,6 +5175,8 @@ const computerUseTranslations = { de: {
             loadFailedTitle: "Einstellungen zur Computersteuerung können nicht geladen werden",
             saveFailed: "Änderung konnte nicht gespeichert werden",
             summaryPair: ({ first, second }) => `${first} und ${second}`,
+            summaryNotInstalled: ({ name }) => `${name}, nicht installiert`,
+            summaryUnavailable: ({ name }) => `${name}, hier nicht verfügbar`,
         },
         approval: {
             sectionTitle: 'Auf dem Computer',
@@ -11943,7 +11947,7 @@ const machineDetailPageTranslations = { de: translated({
                 logsKeptForever: "Aufbewahrt, bis du sie löschst",
                 agentHomes: "Einstellungen und Anmeldungen",
                 temporaryUnused: "Nichts verwendet sie",
-                temporaryInUse: ({ count }) => `${count} in Gebrauch`,
+                temporaryInUse: ({ count }) => `${count.toLocaleString()} ${count === 1 ? 'Eintrag' : 'Einträge'} in Gebrauch`,
                 nothing: "Nichts vorhanden",
                 recordings: ({ count }) => `${count} ${count === 1 ? 'Aufnahme' : 'Aufnahmen'}`,
                 trash: ({ count }) => `${count} ${count === 1 ? 'Element' : 'Elemente'} · der Speicherplatz wird beim Leeren frei`,

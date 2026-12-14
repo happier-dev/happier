@@ -318,7 +318,7 @@ function machineSubtitle(machine: MachineDisplayRenderable): string | undefined 
  */
 function machineStatusParts(machine: MachineDisplayRenderable, scope: MachineReachabilityScope | null | undefined, detail: string | undefined,
     managedMachine: ManagedMachineV1 | undefined, ownerNamedByGroup: boolean, outcome: string | null | undefined,
-    stateBesideName: boolean): Readonly<{ state: string | null; line: string; online: boolean }> {
+    stateBesideName: boolean): Readonly<{ state: string | null; line: string; parts: readonly string[]; online: boolean }> {
     const presence = describeMachineRuntimePresence(machine, undefined, projectMachineManagedPresence(machine, managedMachine), scope);
     const shortState = presence.nativeState === 'stopped' ? presence.nativeWord ?? null
         : !presence.nativeWord && presence.lastSeenAt !== null ? t('machineDetailPage.offline') : null;
@@ -327,7 +327,8 @@ function machineStatusParts(machine: MachineDisplayRenderable, scope: MachineRea
         const seen = presence.nativeWord || presence.lastSeenAt === null ? null
             : t('allMachines.lastSeen', { when: formatLastSeen(presence.lastSeenAt, false) });
         const line = [ownership, detail, seen].filter(Boolean).join(' · ');
-        return { state: shortState, line: line ? line.charAt(0).toLocaleUpperCase() + line.slice(1) : '', online: false };
+        const capitalized = line ? line.charAt(0).toLocaleUpperCase() + line.slice(1) : '';
+        return { state: shortState, line: capitalized, parts: capitalized ? [capitalized] : NO_STATUS_PARTS, online: false };
     }
     // An online machine says what it is ("Online · Linux", lab m-pick); an offline one keeps its
     // last-seen time as its only fact, so the line stays short.
@@ -338,8 +339,12 @@ function machineStatusParts(machine: MachineDisplayRenderable, scope: MachineRea
     // away one keeps its last-seen time alone.
     const clause = presence.online ? outcome : null;
     const platform = presence.online && !ownership && !clause ? formatOSPlatform(machine.metadata?.platform ?? undefined) : '';
-    return { state: null, line: [presence.label, ownership, platform, detail, clause].filter(Boolean).join(' · '), online: presence.online };
+    // Highest priority first: a narrow row drops whole facts from the end (MachinePickerStatusLine), never clamps one.
+    const parts = [presence.label, ownership, platform, detail, clause].filter((part): part is string => Boolean(part));
+    return { state: null, line: parts.join(' · '), parts, online: presence.online };
 }
+
+const NO_STATUS_PARTS: readonly string[] = Object.freeze([]);
 
 function buildOptionTestID(testIdPrefix: string | undefined, machine: MachineDisplayRenderable): string | undefined {
     const normalized = typeof testIdPrefix === 'string' ? testIdPrefix.trim() : '';
@@ -1267,7 +1272,7 @@ export function useMachineSelectionListModel<TMachine extends MachineDisplayRend
                         labelEllipsizeMode: 'middle',
                         subtitle: status.line,
                         ...(pickerColumns && status.online ? { subtitleContent: (
-                            <MachinePickerStatusLine serverId={group.serverId} machineId={machine.id} line={status.line} />
+                            <MachinePickerStatusLine serverId={group.serverId} machineId={machine.id} parts={status.parts} />
                         ) } : {}),
                         ...(status.state !== null ? { titleAccessory: (
                             <MachineStateTag machine={machine} serverId={group.serverId} word={status.state}
@@ -1443,7 +1448,7 @@ export function useMachineSelectionListModel<TMachine extends MachineDisplayRend
                         labelEllipsizeMode: 'middle',
                         subtitle: status.line,
                         ...(pickerColumns && status.online ? { subtitleContent: (
-                            <MachinePickerStatusLine serverId={group.serverId} machineId={machine.id} line={status.line} />
+                            <MachinePickerStatusLine serverId={group.serverId} machineId={machine.id} parts={status.parts} />
                         ) } : {}),
                         // The composer picker reads the same on every Home (machine-pick-1204 p-cols): the state beside the
                         // name, then CPU · Memory · Disk free through the row accessory's columns.

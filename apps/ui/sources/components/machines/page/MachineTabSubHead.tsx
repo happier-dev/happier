@@ -29,6 +29,8 @@ export function MachineTabSubHead(props: Readonly<{
     /** What the page is about, drawn before its name (an owner's mark). */
     mark?: React.ReactNode;
     back: Readonly<{ label: string; onPress: () => void; testID: string }> | null;
+    /** The page's own actions (an overflow ⋯), at the end of the name's line. */
+    actions?: React.ReactNode;
     /** A quiet phrase after the name ("everything Happier did on nl2 by itself"); omitted on a phone. */
     aside?: string | null;
     /** The page's one sentence under its name, when it has one. */
@@ -76,6 +78,9 @@ export function MachineTabSubHead(props: Readonly<{
                     {props.mark ? <View style={styles.mark}>{props.mark}</View> : null}
                     <Text accessibilityRole="header" aria-level={props.placement === 'page' ? 1 : 2} style={styles.title}>{props.title}</Text>
                     {props.aside ? <Text style={styles.aside}>{props.aside}</Text> : null}
+                    {props.actions ? (
+                        <View testID={props.testID ? `${props.testID}-actions` : undefined} style={styles.actions}>{props.actions}</View>
+                    ) : null}
                 </View>
             )}
             {/* The notice spans the column the sections' sheets stand in (lab scene 1 `offline`): it is the page's own
@@ -123,6 +128,13 @@ const styles = StyleSheet.create((theme) => ({
         marginTop: theme.space.s4,
         // Words on the page stand with the machine's name and its section titles, a step in from the sheets.
         paddingLeft: PAGE_LIST_METRICS.headingOpticalInsetPx,
+    },
+    actions: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        alignSelf: 'center',
+        gap: theme.space.s8,
+        marginLeft: 'auto',
     },
     mark: {
         alignSelf: 'center',

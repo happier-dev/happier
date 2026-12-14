@@ -22,19 +22,28 @@ const request = { requests: Object.values(COMPUTER_PROVIDER_INSTALLABLE_KEYS).ma
     id: BUILT_IN_INSTALLABLES_REGISTRY.descriptorsByKey[key].descriptor.capabilityId,
 })) };
 
-/** The caller supplies only its exact Account's selected Machine preferences. */
-export function useComputerProviderSettings(args: Readonly<{
+type ComputerProviderRowsArgs = Readonly<{
     machineId: string;
     serverId: string;
     accountLifetime: ServerAccountScopeLifetime | null;
     preferences: ComputerUseSettingsV1 | null;
     enabled: boolean;
-}>) {
-    const { execute } = useMountedActionExecution(args.accountLifetime?.scope ?? null);
+}>;
+
+/** Each provider's preference and availability on the machine, from the one shared capability read (no mutations). */
+export function useComputerProviderRows(args: ComputerProviderRowsArgs) {
     const { state, refresh } = useMachineCapabilitiesCache({ machineId: args.machineId, serverId: args.serverId,
         accountLifetime: args.accountLifetime ?? undefined, enabled: args.enabled && args.accountLifetime !== null, request });
     const { preferences } = args;
     const providers = React.useMemo(() => projectComputerProviderRows(preferences, state), [preferences, state]);
+    return { providers, refresh };
+}
+
+/** The caller supplies only its exact Account's selected Machine preferences. */
+export function useComputerProviderSettings(args: ComputerProviderRowsArgs) {
+    const { execute } = useMountedActionExecution(args.accountLifetime?.scope ?? null);
+    const { providers, refresh } = useComputerProviderRows(args);
+    const { preferences } = args;
     const target = React.useMemo(() => ({ machineId: args.machineId, serverId: args.serverId, lifetime: args.accountLifetime }),
         [args.machineId, args.serverId, args.accountLifetime]);
     const currentTarget = React.useRef(target);

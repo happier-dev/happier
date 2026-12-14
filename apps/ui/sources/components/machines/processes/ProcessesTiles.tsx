@@ -42,6 +42,8 @@ import type { ProcessesMeterNote } from './useProcessesController';
 /** A phone's tiles are meter rows (lab `rp` Hp): the label and figure on one line, the meter beneath. */
 const PHONE_TILE_ROOM: VitalsTileRoom = Object.freeze({ layout: 'line', instruments: 'primary', chartMaximum: false, inset: true, chart: 'plot', fill: false, title: true });
 
+const TILE_KEYS = ['memory', 'cpu', 'happier'] as const;
+
 export type ProcessesTilesInput = Readonly<{
   sample: MachineVitalsSampleV1 | null;
   /** The machine's CPU busy share as the resource summary retains it (a sample may lack one). */
@@ -271,7 +273,8 @@ export const ProcessesTiles = React.memo(function ProcessesTiles(
         capacity={100}
         tone="calm"
       />
-      <Text style={styles.note}> </Text>
+      {/* The memory tile's note line, which a phone does not reserve. */}
+      {props.compact ? null : <Text style={styles.note}> </Text>}
     </VitalsTile>
   );
   const happierTile = (
@@ -321,29 +324,23 @@ export const ProcessesTiles = React.memo(function ProcessesTiles(
       />
     </VitalsTile>
   );
-  // Phone (lab `rp` Hp): memory and Happier's part as two meter rows; CPU sits on each row instead.
-  return props.compact ? (
-    <VitalsTileRoomContext.Provider value={PHONE_TILE_ROOM}>
-      <VitalsSheet testID="machine-processes-tiles" columns={3}>
-        {[memoryTile, happierTile]}
-      </VitalsSheet>
-    </VitalsTileRoomContext.Provider>
-  ) : (
+  // One stat list for both widths; a phone stacks the same three facts as meter rows in the one card (lab `b2` 390).
+  const sheet = (
     <VitalsSheet testID="machine-processes-tiles" columns={3}>
       {[memoryTile, cpuTile, happierTile]}
     </VitalsSheet>
   );
+  return props.compact ? (
+    <VitalsTileRoomContext.Provider value={PHONE_TILE_ROOM}>{sheet}</VitalsTileRoomContext.Provider>
+  ) : sheet;
 });
 
 function ProcessesTilesLoading(props: Readonly<{ compact: boolean }>) {
   const { theme } = useUnistyles();
   const color = theme.colors.surface.skeleton;
-  const keys = props.compact
-    ? (['memory', 'happier'] as const)
-    : (['memory', 'cpu', 'happier'] as const);
   const sheet = (
     <VitalsSheet testID="machine-processes-tiles-loading" columns={3}>
-      {keys.map((key) => (
+      {TILE_KEYS.map((key) => (
         <VitalsTile
           key={key}
           label={t(`machineProcesses.tiles.${key}`)}

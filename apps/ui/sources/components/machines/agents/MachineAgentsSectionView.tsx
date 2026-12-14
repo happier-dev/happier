@@ -98,6 +98,9 @@ export const MachineAgentsSectionView = React.memo(function MachineAgentsSection
     const { onInstalledCountChange } = props;
     React.useEffect(() => { onInstalledCountChange?.(installedCount); }, [onInstalledCountChange, installedCount]);
     const canAdd = listed.some((agent) => agent.state !== 'checking' && agent.state !== 'unknown') && props.status !== 'offline';
+    // Rows that are being checked already say "Checking…" each; a spinner in the section head would say it a second time
+    // (and, on a phone, drop onto its own line under the description). The head's Check again returns once they settle.
+    const rowsSayChecking = props.status === 'loading' && installed.some((agent) => agent.state === 'checking');
     // The list of what could be added is open when asked for, while nothing is installed yet (the first agent), while one
     // of its agents is being set up (its form keeps its place), or while a search finds only agents to add.
     const addShown = canAdd && available.length > 0 && (addOpen || !anyInstalled
@@ -120,7 +123,7 @@ export const MachineAgentsSectionView = React.memo(function MachineAgentsSection
                         title={t('machineAgents.addTitle')}
                         onPress={() => setAddOpen((open) => !open)}
                     />
-                ) : unreadable || checking || offlineCold ? undefined : (
+                ) : unreadable || checking || offlineCold || rowsSayChecking ? undefined : (
                     <RoundButton
                         testID={`${props.testID}.checkAgain`}
                         size="small"

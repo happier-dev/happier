@@ -102,7 +102,7 @@ export type VitalsTileRoom = Readonly<{
   /**
    * `side`: the label, figure and sub line stand left of the instruments (a short, wide host). `line`: one meter row,
    * the label at the left and the figure at the right on one line, the instruments beneath (a phone's Processes
-   * tiles, lab `rp` Hp); the tile's quiet top-right fact is left to the page.
+   * tiles, lab `rp` Hp); the tile's quiet fact follows its label on that line (lab `b2` 390: "CPU · load 4.10").
    */
   layout: 'stack' | 'side' | 'line';
   /**
@@ -188,6 +188,9 @@ export const VitalsTile = React.memo(function VitalsTile(
               {props.label}
             </Text>
             {props.labelAccessory}
+            {props.meta !== undefined && props.meta !== null ? (
+              <View style={styles.lineMeta}>{props.meta}</View>
+            ) : null}
           </View>
           <View style={styles.rowValue}>
             <VitalsValueInRowContext.Provider value>{props.value}</VitalsValueInRowContext.Provider>
@@ -502,6 +505,10 @@ const styles = StyleSheet.create((theme) => ({
   lineTile: {
     paddingTop: PAGE_LIST_METRICS.rowPaddingVerticalPx,
     paddingBottom: PAGE_LIST_METRICS.rowPaddingVerticalPx,
+  },
+  lineMeta: {
+    minWidth: 0,
+    flexShrink: 1,
   },
   lineBody: {
     marginTop: theme.space.s8,

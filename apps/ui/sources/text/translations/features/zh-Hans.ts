@@ -4273,6 +4273,8 @@ const artifactsBrowserTranslations = { 'zh-Hans': {
             sharedWithTeam: ({ team }) => `已与 ${team} 共享`,
             shared: '已共享',
             onlyYou: '仅你自己',
+                sharedWithCount: ({ count }) => `已与 ${count} 人共享`,
+            onlyYou: '仅你自己',
             suggestions: ({ count }) => `${count} 条建议`,
         },
         passage: {
@@ -5058,6 +5060,8 @@ const computerUseTranslations = { 'zh-Hans': {
             loadFailedTitle: "无法加载计算机控制设置",
             saveFailed: "无法保存更改",
             summaryPair: ({ first, second }) => `${first}、${second}`,
+            summaryNotInstalled: ({ name }) => `${name}，未安装`,
+            summaryUnavailable: ({ name }) => `${name}，此处不可用`,
         },
         approval: {
             sectionTitle: '在电脑上',
@@ -11826,7 +11830,7 @@ const machineDetailPageTranslations = { 'zh-Hans': translated({
                 logsKeptForever: "保留到你清除为止",
                 agentHomes: "设置和登录信息",
                 temporaryUnused: "没有任何内容在使用",
-                temporaryInUse: ({ count }) => `${count} 个正在使用`,
+                temporaryInUse: ({ count }) => `${count.toLocaleString()} 项正在使用`,
                 nothing: "这里没有内容",
                 recordings: ({ count }) => `${count} 段录制`,
                 trash: ({ count }) => `${count} 项 · 清空后空间会释放`,
