@@ -5688,43 +5688,117 @@ describe('createOpenCodeServerRuntime', () => {
     await runtime.resetOrDisposeRuntime();
   });
 
-  it('refreshes authoritative request inventories when the V2 global stream reconnects after a missed ask', async () => {
-    const permissionRequests: unknown[] = [];
-    const { ctx, harness } = createContextFixture({
-      onPermissionDecision: async (request) => {
-        permissionRequests.push(request);
-        return { decision: 'approved' };
+  it.each(['v1', 'v2'] as const)('recovers missed OpenCode requests after a real %s event stream reconnect', async (dialect) => {
+    const onPermissionDecision = vi.fn(async () => ({ decision: 'approved' as const }));
+    const { ctx } = createContextFixture({ onPermissionDecision });
+    vi.mocked(ctx.ui.askQuestions).mockImplementation(async (request) => ({
+      requestId: 'host-question',
+      kind: 'questions',
+      status: 'answered',
+      answers: {
+        [request.questions[0]!.id]: {
+          kind: 'singleChoice',
+          answer: { kind: 'choice', choiceId: request.questions[0]!.choices![0]!.id },
+        },
+      },
+    }));
+
+    const v2 = dialect === 'v2';
+    const prefix = v2 ? '/api' : '';
+    const questionPath = v2 ? '/api/form' : '/question';
+    const permissionPath = v2 ? '/api/permission/request' : '/permission';
+    const reconnectInventories = new Map<string, unknown[]>([
+      [questionPath, v2
+        ? [{ id: 'form_1', sessionID: 'ses-child', title: 'Release', fields: [
+          { key: 'marker', type: 'string', title: 'Marker', description: 'Which marker?', options: [{ label: 'BETA', value: 'opaque-beta' }] },
+        ] }]
+        : [{ id: 'question-1', sessionID: 'ses-1', questions: [
+          { header: 'Marker', question: 'Which marker?', options: [{ label: 'BETA' }] },
+        ] }]],
+      [permissionPath, v2 ? [
+        { id: 'per-foreign', sessionID: 'ses-foreign', action: 'edit', resources: ['foreign.txt'] },
+        { id: 'per-1', sessionID: 'ses-1', action: 'bash', resources: ['pwd'] },
+      ] : [
+        { id: 'per-foreign', sessionID: 'ses-foreign', permission: 'edit', patterns: ['foreign.txt'] },
+      ]],
+    ]);
+    let connections = 0;
+    const historyReads: number[] = [];
+    const inventoryReads: Array<{ connection: number; path: string }> = [];
+    const replies: Array<{ path: string; body: unknown }> = [];
+    const client = createOpenCodeServerClient({
+      dialect,
+      directory: '/repo',
+      transport: {
+        fetch: async (url, init) => {
+          expect(new URL(url, 'http://opencode.test').pathname).toBe(prefix + '/event');
+          connections += 1;
+          const frame = v2 ? { type: 'server.connected', data: {} } : { type: 'server.connected', properties: {} };
+          return new Response(new ReadableStream<Uint8Array>({
+            start(controller) {
+              controller.enqueue(new TextEncoder().encode(`data: ${JSON.stringify(frame)}\n\n`));
+              if (connections === 1) controller.close();
+              else init?.signal?.addEventListener('abort', () => controller.close(), { once: true });
+            },
+          }), { headers: { 'content-type': 'text/event-stream' } });
+        },
+        request: async ({ url, method, body }) => {
+          const path = new URL(url, 'http://opencode.test').pathname;
+          let data: unknown = [];
+          if (path === prefix + '/session' && method === 'POST') {
+            data = { id: 'ses-1' };
+          } else if (method === 'POST' && path.endsWith('/reply')) {
+            if (typeof body !== 'string') throw new Error('Expected a JSON reply body');
+            replies.push({ path, body: JSON.parse(body) });
+          } else if (reconnectInventories.has(path)) {
+            inventoryReads.push({ connection: connections, path });
+            if (connections > 1) data = reconnectInventories.get(path);
+          } else if (path === '/api/session' && connections > 1) {
+            data = [{ id: 'ses-child', parentID: 'ses-1', title: 'Child' }];
+          } else if (path === '/api/session/active') {
+            data = { 'ses-child': { type: 'running' } };
+          } else if (path === '/api/session/ses-1') {
+            data = { id: 'ses-1' };
+          } else if (path === '/api/plugin') {
+            data = [{ id: 'built-in' }];
+          } else if (path === prefix + '/session/ses-1/message') {
+            historyReads.push(connections);
+          }
+          const envelope = v2 ? { data } : data;
+          return {
+            ok: true, status: 200, headers: {},
+            json: async () => envelope,
+            text: async () => JSON.stringify(envelope),
+            arrayBuffer: async () => new ArrayBuffer(0),
+          };
+        },
       },
     });
-    const client = createClientFixture();
-    const runtime = await createStartedRuntime({ ctx, client, harness });
-    vi.mocked(client.permissionList).mockResolvedValueOnce([{
-      id: 'per-created-during-global-gap',
-      sessionID: 'ses-1',
-      permission: 'bash',
-      patterns: ['pwd'],
-    }]);
-
-    client.emitProviderEvent(
-      { payload: { type: 'server.connected', properties: {} } },
-      { provenance: 'untrusted-observation', connectionGeneration: 2 },
-    );
-
-    await expect.poll(() => vi.mocked(client.permissionReply).mock.calls.length).toBe(1);
-    expect(client.permissionList).toHaveBeenCalledTimes(1);
-    expect(client.questionList).toHaveBeenCalledTimes(1);
-    expect(permissionRequests).toEqual([
-      expect.objectContaining({
-        subject: expect.objectContaining({ kind: 'tool', name: 'bash' }),
-      }),
-    ]);
-    expect(client.permissionReply).toHaveBeenCalledWith({
-      sessionId: 'ses-1',
-      requestId: 'per-created-during-global-gap',
-      reply: 'once',
+    const runtime = createOpenCodeServerRuntime({
+      ctx, client, dialect, directory: '/repo', happierSessionId: 'happy-session-1',
+      mcpRegistration: readyMcpRegistration, mcpProjection: emptyMcpProjection,
     });
 
-    await runtime.resetOrDisposeRuntime();
+    try {
+      await runtime.openSession({ kind: 'create' });
+      await expect.poll(() => historyReads).toEqual([1, 2]);
+      const expectedReplies = v2 ? [
+        { path: '/api/session/ses-child/form/form_1/reply', body: { answer: { marker: 'opaque-beta' } } },
+        { path: '/api/session/ses-1/permission/per-1/reply', body: { decision: 'once' } },
+      ] : [
+        { path: '/question/question-1/reply', body: { answers: [['BETA']] } },
+      ];
+      await expect.poll(() => replies).toEqual(expect.arrayContaining(expectedReplies));
+      expect(replies).not.toContainEqual(expect.objectContaining({ path: expect.stringContaining('/per-foreign/reply') }));
+      expect(replies).toHaveLength(expectedReplies.length);
+      expect(onPermissionDecision).toHaveBeenCalledTimes(v2 ? 1 : 0);
+      expect(inventoryReads).toEqual([1, 2].flatMap(connection => [
+        { connection, path: permissionPath },
+        { connection, path: questionPath },
+      ]));
+    } finally {
+      await runtime.resetOrDisposeRuntime();
+    }
   });
 
   it('does not infer an autonomous turn from third-party background-task prose', async () => {

@@ -1590,6 +1590,7 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
 
   const handlePermissionAsked = async (properties: Readonly<Record<string, unknown>>): Promise<void> => {
     const childRequestSessionId = readEventSessionId(properties);
+    if (childRequestSessionId && !ownsNativeSession(childRequestSessionId)) return;
     const childAttention = providerNativeChildSessions.get(childRequestSessionId)?.attentionAbortController;
     const isChildRequest = childAttention !== undefined;
     const ask = readOpenCodePermissionAsk(properties, isChildRequest ? childRequestSessionId : state.providerSessionId);
@@ -2000,6 +2001,7 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
           error,
         });
       });
+      await refreshAuthoritativeRequestInventories();
       // Lane H/S2: catch up on externally-authored (e.g. TUI) turns when no Happier turn is active.
       // Self-gates on `turnInFlight`, so it is a no-op during an active turn (live path owns it).
       await projectExternalSessionMessagesBestEffort();
@@ -2279,7 +2281,7 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
       return;
     }
 
-    if (type === 'server.connected' || type === 'permission.asked' || type === 'question.asked') {
+    if (type === 'permission.asked' || type === 'question.asked') {
       await refreshAuthoritativeRequestInventories();
     }
   };
