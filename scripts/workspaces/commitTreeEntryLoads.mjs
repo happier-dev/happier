@@ -1138,14 +1138,6 @@ export function runtimeGeneratedInputsChanged({ repo, base, tree, paths, inputs 
   return selected.routes || selected.toolchain || selected.dto || selected.api || recordedGeneratedInputsChanged(inputs, paths);
 }
 
-// Use the original writers until the generator modules expose their render functions.
-async function runRuntimeProjectionWriter({ dir, env, entry, args = [] }) {
-  const result = await probeRuntimeImport({ entrypoint: join(dir, entry), args,
-    cwd: dir, env: treeEnvironment(dir, env) });
-  if (result.status !== 'passed') throw new Error(`${entry} failed: `
-    + (result.loadError?.message ?? result.signal ?? result.exitCode));
-}
-
 export async function renderRuntimeGeneratedOutputs({ repo, base, tree, paths, env }) {
   const git = gitAt(repo);
   const selected = runtimeGeneratedSelection(git, base, tree, paths);
@@ -1162,20 +1154,15 @@ export async function renderRuntimeGeneratedOutputs({ repo, base, tree, paths, e
     if (selected.routes) {
       const { renderCatalogOutputs } = await import(pathToFileURL(join(dir, ACTION_ROUTING_ENTRY)).href);
       const start = performance.now();
-      if (renderCatalogOutputs === undefined) {
-        await runRuntimeProjectionWriter({ dir, env, entry: ACTION_ROUTING_ENTRY });
-        for (const path of ACTION_ROUTING_OUTPUTS) generated.push([path, readFileSync(join(dir, path), 'utf8')]);
-      } else {
-        const outputs = renderCatalogOutputs();
-        for (const path of ACTION_ROUTING_OUTPUTS) {
-          const file = join(dir, path);
-          const content = outputs.get(file);
-          if (typeof content !== 'string' || !content) throw new Error('Empty runtime projection: ' + path);
-          writeFileSync(file, content);
-          generated.push([path, content]);
-        }
-      }
+      const outputs = renderCatalogOutputs();
       timings.actionRoutingMs = Math.round(performance.now() - start);
+      for (const path of ACTION_ROUTING_OUTPUTS) {
+        const file = join(dir, path);
+        const content = outputs.get(file);
+        if (typeof content !== 'string' || !content) throw new Error('Empty runtime projection: ' + path);
+        writeFileSync(file, content);
+        generated.push([path, content]);
+      }
     }
     if (selected.dto) {
       const { projectCatalogMetadata } = await import(pathToFileURL(join(dir, CATALOG_METADATA_ENTRY)).href);
@@ -1184,12 +1171,7 @@ export async function renderRuntimeGeneratedOutputs({ repo, base, tree, paths, e
     }
     if (selected.api) {
       const { projectTrackedBrowserSource } = await import(pathToFileURL(join(dir, SDK_API_SURFACE_ENTRY)).href);
-      if (projectTrackedBrowserSource === undefined) {
-        await runRuntimeProjectionWriter({ dir, env, entry: SDK_API_SURFACE_ENTRY, args: ['--write-source-projections'] });
-        generated.push([SDK_BROWSER_OUTPUT, readFileSync(join(dir, SDK_BROWSER_OUTPUT), 'utf8')]);
-      } else {
-        generated.push([SDK_BROWSER_OUTPUT, await projectTrackedBrowserSource({ packageRoot: join(dir, SDK_ROOT) })]);
-      }
+      generated.push([SDK_BROWSER_OUTPUT, await projectTrackedBrowserSource({ packageRoot: join(dir, SDK_ROOT) })]);
     }
     if (selected.toolchain) {
       const result = await probeRuntimeImport({ entrypoint: join(dir, SDK_TOOLCHAIN_ENTRY),

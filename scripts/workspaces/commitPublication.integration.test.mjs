@@ -185,7 +185,7 @@ test('SDK projections follow source publication without a publication worker', a
 });
 
 
-for (const outcome of ['passes with direct exports', 'passes with original writer entry points', 'generator fails', 'publishing is interrupted']) {
+for (const outcome of ['passes', 'generator fails', 'publishing is interrupted']) {
   test('local runtime projections when ' + outcome, async t => {
     allowFixtureCapture(t);
     const policy = 'packages/protocol/src/actions/actionSpecs.ts';
@@ -203,7 +203,6 @@ for (const outcome of ['passes with direct exports', 'passes with original write
     const toolchainInput = 'packages/protocol/src/plugins/publicToolchainFactsV1.ts';
     const catalogWriter = 'packages/plugin-sdk/scripts/projectCatalogMetadata.mjs';
     const browserWriter = 'packages/plugin-sdk/scripts/apiSurfaceCli.mjs';
-    const legacy = outcome === 'passes with original writer entry points';
     const { repo, git, base, commit } = fixture(t, {
       [policy]: 'export const safety = "safe";\n',
       [approval]: 'export const autoApprovedNames = ["fixture"];\n',
@@ -211,19 +210,15 @@ for (const outcome of ['passes with direct exports', 'passes with original write
       [browser]: "export { originalName } from './machineSetup.js';\n",
       ...Object.fromEntries(actionFamiliesOutputs.map(path => [path, 'export const actionId = "fixture.old";\n'])),
       [actionFamiliesWriter]: `
-        import { readFileSync, writeFileSync } from 'node:fs';
+        import { readFileSync } from 'node:fs';
         import { fileURLToPath } from 'node:url';
-        ${legacy ? '' : 'export '}function renderCatalogOutputs() {
+        export function renderCatalogOutputs() {
           const policy = readFileSync(new URL('../src/actions/actionSpecs.ts', import.meta.url), 'utf8');
           const id = policy.includes('require_approval') ? 'fixture.added' : 'fixture.old';
           return new Map(${JSON.stringify(actionFamiliesOutputs)}.map(path => [
             fileURLToPath(new URL('../' + path.substring('packages/protocol/'.length), import.meta.url)),
             'export const actionId = ' + JSON.stringify(id) + ';\\n',
           ]));
-        }
-        if (process.argv[1] === fileURLToPath(import.meta.url)) {
-          ${legacy ? 'for (const [file, contents] of renderCatalogOutputs()) writeFileSync(file, contents);'
-            : 'throw new Error("direct Action export should avoid the CLI");'}
         }
       `,
       [toolchainInput]: 'export const version = 1;\n',
@@ -235,19 +230,12 @@ for (const outcome of ['passes with direct exports', 'passes with original write
         writeFileSync(path(${JSON.stringify(toolchain)}), readFileSync(path(${JSON.stringify(toolchainInput)})));
       `,
       [browserWriter]: `
-        import { readFileSync, writeFileSync } from 'node:fs';
-        import { dirname, join } from 'node:path';
-        import { fileURLToPath } from 'node:url';
-        ${legacy ? '' : 'export '}async function projectTrackedBrowserSource({ packageRoot }) {
+        import { readFileSync } from 'node:fs';
+        import { join } from 'node:path';
+        export async function projectTrackedBrowserSource({ packageRoot }) {
           const authored = readFileSync(join(packageRoot, 'src/machineSetup.ts'), 'utf8');
           const name = authored.includes('newName') ? 'newName' : 'originalName';
           return "export { " + name + " } from './machineSetup.js';\\n";
-        }
-        if (process.argv[1] === fileURLToPath(import.meta.url)) {
-          ${legacy ? `if (!process.argv.includes('--write-source-projections')) throw new Error('expected the source writer');
-          const packageRoot = dirname(dirname(fileURLToPath(import.meta.url)));
-          writeFileSync(join(packageRoot, 'src/index.browser.ts'), await projectTrackedBrowserSource({ packageRoot }));`
-            : 'throw new Error("direct SDK export should avoid the CLI");'}
         }
       `,
       [catalogWriter]: `

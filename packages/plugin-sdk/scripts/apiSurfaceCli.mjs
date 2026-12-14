@@ -2539,7 +2539,13 @@ async function prepareTrackedSourceProjections(options, paths) {
   }));
 }
 
-const TRACKED_SOURCE_PROJECTIONS = ['API.md', apiSurfaceEntrypointBrowserSourceModule('.')];
+const ROOT_BROWSER_SOURCE = apiSurfaceEntrypointBrowserSourceModule('.');
+const TRACKED_SOURCE_PROJECTIONS = ['API.md', ROOT_BROWSER_SOURCE];
+
+export async function projectTrackedBrowserSource(options) {
+  const [output] = await prepareTrackedSourceProjections(options, [ROOT_BROWSER_SOURCE]);
+  return output.contents;
+}
 
 async function checkTrackedSourceProjections(options) {
   const outputs = await prepareTrackedSourceProjections(options, TRACKED_SOURCE_PROJECTIONS);

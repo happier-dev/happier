@@ -259,7 +259,7 @@ function readFamilyIds(families) {
   }
 }
 
-function renderCatalogOutputs() {
+export function renderCatalogOutputs() {
   const families = readActionSpecCatalogFamilies();
   const facts = readFamilyIds(families);
   return new Map([
