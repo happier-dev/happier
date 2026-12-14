@@ -5066,6 +5066,32 @@ describe('the table sheet', () => {
     }
   });
 
+  // R4-15 (UISYS-R4-SHARED-PARTS-1213, Processes at 390): Workspace sync's ⋯ took a cell of its own and pushed "9 MiB"
+  // 41 px left of the Happier row's memory. A page list keeps its widest row control's slot on every row, as a table does.
+  it("keeps the figures of a page list row without its own control on the edge of rows that have one", () => {
+    const { peek: _peek, ...rowWithoutPeek } = anatomy;
+    const view = mount({
+      presentation: 'list', scroll: 'page', grouped: false, detail: 'none',
+      anatomy: rowWithoutPeek,
+      summaryRows: [{ key: 'total', title: 'Total', cells: {}, testID: 'total' }],
+      useRowActions: (entry) => entry.id === 'a' ? { accessory: <Text testID={`menu:${entry.id}`}>⋯</Text> } : {},
+    });
+    try {
+      view.measure(360);
+      const row = view.query('row:a')!.closest('[role="row"]') ?? view.query('row:a')!.parentElement!;
+      let cell: HTMLElement | null = view.query('menu:a')!;
+      while (cell !== null && cell !== row && Reflect.get(cell, '__reactLayoutHandler') === undefined) cell = cell.parentElement;
+      const layout = cell === null || cell === row ? undefined
+        : Reflect.get(cell, '__reactLayoutHandler') as ((event: HappierLayoutChangeEvent) => void);
+      act(() => layout?.({ nativeEvent: { layout: { x: 0, y: 0, width: 28, height: 28 } } }));
+      const rowB = view.query('row:b')!.closest('[role="row"]') ?? view.query('row:b')!.parentElement!;
+      const holdsSlot = [...rowB.querySelectorAll<HTMLElement>('*')].some((node) => getComputedStyle(node).minWidth === '28px');
+      expect(holdsSlot).toBe(true);
+    } finally {
+      view.unmount();
+    }
+  });
+
   it("closes the flat table with the same inset rule as its rows", () => {
     const view = mount({ presentation: 'table', detail: 'none', grouped: false });
     try {

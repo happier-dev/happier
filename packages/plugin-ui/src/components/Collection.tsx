@@ -2195,9 +2195,12 @@ function CollectionRow<Item>(props: Readonly<{ item: Item; itemKey: string; befo
   // cell reports and holds the table's slot (`restingEndCell`), so this one neither measures nor pads itself.
   const restingActions = geometry === 'table' && rowActionsAtRest
     && (peekable || (actions.onSecondaryAction !== undefined && (actions.secondaryActions?.length ?? 0) > 0));
-  const tableSlot = geometry === 'table' && !restingActions && stage.tableAccessorySlotPx > 0 ? { minWidth: stage.tableAccessorySlotPx } : null;
+  // A page list's rows keep that slot too, so a row's ⋯ never pushes its figure off the edge the others' share (R4-15,
+  // Processes at 390: "9 MiB" stood 41 px left of the Happier row's memory).
+  const slotted = (geometry === 'table' || (geometry === 'list' && stage.pageSections && !catalog)) && !restingActions;
+  const tableSlot = slotted && stage.tableAccessorySlotPx > 0 ? { minWidth: stage.tableAccessorySlotPx } : null;
   const accessory = holdsNoCell ? (tableSlot === null ? null : <View aria-hidden style={[lineStyle, tableSlot]} />) : (
-    <View style={tableSlot === null ? lineStyle : [lineStyle, tableSlot]} {...(geometry === 'table' && !restingActions && actions.accessory !== undefined
+    <View style={tableSlot === null ? lineStyle : [lineStyle, tableSlot]} {...(slotted && actions.accessory !== undefined
       ? { onLayout: (event: HappierLayoutChangeEvent) => { stage.reportAccessoryWidth(event.nativeEvent.layout.width); } } : {})}>
       {listAction === null ? null : <View style={stage.directoryRow !== null
         // A directory's action ends on the row's inset (the page text edge). It does not reach a hit pad further:
@@ -2261,7 +2264,7 @@ function CollectionRow<Item>(props: Readonly<{ item: Item; itemKey: string; befo
         restingTextInsetPx={stage.restingTextInsetPx}
         restingStyles={stage.restingStyles}
         pageSection={stage.pageSections}
-        ownsTrailingInset={(stage.pageSections || stage.wrapTitles) && holdsNoCell}
+        ownsTrailingInset={(stage.pageSections || stage.wrapTitles) && holdsNoCell && tableSlot === null}
         travelling={travel !== null}
         beneath={beneath}
         listColumns={stage.listColumns}
@@ -3125,7 +3128,9 @@ export function HostCollection<Item>(props: HostCollectionProps<Item>): ReactEle
   const pageSheetHeader = useMemo(() => listColumnsHeader ?? (!pageSections || (grouped && !pageTable) || sort === undefined || sortedField === undefined ? null : (
     <View
       testID={props.testID === undefined ? undefined : `${props.testID}:sheet-header`}
-      style={[pageSheetHeaderStyle, { borderBottomColor: palette?.rowDivider ?? theme.colors.divider }]}
+      // Its order stands over the rows' figures: past the slot they keep for a row's control (R4-15).
+      style={[pageSheetHeaderStyle, { borderBottomColor: palette?.rowDivider ?? theme.colors.divider },
+        rowAccessoryWidth > 0 ? { paddingRight: HAPPIER_PAGE_METRICS.rowPaddingHorizontalPx + rowAccessoryWidth } : null]}
     >
       <HappierText variant="meta" tone="muted" numberOfLines={1} style={flexTextStyle}>{anatomy.columnTitles.title}</HappierText>
       <CollectionSortHeader
@@ -3137,7 +3142,7 @@ export function HostCollection<Item>(props: HostCollectionProps<Item>): ReactEle
         {...(props.testID === undefined ? {} : { testID: `${props.testID}:sort:${sortedField.key}` })}
       />
     </View>
-  )), [anatomy.columnTitles.title, grouped, listColumnsHeader, pageSections, pageTable, palette?.rowDivider, props.testID, sort, sortedField, theme.colors.divider]);
+  )), [anatomy.columnTitles.title, grouped, listColumnsHeader, pageSections, pageTable, palette?.rowDivider, props.testID, rowAccessoryWidth, sort, sortedField, theme.colors.divider]);
   cellsRef.current = useMemo(() => {
     const cells: HappierCollectionTransitionCell[] = [];
     for (const section of sections) {
