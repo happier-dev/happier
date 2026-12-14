@@ -2,11 +2,18 @@ import { spawnSync } from 'node:child_process';
 import { mkdirSync, readFileSync, rmSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { parseArgs } from 'node:util';
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..', '..');
-const source = resolve(repoRoot, 'packages/cli-common/native/windows/service-launcher.cpp');
-const output = resolve(repoRoot, 'packages/cli-common/native/windows/bin/windows-x64/happier-service-launcher.exe');
-const object = resolve(dirname(output), 'service-launcher.obj');
+const { values } = parseArgs({
+  options: { 'source-tree': { type: 'string' }, out: { type: 'string' } },
+});
+const sourceTree = resolve(values['source-tree'] ?? repoRoot);
+const source = resolve(sourceTree, 'packages/cli-common/native/windows/service-launcher.cpp');
+const output = values.out
+  ? resolve(values.out)
+  : resolve(sourceTree, 'packages/cli-common/native/windows/bin/windows-x64/happier-service-launcher.exe');
+const object = `${output}.obj`;
 
 if (process.platform !== 'win32') {
   throw new Error('[windows-service-launcher] MSVC build must run on Windows');
@@ -29,7 +36,7 @@ const result = spawnSync('cl.exe', [
   'shell32.lib',
   'pathcch.lib',
   `/OUT:${output}`,
-], { cwd: repoRoot, stdio: 'inherit', windowsHide: true });
+], { cwd: sourceTree, stdio: 'inherit', windowsHide: true });
 
 rmSync(object, { force: true });
 if (result.error) throw result.error;
