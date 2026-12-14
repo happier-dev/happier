@@ -152,6 +152,8 @@ export const MachineAccessGrantRowV1Schema = lazyZodSchema(() => (<T extends z.Z
 })));
 export type MachineAccessGrantRowV1 = z.infer<typeof MachineAccessGrantRowV1Schema>;
 export const MachineAccessGrantsListResponseV1Schema = lazyZodSchema(() => z.strictObject({
+  /** Machine-owned class, before grant and viewer restrictions; share presentation only. */
+  machineAccessClass: z.optional(MachineAccessClassV1Schema),
   machineId: z.string().check(z.minLength(1)), custodian: MachineCustodianV1Schema, access: AccessibleMachineAccessV1Schema,
   canManage: z.boolean(), grants: z.array(MachineAccessGrantRowV1Schema), ownDirectGrant: z.boolean(),
   ownAccessSources: z.array(z.strictObject({ principal: PrincipalRefV1Schema, displayName: z.nullable(z.string()),
@@ -201,7 +203,7 @@ export type MachineAvailabilityDiagnosticV1 = z.infer<typeof MachineAvailability
 /** Internal result only; no public parser can mint an admission. */
 export type MachineAdmission =
   | Readonly<{ kind: 'admitted'; actorAccountId: string; custodianAccountId: string; machineId: string; installationId: string; role: MachineAccessRoleV1; encryptionMode: 'plain' | 'e2ee';
-      /** Request-local observation for relay refusal. Do not send in the installation admission context. */
+      /** Request-local liveness observation. Do not send in the installation admission context. */
       disconnectedDiagnostic?: MachineAvailabilityDiagnosticV1 }>
   | Readonly<{ kind: 'denied'; code: 'machine_reach_denied'; details: MachineReachDenialDetailsV1; diagnostic?: never; requiredRole?: never }>
   | Readonly<{ kind: 'denied'; code: MachineAccessRefusalCode; diagnostic?: MachineAvailabilityDiagnosticV1;

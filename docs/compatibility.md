@@ -85,6 +85,15 @@ and the exact recovery selector and saved cursor format are unchanged.
 
 ## Machine grant access classes (unreleased 0.3)
 
+Class-aware access-list responses include optional `machineAccessClass`, the
+Machine's own class before grant and viewer restrictions. The share page uses
+this fact alongside `ownAccessSources` to distinguish an upstream restriction
+from a reversible personal choice. Machine rows retain their effective class
+for runtime enforcement. Missing Machine-class facts do not enable the personal
+control. Matching Protocol, Home and UI readers reload together under the
+unpublished 0.3 direct cut; earlier strict readers reject the added field.
+There is no persistence change, new epoch or compatibility adapter.
+
 The existing grant read accepts `includeGrantAccessClass=1` for direct,
 Team and Group defaults and the caller's own preferences. Updated clients
 also send `includeAccessClass=1` so a Team-only development Home still returns

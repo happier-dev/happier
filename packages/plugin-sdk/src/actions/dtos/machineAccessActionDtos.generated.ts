@@ -78,6 +78,7 @@ export type MachineAccessActionResultById = {
             accessClass?: 'full' | 'restricted' | undefined;
             selfRestricted?: boolean | undefined;
         }[];
+        machineAccessClass?: 'full' | 'restricted' | undefined;
         currentRequesterDisplayIdentities?: undefined | ActionDtoShape_5f6219c34a7e79f6[];
     };
     readonly "machines.access.grant.set": ActionDtoShape_245abf476b402b4d;

@@ -32,7 +32,6 @@ import { useLayoutPresentationSignal } from '@/components/ui/presentation/Plugin
 import { describeMachineShareTrust } from './machineShareTrust';
 import { retainDeep } from '@/sync/domains/state/structuralSharing';
 import { useTeamGroupNameProjectionDisplayNames } from '@/hooks/teams/useTeamGroupDisplayNames';
-import { useServerScopedMachine } from '@/sync/domains/state/storage';
 
 export type MachineShareGrantRow = ShareGrantRowModel & Readonly<{
     readiness: 'ready' | 'key_pending' | 'refused';
@@ -500,19 +499,16 @@ export function useMachineShareController(input: Readonly<{ machineId: string; m
         })) },
     };
     // Full or Restricted is its own fact beside Use/Manage; a Home that does not project it offers no access class control.
-    const physicalAccessClass = useServerScopedMachine(scope?.serverId, machineId, machine => machine?.accessClass ?? null);
     const ownAccessClass = isCustodian ? null : response?.access.effectiveAccessClass ?? null;
     const grantSources = ownAccessClass ? (response?.ownAccessSources ?? [])
         .filter(source => source.accessClass !== undefined) : [];
     const selfRestricted = grantSources.some(source => source.selfRestricted === true);
-    const machineRestricted = physicalAccessClass === 'restricted';
+    const machineRestricted = response?.machineAccessClass === 'restricted';
     const restrictedBy = grantSources.find(source => source.accessClass === 'restricted');
     let reason: string | null = null;
     if (ownAccessClass === 'restricted') {
         if (machineRestricted) {
             reason = t('machines.sharing.accessClass.reasonMachine', { machine: machineName });
-        } else if (selfRestricted) {
-            reason = t('machines.sharing.accessClass.restrictedForMeDetail', { machine: machineName });
         } else if (restrictedBy) {
             if (restrictedBy.principal.kind === 'account') {
                 const owner = response?.custodian.displayName.trim();
@@ -523,19 +519,23 @@ export function useMachineShareController(input: Readonly<{ machineId: string; m
                     ? t('machines.sharing.accessClass.reasonThrough', { audience })
                     : t('machines.sharing.accessClass.reasonSource', { audience });
             }
+        } else if (selfRestricted) {
+            reason = t('machines.sharing.accessClass.restrictedForMeDetail', { machine: machineName });
         }
     }
     const toggleOperation = grantSources.map(source => state.operations[sessionAccessSubjectKey(source.principal)]).find(Boolean);
+    const canChooseRestrictedForMe = (restrictedChoiceEnabled || selfRestricted) && grantSources.length > 0
+        && response?.machineAccessClass === 'full' && !restrictedBy && state.phase === 'ready';
     const accessClass = {
         own: ownAccessClass,
         reason,
         restrictedChoiceEnabled,
-        canChooseRestrictedForMe: (restrictedChoiceEnabled || selfRestricted) && grantSources.length > 0 && !machineRestricted && state.phase === 'ready',
+        canChooseRestrictedForMe,
         restrictedForMe: selfRestricted,
         toggleOperation: toggleOperation ?? IDLE,
         /** Write every applicable grant: the stricter contribution wins, so clearing only one may leave access Restricted. */
         setRestrictedForMe: (next: boolean) => {
-            if (state.phase !== 'ready' || machineRestricted) return;
+            if (!canChooseRestrictedForMe) return;
             const changed = grantSources.filter(source => (source.selfRestricted === true) !== next);
             void (async () => {
                 for (const source of changed) await mutate({ actionId: 'machines.access.grant.set', principal: source.principal, restrictSelf: next });

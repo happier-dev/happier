@@ -1,9 +1,21 @@
 import { describe, expect, it } from 'vitest';
 import tweetnacl from 'tweetnacl';
 import { encodeBase64 } from '../crypto/base64.js';
-import { requireMachineRequesterCustodyAccessV1, AccessibleMachineAccessV1Schema, MachineAvailabilityDiagnosticV1Schema, MachineAccessGrantSetInputV1Schema, MachineAccessGrantStoredReadV1Schema, MachineAccessLossCustodyRequestV1Schema, MachineAccessLossCustodyResponseV1Schema, MachineAdmissionVerifyResponseV1Schema } from './machineAccessV1.js';
+import { requireMachineRequesterCustodyAccessV1, MachineAccessGrantsListResponseV1Schema, AccessibleMachineAccessV1Schema, MachineAvailabilityDiagnosticV1Schema, MachineAccessGrantSetInputV1Schema, MachineAccessGrantStoredReadV1Schema, MachineAccessLossCustodyRequestV1Schema, MachineAccessLossCustodyResponseV1Schema, MachineAdmissionVerifyResponseV1Schema } from './machineAccessV1.js';
 
 describe('Machine access V1 admission boundaries', () => {
+  it('distinguishes the Machine class from a self-restricted viewer in the share projection', () => {
+    const custodian = { accountId: 'owner', displayName: 'Owner' };
+    const response = { machineId: 'machine', custodian, machineAccessClass: 'full', canManage: false,
+      access: { custodian, role: 'use', resourceMode: 'plain', accessState: 'ready', effectiveAccessClass: 'restricted' },
+      grants: [], ownDirectGrant: true,
+      ownAccessSources: [{ principal: { kind: 'account', accountId: 'viewer' }, displayName: 'Viewer', accessClass: 'full', selfRestricted: true }] };
+    expect(MachineAccessGrantsListResponseV1Schema.parse(response)).toEqual(response);
+    expect(MachineAccessGrantsListResponseV1Schema.safeParse({ ...response, machineAccessClass: 'unknown' }).success).toBe(false);
+    const { machineAccessClass, ...legacy } = response;
+    expect(MachineAccessGrantsListResponseV1Schema.parse(legacy)).toEqual(legacy);
+  });
+
   it('carries the setup Manage refusal and its matching recovery without admitting authored authority', () => {
     const diagnostic = { reason: 'machine_setup_requires_manage', requiredFact: 'machine_manage_role',
       remedy: 'request_machine_manage_access' };

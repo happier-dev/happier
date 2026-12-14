@@ -545,6 +545,12 @@ describe('Machine accessible discovery and access HTTP (SQLite)', () => {
             expect(narrowed.cursor).toBeGreaterThan(previous.cursor);
             expect((await set(recipient.id, { restrictSelf: true })).json()).toMatchObject({ kind: 'saved' });
             expect((await readMemberChange()).cursor).toBe(narrowed.cursor);
+            expect((await read(recipient.id)).machineAccessClass).toBe('full');
+            const effectiveRow = await app.inject({ method: 'GET', url: `/v1/machines/${machine.id}`,
+                headers: { ...actionHeaders(recipient.id), 'x-happier-machine-access-class': '1' } });
+            expect(effectiveRow.statusCode, effectiveRow.body).toBe(200);
+            expect(effectiveRow.json().machine.accessClass).toBe('restricted');
+            expect((await read(recipient.id)).ownAccessSources).toContainEqual(expect.objectContaining({ principal, accessClass: 'full', selfRestricted: true }));
             expect((await read(recipient.id)).access).toMatchObject({ role: 'use', effectiveAccessClass: 'restricted' });
             expect((await read(other.id)).access).toMatchObject({ role: 'use', effectiveAccessClass: 'full' });
             expect((await set(outsider.id, { restrictSelf: false })).json()).toEqual({ kind: 'refused', code: 'access_denied' });
@@ -553,6 +559,9 @@ describe('Machine accessible discovery and access HTTP (SQLite)', () => {
             expect(cleared.json()).toMatchObject({ kind: 'saved' });
             expect((await read(recipient.id)).ownAccessSources).toContainEqual(expect.objectContaining({ principal, selfRestricted: false }));
             expect((await read(recipient.id)).access).toMatchObject({ role: 'use', effectiveAccessClass: 'full' });
+            const restoredRow = await app.inject({ method: 'GET', url: `/v1/machines/${machine.id}`,
+                headers: { ...actionHeaders(recipient.id), 'x-happier-machine-access-class': '1' } });
+            expect(restoredRow.json().machine.accessClass).toBe('full');
             const clearedCursor = (await readMemberChange()).cursor;
             expect(clearedCursor).toBeGreaterThan(narrowed.cursor);
             expect((await set(recipient.id, { restrictSelf: false })).json()).toMatchObject({ kind: 'saved' });
@@ -589,6 +598,7 @@ describe('Machine accessible discovery and access HTTP (SQLite)', () => {
             });
             expect((await read(other.id)).access).toMatchObject({ effectiveAccessClass: 'full' });
             await db.machine.update({ where: { id: machine.id }, data: { accessClass: 'restricted' } });
+            expect(await read(recipient.id)).toMatchObject({ machineAccessClass: 'restricted' });
             expect((await set(recipient.id, { restrictSelf: false })).json()).toMatchObject({ kind: 'saved' });
             expect((await read(recipient.id)).access).toMatchObject({ role: 'use', effectiveAccessClass: 'restricted' });
             expect((await read(other.id)).access).toMatchObject({ role: 'use', effectiveAccessClass: 'restricted' });

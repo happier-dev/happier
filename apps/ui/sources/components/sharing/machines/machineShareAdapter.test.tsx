@@ -1125,7 +1125,7 @@ describe('Machine sharing through the canonical controller and sheet', () => {
         it.each(classGrants.flatMap(([principal]) => [false, true].flatMap(enabled => [false, true].map(initiallyRestricted => ({ principal, enabled, initiallyRestricted })))))(
             'gates becoming Restricted but preserves the escape ($enabled, $principal, $initiallyRestricted)', async ({ principal, enabled, initiallyRestricted }) => {
             let selfRestricted = initiallyRestricted;
-            const snapshot = (): MachineAccessGrantsListResponseV1 => ({ ...initial, canManage: false, grants: [], ownDirectGrant: false,
+            const snapshot = (): MachineAccessGrantsListResponseV1 => ({ ...initial, machineAccessClass: 'full', canManage: false, grants: [], ownDirectGrant: false,
                 access: { ...initial.access, role: 'use', effectiveAccessClass: selfRestricted ? 'restricted' : 'full' },
                 ownAccessSources: [{ principal, displayName: 'Shared with Bob', accessClass: 'full', selfRestricted }] });
             const home = await serveActionHomes({ homes: [{ key: 'machine', serverUrl: 'https://machine-member-class.test', accountId: 'bob', settings: {
@@ -1143,12 +1143,16 @@ describe('Machine sharing through the canonical controller and sheet', () => {
                 }
                 if (request.method === 'PUT') {
                     selfRestricted = (request.body as { restrictSelf: boolean }).restrictSelf;
+                    getStorage().getState().applyMachines([{ ...createMachineFixture({ id: 'machine' }), accessClass: selfRestricted ? 'restricted' : 'full' }],
+                        true, { sourceServerId: home.homes.machine!.id });
                     return Response.json({ kind: 'saved', grant: { machineId: 'machine', principal, level: 'view', accessClass: 'full' },
                         readiness: 'ready', canPrepareKeys: false });
                 }
                 return undefined;
             } });
             choiceFeature(home.homes.machine!.id, enabled);
+            getStorage().getState().applyMachines([{ ...createMachineFixture({ id: 'machine' }), accessClass: initiallyRestricted ? 'restricted' : 'full' }],
+                true, { sourceServerId: home.homes.machine!.id });
             try {
                 const screen = await renderScreen(<Surface scope={{ serverId: home.homes.machine!.id, accountId: 'bob' }} />);
                 await vi.waitFor(() => expect(screen.findByTestId('machine-share-own-access-class')).not.toBeNull());
@@ -1191,14 +1195,14 @@ describe('Machine sharing through the canonical controller and sheet', () => {
                 expected: t('machines.sharing.accessClass.reasonDirect', { owner: 'Alice' }) },
             { principal: bob, displayName: 'Bob', owner: '',
                 expected: t('machines.sharing.accessClass.reasonRestricted') },
-        ])('explains who set the Restricted grant and still lets the recipient restrict their own access (%j)', async ({
-            principal, displayName, owner, expected,
+        ].flatMap(entry => [false, true].map(selfRestricted => ({ ...entry, selfRestricted }))))('locks the recipient toggle and explains who set the Restricted grant (%j)', async ({
+            principal, displayName, owner, expected, selfRestricted,
         }) => {
             const home = await serveActionHomes({ homes: [{ key: 'machine', serverUrl: 'https://machine-member-grant-restricted.test', accountId: 'bob' }],
                 route: request => request.path === '/v1/features' || request.path === '/v1/features/authenticated' ? Response.json(choicePayload(true)) : request.path === accessPath && request.method === 'GET' ? Response.json({ ...initial, canManage: false, grants: [],
-                    custodian: { ...initial.custodian, displayName: owner },
+                    machineAccessClass: 'full', custodian: { ...initial.custodian, displayName: owner },
                     ownDirectGrant: false, access: { ...initial.access, role: 'use', effectiveAccessClass: 'restricted' },
-                    ownAccessSources: [{ principal, displayName, accessClass: 'restricted', selfRestricted: false }] }) : undefined });
+                    ownAccessSources: [{ principal, displayName, accessClass: 'restricted', selfRestricted }] }) : undefined });
             choiceFeature(home.homes.machine!.id, true);
             try {
                 const screen = await renderScreen(<Surface scope={{ serverId: home.homes.machine!.id, accountId: 'bob' }} />);
@@ -1206,11 +1210,13 @@ describe('Machine sharing through the canonical controller and sheet', () => {
                     .toBe(t('machines.sharing.accessClass.restricted')));
                 await screen.pressByTestIdAsync('machine-share-your-access');
                 expect(screen.findByTestId('machine-share-access-class-reason')?.props.children).toBe(expected);
-                expect(screen.findByTestId('machine-share-restricted-for-me')?.props.value).toBe(false);
+                expect(screen.findByTestId('machine-share-restricted-for-me')).toBeNull();
+                await act(async () => { current!.accessClass.setRestrictedForMe(false); current!.accessClass.setRestrictedForMe(true); });
+                expect(home.requests.filter(request => request.method === 'PUT')).toEqual([]);
             } finally { await home.dispose(); }
         });
 
-        // A physical Restricted Machine forces Restricted for everyone; the local Machine row carries that class.
+        // The share projection distinguishes the Machine class from the effective local row.
         async function withRestrictedMachine(serverId: string, run: () => Promise<void>) {
             await act(async () => getStorage().getState().applyMachines([{ ...createMachineFixture({ id: 'machine' }), accessClass: 'restricted' }],
                 true, { sourceServerId: serverId }));
@@ -1219,9 +1225,9 @@ describe('Machine sharing through the canonical controller and sheet', () => {
 
         it('tells a member a physical Restricted Machine decided and offers them no choice', async () => {
             const home = await serveActionHomes({ homes: [{ key: 'machine', serverUrl: 'https://machine-physical-restricted.test', accountId: 'bob' }],
-                route: request => request.path === accessPath && request.method === 'GET' ? Response.json({ ...initial, canManage: false, grants: [],
+                route: request => request.path === accessPath && request.method === 'GET' ? Response.json({ ...initial, machineAccessClass: 'restricted', canManage: false, grants: [],
                     ownDirectGrant: false, access: { ...initial.access, role: 'use', effectiveAccessClass: 'restricted' },
-                    ownAccessSources: [{ principal: team, displayName: 'Teammates', accessClass: 'full', selfRestricted: false }] }) : undefined });
+                    ownAccessSources: [{ principal: team, displayName: 'Teammates', accessClass: 'full', selfRestricted: true }] }) : undefined });
             try {
                 await withRestrictedMachine(home.homes.machine!.id, async () => {
                     const screen = await renderScreen(<Surface scope={{ serverId: home.homes.machine!.id, accountId: 'bob' }} />);
@@ -1239,7 +1245,7 @@ describe('Machine sharing through the canonical controller and sheet', () => {
 
         it('shows the sharer why a physical Restricted Machine has no teammate default to choose', async () => {
             const home = await serveActionHomes({ homes: [{ key: 'machine', serverUrl: 'https://machine-physical-restricted-sharer.test', accountId: 'alice' }],
-                route: request => request.path === accessPath && request.method === 'GET' ? Response.json({ ...initial,
+                route: request => request.path === accessPath && request.method === 'GET' ? Response.json({ ...initial, machineAccessClass: 'restricted',
                     access: { ...initial.access, effectiveAccessClass: 'restricted' }, grants: [{
                         machineId: 'machine', principal: team, level: 'view', accessClass: 'full', display: { name: 'Teammates' }, readiness: 'ready',
                         audience: [{ accountId: 'bob', displayName: 'Bob', readiness: 'ready', reason: null, canPrepareKeys: false, effectiveAccessClass: 'restricted' }],

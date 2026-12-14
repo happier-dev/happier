@@ -19,6 +19,7 @@ import { type PrincipalRefV1 } from '@happier-dev/protocol/teams/principal';
 import { resourceTeamShareScopeV1, type ResourceTeamShareScopeV1 } from '@happier-dev/protocol/teams/resourceGrantAccessV1';
 import { readProjectExecutionOutputMachineAdmissionMethodV1, readSessionOperationGetRpcMethodV1, resolveMachineRpcRoutePolicy } from '@happier-dev/protocol/machines/peer/mediation/rpc/routePolicyV1';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { isPrivateSessionSpawnRpcMethodV1 } from '@happier-dev/protocol/machines/peer/mediation/rpc/governanceV1';
 import { isRequesterProjectExecutionActionV1 } from '@happier-dev/protocol/actions/projectActionFamily';
 import { isProjectWorkerCopyInspectActionIdV1, PROJECT_WORKER_STATUS_ACTION_ID_V1 } from '@happier-dev/protocol/actions/specs/projectWorkersActionIdsV1';
 import { isDeploymentActionIdV1, isStoredDeploymentExecutionActionIdV1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
@@ -300,10 +301,8 @@ export async function listMachineCandidatesInTx(
 /** Preserve the qualifying grant arms, including inherited controller access, for scoped rows. */
 export async function listScopedTeamMachineCandidatesInTx(tx: Tx, actorAccountId: string, teamId: string): Promise<Map<string, ResourceTeamShareScopeV1>> {
     const grants = resourceGrantArmWheres(actorAccountId, teamId);
-    const [teams, groups] = await Promise.all([
-        tx.machineGrant.findMany({ where: { principalKind: 'team', ...grants.team }, select: { machineId: true } }),
-        tx.machineGrant.findMany({ where: { principalKind: 'group', ...grants.group }, select: { machineId: true } }),
-    ]);
+    const teams = await tx.machineGrant.findMany({ where: { principalKind: 'team', ...grants.team }, select: { machineId: true } });
+    const groups = await tx.machineGrant.findMany({ where: { principalKind: 'group', ...grants.group }, select: { machineId: true } });
     // One edge read covers both arms; each arm keeps its own closure.
     const teamRoots = teams.map(row => row.machineId);
     const groupRoots = groups.map(row => row.machineId);
@@ -586,6 +585,7 @@ export interface MachineAdmissionInput extends MachineActor, Partial<MachineOper
     driveCallerMachineId?: string | null;
     requiredRole?: MachineAccessRoleV1;
     requireOnline?: boolean;
+    observeOffline?: true;
     retainDisconnectedDiagnostic?: boolean;
     rpcMethod?: string;
     /** Reviewed composite effects retain role custody while checking their actual operation. */
@@ -1206,10 +1206,10 @@ async function machineAdmissionFromFactsWithRoleInTx(tx: Tx, row: MachineFacts |
             requiredFact: 'machine_manage_role', remedy: 'request_machine_manage_access' } } : {}) };
     // Grants decide admission; liveness only follows it. A caller refused while the Machine
     // runs keeps that refusal while it is stopped, so "unavailable" never stands in for "refused".
-    const onlineDiagnostic = readMachineOnlineAvailabilityDiagnostic(row, input.requireOnline);
+    const onlineDiagnostic = readMachineOnlineAvailabilityDiagnostic(row, input.requireOnline || input.observeOffline);
     const disconnectedDiagnostic = onlineDiagnostic || input.retainDisconnectedDiagnostic
         ? readManagedMachineDisconnectedDiagnostic(row.managedResource?.observation) : undefined;
-    if (onlineDiagnostic) return { kind: 'denied', code: 'machine_unavailable', diagnostic: disconnectedDiagnostic ?? onlineDiagnostic };
+    if (input.requireOnline && onlineDiagnostic) return { kind: 'denied', code: 'machine_unavailable', diagnostic: disconnectedDiagnostic ?? onlineDiagnostic };
     if (!isMachineOperationSupportedForRequester({ actorAccountId: input.actorAccountId, machine: row,
         rpcMethod: input.operationRpcMethod ?? method, actionId: operationActionId,
         callerAuthority: input.callerAuthority, sessionActionOrigin: input.sessionActionOrigin,
@@ -1218,10 +1218,12 @@ async function machineAdmissionFromFactsWithRoleInTx(tx: Tx, row: MachineFacts |
     }
     if (access.accessState === 'refused') return { kind: 'denied', code: access.reason ?? 'recipient_encryption_incompatible' };
     if (access.accessState !== 'ready') return { kind: 'denied', code: 'recipient_key_pending' };
+    const admittedDisconnection = input.observeOffline ? disconnectedDiagnostic ?? onlineDiagnostic
+        : input.retainDisconnectedDiagnostic ? disconnectedDiagnostic : undefined;
     return { kind: 'admitted', actorAccountId: input.actorAccountId, custodianAccountId: row.accountId,
         machineId: row.id, installationId: row.installationId, role: access.role, encryptionMode: access.encryptionMode,
         ...(input.purpose === 'workflow' ? { availability: 'available' as const } : {}),
-        ...(input.retainDisconnectedDiagnostic && disconnectedDiagnostic ? { disconnectedDiagnostic } : {}) };
+        ...(admittedDisconnection ? { disconnectedDiagnostic: admittedDisconnection } : {}) };
 }
 export async function resolveMachineAdmission(input: MachineAdmissionInput): Promise<MachineAdmission> { return inReadSnapshot(tx => resolveMachineAdmissionInTx(tx, input)); }
 /**
@@ -1367,7 +1369,7 @@ export async function listMachineAccessGrantsInTx(tx: Tx, input: MachineActor & 
                 ...(classes ? { effectiveAccessClass: classes.get(accountId) } : {}) })),
             removal: { losesAccessAccountIds: source.accountIds.filter(accountId => afterRemoval.get(row.id)?.get(accountId) === null) } });
     }
-    return { machineId: row.id, custodian, access: { custodian, role: access.role, resourceMode: access.encryptionMode, accessState: access.accessState,
+    return { machineId: row.id, custodian, ...(classes ? { machineAccessClass: row.accessClass } : {}), access: { custodian, role: access.role, resourceMode: access.encryptionMode, accessState: access.accessState,
         ...(classes ? { effectiveAccessClass: classes.get(input.actorAccountId) } : {}),
         ...(access.accessState !== 'ready' && access.reason ? { reason: access.reason } : {}) },
         canManage, grants, ownDirectGrant: row.accountGrants.some(grant => grant.accountId === input.actorAccountId),
