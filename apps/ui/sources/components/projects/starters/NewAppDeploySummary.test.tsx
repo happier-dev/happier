@@ -25,6 +25,10 @@ function makeFrame(
     source: null,
     appName: 'invoices',
     refused: false,
+    created: false,
+    handedOff: false,
+    handoff: null,
+    secondary: null,
     primary: {
       title: 'Review',
       disabled: false,
