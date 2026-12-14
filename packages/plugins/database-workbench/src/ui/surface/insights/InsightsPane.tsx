@@ -6,6 +6,7 @@ import {
   Icon,
   IconButton,
   PageHeader,
+  ScrollArea,
   Stack,
   Tabs,
   usePluginTranslation,
@@ -240,7 +241,7 @@ export function InsightsPane(props: Readonly<{ targetKey: string }>) {
           <ActivityView targetKey={props.targetKey} activity={activity} />
         </Tabs.Item>
         <Tabs.Item value="findings" title={translate('plugins.database.insights.findings', 'Findings')}>
-          <NativeFindings key={props.targetKey} target={descriptor.target} targetKey={props.targetKey} />
+          <ScrollArea><NativeFindings key={props.targetKey} target={descriptor.target} targetKey={props.targetKey} /></ScrollArea>
         </Tabs.Item>
         {worktree ? <Tabs.Item value="queries" title={translate('plugins.database.capture.queries', 'Queries')}>
           {tab === 'queries' && presented ? <WorktreeCaptureQueries key={props.targetKey} target={worktree}
@@ -248,7 +249,7 @@ export function InsightsPane(props: Readonly<{ targetKey: string }>) {
         </Tabs.Item> : null}
         {sources.length > 0 ? <Tabs.Item value="sources"
           title={translate('plugins.database.insights.sources', 'Insight sources')}>
-          <InsightSources key={props.targetKey} sources={sources} target={descriptor.target} />
+          <ScrollArea><InsightSources key={props.targetKey} sources={sources} target={descriptor.target} /></ScrollArea>
         </Tabs.Item> : null}
       </Tabs>
     </Stack>

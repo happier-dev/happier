@@ -13,6 +13,7 @@ import {
   LoadingState,
   PageHeader,
   Row,
+  ScrollArea,
   Select,
   Stack,
   defineUiSurface,
@@ -129,8 +130,14 @@ export function WorkbenchMain(props: Readonly<{
     return <DatabaseConsole targetKey={props.targetKey} />;
   if (mode === 'insights')
     return <InsightsPane targetKey={props.targetKey} />;
+  // The pane clips what it holds. A place made of blocks down the page (Overview, Structure) scrolls here; one with its
+  // own rows or editor (Browse, Console, Insights) fills the pane and scrolls inside it.
   if (!relation || mode === 'overview')
-    return <OverviewPane targetKey={props.targetKey} scope={props.scope} {...(props.onForgot ? { onForgot: props.onForgot } : {})} />;
+    return (
+      <ScrollArea>
+        <OverviewPane targetKey={props.targetKey} scope={props.scope} {...(props.onForgot ? { onForgot: props.onForgot } : {})} />
+      </ScrollArea>
+    );
   if (reviewing)
     return (
       <StagedReview
@@ -144,9 +151,9 @@ export function WorkbenchMain(props: Readonly<{
       {mode === 'structure' ? (
         <>
           <RelationHeader targetKey={props.targetKey} />
-          <Stack grow>
+          <ScrollArea>
             <RelationStructure relation={relation} />
-          </Stack>
+          </ScrollArea>
         </>
       ) : (
         // Data's toolbar is the rows' own header, so a pushed row (a phone) takes the page whole.
