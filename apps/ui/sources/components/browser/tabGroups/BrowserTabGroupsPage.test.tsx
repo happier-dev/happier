@@ -65,6 +65,35 @@ describe('BrowserTabGroupsPage', () => {
         await screen.unmount();
     });
 
+    it('does not carry the previous Machine’s groups across a Session handoff', async () => {
+        const secondMachine = Promise.withResolvers<unknown>();
+        const disconnected = { status: 'disconnected', attachedTabCount: 0 };
+        const executeAction = vi.fn(async (_actionId: string, input: unknown) => ({
+            ok: true,
+            result: typeof input === 'object' && input !== null && 'machineId' in input && input.machineId === 'machine_1'
+                ? connected([auth])
+                : await secondMachine.promise,
+        }));
+        const page = (serverId: string, machineId: string) => <BrowserTabGroupsPage sessionId="session_auth"
+            serverId={serverId} machineId={machineId} machineName={machineId} executeAction={executeAction} />;
+        const screen = await renderScreen(page('home_1', 'machine_1'));
+        try {
+            await flushHookEffects({ cycles: 3, turns: 3 });
+            expect(screen.findByTestId('browser-tab-group:session_auth')).not.toBeNull();
+
+            await screen.update(page('home_2', 'machine_2'));
+            expect(screen.findByTestId('browser-tab-group:session_auth')).toBeNull();
+            expect(screen.findByTestId('browser-tab-groups-loading')).not.toBeNull();
+
+            await act(async () => { secondMachine.resolve(disconnected); });
+            expect(screen.findByTestId('browser-tab-group:session_auth')).toBeNull();
+            expect(screen.findByTestId('browser-tab-groups-unavailable')).not.toBeNull();
+        } finally {
+            await screen.unmount();
+            secondMachine.resolve(disconnected);
+        }
+    });
+
     it('watches this Session\'s browser while Chrome has no group, so the first one appears on its own', async () => {
         const { screen } = await renderPage([connected([])]);
         expect(screen.findByTestId('browser-tab-groups-empty')).not.toBeNull();

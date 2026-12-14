@@ -39,24 +39,20 @@ export function BrowserTabGroupsPage(props: Readonly<{
     useDestinationPageTitle(t('browserPresence.tabGroups.title'));
     const presented = useLayoutPresentationActive();
     const viewed = useHostActivelyViewed();
-    const { bridge, phase, failure, refresh, installHost } = useBrowserBridgeStatus({
+    const { bridge, phase, failure, lastConnected, refresh, installHost } = useBrowserBridgeStatus({
         enabled: presented && viewed,
         machineId: props.machineId, serverId: props.serverId, sessionId: props.sessionId, executeAction: props.executeAction,
     });
-    const liveGroups = bridge?.status === 'connected' ? bridge.groups ?? EMPTY_GROUPS : null;
-    const [lastSeen, setLastSeen] = React.useState<Readonly<{ groups: readonly BrowserBridgeTabGroupSummaryV1[]; atMs: number }> | null>(null);
-    React.useEffect(() => {
-        if (liveGroups) setLastSeen({ groups: liveGroups, atMs: Date.now() });
-    }, [liveGroups]);
-    const groups = liveGroups ?? lastSeen?.groups ?? EMPTY_GROUPS;
-    const seenAtMs = liveGroups ? null : lastSeen?.atMs ?? null;
+    const connected = bridge?.status === 'connected';
+    const groups = lastConnected?.groups ?? EMPTY_GROUPS;
+    const seenAtMs = connected ? null : lastConnected?.atMs ?? null;
 
     return <ItemList testID="browser-tab-groups">
         <BrowserTabGroupsView bridge={bridge} phase={phase} machineName={props.machineName} groups={groups}
             failureReason={failure ? presentActionExecutionFailure(failure, undefined, { closedCodesOnly: true }).reason : null} onRetry={refresh} onConnect={installHost}
             renderGroup={group => <TabGroupCard group={group} serverId={props.serverId} machineId={props.machineId}
                 seenAtMs={seenAtMs} onFactsMoved={refresh} />} />
-        {liveGroups && !liveGroups.some(group => group.browserSessionId === props.sessionId)
+        {connected && !groups.some(group => group.browserSessionId === props.sessionId)
             ? <TabGroupWatch browserSessionId={props.sessionId} serverId={props.serverId} machineId={props.machineId} onFactsMoved={refresh} /> : null}
     </ItemList>;
 }

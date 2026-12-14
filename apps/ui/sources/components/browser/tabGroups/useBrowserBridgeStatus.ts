@@ -11,6 +11,13 @@ export type BrowserBridgeActionExecutor = (
 
 export type BrowserBridgeStatus = NonNullable<ReturnType<typeof unwrapBridgeStatus>>;
 
+type LastConnectedGroups = Readonly<{
+    groups: NonNullable<BrowserBridgeStatus['groups']>;
+    atMs: number;
+}>;
+
+const EMPTY_GROUPS: NonNullable<BrowserBridgeStatus['groups']> = [];
+
 function unwrapBridgeStatus(raw: unknown) {
     const candidate = raw && typeof raw === 'object' && 'ok' in raw && (raw as { ok: unknown }).ok === true && 'result' in raw
         ? (raw as { result: unknown }).result
@@ -38,6 +45,7 @@ export function useBrowserBridgeStatus(input: Readonly<{
     phase: 'loading' | 'ready' | 'failed';
     /** The refusal behind `failed`, when the Action gave one. */
     failure: ActionExecuteFailure | null;
+    lastConnected: LastConnectedGroups | null;
     refresh: () => void;
     installHost: () => void;
 }> {
@@ -52,8 +60,12 @@ export function useBrowserBridgeStatus(input: Readonly<{
         ...(serverId ? { serverId } : {}),
         externalActionTarget: { kind: 'machine', machineId },
     }), [machineId, serverId, sessionId]);
-    const [answer, setAnswer] = React.useState<Readonly<{ phase: 'loading' | 'ready' | 'failed'; bridge: BrowserBridgeStatus | null;
-        failure: ActionExecuteFailure | null }>>({ phase: 'loading', bridge: null, failure: null });
+    const [answer, setAnswer] = React.useState<Readonly<{
+        address: ActionExecutorContext;
+        bridge: BrowserBridgeStatus | null;
+        failure: ActionExecuteFailure | null;
+        lastConnected: LastConnectedGroups | null;
+    }> | null>(null);
 
     const executeAction = input.executeAction;
     const runAction = React.useCallback<BrowserBridgeActionExecutor>(async (actionId, actionInput, context) => {
@@ -62,34 +74,53 @@ export function useBrowserBridgeStatus(input: Readonly<{
         return await createDefaultActionExecutor().execute(actionId, actionInput, context);
     }, [executeAction]);
 
-    // Facts that move while a read is in flight ask for exactly one more: the answer on its way may predate them.
-    const reader = React.useRef<{ reading: boolean; again: boolean; closed: boolean } | null>(null);
-    const read = React.useCallback(async (owner: { reading: boolean; again: boolean; closed: boolean }) => {
-        if (owner.reading) { owner.again = true; return; }
-        owner.reading = true;
-        do {
-            owner.again = false;
-            const result = await runAction('browser.bridge.status', { machineId }, actionContext).catch(() => null);
-            if (owner.closed) return;
-            const bridge = unwrapBridgeStatus(result);
-            setAnswer({ phase: bridge ? 'ready' : 'failed', bridge, failure: isActionExecuteFailure(result) ? result : null });
-        } while (owner.again);
-        owner.reading = false;
-    }, [actionContext, machineId, runAction]);
-
+    const reader = React.useRef<(() => Promise<void>) | null>(null);
     React.useEffect(() => {
         if (!active) return undefined;
         const owner = { reading: false, again: false, closed: false };
-        reader.current = owner;
-        void read(owner);
+        async function read() {
+            // Facts that move during a read ask for one more answer.
+            if (owner.reading) { owner.again = true; return; }
+            owner.reading = true;
+            do {
+                owner.again = false;
+                const result = await runAction('browser.bridge.status', { machineId }, actionContext).catch(() => null);
+                if (owner.closed) return;
+                const bridge = unwrapBridgeStatus(result);
+                const connected = bridge?.status === 'connected'
+                    ? { groups: bridge.groups ?? EMPTY_GROUPS, atMs: Date.now() }
+                    : null;
+                setAnswer(previous => ({
+                    address: actionContext,
+                    bridge,
+                    failure: isActionExecuteFailure(result) ? result : null,
+                    lastConnected: connected ?? (previous?.address === actionContext ? previous.lastConnected : null),
+                }));
+            } while (owner.again);
+            owner.reading = false;
+        }
+        reader.current = read;
+        void read();
         return () => { owner.closed = true; reader.current = null; };
-    }, [active, read]);
+    }, [actionContext, active, machineId, runAction]);
 
-    const refresh = React.useCallback(() => { if (reader.current) void read(reader.current); }, [read]);
+    const refresh = React.useCallback(() => { void reader.current?.(); }, []);
     const installHost = React.useCallback(() => {
         if (!active) return;
-        void runAction('browser.bridge.installHost', { machineId }, actionContext).catch(() => null).finally(refresh);
-    }, [actionContext, active, machineId, refresh, runAction]);
+        const read = reader.current;
+        void runAction('browser.bridge.installHost', { machineId }, actionContext).catch(() => null).finally(() => {
+            if (read && reader.current === read) void read();
+        });
+    }, [actionContext, active, machineId, runAction]);
 
-    return { active, ...answer, refresh, installHost };
+    const current = answer?.address === actionContext ? answer : null;
+    return {
+        active,
+        phase: current ? (current.bridge ? 'ready' : 'failed') : 'loading',
+        bridge: current?.bridge ?? null,
+        failure: current?.failure ?? null,
+        lastConnected: current?.lastConnected ?? null,
+        refresh,
+        installHost,
+    };
 }
