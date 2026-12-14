@@ -17,6 +17,7 @@ import {
   sealSavedSecretResourceStoredContentV1,
   sealSavedSecretResourceRecipientEnvelopesV1,
   prepareSavedSecretResourceUpdateContentV1,
+  isHostedWorkerConsentAllowedOnE2eeAccount,
 } from './savedSecretResourceContentV1.js';
 import {
   SavedSecretResourceContentV1Schema as BrowserSafeSavedSecretResourceContentV1Schema,
@@ -350,5 +351,15 @@ describe('savedSecretResourceContentV1', () => {
       storedContent: stored,
       resourceDataKey: new Uint8Array(32).fill(7),
     })).toBeNull();
+  });
+});
+
+describe('isHostedWorkerConsentAllowedOnE2eeAccount', () => {
+  it('admits the deploy, data view, Telegram result and growth consents and refuses the webhook status notice', () => {
+    expect(isHostedWorkerConsentAllowedOnE2eeAccount({ service: 'always_on', purpose: 'api_deploy' })).toBe(true);
+    expect(isHostedWorkerConsentAllowedOnE2eeAccount({ service: 'always_on', purpose: 'telegram_automation_result' })).toBe(true);
+    expect(isHostedWorkerConsentAllowedOnE2eeAccount({ service: 'always_on', purpose: 'growth_x_publish' })).toBe(true);
+    expect(isHostedWorkerConsentAllowedOnE2eeAccount({ service: 'always_on', purpose: 'channel_status_notice' })).toBe(false);
+    expect(isHostedWorkerConsentAllowedOnE2eeAccount({ service: 'voice', purpose: 'api_deploy' })).toBe(false);
   });
 });

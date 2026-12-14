@@ -127,8 +127,10 @@ function entry(
 async function openSetup(
   listed: () => readonly ReturnType<typeof entry>[],
   initialInput: Readonly<Record<string, unknown>>,
+  mode: 'plain' | 'e2ee' = 'plain',
 ) {
   home = await createSecretSettingsTestHarness({
+    mode,
     settings: settingsParse({ secrets: [] }),
     handleRequest: async (path, init) => {
       if (path !== CONSENTED || (init?.method && init.method !== 'GET'))
@@ -322,6 +324,25 @@ it('saves a new token readable by the Home for status notices only after showing
       ...WEBHOOKS,
       [FIELD]: { resourceId: created.resourceId, resourceRevision: 1 },
     });
+  } finally {
+    await view.close();
+  }
+});
+
+it('says before a token is typed that webhooks are unavailable on an end-to-end encrypted Account, and keeps polling open', async () => {
+  const view = await openSetup(() => [], WEBHOOKS, 'e2ee');
+  try {
+    await view.settle(() =>
+      expect(view.screen.getTextContent()).toContain(t('alwaysOnLookAfter.statusNoticeE2eeUnavailable')),
+    );
+    // Nothing offers a token the owner can only refuse, and nothing was sent to it.
+    expect(view.screen.findAllByTestId(`action-input.hostedWorkerSecret.${FIELD}.token`)).toHaveLength(0);
+    expect(view.screen.findAllByTestId(`action-input.hostedWorkerSecret.${FIELD}.save`)).toHaveLength(0);
+    expect(home!.creations).toHaveLength(0);
+    // The way out stays in the form: choosing polling clears the requirement.
+    await act(async () => { view.form.replaceInput({ transport: 'checkpointedPull' }); });
+    await view.pressSubmit();
+    await view.settle(() => expect(view.submitted).toHaveBeenCalledTimes(1));
   } finally {
     await view.close();
   }

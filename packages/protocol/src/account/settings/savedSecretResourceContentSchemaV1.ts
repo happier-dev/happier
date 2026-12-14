@@ -115,6 +115,17 @@ export const HostedWorkerSecretConsentV1Schema = lazyZodSchema(() => z.strictObj
 }));
 export type HostedWorkerSecretConsentV1 = Readonly<z.infer<typeof HostedWorkerSecretConsentV1Schema>>;
 
+/**
+ * The one list of consents an end-to-end encrypted Account may grant as a plaintext Saved Secret (the owner's
+ * explicit disclosure for consented hosted credential readers). The Saved Secret owner admits by it; a surface that
+ * would offer saving such a token asks it first instead of offering a Save the owner can only refuse.
+ */
+export function isHostedWorkerConsentAllowedOnE2eeAccount(consent: HostedWorkerSecretConsentV1): boolean {
+  return consent.service === 'always_on'
+    && (consent.purpose === 'api_deploy' || consent.purpose === 'data_view_query'
+      || consent.purpose === 'telegram_automation_result' || consent.purpose.startsWith('growth_'));
+}
+
 /** One consented saved secret, pinned to the revision whose consent the person saw. */
 export const HostedWorkerSecretPinV1Schema = lazyZodSchema(() => z.strictObject({
   resourceId: SavedSecretResourceIdV1Schema,

@@ -10,7 +10,7 @@ import { isTeamPrincipalRoleV1, TeamRoleV1Schema } from '@happier-dev/protocol/t
 import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
 import { captureSavedSecretRecipientCurrentnessInTx, type EncryptedSavedSecretMaterialStatus } from './savedSecretCurrentness';
 import { SavedSecretCatalogEntryV1Schema, type SavedSecretCatalogEntryV1, type SavedSecretCatalogCorruptEntryV1, type SavedSecretCatalogResultV1, type SavedSecretResourceEnvelopeCensusRecipientV1 } from '@happier-dev/protocol/account/settings/savedSecretCatalogV1';
-import { describeSavedSecretResourceContentV1, SavedSecretResourceStoredContentV1Schema, type SavedSecretResourceStoredContentV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
+import { describeSavedSecretResourceContentV1, isHostedWorkerConsentAllowedOnE2eeAccount, SavedSecretResourceStoredContentV1Schema, type SavedSecretResourceStoredContentV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
 import type { HostedTermsAcceptance, HostedTermsOptInContext } from '@happier-dev/protocol/auth/hostedTermsAcceptance';
 import { acceptHostedTermsOptInInTx, HostedTermsOptInRequiredError } from '@/app/legal/termsAcceptance';
 import { type AccountSettingsStoredContentEnvelope } from '@happier-dev/protocol/account/settings/accountSettingsStoredContentEnvelope';
@@ -1835,8 +1835,7 @@ async function writeSavedSecretResourceInTx(
         const consents = hostedWorkerConsents(input.storedContent);
         if (consents.length === 0 || consents.some(grant => {
             if (linkedLogin && hostedArmedWorkflowSecretUses.some(use => use.service === grant.service && use.purpose === grant.purpose)) return false;
-            return grant.service !== 'always_on' || (grant.purpose !== 'api_deploy' && grant.purpose !== 'data_view_query'
-                && grant.purpose !== 'telegram_automation_result' && !grant.purpose.startsWith('growth_'));
+            return !isHostedWorkerConsentAllowedOnE2eeAccount(grant);
         })
             || recipients.length || teams.length || groups.length) return { ok: false, error: "account_mode_mismatch" };
     }

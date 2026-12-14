@@ -6,7 +6,7 @@ import { listAccountSettingsSavedSecretReferences, listSavedSecretPersonalImport
     deriveSavedSecretImportResourceIdV1, readSavedSecretTransferSourceV1, type SavedSecretReferenceCatalogsV1 } from '@happier-dev/protocol/account/settings/savedSecretMutationOwner';
 import type { AccountSettingsHistorySavedSecretTransferV1 } from '@happier-dev/protocol/account/settings/accountSettingsApiV2';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
-import { openSavedSecretResourceStoredContentV1, sealSavedSecretResourceStoredContentV1, SavedSecretResourceContentV1Schema, sealSavedSecretResourceRecipientEnvelopesV1, prepareSavedSecretResourceUpdateContentV1, type HostedWorkerSecretConsentV1, type SavedSecretExternalSourceV1, type SavedSecretResourceSourceV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
+import { openSavedSecretResourceStoredContentV1, sealSavedSecretResourceStoredContentV1, SavedSecretResourceContentV1Schema, sealSavedSecretResourceRecipientEnvelopesV1, prepareSavedSecretResourceUpdateContentV1, isHostedWorkerConsentAllowedOnE2eeAccount, type HostedWorkerSecretConsentV1, type SavedSecretExternalSourceV1, type SavedSecretResourceSourceV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
 import { SavedSecretBackupRekeyRequiredV1Schema, type SavedSecretBackupRekeyRequiredV1, SavedSecretResourceActionErrorCodeV1Schema, SHARED_SAVED_SECRET_ACTION_PATHS_V1, SharedSavedSecretCreateInputV1Schema, SharedSavedSecretPromoteInputV1Schema, SharedSavedSecretMutationOutputV1Schema, SavedSecretResourceEnvelopeRepairOutputV1Schema, SharedSavedSecretPromoteOutputV1Schema } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
 import type { HostedTermsAcceptance } from '@happier-dev/protocol/auth/hostedTermsAcceptance';
 import type { SavedSecret } from '@happier-dev/protocol/profiles/backendProfileSchema';
@@ -489,8 +489,9 @@ async function sweepOwedSavedSecretResourceEnvelopes(params: Parameters<typeof r
 
 /**
  * Sealing and the owner envelope have one owner for standalone and atomic domain writes. Explicit hosted worker
- * consents (a token the person chose to let their Home use, e.g. to deploy) store the value readable by that Home:
- * the Home admits exactly that plain consented shape on either Account mode. No other secret is ever stored plain here.
+ * consents (a token the person chose to let their Home use, e.g. to deploy) store the value readable by that Home.
+ * On an end-to-end encrypted Account the Home admits only the consents the shared allowlist names, so any other is
+ * refused here with the Home's own code before the value leaves the device. No other secret is ever stored plain here.
  */
 export async function prepareSavedSecretResourceCreateInContext(
     context: Pick<ProfileAccountContext, 'resolveAccountEncryption' | 'assertCurrent' | 'accountId'>
@@ -502,6 +503,10 @@ export async function prepareSavedSecretResourceCreateInContext(
 ): Promise<Readonly<{ input: ReturnType<typeof SharedSavedSecretCreateInputV1Schema.parse>;
     resourceDataKey: Uint8Array | null; dispose(): void }>> {
     const hostedWorkerConsents = input.hostedWorkerConsents?.length ? [...input.hostedWorkerConsents] : undefined;
+    if (accountMode === 'e2ee' && hostedWorkerConsents?.some(consent => !isHostedWorkerConsentAllowedOnE2eeAccount(consent))) {
+        throw new HappyError('Home-readable secret refused on an end-to-end encrypted Account', false,
+            { code: 'account_mode_mismatch', effectAttempted: false });
+    }
     const mode = hostedWorkerConsents ? 'plain' : accountMode;
     const { encryption } = await context.resolveAccountEncryption();
     context.assertCurrent();

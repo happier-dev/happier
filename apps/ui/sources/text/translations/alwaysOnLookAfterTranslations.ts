@@ -58,6 +58,7 @@ const en = {
   addChecks: ({ count, price }: Pack) => `Add ${count} cloud checks (+${price}/mo)`,
   addChecksNoPrice: ({ count }: Count) => `Add ${count} cloud checks`,
   statusNoticeReason: ({ home }: Home) => `With webhooks, ${home} is the only one that receives your chat’s updates, so it needs this bot token to send the chat status notices.`,
+  statusNoticeE2eeUnavailable: `Webhooks aren’t available while this Account is end-to-end encrypted: the Home couldn’t read your bot token. Choose polling to receive messages.`,
 };
 
 type Copy = { [K in keyof typeof en]: (typeof en)[K] };
@@ -109,6 +110,7 @@ export const alwaysOnLookAfterTranslations = {
     addChecks: ({ count, price }: Pack) => `Afegeix ${count} comprovacions al núvol (+${price}/mes)`,
     addChecksNoPrice: ({ count }: Count) => `Afegeix ${count} comprovacions al núvol`,
     statusNoticeReason: ({ home }: Home) => `Amb webhooks, ${home} és l’únic que rep les actualitzacions del xat, així que necessita aquest token del bot per enviar avisos d’estat al xat.`,
+    statusNoticeE2eeUnavailable: `Els webhooks no estan disponibles mentre aquest compte estigui xifrat d’extrem a extrem: el Home no podria llegir el token del bot. Tria el sondeig per rebre missatges.`,
   },
   de: {
     startAndDeploy: ({ price }: Price) => `Always-On starten (${price}/Monat) und bereitstellen`,
@@ -155,6 +157,7 @@ export const alwaysOnLookAfterTranslations = {
     addChecks: ({ count, price }: Pack) => `${count} Cloud-Prüfungen hinzufügen (+${price}/Monat)`,
     addChecksNoPrice: ({ count }: Count) => `${count} Cloud-Prüfungen hinzufügen`,
     statusNoticeReason: ({ home }: Home) => `Mit Webhooks empfängt nur ${home} die Updates deines Chats. Deshalb braucht ${home} dieses Bot-Token, um dem Chat Statushinweise zu senden.`,
+    statusNoticeE2eeUnavailable: `Webhooks sind nicht verfügbar, solange dieses Konto Ende-zu-Ende-verschlüsselt ist: Das Home könnte dein Bot-Token nicht lesen. Wähle Polling, um Nachrichten zu empfangen.`,
   },
   es: {
     startAndDeploy: ({ price }: Price) => `Activar Always-On (${price}/mes) y desplegar`,
@@ -201,6 +204,7 @@ export const alwaysOnLookAfterTranslations = {
     addChecks: ({ count, price }: Pack) => `Añadir ${count} comprobaciones en la nube (+${price}/mes)`,
     addChecksNoPrice: ({ count }: Count) => `Añadir ${count} comprobaciones en la nube`,
     statusNoticeReason: ({ home }: Home) => `Con webhooks, ${home} es el único que recibe las actualizaciones de tu chat, así que necesita este token del bot para enviar avisos de estado al chat.`,
+    statusNoticeE2eeUnavailable: `Los webhooks no están disponibles mientras esta cuenta esté cifrada de extremo a extremo: el Home no podría leer el token del bot. Elige el sondeo para recibir mensajes.`,
   },
   fr: {
     startAndDeploy: ({ price }: Price) => `Activer Always-On (${price}/mois) et déployer`,
@@ -247,6 +251,7 @@ export const alwaysOnLookAfterTranslations = {
     addChecks: ({ count, price }: Pack) => `Ajouter ${count} vérifications cloud (+${price}/mois)`,
     addChecksNoPrice: ({ count }: Count) => `Ajouter ${count} vérifications cloud`,
     statusNoticeReason: ({ home }: Home) => `Avec les webhooks, seul ${home} reçoit les mises à jour de votre chat : il a donc besoin de ce jeton de bot pour envoyer des avis d’état au chat.`,
+    statusNoticeE2eeUnavailable: `Les webhooks ne sont pas disponibles tant que ce compte est chiffré de bout en bout : le Home ne pourrait pas lire votre jeton de bot. Choisissez l’interrogation pour recevoir les messages.`,
   },
   it: {
     startAndDeploy: ({ price }: Price) => `Attiva Always-On (${price}/mese) e distribuisci`,
@@ -293,6 +298,7 @@ export const alwaysOnLookAfterTranslations = {
     addChecks: ({ count, price }: Pack) => `Aggiungi ${count} controlli cloud (+${price}/mese)`,
     addChecksNoPrice: ({ count }: Count) => `Aggiungi ${count} controlli cloud`,
     statusNoticeReason: ({ home }: Home) => `Con i webhook, solo ${home} riceve gli aggiornamenti della tua chat, quindi gli serve questo token del bot per inviare avvisi di stato alla chat.`,
+    statusNoticeE2eeUnavailable: `I webhook non sono disponibili finché questo account è crittografato end-to-end: la Home non potrebbe leggere il token del bot. Scegli il polling per ricevere i messaggi.`,
   },
   ja: {
     startAndDeploy: ({ price }: Price) => `Always-On を開始（${price}/月）してデプロイ`,
@@ -339,6 +345,7 @@ export const alwaysOnLookAfterTranslations = {
     addChecks: ({ count, price }: Pack) => `クラウドチェックを ${count} 件追加（+${price}/月）`,
     addChecksNoPrice: ({ count }: Count) => `クラウドチェックを ${count} 件追加`,
     statusNoticeReason: ({ home }: Home) => `Webhook では、チャットの更新を受け取るのは ${home} だけです。そのため、チャットに状態の通知を送るにはこのボットトークンが必要です。`,
+    statusNoticeE2eeUnavailable: `このアカウントがエンドツーエンド暗号化されている間は、Home がボットトークンを読み取れないため Webhook は利用できません。メッセージはポーリングで受信してください。`,
   },
   pl: {
     startAndDeploy: ({ price }: Price) => `Włącz Always-On (${price}/mies.) i wdróż`,
@@ -385,6 +392,7 @@ export const alwaysOnLookAfterTranslations = {
     addChecks: ({ count, price }: Pack) => `Dodaj ${count} sprawdzeń w chmurze (+${price}/mies.)`,
     addChecksNoPrice: ({ count }: Count) => `Dodaj ${count} sprawdzeń w chmurze`,
     statusNoticeReason: ({ home }: Home) => `Przy webhookach tylko ${home} odbiera aktualizacje czatu, więc potrzebuje tego tokenu bota, aby wysyłać do czatu powiadomienia o stanie.`,
+    statusNoticeE2eeUnavailable: `Webhooki są niedostępne, dopóki to konto jest szyfrowane end-to-end: Home nie mógłby odczytać tokenu bota. Wybierz odpytywanie, aby odbierać wiadomości.`,
   },
   pt: {
     startAndDeploy: ({ price }: Price) => `Ativar Always-On (${price}/mês) e implantar`,
@@ -431,6 +439,7 @@ export const alwaysOnLookAfterTranslations = {
     addChecks: ({ count, price }: Pack) => `Adicionar ${count} verificações na nuvem (+${price}/mês)`,
     addChecksNoPrice: ({ count }: Count) => `Adicionar ${count} verificações na nuvem`,
     statusNoticeReason: ({ home }: Home) => `Com webhooks, só ${home} recebe as atualizações do seu chat, por isso precisa deste token do bot para enviar avisos de estado ao chat.`,
+    statusNoticeE2eeUnavailable: `Os webhooks não estão disponíveis enquanto esta conta tiver criptografia de ponta a ponta: o Home não conseguiria ler o token do bot. Escolha o polling para receber mensagens.`,
   },
   ru: {
     startAndDeploy: ({ price }: Price) => `Включить Always-On (${price}/мес.) и развернуть`,
@@ -477,6 +486,7 @@ export const alwaysOnLookAfterTranslations = {
     addChecks: ({ count, price }: Pack) => `Добавить облачные проверки: ${count} (+${price}/мес.)`,
     addChecksNoPrice: ({ count }: Count) => `Добавить облачные проверки: ${count}`,
     statusNoticeReason: ({ home }: Home) => `При вебхуках обновления чата получает только ${home}, поэтому ему нужен этот токен бота, чтобы отправлять в чат уведомления о состоянии.`,
+    statusNoticeE2eeUnavailable: `Вебхуки недоступны, пока эта учётная запись защищена сквозным шифрованием: Home не смог бы прочитать токен бота. Выберите опрос, чтобы получать сообщения.`,
   },
   'zh-Hans': {
     startAndDeploy: ({ price }: Price) => `开启 Always-On（${price}/月）并部署`,
@@ -523,5 +533,6 @@ export const alwaysOnLookAfterTranslations = {
     addChecks: ({ count, price }: Pack) => `添加 ${count} 个云端检查（+${price}/月）`,
     addChecksNoPrice: ({ count }: Count) => `添加 ${count} 个云端检查`,
     statusNoticeReason: ({ home }: Home) => `使用 Webhook 时，只有 ${home} 会收到聊天的更新，因此它需要这个机器人令牌来向聊天发送状态通知。`,
+    statusNoticeE2eeUnavailable: `此账户启用端到端加密期间无法使用 Webhook：Home 无法读取你的机器人令牌。请选择轮询来接收消息。`,
   },
 } satisfies Record<string, Copy>;

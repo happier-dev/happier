@@ -269,6 +269,32 @@ describe("readHostedWorkerSavedSecretInTx + domain-minted AdmittedSecretUse", ()
         }
     });
 
+    it.each([
+        { accountMode: 'plain', purpose: 'channel_status_notice', admitted: true },
+        { accountMode: 'e2ee', purpose: 'api_deploy', admitted: true },
+        { accountMode: 'e2ee', purpose: 'channel_status_notice', admitted: false },
+    ] as const)('decides a Home-readable $purpose token by the persisted $accountMode Account mode (admitted: $admitted)', async ({ accountMode, purpose, admitted }) => {
+        const owner = await db.account.create({ data: { publicKey: `pk-${randomUUID()}`, encryptionMode: accountMode }, select: { id: true } });
+        const token = await createAccountTokenForTests(owner.id, { kind: 'account', authority: 'present_user' });
+        const resourceId = randomUUID();
+        const app = createAuthenticatedTestApp({ authentication: 'real' });
+        registerSavedSecretResourceRoutes(app);
+        try {
+            const response = await app.inject({
+                method: 'POST', url: homeDomainActionPathForMethod('secrets.shared.create', 'POST'),
+                headers: { authorization: `Bearer ${token}` },
+                payload: { resourceId, displayName: 'Telegram bot token', kind: 'token', encryptionMode: 'plain',
+                    storedContent: { t: 'plain', v: { v: 1, name: 'Telegram bot token', kind: 'token', value: 'fixture-token',
+                        hostedWorkerConsents: [{ service: 'always_on', purpose }] } } },
+            });
+            expect(response.statusCode, response.body).toBe(admitted ? 200 : 409);
+            if (!admitted) expect(response.json()).toEqual({ error: 'account_mode_mismatch' });
+            expect(await db.savedSecretResource.count({ where: { id: resourceId } })).toBe(admitted ? 1 : 0);
+        } finally {
+            await app.close();
+        }
+    });
+
     it('enforces the Cloud consent at the saved-secret write owner', async () => {
         const owner = await db.account.create({ data: { publicKey: `pk-${randomUUID()}`, encryptionMode: 'plain' }, select: { id: true } });
         const resourceId = `cloud-service-secret-${randomUUID().slice(0, 8)}`;

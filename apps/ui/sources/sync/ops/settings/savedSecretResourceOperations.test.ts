@@ -760,6 +760,24 @@ describe('Saved Secret operations through their real Account and Action owners',
             accountGrants: [], teamGrants: [], groupGrants: [] })).toMatchObject({ ok: true });
     });
 
+    it.each(['plain', 'e2ee'] as const)('sends a webhook status notice token only from a plaintext Account (%s)', async mode => {
+        const account = await openAccount(mode);
+        // The Home accepts whatever arrives, so only the client can keep the readable value on the device.
+        account.setEffect((_path, body) => Response.json({
+            resourceId: SharedSavedSecretCreateInputV1Schema.parse(body).resourceId, revision: 1 }));
+        const created = await createSavedSecretResource({ scope: account.scope, name: 'Telegram bot token', kind: 'token',
+            value: 'bot-token-sentinel', accountGrants: [], teamGrants: [], groupGrants: [],
+            hostedWorkerConsents: [{ service: 'always_on', purpose: 'channel_status_notice' }] });
+        if (mode === 'plain') {
+            expect(created).toMatchObject({ ok: true, revision: 1 });
+            expect(account.writes).toHaveLength(1);
+            return;
+        }
+        // The same code the Home answers with, so every caller reads one refusal.
+        expect(created).toMatchObject({ ok: false, failure: { code: 'account_mode_mismatch', actionFailure: { effectAttempted: false } } });
+        expect(account.writes).toEqual([]);
+    });
+
     it('keeps the closed create refusal through the full transaction', async () => {
         const account = await openAccount();
         const draft = { id: 'refused-create', name: 'Synthetic', kind: 'token' as const,

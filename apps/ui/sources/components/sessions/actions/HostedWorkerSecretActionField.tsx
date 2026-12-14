@@ -90,7 +90,7 @@ function AccountHostedWorkerSecretField(
   const label = typeof field.title === 'string' ? field.title : field.path;
   const parsed = HostedWorkerSecretPinV1Schema.safeParse(props.value);
   const value = parsed.success ? parsed.data : null;
-  const { read, retry, choose, save, saving, saveFailed, offer } =
+  const { read, retry, choose, save, saving, saveFailed, offer, newTokenRefused } =
     useHostedWorkerSecretChoice({
       lifetime: props.lifetime,
       consent: props.consent,
@@ -121,10 +121,13 @@ function AccountHostedWorkerSecretField(
     );
   }
   const choices = read.status === 'ready' ? read.choices : [];
+  const offersNewToken = disclosure !== undefined && !newTokenRefused;
   const showForm =
-    disclosure !== undefined &&
+    offersNewToken &&
     read.status === 'ready' &&
     (adding || choices.length === 0);
+  const refusesNewToken =
+    disclosure !== undefined && newTokenRefused && read.status === 'ready' && choices.length === 0;
   const disabled = props.disabled || saving;
 
   const choice =
@@ -145,7 +148,7 @@ function AccountHostedWorkerSecretField(
               resourceRevision: entry.revision,
             },
           })),
-          ...(disclosure === undefined
+          ...(!offersNewToken
             ? []
             : [
                 {
@@ -194,6 +197,16 @@ function AccountHostedWorkerSecretField(
     <View style={GAP_STYLE}>
       {choice}
       {choice ? reason : null}
+      {refusesNewToken ? (
+        // The owner refuses a Home-readable token on an end-to-end encrypted Account: say so before anything is typed.
+        <HappierText
+          testID={`${testID}.e2eeUnavailable`}
+          variant="meta"
+          tone="secondary"
+        >
+          {t('alwaysOnLookAfter.statusNoticeE2eeUnavailable')}
+        </HappierText>
+      ) : null}
       {showForm ? (
         <>
           <HappierInputField<string>

@@ -9,6 +9,7 @@ export {
   HostedWorkerSecretPurposeV1Schema,
   HostedWorkerSecretConsentV1Schema,
   HostedWorkerSecretPinV1Schema,
+  isHostedWorkerConsentAllowedOnE2eeAccount,
   type HostedWorkerSecretServiceV1,
   type HostedWorkerSecretPurposeV1,
   type HostedWorkerSecretConsentV1,

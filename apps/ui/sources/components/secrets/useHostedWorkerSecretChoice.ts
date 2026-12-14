@@ -1,8 +1,9 @@
 import * as React from 'react';
 import { parseSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
-import type {
-  HostedWorkerSecretConsentV1,
-  HostedWorkerSecretPinV1,
+import {
+  isHostedWorkerConsentAllowedOnE2eeAccount,
+  type HostedWorkerSecretConsentV1,
+  type HostedWorkerSecretPinV1,
 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
 import { HAPPIER_CLOUD_TERMS_VERSION } from '@happier-dev/protocol/auth/hostedTermsAcceptance';
 
@@ -10,6 +11,7 @@ import type { AlwaysOnOffer } from '@happier-dev/plugin-ui/components';
 
 import { requestHostedTermsAcceptance } from '@/components/account/auth/requestHostedTermsAcceptance';
 import { readHomeName, useActiveHomeAlwaysOnOffer } from '@/components/plans/alwaysOn/useAlwaysOnLookAfter';
+import { usePluginSurfaceAccountEncryptionMode } from '@/components/plugins/surfaces/pluginSurfaceContext';
 import { useMountedShouldContinue } from '@/hooks/ui/useMountedShouldContinue';
 import {
   readHostedWorkerSecretChoices,
@@ -93,6 +95,23 @@ export function useHostedWorkerSecretChoice(
   const offer = React.useMemo<AlwaysOnOffer>(() => activeOffer.kind === 'unavailable'
     ? { kind: 'selfHosted', homeName: readHomeName(serverId) } : activeOffer, [activeOffer, serverId]);
 
+  // The Saved Secret owner refuses this consent on an end-to-end encrypted Account: say so instead of offering Save.
+  // The mode is the one of the Account the token is saved to, whichever Home is focused. The field waits for its first
+  // answer; a failed read ends that wait and the owner still decides at Save. A reconnect reads the mode again, so the
+  // last answer stands meanwhile and never takes the field away from someone typing.
+  const refusedOnE2ee = !isHostedWorkerConsentAllowedOnE2eeAccount(props.consent);
+  const accountMode = usePluginSurfaceAccountEncryptionMode({ accountLifetime: refusedOnE2ee ? lifetime : null });
+  const [answered, setAnswered] = React.useState<Readonly<{
+    lifetime: ServerAccountScopeLifetime;
+    mode: 'plain' | 'e2ee' | null;
+  }> | null>(null);
+  const answer = answered?.lifetime === lifetime ? answered : null;
+  if (accountMode.status === 'ready' ? answer?.mode !== accountMode.mode : accountMode.status === 'unavailable' && !answer)
+    setAnswered({ lifetime, mode: accountMode.status === 'ready' ? accountMode.mode : null });
+  const newTokenRefused = refusedOnE2ee && answer?.mode === 'e2ee';
+  const shownRead: HostedWorkerSecretChoicesRead =
+    refusedOnE2ee && !answer && read.status === 'ready' ? { status: 'loading' } : read;
+
   const retry = React.useCallback(() => setReadCount((count) => count + 1), []);
   const choose = React.useCallback(
     (choice: HostedWorkerSecretChoice) => {
@@ -167,5 +186,5 @@ export function useHostedWorkerSecretChoice(
     return true;
   };
 
-  return { read, retry, choose, save, saving, saveFailed, offer };
+  return { read: shownRead, retry, choose, save, saving, saveFailed, offer, newTokenRefused };
 }
