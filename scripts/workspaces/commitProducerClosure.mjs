@@ -751,7 +751,7 @@ function buildRevisionView(repo, git, rev, trackedOnly, changedOnDisk, observe) 
       const { source, imports } = parsed;
       const resolved = [];
       const additionalProbes = [];
-      for (const { specifier, names, typeNames } of imports) {
+      for (const { specifier, names } of imports) {
         if (reverse) {
           const candidates = names.filter(name => reverse.names.has(name));
           if (!candidates.length && !reverse.deleted.size) continue;
@@ -770,12 +770,12 @@ function buildRevisionView(repo, git, rev, trackedOnly, changedOnDisk, observe) 
             continue;
           }
           // Declaration-only exports still need the compiler and generated outputs.
-          if (!typeNames || !match || !hasSource(match.declaration)) {
+          if (!match || !hasSource(match.declaration)) {
             if (checkUncommitted) additionalProbes.push({ specifier, names });
             continue;
           }
         }
-        resolved.push({ specifier, names: localOnly && !local ? typeNames : names, target: resolveImport(file, specifier) });
+        resolved.push({ specifier, names, target: resolveImport(file, specifier) });
       }
       if (checkUncommitted) {
         try {

@@ -325,3 +325,31 @@ test('commit gate rejects only missing names introduced by the packet', async t 
   const fixed = commit(existing, added);
   assert.equal((await runCommitGate({ repo, base, tree: fixed })).verdict, 'pass');
 });
+
+test('publication refuses new workspace runtime exports present only in the checkout', async t => {
+  const { repo, write, commit } = await fixture(t);
+  const consumer = 'apps/cli/src/withheldRequesterAccountSettings.ts';
+  const producer = 'packages/protocol/src/actions/approvalProfiles.ts';
+  const specifier = '@happier-dev/protocol/actions/approvalProfiles';
+  const expected = ['READ_ONLY_APPROVAL_PROFILE_ID', 'resolveApprovalProfileActionDefaultV1'];
+  await write('packages/protocol/package.json', JSON.stringify({
+    name: '@happier-dev/protocol',
+    exports: {
+      './*': { 'happier-source': './src/*.ts', types: './dist/*.d.ts', default: './dist/*.js' },
+    },
+  }));
+  await write(producer, 'export const original = 1;\n');
+  await write(consumer, 'export const entry = 1;\n');
+  const base = commit('apps', 'packages');
+  await write(consumer, `export { ${expected.join(', ')} } from '${specifier}';\n`);
+  const tree = commit(consumer);
+  await write(producer, `export const original = 1;\n${expected.map(name => `export const ${name} = 1;`).join('\n')}\n`);
+
+  const verdict = await runCommitGate({ repo, base, tree });
+  assert.equal(verdict.verdict, 'refused');
+  const findings = expected.map(name => `missing export: ${consumer} imports { ${name} } from ${specifier}`);
+  assert.deepEqual(verdict.findings, findings);
+  assert.deepEqual(commitLocalImportClosure({ repo, base, tree, checkUncommitted: false }).findings, findings);
+
+  assert.equal((await runCommitGate({ repo, base, tree: commit(producer) })).verdict, 'pass');
+});
