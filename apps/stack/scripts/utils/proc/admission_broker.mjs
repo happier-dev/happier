@@ -733,17 +733,22 @@ export function createAdmissionBroker({ root,
     return !isCommitEntry(item) && !item.slot && !item.blocked && !item.socket.destroyed && hostMemoryFloorFits(item)
       && memoryCapacityFits(item) && minimumCpuCores(item) <= totalCpuCores;
   }
+  // Admission can reclaim at most every admitted slot's memory. A floor above
+  // that waits for memory outside admission to leave, so holding fitting work
+  // back gains it nothing (linux1 2026-12-14: 10 h idle behind a 5 GiB floor
+  // with 4.3 GiB achievable). Admitted slots count as achievable, so once
+  // outside memory leaves, the waiter holds again and they drain for it.
+  function slotMemoryAchievable(item) {
+    return minimumFloor(item) <= (sample.achievableMemoryKiB ?? sample.availableMemoryKiB);
+  }
   function canReserveHead(item, pressure, now) {
-    const minimumFloorKiB = minimumFloor(item);
     const minimumCpu = minimumCpuCores(item);
     if (item.slot || item.blocked || item.socket.destroyed || !memoryCapacityFits(item)
-      || minimumCpu > totalCpuCores) return false;
+      || minimumCpu > totalCpuCores || !slotMemoryAchievable(item)) return false;
     // Keep an overdue head eligible through temporary resource shortages. Its
     // actual grant still goes through the normal memory, CPU and resource checks.
     if (protectedTurn(item, now)) return true;
-    const capacityKiB = sample.achievableMemoryKiB ?? sample.availableMemoryKiB;
-    return hostMemoryFloorAchievable(item)
-      && minimumFloorKiB <= capacityKiB && minimumCpu <= totalCpuCores - pressure;
+    return hostMemoryFloorAchievable(item) && minimumCpu <= totalCpuCores - pressure;
   }
   function selectServiceHead(pressure, now) {
     const first = waiting.find(item => canReserveHead(item, pressure, now));
@@ -766,7 +771,7 @@ export function createAdmissionBroker({ root,
     // Keep ownership through the client's ready handshake. A workspace block
     // pauses that ownership while preserving the original arrival time.
     return waiting.find(item => protectedTurn(item, now) && !item.blocked && !item.settled && !item.socket.destroyed
-      && memoryCapacityFits(item) && minimumCpuCores(item) <= totalCpuCores);
+      && memoryCapacityFits(item) && slotMemoryAchievable(item) && minimumCpuCores(item) <= totalCpuCores);
   }
   function status(observation = cpu) {
     const now = Date.now();

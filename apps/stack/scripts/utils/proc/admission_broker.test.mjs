@@ -5064,6 +5064,32 @@ test('an aged waiter whose floor exceeds achievable memory leaves capacity for s
   await holder.release();
 });
 
+test('an overdue head beyond achievable memory on an idle host does not hold smaller jobs (linux1 2026-12-14)', { ...linux, timeout: 10_000 }, async t => {
+  // linux1 17:20 UTC: no admitted slot, 4.3 GiB achievable in the jobs slice
+  // (QA stacks and browsers hold the rest), a 5 GiB compiler waiting 600 min,
+  // and 0.5-3 GiB jobs that fit queued behind it for hours.
+  const gib = 1024 * 1024;
+  const achievableKiB = Math.round(4.3 * gib);
+  const { root } = await fixture(t, {
+    cpuCores: 8,
+    readCpuPressure: () => 3,
+    readMemory: () => ({ availableMemoryKiB: achievableKiB, totalMemoryKiB: 25 * gib }),
+    admitDisk: () => ({ admitted: true }),
+  });
+  const unachievableHead = await acquire(root, 5 * gib, t, {
+    className: 'validation', cpuCost: 2, arrivedAt: Date.now() - 2 * headReservationDelayMs,
+  });
+  const behind = await acquire(root, 2 * gib, t, {
+    className: 'focused-validation', cpuCost: 1, arrivedAt: Date.now() - headReservationDelayMs,
+  });
+  const sample = await requestAdmissionSample(root);
+  assert.equal(sample.achievableMemoryKiB, achievableKiB);
+  assert.equal(sample.activeCount, 1, 'a fitting overdue job must start while the head cannot fit even an empty host');
+  assert.equal(sample.waitingCount, 1, 'the unachievable head stays queued with its turn');
+  await (await behind.admit()).release();
+  unachievableHead.socket.destroy();
+});
+
 test('a waiting compiler head whose autoHostMemoryFloorKiB fits achievable host memory holds small admissions until slots drain', { ...linux, timeout: 10_000 }, async t => {
   const gib = 1024 * 1024;
   const baseHostFreeKiB = 66 * gib;
