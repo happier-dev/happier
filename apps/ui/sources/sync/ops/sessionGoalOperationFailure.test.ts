@@ -27,4 +27,9 @@ describe('resolveSessionGoalFailurePresentation', () => {
             message: 't:session.workState.notReadyMessage',
         });
     });
+
+    it('puts a typed Action refusal in words instead of showing its code', () => {
+        expect(resolveSessionGoalFailurePresentation({ ok: false, error: 'target_unavailable', errorCode: 'target_unavailable' }))
+            .toEqual({ title: 't:common.error', message: 't:errors.actionTargetUnavailable' });
+    });
 });

@@ -1,5 +1,6 @@
 import { RPC_ERROR_CODES, RPC_ERROR_MESSAGES } from '@happier-dev/protocol/rpc';
 
+import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { t } from '@/text';
 
 export type SessionGoalFailureResult = Readonly<{
@@ -70,5 +71,5 @@ export function resolveSessionGoalFailurePresentation(
             message: t('session.workState.unsupportedMessage'),
         };
     }
-    return { title: t('common.error'), message: result.error };
+    return { title: t('common.error'), message: resolveActionExecutionErrorMessage(result, result.error) };
 }
