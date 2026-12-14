@@ -332,7 +332,8 @@ function createReviewActionSpecs(): readonly [
       referenceForField: (path, value) => path === 'reviewId' && typeof value === 'string'
         ? { kind: 'artifact', id: value, unavailableWithoutName: true } : undefined,
     },
-    inputHints: { title: 'Apply accepted review findings', fields: [
+    inputHints: { title: 'Apply accepted review findings',
+      description: 'Send accepted findings to a session or prepare a prompt to apply them later.', fields: [
       { path: 'sessionId', title: 'Session', widget: 'select', optionsSourceId: 'sessions',
         description: 'Destination Session when sending. Omit when preparing a prompt.' },
       { path: 'destination', title: 'Prompt destination', widget: 'select',

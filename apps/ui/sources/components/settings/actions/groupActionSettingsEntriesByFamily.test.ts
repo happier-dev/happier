@@ -1,7 +1,10 @@
 import { describe, expect, it } from 'vitest';
+import { DEFAULT_ACTIONS_SETTINGS_V1 } from '@happier-dev/protocol/account/settings/accountSettings';
+import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 
-import type { ActionSettingsEntry } from './buildActionSettingsEntries';
+import { buildApiTokenGrantActionGroups } from '../apiTokens/grant/apiTokenGrantCatalog';
+import { buildActionSettingsEntry, type ActionSettingsEntry } from './buildActionSettingsEntries';
 import { groupActionSettingsEntriesByFamily } from './groupActionSettingsEntriesByFamily';
 
 function entry(actionId: string, title: string): ActionSettingsEntry {
@@ -50,7 +53,7 @@ describe('groupActionSettingsEntriesByFamily', () => {
         expect(new Set(sections.map((section) => section.key)).size).toBe(2);
     });
 
-    it('groups entries into ordered family sections with runtime families first', () => {
+    it('puts topical sections in category order and preserves row order within each section', () => {
         const sections = groupActionSettingsEntriesByFamily([
             entry('memory.search', 'Search memory'),
             entry('browser.navigate', 'Navigate browser'),
@@ -59,7 +62,7 @@ describe('groupActionSettingsEntriesByFamily', () => {
         ]);
 
         const families = sections.map((section) => section.family);
-        expect(families).toEqual(['browser', 'simulator', 'general']);
+        expect(families).toEqual(['prompts', 'browser', 'simulator']);
         // Browser section keeps both browser entries.
         const browser = sections.find((section) => section.family === 'browser')!;
         expect(browser.entries.map((candidate) => candidate.actionId)).toEqual(['browser.navigate', 'browser.reload']);
@@ -76,6 +79,91 @@ describe('groupActionSettingsEntriesByFamily', () => {
         expect(groupActionSettingsEntriesByFamily([])).toEqual([]);
     });
 
+    it('uses the same product categories in Settings and token grants without multiplying whole-family choices', () => {
+        const actionIds = ['projects.list', 'machines.list', 'file.editor.save', 'artifact.folders.list', 'wait'] as const;
+        const settingsEntries = actionIds.map(actionId => {
+            const built = buildActionSettingsEntry({
+                actionId,
+                settings: DEFAULT_ACTIONS_SETTINGS_V1,
+                availability: {
+                    executionRunsEnabled: true, memorySearchEnabled: true, voiceEnabled: true,
+                    sessionHandoffEnabled: true, voiceShareDeviceInventory: true,
+                },
+            });
+            if (!built) throw new Error(`Action Settings did not produce ${actionId}`);
+            return built;
+        });
+        const settingsGroups = groupActionSettingsEntriesByFamily(settingsEntries);
+        const tokenGroups = buildApiTokenGrantActionGroups();
+        const familyRows = tokenGroups.flatMap(group => group.families);
+        expect(familyRows.map(row => row.family).sort()).toEqual(
+            [...new Set(tokenGroups.flatMap(group => group.actions.flatMap(row => row.family === null ? [] : [row.family])))].sort(),
+        );
+        expect(actionIds.map(actionId => ({
+            actionId,
+            settingsCategory: settingsGroups.find(group => group.entries.some(row => row.actionId === actionId))?.family,
+            tokenCategories: tokenGroups.filter(group => group.actions.some(row => row.id === actionId)).map(group => group.settingsFamily),
+        }))).toEqual([
+            { actionId: 'projects.list', settingsCategory: 'projects', tokenCategories: ['projects'] },
+            { actionId: 'machines.list', settingsCategory: 'machines', tokenCategories: ['machines'] },
+            { actionId: 'file.editor.save', settingsCategory: 'files', tokenCategories: ['files'] },
+            { actionId: 'artifact.folders.list', settingsCategory: 'artifacts', tokenCategories: ['artifacts'] },
+            { actionId: 'wait', settingsCategory: 'general', tokenCategories: ['general'] },
+        ]);
+    });
+
+    it('uses the person-facing catalog description in token rows when it differs from tool prose', () => {
+        const rows = new Map(buildApiTokenGrantActionGroups().flatMap(group => group.actions.map(row => [row.id, row] as const)));
+        const person = getActionSpec('artifact.folders.list');
+        expect(person.inputHints?.description).toBeTruthy();
+        expect(person.inputHints?.description).not.toBe(person.description);
+        expect(rows.get(person.id)?.description).toBe(person.inputHints?.description);
+    });
+
+    it('shows readable text for a catalog Action without agent prose', () => {
+        const spec = getActionSpec('secrets.list');
+        const { description: _description, inputHints: _inputHints, ...withoutCopy } = spec;
+        const rows = buildApiTokenGrantActionGroups([withoutCopy]).flatMap(group => group.actions);
+        expect(rows).toEqual([expect.objectContaining({ id: spec.id, description: spec.title })]);
+    });
+
+    it('authors person-facing text for the Actions that previously had neither description', () => {
+        const previouslyUndescribed = [
+            'mcp.servers.signIn.start',
+            'mcp.servers.create',
+            'registries.updates.check',
+            'registries.sources.detect',
+            'registries.sources.create',
+            'registries.sources.update',
+            'registries.sources.token.set',
+            'registries.sources.delete',
+            'secrets.list',
+            'secrets.create',
+            'secrets.update',
+            'secrets.delete',
+            'secrets.link',
+            'secrets.export',
+            'mcp.rules.set',
+            'skills.rules.set',
+            'session.capabilities.get',
+            'session.capabilities.set',
+            'skills.found.read',
+            'skills.found.adopt',
+            'skills.list',
+            'skills.create',
+            'skills.update',
+            'skills.duplicate',
+            'skills.delete',
+            'skills.install',
+            'skills.export',
+            'skills.updates.diff',
+            'skills.updates.apply',
+            'review.apply',
+        ] as const;
+        const missing = previouslyUndescribed.filter(id => !getActionSpec(id).inputHints?.description?.trim());
+        expect(missing).toEqual([]);
+    });
+
     it('splits resource reads from changes while leaving Session and Source control in their own families', () => {
         const sections = groupActionSettingsEntriesByFamily([
             entry('machines.storage.trash.move', 'Move items to Trash'),
@@ -90,27 +178,25 @@ describe('groupActionSettingsEntriesByFamily', () => {
             entry('scm.worktree.remove', 'Remove worktree'),
         ]);
 
-        expect(sections.map((section) => section.family)).toEqual([
-            'resources', 'resources', 'session', 'scm',
-        ]);
-        expect(sections.slice(0, 2).map((section) => section.titleKey)).toEqual([
+        const resources = sections.filter(section => section.family === 'resources');
+        expect(resources.map((section) => section.titleKey)).toEqual([
             'settingsActions.families.resources.reading.title',
             'settingsActions.families.resources.changing.title',
         ]);
-        expect(sections[0]?.entries.map((candidate) => candidate.actionId)).toEqual([
+        expect(resources[0]?.entries.map((candidate) => candidate.actionId)).toEqual([
             'machines.vitals.get',
             'machines.resources.policy.get',
             'machines.guard.get',
             'machines.processes.list',
             'machines.storage.summary.get',
         ]);
-        expect(sections[1]?.entries.map((candidate) => candidate.actionId)).toEqual([
+        expect(resources[1]?.entries.map((candidate) => candidate.actionId)).toEqual([
             'machines.storage.trash.move',
             'machines.processes.startAgain',
             'machines.resources.policy.set',
         ]);
-        expect(sections[2]?.entries.map((candidate) => candidate.actionId)).toEqual(['session.stop']);
-        expect(sections[3]?.entries.map((candidate) => candidate.actionId)).toEqual(['scm.worktree.remove']);
-        expect(sections[1]?.relatedActionIds).toEqual(['session.stop', 'scm.worktree.remove']);
+        expect(sections.find(section => section.family === 'session')?.entries.map((candidate) => candidate.actionId)).toEqual(['session.stop']);
+        expect(sections.find(section => section.family === 'scm')?.entries.map((candidate) => candidate.actionId)).toEqual(['scm.worktree.remove']);
+        expect(resources[1]?.relatedActionIds).toEqual(['session.stop', 'scm.worktree.remove']);
     });
 });

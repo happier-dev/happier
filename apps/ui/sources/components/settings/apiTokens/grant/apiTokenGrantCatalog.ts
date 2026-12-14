@@ -12,8 +12,10 @@ import type {
 import {
     ACTION_SETTINGS_FAMILY_ORDER,
     resolveActionIdFamilySettingsFamily,
+    resolveActionSettingsPlacement,
     type ActionSettingsFamily,
 } from '@/components/settings/actions/actionSettingsFamily';
+import { describeActionForSettings } from '@/components/settings/actions/describeActionForSettings';
 import { providerModelConnectionTitle } from '@/providers/models/providerModelConnectionTitle';
 
 import { apiTokenGrantModelKey } from './apiTokenGrantDraft';
@@ -38,14 +40,6 @@ export type ApiTokenGrantActionGroup = Readonly<{
     actions: readonly ApiTokenGrantableAction[];
 }>;
 
-const FAMILY_BY_ACTION_ID: ReadonlyMap<string, ActionIdFamilyV1> = (() => {
-    const index = new Map<string, ActionIdFamilyV1>();
-    for (const [family, ids] of Object.entries(ACTION_ID_FAMILIES_V1) as [ActionIdFamilyV1, readonly string[]][]) {
-        for (const id of ids) if (!index.has(id)) index.set(id, family);
-    }
-    return index;
-})();
-
 /** Decisions are the Approve switch, and discovery always passes: neither is chosen as an Action. */
 const NOT_CHOSEN_AS_ACTIONS: ReadonlySet<string> = new Set<string>([
     ...DECISION_ACTION_IDS,
@@ -65,32 +59,30 @@ function buildApiTokenGrantActionGroupsFromSpecs(specs: readonly ActionSpec[]): 
     const familyCounts = new Map<ActionIdFamilyV1, number>();
     for (const spec of specs) {
         if (!isGrantableSpec(spec)) continue;
-        const family = FAMILY_BY_ACTION_ID.get(spec.id) ?? null;
-        const group = family ? resolveActionIdFamilySettingsFamily(family) : 'general';
-        let list = actionsByGroup.get(group);
+        const { category, protocolFamily: family } = resolveActionSettingsPlacement(spec.id);
+        let list = actionsByGroup.get(category);
         if (!list) {
             list = [];
-            actionsByGroup.set(group, list);
+            actionsByGroup.set(category, list);
         }
-        list.push({ id: spec.id, title: spec.title, description: spec.description ?? null, family });
+        list.push({ id: spec.id, title: spec.title, description: describeActionForSettings(spec), family });
         if (family) familyCounts.set(family, (familyCounts.get(family) ?? 0) + 1);
     }
-    const groups: ApiTokenGrantActionGroup[] = [];
-    for (const settingsFamily of ACTION_SETTINGS_FAMILY_ORDER) {
-        const actions = actionsByGroup.get(settingsFamily);
-        if (!actions || actions.length === 0) continue;
-        actions.sort((left, right) => left.title.localeCompare(right.title));
-        const seenFamilies = new Set<ActionIdFamilyV1>();
-        const families: ApiTokenGrantableFamily[] = [];
-        for (const action of actions) {
-            if (action.family && !seenFamilies.has(action.family)) {
-                seenFamilies.add(action.family);
-                families.push({ family: action.family, actionCount: familyCounts.get(action.family) ?? 0 });
-            }
-        }
-        groups.push({ settingsFamily, families, actions });
+    const familiesByGroup = new Map<ActionSettingsFamily, ApiTokenGrantableFamily[]>();
+    for (const [family, actionCount] of familyCounts) {
+        const category = resolveActionIdFamilySettingsFamily(family);
+        const row = { family, actionCount };
+        const families = familiesByGroup.get(category);
+        if (families) families.push(row); else familiesByGroup.set(category, [row]);
     }
-    return groups;
+
+    return ACTION_SETTINGS_FAMILY_ORDER.flatMap<ApiTokenGrantActionGroup>(settingsFamily => {
+        const actions = actionsByGroup.get(settingsFamily) ?? [];
+        const families = familiesByGroup.get(settingsFamily) ?? [];
+        if (actions.length === 0 && families.length === 0) return [];
+        actions.sort((left, right) => left.title.localeCompare(right.title));
+        return [{ settingsFamily, families, actions }];
+    });
 }
 
 const readDefaultApiTokenGrantActionGroups = memoizeActionSpecValue(

@@ -212,6 +212,7 @@ function projectMcpObservation(input: unknown): unknown {
 }
 function mcpSpec<TId extends McpServerActionIdV1>(id: TId, title: string, summary: string, options: Readonly<{
   read?: boolean; danger?: boolean; machine?: boolean; confirm?: boolean; direct?: boolean;
+  fields?: NonNullable<PreNormalizedActionSpec['inputHints']>['fields'];
 }>): PreNormalizedActionSpec & Readonly<{ id: TId; inputSchema: (typeof inputs)[TId]; outputSchema: (typeof outputs)[TId] }> {
   return {
     id, approvalPolicy: options.confirm ? { uiConfirmation: 'policy' } : options.direct ? { uiConfirmation: 'direct' } : {},
@@ -219,7 +220,7 @@ function mcpSpec<TId extends McpServerActionIdV1>(id: TId, title: string, summar
     requiredAuthority: 'account_automation', executionPlacement: options.machine ? 'machine' : 'account', placements: [],
     surfaces: { ui: true, cli: true, agent: true, mcp: true, voice: false, rpc: true },
     bindings: { rpcMethod: id, mcpToolName: id.replaceAll('.', '_') },
-    inputSchema: inputs[id], outputSchema: outputs[id], inputHints: { description: summary, fields: [] },
+    inputSchema: inputs[id], outputSchema: outputs[id], inputHints: { description: summary, fields: options.fields ?? [] },
     projectObservationInput: projectMcpObservation, projectObservationOutput: projectMcpObservation,
     ...(options.danger ? { approvalPresentation: { summary: () => null, inputSchema: mcpReviewSchema(id),
       inputHints: { description: summary, fields: mcpReviewFields },
@@ -230,13 +231,13 @@ function mcpSpec<TId extends McpServerActionIdV1>(id: TId, title: string, summar
 function createMcpServerActionSpecsV1() {
   return [
   { ...mcpSpec('mcp.servers.signIn.start', 'Sign in to MCP server',
-    'Sign in once to use this remote server from your machines.', { danger: true, direct: true }),
+    'Sign in once to use this remote server from your machines.', { danger: true, direct: true,
+      fields: [{ path: 'serverId', title: 'MCP server', widget: 'text' },
+        { path: 'client.clientId', title: 'Client ID', widget: 'text' },
+        { path: 'client.clientSecret', title: 'Client secret', widget: 'secret' },
+        { path: 'scopes', title: 'OAuth scopes', widget: 'json' }] }),
     approvalResultCustody: 'live_only' as const,
     approvalInputCustody: 'live_only' as const,
-    inputHints: { fields: [{ path: 'serverId', title: 'MCP server', widget: 'text' as const },
-      { path: 'client.clientId', title: 'Client ID', widget: 'text' as const },
-      { path: 'client.clientSecret', title: 'Client secret', widget: 'secret' as const },
-      { path: 'scopes', title: 'OAuth scopes', widget: 'json' as const }] },
     cli: { acceptsServerId: true, inputSchema: z.strictObject({ itemId: z.string().check(z.minLength(1)), stepUp: z.optional(z.boolean()),
       clientId: z.optional(z.string().check(z.trim(), z.minLength(1))), clientSecret: z.optional(z.string().check(z.minLength(1))),
       removeClient: z.optional(z.boolean()), scopes: z.optional(ConnectedAccountPublicOAuthScopesV1Schema) }).check(z.superRefine((value, context) => {
@@ -285,10 +286,10 @@ function createMcpServerActionSpecsV1() {
       commands: [{ path: ['mcp', 'servers', 'tools', 'set'], positionals: ['itemId', 'operation', 'toolName', 'setting'],
         visibility: 'canonical' as const }] } },
   { ...mcpSpec('mcp.servers.create', 'Add MCP server',
-    'Add an MCP server, which gives agents extra tools.', { danger: true, direct: true }),
-    inputHints: { fields: [{ path: 'suggestionId', title: 'Suggested MCP server', widget: 'select' as const,
-      options: MCP_SERVER_CATALOG_SUGGESTIONS_V1.map(suggestion => ({ value: suggestion.id, label: suggestion.title,
-        description: suggestion.description })) }] },
+    'Add an MCP server, which gives agents extra tools.', { danger: true, direct: true,
+      fields: [{ path: 'suggestionId', title: 'Suggested MCP server', widget: 'select',
+        options: MCP_SERVER_CATALOG_SUGGESTIONS_V1.map(suggestion => ({ value: suggestion.id, label: suggestion.title,
+          description: suggestion.description })) }] }),
     cli: { acceptsServerId: true, inputSchema: mcpCreateCliInput,
       bindInput: (value: unknown) => {
         const input = mcpCreateCliInput.parse(value);

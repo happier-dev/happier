@@ -90,7 +90,7 @@ function projectSkillApprovalInput(id: SkillLibraryActionIdV1, raw: unknown) {
   return inputs[id].parse(raw);
 }
 
-function skillSpec<TId extends SkillLibraryActionIdV1>(id: TId, title: string, read = false): PreNormalizedActionSpec & Readonly<{ id: TId; inputSchema: (typeof inputs)[TId]; outputSchema: (typeof outputs)[TId] }> {
+function skillSpec<TId extends SkillLibraryActionIdV1>(id: TId, title: string, description: string, read = false): PreNormalizedActionSpec & Readonly<{ id: TId; inputSchema: (typeof inputs)[TId]; outputSchema: (typeof outputs)[TId] }> {
   const project = (raw: unknown) => { const input = readRecord(raw); return {
     ...(typeof input.skillId === 'string' ? { skillId: input.skillId } : {}), ...(typeof input.revision === 'string' ? { revision: input.revision } : {}),
     ...(typeof input.ok === 'boolean' ? { ok: input.ok } : {}), ...(typeof input.incomplete === 'string' ? { incomplete: input.incomplete } : {}),
@@ -100,7 +100,7 @@ function skillSpec<TId extends SkillLibraryActionIdV1>(id: TId, title: string, r
     approvalPolicy: id === 'skills.delete' ? { uiConfirmation: 'policy' } : read ? {} : { uiConfirmation: 'direct' },
     safety: read ? 'safe' : 'danger', sideEffectClass: read ? 'read' : 'write', requiredAuthority: 'account_automation', executionPlacement: 'account', placements: [],
     surfaces: { ui: true, cli: true, agent: true, mcp: true, rpc: true, voice: false },
-    bindings: { rpcMethod: id, mcpToolName: id.replaceAll('.', '_') }, inputSchema: inputs[id], outputSchema: outputs[id], inputHints: { fields: skillReviewFields(id) },
+    bindings: { rpcMethod: id, mcpToolName: id.replaceAll('.', '_') }, inputSchema: inputs[id], outputSchema: outputs[id], inputHints: { description, fields: skillReviewFields(id) },
     projectObservationInput: project,
     // Create returns a content-free acknowledgment (or its deferred approval receipt).
     // Preserve it for both the tool transcript and the settled approval's saved-skill card.
@@ -152,12 +152,14 @@ function createSkillActionSpecsV1() {
     inputSchema: machineInputs['skills.found.list'], outputSchema: machineOutputs['skills.found.list'], inputHints: { fields: [] },
     cli: { acceptsServerId: true, flagAliases: [{ path: 'machineId', aliases: ['--machine'] }, { path: 'directory', aliases: ['--dir'] }],
       commands: [{ path: ['skills', 'found', 'list'], visibility: 'canonical' }] } },
-  { ...skillSpec('skills.found.read', 'Read a skill found on a machine', true), cli: { acceptsServerId: true,
+  { ...skillSpec('skills.found.read', 'Read a skill found on a machine',
+    'Inspect the files of a skill discovered on a machine.', true), cli: { acceptsServerId: true,
     inputSchema: z.strictObject({ itemId: z.string().check(z.minLength(1)), machineId: z.string().check(z.minLength(1)) }),
     bindInput: (raw: unknown) => { const input = readRecord(raw); return { machineId: input.machineId, path: input.itemId }; },
     flagAliases: [{ path: 'machineId', aliases: ['--machine'] }],
     commands: [{ path: ['skills', 'found', 'show'], positionals: ['itemId'], visibility: 'canonical' }] } },
-  { ...skillSpec('skills.found.adopt', 'Add found skills to the library'), cli: { acceptsServerId: true,
+  { ...skillSpec('skills.found.adopt', 'Add found skills to the library',
+    'Copy selected skills from a machine into your account’s library.'), cli: { acceptsServerId: true,
     inputSchema: z.strictObject({ names: z.array(z.string().check(z.minLength(1))).check(z.minLength(1)), machineId: z.string().check(z.minLength(1)), off: z.optional(z.boolean()) }),
     bindInput: (raw: unknown) => { const input = readRecord(raw); return { machineId: input.machineId, items: [],
       ...(input.off ? { where: { kind: 'replace', rules: [] } } : {}) }; },
@@ -181,7 +183,8 @@ function createSkillActionSpecsV1() {
       commands: [{ path: ['skills', 'machine-uninstall'], positionals: ['itemId'], visibility: 'canonical' }] } },
   // The app's plugin-library supplier reads these Account Actions through a
   // Machine executor; it is an interactive Account root, not a Session caller.
-  { ...skillSpec('skills.list', 'List skills', true), cli: { acceptsServerId: true,
+  { ...skillSpec('skills.list', 'List skills',
+    'See the skills in your account library.', true), cli: { acceptsServerId: true,
     inputSchema: z.strictObject({ query: z.optional(z.string()), state: z.optional(z.enum(['in-use', 'off', 'updates', 'attention'])) }),
     bindInput: (raw: unknown) => { const input = readRecord(raw); return { ...input, ...(input.state ? { state: input.state === 'in-use' ? 'in_use' : input.state === 'attention' ? 'needs_attention' : input.state } : {}) }; },
     commands: [{ path: ['skills', 'list'], visibility: 'canonical' as const }] } },
@@ -194,28 +197,36 @@ function createSkillActionSpecsV1() {
     cli: { acceptsServerId: true, inputSchema: z.strictObject({ itemId: z.string(), file: z.optional(z.string()) }),
       bindInput: (raw: unknown) => { const input = readRecord(raw); return { skillId: input.itemId, ...(input.file ? { file: input.file } : {}) }; },
       commands: [{ path: ['skills', 'show'], positionals: ['itemId'], visibility: 'canonical' }, { path: ['skills', 'read'], visibility: 'alias' }] } },
-  { ...skillSpec('skills.create', 'Create a skill'), cli: { acceptsServerId: true,
+  { ...skillSpec('skills.create', 'Create a skill',
+    'Add a new skill to your library from its instructions and files.'), cli: { acceptsServerId: true,
     inputSchema: z.strictObject({ name: z.string(), from: z.string(), off: z.optional(z.boolean()) }),
     bindInput: (raw: unknown) => { const input = readRecord(raw); return { name: input.name, files: [], ...(input.off ? { where: { kind: 'replace', rules: [] } } : {}) }; },
     commands: [{ path: ['skills', 'create'], positionals: ['name'], visibility: 'canonical' }] } },
-  { ...skillSpec('skills.update', 'Update a skill'), cli: { acceptsServerId: true, inputSchema: itemCli,
+  { ...skillSpec('skills.update', 'Update a skill',
+    'Change a skill’s details or files in your library.'), cli: { acceptsServerId: true, inputSchema: itemCli,
     bindInput: (raw: unknown, ctx) => ({ ...itemCliBinding(raw), ...(ctx.commandPath?.at(-1) === 'auto' ? { updatePolicy: 'auto' }
       : ctx.commandPath?.at(-1) === 'pin' ? { updatePolicy: 'pinned' } : ctx.commandPath?.at(-1) === 'unpin' ? { updatePolicy: 'manual' } : {}) }),
     commands: [{ path: ['skills', 'update'], visibility: 'canonical' }, ...(['edit', 'auto', 'pin', 'unpin'] as const).map(leaf => ({ path: ['skills', leaf], positionals: ['itemId'], visibility: 'canonical' as const }))] } },
-  { ...skillSpec('skills.duplicate', 'Duplicate a skill'), cli: { acceptsServerId: true, inputSchema: itemCli, bindInput: identityCliBinding, commands: [{ path: ['skills', 'duplicate'], positionals: ['itemId'], visibility: 'canonical' }] } },
-  { ...skillSpec('skills.delete', 'Delete a skill'), cli: { acceptsServerId: true, inputSchema: itemCli, bindInput: itemCliBinding, commands: [{ path: ['skills', 'delete'], positionals: ['itemId'], visibility: 'canonical' }] } },
-  { ...skillSpec('skills.install', 'Add a skill'), cli: { acceptsServerId: true,
+  { ...skillSpec('skills.duplicate', 'Duplicate a skill',
+    'Make a separate copy of a skill in your library.'), cli: { acceptsServerId: true, inputSchema: itemCli, bindInput: identityCliBinding, commands: [{ path: ['skills', 'duplicate'], positionals: ['itemId'], visibility: 'canonical' }] } },
+  { ...skillSpec('skills.delete', 'Delete a skill',
+    'Remove a skill from your library.'), cli: { acceptsServerId: true, inputSchema: itemCli, bindInput: itemCliBinding, commands: [{ path: ['skills', 'delete'], positionals: ['itemId'], visibility: 'canonical' }] } },
+  { ...skillSpec('skills.install', 'Add a skill',
+    'Add a skill to your library from a registry, Git repository or uploaded files.'), cli: { acceptsServerId: true,
     inputSchema: z.strictObject({ source: z.string(), refs: SkillInstallSourceV1Schema._zod.def.options[1].shape.refs,
       path: z.optional(z.array(z.string())), dryRun: z.optional(z.boolean()), off: z.optional(z.boolean()) }),
     bindInput: (raw: unknown) => { const input = readRecord(raw); return { source: { kind: 'link', url: input.source, ...(input.refs ? { refs: input.refs } : {}) },
       ...(input.path ? { selectPaths: input.path } : {}), ...(input.dryRun ? { dryRun: true } : {}), ...(input.off ? { where: { kind: 'replace', rules: [] } } : {}) }; },
     commands: [{ path: ['skills', 'install'], positionals: ['source'], visibility: 'canonical' }] } },
-  { ...skillSpec('skills.export', 'Export skills', true), cli: { acceptsServerId: true,
+  { ...skillSpec('skills.export', 'Export skills',
+    'Prepare selected library skills and their files for export.', true), cli: { acceptsServerId: true,
     inputSchema: z.strictObject({ names: z.array(z.string()).check(z.minLength(1)), out: z.string() }), bindInput: (raw: unknown) => ({ skillIds: readRecord(raw).names }),
     commands: [{ path: ['skills', 'export'], variadicPositional: 'names', visibility: 'canonical' }] } },
-  { ...skillSpec('skills.updates.diff', 'Review a skill update', true), cli: { acceptsServerId: true, inputSchema: itemCli, bindInput: identityCliBinding,
+  { ...skillSpec('skills.updates.diff', 'Review a skill update',
+    'Compare a library skill with an update from its source.', true), cli: { acceptsServerId: true, inputSchema: itemCli, bindInput: identityCliBinding,
     commands: [{ path: ['skills', 'updates', 'diff'], positionals: ['itemId'], visibility: 'canonical' }] } },
-  { ...skillSpec('skills.updates.apply', 'Apply a skill update'), cli: { acceptsServerId: true, inputSchema: itemCli, bindInput: (raw: unknown) => {
+  { ...skillSpec('skills.updates.apply', 'Apply a skill update',
+    'Update a library skill using the source changes you reviewed.'), cli: { acceptsServerId: true, inputSchema: itemCli, bindInput: (raw: unknown) => {
     const input = itemCli.parse(raw); return { ...itemCliBinding(raw), choices: Object.fromEntries([...(input.keepMine ?? []).map(path => [path, 'mine']), ...(input.takeTheirs ?? []).map(path => [path, 'theirs'])]) }; },
     commands: [{ path: ['skills', 'updates', 'apply'], positionals: ['itemId'], visibility: 'canonical' }] } },
 ] as const satisfies readonly PreNormalizedActionSpec[];

@@ -23,6 +23,7 @@ import type { PluginProjectionEntry } from '@/agents/backendCatalog/daemonContri
 import type { TranslationKey } from '@/text';
 import { isExecutionRunsFeatureAction } from '@/sync/domains/actions/isExecutionRunsFeatureAction';
 import { isInventoryPrivacyAction } from '@/sync/domains/settings/actionSettingsPolicy';
+import { describeActionForSettings } from './describeActionForSettings';
 import { isActionSettingsTargetSupportedInUiApp } from './actionSettingsTargetSupport';
 
 export type ActionSettingsAvailability = Readonly<{
@@ -297,9 +298,7 @@ function hostDescriptorFromSpec(spec: ActionSpec): ActionSettingsDescriptor {
         kind: 'host' as const,
         actionId: spec.id,
         title: spec.title,
-        // A spec's `description` instructs the agents that call it; the form's description is what a
-        // person reads (`ActionInputFormModal` shows the same text), so it leads here too.
-        description: spec.inputHints?.description ?? spec.description ?? null,
+        description: describeActionForSettings(spec),
         source: spec,
     };
 }

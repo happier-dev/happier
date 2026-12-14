@@ -2,14 +2,12 @@ import {
     ACTION_SETTINGS_FAMILY_ORDER,
     ACTION_SETTINGS_FAMILY_SPLIT,
     ACTION_SETTINGS_FAMILY_TITLE_KEYS,
-    resolveActionSettingsFamily,
+    resolveActionSettingsPlacement,
     type ActionSettingsFamily,
 } from './actionSettingsFamily';
 import { AGENT_INITIATED_APPROVAL_REQUIRED_ACTION_IDS } from '@happier-dev/protocol/actions/actionApprovalPolicy';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
-import { parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
-import { parseQualifiedPluginResourcePolicyId } from '@happier-dev/protocol/actions/actionSettings';
 import type { ActionSettingsEntry } from './buildActionSettingsEntries';
 import type { TranslationKey } from '@/text';
 
@@ -25,22 +23,22 @@ export type ActionSettingsFamilySection = Readonly<{
     entries: readonly ActionSettingsEntry[];
 }>;
 
-/**
- * Group action-settings entries into ordered, labeled FAMILY sections (FINALIZATION-PLAN §3.3).
- *
- * Preserves the incoming entry order WITHIN each family (the caller sorts by title), renders the
- * runtime families first per {@link ACTION_SETTINGS_FAMILY_ORDER}, and omits empty families so the
- * list never shows a header with zero rows. Each entry's enable + require-approval controls are
- * unchanged — this only adds the per-family grouping the user scans/configures by.
- */
+/** Group Settings and Session Allowed Actions, preserving the incoming row order. */
 export function groupActionSettingsEntriesByFamily(
     entries: readonly ActionSettingsEntry[],
     /** Contributing plugins' display names, from the selected machine's projection. */
     pluginTitles?: ReadonlyMap<string, string>,
 ): readonly ActionSettingsFamilySection[] {
     const entriesByFamily = new Map<ActionSettingsFamily, ActionSettingsEntry[]>();
+    const entriesByPlugin = new Map<string, ActionSettingsEntry[]>();
     for (const entry of entries) {
-        const family = resolveActionSettingsFamily(entry.actionId);
+        const { category: family, pluginId } = resolveActionSettingsPlacement(entry.actionId);
+        if (family === 'plugins' && pluginTitles !== undefined) {
+            const id = pluginId ?? '';
+            const bucket = entriesByPlugin.get(id);
+            if (bucket) bucket.push(entry); else entriesByPlugin.set(id, [entry]);
+            continue;
+        }
         const bucket = entriesByFamily.get(family);
         if (bucket) {
             bucket.push(entry);
@@ -50,6 +48,21 @@ export function groupActionSettingsEntriesByFamily(
     }
 
     return ACTION_SETTINGS_FAMILY_ORDER.flatMap<ActionSettingsFamilySection>((family) => {
+        if (family === 'plugins' && pluginTitles !== undefined) {
+            // Use the selected daemon's display name for each contributing plugin.
+            return [...entriesByPlugin]
+                .map(([pluginId, pluginEntries]) => {
+                    const title = pluginTitles.get(pluginId);
+                    return {
+                        key: `${family}:${pluginId}`,
+                        family,
+                        titleKey: ACTION_SETTINGS_FAMILY_TITLE_KEYS[family],
+                        ...(title === undefined ? {} : { title }),
+                        entries: pluginEntries,
+                    };
+                })
+                .sort((left, right) => (left.title ?? '').localeCompare(right.title ?? ''));
+        }
         const familyEntries = entriesByFamily.get(family);
         if (!familyEntries || familyEntries.length === 0) {
             return [];
@@ -75,29 +88,6 @@ export function groupActionSettingsEntriesByFamily(
                 ...(section === 'changing' ? { relatedActionIds: ['session.stop', 'scm.worktree.remove'] as const } : {}),
                 entries: sectionEntries,
             }] : []);
-        }
-        if (family === 'plugins' && pluginTitles !== undefined) {
-            // Provenance is the section: each contributing plugin's Actions sit under its own
-            // name, read once before the rows, instead of one bucket that hides where they
-            // come from. A plugin the projection does not name keeps the family's title.
-            const byPlugin = new Map<string, ActionSettingsEntry[]>();
-            for (const entry of familyEntries) {
-                const pluginId = (parseQualifiedPluginActionId(entry.actionId) ?? parseQualifiedPluginResourcePolicyId(entry.actionId))?.pluginId ?? '';
-                const bucket = byPlugin.get(pluginId);
-                if (bucket) bucket.push(entry); else byPlugin.set(pluginId, [entry]);
-            }
-            return [...byPlugin.entries()]
-                .map(([pluginId, pluginEntries]) => {
-                    const title = pluginTitles.get(pluginId);
-                    return {
-                        key: `${family}:${pluginId}`,
-                        family,
-                        titleKey: ACTION_SETTINGS_FAMILY_TITLE_KEYS[family],
-                        ...(title === undefined ? {} : { title }),
-                        entries: pluginEntries,
-                    };
-                })
-                .sort((left, right) => (left.title ?? '').localeCompare(right.title ?? ''));
         }
         return [{
             key: family,

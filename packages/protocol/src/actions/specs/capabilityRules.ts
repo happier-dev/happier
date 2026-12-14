@@ -62,7 +62,7 @@ function bindRulesCliInput(value: unknown, context: ActionCliBindContext, idFiel
 
 /** Both catalogs declare one rules operation and their own identity/receipt schemas. */
 export function createCapabilityRulesActionSpecV1<TId extends ActionId, TInput extends z.ZodMiniType, TOutput extends z.ZodMiniType>(input: Readonly<{
-  id: TId; title: string; itemKind: 'mcp' | 'skills'; idField: 'serverId' | 'skillId';
+  id: TId; title: string; description: string; itemKind: 'mcp' | 'skills'; idField: 'serverId' | 'skillId';
   inputSchema: TInput; outputSchema: TOutput;
 }>): PreNormalizedActionSpec & Readonly<{ id: TId; inputSchema: TInput; outputSchema: TOutput }> {
   const commands = [
@@ -92,7 +92,7 @@ export function createCapabilityRulesActionSpecV1<TId extends ActionId, TInput e
     // The deciding person reviews the complete rule intent; shared observations
     // retain only identity and receipt fields.
     approvalPresentation: { summary: () => null, projectInput: raw => input.inputSchema.parse(raw), retainInputOnSettlement: true },
-    inputHints: { fields: [
+    inputHints: { description: input.description, fields: [
       { path: `items.[].${input.idField}`, title: input.itemKind === 'skills' ? 'Skill' : 'MCP server', widget: 'text' },
       { path: 'items.[].name', title: input.itemKind === 'skills' ? 'Skill' : 'MCP server', widget: 'text' },
       { path: 'change.write.place', title: 'Where', widget: 'json' },
@@ -112,9 +112,11 @@ export function createCapabilityRulesActionSpecV1<TId extends ActionId, TInput e
 function createCapabilityRulesActionSpecsV1() {
   return [createCapabilityRulesActionSpecV1({
   id: 'mcp.rules.set', title: 'Change where MCP servers are on', itemKind: 'mcp', idField: 'serverId',
+  description: 'Choose where selected MCP servers are available to your agents.',
   inputSchema: McpRulesSetInputV1Schema, outputSchema: McpRulesSetOutputV1Schema,
 }), createCapabilityRulesActionSpecV1({
   id: 'skills.rules.set', title: 'Change where skills are on', itemKind: 'skills', idField: 'skillId',
+  description: 'Choose where selected library skills are available to your agents.',
   inputSchema: SkillsRulesSetInputV1Schema, outputSchema: SkillsRulesSetOutputV1Schema,
 })] as const;
 }

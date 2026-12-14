@@ -15,8 +15,18 @@ export function readRegistryAgentCliLocatorV1(locator: string): Readonly<{ sourc
   if (separator < 1 || separator === locator.length - 1) throw new Error('Supply a registry item as <source>/<item>.');
   return { sourceId: registrySourceCliId(locator.slice(0, separator)), itemId: locator.slice(separator + 1) };
 }
+const REGISTRY_PERSON_DESCRIPTIONS: Partial<Record<RegistryActionIdV1, string>> = {
+  'registries.updates.check': 'Check whether registry items you added have newer versions.',
+  'registries.sources.detect': 'Check a URL to find out what kind of registry it contains.',
+  'registries.sources.create': 'Add a registry so its items can be browsed and installed.',
+  'registries.sources.update': 'Rename a registry source or change whether it is enabled.',
+  'registries.sources.token.set': 'Set or clear the credentials used to access a registry source.',
+  'registries.sources.delete': 'Remove a registry source from your account.',
+};
+
 function registrySpec<TId extends RegistryActionIdV1>(id:TId,title:string,options:Readonly<{danger?:boolean;confirm?:boolean;write?:boolean;direct?:boolean}>={}):
   PreNormalizedActionSpec & Readonly<{id:TId;inputSchema:(typeof inputs)[TId];outputSchema:(typeof outputs)[TId]}> {
+  const description = REGISTRY_PERSON_DESCRIPTIONS[id];
   const observation=(raw:unknown)=>{const value=readRecord(raw);return Object.fromEntries(
     ['sourceId','kind','existing','removed'].filter(key=>value[key]!==undefined).map(key=>[key,value[key]]));};
   return {id,title,safety:options.danger?'danger':'safe',approval:{result:options.danger?'required':'none'},
@@ -25,7 +35,7 @@ function registrySpec<TId extends RegistryActionIdV1>(id:TId,title:string,option
     // Account-owned registries also execute on the captured Account's daemon.
     originalExecution:{accountRoot:'allowed'},
     surfaces:{ui:true,cli:true,agent:true,mcp:true,voice:false,rpc:true},bindings:{rpcMethod:id,mcpToolName:id.replaceAll('.','_')},
-    inputSchema:inputs[id],outputSchema:outputs[id],inputHints:{fields:REGISTRY_INPUT_FIELDS[id]},projectObservationInput:observation,projectObservationOutput:observation,
+    inputSchema:inputs[id],outputSchema:outputs[id],inputHints:{fields:REGISTRY_INPUT_FIELDS[id],...(description === undefined ? {} : {description})},projectObservationInput:observation,projectObservationOutput:observation,
     approvalPresentation:{summary:()=>null,projectInput:raw=>inputs[id].parse(raw),retainInputOnSettlement:true},
     cli:{acceptsServerId:true,commands:[{path:id.split('.'),visibility:'canonical'}]},
   };
