@@ -2804,6 +2804,7 @@ export const zhHans: TranslationStructure = {
       toggleSubtitleDefaultOn: "显示此服务账号的配额和重置时间。",
       noticeTitle: "关于账号状态",
       noticeBody: "从 Google 的账号服务读取用量。Google 并未正式支持第三方访问这些服务；是否启用由你自行决定。",
+      devinNoticeBody: "将 Devin CLI 登录凭据发送到 Devin 账户服务，以读取用量限额。",
       learnMore: "了解更多",
     },
     importAccounts: {

@@ -389,7 +389,13 @@ export const AGENTS_CORE = {
         detectKey: providerDetectKey('devin'),
         flavorAliases: ['devin-cli'],
         cloudConnect: null,
-        connectedServices: null,
+        connectedServices: {
+            supportedServiceIds: [],
+            accountUsageReads: [{
+                serviceId: 'devin', defaultEnabled: false, confirmBeforeEnabling: true, consentNoticeKind: 'native_cli_token',
+                learnMoreUrl: 'https://docs.devin.ai/cli/enterprise/devin-auth',
+            }],
+        },
         resume: { vendorResume: 'supported', vendorResumeIdField: 'devinSessionId' },
         sessionStorage: { direct: true, persisted: true },
         sessionCapabilities: {

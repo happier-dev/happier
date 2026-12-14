@@ -3221,6 +3221,7 @@ export const it: TranslationStructure = {
       toggleSubtitleDefaultOn: "Mostra la quota e gli orari di reset degli account di questo servizio.",
       noticeTitle: "Informazioni sullo stato dell’account",
       noticeBody: "Legge l’utilizzo dal servizio account di Google. Google non supporta ufficialmente l’accesso di terze parti a questi servizi; l’attivazione è a tua discrezione.",
+      devinNoticeBody: "Invia la credenziale di accesso della CLI Devin al servizio account di Devin per leggere i limiti di utilizzo.",
       learnMore: "Scopri di più",
     },
     importAccounts: {

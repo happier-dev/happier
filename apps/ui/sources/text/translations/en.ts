@@ -2655,6 +2655,7 @@ export const en = {
             toggleSubtitleDefaultOn: "Show quota and reset times for this service's accounts.",
             noticeTitle: "About account status",
             noticeBody: "Reads usage from Google's account service. Google doesn't officially support third-party access to these services; enabling this is at your discretion.",
+            devinNoticeBody: "Sends your Devin CLI sign-in credential to Devin’s account service to read usage limits.",
             learnMore: "Learn more",
         },
         importAccounts: {

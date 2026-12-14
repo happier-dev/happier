@@ -10,25 +10,25 @@ import { openExternalUrl } from '@/utils/url/openExternalUrl';
  * "Read account usage" switch, or creating a pool of such a service. Resolves `true` when the
  * person continues, or when none of the services needs consent. "Learn more" opens the provider
  * page and asks again, so reading the page never counts as an answer; dismissing means no.
- *
- * The copy names Google: every provider declaring consent today is a Google service; a non-Google
- * declaration needs its own notice text.
  */
 export async function presentConnectedServiceAccountStatusConsent(
     serviceIds: ReadonlyArray<ConnectedServiceId>,
 ): Promise<boolean> {
     const policies = serviceIds
-        .map((serviceId) => resolveConnectedServicePoolConsentPolicy(serviceId))
+        .map(resolveConnectedServicePoolConsentPolicy)
         .filter((policy) => policy.required);
     if (policies.length === 0) return true;
     const learnMoreUrl = policies.find((policy) => policy.learnMoreUrl)?.learnMoreUrl ?? null;
+    const notice = [...new Set(policies.map(({ consentNoticeKind }) => consentNoticeKind === 'native_cli_token'
+        ? t('connectedServices.accountStatusConsent.devinNoticeBody')
+        : t('connectedServices.accountStatusConsent.noticeBody')))].join('\n\n');
 
     for (;;) {
         // A holder object: the button callbacks assign it, which control-flow narrowing cannot see.
         const choice: { answer: 'continue' | 'cancel' | 'learn_more' } = { answer: 'cancel' };
         await Modal.alertAsync(
             t('connectedServices.accountStatusConsent.noticeTitle'),
-            t('connectedServices.accountStatusConsent.noticeBody'),
+            notice,
             [
                 ...(learnMoreUrl ? [{
                     text: t('connectedServices.accountStatusConsent.learnMore'),

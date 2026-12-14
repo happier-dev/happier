@@ -2741,6 +2741,7 @@ export const ca: TranslationStructure = {
             toggleSubtitleDefaultOn: "Mostra la quota i les hores de restabliment dels comptes d’aquest servei.",
             noticeTitle: "Sobre l’estat del compte",
             noticeBody: "Llegeix l’ús des del servei de comptes de Google. Google no admet oficialment l’accés de tercers a aquests serveis; activar-ho queda a criteri teu.",
+            devinNoticeBody: "Envia la credencial d’inici de sessió de la CLI de Devin al servei de comptes de Devin per llegir els límits d’ús.",
             learnMore: "Més informació",
         },
         importAccounts: {

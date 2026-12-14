@@ -19,13 +19,13 @@ import {
 } from '@happier-dev/protocol';
 
 import type { Credentials } from '@/persistence';
+import type { ApiClient } from '@/api/api';
 import { readConnectedServiceCredentialOrganizationId } from '../../descriptors/connectedAccountDescriptors';
 import {
   invalidateConnectedServiceAccountMode,
   resolveConnectedServiceAccountMode,
   type ConnectedServiceAccountMode,
 } from '@/cloud/connectedServices/resolveConnectedServiceAccountMode';
-import type { ApiClient } from '@/api/api';
 import type { ProviderAccountUsageApi } from '../../accountUsage/persistence';
 import {
   createKeyedBackoffTracker,
@@ -126,7 +126,7 @@ export type ConnectedServicesBindingsV1Like = Readonly<{
   bindingsByServiceId?: Record<string, unknown>;
 }>;
 
-export type QuotaApi = Readonly<{
+export type QuotaApi = Partial<Pick<ApiClient, 'listProviderAccountUsageRefreshRequests'>> & Readonly<{
   getAccountEncryptionMode?: () => Promise<ConnectedServiceAccountMode>;
   getAccountEncryptionModeUncached?: (options?: Readonly<{ signal?: AbortSignal }>) => Promise<ConnectedServiceAccountMode>;
   getConnectedServiceQuotaSnapshotSealed: (args: Readonly<{ serviceId: ConnectedServiceId; profileId: string; signal?: AbortSignal }>) => Promise<
@@ -601,7 +601,7 @@ export type RefreshConnectedServiceCredentialForQuota = (input: Readonly<{
 export type AccountUsageStoreForQuotaPolicy = Pick<
   ProviderAccountUsageStore,
   'recordSnapshot' | 'resolveRecordId' | 'retainSourcesForProfile'
-> & AccountUsageStoreForAuthGroupSwitchState;
+> & Partial<Pick<ProviderAccountUsageStore, 'listSnapshots'>> & AccountUsageStoreForAuthGroupSwitchState;
 
 export const QUOTA_AUTH_FAILURE_REAUTH_CONSECUTIVE_FAILURES = 5;
 /**

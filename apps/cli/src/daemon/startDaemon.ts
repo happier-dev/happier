@@ -8160,6 +8160,13 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
               runtimeQuotaSnapshots: connectedServiceRuntimeQuotaSnapshots,
               accountUsageStore: providerAccountUsageStore,
               accountUsagePersistence: providerAccountUsagePersistence,
+              listNativeUsageSessions: () => getCurrentChildren().flatMap((tracked) => tracked.happySessionId ? [{
+                sessionId: tracked.happySessionId,
+                agentId: resolveTrackedSessionCatalogAgentId(tracked),
+                environmentVariables: tracked.spawnOptions?.environmentVariables,
+              }] : []),
+              publishAccountUsageRecordId: async ({ sessionId, recordId }) =>
+                await publishProviderAccountUsageRecordIdToSessionMetadata({ credentials, sessionId, recordId }),
               credentialRefreshWindowMs: quotaCredentialRefreshWindowMs,
               machineIdProvider: () => machineId,
               ownerIdProvider: () => `${machineId}:${runtimeId}`,
@@ -8845,6 +8852,11 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
                   error: serializeAxiosErrorForLog(error),
                 });
               });
+              const wakeNativeUsageRefresh = () => {
+                connectedServiceQuotasCoordinator?.requestNativeUsageRefresh();
+                connectedServiceQuotasLoopHandle?.wake();
+              };
+              connectedApiMachine.onProviderAccountUsageRefreshRequested(wakeNativeUsageRefresh);
               connectedApiMachine.onConnectedServicesProjectionChange((notification) => {
                 const reconciliation = connectedServiceGenerationReconciliationTail.then(async () => {
                   notification.signal.throwIfAborted();
@@ -9202,7 +9214,10 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
                   {
                     name: 'connectedServiceQuotasLoop',
                     pause: () => connectedServiceQuotasLoopHandle?.pause(),
-                    resume: () => connectedServiceQuotasLoopHandle?.resume(),
+                    resume: () => {
+                      wakeNativeUsageRefresh();
+                      connectedServiceQuotasLoopHandle?.resume();
+                    },
                   },
                   ...(connectedServiceRefreshLoopHandle
                     ? [{

@@ -2904,6 +2904,7 @@ export const pl: TranslationStructure = {
       toggleSubtitleDefaultOn: "Pokazuje limit i godziny odnowienia kont tej usługi.",
       noticeTitle: "O stanie konta",
       noticeBody: "Odczytuje użycie z usługi kont Google. Google oficjalnie nie wspiera dostępu stron trzecich do tych usług; włączenie tego zależy od Ciebie.",
+      devinNoticeBody: "Wysyła dane logowania Devin CLI do usługi kont Devin, aby odczytać limity użycia.",
       learnMore: "Dowiedz się więcej",
     },
     importAccounts: {

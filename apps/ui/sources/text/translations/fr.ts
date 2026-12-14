@@ -2655,6 +2655,7 @@ export const fr: TranslationStructure = {
             toggleSubtitleDefaultOn: "Affiche le quota et les heures de réinitialisation des comptes de ce service.",
             noticeTitle: "À propos de l’état du compte",
             noticeBody: "Lit l’utilisation depuis le service de compte de Google. Google ne prend pas officiellement en charge l’accès tiers à ces services ; l’activer relève de votre choix.",
+            devinNoticeBody: "Envoie le jeton d’authentification de la CLI Devin au service de comptes Devin pour consulter les limites d’utilisation.",
             learnMore: "En savoir plus",
         },
         importAccounts: {

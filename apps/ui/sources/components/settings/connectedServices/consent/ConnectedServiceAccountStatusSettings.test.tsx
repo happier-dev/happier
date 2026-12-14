@@ -75,6 +75,21 @@ describe('ConnectedServiceAccountStatusSettings', () => {
         expect(storage.getState().settings.connectedServicesAccountUsageReadsByServiceIdV1).toEqual({ antigravity: false });
     });
 
+    it('asks for consent to read the native Devin account before enabling usage', async () => {
+        const screen = await renderScreen(<ConnectedServiceAccountStatusSettings serviceId="devin" />);
+        const toggle = screen.tree.findByTestId('settings-connected-service-usage-reads:devin:switch')!;
+        expect(toggle.props.value).toBe(false);
+
+        dialog.answers = ['common.cancel'];
+        await act(async () => { await toggle.props.onValueChange(true); });
+        expect(dialog.messages).toEqual(['connectedServices.accountStatusConsent.devinNoticeBody']);
+        expect(storage.getState().settings.connectedServicesAccountUsageReadsByServiceIdV1.devin).not.toBe(true);
+
+        dialog.answers = ['common.continue'];
+        await act(async () => { await toggle.props.onValueChange(true); });
+        expect(storage.getState().settings.connectedServicesAccountUsageReadsByServiceIdV1.devin).toBe(true);
+    });
+
     it('shows a released per-agent Google value as on', async () => {
         storage.setState((state) => ({ ...state, settings: { ...state.settings,
             connectedServicesAccountStatusByAgentIdV1: { agy: true } } }));

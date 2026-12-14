@@ -381,6 +381,7 @@ const harness = vi.hoisted(() => {
         };
       }),
       onPendingSessionActivationHint: vi.fn(() => () => {}),
+      onProviderAccountUsageRefreshRequested: vi.fn(() => () => {}),
       onConnectedServicesProjectionChange: vi.fn((listener: typeof connectedServicesProjectionChangeListeners[number]) => {
         connectedServicesProjectionChangeListeners.push(listener);
         return () => {

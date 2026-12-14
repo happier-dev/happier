@@ -2993,6 +2993,7 @@ export const pt: TranslationStructure = {
       toggleSubtitleDefaultOn: "Mostra a cota e os horários de reposição das contas deste serviço.",
       noticeTitle: "Sobre o estado da conta",
       noticeBody: "Lê o uso a partir do serviço de contas do Google. O Google não oferece suporte oficial ao acesso de terceiros a estes serviços; ativar isto fica ao seu critério.",
+      devinNoticeBody: "Envia a credencial de início de sessão da CLI do Devin ao serviço de contas do Devin para consultar os limites de utilização.",
       learnMore: "Saiba mais",
     },
     importAccounts: {

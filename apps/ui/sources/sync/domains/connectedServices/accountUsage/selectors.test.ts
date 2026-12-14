@@ -308,4 +308,18 @@ describe('selectProviderUsageDisplaySnapshot', () => {
       connectedServiceQuotaView: null,
     })).toBeNull();
   });
+
+  it('displays usage for an agent that only offers native usage reading', () => {
+    const snapshot = accountUsageSnapshot({ providerId: 'devin', accountSubjectId: 'devin-user' });
+    expect(selectProviderUsageDisplaySnapshot({
+      providerId: 'devin',
+      metadataRecordIds: [snapshot.recordId],
+      accountUsageSnapshotsByRecordId: { [snapshot.recordId]: snapshot },
+      connectedServiceProfileRef: null,
+      connectedServiceQuotaView: null,
+    })).toMatchObject({
+      kind: 'account_usage',
+      snapshot: { serviceId: 'devin', meters: [expect.objectContaining({ meterId: 'weekly' })] },
+    });
+  });
 });

@@ -2655,6 +2655,7 @@ export const de: TranslationStructure = {
             toggleSubtitleDefaultOn: "Zeigt Kontingent und Rücksetzzeiten der Konten dieses Dienstes.",
             noticeTitle: "Über den Kontostatus",
             noticeBody: "Liest die Nutzung aus dem Kontodienst von Google. Google unterstützt den Zugriff durch Drittanbieter auf diese Dienste offiziell nicht; die Aktivierung liegt in deinem Ermessen.",
+            devinNoticeBody: "Sendet die Devin-CLI-Anmeldedaten an den Devin-Kontodienst, um die Nutzungslimits abzurufen.",
             learnMore: "Mehr erfahren",
         },
         importAccounts: {

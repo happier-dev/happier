@@ -3182,6 +3182,7 @@ localTailscale: {
       toggleSubtitleDefaultOn: "このサービスのアカウントのクォータとリセット時刻を表示します。",
       noticeTitle: "アカウントの状態について",
       noticeBody: "Google のアカウントサービスから使用量を読み取ります。Google はこれらのサービスへのサードパーティからのアクセスを公式にはサポートしていません。有効にするかどうかはご自身でご判断ください。",
+      devinNoticeBody: "使用量の上限を確認するため、Devin CLI のログイン認証情報を Devin のアカウントサービスに送信します。",
       learnMore: "詳細",
     },
     importAccounts: {

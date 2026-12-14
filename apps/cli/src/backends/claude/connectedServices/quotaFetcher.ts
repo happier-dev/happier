@@ -50,6 +50,7 @@ export const claudeSubscriptionQuotaFetcherDescriptor: ConnectedServiceQuotaFetc
     ),
   }),
   loadQuota: ({ env, staleAfterMs }) => createClaudeSubscriptionQuotaFetcher({
+    env,
     usageUrl: parseNonEmptyStringEnv(
       env.HAPPIER_CONNECTED_SERVICES_CLAUDE_SUBSCRIPTION_USAGE_URL
         ?? env.HAPPIER_CONNECTED_SERVICES_ANTHROPIC_USAGE_URL,
@@ -633,6 +634,7 @@ function readClaudeCedarExhaustedLimitIds(payload: unknown): string[] {
 }
 
 export function createClaudeSubscriptionQuotaFetcher(params?: Readonly<{
+  env?: NodeJS.ProcessEnv;
   usageUrl?: string;
   betaHeaderValue?: string;
   staleAfterMs?: number;
