@@ -6,12 +6,20 @@ import { defineContributionProtocol } from '@happier-dev/plugin-sdk/contribution
 import { defineProtocolArray, defineProtocolLiteral, defineProtocolObject, defineProtocolString, type ProtocolComposableSchema } from '@happier-dev/plugin-sdk/protocol';
 import { ingestPluginManifestV2 } from '@happier-dev/protocol/plugins/manifest';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { DEPLOYMENT_ENVIRONMENT_ANALYTICS_QUERY_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
+import {
+    HOSTED_ANALYTICS_CHANGED_EVENT_V1,
+    HOSTED_ANALYTICS_WATCH_EVENT_V1,
+    HostedAnalyticsChangedV1Schema,
+    HostedAnalyticsWatchV1Schema,
+} from '@happier-dev/protocol/deployments/hostedAnalyticsQueryV1';
 import { buildQualifiedPluginContributionKey} from '@happier-dev/protocol/plugins/contribution-key';
 import { PluginJsonValueV2Schema } from '@happier-dev/protocol/plugins/contributions/jsonSchema';
 import { DaemonPluginStructuredMessageActionExecuteRequestSchema } from '@happier-dev/protocol/plugins/actions/daemonInvocationV1';
 import { createDeferred, flushHookEffects, renderHook, renderScreen } from '@/dev/testkit';
 import { widgetInstalledPackage, widgetProjectionOf } from '@/dev/testkit/fixtures/pluginWidgetProjectionFixtures';
-import { serveAccountHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
+import { createServedHomeAccountToken, serveAccountHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
+import { configureConnectedServerSocketBoundary, installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { readPluginAccountAvailability, replacePluginAccountAvailabilityProjection } from '@/sync/domains/plugins/availability/projection';
 import { machinePluginStructuredMessageActionExecute, resetMachineProjectionReadsForTests } from '@/sync/ops/machineContributionRegistryProjection';
@@ -919,4 +927,74 @@ describe('Account Action targeted-contribution services', () => {
             await home.dispose();
         }
     });
+});
+
+it('opens, delivers and closes a hosted Analytics watch through the Account Action host', async () => {
+    const serverUrl = 'https://account-hosted-analytics-watch.test';
+    const accountId = 'analytics-viewer';
+    const token = createServedHomeAccountToken(accountId);
+    const source = { serverId: 'deployment', environmentId: 'production' };
+    const changed = vi.fn();
+    const closed: Array<ReturnType<typeof HostedAnalyticsWatchV1Schema.parse>> = [];
+    const opened = createDeferred<{
+        demand: ReturnType<typeof HostedAnalyticsWatchV1Schema.parse>;
+        notify(): void;
+    }>();
+    const boundary = installDisconnectedServerSocketBoundary(socket => {
+        socket.id = 'hosted-analytics-watch-socket';
+        configureConnectedServerSocketBoundary(socket);
+        const emit = socket.emit.bind(socket);
+        vi.spyOn(socket, 'emit').mockImplementation((event, ...args) => {
+            if (event === HOSTED_ANALYTICS_WATCH_EVENT_V1) {
+                closed.push(HostedAnalyticsWatchV1Schema.parse(args[0]));
+            }
+            return emit(event, ...args);
+        });
+        vi.spyOn(socket, 'timeout').mockReturnValue(socket);
+        vi.spyOn(socket, 'emitWithAck').mockImplementation(async (event, payload) => {
+            if (event === HOSTED_ANALYTICS_WATCH_EVENT_V1) {
+                const demand = HostedAnalyticsWatchV1Schema.parse(payload);
+                opened.resolve({
+                    demand,
+                    notify() {
+                        const notice = HostedAnalyticsChangedV1Schema.parse({ v: 1, subscriptionId: demand.subscriptionId });
+                        for (const listener of socket.listeners(HOSTED_ANALYTICS_CHANGED_EVENT_V1)) listener(notice);
+                    },
+                });
+            }
+            return { ok: true };
+        });
+    }, { serverUrl, token });
+    const home = await serveAccountHomes({
+        homes: [{ key: 'home', serverUrl, accountId, credentials: { token } }],
+        route: request => request.path === '/v1/features' ? Response.json({ features: {} }) : undefined,
+    });
+    let owner: ReturnType<typeof createPluginSurfaceAccountActionServices> | undefined;
+    try {
+        const lifetime = captureActiveServerAccountScopeLifetime();
+        if (!lifetime) throw new Error('Expected the served Account lifetime');
+        owner = createPluginSurfaceAccountActionServices({
+            pluginId: 'happier.analytics-views', occurrenceId: 'analytics-views-account',
+            accountLifetime: lifetime, signal: new AbortController().signal, isCurrent: () => true,
+            execute: async () => null,
+        });
+        const observation = await owner.services.actions.observe(DEPLOYMENT_ENVIRONMENT_ANALYTICS_QUERY_ACTION_ID_V1, source, changed);
+        try {
+            const watch = await opened.promise;
+            expect(watch.demand).toMatchObject({ ...source, active: true });
+            await vi.waitFor(() => expect(changed).toHaveBeenCalledTimes(1));
+            watch.notify();
+            expect(changed).toHaveBeenCalledTimes(2);
+            await observation.dispose();
+            expect(closed).toEqual([{ ...watch.demand, active: false }]);
+            watch.notify();
+            expect(changed).toHaveBeenCalledTimes(2);
+        } finally {
+            await observation.dispose();
+        }
+    } finally {
+        await owner?.dispose();
+        await home.dispose();
+        boundary.dispose();
+    }
 });

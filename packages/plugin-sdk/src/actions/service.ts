@@ -1,7 +1,9 @@
-import type { PluginActionDeclaration } from '../definePlugin.js';
-import { pluginActionDeclarationIsReadOnlyForInput as canonicalPluginActionDeclarationIsReadOnlyForInput } from '@happier-dev/protocol/plugins/actions/readOnly';
 import { ActionApprovalRequestCreatedResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
+import type { DEPLOYMENT_ENVIRONMENT_ANALYTICS_QUERY_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
+import type { HostedAnalyticsSourceAddressV1 } from '@happier-dev/protocol/deployments/hostedAnalyticsQueryV1';
+import { pluginActionDeclarationIsReadOnlyForInput as canonicalPluginActionDeclarationIsReadOnlyForInput } from '@happier-dev/protocol/plugins/actions/readOnly';
 import { getActionSpec as canonicalGetActionSpec, PLUGIN_ACTION_INPUT_SCHEMAS, PluginInvocableActionIdSchema } from '@happier-dev/protocol/actions/actionSpecs';
+import type { PluginActionDeclaration } from '../definePlugin.js';
 
 import type { JsonValue, PluginContributionRef } from '../identity.js';
 import type { PluginMachineMaterializationRefV1 } from '../invocation.js';
@@ -259,15 +261,17 @@ export interface ActionsService {
 
   /**
    * Observes an admitted contributed read without running its handler, or watches
-   * the exact Artifact address admitted by artifact.get. Session
+   * the exact source address of an Artifact or hosted Analytics query. Session
    * operands must already be host-resolved exact Session ids; unresolved selectors
    * are refused by the read boundary. Cancellation retires the observer.
    */
-  observe<TRef extends PluginContributionRef | 'artifact.get'>(
+  observe<TRef extends PluginContributionRef | 'artifact.get' | typeof DEPLOYMENT_ENVIRONMENT_ANALYTICS_QUERY_ACTION_ID_V1>(
     action: TRef,
     input: NoInfer<
       TRef extends 'artifact.get' ? Pick<PluginActionInputById['artifact.get'], 'artifactId'>
-        : TRef extends ActionContract<infer TInput, JsonValue | void> ? TInput : JsonValue
+        : TRef extends typeof DEPLOYMENT_ENVIRONMENT_ANALYTICS_QUERY_ACTION_ID_V1
+          ? HostedAnalyticsSourceAddressV1
+          : TRef extends ActionContract<infer TInput, JsonValue | void> ? TInput : JsonValue
     >,
     invalidate: () => void,
     options?: ContributedActionReadObservationOptions,

@@ -1,9 +1,44 @@
 import type { SavedDatabaseQueryRefV1 } from '@happier-dev/database-protocol/v1';
 import type { Disposable, PluginContributionRef, PluginInvocationContext } from '@happier-dev/plugin-sdk';
-import type { PluginActionReadInvalidation } from '@happier-dev/plugin-sdk/actions';
+import type { ActionsService, PluginActionReadInvalidation } from '@happier-dev/plugin-sdk/actions';
 import { pluginJsonValuesEqual } from '@happier-dev/plugin-sdk/protocol';
 
 import { readAnalyticsView } from './viewStorage.js';
+import { isDatabaseQueryAnalyticsViewV1, type AnalyticsViewDefinitionV1 } from './viewContract.js';
+import { readHostedProductAnalyticsSource } from './viewProductAnalytics.js';
+
+type ViewSource = { kind: 'database'; ref: SavedDatabaseQueryRefV1 }
+    | { kind: 'hosted'; operand: NonNullable<ReturnType<typeof readHostedProductAnalyticsSource>> };
+
+function readViewSource(view: AnalyticsViewDefinitionV1): ViewSource | undefined {
+    if (isDatabaseQueryAnalyticsViewV1(view)) return { kind: 'database', ref: view.source.savedQuery };
+    const operand = readHostedProductAnalyticsSource(view);
+    return operand && { kind: 'hosted', operand };
+}
+
+function observeViewSource(source: ViewSource, queryReadAction: PluginContributionRef,
+    actions: Pick<ActionsService, 'observe'>, invalidate: PluginActionReadInvalidation, signal: AbortSignal) {
+    return source.kind === 'database'
+        ? actions.observe(queryReadAction, source.ref, invalidate, { signal })
+        : actions.observe(source.operand.action, source.operand.input, invalidate, { signal });
+}
+
+export async function observePinnedAnalyticsViewSource(view: AnalyticsViewDefinitionV1 & { artifactId: string },
+    queryReadAction: PluginContributionRef, actions: Pick<ActionsService, 'observe'>,
+    invalidate: PluginActionReadInvalidation, signal: AbortSignal): Promise<Disposable> {
+    const source = readViewSource(view);
+    if (source?.kind === 'database') return observeViewSource(source, queryReadAction, actions, invalidate, signal);
+    // Product series are revision-pinned. A changed Artifact can also invalidate that pin.
+    const artifact = await actions.observe('artifact.get', { artifactId: view.artifactId }, invalidate, { signal });
+    if (!source) return artifact;
+    try {
+        const watch = await observeViewSource(source, queryReadAction, actions, invalidate, signal);
+        return { async dispose() { await Promise.all([artifact.dispose(), watch.dispose()]); } };
+    } catch (error) {
+        try { await artifact.dispose(); } catch { /* Preserve the source's admission failure. */ }
+        throw error;
+    }
+}
 
 export async function observeAnalyticsView(
     artifactId: string,
@@ -14,20 +49,20 @@ export async function observeAnalyticsView(
     const { signal, services: { actions, logger } } = context;
     let active = true;
     const isActive = () => active && !signal.aborted;
-    let source: { ref: SavedDatabaseQueryRefV1; watch: Disposable } | undefined;
+    let source: { value: ViewSource; watch: Disposable } | undefined;
     let artifact: Disposable | undefined;
 
     async function bindSource() {
         const view = await readAnalyticsView(context, artifactId);
         if (!isActive()) return;
-        const ref = view.source.kind === 'database-query' ? view.source.savedQuery : undefined;
-        if (pluginJsonValuesEqual(source?.ref ?? null, ref ?? null)) return;
+        const value = readViewSource(view);
+        if (pluginJsonValuesEqual(source?.value ?? null, value ?? null)) return;
         const previous = source;
         source = undefined;
         await previous?.watch.dispose();
-        if (!ref || !isActive()) return;
-        const watch = await actions.observe(queryReadAction, ref, notify, { signal });
-        if (isActive()) source = { ref, watch };
+        if (!value || !isActive()) return;
+        const watch = await observeViewSource(value, queryReadAction, actions, notify, signal);
+        if (isActive()) source = { value, watch };
         else await watch.dispose();
     }
 

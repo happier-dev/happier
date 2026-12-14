@@ -1,5 +1,8 @@
 import { isArtifactLocalBinaryTransferActionIdV1 } from '@happier-dev/protocol/artifacts/artifactActionIdsV1';
 import { isSocialScheduledPostActionIdV1 } from '@happier-dev/protocol/growth/actionIdsSocialPostsV1';
+import { DEPLOYMENT_ENVIRONMENT_ANALYTICS_QUERY_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
+import { HostedAnalyticsSourceAddressV1Schema } from '@happier-dev/protocol/deployments/hostedAnalyticsQueryV1';
+import { observeHostedAnalyticsChanges } from '@/deployments/observeHostedAnalyticsChanges';
 import {
     PluginError,
     isPluginError,
@@ -674,37 +677,57 @@ export function createPluginInvocationActionsService(params: Readonly<{
             ),
         });
     };
+    const readObservationAccount = async () => {
+        const source: RpcActionExecutorContext | undefined = params.seed.approvalContext;
+        const authorization = params.seed.externalActionContext?.externalActionExecutionAuthorization
+            ?? source?.externalActionExecutionAuthorization ?? source?.callerInputAuthorization;
+        const requesterId = params.seed.admittedRequesterAccountId
+            ?? readAdmittedActionRequesterAccountId(source, authorization);
+        const requester = readRequesterAccountActionTransportContext(authorization)
+            ?? (authorization ? undefined : source?.requesterSessionBootstrap ?? params.seed.requesterAccount);
+        const unavailable = () => createPluginActionHandlerNotStartedError({
+            code: 'plugin_action_read_observation_unavailable', message: 'Read observation requires requester Account custody',
+        });
+        let account: { token: string; serverUrl: string };
+        if (requester) {
+            const token = requester.credentials.token;
+            const accountId = readAccountIdFromToken(token);
+            if (!accountId || accountId !== requesterId || !await requester.isCurrent()) throw unavailable();
+            account = { token, serverUrl: requester.serverHttpBaseUrl };
+        } else {
+            const local = await params.actionExecutor.readLocalObservationAccount?.();
+            if (!local || params.seed.externalActionContext || params.seed.admittedRequesterAccountId === null
+                || (requesterId !== undefined && requesterId !== readAccountIdFromToken(local.token))
+                || !await canUseLocalRuntimeAccount(source, readAccountIdFromToken(local.token), local.serverId)) throw unavailable();
+            account = local;
+        }
+        return account;
+    };
     const observe: ActionsService['observe'] = async (action, input, invalidate, options) => {
         const sourceSignal = composeActionSignal(params.seed.signal, options?.signal);
         throwIfInactive(params.seed, sourceSignal, undefined, true);
-        if (action === 'artifact.get') {
+        if (action === DEPLOYMENT_ENVIRONMENT_ANALYTICS_QUERY_ACTION_ID_V1 || action === 'artifact.get') {
             if (options?.expectedExecutionOrigin || options?.expectedExecutionRouting) {
                 throw createPluginActionHandlerNotStartedError({ code: 'plugin_action_execution_placement_unavailable' });
             }
-            const { artifactId } = ArtifactActionInputSchemasV1['artifact.get'].parse(input);
-            const source: RpcActionExecutorContext | undefined = params.seed.approvalContext;
-            const authorization = params.seed.externalActionContext?.externalActionExecutionAuthorization
-                ?? source?.externalActionExecutionAuthorization ?? source?.callerInputAuthorization;
-            const requesterId = params.seed.admittedRequesterAccountId
-                ?? readAdmittedActionRequesterAccountId(source, authorization);
-            const requester = readRequesterAccountActionTransportContext(authorization)
-                ?? (authorization ? undefined : source?.requesterSessionBootstrap ?? params.seed.requesterAccount);
-            const unavailable = () => createPluginActionHandlerNotStartedError({
-                code: 'plugin_action_read_observation_unavailable', message: 'Artifact observation requires requester Account custody',
-            });
-            let account: { token: string; serverUrl: string };
-            if (requester) {
-                const token = requester.credentials.token;
-                const accountId = readAccountIdFromToken(token);
-                if (!accountId || accountId !== requesterId || !await requester.isCurrent()) throw unavailable();
-                account = { token, serverUrl: requester.serverHttpBaseUrl };
-            } else {
-                const local = await params.actionExecutor.readLocalObservationAccount?.();
-                if (!local || params.seed.externalActionContext || params.seed.admittedRequesterAccountId === null
-                    || (requesterId !== undefined && requesterId !== readAccountIdFromToken(local.token))
-                    || !await canUseLocalRuntimeAccount(source, readAccountIdFromToken(local.token), local.serverId)) throw unavailable();
-                account = local;
+            if (action === DEPLOYMENT_ENVIRONMENT_ANALYTICS_QUERY_ACTION_ID_V1) {
+                const source = HostedAnalyticsSourceAddressV1Schema.parse(input);
+                const account = await readObservationAccount();
+                return await observeContributedActionRead({
+                    signal: sourceSignal, invalidate, isCurrent: params.seed.isOccurrenceCurrent,
+                    retire: params.seed.retireReadObservation,
+                    async invoke(observation, signal) {
+                        signal.throwIfAborted();
+                        observation.accept(observeHostedAnalyticsChanges({
+                            account, source, signal, invalidate: observation.invalidate,
+                            retire: () => observation.retire?.(),
+                        }));
+                        return { status: 'executed', value: null };
+                    },
+                });
             }
+            const { artifactId } = ArtifactActionInputSchemasV1['artifact.get'].parse(input);
+            const account = await readObservationAccount();
             return await observeContributedActionRead({ signal: sourceSignal, invalidate,
                 isCurrent: params.seed.isOccurrenceCurrent, retire: params.seed.retireReadObservation,
                 async invoke(observation, signal) {

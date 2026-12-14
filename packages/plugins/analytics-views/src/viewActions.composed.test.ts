@@ -111,8 +111,13 @@ describe('analytics view through declared Actions and the WorkBoard owner', () =
             } } },
             presentation: { kind: 'chart', measure: 'conversionFromStart' },
         } satisfies AnalyticsViewDefinitionInputV1;
-        const authored = encodeAnalyticsViewArtifact(definition);
+        let authored = encodeAnalyticsViewArtifact(definition);
+        let environmentId = 'prod';
         let artifactReads = 0;
+        let hostedReads = 0;
+        let conversion = 0.4;
+        let artifactChanged: (() => void) | undefined;
+        const publish = new Map<string, () => void>();
         const unavailable = () => { throw new Error('Unexercised Actions service boundary'); };
         const execute = async (action: string, input: unknown): Promise<unknown> => {
             if (action === 'artifact.get') {
@@ -121,13 +126,25 @@ describe('analytics view through declared Actions and the WorkBoard owner', () =
                     publicAudience: 'none', seq: 1, createdAt: 1, updatedAt: 1 } };
             }
             if (action !== DEPLOYMENT_ENVIRONMENT_ANALYTICS_QUERY_ACTION_ID_V1) return unavailable();
-            expect(input).toMatchObject({ operation: 'funnel', input: { since: range.from, until: range.to } });
+            hostedReads++;
+            expect(input).toMatchObject({ operation: 'funnel', input: { environmentId, since: range.from, until: range.to } });
             return { ok: true, result: { definition: null, steps: [],
-                conversionBuckets: [{ at: range.from, conversionFromStart: 0.4 }],
+                conversionBuckets: [{ at: range.from, conversionFromStart: conversion }],
             } };
         };
+        const observe: ActionsService['observe'] = async (action, input, invalidate) => {
+            if (action === 'artifact.get') {
+                artifactChanged = invalidate;
+                return { dispose() { artifactChanged = undefined; } };
+            }
+            if (action !== DEPLOYMENT_ENVIRONMENT_ANALYTICS_QUERY_ACTION_ID_V1) return unavailable();
+            expect(input).toEqual({ serverId: 'home', environmentId });
+            const watchedEnvironment = environmentId;
+            publish.set(watchedEnvironment, invalidate);
+            return { dispose() { publish.delete(watchedEnvironment); } };
+        };
         const invocation = { requesterAccount: { accountId: surface.accountId }, services: { actions: {
-            execute: execute as ActionsService['execute'], observe: unavailable,
+            execute: execute as ActionsService['execute'], observe,
             executeAdmittedTargetedOperation: unavailable, observeAdmittedTargetedOperation: unavailable,
             executeWithExecutionOrigin: unavailable, executeAdmittedTargetedOperationWithExecutionOrigin: unavailable,
         } } };
@@ -137,15 +154,55 @@ describe('analytics view through declared Actions and the WorkBoard owner', () =
                 chart: { style: 'line', rows },
             });
             expect(artifactReads).toBe(0);
-            const result = await resource.read(createTestResourceInvocationContext({
+            const demand = createTestResourceInvocationContext({
                 context: { kind: 'surface', mountInstanceKey: 'checkout', launchInput: { artifactId, range } },
                 readAction: async (ref, input) => ({ ok: true, result: await kit.invokeAction(ref.localId, input, invocation) }),
-            }));
-            const detail = JSON.parse(String(result));
-            expect(detail).toMatchObject({ detail: { dimensions: ['period'], period: range } });
-            expect(detail.document.root.children).toEqual(expect.arrayContaining([expect.objectContaining({
-                kind: 'chart', data: { kind: 'value', value: { rows } },
-            })]));
+                observeAction: (ref, input, invalidate) => kit.observeAction(ref.localId, input,
+                    Object.assign(() => invalidate(), { retire: invalidate }), invocation),
+            });
+            const readDetail = async () => JSON.parse(String(await resource.read(demand)));
+            const invalidated = vi.fn();
+            const subscription = await resource.observe(invalidated, demand);
+            try {
+                expect(hostedReads).toBe(1);
+                const detail = await readDetail();
+                expect(detail).toMatchObject({ detail: { dimensions: ['period'], period: range } });
+                expect(detail.document.root.children).toEqual(expect.arrayContaining([expect.objectContaining({
+                    kind: 'chart', data: { kind: 'value', value: { rows } },
+                })]));
+                expect(invalidated).not.toHaveBeenCalled();
+                const previousArtifactReads = artifactReads;
+                conversion = 0.6;
+                expect(publish.has('prod')).toBe(true);
+                publish.get('prod')?.();
+                expect(invalidated).toHaveBeenCalledTimes(1);
+                expect(artifactReads).toBe(previousArtifactReads);
+                expect(hostedReads).toBe(2);
+                const updated = await readDetail();
+                expect(updated.document.root.children).toEqual(expect.arrayContaining([expect.objectContaining({
+                    kind: 'chart', data: { kind: 'value', value: { rows: [{ ...rows[0], value: conversion }] } },
+                })]));
+                expect(hostedReads).toBe(3);
+
+                environmentId = 'staging';
+                authored = encodeAnalyticsViewArtifact({ ...definition, source: { ...definition.source,
+                    query: { ...definition.source.query, input: { ...definition.source.query.input, environmentId } },
+                } });
+                artifactChanged?.();
+                await vi.waitFor(() => expect(invalidated).toHaveBeenCalledTimes(2));
+                expect([...publish.keys()]).toEqual(['staging']);
+                expect(hostedReads).toBe(3);
+
+                conversion = 0.8;
+                publish.get('staging')?.();
+                expect(invalidated).toHaveBeenCalledTimes(3);
+                expect((await readDetail()).document.root.children).toEqual(expect.arrayContaining([expect.objectContaining({
+                    kind: 'chart', data: { kind: 'value', value: { rows: [{ ...rows[0], value: conversion }] } },
+                })]));
+            } finally {
+                await subscription.dispose();
+            }
+            expect(publish.size).toBe(0);
         } finally {
             await kit.dispose();
         }

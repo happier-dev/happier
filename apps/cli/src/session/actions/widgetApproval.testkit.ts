@@ -46,6 +46,8 @@ import type { ArtifactCallerAccessV1 } from '@happier-dev/protocol/artifacts/art
 import { decodeExternalActionHttpBodyV1, EXTERNAL_ACTION_HTTP_BODY_HEADER_V1,
     EXTERNAL_ACTION_HTTP_PROOF_HEADERS_V1, EXTERNAL_ACTION_HTTP_READ_BODY_MARKER_V1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { ActionAutomationIndexV1Schema, AUTOMATION_ACTION_INDEX_HTTP_PATH_V1 } from '@happier-dev/protocol/automations/automationActionTriggerV1';
+import { ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1, ACCOUNT_ENCRYPTION_SEAL_RECIPIENT_V1,
+    type AccountEncryptionCurrentnessResponse } from '@happier-dev/protocol/account/encryptionMode';
 
 export type CounterWidgetFixture = Readonly<{
     pluginId: string;
@@ -125,6 +127,7 @@ export function registerActionHttpBodyBoundary(app: FastifyInstance) {
 export function registerAccountHomeHttp(app: FastifyInstance, input: Readonly<{ accountId: string; serverId: string;
     settings?: Pick<AccountSettings, 'actionsSettingsV1'>; encryptionMode?: 'plain' | 'e2ee';
     contentKeyFingerprint?: string;
+    sealRecipient?: Pick<AccountEncryptionCurrentnessResponse, 'recipientEd25519Pk' | 'signedXWingRecipient'>;
     actionHttpBodyAlreadyEnabled?: boolean;
     qualifiedCredential?: Readonly<{
         read(): QualifiedConnectedAccountCredentialSnapshotV4;
@@ -135,8 +138,10 @@ export function registerAccountHomeHttp(app: FastifyInstance, input: Readonly<{ 
     app.get(AUTOMATION_ACTION_INDEX_HTTP_PATH_V1, async () => ActionAutomationIndexV1Schema.parse({ v: 1, rows: [] }));
     const mode = input.encryptionMode ?? 'plain';
     app.get('/v1/account/encryption', async () => ({ mode, updatedAt: 1 }));
-    app.get('/v1/account/encryption/currentness', async () => ({ mode, version: 1,
-        signingKeyFingerprint: null, contentKeyFingerprint: input.contentKeyFingerprint ?? null, updatedAt: 1, settingsVersion: 1 }));
+    app.get<{ Querystring: { recipient?: string } }>(ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1, async request => ({ mode, version: 1,
+        signingKeyFingerprint: null, contentKeyFingerprint: input.contentKeyFingerprint ?? null,
+        updatedAt: 1, settingsVersion: 1, ...(request.query.recipient === ACCOUNT_ENCRYPTION_SEAL_RECIPIENT_V1 && input.sealRecipient
+            ? { recipientEnvelopeReadiness: { status: 'available' }, ...input.sealRecipient } : {}) }));
     app.get('/v1/account/profile', async () => ({ id: input.accountId }));
     app.get('/v2/account/settings', async () => ({ content: { t: 'plain', v: input.settings ?? {} }, version: 1 }));
     const credentialStore = input.qualifiedCredential;

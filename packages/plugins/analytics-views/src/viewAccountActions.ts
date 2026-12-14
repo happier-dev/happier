@@ -4,8 +4,9 @@ import { DATABASE_PLUGIN_ID_V1, DATABASE_STATEMENT_RUN_ACTION_ID_V1 } from '@hap
 import { projectNativeJsonValueForTransport, WorkflowMetricSeriesResultV1ProtocolSchema } from '@happier-dev/plugin-sdk/protocol';
 import { ANALYTICS_VIEW_ACTION_IDS } from './actionIds.js';
 import { encodeAnalyticsViewArtifact } from './viewArtifact.js';
-import { AnalyticsViewDefinitionInputV1Schema, AnalyticsViewSeriesInputV1Schema, isDatabaseQueryAnalyticsViewV1,
+import { AnalyticsViewDefinitionInputV1Schema, AnalyticsViewSeriesInputV1Schema,
     type AnalyticsViewDefinitionInputV1, type AnalyticsViewSeriesInputV1 } from './viewContract.js';
+import { observePinnedAnalyticsViewSource } from './viewObservation.js';
 import { readAnalyticsViewSeries, readAnalyticsViewSeriesDefinition } from './viewSeriesAction.js';
 
 const accountAction = {
@@ -42,9 +43,8 @@ export function createAnalyticsViewAccountActions(queryReadAction: PluginContrib
             },
             async observeRead({ viewRef }: AnalyticsViewSeriesInputV1, invalidate: PluginActionReadInvalidation, context: PluginAccountActionContext) {
                 const view = await readAnalyticsViewSeriesDefinition(context, viewRef);
-                return isDatabaseQueryAnalyticsViewV1(view)
-                    ? context.services.actions.observe(queryReadAction, view.source.savedQuery, invalidate, { signal: context.signal })
-                    : context.services.actions.observe('artifact.get', { artifactId: view.artifactId }, invalidate, { signal: context.signal });
+                return observePinnedAnalyticsViewSource(view, queryReadAction,
+                    context.services.actions, invalidate, context.signal);
             },
         },
     } as const;

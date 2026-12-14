@@ -5,10 +5,14 @@ import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSet
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions';
 import { signExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import type { ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions/externalActionApi';
+import { DEPLOYMENT_ENVIRONMENT_ANALYTICS_QUERY_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
+import { HOSTED_ANALYTICS_CHANGED_EVENT_V1, HOSTED_ANALYTICS_WATCH_EVENT_V1,
+  HostedAnalyticsWatchV1Schema } from '@happier-dev/protocol/deployments/hostedAnalyticsQueryV1';
 import { PluginError } from '@happier-dev/plugin-sdk';
 import { updateMachineRegistration } from '@/daemon/machineIdentity/machineRegistrationStore';
 import { projectRequesterAccountActionAuthorization, readRequesterDeploymentArtifactStore } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { createArtifactOwnerRecipientFixture } from '@/api/artifacts/accountArtifactStore.testkit';
 import { createCliActionExecutorFromCredentials } from '@/session/actions/createCliActionExecutorFromCredentials';
 import {
   registerAccountHomeHttp,
@@ -49,6 +53,9 @@ describe("nested host Actions inside a requester agent Session's contributed Act
       accountId: requesterId,
       serverId: serverIdentityId,
       encryptionMode: 'e2ee',
+      sealRecipient: await createArtifactOwnerRecipientFixture({
+        homeId: serverIdentityId, accountId: requesterId, accountSecret: requester.encryption.secret,
+      }),
     });
     registerAccountArtifactRoutes(app, requesterId, { encryptionMode: 'e2ee' });
     const bearers: string[] = [];
@@ -151,7 +158,6 @@ describe("nested host Actions inside a requester agent Session's contributed Act
         throw new Error('No nested contributed Action expected');
       },
     });
-    // The Analytics Views read handler: its first host call opens the View.
     // The Analytics Views read handler: it opens the View with artifact.get,
     // then runs the View's saved source through another contributed Action.
     const settle = (failure: unknown) => {
@@ -161,12 +167,42 @@ describe("nested host Actions inside a requester agent Session's contributed Act
     let invocationInput: unknown;
     let nested: Readonly<{ view?: unknown; source?: unknown }> = {};
     let observeView: (() => ReturnType<typeof createRequesterCurrentnessSocketHarness>) | undefined;
+    let observeHostedSource = false;
     const runtime = createExternalActionRuntime('global', 'happier.analytics-views', async context => {
       if ((invocationInput as { source?: true } | undefined)?.source) return;
         if (observeView) {
             const channel = await observeView();
             const invalidate = vi.fn();
             try {
+                if (observeHostedSource) {
+                    const watched = Promise.withResolvers<{ watch: ReturnType<typeof HostedAnalyticsWatchV1Schema.parse>; token: unknown }>();
+                    channel.server.on('connection', socket => {
+                        socket.on(HOSTED_ANALYTICS_WATCH_EVENT_V1, (payload, ack) => {
+                            const watch = HostedAnalyticsWatchV1Schema.parse(payload);
+                            if (!watch.active) return;
+                            ack({ ok: true });
+                            watched.resolve({ watch, token: socket.handshake.auth.token });
+                        });
+                    });
+                    const subscription = await context.services.actions.observe(DEPLOYMENT_ENVIRONMENT_ANALYTICS_QUERY_ACTION_ID_V1,
+                        { serverId: serverIdentityId, environmentId: 'env-view' }, invalidate).catch(settle);
+                    nested = { view: subscription && 'dispose' in subscription ? { observing: true } : subscription };
+                    if (!subscription || !('dispose' in subscription)) {
+                        expect(channel.clients).toHaveLength(0);
+                        return;
+                    }
+                    try {
+                        const { watch, token } = await watched.promise;
+                        expect(token).toBe(requester.token);
+                        expect(watch).toMatchObject({ serverId: serverIdentityId, environmentId: 'env-view' });
+                        await vi.waitFor(() => expect(invalidate).toHaveBeenCalledTimes(1));
+                        for (const peer of channel.server.sockets.sockets.values()) {
+                            peer.emit(HOSTED_ANALYTICS_CHANGED_EVENT_V1, { v: 1, subscriptionId: watch.subscriptionId });
+                        }
+                        await vi.waitFor(() => expect(invalidate).toHaveBeenCalledTimes(2));
+                    } finally { await subscription.dispose(); }
+                    return;
+                }
                 const connected = new Promise<import('socket.io').Socket>(resolve => channel.server.once('connection', resolve));
                 const subscription = await context.services.actions.observe('artifact.get', { artifactId }, invalidate).catch(settle);
                 nested = { view: subscription && 'dispose' in subscription ? { observing: true } : subscription };
@@ -259,6 +295,15 @@ describe("nested host Actions inside a requester agent Session's contributed Act
         expect(sessionChildren).toEqual(['action.invoke']);
         const foreignObserver = await readView(rootFor('foreign-actor'));
         expect(foreignObserver, JSON.stringify(foreignObserver)).toMatchObject({
+          nested: { view: { pluginError: 'plugin_action_read_observation_unavailable' } },
+        });
+        observeHostedSource = true;
+        const hostedSource = await readView(admitted!);
+        expect(hostedSource, JSON.stringify(hostedSource)).toMatchObject({
+          outcome: { ok: true }, nested: { view: { observing: true } },
+        });
+        const foreignHostedSource = await readView(rootFor('foreign-actor'));
+        expect(foreignHostedSource).toMatchObject({
           nested: { view: { pluginError: 'plugin_action_read_observation_unavailable' } },
         });
         observeView = undefined;

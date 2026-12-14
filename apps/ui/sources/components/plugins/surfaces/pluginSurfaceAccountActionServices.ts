@@ -19,6 +19,9 @@ import type { ConnectedAccountInvocationPurposeBinding } from '@happier-dev/cli-
 import type { ManagedBootstrapCredentialInvocationBinding } from '@happier-dev/protocol/actions/executor/types';
 import { createManagedBootstrapCredentialByteService, createManagedNativeObservationWait } from '@happier-dev/cli-common/machines/managed';
 import { captureActionAccountTransport } from '@/sync/ops/actions/actionAccountContext';
+import { observeHostedAnalyticsChanges } from '@/sync/api/deployments/observeHostedAnalyticsChanges';
+import { DEPLOYMENT_ENVIRONMENT_ANALYTICS_QUERY_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
+import { HostedAnalyticsSourceAddressV1Schema } from '@happier-dev/protocol/deployments/hostedAnalyticsQueryV1';
 import { growthPlacementAdmissionRefusalSchema, growthPlacementRecordSchema, growthPlacementResultSchema, growthPlacementWriteResultSchema,
     growthSiteEraseResultSchema, growthSiteRowsCountSchema, growthSiteRowsPageSchema } from '@happier-dev/protocol/growth/growthPlacementV1';
 
@@ -166,9 +169,18 @@ export function createPluginSurfaceAccountActionServices(input: Readonly<{
             const subscription = await observePluginSurfaceActionRead({
                 signal: cancellation.signal, isCurrent, invalidate,
                 ...(input.retireReadObservation ? { retire: input.retireReadObservation } : {}),
-                invoke: (observation, signal) => input.execute(action, value, {
-                    signal, isCurrent, requiredReadOnly: true, readObservation: observation,
-                }),
+                async invoke(observation, signal) {
+                    if (action === DEPLOYMENT_ENVIRONMENT_ANALYTICS_QUERY_ACTION_ID_V1) {
+                        const source = HostedAnalyticsSourceAddressV1Schema.parse(value);
+                        observation.accept({ dispose: observeHostedAnalyticsChanges({
+                            ...source, lifetime: input.accountLifetime, signal,
+                        }, observation.invalidate) });
+                        return null;
+                    }
+                    return input.execute(action, value, {
+                        signal, isCurrent, requiredReadOnly: true, readObservation: observation,
+                    });
+                },
             });
             return Object.freeze({ dispose() {
                 try { return subscription.dispose(); } finally { cancellation.dispose(); }

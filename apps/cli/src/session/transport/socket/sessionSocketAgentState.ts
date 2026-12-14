@@ -27,6 +27,7 @@ export function observeSessionSocketEvents(
     onEphemeral?: (value: unknown) => void;
     onConnected?: () => void;
     onDisconnected?: () => void;
+    bindSocket?: (socket: ReturnType<typeof createUserScopedSocketConnection>['socket']) => () => void;
     onError: (error: unknown) => void;
   },
 ): Readonly<{ dispose: () => Promise<void> }> {
@@ -47,6 +48,7 @@ export function observeSessionSocketEvents(
           handlers.onUpdate?.(value);
         };
         const ephemeral = (value: unknown) => handlers.onEphemeral?.(value);
+        const detachObserver = handlers.bindSocket?.(connection.socket);
         connection.socket.on('update', update);
         connection.socket.on('ephemeral', ephemeral);
         // Also consume connect directly so every reconnection invalidates a reader's baseline.
@@ -56,7 +58,8 @@ export function observeSessionSocketEvents(
           connection.socket.off('update', update);
           connection.socket.off('ephemeral', ephemeral);
           connection.socket.off('connect', connected);
-          await connection.transport.destroy();
+          try { detachObserver?.(); }
+          finally { await connection.transport.destroy(); }
         } };
       },
       probeReadiness: async () => ({ status: 'ready' }),
@@ -86,6 +89,7 @@ export function observeSessionSocketEvents(
     });
     if (shared) {
       const { socket } = shared.entry.connection;
+      const detachObserver = handlers.bindSocket?.(socket);
       let disposed = false;
       let fallback: Readonly<{ dispose: () => Promise<void> }> | null = null;
       const serverHttpBaseUrl = opts.serverUrl ?? resolveServerHttpBaseUrl();
@@ -108,6 +112,7 @@ export function observeSessionSocketEvents(
         socket.off('ephemeral', ephemeral);
         socket.off('connect', connected);
         socket.off('disconnect', disconnected);
+        detachObserver?.();
       };
       const handoffToSupervisor = (wasPreviouslyConnected: boolean) => {
         if (disposed || fallback) return;

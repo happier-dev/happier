@@ -12,11 +12,13 @@ import {
 export const HOSTED_ANALYTICS_QUERY_PATH_V1 = '/v1/hosted/analytics/query';
 export const HOSTED_ANALYTICS_WATCH_EVENT_V1 = 'hosted-analytics-watch';
 export const HOSTED_ANALYTICS_CHANGED_EVENT_V1 = 'hosted-analytics-changed';
+const sourceAddress = { serverId: DeploymentIdentifierV1Schema, environmentId: DeploymentIdentifierV1Schema };
+export const HostedAnalyticsSourceAddressV1Schema = lazyZodSchema(() => z.strictObject(sourceAddress));
+export type HostedAnalyticsSourceAddressV1 = z.infer<typeof HostedAnalyticsSourceAddressV1Schema>;
 export const HostedAnalyticsWatchV1Schema = lazyZodSchema(() => z.strictObject({
   v: z.literal(1),
   subscriptionId: z.uuid(),
-  serverId: DeploymentIdentifierV1Schema,
-  environmentId: DeploymentIdentifierV1Schema,
+  ...sourceAddress,
   active: z.boolean(),
 }));
 export const HostedAnalyticsWatchResultV1Schema = lazyZodSchema(() => z.union([

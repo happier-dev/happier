@@ -8,6 +8,10 @@ import { z as mini } from 'zod/mini'
 import { UsageSchema } from './usage'
 import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
 import {
+  HOSTED_ANALYTICS_CHANGED_EVENT_V1, HOSTED_ANALYTICS_WATCH_EVENT_V1, type HostedAnalyticsWatchResultV1,
+  type HostedAnalyticsChangedV1Schema, type HostedAnalyticsWatchV1Schema,
+} from '@happier-dev/protocol/deployments/hostedAnalyticsQueryV1';
+import {
   SESSION_HUMAN_PRESENCE_SNAPSHOT_EVENT,
   SESSION_HUMAN_PRESENCE_VISIBLE_REPLACE_EVENT,
   type SessionHumanPresenceSnapshotV1,
@@ -146,6 +150,7 @@ export interface SocketRpcCallResponse {
  * Socket events from server to client
  */
 export interface ServerToClientEvents {
+  [HOSTED_ANALYTICS_CHANGED_EVENT_V1]: (data: ReturnType<typeof HostedAnalyticsChangedV1Schema.parse>) => void
   [SESSION_HUMAN_PRESENCE_SNAPSHOT_EVENT]: (data: SessionHumanPresenceSnapshotV1) => void
   update: (data: Update) => void
   session: (data: SessionBroadcast) => void
@@ -167,6 +172,10 @@ export interface ClientToServerEvents extends Record<typeof SESSION_FOLLOW_OBSER
     data: SessionFollowObservePendingRequestV1,
     cb: (answer: SessionFollowObservePendingResponseV1) => void,
   ) => void> {
+  [HOSTED_ANALYTICS_WATCH_EVENT_V1]: (
+    data: ReturnType<typeof HostedAnalyticsWatchV1Schema.parse>,
+    cb?: (answer: HostedAnalyticsWatchResultV1) => void,
+  ) => void;
   [SESSION_HUMAN_PRESENCE_VISIBLE_REPLACE_EVENT]: (
     data: SessionHumanPresenceVisibleReplaceV1,
     cb: (answer: SessionHumanPresenceVisibleReplaceResultV1) => void,

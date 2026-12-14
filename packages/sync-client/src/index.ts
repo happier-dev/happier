@@ -12,3 +12,4 @@ export * from './messages/repairSessionMessagesTargets.js';
 export * from './session/followSession.js';
 export * from './machines/finiteTransferHandshake.js';
 export * from './account/accountEncryptionCurrentnessObservation.js';
+export * from './deployments/observeHostedAnalyticsChanges.js';
