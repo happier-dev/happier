@@ -279,6 +279,18 @@ test('revision export lookups reuse the complete result of recurring names acros
   assert.equal(view.exportsName(leaf, 'present'), true);
 });
 
+test('a revision view lists every tracked blob for import-cycle environment hashing', async t => {
+  const { repo, write, commit } = await fixture(t);
+  await write('apps/ui/sources/a.ts', 'export const a = 1;\n');
+  const tree = commit('apps/ui');
+  const view = createRevisionViewReader(repo, { trackedOnly: true })(tree);
+  const listed = execFileSync('git', ['ls-tree', '-r', tree], { cwd: repo, encoding: 'utf8' })
+    .trim().split('\n').map(line => [line.split('\t')[1], line.split('\t')[0].split(' ')[2]]);
+
+  assert.deepEqual([...view.blobs].sort(), listed.sort());
+  assert.deepEqual([...view.blobs.keys()].sort(), listed.map(([path]) => path).sort());
+});
+
 test('a shadowed or locally declared call does not search the producer barrel', async t => {
   const { repo, write, commit } = await fixture(t);
   const dir = 'apps/ui/sources';

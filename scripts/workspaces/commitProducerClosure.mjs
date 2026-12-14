@@ -107,6 +107,7 @@ function buildRevisionView(repo, git, rev, trackedOnly, changedOnDisk, observe) 
   const blobs = {
     get: blobOf,
     has: file => blobOf(file) !== undefined,
+    keys: () => entries.keys(),
     *[Symbol.iterator]() {
       for (const [file, { oid }] of entries) yield [file, oid];
     },
