@@ -254,6 +254,26 @@ describe('direct peer machine transfer', () => {
     }
   });
 
+  it('disposes a captured export when the direct listener stops', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'happier-export-disposal-'));
+    const sourcePath = join(directory, 'captured.bin');
+    const lifecycle = createDirectTransferServerLifecycle({ bindPort: 0, listenerClasses: ['loopback_http'] });
+    try {
+      await writeFile(sourcePath, Buffer.from('captured export'));
+      await lifecycle.publishTransferWhenReady({
+        transferId: 'captured-export',
+        payloadSource: createFileTransferPayloadSource({ filePath: sourcePath, dispose: () => rm(sourcePath) }),
+      });
+
+      await lifecycle.stop();
+
+      await expect(readFile(sourcePath)).rejects.toMatchObject({ code: 'ENOENT' });
+    } finally {
+      await lifecycle.stop();
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+
   it.each(['complete', 'clear', 'expiry', 'stop'] as const)('closes every cached publication handle before captured files are disposed on %s', async (ending) => {
     const directory = await mkdtemp(join(tmpdir(), 'happier-export-handle-custody-'));
     const sourcePath = join(directory, 'manifest.bin');

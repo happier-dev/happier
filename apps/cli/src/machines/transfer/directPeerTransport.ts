@@ -864,7 +864,6 @@ export function createDirectPeerTransferApp(params: Readonly<{
     for (const cache of [openSizeBytesCache, openManifestHashCache]) {
       for (const key of cache.keys()) if (key.endsWith(suffix)) cache.delete(key);
     }
-    openTransferTokenDigestCache.delete(transferToken);
   };
   params.onPublishedTransferCacheReady?.(releasePublishedTransferHandles);
 
