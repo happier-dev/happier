@@ -76,4 +76,36 @@ describe('data grid column widths', () => {
       await act(async () => root.unmount());
     }
   });
+
+  it('widens a column for a longer staged value, so the new value reads whole, and keeps the others', async () => {
+    const columns: GridColumn[] = [
+      { name: 'id', typeLabel: 'bigint', kind: 'number' },
+      { name: 'number', typeLabel: 'text', kind: 'text' },
+      { name: 'status', typeLabel: 'text', kind: 'text' },
+    ];
+    const rows: GridRow[] = [{
+      rowKey: '3',
+      cells: [
+        { type: 'integer', value: '3' },
+        { type: 'text', value: 'INV-2026-00003' },
+        { type: 'text', value: 'open' },
+      ] satisfies DatabaseCellV1[],
+    }];
+    const read = async (stagedLengths?: readonly number[]) => {
+      let anatomy: ReturnType<typeof useGridAnatomy<GridRow>> | undefined;
+      function Probe() {
+        anatomy = useGridAnatomy(columns, translate, () => null, true, { rows, ...(stagedLengths ? { stagedLengths } : {}) });
+        return null;
+      }
+      const root = createRoot(document.createElement('div'));
+      await act(async () => root.render(createElement(Probe)));
+      const widths = [anatomy!.titleMinWidth!, ...anatomy!.fields!.map((field) => field.minWidth)];
+      await act(async () => root.unmount());
+      return widths;
+    };
+    const loaded = await read();
+    const staged = await read([0, 'INV-2026-00003-R2'.length, 0]);
+    expect(staged[1]!).toBeGreaterThan(loaded[1]!);
+    expect([staged[0], staged[2]]).toEqual([loaded[0], loaded[2]]);
+  });
 });

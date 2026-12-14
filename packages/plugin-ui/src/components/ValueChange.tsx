@@ -146,13 +146,16 @@ const STRUCK_STYLE: HappierPortableStyle = { textDecorationLine: 'line-through' 
 export type ValueChangeMarkProps = Readonly<{
   /** `edited`: a staged new value; `added`: a value of a staged new row; `removed`: a value of a row staged for removal. */
   change: 'edited' | 'added' | 'removed';
+  /** Where the value stands in its cell: `end` for figures, as their column's other values do. */
+  align?: 'start' | 'end';
   children: ReactNode;
   testID?: string;
 }>;
 
 /**
  * A value staged in place (a grid cell edited before Review): the value on its change's soft tint, a bar on its
- * leading edge (lab dbEdit-staged). It fills its cell's width, so the column reads which values will change.
+ * leading edge (lab dbEdit-staged). It fills its cell's width, so the column reads which values will change; the bar
+ * hangs in the gap before the cell, so the value keeps the width and the edge of the values above and below it.
  */
 export function ValueChangeMark(props: ValueChangeMarkProps): ReactElement {
   const theme = usePluginTheme();
@@ -161,20 +164,26 @@ export function ValueChangeMark(props: ValueChangeMarkProps): ReactElement {
     ? [palette?.versionControlAddedFill, palette?.versionControlAdded ?? theme.colors.success]
     : props.change === 'removed'
       ? [palette?.versionControlRemovedFill, palette?.versionControlRemoved ?? theme.colors.danger]
-      : [palette?.choiceSelected ?? palette?.selection, theme.colors.accent];
+      // The data hue, not the control ink (which is neutral in most themes and vanishes on a selected row).
+      : [undefined, theme.colors.dataAccent ?? theme.colors.info];
   return (
-    <View testID={props.testID} style={[MARK_STYLE, { borderLeftColor: bar }, fill ? { backgroundColor: fill } : null]}>
+    <View testID={props.testID} style={[MARK_STYLE, { borderLeftColor: bar },
+      props.align === 'end' ? { alignItems: 'flex-end' } : null, fill ? { backgroundColor: fill } : null]}>
+      {fill ? null : <View pointerEvents="none" style={[MARK_TINT_STYLE, { backgroundColor: bar }]} />}
       {props.children}
     </View>
   );
 }
 
+const MARK_BAR_PX = 2;
 const MARK_STYLE: ViewStyle = {
   alignSelf: 'stretch',
   minWidth: 0,
-  borderLeftWidth: 2,
+  marginLeft: -(MARK_BAR_PX + HAPPIER_SPACE_STEPS.s4),
+  borderLeftWidth: MARK_BAR_PX,
   borderRadius: HAPPIER_RADIUS_V1.sm,
   paddingLeft: HAPPIER_SPACE_STEPS.s4,
-  paddingRight: HAPPIER_SPACE_STEPS.s4,
   paddingVertical: HAPPIER_SPACE_STEPS.s2,
 };
+/** The bar's hue laid softly under the value (lab `--mod`, 13%), where the theme states no fill for the change. */
+const MARK_TINT_STYLE: ViewStyle = { position: 'absolute', top: 0, right: 0, bottom: 0, left: 0, opacity: 0.16 };

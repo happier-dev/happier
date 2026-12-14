@@ -35,6 +35,12 @@ describe('table columns', () => {
     expect(wide.map((column) => column.minWidth)).toEqual([240, 150, 170, 120, 150, 922]);
   });
 
+  it('a data grid ending in figures keeps them beside the column before, leaving the spare room empty', () => {
+    const figures = [...columns.slice(0, -1), { ...columns.at(-1)!, align: 'end' as const }];
+    const wide = resolveHappierCollectionTableColumns({ columns: figures, availableWidth: 1812, gap: 12, overflow: 'scroll' });
+    expect(wide.map((column) => column.minWidth)).toEqual([240, 150, 170, 120, 150, 46]);
+  });
+
   it('drops the lowest priority first as the width narrows, never by position', () => {
     // 240+150+170+120+150+46 = 876 plus 5 gaps of 12 = 936.
     const justUnder = resolveHappierCollectionTableColumns({ columns, availableWidth: 935, gap: 12 });

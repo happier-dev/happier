@@ -96,6 +96,8 @@ export type HappierCollectionTableColumn = Readonly<{
    * width, from the room left beyond the minimum layout.
    */
   maxWidth?: number;
+  /** Figures stand at their column's end edge. */
+  align?: 'start' | 'end';
 }>;
 
 /**
@@ -108,8 +110,9 @@ export function resolveHappierCollectionTableColumns<Column extends HappierColle
   gap: number;
   /**
    * `scroll`: a data grid. Nothing drops and nothing flexes: every column (the title too) stands at its minimum,
-   * packed from the start so neighbouring values stay together; the last column takes the room beyond them, and a
-   * table wider than its room scrolls sideways.
+   * packed from the start so neighbouring values stay together; the last column takes the room beyond them (unless
+   * it is end-aligned, where that room would carry its figures away from their neighbours), and a table wider than its
+   * room scrolls sideways.
    */
   overflow?: 'scroll';
 }>): readonly Column[] {
@@ -117,7 +120,7 @@ export function resolveHappierCollectionTableColumns<Column extends HappierColle
     const total = input.columns.reduce((sum, column) => sum + column.minWidth, 0);
     const spare = Math.max(0, Math.floor(input.availableWidth - total - input.gap * Math.max(0, input.columns.length - 1)));
     const last = input.columns.length - 1;
-    return input.columns.map((column, index) => ({ ...column, flex: false, minWidth: column.minWidth + (index === last ? spare : 0) }));
+    return input.columns.map((column, index) => ({ ...column, flex: false, minWidth: column.minWidth + (index === last && column.align !== 'end' ? spare : 0) }));
   }
   const visible = [...input.columns];
   const width = (): number => visible.reduce((sum, column) => sum + column.minWidth, 0)

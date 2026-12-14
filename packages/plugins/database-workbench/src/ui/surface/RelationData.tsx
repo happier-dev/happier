@@ -68,6 +68,7 @@ type PageRow = ReturnType<typeof useRelationPage>['rows'][number];
 
 const EMPTY_SET: ReadonlySet<string> = new Set();
 const NO_UNIQUE: readonly string[] = [];
+const NO_STAGED_LENGTHS: readonly number[] = [];
 const NO_INCOMING: readonly DatabaseIncomingForeignKeyV1[] = Object.freeze([]);
 const NO_PREVIOUS_PAGES: readonly WorkbenchLocation[] = Object.freeze([]);
 
@@ -82,12 +83,13 @@ const StagedCell = React.memo(function StagedCell(
   }>,
 ) {
   const { state, staged } = useWorkbenchStagedCell(props.reviewKey, props.row.rowKey, props.column.name);
+  const align = props.column.kind === 'number' ? 'end' : 'start';
   if (state.kind === 'edited' || state.kind === 'inserted') {
     const cell: DatabaseCellV1 | undefined =
       staged?.kind === 'value' ? staged.cell : undefined;
     // The staged value on its change's tint and bar (lab dbEdit-staged), ending in an ellipsis inside its column.
     return (
-      <ValueChangeMark change={state.kind === 'inserted' ? 'added' : 'edited'}>
+      <ValueChangeMark change={state.kind === 'inserted' ? 'added' : 'edited'} align={align}>
         {staged?.kind === 'default' ? (
           <Text
             value={props.translate('plugins.database.cell.default', 'default')}
@@ -103,7 +105,7 @@ const StagedCell = React.memo(function StagedCell(
   const cell = props.row.cells[props.index];
   if (state.kind === 'removed')
     return (
-      <ValueChangeMark change="removed">
+      <ValueChangeMark change="removed" align={align}>
         <Text
           value={presentCell(cell, props.translate).text}
           tone="danger"
@@ -113,6 +115,28 @@ const StagedCell = React.memo(function StagedCell(
     );
   return <CellText cell={cell} translate={props.translate} identifier={isIdentifierColumn(props.column)} />;
 });
+
+/**
+ * Per column, the length of its longest staged value. Read as one string, so the grid is measured again only when a
+ * column's longest staged value changes, not on every staged edit.
+ */
+function useStagedValueLengths(reviewKey: string, columns: readonly PageColumn[], translate: PluginTranslate): readonly number[] {
+  const instance = useWorkbenchInstance();
+  const subscribe = React.useCallback((listener: () => void) => instance.drafts.subscribeGroup(reviewKey, listener), [instance, reviewKey]);
+  const read = React.useCallback(() => {
+    const longest = new Map<string, number>();
+    for (const { change } of instance.drafts.changesIn(reviewKey)) {
+      if (change.kind === 'delete') continue;
+      for (const { column, value } of change.values) {
+        if (value.kind !== 'value') continue;
+        longest.set(column, Math.max(longest.get(column) ?? 0, presentCell(value.cell, translate).text.length));
+      }
+    }
+    return longest.size === 0 ? '' : columns.map(column => longest.get(column.name) ?? 0).join(',');
+  }, [columns, instance, reviewKey, translate]);
+  const lengths = React.useSyncExternalStore(subscribe, read, read);
+  return React.useMemo(() => lengths === '' ? NO_STAGED_LENGTHS : lengths.split(',').map(Number), [lengths]);
+}
 
 /** The row pane: every column, so nothing the table drops is out of reach; editable cells stage locally. */
 function RowDetail(
@@ -639,9 +663,10 @@ export function RelationData(
   const renderCell = React.useCallback((row: PageRow, column: PageColumn, index: number) => (
     <StagedCell reviewKey={reviewKey} row={row} column={column} index={index} translate={translate} />
   ), [reviewKey, translate]);
+  const stagedLengths = useStagedValueLengths(reviewKey, page.columns, translate);
   const gridContent = React.useMemo(
-    () => ({ rows: page.rows, uniqueColumns: page.uniqueColumns ?? NO_UNIQUE }),
-    [page.rows, page.uniqueColumns],
+    () => ({ rows: page.rows, uniqueColumns: page.uniqueColumns ?? NO_UNIQUE, stagedLengths }),
+    [page.rows, page.uniqueColumns, stagedLengths],
   );
   const anatomy = useGridAnatomy<PageRow, PageColumn>(page.columns, translate, renderCell, true,
     gridContent, 'database-data-row');

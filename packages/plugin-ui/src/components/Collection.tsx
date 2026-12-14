@@ -3797,11 +3797,18 @@ export function HostCollection<Item>(props: HostCollectionProps<Item>): ReactEle
   // there reads as the list going on under it rather than lying on the footer (DESIGN-ACCEPT-DBW-1213 D-3c, D-5c: the
   // pager on a clipped record above a phone's tab bar). The window line under a seated footer shares that rule.
   const footerSeated = props.footer !== undefined && !pageScroll;
-  const seatedFooter = footerSeated
-    ? <View style={[fixedFooterSeatStyle, { borderTopColor: theme.colors.divider }]}>{props.footer}</View>
-    : props.footer;
+  // On the page the rule runs between the page's text edges, as the header's and the rows' do; on a card, edge to edge.
+  const footerRuleOnTextEdges = enclosingPageSheet === null && !sheetTable && !onBodyEdge;
+  const seatedFooter = footerSeated ? (
+    <View style={fixedFooterSeatStyle}>
+      <View pointerEvents="none" style={[fixedFooterRuleStyle, footerRuleOnTextEdges ? flatSectionTableRuleStyle : null,
+        { backgroundColor: theme.colors.divider }]} />
+      {props.footer}
+    </View>
+  ) : props.footer;
   const renderFooterLine = (status: ReactNode) => !hasFooterFacts && status == null ? null : (
-    <View style={[footerStyle, { borderTopColor: theme.colors.divider }, footerSeated ? seatedFooterLineStyle : null]} testID={props.testID === undefined ? undefined : `${props.testID}:footer`}>
+    <View style={[footerStyle, { borderTopColor: theme.colors.divider },
+      footerSeated ? seatedFooterLineStyle : footerRuleOnTextEdges ? footerLineOnTextEdgesStyle : null]} testID={props.testID === undefined ? undefined : `${props.testID}:footer`}>
       {hints === null ? null : (
         <View
           style={[lineStyle, { flexShrink: 0 }]}
@@ -4614,7 +4621,8 @@ const pageHeaderStackStyle: HappierPortableStyle = {
   ...headerStackStyle,
   paddingTop: HAPPIER_PAGE_METRICS.pageHeaderUnderChromePaddingTopPx,
 };
-const fixedFooterSeatStyle: HappierPortableStyle = { borderTopWidth: 1, paddingVertical: HAPPIER_SPACE_STEPS.s8 };
+const fixedFooterSeatStyle: HappierPortableStyle = { paddingTop: HAPPIER_SPACE_STEPS.s8 + 1, paddingBottom: HAPPIER_SPACE_STEPS.s8 };
+const fixedFooterRuleStyle: HappierPortableStyle = { position: 'absolute', top: 0, left: 0, right: 0, height: 1 };
 const seatedFooterLineStyle: HappierPortableStyle = { borderTopWidth: 0 };
 const footerStyle: HappierPortableStyle = {
   minHeight: TABLE.footerHeight,
@@ -4627,4 +4635,6 @@ const footerStyle: HappierPortableStyle = {
   paddingRight: TABLE.insetTrailing,
   borderTopWidth: 1,
 };
+/** The line's content where it stood; only its rule draws in to the text edges. */
+const footerLineOnTextEdgesStyle: HappierPortableStyle = { ...flatSectionTableRuleStyle, paddingLeft: 0, paddingRight: TABLE.insetTrailing - TABLE.insetEnd };
 const hintStyle: HappierPortableStyle = { flexDirection: 'row', alignItems: 'center', gap: 5, flexShrink: 0 };

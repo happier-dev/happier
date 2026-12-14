@@ -53,6 +53,12 @@ import { useHappierTabSelection } from './tabSelection.js';
 
 /** A tab's pointer height (lab `.tabs .tb`); a native touch platform's floor still wins. */
 const TAB_STRIP_HEIGHT = 38;
+/**
+ * How far the strip fades towards an edge that hides more tabs. Longer than the gap between two tabs, so it reaches into
+ * the last label even when the edge falls in a gap and no tab is cut (a split pane showing "Findings" whole, the next tab
+ * out of sight).
+ */
+const STRIP_FADE_PX = 48;
 const NO_HIDDEN_STRIP_EDGES = Object.freeze({ left: false, right: false });
 
 /** The strip's edge fade: the web mask, or the host's native alpha mask (as `HorizontalScrollEdgeMask` draws it). */
@@ -513,7 +519,7 @@ export function HappierTabs(props: Readonly<{
       const { content, viewport } = stripWidths.current;
       if (content === null || viewport === null || shownTabValue.current !== value) return;
       const target = resolveHappierCollectionSpaceStripRevealX({ x, width }, { x: stripScrollX.current, width: viewport },
-        { edgeInsetPx: stripGap, contentWidth: content });
+        { edgeInsetPx: STRIP_FADE_PX, contentWidth: content });
       if (target !== null) {
         stripScroller.current?.scrollTo({ x: target, animated: stripRevealed.current && !reducedMotion });
         stripScrollX.current = target;
@@ -535,7 +541,7 @@ export function HappierTabs(props: Readonly<{
     }
   }, []);
   const stripMaskRamps = resolveHorizontalScrollEdgeMaskRamps(
-    { top: false, bottom: false, left: stripEdges.left, right: stripEdges.right }, { fadeSize: stripGap });
+    { top: false, bottom: false, left: stripEdges.left, right: stripEdges.right }, { fadeSize: STRIP_FADE_PX });
   const stripMaskHost = useOptionalPluginUiPresentationHost();
   const [stripViewportWidth, setStripViewportWidth] = useState(0);
   // Which TAB currently holds focus — its trigger or anything inside its panel —

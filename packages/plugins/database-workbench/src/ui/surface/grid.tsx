@@ -151,14 +151,20 @@ export const GRID_MIN_TABLE_WIDTH = 400;
  */
 export function useGridAnatomy<Row extends GridRow, Column extends GridColumn = GridColumn>(columns: readonly Column[], translate: PluginTranslate,
     renderCell: (row: Row, column: Column, index: number) => React.ReactNode, sortable: boolean,
-    content: Readonly<{ rows: readonly Row[]; uniqueColumns?: readonly string[] }>,
+    content: Readonly<{
+        rows: readonly Row[];
+        uniqueColumns?: readonly string[];
+        /** Per column, the length of its longest staged value, so a value typed longer than the loaded ones reads whole. */
+        stagedLengths?: readonly number[];
+    }>,
     /** Names each row for tests and perf journeys: `<prefix>:<rowKey>`. */
     testIDPrefix?: string): CollectionAnatomy<Row> {
-    const { rows, uniqueColumns = NO_UNIQUE } = content;
+    const { rows, uniqueColumns = NO_UNIQUE, stagedLengths } = content;
     // Measure only until a column hits its kind's upper width bound; header-dominated columns scan 0 rows.
     const columnWidths = React.useMemo(
-        () => columns.map((column, index) => measureColumnWidth(column, index, rows, translate)),
-        [columns, rows, translate],
+        () => columns.map((column, index) => Math.max(
+            measureColumnWidth(column, index, rows, translate), gridColumnWidth(column, stagedLengths?.[index] ?? 0))),
+        [columns, rows, stagedLengths, translate],
     );
     return React.useMemo(() => {
         const [lead, ...rest] = columns;
