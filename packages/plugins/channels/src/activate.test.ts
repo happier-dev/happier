@@ -69,6 +69,7 @@ import {
 } from './testkit/currentConnectionFixture.js';
 
 import { assertChannelsTestCollectionQueryLimit } from './testkit/collectionQueryBound.js';
+import { MemoryCollection } from './testkit/memoryCollection.js';
 const SOCKET_PROVIDER_ACTION_ID = {
   setup: 'fixture/initialize-socket',
   connectionTest: 'fixture/probe-socket',
@@ -283,23 +284,6 @@ const PROVIDER_TRANSPORT_REPORT_TEST_MANIFEST = {
   },
 } satisfies PluginManifest;
 
-type ReconciliationQueryRequest = Readonly<{
-  index: string;
-  prefixes?: readonly (readonly unknown[])[];
-  cursor?: string;
-  limit?: number;
-}>;
-
-type ReconciliationQueryPage = Readonly<{
-  rows: readonly Readonly<{ rowId: string; revision: number; value: unknown }>[];
-  nextCursor?: string;
-  changeCursor: number;
-}>;
-
-type ReconciliationQuery = (
-  request: ReconciliationQueryRequest,
-) => Promise<ReconciliationQueryPage>;
-
 function reconciliationConnectionAuthority(
   connectionId: string,
   authorityEpoch = 4,
@@ -394,8 +378,12 @@ function reconciliationBinding(input: Readonly<{
   };
 }
 
-function collectionRows<TValue extends Readonly<{ id: string }>>(values: readonly TValue[]) {
-  return values.map((value, index) => ({ rowId: value.id, revision: index + 1, value }));
+function seedReconciliationCollection(values: readonly (Readonly<Record<string, unknown>> & { id: string })[]) {
+  const collection = new MemoryCollection();
+  for (const [index, value] of values.entries()) {
+    collection.rows.set(value.id, { rowId: value.id, revision: index + 1, value });
+  }
+  return collection;
 }
 
 type MutableChannelStateValue = Readonly<Record<string, unknown>> & Readonly<{ id: string }>;
@@ -604,8 +592,7 @@ function storageWithEmptyChannelDeliveries(
   } as unknown as PluginServices['storage'];
 }
 
-async function createProviderReconciliationAction(query: ReconciliationQuery) {
-  const collection = { query };
+async function createProviderReconciliationAction(collection: MemoryCollection) {
   // Storage is the genuine host boundary; the provider reaches the core only
   // through the public Action dispatcher.
   const storage = {
@@ -2342,29 +2329,18 @@ describe('Channels core activation', () => {
         deletionState: 'none',
       },
     };
-    const stateRows = [exactConnection, samePluginDifferentMachine, sharedBinding];
-    const querySignals: AbortSignal[] = [];
-    let reconciliationQueryCount = 0;
+    const state = seedReconciliationCollection([exactConnection, samePluginDifferentMachine, sharedBinding]);
     let forceSnapshotDrift = false;
+    let nextChangeCursor = 2;
     const collection = {
-      async query(
-        request: ReconciliationQueryRequest,
-        options?: Readonly<{ signal?: AbortSignal }>,
-      ) {
-        assertChannelsTestCollectionQueryLimit(request.limit);
-        if (options?.signal !== undefined) querySignals.push(options.signal);
-        reconciliationQueryCount += 1;
-        return {
-          rows: stateRows
-            .filter((row) => request.prefixes?.some(([first, second]) => (
-              request.index === CHANNEL_STATE_INDEX_ID.byConnectionKindV1
-                ? row['connection-id'] === first && row['record-kind'] === second
-                : request.index === CHANNEL_STATE_INDEX_ID.byKind && row['record-kind'] === first
-            )))
-            .map((value, index) => ({ rowId: value.id, revision: index + 1, value })),
-          changeCursor: forceSnapshotDrift ? reconciliationQueryCount + 2 : 2,
-        };
-      },
+      get: vi.fn((rowId: string, _options?: Readonly<{ signal?: AbortSignal }>) => state.get(rowId)),
+      query: vi.fn(async (
+        request: Parameters<MemoryCollection['query']>[0],
+        _options?: Readonly<{ signal?: AbortSignal }>,
+      ) => {
+        const page = await state.query(request);
+        return forceSnapshotDrift ? { ...page, changeCursor: nextChangeCursor++ } : page;
+      }),
     };
     // Storage is the genuine host boundary; the handler only reaches this
     // collection reader, so no internal Channels logic is substituted here.
@@ -2426,47 +2402,61 @@ describe('Channels core activation', () => {
       expect(await list({}, context)).toEqual(expected);
       expect(await read({ connectionId: exactConnection.id }, context)).toEqual(expected);
       expect(await read({ connectionId: samePluginDifferentMachine.id }, context)).toEqual({});
-      expect(reconciliationQueryCount).toBe(3);
-      expect(querySignals).toHaveLength(3);
-      expect(querySignals.every((signal) => signal === context.signal)).toBe(true);
+      expect(collection.get.mock.calls).toEqual([
+        [exactConnection.id, { signal: context.signal }],
+        [samePluginDifferentMachine.id, { signal: context.signal }],
+      ]);
+      await expect(collection.get.mock.results[1]?.value).resolves.toMatchObject({ value: samePluginDifferentMachine });
+      const demand = {
+        index: CHANNEL_STATE_INDEX_ID.byConnectionKindV1,
+        prefix: [exactConnection.id, CHANNEL_STATE_RECORD_KIND.binding],
+        order: 'asc',
+        limit: 1,
+      };
+      const connections = {
+        index: CHANNEL_STATE_INDEX_ID.byKind,
+        prefix: [CHANNEL_STATE_RECORD_KIND.connection],
+        order: 'asc',
+        limit: 200,
+      };
+      expect(collection.query.mock.calls).toEqual(
+        [connections, demand, demand].map(request => [request, { signal: context.signal }]),
+      );
 
       forceSnapshotDrift = true;
       await expect(list({}, context)).resolves.toEqual(expected);
-      // Unrelated Account changes neither invalidate this projection nor add
-      // another read pass. Per-admission authority remains independently fresh.
-      expect(reconciliationQueryCount).toBe(4);
+      // Changes between those pages must not restart the list.
+      expect(collection.query.mock.calls.slice(3)).toEqual(
+        [connections, demand].map(request => [request, { signal: context.signal }]),
+      );
     } finally {
       await activation.dispose();
     }
   });
 
   it('reconciles eligible connections on every cursor page', async () => {
-    const connections = Array.from(
-      { length: 32 },
-      (_value, index) => reconciliationConnection(`connection-${index}`),
-    );
-    const requests: ReconciliationQueryRequest[] = [];
-    const { core, provider } = await createProviderReconciliationAction(async (request) => {
-      requests.push(request);
-      if (request.cursor === undefined) {
-        return {
-          rows: collectionRows(connections),
-          nextCursor: 'connection-overflow',
-          changeCursor: 1,
-        };
-      }
-      return { rows: collectionRows([reconciliationConnection('connection-32')]), changeCursor: 1 };
-    });
+    const connections = Array.from({ length: 201 }, (_value, index) => (
+      reconciliationConnection(`connection-${String(index).padStart(3, '0')}`)
+    ));
+    const collection = seedReconciliationCollection(connections);
+    const query = vi.spyOn(collection, 'query');
+    const { core, provider } = await createProviderReconciliationAction(collection);
 
     try {
       const reconciled = await provider.invokeAction('reconcile', {});
-      expect(Object.keys(reconciled as object)).toHaveLength(33);
-      expect(reconciled).toMatchObject({ 'connection-32': { connectionId: 'connection-32' } });
-      expect(requests.map(({ cursor, limit }) => ({ cursor, limit })))
-        .toEqual([
-          { cursor: undefined, limit: 200 },
-          { cursor: 'connection-overflow', limit: 200 },
-        ]);
+      expect(Object.keys(reconciled as object).sort()).toEqual(connections.map(connection => connection.id));
+      expect(reconciled).toMatchObject({ 'connection-200': { connectionId: 'connection-200' } });
+      expect(query.mock.calls.map(([request]) => request)).toEqual([
+        { index: CHANNEL_STATE_INDEX_ID.byKind, prefix: [CHANNEL_STATE_RECORD_KIND.connection], order: 'asc', limit: 200 },
+        { index: CHANNEL_STATE_INDEX_ID.byKind, prefix: [CHANNEL_STATE_RECORD_KIND.connection], order: 'asc', limit: 200,
+          cursor: 'connection-199' },
+        ...[connections.slice(0, 200), connections.slice(200)].map(batch => ({
+          index: CHANNEL_STATE_INDEX_ID.byConnectionKindV1,
+          prefixes: batch.map(connection => [connection.id, CHANNEL_STATE_RECORD_KIND.binding]),
+          order: 'asc',
+          limit: 200,
+        })),
+      ]);
     } finally {
       await provider.dispose();
       await core.dispose();
@@ -2475,44 +2465,30 @@ describe('Channels core activation', () => {
 
   it('includes the last binding across the complete cursor chain', async () => {
     const connection = reconciliationConnection('connection-1');
-    const bindings = Array.from(
-      { length: 257 },
-      (_value, index) => reconciliationBinding({
-        bindingId: `binding-${index}`,
-        connectionId: connection.id,
-        requiresFullSharedMessageContent: index === 256,
-      }),
-    );
-    const requests: ReconciliationQueryRequest[] = [];
-    const { core, provider } = await createProviderReconciliationAction(async (request) => {
-      requests.push(request);
-      if (request.cursor === undefined) {
-        return {
-          rows: collectionRows([connection, ...bindings.slice(0, 199)]),
-          nextCursor: 'bindings-after-200',
-          changeCursor: 1,
-        };
-      }
-      if (request.cursor === 'bindings-after-200') {
-        return {
-          rows: collectionRows(bindings.slice(199, 256)),
-          nextCursor: 'binding-overflow',
-          changeCursor: 1,
-        };
-      }
-      return { rows: collectionRows(bindings.slice(256)), changeCursor: 1 };
-    });
+    const bindings = Array.from({ length: 257 }, (_value, index) => reconciliationBinding({
+      bindingId: `binding-${String(index).padStart(3, '0')}`,
+      connectionId: connection.id,
+      requiresFullSharedMessageContent: index === 256,
+    }));
+    const collection = seedReconciliationCollection([connection, ...bindings]);
+    const query = vi.spyOn(collection, 'query');
+    const { core, provider } = await createProviderReconciliationAction(collection);
 
     try {
       await expect(provider.invokeAction('reconcile', {})).resolves.toMatchObject({
         [connection.id]: { requiresFullSharedMessageContent: true },
       });
-      expect(requests.map(({ cursor, limit }) => ({ cursor, limit })))
-        .toEqual([
-          { cursor: undefined, limit: 200 },
-          { cursor: 'bindings-after-200', limit: 200 },
-          { cursor: 'binding-overflow', limit: 200 },
-        ]);
+      const demand = {
+        index: CHANNEL_STATE_INDEX_ID.byConnectionKindV1,
+        prefix: [connection.id, CHANNEL_STATE_RECORD_KIND.binding],
+        order: 'asc',
+      };
+      expect(query.mock.calls.map(([request]) => request)).toEqual([
+        { index: CHANNEL_STATE_INDEX_ID.byKind, prefix: [CHANNEL_STATE_RECORD_KIND.connection], order: 'asc', limit: 200 },
+        { ...demand, limit: 1 },
+        { ...demand, limit: 200, cursor: 'binding-000' },
+        { ...demand, limit: 200, cursor: 'binding-200' },
+      ]);
     } finally {
       await provider.dispose();
       await core.dispose();
@@ -2548,22 +2524,7 @@ describe('Channels core activation', () => {
       overlapSafety: 'safe',
       replayContinuity: 'none',
     });
-    const collection = {
-      async query(request: ReconciliationQueryRequest) {
-        assertChannelsTestCollectionQueryLimit(request.limit);
-        const includesConnection = request.prefixes?.some(([first, second]) => (
-          request.index === CHANNEL_STATE_INDEX_ID.byConnectionKindV1
-            ? first === connection.id && second === CHANNEL_STATE_RECORD_KIND.connection
-            : request.index === CHANNEL_STATE_INDEX_ID.byKind && first === CHANNEL_STATE_RECORD_KIND.connection
-        ));
-        return {
-          rows: includesConnection
-            ? [{ rowId: connection.id, revision: 1, value: connection }]
-            : [],
-          changeCursor: 1,
-        };
-      },
-    };
+    const collection = seedReconciliationCollection([connection]);
     // Storage remains the genuine host boundary; the provider Action reaches
     // the core only through the public testkit Action dispatcher.
     const storage = {
