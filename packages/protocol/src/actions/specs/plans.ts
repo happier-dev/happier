@@ -513,7 +513,7 @@ export const PLANS_ACTION_SPECS = lazyActionSpecArray(() => [
   {
     id: 'supporter.profile.get',
     title: 'Get supporter profile',
-    description: 'Read the supporter profile: public name, public link and issue label.',
+    description: 'Read the Supporter profile, including the public name, any saved legacy link and the issue label.',
     safety: 'safe',
     sideEffectClass: 'read',
     approval: { result: 'none' },
@@ -530,7 +530,7 @@ export const PLANS_ACTION_SPECS = lazyActionSpecArray(() => [
   {
     id: 'supporter.profile.update',
     title: 'Update supporter profile',
-    description: 'Change what the public supporter wall and credits show. Null turns a field off. Public, so agents ask first by default.',
+    description: 'Update the name shown on the Supporter wall and in Credits, or change the issue label. Set the name or saved legacy link to null to withdraw it. Agents ask for approval by default.',
     safety: 'safe',
     sideEffectClass: 'write',
     approval: { result: 'required' },
@@ -547,7 +547,7 @@ export const PLANS_ACTION_SPECS = lazyActionSpecArray(() => [
       title: 'Update supporter profile',
       fields: [
         { path: 'publicName', title: 'Public name', widget: 'text' },
-        { path: 'publicLink', title: 'Public link', widget: 'text' },
+        { path: 'publicLink', title: 'Legacy link', description: 'Set to null to withdraw a saved link.', widget: 'text' },
         { path: 'label', title: 'Supporter issue label', widget: 'boolean' },
       ],
     },
