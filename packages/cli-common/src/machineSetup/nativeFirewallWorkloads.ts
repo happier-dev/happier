@@ -3,6 +3,7 @@ import { MachineFirewallPrivateWorkloadBindingsV1Schema,
 
 const marker = '  # happier-private-workloads ';
 export const nativeFirewallTransitionObservationStepId = 'reachability-native-facts';
+export const nativeFirewallTransitionStepId = 'owned-firewall';
 
 /** Applied declarations stay with the root-owned policy they produced. This
  * is read only after the native owner proves saved/effective table agreement. */

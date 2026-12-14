@@ -4,7 +4,8 @@ import { MachineFirewallTransitionFactsV1Schema, type MachineFirewallTransitionI
 export type { MachineFirewallTransitionFactsV1 } from '@happier-dev/protocol/machines/setup/machineRecipeV1';
 import type { MachineRecipeStepV1, MachineSetupStepObservationV1 } from './index.js';
 import { readCaddyContainerFirewallExposures } from './nativeCaddy.js';
-import { nativeFirewallTransitionObservationStepId, renderNativeFirewallPrivateWorkloads, replaceNativeFirewallPrivateWorkloads } from './nativeFirewallWorkloads.js';
+import { nativeFirewallTransitionObservationStepId, nativeFirewallTransitionStepId, renderNativeFirewallPrivateWorkloads, replaceNativeFirewallPrivateWorkloads } from './nativeFirewallWorkloads.js';
+import type { MachineFirewallPrivateWorkloadBindingsV1, MachineFirewallTransitionBindingsV1 } from '@happier-dev/protocol/machines/setup/machineFirewallV1';
 
 type Firewall = Extract<MachineRecipeStepV1, { kind: 'firewall' }>;
 type NativeAvailable = Extract<MachineFirewallTransitionFactsV1, { status: 'available' }>;
@@ -40,7 +41,8 @@ export function createMachineFirewallTransitionObservationStepV1(intent: Pick<Ma
   return { id: nativeFirewallTransitionObservationStepId, kind: 'firewall',
     ...(intent.caddyObservation ? { caddyObservation: intent.caddyObservation } : {}), exposures: [...readCaddyContainerFirewallExposures(intent.caddy),
     ...(intent.privateWorkloadBindings?.bindings.map(binding => binding.exposure) ?? [])],
-    rules: `table inet happier\ndelete table inet happier\ntable inet happier {\n${renderNativeFirewallPrivateWorkloads(intent.privateWorkloadBindings ? [intent.privateWorkloadBindings] : [])}  chain input {\n    type filter hook input priority filter - 10; policy accept;\n  }\n}\n` };
+    rules: renderNativeFirewallTransitionStep(intent.caddy,
+      intent.privateWorkloadBindings ? [intent.privateWorkloadBindings] : [], []).rules };
 }
 
 export type MachineFirewallTransitionMaterializationV1 =
@@ -63,7 +65,6 @@ export function materializeMachineFirewallTransitionV1(intent: MachineFirewallTr
   const workloads = replaceNativeFirewallPrivateWorkloads(native.privateWorkloadBindings ?? [], intent.privateWorkloadBindings);
   const privateBindings = [...(intent.caddy.privateBinding ? [intent.caddy.privateBinding] : []),
     ...workloads.flatMap(item => item.bindings)];
-  const exposures = [...readCaddyContainerFirewallExposures(intent.caddy), ...workloads.flatMap(item => item.bindings.map(binding => binding.exposure))];
   if (intent.caddy.publicBindings?.some(exposure => exposure.exposure !== 'public'))
     return { status: 'review_required', reason: 'plan_changed' };
   for (const privateBinding of privateBindings) {
@@ -112,7 +113,15 @@ export function materializeMachineFirewallTransitionV1(intent: MachineFirewallTr
     binding.exposure.hostPort === endpoint.port && (!binding.interfaces || binding.interfaces.includes(endpoint.interfaceName))
       && overlapsAddress(binding.exposure.hostAddress, endpoint.hostAddress))))
     return { status: 'review_required', reason: 'plan_changed' };
-  const render = (sshEndpoints: readonly SshEndpoint[]): Firewall => {
+  return { status: 'ready', steps: [renderNativeFirewallTransitionStep(intent.caddy, workloads, retained),
+    renderNativeFirewallTransitionStep(intent.caddy, workloads, final)] };
+}
+
+/** One renderer for effect candidates and native carryability evidence. */
+export function renderNativeFirewallTransitionStep(caddy: MachineFirewallTransitionBindingsV1,
+  workloads: readonly MachineFirewallPrivateWorkloadBindingsV1[], sshEndpoints: readonly SshEndpoint[]): Firewall {
+    const privateBindings = [...(caddy.privateBinding ? [caddy.privateBinding] : []), ...workloads.flatMap(item => item.bindings)];
+    const exposures = [...readCaddyContainerFirewallExposures(caddy), ...workloads.flatMap(item => item.bindings.map(binding => binding.exposure))];
     const host = ['ct state established,related accept', 'iifname "lo" accept'];
     const forward = ['ct state established,related accept'];
     const permit = (exposure: (typeof exposures)[number], interfaceName?: string, source?: string) => {
@@ -126,7 +135,7 @@ export function materializeMachineFirewallTransitionV1(intent: MachineFirewallTr
     };
     // Public is already the reviewed exposure intent. The default-route NIC
     // cannot redefine a concrete declared secondary-address binding as closed.
-    for (const exposure of intent.caddy.publicBindings ?? []) permit(exposure);
+    for (const exposure of caddy.publicBindings ?? []) permit(exposure);
     for (const privateBinding of privateBindings) for (const source of privateBinding.sourceRanges) {
       if (isIP(source.split('/')[0]!) === isIP(privateBinding.exposure.hostAddress))
         permit(privateBinding.exposure, privateBinding.interfaceName, source);
@@ -148,8 +157,6 @@ export function materializeMachineFirewallTransitionV1(intent: MachineFirewallTr
     // traffic do not match; no interface or host-address refresh is needed.
     forward.push('ct state new ct direction original ct status dnat drop');
     const chain = (name: string, rules: readonly string[]) => `  chain ${name} {\n    type filter hook ${name} priority filter - 10; policy accept;\n${rules.map(rule => `    ${rule}\n`).join('')}  }\n`;
-    return { id: 'owned-firewall', kind: 'firewall', exposures,
+    return { id: nativeFirewallTransitionStepId, kind: 'firewall', exposures,
       rules: `table inet happier\ndelete table inet happier\ntable inet happier {\n${renderNativeFirewallPrivateWorkloads(workloads)}${chain('input', host)}${chain('forward', forward)}}\n` };
-  };
-  return { status: 'ready', steps: [render(retained), render(final)] };
 }

@@ -7,7 +7,8 @@ import { MachineSetupEffectError, type MachineRecipeStepV1, type MachineSetupSte
 import type { NativeRun } from './nativeSystemBackend.js';
 import { readNativeTcpListeners } from './nativeFirewallSshSockets.js';
 import { observeNativeCaddyFirewallBindings, readCaddyContainerFirewallExposures } from './nativeCaddy.js';
-import { nativeFirewallTransitionObservationStepId, readNativeFirewallPrivateWorkloads, replaceNativeFirewallPrivateWorkloads } from './nativeFirewallWorkloads.js';
+import { nativeFirewallTransitionObservationStepId, nativeFirewallTransitionStepId, readNativeFirewallPrivateWorkloads, replaceNativeFirewallPrivateWorkloads } from './nativeFirewallWorkloads.js';
+import { createMachineFirewallTransitionObservationStepV1, renderNativeFirewallTransitionStep } from './nativeFirewallTransition.js';
 import type { MachineFirewallPrivateWorkloadBindingsV1 } from '@happier-dev/protocol/machines/setup/machineFirewallV1';
 import { activateNativeFile, assertProtectedNativeTarget, inspectNativeAncestors, inspectNativePath, isMissingNativeFile,
     nativeFileDigest, type NativeFileState } from './nativeFileSafety.js';
@@ -59,38 +60,62 @@ function candidateRules(value: string) {
 }
 /** Native list output is compared conservatively; a different canonical form
  * is drift, never a green claim inferred from mere table existence. */
-function equivalentTable(left: string, right: string) {
-    const tokens = (value: string) => {
-        const table = confinedTable(value);
-        let result = '', ordinary = '', quoted = false, escaped = false, comment = false;
-        const flush = () => {
-            // nft canonicalizes addresses and omits a full-length host prefix.
-            const normalized = ordinary.replace(/\b((ip6?)\s+[sd]addr\s+)([\da-fA-F:.]+)(?:\/(\d+))?(?=[\s;]|$)/g,
-                (match, selector: string, protocol: string, address: string, prefixText: string | undefined) => {
-                    const family = protocol === 'ip6' ? 6 : 4;
-                    const hostPrefix = family === 4 ? 32 : 128;
-                    const prefix = prefixText === undefined ? hostPrefix : Number(prefixText);
-                    if (prefix > hostPrefix || isIP(address) !== family) return match;
-                    const canonicalAddress = normalizedIp(address);
-                    return canonicalAddress === null ? match : `${selector}${canonicalAddress}/${prefix}`;
-                });
-            result += normalized.replace(/[\s;]/g, '').replace(/priorityfilter-10/g, 'priority-10');
-            ordinary = '';
-        };
-        for (const char of table) {
-            if (comment) { if (char === '\n') { comment = false; ordinary += char; } continue; }
-            if (quoted) {
-                result += char;
-                if (escaped) escaped = false;
-                else if (char === '\\') escaped = true;
-                else if (char === '"') quoted = false;
-            } else if (char === '#') comment = true;
-            else if (char === '"') { flush(); quoted = true; result += char; }
-            else ordinary += char;
-        }
-        flush(); return result;
+function nativeFirewallTableTokens(value: string) {
+    const table = confinedTable(value);
+    let result = '', ordinary = '', quoted = false, escaped = false, comment = false;
+    const flush = () => {
+        // nft canonicalizes addresses and omits a full-length host prefix.
+        const normalized = ordinary.replace(/\b((ip6?)\s+[sd]addr\s+)([\da-fA-F:.]+)(?:\/(\d+))?(?=[\s;]|$)/g,
+            (match, selector: string, protocol: string, address: string, prefixText: string | undefined) => {
+                const family = protocol === 'ip6' ? 6 : 4;
+                const hostPrefix = family === 4 ? 32 : 128;
+                const prefix = prefixText === undefined ? hostPrefix : Number(prefixText);
+                if (prefix > hostPrefix || isIP(address) !== family) return match;
+                const canonicalAddress = normalizedIp(address);
+                return canonicalAddress === null ? match : `${selector}${canonicalAddress}/${prefix}`;
+            });
+        result += normalized.replace(/[\s;]/g, '').replace(/priorityfilter-10/g, 'priority-10');
+        ordinary = '';
     };
-    return tokens(left) === tokens(right);
+    for (const char of table) {
+        if (comment) { if (char === '\n') { comment = false; ordinary += char; } continue; }
+        if (quoted) {
+            result += char;
+            if (escaped) escaped = false;
+            else if (char === '\\') escaped = true;
+            else if (char === '"') quoted = false;
+        } else if (char === '#') comment = true;
+        else if (char === '"') { flush(); quoted = true; result += char; }
+        else ordinary += char;
+    }
+    flush(); return result;
+}
+function equivalentTable(left: string, right: string) {
+    return nativeFirewallTableTokens(left) === nativeFirewallTableTokens(right);
+}
+
+/** Conservative comparison of nft's line-oriented symbolic listing with rules
+ * produced by our renderer. Unknown chains/rules cannot be silently discarded.
+ * This is carryability evidence, not a second firewall policy renderer. */
+function nativeFirewallRulesCarried(table: string, declarations: readonly string[]): boolean {
+    const rules = (value: string): string[] | null => {
+        const result: string[] = [];
+        let chain: string | undefined;
+        for (const raw of confinedTable(value).split('\n')) {
+            const line = raw.trim();
+            if (!line || line.startsWith('#') || line === 'table inet happier {') continue;
+            const opening = /^chain (input|forward) \{$/.exec(line);
+            if (opening) { chain = opening[1]; continue; }
+            if (line === '}') { chain = undefined; continue; }
+            if (!chain) return null;
+            if (/\bdrop;?$/.test(line)) continue;
+            result.push(`table inet happier {\n chain ${chain} {\n ${line}\n }\n}\n`);
+        }
+        return result;
+    };
+    const existing = rules(table);
+    const carried = new Set(declarations.flatMap(value => rules(value) ?? []).map(nativeFirewallTableTokens));
+    return existing !== null && existing.every(rule => carried.has(nativeFirewallTableTokens(rule)));
 }
 type Boot = Readonly<{ present: boolean; enabled: boolean; running: boolean }>;
 type Snapshot = Readonly<{ rules: NativeFileState; unit: NativeFileState; table: string | null; boot: Boot }>;
@@ -435,6 +460,14 @@ export function createNativeFirewallBackend(run: NativeRun, recover: NativeRun, 
                     endpoint.sourceCidrs = sources;
                 }
             }
+            if (state.table !== null && (step.id === nativeFirewallTransitionObservationStepId || step.id === nativeFirewallTransitionStepId)) {
+                requiredFact = 'unrepresentedFirewallPermits';
+                // Include retained workload declarations before a selected withdrawal:
+                // those permits have an owner and can be deliberately removed.
+                const carried = renderNativeFirewallTransitionStep({}, privateWorkloadBindings, retainedSshEndpoints);
+                if (!nativeFirewallRulesCarried(state.table, [step.rules, carried.rules]))
+                    throw new MachineSetupEffectError('required_fact_unavailable');
+            }
             return { fact: { status: 'available', externalInterfaces, privateInterfaces, retainedSshEndpoints,
                 ...(privateWorkloadBindings.length ? { privateWorkloadBindings } : {}) }, privateScopeAvailable };
         } catch (error) {
@@ -454,6 +487,10 @@ export function createNativeFirewallBackend(run: NativeRun, recover: NativeRun, 
                     requiredFact: caddy.details?.requiredFact ?? 'caddyFirewall',
                     ...(caddy.details ? { remedy: caddy.details.remedy } : {}), caddy } } };
             const observedStep = caddy?.status === 'ready' ? { ...step,
+                ...(step.id === nativeFirewallTransitionObservationStepId ? {
+                    rules: createMachineFirewallTransitionObservationStepV1({ caddy: caddy.bindings,
+                        privateWorkloadBindings: readNativeFirewallPrivateWorkloads(step.rules)[0] }).rules,
+                } : {}),
                 exposures: [...(step.exposures ?? []), ...readCaddyContainerFirewallExposures(caddy.bindings)] } : step;
             const state = await inspect(observedStep);
             if (step.operation === 'remove') return { stepId: step.id, status: satisfied(step, state) ? 'satisfied' : 'drifted', facts: {} };
@@ -490,6 +527,13 @@ export function createNativeFirewallBackend(run: NativeRun, recover: NativeRun, 
                 if (!satisfied(step, await inspect(step, recover))) throw new MachineSetupEffectError('required_fact_unavailable');
             },
         };
+        if (previous.table !== null && step.id === nativeFirewallTransitionStepId && step.operation !== 'remove') {
+            const transition = await transitionFacts(step, previous);
+            if (transition.fact.status === 'unavailable') throw new MachineSetupEffectError('required_fact_unavailable', {
+                kind: 'native_check_unavailable', reason: 'required_fact_unavailable', phase: 'apply', stepId: step.id,
+                requiredFact: transition.fact.requiredFact,
+            });
+        }
         const created: string[] = [];
         let settled = false, mutationPossible = false;
         const ensureDirectory = async (path: string): Promise<void> => {

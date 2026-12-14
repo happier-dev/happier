@@ -9,6 +9,7 @@ import { applyMachineSetupEffectPlan, applyMachineSetupEffectPlans, checkMachine
 import { MachineFirewallRecoveryV1Schema } from '@happier-dev/protocol/machines/adminAccessV1';
 import { MachineEffectInternalRecordSchema } from './effectInternalProtocol.js';
 import { createMachineSetupNativeBackend, type MachineSetupNativeCommand } from './nativeBackend.js';
+import { renderMachineFirewallOpenPortsV1 } from '@happier-dev/protocol/machines/setup/machineFirewallV1';
 
 // Only OS boundaries are substituted. Bytes, inode identity, chmod, staging,
 // rename and the complete typed interpreter remain real.
@@ -128,7 +129,30 @@ async function fixture(listing?: Readonly<{ symbolic: string; numeric: string }>
     let nftAvailable = true, validate = true, bootVerification = true, active = false, enabled = false, table: string | undefined;
     let routes4: unknown = [{ dst: 'default', dev: 'ens18', gateway: '10.10.0.1' }], routes6: unknown = [];
     os.interfaces = { ens18: [nativeInterface('10.10.0.4')], tun42: [nativeInterface('100.96.0.4')] };
-    let listeners4 = '', listeners6 = '', networkReadable = true, nativePolicy: unknown = { nftables: [] };
+    let listeners4 = '', listeners6 = '', networkReadable = true, nativePolicy: unknown;
+    // Model nft JSON readback of generated SSH rules after each staged write.
+    // Explicit native-policy fixtures below still supply unsupported/set forms.
+    const installedSshPolicy = () => ({ nftables: [
+        { chain: { family: 'inet', table: 'happier', name: 'input', type: 'filter', hook: 'input', policy: 'accept' } },
+        ...(table ?? '').split('\n').flatMap(line => {
+            const ssh = /^\s*iifname "([^"]+)" (?:(ip6?) daddr ([\da-fA-F:.]+) )?(ip6?) saddr ([\da-fA-F:./]+) tcp dport (\d+) accept\s*$/.exec(line);
+            if (!ssh) return [];
+            const [, device, destinationProtocol, destination, protocol, source, port] = ssh;
+            const [addr, length] = source!.split('/');
+            const expr = [
+                { match: { op: '==', left: { meta: { key: 'iifname' } }, right: device } },
+                ...(destination ? [{ match: { op: '==', left: { payload: { protocol: destinationProtocol, field: 'daddr' } }, right: destination } }] : []),
+                { match: { op: '==', left: { payload: { protocol, field: 'saddr' } },
+                    right: { prefix: { addr, len: Number(length ?? (protocol === 'ip' ? 32 : 128)) } } } },
+                { match: { op: '==', left: { payload: { protocol: 'tcp', field: 'dport' } }, right: Number(port) } },
+                { accept: null },
+            ];
+            return [{ rule: { family: 'inet', table: 'happier', chain: 'input', expr } }];
+        }),
+        { rule: { family: 'inet', table: 'happier', chain: 'input', expr: [
+            { match: { op: '==', left: { ct: { key: 'state' } }, right: 'new' } }, { drop: null },
+        ] } },
+    ] });
     let socketUnits = '', socketServiceExecutable = '/usr/sbin/sshd', socketUnitsReadable = true;
     const calls: MachineSetupNativeCommand[] = [];
     const backend = createMachineSetupNativeBackend({ run: async command => {
@@ -146,7 +170,7 @@ async function fixture(listing?: Readonly<{ symbolic: string; numeric: string }>
             if (args.includes('--version')) return { code: 0, stdout: 'nftables v1.0.9\n', stderr: '' };
             if (args.includes('-c')) return { code: validate ? 0 : 1, stdout: '', stderr: '' };
             if (args.includes('-j') && args.includes('tables')) return { code: 0, stdout: JSON.stringify({ nftables: table ? [{ table: { family: 'inet', name: 'happier' } }] : [] }), stderr: '' };
-            if (args.includes('-j') && args.includes('table')) return { code: table ? 0 : 1, stdout: JSON.stringify(nativePolicy), stderr: '' };
+            if (args.includes('-j') && args.includes('table')) return { code: table ? 0 : 1, stdout: JSON.stringify(nativePolicy ?? installedSshPolicy()), stderr: '' };
             if (args.includes('list')) return { code: table ? 0 : 1,
                 stdout: table && listing ? args.includes('-nn') ? listing.numeric : listing.symbolic : canonicalize(table ?? ''), stderr: '' };
             if (args[0] === '-f' && args[1] === '-') {
@@ -815,6 +839,33 @@ function boundedTransitionIntent(publicSsh: { kind: 'closed' } | { kind: 'open';
 }
 
 describe('native firewall bounded transition owner', () => {
+  it.each(['Private sharing', 'Domain'])('refuses %s after the Firewall recipe opened an uncarried 443 permit', async surface => {
+    const f = await fixture();
+    const opened = { ...f.step, ...renderMachineFirewallOpenPortsV1({ tcp: ['443'] }) };
+    const base = boundedTransitionIntent({ kind: 'closed' });
+    const intent = MachineFirewallTransitionIntentV1Schema.parse(surface === 'Domain'
+      ? { ...base, kind: 'preserveSsh' }
+      : { ...base, kind: 'preserveSsh', caddy: {}, privateWorkloadBindings: {
+        environmentId: 'data-environment', bindings: [{ ...base.caddy.privateBinding,
+          exposure: { ...base.caddy.privateBinding!.exposure, requirementId: 'database', hostPort: 25432, containerPort: 5432 } }],
+      } });
+    const candidate = materializeMachineFirewallTransitionV1(intent, readMachineFirewallTransitionFactsV1(
+      await f.backend.observe(createMachineFirewallTransitionObservationStepV1(intent))));
+    if (candidate.status !== 'ready') throw new Error('Missing managed write candidate');
+    await f.backend.apply(opened);
+    const before = f.readEffectiveTable();
+    const saved = await f.fs.readFile(f.disk(rulesPath), 'utf8');
+    const native = readMachineFirewallTransitionFactsV1(await f.backend.observe(createMachineFirewallTransitionObservationStepV1(intent)));
+    expect(materializeMachineFirewallTransitionV1(intent, native)).toEqual({ status: 'review_required',
+      reason: 'required_fact_unavailable', requiredFact: 'unrepresentedFirewallPermits' });
+    // A materialized candidate must also refuse at the writer if the recipe
+    // opens a port after its CHECK. It cannot rely on its earlier observation.
+    await expect(f.backend.apply(candidate.steps[0])).rejects.toMatchObject({ reasonCode: 'required_fact_unavailable',
+      failure: { requiredFact: 'unrepresentedFirewallPermits' } });
+    expect(f.readEffectiveTable()).toBe(before);
+    expect(await f.fs.readFile(f.disk(rulesPath), 'utf8')).toBe(saved);
+  });
+
   it('keeps reviewed private database publications alongside Caddy through a later Domain reconciliation', async () => {
     const f = await fixture();
     const base = boundedTransitionIntent({ kind: 'closed' });
