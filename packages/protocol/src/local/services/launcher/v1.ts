@@ -31,6 +31,8 @@ const LocalServiceLauncherLabelV1Schema = lazyZodSchema(() => z.string().check(z
 const LocalServiceLauncherAssetRefV1Schema = lazyZodSchema(() => z.string().check(z.trim(), z.minLength(1), z.maxLength(2_048)));
 export const LocalServicePortSourceV1Schema = lazyZodSchema(() => z.enum(['fixed', 'assigned']));
 export type LocalServicePortSourceV1 = z.infer<typeof LocalServicePortSourceV1Schema>;
+/** Diagnostic code of a running service launched through listeners that an earlier daemon owned. */
+export const LOCAL_SERVICE_LAUNCH_LISTENERS_LOST_CODE_V1 = 'launch_listeners_lost';
 
 export const LocalServicePackageScriptLaunchSourceClassV1Schema = lazyZodSchema(() => z.strictObject({
     kind: z.literal('package_script'),

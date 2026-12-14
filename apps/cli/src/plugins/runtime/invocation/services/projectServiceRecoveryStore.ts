@@ -21,6 +21,8 @@ const ProjectServiceRecoveryRecordSchema = z.strictObject({
     execution: LocalServiceLaunchTargetV1Schema.shape.execution,
     interactive: z.optional(z.literal(true)),
     portSource: LocalServiceLaunchTargetV1Schema.shape.portSource,
+    /** Secret-free: the launch pointed the process at listeners the recording daemon held. */
+    daemonBoundEnvironment: z.optional(z.literal(true)),
     process: ManagedServiceProcessRecoveryRecordSchema,
 });
 export type ProjectServiceRecoveryRecord = z.infer<typeof ProjectServiceRecoveryRecordSchema>;

@@ -12969,6 +12969,8 @@ encryptedUnavailable: "Зашифрованные данные недоступ�
       noAddress: 'Нет адреса',
       reviewOutput: 'Посмотреть вывод',
       integrationUnavailable: ({ integration }: { integration: string }) => `Необязательная интеграция ${integration} недоступна.`,
+      listenersLostTitle: ({ service }: { service: string }) => `Перезапустите ${service}`,
+      listenersLostBody: 'Happier перезапустился с тех пор, как этот сервис был запущен с записью. Записываемые вызовы могут завершаться ошибкой, пока вы не перезапустите сервис.',
       address: 'Адрес',
       addressOpensHere: 'Открывается на этом телефоне через Локальные сервисы',
       useWithoutGitHubAccount: 'Использовать без аккаунта GitHub',

@@ -10695,6 +10695,8 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
             noAddress: '無位址',
             reviewOutput: '查看輸出',
             integrationUnavailable: ({ integration }: { integration: string }) => `選用整合 ${integration} 目前無法使用。`,
+            listenersLostTitle: ({ service }: { service: string }) => `重新啟動 ${service}`,
+            listenersLostBody: '此服務以擷取方式啟動後，Happier 已重新啟動。在你重新啟動它之前，被擷取的呼叫可能會失敗。',
             address: '位址',
             addressOpensHere: '透過本機服務在此手機上開啟',
             useWithoutGitHubAccount: '無需 GitHub 帳戶即可使用',

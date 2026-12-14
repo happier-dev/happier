@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { ScrollView, View } from 'react-native';
-import { isLocalServiceStateRunningV1 } from '@happier-dev/protocol/local/services/launcher/v1';
+import { isLocalServiceStateRunningV1, LOCAL_SERVICE_LAUNCH_LISTENERS_LOST_CODE_V1 } from '@happier-dev/protocol/local/services/launcher/v1';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
 import { useEventCallback } from '@/hooks/ui/useEventCallback';
@@ -837,7 +837,9 @@ export function ServiceRowView(props: Readonly<{
                 testID={`${props.testID}-capture-unavailable`}
                 kind="unavailable"
                 size="line"
-                title={message}
+                {...(diagnostic.code === LOCAL_SERVICE_LAUNCH_LISTENERS_LOST_CODE_V1
+                    ? { title: t('localServices.row.listenersLostTitle', { service: row.title }), reason: message }
+                    : { title: message })}
                 diagnosticCode={diagnostic.code}
                 animationEnabled={props.animationEnabled}
                 {...(canRestart ? { action: { label: restartLabel, onPress: handleRestart,

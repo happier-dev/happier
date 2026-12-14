@@ -12747,6 +12747,8 @@ export const zhHans: TranslationStructure = {
       noAddress: '无地址',
       reviewOutput: '查看输出',
       integrationUnavailable: ({ integration }: { integration: string }) => `可选集成 ${integration} 当前不可用。`,
+      listenersLostTitle: ({ service }: { service: string }) => `重启 ${service}`,
+      listenersLostBody: '此服务以捕获方式启动后，Happier 已重启。在你重启它之前，被捕获的调用可能会失败。',
       address: '地址',
       addressOpensHere: '通过本地服务在此手机上打开',
       useWithoutGitHubAccount: '无需 GitHub 账户即可使用',

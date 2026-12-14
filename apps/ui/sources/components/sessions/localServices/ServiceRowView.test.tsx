@@ -983,6 +983,20 @@ describe('ServiceRowView', () => {
         expect(onRestart).toHaveBeenCalledExactlyOnceWith(target);
     });
 
+    it('says a running service whose capture listeners died with the old daemon needs a restart, with Restart as the one next step', async () => {
+        const target = projectTarget({ state: 'available', serviceState: 'running', actions: ['manage'],
+            diagnostics: [{ severity: 'warning', code: 'launch_listeners_lost', message: 'English message from the daemon.' }] });
+        const row = projectRow(target);
+        const onRestart = vi.fn(async () => ({ status: 'succeeded' }));
+        const screen = await renderScreen(<ServiceRowView row={row} machineName="devbox" onRestartManagedService={onRestart} testID="row" />);
+        const text = screen.getTextContent();
+        expect(text).toContain(`Restart ${row.title}`);
+        expect(text).toContain('Happier restarted since this service was started with capture. Captured calls may fail until you restart it.');
+        expect(text).not.toContain('English message from the daemon.');
+        await screen.pressByTestIdAsync('row-capture-unavailable-action');
+        expect(onRestart).toHaveBeenCalledExactlyOnceWith(target);
+    });
+
     it('says a live service with no endpoint has no address and keeps Restart, Stop and Hide on the row', async () => {
         const target = projectTarget({ state: 'available', serviceState: 'running', actions: ['manage'] });
         const row = projectRow(target);

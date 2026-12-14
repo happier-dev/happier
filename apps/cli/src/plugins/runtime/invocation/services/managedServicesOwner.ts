@@ -21,7 +21,7 @@ import { isServerProfileHomeIdentity, resolveServerProfileHomeIdentityId } from 
 import type { MachineServiceDisclosureRequest } from '@/daemon/local/services/launch/machineServiceDisclosure';
 import { assertManagedServiceRequestBodySize } from './managedServiceRequestSize';
 import { invalidateProcessLaunchDiscovery } from '@/processes/launchNotification';
-import { LocalServiceEstablishmentFailureV1Schema } from '@happier-dev/protocol/local/services/launcher/v1';
+import { LOCAL_SERVICE_LAUNCH_LISTENERS_LOST_CODE_V1, LocalServiceEstablishmentFailureV1Schema } from '@happier-dev/protocol/local/services/launcher/v1';
 import type { DaemonLocalServiceLauncherStartRequestV1, LocalServiceLaunchTargetV1 } from '@happier-dev/protocol/local/services/launcher/v1';
 import { Buffer } from 'node:buffer';
 import { isAbsolute, join } from 'node:path';
@@ -328,6 +328,11 @@ export type ResolveDeclaredManagedServiceSecret = (query: Readonly<{
     signal?: AbortSignal;
 }>) => Promise<DeclaredPluginSecretReadResult | null>;
 
+/** Shown on a running service the daemon adopted after its launch listeners died with the previous daemon. */
+const LAUNCH_LISTENERS_LOST_DIAGNOSTICS = Object.freeze([Object.freeze({
+    code: LOCAL_SERVICE_LAUNCH_LISTENERS_LOST_CODE_V1, severity: 'warning' as const,
+    message: 'Happier restarted since this service was started with capture. Captured calls may fail until you restart it.',
+})]);
 const SECRET_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]*$/u;
 const ENVIRONMENT_KEY_PATTERN = /^[A-Za-z_][A-Za-z0-9_]*$/u;
 const HTTP_HEADER_NAME_PATTERN = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/u;
@@ -4407,7 +4412,7 @@ export function createManagedServicesOwner(input: ManagedServicesOwnerInput): Ma
                     // Re-adoption has no launch authority, executable or credential lease.
                     authorizeLaunch: async () => { throw managedServiceUnavailable('recovered_service_has_no_launch_authorization', 'Recovered service cannot replay Start', { serviceId: record.process.snapshot.id }); },
                     processSpec: { mode: { kind: 'managedSpawn', ...(record.endpointNone ? { endpointNone: true } : {}) } },
-                }, process);
+                }, process, record.daemonBoundEnvironment);
             }));
         })();
     }
@@ -4470,6 +4475,8 @@ export function createManagedServicesOwner(input: ManagedServicesOwnerInput): Ma
     async function establishProject(
         request: ProjectServiceEstablishmentInput,
         restoredProcess?: ManagedServiceProcessHandle,
+        /** The record's own fact: this process was launched through listeners the previous daemon held. */
+        recoveredDaemonBoundEnvironment?: true,
     ): Promise<ProjectManagedServiceHandle> {
         let observationTransferred = false;
         let observationRelease: Promise<void> | undefined;
@@ -4774,7 +4781,10 @@ export function createManagedServicesOwner(input: ManagedServicesOwnerInput): Ma
                 ...witness,
                 homeServerIdentityId,
                 get portSource() { return process.portSource ?? (witness.kind === 'workspace' ? witness.portSource : undefined); },
-                get launchEnvironmentDiagnostics() { return process.launchEnvironmentDiagnostics; },
+                // A recovered process keeps no launch diagnostics; the one fact its record kept is that its listeners died with the old daemon.
+                get launchEnvironmentDiagnostics() {
+                    return process.launchEnvironmentDiagnostics ?? (recoveredDaemonBoundEnvironment ? LAUNCH_LISTENERS_LOST_DIAGNOSTICS : undefined);
+                },
                 ...(process.terminalView && witness.kind === 'workspace' ? { terminalView: {
                     ...process.terminalView, workspace: { serverId: witness.workspace.serverId,
                         machineId: witness.workspace.machineId, workspaceId: witness.workspace.id, rootPath: witness.workspace.rootPath },
@@ -4997,7 +5007,8 @@ export function createManagedServicesOwner(input: ManagedServicesOwnerInput): Ma
                         ...(request.processSpec.mode.kind === 'managedSpawn' && request.processSpec.mode.endpointNone ? { endpointNone: true } : {}),
                         ...(witness.execution ? { execution: witness.execution } : {}),
                         ...(witness.interactive ? { interactive: true as const } : {}),
-                        ...(handle.kind === 'workspace' && handle.portSource ? { portSource: handle.portSource } : {}), process: recovery });
+                        ...(handle.kind === 'workspace' && handle.portSource ? { portSource: handle.portSource } : {}),
+                        ...(process.daemonBoundEnvironment ? { daemonBoundEnvironment: true as const } : {}), process: recovery });
                 } catch (error) {
                     await releaseEntryProcessHandle(entry, true);
                     throw error;

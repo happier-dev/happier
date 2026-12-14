@@ -327,6 +327,8 @@ export interface ManagedServiceProcessHandle {
     readonly terminalView?: SessionTerminalViewTargetV1;
     readonly portSource?: import('@happier-dev/protocol/local/services/launcher/v1').LocalServicePortSourceV1;
     readonly launchEnvironmentDiagnostics?: ProjectServiceLaunchDiagnostics;
+    /** The launch's environment points at listeners the launching daemon holds. */
+    readonly daemonBoundEnvironment?: true;
     readNativeLogs?(options?: ManagedServiceNativeLogReadOptionsForHost): Promise<ManagedServiceNativeLogResultV1>;
     watchNativeLogs?(options: Omit<ManagedServiceNativeLogWatchV1, 'kind' | 'maxBytes'>): Promise<Readonly<{ dispose(): Promise<void> }>>;
     /** Host-private live admission read; absent boundary doubles cannot admit previews. */
@@ -414,6 +416,7 @@ Readonly<{
 type ProjectManagedServiceLaunch = HostAuthorizedPluginExecLaunch & Readonly<{
     portSource?: import('@happier-dev/protocol/local/services/launcher/v1').LocalServicePortSourceV1;
     launchEnvironmentDiagnostics?: ProjectServiceLaunchDiagnostics;
+    daemonBoundEnvironment?: true;
 }>;
 
 export type ProjectManagedServiceLaunchAuthorizer = (input: Readonly<{
@@ -1136,12 +1139,14 @@ export function createManagedServiceProcessSupervisorHost(params: Readonly<{
         let terminalView: SessionTerminalViewTargetV1 | undefined;
         let portSource: import('@happier-dev/protocol/local/services/launcher/v1').LocalServicePortSourceV1 | undefined;
         let launchEnvironmentDiagnostics: ProjectManagedServiceLaunch['launchEnvironmentDiagnostics'];
+        let daemonBoundEnvironment: ProjectManagedServiceLaunch['daemonBoundEnvironment'];
         let retainedLaunchRelease: HostAuthorizedPluginExecLaunch['release'] | null = null;
         let launchRedactedValues: readonly string[] = Object.values(spec.launch?.env ?? {})
             .flatMap(value => readCredentialRedactionValues({ rawCredential: value }));
         const retainLaunchDiagnostics = (launch: ProjectManagedServiceLaunch): void => {
             portSource = launch.portSource;
             launchEnvironmentDiagnostics = launch.launchEnvironmentDiagnostics;
+            daemonBoundEnvironment = launch.daemonBoundEnvironment;
             // Project secrets may use arbitrary environment names. Treat values
             // as private rather than inferring secrecy from a variable's name.
             launchRedactedValues = Object.values(launch.env)
@@ -2734,6 +2739,7 @@ export function createManagedServiceProcessSupervisorHost(params: Readonly<{
             ...(terminalView ? { terminalView } : {}),
             get portSource() { return portSource; },
             get launchEnvironmentDiagnostics() { return launchEnvironmentDiagnostics; },
+            get daemonBoundEnvironment() { return daemonBoundEnvironment; },
             nativeControlCapabilities: Object.freeze({ start: Boolean(nativeControl?.start),
                 stop: Boolean(nativeControl?.stop), restart: Boolean(nativeControl?.restart) }),
             ...(nativeControl ? { expectNativeStop } : {}),

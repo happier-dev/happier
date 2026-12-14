@@ -1,5 +1,5 @@
 import type { LocalServiceLaunchTarget } from './launch';
-import { hasUncertainLocalServiceNativeCustodyV1, type LocalServiceEstablishmentFailureV1 } from '@happier-dev/protocol/local/services/launcher/v1';
+import { hasUncertainLocalServiceNativeCustodyV1, LOCAL_SERVICE_LAUNCH_LISTENERS_LOST_CODE_V1, type LocalServiceEstablishmentFailureV1 } from '@happier-dev/protocol/local/services/launcher/v1';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import { t } from '@/text';
 
@@ -10,6 +10,7 @@ export type LocalServiceOutputRecovery = Readonly<{
 }>;
 
 export function formatLocalServiceDiagnostic(diagnostic: NonNullable<LocalServiceLaunchTarget['diagnostics']>[number]): string | undefined {
+    if (diagnostic.code === LOCAL_SERVICE_LAUNCH_LISTENERS_LOST_CODE_V1) return t('localServices.row.listenersLostBody');
     return diagnostic.integration
         ? t('localServices.row.integrationUnavailable', { integration: buildQualifiedPluginContributionKey(diagnostic.integration) })
         : diagnostic.message?.trim();

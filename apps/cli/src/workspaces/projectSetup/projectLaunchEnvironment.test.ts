@@ -56,6 +56,8 @@ it('releases a read-only service observation without reporting a launch override
         serviceDiagnostics: [], environment: { DATABASE_URL: 'private-original' },
     } });
     expect(released).toBe(false);
+    // An observation changes nothing the service depends on, so no running-service notice can follow from it.
+    expect(prepared.kind === 'prepared' && prepared.launchInput.daemonBoundEnvironment).toBeFalsy();
     if (prepared.kind === 'prepared') await prepared.launchInput.releaseServiceEnvironment?.();
     expect(released).toBe(true);
 });
@@ -196,6 +198,8 @@ it('applies a working replacement and retains its warning and cleanup through la
         { ...diagnostic, severity: 'warning' },
     ]);
     expect(JSON.stringify(result.launchInput.serviceDiagnostics)).not.toContain('private launch detail');
+    // The launch now depends on listeners this daemon holds; the recovery record keeps only that fact.
+    expect(result.launchInput.daemonBoundEnvironment).toBe(true);
     expect(released).toBe(false);
     await result.launchInput.releaseServiceEnvironment?.();
     expect(released).toBe(true);

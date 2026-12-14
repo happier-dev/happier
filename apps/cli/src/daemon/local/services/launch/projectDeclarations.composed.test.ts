@@ -18,6 +18,7 @@ import { createRequesterCurrentnessSocketHarness } from '@/testkit/backends/requ
 import { projectExternalActionRequesterHttpAuthorization } from '@/api/externalActionExecutionAuthorization';
 import { executeExternalAction } from '@/daemon/externalActions/executeExternalAction';
 import { openExternalActionRequesterAccountContextV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
+import { createProjectServiceRecoveryStore } from '@/plugins/runtime/invocation/services/projectServiceRecoveryStore';
 import * as filesystemBoundary from 'node:fs';
 import { chmod, copyFile, cp, mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import * as filesystem from 'node:fs/promises';
@@ -74,7 +75,7 @@ import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
 import { registerDaemonLocalServicesMachineRpcHandlers } from '@/rpc/handlers/daemonLocalServices';
 import { registerActionSpecRpcHandlers } from '@/rpc/handlers/registerActionSpecRpcHandlers';
 import { authorizeMachineRpcRequest } from '@/api/machine/machineRpcAuthorization';
-import { DaemonLocalServiceLauncherSnapshotResponseV1Schema, DaemonLocalServiceLauncherStartResponseV1Schema, LocalServiceLauncherSnapshotV1Schema, LocalServiceStartApprovalReviewV1Schema } from '@happier-dev/protocol/local/services/launcher/v1';
+import { DaemonLocalServiceLauncherSnapshotResponseV1Schema, LOCAL_SERVICE_LAUNCH_LISTENERS_LOST_CODE_V1, DaemonLocalServiceLauncherStartResponseV1Schema, LocalServiceLauncherSnapshotV1Schema, LocalServiceStartApprovalReviewV1Schema } from '@happier-dev/protocol/local/services/launcher/v1';
 import { createDefaultWorkspaceExecutionSettingsV1 } from '@happier-dev/protocol/workspaces/projectWorkerPreferencesV1';
 import { createProcessActionOwnerAdapters } from '@/daemon/processes/actions/processActionOwnerAdapters';
 import { MachineProcessesStartAgainResultV1Schema } from '@happier-dev/protocol/machines/processes/machineProcessesV1';
@@ -286,6 +287,75 @@ describe('accepted Project Service declaration starter', () => {
         expect(h.owner.listProjectServices()[0]?.snapshot().state).toBe('running');
         expect(h.setupProcesses).toEqual([]);
         await h.owner.listProjectServices()[0]?.stop();
+    });
+    it.each([
+        ['a launch whose environment the daemon rewrote', { kind: 'replace', defaults: { OTEL_SERVICE_NAME: 'fixture-service' }, release: async () => {} }, true],
+        ['a launch the daemon left unchanged', { kind: 'unchanged', release: async () => {} }, undefined],
+    ] as const)('records on the retained Service whether %s, so a restarted daemon can say its calls broke', async (_name, result, flagged) => {
+        const h = await fixture(false, undefined, true, undefined, 'home', 'home', undefined, undefined, false, false, true);
+        h.setServiceLaunchEnvironmentContribution(async () => [{ contribution: { pluginId: 'fixture.capture', localId: 'capture' }, result }]);
+        const review = await h.selectStart();
+        expect(await h.routes.startTarget!({ ...h.request, expectedEffectDigest: review.reviewedEffectDigest }, h.ingress, h.context))
+            .toMatchObject({ status: 'succeeded' });
+        const records = await createProjectServiceRecoveryStore(join(h.root, 'retained-services')).read();
+        expect(records).toHaveLength(1);
+        expect(records[0]?.daemonBoundEnvironment).toBe(flagged);
+        await h.owner.listProjectServices()[0]?.stop();
+    });
+    it('keeps the lost-listeners notice across two daemon restarts and the real Restart clears it and the flag', async () => {
+        const h = await fixture(false, undefined, true, undefined, 'home', 'home', undefined, undefined, false, false, true);
+        h.setServiceLaunchEnvironmentContribution(async () => [{ contribution: { pluginId: 'fixture.capture', localId: 'capture' },
+            result: { kind: 'replace', defaults: { OTEL_SERVICE_NAME: 'fixture-service' }, release: async () => {} } }]);
+        const review = await h.selectStart();
+        expect(await h.routes.startTarget!({ ...h.request, expectedEffectDigest: review.reviewedEffectDigest }, h.ingress, h.context))
+            .toMatchObject({ status: 'succeeded' });
+        const store = createProjectServiceRecoveryStore(join(h.root, 'retained-services'));
+        const diagnosticCodes = async (routes: typeof h.routes) => (await routes.getSnapshot({ workspaceRoot: h.root })).targets
+            .find(target => target.serviceState === 'running')?.diagnostics?.map(diagnostic => diagnostic.code);
+        expect(await diagnosticCodes(h.routes)).toBeUndefined();
+        // The first restart adopts the running service; the second adopts it again from the record the first one did not rewrite.
+        const first = await h.restartDaemon(h.owner);
+        expect(await diagnosticCodes(first.routes)).toEqual([LOCAL_SERVICE_LAUNCH_LISTENERS_LOST_CODE_V1]);
+        const second = await h.restartDaemon(first.owner);
+        expect(await diagnosticCodes(second.routes)).toEqual([LOCAL_SERVICE_LAUNCH_LISTENERS_LOST_CODE_V1]);
+        expect((await store.read())[0]?.daemonBoundEnvironment).toBe(true);
+        // The new launch is not captured through the old addresses: its preparation leaves the environment unchanged.
+        h.setServiceLaunchEnvironmentContribution(async () => [{ contribution: { pluginId: 'fixture.capture', localId: 'capture' },
+            result: { kind: 'unchanged', release: async () => {} } }]);
+        const adopted = second.owner.listProjectServices()[0]!;
+        const actionRoutes = createLocalServiceActionRoutes({ machineId: 'machine', projectManagedServices: second.owner,
+            inventoryRegistry: createLocalServiceInventoryRegistry(), restartManagedService: second.starter.restartManagedService,
+            prepareRestartManagedService: second.starter.prepareRestartManagedService,
+            verifyConfirmationNonce: request => request.confirmationNonce === createLocalServiceActionConfirmationNonceV1(request) });
+        const featureGate = createLocalServicesDaemonFeatureGate({ env: {}, resolveServerFeaturesSnapshot: () => ({ status: 'ready',
+            features: FeaturesResponseSchema.parse({ features: { localServices: { enabled: true, inventory: { enabled: true },
+                managed: { enabled: true }, actions: { enabled: true }, launcher: { enabled: true } },
+                    browser: { enabled: true, viewTargets: { enabled: true } } }, capabilities: {} }) }) });
+        await featureGate.refresh();
+        const executor = createActionExecutor({
+            ...createCliActionDeps({ token: h.runtime.credentials.token, credentials: h.runtime.credentials,
+                serverId: 'home', serverHttpBaseUrl: 'https://home.example', sessionId: 'cli-global', mode: 'plain', ctx: null }),
+            prepareHostReviewedChildren: createLocalServicesDaemonRestartPreparation({ featureGate, ingress: h.ingress,
+                routes: { launcherRoutes: second.routes, actionRoutes } }),
+            prepareLocalServiceStartApproval: ({ input, context, executeCanonicalAction }) =>
+                second.routes.prepareStartApproval!(input, h.ingress, context, executeCanonicalAction),
+            runtimeActionExecute: createLocalServicesDaemonRuntimeActionExecutor({ featureGate, ingress: h.ingress,
+                routes: { launcherRoutes: second.routes, actionRoutes } }) });
+        const request = { requestId: 'restart-adopted', action: 'restart_managed' as const, force: false,
+            expectedEffectDigest: review.reviewedEffectDigest,
+            target: { kind: 'managed_service' as const, machineId: 'machine', managedServiceId: adopted.instanceId,
+                workspaceId: h.workspace.id, declaration: h.request.declaration, cwd: h.root } };
+        const result = await executor.execute('localServices.actions.restartManaged',
+            { ...request, confirmationNonce: createLocalServiceActionConfirmationNonceV1(request) },
+            { ...h.context, surface: 'rpc', actionRequestId: request.requestId,
+                actionsSettings: normalizeActionsSettingsV1({ v: 1, actions: { 'localServices.launcher.start': { approvalRequiredSurfaces: [] } } }) });
+        expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { status: 'succeeded' } });
+        expect(adopted.snapshot().state).toBe('stopped');
+        expect(await diagnosticCodes(second.routes)).toBeUndefined();
+        const records = await store.read();
+        expect(records).toHaveLength(1);
+        expect(records[0]?.daemonBoundEnvironment).toBeUndefined();
+        await second.owner.listProjectServices().find(handle => handle.snapshot().state === 'running')?.stop();
     });
     it('publishes reviewed Start for a declaration with retained stopped history and starts it again', async () => {
         const h = await fixture(false, undefined, true, undefined, 'home', 'home', undefined, undefined, false, false, true);
@@ -1269,7 +1339,23 @@ describe('accepted Project Service declaration starter', () => {
             trustSetupDigest(value: string) { trustedSetupDigest = value; },
             publishSource(value: boolean) { sourceListed = value; },
             mintSourceEpoch(value: number) { mintedEpoch = value; },
-            retireRegistryProjection() { projectionLifetime.abort(); } };
+            retireRegistryProjection() { projectionLifetime.abort(); },
+            /** A daemon self-restart: the previous owner hands its Project services over, a new one adopts them from the same directory. */
+            async restartDaemon(previous: typeof owner) {
+                await previous.dispose({ preserveProjectServices: true });
+                const next = createManagedServicesOwner({ projectServiceStateDirectory: join(root, 'retained-services'),
+                    processSupervisorHost: createManagedServiceProcessSupervisorHost({ custodyOwner: 'daemon' }),
+                    dependencies: Object.freeze({}) as never, resolveScope: scope => scope });
+                cleanups.push(() => next.dispose());
+                const nextStarter = createProjectServiceDeclarationStarter({ resolveRuntime: async () => runtime,
+                    acquirePluginRuntime: async () => ({ registry: { projectManagedServices: next, retirementSignal: projectionLifetime.signal,
+                        ...(prepareServiceLaunchEnvironments ? { prepareServiceLaunchEnvironments } : {}) }, release: async () => {} }) });
+                const nextFeed = createLocalServiceLauncherFeed({ machineId: targetWorkspace.machineId, history,
+                    inventoryRegistry: createLocalServiceInventoryRegistry(), previewRegistry: createLocalServicePreviewRegistry(),
+                    projectManagedServices: next,
+                    runTargets: () => discoverLocalServiceRunTargets({ roots: [], acceptedWorkspaceRefs: [targetWorkspace], projectDefinitionAccount }) });
+                return { owner: next, starter: nextStarter, routes: createLocalServiceLauncherRoutes({ feed: nextFeed, history, ...nextStarter }) };
+            } };
     }
 
     it('starts a snapshot declaration from agent operands through reviewed approval and execution', async () => {

@@ -14267,6 +14267,8 @@ const enLocalServices = {
     noAddress: 'No address',
     reviewOutput: 'Review output',
     integrationUnavailable: ({ integration }: { integration: string }) => `Optional integration ${integration} is unavailable.`,
+    listenersLostTitle: ({ service }: { service: string }) => `Restart ${service}`,
+    listenersLostBody: 'Happier restarted since this service was started with capture. Captured calls may fail until you restart it.',
     address: 'Address',
     useWithoutGitHubAccount: 'Use without a GitHub account',
     addressOpensHere: 'Opens on this phone through Local services',

@@ -50,6 +50,8 @@ export type PreparedProjectLaunchInput = Readonly<{
     serviceDiagnostics: ProjectServiceLaunchDiagnostics;
     /** Retained by the actual service process owner through settlement. */
     releaseServiceEnvironment?: () => Promise<void>;
+    /** A contribution replaced launch values with listeners this daemon holds, so the process outlives them only until the daemon does. */
+    daemonBoundEnvironment?: true;
 }>;
 export type ProjectLaunchEnvironmentPreparation = Readonly<{ kind: 'prepared'; launchInput: PreparedProjectLaunchInput }>
     | Readonly<{ kind: 'refused'; code: 'project_environment_binding_unavailable'; diagnostics: readonly ProjectDotenvDiagnostic[] }>;
@@ -100,6 +102,7 @@ export async function prepareProjectLaunchEnvironment(input: Readonly<{
     let portSource = composed.portSource;
     const serviceDiagnostics: ProjectServiceLaunchDiagnostics[number][] = [];
     const releases: (() => Promise<void>)[] = [];
+    let daemonBoundEnvironment = false;
     if (input.service) {
         const serviceInput = input.service;
         const secretNames = new Set(input.requirements.filter(isProjectSecretRequirement).map(requirement => identity(requirement.name)));
@@ -153,6 +156,7 @@ export async function prepareProjectLaunchEnvironment(input: Readonly<{
                 releases.push(() => release.call(contribution));
             }
             if (contribution.kind !== 'replace') continue;
+            daemonBoundEnvironment = true;
             if (contribution.warning) serviceDiagnostics.push(projectOptionalLaunchWarning(contribution.warning, integration));
             for (const [name, value] of Object.entries(contribution.defaults ?? {})) {
                 if (!secretNames.has(identity(name)) && !originalKeys.has(identity(name))) defaults[name] = value;
@@ -188,5 +192,6 @@ export async function prepareProjectLaunchEnvironment(input: Readonly<{
     }
     return { kind: 'prepared', launchInput: { environment: Object.freeze(environment), originalEnvironment, ...(portSource ? { portSource } : {}),
         provenance: privateInput.sources, serviceDiagnostics,
+        ...(daemonBoundEnvironment ? { daemonBoundEnvironment: true as const } : {}),
         ...(releases.length ? { releaseServiceEnvironment: async () => { await Promise.all(releases.map(release => release())); } } : {}) } };
 }

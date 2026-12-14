@@ -13413,6 +13413,8 @@ localTailscale: {
       noAddress: 'アドレスなし',
       reviewOutput: '出力を確認',
       integrationUnavailable: ({ integration }: { integration: string }) => `オプションの連携 ${integration} は利用できません。`,
+      listenersLostTitle: ({ service }: { service: string }) => `${service} を再起動`,
+      listenersLostBody: 'このサービスをキャプチャ付きで起動してから Happier が再起動しました。再起動するまで、キャプチャされる呼び出しが失敗することがあります。',
       address: 'アドレス',
       addressOpensHere: 'ローカルサービス経由でこのスマートフォンで開きます',
       useWithoutGitHubAccount: 'GitHub アカウントなしで使う',

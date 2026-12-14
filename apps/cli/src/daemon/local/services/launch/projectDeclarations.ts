@@ -1058,6 +1058,7 @@ export function createProjectServiceDeclarationStarter(input: ProjectServiceDecl
                         retained = true;
                         return { ...launch,
                             launchEnvironmentDiagnostics: preparedLaunchInput.serviceDiagnostics,
+                            ...(preparedLaunchInput.daemonBoundEnvironment ? { daemonBoundEnvironment: true as const } : {}),
                             ...(preparedLaunchInput.portSource ? { portSource: preparedLaunchInput.portSource } : {}),
                             ...(current.command.kind === 'native' && current.command.source.tool === 'flox'
                                 ? { waitForGracefulRootExitBeforeTreeStop: true as const } : {}),
