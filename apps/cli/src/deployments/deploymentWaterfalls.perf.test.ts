@@ -256,6 +256,7 @@ describe('CLI deployment waterfall & duplicate-read cost contracts (Wave 4)', ()
             forkPreviews: 'off',
             repository,
             runtimeTargetLinkId: template.environment.runtimeTargetLinkId,
+            domain: null,
             bindingBlueprints: [],
             data: [
                 { kind: 'managed', dataTargetLinkId: dataLink1.id, ownership: 'happierManaged', parentBranchRef: { providerProjectId: 'p1', branchId: 'b1' } },
@@ -379,6 +380,7 @@ describe('CLI deployment waterfall & duplicate-read cost contracts (Wave 4)', ()
             requestKey: 'req-1',
             actionOperationId: 'op-1',
             acceptedExecution: {
+                v: 1,
                 controller: { machineId: 'machine-a', installationId: 'inst-other' },
             },
         };
@@ -940,16 +942,16 @@ describe('CLI deployment waterfall & duplicate-read cost contracts (Wave 4)', ()
                     state: req.state,
                 };
             },
-            acquirePluginRuntimeRegistryLease: async () => {
+            acquirePluginRuntimeRegistryLease: (async () => {
                 leaseAcquisitions += 1;
                 return {
                     registry: {
                         stableEventsBroker: events,
                         contributes: projectedRegistry,
-                    } as never,
+                    },
                     release: async () => {},
                 };
-            },
+            }) as never,
         });
 
         const context = {

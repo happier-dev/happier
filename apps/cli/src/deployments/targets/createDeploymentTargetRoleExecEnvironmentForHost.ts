@@ -7,6 +7,7 @@ import { readInstallationIdentityIfExistsSync, readOrCreateInstallationXWingSeed
 import { createDeploymentExecEnvPortForHost } from '../secrets/deploymentExecEnvPort';
 import { prepareEnvironmentSecretBindingsForLaunch } from '../secrets/prepareEnvironmentSecretBindingsForLaunch';
 import { resolveEnvironmentDeploymentFactForHost } from '../secrets/deploymentFacts';
+import { requireOpenedDeploymentEnvironmentForHost } from '../readEnvironmentForHost';
 import { readEnvironmentSecretLaunchAdmissionForHost } from '../secrets/readEnvironmentSecretLaunchAdmissionForHost';
 import { createServiceReferenceForwardCustody } from './ownServer/serviceReferenceForwardCustody';
 import { acquirePrivateServiceReferenceForwardForHost, resolvePrivateServiceReferenceMaterialForHost } from './ownServer/privateServiceReference';
@@ -55,13 +56,14 @@ export function createDeploymentTargetRoleExecEnvironmentForHost(input: Readonly
                     environmentId: admission.environment.environment.id, targetLinkId: admission.receipt.deployment.targetLinkId,
                     materialization: { kind: 'deployment', deploymentId: admission.receipt.deployment.id },
                     actionOperationId: admission.receipt.deployment.actionOperationId, context: input.context, signal });
+                const environmentContent = requireOpenedDeploymentEnvironmentForHost(admission.environment).content;
                 const material = await prepareEnvironmentSecretBindingsForLaunch({ environmentId: source.environmentId,
                     machineId: placement.machineId, installationId: placement.installationId,
-                    installationXWingSeed: seed, phase, bindings: admission.environment.content.bindings, grants: custody.grants,
+                    installationXWingSeed: seed, phase, bindings: environmentContent.bindings, grants: custody.grants,
                     assertCurrent: async () => { signal.throwIfAborted(); await source.assertCurrent(); },
                     async resolveNonSecret(binding) {
                         if (binding.kind === 'deploymentFact') return resolveEnvironmentDeploymentFactForHost(binding.fact, {
-                            environmentName: admission.environment.content.name,
+                            environmentName: environmentContent.name,
                             deploymentId: admission.receipt.deployment.id,
                             commitSha: admission.receipt.content.sourceIntent?.kind === 'repository' ? admission.receipt.content.sourceIntent.sha : undefined,
                             domainUrl: undefined,

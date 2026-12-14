@@ -39,7 +39,7 @@ export async function prepareEnvironmentSecretBindings(input: Destinations & Rea
 }>) {
 
     const materializerFactory = typeof input.materializer === 'function' ? input.materializer : undefined;
-    let materializer = materializerFactory ? undefined : input.materializer;
+    let materializer: SavedSecretMaterializerV1 | undefined = typeof input.materializer === 'function' ? undefined : input.materializer;
     let materializerPromise: Promise<SavedSecretMaterializerV1> | undefined;
     try { return await prepareEnvironmentSecretBindingsV1({ ...input,
         existingGrants: input.existingGrants.filter(grant =>

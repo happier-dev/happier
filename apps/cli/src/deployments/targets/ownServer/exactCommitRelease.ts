@@ -270,8 +270,10 @@ export function createDeploymentSourceMaterializationPort(input: Readonly<{
                     exported = admitted.folderExport ? admitted.folderExport
                         : admitted.definition
                         ? await exportStoredDefinition({ ...admitted, definition: admitted.definition })
-                        : await runAdmittedScm(() => exportWorkspaceCommit({ sourcePath: admitted.sourcePath, commitSha: admitted.commitSha,
-                            artifactDirectory: admitted.artifactDirectory, registry: input.registry, signal: options?.signal })).catch(rethrowDeploymentSourceAcquisitionFailure);
+                        : admitted.sourcePath && admitted.commitSha
+                        ? await runAdmittedScm(() => exportWorkspaceCommit({ sourcePath: admitted.sourcePath!, commitSha: admitted.commitSha!,
+                            artifactDirectory: admitted.artifactDirectory, registry: input.registry, signal: options?.signal })).catch(rethrowDeploymentSourceAcquisitionFailure)
+                        : (() => { throw createActionExecuteFailureError({ ok: false, errorCode: 'deployment_source_unavailable', error: 'deployment_source_unavailable' }); })();
                 } catch (error) {
                     try { await admitted.folderExport?.dispose(); }
                     catch (cleanupError) {

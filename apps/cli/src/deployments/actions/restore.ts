@@ -228,8 +228,9 @@ export function createDeploymentRestoreActionForHost(host: Readonly<{
                 snapshot = 'kind' in result ? result : { kind: 'unknown', code: result.errorCode,
                     ...(nativeDetails?.success ? { nativeCause: nativeDetails.data.nativeCause } : {}) };
                 if (snapshot.kind !== 'confirmed') {
-                    context.operationOwnerUpdate?.update({ domainRef: { kind: 'deployment', serverId: input.serverId,
-                        environmentId: input.environmentId, deploymentId: input.deploymentId },
+                    context.operationOwnerUpdate?.update({
+                        ...(input.deploymentId ? { domainRef: { kind: 'deployment', serverId: input.serverId,
+                            environmentId: input.environmentId, deploymentId: input.deploymentId } } : {}),
                         observation: { kind: 'review_required', code: 'restore_snapshot_not_confirmed', snapshot } });
                     const refused = nativeFailure ?? failure('restore_snapshot_not_confirmed');
                     return carryActionFailureDiagnostic({ ...refused, details: normalizeStrictJsonValue({

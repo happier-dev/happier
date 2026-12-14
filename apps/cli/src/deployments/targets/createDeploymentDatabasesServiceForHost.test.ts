@@ -482,7 +482,7 @@ describe('managed database attachment at the deployment owner', () => {
             targetLinkId: 'target-link', targetLinkRevision: 1, sourceIntent: receipt.content.sourceIntent, manifestFingerprint: 'manifest',
             configInputDigests: [], physicalProjectName: 'native', toolVersion: '2.40.1', services: ['db'], profiles: [], bindings: active,
             images: receipt.content.images, ownServer: stored.state.environment.content.ownServer, members: [{ machineId: 'controller', installationId: 'installation-controller' }] });
-        stored.state.receipt = { ...receipt, content: { ...original, ownServer: { ...receipt.content.ownServer!,
+        stored.state.receipt = { ...receipt, content: { ...receipt.content, ownServer: { ...receipt.content.ownServer!,
             approvedInputBasis: { ...basis, bindings: active, services: ['db'] } } } };
         const owners = createProductionPluginInvocationServiceOwners({ loggerSink: { write() {} } });
         const environment = { serverId: 'home', environmentId: stored.state.environment.environment.id,
@@ -676,6 +676,7 @@ describe('managed database attachment at the deployment owner', () => {
             async listTargets(input, context) {
                 expect(context.plugin.id).toBe(pluginId);
                 await context.services.http.request({ url: 'https://console.neon.tech/api/v2/selected-database', method: 'GET',
+                    redirect: 'error',
                     credentialBinding: { kind: 'connectedAccountPurpose', purpose: 'deploy-manage', origin: 'https://console.neon.tech',
                         method: 'GET', headerNames: ['authorization'] } });
                 return { targets: [descriptor({ ...input.target, database: target.database })], completeness: { complete: true } };
@@ -1169,7 +1170,7 @@ describe('managed database attachment at the deployment owner', () => {
                     isOccurrenceCurrent: () => true,
                     owners,
                 } as never,
-                credentials: { token: 'owner-token', encryption: null } as StoredCredentials,
+                credentials: { token: 'owner-token', encryption: null },
                 serverId: 'home',
                 serverHttpBaseUrl: 'https://home.test',
                 machineId: 'collector',

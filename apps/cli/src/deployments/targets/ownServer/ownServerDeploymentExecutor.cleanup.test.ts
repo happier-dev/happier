@@ -119,6 +119,7 @@ describe('ownServerDeploymentExecutor cleanup never replaces primary result', ()
                     contentBodyVersion: base.deployment.contentBodyVersion,
                 },
                 receipt: {
+                    ok: true,
                     environmentId: detail.environment.id,
                     revision: detail.environment.revision,
                     deploymentId: base.deployment.id,

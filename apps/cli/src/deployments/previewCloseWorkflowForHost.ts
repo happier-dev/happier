@@ -7,10 +7,12 @@ import { createHash } from 'node:crypto';
 import { DEPLOYMENT_DEPLOY_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { WorkflowDefinitionV1Schema } from '@happier-dev/protocol/workflows/workflowV1';
 import { normalizeStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
+import { isRecord } from '@happier-dev/protocol/inputs/inputRecords';
 import { readWorkflowDataCreationResult } from './targets/workflowDataCreationResult';
 import { DeploymentDeployActionInputV1Schema, DeploymentReceiptResultV1Schema,
     type DeploymentPreviewCleanupV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { mapWithConcurrency } from '@/utils/async/mapWithConcurrency';
+import { requireOpenedDeploymentEnvironmentForHost } from './readEnvironmentForHost';
 
 export type PreviewCloseWorkflowHost = Readonly<{
     readEnvironments(): Promise<readonly DeploymentEnvironmentHeaderV1[]>;
@@ -39,7 +41,7 @@ export async function readPreviewCloseWorkflowForHost(host: PreviewCloseWorkflow
         candidates.push(...(companionLists[index] ?? []));
     }
     const candidateReads = await mapWithConcurrency(candidates, 6, async candidate => {
-        const child = await host.readEnvironment(candidate.id);
+        const child = requireOpenedDeploymentEnvironmentForHost(await host.readEnvironment(candidate.id));
         const header = child.environment;
         const runId = child.content.previewCreationRunId;
         let nativeCleanup: DeploymentPreviewCleanupV1 | undefined;
@@ -68,7 +70,7 @@ export async function readPreviewCloseWorkflowForHost(host: PreviewCloseWorkflow
                             && result.environmentId === header.id && result.previewCleanup) nativeCleanup = result.previewCleanup;
                         continue;
                     }
-                    if (!output || typeof output !== 'object' || Array.isArray(output) || output.kind !== 'deployment_data_created') continue;
+                    if (!isRecord(output) || output.kind !== 'deployment_data_created') continue;
                     const captured = readWorkflowDataCreationResult({ invocation }, { runId, invocationId: invocation.index.id });
                     // The Run may contain other effects; choose only this child's captured DATA creation.
                     if (captured.input.serverId !== header.serverId || captured.input.environmentId !== header.id) continue;

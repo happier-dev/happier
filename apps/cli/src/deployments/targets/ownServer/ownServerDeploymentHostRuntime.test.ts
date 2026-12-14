@@ -51,7 +51,7 @@ import { resolveAdmittedRequesterAccountReadRuntime } from '@/daemon/sessionEncr
 import type { RpcHandler } from '@/api/rpc/types';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { createFilesystemEffectAdmission } from '@/rpc/handlers/fileSystem/accessPolicy/filesystemEffectAdmission';
-import { readDeploymentEnvironmentForHost } from '@/deployments/readEnvironmentForHost';
+import { readDeploymentEnvironmentForHost, type OpenedDeploymentEnvironmentDetailV1 } from '@/deployments/readEnvironmentForHost';
 import { createScmBackendRegistry } from '@/scm/registry';
 import { encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/machines/machineStoredContent';
 import { MachinePublishedMetadataV1Schema } from '@happier-dev/protocol/machines/machinePublishedContentV1';
@@ -66,7 +66,7 @@ vi.mock('socket.io-client', () => ({ io: serviceReferenceSocket.io }));
 
 const artifact = { contentArtifactId: 'artifact', contentHeaderVersion: 1, contentBodyVersion: 1 };
 const collectorHome = { serverId: 'home', serverIdentityId: 'srv_runtime_home', url: 'https://home.test' };
-const environment: DeploymentEnvironmentDetailV1 = {
+const environment: OpenedDeploymentEnvironmentDetailV1 = {
     environment: { v: 1, id: 'environment', serverId: 'home', projectSourceId: 'source', revision: 2,
         owner: { kind: 'account', accountId: 'owner' }, protection: 'nonProduction', purpose: 'standard',
         deployerMode: 'managers', dataEditorMode: 'off', dataAgentAccess: 'read', controllerMachineId: 'machine', buildMachineId: 'machine', runtimeTargetLinkId: 'link',
@@ -799,7 +799,7 @@ describe('own-server installed host acquisition', () => {
                             targetLinkId: 'source-link', machineId: 'machine', installationId: 'installation' });
                     } finally { await source.release?.(); }
                 }
-                admittedEnvironment.content.name = 'Renamed after acquisition';
+                admittedEnvironment.content!.name = 'Renamed after acquisition';
                 const prepare = (phase: 'build' | 'runtime') => prepareEnvironmentSecretBindingsForLaunch({ ...acquired.secrets,
                     environmentId: 'environment', machineId: 'machine', installationId: 'installation',
                     phase, bindings, assertCurrent: acquired.assertCurrent });

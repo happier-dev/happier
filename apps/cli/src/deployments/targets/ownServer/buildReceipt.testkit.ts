@@ -17,6 +17,7 @@ import { ARTIFACT_PLAIN_DATA_KEY_MARKER, decodePlainArtifactStoredContent, encod
 import { createDeploymentEnvironmentDetailV1, createDeploymentReceiptDetailV1 } from '@happier-dev/deployments/testing/v1';
 import { createDeploymentReceiptHeaderV1, createDeploymentSecretVariableBindingV1, createDeploymentVariableBindingV1 } from '@happier-dev/deployment-protocol/testing/v1';
 import { DeploymentOwnServerContentV1Schema, type DeploymentOwnServerContentV1, type DeploymentEnvironmentDetailV1, type DeploymentImageV1, type EnvironmentSecretBindingV1 } from '@happier-dev/deployments/contracts/v1';
+import type { OpenedDeploymentEnvironmentDetailV1 } from '../../readEnvironmentForHost';
 import {
     DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1 } from '@happier-dev/deployment-protocol';
 import { createDeploymentReceiptArtifactHeaderV1 } from '@happier-dev/deployments';
@@ -226,8 +227,8 @@ export async function withNativeDependencyBuildReceipt(run: (content: Deployment
 export async function withOwnServerBuildFixture(run: (value: Readonly<{
     host: OwnServerDeploymentTargetHostInput; request: OwnServerDeploymentRequest;
     receipt: Omit<OwnServerDeploymentReceipt, 'content'> & { content: DeploymentOwnServerContentV1 };
-    environment: DeploymentEnvironmentDetailV1; history: OwnServerDeploymentReceipt[];
-    referenceEnvironment: DeploymentEnvironmentDetailV1;
+    environment: OpenedDeploymentEnvironmentDetailV1; history: OwnServerDeploymentReceipt[];
+    referenceEnvironment: OpenedDeploymentEnvironmentDetailV1;
     boundaryActivity: Readonly<{ environmentReads: number; receiptReads: number; acquisitions: number; transitions: number }>;
     nativeRequests: Parameters<ProjectNativeToolchainIo['run']>[0][]; root: string; sourceTargetPath: string;
     deploymentRoot: string; environmentInstanceId: string;
@@ -236,7 +237,7 @@ export async function withOwnServerBuildFixture(run: (value: Readonly<{
         installations: readonly Readonly<{ machineId: string; installationId: string; seed: Uint8Array }>[] }>;
 }>) => Promise<void>, options: Readonly<{ mode?: 'source' | 'mixed' | 'prebuilt' | 'stored' | 'closure'; secretRevision?: number;
     deploymentId?: string; buildSecret?: boolean; revokeAfter?: 'config' | 'build'; registryAccess?: 'pull' | 'pushPull'; failBuild?: boolean;
-    coldImages?: boolean; buildReference?: boolean; changingBuildReference?: boolean;
+    coldImages?: boolean; buildReference?: boolean; changingBuildReference?: boolean; secretBuildArgument?: boolean;
     referenceRemoteConsumer?: boolean; referenceBindAddress?: string; referencePublishedPort?: number; referenceIroh?: boolean; referenceDualPublication?: boolean; referenceNetworkObserved?: boolean }> = {}) {
     const root = await mkdtemp(join(tmpdir(), 'happier-build-receipt-'));
     const homeServerIdentityId = 'srv_build_receipt';
@@ -262,7 +263,7 @@ export async function withOwnServerBuildFixture(run: (value: Readonly<{
         const usesBuildSecret = options.buildSecret !== false;
         const model = { services: {
             app: { image: 'example/app:reviewed', ...(sourceBuildServices.includes('app') ? {
-                build: { context: '.', ...(usesBuildSecret ? { secrets: ['token'] } : {}) } } : {}),
+                build: { context: '.', ...(options.secretBuildArgument ? { args: { CANARY: '${BUILD_TOKEN}' } } : {}), ...(usesBuildSecret ? { secrets: ['token'] } : {}) } } : {}),
                 environment: { RUNTIME_TOKEN: '${RUNTIME_TOKEN:?required}' },
                 ...(options.mode === 'closure' ? { depends_on: ['worker'] } : {}) },
             worker: { image: 'example/worker:reviewed', ...(sourceBuildServices.includes('worker') ? { build: { context: '.' } } : {}) },
@@ -492,6 +493,7 @@ export async function withOwnServerBuildFixture(run: (value: Readonly<{
                 if (request.args.includes('--print')) return { exitCode: 0, stdout: JSON.stringify({ target: Object.fromEntries(
                     Object.entries(projected.services).map(([name, value]) => [name, { context: value.build.context,
                         dockerfile: 'Dockerfile', tags: [value.image],
+                        ...(options.secretBuildArgument && name === 'app' ? { args: { CANARY: 'build-owner-secret-sentinel' } } : {}),
                         secret: name === 'app' && usesBuildSecret ? [{ id: 'token', env: 'BUILD_TOKEN' }] : [] }])) }) };
                 if (options.failBuild) {
                     // Process IO is the genuine boundary; the sink contract is already-masked output.

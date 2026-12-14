@@ -1,5 +1,6 @@
 import { refuseDeploymentArtifactRead } from '@/deployments/deploymentFailure';
 import { type DeploymentEnvironmentDetailV1, type DeploymentEnvironmentContentV1 } from '@happier-dev/deployments/contracts/v1';
+import { requireOpenedDeploymentEnvironmentForHost } from './readEnvironmentForHost';
 import { readDeploymentDomainArtifactV1, type DeploymentArtifactDocumentV1 } from '@happier-dev/deployments';
 import { readDeploymentDomainServingUrlV1, type DeploymentDomainContentV1 } from '@happier-dev/protocol/deployments/deploymentDomainContentV1';
 import { DeploymentDomainMutationResultV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
@@ -59,7 +60,7 @@ export async function preparePreviewDomainFactForHost(input: Readonly<{
     if (!input.sources.some(source => source.kind === 'deploymentFact'
         && (source.fact === 'domainUrl' || source.fact === 'primaryUrl'))) return undefined;
     const provenance = input.provenance ?? refuse('reference_unavailable');
-    const template = await host.readTemplate(provenance.templateEnvironmentId);
+    const template = requireOpenedDeploymentEnvironmentForHost(await host.readTemplate(provenance.templateEnvironmentId));
     const selection = template.content.previewTemplate?.domain ?? refuse('reference_unavailable');
     const planned = await host.readDomain({ serverId: input.serverId,
         templateEnvironmentId: provenance.templateEnvironmentId, selection,

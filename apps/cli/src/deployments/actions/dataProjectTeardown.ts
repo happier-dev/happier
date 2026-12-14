@@ -19,6 +19,7 @@ import { acceptedReceiptOperand, admitDeploymentTargetRoleForHost } from '../tar
 import { readDeploymentTargetV1 } from '../targets/deploymentTargetCatalog';
 import { deploymentTeardownDetachPreview } from '../targets/contributedDeploymentTargetForHost';
 import { projectDeploymentException, projectDeploymentFailure, projectDeploymentReceiptFailure, readProviderTeardownAbsenceFailure } from '../deploymentFailure';
+import { requireOpenedDeploymentEnvironmentForHost } from '../readEnvironmentForHost';
 import type { DeploymentReceiptDispatchV1 } from '../createCliDeploymentActionDeps';
 import type { DataTeardownHost } from './dataTeardown';
 
@@ -128,11 +129,12 @@ export function createDataProjectTeardownForHost(host: DataTeardownHost) {
                             ...(prior ? { contentArtifactId: prior.deployment.contentArtifactId,
                                 contentHeaderVersion: prior.deployment.contentHeaderVersion, contentBodyVersion: prior.deployment.contentBodyVersion }
                                 : await host.createCandidate(environment, content, context)) });
+                    const openedEnvironment = requireOpenedDeploymentEnvironmentForHost(environment);
                     const platform = readDeploymentTargetDisplayNameV1(target);
                     return { input: prepared, preview: normalizeStrictJsonValue({
                         summary: 'Delete this linked resource at its provider.',
                         removal: { subject: { kind: 'platformResource', name: readPlatformResourceName(content.platform) ?? platform, platform },
-                            environment: environment.content.name, removeEnvironment: input.removeEnvironment === true,
+                            environment: openedEnvironment.content.name, removeEnvironment: input.removeEnvironment === true,
                             ...(providerScope ? { providerScope } : {}), ...(volumeRemoval ? { volumeRemoval } : {}) },
                     }),
                         hostReviewedChildren: { children: [{ action, role: 'projects.delete', input: child },

@@ -797,7 +797,7 @@ describe('exact deployment source through the public port', () => {
                 // 2. Returned materialization handle preserved even when blobProvider.dispose and exported.dispose reject.
                 warnSpy.mockClear();
                 const exportArtifacts = await (await import('@/scm/workspace/workspaceExportArtifacts')).buildScmWorkspaceIntegrationWorkspaceExportArtifactsWithBlobProviderFromTransferEntries({
-                    entries: [{ relativePath: 'compose.yaml', kind: 'file', sourcePath: join(source.sourcePath, 'compose.yaml') }],
+                    entries: [{ relativePath: 'compose.yaml', sourcePath: join(source.sourcePath, 'compose.yaml') }],
                 });
                 const okPort = createDeploymentSourceMaterializationPort({
                     registry: createDeploymentGitRegistry(),

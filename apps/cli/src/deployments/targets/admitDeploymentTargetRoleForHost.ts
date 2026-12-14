@@ -38,7 +38,7 @@ export type DeploymentTargetRoleEnvironment = Pick<DeploymentEnvironmentDetailV1
     custodianOpenedEnvironmentContent?: boolean;
 }>;
 
-export type DeploymentTargetRoleAdmissionHost<Detail extends DeploymentTargetRoleEnvironment = DeploymentEnvironmentDetailV1> = Readonly<{
+export type DeploymentTargetRoleAdmissionHost<Detail extends DeploymentTargetRoleEnvironment = DeploymentEnvironmentDetailV1 & Readonly<{ custodianOpenedEnvironmentContent?: boolean }>> = Readonly<{
     serverId: string;
     machineId: string;
     installationId?: string;
@@ -133,7 +133,7 @@ const preflightSchema = z.extend(DeploymentTargetRoleCommonInputV1Schema, {
     expectedTargetLinkRevision: DeploymentTargetRoleInputSchemasV1.deploy.shape.expectedTargetLinkRevision,
 });
 type AdmittedRoleInput = DeploymentTargetRoleInputV1 | z.infer<typeof preflightSchema>;
-export type DeploymentTargetRoleAdmissionForHost<Detail extends DeploymentTargetRoleEnvironment = DeploymentEnvironmentDetailV1> = Readonly<{
+export type DeploymentTargetRoleAdmissionForHost<Detail extends DeploymentTargetRoleEnvironment = DeploymentEnvironmentDetailV1 & Readonly<{ custodianOpenedEnvironmentContent?: boolean }>> = Readonly<{
     input: DeploymentTargetRoleInputV1 | DeploymentTargetRoleCommonInputV1;
     environment: Detail;
     receipt?: DeploymentReceiptDetailV1;
@@ -286,9 +286,11 @@ export async function admitDeploymentTargetRoleForHost<Detail extends Deployment
         ? request.retainedDataCreation : undefined;
     const principal = admitDeploymentTargetCredentialPrincipalForHost(input, host.credentialOwnerAccountId);
     const authorization = request.purposeAuthorization;
+    const credentialService = 'service' in input.credentialRef ? input.credentialRef.service : undefined;
     if (!authorization || authorization.action.pluginId !== request.pluginId || authorization.action.localId !== request.localId
         || (!('selection' in input.credentialRef)
-            && !authorization.serviceRefs.some(service => isDeepStrictEqual(service, input.credentialRef.service)))) {
+            && (!credentialService
+                || !authorization.serviceRefs.some(service => isDeepStrictEqual(service, credentialService))))) {
         return refuse('deployment_access_denied', 'deployment.target.admission.purpose_authorization');
     }
     if (!input.environmentId) {

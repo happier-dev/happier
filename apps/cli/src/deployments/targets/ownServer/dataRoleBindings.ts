@@ -1,5 +1,6 @@
 import { isDeepStrictEqual } from 'node:util';
 import { refuseDeploymentArtifactRead } from '@/deployments/deploymentFailure';
+import { requireOpenedDeploymentEnvironmentForHost } from '../../readEnvironmentForHost';
 import { mapWithConcurrency } from '@/utils/async/mapWithConcurrency';
 import { randomUUID } from 'node:crypto';
 import { parseSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
@@ -39,7 +40,7 @@ export function createOwnServerDataRoleBindingsForHost(host: OwnServerDataServic
         if (!environment) {
             if ('set' in job.input && job.input.set.some(binding => binding.source.kind === 'secret' && binding.source.ref === 'person_selects'))
                 return refuse('client_required');
-            const current = await host.readEnvironment({ environmentId: job.input.environmentId, targetLinkId: job.targetLinkId, context });
+            const current = requireOpenedDeploymentEnvironmentForHost(await host.readEnvironment({ environmentId: job.input.environmentId, targetLinkId: job.targetLinkId, context }));
             const definition = current.content.definition;
             const candidate = 'set' in job.input ? { ok: true as const, content: { ...current.content,
                 bindings: applyEnvironmentSecretBindingsPatchV1(current.content.bindings, job.input, randomUUID,
@@ -60,7 +61,7 @@ export function createOwnServerDataRoleBindingsForHost(host: OwnServerDataServic
             const seed = await readOrCreateInstallationXWingSeed(identity);
             const prepared = await prepareEnvironmentSecretBindingsForLaunch({ environmentId: job.input.environmentId,
                 machineId: job.machineId, installationId: job.installationId, installationXWingSeed: seed,
-                bindings: environment.content.bindings, grants: [MachineSecretGrantV1Schema.parse(job.grant)], use: scope.use,
+                bindings: scope.environment.content.bindings, grants: [MachineSecretGrantV1Schema.parse(job.grant)], use: scope.use,
                 assertCurrent: async () => { signal.throwIfAborted(); } }).finally(() => seed.fill(0));
             try {
                 const password = prepared.operationalValues.get(environmentSecretBindingIdentityV1(scope.use));

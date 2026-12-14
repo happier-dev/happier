@@ -81,7 +81,7 @@ it('invokes independent DNS record children concurrently while preserving record
           release[0]!();
         }
       });
-      const rec = (envelope.input as Readonly<{ type: string }>).type;
+      const rec = ((envelope as Readonly<{ input: Readonly<{ type: string }> }>).input).type;
       return { ok: true, result: { kind: 'pending', changeId: `/change/${rec}` } };
     },
   });

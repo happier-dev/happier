@@ -43,7 +43,7 @@ export async function resolveRuntimeTargetCreateInputForHost(input: DeploymentTa
         throw createActionExecuteFailureError({ ok: false, errorCode: 'scm_ref_resolution_mismatch', error: 'scm_ref_resolution_mismatch' });
     }
     const ref = await readScmHostingRefForHost({ ...deps, repository: selector, ref: productionBranch });
-    if (!ref.repositoryIds) throw createActionExecuteFailureError({
+    if (!('repositoryIds' in ref) || !ref.repositoryIds) throw createActionExecuteFailureError({
         ok: false, errorCode: 'scm_ref_resolution_unavailable', error: 'scm_ref_resolution_unavailable',
     });
     return DeploymentTargetLinkCreateIntentInputV1Schema.parse({ ...input, providerCreate: { ...input.providerCreate,

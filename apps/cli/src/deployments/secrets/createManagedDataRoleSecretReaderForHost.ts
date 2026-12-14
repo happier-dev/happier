@@ -42,7 +42,9 @@ export function createManagedDataRoleSecretReaderForHost(input: Readonly<{
         signal.throwIfAborted();
         const role = options?.role ?? 'readOnlyPassword';
         if (role === 'write' && input.access !== 'write') throw new PluginError({ code: 'deployment_access_denied' });
-        const use = readManagedDataRoleBinding(input.environment.content.bindings, input.query.targetLinkId, role);
+        const content = input.environment.content;
+        if (!content) throw new PluginError({ code: 'deployment_content_unavailable' });
+        const use = readManagedDataRoleBinding(content.bindings, input.query.targetLinkId, role);
         if (!use && role === 'write') throw new PluginError({ code: 'write_connection_setup_required' });
         if (!use) return missing();
         const installation = readInstallationIdentityIfExistsSync();
@@ -60,12 +62,14 @@ export function createManagedDataRoleSecretReaderForHost(input: Readonly<{
                 seed = await readOrCreateInstallationXWingSeed(installation);
                 prepared = await prepareEnvironmentSecretBindingsForLaunch({ environmentId: input.environment.environment.id,
                     machineId: input.host.machineId, installationId: installation.installationId, installationXWingSeed: seed,
-                    bindings: input.environment.content.bindings, grants: admission.grants, use,
+                    bindings: content.bindings, grants: admission.grants, use,
                     assertCurrent: admission.assertCurrent });
                 const value = prepared.operationalValues.get(environmentSecretBindingIdentityV1(use)) ?? missing();
                 if (role === 'write') {
                     const selected = parseDatabaseConnectionUrl(value);
-                    if (selected.engine !== input.engine || selected.database !== input.database) {
+                    if (selected.engine !== input.engine
+                        || !selected.database
+                        || (input.database !== undefined && selected.database !== input.database)) {
                         throw new PluginError({ code: 'target_mismatch' });
                     }
                 }

@@ -46,7 +46,7 @@ describe('P40 aggregate to one C1 Environment health condition', () => {
         const credentials = { token, encryption: mode === 'plain' ? null
             : { type: 'dataKey' as const, machineKey, publicKey: x25519.getPublicKey(machineKey) } };
         const material = createAutomationAccountEncryptionMaterialSnapshotV1(credentials);
-        const currentness = createAccountEncryptionCurrentnessFixture({ mode, contentKeyFingerprint: material
+        const currentness = createAccountEncryptionCurrentnessFixture({ mode, contentKeyFingerprint: material?.contentPublicKeyFingerprint
             ? convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1(material.contentPublicKeyFingerprint) : null });
         const rows = new Map<string, { id: string } & Record<string, unknown>>();
         const baseUrl = 'http://aggregate-home.test';

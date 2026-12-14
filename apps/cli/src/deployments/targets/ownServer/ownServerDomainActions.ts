@@ -1,4 +1,5 @@
 import { refuseDeploymentArtifactRead } from '@/deployments/deploymentFailure';
+import { requireOpenedDeploymentEnvironmentForHost, type OpenedDeploymentEnvironmentDetailV1 } from '../../readEnvironmentForHost';
 import { mapWithConcurrency } from '@/utils/async/mapWithConcurrency';
 import { withDeploymentDomainHealthCheckDefaultV1 } from '@happier-dev/protocol/deployments/deploymentDomainHealthCheckV1';
 import { previewOwnServerDomainDns } from './ownServerDomainDnsPreview';
@@ -91,7 +92,8 @@ async function readOwnServerDomainDestinations(request: Readonly<{
     content: DeploymentDomainContentV1;
     targetLinkId: string; context: ActionExecutorContext;
 }>, host: DomainDiscoveryHost) {
-    const { environment, context } = request;
+    const { context } = request;
+    const environment = requireOpenedDeploymentEnvironmentForHost(request.environment);
     const link = environment.targetLinks.find(item => item.targetLink.id === request.targetLinkId)?.targetLink;
     if (!link) return failure('target_mismatch');
     const resolved = resolveDomainIngress(request.content, environment.content.ingress);
@@ -347,6 +349,8 @@ export async function prepareOwnServerDomainReviewedChildren(
     request: Parameters<NonNullable<ActionExecutorDeps['prepareHostReviewedChildren']>>[0],
     host: DomainDiscoveryHost & Readonly<{ storage: NonNullable<ActionExecutorDeps['deploymentAction']>;
         reviewNativeSetup?: (job: DeploymentDomainReviewChildRpcV1, context: ActionExecutorContext) => Promise<unknown>;
+        prepareHealthEnrollment?(domain: Readonly<{ domainId: string; targetLinkId: string; content: DeploymentDomainContentV1 }>,
+            environment: DeploymentEnvironmentDetailV1, context: ActionExecutorContext): HostReviewedChildrenDomainPreparationV1;
         open(id: string, context: ActionExecutorContext): Promise<DeploymentArtifactDocumentV1 | null> }>,
     observed?: ObservedDomainReview,
 ): Promise<HostReviewedChildrenDomainPreparationV1> {
@@ -376,15 +380,15 @@ export async function prepareOwnServerDomainReviewedChildren(
         if (!opened.ok) return failure(opened.error, undefined, opened.failureCause);
         content = opened.content;
     }
-    const environmentsByTargetLink = new Map<string, Promise<DeploymentEnvironmentDetailV1>>();
-    const readEnvironment = (targetLinkId: string): Promise<DeploymentEnvironmentDetailV1> => {
+    const environmentsByTargetLink = new Map<string, Promise<OpenedDeploymentEnvironmentDetailV1>>();
+    const readEnvironment = (targetLinkId: string): Promise<OpenedDeploymentEnvironmentDetailV1> => {
         if (observed?.environment.targetLinks.some(item => item.targetLink.id === targetLinkId)) {
-            return Promise.resolve(observed.environment);
+            return Promise.resolve(requireOpenedDeploymentEnvironmentForHost(observed.environment));
         }
         const cached = environmentsByTargetLink.get(targetLinkId);
         if (cached) return cached;
         const pending = host.readEnvironment({ environmentId: input.environmentId, targetLinkId,
-            targetLinkScope: 'selected', context: request.context });
+            targetLinkScope: 'selected', context: request.context }).then(requireOpenedDeploymentEnvironmentForHost);
         environmentsByTargetLink.set(targetLinkId, pending);
         return pending;
     };
@@ -408,10 +412,16 @@ export async function prepareOwnServerDomainReviewedChildren(
     if (isActionExecuteFailure(preview)) return preview;
     const approvalPreview = isDeploymentDomainRemoveActionIdV1(actionId) && content.hostname
         ? { deploymentReview: { removal: { subject: { kind: 'domain', hostname: content.hostname },
-            ...(observed ? { environment: observed.environment.content.name } : {}) } } }
+            ...(observed ? { environment: requireOpenedDeploymentEnvironmentForHost(observed.environment).content.name } : {}) } } }
         : preview?.domainNativeSetup.length ? preview : undefined;
     const selected = resolved.selection;
-    if (!selected) return approvalPreview ? { children: [], approvalPreview } : null;
+    if (!selected) {
+        const enrollment = add && 'content' in add && add.expectedDomainRevision === undefined && environment
+            ? host.prepareHealthEnrollment?.({ domainId: add.domainId, targetLinkId: add.targetLinkId, content }, environment, request.context)
+            : null;
+        if (enrollment && 'ok' in enrollment) return enrollment;
+        return enrollment || approvalPreview ? { children: [], ...enrollment, ...(approvalPreview ? { approvalPreview } : {}) } : null;
+    }
     const credentialRef = readCloudflareDomainAccount(selected.selection);
     if (!credentialRef) return failure('connected_account_required');
     const { accountId, zoneId, tunnel } = selected.controller;
@@ -439,7 +449,7 @@ export async function prepareOwnServerDomainReviewedChildren(
     const role = isDeploymentDomainAddActionIdV1(actionId) ? 'configure' : 'disable';
     const tunnelOwnership = role === 'disable' && prepared && domain
         ? resolveCloudflareDomainTunnelOwnership(content,
-            (observed?.environment ?? await readEnvironment(domain.targetLinkId)).content.cloudflareTunnels)
+            (observed ? requireOpenedDeploymentEnvironmentForHost(observed.environment) : await readEnvironment(domain.targetLinkId)).content.cloudflareTunnels)
         : undefined;
     return { ...(approvalPreview ? { approvalPreview } : {}), children: [{ action: { pluginId: credentialRef.service.pluginId, localId: `cloudflare-named/${role}` }, role,
         scopeInput: { credentialRef, accountId, zoneId,
@@ -460,7 +470,7 @@ export function createOwnServerDomainContentWriter(host: Readonly<{
 }>) {
     return (input: Readonly<{ domain: DeploymentDomainHeaderV1; capture: DeploymentDomainPlacementV1;
         content: DeploymentDomainContentV1; context: ActionExecutorContext;
-        createdTunnel?: NonNullable<DeploymentEnvironmentDetailV1['content']['cloudflareTunnels']>[number] }>): Promise<DeploymentDomainHeaderV1> =>
+        createdTunnel?: NonNullable<NonNullable<DeploymentEnvironmentDetailV1['content']>['cloudflareTunnels']>[number] }>): Promise<DeploymentDomainHeaderV1> =>
         runWithServerHttpBaseUrl(host.serverHttpBaseUrl, async () => {
             const { domain, capture, content, context } = input;
             const actionId = 'deployments.domains.add';
@@ -616,8 +626,8 @@ export function createOwnServerDomainActions(host: Readonly<{
                 if (isDeploymentDomainAddActionIdV1(actionId)) {
                     if (!context.externalActionExecutionAuthorization || !context.originalActionEnvelope) return failure('action_forbidden');
                     const original = DeploymentActionInputSchemasV1[actionId].parse(input);
-                    const environment = admitted?.environment ?? await host.readEnvironment({ environmentId: input.environmentId,
-                        targetLinkId: original.targetLinkId, targetLinkScope: 'selected', context });
+                    const environment = requireOpenedDeploymentEnvironmentForHost(admitted?.environment ?? await host.readEnvironment({ environmentId: input.environmentId,
+                        targetLinkId: original.targetLinkId, targetLinkScope: 'selected', context }));
                     const link = environment.targetLinks.find(item => item.targetLink.id === original.targetLinkId)?.targetLink;
                     if (!link) return failure('target_mismatch');
                     if ('content' in original) {
@@ -639,7 +649,7 @@ export function createOwnServerDomainActions(host: Readonly<{
                             return await settleTemporary(actionId, loaded.domain, content, input.serverId, context);
                         }
                     }
-                    // Authored content (app, CLI and agent adds alike) gets its default outside check here, once.
+                    // The stored Domain owns the outside check's default path and expected response.
                     let preparedInput: DeploymentDomainAddPreparedInputV1;
                     let content: DeploymentDomainContentV1;
                     if ('maintenancePage' in original) {
@@ -752,7 +762,7 @@ export function createOwnServerDomainActions(host: Readonly<{
                 }
                 const tunnelOwnership = isDeploymentDomainRemoveActionIdV1(actionId) && privateContent?.cloudflarePreparation
                     ? resolveCloudflareDomainTunnelOwnership(privateContent,
-                        (admitted?.environment ?? await host.readEnvironment({ environmentId: input.environmentId, context })).content.cloudflareTunnels)
+                        requireOpenedDeploymentEnvironmentForHost(admitted?.environment ?? await host.readEnvironment({ environmentId: input.environmentId, context })).content.cloudflareTunnels)
                     : undefined;
                 // Retire a changed route before replacing the same exact native id.
                 // Both effects spend the captured admission, not another Action.
@@ -835,7 +845,7 @@ export function createOwnServerDomainActions(host: Readonly<{
                     headers, data: body, ...(context.signal ? { signal: context.signal } : {}), validateStatus: () => true });
                 const settled = DeploymentDomainMutationResultV1Schema.safeParse(response.data);
                 if (!settled.success) return failure('outcome_unknown', nativeScope);
-                if (settled.data.ok && isDeploymentDomainAddActionIdV1(actionId)) {
+                if (settled.data.ok && (isDeploymentDomainAddActionIdV1(actionId) || actionId === 'deployments.domains.verify')) {
                     const refused = observations.find(({ capture, networkExposure }) => capture.desired
                         && capture.listener === 'privateOrigin' && networkExposure?.kind === 'unavailable'
                         && networkExposure.reason === 'private_scope_unenforceable')?.networkExposure;
@@ -843,7 +853,10 @@ export function createOwnServerDomainActions(host: Readonly<{
                         requiredFact: refused.requiredFact, remedy: refused.remedy,
                     });
                 }
-                return { ...settled.data, ...(settled.data.ok && tunnel ? { tunnel } : {}),
+                const healthCoverage = settled.data.ok && isDeploymentDomainAddActionIdV1(actionId)
+                    && (settled.data.domain.state === 'active' || settled.data.domain.state === 'warning')
+                    ? await context.deploymentDomainHealthEnrollment?.(settled.data.domain, context) : undefined;
+                return { ...settled.data, ...(healthCoverage ? { healthCoverage } : {}), ...(settled.data.ok && tunnel ? { tunnel } : {}),
                     ...(settled.data.ok && dnsComparison ? { dnsComparison } : {}) };
             } catch (error) {
                 const diagnostic = issued ? projectDeploymentFailure('outcome_unknown', error, 'deployment.domain.native_execution')
@@ -873,7 +886,7 @@ export function createOwnServerDomainActions(host: Readonly<{
         const originalAuthorization = readHostReviewedChildOriginalAuthorizationV1(admittedContext);
         const context = originalAuthorization
             ? { ...admittedContext, externalActionExecutionAuthorization: originalAuthorization } : admittedContext;
-        const environment = admitted?.environment ?? await host.readEnvironment({ environmentId: input.environmentId, context });
+        const environment = requireOpenedDeploymentEnvironmentForHost(admitted?.environment ?? await host.readEnvironment({ environmentId: input.environmentId, context }));
         const link = environment.targetLinks.find(item => item.targetLink.id === input.targetLinkId)?.targetLink;
         if (!link) return failure('target_mismatch');
         const membershipMachines = admitted?.membershipMachines ?? selectDomainMembershipMachines(link.members, input.machines);

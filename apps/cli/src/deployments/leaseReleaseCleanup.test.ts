@@ -82,6 +82,7 @@ describe('deployment plugin runtime registry lease cleanup never replaces primar
             saveBackup: vi.fn() as never,
             saveBackupBindings: async () => ({ ok: true, revision: 2 }),
             resolveCreationDefaults: vi.fn() as never,
+            readActiveBackupAutomationIds: async () => [],
         });
 
         const result = await configure(

@@ -6,6 +6,7 @@ import { ActionExecuteFailureSchema } from '@happier-dev/protocol/actions/action
 import type { createOwnServerDomainActions } from './ownServerDomainActions';
 import { readDomainIngressMembersForHost, resolveDomainIngress } from './domainRouteSelection';
 import { projectDeploymentFailure } from '@/deployments/deploymentFailure';
+import { requireOpenedDeploymentEnvironmentForHost } from '../../readEnvironmentForHost';
 
 type Host = Pick<Parameters<typeof createOwnServerDomainActions>[0],
     'readEnvironment' | 'readReceipt' | 'readInstallation' | 'dispatch'>;
@@ -13,7 +14,7 @@ type Host = Pick<Parameters<typeof createOwnServerDomainActions>[0],
 /** Draft DNS uses the existing ingress authority without allocating retained content or native services. */
 export async function previewOwnServerDomainDns(input: DeploymentDomainPreviewInputV1,
     context: ActionExecutorContext, host: Host) {
-    const environment = await host.readEnvironment({ environmentId: input.environmentId, context });
+    const environment = requireOpenedDeploymentEnvironmentForHost(await host.readEnvironment({ environmentId: input.environmentId, context }));
     const link = environment.targetLinks.find(row => row.targetLink.id === input.targetLinkId)?.targetLink;
     if (!link || environment.environment.runtimeTargetLinkId !== link.id) return projectDeploymentFailure('target_mismatch');
     if (environment.environment.revision !== input.expectedRevision || link.revision !== input.expectedTargetLinkRevision)

@@ -328,7 +328,7 @@ describe('deployments Pattern-2 readMachine reuse (PERF-DEPLOY-APICLIENT-1206)',
         expect(createSpy, 'host.readMachine eliminates ApiClient.create in backupConfigureForHost').toHaveBeenCalledTimes(0);
 
         // 2. Direct caller without host.readMachine: falls back to ApiClient.create (2 calls for source + receiver)
-        const configureWithoutReader = createDeploymentBackupConfigureForHost(baseHost);
+        const configureWithoutReader = createDeploymentBackupConfigureForHost(baseHost as never);
         const resultWithoutReader = await configureWithoutReader(input, context);
         expect(resultWithoutReader).toMatchObject({ kind: 'setupIncomplete', errorCode: 'no_shared_private_network' });
         expect(createSpy).toHaveBeenCalledTimes(2);

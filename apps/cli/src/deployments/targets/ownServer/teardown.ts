@@ -28,6 +28,7 @@ import { resolveOwnServerDeploymentIdentityForHost } from './paths';
 import { projectOwnServerEnvironmentRemovalArchiveOrigins, retireEmptyOwnServerDeploymentEnvironment } from './releaseRetention';
 import { retireOwnServerImageArchiveOriginsForHost } from './releaseProvenance';
 import { createDeploymentLiveReferencesForHost } from '../../readReceiptForHost';
+import { requireOpenedDeploymentEnvironmentForHost } from '../../readEnvironmentForHost';
 import { projectDeploymentException } from '../../deploymentFailure';
 import { admitOwnServerDeploymentTargetLink } from './ownServerTargetAdmission';
 import { readOwnServerTeardownVolumes, observeOwnServerTeardownVolumes, settleOwnServerTeardownVolumes } from './teardownVolumes';
@@ -319,7 +320,13 @@ export function createOwnServerTeardownForHost(host: Host) {
                                 await runtime.releaseEnvironmentServiceReferences({
                                     homeServerIdentityId: identity.homeServerIdentityId, environmentId: operation.environmentId,
                                 }, keys);
-                                await removeOrphanedPrivateServiceRelaysForProjects({ projects: [...projects], run });
+                                await removeOrphanedPrivateServiceRelaysForProjects({
+                                    projects: [...projects],
+                                    run: async args => {
+                                        const r = await run(args);
+                                        return { exitCode: r.exitCode, stdout: r.stdout, stderr: r.stderr ?? '' };
+                                    },
+                                });
                             }
                             // Retained forwards can hold the native network after the last workload leaves.
                             const networkFailure = await removeUnusedNativeComposeNetworks({ projects: [...projects], run });
@@ -431,7 +438,9 @@ export function createOwnServerTeardownForHost(host: Host) {
             try {
                 if ('contentArtifactId' in request || 'dataCreation' in request) return failure('deployment_invalid');
                 if (request.serverId !== host.serverId) return failure('server_scope_mismatch');
-                const environment = preparedEnvironment ?? await host.readEnvironment({ environmentId: request.environmentId, targetLinkId: request.targetLinkId, context });
+                const environment = requireOpenedDeploymentEnvironmentForHost(
+                    preparedEnvironment ?? await host.readEnvironment({ environmentId: request.environmentId, targetLinkId: request.targetLinkId, context }),
+                );
                 const targetLinkId = request.targetLinkId ?? environment.environment.runtimeTargetLinkId;
                 const link = targetLinkId ? select(environment, targetLinkId, false)
                     : unsupported('target_link_unavailable', 'Select the Environment’s current native target before preparing teardown.');

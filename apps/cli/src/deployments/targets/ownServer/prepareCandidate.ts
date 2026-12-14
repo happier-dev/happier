@@ -10,6 +10,7 @@ import { createOwnServerNativeImageAcquisition } from './nativeImageAcquisition'
 import { admitOwnServerDeploymentTargetLink } from './ownServerTargetAdmission';
 import { DEFAULT_DEPLOYMENT_ON_FAILURE_V1 } from '@happier-dev/protocol/deployments/storedAppInputV1';
 import { settleDeploymentCleanup } from '@/deployments/settleDeploymentCleanup';
+import { requireOpenedDeploymentEnvironmentForHost } from '../../readEnvironmentForHost';
 
 export const DEFAULT_OWN_SERVER_DEPLOYMENT_ON_FAILURE = DEFAULT_DEPLOYMENT_ON_FAILURE_V1;
 
@@ -27,7 +28,7 @@ export async function prepareOwnServerDeploymentCandidate(input: Readonly<{
     machineResults?: readonly DeploymentMachineResultV1[];
 }>): Promise<DeploymentOwnServerContentV1> {
     const refuse = (code: string): never => { throw createActionExecuteFailureError({ ok: false, errorCode: code, error: code }); };
-    const { environment } = input;
+    const environment = requireOpenedDeploymentEnvironmentForHost(input.environment);
     const link = environment.targetLinks.find(item => item.targetLink.id === input.targetLinkId)?.targetLink;
     if (!link) return refuse('target_mismatch');
     admitOwnServerDeploymentTargetLink(link, input.machineId, environment.environment.buildMachineId);

@@ -217,7 +217,7 @@ describe('native restore adapter', () => {
                                 sources: [{ kind: 'dump', sourceId: 'database', service: 'worker', consistency: 'logical' }],
                                 ownership: { environmentId: source.environmentId, prefix: source.environmentId }, retention: { kind: 'keepEverything' } };
                             const backup = await adapter.withOwnServerNativeBackup(input,
-                                [{ environmentId: source.environmentId, service: 'worker', adapter: 'mongo-v1', database: 'app' }],
+                                [{ service: 'worker', adapter: 'mongo-v1', database: 'app' }],
                                 native => runDeploymentBackupV1({ environmentId: source.environmentId, configuration,
                                     data: [{ engine: 'mongo', service: 'worker', logicalBackup: { adapter: 'mongo-v1', database: 'MONGO_DATABASE' } }],
                                     restoreTargets: [{ adapter: 'mongo-v1', service: 'worker', database: 'app' }],
@@ -225,7 +225,10 @@ describe('native restore adapter', () => {
                             expect(backup).toMatchObject({ kind: 'verified',
                                 manifests: [{ kind: 'dump', snapshot: { paths: ['/worker.archive.gz'] }, producerChecksumSha256: expect.any(String) }],
                                 restoreCaptures: [{ sourceFormat: 'mongoArchive', target: { adapter: 'mongo-v1', service: 'worker', database: 'app' } }] });
-                            const capture = backup.restoreCaptures![0]!;
+                            if (!backup || typeof backup !== 'object' || !('restoreCaptures' in backup) || !Array.isArray(backup.restoreCaptures)) {
+                                throw new Error('Expected verified backup with restoreCaptures');
+                            }
+                            const capture = backup.restoreCaptures[0]!;
                             const mongoDestination = { environmentId: source.environmentId, revision: 1, adapter: 'mongo-v1' as const,
                                 service: 'worker', database: 'app', hasMeaningfulData: false, writerServices: [] };
                             const prepareEnv = prepareEnvironment();

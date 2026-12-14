@@ -85,7 +85,7 @@ export function createPlatformFailureNotices(host: PlatformFailureNoticeHost) {
                     environmentId: environment.id, targetLinkId: link.id } },
                 page: { kind: 'host', page: 'environment', targetLinkId: link.id, environment: { serverId: host.serverId,
                     projectSourceId: environment.projectSourceId, environmentId: environment.id } },
-                title: `${detail.content.name}: deployment ${failed ? 'failed' : 'succeeded'}`,
+                title: `${detail.content?.name ?? environment.id}: deployment ${failed ? 'failed' : 'succeeded'}`,
                 type: failed && environment.protection === 'production' ? 'blocked' : 'update',
                 healthPhase: succeeded ? 'recovered' : 'open', resolved: false,
                 platformTransition: { transitionId: observation.occurrenceId, observedAtMs: subject.observedAt },

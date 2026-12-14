@@ -97,7 +97,7 @@ describe('ownServerDeploymentExecutor fleet caps removal (ORCH-TOP 15:35 ruling)
             },
             environment: detail,
             context,
-        });
+        } as never);
 
         expect(maxInFlight).toBe(memberCount);
         expect(result.inputBasis.runtimeProjections).toHaveLength(memberCount);
@@ -180,7 +180,7 @@ describe('ownServerDeploymentExecutor fleet caps removal (ORCH-TOP 15:35 ruling)
         } as never;
 
         const results = await Promise.all(machineIds.map(machineId =>
-            makeExecutor(machineId).stageMember(
+            (makeExecutor(machineId) as unknown as { stageMember: (...args: unknown[]) => Promise<{ ok: boolean; errorCode?: string }> }).stageMember(
                 request,
                 { machineId, state: 'succeeded', steps: [] },
                 undefined,
@@ -197,7 +197,7 @@ describe('ownServerDeploymentExecutor fleet caps removal (ORCH-TOP 15:35 ruling)
 
         // Control: if the receipt is no longer running, stageMember exits with outcome_unknown instead of looping.
         currentState = 'failed';
-        const afterSettled = await makeExecutor('machine-late').stageMember(
+        const afterSettled = await (makeExecutor('machine-late') as unknown as { stageMember: (...args: unknown[]) => Promise<{ ok: boolean; errorCode?: string }> }).stageMember(
             request,
             { machineId: 'machine-late', state: 'succeeded', steps: [] },
         );

@@ -170,7 +170,7 @@ export async function prepareCloudflareDomainForHost(input: Readonly<{
 
 /** Shared creation is proof for this exact Cloudflare account and tunnel only. */
 export function resolveCloudflareDomainTunnelOwnership(content: DeploymentDomainContentV1,
-    shared: DeploymentEnvironmentDetailV1['content']['cloudflareTunnels']): DeploymentDomainTunnelOwnershipV1 | undefined {
+    shared: NonNullable<DeploymentEnvironmentDetailV1['content']>['cloudflareTunnels']): DeploymentDomainTunnelOwnershipV1 | undefined {
     const prepared = content.cloudflarePreparation;
     if (!prepared) return;
     const selected = readCloudflareNamedControllerSelection(content.ingress);

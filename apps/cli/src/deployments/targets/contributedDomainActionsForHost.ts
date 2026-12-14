@@ -18,6 +18,7 @@ import type { HostReviewedChildInvocationV1 } from '@happier-dev/protocol/action
 import { isRecord } from '@happier-dev/protocol/common/records';
 import { readInstallationIdentityIfExistsSync } from '@/daemon/identity/store';
 import { projectDeploymentException, projectDeploymentFailure } from '../deploymentFailure';
+import { requireOpenedDeploymentEnvironmentForHost } from '../readEnvironmentForHost';
 import type { createAccountArtifactStore, ArtifactRequestAuthorizationHeaders } from '@/api/artifacts/accountArtifactStore';
 import type { createOwnServerDomainActions, ObservedDomainReview } from './ownServer/ownServerDomainActions';
 import type { createContributedDeploymentTargetForHost } from './contributedDeploymentTargetForHost';
@@ -161,7 +162,7 @@ export function createContributedDomainActionsForHost(host: NativeHost & Readonl
             return { children: [{ action: scope.action, role, input: normalizeStrictJsonValue(childInput) }],
                 ...(role === 'domains.remove' && childInput.domain.hostname ? {
                     approvalPreview: { deploymentReview: { removal: { subject: { kind: 'domain', hostname: childInput.domain.hostname },
-                        environment: environment.content.name } } },
+                        environment: requireOpenedDeploymentEnvironmentForHost(environment).content.name } } },
                 } : {}) };
         });
     }

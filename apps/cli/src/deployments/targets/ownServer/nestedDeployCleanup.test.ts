@@ -406,7 +406,7 @@ describe('nested deploy cleanup never replaces primary result', () => {
                 writeTransition: vi.fn().mockImplementation(async (transition: { state: 'failed' | 'running'; content: typeof receipt.content }) => {
                     receipt = {
                         ...receipt,
-                        deployment: { ...receipt.deployment, state: transition.state, revision: receipt.deployment.revision + 1 },
+                        deployment: { ...receipt.deployment, state: transition.state as typeof receipt.deployment.state, revision: receipt.deployment.revision + 1 },
                         content: transition.content,
                     };
                     return {
@@ -498,7 +498,7 @@ describe('nested deploy cleanup never replaces primary result', () => {
                     projectSourceId: 'proj-1',
                     revision: 4,
                     controllerMachineId: 'm-1',
-                },
+                } as never,
                 content: { name: 'Production' },
             },
             targetLinkId: 'link-1',
@@ -534,7 +534,7 @@ describe('nested deploy cleanup never replaces primary result', () => {
                     projectSourceId: 'proj-1',
                     revision: 4,
                     controllerMachineId: 'm-1',
-                },
+                } as never,
                 content: { name: 'Production' },
             },
             targetLinkId: 'link-1',

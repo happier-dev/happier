@@ -481,7 +481,7 @@ export function createOwnServerDomainNative(host: Readonly<{
             const native = createNativeCaddyRoutes({ machineId: host.machineId, installationId: identity.installationId,
                 privateKey: decodeBase64(identity.privateKey, 'base64url'),
                 exchange: createNativeCaddyAdminExchange(caddy.adminSocketPath) });
-            const health = await native.checkDnsReadiness({ hostname: domain.hostname,
+            const health = await native.checkDnsReadiness({ hostname,
                 nativeServer: selection.nativeServer, listener: 'public', signal, expectedIpv4 });
             if (!('status' in health)) return refuse('reason' in health ? health.reason : 'native_route_unavailable',
                 'details' in health ? health.details : undefined, 'failureCause' in health ? health.failureCause : undefined);

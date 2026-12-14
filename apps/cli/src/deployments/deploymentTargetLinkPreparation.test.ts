@@ -509,7 +509,9 @@ it('gives the agent and UI the same read-only target Check that can report an ex
     const providerIdentity = { providerAccountId: 'native-account', providerResourceId: 'native-resource', providerEnvironment: 'production' };
     const reads: string[] = [];
     const executor = createActionExecutor({
-        deploymentTargetCheck: (input, _context, inspect) => checkDeploymentTargetV1(input, {
+        deploymentTargetCheck: (input, _context, inspect) => {
+            if (!('credentialRef' in input)) throw new Error('Expected credentialRef');
+            return checkDeploymentTargetV1(input, {
             accountId: 'owner', assertCurrent() {},
             readSource: async () => ({ ok: true, canManage: true, source: { id: 'app', revision: 1, name: 'App',
                 owner, audience: [], createdByAccountId: 'owner' } }),
@@ -526,7 +528,8 @@ it('gives the agent and UI the same read-only target Check that can report an ex
                 return { artifactId: row.contentArtifactId, header: { kind: 'deployment-target-link.v1', title: 'Existing destination' },
                     revision: { headerVersion: row.contentHeaderVersion, bodyVersion: row.contentBodyVersion }, body: JSON.stringify({ providerIdentity }) };
             },
-        }),
+        });
+        },
         routeHostChildAction: async request => {
             reads.push('inspect');
             expect(request.input).toMatchObject({ action, input: { credentialPrincipal: {

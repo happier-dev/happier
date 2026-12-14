@@ -4,6 +4,7 @@ import type { DeploymentEnvironmentDetailV1, DeploymentReceiptDetailV1 } from '@
 import { isDeploymentTargetRuntimeRoleV1, type DeploymentTargetRoleV1 } from '@happier-dev/protocol/plugins/contributions/v2';
 import type { QualifiedConnectedAccountPurposeBindingTargetV1 } from '@happier-dev/protocol';
 import type { DeploymentTargetRoleAdmissionHost, DeploymentTargetRoleAdmissionRequest } from './admitDeploymentTargetRoleForHost';
+import type { OpenedDeploymentEnvironmentDetailV1 } from '../readEnvironmentForHost';
 
 /** Actual admitted records; only the external stored-record readers are substituted. */
 export function createDeploymentTargetRoleAdmissionFixture(role: DeploymentTargetRoleV1 = 'inspect',
@@ -42,7 +43,7 @@ export function createDeploymentTargetRoleAdmissionFixture(role: DeploymentTarge
             machineResults: [], steps: [], platform: { targetLinkRevision: 1, credentialPrincipal, providerIdentity,
                 providerEnvironment, observation: { v: 1, state: 'queued', observedAtMs: 1000 } } },
     });
-    const state: { environment: DeploymentEnvironmentDetailV1; receipt: DeploymentReceiptDetailV1; reads: number } = {
+    const state: { environment: OpenedDeploymentEnvironmentDetailV1; receipt: DeploymentReceiptDetailV1; reads: number } = {
         environment, receipt, reads: 0,
     };
     const lifecycle = !role.includes('.') && role !== 'inspect' && role !== 'link';

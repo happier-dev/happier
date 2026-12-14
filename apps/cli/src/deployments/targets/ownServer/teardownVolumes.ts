@@ -1,6 +1,7 @@
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { withActionFailureCauseDiagnostic } from '@happier-dev/protocol/actions/executor/actionFailureDiagnostic';
 import type { DeploymentEnvironmentDetailV1 } from '@happier-dev/deployments/contracts/v1';
+import { requireOpenedDeploymentEnvironmentForHost } from '../../readEnvironmentForHost';
 import type { DeploymentTeardownResourceV1 } from '@happier-dev/protocol/deployments/deploymentTeardownContentV1';
 import { DeploymentPreviewCleanupV1Schema, type DeploymentPreviewCleanupV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import type { NativeComposeActivatedProject, NativeComposeProjectRender } from '@/daemon/local/services/launch/nativeComposeLifecycle';
@@ -30,11 +31,12 @@ export async function readOwnServerPreviewCleanup(input: Readonly<{
     machineId: string;
     run: TeardownNativeRun;
 }>): Promise<DeploymentPreviewCleanupV1 | undefined> {
-    const dataServices = new Set(input.environment.content.template?.data?.filter(data => data.engine === 'postgres').map(data => data.service));
+    const content = requireOpenedDeploymentEnvironmentForHost(input.environment).content;
+    const dataServices = new Set(content.template?.data?.filter(data => data.engine === 'postgres').map(data => data.service));
     if (!isOwnServerPreviewDataEnvironment(input.environment.environment) || !input.services?.length
         || input.services.length !== dataServices.size || !input.services.every(service => dataServices.has(service))) return undefined;
     const dataTargets = new Map(input.services.map(service => [service,
-        new Set(input.environment.content.template?.volumes?.filter(volume => volume.service === service && volume.persistent)
+        new Set(content.template?.volumes?.filter(volume => volume.service === service && volume.persistent)
             .map(volume => volume.target))]));
     const targets = input.render.review.services.filter(service => dataServices.has(service.name)).flatMap(service =>
         service.mounts.flatMap(mount => mount.type === 'volume' && mount.source && mount.target && !mount.readOnly

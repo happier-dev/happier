@@ -91,7 +91,7 @@ it.each([['plain', 's3', false, 'none'], ['e2ee', 's3', false, 'none'], ['plain'
         let materialReads = 0;
         // Home resource material is the external authorization boundary; binding
         // selection, mode parsing, seals and operation attachment stay real.
-        const settingsContent = credentials.encryption ? { t: 'encrypted', c: sealAccountScopedBlobCiphertext({
+        const settingsContent = credentials.encryption?.type === 'dataKey' ? { t: 'encrypted', c: sealAccountScopedBlobCiphertext({
             writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
             kind: 'account_settings', material: credentials.encryption, payload: {}, randomBytes: getRandomBytes }) }
             : { t: 'plain', v: {} };

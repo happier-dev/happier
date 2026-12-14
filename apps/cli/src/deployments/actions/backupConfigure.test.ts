@@ -78,7 +78,7 @@ describe('backup configure coordinator', () => {
         const f = fixture();
         const configure = createDeploymentBackupConfigureActionForHost(f.host);
         const input = { ...f.input, intent: 'save' as const, termsAcceptance: { version: HAPPIER_CLOUD_TERMS_VERSION } };
-        const actionId = DEPLOYMENT_BACKUP_CONFIGURE_ACTION_ID_V1;
+        const actionId = 'deployments.backups.configure' as const;
         const review = { surface: 'mcp' as const, authority: 'present_user' as const, bypassApprovals: true,
             runtimeAccountId: 'owner', actionRequestId: 'request', presentUserApproval: {
                 actionId, requestId: 'request', decidingAccountId: 'owner',

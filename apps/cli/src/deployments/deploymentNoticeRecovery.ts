@@ -31,7 +31,7 @@ export function createDeploymentNoticeRollbackHistoryStop(
     stopAfter(header: DeploymentReceiptHeaderV1): boolean;
     stopAfterDetail(detail: DeploymentReceiptDetailV1): boolean;
 }> {
-    const retainPrevious = environment.content.retainPreviousDeployments;
+    const retainPrevious = environment.content?.retainPreviousDeployments ?? 0;
     const needsHistory = activeDeploymentId !== undefined && retainPrevious > 0;
     const makeTracker = () => {
         let seenActive = false;
@@ -91,7 +91,7 @@ export async function readDeploymentNoticeHistory(
 export function deploymentNoticeRollbackChoice(environment: DeploymentEnvironmentDetailV1,
     receipt: DeploymentReceiptDetailV1 | undefined, history: readonly DeploymentReceiptDetailV1[]): AccountNoticeRecoveryChoiceV1 | null {
     const link = environment.targetLinks.find(value => value.targetLink.id === environment.environment.runtimeTargetLinkId)?.targetLink;
-    if (!receipt || !link) return null;
+    if (!receipt || !link || !environment.content) return null;
     const { retainedRollbackTarget: target } = projectDeploymentReceiptFactsV1(receipt, { receipt: receipt.deployment,
         items: history.map(row => ({ ...row.deployment, source: projectDeploymentReceiptSourceFactsV1(row.content).source })),
         complete: true, runtime: link, targetLinks: environment.targetLinks.map(value => value.targetLink),

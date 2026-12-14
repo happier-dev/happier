@@ -100,6 +100,7 @@ async function activateComposeServiceForTest(input: Readonly<{
         machineId: input.machineId,
         installationId: input.installationId,
         rootPath: sourceDir,
+        manifestFingerprint: 'sha256:fixture',
         assertCurrent: async () => {},
         commit: async () => {},
         abort: async () => {},
@@ -297,14 +298,14 @@ describe('ownServer backups performance (Item 1A — Findings #1 & #3)', () => {
 
                 const runtime = createOwnServerDeploymentRuntimeForHost({
                     credentials: { token: jwtToken, encryption: null },
-                    resolveRequesterIdentity: async () => ({ accountId }),
+                    resolveRequesterIdentity: async () => ({ kind: 'unknown', reason: 'requester_authority_unavailable' }),
                     serverId,
                     serverHttpBaseUrl: 'https://home.test',
                     machineId,
-                    acquirePluginRuntimeRegistryLease: async () => ({
+                    acquirePluginRuntimeRegistryLease: (async () => ({
                         registry: mounted.registry,
                         release: async () => {},
-                    }),
+                    })) as never,
                     readEnvironmentSecretLaunchAdmission: async () => ({
                         grants,
                         assertCurrent: async () => {},
@@ -628,6 +629,7 @@ describe('ownServer backups performance (Item 1A — Findings #1 & #3)', () => {
                     machineId: 'machine-1',
                     installationId: 'inst-1',
                     rootPath: sourceDir,
+                    manifestFingerprint: 'sha256:fixture',
                     assertCurrent: async () => {},
                     commit: async () => {},
                     abort: async () => {},
@@ -702,7 +704,6 @@ describe('ownServer backups performance (Item 1A — Findings #1 & #3)', () => {
                             });
                             const backupEnv = createDeploymentBackupEnvironmentForHost({
                                 repository: 's3:https://fixture.invalid/backup',
-                                credentialBindings: [{ purpose: 'backupDestination', configKey: 'destination', role: 'repositoryPassword' }],
                                 signal,
                                 isCurrent: () => true,
                                 preparation: {
@@ -926,14 +927,14 @@ describe('ownServer backups performance (Item 1A — Findings #1 & #3)', () => {
 
                 const runtime = createOwnServerDeploymentRuntimeForHost({
                     credentials: { token: jwtToken, encryption: null },
-                    resolveRequesterIdentity: async () => ({ accountId }),
+                    resolveRequesterIdentity: async () => ({ kind: 'unknown', reason: 'requester_authority_unavailable' }),
                     serverId,
                     serverHttpBaseUrl: 'https://home.test',
                     machineId,
-                    acquirePluginRuntimeRegistryLease: async () => ({
+                    acquirePluginRuntimeRegistryLease: (async () => ({
                         registry: mounted.registry,
                         release: async () => {},
-                    }),
+                    })) as never,
                     readEnvironmentSecretLaunchAdmission: async () => ({
                         grants,
                         assertCurrent: async () => {},

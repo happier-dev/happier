@@ -72,6 +72,7 @@ export async function resolveDeploymentDefinitionRoleForHost(context: ActionExec
 /** Stored Compose includes environment, ports and service definitions in one exact document. */
 export function admitUseDeploymentDefinition(environment: DeploymentEnvironmentDetailV1, content: DeploymentContentV1,
     targetLinkId: string, retained?: DeploymentContentV1): void {
+    if (!environment.content) return refuse();
     const approved = retained?.sourceIntent ?? environment.content.definition;
     const linkRow = environment.targetLinks.find(row => row.targetLink.id === targetLinkId);
     if (!linkRow) return refuse();

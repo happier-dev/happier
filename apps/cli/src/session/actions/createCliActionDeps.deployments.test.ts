@@ -981,7 +981,7 @@ describe('Deployment Actions through the default CLI Account front door', () => 
       const carrier = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
       const requestId = carrier.envelope.requestId!;
       if (path === '/v1/actions/deployments.environments.telemetry.set/execution-authorization') {
-        const deploymentNativeAdmission = projectDeploymentNativeAdmissionV1('deployments.environments.telemetry.set', carrier.envelope.input);
+        const deploymentNativeAdmission = projectDeploymentNativeAdmissionV1('deployments.environments.telemetry.set', 'input' in carrier.envelope ? carrier.envelope.input : undefined);
         return {
           status: 200,
           data: ExternalActionExecutionAuthorizationV1Schema.parse({

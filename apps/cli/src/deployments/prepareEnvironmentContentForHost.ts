@@ -142,6 +142,18 @@ export function createPrepareEnvironmentContentForHost(host: Readonly<{
                 let desiredOwnServer = previous.content.ownServer;
                 let desiredPreviewTemplate = previous.content.previewTemplate;
                 let desiredTelemetryFunnel = previous.content.telemetryFunnel;
+                let desiredSavedHealthWatcherPins = previous.content.savedHealthWatcherPins;
+                const watcherPin = request.input.patch?.savedHealthWatcherPin;
+                if (watcherPin) {
+                    if (!currentReference) return { ok: false, errorCode: 'deployment_conflict', error: 'deployment_conflict' };
+                    const pins = desiredSavedHealthWatcherPins ?? [];
+                    const existing = pins.find(pin => pin.machineId === watcherPin.machineId && pin.installationId === watcherPin.installationId);
+                    if (!isDeepStrictEqual(existing, watcherPin)) {
+                        desiredSavedHealthWatcherPins = [...pins.filter(pin => pin !== existing), watcherPin];
+                        candidate = { ...candidate, content: { ...candidate.content, savedHealthWatcherPins: desiredSavedHealthWatcherPins } };
+                        preparedContent = { input: request.input, owner: loaded.environment.owner };
+                    }
+                }
                 const funnelPatch = request.input.patch?.telemetryFunnel;
                 if (funnelPatch) {
                     const updated = currentReference && applyDeploymentTelemetryFunnelPatchV1(desiredTelemetryFunnel, funnelPatch);
@@ -229,6 +241,7 @@ export function createPrepareEnvironmentContentForHost(host: Readonly<{
                     || !isDeepStrictEqual(desiredOwnServer, candidate.content.ownServer)
                     || !isDeepStrictEqual(desiredPreviewTemplate, candidate.content.previewTemplate)
                     || !isDeepStrictEqual(desiredTelemetryFunnel, candidate.content.telemetryFunnel)
+                    || !isDeepStrictEqual(desiredSavedHealthWatcherPins, candidate.content.savedHealthWatcherPins)
                     || previous.content.eventsPublicKey !== candidate.content.eventsPublicKey
                     || !isDeepStrictEqual(previous.content.previewProvenance, candidate.content.previewProvenance)
                     || !isDeepStrictEqual(desiredBackup, candidate.content.backup)
@@ -262,6 +275,7 @@ export function createPrepareEnvironmentContentForHost(host: Readonly<{
                     && formatQualifiedPluginActionId(binding.deploymentReadAdmission.action) === TELEMETRY_FUNNEL_SET_ACTION_ID_V1
                     && binding.deploymentReadAdmission.telemetryCollector.environmentIds.length === 1
                     && binding.deploymentReadAdmission.telemetryCollector.environmentIds[0] === prepared.input.environmentId
+                    && 'patch' in request.input
                     && request.input.patch?.telemetryFunnel !== undefined
                     && Object.keys(request.input.patch).every(key => key === 'telemetryFunnel');
                 if (binding && !telemetryFunnelRoot && (binding.actionId !== request.actionId && child?.actionId !== request.actionId

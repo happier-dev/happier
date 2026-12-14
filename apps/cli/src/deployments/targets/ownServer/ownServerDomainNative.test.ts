@@ -152,7 +152,7 @@ it.skipIf(process.platform !== 'linux').each([false, true])('projects the collec
                     }),
                 } }),
                 async readEnvironment() { return environment; },
-                async readReceipt() { return null; },
+                async readReceipt() { throw new Error('Unexpected readReceipt in telemetry bridge test'); },
                 async open() { return { artifactId: 'domain-content', header: { kind: 'deployment-domain.v1', title: 'Collector' },
                     body: JSON.stringify(content), revision: { headerVersion: 1, bodyVersion: 1 } }; },
             });
@@ -543,7 +543,7 @@ it.each([
                 async readEnvironment() { throw new Error('Verify must use captured Domain custody'); },
                 async readReceipt() { throw new Error('Verify must use captured Domain custody'); } });
             const input = { serverId: placement.serverId, environmentId: placement.environmentId, targetLinkId: placement.targetLinkId,
-                collectorMachineId: placement.machineId, observerNetworks: [network],
+                collectorMachineId: placement.machineId, collector: { machineId: placement.machineId }, observerNetworks: [network],
                 async list() { return DeploymentDomainListResultV1Schema.parse({ ok: true, environmentId: placement.environmentId,
                     domains: [saved], revision: 1, nextCursor: null }); },
                 async open() { return opened; },

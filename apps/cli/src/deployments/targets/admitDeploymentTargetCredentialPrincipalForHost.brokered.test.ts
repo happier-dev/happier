@@ -284,6 +284,7 @@ describe('brokered Team credential principal admission and handoff', () => {
             resolveHostPolicy: () => ({ status: 'allowed' as const }) as never,
             createServices: createUnavailablePluginServicesFactory(),
             readDeploymentTargetRoleAdmissionHost: readHost,
+            readMachineLocalDatabaseAgentLevel: async () => undefined,
             readRuntimeRegistry: () => ({ contributes, readUiResource }) as never,
         });
 
@@ -292,7 +293,7 @@ describe('brokered Team credential principal admission and handoff', () => {
             teamId: 'team-1',
             resourceId: 'res-railway-brokered',
             purpose: brokeredPrincipal.purpose,
-            source: { kind: 'connected_account' as const, target: { kind: 'account' as const, account: { service: railwayService, accountId: 'custodian-acct' } } },
+            source: { v: 1 as const, kind: 'connected_account' as const, credentialIncarnation: 'inc-1', target: { kind: 'account' as const, account: { service: railwayService, accountId: 'custodian-acct' } } },
         };
         const validInput = {
             v: 1,
@@ -479,6 +480,7 @@ describe('brokered Team credential principal admission and handoff', () => {
             resolveHostPolicy: () => ({ status: 'allowed' as const }) as never,
             createServices: createUnavailablePluginServicesFactory(),
             readDeploymentTargetRoleAdmissionHost: readHost,
+            readMachineLocalDatabaseAgentLevel: async () => undefined,
             readRuntimeRegistry: () => ({ contributes }) as never,
         });
 
@@ -536,7 +538,9 @@ describe('brokered Team credential principal admission and handoff', () => {
                 purpose: 'railway-manage',
             },
             source: {
+                v: 1 as const,
                 kind: 'connected_account' as const,
+                credentialIncarnation: 'inc-1',
                 target: { kind: 'account' as const, account: { service: railwayService, accountId: 'custodian-acct' } },
             },
         });

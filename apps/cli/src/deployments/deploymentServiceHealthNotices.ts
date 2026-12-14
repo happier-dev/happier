@@ -58,7 +58,7 @@ export function createConfiguredHealthCheckNotices(host: ConfiguredHealthCheckNo
         const subject = source.data.subject;
         if (subject.kind === 'environment') {
             const detail = await host.readEnvironment(subject.environmentId, input.signal);
-            if (detail.environment.id !== subject.environmentId || !detail.environment.capabilities.read) return unavailable();
+            if (detail.environment.id !== subject.environmentId || !detail.environment.capabilities.read || !detail.content) return unavailable();
             page = { kind: 'host', page: 'environment', targetLinkId: check.binding.kind === 'domain'
                 ? check.binding.targetLinkId : detail.environment.runtimeTargetLinkId,
                 environment: { serverId: host.serverId, projectSourceId: detail.environment.projectSourceId,

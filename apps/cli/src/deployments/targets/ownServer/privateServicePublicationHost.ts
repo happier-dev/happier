@@ -5,6 +5,7 @@ import { resolveMachineEffectCli } from '@/machines/adminAccess/machineEffectCli
 import type { DomainNativeSetupForHost } from './ownServerDomainNative';
 import type { OwnServerDeploymentTargetHostInput } from './ownServerDeploymentTarget';
 import { privateServicePublicationBindings } from './privateServicePublication';
+import { requireOpenedDeploymentEnvironmentForHost } from '../../readEnvironmentForHost';
 
 const unavailable = (code: string): never => { throw createActionExecuteFailureError({ ok: false, errorCode: code, error: code }); };
 
@@ -15,7 +16,7 @@ export function createPrivateServicePublicationSettlementForHost(host: Pick<OwnS
         readMachine?: (machineId: string, options?: Readonly<{ signal?: AbortSignal }>) => Promise<import('@/api/types').Machine | null>;
     }>): NonNullable<OwnServerDeploymentTargetHostInput['settlePrivateWorkloadFirewall']> {
     return async (request, input) => {
-        const exported = input.environment.content.ownServer?.serviceExports ?? [];
+        const exported = requireOpenedDeploymentEnvironmentForHost(input.environment).content.ownServer?.serviceExports ?? [];
         const machine = await runWithServerHttpBaseUrl(host.serverHttpBaseUrl, () => request.context.externalActionExecutionAuthorization
             ? ApiClient.getRequesterMachine(host.machineId, { authorization: request.context.externalActionExecutionAuthorization,
                 signal: input.signal, effectActionId: request.actionId })

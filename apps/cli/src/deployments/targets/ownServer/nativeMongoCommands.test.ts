@@ -53,7 +53,7 @@ describe('native MongoDB commands', () => {
             expect(restoreOut).toContain('CONFIG_BODY:password: "s3cr\\"et\\\\value"');
 
             // Unauthenticated local invocation omits --config / --username.
-            const unauthEnv = { ...process.env, PATH: `${root}:${process.env.PATH ?? '/usr/bin:/bin'}` };
+            const unauthEnv: NodeJS.ProcessEnv = { ...process.env, PATH: `${root}:${process.env.PATH ?? '/usr/bin:/bin'}` };
             delete unauthEnv.MONGO_INITDB_ROOT_USERNAME;
             delete unauthEnv.MONGO_INITDB_ROOT_PASSWORD;
             const unauthOut = execFileSync(dumpCmd[0]!, dumpCmd.slice(1), { env: unauthEnv, encoding: 'utf8' });

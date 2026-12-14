@@ -27,6 +27,7 @@ import { readProjectAccountRowsObservation } from '@/workspaces/projectAccountRo
 import { fetchWorkspaceCommitRef, requireWorkspaceCommitRepository, resolveWorkspaceCommitRef } from '@/scm/workspace/workspaceCommitExport';
 import { createHostScmCommandRunner, isRequesterScmCommandRunnerSelected, runScmCommand, runWithRequesterScmCommandRunner } from '@/scm/runtime';
 import { admitDeploymentSourceIntent } from './deploymentSourceAdmission';
+import { requireOpenedDeploymentEnvironmentForHost } from './readEnvironmentForHost';
 import { captureDeploymentFolderSourceForHost } from './captureDeploymentFolderSourceForHost';
 import { localWorkspaceSource } from '@/workspaces/source/localWorkspaceSource';
 import { runWithWorkspaceSource } from '@/workspaces/source/workspaceSource';
@@ -132,7 +133,7 @@ export function readDeploymentSourceIntentForHost(input: DeploymentSourceReadInp
 export function readDeploymentSourceIntentForHost(input: DeploymentSourceReadInput): Promise<DeploymentSourceIntentForHost>;
 export async function readDeploymentSourceIntentForHost(input: DeploymentSourceReadInput): Promise<DeploymentSourceIntentForHost> {
     const { request, host } = input;
-    const { environment } = request;
+    const environment = requireOpenedDeploymentEnvironmentForHost(request.environment);
     const signal = request.context.signal && host.signal ? AbortSignal.any([request.context.signal, host.signal])
         : request.context.signal ?? host.signal;
     signal?.throwIfAborted();
@@ -256,6 +257,7 @@ export async function readDeploymentSourceIntentForHost(input: DeploymentSourceR
             if (checkout.source?.sourceId !== sourceId || checkout.source.revision !== sourceRevision) continue;
             try {
                 if (publishedGitProviders) {
+                    // Read only the Git status. Ignored build output does not change the reviewed app.
                     const status = await runScmCommand({ bin: 'git', cwd: checkout.rootPath, signal, args: [
                         '--no-optional-locks', 'status', '--porcelain', '-z', '--untracked-files=normal', '--ignore-submodules=none',
                     ] });

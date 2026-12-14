@@ -39,7 +39,7 @@ it.skipIf(process.platform !== 'linux')('keeps a collector Domain reachable afte
     const readEndpoint = () => readRelayHttpBody(fixture.socketPath(bridge.host));
     const firstSocket = fixture.socketPath(bridge.host);
     expect(await readEndpoint()).toBe('first receiver');
-    const material = materializeCaddyDomainRouteV1({ domainId: 'collector-domain', domain, listener: 'privateOrigin',
+    const material = materializeCaddyDomainRouteV1({ domainId: 'collector-domain', domain: { ...domain, hostname: domain.hostname! }, listener: 'privateOrigin',
         privateSourceRanges: ['127.0.0.0/8'], upstreams: { kind: 'privateOrigins', endpoints: [`${bridge.host}:${bridge.port}`] },
         telemetryBridgeNetworkId: bridge.networkId });
     configuration = { apps: { http: { servers: { private: { routes: [material.route] } } } } };

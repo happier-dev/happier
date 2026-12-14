@@ -264,7 +264,7 @@ it.each([
     vi.spyOn(axios, 'get').mockImplementation(async (url, options) => {
         if (url.endsWith('/v1/account/profile')) return { status: 200,
             data: { id: options?.headers?.Authorization === `Bearer ${requesterToken}` ? 'requester' : 'owner' } };
-        if (url.endsWith('/v2/account/settings')) return { status: 200, data: { content: credentials.encryption
+        if (url.endsWith('/v2/account/settings')) return { status: 200, data: { content: credentials.encryption?.type === 'dataKey'
             ? { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), kind: 'account_settings', material: credentials.encryption,
                 payload: {}, randomBytes: getRandomBytes }) } : { t: 'plain', v: {} }, version: 1 } };
         if (url === 'https://vault.test/field') {

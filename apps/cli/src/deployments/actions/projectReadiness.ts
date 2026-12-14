@@ -2,6 +2,7 @@ import { carryActionFailureDiagnostic } from '@happier-dev/protocol/actions/exec
 import { isRecord } from '@happier-dev/protocol/common/records';
 import { projectDeploymentException } from '../deploymentFailure';
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { requireOpenedDeploymentEnvironmentForHost } from '../readEnvironmentForHost';
 import { PROJECT_READINESS_FACT_OWNERS_V1 } from '@happier-dev/protocol/projects/readinessV1';
 import type { ActionExecutorContext, ActionExecuteFailure, DeploymentBackupInventoryInputV1, DeploymentBackupRecordedHealthV1, ProjectReadinessEnvironmentSelectionV1, ProjectReadinessFactKindV1, ProjectReadinessFactOutcomeV1, ProjectReadinessFactV1, ProjectReadinessReadInputV1 } from '@happier-dev/protocol';
 import type { DeploymentBackupConfigurationV1, DeploymentEnvironmentBackupV1, DeploymentEnvironmentDetailV1 } from '@happier-dev/deployments/contracts/v1';
@@ -43,12 +44,13 @@ export function projectReadinessEnvironmentFactForHost(scope: ProjectReadinessEn
   if (detail.environment.revision !== scope.environment.expectedRevision) {
     throw createActionExecuteFailureError({ ok: false, errorCode: 'stale_input', error: 'stale_input' });
   }
-  const backupTarget = detail.content.backup && !('notNeeded' in detail.content.backup)
-    ? deploymentBackupTargetOperands({ environment: detail.environment,
-      runtimeTargetLink: selectDeploymentRuntimeTargetLinkV1(detail) }, detail.content.backup) : null;
-  return { kind: 'available', durableData: detail.content.template
-    ? detail.content.template.data?.length ? 'present' : 'absent' : 'unknown', backup: detail.content.backup,
-    ...(backupTarget ? { backupTarget: { ...backupTarget, serverId: scope.serverId } } : {}), detail };
+  const opened = requireOpenedDeploymentEnvironmentForHost(detail);
+  const backupTarget = opened.content.backup && !('notNeeded' in opened.content.backup)
+    ? deploymentBackupTargetOperands({ environment: opened.environment,
+      runtimeTargetLink: selectDeploymentRuntimeTargetLinkV1(opened) }, opened.content.backup) : null;
+  return { kind: 'available', durableData: opened.content.template
+    ? opened.content.template.data?.length ? 'present' : 'absent' : 'unknown', backup: opened.content.backup,
+    ...(backupTarget ? { backupTarget: { ...backupTarget, serverId: scope.serverId } } : {}), detail: opened };
 }
 
 const unavailable = (reason: string): ProjectReadinessFactOutcomeV1 => ({ status: 'unavailable', reason });

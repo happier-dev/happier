@@ -36,7 +36,8 @@ describe('saved-check readiness owner', () => {
     const subject = source.source.subject;
     const sourceInstanceId = createHealthCheckSourceInstanceIdV1(subject);
     const member = { automationId: 'automation', triggerId: 'trigger', triggerRevision: 2, sourceSelectorId: 'selector' };
-    const saved = { ...source, sourceInstanceId, automationId: member.automationId, triggerId: member.triggerId,
+    const saved = { ...source, sourceInstanceId, automationId: member.automationId,
+      triggerId: member.triggerId as Parameters<typeof readSavedEnvironmentHealthCheckObservation>[0] extends Readonly<{ triggerId?: infer T }> ? NonNullable<T> : never,
       revision: workflowTriggerHealthSourceRevisionV1(member.automationId, member.triggerId, member.triggerRevision),
       observer: { machineId: 'observer', machineInstallationId: 'installation',
         pluginId: 'happier.machine.services', materializationId: 'runtime' } };

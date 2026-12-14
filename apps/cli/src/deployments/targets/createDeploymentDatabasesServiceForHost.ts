@@ -40,6 +40,7 @@ import { admitDeploymentTargetCredentialPrincipalForHost } from './admitDeployme
 import { readCurrentDeploymentTargetLinkForHost, readDeploymentTargetEnvironmentForHost,
     type DeploymentTargetRoleAdmissionHost } from './admitDeploymentTargetRoleForHost';
 import { createManagedDataRoleSecretReaderForHost, readManagedDataRoleBinding } from '../secrets/createManagedDataRoleSecretReaderForHost';
+import { requireOpenedDeploymentEnvironmentForHost } from '../readEnvironmentForHost';
 import { createManagedReadAccessForHost } from './managedReadAccessForHost';
 import { bindReviewedReadLoginForHost } from './bindReviewedReadLoginForHost';
 import { readHostAdmittedReviewedParentV1 } from '@happier-dev/protocol/actions/executor/deploymentRoleChild';
@@ -80,7 +81,10 @@ export type DeploymentDatabasesHostInput = Readonly<{
 
 const setupUnavailable = (code: string, reason: string): DatabaseFailureV1 => ({ ok: false, status: 'unavailable', code, reason });
 const refuse = (code: string): never => { throw new PluginError({ code }); };
-type EnvironmentScope = Extract<DatabaseTargetsListInputV1['scope'], { kind: 'environment' }>;
+type EnvironmentScope = Readonly<{
+    kind: 'environment';
+    environment: Readonly<{ serverId: string; environmentId: string; projectSourceId?: string }>;
+}>;
 
 function managedDatabaseOrigin(
     origin: DatabaseDescriptorV1['origin'],
@@ -117,7 +121,7 @@ export function createDeploymentDatabasesServiceForHost(input: DeploymentDatabas
             : detail.environment.previewTemplateEnvironmentId ? 'preview' : undefined;
         const origin: DatabaseDescriptorV1['origin'] = {
             // Q020 M1: never project custodian-opened Environment content (including `content.name`) back to a Link-only Guest.
-            label: detail.custodianOpenedEnvironmentContent ? 'Database' : detail.content.name,
+            label: detail.custodianOpenedEnvironmentContent || !detail.content ? 'Database' : detail.content.name,
             ...(environment ? { environment } : {}),
         };
         return { host, detail, context: captured, placement, origin };
@@ -128,7 +132,7 @@ export function createDeploymentDatabasesServiceForHost(input: DeploymentDatabas
         const link = selected.targetLink;
         if (link.role !== 'data' || link.source.kind !== 'plugin') return refuse('target_mismatch');
         const source = link.source.contribution;
-        const contribution = input.contributes.deploymentTargets.find(entry => entry.pluginId === source.pluginId
+        const contribution = (input.contributes.deploymentTargets ?? []).find(entry => entry.pluginId === source.pluginId
             && entry.definition.id === source.localId && entry.definition.role === 'data'
             && entry.definition.targetKind === link.targetKind);
         const database = contribution?.definition.role === 'data' ? contribution.definition.dataV1?.database : undefined;
@@ -322,17 +326,18 @@ export function createDeploymentDatabasesServiceForHost(input: DeploymentDatabas
             },
             async setBinding(secret) {
                 if (!parent || !executeChild) return refuse('admission_unavailable');
-                const basis = (environment: typeof detail.environment, linkRevision: number, bindings: typeof detail.content.bindings) => ({
+                const detailContent = requireOpenedDeploymentEnvironmentForHost(detail).content;
+                const basis = (environment: typeof detail.environment, linkRevision: number, bindings: typeof detailContent.bindings) => ({
                     revision: environment.revision, controllerMachineId: environment.controllerMachineId ?? null,
                     targetLinkRevision: linkRevision,
                     readOnlyBinding: readManagedDataRoleBinding(bindings, target.targetLinkId, 'readOnlyPassword') ?? null,
                 });
                 await bindReviewedReadLoginForHost({ parent, context, executeChild, signal, secret,
                     environment: { ...detail.environment, serverId: target.environment.serverId }, targetLinkId: target.targetLinkId,
-                    reviewed: basis(detail.environment, selected.selected.targetLink.revision, detail.content.bindings),
+                    reviewed: basis(detail.environment, selected.selected.targetLink.revision, detailContent.bindings),
                     async readCurrent() {
-                        const current = await readDeploymentTargetEnvironmentForHost({ ...target.environment,
-                            targetLinkId: target.targetLinkId, context }, host);
+                        const current = requireOpenedDeploymentEnvironmentForHost(await readDeploymentTargetEnvironmentForHost({ ...target.environment,
+                            targetLinkId: target.targetLinkId, context }, host));
                         const link = readCurrentDeploymentTargetLinkForHost(current, target.targetLinkId, host);
                         return basis(current.environment, link.targetLink.revision, current.content.bindings);
                     } });
@@ -471,25 +476,32 @@ export function createDeploymentDatabasesServiceForHost(input: DeploymentDatabas
                 { ...(selection === undefined ? { includeDataTargetLinkContent: true } : {}), nativeMember: true });
             const summary = access(admission, 'read');
             const runtime = admission.detail.targetLinks.find(row => row.targetLink.id === admission.detail.environment.runtimeTargetLinkId)?.targetLink;
-            const nativeServices = (admission.detail.content.template?.data ?? []).filter(data =>
+            const detailContent = admission.detail.content;
+            const nativeServices = (detailContent?.template?.data ?? []).filter(data =>
                 selection === undefined || selection.kind === 'native_service' && selection.service === data.service);
             const discoverNative = async (): Promise<DatabaseDescriptorV1[]> => {
                 const targets: DatabaseDescriptorV1[] = [];
-                if (runtime?.targetKind !== 'ownServer' || !runtime.activeDeploymentId || nativeServices.length === 0) return targets;
-                const { basis } = await readOwnServerDataServiceDeploymentForHost(admission.host, {
+                if (runtime?.targetKind !== 'ownServer' || !runtime.activeDeploymentId || nativeServices.length === 0 || !detailContent) return targets;
+                const { basis } = await readOwnServerDataServiceDeploymentForHost({
+                    ...admission.host,
+                    readReceipt: async req => {
+                        const receipt = await admission.host.readReceipt(req);
+                        return { ...receipt, content: DeploymentOwnServerContentV1Schema.parse(receipt.content) };
+                    },
+                }, {
                     environmentId: admission.detail.environment.id, targetLinkId: runtime.id, deploymentId: runtime.activeDeploymentId,
                     machineId: admission.host.machineId, installationId: admission.placement.installationId,
                 }, admission.context, admission.detail);
                 for (const data of nativeServices) {
                     if (!basis.services.includes(data.service)) continue;
-                    if (data.engine !== 'postgres' && data.engine !== 'postgresql' && data.engine !== 'mysql') continue;
-                    const definition = resolveOwnServerDataQueryDefinitionForHost(admission.detail.content, data.service, basis.bindings);
+                    if (data.engine !== 'postgres' && data.engine !== 'mysql') continue;
+                    const definition = resolveOwnServerDataQueryDefinitionForHost(detailContent, data.service, basis.bindings);
                     const target: Extract<DatabaseDescriptorV1['target'], { kind: 'deployment_service' }> = {
                         kind: 'deployment_service', environment,
                         deploymentId: runtime.activeDeploymentId, targetLinkId: runtime.id, serviceId: data.service, database: definition.database };
                     targets.push({ target, automationSubject: readAutomationDatabaseSubjectV1(admission.host.serverId, target),
                         label: definition.database, engine: definition.engine, origin: admission.origin,
-                        capabilities: builtinDatabaseCapabilities(definition.engine), access: summary, placement: admission.placement });
+                        capabilities: [...builtinDatabaseCapabilities(definition.engine)], access: summary, placement: admission.placement });
                 }
                 return targets;
             };
@@ -501,7 +513,7 @@ export function createDeploymentDatabasesServiceForHost(input: DeploymentDatabas
                 if (candidate.targetLink.role !== 'data' || candidate.targetLink.deletedAtMs !== undefined
                     || candidate.targetLink.detachedAtMs !== undefined || candidate.targetLink.source.kind !== 'plugin') continue;
                 const source = candidate.targetLink.source.contribution;
-                if (!input.contributes.deploymentTargets.some(entry => entry.pluginId === source.pluginId && entry.definition.id === source.localId
+                if (!(input.contributes.deploymentTargets ?? []).some(entry => entry.pluginId === source.pluginId && entry.definition.id === source.localId
                     && entry.definition.role === 'data' && entry.definition.dataV1?.database)) continue;
                 const readLink = async () => {
                     const selected = selectLink(admission, candidate.targetLink.id);
@@ -580,19 +592,26 @@ export function createDeploymentDatabasesServiceForHost(input: DeploymentDatabas
                 };
                 return { descriptor: { target, engine, label: target.database,
                     automationSubject: readAutomationDatabaseSubjectV1(host.serverId, target), origin: admission.origin,
-                    capabilities: builtinDatabaseCapabilities(engine), access: summary, placement }, connection };
+                    capabilities: [...builtinDatabaseCapabilities(engine)], access: summary, placement }, connection };
             }
             const admitted = await admitTarget(request, operation);
             if (admitted.target.kind === 'deployment_service') {
                 const { target, admission, summary } = admitted;
                 // A write opens the bounded writer; a missing write binding refuses with `write_role_setup_required`.
-                const host = { ...admission.host, ensureServiceObservations: input.ensureEnvironmentServices };
+                const host = {
+                    ...admission.host,
+                    ensureServiceObservations: input.ensureEnvironmentServices,
+                    readReceipt: async (req: Parameters<AttachmentHost['readReceipt']>[0]) => {
+                        const receipt = await admission.host.readReceipt(req);
+                        return { ...receipt, content: DeploymentOwnServerContentV1Schema.parse(receipt.content) };
+                    },
+                };
                 const connection = await openOwnServerDatabaseConnectionForHost({ host, target,
                     environment: admission.detail, installationId: admission.placement.installationId,
                     context: admission.context, signal: input.seed.signal, operationId: input.seed.correlationId, access: operation });
                 return { descriptor: { target, engine: connection.engine, label: target.database,
                     automationSubject: readAutomationDatabaseSubjectV1(admission.host.serverId, target),
-                    origin: admission.origin, capabilities: builtinDatabaseCapabilities(connection.engine),
+                    origin: admission.origin, capabilities: [...builtinDatabaseCapabilities(connection.engine)],
                     access: summary, placement: admission.placement }, connection };
             }
             const { target, admission, summary } = admitted;
@@ -600,13 +619,13 @@ export function createDeploymentDatabasesServiceForHost(input: DeploymentDatabas
             const bound = await bind(admission, selected, { access: operation, database: target.database });
             try {
                 const useReadFallback = operation === 'read' && bound.runtime.readFallbackWithoutDataRole
-                    && !admission.detail.content.bindings.some(binding =>
+                    && !(admission.detail.content?.bindings ?? []).some(binding =>
                         isManagedDeploymentDataRoleBindingV1(binding) && binding.targetLinkId === target.targetLinkId);
                 const resolved = (operation === 'read' || operation === 'write') && bound.runtime.readRoleEndpoint && !useReadFallback
                     ? await (operation === 'read' ? bindReadAccess(admitted, bound).openRead()
                         : bindReadAccess(admitted, bound).openWrite()).then(({ connection, reported }) => ({ connection, descriptor: {
                         target, engine: connection.engine, label: target.database, origin: admission.origin, ...reported,
-                        capabilities: builtinDatabaseCapabilities(connection.engine), access: summary, placement: bound.placement,
+                        capabilities: [...builtinDatabaseCapabilities(connection.engine)], access: summary, placement: bound.placement,
                     } }))
                     : await bound.runtime.open({ preparation: bound.preparation, target, access: operation,
                         placement: bound.placement }, bound.invocation);
@@ -615,7 +634,7 @@ export function createDeploymentDatabasesServiceForHost(input: DeploymentDatabas
                     origin: managedDatabaseOrigin(admission.origin, resolved.descriptor.origin.label, admission.detail.custodianOpenedEnvironmentContent),
                     automationSubject: readAutomationDatabaseSubjectV1(admission.host.serverId, target), access: summary, placement: bound.placement },
                     connection: { engine: resolved.connection.engine,
-                        ...(resolved.connection.normalizeStatementShape
+                        ...('normalizeStatementShape' in resolved.connection && resolved.connection.normalizeStatementShape
                             ? { normalizeStatementShape: resolved.connection.normalizeStatementShape.bind(resolved.connection) } : {}),
                         execute: resolved.connection.execute.bind(resolved.connection), close } };
             } catch (error) { bound.dispose(); throw error; }

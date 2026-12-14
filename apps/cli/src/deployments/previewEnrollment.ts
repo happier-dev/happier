@@ -22,6 +22,7 @@ import { resolveRegistryConnectedAccountActionFormPurposeAuthorization } from '@
 import { isCustodianMachineAdmission } from '@/daemon/lifecycle/requesterWorkAttribution';
 import type { DeploymentEnvironmentListInputV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { prepareProposedPreviewForkEligibilityForHost, withAdmittedPreviewForkEligibilityForHost } from './previewAdmissionForHost';
+import { requireOpenedDeploymentEnvironmentForHost } from './readEnvironmentForHost';
 import { settleDeploymentCleanup } from './settleDeploymentCleanup';
 import type { DaemonConnectedAccountPurposeBindingRuntime } from '@/daemon/connectedServices/purposeBindings/createDaemonConnectedAccountPurposeBindingRuntime';
 
@@ -121,7 +122,7 @@ export function createPreviewEnrollmentForHost(host: Readonly<{
             if (input.mode === 'preview') return null;
             const patch = input.patch?.previewTemplate;
             if (patch === undefined) return null;
-            const environment = await host.readEnvironment({ environmentId: input.environmentId, context });
+            const environment = requireOpenedDeploymentEnvironmentForHost(await host.readEnvironment({ environmentId: input.environmentId, context }));
             const previous = environment.content.previewTemplate;
             // Removing the template disables the same listener as the explicit off switch.
             const policy = patch ?? (previous && { ...previous, enabled: false });

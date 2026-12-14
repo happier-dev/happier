@@ -194,7 +194,7 @@ describe('restore and service recovery cleanup never replaces primary result', (
                 context: context as never,
                 execEnv: execEnv as never,
                 readAccess: () => ({ repository: 's3:test', readOnly: false } as never),
-            },
+            } as never,
             undefined,
             async () => ({ ok: true as const, snapshots: 3 }),
         );
@@ -273,7 +273,7 @@ describe('restore and service recovery cleanup never replaces primary result', (
             exitCode: 0,
             stdout: resticOutput,
             stdoutTruncated: false,
-        });
+        } as never);
         const project = {
             settleNative,
             admitResticCommand: vi.fn().mockResolvedValue({} as never),
@@ -304,12 +304,14 @@ describe('restore and service recovery cleanup never replaces primary result', (
                     render: render as never,
                     context,
                     execEnv: execEnv as never,
-                    runtimeImage: 'restic:latest',
+                    runtimeImage: 'restic:latest' as never,
                     readAccess: () => ({ repository: 's3:test', readOnly: false } as never),
                     readDatabaseUsername: vi.fn(),
                 } as never,
                 [{ service: 'app', volume: 'data' }],
-                ({ executeBackup }) => executeBackup({ argv: ['backup'] } as never, { kind: 'volume', service: 'app', volume: 'data' }),
+                ({ executeBackup }) => executeBackup({ argv: ['backup'] } as never, {
+                    kind: 'volume', sourceId: 'data', service: 'app', volume: 'data', consistency: 'stopDuringCopy',
+                }),
             ),
         );
 
@@ -393,7 +395,7 @@ describe('restore and service recovery cleanup never replaces primary result', (
             exitCode: 0,
             stdout: resticOutput,
             stdoutTruncated: false,
-        });
+        } as never);
         const project = {
             settleNative,
             admitResticCommand: vi.fn().mockResolvedValue({} as never),
@@ -424,7 +426,7 @@ describe('restore and service recovery cleanup never replaces primary result', (
                     render: render as never,
                     context,
                     execEnv: execEnv as never,
-                    runtimeImage: 'restic:latest',
+                    runtimeImage: 'restic:latest' as never,
                     readAccess: () => ({ repository: 's3:test', readOnly: false } as never),
                     readDatabaseUsername: vi.fn(),
                     onExpectedDownServicesChanged: async (services: readonly string[]) => { expectedDownHistory.push([...services]); },
@@ -465,7 +467,7 @@ describe('restore and service recovery cleanup never replaces primary result', (
                     render: render as never,
                     context: secondContext,
                     execEnv: execEnv as never,
-                    runtimeImage: 'restic:latest',
+                    runtimeImage: 'restic:latest' as never,
                     readAccess: () => ({ repository: 's3:test', readOnly: false } as never),
                     readDatabaseUsername: vi.fn(),
                     onExpectedDownServicesChanged: async (services: readonly string[]) => { expectedDownHistory.push([...services]); },
@@ -502,7 +504,7 @@ describe('restore and service recovery cleanup never replaces primary result', (
                 project: project as never,
                 render: { review: { services: [] }, namedVolumes: [] } as never,
                 context: { operation: { operationId: 'op-sqlite-1', signal: controller.signal } } as never,
-                runtimeImage: 'restic:latest',
+                runtimeImage: 'restic:latest' as never,
             },
             vi.fn(),
         );

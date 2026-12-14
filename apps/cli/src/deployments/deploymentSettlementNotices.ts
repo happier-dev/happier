@@ -44,7 +44,7 @@ export type BackupNoticeHost = Pick<OwnServerDeploymentTargetHostInput,
   'credentials' | 'serverHttpBaseUrl' | 'serverId' | 'machineId' | 'signal'>;
 export type BackupNoticeEnvironment = Readonly<{
   environment: DeploymentEnvironmentDetailV1['environment'];
-  content?: Pick<DeploymentEnvironmentDetailV1['content'], 'name'>;
+  content?: Pick<NonNullable<DeploymentEnvironmentDetailV1['content']>, 'name'> | null;
 }>;
 export function createBackupSettlementNotices(host: BackupNoticeHost) {
   const accountId = readAccountIdFromToken(host.credentials.token);
@@ -119,7 +119,7 @@ export function createDeploymentSettlementNotices(host: OwnServerDeploymentTarge
       const link = environment.targetLinks.find(value => value.targetLink.id === request.input.targetLinkId)?.targetLink;
       if (signal.aborted || owner.id !== admitted.environment.environment.id || owner.serverId !== host.serverId
         || owner.revision !== admitted.environment.environment.revision || owner.projectSourceId !== admitted.environment.environment.projectSourceId
-        || !owner.capabilities.read
+        || !owner.capabilities.read || !environment.content
         || owner.controllerMachineId !== host.machineId || !link || owner.runtimeTargetLinkId !== link.id
         || link.source.kind !== 'host' || link.targetKind !== 'ownServer'
         || receipt.deployment.id !== admitted.receipt.deployment.id || receipt.deployment.environmentId !== owner.id
@@ -128,7 +128,7 @@ export function createDeploymentSettlementNotices(host: OwnServerDeploymentTarge
       // Success is authoritative for this condition only when the settlement
       // owner's uniform pointer selects this exact receipt.
       if (receipt.deployment.state === 'succeeded' && link.activeDeploymentId !== receipt.deployment.id) return null;
-      return { environment, receipt, link };
+      return { environment: { ...environment, content: environment.content }, receipt, link };
     };
     const readCurrent = async () => {
       if (signal.aborted) return null;

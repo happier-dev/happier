@@ -11,6 +11,7 @@ import { ScmFileAtRevisionResponseSchema } from '@happier-dev/protocol/scm/fileA
 import { ScmRemoteResponseSchema, ScmStatusSnapshotResponseSchema } from '@happier-dev/protocol/scm';
 import { readScmHostingRepositoryIdentity, sameScmHostingRepositoryIdentity } from '@happier-dev/protocol/scm/hostingRepositoryIdentity';
 import { DeploymentEnvironmentContentV1Schema, type DeploymentEnvironmentDetailV1 } from '@happier-dev/deployments/contracts/v1';
+import { requireOpenedDeploymentEnvironmentForHost } from './readEnvironmentForHost';
 import {
   DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1 } from '@happier-dev/deployment-protocol';
 import { resolveAdmittedRepositoryWorkspace, validateAdmittedRepositoryWorkspace } from '@/workspaces/admittedRepositoryWorkspace';
@@ -49,7 +50,7 @@ type Host = Readonly<{
     owner: DeploymentEnvironmentDetailV1['environment']['owner'], environmentId: string): Promise<DeploymentArtifactContentReferenceV1>;
 }>;
 const fail = (errorCode: string) => ({ ok: false as const, errorCode, error: errorCode });
-const pinOf = (definition: Extract<DeploymentEnvironmentDetailV1['content']['definition'], { kind: 'stored' }>) => ({
+const pinOf = (definition: Extract<NonNullable<DeploymentEnvironmentDetailV1['content']>['definition'], { kind: 'stored' }>) => ({
   contentRevision: definition.contentRevision, composeDigest: definition.composeDigest,
 });
 const sidecarPath = (composePath: string, path: string) => posix.join(posix.dirname(composePath.replaceAll('\\', '/')), path.replaceAll('\\', '/'));
@@ -74,7 +75,7 @@ export function createDeploymentMoveToRepositoryForHost(host: Host): NonNullable
       if (input.serverId !== host.serverId) return fail('server_scope_mismatch');
       await host.assertCurrent(context);
       await host.requireDefinitionManage(context);
-      const current = await host.readEnvironment({ environmentId: input.environmentId, context });
+      const current = requireOpenedDeploymentEnvironmentForHost(await host.readEnvironment({ environmentId: input.environmentId, context }));
       if (current.environment.id !== input.environmentId || !current.environment.capabilities.manage) return fail('deployment_access_denied');
       if (current.content.definition.kind !== 'stored') return { kind: 'conflict', reason: 'definition_changed' };
       const definition = current.content.definition;
@@ -243,7 +244,7 @@ export function createDeploymentMoveToRepositoryForHost(host: Host): NonNullable
     }));
     if (!fetched.success) return { kind: 'partial', phase: 'mergedCommit', errorCode: fetched.errorCode ?? 'COMMAND_FAILED', continuation };
     const mergedDocument = await readDocument(pr.mergeCommitSha, input.path);
-    const currentDefinition = capturedCurrent.content.definition;
+    const currentDefinition = requireOpenedDeploymentEnvironmentForHost(capturedCurrent).content.definition;
     if (currentDefinition.kind !== 'stored') return { kind: 'conflict', reason: 'definition_changed', continuation };
     const publicFiles = continuation ? continuation.publicFiles : currentDefinition.publicFiles;
     const mergedPublicFiles = publicFiles === undefined ? undefined : await Promise.all(publicFiles.map(async file => ({

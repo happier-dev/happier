@@ -379,12 +379,14 @@ it('Q020 M1: opens Environment artifact under custodian custody for foreign Link
                 requesterAccountProjection,
                 requesterHttpProjection: {
                     accountId: 'guest-account',
+                    serverId: 'home',
                     serverIdentityId: 'home',
+                    serverHttpBaseUrl: 'https://q020-m1.test',
                     accountEncryptionMode: 'plain' as const,
                     isCurrent: async () => true,
                     createRequestHeaders: async () => ({ 'x-guest-projection': 'guest-signed', Authorization: `Bearer ${guestToken}` }),
                 },
-            };
+            } as unknown as NonNullable<ActionExecutorContext['externalActionExecutionAuthorization']>;
         };
 
         const listAuth = buildForeignAuth(projectDeploymentReadAdmissionV1(ACTION_INVOKE_ACTION_ID_V1, listInput), false);
@@ -417,7 +419,7 @@ it('Q020 M1: opens Environment artifact under custodian custody for foreign Link
             },
             contributes: { deploymentTargets: [], activationTargets: [] },
             targetRegistrations: [],
-            readHost: async () => ({ ...host, installationId: 'installation-controller' }),
+            readHost: async () => ({ ...host, installationId: 'installation-controller' } as never),
             createServices: owners.createServices,
             resolveInvocationHostPolicy: owners.resolveInvocationHostPolicy,
         });
@@ -500,6 +502,7 @@ it('Q020 M1: opens Environment artifact under custodian custody for foreign Link
             targetLinkId: runtimeLink.targetLink.id,
             context: targetContext,
         }, targetHost);
+        if (!envDetail.content) throw new Error('Expected opened Environment content');
         const queryDef = resolveOwnServerDataQueryDefinitionForHost(envDetail.content, 'db', basis.bindings);
         expect(queryDef).toEqual({ engine: 'postgresql', database: 'deployed', service: 'db' });
         expect(envDetail.custodianOpenedEnvironmentContent).toBe(true);
@@ -613,7 +616,7 @@ it('Q020 M1 (M1 fallback guard): foreign requester WITH Source access opens Envi
                 ...parsed,
                 requesterAccountProjection: {
                     accountId: 'source-member-account',
-                    serverIdentityId: 'home',
+                    serverId: 'home',
                     accountEncryptionMode: 'plain' as const,
                     isCurrent: async () => true,
                     [requesterActionContext]: {
@@ -623,10 +626,12 @@ it('Q020 M1 (M1 fallback guard): foreign requester WITH Source access opens Envi
                         isCurrent: async () => true,
                         resolveEncryption: async () => ({ mode: 'plain' as const }),
                     },
-                },
+                } as never,
                 requesterHttpProjection: {
                     accountId: 'source-member-account',
+                    serverId: 'home',
                     serverIdentityId: 'home',
+                    serverHttpBaseUrl: 'https://q020-m1-source-member.test',
                     accountEncryptionMode: 'plain' as const,
                     isCurrent: async () => true,
                     createRequestHeaders: async () => ({ Authorization: `Bearer ${foreignMemberToken}` }),
@@ -650,6 +655,7 @@ it('Q020 M1 (M1 fallback guard): foreign requester WITH Source access opens Envi
             targetLinkId: runtimeLink.targetLink.id,
             context: memberContext,
         }, host);
+        if (!detail.content) throw new Error('Expected opened Environment content');
         expect(detail.content.name).toBe('Team Staging Env');
         expect(detail.custodianOpenedEnvironmentContent).toBeUndefined();
         expect(custodianRequests).toBe(0);
@@ -767,7 +773,7 @@ it('falls back to custodian credentials when a Link-only Guest gets 409 artifact
                 ...parsed,
                 requesterAccountProjection: {
                     accountId: 'guest-account',
-                    serverIdentityId: 'home',
+                    serverId: 'home',
                     accountEncryptionMode: 'plain' as const,
                     isCurrent: async () => true,
                     [requesterActionContext]: {
@@ -777,10 +783,12 @@ it('falls back to custodian credentials when a Link-only Guest gets 409 artifact
                         isCurrent: async () => true,
                         resolveEncryption: async () => ({ mode: 'plain' as const }),
                     },
-                },
+                } as never,
                 requesterHttpProjection: {
                     accountId: 'guest-account',
+                    serverId: 'home',
                     serverIdentityId: 'home',
+                    serverHttpBaseUrl: 'https://q020-e2ee-receipt.test',
                     accountEncryptionMode: 'plain' as const,
                     isCurrent: async () => true,
                     createRequestHeaders: async () => ({
@@ -884,7 +892,7 @@ it('forwards executeTeamCredentialBrokerAction into requester purpose bindings f
             tryAcquireRuntimeRegistry: () => null,
             isRuntimeRegistryCurrent: () => true,
             subscribe: () => () => {},
-        },
+        } as never,
         accountExecution: {
             credentials: { token: custodianToken, encryption: null },
             serverUrl: 'https://railway-broker-purpose.test',
@@ -912,7 +920,7 @@ it('forwards executeTeamCredentialBrokerAction into requester purpose bindings f
         } as never],
         resolveRequestHeaders: async () => ({ 'x-happier-action-proof': 'foreign-signed-proof' }),
         signal: new AbortController().signal,
-    });
+    } as never);
     expect(admitted.kind).toBe('brokered');
     if (admitted.kind !== 'brokered') throw new Error('Expected brokered admission');
     const result = await admitted.execute({
@@ -934,7 +942,7 @@ it('B5.1: reuses daemon connectedAccountPurposes & serverFeaturesSnapshot for ow
     const daemonPurposes = {
         owner: { listAccounts: vi.fn() },
         admitActionPurposeBindings: vi.fn(),
-    } as unknown as NonNullable<Awaited<ReturnType<NonNullable<Awaited<ReturnType<typeof createDeploymentTargetRoleAdmissionHost>>>['readConnectedAccountPurposes']>>>;
+    } as unknown as NonNullable<Awaited<ReturnType<NonNullable<NonNullable<Awaited<ReturnType<typeof createDeploymentTargetRoleAdmissionHost>>>['readConnectedAccountPurposes']>>>>;
     const resolveServerFeaturesSnapshot = vi.fn(() => ({
         status: 'ready' as const,
         provenance: 'authenticated' as const,
@@ -950,7 +958,7 @@ it('B5.1: reuses daemon connectedAccountPurposes & serverFeaturesSnapshot for ow
         tryAcquireRuntimeRegistry: () => null,
         isRuntimeRegistryCurrent: () => true,
         subscribe: () => () => {},
-    };
+    } as never;
     const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => new Response(JSON.stringify({
         capabilities: { connectedServices: { qualifiedAccounts: { protocolVersion: 4 } } },
     }), { status: 200, headers: { 'content-type': 'application/json' } }));

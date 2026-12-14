@@ -339,7 +339,7 @@ describe('installed deployment child ingress', () => {
                         new URL(request.url!).pathname.endsWith('/secret-launch-admission'));
                     expect(calls).toHaveLength(1);
                     const [request] = calls[0]!;
-                    const headers = AxiosHeaders.from(request.headers);
+                    const headers = AxiosHeaders.from(request.headers as Parameters<typeof AxiosHeaders.from>[0]);
                     expect(headers.get(EXTERNAL_ACTION_EFFECT_ACTION_HEADER)).toBe(job.actionId);
                     const execution = headers.get(EXTERNAL_ACTION_DEPLOYMENT_CHILD_EXECUTION_HEADER);
                     const token = headers.get(EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER);

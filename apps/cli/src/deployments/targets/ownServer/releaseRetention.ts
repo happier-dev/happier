@@ -23,6 +23,7 @@ import { resolveRetainedDeploymentStageLogRootForHost, type OwnServerStageLogPro
 import { logger } from '@/ui/logger';
 import type { OwnServerDeploymentTargetHostInput, OwnServerDeploymentRetentionRequest } from './ownServerDeploymentTarget';
 import { resolveOwnServerDeploymentEnvironmentInstanceIdForHost, resolveOwnServerDeploymentIdentityForHost } from './paths';
+import { requireOpenedDeploymentEnvironmentForHost } from '../../readEnvironmentForHost';
 import { configuration } from '@/configuration';
 import { createDeploymentLiveReferencesForHost, type DeploymentLiveReferencesForHost } from '../../readReceiptForHost';
 
@@ -70,8 +71,9 @@ export function projectOwnServerDeploymentRetention(input: Readonly<{
     const versions = deriveDeploymentMemberVersionsV1(input.link, input.receipts, input.environment.targetLinks.map(value => value.targetLink));
     for (const version of Object.values(versions)) if (version.deploymentId) protectedIds.add(version.deploymentId);
     for (const id of unsettledIds) protectedIds.add(id);
+    const openedEnvironment = requireOpenedDeploymentEnvironmentForHost(input.environment);
     const previous = selectDeploymentRetainedPreviousV1(input.receipts.map(receipt => receipt.deployment),
-        input.link.activeDeploymentId, input.environment.content.retainPreviousDeployments);
+        input.link.activeDeploymentId, openedEnvironment.content.retainPreviousDeployments);
     for (const receipt of previous) protectedIds.add(receipt.id);
     // The newest operation remains the investigation even when its release is
     // retired. A later attempt lets its diagnostic log follow release retention.

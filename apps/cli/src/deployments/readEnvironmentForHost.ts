@@ -2,9 +2,31 @@ import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/a
 import { refuseDeploymentArtifactRead } from '@/deployments/deploymentFailure';
 import type { ActionExecutorContext, DeploymentEnvironmentGetResultV1Schema } from '@happier-dev/protocol';
 import { readDeploymentEnvironmentArtifactV1, type DeploymentArtifactDocumentV1 } from '@happier-dev/deployments';
+import type { DeploymentEnvironmentDetailV1 } from '@happier-dev/deployments/contracts/v1';
 import { deploymentBackupPolicyV1, type DeploymentBackupPolicyV1 } from '@happier-dev/protocol/deployments/deploymentBackupActionsV1';
 import { deploymentBackupTargetOperands, selectDeploymentRuntimeTargetLinkV1 } from '@happier-dev/deployments';
 import { deploymentUnavailableError } from './deploymentFailure';
+
+/** Environment detail whose private content artifact has been opened and verified non-null. */
+export type OpenedDeploymentEnvironmentDetailV1<
+    Detail extends Pick<DeploymentEnvironmentDetailV1, 'content'> = DeploymentEnvironmentDetailV1,
+> = Omit<Detail, 'content'> & Readonly<{
+    content: NonNullable<Detail['content']>;
+}>;
+
+/** Fail closed when a host path requires private Environment content (e.g. Link-only Guest redacted detail). */
+export function requireOpenedDeploymentEnvironmentForHost<
+    Detail extends Pick<DeploymentEnvironmentDetailV1, 'content'>,
+>(detail: Detail): OpenedDeploymentEnvironmentDetailV1<Detail> {
+    if (!detail.content) {
+        throw createActionExecuteFailureError({
+            ok: false,
+            errorCode: 'deployment_content_unavailable',
+            error: 'deployment_content_unavailable',
+        });
+    }
+    return { ...detail, content: detail.content };
+}
 
 /** One exact selected Environment opener for native preparation and read-only template demand. */
 export async function readDeploymentEnvironmentForHost(
