@@ -1748,6 +1748,8 @@ describe('Environment Telemetry capability views', () => {
   });
 
   it('refreshes Product on an events status push and follows the live stream only while open', async () => {
+    const collectorMachine = createMachineFixture({ id: 'collector', presenceProtocolVersion: 1, activeAt: Date.now() });
+    await publishMachineInventoryForTest(lifetime.scope, [collectorMachine]);
     let metricAt = now;
     let eventAt: number | null = null;
     let events = 0;
@@ -1810,7 +1812,6 @@ describe('Environment Telemetry capability views', () => {
       const conversion = () => screen.findByTestId('project-deployments.telemetry.product.kpi.conversionRate');
       expect(visitors()?.props.accessibilityLabel).toContain('↓');
       expect(conversion()?.props.accessibilityLabel).toContain('↓');
-      const collectorMachine = createMachineFixture({ id: 'collector', presenceProtocolVersion: 1 });
       await publishMachineInventoryForTest(lifetime.scope, [{ ...collectorMachine, active: false }]);
       await settle();
       expect(screen.findByTestId(offlineNotice)).not.toBeNull();
