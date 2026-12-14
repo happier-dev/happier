@@ -754,6 +754,10 @@ for (const remote of [true, false]) {
       `,
       [first]: '// first zero\n', [second]: '// second zero\n', [output]: '// first zero // second zero\n',
     });
+    const secondPacket = commit('shared.txt', 'second packet\n');
+    const secondRef = 'refs/heads/second-packet';
+    git('update-ref', secondRef, base);
+    git('read-tree', base);
     const candidate = commit(first, '// first changed\n');
     const ref = remote ? 'refs/heads/v0.3' : 'refs/heads/progress-fixture';
     git('update-ref', ref, base);
@@ -771,8 +775,22 @@ for (const remote of [true, false]) {
     const { renderCommitPublicationOnWorker } = await import('./commitPackageTypecheck.mjs');
     let acquisitions = 0;
     let released = false;
+    let waitingPacket;
+    let publishedWhileRenderPending;
     const renderFrame = async (tree, { generatedPaths: paths, afterManifests }) => {
       generationInputs.push(git('show', `${tree}:${second}`));
+      if (generationInputs.length === 3) {
+        waitingPacket = finalizeFrozenCommit({ repo, candidate: secondPacket, ref: secondRef });
+        let timer;
+        try {
+          publishedWhileRenderPending = await Promise.race([
+            waitingPacket.then(result => result.commit === secondPacket),
+            new Promise(resolve => { timer = setTimeout(resolve, 2000, false); }),
+          ]);
+        } finally {
+          clearTimeout(timer);
+        }
+      }
       const generated = await renderRegisteredGeneratedOutputs({ repo, tree, paths, afterManifests });
       return { status: 0, stdout: `HAPPIER_BUNDLED_MANIFEST_PUBLICATION ${JSON.stringify({ generated })}` };
     };
@@ -809,11 +827,15 @@ for (const remote of [true, false]) {
         request => renderCommitPublicationOnWorker({ ...request, transport, env: {
           ...request.env, HAPPIER_COMMIT_TYPECHECK_WORKERS: 'nl3',
         } })));
+    if (remote) {
+      assert.equal((await waitingPacket).commit, secondPacket);
+      assert.equal(publishedWhileRenderPending, true, 'the second packet publishes while replay rendering is pending');
+    }
     assert.ok(result.commit, JSON.stringify(result));
     assert.equal(git('rev-parse', `${ref}^`), winner);
     assert.equal(git('show', `${ref}:${output}`), '// first changed // second three');
-    assert.equal(writerTurns, 3);
-    assert.deepEqual(generationInputs, remote ? ['// second zero', '// second one', '// second three'] : []);
+    assert.equal(writerTurns, 4);
+    assert.deepEqual(generationInputs, remote ? ['// second zero', '// second one', '// second two', '// second three'] : []);
     assert.equal(acquisitions, remote ? 1 : 0);
     assert.equal(released, remote);
   });

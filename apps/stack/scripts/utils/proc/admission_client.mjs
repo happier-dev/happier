@@ -451,8 +451,9 @@ export async function runAdmittedTask({ root, className, floorKiB, machine,
                     || !payload || payloadSettled || cancellation.signal.aborted
                     || !Number.isSafeInteger(decision.idleForMs)
                     || (decision.learnedMaxMs !== null && !Number.isSafeInteger(decision.learnedMaxMs))) return;
+                  const operation = resourceClass === 'gate-entry-loads' ? 'entry-loads' : 'Vitest';
                   const error = new StalledAdmission(
-                    `no Vitest progress for ${decision.idleForMs}ms (learned class maximum ${decision.learnedMaxMs}ms)`);
+                    `no ${operation} progress for ${decision.idleForMs}ms (learned class maximum ${decision.learnedMaxMs}ms)`);
                   console.error(`[preferred-execution] ${error.code}: ${error.message}`);
                   cancellation.abort(error);
                 });
@@ -779,7 +780,9 @@ export async function runAdmissionCommand({ command, args = [], authoredArgs, va
     const commandArgs = authoredArgs ?? commandArgv(command, args);
     const settleStalledPayload = !process.stdout.isTTY && !process.stderr.isTTY
       && (FOCUSED_TEST_ADMISSION_CLASSES.includes(options.className)
-        || (options.className === 'validation' && isFiniteDirectVitestCommand(commandArgs)));
+        || (options.className === 'validation' && isFiniteDirectVitestCommand(commandArgs))
+        || (options.className === 'gate-entry-loads' && options.locks?.length > 0
+          && (options.env ?? process.env).HAPPIER_COMMIT_GATE_COMPILE !== '1'));
     const admission = { ...identity, ...options, commandArgs, settleStalledPayload,
       cpuCost: resolveAdmissionCpuCost(options.className, authoredArgs ?? args),
     };

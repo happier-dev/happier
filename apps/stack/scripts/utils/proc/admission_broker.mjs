@@ -848,9 +848,9 @@ export function createAdmissionBroker({ root,
       const learnedMaxMs = maximums.get(className) ?? null;
       const ageMs = now - slot.admittedAt;
       const windowCpuUsec = cpuUsec === null || !baseline || baseline.at > windowStart ? null : cpuUsec - baseline.cpuUsec;
-      const cpuStopped = slot.canSettleStall && windowCpuUsec === 0;
+      const settleOnIdle = slot.canSettleStall && (isCommitEntry(slot) || windowCpuUsec === 0);
       if (windowCpuUsec === null || windowCpuUsec >= STALL_CPU_BUDGET_USEC
-        || (!cpuStopped && learnedMaxMs !== null && ageMs <= STALL_LEARNED_MAX_MULTIPLIER * learnedMaxMs)) {
+        || (!settleOnIdle && learnedMaxMs !== null && ageMs <= STALL_LEARNED_MAX_MULTIPLIER * learnedMaxMs)) {
         slot.idleDiagnostic = undefined;
         continue;
       }
@@ -867,7 +867,7 @@ export function createAdmissionBroker({ root,
       slot.idleDiagnostic = diagnostic;
       const idleForMs = now - Math.max(slot.lastCpuProgressAt, slot.lastOutputAt ?? slot.admittedAt);
       const learnedLimitMs = STALL_LEARNED_MAX_MULTIPLIER * learnedMaxMs;
-      if (slot.canSettleStall && !slot.stallSent && (cpuStopped || (learnedMaxMs > 0 && idleForMs > learnedLimitMs))
+      if (slot.canSettleStall && !slot.stallSent && (settleOnIdle || (learnedMaxMs > 0 && idleForMs > learnedLimitMs))
         && idleForMs >= STALL_CPU_WINDOW_MS) {
         slot.stallSent = true;
         slot.peer.write(JSON.stringify({ kind: 'slot-stalled', slotId: slot.slotId,

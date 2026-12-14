@@ -327,21 +327,26 @@ test('reports idle admitted jobs without flagging slow busy jobs or releasing sl
   await idle.release();
 });
 
-for (const learnedHistory of [true, false]) test(`a silent finite Vitest job ${learnedHistory ? 'with' : 'without'} duration history settles only after progress stops`, { ...linux, timeout: 12_000 }, async t => {
+for (const { className, learnedHistory } of [
+  { className: 'validation', learnedHistory: true },
+  { className: 'validation', learnedHistory: false },
+  { className: 'gate-entry-loads', learnedHistory: false },
+]) test(`a silent ${className} job ${learnedHistory ? 'with' : 'without'} duration history settles only after progress stops`, { ...linux, timeout: 12_000 }, async t => {
   let now = Date.now();
   t.mock.method(Date, 'now', () => now);
   t.mock.timers.enable({ apis: ['setInterval'] });
   let cpuUsec = 0;
   const { root } = await fixture(t, { readSlotCpuUsageUsec: () => cpuUsec });
   const minute = 60_000;
-  const history = JSON.stringify(['validation', '.', 'vitest', []]);
+  const history = JSON.stringify([className, '.', 'vitest', []]);
   if (learnedHistory) await writeFile(join(root, 'identity-durations.json'), JSON.stringify({ [history]: [20 * minute] }));
   const vitest = join(root, 'vitest');
   const ready = join(root, 'ready');
   const stopped = join(root, 'stopped');
+  const lock = join(root, 'worktree-3.lock');
   await writeFile(vitest, `#!/usr/bin/env node
 const { writeFileSync } = require('node:fs');
-process.on('SIGUSR2', () => process.stdout.write('test progress\\n'));
+process.stdin.on('data', () => process.stdout.write('test progress\\n'));
 process.on('SIGTERM', () => { writeFileSync(${JSON.stringify(stopped)}, String(process.pid)); process.exit(0); });
 writeFileSync(${JSON.stringify(ready)}, String(process.pid));
 setInterval(() => {}, 1e6);
@@ -349,11 +354,12 @@ setInterval(() => {}, 1e6);
   await chmod(vitest, 0o700);
   const child = spawn(process.execPath, [
     fileURLToPath(new URL('./admission_client.mjs', import.meta.url)), '--run', `--root=${root}`,
-    '--class=validation', '--floor-kib=75', '--machine=fixture', `--repo=${root}`,
+    `--class=${className}`, '--floor-kib=75', '--machine=fixture', `--repo=${root}`,
+    `--workspace-locks=${JSON.stringify([{ path: lock }])}`,
     '--identity-arg=pnpm', '--identity-arg=--dir', '--identity-arg=apps/cli',
     '--identity-arg=exec', '--identity-arg=vitest', '--identity-arg=run',
     '--', vitest, 'run',
-  ], { stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env,
+  ], { stdio: ['pipe', 'pipe', 'pipe'], env: { ...process.env,
     HAPPIER_HEAVYWEIGHT_ADMISSION_SLOT: '', HAPPIER_HEAVYWEIGHT_ADMISSION_TOKEN: '' } });
   const exited = once(child, 'close');
   let stderr = '';
@@ -363,11 +369,13 @@ setInterval(() => {}, 1e6);
       assert.equal(child.exitCode, null, stderr);
       await new Promise(resolve => setTimeout(resolve, 10));
     }
+    await lstat(lock);
     const waiter = await acquire(root, 75, t, { className: 'native-source-test', cpuCost: 1 });
     const advance = (minutes, progress = false) => {
       for (let index = 0; index < minutes; index++) {
         now += minute;
         // A slow job can advance in bursts while still looking idle over 30 minutes.
+        if (className === 'gate-entry-loads') cpuUsec += 1_000;
         if (progress && index % 5 === 0) cpuUsec += 1_000_000;
         t.mock.timers.tick(minute);
       }
@@ -382,15 +390,25 @@ setInterval(() => {}, 1e6);
     assert.equal((await requestAdmissionSample(root)).activeCount, 1);
     // Fewer than one CPU burst per sample can still produce real runner output.
     const output = once(child.stdout, 'data', { signal: t.signal });
-    process.kill(Number(await readFile(ready, 'utf8')), 'SIGUSR2');
+    child.stdin.write('progress\n');
     assert.match(String((await output)[0]), /test progress/);
     await requestAdmissionSample(root);
     advance(29);
     assert.equal((await requestAdmissionSample(root)).activeCount, 1);
     advance(2);
-    assert.deepEqual(await once(child, 'close', { signal: t.signal }), [124, null]);
+    let timer;
+    try {
+      const closed = await Promise.race([
+        exited,
+        new Promise(resolve => { timer = setTimeout(resolve, 2000, null); }),
+      ]);
+      assert.deepEqual(closed, [124, null], 'the idle job settles and releases its worktree lease');
+    } finally {
+      clearTimeout(timer);
+    }
     assert.match(stderr, /HSTACK_ADMISSION_STALLED/);
     await waiter.admit();
+    await assert.rejects(lstat(lock), { code: 'ENOENT' });
     assert.equal(await readFile(stopped, 'utf8'), await readFile(ready, 'utf8'));
   } finally {
     if (child.exitCode === null && child.signalCode === null) child.kill('SIGTERM');

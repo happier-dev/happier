@@ -425,52 +425,21 @@ export async function finalizeFrozenCommit({
         return run();
       });
     };
-    if (mayGenerate) {
-      let lostWriterTurns = 0;
-      const retryIfParentMoved = head => {
+    do {
+      const head = readHead();
+      const prepared = await prepare(head).then(value => ({ value }), error => ({ error }));
+      result = await finalize(() => {
         const currentHead = readHead();
-        if (currentHead === head) return null;
-        reportCommitPublicationSegment('prepare-retry', { candidate, head, currentHead, reason: 'parent-moved-after-prepare' });
-        return { retryOrigin: true };
-      };
-      do {
-        if (!dry && lostWriterTurns >= 2) {
-          result = await finalize(async () => {
-            // Read the parent after earlier writers have published, and keep
-            // the writer lock through preparation once this candidate has lost twice.
-            const head = readHead();
-            const started = performance.now();
-            try {
-              const prepared = await prepare(head);
-              return retryIfParentMoved(head) ?? publish(prepared);
-            } finally {
-              reportCommitPublicationSegment('progress-turn', { candidate, head, lostWriterTurns,
-                elapsedMs: Math.round(performance.now() - started) });
-            }
+        if (currentHead !== head) {
+          reportCommitPublicationSegment('prepare-retry', {
+            candidate, head, currentHead, reason: 'parent-moved-after-prepare',
           });
-          continue;
+          return { retryOrigin: true };
         }
-        const head = readHead();
-        // The ordinary turn leaves admission and rendering outside the lock.
-        // The retained renderer accepts the next exact tree if either ref moves.
-        const prepared = await prepare(head).then(value => ({ value }), error => ({ error }));
-        result = await finalize(() => {
-          const moved = retryIfParentMoved(head);
-          if (moved) return moved;
-          if ('error' in prepared) throw prepared.error;
-          return publish(prepared.value);
-        });
-        if (result.retryOrigin) lostWriterTurns += 1;
-      } while (result.retryOrigin);
-    } else {
-      result = await finalize(async () => {
-        let turn;
-        do {
-          turn = publish(await prepare(readHead()));
-        } while (turn.retryOrigin);
-        return turn;
+        if ('error' in prepared) throw prepared.error;
+        return publish(prepared.value);
       });
-    }
+    } while (result.retryOrigin);
   } catch (error) {
     if (published) throw error;
     const staleTooling = currentTooling('failed-before-publication');
