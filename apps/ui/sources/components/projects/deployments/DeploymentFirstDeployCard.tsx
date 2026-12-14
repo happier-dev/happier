@@ -117,6 +117,16 @@ type FirstDeployCardProps = Readonly<{
   logLineStart?: number;
   /** Hosted inside ModalCardFrame: suppress duplicate inner title/lead header and serving chrome. */
   framedInModal?: boolean;
+  /** Framed, the sheet's head says what the card's own run header would (lab f-e1, f-e3, f-e9), so the card draws none. */
+  onFramedHead?: (head: DeploymentFirstDeployFramedHead | null) => void;
+}>;
+
+/** What a flow sheet's head says for a framed card's run: its title, and its lead as the subtitle (lab f-e1, f-e3, f-e9). */
+export type DeploymentFirstDeployFramedHead = Readonly<{
+  /** "Deploying storefront", "Couldn’t deploy", "Deploy canceled". */
+  title: string;
+  /** Running, who builds what ("vps-ams deploys main at b81e0d4"); settled, what happened. */
+  lead: string | null;
 }>;
 
 export function DeploymentFirstDeployCard(props: FirstDeployCardProps & Readonly<{ projectSourceId: string }>) {
@@ -345,6 +355,14 @@ export function DeploymentFirstDeployCardView(props: FirstDeployCardProps & Read
       action: kind === 'running' ? cancel : null,
     };
   })();
+  const framed = props.framedInModal === true;
+  // Framed, the run's header is the sheet's head (UI-FIDELITY-R4 R4-3); the card keeps its steps, log and Cancel.
+  const headTitle = framed && run ? run.title : null;
+  const headLead = framed && run ? run.lead ?? null : null;
+  const { onFramedHead } = props;
+  React.useEffect(() => {
+    onFramedHead?.(headTitle === null ? null : { title: headTitle, lead: headLead });
+  }, [onFramedHead, headTitle, headLead]);
   if (phase === 'unconfirmed') {
     // Happier lost the deploy's outcome (a Cancel the provider never confirmed): said as its receipt says it, never as
     // Serving now (R6 D12).

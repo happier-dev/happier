@@ -1479,6 +1479,39 @@ describe('Environment → Settings: checks, backups, previews', () => {
     } finally { await screen.unmount(); controller.retire(); }
   });
 
+  it('says a missing health check once, with where to add one, and lists no Machine row for services without a check (UI-FIDELITY-R4 R4-5)', async () => {
+    const { projectDeploymentHealthFactsV1 } = await import('@happier-dev/deployments');
+    const { t } = await import('@/text');
+    const detail = createDeploymentEnvironmentDetailV1();
+    const link = detail.targetLinks[0]!.targetLink;
+    const member = link.members[0]!;
+    const services = [{ serviceId: 'app/web', name: 'web', state: 'unknown', reason: 'running_unverified', observedAt: 100 }] as const;
+    const { screen, controller, settle } = await renderTab('settings', detail, {
+      observeEnvironmentHealth: (_scope, _detail, publish) => {
+        const settled = projectDeploymentHealthFactsV1({ environment: detail.environment, targetLink: link, observations: [{
+          environmentId: detail.environment.id, targetLinkId: link.id, targetLinkRevision: link.revision,
+          machineId: member.machineId, installationId: member.installationId, role: 'runtime', source: { kind: 'native' },
+          observedAtMs: 100, services: services.map(service => ({ serviceId: service.serviceId, name: service.name,
+            observation: { status: service.state, observedAtMs: service.observedAt, reason: service.reason } })),
+        }] });
+        publish({ environmentId: detail.environment.id, status: 'ready', leadingCause: settled.leadingCause,
+          members: [{ machineId: member.machineId, installationId: member.installationId, status: 'ready', services }] },
+        settled.aggregate);
+        return () => {};
+      },
+    });
+    const id = 'project-deployments.environment.settings.checks-alerts';
+    try {
+      expect(await settle(`${id}.health`)).not.toBeNull();
+      // The Health row says it once, as the Overview's Health fact does, with where one is added.
+      await vi.waitFor(() => expect(screen.getTextContent()).toContain(t('projects.deployments.review.noHealthCheck')));
+      expect(screen.getTextContent()).toContain(t('projects.deployments.overviewStatus.noHealthCheckDetail'));
+      // No service declares a check, so there is no Machine row of checks to wait for or open.
+      expect(screen.findByTestId(`${id}.member.${member.machineId}`)).toBeNull();
+      expect(screen.getTextContent()).not.toContain(t('projects.deployments.checksNoServices'));
+    } finally { await screen.unmount(); controller.retire(); }
+  });
+
   it('opens the health-check trigger editor for this Environment on its controller without creating a trigger', async () => {
     const { PluginEventAutomationEditor } = await import('@/components/automations/editor/PluginEventAutomationEditor');
     await homes.reset();

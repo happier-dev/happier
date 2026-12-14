@@ -21303,7 +21303,7 @@ settingsSession: {
         servicesFact: ({ count }: { count: number }) => `${count} implementados`,
         openOnMachine: ({ machine }: { machine: string }) => `Abrir em ${machine}`,
         rolloutFactStartFirst: "Sem indisponibilidade",
-        rolloutFactRecreate: "No local · breve",
+        rolloutFactRecreate: "Breve indisponibilidade",
         keptNone: "Desligado",
         serviceBuiltOn: ({ machine }: { machine: string }) => `Construído em ${machine}`,
         addSecret: "Novo segredo…",

@@ -1130,14 +1130,18 @@ export const NewAppScreen = React.memo(function NewAppScreen(
         ? t('newApp.deploy.repositoryProject', { project: repositoryName }) : null;
     // Where says which Project it lands in; Setup carries no sub (lab dt12): its cards say what goes where.
     const heroDescription = deployStep === 'configure' ? (deployFrame?.runsOn?.lead ?? '') : [description, repositoryProject].filter(Boolean).join(' ');
-    // After the press the deploy card is the step and says it serves, once ("Serving now"); the band keeps the dialog's
-    // title and the folded route line under it says what went where, so nothing repeats it (R5 owner note).
-    // Once it serves, the sheet's title is the result ("storefront is live", lab f-e15; UI-FIDELITY-R3 R3-7); while it runs,
-    // the card already says it deploys.
-    const bandTitle = deployFrame?.handoff?.phase === 'live' && name ? t('newApp.deploy.liveTitle', { name }) : t('newApp.title');
+    // After the press the sheet's head says what happens to the app: the deploy card's run heading while it runs or once it
+    // stopped ("Deploying storefront" / "vps-ams deploys main at b81e0d4", lab f-e1, f-e9), then the result, "storefront is
+    // live" over what went where ("Production on vps-ams", f-e15; UI-FIDELITY-R3 R3-7). The card draws no heading of its own
+    // (UI-FIDELITY-R4 R4-3).
+    const runHead = deployFrame?.runHead ?? null;
+    const handoffPhase = deployFrame?.handoff?.phase ?? null;
+    const bandTitle = runHead?.title ?? (name && handoffPhase === 'live' ? t('newApp.deploy.liveTitle', { name })
+      : name && handoffPhase === 'deploying' ? t('newApp.deploy.liveDeploying', { name }) : t('newApp.title'));
+    const bandSubtitle = runHead ? runHead.lead ?? '' : deployFrame?.route ?? '';
     body = (
       <View testID="newApp.deploy">
-        {header(deployHandedOff ? bandTitle : title, deployHandedOff ? '' : heroDescription)}
+        {header(deployHandedOff ? bandTitle : title, deployHandedOff ? bandSubtitle : heroDescription)}
         <React.Suspense fallback={<SurfaceStateCard kind="loading" layout="inline" title={t('common.loading')} />}>
           <NewAppDeploySteps serverId={lifetime.scope.serverId} lifetime={lifetime} source={deploySource} machine={scopedMachine}
             projectSourceId={props.projectSourceId ?? null} phone={phone} steps={deploySteps} setupActive={deployStep === 'configure'} onLeave={stepAside} />

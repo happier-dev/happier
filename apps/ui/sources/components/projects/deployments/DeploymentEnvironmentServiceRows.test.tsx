@@ -475,6 +475,28 @@ describe('Environment service row ⋯ (P1 §3)', () => {
       await waitForHomeGovernance(() => expect(rowText()).toContain('app.example.test'));
       expect(String(screen.findByTestId(`project-deployments.environment.services.${service}.connections`)!.props.children)).toContain('/data');
       expect(rowText()).not.toContain('loose.example.test');
+      // A row that is reached somewhere keeps the Reached at column (UI-FIDELITY-R4 R4-11).
+      const { Collection } = await import('@happier-dev/plugin-ui');
+      const fields = screen.findAllByType(Collection).find(node => node.props.testID === 'project-deployments.environment.services.table')!
+        .props.anatomy.fields as readonly { key: string }[];
+      expect(fields.map(field => field.key)).toContain('reachedAt');
+    } finally { await act(async () => { controller.retire(); }); }
+  });
+
+  it('draws no Reached at column when no service is reached anywhere, so the table holds no column of dashes (UI-FIDELITY-R4 R4-11)', async () => {
+    const { detail, controller } = environment({ services: ['web'] });
+    answerServices(MachineServicesListResultV1Schema.parse({ kind: 'snapshot', services: [] }));
+    const screen = await renderScreen(<DeploymentEnvironmentDetail controller={controller}
+      environmentId={detail.environment.id} demand={{ mounted: true, visible: true, focused: true }} accountId={accountId}
+      serverId={serverId} phone={false} deploy={null} review={{ pendingId: null, request: () => {}, open: () => {} }}
+      onOpenReceipt={() => {}} />);
+    try {
+      const { Collection } = await import('@happier-dev/plugin-ui');
+      const table = () => screen.findAllByType(Collection).find(node => node.props.testID === 'project-deployments.environment.services.table');
+      await waitForHomeGovernance(() => expect(table()).toBeDefined());
+      const fields = table()!.props.anatomy.fields as readonly { key: string }[];
+      expect(fields.map(field => field.key)).not.toContain('reachedAt');
+      expect(fields.map(field => field.key)).toContain('memory');
     } finally { await act(async () => { controller.retire(); }); }
   });
 

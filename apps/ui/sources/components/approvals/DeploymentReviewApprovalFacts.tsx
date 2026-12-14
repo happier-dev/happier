@@ -677,12 +677,14 @@ export function describeDeploymentMachineReviewItems(approval: DeploymentReviewA
       const services = [...new Set(review.risks.filter(risk => risk.kind === kind).map(risk => risk.service))];
       if (services.length === 0 && !(kind === 'inspection_unknown' && review.inspection === 'unknown')) return [];
       const what = t(`projects.deployments.review.risk.${kind}`);
+      // One anatomy for every item (UI-FIDELITY-R4 R4-8): the service it is about, then what it does; an inspection that
+      // could not name a service says only what happened.
       return [{ id: `${key}.risk.${kind}`, tone: 'warning', glyph: reviewGlyph(kind === 'non_loopback_publish' ? 'globe' : 'shield'),
-        title: services.length > 0 ? joinHappierFacts(services.join(', '), what) : what }];
+        ...(services.length > 0 ? { title: services.join(', '), detail: what } : { title: what }) }];
     });
     const storage = (review.storage?.warnings ?? []).map((warning, warningIndex): HappierDecisionBlockItem => ({
-      id: `${key}.storage.${warningIndex}`, tone: 'warning', glyph: reviewGlyph('hard-drives'),
-      title: warning.kind === 'writable_source'
+      id: `${key}.storage.${warningIndex}`, tone: 'warning', glyph: reviewGlyph('hard-drives'), title: warning.service,
+      detail: warning.kind === 'writable_source'
         ? t('projects.deployments.review.writableSource', { service: warning.service, target: warning.target })
         : t('projects.deployments.review.concurrentWriters', { service: warning.service, target: warning.target, count: warning.replicas ?? 2 }),
     }));

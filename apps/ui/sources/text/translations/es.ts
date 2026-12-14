@@ -21196,7 +21196,7 @@ settingsSession: {
         servicesFact: ({ count }: { count: number }) => `${count} desplegados`,
         openOnMachine: ({ machine }: { machine: string }) => `Abrir en ${machine}`,
         rolloutFactStartFirst: "Sin caída",
-        rolloutFactRecreate: "En el sitio · breve",
+        rolloutFactRecreate: "Caída breve",
         keptNone: "Desactivado",
         serviceBuiltOn: ({ machine }: { machine: string }) => `Construido en ${machine}`,
         addSecret: "Nuevo secreto…",

@@ -6,7 +6,7 @@ export const deploymentRecommendationTranslations = {
   "en": {
     "stored": "Your Machine runs it as written, with nothing to build first.",
     "requiresRepository": "This platform deploys from a repository. Create an Environment that deploys from a repository, or run this stored definition on your own server.",
-    "requiresRepositoryMany": "These platforms deploy from a repository. Deploy from a repository to use one, or run this app on one of your Machines.",
+    "requiresRepositoryMany": "These deploy from a repository; run this app on one of your Machines instead.",
     "catalogRequiresRepository": "These platforms require a repository. Choose an online Machine to run this catalog template.",
     "unknown": "Choose where it runs. This repository’s build requirements haven’t been inspected.",
     "existing": "Recommended: keep this Environment’s linked target.",
@@ -15,7 +15,7 @@ export const deploymentRecommendationTranslations = {
   "fr": {
     "stored": "Votre Machine l’exécute telle quelle, sans rien à construire.",
     "requiresRepository": "Cette plateforme déploie depuis un dépôt. Créez un environnement qui déploie depuis un dépôt, ou exécutez cette définition enregistrée sur votre propre serveur.",
-    "requiresRepositoryMany": "Ces plateformes déploient depuis un dépôt. Déployez depuis un dépôt pour en utiliser une, ou exécutez cette app sur l’une de vos Machines.",
+    "requiresRepositoryMany": "Celles-ci déploient depuis un dépôt ; exécutez plutôt cette app sur l’une de vos Machines.",
     "catalogRequiresRepository": "Ces plateformes nécessitent un dépôt. Choisissez une Machine en ligne pour exécuter ce modèle du catalogue.",
     "unknown": "Choisissez où l’exécuter. Les besoins de construction de ce dépôt n’ont pas été inspectés.",
     "existing": "Recommandé : conserver la cible liée à cet environnement.",
@@ -24,7 +24,7 @@ export const deploymentRecommendationTranslations = {
   "de": {
     "stored": "Deine Maschine führt sie so aus, wie sie ist; vorher muss nichts gebaut werden.",
     "requiresRepository": "Diese Plattform stellt aus einem Repository bereit. Erstelle eine Umgebung, die aus einem Repository bereitstellt, oder führe diese gespeicherte Definition auf deinem eigenen Server aus.",
-    "requiresRepositoryMany": "Diese Plattformen stellen aus einem Repository bereit. Stelle aus einem Repository bereit, um eine davon zu nutzen, oder führe diese App auf einer deiner Maschinen aus.",
+    "requiresRepositoryMany": "Diese stellen aus einem Repository bereit; führe diese App stattdessen auf einer deiner Maschinen aus.",
     "catalogRequiresRepository": "Diese Plattformen benötigen ein Repository. Wähle eine online verfügbare Maschine, um diese Katalogvorlage auszuführen.",
     "unknown": "Wähle den Ausführungsort. Die Build-Anforderungen dieses Repositorys wurden noch nicht geprüft.",
     "existing": "Empfohlen: Das verknüpfte Ziel dieser Umgebung behalten.",
@@ -33,7 +33,7 @@ export const deploymentRecommendationTranslations = {
   "es": {
     "stored": "Tu Máquina la ejecuta tal cual, sin nada que compilar antes.",
     "requiresRepository": "Esta plataforma despliega desde un repositorio. Crea un entorno que despliegue desde un repositorio o ejecuta esta definición guardada en tu propio servidor.",
-    "requiresRepositoryMany": "Estas plataformas despliegan desde un repositorio. Despliega desde un repositorio para usar una, o ejecuta esta app en una de tus máquinas.",
+    "requiresRepositoryMany": "Estas despliegan desde un repositorio; ejecuta esta app en una de tus máquinas.",
     "catalogRequiresRepository": "Estas plataformas requieren un repositorio. Elige una Máquina en línea para ejecutar esta plantilla del catálogo.",
     "unknown": "Elige dónde se ejecuta. No se han inspeccionado los requisitos de compilación del repositorio.",
     "existing": "Recomendado: conservar el destino vinculado a este entorno.",
@@ -42,7 +42,7 @@ export const deploymentRecommendationTranslations = {
   "it": {
     "stored": "La tua macchina la esegue così com’è, senza nulla da compilare prima.",
     "requiresRepository": "Questa piattaforma distribuisce da un repository. Crea un ambiente che distribuisca da un repository oppure esegui questa definizione salvata sul tuo server.",
-    "requiresRepositoryMany": "Queste piattaforme distribuiscono da un repository. Distribuisci da un repository per usarne una, oppure esegui questa app su una delle tue macchine.",
+    "requiresRepositoryMany": "Queste distribuiscono da un repository; esegui invece questa app su una delle tue macchine.",
     "catalogRequiresRepository": "Queste piattaforme richiedono un repository. Scegli una Macchina online per eseguire questo modello del catalogo.",
     "unknown": "Scegli dove eseguirla. I requisiti di compilazione del repository non sono stati esaminati.",
     "existing": "Consigliato: mantenere la destinazione collegata a questo ambiente.",
@@ -51,7 +51,7 @@ export const deploymentRecommendationTranslations = {
   "pt": {
     "stored": "A sua Máquina executa-a tal como está, sem nada para compilar antes.",
     "requiresRepository": "Esta plataforma faz a implantação a partir de um repositório. Crie um ambiente que use um repositório para a implantação ou execute esta definição guardada no seu próprio servidor.",
-    "requiresRepositoryMany": "Estas plataformas implantam a partir de um repositório. Implante a partir de um repositório para usar uma, ou execute esta app numa das suas máquinas.",
+    "requiresRepositoryMany": "Estas implantam a partir de um repositório; execute antes esta app numa das suas máquinas.",
     "catalogRequiresRepository": "Estas plataformas exigem um repositório. Escolha uma Máquina online para executar este modelo do catálogo.",
     "unknown": "Escolha onde executar. Os requisitos de compilação deste repositório não foram inspecionados.",
     "existing": "Recomendado: manter o destino associado a este ambiente.",
@@ -60,7 +60,7 @@ export const deploymentRecommendationTranslations = {
   "ca": {
     "stored": "La teva màquina l’executa tal com és, sense res a compilar abans.",
     "requiresRepository": "Aquesta plataforma desplega des d’un repositori. Crea un entorn que desplegui des d’un repositori o executa aquesta definició desada al teu propi servidor.",
-    "requiresRepositoryMany": "Aquestes plataformes despleguen des d’un repositori. Desplega des d’un repositori per fer-ne servir una, o executa aquesta app en una de les teves màquines.",
+    "requiresRepositoryMany": "Aquestes despleguen des d’un repositori; executa aquesta app en una de les teves màquines.",
     "catalogRequiresRepository": "Aquestes plataformes requereixen un repositori. Tria una Màquina en línia per executar aquesta plantilla del catàleg.",
     "unknown": "Tria on s’executa. No s’han inspeccionat els requisits de compilació del repositori.",
     "existing": "Recomanat: conserva la destinació vinculada a aquest entorn.",
@@ -69,7 +69,7 @@ export const deploymentRecommendationTranslations = {
   "ru": {
     "stored": "Ваша машина запускает её как есть, ничего не нужно собирать заранее.",
     "requiresRepository": "Эта платформа развёртывает из репозитория. Создайте окружение, которое развёртывается из репозитория, или запустите это сохранённое определение на своём сервере.",
-    "requiresRepositoryMany": "Эти платформы развёртывают из репозитория. Развёртывайте из репозитория, чтобы использовать одну из них, или запустите это приложение на одной из своих машин.",
+    "requiresRepositoryMany": "Они развёртывают из репозитория; запустите это приложение на одной из своих машин.",
     "catalogRequiresRepository": "Этим платформам нужен репозиторий. Выберите машину в сети, чтобы запустить этот шаблон из каталога.",
     "unknown": "Выберите место запуска. Требования к сборке этого репозитория ещё не проверены.",
     "existing": "Рекомендуется: сохранить связанную цель этого окружения.",
@@ -78,7 +78,7 @@ export const deploymentRecommendationTranslations = {
   "pl": {
     "stored": "Twoja maszyna uruchamia ją tak, jak jest zapisana, bez wcześniejszego budowania.",
     "requiresRepository": "Ta platforma wdraża z repozytorium. Utwórz środowisko wdrażane z repozytorium lub uruchom tę zapisaną definicję na własnym serwerze.",
-    "requiresRepositoryMany": "Te platformy wdrażają z repozytorium. Wdrażaj z repozytorium, aby użyć jednej z nich, albo uruchom tę aplikację na jednej ze swoich maszyn.",
+    "requiresRepositoryMany": "Te wdrażają z repozytorium; uruchom tę aplikację na jednej ze swoich maszyn.",
     "catalogRequiresRepository": "Te platformy wymagają repozytorium. Wybierz Maszynę online, aby uruchomić ten szablon z katalogu.",
     "unknown": "Wybierz miejsce uruchomienia. Wymagania kompilacji tego repozytorium nie zostały sprawdzone.",
     "existing": "Zalecane: zachowaj cel powiązany z tym środowiskiem.",
@@ -87,7 +87,7 @@ export const deploymentRecommendationTranslations = {
   "ja": {
     "stored": "あなたのマシンが書かれたとおりに実行し、先にビルドするものはありません。",
     "requiresRepository": "このプラットフォームはリポジトリからデプロイします。リポジトリからデプロイする環境を作成するか、この保存済みの定義を自分のサーバーで実行してください。",
-    "requiresRepositoryMany": "これらのプラットフォームはリポジトリからデプロイします。使うにはリポジトリからデプロイするか、このアプリを自分のマシンで実行してください。",
+    "requiresRepositoryMany": "これらはリポジトリからデプロイします。このアプリは自分のマシンで実行してください。",
     "catalogRequiresRepository": "これらのプラットフォームにはリポジトリが必要です。このカタログテンプレートを実行するには、オンラインのマシンを選択してください。",
     "unknown": "実行場所を選んでください。このリポジトリのビルド要件はまだ確認されていません。",
     "existing": "推奨：この環境にリンクされたターゲットを維持します。",
@@ -96,7 +96,7 @@ export const deploymentRecommendationTranslations = {
   "zh-Hans": {
     "stored": "由你的机器按原样运行，无需先构建。",
     "requiresRepository": "此平台从仓库部署。请创建一个从仓库部署的环境，或在你自己的服务器上运行此已保存的定义。",
-    "requiresRepositoryMany": "这些平台从仓库部署。要使用它们，请从仓库部署，或在你的一台机器上运行此应用。",
+    "requiresRepositoryMany": "这些平台从仓库部署；请改为在你的一台机器上运行此应用。",
     "catalogRequiresRepository": "这些平台需要代码仓库。请选择一台在线机器来运行此目录模板。",
     "unknown": "选择运行位置。尚未检查此仓库的构建要求。",
     "existing": "推荐：保留此环境已关联的目标。",
@@ -105,7 +105,7 @@ export const deploymentRecommendationTranslations = {
   "zh-Hant": {
     "stored": "由你的機器依原樣執行，無需先建置。",
     "requiresRepository": "此平台從儲存庫部署。請建立一個從儲存庫部署的環境，或在你自己的伺服器上執行此已儲存的定義。",
-    "requiresRepositoryMany": "這些平台從儲存庫部署。要使用它們，請從儲存庫部署，或在你的一台機器上執行此應用。",
+    "requiresRepositoryMany": "這些平台從儲存庫部署；請改為在你的一台機器上執行此應用。",
     "catalogRequiresRepository": "這些平台需要程式碼儲存庫。請選擇一部在線機器來執行此目錄範本。",
     "unknown": "選擇執行位置。尚未檢查此儲存庫的建置需求。",
     "existing": "建議：保留此環境已連結的目標。",

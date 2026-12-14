@@ -21155,7 +21155,7 @@ settingsSession: {
         servicesFact: ({ count }: { count: number }) => `Развёрнуто: ${count}`,
         openOnMachine: ({ machine }: { machine: string }) => `Открыть на ${machine}`,
         rolloutFactStartFirst: "Без простоя",
-        rolloutFactRecreate: "На месте · кратко",
+        rolloutFactRecreate: "Короткий простой",
         keptNone: "Выкл.",
         serviceBuiltOn: ({ machine }: { machine: string }) => `Собран на ${machine}`,
         addSecret: "Новый секрет…",

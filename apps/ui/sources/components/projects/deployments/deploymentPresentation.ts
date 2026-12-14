@@ -445,6 +445,17 @@ export function deploymentNoHealthCheckDetail(
 }
 
 /**
+ * The Health fact's next step while a running service has no check: where one is added (`deploymentNoHealthCheckDetail`),
+ * decided once for the Overview's Health fact and Settings' Health row.
+ */
+export function deploymentMissingHealthCheckDetail(
+  health: HealthEvidence | null | undefined,
+  runtime: Parameters<typeof deploymentNoHealthCheckDetail>[0],
+): string | null {
+  return deploymentEnvironmentHealthKind(health) === 'unchecked' ? deploymentNoHealthCheckDetail(runtime) : null;
+}
+
+/**
  * What the rail says about an Environment's latest attempt (lab d1 rail): trouble only when there is
  * trouble, and work in progress by name. A settled success or cancellation says nothing.
  */

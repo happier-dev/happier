@@ -20816,7 +20816,7 @@ settingsSession: {
         servicesFact: ({ count }: { count: number }) => `已部署 ${count} 个`,
         openOnMachine: ({ machine }: { machine: string }) => `在 ${machine} 上打开`,
         rolloutFactStartFirst: "无停机",
-        rolloutFactRecreate: "原地 · 短暂",
+        rolloutFactRecreate: "短暂停机",
         keptNone: "关闭",
         serviceBuiltOn: ({ machine }: { machine: string }) => `在 ${machine} 上构建`,
         addSecret: "新建密钥…",

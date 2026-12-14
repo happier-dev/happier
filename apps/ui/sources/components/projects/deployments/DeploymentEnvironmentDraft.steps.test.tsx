@@ -317,6 +317,9 @@ describe('Environment draft hosted as steps (Deploy an app: Where → Setup, who
       const { DeploymentFirstDeployCard } = await import('./DeploymentFirstDeployCard');
       expect(screen.findAllByType(DeploymentFirstDeployCard).map(node => node.props.environmentId)).toEqual(['created-environment']);
       expect(frame().handoff?.phase).toBe('deploying');
+      // The card's run heading is the sheet's head, so the card draws none of its own (UI-FIDELITY-R4 R4-3).
+      await settle(() => expect(frame().runHead?.title).toBeTruthy());
+      expect(screen.findByTestId('project-deployments.environment.run.title')).toBeNull();
       expect(saved).toEqual([]);
       // The Environment page is one press away, in the footer while it deploys as once it is live (R5 E3: no jump).
       expect(frame().secondary?.testID).toBe('project-deployments.draft.openEnvironment');
@@ -1045,12 +1048,14 @@ describe('Environment draft hosted as steps (Deploy an app: Where → Setup, who
         // What the press answers (risks, then the services that start) stands as the ask's items without a press on
         // Technical details (f-d12). It is said once: no banner, no footer repeat, and it says the Environment is already
         // saved, so nothing claims the press has not changed anything (UI-FIDELITY-R3 R3-5, R3-6).
-        const { HappierDecisionBlock, joinHappierFacts } = await import('@happier-dev/plugin-ui/presentation');
+        // Every item has one anatomy (UI-FIDELITY-R4 R4-8): the service it is about, then what it does or lacks.
+        const { HappierDecisionBlock } = await import('@happier-dev/plugin-ui/presentation');
         const ask = screen.findAllByType(HappierDecisionBlock).find(node => node.props.testID === 'project-deployments.draft.deployAsk')!;
-        expect(ask.props.items.map((item: { title: string; tone?: string }) => [item.title, item.tone ?? null])).toEqual([
-          [joinHappierFacts('web', translate('projects.deployments.review.risk.privileged')), 'warning'],
-          ['web', null],
-        ]);
+        expect(ask.props.items.map((item: { title: string; detail?: string; tone?: string }) => [item.title, item.detail ?? null, item.tone ?? null]))
+          .toEqual([
+            ['web', translate('projects.deployments.review.risk.privileged'), 'warning'],
+            ['web', null, null],
+          ]);
         expect(ask.props.footnote).toBe(translate('newApp.deploy.askSaved', { name: 'Production' }));
         expect(frame().status).toBeNull();
         expect(screen.findByTestId('project-deployments.draft.deployAsk.summary')).toBeNull();
@@ -1140,7 +1145,16 @@ describe('Environment draft hosted as steps (Deploy an app: Where → Setup, who
           definitionKind="compose" phone={false} actions={actions} steps={steps}
           onApprovalRequested={() => {}} onSaved={() => {}} onDiscard={() => {}} />;
       }
-      const screen = await renderScreen(<SteppedDraft />);
+      // The sheet's body is the scroller Deploy an app hosts the steps in (NewAppScreen's ItemList); the DOM's scrollIntoView
+      // is the platform boundary that scrolls it (UI-FIDELITY-R4 R4-1).
+      const { ItemList } = await import('@/components/ui/lists/ItemList');
+      const revealed: string[] = [];
+      const screen = await renderScreen(<ItemList testID="newApp.body"><SteppedDraft /></ItemList>, {
+        createNodeMock: (element) => {
+          const testID = (element.props as { testID?: unknown }).testID;
+          return testID === 'project-deployments.draft.deployAsk.host' ? { scrollIntoView: () => { revealed.push(testID); } } : null;
+        },
+      });
       const frame = () => frames[frames.length - 1]!;
       const settle = (check: () => void) => waitForHomeGovernance(async () => { await act(async () => {}); check(); });
       await settle(() => expect(frame().primary.disabled).toBe(false));
@@ -1156,6 +1170,13 @@ describe('Environment draft hosted as steps (Deploy an app: Where → Setup, who
       expect(field(screen, 'project-deployments.draft.nameField').props.editable).not.toBe(false);
       await act(async () => { void frame().press(); });
       await settle(() => expect(screen.findByTestId('project-deployments.draft.deployAsk')).not.toBeNull());
+      // The ask opens where the press left the sheet, so it comes into view once: the next Deploy press answers what was shown.
+      await settle(() => expect(revealed).toEqual(['project-deployments.draft.deployAsk.host']));
+      // What it scrolls is the sheet's own body: the nearest scroller holding the ask is that list, not a second surface.
+      let scroller = screen.root.findAll(node => node.props.testID === 'project-deployments.draft.deployAsk.host'
+        && typeof node.type === 'string')[0]?.parent ?? null;
+      while (scroller && !(scroller.props.testID === 'newApp.body' || /ScrollView/.test(String(scroller.type)))) scroller = scroller.parent;
+      expect(scroller?.props.testID).toBe('newApp.body');
 
       // Saved and asking: Setup reads back what was saved, so nothing on it can change what is about to run. The input
       // a field draws is what takes edits: a read-only field (R4-2) stops it without a prop of the caller's own.
@@ -1170,7 +1191,7 @@ describe('Environment draft hosted as steps (Deploy an app: Where → Setup, who
       expect(deployers.props.accessibilityState?.disabled).toBe(false);
       expect(deployers.props.onPress).toBeUndefined();
       // Beside Back (which only declines), the ask offers to discard the Environment the press saved.
-      expect(frame().secondary).toMatchObject({ title: translate('newApp.deploy.askDiscard', { name: 'Production' }),
+      expect(frame().secondary).toMatchObject({ title: translate('newApp.deploy.askDiscard'),
         testID: 'project-deployments.draft.deployAsk.discard' });
       await act(async () => frame().secondary!.press());
       await settle(() => expect(deleted).toHaveLength(1));

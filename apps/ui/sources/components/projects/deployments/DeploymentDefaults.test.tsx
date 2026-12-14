@@ -116,13 +116,14 @@ describe('deployment defaults pages', () => {
             await vi.waitFor(() => expect(account.persistedSettings.deploymentDefaultsV1.backupRetention).toEqual({ kind: 'keep', daily: 14 }));
             // The row shows the value it holds; there is no per-row "Use Happier's default" segment (UI refinements 11-18).
             expect(database().props.options.map((option: { id: string }) => option.id)).toEqual(['none', 'own', 'branch']);
-            const alerts = () => screen.findAllByType(SegmentedChoiceItem).find(row => row.props.testIDPrefix === 'deployment-defaults.alertChannels')!;
+            // Notifications is a boolean, so it is a switch (UI-FIDELITY-R4 R4-12).
+            const alerts = () => screen.findAllByType(Item).find(row => row.props.testID === 'deployment-defaults.alertChannels')!.props.rightElement;
             expect(alerts()).toBeDefined();
-            await act(async () => alerts().props.onChange('off'));
+            await act(async () => alerts().props.onValueChange(false));
             await vi.waitFor(() => expect(account.persistedSettings.deploymentDefaultsV1.alertChannels).toEqual([]));
-            expect(alerts().props.options).toContainEqual(expect.objectContaining({ id: 'configured' }));
+            expect(alerts().props.value).toBe(false);
             const priorPresentations = vi.mocked(Modal.show).mock.calls.length;
-            await act(async () => { alerts().props.onChange('configured'); });
+            await act(async () => { alerts().props.onValueChange(true); });
             await vi.waitFor(() => expect(Modal.show).toHaveBeenCalledTimes(priorPresentations + 1));
             // The platform modal boundary carries the real owner form.
             const readPresentedForm = () => vi.mocked(Modal.show).mock.calls.at(-1)![0].props!.form as Parameters<typeof presentActionInputForm>[0]['form'];

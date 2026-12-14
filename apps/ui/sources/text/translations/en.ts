@@ -23947,7 +23947,7 @@ const enProjects = {
       servicesFact: ({ count }: { count: number }) => `${count} deployed`,
       openOnMachine: ({ machine }: { machine: string }) => `Open on ${machine}`,
       rolloutFactStartFirst: "No downtime",
-      rolloutFactRecreate: "In place · brief",
+      rolloutFactRecreate: "Brief downtime",
       keptNone: "Off",
       serviceBuiltOn: ({ machine }: { machine: string }) => `Built on ${machine}`,
       addSecret: "New secret…",

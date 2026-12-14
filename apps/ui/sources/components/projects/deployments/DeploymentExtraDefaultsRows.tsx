@@ -7,6 +7,7 @@ import { HealthCheckAlertChannelV1Schema } from '@happier-dev/protocol/deploymen
 import { DropdownMenu, type DropdownMenuItem } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { FieldValueItem } from '@/components/ui/forms/FieldValueItem';
 import { SegmentedChoiceItem } from '@/components/ui/lists/SegmentedChoiceItem';
+import { Switch } from '@/components/ui/forms/Switch';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { IconButton } from '@/components/ui/buttons/IconButton';
@@ -180,17 +181,15 @@ export function DeploymentDefaultsEditorSections(props: Readonly<{
           change('retainPreviousDeployments', value);
           return value?.toString() ?? '';
         }} />
-      <SegmentedChoiceItem<'off' | 'configured'> testIDPrefix="deployment-defaults.alertChannels"
+      <Item testID="deployment-defaults.alertChannels"
         title={t('settings.notifications')} subtitle={alertUnavailable
           ? t('projects.deployments.backupStatusUnavailable') : origin(resolved.sources.alertChannels)}
-        disabled={props.disabled || selectingAlert}
-        value={alertChannels.length === 0 ? 'off' : 'configured'} valueSource={inherited('alertChannels')}
-        options={[{ id: 'off', label: t('common.off') }, { id: 'configured', label: t('common.on') }]}
-        onChange={value => {
-          if (props.disabled || selectingAlert) return;
-          if (value === 'off') { change('alertChannels', []); return; }
-          if (!preferences.alertChannels?.length) void selectAlert();
-        }} />
+        rightElement={<Switch value={alertChannels.length > 0} disabled={props.disabled || selectingAlert}
+          onValueChange={on => {
+            if (props.disabled || selectingAlert) return;
+            if (!on) { change('alertChannels', []); return; }
+            if (!preferences.alertChannels?.length) void selectAlert();
+          }} />} />
       {preferences.alertChannels?.map((channel, index) => <Item
         key={`${channel.channelId}:${index}`} testID={`deployment-defaults.alertChannels.${index}`}
         title={channel.channelId} disabled={props.disabled || selectingAlert}

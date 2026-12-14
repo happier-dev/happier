@@ -21025,7 +21025,7 @@ settingsSession: {
         servicesFact: ({ count }: { count: number }) => `Wdrożone: ${count}`,
         openOnMachine: ({ machine }: { machine: string }) => `Otwórz na ${machine}`,
         rolloutFactStartFirst: "Bez przestoju",
-        rolloutFactRecreate: "W miejscu · krótko",
+        rolloutFactRecreate: "Krótki przestój",
         keptNone: "Wyłączone",
         serviceBuiltOn: ({ machine }: { machine: string }) => `Zbudowano na ${machine}`,
         addSecret: "Nowy sekret…",

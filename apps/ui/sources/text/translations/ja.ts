@@ -21110,7 +21110,7 @@ settingsSession: {
         servicesFact: ({ count }: { count: number }) => `${count} 件デプロイ済み`,
         openOnMachine: ({ machine }: { machine: string }) => `${machine} で開く`,
         rolloutFactStartFirst: "ダウンタイムなし",
-        rolloutFactRecreate: "その場で · 短時間",
+        rolloutFactRecreate: "短時間のダウンタイム",
         keptNone: "オフ",
         serviceBuiltOn: ({ machine }: { machine: string }) => `${machine} でビルド`,
         addSecret: "新しいシークレット…",

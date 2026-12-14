@@ -954,9 +954,11 @@ export const DeploymentReceiptDetail = React.memo(
                     key={`${image.service}:${image.platform}`}
                     testID={`project-deployments.receipt.image.${image.service}.${image.platform}`}
                     title={image.service}
+                    // Each reference is one mono line with a tail ellipsis at every width, never a wrap at its hyphen
+                    // (UI-FIDELITY-R4 R4-13).
                     subtitle={image.registryReference ?? image.configDigest}
                     subtitleStyle={styles.mono}
-                    subtitleLines={phone ? 2 : 1}
+                    subtitleLines={1}
                     detail={image.platform}
                     showChevron={false}
                   />

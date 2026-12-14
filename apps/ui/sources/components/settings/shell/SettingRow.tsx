@@ -7,7 +7,7 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { t, usePreferredLanguage } from '@/text';
 import { Item, type ItemProps } from '@/components/ui/lists/Item';
 import { usePopoverScrollSourceRef } from '@/components/ui/popover';
-import { findVerticalScroller } from '@/components/ui/code/view/readCodeViewReadingLine';
+import { revealInScrollSource } from '@/components/ui/popover/revealInScrollSource';
 import { useLayoutMaxWidth } from '@/components/ui/layout/layout';
 import { resolveItemGroupContentHorizontalInsetPx } from '@/components/ui/lists/itemGroupSpacing';
 import { GROUPED_SURFACE_RADIUS_PX, PAGE_LIST_METRICS } from '@/components/ui/lists/pageListMetrics';
@@ -86,16 +86,6 @@ function useRegisterRequestedAnchor(anchor: string, isTarget: boolean) {
 }
 
 /**
- * Centres a host that fits the visible page; a taller one (a whole section on a phone) lands at the
- * top of its scroller, so its heading sits just under the page header instead of above the screen.
- */
-function revealWebBlock(host: unknown): 'center' | 'start' {
-    if (typeof HTMLElement === 'undefined' || !(host instanceof HTMLElement)) return 'center';
-    const scroller = findVerticalScroller(host);
-    return scroller && host.getBoundingClientRect().height > scroller.clientHeight ? 'start' : 'center';
-}
-
-/**
  * Scrolls the host into view and pulses its overlay twice once `active` turns on (after `delayMs`);
  * under reduced motion it marks it briefly without animation.
  */
@@ -128,19 +118,8 @@ export function useSettingReveal(
         const value = highlightRef.current ?? (highlightRef.current = new Animated.Value(0));
         const useNativeDriver = Platform.OS !== 'web';
         const timer = setTimeout(() => {
-            const node = hostRef.current as unknown as {
-                scrollIntoView?: (options: Readonly<{ block: 'center' | 'start'; behavior: 'instant' }>) => void;
-                measureLayout?: (relativeTo: unknown, onSuccess: (x: number, y: number) => void, onFail: () => void) => void;
-            } | null;
-            if (Platform.OS === 'web') {
-                // Land before pulsing: a long smooth scroll can outlast the entire highlight.
-                node?.scrollIntoView?.({ block: revealWebBlock(hostRef.current), behavior: 'instant' });
-            } else {
-                const scroll = scrollSourceRef?.current as { scrollTo?: (options: Readonly<{ y: number; animated: boolean }>) => void; getInnerViewNode?: () => unknown } | null | undefined;
-                node?.measureLayout?.(scroll?.getInnerViewNode?.() ?? scroll, (_x, y) => {
-                    scroll?.scrollTo?.({ y: Math.max(0, y - 120), animated: !reducedMotion });
-                }, () => {});
-            }
+            // Land before pulsing: a long smooth scroll can outlast the entire highlight.
+            revealInScrollSource(hostRef.current, scrollSourceRef, { reducedMotion });
             if (reducedMotion) {
                 value.setValue(1);
                 Animated.timing(value, { toValue: 0, duration: 0, delay: REVEAL_PULSE_MS * 2, useNativeDriver }).start();

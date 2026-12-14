@@ -21199,7 +21199,7 @@ settingsSession: {
         servicesFact: ({ count }: { count: number }) => `${count} distribuiti`,
         openOnMachine: ({ machine }: { machine: string }) => `Apri su ${machine}`,
         rolloutFactStartFirst: "Senza interruzioni",
-        rolloutFactRecreate: "Sul posto · breve",
+        rolloutFactRecreate: "Breve interruzione",
         keptNone: "Disattivato",
         serviceBuiltOn: ({ machine }: { machine: string }) => `Compilato su ${machine}`,
         addSecret: "Nuovo segreto…",

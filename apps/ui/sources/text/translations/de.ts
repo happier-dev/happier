@@ -21293,7 +21293,7 @@ settingsSession: {
             servicesFact: ({ count }: { count: number }) => `${count} bereitgestellt`,
             openOnMachine: ({ machine }: { machine: string }) => `Auf ${machine} öffnen`,
             rolloutFactStartFirst: "Ohne Ausfallzeit",
-            rolloutFactRecreate: "Vor Ort · kurz",
+            rolloutFactRecreate: "Kurze Ausfallzeit",
             keptNone: "Aus",
             serviceBuiltOn: ({ machine }: { machine: string }) => `Gebaut auf ${machine}`,
             addSecret: "Neues Secret…",

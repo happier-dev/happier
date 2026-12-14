@@ -77,7 +77,8 @@ import { createDeploymentActions } from './deploymentActions';
 import { DeployOutcomeBanner, type DeploymentReviewHandle } from './DeploymentEnvironmentDetail';
 import { useDeploymentPlatformTargetTitles } from './DeploymentPlatformTargetSheet';
 import { PreviewTemplateRows } from './DeploymentPreviewTemplateRows';
-import { deploymentEnvironmentHealthPresentation, deploymentPreviewAvailability, readDeploymentRefusalRecovery } from './deploymentPresentation';
+import { deploymentEnvironmentHealthPresentation, deploymentMissingHealthCheckDetail, deploymentPreviewAvailability,
+  readDeploymentRefusalRecovery } from './deploymentPresentation';
 import { DeploymentPreviewVariables } from './DeploymentPreviewVariables';
 import { useDeploymentEnvironmentPreviews } from './useDeploymentProject';
 import {
@@ -715,6 +716,8 @@ function SavedCheckRows(props: SectionProps) {
 function ChecksRows(props: SectionProps) {
   const { environment, runtimeTargetLink } = props.detail;
   const { fact: health, causeTitle } = deploymentEnvironmentHealthPresentation(props.detail);
+  // A missing check is said once, as the Overview's Health fact says it, with where one is added (UI-FIDELITY-R4 R4-5).
+  const missingCheck = deploymentMissingHealthCheckDetail(props.detail.healthAggregate, runtimeTargetLink);
   const checks = useDeploymentEnvironmentChecks(props.controller, environment.id, props.demand);
   const interruptions = useDeploymentServiceInterruptions(props.demand.mounted && props.demand.visible && props.demand.focused
     ? props.controller.scope : null, environment.id, runtimeTargetLink?.id, runtimeTargetLink?.activeDeploymentId);
@@ -724,7 +727,7 @@ function ChecksRows(props: SectionProps) {
       <Item
         testID={`${props.testID}.health`}
         title={t('projects.deployments.healthTitle')}
-        subtitle={causeTitle ?? undefined}
+        subtitle={causeTitle ?? missingCheck ?? undefined}
         rightElement={<CorePluginUiPresentationScope>
           <Status tone={health.tone ?? 'neutral'} label={health.value} presentation="inline"
             indicator={health.tone !== undefined} />
@@ -743,10 +746,10 @@ function ChecksRows(props: SectionProps) {
         const failing = reportable.filter(service => service.observedAt !== null
           && (service.state === 'down' || service.state === 'degraded'));
         const checkCount = passing.length + failing.length;
-        // No service on this Machine has a check: there is no first check to wait for, so the row names the Machine
-        // where checks are set up and nothing else (UI-FIDELITY-R3 R3-10).
-        const summary = reportable.length === 0 && !backingUp ? null
-          : failing.length > 0
+        // No service on this Machine declares a check: Health above already says so and where one is added, so there
+        // is no row of checks to wait for or open (UI-FIDELITY-R4 R4-5).
+        if (reportable.length === 0 && !backingUp) return null;
+        const summary = failing.length > 0
           ? t('projects.deployments.checksFailing', { names: failing.map(service => service.name ?? service.serviceId).join(', ') })
           : backingUp ? t('projects.deployments.checksBackingUp')
           : member.status === 'ready' && passing.length > 0 && reportable.length === passing.length
@@ -759,8 +762,7 @@ function ChecksRows(props: SectionProps) {
             title={checkCount > 0
               ? t('projects.deployments.checksServices', { count: checkCount })
               : t('projects.deployments.checksNoServices')}
-            subtitle={summary === null ? props.machineName(member.machineId)
-              : t('projects.deployments.checksOnMachine', { summary, machine: props.machineName(member.machineId) })}
+            subtitle={t('projects.deployments.checksOnMachine', { summary, machine: props.machineName(member.machineId) })}
             // The checks are the Machine's own services (lab r7 `Health checks` →): they are set up there.
             {...(props.onOpenMachineServices
               ? { showChevron: true, onPress: () => props.onOpenMachineServices!(member.machineId) }

@@ -2116,11 +2116,13 @@ describe('Environment draft Machine Home', () => {
         // The hand-off never showed the earlier deploy as this one's outcome (R10 D3), and its route names the linked
         // resource it deploys, not the platform alone (R10 D4).
         expect(frames.map(entry => entry.handoff?.phase).filter(phase => phase === 'live')).toEqual([]);
-        expect(screen.getTextContent()).toContain('beta-west on ');
+        // The route is the sheet's subtitle once handed off (UI-FIDELITY-R4 R4-3).
+        expect(frame().route).toContain('beta-west on ');
         await settle(() => expect(screen.findByTestId('newApp.deploy.live.cancelled'), screen.getTextContent()).not.toBeNull());
+        // The card in its sheet presentation draws its own boxes, so its group adds none (UI-FIDELITY-R4 R4-3).
         const { ItemGroup } = await import('@/components/ui/lists/ItemGroup');
         expect(screen.findAllByType(ItemGroup).find(node => node.props.testID === 'project-deployments.draft.handoff.card')
-          ?.props.surface).toBeUndefined();
+          ?.props.surface).toBe('none');
         expect(creates).toBe(0);
         expect(links).toBe(0);
         await screen.unmount();

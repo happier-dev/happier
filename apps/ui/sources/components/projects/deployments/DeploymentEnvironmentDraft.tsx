@@ -30,6 +30,9 @@ import type { DeploymentTemplateV1 } from '@happier-dev/protocol/registries';
 import { environmentSecretBindingIdentityV1, projectEnvironmentSecretBindingIdentityV1, type DeploymentTemplateRefV1 } from '@happier-dev/protocol/deployments/storedAppInputV1';
 import { randomUUID } from '@/platform/randomUUID';
 import { Platform, View } from 'react-native';
+import { usePopoverScrollSourceRef } from '@/components/ui/popover/PopoverScrollSource';
+import { revealInScrollSource } from '@/components/ui/popover/revealInScrollSource';
+import { useReducedMotionPreference } from '@/hooks/ui/useReducedMotionPreference';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { Text } from '@/components/ui/text/Text';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
@@ -46,7 +49,7 @@ import { DeployMachineGlyph, DeployPlatformAccountValue, DeployWherePlatformFoot
 import { DeploymentSourceMethodChoice } from './DeploymentSourceMethodChoice';
 import { resolveDeploymentCreateSourceMethod } from '@happier-dev/deployment-protocol/v1';
 import { readProjectRepositoryIdentityV1 } from '@/sync/domains/widgets/projectWidgetAreaContext';
-import { DeploymentFirstDeployCard, type DeploymentFirstDeployPhase } from './DeploymentFirstDeployCard';
+import { DeploymentFirstDeployCard, type DeploymentFirstDeployFramedHead, type DeploymentFirstDeployPhase } from './DeploymentFirstDeployCard';
 import { readDeployReviewNews, type DeployReviewFact } from './deploymentSetupDeployReview';
 import { useEnvironmentRecord } from './useEnvironmentName';
 import type { DeploymentEnvironmentRefV1 } from '@happier-dev/protocol/deployments/deploymentEnvironmentRefV1';
@@ -341,8 +344,15 @@ export type DeploymentDraftFrame = Readonly<{
   refused: boolean;
   /** The press already made something (an Environment, a platform resource) whose own notice says what. */
   created: boolean;
-  /** Setup is replaced by the hand-off: the route line and the stop say it all, so the host draws no step heading (R4 N1). */
+  /** Setup is replaced by the hand-off: the route and the stop say it all, so the host draws no step heading (R4 N1). */
   handedOff: boolean;
+  /**
+   * What went where once handed off ("Production on vps-ams", f-e1/f-e15): the host says it as the sheet's subtitle, under
+   * the title that names the app (UI-FIDELITY-R4 R4-3).
+   */
+  route?: string | null;
+  /** Once handed off, the deploy card's run heading, which the host says as its title and subtitle (lab f-e1, f-e9). */
+  runHead?: DeploymentFirstDeployFramedHead | null;
   primary: Readonly<{ title: string; disabled: boolean; loading: boolean; testID: string }>;
   /** After the press (`deploying`): the Environment's deploy card is the step; live, it names the address it went live at. */
   handoff: Readonly<{ phase: DeploymentFirstDeployPhase; address: string | null }> | null;
@@ -479,6 +489,8 @@ export const DeploymentEnvironmentDraft = React.memo(
     const [redeployEarlierId, setRedeployEarlierId] = React.useState<string | null | undefined>(undefined);
     const redeployEarlier = React.useMemo(() => ({ id: redeployEarlierId, onRead: setRedeployEarlierId }), [redeployEarlierId]);
     const handoffPhase = handoff?.progress ?? null;
+    // The hand-off card's run heading, said by the sheet's head (UI-FIDELITY-R4 R4-3); null once it serves or before it reads.
+    const [runHead, setRunHead] = React.useState<DeploymentFirstDeployFramedHead | null>(null);
     const onHandoffPhase = React.useCallback((phase: DeploymentFirstDeployPhase, address: string | null) => {
       setHandoff(current => !current || (current.progress?.phase === phase && current.progress.address === address)
         ? current : { ...current, progress: { phase, address } });
@@ -1343,7 +1355,7 @@ export const DeploymentEnvironmentDraft = React.memo(
     const deleteEnvironment = actions?.deleteEnvironment;
     const discardable = stepped && reviewingDeploy && deployAsk !== null && !deployAsk.existing && !onPlatform
       && deployAsk.revision !== undefined && deleteEnvironment !== undefined;
-    const discardTitle = discardable ? t('newApp.deploy.askDiscard', { name: name.trim() }) : null;
+    const discardTitle = discardable ? t('newApp.deploy.askDiscard') : null;
     const discardSaved = useEventCallback(async () => {
       const ask = deployAsk;
       if (!discardable || !ask || ask.revision === undefined || !deleteEnvironment) return;
@@ -1443,6 +1455,15 @@ export const DeploymentEnvironmentDraft = React.memo(
       const items = approval ? describeDeploymentMachineReviewItems(approval) : [];
       return items.length > 0 ? items : null;
     }, [reviewingDeploy, stepReview, deployAsk]);
+    // The ask opens in place where the press left the sheet, often below the fold: it comes into view once on entry, so
+    // the next Deploy press answers what the person has seen (UI-FIDELITY-R4 R4-1).
+    const askShown = !reviewingCheckout && Boolean(stepReview) && deployAskLine !== null;
+    const askHostRef = React.useRef<View>(null);
+    const askScrollSource = usePopoverScrollSourceRef();
+    const askReducedMotion = useReducedMotionPreference();
+    React.useEffect(() => {
+      if (askShown) revealInScrollSource(askHostRef.current, askScrollSource, { reducedMotion: askReducedMotion });
+    }, [askShown, askScrollSource, askReducedMotion]);
     // The Environment is saved before a Machine can say what it runs (R3-6): the ask says so once, under its items.
     const askSavedNote = askMachineItems && !deployAsk?.existing ? t('newApp.deploy.askSaved', { name: name.trim() }) : null;
     // A Machine review's ask stands whole in the sheet (lead, items, saved note): the footer repeats none of it (R3-5).
@@ -1459,6 +1480,15 @@ export const DeploymentEnvironmentDraft = React.memo(
       : runsAsItIs ? t('newApp.deploy.setupTitleRun') : null);
     const setupLead = railpack ? t('newApp.deploy.setupLeadRailpack')
       : runsAsItIs ? definitionKind === 'image' ? t('newApp.deploy.setupLeadImage') : t('newApp.deploy.setupLeadCompose') : null;
+    // Setup's prepared platform resource, named by the platform once Setup prepared it.
+    const namedResource = onPlatform && platformTarget ? readPreparedPlatformResourceName(platformProvider, platformTarget.title) : null;
+    // The route names what it deploys to where: the resource Setup prepared or the one the person chose to Use ("<resource>
+    // on Vercel"), else the Environment on its Machine ("Production on vps-ams", f-e15). One with no name of its own is said
+    // by its platform alone, never "Vercel on Vercel" (R10 D4).
+    const routeResource = namedResource ?? (deployAsk?.existing ? askResource : null) ?? (onPlatform ? null : name.trim() || null);
+    const handoffCard = handoff !== null;
+    const handoffRoute = runsOnTitle ? routeResource ? t('newApp.deploy.setupTitle', { name: routeResource, target: runsOnTitle })
+      : runsOnTitle : null;
     const frame = React.useMemo((): DeploymentDraftFrame => ({
       step: draftStep,
       runsOn: runsOnKind ? { kind: runsOnKind, title: runsOnTitle, ...(runsOnPluginId ? { pluginId: runsOnPluginId } : {}),
@@ -1473,6 +1503,8 @@ export const DeploymentEnvironmentDraft = React.memo(
       // says nothing changes, and the screen fits what it asks instead of keeping Setup's height (R5 E4).
       created: partialEnvironment || createOutcomeUnknown || checkoutLocation.request !== null || reviewingDeploy,
       handedOff: draftStep === 'deploying' || (draftStep === 'configure' && partialEnvironment && refusal?.kind === 'refused'),
+      route: handoffRoute,
+      runHead: handoffCard ? runHead : null,
       primary: { title: primary.title, disabled: primary.disabled, loading: primary.loading, testID: primary.testID },
       handoff: handoffPhase,
       // The Environment page is the quieter way on (Done is the primary), in the footer in every phase so it never moves
@@ -1486,7 +1518,7 @@ export const DeploymentEnvironmentDraft = React.memo(
       press: pressStep, back: backStep, toWhere,
     }), [handoffPhase, deployFailed, openHandoffEnvironment, draftStep, runsOnKind, runsOnTitle, runsOnPluginId, setupHeading, setupLead, whereWaitingFor, configureWaitingFor, sourceTitle, sourceNote, sourceIsRepository, appName, partialEnvironment, createOutcomeUnknown, refusal, primary.title, primary.disabled,
       primary.loading, primary.testID, pressStep, backStep, toWhere, checkoutLocation.request, reviewingDeploy, footerStatus, stepReview,
-      discardTitle, discardSaved]);
+      discardTitle, discardSaved, handoffRoute, handoffCard, runHead]);
     const stepsHost = React.useRef(props.steps);
     stepsHost.current = props.steps;
     React.useEffect(() => { stepsHost.current?.onFrame(frame); }, [frame]);
@@ -2281,7 +2313,6 @@ export const DeploymentEnvironmentDraft = React.memo(
     const placeMachine = !onPlatform || setupWaitsForMachine;
     // Setup's result (lab dt11): one line saying what the press makes and then deploys, with Details beside it: the
     // facts that only Confirm used to carry (the build runtime, which Machine builds or reaches the platform).
-    const namedResource = onPlatform && platformTarget ? readPreparedPlatformResourceName(platformProvider, platformTarget.title) : null;
     const resultResource = onPlatform && platformTarget ? namedResource ?? platformTarget.title : null;
     const checkoutContinuationResource = checkoutResourceName ?? resultResource;
     // For own-server stepped Setup, the footer already carries the summary line ("Deploys main on vps-1 · free"),
@@ -2321,8 +2352,6 @@ export const DeploymentEnvironmentDraft = React.memo(
     // as Details says; the Machine that runs it), and the branch Setup named.
     const handoffBuilder = chosen && (!onPlatform || uploadBuiltOnMachine) ? { name: machineName(chosen.id), machine: !onPlatform }
       : onPlatform && runsOnTitle ? { name: runsOnTitle, machine: false } : null;
-    // The route names the resource it deploys: the one Setup prepared, or the Environment the person chose to Use.
-    const routeResource = namedResource ?? (deployAsk?.existing ? askResource : null);
     const handoffSubject = { appName, builder: handoffBuilder, what: sourceIsRepository ? branch : null,
       environmentTitle: name.trim() || t('projects.deployments.newEnvironment') };
     const stepResult = stepped && resultLine ? (
@@ -2518,6 +2547,7 @@ export const DeploymentEnvironmentDraft = React.memo(
           // technical details wait behind Technical details, and the footer's Deploy answers it.
           : reviewingDeploy && stepReview && deployAskLine ? (
             <ItemGroup testID="project-deployments.draft.deployReview" surface="none" header="none">
+              <View ref={askHostRef} testID="project-deployments.draft.deployAsk.host">
               <HappierDecisionBlock
                 theme={pluginTheme}
                 divided
@@ -2532,6 +2562,7 @@ export const DeploymentEnvironmentDraft = React.memo(
                 {askMachineItems ? null : <SurfaceStateCard testID="project-deployments.draft.deployAsk.summary" size="line" kind="warning"
                   title={deployAskLine.title} {...(deployAskLine.reason ? { reason: deployAskLine.reason } : {})} />}
               </HappierDecisionBlock>
+              </View>
               {/* The full record (Environment, Machine, every field) stays one quiet press away. */}
               <BareSectionContent>
                 <View style={styles.askDetails}>
@@ -2553,47 +2584,17 @@ export const DeploymentEnvironmentDraft = React.memo(
       // Keep the visited Setup editor's resource and document when the person goes back to Where.
       return (
         <View testID="project-deployments.draft">
-          {(draftStep === 'deploying' || handedOffRefused) && props.lifetime ? (
-            <ItemGroup surface="none" header="none" testID="project-deployments.draft.handoff">
-              <BareSectionContent>
-                <View style={styles.handoff}>
-                  {/* The route folds to one line (lab dt10): what deploys, and where. */}
-                  <View style={[styles.route, props.phone ? styles.routeWrap : null]}>
-                    {/* Each half keeps its mark beside its words: a phone wraps between the halves, never inside one (R5 E10). */}
-                    <View style={styles.routePart}>
-                      {sourceIsRepository ? <Icon name="git-branch" size={ICON_SIZE.sm} color={theme.colors.text.secondary} /> : null}
-                      <Text variant="body" numberOfLines={props.phone ? undefined : 1} style={[styles.routeText, { color: theme.colors.text.secondary }]}>
-                        {[sourceTitle, branch].filter(Boolean).join(' · ')}
-                      </Text>
-                    </View>
-                    <Icon name="caret-right" size={ICON_SIZE.sm} color={theme.colors.text.secondary} />
-                    <View style={styles.routePart}>
-                      {runsOnPluginId && runsOnTitle ? <PluginMark title={runsOnTitle} pluginId={runsOnPluginId} size="glyph" />
-                        : <Icon name="hard-drives" size={ICON_SIZE.sm} color={theme.colors.text.secondary} />}
-                      <Text variant="body" numberOfLines={props.phone ? undefined : 1} style={[styles.routeText, { color: theme.colors.text.secondary }]}>
-                        {/* Use <Environment> names that Environment's linked resource (R10 D4); one with no name of its own is said by its
-                            platform alone, never "Vercel on Vercel". */}
-                        {routeResource && runsOnTitle ? t('newApp.deploy.setupTitle', { name: routeResource, target: runsOnTitle }) : runsOnTitle}
-                      </Text>
-                    </View>
-                  </View>
-                </View>
-              </BareSectionContent>
-            </ItemGroup>
-          ) : null}
           {handoff && props.lifetime ? (
-            // The Environment page's own deploy card, on its own sheet as the page draws it; a canceled or unconfirmed deploy
-            // is the unboxed stop line every other stop is (R5 E7, R6 D12), so the sheet steps aside; a canceled redeploy's
-            // card brings the earlier serving deploy's receipt on its own sheet (R8 D2). The phase alone decides, so the
-            // card's topology never flips while its reads settle.
+            // The Environment page's deploy card in its sheet presentation (f-e1, f-e9, f-e15): the sheet's title and subtitle
+            // say what deploys and where (its run heading or the route, UI-FIDELITY-R4 R4-3), so the card draws its own boxes
+            // and no heading of its own; a canceled or unconfirmed deploy is the unboxed stop line every other stop is (R5 E7,
+            // R6 D12). The phase alone decides, so the card's topology never flips while its reads settle.
             <View style={draftStep === 'deploying' ? null : styles.hiddenStep}>
-              <ItemGroup testID="project-deployments.draft.handoff.card"
-                {...(handoffPhase?.phase === 'unconfirmed'
-                  ? { surface: 'none' as const, header: 'none' as const } : {})}>
+              <ItemGroup testID="project-deployments.draft.handoff.card" surface="none" header="none">
                 <DeploymentFirstDeployCard serverId={props.lifetime.scope.serverId} projectSourceId={handoff.projectSourceId}
                   environmentId={handoff.environmentId} accountId={props.lifetime.scope.accountId} phone={props.phone}
                   platformTitle={onPlatform ? runsOnTitle : null} subject={handoffSubject} onOpenEnvironment={openHandoffEnvironment}
-                  onPhase={onHandoffPhase} onApprovalRequested={onApprovalRequested}
+                  onPhase={onHandoffPhase} onApprovalRequested={onApprovalRequested} framedInModal onFramedHead={setRunHead}
                   {...(handoff.redeploy ? { earlier: redeployEarlier } : {})} />
               </ItemGroup>
             </View>
@@ -2835,7 +2836,6 @@ const styles = StyleSheet.create((theme) => ({
   detailsToggle: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s4 },
   moreBuildSettingsToggle: { flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: theme.space.s6, marginTop: theme.space.s14, paddingVertical: 0 },
   // The route line stands a step above what the press made (lab dt10), never touching the card under it.
-  handoff: { gap: theme.space.s16, paddingBottom: theme.space.s12 },
   askDetails: { flexDirection: 'row', paddingTop: theme.space.s8 },
   // The map row opens one untitled section's step below what precedes it, as the sections around it do.
   // Each card is as tall as what it holds: a short Machine card beside a long code card is not stretched into an
@@ -2856,11 +2856,6 @@ const styles = StyleSheet.create((theme) => ({
   // The next card's section spacing sits below the bridge; pulling it up centres the bridge in the gap.
   bridgeDown: { alignItems: 'center', gap: theme.space.s2, marginTop: theme.space.s4, marginBottom: -theme.space.s16 },
   bridgeDownLine: { width: StyleSheet.hairlineWidth, height: theme.space.s8 },
-  route: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s8, minWidth: 0 },
-  routeText: { flexShrink: 1, minWidth: 0 },
-  routePart: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s8, minWidth: 0, flexShrink: 1 },
-  // A phone sets the place on its own line rather than cutting both halves (R4 N1, lab dt10 phone).
-  routeWrap: { flexWrap: 'wrap', rowGap: theme.space.s4 },
   resultText: { flex: 1, minWidth: 0 },
 }));
 

@@ -242,10 +242,26 @@ export const DeploymentServingReceipt = React.memo(
               }
             />
           </HappierPressable>
+          {/* A healthy result is quiet (f-e15): only its log is one press away. A step that failed or never finished
+              keeps its strip, so what needs the person shows where it happened (UI-FIDELITY-R4 R4-7). */}
+          {built && (built.steps.some((step) => step.state !== 'succeeded') || built.railpack || hasLog) ? (
+            <View style={styles.framedBuilt} testID="project-deployments.environment.serving.built">
+              {built.steps.some((step) => step.state !== 'succeeded') ? (
+                <DeploymentStepStrip variant={props.phone ? 'dots' : 'full'} steps={built.steps}
+                  testID="project-deployments.environment.serving.steps" />
+              ) : null}
+              {built.railpack || hasLog ? <View style={styles.framedLog}><TextLinkButton testID="project-deployments.environment.serving.log"
+                tone="quiet" size="meta"
+                label={t(built.railpack ? 'projects.deployments.preparation.railpack.buildPlan' : 'projects.deployments.deployLog')}
+                expanded={disclosure?.expanded} onPress={disclosure?.onPress ?? props.onOpenReceipt} /></View> : null}
+            </View>
+          ) : null}
           {disclosure?.expanded ? disclosure.content : null}
         </View>
       );
     }
+    // In a sheet the run's heading is the sheet's own head ("Deploying storefront", "Couldn’t deploy", f-e1, f-e9), so the
+    // card drops it and keeps its Cancel beside the steps (UI-FIDELITY-R4 R4-3).
     const omitRunHeader = framed && runLeads;
     return (
       <View
@@ -323,6 +339,7 @@ export const DeploymentServingReceipt = React.memo(
               </View>
             )}
             {!runLeads && props.phone && hasRunActions(run) ? <View style={styles.phoneActions}><RunActions run={run} /></View> : null}
+            {omitRunHeader && hasRunActions(run) ? <View style={styles.framedRunActions}><RunActions run={run} /></View> : null}
             {run.steps.length > 0 ? (
               <View style={omitRunHeader ? styles.tracksFramed : styles.tracks}>
                 <DeploymentStepStrip variant="full" narrow={props.phone} dimmed={run.dimmed === true} steps={run.steps}
@@ -629,6 +646,9 @@ const styles = StyleSheet.create((theme) => ({
   framedAddressText: { flex: 1, minWidth: 0 },
   framedPendingGroup: { gap: theme.space.s8, minWidth: 0 },
   framedFacts: { minWidth: 0 },
+  framedBuilt: { minWidth: 0, gap: theme.space.s12 },
+  framedLog: { alignSelf: 'flex-start' },
+  framedRunActions: { flexDirection: 'row', justifyContent: 'flex-end', marginBottom: theme.space.s8 },
   top: { flexDirection: 'row', alignItems: 'flex-start', gap: theme.space.s16 },
   topText: { flex: 1, minWidth: 0, gap: theme.space.s2 },
   addressRow: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s8, minWidth: 0 },

@@ -109,8 +109,7 @@ import {
   deploymentEnvironmentHealthPresentation,
   deploymentHealthFact,
   deploymentEnvironmentAttention,
-  deploymentEnvironmentHealthKind,
-  deploymentNoHealthCheckDetail,
+  deploymentMissingHealthCheckDetail,
   deploymentAttentionLeaves,
   deploymentPreviewAvailability,
   deploymentReadIssue,
@@ -1621,8 +1620,8 @@ export const DeploymentEnvironmentDetail = React.memo(
                         layout="columns" narrow={props.phone}
                         facts={activeReceipt || failedFirstContent
                           ? overviewFacts(detail, services.length, activeReceipt ? activeReceipt.facts.retainedPreviousCount ?? null : 0, latest?.state,
-                            deploymentNoHealthCheckDetail(runtime), addCheck)
-                          : overviewPendingFacts(detail, latest?.state, deploymentNoHealthCheckDetail(runtime), addCheck)}
+                            deploymentMissingHealthCheckDetail(detail.healthAggregate, runtime), addCheck)
+                          : overviewPendingFacts(detail, latest?.state, deploymentMissingHealthCheckDetail(detail.healthAggregate, runtime), addCheck)}
                       /></BareSectionContent>
                     </ItemGroup>
                   ) : null}
@@ -2313,7 +2312,7 @@ function overviewFacts(detail: DeploymentEnvironmentDetailV1, serviceCount: numb
   onAddCheck: (() => void) | null): FactStripFact[] {
   const health = detail.healthAggregate;
   // A missing check says where one is added, while it is missing, deploying or not, so the strip keeps its height.
-  const unchecked = noCheckDetail !== null && deploymentEnvironmentHealthKind(health) === 'unchecked';
+  const unchecked = noCheckDetail !== null;
   // The one Health owner says it, never an empty value: where nothing watches it, the strip offers the check
   // (monitoring-1115 a2: "Not checked · Add a check").
   const { offerCheck, ...healthFact } = deploymentHealthFact(health, latestState);
@@ -2972,6 +2971,8 @@ function EnvironmentServiceRows(
       if (item) openOnMachine(item)?.();
     },
   });
+  // A column holds values: with no service reached anywhere, Reached at is not drawn as a column of dashes (UI-FIDELITY-R4 R4-11).
+  const anyReached = items.some((item) => item.serves.length > 0);
   const anatomy = React.useMemo<CollectionAnatomy<EnvironmentServiceItem>>(() => ({
     glyph: (item) => <Icon name={item.row ? machineServiceIcon(item.row) : 'cube'} size={ICON_SIZE.md} color={theme.colors.text.secondary} />,
     title: (item) => item.service.name,
@@ -2980,10 +2981,10 @@ function EnvironmentServiceRows(
     // A phone drops the State column, so the state leads the second line instead (R14-D10), from the same owner.
     bylineLead: (item, layout) => item.row && layout?.fieldColumns !== true ? <MachineServiceStateWord row={item.row} /> : null,
     fields: [
-      { key: 'reachedAt', title: t('projects.deployments.overviewStatus.columnReachedAt'), minWidth: 160, priority: 3, listColumn: true,
-        render: (item) => item.serves.length > 0
+      ...(anyReached ? [{ key: 'reachedAt', title: t('projects.deployments.overviewStatus.columnReachedAt'), minWidth: 160, priority: 3,
+        listColumn: true, render: (item: EnvironmentServiceItem) => item.serves.length > 0
           ? <Text variant="meta" style={[styles.mono, styles.cellQuiet]} numberOfLines={1}>{item.serves.join(', ')}</Text>
-          : <Text variant="meta" style={styles.cellQuiet}>—</Text> },
+          : <Text variant="meta" style={styles.cellQuiet}>—</Text> }] : []),
       // Memory and State come from the service owner, so a stop the person asked for reads as that stop (FIDELITY G10).
       ...machineServiceColumnFields<EnvironmentServiceItem>(serviceRowOf).filter((field) => field.key === 'memory'),
       neverStartedStateField(machineServiceStateField<EnvironmentServiceItem>(serviceRowOf), props.neverStarted),
@@ -2991,7 +2992,7 @@ function EnvironmentServiceRows(
     accessibilityLabel: (item) => item.row ? `${item.service.name}, ${machineServiceStateLabel(item.row)}` : item.service.name,
     testID: (item) => `project-deployments.environment.services.${item.service.name}`,
     columnTitles: { title: t('machineServices.columns.service') },
-  }), [props.neverStarted, theme.colors.text.secondary]);
+  }), [anyReached, props.neverStarted, theme.colors.text.secondary]);
   // Each row's one ⋯ (DESIGN-ACCEPT-OWNED-1202 §1 e): its operations join the list's own row menu, beside Select,
   // instead of a second menu of the row's own.
   const menuFor = React.useCallback((item: EnvironmentServiceItem): CollectionRowActions => {

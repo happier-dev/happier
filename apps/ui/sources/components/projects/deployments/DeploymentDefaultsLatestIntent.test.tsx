@@ -22,6 +22,7 @@ installDisconnectedServerSocketBoundary();
 await loadSyncSingletonForTests();
 const { SegmentedChoiceItem } = await import('@/components/ui/lists/SegmentedChoiceItem');
 const { FieldValueItem } = await import('@/components/ui/forms/FieldValueItem');
+const { Item } = await import('@/components/ui/lists/Item');
 const original = storage.getState();
 afterEach(() => { standardCleanup(); storage.setState(original, true); router.resetParams(); vi.unstubAllGlobals(); });
 
@@ -65,7 +66,8 @@ it.each(['account', 'project'] as const)('retains rapid %s defaults edits and ne
         const row = (prefix: string) => screen.findAllByType(SegmentedChoiceItem).find(item => item.props.testIDPrefix === prefix)!;
         const database = () => row('deployment-defaults.previewDatabase');
         await vi.waitFor(() => expect(database()?.props.disabled).toBe(false));
-        const changeAlertsFromOpenedEditor = row('deployment-defaults.alertChannels').props.onChange;
+        const changeAlertsFromOpenedEditor = screen.findAllByType(Item)
+            .find(item => item.props.testID === 'deployment-defaults.alertChannels')!.props.rightElement.props.onValueChange;
         await act(async () => database().props.onChange('none'));
         await vi.waitFor(() => expect(writes).toBe(1));
         expect(database().props.disabled).toBe(false);
@@ -73,7 +75,7 @@ it.each(['account', 'project'] as const)('retains rapid %s defaults edits and ne
         const retention = () => screen.findAllByType(FieldValueItem).find(item => item.props.testID === 'deployment-defaults.retention')!;
         await act(async () => expect(retention().props.onCommit('12')).toBe('12'));
         for (const choice of ['branch', 'none', 'own', 'branch', 'branch']) await act(async () => database().props.onChange(choice));
-        await act(async () => changeAlertsFromOpenedEditor('off'));
+        await act(async () => changeAlertsFromOpenedEditor(false));
         expect(database().props.value).toBe('branch');
         await act(async () => first.resolve());
         const persisted = async () => owner === 'account' ? account.persistedSettings.deploymentDefaultsV1
