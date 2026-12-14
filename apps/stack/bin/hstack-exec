@@ -135,26 +135,11 @@ if [ "${HSTACK_EXEC_CONTROLLER_LIFELINE-}" = 1 ] && [ -z "${control_input_pid-}"
 fi
 
 run_remote_ssh_probe() {
-  # Read-only observations may retry a failed multiplex channel once without
-  # changing or stopping its configured master.
   probe_command=$1
   shift
-  if [ -n "$ssh_config" ]; then
-    ssh -T -F "$ssh_config" -o BatchMode=yes "$@" "$ssh_target" "$probe_command"
-    probe_status=$?
-    if [ "$probe_status" -eq 255 ]; then
-      ssh -T -F "$ssh_config" -o ControlMaster=no -o ControlPath=none -o BatchMode=yes "$@" "$ssh_target" "$probe_command"
-      return $?
-    fi
-    return "$probe_status"
-  fi
-  ssh -T -o BatchMode=yes "$@" "$ssh_target" "$probe_command"
-  probe_status=$?
-  if [ "$probe_status" -eq 255 ]; then
-    ssh -T -o ControlMaster=no -o ControlPath=none -o BatchMode=yes "$@" "$ssh_target" "$probe_command"
-    return $?
-  fi
-  return "$probe_status"
+  bash "$script_dir/../scripts/utils/dev_targets/placement_ssh_probe.sh" \
+    "${placement_probe_budget:-0}" "${probe_tmp-}/${number-}.ssh-completion" \
+    "$ssh_config" "$ssh_target" "$probe_command" "$@"
 }
 
 score_load_sample() {
@@ -1603,9 +1588,13 @@ remote_load_probe() {
   fi
   disk_probe_command="node $(quote_remote "$remote_executor_repo/apps/stack/scripts/utils/dev_targets/worker_disk_budget.mjs") --check $(quote_remote "--class=$disk_probe_class") $(quote_remote "--repo=$remote_repo") $(quote_remote "--cache=$remote_home/cache")$disk_probe_floor_argument >/dev/null"
   set --
-  # Only AUTO candidate placement may abandon a slow connect and choose another
-  # worker. Exact observations and every authoritative channel inherit SSH config.
-  [ -n "$explicit_target_number" ] || set -- -o "ConnectTimeout=$(placement_probe_connect_timeout_seconds)"
+  # Only AUTO may abandon a slow observation and try another worker. Bound the
+  # entire read-only SSH exchange, including a retry after a stale mux channel.
+  placement_probe_budget=0
+  if [ -z "$explicit_target_number" ]; then
+    placement_probe_budget=$(placement_probe_connect_timeout_seconds)
+    set -- -o "ConnectTimeout=$placement_probe_budget"
+  fi
   if [ "$disk_only" = disk-only ]; then
     run_remote_ssh_probe "$path_setup$disk_probe_command" "$@"
     return $?
@@ -1706,6 +1695,7 @@ printf '%s %s %s %s %s %s %s %s %s %s %s %s\\n' \"\$unreserved_memory\" \"\$depe
 
 placement_probe_failure_reason() {
   case "$1" in
+    124) printf probe-timeout ;;
     255) printf unreachable ;;
     76) printf disk ;;
     77) printf capability ;;
@@ -1857,6 +1847,11 @@ EOF
       observation=$(remote_load_probe "$number" 2>/dev/null)
     fi
     load_probe_status=$?
+    if [ "$load_probe_status" -eq 124 ]; then
+      # A slow response is specific to this selection, so leave no cache entry.
+      printf '%s %s 0 - 1 probe-timeout\n' "$number" "$name"
+      return
+    fi
     sample=
     runtime_worker_target=-
     if [ "$load_probe_status" -eq 0 ]; then
