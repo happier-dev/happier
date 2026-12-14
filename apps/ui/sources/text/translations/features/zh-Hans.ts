@@ -3028,6 +3028,7 @@ const zhHans: Copy = {
     rotateRecoveryKeyTryAgain: "Home 服务器无法发起新的请求。请稍后重试。",
     rotateRecoveryKeyHistoryUnavailable: "无法打开加密的恢复历史。请保留当前备份，然后重试。",
     rotateRecoveryKeyUnavailable: "此账号暂时无法更换恢复密钥。",
+    accountEncryptionSetupModuleLoadFailed: "未能完成账户加密设置。下次打开 Happier 时会重试。",
 };
 
 const accountEncryptionRecoveryTranslations = { 'zh-Hans': zhHans } as const;

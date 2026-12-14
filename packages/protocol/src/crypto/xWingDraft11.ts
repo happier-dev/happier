@@ -1,3 +1,4 @@
+import { AccountPqModuleLoadError } from './accountPqModuleLoadError.js';
 import { decodeBase64, encodeBase64 } from './base64.js';
 import { XWING_DRAFT11_PUBLIC_KEY_BYTES, XWING_DRAFT11_SEED_BYTES } from './encryptedDataKeyEnvelopeFormatV1.js';
 import { isValidBoxBundlePublicKey } from './boxPublicKeyValidation.js';
@@ -5,8 +6,12 @@ import { deriveAccountXWingSeedV1 } from './keyDerivation.js';
 import type { XWingDraft11Kem, XWingDraft11Recipient } from './xWingBoxV1.js';
 
 async function loadKem() {
-  const { ml_kem768_x25519 } = await import('@noble/post-quantum/hybrid.js');
-  return ml_kem768_x25519;
+  try {
+    const { ml_kem768_x25519 } = await import('@noble/post-quantum/hybrid.js');
+    return ml_kem768_x25519;
+  } catch {
+    throw new AccountPqModuleLoadError();
+  }
 }
 
 export async function loadXWingDraft11(): Promise<XWingDraft11Kem> {

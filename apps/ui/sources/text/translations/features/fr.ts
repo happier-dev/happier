@@ -3162,6 +3162,7 @@ const fr: Copy = {
     rotateRecoveryKeyTryAgain: "Le serveur Home n’a pas pu lancer une nouvelle demande. Réessaie dans un instant.",
     rotateRecoveryKeyHistoryUnavailable: "Impossible d’ouvrir ton historique de récupération chiffré. Garde ta sauvegarde actuelle et réessaie.",
     rotateRecoveryKeyUnavailable: "Le remplacement de la clé de récupération est actuellement indisponible pour ce compte.",
+    accountEncryptionSetupModuleLoadFailed: "La configuration du chiffrement de ton compte n’a pas abouti. Happier réessaiera la prochaine fois que tu l’ouvriras.",
 };
 
 const accountEncryptionRecoveryTranslations = { fr } as const;

@@ -3138,6 +3138,7 @@ const de: Copy = {
     rotateRecoveryKeyTryAgain: "Der Home-Server konnte keine neue Anfrage starten. Versuche es gleich noch einmal.",
     rotateRecoveryKeyHistoryUnavailable: "Der verschlüsselte Wiederherstellungsverlauf konnte nicht geöffnet werden. Behalte deine aktuelle Sicherung und versuche es erneut.",
     rotateRecoveryKeyUnavailable: "Der Wiederherstellungsschlüssel dieses Kontos kann derzeit nicht geändert werden.",
+    accountEncryptionSetupModuleLoadFailed: "Die Einrichtung der Kontoverschlüsselung konnte nicht abgeschlossen werden. Happier versucht es beim nächsten Öffnen erneut.",
 };
 
 const accountEncryptionRecoveryTranslations = { de } as const;

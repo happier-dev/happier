@@ -1,4 +1,5 @@
 import { decodeCanonicalBase64UrlFixedLength } from '../machines/peer/mediation/strictBase64Url.js';
+import { AccountPqModuleLoadError } from './accountPqModuleLoadError.js';
 import { encodeBase64 } from './base64.js';
 
 // FIPS 204 pure ML-DSA-65. Importing the wire sizes must not load the primitive.
@@ -7,10 +8,19 @@ export const ACCOUNT_ML_DSA_65_SIGNATURE_BYTES = 3309;
 
 const ML_DSA_SEED_BYTES = 32;
 
+async function loadMlDsa65() {
+  try {
+    const { ml_dsa65 } = await import('@noble/post-quantum/ml-dsa.js');
+    return ml_dsa65;
+  } catch {
+    throw new AccountPqModuleLoadError();
+  }
+}
+
 async function expandAccountSigningSeed(seed: Uint8Array) {
   if (seed.length !== ML_DSA_SEED_BYTES) throw new RangeError('Invalid Account ML-DSA-65 seed length');
-  const { ml_dsa65 } = await import('@noble/post-quantum/ml-dsa.js');
-  return { mlDsa65: ml_dsa65, ...ml_dsa65.keygen(seed) };
+  const mlDsa65 = await loadMlDsa65();
+  return { mlDsa65, ...mlDsa65.keygen(seed) };
 }
 
 export async function deriveAccountMlDsa65PublicKey(seed: Uint8Array): Promise<Uint8Array> {
@@ -60,8 +70,7 @@ export async function verifyAccountMlDsa65(
   if (signature.length !== ACCOUNT_ML_DSA_65_SIGNATURE_BYTES || publicKey.length !== ACCOUNT_ML_DSA_65_PUBLIC_KEY_BYTES) {
     return false;
   }
-  const { ml_dsa65 } = await import('@noble/post-quantum/ml-dsa.js');
-  return ml_dsa65.verify(signature, message, publicKey);
+  return (await loadMlDsa65()).verify(signature, message, publicKey);
 }
 
 /** Signs an admitted statement only with the initial Account key already pinned by its authority. */

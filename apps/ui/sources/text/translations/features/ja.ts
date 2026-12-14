@@ -3083,6 +3083,7 @@ const ja: Copy = {
     rotateRecoveryKeyTryAgain: "Home サーバーが新しいリクエストを開始できませんでした。少し待ってからもう一度お試しください。",
     rotateRecoveryKeyHistoryUnavailable: "暗号化された復旧履歴を開けませんでした。現在のバックアップを保持して、もう一度お試しください。",
     rotateRecoveryKeyUnavailable: "現在、このアカウントの復旧キーは変更できません。",
+    accountEncryptionSetupModuleLoadFailed: "アカウントの暗号化設定が完了しませんでした。次回 Happier を開いたときに再試行します。",
 };
 
 const accountEncryptionRecoveryTranslations = { ja } as const;

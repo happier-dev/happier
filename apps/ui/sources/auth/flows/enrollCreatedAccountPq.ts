@@ -4,6 +4,7 @@ import {
     type AccountPqEnrollmentMutationRequestV1,
     type AccountPqEnrollmentMutationResponseV1,
 } from '@happier-dev/protocol/crypto/accountPqEnrollment';
+import { AccountPqModuleLoadError } from '@happier-dev/protocol/crypto/accountPqModuleLoadError';
 import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { AccountRecipientKeyUnavailableResponseSchema } from '@happier-dev/protocol/account/encryptionMode';
 import type { AccountPqCurrentBindingProof } from '@happier-dev/protocol/crypto/accountPqCurrentBinding';
@@ -80,12 +81,12 @@ export async function ensureRecoveryAccountPqRecipientAtHome(
     });
 }
 
-/** Enrolls the persisted original recovery credential after the launch gate. */
-export async function enrollCreatedAccountPq(home: CreatedAccountHome, token: string): Promise<void> {
+/** Returns whether enrollment finished for the still-current original credential. */
+export async function enrollCreatedAccountPq(home: CreatedAccountHome, token: string): Promise<boolean> {
     const readCredential = () => TokenStorage.getCredentialsForServerUrl(home.canonicalServerUrl, { serverId: home.serverId });
     const credentials = await readCredential();
     if (home.isCurrent?.() === false || credentials?.token !== token || !('secret' in credentials)
-        || credentials.custody === 'historical' || credentials.recoveryLocator) return;
+        || credentials.custody === 'historical' || credentials.recoveryLocator) return false;
 
     const accountId = parseToken(token);
     const credentialScopeKey = resolveAuthCredentialsScopeKey(credentials);
@@ -94,27 +95,33 @@ export async function enrollCreatedAccountPq(home: CreatedAccountHome, token: st
         ...(home.runtimeOrigin ? { runtimeOrigin: home.runtimeOrigin } : {}),
         ...(home.homeCarrier ? { homeCarrier: home.homeCarrier } : {}),
     });
-    let signedRecipient: AccountPqCurrentBindingProof | undefined;
-    if (home.verifyExistingRecipient) {
-        const { fetchAccountEncryptionCurrentness } = await import('@/sync/api/account/apiAccountEncryptionMode');
-        const currentness = await fetchAccountEncryptionCurrentness(credentials, { request: requestFor(credentials) });
-        if (currentness.mode !== 'e2ee' || currentness.rotatedContentKeyFingerprint) return;
-        signedRecipient = currentness.signedXWingRecipient;
-    }
-    const recoverySecret = decodeBase64(credentials.secret, 'base64url');
     let mutationCredentials: AuthCredentials = credentials;
+    const credentialIsCurrent = async () => {
+        const current = await readCredential();
+        if (home.isCurrent?.() === false || !current || resolveAuthCredentialsScopeKey(current) !== credentialScopeKey) return false;
+        // Each mutation uses the bearer from the scope check immediately preceding it.
+        mutationCredentials = current;
+        return true;
+    };
     try {
-        await ensureRecoveryAccountPqRecipientAtHome((path, init, consume) => requestFor(mutationCredentials)(path, init, { retry: 'none' }, consume), {
-            homeId: home.serverIdentityId, accountId, recoverySecret, signedRecipient,
-            credentialIsCurrent: async () => {
-                const current = await readCredential();
-                if (home.isCurrent?.() === false || !current || resolveAuthCredentialsScopeKey(current) !== credentialScopeKey) return false;
-                // Each mutation uses the bearer from the scope check immediately preceding it.
-                mutationCredentials = current;
-                return true;
-            },
-        });
-    } finally {
-        recoverySecret.fill(0);
+        let signedRecipient: AccountPqCurrentBindingProof | undefined;
+        if (home.verifyExistingRecipient) {
+            const { fetchAccountEncryptionCurrentness } = await import('@/sync/api/account/apiAccountEncryptionMode');
+            const currentness = await fetchAccountEncryptionCurrentness(credentials, { request: requestFor(credentials) });
+            if (currentness.mode !== 'e2ee' || currentness.rotatedContentKeyFingerprint) return false;
+            signedRecipient = currentness.signedXWingRecipient;
+        }
+        const recoverySecret = decodeBase64(credentials.secret, 'base64url');
+        try {
+            await ensureRecoveryAccountPqRecipientAtHome((path, init, consume) => requestFor(mutationCredentials)(path, init, { retry: 'none' }, consume), {
+                homeId: home.serverIdentityId, accountId, recoverySecret, signedRecipient, credentialIsCurrent,
+            });
+        } finally {
+            recoverySecret.fill(0);
+        }
+    } catch (error) {
+        if (error instanceof AccountPqModuleLoadError && !await credentialIsCurrent()) return false;
+        throw error;
     }
+    return await credentialIsCurrent();
 }

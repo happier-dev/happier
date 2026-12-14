@@ -3125,6 +3125,7 @@ const ca: Copy = {
     rotateRecoveryKeyTryAgain: "El servidor Home no ha pogut iniciar una sol·licitud nova. Torna-ho a provar d’aquí a un moment.",
     rotateRecoveryKeyHistoryUnavailable: "No s’ha pogut obrir l’historial de recuperació xifrat. Conserva la còpia actual i torna-ho a provar.",
     rotateRecoveryKeyUnavailable: "Ara mateix no es pot canviar la clau de recuperació d’aquest compte.",
+    accountEncryptionSetupModuleLoadFailed: "No s’ha pogut completar la configuració del xifratge del compte. Happier ho tornarà a provar el pròxim cop que l’obris.",
 };
 
 const accountEncryptionRecoveryTranslations = { ca } as const;

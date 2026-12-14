@@ -3136,6 +3136,7 @@ const ru: Copy = {
     rotateRecoveryKeyTryAgain: "Сервер Home не смог создать новый запрос. Попробуйте ещё раз чуть позже.",
     rotateRecoveryKeyHistoryUnavailable: "Не удалось открыть зашифрованную историю восстановления. Сохраните текущую резервную копию и попробуйте ещё раз.",
     rotateRecoveryKeyUnavailable: "Сейчас для этого аккаунта недоступна замена ключа восстановления.",
+    accountEncryptionSetupModuleLoadFailed: "Не удалось завершить настройку шифрования аккаунта. Happier повторит попытку при следующем запуске.",
 };
 
 const accountEncryptionRecoveryTranslations = { ru } as const;

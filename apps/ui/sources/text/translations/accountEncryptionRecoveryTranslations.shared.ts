@@ -36,6 +36,7 @@ export const en = {
     rotateRecoveryKeyTryAgain: "Home could not start a new rotation request. Try again in a moment.",
     rotateRecoveryKeyHistoryUnavailable: "Your encrypted recovery history could not be opened. Keep your current backup and try again.",
     rotateRecoveryKeyUnavailable: "Recovery key rotation is unavailable for this account right now.",
+    accountEncryptionSetupModuleLoadFailed: "Account encryption setup didn’t finish. Happier will try again next time you open it.",
 };
 
 

@@ -3132,6 +3132,7 @@ const it: Copy = {
     rotateRecoveryKeyTryAgain: "Il server Home non ha potuto avviare una nuova richiesta. Riprova tra poco.",
     rotateRecoveryKeyHistoryUnavailable: "Impossibile aprire la cronologia di recupero cifrata. Conserva il backup attuale e riprova.",
     rotateRecoveryKeyUnavailable: "Al momento non è possibile cambiare la chiave di recupero di questo account.",
+    accountEncryptionSetupModuleLoadFailed: "La configurazione della crittografia dell’account non è stata completata. Happier riproverà la prossima volta che lo apri.",
 };
 
 const accountEncryptionRecoveryTranslations = { it } as const;

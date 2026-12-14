@@ -1,11 +1,17 @@
 
+import { AccountPqModuleLoadError } from '@happier-dev/protocol/crypto/accountPqModuleLoadError';
+
 import { whenLaunchUsable } from '@/boot/launchCurtain';
+import { publishPresentationNotice, retirePresentationNotice } from '@/components/sessions/presentation/presentationNotices';
+import { areServerProfileIdentifiersEquivalent, getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
+import { t } from '@/text';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import { captureExceptionIfEnabled } from '@/utils/system/sentry';
 
 import type { CreatedAccountHome } from './enrollCreatedAccountPq';
 
 type EnrollmentTransport = Pick<CreatedAccountHome, 'runtimeOrigin' | 'homeCarrier'>;
+const ENROLLMENT_NOTICE_KEY = 'auth.createdAccountPqEnrollment';
 
 export function scheduleCreatedAccountPqEnrollment(
     home: CreatedAccountHome,
@@ -16,13 +22,27 @@ export function scheduleCreatedAccountPqEnrollment(
         if (home.isCurrent?.() === false) return;
         const { enrollCreatedAccountPq } = await import('./enrollCreatedAccountPq');
         const acquired = await acquireTransport?.();
+        const isActiveHome = () => areServerProfileIdentifiersEquivalent(home.serverId, getActiveServerSnapshot().serverId);
         try {
-            await enrollCreatedAccountPq({ ...home, ...acquired?.transport }, token);
+            if (await enrollCreatedAccountPq({ ...home, ...acquired?.transport }, token) && isActiveHome()) {
+                retirePresentationNotice(ENROLLMENT_NOTICE_KEY);
+            }
+        } catch (error) {
+            if (error instanceof AccountPqModuleLoadError && isActiveHome()) {
+                publishPresentationNotice({
+                    key: ENROLLMENT_NOTICE_KEY,
+                    severity: 'warning',
+                    code: error.code,
+                    message: t('settingsAccount.accountEncryptionSetupModuleLoadFailed'),
+                });
+            }
+            throw error;
         } finally {
             await acquired?.close();
         }
     }), {
-        tag: 'auth.createdAccountPqEnrollment',
+        tag: ENROLLMENT_NOTICE_KEY,
+        logError: false,
         onError: () => {
             // Report the operation without including Home URLs or enrollment material.
             captureExceptionIfEnabled(new Error('Account post-quantum enrollment failed'), {

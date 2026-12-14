@@ -3137,6 +3137,7 @@ const pl: Copy = {
     rotateRecoveryKeyTryAgain: "Serwer Home nie mógł rozpocząć nowego żądania. Spróbuj ponownie za chwilę.",
     rotateRecoveryKeyHistoryUnavailable: "Nie udało się otworzyć zaszyfrowanej historii odzyskiwania. Zachowaj bieżącą kopię zapasową i spróbuj ponownie.",
     rotateRecoveryKeyUnavailable: "Obecnie nie można zmienić klucza odzyskiwania tego konta.",
+    accountEncryptionSetupModuleLoadFailed: "Nie udało się dokończyć konfiguracji szyfrowania konta. Happier spróbuje ponownie przy następnym uruchomieniu.",
 };
 
 const accountEncryptionRecoveryTranslations = { pl } as const;

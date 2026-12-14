@@ -1128,6 +1128,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_MODULE_LOADERS: Readonly<Record<st
     '@happier-dev/protocol/crypto/accountMlDsa65': () => require('@happier-dev/protocol/crypto/accountMlDsa65'),
     '@happier-dev/protocol/crypto/accountPqCurrentBinding': () => require('@happier-dev/protocol/crypto/accountPqCurrentBinding'),
     '@happier-dev/protocol/crypto/accountPqEnrollment': () => require('@happier-dev/protocol/crypto/accountPqEnrollment'),
+    '@happier-dev/protocol/crypto/accountPqModuleLoadError': () => require('@happier-dev/protocol/crypto/accountPqModuleLoadError'),
     '@happier-dev/protocol/crypto/accountScopedCipher': () => require('@happier-dev/protocol/crypto/accountScopedCipher'),
     '@happier-dev/protocol/crypto/accountScopedCipherEnvelope': () => require('@happier-dev/protocol/crypto/accountScopedCipherEnvelope'),
     '@happier-dev/protocol/crypto/apiTokenEncryptionAccess': () => require('@happier-dev/protocol/crypto/apiTokenEncryptionAccess'),

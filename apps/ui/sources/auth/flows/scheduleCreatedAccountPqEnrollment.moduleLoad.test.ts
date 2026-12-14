@@ -1,0 +1,110 @@
+import { once } from 'node:events';
+import { createServer } from 'node:http';
+import { expect, it, vi } from 'vitest';
+import { AccountPqEnrollmentMutationResponseV1Schema } from '@happier-dev/protocol/crypto/accountPqEnrollment';
+import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { deriveEd25519KeyPair } from '@happier-dev/protocol/crypto/ed25519';
+
+import { resolveAuthCredentialsScopeKey } from '@/auth/storage/resolveAuthCredentialsScopeKey';
+import { TokenStorage } from '@/auth/storage/tokenStorage';
+import { readPresentationNotices, retirePresentationNotice } from '@/components/sessions/presentation/presentationNotices';
+import { ACCOUNT_TOKEN_FOR_TESTS_EXPIRES_AT_SECONDS } from '@/dev/testkit/fixtures/accountToken';
+import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
+import { upsertAndActivateServer } from '@/sync/domains/server/serverRuntime';
+import { en } from '@/text/translations/en';
+
+import { scheduleCreatedAccountPqEnrollment } from './scheduleCreatedAccountPqEnrollment';
+
+const moduleLoad = vi.hoisted(() => ({ reached: false }));
+
+// Keep the rejected import isolated from the successful enrollment suites.
+vi.mock('@noble/post-quantum/ml-dsa.js', () => {
+    moduleLoad.reached = true;
+    throw new Error('Test ML-DSA module unavailable');
+});
+
+it.each([
+    { title: 'shows a typed warning when the PQ module rejects after prepare', replaceSignIn: false },
+    { title: 'skips the PQ module warning when the sign-in changes after prepare has started', replaceSignIn: true },
+])('$title', async ({ replaceSignIn }) => {
+    const accountId = 'module-load-account';
+    const homeId = 'srv_module_load_home';
+    const recoverySecret = new Uint8Array(32).fill(5);
+    const signingKey = deriveEd25519KeyPair(recoverySecret);
+    const ed25519Pk = encodeBase64(signingKey.publicKey, 'base64url');
+    signingKey.secretKey.fill(0);
+    const secret = encodeBase64(recoverySecret, 'base64url');
+    recoverySecret.fill(0);
+    const bearer = (sid: string) => `e30.${encodeBase64(new TextEncoder().encode(JSON.stringify({
+        sub: accountId, sid, exp: ACCOUNT_TOKEN_FOR_TESTS_EXPIRES_AT_SECONDS, tokenEpoch: 0,
+        provenance: { v: 2, kind: 'account', authority: 'present_user', evidence: [{ kind: 'home_method', methodId: 'key_challenge' }] },
+    })), 'base64url')}.signature`;
+    const original = { token: bearer('original-sign-in'), secret };
+    const replacement = { ...original, token: bearer('replacement-sign-in') };
+    // The real route's “prepares enrollment for the authenticated E2EE Account without changing its keys”
+    // case in accountRoutes.encryption.integration.spec.ts asserts these fields on a newly created Account.
+    const prepared = AccountPqEnrollmentMutationResponseV1Schema.parse({
+        status: 'ready', homeId, accountId, ed25519Pk, predecessorInstallations: [],
+    });
+    const operations: unknown[] = [];
+    let replaceStoredCredential: (() => Promise<boolean>) | undefined;
+    let replacementStored = false;
+    const server = createServer(async (request, response) => {
+        if (request.method !== 'PATCH' || request.url !== '/v1/account/encryption') {
+            response.writeHead(404).end();
+            return;
+        }
+        let body = '';
+        for await (const chunk of request) body += String(chunk);
+        const { operation } = JSON.parse(body);
+        operations.push(operation);
+        if (operation !== 'prepare_pq_enrollment' || request.headers.authorization !== `Bearer ${original.token}`) {
+            response.writeHead(400).end();
+            return;
+        }
+        if (replaceStoredCredential) replacementStored = await replaceStoredCredential();
+        response.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(prepared));
+    });
+    server.listen(0, '127.0.0.1');
+    await once(server, 'listening');
+    const closed = createDeferred<void>();
+    const close = async () => {
+        server.close();
+        server.closeAllConnections();
+        closed.resolve();
+    };
+    try {
+        const address = server.address();
+        if (!address || typeof address === 'string') throw new Error('Expected a loopback HTTP address');
+        const homeUrl = `http://127.0.0.1:${address.port}`;
+        const { id: serverId } = await upsertAndActivateServer({ serverUrl: homeUrl });
+        expect(await TokenStorage.setCredentialsForServerUrl(homeUrl, { serverId }, original)).toBe(true);
+        if (replaceSignIn) {
+            expect(resolveAuthCredentialsScopeKey(replacement)).not.toBe(resolveAuthCredentialsScopeKey(original));
+            replaceStoredCredential = () => TokenStorage.setCredentialsForServerUrl(
+                homeUrl, { serverId, expectedCredentials: original }, replacement,
+            );
+        }
+
+        scheduleCreatedAccountPqEnrollment(
+            { canonicalServerUrl: homeUrl, endpointUrl: homeUrl, serverId, serverIdentityId: homeId },
+            original.token,
+            async () => ({ transport: { runtimeOrigin: homeUrl }, close }),
+        );
+
+        await closed.promise;
+        expect(moduleLoad.reached).toBe(true);
+        expect(operations).toEqual(['prepare_pq_enrollment']);
+        expect(replacementStored).toBe(replaceSignIn);
+        expect(readPresentationNotices()).toEqual(replaceSignIn ? [] : [
+            expect.objectContaining({
+                severity: 'warning',
+                code: 'account_pq_module_load_failed',
+                message: en.settingsAccount.accountEncryptionSetupModuleLoadFailed,
+            }),
+        ]);
+    } finally {
+        retirePresentationNotice();
+        if (server.listening) await close();
+    }
+});

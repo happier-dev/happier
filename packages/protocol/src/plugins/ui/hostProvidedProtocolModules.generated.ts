@@ -1129,6 +1129,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_MODULE_IMPORTERS: Readonly<Record<
     '@happier-dev/protocol/crypto/accountMlDsa65': () => import('../../crypto/accountMlDsa65.js'),
     '@happier-dev/protocol/crypto/accountPqCurrentBinding': () => import('../../crypto/accountPqCurrentBinding.js'),
     '@happier-dev/protocol/crypto/accountPqEnrollment': () => import('../../crypto/accountPqEnrollment.js'),
+    '@happier-dev/protocol/crypto/accountPqModuleLoadError': () => import('../../crypto/accountPqModuleLoadError.js'),
     '@happier-dev/protocol/crypto/accountScopedCipher': () => import('../../crypto/accountScopedCipher.js'),
     '@happier-dev/protocol/crypto/accountScopedCipherEnvelope': () => import('../../crypto/accountScopedCipherEnvelope.js'),
     '@happier-dev/protocol/crypto/apiTokenEncryptionAccess': () => import('../../crypto/apiTokenEncryptionAccess.js'),

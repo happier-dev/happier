@@ -3119,6 +3119,7 @@ const pt: Copy = {
     rotateRecoveryKeyTryAgain: "O servidor Home não conseguiu iniciar uma nova solicitação. Tente novamente em instantes.",
     rotateRecoveryKeyHistoryUnavailable: "Não foi possível abrir o histórico de recuperação criptografado. Guarde o backup atual e tente novamente.",
     rotateRecoveryKeyUnavailable: "Não é possível trocar a chave de recuperação desta conta no momento.",
+    accountEncryptionSetupModuleLoadFailed: "A configuração da criptografia da conta não foi concluída. O Happier tentará novamente na próxima vez que você abrir o app.",
 };
 
 const accountEncryptionRecoveryTranslations = { pt } as const;
