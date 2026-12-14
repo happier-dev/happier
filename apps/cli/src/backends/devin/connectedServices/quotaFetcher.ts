@@ -88,6 +88,11 @@ async function readDevinLocalCredentials(env: NodeJS.ProcessEnv): Promise<Readon
   return { token, apiServerUrl: parseTomlString(contents, 'api_server_url') ?? DEFAULT_API_SERVER_URL };
 }
 
+/** Devin omits zero-valued fields, so a quota that has a reset time but no percent is used up. */
+function readRemainingPercent(value: unknown, resetsAt: number | null): number | null {
+  return value === undefined && resetsAt !== null ? 0 : readPercent(value);
+}
+
 function buildPercentQuotaMeter(params: Readonly<{
   meterId: 'daily' | 'weekly';
   label: 'Daily' | 'Weekly';
@@ -135,10 +140,12 @@ export function mapDevinUserStatusToQuotaSnapshot(params: Readonly<{
   if (!userStatus || !planStatus || !userId) return null;
 
   const hideDailyQuota = planInfo?.hideDailyQuota === true;
-  const dailyPct = readPercent(planStatus.dailyQuotaRemainingPercent);
-  const weeklyPct = readPercent(planStatus.weeklyQuotaRemainingPercent);
   const dailyResetAtMs = readUnixMs(planStatus.dailyQuotaResetAtUnix);
   const weeklyResetAtMs = readUnixMs(planStatus.weeklyQuotaResetAtUnix);
+  const dailyPct = readRemainingPercent(planStatus.dailyQuotaRemainingPercent, dailyResetAtMs);
+  const weeklyPct = hideDailyQuota && planStatus.dailyQuotaRemainingPercent !== undefined
+    ? readPercent(planStatus.weeklyQuotaRemainingPercent)
+    : readRemainingPercent(planStatus.weeklyQuotaRemainingPercent, weeklyResetAtMs);
   const meters = [];
 
   if (!hideDailyQuota && dailyPct !== null) {

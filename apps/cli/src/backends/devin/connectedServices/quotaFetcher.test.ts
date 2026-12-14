@@ -63,6 +63,24 @@ describe('mapDevinUserStatusToQuotaSnapshot', () => {
     const snapshot = mapDevinUserStatusToQuotaSnapshot({ raw, now: 1, staleAfterMs: 60_000 });
     expect(snapshot?.meters.map((meter) => [meter.meterId, meter.remainingPct])).toEqual([['daily', 75], ['weekly', 92]]);
   });
+
+  it('reads a quota whose percent was omitted but whose reset is present as exhausted', () => {
+    // Devin's response follows proto3 JSON and leaves zero-valued fields out.
+    const raw = userStatusResponse();
+    const planStatus = raw.userStatus.planStatus as Record<string, unknown>;
+    (planStatus.planInfo as Record<string, unknown>).hideDailyQuota = false;
+    delete planStatus.dailyQuotaRemainingPercent;
+    delete planStatus.weeklyQuotaRemainingPercent;
+
+    expect(mapDevinUserStatusToQuotaSnapshot({ raw, now: 1_000, staleAfterMs: 300_000 })?.meters).toMatchObject([
+      { meterId: 'daily', remainingPct: 0, isExhausted: true },
+      { meterId: 'weekly', remainingPct: 0, isExhausted: true },
+    ]);
+
+    delete planStatus.dailyQuotaResetAtUnix;
+    delete planStatus.weeklyQuotaResetAtUnix;
+    expect(mapDevinUserStatusToQuotaSnapshot({ raw, now: 1_000, staleAfterMs: 300_000 })?.meters).toEqual([]);
+  });
 });
 
 describe('createDevinQuotaFetcher', () => {
