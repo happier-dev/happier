@@ -475,7 +475,7 @@ export async function bindPresetAcquiredMachineToAutomationRunInTx(tx: Tx, input
     if (run.state !== 'queued' || run.claimedByMachineId !== null || run.assignments.length > 0) {
         return { bound: false };
     }
-    const privateGrant = readManagedAdmissionState(managed.admittedInput).privateProvisionBroker?.receipt.hostedRunDelivery;
+    const privateGrant = readManagedAdmissionState(managed.admittedInput).privateProvisionBroker?.receipt?.hostedRunDelivery;
     const delivery = privateGrant ?? input.hostedRunGrant;
     const hostedRunGrant = delivery === undefined ? undefined : HostedRestrictedRunDeliveryV2Schema.safeParse(delivery);
     if (!input.controller && guest.accessClass === 'restricted') {

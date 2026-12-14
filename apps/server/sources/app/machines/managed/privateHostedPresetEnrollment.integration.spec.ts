@@ -28,7 +28,7 @@ import { createLightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { createRotatedE2eeAccount } from '@/testkit/rotatedAccount';
 
 import { admitHostedPresetSandbox, enrollHostedPresetSandboxInTx } from './hostedPresetController';
-import { listHostedManagedMachineIdsForAccountInTx } from './hostedMachineCleanup';
+import { eraseHostedMachinesForAccount, listHostedManagedMachineIdsForAccountInTx } from './hostedMachineCleanup';
 import { storeOpaquePresetLaunch } from './managedRows';
 
 describe('Private hosted preset enrollment', () => {
@@ -96,9 +96,11 @@ describe('Private hosted preset enrollment', () => {
             } });
             const job = { kind: 'hosted_runtime_controller_job' as const, homeId, requesterAccountId: accountId,
                 requestId: runId, presetId, privateProvisionArm: arm };
-            const admission = await admitHostedPresetSandbox({ job });
-            expect(admission.machine.id).toBe(managedId);
-            await expect(admitHostedPresetSandbox({ job })).resolves.toMatchObject({ machine: { id: managedId }, replayed: true });
+            if (guestState !== 'refused') {
+                const admission = await admitHostedPresetSandbox({ job });
+                expect(admission.machine.id).toBe(managedId);
+                await expect(admitHostedPresetSandbox({ job })).resolves.toMatchObject({ machine: { id: managedId }, replayed: true });
+            }
             expect(await db.hostedSandboxLease.count({ where: { managedMachineId: managedId } })).toBe(0);
             const installationPublicKey = deriveEd25519KeyPair(randomBytes(32)).publicKey;
             const installation = { installationId: randomUUID(), installationEd25519Pk: base64(installationPublicKey),
@@ -127,10 +129,12 @@ describe('Private hosted preset enrollment', () => {
                     privateProvision: { arm, receipt: privateReceipt } };
                 return inTx(tx => enrollHostedPresetSandboxInTx(tx, request));
             };
-            await expect(enroll({ ...receipt, managedId: randomUUID() })).rejects.toThrow();
-            await expect(enroll({ ...receipt, receiptSignature: base64(await signAccountMlDsa65(
-                createPrivateProvisionBrokerReceiptSigningInputV1(body), signingSeed, randomBytes)) }))
-                .rejects.toMatchObject({ code: 'automation_rearm_required' });
+            if (guestState !== 'refused') {
+                await expect(enroll({ ...receipt, managedId: randomUUID() })).rejects.toThrow();
+                await expect(enroll({ ...receipt, receiptSignature: base64(await signAccountMlDsa65(
+                    createPrivateProvisionBrokerReceiptSigningInputV1(body), signingSeed, randomBytes)) }))
+                    .rejects.toMatchObject({ code: 'automation_rearm_required' });
+            }
             expect(await db.machine.findUnique({ where: { id: machineId } })).toBeNull();
             if (guestState === 'stopped') {
                 await enroll();
@@ -140,6 +144,7 @@ describe('Private hosted preset enrollment', () => {
             }
             vi.stubEnv('HAPPIER_PRIVATE_DEPLOYMENT_BROKER_ORIGIN', 'https://private-broker.test');
             vi.stubEnv('HAPPIER_PRIVATE_DEPLOYMENT_BROKER_SUBMIT_TOKEN', 'worker-submit-token');
+            let cleanupConfirmed = guestState !== 'refused';
             const brokerCalls = vi.fn(async (url: URL, init: RequestInit) => {
                 expect(url.href).toBe(`https://private-broker.test${PRIVATE_PROVISION_BROKER_OPERATION_HTTP_PATH_V1}`);
                 expect(new Headers(init.headers).get('authorization')).toBe('Bearer worker-submit-token');
@@ -150,7 +155,7 @@ describe('Private hosted preset enrollment', () => {
                     return Response.json(receipt);
                 }
                 if (request.operation === 'managed.lifecycle' && request.intent === 'cleanup') {
-                    return Response.json({ state: 'cleaned' });
+                    return Response.json(cleanupConfirmed ? { state: 'cleaned' } : { state: 'cleanup_pending', reason: 'private_allocation_active' });
                 }
                 if (guestState === 'new' || request.operation === 'managed.lifecycle') {
                     await db.machine.update({ where: { id: machineId }, data: { active: true, lastActiveAt: new Date() } });
@@ -168,6 +173,7 @@ describe('Private hosted preset enrollment', () => {
             } finally {
                 await worker.stop();
             }
+            const readBrokerRequests = () => brokerCalls.mock.calls.map(([, request]) => JSON.parse(String(request.body)));
             if (guestState === 'refused') {
                 expect(workerErrors).toEqual([expect.objectContaining({ code: 'provider_unavailable' })]);
                 expect(await db.automationRun.findUnique({ where: { id: runId } })).toMatchObject({
@@ -175,6 +181,19 @@ describe('Private hosted preset enrollment', () => {
                 });
                 expect(await db.machine.findUnique({ where: { id: machineId } })).toBeNull();
                 expect(await db.hostedSandboxLease.count({ where: { managedMachineId: managedId } })).toBe(0);
+                const workerRequests = readBrokerRequests();
+                const exactCleanup = { operation: 'managed.lifecycle', intent: 'cleanup', managedId, operationId: arm.operationId };
+                expect(workerRequests).toEqual([
+                    expect.objectContaining({ operation: 'managed.provision', managedId, operationId: arm.operationId }),
+                    expect.objectContaining(exactCleanup),
+                ]);
+                await db.account.update({ where: { id: accountId }, data: { status: 'disabled' } });
+                await expect(eraseHostedMachinesForAccount(accountId, process.env)).resolves.toBe(false);
+                expect(readBrokerRequests().slice(workerRequests.length)).toEqual([expect.objectContaining(exactCleanup)]);
+                expect(await db.managedMachine.findUnique({ where: { id: managedId } })).not.toMatchObject({ allocation: 'confirmed-absent' });
+                cleanupConfirmed = true;
+                await expect(eraseHostedMachinesForAccount(accountId, process.env)).resolves.toBe(true);
+                expect(await db.managedMachine.findUnique({ where: { id: managedId } })).toMatchObject({ allocation: 'confirmed-absent' });
                 return;
             }
             expect(workerErrors).toEqual([]);
@@ -182,7 +201,6 @@ describe('Private hosted preset enrollment', () => {
             expect(registration).toMatchObject({ managedId, enrolledMachineId: machineId, installationId,
                 nativeRegistration: { kind: 'hosted', installationBinding, token: expect.any(String) } });
             const brokerCorrelation = { v: 1, brokerId: arm.brokerId, armId: arm.armId, runId, managedId, operationId: arm.operationId };
-            const readBrokerRequests = () => brokerCalls.mock.calls.map(([, request]) => JSON.parse(String(request.body)));
             expect(readBrokerRequests()).toEqual([
                 ...(guestState === 'stopped' ? [{ ...brokerCorrelation, operation: 'managed.lifecycle', intent: 'start' }] : []),
                 { ...brokerCorrelation, operation: 'managed.provision', triggerId: arm.triggerId, occurrence: body.occurrence },

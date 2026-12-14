@@ -4,6 +4,7 @@ import { HomeConnectionDescriptorV1Schema, type HomeConnectionDescriptorV1 } fro
 import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
 import type { PrivateBrokerCredentialEnvelopeV1 } from '@happier-dev/protocol/crypto/xWingBoxV1';
 import { PrivateBrokerCredentialEnvelopeV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
+import { AcquireResultV1Schema, type AcquireResultV1 } from '@happier-dev/protocol/machines/managed/providerFactsV1';
 
 const install = `
     CREATE TABLE IF NOT EXISTS broker_provision_enrollment (
@@ -516,7 +517,8 @@ export async function connectPrivateProvisionBrokerStore(pool: Pool, input: Read
         },
         async consumeProvision(input: PrivateProvisionConsumeInput): Promise<
             | Readonly<{ kind: 'consumed'; arm: PrivateProvisionArm; fundingGrant: PrivateProvisionFundingGrant; expiresAt: number }>
-            | Readonly<{ kind: 'in_progress'; arm: PrivateProvisionArm; fundingGrant: PrivateProvisionFundingGrant; expiresAt: number }>
+            | Readonly<{ kind: 'in_progress'; arm: PrivateProvisionArm; fundingGrant: PrivateProvisionFundingGrant; expiresAt: number;
+                nativeResult?: AcquireResultV1 }>
             | Readonly<{ kind: 'replay'; result: unknown }>
             | null
         > {
@@ -556,20 +558,30 @@ export async function connectPrivateProvisionBrokerStore(pool: Pool, input: Read
             if (rows[0]) return { kind: 'consumed', arm: armFromRow(rows[0]), fundingGrant: fundingFromRow(rows[0]), expiresAt };
             const previous = await readOperation(input.operationId);
             if (previous === undefined || !sameOperation(previous, input)) return null;
-            if (previous.result !== null && previous.result !== undefined) return { kind: 'replay', result: previous.result };
+            const native = AcquireResultV1Schema.safeParse(previous.result);
+            if (previous.result != null && !native.success) return { kind: 'replay', result: previous.result };
 
             // Withdrawal affects a later admission. This operation was admitted before a
             // lost broker response, so it may only resume through the provider's existing
             // managed-id reconciliation boundary with its original private facts.
             const persisted = await pinnedOperationFromRow(previous);
             return persisted !== undefined
-                ? { kind: 'in_progress', arm: persisted.arm, fundingGrant: persisted.fundingGrant, expiresAt: persisted.expiresAt }
+                ? { kind: 'in_progress', arm: persisted.arm, fundingGrant: persisted.fundingGrant, expiresAt: persisted.expiresAt,
+                    ...(native.success ? { nativeResult: native.data } : {}) }
                 : null;
         },
         readOutcome,
+        async recordNativeProvisionResult(operationId: string, result: AcquireResultV1): Promise<void> {
+            // Before guest enrollment this column carries the native acquisition result. Once sealed, it carries the receipt.
+            const updated = await pool.query(`UPDATE broker_provision_operation SET result = $2::jsonb
+                WHERE operation_id = $1 AND (result IS NULL OR (result ? 'kind'
+                    AND (result ->> 'kind' IN ('unknown', 'pending') OR result = $2::jsonb)))`,
+            [operationId, serializable(result)]);
+            if (updated.rowCount !== 1) throw new Error('Private provision operation already has a different result');
+        },
         async settleProvision(operationId: string, result: unknown): Promise<boolean> {
             const updated = await pool.query(`UPDATE broker_provision_operation SET result = $2::jsonb
-                WHERE operation_id = $1 AND result IS NULL RETURNING operation_id`,
+                WHERE operation_id = $1 AND (result IS NULL OR result = ($2::jsonb -> 'nativeResult')) RETURNING operation_id`,
                 [operationId, serializable(result)]);
             return updated.rowCount === 1;
         },

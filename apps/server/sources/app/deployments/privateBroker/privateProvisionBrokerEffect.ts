@@ -208,6 +208,8 @@ export async function provisionPrivateProvisionBrokerOperation(input: Readonly<{
     expiresAt: number;
     request: PrivateProvisionBrokerOperationRequestV1;
     recoverUnreportedSubmission?: boolean;
+    retainedResult?: AcquireResultV1;
+    reportResult(result: AcquireResultV1): Promise<void>;
     signal: AbortSignal;
     fetchProvider: typeof fetch;
 }>): Promise<PrivateProvisionBrokerOperationReceiptV1 | null> {
@@ -215,7 +217,7 @@ export async function provisionPrivateProvisionBrokerOperation(input: Readonly<{
     if (!host) return null;
     const timeoutSeconds = remainingSeconds(input.expiresAt, Date.now());
     if (!timeoutSeconds) return null;
-    let nativeResult: AcquireResultV1 | undefined;
+    let nativeResult = input.retainedResult;
     const provisioned = await runManagedMachineProviderSandboxProvision({
         ...host.policy,
         plugin: host.provider.PLUGIN,
@@ -228,8 +230,12 @@ export async function provisionPrivateProvisionBrokerOperation(input: Readonly<{
         fetch: input.fetchProvider,
         requireRestrictedInstallation: true,
         requestId: input.arm.operationId,
+        ...(input.retainedResult ? { retainedResult: input.retainedResult } : {}),
         ...(input.recoverUnreportedSubmission ? { recoverUnreportedSubmission: true } : {}),
-        reportResult: async result => { nativeResult = result; },
+        reportResult: async result => {
+            await input.reportResult(result);
+            nativeResult = result;
+        },
     });
     if (!('installation' in provisioned) || !nativeResult || nativeResult.kind !== 'bound'
         || !sameStrictJsonValue(nativeResult.resource.value, provisioned.nativeResource)) {
@@ -347,20 +353,23 @@ export async function completePrivateProvisionBrokerOperation(input: Readonly<{
     return PrivateProvisionBrokerOperationCompletionAcceptedV1Schema.parse({ state: 'completed' });
 }
 
-/** Resume or reclaim only the native resource named by a durable signed receipt. */
+/** Reclaim an admitted native allocation even when guest bootstrap never produced a receipt. */
 export async function runPrivateProvisionBrokerLifecycle(input: Readonly<{
     store: PrivateProvisionBrokerStore;
     key: PrivateProvisionBrokerEffectKey;
     brokerId: string;
     operation: PrivateProvisionPersistedOperation;
+    arm: PrivateProvisionBrokerArmV1;
     request: PrivateProvisionBrokerLifecycleRequestV1;
     signal: AbortSignal;
     fetchProvider: typeof fetch;
 }>): Promise<PrivateProvisionBrokerLifecycleResultV1 | null> {
-    const verified = await readPrivateProvisionBrokerReceipt({ operation: input.operation });
-    if (!verified || !exactLifecycle(verified.arm, input.request)) return null;
-    const resource = receiptResource(verified.receipt);
-    if (!resource) return null;
+    const cleanup = input.request.intent === 'cleanup';
+    if (!exactLifecycle(input.arm, input.request)) return null;
+    const interim = cleanup ? AcquireResultV1Schema.safeParse(input.operation.result) : null;
+    const verified = cleanup && (interim?.success || input.operation.result == null)
+        ? null : await readPrivateProvisionBrokerReceipt({ operation: input.operation });
+    if (!verified && (!cleanup || (!interim?.success && input.operation.result != null))) return null;
     const host = await openE2bEffectHost(await openCurrentE2bPoolCredential({
         ...input,
         fundingGrant: input.operation.fundingGrant,
@@ -375,7 +384,7 @@ export async function runPrivateProvisionBrokerLifecycle(input: Readonly<{
         signal: input.signal,
         fetch: input.fetchProvider,
     });
-    if (input.request.intent === 'start') {
+    if (!cleanup && verified) {
         const timeoutSeconds = remainingSeconds(verified.receipt.expiresAt, Date.now());
         const boundedResource = timeoutSeconds === undefined ? null : resourceWithRemainingTimeout(verified.receipt, timeoutSeconds);
         if (!boundedResource) return null;
@@ -389,12 +398,27 @@ export async function runPrivateProvisionBrokerLifecycle(input: Readonly<{
         if (result.kind === 'refused') return null;
         throw new Error('Private broker wake is not confirmed');
     }
+    let native = verified?.receipt.nativeResult ?? interim?.data;
+    if (!native || native.kind === 'unknown' || native.kind === 'pending') {
+        const reconcile = provisioner.reconciliation?.action;
+        if (!reconcile) return null;
+        native = AcquireResultV1Schema.parse(await invoke(reconcile, native?.kind === 'pending'
+            ? { nativeOperation: native.nativeOperationRef.value }
+            : { correlation: { managedId: input.arm.managedId, requestId: input.arm.operationId, launch: {
+                templateId: input.operation.fundingGrant.e2bTemplateId, timeoutSeconds: input.operation.fundingGrant.maxLeaseSeconds,
+                onTimeout: 'kill',
+            } } }));
+        if (native.kind === 'bound') await input.store.recordNativeProvisionResult(input.arm.operationId, native);
+    }
+    if (native.kind === 'rejected') return PrivateProvisionBrokerLifecycleResultV1Schema.parse({ state: 'cleaned' });
+    if (native.kind !== 'bound' || !isJsonObject(native.resource.value)) throw new Error('Private broker native availability is unknown');
+    const resource = native.resource.value;
     const inspect = provisioner.actions?.inspect;
     if (!inspect) return null;
     const observation = MachineProvisionerObservationV1Schema.parse(await invoke(inspect, { resource }));
     if (observation.availability === 'absent') return PrivateProvisionBrokerLifecycleResultV1Schema.parse({ state: 'cleaned' });
     if (observation.availability !== 'present') throw new Error('Private broker native availability is unknown');
-    if (Date.now() < verified.receipt.expiresAt) {
+    if (Date.now() < input.operation.expiresAt) {
         return PrivateProvisionBrokerLifecycleResultV1Schema.parse({ state: 'cleanup_pending', reason: 'private_allocation_active' });
     }
     const destroy = provisioner.actions?.destroy;

@@ -366,7 +366,8 @@ export async function enrollHostedPresetSandboxInTx(tx: Tx, input: Readonly<{
     const retained = ManagedMachinePresetStoredContentV1Schema.safeParse(readManagedOpaquePresetContent(row).content);
     const restricted = input.restrictedInstallation;
     const admitted = readManagedAdmissionState(row.admittedInput) ?? {};
-    if (admitted.privateProvisionBroker !== undefined && !sameManagedInput(admitted.privateProvisionBroker, input.privateProvision)) {
+    if (admitted.privateProvisionBroker && (!sameManagedInput(admitted.privateProvisionBroker.arm, input.privateProvision?.arm)
+        || (admitted.privateProvisionBroker.receipt && !sameManagedInput(admitted.privateProvisionBroker.receipt, input.privateProvision?.receipt)))) {
         throw new ManagedMachineError('automation_rearm_required');
     }
     const privateAdmission = input.privateProvision ? { ...admitted, privateProvisionBroker: input.privateProvision } : undefined;

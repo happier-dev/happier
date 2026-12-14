@@ -396,7 +396,7 @@ async function reapHostedPresetOrphans(input: Readonly<{
         await Promise.all(rows.map(async row => {
             if (input.signal.aborted || ended.get(row.admittedActionRequestId) !== row.custodianAccountId) return;
             try {
-                const reaped = row.allocation === 'may-exist'
+                const reaped = row.allocation === 'may-exist' && !readManagedAdmissionState(row.admittedInput).privateProvisionBroker
                     ? await reconcileMayExistHostedPresetOrphan(row, input)
                     : await destroyMachine(row, input);
                 if (reaped) {
@@ -542,7 +542,7 @@ async function runHostedLifecycleSweep(input: Readonly<{
                 const isFunded = fundedByRowId.get(row.id) === true;
                 const admission = readManagedAdmissionState(row.admittedInput);
                 const hostedLifecycle = admission.hostedLifecycle;
-                const privateExpiresAt = admission.privateProvisionBroker?.receipt.expiresAt;
+                const privateExpiresAt = admission.privateProvisionBroker?.receipt?.expiresAt;
                 const lease = leaseByManagedId?.get(row.id);
                 const lapseState = isFunded ? lapseByAccountId?.get(row.custodianAccountId) : undefined;
                 const retention = RetentionV1Schema.parse(row.retention);
@@ -1724,6 +1724,10 @@ export function startHostedPresetWorker(options: Readonly<{
                 if (admitted.replayed && admitted.machine.enrolledMachineId && admitted.machine.desired === 'start'
                     && admitted.machine.observation?.power === 'stopped') {
                     await wakeStoppedHostedMachine({ homeId, managedId, enrolledMachineId: admitted.machine.enrolledMachineId, signal });
+                }
+                if (admitted.machine.allocation === 'unsubmitted' && !(await submitManagedAcquire({ homeId, managedId,
+                    requestId: candidate.runId, expectedIntentRevision: admitted.machine.intentRevision }, job.privateProvisionArm)).submitted) {
+                    throw new ManagedMachineError('intent_changed');
                 }
                 await provisionPrivateHostedPreset(job, signal);
                 if (await tryEmitReadyPlacementAndBind(binding) === 'bound') wake();

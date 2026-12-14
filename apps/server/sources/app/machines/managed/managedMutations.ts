@@ -926,7 +926,8 @@ export async function reportManagedIntent(canonical: ManagedControllerIntentRepo
 }
 
 /** Only the successful unsubmitted -> may-exist transition permits native acquisition. */
-export async function submitManagedAcquire(canonical: ManagedControllerSubmitInputV1) {
+export async function submitManagedAcquire(canonical: ManagedControllerSubmitInputV1, privateProvisionArm?:
+    NonNullable<ReturnType<typeof readManagedAdmissionState>['privateProvisionBroker']>['arm']) {
     return await inManagedMachinePublicationTx(canonical, async (tx) => {
         const row = await requireCurrentManagedMachineInTx(tx, canonical, { requestAuthority: 'creation' });
         const launch = canonical.presetContent === undefined ? undefined : replaceOpaquePresetContent(row, canonical.presetContent);
@@ -946,6 +947,7 @@ export async function submitManagedAcquire(canonical: ManagedControllerSubmitInp
         }, data: {
             allocation: "may-exist",
             ...(launch === undefined ? {} : { launch, admittedInput }),
+            ...(privateProvisionArm ? { admittedInput: { ...admittedInput, privateProvisionBroker: { arm: privateProvisionArm } } } : {}),
         } });
         const current = changed.count ? await tx.managedMachine.findUniqueOrThrow({ where: { id: row.id } }) : row;
         if (changed.count) await invalidateManagedMachineInTx(tx, current);

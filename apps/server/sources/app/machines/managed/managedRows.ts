@@ -160,7 +160,9 @@ const ManagedPairingBindingSchema = z.strictObject({
 export type ManagedPairingBinding = z.infer<typeof ManagedPairingBindingSchema>;
 
 const StoredManagedAdmissionSchema = z.strictObject({
-    privateProvisionBroker: z.optional(StoredPrivateProvisionBrokerSchema),
+    privateProvisionBroker: z.optional(z.extend(StoredPrivateProvisionBrokerSchema, {
+        receipt: z.optional(PrivateProvisionBrokerOperationReceiptV1Schema),
+    })),
     managedPairingBinding: z.optional(ManagedPairingBindingSchema),
     guestCli: z.optional(GuestCliIdentityV1Schema),
     /** Home-selected declaration when acquisition has no reviewed snapshot. */

@@ -1,5 +1,5 @@
 import { randomBytes } from 'node:crypto';
-import type { FastifyInstance, FastifyRequest } from 'fastify';
+import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { z } from 'zod/mini';
 
 import { ACCOUNT_ML_DSA_65_PUBLIC_KEY_BYTES, ACCOUNT_ML_DSA_65_SIGNATURE_BYTES, deriveAccountMlDsa65PublicKey, signAccountMlDsa65, verifyAccountMlDsa65 } from '@happier-dev/protocol/crypto/accountMlDsa65';
@@ -214,12 +214,12 @@ function operationDigest(arm: PrivateProvisionBrokerArmV1, request: PrivateProvi
     }))}`;
 }
 
-function createRequestAbortSignal(request: FastifyRequest) {
+function createRequestAbortSignal(reply: FastifyReply) {
     const controller = new AbortController();
     const abort = () => controller.abort();
-    request.raw.once('aborted', abort);
-    if (request.raw.aborted) abort();
-    return { signal: controller.signal, dispose: () => request.raw.off('aborted', abort) };
+    reply.raw.once('close', abort);
+    if (reply.raw.destroyed) abort();
+    return { signal: controller.signal, dispose: () => reply.raw.off('close', abort) };
 }
 
 /** Registers the independently authenticated, broker-owned managed-machine arm authority. */
@@ -329,9 +329,20 @@ export function registerPrivateProvisionBrokerRoutes(app: FastifyInstance, setti
             const persisted = await settings.store.readProvisionOperation({ brokerId: settings.brokerId, operationId: operation.operationId })
                 .catch(() => null);
             if (persisted === null) return reply.code(503).send(brokerUncertain());
+            if (persisted === undefined && operation.operation === 'managed.lifecycle' && operation.intent === 'cleanup') {
+                try {
+                    // Withdrawal shares the provision admission lock, so no late request can allocate after it.
+                    const withdrawal = await settings.store.consumeWithdrawal(current.arm);
+                    if (withdrawal && await settings.store.readOutcome(operation.operationId) === undefined) {
+                        return { state: 'cleaned' };
+                    }
+                } catch {
+                    return reply.code(503).send(brokerUncertain());
+                }
+            }
             if (!persisted || !matchesPinnedArm(arm, persisted.arm)) return reply.code(409).send(brokerUnavailable());
 
-            const abort = createRequestAbortSignal(request);
+            const abort = createRequestAbortSignal(reply);
             try {
                 if (operation.operation === 'managed.provision.complete') {
                     if (persisted.completion !== null && persisted.completion !== undefined) {
@@ -365,6 +376,7 @@ export function registerPrivateProvisionBrokerRoutes(app: FastifyInstance, setti
                         key: settings.key,
                         brokerId: settings.brokerId,
                         operation: persisted,
+                        arm,
                         request: operation,
                         signal: abort.signal,
                         fetchProvider: settings.fetchProvider ?? globalThis.fetch,
@@ -415,7 +427,7 @@ export function registerPrivateProvisionBrokerRoutes(app: FastifyInstance, setti
         if (consumed.kind === 'replay') {
             return await verifyStoredProvisionReceipt(consumed.result, arm) ?? reply.code(503).send(brokerUncertain());
         }
-        const abort = createRequestAbortSignal(request);
+        const abort = createRequestAbortSignal(reply);
         try {
             let receipt: PrivateProvisionBrokerOperationReceiptV1 | null;
             try {
@@ -426,7 +438,10 @@ export function registerPrivateProvisionBrokerRoutes(app: FastifyInstance, setti
                     poolToken,
                     expiresAt: consumed.expiresAt,
                     request: operation,
-                    ...(consumed.kind === 'in_progress' ? { recoverUnreportedSubmission: true } : {}),
+                    ...(consumed.kind === 'in_progress'
+                        ? consumed.nativeResult ? { retainedResult: consumed.nativeResult } : { recoverUnreportedSubmission: true }
+                        : {}),
+                    reportResult: result => settings.store.recordNativeProvisionResult(arm.operationId, result),
                     signal: abort.signal,
                     fetchProvider: settings.fetchProvider ?? globalThis.fetch,
                 });

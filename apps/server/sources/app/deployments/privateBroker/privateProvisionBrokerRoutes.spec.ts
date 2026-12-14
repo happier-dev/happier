@@ -11,6 +11,7 @@ import { sealPrivateBrokerCredentialV1 } from '@happier-dev/protocol/crypto/xWin
 import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { AccountSettingsSchema } from '@happier-dev/protocol/account/settings/accountSettings';
 import { ArmedWorkflowRunMaterialV1Schema, projectWorkflowMaterializationLaunchFacts } from '@happier-dev/protocol/automations/automationArmedWorkflowMaterialV1';
+import { deriveAutomationOccurrenceKeyV1 } from '@happier-dev/protocol/automations/automationOccurrenceV1';
 import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
 import { signRestrictedArmingDelegationV1 } from '@happier-dev/protocol/deployments/machineSecretGrantV1';
 import { deriveManagedRestrictedMachineIdV1 } from '@happier-dev/protocol/machines/enrollmentV1';
@@ -21,6 +22,18 @@ import {
     PrivateProvisionBrokerOperationReceiptV1Schema, digestPrivateProvisionBrokerLaunchV1,
     openPrivateProvisionBrokerArmV1, sealPrivateProvisionBrokerArmV1, verifyPrivateProvisionBrokerArmWithdrawalReceiptV1,
 } from '@happier-dev/protocol/machines/managed/privateProvisionBrokerV1';
+import { sealManagedMachinePresetContentV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
+
+import { finishHostedAccountErasure } from '@/app/account/erasure/hostedAccountErasureRegistry';
+import { cancelAutomationRun } from '@/app/automations/automationRunService';
+import { readSavedSecretAudienceRecipientEnvelopeCensusInTx } from '@/app/encryption/savedSecretRecipientEnvelopeCensus';
+import { eraseHostedMachinesForAccount } from '@/app/machines/managed/hostedMachineCleanup';
+import { storeOpaquePresetLaunch } from '@/app/machines/managed/managedRows';
+import { startHostedPresetWorker } from '@/app/workers/hostedPresetWorker';
+import { db } from '@/storage/db';
+import { inTx } from '@/storage/inTx';
+import { createLightSqliteHarness } from '@/testkit/lightSqliteHarness';
+import { createRotatedE2eeAccount } from '@/testkit/rotatedAccount';
 
 import { createBrokerTestDatabase } from './privateBroker.testFixture';
 import { createPrivateDeploymentBroker } from './privateDeploymentBroker';
@@ -29,6 +42,12 @@ import { connectPrivateProvisionBrokerStore } from './privateProvisionBrokerStor
 import { registerPrivateProvisionBrokerRoutes } from './privateProvisionBrokerRoutes';
 
 const random = (length: number) => new Uint8Array(randomBytes(length));
+
+function deferredSignal() {
+    let resolve!: () => void;
+    const promise = new Promise<void>(complete => { resolve = complete; });
+    return { promise, resolve };
+}
 
 function frame(value: unknown, flag = 0): Uint8Array {
     const json = new TextEncoder().encode(JSON.stringify(value));
@@ -294,14 +313,15 @@ describe('private provision broker arm route', () => {
         }
     });
 
-    it('admits only a due exact Run and derives the native E2B allocation from broker-private facts', async () => {
+    it.each(['success', 'failed bootstrap', 'lost create response', 'canceled by caller',
+        'withdrawn arm'] as const)(
+        'reconciles the exact funded E2B allocation after %s', async scenario => {
         const storage = await createBrokerTestDatabase();
         const pool = new Pool({ connectionString: storage.url });
         const sql = vi.spyOn(pool, 'query');
         const brokerKey = await createXWingDraft11Recipient(random(32));
         const brokerId = 'private-broker';
         const homeId = `srv_${'o'.repeat(32)}`;
-        const accountId = 'account-a';
         const fundingGrantId = 'funding-a';
         const recoverySecret = random(32);
         const installationSigning = deriveEd25519KeyPair(random(32));
@@ -320,6 +340,12 @@ describe('private provision broker arm route', () => {
         let sandboxAbsent = false;
         let createdManagedId: string | undefined;
         let expectedMachineId: string | undefined;
+        let expectedOperationId: string | undefined;
+        let durableBeforeBootstrap: unknown;
+        const bootstrapReached = deferredSignal();
+        const releaseBootstrap = deferredSignal();
+        const bootstrapEnded = deferredSignal();
+        let guestSawCancellation = false;
         const requests: Request[] = [];
         const providerFetch = vi.fn<typeof fetch>(async (input, init) => {
             const request = new Request(input, init);
@@ -328,10 +354,12 @@ describe('private provision broker arm route', () => {
             if (url.pathname === '/v2/sandboxes' && request.method === 'POST') {
                 const body = await request.clone().json() as { metadata?: { 'happier-managed-id'?: string } };
                 createdManagedId = body.metadata?.['happier-managed-id'];
+                if (scenario === 'lost create response') throw new TypeError('Connection closed after allocation');
                 return Response.json({ ...native, state: sandboxState,
                     metadata: { 'happier-managed-id': createdManagedId } }, { status: 201 });
             }
-            if (url.pathname === '/v2/sandboxes' && request.method === 'GET') return Response.json([]);
+            if (url.pathname === '/v2/sandboxes' && request.method === 'GET') return Response.json(createdManagedId && !sandboxAbsent
+                ? [{ ...native, metadata: { 'happier-managed-id': createdManagedId } }] : []);
             if (url.pathname === `/sandboxes/${native.sandboxID}` && request.method === 'GET') {
                 if (sandboxAbsent) return Response.json([], { status: 404 });
                 return Response.json({ ...native, state: sandboxState,
@@ -342,6 +370,19 @@ describe('private provision broker arm route', () => {
                 return Response.json({ sandboxID: native.sandboxID, envdAccessToken: native.envdAccessToken });
             }
             if (url.pathname === '/process.Process/Start') {
+                if (scenario !== 'success' && durableBeforeBootstrap === undefined) {
+                    durableBeforeBootstrap = (await storage.database.query<{ operation: object }>(`SELECT to_jsonb(broker_provision_operation) AS operation
+                        FROM broker_provision_operation WHERE operation_id = $1`, [expectedOperationId])).rows[0]?.operation ?? null;
+                }
+                if (scenario === 'canceled by caller') {
+                    const observeAbort = () => { guestSawCancellation = true; releaseBootstrap.resolve(); };
+                    request.signal.addEventListener('abort', observeAbort, { once: true });
+                    bootstrapReached.resolve();
+                    await releaseBootstrap.promise;
+                    request.signal.removeEventListener('abort', observeAbort);
+                    bootstrapEnded.resolve();
+                }
+                if (scenario !== 'success') return Response.json({ error: 'guest bootstrap unavailable' }, { status: 503 });
                 const bytes = new Uint8Array(await request.arrayBuffer());
                 const size = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength).getUint32(1);
                 const process = JSON.parse(new TextDecoder().decode(bytes.subarray(5, 5 + size))) as {
@@ -360,7 +401,17 @@ describe('private provision broker arm route', () => {
         });
         const store = await connectPrivateProvisionBrokerStore(pool);
         const app = fastify();
+        const armWithdrawnBeforeAdmission = scenario === 'withdrawn arm';
+        let home: Awaited<ReturnType<typeof createLightSqliteHarness>> | undefined;
         try {
+            if (scenario === 'failed bootstrap' || armWithdrawnBeforeAdmission) {
+                home = await createLightSqliteHarness({ tempDirPrefix: 'private-provision-worker-', initAuth: true, initEncrypt: true,
+                    env: { HAPPIER_SERVER_IDENTITY_ID: homeId } });
+                // The fixture rotates the recovery seed by twelve before publishing its current key.
+                recoverySecret.fill(94);
+            }
+            const owner = home ? await createRotatedE2eeAccount({ seed: 82 }) : undefined;
+            const accountId = owner?.accountId ?? 'account-a';
             const { arm, accountSigningPublicKey } = await createSignedArm({
                 brokerId, homeId, accountId, fundingGrantId, keyId: 'private-provision-key', publicKey: brokerKey.publicKey,
                 privateKey: brokerKey.secretKey, recoverySecret, scheduledAt: Date.now() - 1_000,
@@ -386,20 +437,151 @@ describe('private provision broker arm route', () => {
             const post = (payload: object) => app.inject({ method: 'POST', url: PRIVATE_PROVISION_BROKER_ARM_HTTP_PATH_V1,
                 headers: { 'x-private-home': homeId }, payload });
             expect((await post({ arm })).statusCode).toBe(200);
+            const withdrawalScope = {
+                v: 1, brokerId, homeId, accountId, armId: arm.armId, automationId: arm.automationId,
+                templateVersion: arm.templateVersion, triggerId: arm.triggerId,
+            } as const;
+            const signWithdrawal = async () => {
+                const unsigned = { ...withdrawalScope, operation: 'withdraw', issuedAt: Date.now() } as const;
+                return { ...unsigned, accountSignature: encodeBase64(await signInitialAccountMlDsa65Proof(
+                    createPrivateProvisionBrokerArmWithdrawalSigningInputV1(unsigned), recoverySecret, random,
+                ), 'base64url') };
+            };
+            if (armWithdrawnBeforeAdmission) expect((await post({ withdrawal: await signWithdrawal() })).statusCode).toBe(200);
             const request = {
                 v: 1, operation: 'managed.provision', brokerId, armId: arm.armId, operationId: arm.operationId,
                 triggerId: arm.triggerId, occurrence: { v: 1, kind: 'schedule', scheduledFor: arm.trigger.schedule.scheduledAt },
                 runId: arm.runId, managedId: arm.managedId,
             } as const;
+            expectedOperationId = request.operationId;
             expectedMachineId = deriveManagedRestrictedMachineIdV1({
                 homeId, accountId, managedId: arm.managedId, installationId: installation.installationId,
             });
             const beforeProvision = sql.mock.calls.length;
+            const lifecycle = { v: 1, operation: 'managed.lifecycle', brokerId, armId: arm.armId,
+                operationId: arm.operationId, runId: arm.runId, managedId: arm.managedId } as const;
+            const cleanup = () => app.inject({ method: 'POST', url: PRIVATE_PROVISION_BROKER_OPERATION_HTTP_PATH_V1,
+                headers: { 'x-private-home': homeId }, payload: { ...lifecycle, intent: 'cleanup' } });
+            if (owner) {
+                const census = await inTx(tx => readSavedSecretAudienceRecipientEnvelopeCensusInTx(tx, {
+                    ownerAccountId: accountId, accountIds: [], teamIds: [], groupIds: [], envelopes: [],
+                }));
+                const sealed = await sealManagedMachinePresetContentV1({ homeId, presetId: arm.presetId, mode: 'e2ee',
+                    content: { v: 1, name: 'Funded sandbox', funding: { kind: 'happierCredits', meter: 'awakeSeconds' },
+                        launch: { provider: arm.provider, schemaVersion: 1, name: 'Sandbox', choices: {} } },
+                    recipientCensus: census.recipients, randomBytes, actor: { accountId, readXWingPublicKey: async () => owner.currentRecipient.publicKey } });
+                await db.managedMachinePreset.create({ data: { id: arm.presetId, homeId, custodianAccountId: accountId, name: 'Funded sandbox',
+                    launch: storeOpaquePresetLaunch({ contentEncryptionMode: 'e2ee', content: sealed.content, recipients: [...sealed.recipients] }),
+                } });
+                await db.automation.create({ data: { id: arm.automationId, accountId, name: 'Funded sandbox', enabled: true,
+                    templateVersion: arm.templateVersion, templateCiphertext: 'broker-test-workflow',
+                    armedWorkflowGrant: { v: 1, homeId, accountId, automationId: arm.automationId, templateVersion: arm.templateVersion,
+                        armingGrantId: arm.armId, resources: [], issuerMode: 'private_provision_broker', brokerArm: arm, tokenEpoch: 0,
+                        recipientBindingDigest: encodeBase64(random(32), 'base64url') },
+                } });
+                const scheduledAt = new Date(request.occurrence.scheduledFor);
+                await db.automationRun.create({ data: { id: arm.runId, accountId, automationId: arm.automationId, scheduledAt, dueAt: scheduledAt,
+                    triggerId: arm.triggerId, causeTriggerKind: 'schedule', causeTriggerRevision: 1,
+                    causeScheduledFor: scheduledAt, causeOccurredAt: scheduledAt,
+                    occurrenceKey: deriveAutomationOccurrenceKeyV1({ triggerId: arm.triggerId, evidence: request.occurrence }),
+                    executionInputEnvelope: 'broker-test-workflow',
+                    admittedPresetPlacement: { kind: 'hosted', homeId, presetId: arm.presetId, templateVersion: arm.templateVersion },
+                } });
+                vi.stubEnv('HAPPIER_PRIVATE_DEPLOYMENT_BROKER_ORIGIN', 'https://test-broker.invalid');
+                vi.stubEnv('HAPPIER_PRIVATE_DEPLOYMENT_BROKER_SUBMIT_TOKEN', 'synthetic-home-submission');
+                const homeRequests: object[] = [];
+                const brokerResponses: number[] = [];
+                const upstream = vi.spyOn(globalThis, 'fetch').mockImplementation(async (url, init) => {
+                    expect(String(url)).toBe(`https://test-broker.invalid${PRIVATE_PROVISION_BROKER_OPERATION_HTTP_PATH_V1}`);
+                    expect(new Headers(init?.headers).get('authorization')).toBe('Bearer synthetic-home-submission');
+                    homeRequests.push(JSON.parse(String(init?.body)));
+                    const response = await app.inject({ method: 'POST', url: PRIVATE_PROVISION_BROKER_OPERATION_HTTP_PATH_V1,
+                        headers: { 'x-private-home': homeId, 'content-type': 'application/json' }, payload: String(init?.body) });
+                    brokerResponses.push(response.statusCode);
+                    return new Response(response.body, { status: response.statusCode });
+                });
+                try {
+                    const errors: unknown[] = [];
+                    const drainWorker = async () => {
+                        const worker = startHostedPresetWorker({ serverRole: 'all', onError: error => errors.push(error) });
+                        try { await worker.settled(); } finally { await worker.stop(); }
+                    };
+                    await drainWorker();
+                    expect(errors).toHaveLength(1);
+                    const row = () => db.managedMachine.findUnique({ where: { id: arm.managedId } });
+                    expect(await row()).toMatchObject({ allocation: 'may-exist' });
+                    if (armWithdrawnBeforeAdmission) {
+                        expect(homeRequests).toEqual([request]);
+                        expect(brokerResponses).toEqual([403]);
+                        await expect(store.readOutcome(arm.operationId)).resolves.toBeUndefined();
+                        await expect(cancelAutomationRun({ accountId, runId: arm.runId })).resolves.toMatchObject({ state: 'cancelled' });
+                        await db.account.update({ where: { id: accountId }, data: { status: 'disabled' } });
+                        await expect(finishHostedAccountErasure({ accountId, env: { HAPPIER_SERVER_IDENTITY_ID: homeId } })).resolves.toBe(true);
+                        expect(await row()).toMatchObject({ allocation: 'confirmed-absent' });
+                        expect(homeRequests).toEqual([request, { ...lifecycle, intent: 'cleanup' }]);
+                        expect(requests).toEqual([]);
+                        return;
+                    }
+                    expect(durableBeforeBootstrap).toMatchObject({ result: { kind: 'bound' } });
+                    expect(JSON.stringify(durableBeforeBootstrap)).toContain(native.sandboxID);
+                    await expect(cancelAutomationRun({ accountId, runId: arm.runId })).resolves.toMatchObject({ state: 'cancelled' });
+                    await drainWorker();
+                    expect(homeRequests).toEqual([request, { ...lifecycle, intent: 'cleanup' }]);
+                    expect(await row()).toMatchObject({ allocation: 'may-exist' });
+                    await db.account.update({ where: { id: accountId }, data: { status: 'disabled' } });
+                    await expect(eraseHostedMachinesForAccount(accountId, process.env)).resolves.toBe(false);
+                    expect(await row()).toMatchObject({ allocation: 'may-exist' });
+                    sandboxAbsent = true;
+                    await expect(eraseHostedMachinesForAccount(accountId, process.env)).resolves.toBe(true);
+                    expect(await row()).toMatchObject({ allocation: 'confirmed-absent' });
+                    expect(requests.filter(candidate => candidate.method === 'POST' && new URL(candidate.url).pathname === '/v2/sandboxes')).toHaveLength(1);
+                } finally {
+                    upstream.mockRestore();
+                    vi.unstubAllEnvs();
+                }
+                return;
+            }
+            if (scenario === 'canceled by caller') {
+                const url = await app.listen({ host: '127.0.0.1', port: 0 });
+                const client = new AbortController();
+                const posting = fetch(`${url}${PRIVATE_PROVISION_BROKER_OPERATION_HTTP_PATH_V1}`, {
+                    method: 'POST', signal: client.signal, headers: { 'x-private-home': homeId, 'content-type': 'application/json' },
+                    body: JSON.stringify(request),
+                }).then(response => response.status, error => error instanceof Error ? error.name : String(error));
+                try {
+                    await Promise.race([bootstrapReached.promise, posting.then(result => { throw new Error(`Provision settled before guest bootstrap: ${result}`); })]);
+                    client.abort();
+                    expect(await posting).toBe('AbortError');
+                    expect((await cleanup()).json()).toEqual({ state: 'cleanup_pending', reason: 'private_allocation_active' });
+                    await bootstrapEnded.promise;
+                    expect(guestSawCancellation).toBe(true);
+                    expect(JSON.stringify(durableBeforeBootstrap)).toContain(native.sandboxID);
+                    sandboxAbsent = true;
+                    expect((await cleanup()).json()).toEqual({ state: 'cleaned' });
+                } finally {
+                    client.abort();
+                    releaseBootstrap.resolve();
+                    if (durableBeforeBootstrap !== undefined) await bootstrapEnded.promise;
+                }
+                return;
+            }
             const provisioned = await app.inject({ method: 'POST', url: PRIVATE_PROVISION_BROKER_OPERATION_HTTP_PATH_V1,
                 headers: { 'x-private-home': homeId }, payload: request });
+            if (scenario !== 'success') {
+                expect(provisioned.statusCode).not.toBe(200);
+                const pending = await cleanup();
+                expect(pending.statusCode).toBe(200);
+                expect(pending.json()).toEqual({ state: 'cleanup_pending', reason: 'private_allocation_active' });
+                expect(requests.some(candidate => candidate.method === 'GET'
+                    && new URL(candidate.url).pathname === '/v2/sandboxes')).toBe(true);
+                sandboxAbsent = true;
+                expect((await cleanup()).json()).toEqual({ state: 'cleaned' });
+                expect(requests.filter(candidate => candidate.method === 'POST' && new URL(candidate.url).pathname === '/v2/sandboxes')).toHaveLength(1);
+                return;
+            }
             expect(provisioned.statusCode, requests.map(request => `${request.method} ${new URL(request.url).pathname}`).join(', '))
                 .toBe(200);
-            expect.soft(sql.mock.calls.length - beforeProvision, 'fresh provision settles without reading back its signed receipt').toBe(3);
+            expect.soft(sql.mock.calls.length - beforeProvision, 'fresh provision records native acquisition and settles without reading back its signed receipt').toBe(4);
             const receipt = PrivateProvisionBrokerOperationReceiptV1Schema.parse(provisioned.json());
             expect(receipt).toMatchObject({ armId: arm.armId, runId: arm.runId, managedId: arm.managedId,
                 installation, nativeResult: { kind: 'bound' } });
@@ -416,8 +598,6 @@ describe('private provision broker arm route', () => {
             expect(replay.json()).toEqual(receipt);
 
             sandboxState = 'paused';
-            const lifecycle = { v: 1, operation: 'managed.lifecycle', brokerId, armId: arm.armId,
-                operationId: arm.operationId, runId: arm.runId, managedId: arm.managedId } as const;
             const woken = await app.inject({ method: 'POST', url: PRIVATE_PROVISION_BROKER_OPERATION_HTTP_PATH_V1,
                 headers: { 'x-private-home': homeId }, payload: { ...lifecycle, intent: 'start' } });
             expect(woken.statusCode).toBe(200);
@@ -451,14 +631,7 @@ describe('private provision broker arm route', () => {
             expect(forged.statusCode).toBe(403);
             expect(requests.filter(candidate => candidate.method === 'POST' && new URL(candidate.url).pathname === '/v2/sandboxes')).toHaveLength(1);
 
-            const withdrawalScope = {
-                v: 1, brokerId, homeId, accountId, armId: arm.armId, automationId: arm.automationId,
-                templateVersion: arm.templateVersion, triggerId: arm.triggerId,
-            } as const;
-            const unsignedWithdrawal = { ...withdrawalScope, operation: 'withdraw', issuedAt: Date.now() } as const;
-            const withdrawal = { ...unsignedWithdrawal, accountSignature: encodeBase64(await signInitialAccountMlDsa65Proof(
-                createPrivateProvisionBrokerArmWithdrawalSigningInputV1(unsignedWithdrawal), recoverySecret, random,
-            ), 'base64url') };
+            const withdrawal = await signWithdrawal();
             const beforeWithdrawal = sql.mock.calls.length;
             const withdrawn = await post({ withdrawal });
             expect(withdrawn.statusCode).toBe(200);
@@ -472,6 +645,7 @@ describe('private provision broker arm route', () => {
             recoverySecret.fill(0);
             installationSigning.secretKey.fill(0);
             installationRecipient.secretKey.fill(0);
+            await home?.close();
             await app.close();
             await pool.end();
             await storage.close();
