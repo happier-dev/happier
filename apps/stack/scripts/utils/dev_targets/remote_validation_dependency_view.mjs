@@ -62,6 +62,17 @@ export async function assertValidationPackagesAvailable({ repoDir, componentRela
   }
 }
 
+// Tests in these components load Server sources: the Server's own, the CLI's
+// composed Home harness, and the end-to-end harness that starts the Server from
+// source. The borrowed install has no default Prisma client, so each needs the
+// Server's run-local clients (2026-12-14: three exact runs stopped on
+// '.prisma/client/default').
+const SERVER_SOURCE_COMPONENTS = ['apps/server', 'apps/cli', 'packages/tests'];
+function runsServerSource(componentRelativeDir) {
+  const component = String(componentRelativeDir ?? '').replaceAll('\\', '/');
+  return SERVER_SOURCE_COMPONENTS.some(root => component === root || component.startsWith(`${root}/`));
+}
+
 /** Hold the worker publication and the replica's dependency mutation custody through the finite payload. */
 export async function withRemoteValidationDependencies({
   repoDir, workerRepoDir, componentRelativeDir, checkPackages = false, env = process.env, signal, log = message => console.error(message),
@@ -110,8 +121,8 @@ export async function withRemoteValidationDependencies({
     }, async () => {
       // Borrowed validation skips the install bootstrap. Server schema outputs
       // still belong to this replica, and need to exist before source imports.
-      if (componentRelativeDir === 'apps/server') {
-        const componentDir = join(repoDir, componentRelativeDir);
+      if (runsServerSource(componentRelativeDir)) {
+        const componentDir = join(repoDir, 'apps/server');
         if (workerRepoDir) {
           const { ensureServerGeneratedProviderOutputs } = await import('../proc/pm.mjs');
           await ensureServerGeneratedProviderOutputs(componentDir, repoDir, { env: packetEnv, signal, runLocalOnly: true });

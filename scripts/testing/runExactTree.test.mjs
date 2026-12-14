@@ -337,6 +337,37 @@ workerTest('generates Server provider outputs from each mounted judgment tree', 
   assert.match(output, /^\[exact-tree\] RED wait=[\s\S]*^SERVER_PROVIDER_READY$[\s\S]*^\[exact-tree\] GREEN wait=[\s\S]*^SERVER_PROVIDER_READY$/mu);
 });
 
+workerTest('prepares the Server run-local Prisma clients for every tree whose tests run Server sources', async t => {
+  // 2026-12-14: CLI composed tests (Kilo Send, the CLI link run) and source-mode end-to-end
+  // runs import Server sources and stopped on '.prisma/client/default' from the borrowed install.
+  const { start } = await workerFixture(t, {
+    component: 'packages/tests',
+    setupSource(repo) {
+      const directory = join(repo, 'apps/stack/scripts/utils/proc');
+      mkdirSync(directory, { recursive: true });
+      writeFileSync(join(directory, 'pm.mjs'), `
+        import assert from 'node:assert/strict';
+        import { mkdirSync, writeFileSync } from 'node:fs';
+        import { join } from 'node:path';
+        export async function ensureServerGeneratedProviderOutputs(componentDir, repoDir, { runLocalOnly }) {
+          assert.equal(componentDir, join(repoDir, 'apps/server'));
+          assert.equal(runLocalOnly, true);
+          mkdirSync(componentDir, { recursive: true });
+          writeFileSync(join(componentDir, 'prisma-ready'), 'ready');
+        }
+      `);
+    },
+  });
+  let output = '';
+  const result = await start([process.execPath, '-e', `
+    const assert = require('node:assert/strict');
+    const fs = require('node:fs');
+    assert.ok(fs.existsSync('../../apps/server/prisma-ready'), 'Server Prisma clients were not prepared');
+    process.exitCode = fs.readFileSync('value').toString() === 'red\\n' ? 1 : 0;
+  `], undefined, data => { output += data; });
+  assert.equal(result.status, 0, output);
+});
+
 workerTest('losing the controller lifetime stream stops the worker and retires its scratch', async t => {
   const { start, git, remote, ref } = await workerFixture(t);
   const controller = new AbortController();
