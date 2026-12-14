@@ -217,7 +217,9 @@ export function createSessionProviderInputConsumer<Mode, Message>(
   let activeProviderInputDispatches = 0;
   let activePendingMaterializationRequests = 0;
   let providerInputBatchReserved = false;
-  let retainedBatch: MessageBatch<Mode, Message> | null = null;
+  const retainedBatches: MessageBatch<Mode, Message>[] = [];
+  const reservesPendingDelivery = (batch: MessageBatch<Mode, Message>): boolean =>
+    batch.pendingProviderAction !== undefined && batch.userMessageLocalIds?.length === 1;
   const activeProviderInputAdmissionWorkDrainWaiters = new Set<() => void>();
 
   const notifyProviderInputAdmissionWorkDrained = (): void => {
@@ -255,7 +257,9 @@ export function createSessionProviderInputConsumer<Mode, Message>(
 
   const admissionTrackedSession: SessionProviderInputConsumerSession = {
     materializeNextPendingMessageSafely: async (materializeOpts) => {
-      if (!providerInputAdmissionOpen) return { type: 'no_pending' };
+      if (!providerInputAdmissionOpen || retainedBatches.some(reservesPendingDelivery)) {
+        return { type: 'no_pending' };
+      }
       activePendingMaterializationRequests += 1;
       try {
         const result = await opts.session.materializeNextPendingMessageSafely(materializeOpts);
@@ -350,7 +354,7 @@ export function createSessionProviderInputConsumer<Mode, Message>(
       if (!canStart) {
         return { materialized: 0, stoppedReason: 'aborted' };
       }
-      if (retainedBatch !== null || opts.messageQueue.size() > 0) {
+      if (retainedBatches.length > 0 || opts.messageQueue.size() > 0) {
         return { materialized: 0, stoppedReason: 'drain_disallowed' };
       }
       // A provider loop normally releases this reservation by dispatching the returned batch or
@@ -408,34 +412,29 @@ export function createSessionProviderInputConsumer<Mode, Message>(
         // returned batch has left the dequeue-to-invocation gap. This is the completion signal
         // for long-lived provider dispatches that consume multiple batches within one dispatch.
         providerInputBatchReserved = false;
-        // A retained batch has already passed admission and owns its place across cancellation.
-        const batch = retainedBatch ?? await waitForNextInput({
-          ...opts,
-          onMetadataUpdate: waitOpts.onMetadataUpdate === undefined ? opts.onMetadataUpdate : waitOpts.onMetadataUpdate,
-          session: admissionTrackedSession,
-          abortSignal: waitSignal,
-          accepts: selection?.accepts,
-          isProviderInputAdmissionOpen: () => providerInputAdmissionOpen,
-        });
-        if (!batch) return null;
-        // Metadata reconciliation can outlive this provider activation. Keep the complete batch
-        // in the session-owned consumer until a live waiter receives it; requeueing would lose
-        // isolation and can let a later control prompt replace its Pending delivery attribution.
-        retainedBatch = batch;
-        if (
-          batch.pendingProviderAction !== undefined
-          && batch.userMessageLocalIds?.length === 1
-        ) {
-          // The queue no longer exposes this batch, but the provider has not accepted it yet.
-          // Reserve local custody across the dequeue-to-dispatch gap.
-          providerInputBatchReserved = true;
+        const accepts = selection?.accepts;
+        const onMetadataUpdate = waitOpts.onMetadataUpdate === undefined
+          ? opts.onMetadataUpdate
+          : waitOpts.onMetadataUpdate;
+        let index = retainedBatches.findIndex((batch) => accepts?.(batch.pendingProviderAction) ?? true);
+        if (index < 0) {
+          const batch = await waitForNextInput({
+            ...opts,
+            onMetadataUpdate,
+            session: admissionTrackedSession,
+            abortSignal: waitSignal,
+            accepts,
+            isProviderInputAdmissionOpen: () => providerInputAdmissionOpen,
+          });
+          if (!batch) return null;
+          // Keep the dequeued batch, including isolation and Pending attribution, until a
+          // compatible live waiter receives it. Only the serialized wait can move this custody.
+          index = retainedBatches.push(batch) - 1;
         }
-        await callMetadataUpdate(
-          waitOpts.onMetadataUpdate === undefined ? opts.onMetadataUpdate : waitOpts.onMetadataUpdate,
-          waitOpts.abortSignal,
-        );
-        if (waitOpts.abortSignal.aborted || !providerInputAdmissionOpen) return null;
-        retainedBatch = null;
+        await callMetadataUpdate(onMetadataUpdate, waitSignal);
+        if (waitSignal.aborted || !providerInputAdmissionOpen) return null;
+        const [batch] = retainedBatches.splice(index, 1);
+        providerInputBatchReserved = reservesPendingDelivery(batch);
         return batch;
       } finally {
         releaseTurn();
