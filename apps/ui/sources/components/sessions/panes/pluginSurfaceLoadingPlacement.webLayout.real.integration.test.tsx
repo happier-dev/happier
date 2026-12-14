@@ -18,7 +18,9 @@ import {
  * mounted into: in a line placement it reserves the one reading line the loaded child draws there.
  */
 
-vi.mock('react-native', async () => vi.importActual('react-native-web'));
+vi.mock('react-native', async () =>
+    (await import('@/dev/testkit/render/measureWebLayout')).createReactNativeWebLayoutMock(),
+);
 vi.mock('react-native-unistyles', async () => {
   const { createUnistylesMock } = await import('@/dev/testkit/mocks/unistyles');
   return createUnistylesMock();

@@ -14,7 +14,9 @@ import type { UsageQueryResultSlice } from '@happier-dev/protocol/usage/resolveU
  * measured in a real browser beside the chart it settles into, at the same width and plot height; it may not be taller.
  */
 
-vi.mock('react-native', async () => vi.importActual('react-native-web'));
+vi.mock('react-native', async () =>
+    (await import('@/dev/testkit/render/measureWebLayout')).createReactNativeWebLayoutMock(),
+);
 vi.mock('react-native-unistyles', async () => {
     const { createUnistylesMock } = await import('@/dev/testkit/mocks/unistyles');
     return createUnistylesMock();
