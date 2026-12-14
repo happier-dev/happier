@@ -21,7 +21,7 @@ import {
   type DaemonLockSnapshot,
 } from '@happier-dev/cli-common/process';
 import type { readDaemonState as readDaemonStateFn } from '@/persistence';
-import { daemonPost, type DaemonControlRequestOptions } from './controlHttp';
+import { daemonPost, resolveDaemonStopAcknowledgementTimeoutMs, type DaemonControlRequestOptions } from './controlHttp';
 import { inspectPublishedDaemonPresence } from './controlLiveness';
 import {
   readLightweightDaemonStateSync,
@@ -550,6 +550,25 @@ export async function forceStopKnownDaemonPid(pid: number): Promise<DaemonStopRe
   return await forceKillKnownDaemonPid(pid);
 }
 
+async function requestDaemonStopAcknowledgement(params: NonNullable<Parameters<typeof stopDaemonHttp>[0]>): Promise<void> {
+  // Session stop and logout finish requested work before sending the reply.
+  if (params.stopSessions || params.logout) return await stopDaemonHttp(params);
+
+  // Ordinary stop acknowledges before draining and shares the stop-all request budget.
+  const timeoutMs = resolveDaemonStopAcknowledgementTimeoutMs();
+  const acknowledgementDeadline = AbortSignal.timeout(timeoutMs);
+  const signal = params.signal ? AbortSignal.any([params.signal, acknowledgementDeadline]) : acknowledgementDeadline;
+  try {
+    await stopDaemonHttp({ ...params, signal });
+  } catch (error) {
+    if (acknowledgementDeadline.aborted && !params.signal?.aborted) {
+      const { logger } = await import('@/ui/logger');
+      logger.warn(`[CONTROL CLIENT] Daemon stop acknowledgement timed out after ${timeoutMs} ms; checking process identity before force stop`);
+    }
+    throw error;
+  }
+}
+
 export async function stopDaemon(params: {
   logout?: boolean;
   stopSessions?: boolean;
@@ -570,7 +589,7 @@ export async function stopDaemon(params: {
         return { status: 'not_running' };
       }
       try {
-        await stopDaemonHttp({
+        await requestDaemonStopAcknowledgement({
           logout: params.logout,
           stopSessions: params.stopSessions === true,
           signal: params.signal,
@@ -622,7 +641,7 @@ export async function stopDaemon(params: {
 
     // Try HTTP graceful stop
     try {
-      await stopDaemonHttp({
+      await requestDaemonStopAcknowledgement({
         logout: params.logout,
         stopSessions: params.stopSessions === true,
         signal: params.signal,

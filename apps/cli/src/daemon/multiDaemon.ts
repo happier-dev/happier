@@ -14,7 +14,7 @@ import { DaemonLocallyPersistedStateSchema, inspectDaemonLockOwner, readSettings
 import { logger } from '@/ui/logger';
 import { readMachineRegistration, resolveRegisteredMachineId } from '@/daemon/machineIdentity/machineRegistrationStore';
 import { resolveDaemonStateCandidatePaths } from '@/daemon/ownership/daemonOwnershipPaths';
-import { buildDaemonControlHttpHeaders, DAEMON_CONTROL_TOKEN_HEADER } from '@/daemon/controlHttp';
+import { buildDaemonControlHttpHeaders, DAEMON_CONTROL_TOKEN_HEADER, resolveDaemonStopAcknowledgementTimeoutMs } from '@/daemon/controlHttp';
 import type { DaemonStopIncompleteError, PublishedDaemonOwnerObservation } from '@/daemon/controlClient';
 import { inspectPublishedDaemonPresence } from './controlLiveness';
 import { isLoopbackHttpServerUrl } from '@/server/serverUrlClassification';
@@ -481,9 +481,7 @@ async function waitForProcessDeath(observation: PublishedDaemonOwnerObservation,
 
 async function stopDaemonViaHttpBestEffort(state: NormalizedDaemonState, opts: StopDaemonOptions): Promise<boolean> {
   try {
-    const rawTimeout = process.env.HAPPIER_DAEMON_HTTP_TIMEOUT;
-    const parsedTimeout = typeof rawTimeout === 'string' ? Number.parseInt(rawTimeout, 10) : Number.NaN;
-    const timeout = Number.isFinite(parsedTimeout) && parsedTimeout > 0 ? parsedTimeout : 10_000;
+    const timeout = resolveDaemonStopAcknowledgementTimeoutMs();
     const headers = buildDaemonControlHttpHeaders(state.controlToken);
 
     const response = await fetchWithCredentialRedirectRefusal(`http://127.0.0.1:${state.httpPort}/stop`, {

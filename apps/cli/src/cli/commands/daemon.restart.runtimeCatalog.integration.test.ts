@@ -182,6 +182,18 @@ describe('handleDaemonCliCommand: daemon restart', () => {
         expect(output.logs).toContain('- [✓] Restarted daemon\n');
     });
 
+    it('reports the forced stop of the previous daemon in the restart result', async () => {
+        restartDaemonAndWaitMock.mockResolvedValueOnce({ ok: true, stopMethod: 'force' });
+        const output = captureStdoutJsonOutput();
+        vi.spyOn(process, 'exit').mockImplementation(((code?: number) => { throw new Error(`exit:${code}`); }) as never);
+        try {
+            await expect(handleDaemonCliCommand({ args: ['daemon', 'restart', '--json'] } as never)).rejects.toThrow('exit:0');
+            expect(output.json()).toMatchObject({ ok: true, status: 'restarted', stopMethod: 'force' });
+        } finally {
+            output.restore();
+        }
+    });
+
     it('passes stopSessions when --kill-sessions is provided', async () => {
         const output = captureConsoleLogAndMuteStdout();
         const exitSpy = vi.spyOn(process, 'exit').mockImplementation(((code?: number) => {

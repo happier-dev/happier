@@ -7,6 +7,7 @@ import {
 import type {
   DaemonRunningInspection,
   DaemonSessionRunnerRestartMode,
+  DaemonStopResult,
   RestartAllDaemonSessionRunnersResult,
 } from '@/daemon/controlClient';
 import { spawnDetachedDaemonStartSync } from '@/daemon/runtime/spawnDetachedDaemonStartSync';
@@ -56,11 +57,12 @@ export type RestartDaemonAndWaitFailure = Readonly<{
   ok: false;
   failedPhase: DaemonRestartFailedPhase;
   daemonStatusAfterFailure: DaemonRestartObservedDaemonStatus;
+  stopMethod?: 'force';
   sessionRunnerRestart?: RestartAllDaemonSessionRunnersResult;
 }>;
 
 export type RestartDaemonAndWaitResult =
-  | Readonly<{ ok: true; sessionRunnerRestart?: RestartAllDaemonSessionRunnersResult }>
+  | Readonly<{ ok: true; stopMethod?: 'force'; sessionRunnerRestart?: RestartAllDaemonSessionRunnersResult }>
   | RestartDaemonAndWaitFailure;
 
 async function observeDaemonStatus(): Promise<DaemonRestartObservedDaemonStatus> {
@@ -81,12 +83,14 @@ async function observeDaemonStatus(): Promise<DaemonRestartObservedDaemonStatus>
 async function restartFailed(params: Readonly<{
   failedPhase: DaemonRestartFailedPhase;
   observedStatus?: DaemonRestartObservedDaemonStatus;
+  stopMethod?: 'force';
   sessionRunnerRestart?: RestartAllDaemonSessionRunnersResult;
 }>): Promise<RestartDaemonAndWaitFailure> {
   return {
     ok: false,
     failedPhase: params.failedPhase,
     daemonStatusAfterFailure: params.observedStatus ?? await observeDaemonStatus(),
+    ...(params.stopMethod ? { stopMethod: params.stopMethod } : {}),
     ...(params.sessionRunnerRestart ? { sessionRunnerRestart: params.sessionRunnerRestart } : {}),
   };
 }
@@ -95,8 +99,9 @@ export async function restartDaemonAndWait(params: RestartDaemonAndWaitParams = 
   const previousDaemon = await inspectDaemonRunningStateAndCleanupStaleState();
   const previousIdentityFingerprint = resolveDaemonIdentityFingerprint(previousDaemon);
 
+  let stopResult: DaemonStopResult;
   try {
-    await stopDaemon({
+    stopResult = await stopDaemon({
       stopSessions: params.stopSessions,
       ...(params.signal ? { signal: params.signal } : {}),
     });
@@ -104,6 +109,7 @@ export async function restartDaemonAndWait(params: RestartDaemonAndWaitParams = 
     // An incomplete stop may still own the lifecycle lock and process-local custody.
     return await restartFailed({ failedPhase: 'stop' });
   }
+  const stopMethod = stopResult.status === 'stopped' && stopResult.method === 'force' ? stopResult.method : undefined;
 
   const child = await spawnDetachedDaemonStartSync({
     startupSource: 'self-restart',
@@ -128,7 +134,7 @@ export async function restartDaemonAndWait(params: RestartDaemonAndWaitParams = 
     pollMs,
   });
   if (!started) {
-    return await restartFailed({ failedPhase: 'start' });
+    return await restartFailed({ failedPhase: 'start', stopMethod });
   }
 
   const stabilityTimeoutMs = readPositiveIntEnv(
@@ -141,14 +147,14 @@ export async function restartDaemonAndWait(params: RestartDaemonAndWaitParams = 
 
   const stableInspection = await inspectDaemonRunningStateAndCleanupStaleState();
   if (stableInspection.status !== 'running') {
-    return await restartFailed({ failedPhase: 'start', observedStatus: stableInspection.status });
+    return await restartFailed({ failedPhase: 'start', observedStatus: stableInspection.status, stopMethod });
   }
 
   if (previousIdentityFingerprint) {
     const currentIdentityFingerprint = resolveDaemonIdentityFingerprint(stableInspection);
     // A daemon is running, but it is still the previous one: the replacement never took over.
     if (!currentIdentityFingerprint || currentIdentityFingerprint === previousIdentityFingerprint) {
-      return await restartFailed({ failedPhase: 'start', observedStatus: stableInspection.status });
+      return await restartFailed({ failedPhase: 'start', observedStatus: stableInspection.status, stopMethod });
     }
   }
 
@@ -164,16 +170,18 @@ export async function restartDaemonAndWait(params: RestartDaemonAndWaitParams = 
         return await restartFailed({
           failedPhase: 'session-runners',
           observedStatus: stableInspection.status,
+          stopMethod,
           sessionRunnerRestart,
         });
       }
     } catch {
-      return await restartFailed({ failedPhase: 'session-runners', observedStatus: stableInspection.status });
+      return await restartFailed({ failedPhase: 'session-runners', observedStatus: stableInspection.status, stopMethod });
     }
   }
 
   return {
     ok: true,
+    ...(stopMethod ? { stopMethod } : {}),
     ...(sessionRunnerRestart ? { sessionRunnerRestart } : {}),
   };
 }

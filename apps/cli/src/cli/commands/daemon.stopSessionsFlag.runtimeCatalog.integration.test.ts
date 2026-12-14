@@ -68,6 +68,18 @@ describe('handleDaemonCliCommand: daemon stop --kill-sessions', () => {
     }
   });
 
+  it('reports when an unresponsive daemon was force-stopped', async () => {
+    stopDaemonMock.mockResolvedValue({ status: 'stopped', method: 'force' });
+    vi.spyOn(process, 'exit').mockImplementation((() => { throw new Error('exit:0'); }) as never);
+    const stdout = captureStdout();
+    try {
+      await expect(handleDaemonCliCommand({ args: ['daemon', 'stop'] } as never)).rejects.toThrow('exit:0');
+      expect(stdout.text()).toMatch(/did not respond.*force-stopped/i);
+    } finally {
+      stdout.restore();
+    }
+  });
+
   afterEach(() => {
     envScope.restore();
     findAllHappyProcessesMock.mockReset();

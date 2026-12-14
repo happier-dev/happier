@@ -174,6 +174,12 @@ export function resolveDaemonPingTimeoutMs(): number {
   return positiveTimeout(process.env.HAPPIER_DAEMON_PING_TIMEOUT_MS, 3_000, 300_000);
 }
 
+export function resolveDaemonStopAcknowledgementTimeoutMs(): number {
+  const raw = process.env.HAPPIER_DAEMON_HTTP_TIMEOUT;
+  const parsed = typeof raw === 'string' ? Number.parseInt(raw, 10) : Number.NaN;
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : 10_000;
+}
+
 async function resolveTimeout(path: string, options: DaemonControlRequestOptions): Promise<number | null> {
   if (options.timeoutMs === null) return null;
   if (options.timeoutMs !== undefined) {

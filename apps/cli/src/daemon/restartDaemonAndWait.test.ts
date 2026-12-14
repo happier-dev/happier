@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { DaemonRunningInspection } from './controlClient';
+import type { DaemonRunningInspection, DaemonStopResult } from './controlClient';
 
-const stopDaemonMock = vi.fn(async () => undefined);
+const stopDaemonMock = vi.fn<() => Promise<DaemonStopResult>>(async () => ({ status: 'not_running' }));
 const checkIfDaemonRunningMock = vi.fn(async () => true);
 const inspectDaemonRunningStateMock = vi.fn<() => Promise<DaemonRunningInspection>>(async () => ({
     status: 'running' as const,
@@ -58,7 +58,7 @@ describe('restartDaemonAndWait', () => {
             waitForDaemonRunningWithinBudget: waitForDaemonRunningWithinBudgetMock,
         }));
 
-        stopDaemonMock.mockImplementation(async () => undefined);
+        stopDaemonMock.mockResolvedValue({ status: 'not_running' });
         checkIfDaemonRunningMock.mockImplementation(async () => true);
         inspectDaemonRunningStateMock.mockImplementationOnce(async () => ({
             status: 'running',
@@ -117,6 +117,18 @@ describe('restartDaemonAndWait', () => {
             }),
         }));
         expect(waitForDaemonRunningWithinBudgetMock).toHaveBeenCalledTimes(1);
+    });
+
+    it('reports the forced stop even when the replacement fails to start', async () => {
+        const { restartDaemonAndWait } = await importSubject();
+        stopDaemonMock.mockResolvedValueOnce({ status: 'stopped', method: 'force' });
+        waitForDaemonRunningWithinBudgetMock.mockResolvedValueOnce(false);
+
+        await expect(restartDaemonAndWait()).resolves.toMatchObject({
+            ok: false,
+            failedPhase: 'start',
+            stopMethod: 'force',
+        });
     });
 
     it('omits takeover only when explicitly disabled', async () => {

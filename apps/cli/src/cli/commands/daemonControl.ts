@@ -7,6 +7,8 @@ import type { CommandContext } from '@/cli/commandRegistry';
 import { writeJsonStdout } from '@/cli/output/jsonEnvelope';
 import { createStepPrinter, errorFrame, kv, neutral, ok, sectionTitle, warn } from '@happier-dev/cli-common/output';
 
+const forcedDaemonStopMessage = 'Daemon did not respond and was force-stopped';
+
 async function printDaemonJson(payload: unknown): Promise<void> {
   await writeJsonStdout(payload);
 }
@@ -461,9 +463,10 @@ export async function handleDaemonControlCliCommand(context: CommandContext): Pr
     await steps.run('Stopping daemon', () => stopDaemon({
       ...stopOptions,
       ...(context.signal ? { signal: context.signal } : {}),
-    }), (result) => (
-      result.status === 'stopped' ? 'Stopped daemon' : 'No daemon was running'
-    ));
+    }), (result) => {
+      if (result.status !== 'stopped') return 'No daemon was running';
+      return result.method === 'force' ? forcedDaemonStopMessage : 'Stopped daemon';
+    });
     process.exit(0);
   }
 
@@ -680,6 +683,8 @@ export async function handleDaemonControlCliCommand(context: CommandContext): Pr
     const started = typeof restartResult === 'boolean' ? restartResult : restartResult.ok;
     if (started) restartSteps.stop('✓', 'Restarted daemon');
     else restartSteps.pause();
+    const stopMethod = typeof restartResult === 'boolean' ? undefined : restartResult.stopMethod;
+    if (!jsonRequested && stopMethod === 'force') console.log(warn(forcedDaemonStopMessage));
     const sessionRunnerRestart = typeof restartResult === 'boolean'
       ? undefined
       : restartResult.sessionRunnerRestart;
@@ -691,6 +696,7 @@ export async function handleDaemonControlCliCommand(context: CommandContext): Pr
           status: 'restarted',
           relay: configuration.serverUrl,
           relayId: configuration.activeServerId,
+          ...(stopMethod ? { stopMethod } : {}),
           ...(sessionRunnerRestart ? { sessionRunnerRestart } : {}),
         });
       } else {
@@ -731,6 +737,7 @@ export async function handleDaemonControlCliCommand(context: CommandContext): Pr
         message: failureMessage,
         relay: configuration.serverUrl,
         relayId: configuration.activeServerId,
+        ...(stopMethod ? { stopMethod } : {}),
         ...(restartFailure
           ? {
             failedPhase: restartFailure.failedPhase,
