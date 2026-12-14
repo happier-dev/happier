@@ -253,7 +253,10 @@ together.
 The optional Team Seats `billingActions` projection is the source of truth for
 owner controls. A client connected to an older server hides those controls
 when the projection is absent. Older 0.3 development clients use a strict
-response reader and need to update with the server. New Polar checkouts use a
+response reader and need to update with the server. The optional `full: true`
+field tells those readers when capacity prevents an otherwise eligible Team
+checkout. An older server omits the field, so the client leaves the capacity
+message hidden. New Polar checkouts use a
 Team-scoped external customer identifier. A legacy subscription with verified
 Team metadata can still be cancelled. The portal returns `customer_not_found`
 if the provider has no Team-scoped customer. The additive Prisma changes retain

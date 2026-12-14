@@ -783,6 +783,7 @@ export type TeamsActionResultById = {
             status: 'pending_approval' | 'pending_confirmation';
             createdAt: string;
         }[];
+        full?: true | undefined;
         billingActions?: undefined | {
             portalAvailable: boolean;
             cancellationAvailable: boolean;

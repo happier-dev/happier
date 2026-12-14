@@ -44,6 +44,7 @@ export const TeamSeatsV1Schema = lazyZodSchema(() => z.strictObject({
     currency: z.string().check(z.minLength(1)),
   })),
   checkoutAvailable: z.boolean(),
+  full: z.optional(z.literal(true)),
   billingActions: z.optional(z.strictObject({
     portalAvailable: z.boolean(),
     cancellationAvailable: z.boolean(),

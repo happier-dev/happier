@@ -76,21 +76,22 @@ export function useTeamSeatsCheckout(context: TeamSectionContext, onSettled?: ()
  * The way into hosted seat checkout (lab `ts2Seats-F`): one compact button at the end of the page, with the
  * line that says what happens there beside it. A Team on Team Free moves to Team; a paid Team adds seats.
  */
-export function TeamSeatsCheckout({ context, teamFree, price, checkoutAvailable, reload }: Readonly<{
+export function TeamSeatsCheckout({ context, teamFree, price, checkoutAvailable, full, reload }: Readonly<{
     context: TeamSectionContext;
     teamFree: boolean;
     price: string | null;
     checkoutAvailable: boolean;
+    full?: true;
     reload: () => void;
 }>) {
     const checkout = useTeamSeatsCheckout(context, reload);
     if (!supportsHostedCheckout() || !context.canMutate) return null;
-    if (!checkoutAvailable && !checkout.awaitingPayment && !checkout.failure) return null;
+    if (!checkoutAvailable && !full && !checkout.awaitingPayment && !checkout.failure) return null;
 
     return (
         <SectionButtonRow
             footnote={checkout.failure ?? (checkout.awaitingPayment ? t('planSurface.checkoutPendingTitle')
-                : price ? t('teams.seats.checkoutHelp', { price }) : null)}
+                : full ? t('planSurface.planFull') : price ? t('teams.seats.checkoutHelp', { price }) : null)}
             footnoteTone={checkout.failure ? 'danger' : 'secondary'}
             footnoteTestID="team-seats-checkout-note"
         >

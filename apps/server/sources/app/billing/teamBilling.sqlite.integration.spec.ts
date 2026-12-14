@@ -740,14 +740,18 @@ describe("Team seats and checkout (SQLite integration)", () => {
             await expect(db.billingRevenueEntry.findUnique({ where: { id: "polar:refund:team-payer-refund" } }))
                 .resolves.toMatchObject({ accountId: owner.id, grossCents: -300, relatedEntryId: `polar:order:${orderId}` });
             await expect(db.team.findUniqueOrThrow({ where: { id: team.id } })).resolves.toMatchObject({ paidSeats: 2, planEndsAt: periodEnd });
-            expect((await seats(owner.id)).json()).toMatchObject({ freeSeats: 0, paidSeats: 2, checkoutAvailable: false });
+            const paidSeats = await seats(owner.id);
+            expect(paidSeats.json()).toMatchObject({
+                freeSeats: 0, paidSeats: 2, checkoutAvailable: false, billingActions: { portalAvailable: true },
+            });
+            expect(paidSeats.json()).not.toHaveProperty("full", true);
             const applicantSeats = await app.inject({
                 method: "POST", url: "/v1/teams/billing/seats",
                 headers: { "x-test-user-id": applicant.id },
                 payload: { v: 1, teamId: applicantTeam.id },
             });
             expect(applicantSeats.statusCode).toBe(200);
-            expect(applicantSeats.json()).toMatchObject({ paidSeats: 0, checkoutAvailable: false });
+            expect(applicantSeats.json()).toMatchObject({ paidSeats: 0, checkoutAvailable: false, full: true });
             const full = await app.inject({
                 method: "POST", url: `/v1/teams/${applicantTeam.id}/billing/checkout`,
                 headers: { "x-test-user-id": applicant.id },

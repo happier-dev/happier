@@ -235,10 +235,11 @@ export function registerTeamBillingRoutes(
                 active: billing.active,
                 cancellationPending,
                 hadPaidSeats: qualified.team.paidSeats > 0,
+                checkoutConfigured: billing.checkoutConfigured,
+                intakeFull: billing.intakeFull,
                 seats: {
                     freeSeats: billing.freeSeats,
                     paidSeats: billing.paidSeats,
-                    checkoutAvailable: billing.checkoutConfigured && !billing.intakeFull,
                     autoApproveSeats: billing.autoApproveSeats,
                     pendingRequests,
                     monthlyPrice: monthly ? { amountMinor: monthly.amountMinor, currency: monthly.currency } : null,
@@ -255,9 +256,11 @@ export function registerTeamBillingRoutes(
         const hasObligation = subscriptions === null ? result.active : subscriptions.length > 0;
         const scheduled = subscriptions !== null && hasObligation
             && subscriptions.every(subscription => subscription.cancel_at_period_end === true);
+        const eligibleForCheckout = subscriptions !== null && result.checkoutConfigured && !hasObligation && !result.cancellationPending;
         return reply.send({
             ...result.seats,
-            checkoutAvailable: subscriptions !== null && result.seats.checkoutAvailable && !hasObligation && !result.cancellationPending,
+            checkoutAvailable: eligibleForCheckout && !result.intakeFull,
+            ...(eligibleForCheckout && result.intakeFull ? { full: true as const } : {}),
             billingActions: {
                 portalAvailable: result.hadPaidSeats || hasObligation,
                 cancellationAvailable: result.cancellationPending || (hasObligation && !scheduled),

@@ -170,6 +170,19 @@ describe('Team › Seats', () => {
     await screen.unmount();
   });
 
+  it('shows the Home’s Beta full decision to an eligible Team owner', async () => {
+    const serverId = await home({ viewRoster: true, manageOwners: true });
+    harness.answer(serverId, SEATS_PATH, { body: { ...seats({ paidSeats: 0, pendingRequests: [], checkoutAvailable: false }), full: true } });
+    const screen = await renderScreen(<TeamSeatsScreen serverId={serverId} teamId="team-1" />);
+
+    await vi.waitFor(() => expect(ids(screen)).toContain('team-seats-with-team'));
+    expect(ids(screen)).toContain('team-seats-checkout-note');
+    expect(screen.getTextContent()).toContain('planSurface.planFull');
+    expect(ids(screen)).not.toContain('team-seats-checkout');
+    expect(harness.requestsFor('/v1/teams/team-1/billing/checkout')).toHaveLength(0);
+    await screen.unmount();
+  });
+
   it('keeps the exact Team checkout pending then reloads the seats after that order settles', async () => {
     const serverId = await home({ viewRoster: true, manageOwners: true });
     harness.answer(serverId, SEATS_PATH, { body: seats({ paidSeats: 0, pendingRequests: [] }) });
