@@ -342,11 +342,19 @@ export function registerSessionCreateOrLoadRoute(app: Fastify) {
                     : preparation.prepared,
                 readSessionAccessAuthenticationFromRequest(request),
                 sessionCreationAuthorization,
+                { io: app.machineDaemonPresence },
             ).catch((error: unknown) => {
                 if (error instanceof ApiTokenOperationError && error.code === "invalid_token") return null;
                 throw error;
             });
-            if (outcome === null) return reply.code(401).send({ error: 'invalid_token' });
+            if (outcome === null) {
+                // The signed Restricted carrier already authenticated this installation.
+                // A withdrawn birth scope must not invalidate its Machine credential.
+                if (request.restrictedMachineSessionAdmission?.kind === 'birth') {
+                    return reply.code(403).send({ error: 'credential_scope_denied' });
+                }
+                return reply.code(401).send({ error: 'invalid_token' });
+            }
             if (outcome.kind === "rejected") {
                 return sendSessionCreateRejection(outcome.rejection);
             }

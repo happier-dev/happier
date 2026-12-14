@@ -113,8 +113,8 @@ it.each(['leave', 'revoke', 'archive', 'signOut'] as const)('M3 refuses saved si
         expect.soft(deniedDetail.body).not.toContain(encodeBase64(machineEnvelope));
         const deniedRejoin = await installed('POST', '/v1/sessions', birth);
         if (loss === 'leave' || loss === 'revoke') {
-            expect.soft(deniedRejoin.statusCode, deniedRejoin.body).toBe(401);
-            expect.soft(deniedRejoin.json()).toEqual({ error: 'invalid_token' });
+            expect.soft(deniedRejoin.statusCode, deniedRejoin.body).toBe(403);
+            expect.soft(deniedRejoin.json()).toMatchObject({ error: 'credential_scope_denied' });
         } else if (loss === 'signOut') {
             expect.soft(deniedRejoin.statusCode, deniedRejoin.body).toBe(403);
             expect.soft(deniedRejoin.json()).toMatchObject({ error: 'credential_scope_denied' });
@@ -125,8 +125,8 @@ it.each(['leave', 'revoke', 'archive', 'signOut'] as const)('M3 refuses saved si
             await db.accessKey.deleteMany({ where: { sessionId } });
             await db.session.delete({ where: { id: sessionId } });
             const deniedRecreate = await installed('POST', '/v1/sessions', birth);
-            expect.soft(deniedRecreate.statusCode, deniedRecreate.body).toBe(loss === 'signOut' ? 403 : 401);
-            expect.soft(deniedRecreate.json()).toMatchObject({ error: loss === 'signOut' ? 'credential_scope_denied' : 'invalid_token' });
+            expect.soft(deniedRecreate.statusCode, deniedRecreate.body).toBe(403);
+            expect.soft(deniedRecreate.json()).toMatchObject({ error: 'credential_scope_denied' });
             expect.soft(await db.session.count({ where: { accountId: requester.id, tag: birth.tag } })).toBe(0);
         }
     } finally { await app.close(); }
