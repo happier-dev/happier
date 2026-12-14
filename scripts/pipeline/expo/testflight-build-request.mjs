@@ -67,3 +67,19 @@ export function readTestflightBuildRequest(input) {
   }
   return { easBuildId: '', buildNumber, appVersion };
 }
+
+/**
+ * Parses a request previously written by readTestflightBuildRequest (handed between jobs as JSON).
+ * @param {unknown} data
+ * @returns {{ skipped?: boolean; easBuildId: string; buildNumber: string; appVersion: string }}
+ */
+export function parseTestflightBuildRequest(data) {
+  const value = /** @type {Record<string, unknown> | null} */ (data && typeof data === 'object' ? data : null);
+  if (value?.skipped === true) return { skipped: true, easBuildId: '', buildNumber: '', appVersion: '' };
+  const { easBuildId, buildNumber, appVersion } = value ?? {};
+  if (typeof easBuildId !== 'string' || typeof buildNumber !== 'string' || typeof appVersion !== 'string'
+      || (!easBuildId && (!buildNumber || !appVersion))) {
+    throw new Error('Invalid TestFlight reconciliation request identity.');
+  }
+  return { easBuildId, buildNumber, appVersion };
+}

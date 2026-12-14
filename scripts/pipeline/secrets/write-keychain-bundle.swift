@@ -6,22 +6,10 @@ import Security
 let service = CommandLine.arguments[1]
 let account = CommandLine.arguments[2]
 let password = FileHandle.standardInput.readDataToEndOfFile()
-var existing: SecKeychainItem?
-var status = service.withCString { serviceName in
-    account.withCString { accountName in
-        SecKeychainFindGenericPassword(
-            nil, UInt32(service.utf8.count), serviceName, UInt32(account.utf8.count),
-            accountName, nil, nil, &existing
-        )
-    }
-}
-if status == errSecSuccess, let existing {
-    status = password.withUnsafeBytes { bytes in
-        SecKeychainItemModifyAttributesAndData(existing, nil, UInt32(bytes.count), bytes.baseAddress)
-    }
-}
-
-if status == errSecItemNotFound {
+// The caller removes any existing item through the trusted security CLI first,
+// so this only adds.
+var status: OSStatus = errSecSuccess
+do {
     var reader: SecTrustedApplication?
     status = SecTrustedApplicationCreateFromPath("/usr/bin/security", &reader)
     if status == errSecSuccess, let reader {

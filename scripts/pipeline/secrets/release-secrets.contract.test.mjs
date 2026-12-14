@@ -21,6 +21,10 @@ if [[ "$1" == find-generic-password ]]; then
   echo 'The specified item could not be found in the keychain' >&2
   exit 44
 fi
+if [[ "$1" == delete-generic-password ]]; then
+  printf '%s\n' "$*" >> "$CALLS.deletes"
+  exit 44
+fi
 printf '%s\\n' "$@" >> "$CALLS.argv"
 cat > "$CALLS.input"
 if [[ "\${FAIL_WRITE:-}" == 1 ]]; then
@@ -42,6 +46,9 @@ printf '\\n' >> "$CALLS"
   const body = readFileSync(calls, 'utf8');
   assert.ok(body.includes(JSON.stringify({ BASE_KEY: commonValue })));
   assert.ok(body.includes(JSON.stringify({ DEV_KEY: devValue })));
+  // Re-imports replace the item through the trusted security CLI, so the Swift writer only ever adds
+  // (modifying an item whose ACL trusts only /usr/bin/security would prompt).
+  assert.match(readFileSync(`${calls}.deletes`, 'utf8'), /^delete-generic-password -s \S+ -a base$/m);
   const argv = readFileSync(`${calls}.argv`, 'utf8');
   assert.match(argv, /\bdev\b/);
   assert.doesNotMatch(argv, /fixture-(?:base|dev)-secret/);

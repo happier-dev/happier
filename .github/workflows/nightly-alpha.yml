@@ -5,17 +5,29 @@ on:
     - cron: '0 4 * * *'
   workflow_dispatch:
 
-permissions:
-  actions: write
+permissions: {}
 
 jobs:
   dispatch_alpha:
     if: github.event_name == 'schedule' && github.ref == 'refs/heads/dev'
     runs-on: ubuntu-24.04
-    env:
-      GH_TOKEN: ${{ github.token }}
+    # The v0.3 nightly runs the release actor guard, which admits github-actions[bot]
+    # only on schedule events; dispatch as the release App instead.
+    environment: release-shared
+    permissions: {}
     steps:
-      - run: |
+      - name: Create release App dispatch token
+        id: dispatch_token
+        uses: actions/create-github-app-token@d72941d797fd3113feb6b93fd0dec494b13a2547
+        with:
+          app-id: ${{ secrets.RELEASE_BOT_APP_ID }}
+          private-key: ${{ secrets.RELEASE_BOT_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: ${{ github.event.repository.name }}
+          permission-actions: write
+      - env:
+          GH_TOKEN: ${{ steps.dispatch_token.outputs.token }}
+        run: |
           set -euo pipefail
           refs="$(git ls-remote "https://github.com/${GITHUB_REPOSITORY}.git" refs/heads/v0.3 refs/tags/cli-alpha 'refs/tags/cli-alpha^{}')"
           head="$(awk '$2 == "refs/heads/v0.3" { print $1 }' <<< "$refs")"

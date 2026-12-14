@@ -12,8 +12,7 @@ on:
     - cron: "43 4 * * *"
   workflow_dispatch:
 
-permissions:
-  actions: write
+permissions: {}
 
 jobs:
   dispatch:
@@ -21,10 +20,23 @@ jobs:
     runs-on: ubuntu-24.04
     # One API call; GitHub's own job limit is the hang guard otherwise.
     timeout-minutes: 5
+    # tests-dispatch.yml runs the release actor guard, which admits github-actions[bot]
+    # only on schedule events; dispatch as the release App instead.
+    environment: release-shared
+    permissions: {}
     steps:
+      - name: Create release App dispatch token
+        id: dispatch_token
+        uses: actions/create-github-app-token@d72941d797fd3113feb6b93fd0dec494b13a2547
+        with:
+          app-id: ${{ secrets.RELEASE_BOT_APP_ID }}
+          private-key: ${{ secrets.RELEASE_BOT_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: ${{ github.event.repository.name }}
+          permission-actions: write
       - name: Dispatch tests-dispatch.yml on v0.3
         env:
-          GH_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ steps.dispatch_token.outputs.token }}
         run: >-
           gh workflow run tests-dispatch.yml --repo "$GITHUB_REPOSITORY" --ref v0.3
           -f profile=custom -f custom_checks=e2e_core,e2e_core_slow,ui_e2e,daemon_e2e,ui,cli,server,stack,plugin_workspaces

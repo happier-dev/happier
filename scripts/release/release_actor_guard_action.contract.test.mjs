@@ -111,3 +111,28 @@ test('guarded release dispatches use an Actions-write release App installation t
     assert.ok(job.steps.indexOf(mint) < job.steps.indexOf(dispatch));
   }
 });
+
+test('every workflow dispatch step authenticates with a release App installation token', () => {
+  const dir = resolve(repoRoot, '.github/workflows');
+  // Invocations only: `--out-request` writes a request file without dispatching, and copying a script is not a call.
+  const dispatchPattern = /gh workflow run |\/dispatches\b|node\s+\S*dispatch-(?:hosted-deploy|testflight-reconciliation)\.mjs/;
+  const offenders = [];
+  let seen = 0;
+  for (const file of fs.readdirSync(dir).filter(name => name.endsWith('.yml'))) {
+    const workflow = YAML.parse(fs.readFileSync(resolve(dir, file), 'utf8'));
+    for (const [jobId, job] of Object.entries(workflow.jobs ?? {})) {
+      for (const step of job.steps ?? []) {
+        if (typeof step.run !== 'string' || !dispatchPattern.test(step.run) || step.run.includes('--out-request')) continue;
+        seen += 1;
+        const token = step.env?.GH_TOKEN ?? step.env?.GITHUB_TOKEN ?? job.env?.GH_TOKEN ?? job.env?.GITHUB_TOKEN ?? '';
+        const match = /^\$\{\{ steps\.([\w-]+)\.outputs\.token \}\}$/.exec(token);
+        const mint = match && job.steps.find(candidate => candidate.id === match[1]);
+        if (!mint?.uses?.startsWith('actions/create-github-app-token@') || mint.with?.['permission-actions'] !== 'write') {
+          offenders.push(`${file}/${jobId}`);
+        }
+      }
+    }
+  }
+  assert.ok(seen > 0, 'expected at least one dispatch step');
+  assert.deepEqual(offenders, [], 'dispatch steps must not use github.token (the actor guard refuses github-actions[bot] outside schedule)');
+});

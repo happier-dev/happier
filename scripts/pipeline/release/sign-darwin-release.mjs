@@ -1,7 +1,7 @@
 // @ts-check
 
 import { execFileSync, spawn } from 'node:child_process';
-import { copyFile, mkdir } from 'node:fs/promises';
+import { copyFile, mkdir, rm } from 'node:fs/promises';
 import { basename, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
@@ -112,6 +112,8 @@ export async function releaseSignDarwin(argv, { env = process.env, runNode = run
   });
   for (const { architecture, files } of leaves) {
     const leaf = join(out, architecture);
+    // A reused --out must not hand stale archives from an earlier version to the leaf.
+    await rm(leaf, { recursive: true, force: true });
     await mkdir(leaf, { recursive: true });
     await Promise.all(files.map((file) => copyFile(file, join(leaf, basename(file)))));
   }

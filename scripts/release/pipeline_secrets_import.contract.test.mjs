@@ -63,6 +63,20 @@ if [ "\${cmd}" = "find-generic-password" ]; then
   exit 0
 fi
 
+if [ "\${cmd}" = "delete-generic-password" ]; then
+  svc=""
+  acct=""
+  while [ "\${#}" -gt 0 ]; do
+    if [ "\${1}" = "-s" ]; then svc="\${2:-}"; shift 2; continue; fi
+    if [ "\${1}" = "-a" ]; then acct="\${2:-}"; shift 2; continue; fi
+    shift 1
+  done
+  key="$(key_for "\${svc}" "\${acct}")"
+  [ -f "\${store}" ] || exit 44
+  STORE="\${store}" KEY="\${key}" node -e 'const fs=require(\"fs\");const p=process.env.STORE;const k=process.env.KEY;const o=JSON.parse(fs.readFileSync(p,\"utf8\"));if(!(k in o))process.exit(44);delete o[k];fs.writeFileSync(p,JSON.stringify(o));'
+  exit $?
+fi
+
 echo "unsupported security subcommand: \${cmd}" >&2
 exit 2
 `,

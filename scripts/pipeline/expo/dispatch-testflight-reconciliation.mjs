@@ -4,7 +4,7 @@
 import { execFileSync } from 'node:child_process';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { parseArgs } from 'node:util';
-import { readTestflightBuildRequest } from './testflight-build-request.mjs';
+import { parseTestflightBuildRequest, readTestflightBuildRequest } from './testflight-build-request.mjs';
 import { resolveTestflightDistributionConfig } from './testflight-distribution-config.mjs';
 import {
   formatMobileReleaseEnvironment,
@@ -77,17 +77,7 @@ if (environment !== 'production' && !resolveTestflightDistributionConfig({ envir
 let request;
 try {
   if (requestPath) {
-    const data = JSON.parse(readFileSync(requestPath, 'utf8'));
-    if (data?.skipped === true) {
-      request = { skipped: true, easBuildId: '', buildNumber: '', appVersion: '' };
-    } else {
-      const { easBuildId, buildNumber, appVersion } = data ?? {};
-      if (typeof easBuildId !== 'string' || typeof buildNumber !== 'string' || typeof appVersion !== 'string'
-          || (!easBuildId && (!buildNumber || !appVersion))) {
-        fail('Invalid TestFlight reconciliation request identity.');
-      }
-      request = { easBuildId, buildNumber, appVersion };
-    }
+    request = parseTestflightBuildRequest(JSON.parse(readFileSync(requestPath, 'utf8')));
   } else {
     request = readTestflightBuildRequest({ buildJsonPath });
   }
