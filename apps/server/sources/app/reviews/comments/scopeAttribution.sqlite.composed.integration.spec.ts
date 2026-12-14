@@ -240,7 +240,7 @@ it('preserves the actual human dismissal and revision through native Stop and a 
     const native = await createClawpatchProcessFixture();
     await writeFile(join(native.directory, 'slice-a.ts'), 'one();\ntwo();\nthree();\nlost write\nfive();\nsix();\n');
     const context = { agent: { id: 'clawpatch' }, signal: native.controller.signal,
-        services: { exec: native.exec, fs: { getPluginDataDirectory: async () => native.state } } } as unknown as AgentExecutionRunRuntimeContextV1;
+        services: { exec: native.exec, fs: native.fs } } as unknown as AgentExecutionRunRuntimeContextV1;
     const request: AgentExecutionRunOpenRequest = { kind: 'create', runId: randomUUID(), cwd: native.directory,
         profile: { pluginId: 'happier.review.clawpatch', localId: 'review' }, input: { text: 'Find lost writes', structuredInput: {
             scope: 'repository', engines: { clawpatch: { provider: 'mock' } },
