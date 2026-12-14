@@ -895,13 +895,19 @@ function fetchPendingQueueSnapshotCoalesced(params: Readonly<{
     signal?: AbortSignal;
     /** Join discarded-inclusive custody reads only when both ask about the same observation. */
     custodyPendingVersion?: number;
+    projection?: 'localIds';
 }>): Promise<unknown> {
     params.signal?.throwIfAborted();
-    const key = `${params.serverUrl}\0${params.token}\0${params.sessionId}\0${params.custodyPendingVersion ?? ''}`;
+    const projection = params.projection ?? '';
+    const key = `${params.serverUrl}\0${params.token}\0${params.sessionId}\0${params.custodyPendingVersion ?? ''}\0${projection}`;
     let entry = inFlightPendingQueueReads.get(key);
     if (!entry) {
         const controller = new AbortController();
-        const url = `${params.serverUrl}/v2/sessions/${encodeURIComponent(params.sessionId)}/pending${params.custodyPendingVersion === undefined ? '' : '?includeDiscarded=true'}`;
+        const searchParams = new URLSearchParams();
+        if (params.custodyPendingVersion !== undefined) searchParams.set('includeDiscarded', 'true');
+        if (params.projection === 'localIds') searchParams.set('projection', 'localIds');
+        const query = searchParams.toString();
+        const url = `${params.serverUrl}/v2/sessions/${encodeURIComponent(params.sessionId)}/pending${query ? `?${query}` : ''}`;
         const promise = axios.get<unknown>(url, {
             headers: {
                 ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(),
@@ -920,17 +926,44 @@ function fetchPendingQueueSnapshotCoalesced(params: Readonly<{
     return awaitPendingReadWithSignal(entry, params.signal);
 }
 
+function readPendingHttpErrorStatusAndCode(error: unknown): Readonly<{ status?: unknown; code?: unknown }> {
+    if (!error || typeof error !== 'object') return {};
+    const response = (error as { response?: { status?: unknown; data?: { error?: unknown } } }).response;
+    return {
+        status: response?.status,
+        code: response?.data?.error,
+    };
+}
+
 export async function listPendingQueueV2LocalIdsFromServer(params: {
     token: string;
     sessionId: string;
 }): Promise<string[]> {
     try {
         const serverUrl = resolveServerHttpBaseUrl();
-        const data = await fetchPendingQueueSnapshotCoalesced({
-            serverUrl,
-            token: params.token,
-            sessionId: params.sessionId,
-        }) as { pending?: unknown } | null | undefined;
+        let data: { pending?: unknown } | null | undefined;
+        try {
+            data = await fetchPendingQueueSnapshotCoalesced({
+                serverUrl,
+                token: params.token,
+                sessionId: params.sessionId,
+                projection: 'localIds',
+            }) as { pending?: unknown } | null | undefined;
+        } catch (error) {
+            const { status, code } = readPendingHttpErrorStatusAndCode(error);
+            if (
+                status !== 400
+                || code === 'session_access_authentication_required'
+                || code === 'session_access_authentication_unavailable'
+            ) {
+                throw error;
+            }
+            data = await fetchPendingQueueSnapshotCoalesced({
+                serverUrl,
+                token: params.token,
+                sessionId: params.sessionId,
+            }) as { pending?: unknown } | null | undefined;
+        }
         const pending = Array.isArray(data?.pending) ? data.pending : [];
         return pending
             .map((row: unknown) => {
@@ -940,9 +973,7 @@ export async function listPendingQueueV2LocalIdsFromServer(params: {
             })
             .filter((value: string | null): value is string => typeof value === 'string' && value.length > 0);
     } catch (error) {
-        const responseError = error && typeof error === 'object'
-            ? (error as { response?: { data?: { error?: unknown } } }).response?.data?.error
-            : undefined;
+        const { code: responseError } = readPendingHttpErrorStatusAndCode(error);
         if (responseError === 'session_access_authentication_required'
             || responseError === 'session_access_authentication_unavailable') {
             rethrowPendingSessionAccessContinuation(error);

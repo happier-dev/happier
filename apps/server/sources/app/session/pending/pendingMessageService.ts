@@ -567,16 +567,68 @@ export async function readPendingCustodyDeliveryStatusesInTx(tx: Tx, params: Rea
     return rows.map(row => ({ localId: row.localId, deliveryStatus: mapPendingMessageRow(row).deliveryStatus }));
 }
 
-export async function listPendingMessages(params: {
+export type PendingMessageListProjection = "full" | "localIds";
+
+export type PendingMessageLocalIdRow = Readonly<{ localId: string }>;
+
+export type ListPendingMessageLocalIdsResult =
+    | { ok: true; pending: PendingMessageLocalIdRow[]; targetPendingState?: TargetPendingState; pendingVersion?: number }
+    | { ok: false; error: PendingSessionAccessError | "forbidden" | "invalid-params" | "internal" };
+
+type ListPendingMessagesParams = {
     actorUserId: string;
     sessionId: string;
     includeDiscarded?: boolean;
     targetExecutionRunId?: string | null;
     authentication: SessionAccessAuthentication;
-}): Promise<ListPendingMessagesResult> {
+};
+
+const PENDING_QUEUED_ORDER_BY = [
+    { position: "asc" as const },
+    { createdAt: "asc" as const },
+    { localId: "asc" as const },
+];
+
+const PENDING_DISCARDED_ORDER_BY = [
+    { updatedAt: "desc" as const },
+    { createdAt: "desc" as const },
+];
+
+const PENDING_MESSAGE_LOCAL_ID_SELECT = { localId: true } as const;
+const PENDING_MESSAGE_EXECUTION_RUN_LOCAL_ID_SELECT = { localId: true, deliveryState: true } as const;
+
+function buildVisiblePendingDiscardedWhere(sessionId: string, targetExecutionRunId: string | null) {
+    return {
+        sessionId,
+        status: "discarded" as const,
+        targetExecutionRunId,
+        OR: [
+            { discardedReason: null },
+            { discardedReason: { notIn: [...PENDING_DELIVERY_HIDDEN_DISCARDED_REASONS_V1] } },
+        ],
+    };
+}
+
+export async function listPendingMessages(
+    params: ListPendingMessagesParams & { projection: "localIds" },
+): Promise<ListPendingMessageLocalIdsResult>;
+export async function listPendingMessages(
+    params: ListPendingMessagesParams & { projection: "full" },
+): Promise<ListPendingMessagesResult>;
+export async function listPendingMessages(
+    params: ListPendingMessagesParams & { projection: PendingMessageListProjection },
+): Promise<ListPendingMessagesResult | ListPendingMessageLocalIdsResult>;
+export async function listPendingMessages(
+    params: ListPendingMessagesParams & { projection?: undefined },
+): Promise<ListPendingMessagesResult>;
+export async function listPendingMessages(
+    params: ListPendingMessagesParams & { projection?: PendingMessageListProjection },
+): Promise<ListPendingMessagesResult | ListPendingMessageLocalIdsResult> {
     const actorUserId = typeof params.actorUserId === "string" ? params.actorUserId : "";
     const sessionId = typeof params.sessionId === "string" ? params.sessionId : "";
     const includeDiscarded = params.includeDiscarded === true;
+    const projection: PendingMessageListProjection = params.projection ?? "full";
+    const localIdsOnly = projection === "localIds";
     const target = parsePendingExecutionTarget(params.targetExecutionRunId);
     if (!target.ok) return target;
     const { targetExecutionRunId } = target;
@@ -590,7 +642,8 @@ export async function listPendingMessages(params: {
     });
     if (decision.status !== "allowed") return { ok: false, error: projectPendingSessionAccessError(decision.status) };
 
-    const select = PENDING_MESSAGE_ROW_SELECT;
+    const queuedWhere = { sessionId, targetExecutionRunId, status: "queued" as const };
+    const discardedWhere = buildVisiblePendingDiscardedWhere(sessionId, targetExecutionRunId);
 
     try {
         if (targetExecutionRunId !== null) {
@@ -598,49 +651,69 @@ export async function listPendingMessages(params: {
                 const session = await tx.session.findUnique({ where: { id: sessionId }, select: { pendingVersion: true } });
                 if (!session) return { ok: false, error: "session-not-found" } as const;
                 const queued = await tx.sessionPendingMessage.findMany({
-                    where: { sessionId, targetExecutionRunId, status: "queued" },
-                    orderBy: [{ position: "asc" }, { createdAt: "asc" }, { localId: "asc" }],
-                    select,
+                    where: queuedWhere,
+                    orderBy: PENDING_QUEUED_ORDER_BY,
+                    select: localIdsOnly ? PENDING_MESSAGE_EXECUTION_RUN_LOCAL_ID_SELECT : PENDING_MESSAGE_ROW_SELECT,
                 });
                 const discarded = includeDiscarded
                     ? await tx.sessionPendingMessage.findMany({
-                        where: {
-                            sessionId,
-                            status: "discarded",
-                            targetExecutionRunId,
-                            OR: [
-                                { discardedReason: null },
-                                { discardedReason: { notIn: [...PENDING_DELIVERY_HIDDEN_DISCARDED_REASONS_V1] } },
-                            ],
-                        },
-                        orderBy: [{ updatedAt: "desc" }, { createdAt: "desc" }],
-                        select,
+                        where: discardedWhere,
+                        orderBy: PENDING_DISCARDED_ORDER_BY,
+                        select: localIdsOnly ? PENDING_MESSAGE_LOCAL_ID_SELECT : PENDING_MESSAGE_ROW_SELECT,
                     })
                     : [];
-                const pendingCount = queued.length;
-                const pendingBlockedCount = queued.reduce(
-                    (count, row) => count + (row.deliveryState === "blocked" ? 1 : 0),
-                    0,
-                );
+                let pendingBlockedCount = 0;
+                for (const row of queued) {
+                    if (row.deliveryState === "blocked") pendingBlockedCount += 1;
+                }
+                const targetPendingState: TargetPendingState = {
+                    pendingCount: queued.length,
+                    pendingBlockedCount,
+                    pendingVersion: session.pendingVersion,
+                };
+                if (localIdsOnly) {
+                    return {
+                        ok: true,
+                        pending: [...queued, ...discarded].map((row) => ({ localId: row.localId })),
+                        targetPendingState,
+                    } as const;
+                }
                 return {
                     ok: true,
-                    pending: await projectPendingMessageRows(tx, [...queued, ...discarded]),
-                    targetPendingState: {
-                        pendingCount,
-                        pendingBlockedCount,
-                        pendingVersion: session.pendingVersion,
-                    },
+                    pending: await projectPendingMessageRows(tx, [...queued, ...discarded] as PendingMessageRowRaw[]),
+                    targetPendingState,
                 } as const;
             });
         }
 
+        const select = localIdsOnly ? PENDING_MESSAGE_LOCAL_ID_SELECT : PENDING_MESSAGE_ROW_SELECT;
+        const buildMainResult = async (
+            rows: ReadonlyArray<{ localId: string }>,
+            pendingVersion?: number,
+        ): Promise<ListPendingMessagesResult | ListPendingMessageLocalIdsResult> => {
+            const version = pendingVersion === undefined ? {} : { pendingVersion };
+            if (localIdsOnly) {
+                return { ok: true, pending: rows.map((row) => ({ localId: row.localId })), ...version };
+            }
+            return {
+                ok: true,
+                pending: await projectPendingSessionMessageRows(
+                    sessionId,
+                    actorUserId,
+                    rows as PendingMessageRowRaw[],
+                    params.authentication,
+                ),
+                ...version,
+            };
+        };
+
         if (!includeDiscarded) {
             const rows = await db.sessionPendingMessage.findMany({
-                where: { sessionId, targetExecutionRunId, status: "queued" },
-                orderBy: [{ position: "asc" }, { createdAt: "asc" }, { localId: "asc" }],
+                where: queuedWhere,
+                orderBy: PENDING_QUEUED_ORDER_BY,
                 select,
             });
-            return { ok: true, pending: await projectPendingSessionMessageRows(sessionId, actorUserId, rows, params.authentication) };
+            return await buildMainResult(rows);
         }
 
         // Read before the rows: every delivery-status writer bumps `pendingVersion` in its own
@@ -649,27 +722,18 @@ export async function listPendingMessages(params: {
         if (!versionRow) return { ok: false, error: "session-not-found" };
         const [queued, discarded] = await Promise.all([
             db.sessionPendingMessage.findMany({
-                where: { sessionId, targetExecutionRunId, status: "queued" },
-                orderBy: [{ position: "asc" }, { createdAt: "asc" }, { localId: "asc" }],
+                where: queuedWhere,
+                orderBy: PENDING_QUEUED_ORDER_BY,
                 select,
             }),
             db.sessionPendingMessage.findMany({
-                where: {
-                    sessionId,
-                    status: "discarded",
-                    targetExecutionRunId,
-                    OR: [
-                        { discardedReason: null },
-                        { discardedReason: { notIn: [...PENDING_DELIVERY_HIDDEN_DISCARDED_REASONS_V1] } },
-                    ],
-                },
-                orderBy: [{ updatedAt: "desc" }, { createdAt: "desc" }],
+                where: discardedWhere,
+                orderBy: PENDING_DISCARDED_ORDER_BY,
                 select,
             }),
         ]);
 
-        return { ok: true, pending: await projectPendingSessionMessageRows(sessionId, actorUserId, [...queued, ...discarded], params.authentication),
-            pendingVersion: versionRow.pendingVersion };
+        return await buildMainResult([...queued, ...discarded], versionRow.pendingVersion);
     } catch {
         return { ok: false, error: "internal" };
     }

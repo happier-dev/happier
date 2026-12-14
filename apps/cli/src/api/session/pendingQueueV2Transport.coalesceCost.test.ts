@@ -2,6 +2,7 @@ import axios from '@/api/client/credentialAxios';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import {
+  listPendingQueueV2DeliveryStatusesFromServer,
   listPendingQueueV2LocalIdsFromServer,
   listPendingQueueV2ProviderDeliveryLocalIdsFromServer,
   listPendingQueueV2ResetStartDemands,
@@ -39,7 +40,7 @@ describe('pendingQueueV2Transport concurrent GET /v2/sessions/:id/pending coales
     });
 
     const abortController = new AbortController();
-    const p1 = listPendingQueueV2LocalIdsFromServer({ token: 'tok-pend', sessionId: 'sess-pend-1' });
+    const p1 = listPendingQueueV2DeliveryStatusesFromServer({ token: 'tok-pend', sessionId: 'sess-pend-1' });
     const p2 = listPendingQueueV2ProviderDeliveryLocalIdsFromServer({ token: 'tok-pend', sessionId: 'sess-pend-1' });
     const p3 = listPendingQueueV2ResetStartDemands({ token: 'tok-pend', sessionId: 'sess-pend-1', signal: abortController.signal });
 
@@ -51,18 +52,20 @@ describe('pendingQueueV2Transport concurrent GET /v2/sessions/:id/pending coales
     await expect(p3).rejects.toThrow();
 
     release();
-    const [localIds, deliveringIds] = await Promise.all([p1, p2]);
-    expect(localIds).toEqual(['local-1']);
+    const [statuses, deliveringIds] = await Promise.all([p1, p2]);
+    expect(statuses.map(entry => entry.localId)).toEqual(['local-1']);
     expect(deliveringIds).toEqual(['local-1']);
     expect(getCount).toBe(1);
 
-    // A sequential call after settlement issues a fresh GET (no TTL cache).
+    // A sequential call after settlement issues a fresh GET (no TTL cache),
+    // and concurrent localIds projection reads coalesce into 1 projected GET.
     gate = new Promise<void>(resolve => { release = resolve; });
     arrived = new Promise<void>(resolve => { entered = resolve; });
     const p4 = listPendingQueueV2LocalIdsFromServer({ token: 'tok-pend', sessionId: 'sess-pend-1' });
+    const p5 = listPendingQueueV2LocalIdsFromServer({ token: 'tok-pend', sessionId: 'sess-pend-1' });
     await arrived;
     release();
-    await expect(p4).resolves.toEqual(['local-1']);
+    await expect(Promise.all([p4, p5])).resolves.toEqual([['local-1'], ['local-1']]);
     expect(getCount).toBe(2);
   });
 });

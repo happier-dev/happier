@@ -27,6 +27,10 @@ import {
     restorePendingMessage,
     updatePendingRequestedAction,
     updatePendingMessage,
+    type ListPendingMessageLocalIdsResult,
+    type ListPendingMessagesResult,
+    type PendingMessageListProjection,
+    type PendingMessageLocalIdRow,
     type PendingMessageRow,
 } from "@/app/session/pending/pendingMessageService";
 import {
@@ -154,118 +158,28 @@ type PostgresSingleStatementPendingRow = PostgresSessionAccessRawRow & Readonly<
     pm_inputAdmissionReceipt: unknown;
 }>;
 
-/**
- * Single-statement PostgreSQL MVCC CTE for main-route `GET /v2/sessions/:sessionId/pending`
- * (0 interactive TXs, 1 SQL statement, 0 predicate locks), collapsing Session access,
- * `Session.pendingVersion`, queued + optional visible discarded `SessionPendingMessage` rows,
- * and author display profiles into one atomic snapshot.
- *
- * Falls back cleanly to `listPendingMessages` for team/group qualification, managed wake
- * activation hold candidates, `autonomous_check_in` roots, runtime/cross-session-disclosure
- * auth, non-Postgres providers, and mocked unit tests.
- */
-async function tryListMainPendingMessagesPostgres(params: Readonly<{
-    actorUserId: string;
-    sessionId: string;
-    includeDiscarded: boolean;
-    authentication: ReturnType<typeof readSessionAccessAuthenticationFromRequest>;
-}>): Promise<Awaited<ReturnType<typeof listPendingMessages>> | null> {
-    if (
-        !params.actorUserId
-        || !params.sessionId
-        || resolveDbSqlDialect(getDbProviderFromEnv(process.env, "postgres")) !== "postgres"
-        || typeof (db as { $queryRawUnsafe?: unknown }).$queryRawUnsafe !== "function"
-        || Boolean(params.authentication.sessionRuntimePrincipal)
-        || (Boolean(params.authentication.contentDisclosureSessionId)
-            && params.authentication.contentDisclosureSessionId !== params.sessionId)
-    ) {
-        return null;
-    }
+const POSTGRES_PENDING_FULL_ROW_COLUMNS_SQL = `,
+        pm."autonomousExchangeRootSessionId" AS "pm_autonomousExchangeRootSessionId",
+        pm."autonomousExchangeRootLocalId" AS "pm_autonomousExchangeRootLocalId",
+        pm."targetExecutionRunId" AS "pm_targetExecutionRunId",
+        pm."messageRole" AS "pm_messageRole",
+        pm."providerAction" AS "pm_providerAction",
+        pm."replyProgress" AS "pm_replyProgress",
+        pm."deliveryFailure" AS "pm_deliveryFailure",
+        pm."content" AS "pm_content",
+        pm."requestedAction" AS "pm_requestedAction",
+        CAST(pm."status" AS TEXT) AS "pm_status",
+        pm."deliveryState" AS "pm_deliveryState",
+        pm."deliveryBlockedReason" AS "pm_deliveryBlockedReason",
+        pm."position" AS "pm_position",
+        to_char(pm."createdAt", 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS "pm_createdAtIso",
+        to_char(pm."updatedAt", 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS "pm_updatedAtIso",
+        CASE WHEN pm."discardedAt" IS NULL THEN NULL ELSE to_char(pm."discardedAt", 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') END AS "pm_discardedAtIso",
+        pm."discardedReason" AS "pm_discardedReason",
+        pm."authorAccountId" AS "pm_authorAccountId",
+        pm."inputAdmissionReceipt" AS "pm_inputAdmissionReceipt"`;
 
-    const sqlParams: unknown[] = [
-        [params.sessionId],
-        [params.actorUserId],
-        isSessionCollaborationEnabled(),
-        [...TEAM_PRINCIPAL_ROLES_V1],
-        params.includeDiscarded,
-        [...PENDING_DELIVERY_HIDDEN_DISCARDED_REASONS_V1],
-    ];
-    const cteSql = `WITH session_access AS (
-${POSTGRES_SESSION_ACCESS_PROJECTION_SQL}
-),
-queued_rows AS (
-    SELECT
-        0 AS "__bucket",
-        ROW_NUMBER() OVER (ORDER BY pm."position" ASC, pm."createdAt" ASC, pm."localId" ASC) AS "__rn",
-        pm."localId" AS "pm_localId",
-        pm."autonomousExchangeRootSessionId" AS "pm_autonomousExchangeRootSessionId",
-        pm."autonomousExchangeRootLocalId" AS "pm_autonomousExchangeRootLocalId",
-        pm."targetExecutionRunId" AS "pm_targetExecutionRunId",
-        pm."messageRole" AS "pm_messageRole",
-        pm."providerAction" AS "pm_providerAction",
-        pm."replyProgress" AS "pm_replyProgress",
-        pm."deliveryFailure" AS "pm_deliveryFailure",
-        pm."content" AS "pm_content",
-        pm."requestedAction" AS "pm_requestedAction",
-        CAST(pm."status" AS TEXT) AS "pm_status",
-        pm."deliveryState" AS "pm_deliveryState",
-        pm."deliveryBlockedReason" AS "pm_deliveryBlockedReason",
-        pm."position" AS "pm_position",
-        to_char(pm."createdAt", 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS "pm_createdAtIso",
-        to_char(pm."updatedAt", 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS "pm_updatedAtIso",
-        CASE WHEN pm."discardedAt" IS NULL THEN NULL ELSE to_char(pm."discardedAt", 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') END AS "pm_discardedAtIso",
-        pm."discardedReason" AS "pm_discardedReason",
-        pm."authorAccountId" AS "pm_authorAccountId",
-        pm."inputAdmissionReceipt" AS "pm_inputAdmissionReceipt"
-    FROM session_access sa
-    INNER JOIN "SessionPendingMessage" pm
-        ON pm."sessionId" = sa."id"
-       AND pm."targetExecutionRunId" IS NULL
-       AND pm."status" = 'queued'
-),
-discarded_rows AS (
-    SELECT
-        1 AS "__bucket",
-        ROW_NUMBER() OVER (ORDER BY pm."updatedAt" DESC, pm."createdAt" DESC) AS "__rn",
-        pm."localId" AS "pm_localId",
-        pm."autonomousExchangeRootSessionId" AS "pm_autonomousExchangeRootSessionId",
-        pm."autonomousExchangeRootLocalId" AS "pm_autonomousExchangeRootLocalId",
-        pm."targetExecutionRunId" AS "pm_targetExecutionRunId",
-        pm."messageRole" AS "pm_messageRole",
-        pm."providerAction" AS "pm_providerAction",
-        pm."replyProgress" AS "pm_replyProgress",
-        pm."deliveryFailure" AS "pm_deliveryFailure",
-        pm."content" AS "pm_content",
-        pm."requestedAction" AS "pm_requestedAction",
-        CAST(pm."status" AS TEXT) AS "pm_status",
-        pm."deliveryState" AS "pm_deliveryState",
-        pm."deliveryBlockedReason" AS "pm_deliveryBlockedReason",
-        pm."position" AS "pm_position",
-        to_char(pm."createdAt", 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS "pm_createdAtIso",
-        to_char(pm."updatedAt", 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS "pm_updatedAtIso",
-        CASE WHEN pm."discardedAt" IS NULL THEN NULL ELSE to_char(pm."discardedAt", 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') END AS "pm_discardedAtIso",
-        pm."discardedReason" AS "pm_discardedReason",
-        pm."authorAccountId" AS "pm_authorAccountId",
-        pm."inputAdmissionReceipt" AS "pm_inputAdmissionReceipt"
-    FROM session_access sa
-    INNER JOIN "SessionPendingMessage" pm
-        ON pm."sessionId" = sa."id"
-       AND pm."targetExecutionRunId" IS NULL
-       AND pm."status" = 'discarded'
-       AND (pm."discardedReason" IS NULL OR pm."discardedReason" <> ALL($6::text[]))
-    WHERE $5::boolean
-),
-pending_rows AS (
-    SELECT * FROM queued_rows
-    UNION ALL
-    SELECT * FROM discarded_rows
-),
-ordered_pending AS (
-    SELECT
-        ROW_NUMBER() OVER (ORDER BY "__bucket" ASC, "__rn" ASC) AS "__ord",
-        *
-    FROM pending_rows
-),
+const POSTGRES_PENDING_AUTHOR_PROFILES_CTE_SQL = `,
 author_profiles AS (
     SELECT COALESCE(jsonb_agg(jsonb_build_object(
         'id', a."id",
@@ -284,7 +198,94 @@ author_profiles AS (
         WHERE op."pm_inputAdmissionReceipt" IS NOT NULL
           AND op."pm_inputAdmissionReceipt"->>'actorAccountId' IS NOT NULL
     )
-)
+)`;
+
+const POSTGRES_PENDING_FULL_OUTER_COLUMNS_SQL = `,
+    CASE WHEN op."__ord" IS NULL OR op."__ord" = 1 THEN ap."profiles" ELSE NULL END AS "authorProfiles",
+    op."pm_autonomousExchangeRootSessionId", op."pm_autonomousExchangeRootLocalId",
+    op."pm_targetExecutionRunId", op."pm_messageRole", op."pm_providerAction",
+    op."pm_replyProgress", op."pm_deliveryFailure", op."pm_content", op."pm_requestedAction",
+    op."pm_status", op."pm_deliveryState", op."pm_deliveryBlockedReason", op."pm_position",
+    op."pm_createdAtIso", op."pm_updatedAtIso", op."pm_discardedAtIso", op."pm_discardedReason",
+    op."pm_authorAccountId", op."pm_inputAdmissionReceipt"`;
+
+/**
+ * Single-statement PostgreSQL MVCC CTE for main-route `GET /v2/sessions/:sessionId/pending`
+ * (0 interactive TXs, 1 SQL statement, 0 predicate locks), collapsing Session access,
+ * `Session.pendingVersion`, queued + optional visible discarded `SessionPendingMessage` rows,
+ * and (for full projection) author display profiles into one atomic snapshot.
+ *
+ * Falls back cleanly to `listPendingMessages` for team/group qualification, managed wake
+ * activation hold candidates, `autonomous_check_in` roots, runtime/cross-session-disclosure
+ * auth, non-Postgres providers, and mocked unit tests.
+ */
+async function tryListMainPendingMessagesPostgres(params: Readonly<{
+    actorUserId: string;
+    sessionId: string;
+    includeDiscarded: boolean;
+    authentication: ReturnType<typeof readSessionAccessAuthenticationFromRequest>;
+    projection: PendingMessageListProjection;
+}>): Promise<ListPendingMessagesResult | ListPendingMessageLocalIdsResult | null> {
+    if (
+        !params.actorUserId
+        || !params.sessionId
+        || resolveDbSqlDialect(getDbProviderFromEnv(process.env, "postgres")) !== "postgres"
+        || typeof (db as { $queryRawUnsafe?: unknown }).$queryRawUnsafe !== "function"
+        || Boolean(params.authentication.sessionRuntimePrincipal)
+        || (Boolean(params.authentication.contentDisclosureSessionId)
+            && params.authentication.contentDisclosureSessionId !== params.sessionId)
+    ) {
+        return null;
+    }
+
+    const localIdsOnly = params.projection === "localIds";
+    const rowColumnsSql = localIdsOnly ? "" : POSTGRES_PENDING_FULL_ROW_COLUMNS_SQL;
+    const sqlParams: unknown[] = [
+        [params.sessionId],
+        [params.actorUserId],
+        isSessionCollaborationEnabled(),
+        [...TEAM_PRINCIPAL_ROLES_V1],
+        params.includeDiscarded,
+        [...PENDING_DELIVERY_HIDDEN_DISCARDED_REASONS_V1],
+    ];
+    const cteSql = `WITH session_access AS (
+${POSTGRES_SESSION_ACCESS_PROJECTION_SQL}
+),
+queued_rows AS (
+    SELECT
+        0 AS "__bucket",
+        ROW_NUMBER() OVER (ORDER BY pm."position" ASC, pm."createdAt" ASC, pm."localId" ASC) AS "__rn",
+        pm."localId" AS "pm_localId"${rowColumnsSql}
+    FROM session_access sa
+    INNER JOIN "SessionPendingMessage" pm
+        ON pm."sessionId" = sa."id"
+       AND pm."targetExecutionRunId" IS NULL
+       AND pm."status" = 'queued'
+),
+discarded_rows AS (
+    SELECT
+        1 AS "__bucket",
+        ROW_NUMBER() OVER (ORDER BY pm."updatedAt" DESC, pm."createdAt" DESC) AS "__rn",
+        pm."localId" AS "pm_localId"${rowColumnsSql}
+    FROM session_access sa
+    INNER JOIN "SessionPendingMessage" pm
+        ON pm."sessionId" = sa."id"
+       AND pm."targetExecutionRunId" IS NULL
+       AND pm."status" = 'discarded'
+       AND (pm."discardedReason" IS NULL OR pm."discardedReason" <> ALL($6::text[]))
+    WHERE $5::boolean
+),
+pending_rows AS (
+    SELECT * FROM queued_rows
+    UNION ALL
+    SELECT * FROM discarded_rows
+),
+ordered_pending AS (
+    SELECT
+        ROW_NUMBER() OVER (ORDER BY "__bucket" ASC, "__rn" ASC) AS "__ord",
+        *
+    FROM pending_rows
+)${localIdsOnly ? "" : POSTGRES_PENDING_AUTHOR_PROFILES_CTE_SQL}
 SELECT
     sa."id", sa."primaryTeamId", sa."accountId", sa."seq", sa."currentStorageState",
     sa."acceptedThroughServerSeq", sa."materializationPublicationId",
@@ -293,16 +294,9 @@ SELECT
     sa."accountStatus",
     s_ver."pendingVersion" AS "session_pendingVersion",
     CASE WHEN op."__ord" IS NULL OR op."__ord" = 1 THEN sa."grants" ELSE NULL END AS "grants",
-    CASE WHEN op."__ord" IS NULL OR op."__ord" = 1 THEN ap."profiles" ELSE NULL END AS "authorProfiles",
-    op."pm_localId", op."pm_autonomousExchangeRootSessionId", op."pm_autonomousExchangeRootLocalId",
-    op."pm_targetExecutionRunId", op."pm_messageRole", op."pm_providerAction",
-    op."pm_replyProgress", op."pm_deliveryFailure", op."pm_content", op."pm_requestedAction",
-    op."pm_status", op."pm_deliveryState", op."pm_deliveryBlockedReason", op."pm_position",
-    op."pm_createdAtIso", op."pm_updatedAtIso", op."pm_discardedAtIso", op."pm_discardedReason",
-    op."pm_authorAccountId", op."pm_inputAdmissionReceipt"
+    op."pm_localId"${localIdsOnly ? "" : POSTGRES_PENDING_FULL_OUTER_COLUMNS_SQL}
 FROM session_access sa
-INNER JOIN "Session" s_ver ON s_ver."id" = sa."id"
-CROSS JOIN author_profiles ap
+INNER JOIN "Session" s_ver ON s_ver."id" = sa."id"${localIdsOnly ? "" : "\nCROSS JOIN author_profiles ap"}
 LEFT JOIN ordered_pending op ON TRUE
 ORDER BY op."__ord" ASC NULLS LAST`;
 
@@ -339,6 +333,18 @@ ORDER BY op."__ord" ASC NULLS LAST`;
     }
     if (decision.status !== "allowed") {
         return { ok: false, error: "session-not-found" };
+    }
+
+    if (localIdsOnly) {
+        const pending: PendingMessageLocalIdRow[] = [];
+        for (const row of rawRows) {
+            if (typeof row.pm_localId === "string") {
+                pending.push({ localId: row.pm_localId });
+            }
+        }
+        return params.includeDiscarded
+            ? { ok: true, pending, pendingVersion: Number(firstRow.session_pendingVersion) }
+            : { ok: true, pending };
     }
 
     const pendingRows: PendingMessageRowRaw[] = [];
@@ -576,6 +582,7 @@ function registerSessionPendingResource(app: Fastify, executionRunTarget: boolea
                     .object({
                         includeDiscarded: z.optional(z
                             .union([z.literal("true"), z.literal("false"), z.literal("1"), z.literal("0")])),
+                        projection: z.optional(z.literal("localIds")),
                     })),
             },
             config: {
@@ -588,6 +595,7 @@ function registerSessionPendingResource(app: Fastify, executionRunTarget: boolea
             const { sessionId } = request.params;
             const includeDiscardedRaw = request.query?.includeDiscarded;
             const includeDiscarded = includeDiscardedRaw === "true" || includeDiscardedRaw === "1";
+            const projection: PendingMessageListProjection = request.query?.projection ?? "full";
 
             const authentication = readSessionAccessAuthenticationFromRequest(request);
             const fastRes = !request.params.runId
@@ -596,6 +604,7 @@ function registerSessionPendingResource(app: Fastify, executionRunTarget: boolea
                     sessionId,
                     includeDiscarded,
                     authentication,
+                    projection,
                 })
                 : null;
             const res = fastRes ?? await listPendingMessages({
@@ -604,6 +613,7 @@ function registerSessionPendingResource(app: Fastify, executionRunTarget: boolea
                 sessionId,
                 ...(request.params.runId ? { targetExecutionRunId: request.params.runId } : {}),
                 includeDiscarded,
+                projection,
             });
 
             if (!res.ok) {
@@ -624,7 +634,10 @@ function registerSessionPendingResource(app: Fastify, executionRunTarget: boolea
             if (request.params.runId && !targetPendingState) {
                 return reply.code(500).send({ error: "internal" });
             }
-            return sendJsonWithHttpEntityTag(request, reply, { pending: res.pending.map(toPendingJson),
+            const pendingJson = projection === "localIds"
+                ? res.pending.map((row) => ({ localId: row.localId }))
+                : (res.pending as PendingMessageRow[]).map(toPendingJson);
+            return sendJsonWithHttpEntityTag(request, reply, { pending: pendingJson,
                 ...(!request.params.runId && typeof res.pendingVersion === "number" ? { pendingVersion: res.pendingVersion } : {}),
                 ...(request.params.runId ? {
                 recipient: { kind: "execution_run", runId: request.params.runId },
