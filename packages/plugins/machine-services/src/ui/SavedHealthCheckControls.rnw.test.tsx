@@ -27,7 +27,9 @@ it.each([
         mounted = await createPluginUiTestkit({
             identity: { instanceId: 'saved-health', mountNonce: 'saved-health-mount' },
             authorPlugin: { id: HEALTH_CHECK_BUILTIN_PLUGIN_ID_V1, version: '0.0.0' },
-            surface: defineUiSurface(context => h(SavedHealthCheckControls, { subject, checks: [check], signal: context.signal })),
+            surface: defineUiSurface(context => h(SavedHealthCheckControls, {
+                subject, check, checks: [check], onSelect: () => {}, signal: context.signal,
+            })),
             surfaceContext: createSurfaceContextFixture(),
             adapter: createPluginUiRnwSemanticSurfaceAdapter(),
             // The host Action transport is the boundary; the real saved-check

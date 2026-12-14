@@ -410,7 +410,37 @@ it('checks a saved Domain through its declared finite Action and preserves its r
   refuse = true;
   await act(async () => { await page.press(await page.getByRole('button', { name: 'Check now' })); });
   await expect(page.getByText('Up')).resolves.toBeDefined();
-  await expect(page.getByText('The check could not run. Try again when its Machine is available.')).resolves.toBeDefined();
+  await expect(page.getByRole('button', { name: 'Details' })).resolves.toBeDefined();
+});
+
+it('keeps the previous saved Domain observation and presents the typed refusal from Check now', async () => {
+  const check = { checkId: 'public-http', kind: { pluginId: MACHINE_SERVICES_PLUGIN_ID, localId: 'http' },
+    binding: { kind: 'domain', domainId: 'shop-domain', targetLinkId: 'shop-target', condition: 'domain_probe_failed' },
+    config: {}, periodMs: 60_000, consecutiveFailuresBeforeAlerting: 2 };
+  const environment = { kind: 'environment', environmentId: 'production' };
+  const failureCause = { phase: 'deployment.health.http', errorClass: 'HttpStatusError' as const,
+    errorCode: 'credential_scope_denied', httpStatus: 403 };
+  const presentActionFailure = vi.fn(async () => ({ reason: 'The current observer cannot read this Domain.', nextStep: null,
+    technicalDetails: [{ key: 'phase', label: 'Phase', value: failureCause.phase }] }));
+  let refuse = false;
+  const { page } = await mount({ initialInput: { v: 1, subject: environment, checks: [check] } }, {
+    presentActionFailure,
+    executeAction: async () => {
+      if (refuse) throw new PluginError({ code: 'credential_scope_denied', failureCause });
+      return { status: 'up', observedAt: 1000, evidence: { v: 1, items: [{
+        source: { kind: 'alert', label: 'Domain check' }, author: { kind: 'process' }, text: 'HTTP status 200',
+      }] } };
+    },
+  });
+  await act(async () => { await page.press(await page.getByRole('button', { name: 'Check now' })); });
+  await expect(page.getByText('Up')).resolves.toBeDefined();
+  refuse = true;
+  await act(async () => { await page.press(await page.getByRole('button', { name: 'Check now' })); });
+  await expect(page.getByText('Up')).resolves.toBeDefined();
+  await expect(page.getByText('The current observer cannot read this Domain.')).resolves.toBeDefined();
+  expect(presentActionFailure).toHaveBeenCalledWith(expect.objectContaining({ failure: expect.objectContaining({
+    errorCode: 'credential_scope_denied', failureCause,
+  }) }));
 });
 
 it('adds a declared contributed kind with its closed configuration through the same saved setup', async () => {

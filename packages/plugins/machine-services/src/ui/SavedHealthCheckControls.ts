@@ -2,7 +2,8 @@ import { createElement as h, useState, type ReactElement } from 'react';
 import { HEALTH_CHECK_BUILTIN_PLUGIN_ID_V1,
     type HealthCheckKindCatalogV1, type HealthCheckResultV1, type HealthCheckSetupInputV1,
     type HealthCheckSubjectV1 } from '@happier-dev/plugin-sdk';
-import { Button, Field, Row, Select, Stack, Text, usePluginHostApi, usePluginTranslation } from '@happier-dev/plugin-ui';
+import { Action, Button, Field, Row, Select, Stack, Text, projectPluginActionRejectionV1,
+    usePluginHostApi, usePluginTranslation, type PluginActionExecution } from '@happier-dev/plugin-ui';
 import { runSavedHealthCheck } from '../savedHealthCheckRun.js';
 
 type Check = HealthCheckSetupInputV1['checks'][number];
@@ -15,7 +16,7 @@ export function SavedHealthCheckControls(props: Readonly<{ subject: HealthCheckS
     const host = usePluginHostApi();
     const [catalog, setCatalog] = useState<HealthCheckKindCatalogV1 | null>(null);
     const [busy, setBusy] = useState(false);
-    const [unavailable, setUnavailable] = useState(false);
+    const [failure, setFailure] = useState<Readonly<{ checkId: string; execution: PluginActionExecution }> | null>(null);
     const [settled, setSettled] = useState<Readonly<{ checkId: string; result: HealthCheckResultV1 }> | null>(null);
     const { check } = props;
     const result = settled?.checkId === check.checkId ? settled.result : null;
@@ -31,22 +32,21 @@ export function SavedHealthCheckControls(props: Readonly<{ subject: HealthCheckS
     return h(Stack, { gap: 'small', testID: 'health-saved-checks' },
         h(Field, { label: t(`${K}.check`, 'Saved check') }, h(Select, { label: t(`${K}.check`, 'Saved check'),
             value: check.checkId, presentation: 'field', options: props.checks.map(item => ({ value: item.checkId,
-                label: item.checkId })), onChange: value => { if (typeof value === 'string') { props.onSelect(value); setUnavailable(false); } } })),
+                label: item.checkId })), onChange: value => { if (typeof value === 'string') { props.onSelect(value); setFailure(null); } } })),
         result ? h(Text, { value: statusText, tone: status === 'up' ? 'success' : status === 'down' ? 'danger' : 'secondary' }) : null,
-        unavailable ? h(Text, { tone: 'secondary', value: t(`${K}.unavailable`,
-            'The check could not run. Try again when its Machine is available.') }) : null,
+        failure?.checkId === check.checkId ? h(Action.Failure, { execution: failure.execution }) : null,
         h(Row, { justify: 'flex-end' }, h(Button, { title: t(`${K}.run`, 'Check now'), busy, disabled: busy,
             onPress: async () => {
                 setBusy(true);
-                setUnavailable(false);
+                setFailure(null);
                 try {
                     const { catalog: kinds, result } = await runSavedHealthCheck({ subject: props.subject, check,
                         signal: props.signal, catalog }, (action, input, options) => host.executeAction(action, input, options));
                     if (props.signal.aborted) return;
                     setCatalog(kinds);
                     setSettled({ checkId: check.checkId, result });
-                } catch {
-                    if (!props.signal.aborted) setUnavailable(true);
+                } catch (error) {
+                    if (!props.signal.aborted) setFailure({ checkId: check.checkId, execution: projectPluginActionRejectionV1(error, t) });
                 } finally { if (!props.signal.aborted) setBusy(false); }
             } })));
 }
