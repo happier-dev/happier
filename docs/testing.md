@@ -1592,6 +1592,8 @@ barrier and runs through the existing heavyweight admission. The native compiler
 remains authoritative for incremental currentness. There is no input-equality
 scan, shared in-flight result or completed-check cache.
 
+Native dispatch can reap retired executions before launching a new payload. Its cleanup SSH uses no caller stdin, so `--control-stdin` input sent during placement remains available to the payload.
+
 Only AUTO candidate placement uses the derived seven-second SSH connect allowance:
 the canonical 15-second probe-sharing default divided across the existing two
 read-only connection attempts, rounded down to OpenSSH's integral seconds.

@@ -820,6 +820,47 @@ test('runtime control uses the command pool and forwards ACK only after worker R
   assert.deepEqual((await readFile(fixture.invocation.env.DISPATCHES, 'utf8')).trim().split('\n'), ['starved','starved','starved']);
 });
 
+test('retiring an orphan on a pinned worker preserves early control input for the new payload', { timeout: 15000 }, async t => {
+  const fixture = await memoryRoutingFixture(t, { availableKiB: 28000000 });
+  const loadDir = join(fixture.stackDir, 'dev-target-command-load-native');
+  await mkdir(loadDir, { recursive: true });
+  await writeFile(join(loadDir, 'starved.active.retired'), '2147483647\nunclassified\nnative-retired-fixture\n-\n-\n');
+  const ssh = join(fixture.binDir, 'ssh');
+  const defaultSsh = join(fixture.binDir, 'fixture-ssh');
+  await executable(defaultSsh, await readFile(ssh, 'utf8'));
+  await executable(ssh, `#!/bin/bash
+remote=\${!#}
+case "$remote" in
+  *" cancel "*)
+    # Model OpenSSH forwarding caller stdin while the cleanup command runs.
+    for arg in "$@"; do if [[ "$arg" == -n ]]; then exec </dev/null; fi; done
+    while IFS= read -r -t 1 line; do [[ "$line" != END_FIXTURE ]] || break; done
+    exit 0 ;;
+  *remote_execution_custody.sh*)
+    if IFS= read -r -t 2 body && IFS= read -r -t 2 end && [[ "$end" == END_FIXTURE ]]; then
+      printf '%s\\n' "$body"
+    else
+      printf '%s\\n' 'payload did not receive the framed control input' >&2
+      exit 42
+    fi ;;
+  *) exec ${JSON.stringify(defaultSsh)} "$@" ;;
+esac
+`);
+  const child = spawn('/bin/sh', [launcher, '--control-stdin', '--allow-target', '--target=starved', '--', 'probe-command'], {
+    ...fixture.invocation, stdio: ['pipe', 'pipe', 'pipe'],
+  });
+  t.after(() => child.kill('SIGTERM'));
+  let out = '', err = '';
+  child.stdout.on('data', chunk => { out += chunk; });
+  child.stderr.on('data', chunk => { err += chunk; });
+  const body = 'base64data'.repeat(3277);
+  child.stdin.write(`${body}\nEND_FIXTURE\n`);
+  const code = await new Promise(resolve => child.once('close', resolve));
+  assert.match(err, /reaping remote execution native-retired-fixture/);
+  assert.equal(code, 0, err);
+  assert.equal(out, `${body}\n`);
+});
+
 async function runtimeAdmissionTransportFixture(t, { availableKiB = resolveHeavyweightMemoryFloorKiB('validation') - 1 } = {}) {
   const fixture = await memoryRoutingFixture(t, { availableKiB, roomyAvailableKiB: availableKiB, roomyLoad: 12 });
   const workers = {};

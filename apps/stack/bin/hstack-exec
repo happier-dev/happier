@@ -3110,10 +3110,11 @@ cancel_remote_execution_record() {
   cancel_command="bash $(quote_remote "$remote_custody") cancel $(quote_remote "$1") $(quote_remote "$2") $(quote_remote "$3") $(quote_remote "$execution_id")"
   # Cancellation must survive loss of the authoritative SSH control master.
   # A transport failure is not evidence that the remote execution is gone.
+  # Orphan cleanup precedes payload dispatch and must leave caller stdin unread.
   if [ -n "$ssh_config" ]; then
-    ssh -T -F "$ssh_config" -o ControlMaster=no -o ControlPath=none -o BatchMode=yes "$ssh_target" "$cancel_command" 8>&- 9>&- >/dev/null
+    ssh -n -T -F "$ssh_config" -o ControlMaster=no -o ControlPath=none -o BatchMode=yes "$ssh_target" "$cancel_command" 8>&- 9>&- >/dev/null
   else
-    ssh -T -o ControlMaster=no -o ControlPath=none -o BatchMode=yes "$ssh_target" "$cancel_command" 8>&- 9>&- >/dev/null
+    ssh -n -T -o ControlMaster=no -o ControlPath=none -o BatchMode=yes "$ssh_target" "$cancel_command" 8>&- 9>&- >/dev/null
   fi
 }
 reclaim_retired_controller_temporaries
