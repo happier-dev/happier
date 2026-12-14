@@ -311,17 +311,6 @@ async function refreshRemoteDependenciesIfNeeded({ installDir, env, signal }) {
   });
 }
 
-async function collectDependencyInputPaths({ installDir, componentDir }) {
-  const monorepoRoot = coerceHappyMonorepoRootFromPath(componentDir);
-  const workspaceManifests = monorepoRoot && resolve(installDir) === resolve(monorepoRoot)
-    ? await collectWorkspacePackageJsonPaths(monorepoRoot)
-    : resolve(installDir) === resolve(componentDir) ? [] : [join(componentDir, 'package.json')];
-  return [...new Set([
-    join(installDir, 'pnpm-lock.yaml'), join(installDir, 'pnpm-workspace.yaml'), join(installDir, 'package.json'),
-    ...workspaceManifests, ...(await readWorkspacePatchPaths(installDir)).map(path => resolve(installDir, path)),
-  ].map(path => resolve(path)))].sort();
-}
-
 function isPathInside(rootPath, candidatePath) {
   const path = relative(resolve(rootPath), resolve(candidatePath));
   return path === '' || (!isAbsolute(path) && path !== '..' && !path.startsWith(`..${sep}`));
@@ -443,10 +432,18 @@ function manifestInstallDigest(bytes, { root }) {
   return createHash('sha256').update(JSON.stringify(stableJson(inputs))).digest('hex');
 }
 
-async function readInputSnapshot({ inputPaths, installDir, componentDir }) {
+async function readInputSnapshot({ installDir, componentDir }) {
   const monorepoRoot = coerceHappyMonorepoRootFromPath(componentDir);
-  const manifests = new Set(monorepoRoot && resolve(installDir) === resolve(monorepoRoot)
-    ? (await collectWorkspacePackageJsonPaths(monorepoRoot)).map(path => resolve(path)) : []);
+  const workspaceConfig = join(installDir, 'pnpm-workspace.yaml');
+  const fullWorkspace = monorepoRoot && resolve(installDir) === resolve(monorepoRoot);
+  const workspaceManifests = fullWorkspace || await pathExists(workspaceConfig)
+    ? await collectWorkspacePackageJsonPaths(installDir, { optional: !fullWorkspace })
+    : resolve(installDir) === resolve(componentDir) ? [] : [join(componentDir, 'package.json')];
+  const inputPaths = [...new Set([
+    join(installDir, 'pnpm-lock.yaml'), workspaceConfig, join(installDir, 'package.json'),
+    ...workspaceManifests, ...(await readWorkspacePatchPaths(installDir)).map(path => resolve(installDir, path)),
+  ].map(path => resolve(path)))].sort();
+  const manifests = new Set(workspaceManifests.map(path => resolve(path)));
   const rootManifestPath = resolve(join(installDir, 'package.json'));
   if (resolve(componentDir) !== resolve(installDir)) manifests.add(resolve(join(componentDir, 'package.json')));
   const snapshot = [];
@@ -467,7 +464,7 @@ async function readInputSnapshot({ inputPaths, installDir, componentDir }) {
     } else snapshot.push({ path, kind: 'other', size: Number(info.size) });
   };
   for (const path of inputPaths) await visit(path);
-  return snapshot.sort((a, b) => a.path.localeCompare(b.path));
+  return { inputPaths, inputSnapshot: snapshot.sort((a, b) => a.path.localeCompare(b.path)) };
 }
 
 async function resolveDependencyIdentity({ installDir, runtimeIdentity }) {
@@ -502,8 +499,7 @@ async function inspectSelfReferentialNodeModulesLink(installDir) {
 
 /** Identity of the requested install, independent of any currently mounted tree. */
 export async function inspectDependencyInputs({ installDir, componentDir = installDir, runtimeIdentity }) {
-  const inputPaths = await collectDependencyInputPaths({ installDir, componentDir });
-  const inputSnapshot = await readInputSnapshot({ inputPaths, installDir, componentDir });
+  const { inputPaths, inputSnapshot } = await readInputSnapshot({ installDir, componentDir });
   const dependencyIdentity = await resolveDependencyIdentity({ installDir, runtimeIdentity });
   const installIdentity = dependencyInputsIdentity(dependencyIdentity, inputSnapshot);
   return { inputPaths, inputSnapshot, dependencyIdentity, installIdentity };

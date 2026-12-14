@@ -78,7 +78,7 @@ export async function readLockfilePatchHashes(monorepoRoot) {
   });
 }
 
-export async function readWorkspacePatterns(monorepoRoot) {
+export async function readWorkspacePatterns(monorepoRoot, { optional = false } = {}) {
   // The executor also serves the supported Yarn predecessor checkout. Its
   // declared workspace set remains owned by package.json, never pnpm's YAML.
   const manifestPath = join(monorepoRoot, 'package.json');
@@ -92,7 +92,7 @@ export async function readWorkspacePatterns(monorepoRoot) {
       return patterns;
     }
   }
-  return await readWorkspaceStringBlock(monorepoRoot, 'packages');
+  return await readWorkspaceStringBlock(monorepoRoot, 'packages', { optional });
 }
 
 function workspacePatternToSegments(pattern) {
@@ -163,8 +163,8 @@ async function expandWorkspacePatternSegments(baseDir, segments, index = 0) {
   return nested.flat();
 }
 
-export async function collectWorkspacePackageJsonPaths(monorepoRoot) {
-  const patterns = await readWorkspacePatterns(monorepoRoot);
+export async function collectWorkspacePackageJsonPaths(monorepoRoot, options) {
+  const patterns = await readWorkspacePatterns(monorepoRoot, options);
   const out = new Set();
 
   const segmentLists = patterns.map((pattern) => workspacePatternToSegments(pattern)).filter((segments) => segments?.length);

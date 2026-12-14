@@ -526,6 +526,24 @@ test('dependency refresh installs new verifier dependencies before probing UI ou
   assert.equal((await inspectDependencyRefresh({ installDir: fixture.root, componentDir: uiDir, env })).required, false);
 });
 
+test('sparse pnpm workspace installs distinguish their captured workspace manifests', async t => {
+  const fixture = await createTempFixture(t, { prefix: 'hstack-sparse-install-' });
+  const inspect = async component => {
+    const root = fixture.path(component);
+    const manifest = fixture.path(component, 'apps', component, 'package.json');
+    await mkdir(dirname(manifest), { recursive: true });
+    await writeFile(join(root, 'package.json'), '{"private":true}');
+    await writeFile(join(root, 'pnpm-workspace.yaml'), 'packages:\n  - apps/*\n');
+    await writeFile(join(root, 'pnpm-lock.yaml'), '# both views use the same lockfile\n');
+    await writeFile(manifest, JSON.stringify({ name: component, dependencies: { [component]: '1.0.0' } }));
+    return { manifest, ...await inspectDependencyInputs({ installDir: root }) };
+  };
+  const [ui, server] = await Promise.all(['ui', 'server'].map(inspect));
+  assert.notEqual(ui.installIdentity, server.installIdentity,
+    'an install for a different captured workspace cannot be reused');
+  assert.ok(ui.inputPaths.includes(ui.manifest));
+});
+
 test('pnpm lockfile, workspace configuration and patch bytes invalidate installed dependency freshness', async t => {
   const fixture = await createTempFixture(t, { prefix: 'happier-pnpm-freshness-' });
   const env = { ...process.env, HAPPIER_STACK_HOME_DIR: fixture.root,
