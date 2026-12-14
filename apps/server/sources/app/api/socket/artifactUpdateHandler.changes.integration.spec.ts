@@ -1,468 +1,155 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import {
-    signAccountContentKeyBindingV1,
-    ARTIFACT_PLAIN_DATA_KEY_MARKER,
-    encodePlainArtifactStoredContent,
-} from "@happier-dev/protocol";
-import * as privacyKit from "privacy-kit";
-import tweetnacl from "tweetnacl";
+import { randomUUID } from "node:crypto";
+import type { Socket } from "socket.io";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from "@happier-dev/protocol";
 
-import { createDbMocks, createDbTransactionMock, installDbModuleMock } from "../testkit/dbMocks";
-import type { Tx } from "@/storage/inTx";
-import { createFakeSocket, getSocketHandler } from "../testkit/socketHarness";
+import { eventRouter } from "@/app/events/connectionEventRouter";
+import { db } from "@/storage/db";
+import { createSignedAccountContentBinding } from "@/testkit/accountEncryption";
+import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
+import { createAuthenticatedFakeSocket, getSocketHandler } from "../testkit/socketHarness";
+import { artifactUpdateHandler } from "./artifactUpdateHandler";
 
-const randomKeyNaked = vi.fn(() => "upd-id");
-vi.mock("@/utils/keys/randomKeyNaked", () => ({ randomKeyNaked }));
+const header = (title: string) => encodePlainArtifactStoredContent({ title });
+const body = encodePlainArtifactStoredContent({ body: "plain document" });
 
-const testAccountSigningKeyPair = tweetnacl.sign.keyPair();
-const testAccountContentKeyPair = tweetnacl.box.keyPair();
-const testAccountContentKeySignature = signAccountContentKeyBindingV1({
-    accountSigningSecretKey: testAccountSigningKeyPair.secretKey,
-    contentPublicKey: testAccountContentKeyPair.publicKey,
-});
-const readyE2eeAccount = {
-    encryptionMode: "e2ee",
-    publicKey: Buffer.from(testAccountSigningKeyPair.publicKey).toString("hex"),
-    contentPublicKey: new Uint8Array(testAccountContentKeyPair.publicKey),
-    contentPublicKeySig: new Uint8Array(testAccountContentKeySignature),
-} as const;
+function openSocket(account: { id: string; tokenEpoch: number }) {
+    // Replace the Socket.IO connection only. Admission, storage and publication use their real owners.
+    const transport = createAuthenticatedFakeSocket({
+        data: { userId: account.id, authTokenKind: "account", tokenEpoch: account.tokenEpoch },
+    });
+    artifactUpdateHandler(account.id, transport as unknown as Socket);
+    return async (op: string, payload: unknown) => {
+        const callback = vi.fn();
+        await getSocketHandler(transport, op)(payload, callback);
+        expect(callback).toHaveBeenCalledOnce();
+        return callback.mock.calls[0]?.[0];
+    };
+}
 
-const txDbMocks = createDbMocks({
-    account: ["findUnique", "update"],
-    accountChange: ["findUnique", "upsert"],
-    publicSessionShare: ["findUnique"],
-    artifact: ["findFirst", "findUnique", "updateMany", "create", "delete", "deleteMany"],
-    artifactRevision: ["create", "findMany", "deleteMany"],
-    artifactBlob: ["findMany", "findUnique", "findFirst", "deleteMany"],
-} as const);
-
-// Replace only database connections; snapshot admission and publication stay real.
-const transactions = createDbTransactionMock(() => ({
-    ...txDbMocks.db,
-    __afterTxCallbacks: [],
-    $executeRawUnsafe: async (query: string, accountId: unknown) => {
-        if (query !== 'UPDATE "Account" SET "settingsVersion" = "settingsVersion" WHERE "id" = ?'
-            || typeof accountId !== "string") throw new Error("Unexpected SQLite admission query");
-        return 1;
-    },
-    artifact: { ...txDbMocks.db.artifact, findFirst: async (...args: unknown[]) => {
-        const row = await txDbMocks.db.artifact.findFirst(...args);
-        if (!row) return row;
-        const accountId = row.accountId ?? "u1";
-        return { ...row, accountId,
-            account: row.account ?? await txDbMocks.db.account.findUnique({ where: { id: accountId } }),
-            accountGrants: row.accountGrants ?? [], teamGrants: row.teamGrants ?? [], groupGrants: row.groupGrants ?? [],
-            keyEnvelopes: row.keyEnvelopes ?? [],
-        };
-    } },
-} as unknown as Tx));
-
-vi.mock("@/storage/prisma", async importOriginal => ({
-    ...await importOriginal<typeof import("@/storage/prisma")>(),
-    withSqliteReadSnapshot: transactions.readSnapshot,
-}));
-
-const dbAccountFindUnique = txDbMocks.db.account.findUnique;
-const dbArtifactFindUnique = txDbMocks.db.artifact.findUnique;
-const dbArtifactFindFirst = txDbMocks.db.artifact.findFirst;
-const dbModule = await vi.importActual<typeof import("@/storage/db")>("@/storage/db");
-installDbModuleMock(() => ({
-    ...dbModule,
-    db: transactions.wrapDb(txDbMocks.db),
-}));
-
-// Observe the real publication owner without replacing its internal routing.
-const { eventRouter } = await import("@/app/events/connectionEventRouter");
-const emitUpdate = vi.spyOn(eventRouter, "emitUpdate");
-
-// Load the real handler during collection, outside each socket event's test lifetime.
-const { artifactUpdateHandler } = await import("./artifactUpdateHandler");
+async function seedMarkedArtifact(accountId: string) {
+    return await db.artifact.create({ data: {
+        id: randomUUID(), accountId,
+        header: Buffer.from(header("original"), "base64"),
+        headerVersion: 1,
+        body: Buffer.from(body, "base64"),
+        bodyVersion: 1,
+        dataEncryptionKey: Buffer.from(ARTIFACT_PLAIN_DATA_KEY_MARKER, "base64"),
+    } });
+}
 
 describe("artifactUpdateHandler (AccountChange integration)", () => {
-    afterEach(() => vi.unstubAllEnvs());
-    beforeEach(() => {
-        vi.stubEnv("HAPPIER_DB_PROVIDER", "sqlite");
-        process.env.HAPPIER_FEATURE_ENCRYPTION__PLAIN_ACCOUNT_ARTIFACTS_AT_REST = "none";
-        vi.clearAllMocks();
-        txDbMocks.reset();
+    let harness: LightSqliteHarness;
 
-        dbArtifactFindUnique.mockResolvedValue(null);
-        dbAccountFindUnique.mockResolvedValue(readyE2eeAccount);
-        txDbMocks.db.account.findUnique.mockResolvedValue(readyE2eeAccount);
-        txDbMocks.db.account.update.mockResolvedValue({ seq: 555 });
-        txDbMocks.db.accountChange.findUnique.mockResolvedValue(null);
-        txDbMocks.db.accountChange.upsert.mockResolvedValue({});
-        txDbMocks.db.publicSessionShare.findUnique.mockResolvedValue(null);
-        // The persistence boundary includes retained revisions and exact blob custody.
-        txDbMocks.db.artifactRevision.create.mockResolvedValue({});
-        txDbMocks.db.artifactRevision.findMany.mockResolvedValue([]);
-        txDbMocks.db.artifactRevision.deleteMany.mockResolvedValue({ count: 0 });
-        txDbMocks.db.artifactBlob.findMany.mockResolvedValue([]);
-        txDbMocks.db.artifactBlob.findUnique.mockResolvedValue(null);
-        txDbMocks.db.artifactBlob.findFirst.mockResolvedValue(null);
-        txDbMocks.db.artifactBlob.deleteMany.mockResolvedValue({ count: 0 });
+    beforeAll(async () => {
+        harness = await createLightSqliteHarness({
+            tempDirPrefix: "happier-artifact-socket-changes-",
+            initEncrypt: true,
+            env: { HAPPIER_FEATURE_ENCRYPTION__PLAIN_ACCOUNT_ARTIFACTS_AT_REST: "none" },
+        });
+    }, 120_000);
+
+    afterEach(async () => {
+        vi.restoreAllMocks();
+        await harness.resetDbTables([
+            () => db.accountPluginUiArtifact.deleteMany(),
+            () => db.accountPluginRelease.deleteMany(),
+            () => db.accountChange.deleteMany(),
+            () => db.artifact.deleteMany(),
+            () => db.account.deleteMany(),
+        ]);
     });
 
-    const currentSocket = () => createFakeSocket({ data: {
-        userId: "u1", authTokenKind: "account", authAuthority: "present_user", tokenEpoch: 0,
-    } });
+    afterAll(async () => { await harness?.close(); });
 
-    it("reads a marked Artifact without a component-version declaration", async () => {
-        dbAccountFindUnique.mockResolvedValue({ encryptionMode: "plain" });
-        dbArtifactFindFirst.mockResolvedValue({
-            id: "plain-read",
-            accountId: "u1",
-            header: Buffer.from(encodePlainArtifactStoredContent({ title: "plain" }), "base64"),
-            headerVersion: 1,
-            body: Buffer.from(encodePlainArtifactStoredContent({ body: "plain" }), "base64"),
-            bodyVersion: 1,
-            dataEncryptionKey: Buffer.from(ARTIFACT_PLAIN_DATA_KEY_MARKER, "base64"),
-            seq: 4,
-            createdAt: new Date(1),
-            updatedAt: new Date(1),
-        });
-
-        const legacySocket = currentSocket();
-        artifactUpdateHandler("u1", legacySocket as any);
-        const callback = vi.fn();
-
-        await getSocketHandler(legacySocket, "artifact-read")(
-            { artifactId: "plain-read" },
-            callback,
-        );
-
-        expect(callback).toHaveBeenCalledWith(expect.objectContaining({ result: "success" }));
-
-        const socket = currentSocket();
-        artifactUpdateHandler("u1", socket as any);
-        const currentCallback = vi.fn();
-        await getSocketHandler(socket, "artifact-read")(
-            { artifactId: "plain-read" },
-            currentCallback,
-        );
-        expect(currentCallback).toHaveBeenCalledWith({
+    it("reads a plaintext-marked Artifact on a socket without a component-version declaration", async () => {
+        const account = await db.account.create({ data: { encryptionMode: "plain" } });
+        const artifact = await seedMarkedArtifact(account.id);
+        const emit = openSocket(account);
+        await expect(emit("artifact-read", { artifactId: artifact.id })).resolves.toMatchObject({
             result: "success",
-            artifact: expect.objectContaining({
-                id: "plain-read",
-                header: encodePlainArtifactStoredContent({ title: "plain" }),
-                body: encodePlainArtifactStoredContent({ body: "plain" }),
-            }),
+            artifact: { id: artifact.id, header: header("original"), body },
         });
     });
 
-    it("fails closed when persisted plain Artifact content disagrees with the Account mode", async () => {
-        const header = encodePlainArtifactStoredContent({ title: "must-not-leak" });
-        const body = encodePlainArtifactStoredContent({ body: "must-not-leak" });
-        dbArtifactFindFirst.mockResolvedValue({
-            id: "mode-mismatch",
-            accountId: "u1",
-            header: Buffer.from(header, "base64"),
-            headerVersion: 1,
-            body: Buffer.from(body, "base64"),
-            bodyVersion: 1,
-            dataEncryptionKey: Buffer.from(ARTIFACT_PLAIN_DATA_KEY_MARKER, "base64"),
-            seq: 4,
-            createdAt: new Date(1),
-            updatedAt: new Date(1),
+    it.each(["artifact-read", "artifact-delete"])("refuses %s when persisted plaintext disagrees with E2EE Account mode", async op => {
+        const account = await db.account.create({ data: { ...createSignedAccountContentBinding(), encryptionMode: "e2ee" } });
+        const artifact = await seedMarkedArtifact(account.id);
+        const emitUpdate = vi.spyOn(eventRouter, "emitUpdate");
+        const emit = openSocket(account);
+        await expect(emit(op, { artifactId: artifact.id })).resolves.toEqual({
+            result: "error", message: "Internal error",
         });
-
-        const socket = currentSocket();
-        artifactUpdateHandler("u1", socket as any);
-        const callback = vi.fn();
-
-        await getSocketHandler(socket, "artifact-read")(
-            { artifactId: "mode-mismatch" },
-            callback,
-        );
-
-        expect(callback).toHaveBeenCalledWith({
-            result: "error",
-            message: "Internal error",
+        expect(await db.artifact.findUnique({ where: { id: artifact.id } })).toMatchObject({
+            id: artifact.id, deletedAt: null, headerVersion: 1, bodyVersion: 1,
         });
-        expect(callback).not.toHaveBeenCalledWith(
-            expect.objectContaining({ result: "success" }),
-        );
-        expect(JSON.stringify(callback.mock.calls)).not.toContain(header);
-        expect(JSON.stringify(callback.mock.calls)).not.toContain(body);
-        expect(JSON.stringify(callback.mock.calls)).not.toContain("must-not-leak");
-    });
-
-    it("marks artifact update and emits update using returned cursor", async () => {
-        txDbMocks.db.artifact.findFirst.mockResolvedValue({
-            id: "a1",
-            accountId: "u1",
-            header: Buffer.from("h"),
-            headerVersion: 1,
-            body: Buffer.from("b"),
-            bodyVersion: 2,
-            dataEncryptionKey: Buffer.from("k"),
-            seq: 7,
-            createdAt: new Date(1),
-            updatedAt: new Date(1),
-        });
-        txDbMocks.db.artifact.updateMany.mockResolvedValue({ count: 1 });
-
-
-        const socket = currentSocket();
-        artifactUpdateHandler("u1", socket as any);
-        const handler = getSocketHandler(socket, "artifact-update");
-
-        const callback = vi.fn();
-        await handler(
-            {
-                artifactId: "a1",
-                header: { data: "aGVsbG8=", expectedVersion: 1 },
-                body: { data: "d29ybGQ=", expectedVersion: 2 },
-            },
-            callback,
-        );
-
-        expect(txDbMocks.db.accountChange.upsert).toHaveBeenCalledWith(expect.objectContaining({
-            create: expect.objectContaining({ accountId: "u1", kind: "artifact", entityId: "a1", cursor: 555 }),
-        }));
-        expect(emitUpdate).toHaveBeenCalledWith(expect.objectContaining({ userId: "u1", payload: expect.objectContaining({
-            seq: 555, body: { t: "update-artifact", artifactId: "a1",
-                header: { value: "aGVsbG8=", version: 2 }, body: { value: "d29ybGQ=", version: 3 },
-                provenance: null, provenanceDataEncryptionKey: null },
-        }) }));
-        expect(callback).toHaveBeenCalledWith(
-            expect.objectContaining({
-                result: "success",
-                header: { version: 2, data: "aGVsbG8=" },
-                body: { version: 3, data: "d29ybGQ=" },
-            }),
-        );
-    });
-
-    it("updates a marked Artifact without a component-version declaration", async () => {
-        txDbMocks.db.account.findUnique.mockResolvedValue({
-            encryptionMode: "plain",
-            publicKey: null,
-            contentPublicKey: null,
-            contentPublicKeySig: null,
-        });
-        const currentHeader = Buffer.from(
-            encodePlainArtifactStoredContent({ title: "old" }),
-            "base64",
-        );
-        const nextHeader = encodePlainArtifactStoredContent({ title: "new" });
-        const artifact = {
-            id: "plain-update",
-            accountId: "u1",
-            header: currentHeader,
-            headerVersion: 1,
-            body: Buffer.from(
-                encodePlainArtifactStoredContent({ body: "plain" }),
-                "base64",
-            ),
-            bodyVersion: 1,
-            dataEncryptionKey: privacyKit.decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER),
-            seq: 7,
-            createdAt: new Date(1),
-            updatedAt: new Date(1),
-        };
-        txDbMocks.db.artifact.findFirst.mockResolvedValue(artifact);
-        txDbMocks.db.artifact.updateMany.mockResolvedValue({ count: 1 });
-
-        const legacySocket = currentSocket();
-        artifactUpdateHandler("u1", legacySocket as any);
-        const legacyCallback = vi.fn();
-        await getSocketHandler(legacySocket, "artifact-update")({
-            artifactId: artifact.id,
-            header: { data: nextHeader, expectedVersion: 1 },
-        }, legacyCallback);
-
-        expect(legacyCallback).toHaveBeenCalledWith(expect.objectContaining({ result: "success" }));
-        txDbMocks.db.artifact.updateMany.mockClear();
-
-        const socket = currentSocket();
-        artifactUpdateHandler("u1", socket as any);
-        const callback = vi.fn();
-        await getSocketHandler(socket, "artifact-update")({
-            artifactId: artifact.id,
-            header: { data: nextHeader, expectedVersion: 1 },
-        }, callback);
-
-        expect(txDbMocks.db.artifact.updateMany).toHaveBeenCalledOnce();
-        expect(txDbMocks.db.accountChange.upsert).toHaveBeenCalledWith(expect.objectContaining({
-            create: expect.objectContaining({ entityId: "plain-update", cursor: 555 }),
-        }));
-        expect(emitUpdate).toHaveBeenCalledWith(expect.objectContaining({ payload: expect.objectContaining({
-            seq: 555, body: expect.objectContaining({ t: "update-artifact", artifactId: "plain-update" }),
-        }) }));
-        expect(callback).toHaveBeenCalledWith({
-            result: "success",
-            header: { version: 2, data: nextHeader },
-        });
-    });
-
-    it("marks artifact create and emits new-artifact using returned cursor", async () => {
-        txDbMocks.db.artifact.findUnique.mockResolvedValue(null);
-        txDbMocks.db.artifact.create.mockResolvedValue({
-            id: "a2",
-            accountId: "u1",
-            header: Buffer.from("h"),
-            headerVersion: 1,
-            body: Buffer.from("b"),
-            bodyVersion: 1,
-            dataEncryptionKey: Buffer.from("k"),
-            seq: 0,
-            createdAt: new Date(1),
-            updatedAt: new Date(1),
-        });
-
-        const socket = currentSocket();
-        artifactUpdateHandler("u1", socket as any);
-        const handler = getSocketHandler(socket, "artifact-create");
-
-        const callback = vi.fn();
-        await handler({ id: "a2", header: "aGVhZA==", body: "Ym9keQ==", dataEncryptionKey: "a2V5" }, callback);
-
-        expect(txDbMocks.db.accountChange.upsert).toHaveBeenCalledWith(expect.objectContaining({
-            create: expect.objectContaining({ accountId: "u1", kind: "artifact", entityId: "a2", cursor: 555 }),
-        }));
-        expect(emitUpdate).toHaveBeenCalledWith(expect.objectContaining({ payload: expect.objectContaining({
-            seq: 555, body: expect.objectContaining({ t: "new-artifact", artifactId: "a2" }),
-        }) }));
-        expect(callback).toHaveBeenCalledWith(
-            expect.objectContaining({
-                result: "success",
-                artifact: expect.objectContaining({ id: "a2", headerVersion: 1, bodyVersion: 1 }),
-            }),
-        );
-    });
-
-    it("marks artifact delete and emits delete-artifact using returned cursor", async () => {
-        txDbMocks.db.artifact.findFirst.mockResolvedValue({
-            id: "a3",
-            dataEncryptionKey: Buffer.from("key"),
-            headerVersion: 1,
-            bodyVersion: 1,
-            deletedAt: null,
-            blobs: [],
-        });
-        txDbMocks.db.artifact.updateMany.mockResolvedValue({ count: 1 });
-        txDbMocks.db.artifact.deleteMany.mockResolvedValue({ count: 1 });
-
-
-        const socket = currentSocket();
-        artifactUpdateHandler("u1", socket as any);
-        const handler = getSocketHandler(socket, "artifact-delete");
-
-        const callback = vi.fn();
-        await handler({ artifactId: "a3" }, callback);
-
-        expect(txDbMocks.db.accountChange.upsert).toHaveBeenCalledWith(expect.objectContaining({
-            create: expect.objectContaining({ accountId: "u1", kind: "artifact", entityId: "a3", cursor: 555 }),
-        }));
-        expect(emitUpdate).toHaveBeenCalledWith(expect.objectContaining({ payload: expect.objectContaining({
-            seq: 555, body: { t: "delete-artifact", artifactId: "a3" },
-        }) }));
-        expect(callback).toHaveBeenCalledWith({ result: "success" });
-    });
-
-    it("preserves a plaintext-marked Artifact when socket delete finds an E2EE Account", async () => {
-        txDbMocks.db.artifact.findFirst.mockResolvedValue({
-            id: "mode-mismatch-delete",
-            dataEncryptionKey: privacyKit.decodeBase64(
-                ARTIFACT_PLAIN_DATA_KEY_MARKER,
-            ),
-        });
-
-        const socket = currentSocket();
-        artifactUpdateHandler("u1", socket as any);
-        const callback = vi.fn();
-        await getSocketHandler(socket, "artifact-delete")(
-            { artifactId: "mode-mismatch-delete" },
-            callback,
-        );
-
-        expect(callback).toHaveBeenCalledWith({
-            result: "error",
-            message: "Internal error",
-        });
-        expect(txDbMocks.db.artifact.delete).not.toHaveBeenCalled();
-        expect(txDbMocks.db.accountChange.upsert).not.toHaveBeenCalled();
+        expect(await db.accountChange.count({ where: { accountId: account.id, entityId: artifact.id } })).toBe(0);
         expect(emitUpdate).not.toHaveBeenCalled();
     });
 
-    it("does not disclose a classified plugin UI archive through the generic socket read", async () => {
-        dbArtifactFindFirst.mockImplementation(async (input: Readonly<{
-            where: Readonly<{
-                pluginUiArtifact?: Readonly<{ is: null }>;
-                packageAssetRelease?: Readonly<{ is: null }>;
-            }>;
-        }>) => (
-            input.where.pluginUiArtifact?.is === null
-                && input.where.packageAssetRelease?.is === null
-                ? null
-                : {
-                    id: "plugin-ui-archive",
-                    accountId: "u1",
-                    header: Buffer.from("header"),
-                    headerVersion: 1,
-                    body: Buffer.from("body"),
-                    bodyVersion: 1,
-                    dataEncryptionKey: Buffer.from("key"),
-                    seq: 4,
-                    createdAt: new Date(1),
-                    updatedAt: new Date(1),
-                }
-        ));
+    it("publishes the canonical AccountChange cursor for each legacy socket write", async () => {
+        const account = await db.account.create({ data: { encryptionMode: "plain" } });
+        const emit = openSocket(account);
+        const emitUpdate = vi.spyOn(eventRouter, "emitUpdate");
+        const artifactId = randomUUID();
+        async function expectPublished(type: string, affected: Record<string, unknown> = {}) {
+            const row = await db.accountChange.findFirstOrThrow({
+                where: { accountId: account.id, kind: "artifact", entityId: artifactId },
+            });
+            expect(emitUpdate).toHaveBeenLastCalledWith(expect.objectContaining({
+                userId: account.id,
+                payload: expect.objectContaining({ seq: row.cursor, body: expect.objectContaining({
+                    t: type, artifactId, ...affected,
+                }) }),
+            }));
+            return row.cursor;
+        }
 
-        const socket = currentSocket();
-        artifactUpdateHandler("u1", socket as any);
-        const callback = vi.fn();
+        const headerV1 = header("first");
+        await expect(emit("artifact-create", {
+            id: artifactId, header: headerV1, body, dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER,
+        })).resolves.toMatchObject({ result: "success", artifact: { id: artifactId, headerVersion: 1, bodyVersion: 1 } });
+        const createCursor = await expectPublished("new-artifact");
 
-        await getSocketHandler(socket, "artifact-read")(
-            { artifactId: "plugin-ui-archive" },
-            callback,
-        );
-
-        expect(callback).toHaveBeenCalledWith({
-            result: "error",
-            message: "Artifact not found",
+        const headerV2 = header("second");
+        const bodyV2 = encodePlainArtifactStoredContent({ body: "changed document" });
+        await expect(emit("artifact-update", {
+            artifactId, header: { data: headerV2, expectedVersion: 1 }, body: { data: bodyV2, expectedVersion: 1 },
+        })).resolves.toMatchObject({ result: "success", header: { version: 2, data: headerV2 }, body: { version: 2, data: bodyV2 } });
+        const updateCursor = await expectPublished("update-artifact", {
+            header: { version: 2, value: headerV2 }, body: { version: 2, value: bodyV2 },
         });
-        expect(callback).not.toHaveBeenCalledWith(
-            expect.objectContaining({ result: "success" }),
-        );
+        expect(updateCursor).toBeGreaterThan(createCursor);
+
+        const headerV3 = header("renamed");
+        await expect(emit("artifact-update", {
+            artifactId, header: { data: headerV3, expectedVersion: 2 },
+        })).resolves.toEqual({ result: "success", header: { version: 3, data: headerV3 } });
+        const renameCursor = await expectPublished("update-artifact", { header: { version: 3, value: headerV3 } });
+        expect(renameCursor).toBeGreaterThan(updateCursor);
+
+        await expect(emit("artifact-delete", { artifactId })).resolves.toEqual({ result: "success" });
+        expect(await expectPublished("delete-artifact")).toBeGreaterThan(renameCursor);
     });
 
-    it("does not disclose a classified package-asset archive through the generic socket read", async () => {
-        dbArtifactFindFirst.mockImplementation(async (input: Readonly<{
-            where: Readonly<{ packageAssetRelease?: Readonly<{ is: null }> }>;
-        }>) => (
-            input.where.packageAssetRelease?.is === null
-                ? null
-                : {
-                    id: "plugin-package-archive",
-                    accountId: "u1",
-                    header: Buffer.from("header"),
-                    headerVersion: 1,
-                    body: Buffer.from("body"),
-                    bodyVersion: 1,
-                    dataEncryptionKey: Buffer.from("key"),
-                    seq: 4,
-                    createdAt: new Date(1),
-                    updatedAt: new Date(1),
-                }
-        ));
-
-        const socket = currentSocket();
-        artifactUpdateHandler("u1", socket as any);
-        const callback = vi.fn();
-
-        await getSocketHandler(socket, "artifact-read")(
-            { artifactId: "plugin-package-archive" },
-            callback,
-        );
-
-        expect(callback).toHaveBeenCalledWith({
-            result: "error",
-            message: "Artifact not found",
-        });
-        expect(callback).not.toHaveBeenCalledWith(
-            expect.objectContaining({ result: "success" }),
-        );
+    it("withholds classified plugin UI and package-asset archives from the generic socket read", async () => {
+        const account = await db.account.create({ data: { encryptionMode: "plain" } });
+        const ui = await seedMarkedArtifact(account.id);
+        const assets = await seedMarkedArtifact(account.id);
+        const release = await db.accountPluginRelease.create({ data: {
+            accountId: account.id, pluginId: "fixture.plugin", version: "1.0.0",
+            archiveDigestSha256: `sha256:${"a".repeat(64)}`,
+            normalizedManifest: {}, collectionContracts: [], uiSlots: [], packageAssetArtifactId: assets.id,
+        } });
+        await db.accountPluginUiArtifact.create({ data: {
+            releaseId: release.id, contributionId: "main", tier: "hostedWeb", platform: "web",
+            artifactId: ui.id, artifactDigest: `sha256:${"b".repeat(64)}`, compatibility: {},
+        } });
+        const emit = openSocket(account);
+        for (const artifactId of [ui.id, assets.id]) {
+            await expect(emit("artifact-read", { artifactId })).resolves.toEqual({
+                result: "error", message: "Artifact not found",
+            });
+        }
     });
 });
