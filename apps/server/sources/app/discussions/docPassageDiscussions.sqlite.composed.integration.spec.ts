@@ -13,21 +13,22 @@ import { DiscussionSummaryV1Schema } from '@happier-dev/protocol/discussions/mod
 import { prepareDocDiscussionMutationV1 } from '@happier-dev/protocol/artifacts/artifactCollaborationActionsV1';
 import { deriveDiscussionMutationEqualityTagV1, serializeDiscussionMutationEqualityIntentV1 } from '@happier-dev/protocol/discussions/equality';
 import { deriveSessionMessageReplyReturnLocalIdV1 } from '@happier-dev/protocol/sessions/messages/sessionMessageReplyV1';
-import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
-import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
+import { sealAccountRecipientDataKey } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import tweetnacl from 'tweetnacl';
 import { encrypt } from '../../../../cli/src/api/encryption';
 import { openSessionStoredContent, sealSessionStoredContent } from '../../../../cli/src/session/transport/encryption/sessionStoredContentCodec';
-import { createSignedAccountContentBinding } from '@/testkit/accountEncryption';
+import { createRotatedE2eeAccount } from '@/testkit/rotatedAccount';
 import { createPresentUserSessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication.testkit';
 import { createSessionInputReplyProgressInTx } from '@/app/session/messages/sessionMessageReply';
 import { applySessionTurnMutation } from '@/app/session/sessionWriteService';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { makeShareEligibleForTest } from '@/testkit/shareEligibility.testkit';
 import { createArtifact } from '@/app/artifacts/artifactWriteService';
+import { setArtifactAccessGrantInTx } from '@/app/artifacts/artifactAccessService';
 import { decideArtifactEditProposal } from '@/app/artifacts/artifactEditProposalService';
+import { readCurrentAccountResourceRecipientsInTx } from '@/app/encryption/accountContentKeyAdmission';
 import { db } from '@/storage/db';
-import { inTx } from '@/storage/inTx';
+import { inReadSnapshot, inTx } from '@/storage/inTx';
 import { archiveDiscussion, createDiscussion, postDiscussionMessage, restoreDiscussion } from './mutations';
 import { registerDiscussionRoutes } from '@/app/api/routes/discussions/registerDiscussionRoutes';
 import { getDiscussion, listDiscussions, readDiscussionMessageInTx, readDiscussionMessages } from './queries';
@@ -401,8 +402,11 @@ describe('Doc passage Discussions through the canonical writer and client codec 
 
     it.each(['first comment', 'reply'] as const)('settles the addressed Doc %s with one invited Session proposal before final completion', async entry => {
         const { owner, reader, doc, passage, request } = await fixture();
-        await db.artifactGrant.create({ data: { principalKind: 'account' as const, artifactId: doc.ref.artifactId, accountId: reader.id,
-            accessLevel: 'view', createdByAccountId: owner.id } });
+        const grantSourceAccess = (accessLevel: 'view' | 'edit') => inTx(tx => setArtifactAccessGrantInTx(tx, {
+            actorAccountId: owner.id, authentication, artifactId: doc.ref.artifactId,
+            principal: { kind: 'account', accountId: reader.id }, accessLevel,
+        }));
+        expect(await grantSourceAccess('view')).toMatchObject({ ok: true });
         const session = await db.session.create({ data: { accountId: reader.id, tag: randomUUID(), metadata: '{}', encryptionMode: 'plain' } });
         const content = { v: 1, parts: [{ t: 'mention', participant: { kind: 'session', sessionId: session.id } },
             { t: 'text', text: ' Propose a clearer version' }] };
@@ -443,11 +447,14 @@ describe('Doc passage Discussions through the canonical writer and client codec 
             baseRevision: doc.revision, before: passage.quote, after: 'once more', reason: 'Clarify',
             discussionRef: discussion, replyTo: createDiscussionMessageRefV1(discussion, parent) }, discussion.serverId);
         if (prepared.actionId !== 'discussion.reply') throw new Error('Expected a proposal reply to the addressed message');
-        const result = await postDiscussionMessage({ authentication: { ...authentication, contentDisclosureSessionId: session.id },
+        const proposalInput = { authentication: { ...authentication, contentDisclosureSessionId: session.id },
             actorAccountId: reader.id, discussionId, producer: { v: 1, kind: 'agent', sessionId: session.id },
             replyReturn: { serverId: discussion.serverId, requestLocalId: inputId, acceptedTurnId: turnId },
             request: DiscussionPostRequestV1Schema.parse({ localId: prepared.input.localId, replyTarget: prepared.input.replyTarget, mentionedAccountIds: [],
-                content: { t: 'plain', v: prepared.input.content } }) });
+                content: { t: 'plain', v: prepared.input.content } }) } satisfies Parameters<typeof postDiscussionMessage>[0];
+        expect(await postDiscussionMessage(proposalInput)).toEqual({ ok: false, error: 'discussion_publication_read_only' });
+        expect(await grantSourceAccess('edit')).toMatchObject({ ok: true });
+        const result = await postDiscussionMessage(proposalInput);
         if (!result.ok) throw new Error(result.error);
         const proposalMessageId = result.value.message.id;
         expect(result.value.message).toMatchObject({ replyTarget: { kind: 'message', messageId: parent.id },
@@ -626,26 +633,33 @@ describe('Doc passage Discussions through the canonical writer and client codec 
     });
 
     it('roundtrips E2EE root and proposal through the one codec and rejoins randomized ciphertext', async () => {
-        const keys = tweetnacl.box.keyPair();
-        const owner = await db.account.create({ data: { encryptionMode: 'e2ee', ...createSignedAccountContentBinding(keys.publicKey) } });
+        const owner = { id: (await createRotatedE2eeAccount()).accountId };
+        const recipient = { id: (await createRotatedE2eeAccount()).accountId };
+        const recipients = await inReadSnapshot(tx => readCurrentAccountResourceRecipientsInTx(tx, [owner.id, recipient.id]));
         const docKey = tweetnacl.randomBytes(32), discussionKey = tweetnacl.randomBytes(32);
-        const sealKey = (dataKey: Uint8Array) => sealEncryptedDataKeyEnvelopeV1({ purpose: 'discussion', suite: 'legacy', dataKey,
-            recipientPublicKey: keys.publicKey, randomBytes: tweetnacl.randomBytes });
+        const seal = (accountId: string, purpose: 'artifact' | 'discussion', dataKey: Uint8Array) => {
+            const current = recipients.get(accountId);
+            if (!current) throw new Error('Expected the enrolled Account recipient');
+            return sealAccountRecipientDataKey({ recipient: { kind: 'other', recipient: current.recipient },
+                purpose, dataKey, randomBytes: tweetnacl.randomBytes });
+        };
+        const ownerArtifactKey = await seal(owner.id, 'artifact', docKey);
+        const ownerDiscussionKey = await seal(owner.id, 'discussion', discussionKey);
+        const recipientArtifactKey = await seal(recipient.id, 'artifact', docKey);
+        const recipientDiscussionKey = await seal(recipient.id, 'discussion', discussionKey);
         const createdDoc = await createArtifact({ actorUserId: owner.id, artifactId: randomUUID(),
             header: encrypt(docKey, 'dataKey', { title: 'Source', kind: 'markdown' }),
-            body: encrypt(docKey, 'dataKey', { body: 'again / again!' }), dataEncryptionKey: sealKey(docKey) });
+            body: encrypt(docKey, 'dataKey', { body: 'again / again!' }),
+            dataEncryptionKey: privacyKit.decodeBase64(ownerArtifactKey.encryptedDataKey),
+            expectedOwnerContentPublicKeyFingerprint: ownerArtifactKey.recipientContentPublicKeyFingerprint });
         if (!createdDoc.ok) throw new Error(createdDoc.error);
         const doc = { ref: { kind: 'doc' as const, artifactId: createdDoc.artifact.id, serverId: 'test-home' },
             revision: { headerVersion: createdDoc.artifact.headerVersion, bodyVersion: createdDoc.artifact.bodyVersion } };
-        const recipientKeys = tweetnacl.box.keyPair();
-        const recipient = await db.account.create({ data: { encryptionMode: 'e2ee', ...createSignedAccountContentBinding(recipientKeys.publicKey) } });
-        const envelope = (dataKey: Uint8Array) => new Uint8Array(sealEncryptedDataKeyEnvelopeV1({ purpose: 'discussion', suite: 'legacy', dataKey,
-            recipientPublicKey: recipientKeys.publicKey, randomBytes: tweetnacl.randomBytes }));
-        const recipientFingerprint = computeContentPublicKeyFingerprint(recipientKeys.publicKey);
         await db.artifactGrant.create({ data: { principalKind: 'account' as const, artifactId: doc.ref.artifactId, accountId: recipient.id,
             accessLevel: 'view', createdByAccountId: owner.id } });
         await db.artifactKeyEnvelope.create({ data: { artifactId: doc.ref.artifactId, recipientAccountId: recipient.id,
-            encryptedDataKey: envelope(docKey), recipientContentPublicKeyFingerprint: recipientFingerprint } });
+            encryptedDataKey: privacyKit.decodeBase64(recipientArtifactKey.encryptedDataKey),
+            recipientContentPublicKeyFingerprint: recipientArtifactKey.recipientContentPublicKeyFingerprint } });
         const passage = { ...doc, range: { start: 8, end: 13 }, quote: 'again', prefix: 'again / ', suffix: '!' };
         const content = DiscussionMessageContentV1StoredSchema.parse({ kind: 'doc_passage_comment', passage, content: text('Review') });
         const title = { v: 1 as const, title: 'Document comments' };
@@ -657,8 +671,8 @@ describe('Doc passage Discussions through the canonical writer and client codec 
         const anchor = { kind: 'doc' as const, doc };
         const request = DiscussionCreateRequestV1Schema.parse({ creationLocalId, anchor,
             titleContent: sealSessionStoredContent({ ...crypto, payload: title }),
-            dataEncryptionKey: privacyKit.encodeBase64(sealKey(discussionKey)),
-            expectedOwnerContentPublicKeyFingerprint: computeContentPublicKeyFingerprint(keys.publicKey),
+            dataEncryptionKey: ownerDiscussionKey.encryptedDataKey,
+            expectedOwnerContentPublicKeyFingerprint: ownerDiscussionKey.recipientContentPublicKeyFingerprint,
             creationEqualityEvidenceV1: tag(serializeDiscussionMutationEqualityIntentV1({ kind: 'create', title, anchor,
                 firstMessage: { localId, content, mentionedAccountIds: [], replyTarget } })),
             firstMessage: { localId, content: sealSessionStoredContent({ ...crypto, payload: content }), mentionedAccountIds: [], replyTarget,
@@ -678,7 +692,8 @@ describe('Doc passage Discussions through the canonical writer and client codec 
         expect(locked).toMatchObject({ ok: true, value: { discussions: [{ keyReadiness: false, firstMessage: null }] } });
         expect(JSON.stringify(locked)).not.toContain(request.firstMessage.content.t === 'encrypted' ? request.firstMessage.content.c : 'again');
         await db.discussionKeyEnvelope.create({ data: { discussionId, recipientAccountId: recipient.id,
-            encryptedDataKey: envelope(discussionKey), recipientContentPublicKeyFingerprint: recipientFingerprint } });
+            encryptedDataKey: privacyKit.decodeBase64(recipientDiscussionKey.encryptedDataKey),
+            recipientContentPublicKeyFingerprint: recipientDiscussionKey.recipientContentPublicKeyFingerprint } });
         expect(await listDiscussions(scopedRecipient)).toMatchObject({ ok: true,
             value: { discussions: [{ keyReadiness: true, firstMessage: { id: created.value.firstMessage.id, seq: 1 } }] } });
         const reopened = await readDiscussionMessages({ authentication, actorAccountId: owner.id, discussionId });
