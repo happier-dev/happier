@@ -1043,11 +1043,12 @@ export function createProjectServiceDeclarationStarter(input: ProjectServiceDecl
                         } } : {}),
                     });
                     if (preparedEnvironment.kind !== 'prepared') throw new ServiceStartRefusal(preparedEnvironment.code);
-                    preparedLaunchInput = preparedEnvironment.launchInput;
-                    return await authorizePreparedProjectCommand({ ...setupInput!, preparation: current.preparation, ...custody },
-                        { ...current.plan, preparedLaunchInput }, current.command, signal);
+                    const admittedInput = preparedEnvironment.launchInput;
+                    preparedLaunchInput = admittedInput;
+                    return { admittedInput, launch: await authorizePreparedProjectCommand({ ...setupInput!, preparation: current.preparation, ...custody },
+                        { ...current.plan, preparedLaunchInput: admittedInput }, current.command, signal) };
                     };
-                    const launch = launchMember ? await withMemberExecution(current, reviewInputs, signal, launchMember, authorizeAdmittedLaunch)
+                    const { launch, admittedInput } = launchMember ? await withMemberExecution(current, reviewInputs, signal, launchMember, authorizeAdmittedLaunch)
                         : await authorizeAdmittedLaunch();
                     try {
                         if (!isCurrent() || signal.aborted) throw new ServiceStartRefusal('cancelled');
@@ -1057,9 +1058,9 @@ export function createProjectServiceDeclarationStarter(input: ProjectServiceDecl
                         // its existing cleanup proves the owned process tree settled.
                         retained = true;
                         return { ...launch,
-                            launchEnvironmentDiagnostics: preparedLaunchInput.serviceDiagnostics,
-                            ...(preparedLaunchInput.daemonBoundEnvironment ? { daemonBoundEnvironment: true as const } : {}),
-                            ...(preparedLaunchInput.portSource ? { portSource: preparedLaunchInput.portSource } : {}),
+                            launchEnvironmentDiagnostics: admittedInput.serviceDiagnostics,
+                            ...(admittedInput.daemonBoundEnvironment ? { daemonBoundEnvironment: true as const } : {}),
+                            ...(admittedInput.portSource ? { portSource: admittedInput.portSource } : {}),
                             ...(current.command.kind === 'native' && current.command.source.tool === 'flox'
                                 ? { waitForGracefulRootExitBeforeTreeStop: true as const } : {}),
                             async release() {
