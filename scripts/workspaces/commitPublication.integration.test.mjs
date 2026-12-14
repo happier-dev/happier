@@ -447,7 +447,7 @@ for (const { writer, scenario } of publicationWriterCases) {
       '#!/bin/sh',
       'case "$1" in',
       "  --execution-workers-with-resource-floors=gate-entry-loads) printf '%s\\000' nl3 fixture-worker /dev/null /tmp /usr/bin 0 0 ;;",
-      '  --select-git-worker) test ! -s "$FIXTURE_EVENTS" && printf "nl3\\n" ;;',
+      '  --select-git-worker) { test ! -s "$FIXTURE_EVENTS" || test "$FIXTURE_SCENARIO" = "typed prerequisite"; } && printf "nl3\\n" ;;',
       '  *) exit 2 ;;',
       'esac',
     ].join('\n'), { mode: 0o755 });
@@ -492,6 +492,12 @@ for (const { writer, scenario } of publicationWriterCases) {
       "const flag = name => command.match(new RegExp('--' + name + '=([a-z0-9/-]+)'))?.[1];",
       "const turn = flag('ref');",
       "const retained = command.includes('HAPPIER_REMOTE_EXEC_CONTROL_STDIN=1');",
+      "const firstWorker = !existsSync(env.FIXTURE_EVENTS);",
+      "if (env.FIXTURE_SCENARIO === 'typed prerequisite') {",
+      "  const arrival = command.match(/HAPPIER_COMMIT_GATE_ARRIVED_AT=[^0-9\\n]*([0-9]+)/)?.[1];",
+      "  assert.match(arrival ?? '', /^[0-9]+$/);",
+      "  appendFileSync(env.FIXTURE_EVENTS + '-arrivals', arrival + '\\n');",
+      "}",
       "let render = 0;",
       "const input = createInterface({ input: process.stdin, crlfDelay: Infinity });",
       "input.on('line', line => {",
@@ -504,7 +510,7 @@ for (const { writer, scenario } of publicationWriterCases) {
       "  git('--git-dir', env.FIXTURE_WORKER, 'cat-file', '-e', tooling + '^{tree}');",
       "  const phase = (render ? frame.request : frame).afterManifests;",
       "  record('render', turn, tree, tooling, phase);",
-      "  if (++render === 1 && env.FIXTURE_SCENARIO !== 'multiple generators') {",
+      "  if (++render === 1 && firstWorker && env.FIXTURE_SCENARIO !== 'multiple generators') {",
       "    git('push', '-q', 'origin', env.FIXTURE_SUCCESSOR + ':' + env.FIXTURE_REF);",
       "    git('update-ref', env.FIXTURE_REF, env.FIXTURE_SUCCESSOR, env.FIXTURE_START);",
       "  }",
@@ -533,7 +539,7 @@ for (const { writer, scenario } of publicationWriterCases) {
         '--committed-gate', repo, start, '--candidate=' + candidate, '--ref=' + ref],
       'private index': [join(repo, 'scripts/git/commitFromPrivateIndex.mjs'), '--message-file', '.git/message', '--patch-file', '.git/packet.patch'],
       'type coherence': ['--input-type=module', '-e', [
-        'import { finalizeCommitTypeCoherence } from ' + JSON.stringify(new URL('./checkCommitTypeCoherence.mjs', import.meta.url).href),
+        'import { finalizeCommitTypeCoherence } from ' + JSON.stringify(join(repo, 'scripts/workspaces/checkCommitTypeCoherence.mjs')),
         'const outcome = await finalizeCommitTypeCoherence(' + JSON.stringify({ repo, checked: { base: start, tree: candidateTree }, message, ref }) + ')',
         'if (!outcome.commit) throw new Error(JSON.stringify(outcome.checked.gate))',
       ].join('\n')],
@@ -551,13 +557,23 @@ for (const { writer, scenario } of publicationWriterCases) {
     assert.equal(trace[0]?.[3], firstTooling, detail);
     const terminal = {
       'bootstrap change': [11, /stale_publication_tooling/u, ['render', 'release']],
-      'typed prerequisite': [11, /publication_worker_prerequisite/u, ['render', 'render', 'refused']],
       'worker unavailable': [75, /Publication worker unavailable/u, ['render', 'render', 'unavailable']],
       throw: [75, /Invalid generated publication output/u, ['render', 'render', 'release']],
     }[scenario];
     assert.equal(result.status, terminal?.[0] ?? 0, 'retains the first publication worker after it leaves placement\n' + detail);
-    assert.deepEqual(trace.map(row => row[0]), terminal?.[2] ?? ['render', 'render', 'release'], detail);
-    assert.equal(new Set(trace.map(row => row[1])).size, 1, detail);
+    if (scenario === 'typed prerequisite') {
+      assert.deepEqual(trace.map(row => row[0]), ['render', 'render', 'refused', 'render', 'release'], detail);
+      assert.equal(new Set(trace.slice(0, 3).map(row => row[1])).size, 1, detail);
+      assert.notEqual(trace[3][1], trace[0][1], detail);
+      assert.equal(trace[4][1], trace[3][1], detail);
+      assert.equal(trace[3][3], secondTooling, detail);
+      const arrivals = readFileSync(events + '-arrivals', 'utf8').trim().split('\n');
+      assert.equal(arrivals.length, 2, detail);
+      assert.equal(arrivals[0], arrivals[1], 'successor preparation inherits the first gate arrival');
+    } else {
+      assert.deepEqual(trace.map(row => row[0]), terminal?.[2] ?? ['render', 'render', 'release'], detail);
+      assert.equal(new Set(trace.map(row => row[1])).size, 1, detail);
+    }
     const published = git('--git-dir', origin, 'rev-parse', ref);
     if (terminal) {
       assert.match(result.stderr, terminal[1], detail);

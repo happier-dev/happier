@@ -23,23 +23,37 @@ export async function withCommittedCommitGate({
   const targetRef = git('rev-parse', '--symbolic-full-name', ref).toString().trim();
   const toolingGit = gitAt(toolingRepo);
   const gateUrl = pathToFileURL(resolve(toolingRepo, gatePath));
-  const publication = {};
+  const publication = { arrivedAt: Date.now() };
+  const retriedPrerequisites = new Set();
   const runAttempt = (loaded, verifyTooling) => run(loaded, verifyTooling, publication);
   try {
-    if (!sameRepo && !revision) return await runAttempt(await import(gateUrl.href));
     const readTargetTip = () => git('rev-parse', '--verify', targetRef).toString().trim();
     let tip = revision ?? readTargetTip();
 
     // Standalone packet fixtures can use the tool checkout to judge repositories
     // which carry no publication tooling of their own.
-    if (!toolingGit('ls-tree', '--name-only', tip, '--', gatePath).length) {
-      return await runAttempt(await import(gateUrl.href));
-    }
+    const committedTooling = (sameRepo || revision)
+      && toolingGit('ls-tree', '--name-only', tip, '--', gatePath).length > 0;
     for (;;) {
-      const result = await runCommittedTooling({ toolingRepo, toolingGit, gateUrl, tip }, runAttempt);
-      if (result?.gate?.reason?.code !== 'stale_publication_tooling') return result;
+      const result = committedTooling
+        ? await runCommittedTooling({ toolingRepo, toolingGit, gateUrl, tip }, runAttempt)
+        : await runAttempt(await import(gateUrl.href));
+      const reason = result?.gate?.reason;
+      if (reason?.code !== 'stale_publication_tooling' && reason?.code !== 'publication_worker_prerequisite') return result;
       const current = readTargetTip();
-      if (current === tip || toolingGit('diff', '--name-only', tip, current, '--', bootstrapPath).length) return result;
+      if (committedTooling && current !== tip
+        && toolingGit('diff', '--name-only', tip, current, '--', bootstrapPath).length) return result;
+      if (reason.code === 'stale_publication_tooling') {
+        if (!committedTooling || current === tip) return result;
+      } else {
+        const { renderer } = publication;
+        if (!renderer || !reason.toolingTree || retriedPrerequisites.has(reason.toolingTree)) return result;
+        retriedPrerequisites.add(reason.toolingTree);
+        // The worker has ended its retained render. Settle that custody after
+        // the writer has unwound, then let normal admission prepare its successor.
+        delete publication.renderer;
+        await renderer.close();
+      }
       tip = current;
     }
   } finally {

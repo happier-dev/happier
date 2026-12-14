@@ -2867,7 +2867,7 @@ export async function renderCommitPublicationOnWorker({ repo, env, toolingTree, 
     const message = `Publication worker unavailable for tree ${tree} (${detail})`;
     const error = Object.assign(new Error(message), { exitCode: COMMIT_GATE_EXIT.unavailable });
     if (typeof detail === 'string' && detail.startsWith('HSTACK_PUBLICATION_WORKER_PREREQUISITE:')) {
-      error.publicationWorkerPrerequisite = { code: 'publication_worker_prerequisite', message, tree };
+      error.publicationWorkerPrerequisite = { code: 'publication_worker_prerequisite', message, tree, toolingTree };
     }
     throw error;
   }

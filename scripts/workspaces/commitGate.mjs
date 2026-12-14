@@ -229,13 +229,14 @@ export async function finalizeFrozenCommit({
     await import('./commitTreeEntryLoads.mjs');
   const generated = needsRegisteredGeneration({ repo, tree: originalTree, paths: changedPaths });
   const ownsPublication = !publication;
-  publication ??= {};
+  publication ??= { arrivedAt: Date.now() };
+  const publicationEnv = { ...process.env, HAPPIER_COMMIT_GATE_ARRIVED_AT: String(publication.arrivedAt ??= Date.now()) };
   const readHead = () => git(['rev-parse', '--verify', targetRef]).trim();
   const workerRender = async (head, request) => {
     renderOnWorker ??= (await import('./commitPackageTypecheck.mjs')).renderCommitPublicationOnWorker;
     const toolingTree = git(['rev-parse', `${head}^{tree}`]).trim();
     const requested = performance.now();
-    const rendered = await renderOnWorker({ repo, env: process.env, toolingTree, publication, ...request });
+    const rendered = await renderOnWorker({ repo, env: publicationEnv, toolingTree, publication, ...request });
     reportCommitPublicationSegment('render-done', { candidate, tree: request.tree, toolingTree,
       elapsedMs: Math.round(performance.now() - requested) });
     return rendered;
@@ -258,7 +259,7 @@ export async function finalizeFrozenCommit({
   };
   const mayGenerate = generated || renderManifests;
   if (!mayGenerate) {
-    const gate = await runCommitGate({ repo, base, tree: originalTree });
+    const gate = await runCommitGate({ repo, base, tree: originalTree, env: publicationEnv });
     if (gate.verdict !== 'pass') return currentTooling('initial-check') ?? { gate };
   }
   let manifestOutputs = [];
@@ -352,7 +353,7 @@ export async function finalizeFrozenCommit({
     }
     if (generated || outputPaths.length) await renderIntoTree([...changedPaths, ...outputPaths], true);
     if (mayGenerate || head !== base) {
-      const replayGate = await runCommitGate({ repo, base: head, tree });
+      const replayGate = await runCommitGate({ repo, base: head, tree, env: publicationEnv });
       if (replayGate.verdict !== 'pass') return currentTooling('replay-check') ?? { gate: replayGate };
     }
     if (head !== base || tree !== originalTree) {
@@ -436,9 +437,12 @@ export async function finalizeFrozenCommit({
     if (published) throw error;
     const staleTooling = currentTooling('failed-before-publication');
     if (staleTooling) return staleTooling;
-    if (error.publicationWorkerPrerequisite) return { gate: {
-      verdict: 'incomplete', check: 'publication worker', reason: error.publicationWorkerPrerequisite,
-    } };
+    if (error.publicationWorkerPrerequisite) {
+      const { tree, toolingTree } = error.publicationWorkerPrerequisite;
+      reportCommitPublicationSegment('worker-prerequisite-changed', { candidate, tree, toolingTree,
+        reason: 'dependency-generation-drift' });
+      return { gate: { verdict: 'incomplete', check: 'publication worker', reason: error.publicationWorkerPrerequisite } };
+    }
     throw error;
   } finally {
     if (ownsPublication) {
