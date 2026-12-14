@@ -9,7 +9,7 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { renderIndexedBundledDeclaration } from '../../apps/cli/src/plugins/projection/registry/builtIn/declarationAssetFormat.mjs';
 import { finalizeFrozenCommit, runCommitGate } from './commitGate.mjs';
-import { checkCommitGeneratedOutputFreshness } from './commitTreeEntryLoads.mjs';
+import { checkCommitGeneratedOutputFreshness, renderRegisteredGeneratedOutputs } from './commitTreeEntryLoads.mjs';
 import { withCommittedCommitGate } from './commitGateBootstrap.mjs';
 import { commitGateLockPath, withCommitLock } from './commitWriterLock.mjs';
 
@@ -731,6 +731,91 @@ for (const alreadySupportsWrite of [true, false]) {
     assert.equal(git('rev-parse', 'HEAD^'), winner);
     assert.equal(git('show', `HEAD:${output}`), '1 2');
     assert.equal(readFileSync(join(repo, output), 'utf8'), 'local uncommitted content\n');
+  });
+}
+
+for (const remote of [true, false]) {
+  test(`publication handles a parent move three-queued-writers (${remote ? 'retained worker' : 'local generation'})`, async t => {
+    allowFixtureCapture(t);
+    const first = 'packages/plugin-sdk/scripts/publicationSpecFirst.mjs';
+    const second = 'packages/plugin-sdk/scripts/publicationSpecSecond.mjs';
+    const output = 'packages/plugin-sdk/API.md';
+    const { repo, base, git, commit } = fixture(t, {
+      'packages/cli-common/package.json': '{"name":"@happier-dev/cli-common"}',
+      'packages/cli-common/registerSourceRuntime.mjs': '',
+      'packages/protocol/package.json': '{"name":"@happier-dev/protocol"}',
+      'packages/protocol/scripts/generate-embedded-feature-policies.mjs': 'export function writeEmbeddedFeaturePolicies() {}',
+      'packages/plugin-sdk/package.json': '{"name":"@happier-dev/plugin-sdk"}',
+      'packages/plugin-sdk/scripts/apiSurfaceCli.mjs': `
+        import { readFileSync, writeFileSync } from 'node:fs';
+        const read = path => readFileSync(new URL(path, import.meta.url), 'utf8').trim();
+        writeFileSync(new URL('../API.md', import.meta.url),
+          read('./publicationSpecFirst.mjs') + ' ' + read('./publicationSpecSecond.mjs') + '\\n');
+      `,
+      [first]: '// first zero\n', [second]: '// second zero\n', [output]: '// first zero // second zero\n',
+    });
+    const candidate = commit(first, '// first changed\n');
+    const ref = remote ? 'refs/heads/v0.3' : 'refs/heads/progress-fixture';
+    git('update-ref', ref, base);
+    const competingParents = [];
+    let winner = base;
+    for (const value of ['one', 'two', 'three']) {
+      git('read-tree', winner);
+      commit(second, `// second ${value}\n`);
+      commit(output, `// first zero // second ${value}\n`);
+      const next = git('commit-tree', git('write-tree'), '-p', winner, '-m', 'Concurrent writer');
+      competingParents.push({ parent: winner, next });
+      winner = next;
+    }
+    const generationInputs = [];
+    const { renderCommitPublicationOnWorker } = await import('./commitPackageTypecheck.mjs');
+    let acquisitions = 0;
+    let released = false;
+    const renderFrame = async (tree, { generatedPaths: paths, afterManifests }) => {
+      generationInputs.push(git('show', `${tree}:${second}`));
+      const generated = await renderRegisteredGeneratedOutputs({ repo, tree, paths, afterManifests });
+      return { status: 0, stdout: `HAPPIER_BUNDLED_MANIFEST_PUBLICATION ${JSON.stringify({ generated })}` };
+    };
+    const transport = {
+      ssh: () => ({ alias: 'fixture', config: '/dev/null' }),
+      listRefs: () => '',
+      push: () => ({ status: 0 }),
+      async dispatch(_worker, args, _ssh, _toolingTree, _signal, { request }) {
+        acquisitions++;
+        const tree = args.find(arg => arg.startsWith('--tree=')).slice('--tree='.length);
+        return {
+          ...await renderFrame(tree, request),
+          continuation: {
+            render: ({ tree, request }) => renderFrame(tree, request),
+            async close() { released = true; },
+          },
+        };
+      },
+    };
+    const { withCommitLock } = await import(lockModule);
+    let writerTurns = 0;
+    const lock = async (options, run) => {
+      writerTurns++;
+      const competing = competingParents.shift();
+      if (competing) {
+        // The older writer already has its prepared commit and wins before us.
+        await withCommitLock({ repo, lane: 'COMPETING' }, () =>
+          git('update-ref', ref, competing.next, competing.parent));
+      }
+      return await withCommitLock(options, run);
+    };
+    const result = await withCommittedCommitGate({ repo, ref }, (gate, verifyTooling, publication) =>
+      gate.finalizeFrozenCommit({ repo, candidate, ref, verifyTooling, publication }, undefined, lock,
+        request => renderCommitPublicationOnWorker({ ...request, transport, env: {
+          ...request.env, HAPPIER_COMMIT_TYPECHECK_WORKERS: 'nl3',
+        } })));
+    assert.ok(result.commit, JSON.stringify(result));
+    assert.equal(git('rev-parse', `${ref}^`), winner);
+    assert.equal(git('show', `${ref}:${output}`), '// first changed // second three');
+    assert.equal(writerTurns, 3);
+    assert.deepEqual(generationInputs, remote ? ['// second zero', '// second one', '// second three'] : []);
+    assert.equal(acquisitions, remote ? 1 : 0);
+    assert.equal(released, remote);
   });
 }
 

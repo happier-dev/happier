@@ -2842,13 +2842,14 @@ export async function workerCommitEntryLoads({ repo, base, tree, selected, phase
   return await runtimeEntryLoadWorker({ repo, state, env, log: console.error, phase, workers: ['nl3'], signal })(base, tree, selected);
 }
 
-export async function renderCommitPublicationOnWorker({ repo, env, toolingTree, tree, paths, generatedPaths, afterManifests, publication }) {
+export async function renderCommitPublicationOnWorker({ repo, env, toolingTree, tree, paths, generatedPaths, afterManifests,
+  publication, transport }) {
   const state = commitPackageTypecheckStateDir(repo, env);
   mkdirSync(state, { recursive: true });
   const workers = (env.HAPPIER_COMMIT_TYPECHECK_WORKERS?.split(/\s+/u) ?? LINUX_ENTRY_LOAD_WORKERS)
     .filter(worker => LINUX_ENTRY_LOAD_WORKERS.includes(worker));
   const dispatch = gitTreeWorker({ repo, state, env, log: console.error, workers, lane: RUNTIME_ENTRY_LANE,
-    entry: 'scripts/workspaces/commitPackageTypecheck.mjs', resourceClass: 'gate-entry-loads', rankingScope: 'packages' });
+    entry: 'scripts/workspaces/commitPackageTypecheck.mjs', resourceClass: 'gate-entry-loads', rankingScope: 'packages', transport });
   if (!publication) throw new Error('Publication rendering requires a publication lifetime');
   const request = { paths, generatedPaths, afterManifests };
   const outcome = publication?.renderer

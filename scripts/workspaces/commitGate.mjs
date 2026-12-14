@@ -119,9 +119,13 @@ export async function runCommitGate({ repo, base, tree, env = process.env, phase
   const migrations = migrationFindings(git, base, paths);
   if (migrations.length) return refusal('migrations', migrations);
   if (paths.some(row => COMMIT_SOURCE_PATH.test(row.path))) {
+    const syntaxStarted = performance.now();
     const syntax = await commitSourceSyntax({ repo, base, tree });
+    onCheck?.('syntax', Math.round(performance.now() - syntaxStarted));
     if (syntax.findings.length) return refusal('syntax', syntax.findings);
+    const importsStarted = performance.now();
     const imports = commitLocalImportClosure({ repo, base, tree });
+    onCheck?.('local import closure', Math.round(performance.now() - importsStarted));
     if (imports.findings.length) return refusal('local import closure', imports.findings);
   }
   if (paths.some(row => DEPENDENCY_INPUT.test(row.path))) {
@@ -296,6 +300,7 @@ export async function finalizeFrozenCommit({
     return { mode, blob: git(['hash-object', '-w', '--stdin'], { input: Buffer.from(content, 'base64') }).trim() };
   };
   const prepare = async head => {
+    const prepareStarted = performance.now();
     const staleTooling = checkTooling(head, 'prepare');
     if (staleTooling) return staleTooling;
     let commit = candidate;
@@ -330,6 +335,8 @@ export async function finalizeFrozenCommit({
       }
       tree = git(['write-tree'], { env }).trim();
     }
+    if (mayGenerate) reportCommitPublicationSegment('patch-replayed', { candidate, head, tree,
+      elapsedMs: Math.round(performance.now() - prepareStarted) });
     const renderIntoTree = async (paths, afterManifests) => {
       if (!needsRegisteredGeneration({ repo, tree, paths, afterManifests })) return;
       const outputs = await renderGenerated(head, tree, paths, afterManifests);
@@ -353,7 +360,13 @@ export async function finalizeFrozenCommit({
     }
     if (generated || outputPaths.length) await renderIntoTree([...changedPaths, ...outputPaths], true);
     if (mayGenerate || head !== base) {
-      const replayGate = await runCommitGate({ repo, base: head, tree, env: publicationEnv });
+      const checksStarted = performance.now();
+      const replayGate = await runCommitGate({ repo, base: head, tree, env: publicationEnv,
+        onCheck: mayGenerate ? (check, elapsedMs) => reportCommitPublicationSegment('replay-check', {
+          candidate, head, tree, check, elapsedMs,
+        }) : undefined });
+      if (mayGenerate) reportCommitPublicationSegment('replay-checked', { candidate, head, tree,
+        verdict: replayGate.verdict, elapsedMs: Math.round(performance.now() - checksStarted) });
       if (replayGate.verdict !== 'pass') return currentTooling('replay-check') ?? { gate: replayGate };
     }
     if (head !== base || tree !== originalTree) {
@@ -413,16 +426,41 @@ export async function finalizeFrozenCommit({
       });
     };
     if (mayGenerate) {
+      let lostWriterTurns = 0;
+      const retryIfParentMoved = head => {
+        const currentHead = readHead();
+        if (currentHead === head) return null;
+        reportCommitPublicationSegment('prepare-retry', { candidate, head, currentHead, reason: 'parent-moved-after-prepare' });
+        return { retryOrigin: true };
+      };
       do {
+        if (!dry && lostWriterTurns >= 2) {
+          result = await finalize(async () => {
+            // Read the parent after earlier writers have published, and keep
+            // the writer lock through preparation once this candidate has lost twice.
+            const head = readHead();
+            const started = performance.now();
+            try {
+              const prepared = await prepare(head);
+              return retryIfParentMoved(head) ?? publish(prepared);
+            } finally {
+              reportCommitPublicationSegment('progress-turn', { candidate, head, lostWriterTurns,
+                elapsedMs: Math.round(performance.now() - started) });
+            }
+          });
+          continue;
+        }
         const head = readHead();
-        // Admission and rendering stay outside the publication lock. The
-        // retained renderer accepts the next exact tree if either ref moves.
+        // The ordinary turn leaves admission and rendering outside the lock.
+        // The retained renderer accepts the next exact tree if either ref moves.
         const prepared = await prepare(head).then(value => ({ value }), error => ({ error }));
         result = await finalize(() => {
-          if (readHead() !== head) return { retryOrigin: true };
+          const moved = retryIfParentMoved(head);
+          if (moved) return moved;
           if ('error' in prepared) throw prepared.error;
           return publish(prepared.value);
         });
+        if (result.retryOrigin) lostWriterTurns += 1;
       } while (result.retryOrigin);
     } else {
       result = await finalize(async () => {
