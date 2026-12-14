@@ -29,7 +29,7 @@ import { withJsonOwnerFileLock } from '../utils/proc/jsonOwnerFileLock.mjs';
 import { SOURCE_WEB_EXPORT_ADMISSION_CLASS } from '../utils/dev_targets/remote_commands.mjs';
 import { withWorkspaceBundleLock } from '../../../../packages/cli-common/workspaceBundleLock.mjs';
 import { readSourceRevisionDescriptor, resolveSourceRevisionIdentity, sourceRevisionKey, writeSourceRevisionDescriptor } from './source_revision.mjs';
-import { resolveRevisionDependencyRoot, sourceRevisionTreesRoot, releaseRevisionInstallPins } from './source_revision_install.mjs';
+import { resolveRevisionDependencyRoot, sourceRevisionTreesRoot, releaseRevisionInstallPins, withSourcePluginUiInputCache } from './source_revision_install.mjs';
 import { readJsonIfExists } from '../utils/fs/json.mjs';
 
 /** Default QA adopts a matching publication; only explicit export requests
@@ -526,6 +526,7 @@ export async function withSourceWebUiInputs({ repoDir, baseDir, env = process.en
   const { captureSourceWebBuildInputs, setBundleReadOnly } = await import('./build_source_runtime.mjs');
   const { rememberSourceCaptureFailure, withSourceCaptureRetry } = await import('./source_capture_retry.mjs');
   const contextDir = resolve(baseDir, 'source-web');
+  const treesRoot = sourceRevisionTreesRoot(dirname(baseDir));
   // A revision tree is the capture's source (bytes and installation); the
   // checkout stays the tooling root only.
   const sourceDir = tree?.dir ?? repoDir;
@@ -534,7 +535,7 @@ export async function withSourceWebUiInputs({ repoDir, baseDir, env = process.en
     removeOwnedDirectorySync(workspace);
     let captured;
     try {
-      captured = await captureSourceWebBuildInputs({ repoDir: sourceDir, outputDir: workspace, signal, revision, env, dependencyRootDir, treesRoot: sourceRevisionTreesRoot(dirname(baseDir)) });
+      captured = await captureSourceWebBuildInputs({ repoDir: sourceDir, outputDir: workspace, signal, revision, env, dependencyRootDir, treesRoot });
       if (tree) {
         // The copies keep the base's read-only modes; Expo rewrites copied public files.
         await setBundleReadOnly(workspace, false);
@@ -553,7 +554,7 @@ export async function withSourceWebUiInputs({ repoDir, baseDir, env = process.en
         await prepareUiBrowserBundles({ uiPackageDir: captured.uiProjectDir });
       }
       await prepareSourcePluginUiInventory({ repoDir, inputRepoDir: captured.repoDir,
-        outputDir: contextDir, artifactStoreDir: join(contextDir, 'inputs/artifacts'), env, signal, stdoutStream });
+        outputDir: contextDir, artifactStoreDir: join(contextDir, 'inputs/artifacts'), treesRoot, env, signal, stdoutStream });
       return await consume({ captured, inventoryPath: join(contextDir, 'inputs/inventory.js'), uiProjectDir: captured.uiProjectDir });
     } catch (error) {
       throw rememberSourceCaptureFailure(error, captured);
@@ -610,12 +611,12 @@ async function exportCapturedSourceWebUiInputs({ repoDir, baseDir, outputDir, in
  * Metro imports this launcher in plain Node. Load finite export and reload
  * tooling only from their entry points, and let the existing child load source. */
 export async function prepareSourcePluginUiInventory({ repoDir, inputRepoDir = repoDir, outputDir, inventoryPath, retainedInventoryPath, artifactStoreDir, deferSourceAssetsPublication = false, preparePlugins = true, env = process.env, signal,
-  stdoutStream = process.stdout, devStartup = false }) {
+  stdoutStream = process.stdout, devStartup = false, treesRoot }) {
   await runSourceBuildCommand({ repoDir, scriptPath: fileURLToPath(import.meta.url),
-    args: [JSON.stringify({ repoDir: inputRepoDir, outputDir, inventoryPath, retainedInventoryPath, artifactStoreDir, deferSourceAssetsPublication, preparePlugins })], env, signal, captureStdout: false, captureStderr: true, stdoutStream, devStartup });
+    args: [JSON.stringify({ repoDir: inputRepoDir, outputDir, inventoryPath, retainedInventoryPath, artifactStoreDir, deferSourceAssetsPublication, preparePlugins, treesRoot })], env, signal, captureStdout: false, captureStderr: true, stdoutStream, devStartup });
 }
 
-async function prepareSourceWebUiInputs({ repoDir, outputDir, inventoryPath, retainedInventoryPath, artifactStoreDir, deferSourceAssetsPublication, preparePlugins = true }) {
+async function prepareSourceWebUiInputs({ repoDir, outputDir, inventoryPath, retainedInventoryPath, artifactStoreDir, deferSourceAssetsPublication, preparePlugins = true, treesRoot }) {
   const uiProjectDir = join(repoDir, 'apps/ui');
   const packages = await readWorkspacePackages(repoDir);
   const uiPackage = JSON.parse(await readFile(join(uiProjectDir, 'package.json'), 'utf8'));
@@ -642,7 +643,7 @@ async function prepareSourceWebUiInputs({ repoDir, outputDir, inventoryPath, ret
     `import { copyFile, mkdir } from 'node:fs/promises';`,
     `import { dirname } from 'node:path';`,
     `const workspaces = await readWorkspacePackages(${JSON.stringify(repoDir)});`,
-    ...(preparePlugins ? [`await prepareSourcePluginUiArtifacts({repoRoot:${JSON.stringify(repoDir)},outputDir:${JSON.stringify(inputsDir)},outputPath:${JSON.stringify(inventoryPath)},retainedInventoryPath:${JSON.stringify(retainedInventoryPath)},artifactStoreDir:${JSON.stringify(artifactStoreDir)},plugins:[${plugins.map(([name]) => (
+    ...(preparePlugins ? [`await prepareSourcePluginUiArtifacts({repoRoot:${JSON.stringify(repoDir)},outputDir:${JSON.stringify(inputsDir)},outputPath:${JSON.stringify(inventoryPath)},retainedInventoryPath:${JSON.stringify(retainedInventoryPath)},artifactStoreDir:${JSON.stringify(artifactStoreDir)},inputCacheDir:process.argv[2],plugins:[${plugins.map(([name]) => (
       `{directory:${JSON.stringify(name.slice('@happier-dev/plugins-'.length))},loadManifest:async()=> (await import(pathToFileURL(resolveWorkspaceSource(workspaces,${JSON.stringify(`${name}/manifest`)})).href)).PLUGIN_MANIFEST,uiArtifacts:${Boolean(uiPackage.dependencies?.[name] && listBundledPluginUiArtifactExports(packages.get(name).manifest).length > 0)}}`
     )).join(',')}]});`] : [
       `await mkdir(dirname(${JSON.stringify(inventoryPath)}), {recursive:true});`,
@@ -654,8 +655,12 @@ async function prepareSourceWebUiInputs({ repoDir, outputDir, inventoryPath, ret
   const preparationStartedAt = performance.now();
   // Match the daemon's managed source compiler, including synchronous
   // require(esm) dependencies that do not pass through ESM loader hooks.
-  await run(process.execPath, ['--conditions=happier-source', '--import', join(repoDir, 'packages/cli-common/registerSourceRuntime.mjs'), preparationPath],
-    { cwd: uiProjectDir, env: process.env });
+  const prepare = inputCacheDir => run(process.execPath, [
+    '--conditions=happier-source', '--import', join(repoDir, 'packages/cli-common/registerSourceRuntime.mjs'), preparationPath,
+    ...(inputCacheDir ? [inputCacheDir] : []),
+  ], { cwd: uiProjectDir, env: process.env });
+  if (treesRoot && preparePlugins) await withSourcePluginUiInputCache(treesRoot, prepare);
+  else await prepare();
   console.log(`[source-ui] phase=${preparePlugins ? 'plugin-ui-preparation' : 'source-assets-preparation'} elapsedMs=${Math.round(performance.now() - preparationStartedAt)} plugins=${preparePlugins ? plugins.length : 0}`);
 }
 

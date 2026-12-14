@@ -1345,6 +1345,36 @@ test('source web export retains captured UI and workspace inputs across live add
   assert.ok(Number.isFinite(Date.parse(result.sourceCapture?.capturedAt)));
 });
 
+test('finite web captures share compiled plugin inputs across producer contexts', async t => {
+  const fixture = await createTempFixture(t, { prefix: 'happier-web-plugin-input-reuse-' });
+  const repoDir = fixture.path('source');
+  const { pluginInput } = await prepareFiniteSourceWebFixture({
+    sourceRepo: fileURLToPath(new URL('../../../../', import.meta.url)), repoDir,
+  });
+  const prepare = async name => {
+    const output = [];
+    const write = process.stderr.write.bind(process.stderr);
+    const capture = t.mock.method(process.stderr, 'write', (chunk, ...args) => {
+      output.push(String(chunk));
+      return write(chunk, ...args);
+    });
+    try {
+      await withSourceWebUiInputs({
+        repoDir, baseDir: fixture.path(`stacks/${name}/source-runtime`),
+      }, async ({ inventoryPath }) => {
+        assert.match(await readFile(inventoryPath, 'utf8'), /happier\.admission-fixture/);
+      });
+    } finally {
+      capture.mock.restore();
+    }
+    return output.join('');
+  };
+  assert.match(await prepare('first'), /compiled=1 reused=0 failed=0/);
+  assert.match(await prepare('second'), /compiled=0 reused=1 failed=0/);
+  await writeFile(pluginInput, 'export function renderSurface() { return "changed"; }');
+  assert.match(await prepare('third'), /compiled=1 reused=0 failed=0/);
+});
+
 test('finite source export retains reused plugin assets inside its private Metro root', async context => {
   const fixture = await createTempFixture(context, { prefix: 'happier-web-retained-crawl-root-' });
   const repoDir = fixture.path('source');

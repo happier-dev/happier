@@ -441,6 +441,13 @@ export function withBaseLock(baseDir, signal, run, { wait = true } = {}) {
     errorLabel: 'source revision base lock' });
 }
 
+/** Acquire inside the admitted compiler process so cache writers never hold
+ * the lock while waiting for build admission. */
+export function withSourcePluginUiInputCache(treesRoot, prepare) {
+  const inputCacheDir = join(treesRoot, 'plugin-ui-inputs');
+  return withBaseLock(inputCacheDir, undefined, () => prepare(inputCacheDir));
+}
+
 /** Hardlink files and recreate links in the clone's own directories. */
 export async function cloneTree(from, to, roots = { base: from, clone: to }) {
   roots.signal?.throwIfAborted();

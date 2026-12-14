@@ -260,18 +260,19 @@ const SUPPORT_STORE = 'daemon-support-store';
 async function prepareDaemonPluginUi({ treeDir, treesRoot, env, signal }) {
   const locators = join(treeDir, 'apps/cli/src/plugins/projection/registry/sources/generatedBundledPluginManifests.ts');
   if (!existsSync(locators)) return;
-  const inputCacheDir = join(treesRoot, 'plugin-ui-inputs');
-  const code = `const { prepareSourceCliPluginUiArtifacts } = await import(${JSON.stringify(pathToFileURL(join(treeDir, 'apps/cli/scripts/prepareSourcePluginUiArtifacts.mjs')).href)});
+  const code = `const { withSourcePluginUiInputCache } = await import(${JSON.stringify(new URL('./source_revision_install.mjs', import.meta.url).href)});
+const { prepareSourceCliPluginUiArtifacts } = await import(${JSON.stringify(pathToFileURL(join(treeDir, 'apps/cli/scripts/prepareSourcePluginUiArtifacts.mjs')).href)});
 const { BUNDLED_FIRST_PARTY_PLUGIN_PACKAGE_NAMES } = await import(${JSON.stringify(pathToFileURL(locators).href)});
-await prepareSourceCliPluginUiArtifacts({ repoRoot: ${JSON.stringify(treeDir)},
+await withSourcePluginUiInputCache(${JSON.stringify(treesRoot)}, inputCacheDir =>
+  prepareSourceCliPluginUiArtifacts({ repoRoot: ${JSON.stringify(treeDir)},
   workspaceNames: BUNDLED_FIRST_PARTY_PLUGIN_PACKAGE_NAMES.map(name => name.slice('@happier-dev/'.length)),
-  inputCacheDir: ${JSON.stringify(inputCacheDir)} });`;
+  inputCacheDir }));`;
   const buildEnv = process.platform === 'linux' ? env : {
     ...env, GOMAXPROCS: String(resolveColdAdmissionCpuCost(SOURCE_RELOAD_ADMISSION_CLASS)),
   };
-  await withBaseLock(inputCacheDir, signal, () => runSourceBuildCommand({ repoDir: treeDir, command: process.execPath,
+  await runSourceBuildCommand({ repoDir: treeDir, command: process.execPath,
     args: sourceBuildNodeArgs({ repoDir: treeDir, scriptPath: '--input-type=module', args: ['-e', code] }),
-    cwd: treeDir, env: buildEnv, signal, captureStdout: false, admissionClass: SOURCE_RELOAD_ADMISSION_CLASS }));
+    cwd: treeDir, env: buildEnv, signal, captureStdout: false, admissionClass: SOURCE_RELOAD_ADMISSION_CLASS });
 }
 
 function supportStoreDir(treesRoot) {
