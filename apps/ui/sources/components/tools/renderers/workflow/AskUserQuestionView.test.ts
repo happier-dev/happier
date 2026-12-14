@@ -20,6 +20,7 @@ import {
     clearProjectedAgentUiBehaviorDescriptors,
 } from '@/agents/registry/agentUiBehaviorProjection';
 import { createProviderSettingsAccountHarness } from '@/dev/testkit/harness/providerSettingsHarness';
+import { createPlainSessionByIdResponseFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { configureConnectedServerSocketBoundary, installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { createMachineFixture, createRootLayoutFeaturesResponse } from '@/dev/testkit';
 import { PluginProjectionV2Schema, DaemonContributionRegistryProjectionDescribeResponseSchema, DaemonPluginSettingsGetRequestSchema, DaemonPluginSettingsSetRequestSchema, DaemonPluginSettingsGetResponseSchema, DaemonPluginSettingsSetResponseSchema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
@@ -229,6 +230,13 @@ const { AskUserQuestionView, projectAskUserQuestionDisplayText } = await import(
 
 describe('AskUserQuestionView', () => {
     type Screen = Awaited<ReturnType<typeof renderScreen>>;
+
+    /** The Home serves the asking Session: an answer reads it before it is sent, to wake a stopped Machine. */
+    function serveQuestionSession() {
+        homes.answer(account.serverId, 'GET /v2/sessions/s1', {
+            select: () => ({ body: createPlainSessionByIdResponseFixture(readSessionFixture()) }),
+        });
+    }
 
     function expectNoAlert(screen: Screen) {
         expect(screen.findAllByType(WebAlertModal)).toHaveLength(0);
@@ -624,6 +632,7 @@ describe('AskUserQuestionView', () => {
         activeAskUserQuestionRequestId = requestId;
         questionRpcFailure = { name: 'PluginError', code: 'STRUCTURED_QUESTION_SUBMISSION_UNCONFIRMED',
             message: 'Provider acknowledgment pending', retryable: true };
+        serveQuestionSession();
         const { createAppSessionTranscriptActions } = await import('@/components/sessions/transcript/source/appSessionTranscriptActions');
         sessionAllowWithAnswers.mockImplementationOnce(createAppSessionTranscriptActions('s1', account.serverId).answerUserAction);
         const screen = await renderView(makeTool({ permission: { id: requestId, status: 'pending' } }));
@@ -644,6 +653,7 @@ describe('AskUserQuestionView', () => {
     it('sends the displayed occurrence through the Session Action and keeps a draft after a stale-request refusal', async () => {
         activeAskUserQuestionRequest = { tool: 'AskUserQuestion', kind: 'user_action', turnId: 'same-turn' };
         questionRpcFailure = { ok: false, errorCode: 'permission_request_not_found', requestId: 'toolu_1' };
+        serveQuestionSession();
         const { createAppSessionTranscriptActions } = await import('@/components/sessions/transcript/source/appSessionTranscriptActions');
         sessionAllowWithAnswers.mockImplementationOnce(createAppSessionTranscriptActions('s1', account.serverId).answerUserAction);
         const screen = await renderView(makeFreeformTool());
