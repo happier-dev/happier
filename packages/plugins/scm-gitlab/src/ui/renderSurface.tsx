@@ -473,7 +473,8 @@ function OverviewPanel({
             </Stack>
           )}
         {input.observation.entryRef.kindId === 'merge-request' && input.admittedReview
-          ? <AdmittedHappierReviewSummary key={input.admittedReview.reviewId} reviewId={input.admittedReview.reviewId} />
+          ? <AdmittedHappierReviewSummary key={input.admittedReview.reviewId} binding={input.admittedReview}
+              observedHead={input.observation.snapshot.reviewRevision?.headSha} />
           : null}
         {story ? null : <GitlabMutationControls input={input} />}
         {story && controller.failure === null ? null : (
@@ -1259,7 +1260,8 @@ function MergeRequestReviewHeader({ input, proposals, approvals }: Readonly<{
   const [publishing, setPublishing] = React.useState(false);
   return (
     <Stack gap="large">
-      {input.admittedReview && !publishing ? <AdmittedHappierReviewSummary key={input.admittedReview.reviewId} reviewId={input.admittedReview.reviewId} /> : null}
+      {input.admittedReview && !publishing ? <AdmittedHappierReviewSummary key={input.admittedReview.reviewId}
+        binding={input.admittedReview} observedHead={input.observation.snapshot.reviewRevision?.headSha} /> : null}
       <GitlabMergeRequestPublicationControls input={input} proposals={proposals} open={publishing} onOpenChange={setPublishing} />
       {publishing ? null : approvals === undefined
         ? <StandaloneApprovalsSection input={input} /> : <ApprovalsSection controller={approvals} />}
@@ -1267,11 +1269,13 @@ function MergeRequestReviewHeader({ input, proposals, approvals }: Readonly<{
   );
 }
 
-function AdmittedHappierReviewSummary({ reviewId }: Readonly<{ reviewId: string }>): React.ReactElement {
+function AdmittedHappierReviewSummary({ binding, observedHead }: Readonly<{
+  binding: NonNullable<TriageDetailSurfaceInputV1['admittedReview']>; observedHead?: string;
+}>): React.ReactElement {
   const summary = React.useRef<HappierReviewSummaryHandle>(null);
   const refresh = React.useCallback(async () => { await summary.current?.refresh(); }, []);
   useTriagePageRefresh(refresh);
-  return <HappierReviewSummaryHost ref={summary} reviewId={reviewId} />;
+  return <HappierReviewSummaryHost ref={summary} reviewId={binding.reviewId} pullRequest={{ roundOrdinal: binding.roundOrdinal, observedHead }} />;
 }
 
 /** The non-host Reviews tab: the approvals and the discussions walk, on the shared stream. */

@@ -155,6 +155,7 @@ async function mountControl(kind: MountedControl, options?: Readonly<{
   input: TriageDetailSurfaceInputV1;
   proposals: GitlabReviewProposalReadV1;
   withWalkthrough?: boolean;
+  reviewedHead?: string;
   pages?: readonly (readonly GitlabStringReviewProposalV1[])[];
   panelActions?: TriageSourcePanelActionsV1;
 }>): Promise<MountedFixture> {
@@ -220,6 +221,7 @@ async function mountControl(kind: MountedControl, options?: Readonly<{
             contentType: 'application/json',
             digest: `sha256:${'1'.repeat(64)}`,
             bytes: new TextEncoder().encode(JSON.stringify({
+              roundRevision: { roundOrdinal: 1, reviewedHead: options.reviewedHead ?? HEAD },
               roundQuality: { roundOrdinal: 1, aggregation: 'median', score: 3.5, reviewers: [{ displayName: 'Claude', score: 2 }, { displayName: 'Codex', score: 5 }] },
               ...(options.withWalkthrough ? { roundWalkthrough: { roundOrdinal: 1, stops: [
                 { title: 'Retry ownership', explanationMarkdown: 'The new scheduler owns retries. Keep this extra detail in Happier.' },
@@ -451,6 +453,31 @@ describe('mounted GitLab Review publication controls', () => {
     });
     // The reason stands beside the disabled control, with what to do.
     await expect(detail.getByText('Write a summary to publish.')).resolves.toBeDefined();
+  });
+
+  it('refuses a verdict from a moved Review and leaves comments-only enabled', async () => {
+    const detail = await mountControl('merge-request', {
+      input: { ...INPUT, admittedReview: { reviewId: 'selected-review', roundOrdinal: 1 } },
+      reviewedHead: `${HEAD.slice(0, -1)}${HEAD.endsWith('f') ? 'e' : 'f'}`,
+      proposals: PROPOSALS,
+    });
+    await act(async () => detail.press(await detail.getByRole('radio', { name: 'Request changes' })));
+    const box = document.body.querySelector('textarea');
+    if (!box) throw new Error('Expected the verdict summary editor');
+    const setValue = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!;
+    await act(async () => {
+      setValue.call(box, 'Review findings for the previous commit.');
+      box.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    await expect(detail.getByText('The pull request has new commits. Review the current commit before publishing this verdict.'))
+      .resolves.toBeDefined();
+    expect(detail.controls.presentation('Publish 1 comment')).toMatchObject({ disabled: true });
+    await expect(detail.controls.press('Publish 1 comment')).rejects.toThrow('Disabled host-rendered Action control');
+    expect(recorded).toHaveLength(0);
+
+    await act(async () => detail.press(await detail.getByRole('radio', { name: 'No verdict' })));
+    expect(detail.controls.presentation('Publish 1 comment')).toMatchObject({ disabled: false });
+    expect(recorded).toHaveLength(0);
   });
 
   it.each([false, true])('previews the verdict as Markdown with a native Walkthrough fold (walkthrough=%s)', async withWalkthrough => {

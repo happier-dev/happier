@@ -206,9 +206,11 @@ export function PullRequestReviewPublicationWrite({
   const [selectedIds, setSelectedIds] = useReviewPublicationSelection(proposals);
   const [verdictBody, setVerdictBody] = React.useState('');
   const [includeWalkthrough, setIncludeWalkthrough] = React.useState(true);
-  const { quality, walkthrough } = useHappierReviewPublicationEvidence(
+  const revision = input.observation.snapshot.reviewRevision;
+  const { quality, walkthrough, blockedReason } = useHappierReviewPublicationEvidence(
     open ? input.admittedReview?.reviewId : undefined,
     open ? input.admittedReview?.roundOrdinal : undefined,
+    revision?.headSha,
   );
   const draftFindings = React.useMemo(
     () => proposals.map((proposal) => ({ id: proposal.id, title: reviewPublicationFindingTitle(proposal) })),
@@ -240,7 +242,6 @@ export function PullRequestReviewPublicationWrite({
     return proposals.filter(proposal => idSet.has(proposal.id));
   }, [proposals, selectedIds]);
   const publish = reviewPublicationPublish(text, { proposalCount: proposals.length, entryCount: selected.length });
-  const revision = input.observation.snapshot.reviewRevision;
   const authoredBody = verdictBody.trim();
   const entries = React.useMemo(
     () => (open && proposalRead === 'ready' ? selected.map(buildReviewCommentPublicationEntryV1) : []),
@@ -251,7 +252,7 @@ export function PullRequestReviewPublicationWrite({
     [open, selected],
   );
   const summaryPreview = React.useMemo(() => {
-    if (!open || proposalRead !== 'ready' || revision === undefined || authoredBody === '') return null;
+    if (!open || blockedReason || proposalRead !== 'ready' || revision === undefined || authoredBody === '') return null;
     return buildReviewPublicationSummaryV1({
       verdict: { kind: verdict, body: authoredBody },
       headRevision: revision.headSha,
@@ -260,7 +261,7 @@ export function PullRequestReviewPublicationWrite({
       quality,
       walkthrough: includeWalkthrough ? walkthrough : undefined,
     });
-  }, [authoredBody, includeWalkthrough, input.admittedReview?.reviewId, open, proposalRead, quality, revision, selectedFindings, verdict, walkthrough]);
+  }, [authoredBody, blockedReason, includeWalkthrough, input.admittedReview?.reviewId, open, proposalRead, quality, revision, selectedFindings, verdict, walkthrough]);
   const routeValid = React.useMemo(
     () => (open && proposalRead === 'ready' && revision !== undefined ? buildGithubPullRequestTargetInputV1(input) !== null : false),
     [input, open, proposalRead, revision],
@@ -289,13 +290,13 @@ export function PullRequestReviewPublicationWrite({
     };
   }, [entries, input, open, publish.blocked, revision, routeValid, summaryPreview, verdict]);
   // Why Publish cannot run, from the same facts the plan above is built from.
-  const blocked: ReviewPublicationBlockedCause | null = proposalRead === 'loading' ? 'proposalsLoading'
+  const blocked: ReviewPublicationBlockedCause | null = blockedReason ?? (proposalRead === 'loading' ? 'proposalsLoading'
     : proposalRead === 'failed' ? 'proposalsFailed'
       : revision === undefined ? 'revisionUnknown'
         : authoredBody === '' ? 'summaryMissing'
           : publish.blocked ? 'noFindingChecked'
             : preparePayload === null ? 'planRejected'
-              : null;
+              : null);
   if (!open) {
     return <ReviewPublicationEntry forgeName="GitHub" proposalCount={proposals.length} selectedCount={selected.length}
       onPress={() => onOpenChange(true)} testID="github-review-publication-entry" />;

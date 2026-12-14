@@ -12,6 +12,7 @@ import { PluginUiMachineServiceReadReferenceV1Schema } from '../../daemon/machin
 import { ManagedListInputV1Schema } from '../../machines/managed/actionsV1.js';
 import { DeploymentEnvironmentListInputV1Schema } from '../../deployments/deploymentActionsV1.js';
 import { ReviewGetRequestV1Schema } from '../../reviews/reviewListV1.js';
+import { ReviewRoundBindingV1Schema } from '../../reviews/reviewRoundBindingV1.js';
 import type { ActionId } from '../../actions/actionIds.js';
 import { ACTION_INVOKE_ACTION_ID_V1 } from '../../actions/actionIds.js';
 export { PluginUiMachineServiceLogsReadReferenceV1Schema } from '../../daemon/machineServiceLogsResource.js';
@@ -31,7 +32,7 @@ export const PluginUiHostReadReferenceV1Schema = lazyZodSchema(() => z.union([z.
   input: PluginUiJsonValueV1Schema,
 }), z.strictObject({
   hostRead: z.literal('review.get'),
-  input: ReviewGetRequestV1Schema,
+  input: z.extend(ReviewGetRequestV1Schema, { roundOrdinal: z.optional(ReviewRoundBindingV1Schema.shape.roundOrdinal) }),
 }), z.strictObject({
   // This Resource observes the canonical Review window; paging stays with that owner.
   hostRead: z.literal('reviews.comments.list'),

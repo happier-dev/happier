@@ -68,6 +68,8 @@ export type ReviewPublicationBlockedCause =
   | 'proposalsLoading'
   | 'proposalsFailed'
   | 'revisionUnknown'
+  | 'reviewMoved'
+  | 'reviewHeadUnknown'
   | 'nothingToPublish'
   | 'noFindingChecked'
   | 'summaryMissing'
@@ -101,11 +103,13 @@ export function reviewPublicationPublish(
   };
 }
 
-function blockedReason(text: PluginTranslate, cause: ReviewPublicationBlockedCause, forge: string): string {
+export function reviewPublicationBlockedReason(text: PluginTranslate, cause: ReviewPublicationBlockedCause, forge: string): string {
   switch (cause) {
     case 'proposalsLoading': return text(`${KEY}.blocked.proposalsLoading`, 'Publishing waits for the proposed findings to load.');
     case 'proposalsFailed': return text(`${KEY}.blocked.proposalsFailed`, 'Publishing needs the proposed findings, which could not be read.');
     case 'revisionUnknown': return text(`${KEY}.blocked.revisionUnknown`, 'Publishing waits until {forge} reports the latest commit.', { forge });
+    case 'reviewMoved': return text(`${KEY}.blocked.reviewMoved`, 'The pull request has new commits. Review the current commit before publishing this verdict.');
+    case 'reviewHeadUnknown': return text(`${KEY}.blocked.reviewHeadUnknown`, 'Publishing waits until the review’s commit can be verified.');
     case 'nothingToPublish': return text(`${KEY}.blocked.nothingToPublish`, 'Choose a review type or check a finding to publish.');
     case 'noFindingChecked': return text(`${KEY}.blocked.noFindingChecked`, 'Check at least one finding to publish.');
     case 'summaryMissing': return text(`${KEY}.blocked.summaryMissing`, 'Write a summary to publish.');
@@ -281,7 +285,7 @@ export function ReviewPublicationSheet(
           testID={props.testID === undefined ? undefined : `${props.testID}-publish-note`}
           value={props.blocked === null
             ? text(`${KEY}.confirmNote`, 'You confirm before anything is posted to {forge}.', { forge: props.forgeName })
-            : blockedReason(text, props.blocked, props.forgeName)}
+            : reviewPublicationBlockedReason(text, props.blocked, props.forgeName)}
         />
       </Stack>
     </Stack>

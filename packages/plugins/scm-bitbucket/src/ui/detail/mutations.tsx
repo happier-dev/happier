@@ -21,6 +21,7 @@ import {
   useReviewCommentProposalsForEntry,
   usePluginTranslation,
   useReviewPublicationSelection,
+  reviewPublicationBlockedReason,
   reviewPublicationFindingTitle,
   type PluginActionExecution,
   type PluginTranslate,
@@ -424,7 +425,10 @@ function BitbucketReviewPublicationControls({
   const [verdict, setVerdict] = React.useState<'comment' | 'approve' | 'requestChanges'>('comment');
   const [summary, setSummary] = React.useState('');
   const [includeWalkthrough, setIncludeWalkthrough] = React.useState(true);
-  const { quality, walkthrough } = useHappierReviewPublicationEvidence(input.admittedReview?.reviewId, input.admittedReview?.roundOrdinal);
+  const revision = input.observation.snapshot.reviewRevision;
+  const { quality, walkthrough, blockedReason } = useHappierReviewPublicationEvidence(
+    input.admittedReview?.reviewId, input.admittedReview?.roundOrdinal, revision?.headSha,
+  );
   const verdictOptions = React.useMemo(() => [
     { value: 'comment', label: text('plugins.bitbucket.ui.mutations.review.comment', 'Comment') },
     { value: 'approve', label: text('plugins.bitbucket.ui.mutations.review.approve', 'Approve') },
@@ -453,7 +457,6 @@ function BitbucketReviewPublicationControls({
     const idSet = new Set(selectedIds);
     return proposals.filter((proposal) => idSet.has(proposal.id));
   }, [proposals, selectedIds]);
-  const revision = input.observation.snapshot.reviewRevision;
   const entries = React.useMemo(() => selected.map(buildReviewCommentPublicationEntryV1), [selected]);
   const selectedFindings = React.useMemo(
     () => selected.flatMap((proposal) => proposal.finding ? [{ ...proposal.finding, happierCommentId: proposal.id }] : []),
@@ -461,7 +464,7 @@ function BitbucketReviewPublicationControls({
   );
   const trimmedSummary = summary.trim();
   const target = React.useMemo(() => bitbucketReviewPublicationTarget(input, null), [input]);
-  const canSubmit = target !== null && revision !== undefined && trimmedSummary !== '';
+  const canSubmit = target !== null && revision !== undefined && trimmedSummary !== '' && !blockedReason;
   const single = React.useMemo(() => (target === null || revision === undefined || entries.length !== 1 ? null : {
     target,
     baseRevision: revision.baseSha,
@@ -502,6 +505,7 @@ function BitbucketReviewPublicationControls({
         }}
       />
       <Form.TextField label={text('plugins.bitbucket.ui.mutations.review.summary', 'Review summary')} value={summary} onChange={setSummary} />
+      {blockedReason ? <Text variant="micro" tone="warning" value={reviewPublicationBlockedReason(text, blockedReason, 'Bitbucket')} /> : null}
       {walkthroughOffered ? (
         <Form.Toggle
           label={text('happier.plugin-ui.reviewPublication.includeWalkthrough', 'Include the walkthrough')}

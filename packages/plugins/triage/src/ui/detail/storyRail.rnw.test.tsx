@@ -104,7 +104,7 @@ it('reads a selected PR Review once when the Overview has no linked Sessions, an
     return (
       <TriageActivityAgentProvider value={{ events: [], tail: null, refreshGeneration }}>
         <Button title="Refresh" onPress={() => setRefreshGeneration(previous => previous + 1)} />
-        <GithubHappierReviewSummary reviewId={reviewId} />
+        <GithubHappierReviewSummary admittedReview={{ reviewId, roundOrdinal: 1 }} />
         <TriageAgentStep sessions={[]} hasMore={false} live={{ status: 'ready', state: null }}
           reviewId={reviewId} reviewEntry={{ kind: 'pullRequest', url: 'https://example.test/pull/5' }} />
       </TriageActivityAgentProvider>

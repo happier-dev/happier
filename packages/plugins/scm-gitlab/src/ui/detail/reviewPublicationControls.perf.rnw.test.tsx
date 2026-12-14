@@ -143,6 +143,7 @@ describe('GitLab GitlabMergeRequestPublicationControls performance contracts', (
               contentType: 'application/json',
               digest: `sha256:${'1'.repeat(64)}`,
               bytes: new TextEncoder().encode(JSON.stringify({
+                roundRevision: { roundOrdinal: 1, reviewedHead: HEAD },
                 roundQuality: { roundOrdinal: 1, aggregation: 'median', score: 4, reviewers: [{ displayName: 'Claude', score: 4 }] },
               })),
             };

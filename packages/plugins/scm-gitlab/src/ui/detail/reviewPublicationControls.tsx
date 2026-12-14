@@ -368,14 +368,17 @@ export function GitlabMergeRequestPublicationControls({
   const [summary, setSummary] = React.useState('');
   const [acknowledgement, setAcknowledgement] = React.useState<readonly string[] | null>(null);
   const [includeWalkthrough, setIncludeWalkthrough] = React.useState(true);
-  const { quality, walkthrough } = useHappierReviewPublicationEvidence(
+  const headRevision = input.observation.snapshot.reviewRevision?.headSha;
+  const { quality, walkthrough, blockedReason } = useHappierReviewPublicationEvidence(
     open ? input.admittedReview?.reviewId : undefined,
     open ? input.admittedReview?.roundOrdinal : undefined,
+    headRevision,
   );
+  const verdictBlocked = verdict === 'none' ? undefined : blockedReason;
 
   React.useEffect(() => {
     setAcknowledgement(null);
-  }, [includeWalkthrough, quality, selectedIds, summary, verdict, walkthrough]);
+  }, [headRevision, includeWalkthrough, quality, selectedIds, summary, verdict, walkthrough]);
 
   const draftFindings = React.useMemo(
     () => proposals.proposals.map((proposal) => ({ id: proposal.id, title: reviewPublicationFindingTitle(proposal) })),
@@ -410,13 +413,12 @@ export function GitlabMergeRequestPublicationControls({
     return proposals.proposals.filter((proposal) => idSet.has(proposal.id));
   }, [proposals.proposals, selectedIds]);
   const summaryBody = summary.trim();
-  const headRevision = input.observation.snapshot.reviewRevision?.headSha;
   const selectedFindings = React.useMemo(
     () => (open ? selected.flatMap(proposal => proposal.finding ? [{ ...proposal.finding, happierCommentId: proposal.id }] : []) : []),
     [open, selected],
   );
   const publication = React.useMemo(() => {
-    if (!open || verdict === 'none' || !headRevision || summaryBody === '') return null;
+    if (!open || verdictBlocked || verdict === 'none' || !headRevision || summaryBody === '') return null;
     return {
       kind: verdict,
       summary: buildReviewPublicationSummaryV1({
@@ -428,7 +430,7 @@ export function GitlabMergeRequestPublicationControls({
         walkthrough: includeWalkthrough ? walkthrough : undefined,
       }),
     };
-  }, [headRevision, includeWalkthrough, input.admittedReview?.reviewId, open, quality, selectedFindings, summaryBody, verdict, walkthrough]);
+  }, [headRevision, includeWalkthrough, input.admittedReview?.reviewId, open, quality, selectedFindings, summaryBody, verdict, verdictBlocked, walkthrough]);
   const verdictNeedsBody = verdict !== 'none' && summaryBody === '';
   const publish = reviewPublicationPublish(text, { proposalCount: proposals.proposals.length, entryCount: selected.length });
   // Validate the invariant target/entries/revision once per open/selection/verdict change — never per Summary keystroke.
@@ -440,7 +442,7 @@ export function GitlabMergeRequestPublicationControls({
       verdict === 'none' ? null : { kind: verdict, body: 'summary' },
     ) !== null;
   }, [headRevision, input, open, publish.blocked, selected, verdict]);
-  const canSubmit = basePlanValid && !verdictNeedsBody;
+  const canSubmit = basePlanValid && !verdictNeedsBody && !verdictBlocked;
   const buildSubmitPayload = (ack?: readonly string[]) => {
     if (!canSubmit) return null;
     const verdictValue: GitlabMergeRequestReviewPublicationInputV1['publicationPlan']['verdict'] = publication === null
@@ -471,7 +473,7 @@ export function GitlabMergeRequestPublicationControls({
   });
 
   // Why Publish cannot run, from the same facts the plan above is built from.
-  const blocked: ReviewPublicationBlockedCause | null = canSubmit && acknowledgement === null
+  const blocked: ReviewPublicationBlockedCause | null = verdictBlocked ?? (canSubmit && acknowledgement === null
     ? null
     : proposals.status === 'loading' ? 'proposalsLoading'
     : proposals.status === 'failed' ? 'proposalsFailed'
@@ -480,7 +482,7 @@ export function GitlabMergeRequestPublicationControls({
           : verdictNeedsBody ? 'summaryMissing'
             : publish.blocked ? 'noFindingChecked'
               : selected.length === 0 && verdict === 'none' ? 'nothingToPublish'
-                : 'planRejected';
+                : 'planRejected');
   if (!open) {
     return <ReviewPublicationEntry forgeName="GitLab" proposalCount={proposals.proposals.length}
       selectedCount={selected.length} onPress={() => onOpenChange(true)} testID="gitlab-review-publication-entry" />;

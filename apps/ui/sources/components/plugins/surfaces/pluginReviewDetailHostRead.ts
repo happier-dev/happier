@@ -13,11 +13,11 @@ export function createPluginReviewDetailHostReadStore(input: Readonly<{
 }>): PluginUiResourceStore {
     // The Action reader reaches plugin composition, so acquire it after composition loads.
     const owner = () => import('@/sync/engine/reviews/detail');
-    const reviewIdFor = (resource: Parameters<PluginUiResourceStore['getEntry']>[0]): string => {
+    const reviewInputFor = (resource: Parameters<PluginUiResourceStore['getEntry']>[0]) => {
         if (typeof resource === 'string' || !('hostRead' in resource) || resource.hostRead !== 'review.get') {
             throw Object.assign(new Error('Unsupported Review host read'), { code: 'unsupported_method', retryable: false });
         }
-        return resource.input.reviewId;
+        return resource.input;
     };
     const readSnapshot = async (reviewId: string, signal?: AbortSignal): Promise<ReviewDetailData> => {
         const engine = await owner();
@@ -47,16 +47,18 @@ export function createPluginReviewDetailHostReadStore(input: Readonly<{
             });
         } finally { signal?.removeEventListener('abort', abort); unsubscribe(); release(); }
     };
-    const readRoundEvidence = async (value: ReviewDetailData, signal?: AbortSignal) => {
+    const readRoundEvidence = async (value: ReviewDetailData, requestedOrdinal?: number, signal?: AbortSignal) => {
         const { review } = value;
-        if (review.subjectKind !== 'pull_request' || (review.state !== 'completed' && review.state !== 'partial')) return undefined;
+        const roundOrdinal = requestedOrdinal ?? review.currentRoundOrdinal;
+        const round = value.record?.rounds.find(candidate => candidate.ordinal === roundOrdinal);
+        if (!round || (review.subjectKind !== 'pull_request' && (requestedOrdinal === undefined || !round.reviewedHead))) return undefined;
+        const roundRevision = round.reviewedHead ? { roundOrdinal, reviewedHead: round.reviewedHead } : undefined;
+        if (round.state !== 'completed' && round.state !== 'partial') return { roundRevision };
         try {
-            const round = value.record?.rounds.find(candidate => candidate.ordinal === review.currentRoundOrdinal);
             const { settings, settingsScope } = getStorage().getState();
             const aggregation = areServerAccountScopesEqual(settingsScope, input.lifetime.scope)
                 ? settings.reviewQualityAggregation : 'lowest';
             const quality = projectReviewRoundQualityV1(round, aggregation);
-            const roundOrdinal = review.currentRoundOrdinal;
             const roundQuality: ReviewPrRoundQualityV1 | undefined = quality ? {
                 roundOrdinal, aggregation: quality.aggregation, score: quality.score,
                 reviewers: quality.reviewers.map(({ displayName, score }) => ({ displayName, score })),
@@ -71,22 +73,27 @@ export function createPluginReviewDetailHostReadStore(input: Readonly<{
             const roundWalkthrough = walkthrough?.stops.length ? {
                 roundOrdinal, stops: walkthrough.stops.map(({ title, explanationMarkdown }) => ({ title, explanationMarkdown })),
             } : undefined;
-            return { roundQuality, roundWalkthrough };
+            return { roundRevision, roundQuality, roundWalkthrough };
         } catch (error) {
             if (!input.lifetime.isCurrent() || signal?.aborted) throw error;
             // Locked or unavailable Review content leaves metadata and findings available.
-            return undefined;
+            return { roundRevision };
         }
     };
     const store = createPluginUiResourceStore({ accountLifetime: input.lifetime, client: {
         async readResource(resource, options) {
-            const value = await readSnapshot(reviewIdFor(resource), options?.signal);
-            const evidence = await readRoundEvidence(value, options?.signal);
-            const bytes = new TextEncoder().encode(JSON.stringify({ review: value.review, human: value.human, ...evidence }));
+            const { reviewId, roundOrdinal } = reviewInputFor(resource);
+            const value = await readSnapshot(reviewId, options?.signal);
+            const evidence = await readRoundEvidence(value, roundOrdinal, options?.signal);
+            const roundRevisions = roundOrdinal === undefined ? undefined : value.record?.rounds.flatMap(round =>
+                round.ordinal >= roundOrdinal && round.reviewedHead
+                    ? [{ ordinal: round.ordinal, reviewedHead: round.reviewedHead }]
+                    : []);
+            const bytes = new TextEncoder().encode(JSON.stringify({ review: value.review, human: value.human, ...evidence, roundRevisions }));
             return { contentType: 'application/json', bytes, digest: computePluginUiArtifactSha256DigestV1(bytes) };
         },
         async watchResource(resource, listener, options) {
-            const reviewId = reviewIdFor(resource);
+            const { reviewId, roundOrdinal } = reviewInputFor(resource);
             const engine = await owner();
             if (options?.signal?.aborted) return { dispose() {} };
             const key = reviewDetailKey(input.lifetime.scope, reviewId);
@@ -96,8 +103,10 @@ export function createPluginReviewDetailHostReadStore(input: Readonly<{
                 if (snapshot.error || snapshot.status === 'ready' && !snapshot.stale) listener({ kind: 'invalidated' });
             });
             const unsubscribeSettings = getStorage().subscribe(() => {
-                const review = getReviewDetailSnapshot(key).data?.review;
-                if (review?.subjectKind === 'pull_request' && review.state === 'completed') listener({ kind: 'invalidated' });
+                const data = getReviewDetailSnapshot(key).data;
+                const ordinal = roundOrdinal ?? data?.review.currentRoundOrdinal;
+                const round = data?.record?.rounds.find(candidate => candidate.ordinal === ordinal);
+                if (round?.reviewerQuality?.length) listener({ kind: 'invalidated' });
             }, { settings: ['reviewQualityAggregation'], settingsScope: true });
             const dispose = () => {
                 unsubscribe(); unsubscribeSettings(); release();
@@ -112,7 +121,7 @@ export function createPluginReviewDetailHostReadStore(input: Readonly<{
         getEntry(resource) {
             const entry = store.getEntry(resource);
             const refresh = async () => {
-                const reviewId = reviewIdFor(resource);
+                const { reviewId } = reviewInputFor(resource);
                 await (await owner()).refreshReviewDetail(input.lifetime.scope, reviewId);
                 return await entry.refresh();
             };

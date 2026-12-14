@@ -1,8 +1,9 @@
 import { describe, expect, it } from 'vitest';
 
-import { preparedReviewTitleV1 } from './prepareReviewRoundV1.js';
+import { prepareReviewHumanRoundV1, prepareReviewRoundV1, preparedReviewTitleV1 } from './prepareReviewRoundV1.js';
+import { createInMemoryReviewRecordPortV1 } from './reviewArtifactV1.testkit.js';
 import { ReviewStartInputSchema } from './reviewStart.js';
-import type { ScmComparisonSource } from '../scm/comparison.js';
+import type { ScmComparison, ScmComparisonSource } from '../scm/comparison.js';
 
 const oid = (digit: string) => digit.repeat(40);
 const start = (input: Record<string, unknown>) =>
@@ -11,6 +12,34 @@ const start = (input: Record<string, unknown>) =>
     reviewers: [{ kind: 'engine', engineId: 'codex' }],
     ...input,
   });
+
+it('retains the captured PR head per round, including a person-only reround', async () => {
+  const records = createInMemoryReviewRecordPortV1();
+  const source = { kind: 'pullRequest', locator: { providerId: 'github', repository: 'owner/repo', number: 17 } } as const;
+  const cwd = '/repo';
+  const comparison: ScmComparison = { id: 'a'.repeat(64), source, repository: { rootPath: cwd },
+    endpoints: { before: oid('1'), after: oid('2') }, inventory: { state: 'complete', files: [], reasons: [] } };
+  const { reviewRound, updateHandle } = await prepareReviewRoundV1({
+    reviewInput: start({}), comparison,
+    reviewStart: { reviewId: 'pr', subjectKind: 'comparison', sourceKind: 'direct', reviewerIds: [], initialState: 'completed',
+      comparisonCapture: { target: { kind: 'machine', machineId: 'machine' }, input: { cwd, source, comparisonId: comparison.id } } },
+  }, { reviewRecords: records, startedAt: 1, captureComparison: async () => comparison });
+  expect(reviewRound).toEqual({ reviewId: 'pr', roundOrdinal: 1 });
+  const first = await records.read('pr');
+  expect(first?.rounds[0]).toMatchObject({ reviewedHead: oid('2') });
+  expect(records.readMetadata('pr')?.subjectKind).toBe('pull_request');
+  expect(updateHandle?.header).not.toHaveProperty('reviewedHead');
+
+  await prepareReviewHumanRoundV1(first!, { reviewRecords: records, startedAt: 2,
+    captureComparison: async () => ({ ...comparison, endpoints: { after: oid('3') } }) });
+  await prepareReviewHumanRoundV1((await records.read('pr'))!, { reviewRecords: records, startedAt: 3,
+    captureComparison: async () => ({ ...comparison, endpoints: {} }) });
+  const reopened = await records.read('pr');
+  expect(reopened?.rounds[0]).toMatchObject({ reviewedHead: oid('2') });
+  expect(reopened?.rounds[1]).toMatchObject({ reviewedHead: oid('3') });
+  expect(reopened?.rounds[2]).not.toHaveProperty('reviewedHead');
+  expect(records.readMetadata('pr')?.subjectKind).toBe('pull_request');
+});
 
 describe('preparedReviewTitleV1', () => {
   it.each<[string, ScmComparisonSource, string]>([

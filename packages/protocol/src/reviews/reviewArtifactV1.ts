@@ -106,6 +106,7 @@ export type ReviewRoundReviewerOutcomeV1 = z.infer<typeof ReviewRoundReviewerOut
 export const ReviewArtifactBodyV1Schema = z.strictObject({ v: z.literal(1), rounds: z.array(z.strictObject({
   ordinal: z.number().check(z.int(), z.minimum(1)), comparisonId: z.optional(z.string()),
   comparisonCapture: z.optional(ReviewRoundComparisonCaptureV1Schema),
+  reviewedHead: z.optional(z.string().check(z.minLength(1))),
   state: ReviewRoundStateV1Schema, startedAt: z.number(), finishedAt: z.nullable(z.number()),
   reviewerIds: z.array(z.string()), runs: z.array(ReviewRunReferenceV1Schema),
   reviewerDisplayNames: z.optional(z.record(z.string(), z.string().check(z.minLength(1)))),
@@ -173,7 +174,7 @@ export interface ReviewArtifactTransportV1 {
 export type ReviewRoundStartV1 = Readonly<{ reviewId: string; title: string; subjectKind: ReviewSubjectKindV1;
   requestedBy?: ActionActorV1;
   sourceKind: ReviewSourceKindV1; projectSourceId?: string; workflowId?: string; workflowRunId?: string; comparisonId?: string;
-  comparisonCapture?: ReviewRoundComparisonCaptureV1; sourceSessionId?: string;
+  comparisonCapture?: ReviewRoundComparisonCaptureV1; sourceSessionId?: string; reviewedHead?: string;
   reviewerIds: readonly string[]; reviewerDisplayNames?: Readonly<Record<string, string>>;
   reviewerAgentIds?: Readonly<Record<string, string>>; startedAt: number; initialState?: 'running' | 'completed'; newRound?: boolean;
   retryWorkflowRunId?: string; signal?: AbortSignal }>;
@@ -290,6 +291,7 @@ export function createReviewRecordPortV1(transport: ReviewArtifactTransportV1) {
           ...(requestedBy ? { requestedBy } : {}),
           title: previous?.title ?? input.title, rounds: [...previous?.rounds ?? [], { ordinal,
             ...(comparisonId ? { comparisonId } : {}),
+            ...(input.reviewedHead ? { reviewedHead: input.reviewedHead } : {}),
             ...(input.comparisonCapture ? { comparisonCapture: input.comparisonCapture } : {}), state: reviewMetadata.state, startedAt: input.startedAt,
             finishedAt: reviewMetadata.finishedAt, reviewerIds: [...input.reviewerIds], runs: [],
             ...(Object.keys(reviewerDisplayNames).length ? { reviewerDisplayNames } : {}),

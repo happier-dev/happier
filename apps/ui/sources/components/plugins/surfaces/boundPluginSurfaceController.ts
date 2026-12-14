@@ -1562,8 +1562,14 @@ export function createBoundPluginSurfaceController(input: Readonly<{
                         admittedReference = { hostRead: 'action.operations.get',
                             input: { requestIdentity, serverId: accountLifetime.scope.serverId, machineId } };
                     }
+                    // The round is a projection selector inside an admitted Review.
+                    let actionInput = admittedReference.input;
+                    if (admittedReference.hostRead === 'review.get') {
+                        const { roundOrdinal: _roundOrdinal, ...reviewActionInput } = admittedReference.input;
+                        actionInput = reviewActionInput;
+                    }
                     const admission = await preparePluginSurfaceHostRead({
-                        action: actionId, input: admittedReference.input,
+                        action: actionId, input: actionInput,
                         callerPluginId: surfaceContext.pluginId,
                         callerContributionLocalId: surfaceContext.contributionId,
                         callerBinding,

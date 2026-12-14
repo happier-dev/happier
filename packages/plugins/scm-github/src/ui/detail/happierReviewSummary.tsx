@@ -23,26 +23,30 @@ type Translate = ReturnType<typeof usePluginTranslation>;
  * The PR Overview's Review region: the latest skip Triage recorded for the observed head, then the admitted
  * Review it superseded, if any. An unbound PR opens no Review reader and draws nothing.
  */
-export function GithubHappierReviewSummary({ reviewId, reviewSkip, draft }: Readonly<{
-  reviewId?: string;
+export function GithubHappierReviewSummary({ admittedReview, observedHead, reviewSkip, draft }: Readonly<{
+  admittedReview?: TriageDetailSurfaceInputV1['admittedReview'];
+  observedHead?: string;
   reviewSkip?: GithubReviewSkipV1;
   draft?: boolean;
 }>): React.ReactElement | null {
   const skip = reviewSkip?.reason === 'draft' && draft !== true ? undefined : reviewSkip;
-  if (reviewId === undefined && skip === undefined) return null;
+  if (admittedReview === undefined && skip === undefined) return null;
   return (
     <>
       {skip === undefined ? null : <SkippedReviewSummary skip={skip} />}
-      {reviewId === undefined ? null : <AdmittedReviewSummary key={reviewId} reviewId={reviewId} />}
+      {admittedReview === undefined ? null : <AdmittedReviewSummary key={admittedReview.reviewId}
+        reviewId={admittedReview.reviewId} roundOrdinal={admittedReview.roundOrdinal} observedHead={observedHead} />}
     </>
   );
 }
 
-function AdmittedReviewSummary({ reviewId }: Readonly<{ reviewId: string }>): React.ReactElement {
+function AdmittedReviewSummary({ reviewId, roundOrdinal, observedHead }: Readonly<{
+  reviewId: string; roundOrdinal: number; observedHead?: string;
+}>): React.ReactElement {
   const summary = React.useRef<HappierReviewSummaryHandle>(null);
   const refresh = React.useCallback(async () => { await summary.current?.refresh(); }, []);
   useTriagePageRefresh(refresh);
-  return <HappierReviewSummaryHost ref={summary} reviewId={reviewId} />;
+  return <HappierReviewSummaryHost ref={summary} reviewId={reviewId} pullRequest={{ roundOrdinal, observedHead }} />;
 }
 
 /**

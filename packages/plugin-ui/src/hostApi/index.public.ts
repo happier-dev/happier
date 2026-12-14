@@ -229,21 +229,51 @@ export function useLivePluginResourceProjection<T, Selected>(
   return useMemo(() => ({ value, getSnapshot: selected.getSnapshot, refresh }), [value, selected, refresh]);
 }
 
-/** Publication evidence of the admitted round, available only while its Review Resource is fresh. */
-export function useHappierReviewPublicationEvidence(
-  reviewId: string | undefined,
-  roundOrdinal: number | undefined,
-): Readonly<{ quality?: ReviewPrRoundQualityV1; walkthrough?: readonly ReviewPublicationWalkthroughStopV1[] }> {
-  const detail = useLivePluginResourceProjection(
-    { hostRead: 'review.get', input: { reviewId: reviewId ?? '' } },
+type ReviewPublicationEvidence = Readonly<{ roundOrdinal: number | undefined }> & (
+  | Readonly<{ status: 'current'; reviewedHead: string; blockedReason?: undefined;
+      quality?: ReviewPrRoundQualityV1; walkthrough?: readonly ReviewPublicationWalkthroughStopV1[] }>
+  | Readonly<{ status: 'moved'; reviewedHead: string; blockedReason: 'reviewMoved'; quality?: undefined; walkthrough?: undefined }>
+  | Readonly<{ status: 'unknown'; reviewedHead?: string; blockedReason?: 'reviewHeadUnknown'; quality?: undefined; walkthrough?: undefined }>
+);
+
+function useReviewDetailEvidence(reviewId: string | undefined, roundOrdinal: number | undefined) {
+  return useLivePluginResourceProjection(
+    { hostRead: 'review.get', input: { reviewId: reviewId ?? '', ...(roundOrdinal === undefined ? {} : { roundOrdinal }) } },
     reviewDetailProjection,
     snapshot => snapshot.freshness === 'fresh' ? snapshot.value : undefined,
     { enabled: reviewId !== undefined && roundOrdinal !== undefined },
   ).value;
-  return {
-    quality: detail?.roundQuality?.roundOrdinal === roundOrdinal ? detail?.roundQuality : undefined,
-    walkthrough: detail?.roundWalkthrough?.roundOrdinal === roundOrdinal ? detail?.roundWalkthrough?.stops : undefined,
-  };
+}
+
+/** Use the newest captured round that matches the observed PR head, starting from its admitted binding. */
+export function useHappierReviewPublicationEvidence(
+  reviewId: string | undefined,
+  roundOrdinal: number | undefined,
+  observedHead: string | undefined,
+): ReviewPublicationEvidence {
+  const detail = useReviewDetailEvidence(reviewId, roundOrdinal);
+  const boundHead = detail?.roundRevision?.reviewedHead;
+  const roundRevisions = detail?.roundRevisions;
+  const matchingOrdinal = useMemo(() => {
+    if (!observedHead) return undefined;
+    let newest = boundHead === observedHead ? roundOrdinal : undefined;
+    for (const { ordinal, reviewedHead } of roundRevisions ?? []) {
+      if (reviewedHead === observedHead && (newest === undefined || ordinal > newest)) newest = ordinal;
+    }
+    return newest;
+  }, [boundHead, observedHead, roundOrdinal, roundRevisions]);
+  const newerOrdinal = matchingOrdinal !== roundOrdinal ? matchingOrdinal : undefined;
+  // The head list uses the open Review body. Only the matching newer round needs its exact score and saved walkthrough.
+  const newerDetail = useReviewDetailEvidence(reviewId, newerOrdinal);
+  const evidence = newerOrdinal === undefined ? detail : newerDetail;
+  return useMemo(() => {
+    if (reviewId === undefined || roundOrdinal === undefined) return { status: 'unknown', roundOrdinal };
+    if (!observedHead) return { status: 'unknown', roundOrdinal, reviewedHead: boundHead };
+    if (matchingOrdinal !== undefined) return { status: 'current', roundOrdinal: matchingOrdinal, reviewedHead: observedHead,
+      quality: evidence?.roundQuality, walkthrough: evidence?.roundWalkthrough?.stops };
+    if (boundHead) return { status: 'moved', roundOrdinal, reviewedHead: boundHead, blockedReason: 'reviewMoved' };
+    return { status: 'unknown', roundOrdinal, blockedReason: 'reviewHeadUnknown' };
+  }, [reviewId, roundOrdinal, observedHead, matchingOrdinal, boundHead, evidence?.roundQuality, evidence?.roundWalkthrough]);
 }
 
 /** Read/refresh the current Resource snapshot without opening a watch. */

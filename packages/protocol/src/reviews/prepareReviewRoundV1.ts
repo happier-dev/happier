@@ -36,6 +36,11 @@ export async function resolveReviewComparisonSourceV1(input: Pick<ReviewStartInp
   return { kind: 'workingTree', area: input.changeType === 'all' ? 'both' : 'pending' };
 }
 
+function readReviewedHead(comparison: ScmComparison | undefined): string | undefined {
+  return comparison && (comparison.source.kind === 'pullRequest' || comparison.source.kind === 'revisionRange')
+    ? comparison.endpoints.after : undefined;
+}
+
 /** A person-only Review repeats its record and evidence without inventing execution. */
 export async function prepareReviewHumanRoundV1(review: ReviewArtifactV1, deps: Readonly<{
   reviewRecords: Pick<ReviewRecordPortV1, 'start'>;
@@ -53,7 +58,8 @@ export async function prepareReviewHumanRoundV1(review: ReviewArtifactV1, deps: 
     comparison = await deps.captureComparison(input, retained.target);
   }
   const { reviewRound } = await deps.reviewRecords.start({ reviewId: review.reviewId, title: review.title,
-    subjectKind: comparison ? 'comparison' : 'repository', sourceKind: 'direct', reviewerIds: [],
+    subjectKind: comparison?.source.kind === 'pullRequest' ? 'pull_request' : comparison ? 'comparison' : 'repository',
+    sourceKind: 'direct', reviewerIds: [], reviewedHead: readReviewedHead(comparison),
     ...(comparison && retained ? { comparisonId: comparison.id, comparisonCapture: { ...retained,
       input: { ...retained.input, source: comparison.source, comparisonId: comparison.id } } } : {}),
     startedAt: deps.startedAt, initialState: 'completed', newRound: true, signal: deps.signal });
@@ -155,10 +161,13 @@ export async function prepareReviewRoundV1(input: ReviewRoundPreparationInputV1,
   const title = preparedReviewTitleV1(input.reviewInput, comparison, comparisonCapture?.source, comparisonCapture?.cwd ?? deps.cwd);
   const started = 'reviewStart' in input ? await deps.reviewRecords.start({ ...input.reviewStart,
     title,
+    subjectKind: comparison?.source.kind === 'pullRequest' ? 'pull_request' : input.reviewStart.subjectKind,
+    reviewedHead: readReviewedHead(comparison),
     startedAt: deps.startedAt, signal: deps.signal,
   }) : isNewRound ? await deps.reviewRecords.start({
     reviewId: input.reviewRound.reviewId, title,
-    subjectKind: comparison ? 'comparison' : 'repository', sourceKind: deps.sourceKind ?? 'workflow',
+    subjectKind: comparison?.source.kind === 'pullRequest' ? 'pull_request' : comparison ? 'comparison' : 'repository',
+    sourceKind: deps.sourceKind ?? 'workflow', reviewedHead: readReviewedHead(comparison),
     reviewerIds: retried ?? roster,
     ...(typeof retryWorkflowRunId === 'string' ? { retryWorkflowRunId } : {}),
     reviewerDisplayNames: reviewReviewerDisplayNamesForStartV1(input.reviewInput),

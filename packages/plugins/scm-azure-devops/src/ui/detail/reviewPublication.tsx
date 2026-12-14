@@ -19,6 +19,7 @@ import {
   useReviewCommentProposalsForEntry,
   usePluginTranslation,
   useReviewPublicationSelection,
+  reviewPublicationBlockedReason,
   reviewPublicationFindingTitle,
   type PluginActionExecution,
   type ReviewCommentProposalWithBodyV1,
@@ -287,7 +288,11 @@ export function AzureReviewPublicationControls({ input }: Readonly<{
   const [verdict, setVerdict] = React.useState<VerdictChoice>('none');
   const [summary, setSummary] = React.useState('');
   const [includeWalkthrough, setIncludeWalkthrough] = React.useState(true);
-  const { quality, walkthrough } = useHappierReviewPublicationEvidence(input.admittedReview?.reviewId, input.admittedReview?.roundOrdinal);
+  const headRevision = input.observation.snapshot.reviewRevision?.headSha;
+  const { quality, walkthrough, blockedReason } = useHappierReviewPublicationEvidence(
+    input.admittedReview?.reviewId, input.admittedReview?.roundOrdinal, headRevision,
+  );
+  const verdictBlocked = verdict === 'none' ? undefined : blockedReason;
   const verdictOptions = React.useMemo(() => VERDICTS.map((value) => ({
     value,
     label: value === 'none' ? text('plugins.azureDevops.ui.publication.verdict.none', 'No verdict')
@@ -318,7 +323,6 @@ export function AzureReviewPublicationControls({ input }: Readonly<{
     return proposals.proposals.filter((proposal) => idSet.has(proposal.id));
   }, [proposals.proposals, selectedIds]);
   const body = summary.trim();
-  const headRevision = input.observation.snapshot.reviewRevision?.headSha;
   const selectedFindings = React.useMemo(
     () => selected.flatMap((proposal) => proposal.finding ? [{ ...proposal.finding, happierCommentId: proposal.id }] : []),
     [selected],
@@ -340,7 +344,7 @@ export function AzureReviewPublicationControls({ input }: Readonly<{
   );
   const submitControl: PluginUiActionControlController = {
     prepare() {
-      if (!baseSubmitValid) return null;
+      if (!baseSubmitValid || verdictBlocked) return null;
       // The shared summary formatter: the person's words, the findings it posts and the round's evidence.
       const verdictValue: ReviewCommentPublicationVerdictV1 | null = verdict === 'none' || body === '' || !headRevision
         ? null
@@ -414,6 +418,7 @@ export function AzureReviewPublicationControls({ input }: Readonly<{
         />
       ) : null}
       {verdictNeedsBody ? <Text variant="micro" tone="warning" valueKey="plugins.azureDevops.ui.publication.summaryRequired" fallback="Add a summary before publishing this verdict." /> : null}
+      {verdictBlocked ? <Text variant="micro" tone="warning" value={reviewPublicationBlockedReason(text, verdictBlocked, 'Azure DevOps')} /> : null}
       {selectedRequiresVerdict && verdict === 'none' ? (
         <Text
           variant="micro"
@@ -423,7 +428,7 @@ export function AzureReviewPublicationControls({ input }: Readonly<{
         />
       ) : null}
       <Row gap="small">
-        <Action.Control title={text('plugins.azureDevops.ui.publication.submit', 'Submit review')} variant="primary" disabled={!baseSubmitValid || verdictNeedsBody || (selectedRequiresVerdict && verdict === 'none') || publicationRequiresReload(submitExecution)} action={{ pluginId: AZURE_DEVOPS_PLUGIN_ID, localId: AZURE_DEVOPS_TRIAGE_MUTATION_ACTION_IDS.submitReview }} controller={submitControl} />
+        <Action.Control title={text('plugins.azureDevops.ui.publication.submit', 'Submit review')} variant="primary" disabled={!baseSubmitValid || Boolean(verdictBlocked) || verdictNeedsBody || (selectedRequiresVerdict && verdict === 'none') || publicationRequiresReload(submitExecution)} action={{ pluginId: AZURE_DEVOPS_PLUGIN_ID, localId: AZURE_DEVOPS_TRIAGE_MUTATION_ACTION_IDS.submitReview }} controller={submitControl} />
         <Action.Control title={text('plugins.azureDevops.ui.publication.createThread', 'Publish as new thread')} variant="secondary" disabled={createPayload === null || publicationRequiresReload(createExecution)} action={{ pluginId: AZURE_DEVOPS_PLUGIN_ID, localId: AZURE_DEVOPS_TRIAGE_MUTATION_ACTION_IDS.threadCommentCreate }} controller={createControl} />
       </Row>
       <PublicationOutcome execution={submitExecution} />

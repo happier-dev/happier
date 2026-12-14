@@ -103,7 +103,7 @@ describe('GitHub PullRequestReviewPublicationWrite performance contracts', () =>
     page = undefined;
   });
 
-  it('demands zero evidence/plans while closed and zero Zod/entry rebuilds per Summary keystroke', async () => {
+  it('keeps publication demand bounded and refuses the retained draft when the PR head moves', async () => {
     const buildEntrySpy = vi.spyOn(reviewsSdk, 'buildReviewCommentPublicationEntryV1');
     const parsePlanSpy = vi.spyOn(reviewsSdk, 'parseReviewCommentPublicationPlanV1');
     const serializeSummarySpy = vi.spyOn(reviewsSdk, 'serializeReviewPublicationSummaryForForgeV1');
@@ -121,18 +121,23 @@ describe('GitHub PullRequestReviewPublicationWrite performance contracts', () =>
     }
 
     let setOpenRef!: (next: boolean) => void;
+    let setHeadRef!: (head: string) => void;
     await act(async () => {
       page = await createPluginUiTestkit({
         identity: { instanceId: 'gh-perf-1', mountNonce: 'gh-perf-nonce-1' },
         authorPlugin: { id: GITHUB_PLUGIN_ID, version: '0.0.0' },
         surface: defineUiSurface(() => {
           const [open, setOpen] = React.useState(false);
+          const [head, setHead] = React.useState(HEAD);
           setOpenRef = setOpen;
+          setHeadRef = setHead;
           return (
             <Tabs value="reviews" onValueChange={() => {}} ariaLabel="Pull request">
               <Tabs.Item value="reviews" title="Reviews">
                 <PullRequestReviewPublicationWrite
-                  input={INPUT}
+                  input={head === HEAD ? INPUT : { ...INPUT, observation: { ...INPUT.observation,
+                    snapshot: { ...INPUT.observation.snapshot, reviewRevision: { baseSha: BASE, headSha: head, nativeRevision: head } },
+                  } }}
                   WriteControl={TestWriteControl}
                   onObserved={() => {}}
                   publicationProposals={PROPOSALS}
@@ -154,6 +159,7 @@ describe('GitHub PullRequestReviewPublicationWrite performance contracts', () =>
               contentType: 'application/json',
               digest: `sha256:${'1'.repeat(64)}`,
               bytes: new TextEncoder().encode(JSON.stringify({
+                roundRevision: { roundOrdinal: 1, reviewedHead: HEAD },
                 roundQuality: { roundOrdinal: 1, aggregation: 'median', score: 4, reviewers: [{ displayName: 'Claude', score: 4 }] },
               })),
             };
@@ -198,5 +204,15 @@ describe('GitHub PullRequestReviewPublicationWrite performance contracts', () =>
     expect(serializeSummarySpy).toHaveBeenCalledTimes(1);
     expect(submittedInputs).toHaveLength(1);
     expect(JSON.stringify(submittedInputs[0])).toContain('Looks good');
+    expect(JSON.stringify(submittedInputs[0])).toContain(`Head: ${HEAD}`);
+
+    const readsAtA = reviewGetCalls.length;
+    const nextHead = `${HEAD.slice(0, -1)}f`;
+    await act(async () => { setHeadRef(nextHead); });
+    expect(box?.value).toBe('Looks good');
+    expect(reviewGetCalls).toHaveLength(readsAtA);
+    expect(actionHost.presentation('Publish 20 comments')?.disabled).toBe(true);
+    await expect(actionHost.press('Publish 20 comments')).rejects.toThrow('Disabled host-rendered Action control');
+    expect(submittedInputs).toHaveLength(1);
   });
 });

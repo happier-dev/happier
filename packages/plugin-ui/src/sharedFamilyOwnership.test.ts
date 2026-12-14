@@ -167,6 +167,7 @@ const APPROVED_PRESENTATION_SUPPORT_EXPORTS = [
   'buildShareSheetSelectionStep',
   'formatHappierReviewFindingLocation',
   'orderShareAccessLevels',
+  'reviewPublicationBlockedReason',
   'reviewPublicationFindingTitle',
   'reviewPublicationPublish',
   'shareSheetStepId',

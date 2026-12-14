@@ -7,7 +7,7 @@ import {
   type ReviewCommentV1,
   type ReviewFinding,
 } from '@happier-dev/plugin-sdk/reviews';
-import { useLivePluginResourceProjection, type PluginUiResourceProjection, type PluginUiResourceProjectionSnapshot } from '../hostApi/index.js';
+import { useHappierReviewPublicationEvidence, useLivePluginResourceProjection, type PluginUiResourceProjection, type PluginUiResourceProjectionSnapshot } from '../hostApi/index.js';
 import { usePluginHostApi } from '../hostApi/context.js';
 import { useOptionalPluginUiPresentationHost } from '../presentationHost/context.js';
 import { reviewDetailProjection } from '../hostApi/reviewDetailProjection.js';
@@ -42,8 +42,7 @@ export type HappierReviewSummaryHostProps = Readonly<{
    * primary (Reviews: implementing leads only once every finding is decided).
    */
   leadsPage?: boolean;
-  /** The revision the Review read, as the host admitted it (a pull request's reviewed head): "Review at 9c1e4b2". */
-  reviewedAt?: string | null;
+  pullRequest?: Readonly<{ roundOrdinal: number; observedHead?: string }>;
 }>;
 
 const utf8Decoder = new TextDecoder();
@@ -62,12 +61,16 @@ const actorName = (actor: ReviewCommentV1['author']) => actor.kind === 'user' ? 
 
 /** An admitted Review's shared summary and disclosure. Writes stay in the existing native Review. */
 export const HappierReviewSummaryHost = React.forwardRef<HappierReviewSummaryHandle, HappierReviewSummaryHostProps>(
-function HappierReviewSummaryHost({ reviewId, leadsPage, reviewedAt }, ref) {
+function HappierReviewSummaryHost({ reviewId, leadsPage, pullRequest }, ref) {
   const text = usePluginTranslation();
   const host = usePluginHostApi();
   const presentationHost = useOptionalPluginUiPresentationHost();
   const { palette } = resolveHappierWorkTheme(usePluginTheme());
-  const detailResource = useLivePluginResourceProjection({ hostRead: 'review.get', input: { reviewId } }, reviewDetailProjection, select);
+  const roundOrdinal = pullRequest?.roundOrdinal;
+  const detailResource = useLivePluginResourceProjection({ hostRead: 'review.get',
+    input: { reviewId, ...(roundOrdinal === undefined ? {} : { roundOrdinal }) } }, reviewDetailProjection, select);
+  const publication = useHappierReviewPublicationEvidence(reviewId, roundOrdinal, pullRequest?.observedHead);
+  const reviewedAt = publication.reviewedHead;
   const findingResource = useLivePluginResourceProjection({ hostRead: 'reviews.comments.list', input: { reviewId } }, findingsProjection, select);
   const detail = detailResource.value;
   const window = findingResource.value.value;
@@ -77,7 +80,7 @@ function HappierReviewSummaryHost({ reviewId, leadsPage, reviewedAt }, ref) {
     await Promise.all([detailResource.refresh(), findingResource.refresh()]);
   }, [detailResource.refresh, findingResource.refresh]);
   React.useImperativeHandle(ref, () => ({ refresh }), [refresh]);
-  const glance = projectHappierReviewGlance(undefined, detail.value ? { ...detail.value.review, needsYou: detail.value.human.needsYou } : null, {
+  const reviewGlance = projectHappierReviewGlance(undefined, detail.value ? { ...detail.value.review, needsYou: detail.value.human.needsYou } : null, {
     requestedFromYou: text('happier.plugin-ui.review.glance.requestedFromYou', 'Review requested from you'),
     running: text('happier.plugin-ui.review.glance.running', 'Reviewing…'),
     failed: text('happier.plugin-ui.review.glance.failed', 'The review couldn’t finish'),
@@ -89,7 +92,16 @@ function HappierReviewSummaryHost({ reviewId, leadsPage, reviewedAt }, ref) {
     findingsCount: count => text(`happier.plugin-ui.review.glance.findingsCount.${count === 1 ? 'one' : 'other'}`,
       count === 1 ? '1 finding' : '{count} findings', { count }),
   });
-  const quality = presentReviewRoundQualityV1(detail.freshness === 'fresh' ? detail.value?.roundQuality ?? null : null);
+  const roundSentence = roundOrdinal === undefined || !detail.value ? undefined
+    : publication.status === 'moved' ? text('happier.plugin-ui.review.glance.moved', 'Moved on')
+      : publication.status === 'unknown' ? text('happier.plugin-ui.review.glance.headUnknown', 'Reviewed commit could not be verified')
+        : publication.roundOrdinal !== detail.value.review.currentRoundOrdinal
+          ? text('happier.plugin-ui.review.glance.round', 'Review round {round}', { round: publication.roundOrdinal })
+          : undefined;
+  const glance = roundSentence === undefined ? reviewGlance : { sentence: roundSentence, tone: 'quiet' as const, facts: [] };
+  const quality = presentReviewRoundQualityV1(roundOrdinal === undefined
+    ? (detail.freshness === 'fresh' ? detail.value?.roundQuality ?? null : null)
+    : publication.quality ?? null);
   const qualityGlance = glance && quality ? { ...glance, facts: [...glance.facts,
     text('happier.plugin-ui.review.glance.quality', 'Quality {score}/5', { score: quality.displayScore }),
     text('happier.plugin-ui.review.glance.reviewerScores', 'Reviewer scores: {scores}',

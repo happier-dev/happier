@@ -2,15 +2,19 @@ import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, describe, expect, it, onTestFailed, vi } from 'vitest';
 import { createActionExecutor} from '@happier-dev/protocol/actions/actionExecutor';
+import { prepareReviewRoundV1 } from '@happier-dev/protocol/reviews/prepareReviewRoundV1';
+import { ReviewStartInputSchema } from '@happier-dev/protocol/reviews/reviewStart';
+import type { ScmComparison } from '@happier-dev/protocol/scm/comparison';
 import { type UsageAnalyticsQueryResponse } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
 import { UsageExportInputSchema, UsageFileResultSchema } from '@happier-dev/protocol/usage/usageExport';
 import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
 import { PluginUiActionOperationHostReadResultV1Schema, PluginUiHostApiWireEnvelopeV1Schema, PluginUiJsonValueV1Schema, PluginUiResourceSubscriptionEventV1Schema, type PluginUiHostApiRequestEnvelopeV1, type PluginUiJsonObjectV1 } from '@happier-dev/protocol/plugins/ui';
-import { useLivePluginResource, usePluginResource, type PluginUiResourceSnapshot } from '@happier-dev/plugin-ui/hostApi';
+import { useHappierReviewPublicationEvidence, useLivePluginResource, usePluginResource, type PluginUiResourceSnapshot } from '@happier-dev/plugin-ui/hostApi';
 import { decodePluginUiManagedMachineInventory } from '@happier-dev/plugin-sdk/ui';
 import type { PluginUiResourceEntry } from '@happier-dev/plugin-ui/advanced';
 import { PluginHostApiProviderInternal } from '../../../../../../packages/plugin-ui/src/hostApi/context';
+import { createInMemoryReviewRecordPortV1 } from '../../../../../../packages/protocol/src/reviews/reviewArtifactV1.testkit';
 import { createDeferred, flushHookEffects, renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
 import { connectHostedWebActionClient } from '@/dev/testkit/connectHostedWebActionClient';
 import { createActionExecutorBoundaryFixture } from '@/dev/testkit/fixtures/actionExecutorBoundary';
@@ -189,10 +193,10 @@ describe('mounted native and hosted host reads', () => {
             expect(home!.requests.filter(request => request.path.split('?')[0] === '/v1/reviews/comments')).toHaveLength(1);
         } finally { release?.dispose(); native.dispose(); }
     });
-    it('projects the admitted PR Review’s completed round scores and retained Walkthrough', async () => {
+    it.each(['current', 'moved'] as const)('projects protected round evidence and decides %s from the bound PR Review', async status => {
         const reviewId = 'scored-pr-review';
-        const resource = { hostRead: 'review.get', input: { reviewId } } satisfies PluginUiHostReadReferenceV1;
-        const source = { kind: 'revisionRange', baseOid: 'b'.repeat(40), headOid: 'c'.repeat(40) } as const;
+        const observedHead = 'b'.repeat(40);
+        const source = { kind: 'revisionRange', baseOid: 'd'.repeat(40), headOid: status === 'current' ? observedHead : 'c'.repeat(40) } as const;
         const comparisonId = 'a'.repeat(64);
         const machineId = 'machine-for-reviewed-code';
         const cwd = '/repo';
@@ -200,22 +204,42 @@ describe('mounted native and hosted host reads', () => {
             { reviewerId: 'reviewer-one', displayName: 'Claude', score: 2, rationale: 'Private reason one' },
             { reviewerId: 'reviewer-two', score: 5, rationale: 'Private reason two' },
         ];
+        const records = createInMemoryReviewRecordPortV1();
+        const originalSource = { kind: 'pullRequest', locator: {
+            providerId: 'github', repository: 'owner/repo', number: 17, headOid: 'd'.repeat(40),
+        } } as const;
+        const comparison: ScmComparison = { id: comparisonId, source, repository: { rootPath: cwd },
+            endpoints: { before: source.baseOid, after: source.headOid },
+            inventory: { state: 'complete', files: [], reasons: [] } };
+        const reviewInput = ReviewStartInputSchema.parse({ instructions: 'Review the comparison.', reviewers: [
+            { kind: 'engine', engineId: 'codex' },
+            { kind: 'engine', engineId: 'codex' },
+        ] });
+        const { reviewRound: first } = await prepareReviewRoundV1({ reviewInput,
+            comparison: { ...comparison, source: originalSource, endpoints: { after: originalSource.locator.headOid } },
+            reviewStart: { reviewId, subjectKind: 'comparison', sourceKind: 'direct', reviewerIds: [] },
+        }, { reviewRecords: records, startedAt: 1, captureComparison: async () => comparison });
+        const subjectKind = records.readMetadata(reviewId)!.subjectKind;
+        await records.settle({ ...first, outcome: 'completed', finishedAt: 2, runs: [] });
+        const { reviewRound: second } = await prepareReviewRoundV1({ reviewInput, reviewRound: first,
+            comparisonCapture: { cwd, source }, previousRoundContext: {},
+        }, { reviewRecords: records, startedAt: 3, comparisonTarget: { kind: 'machine', machineId },
+            captureComparison: async () => comparison });
+        const resource = { hostRead: 'review.get', input: { reviewId, roundOrdinal: second.roundOrdinal } } satisfies PluginUiHostReadReferenceV1;
+        const admittedRound = (await records.read(reviewId))!.rounds[1]!;
+        await records.settle({ ...second, outcome: 'completed', finishedAt: 4, runs: [],
+            reviewerOutcomes: admittedRound.reviewerIds.map((key, index) => ({ key, outcome: 'completed',
+                reviewOutcome: 'complete', materialization: { kind: 'complete' }, quality: reviewerQuality[index]! })) });
+        const { rounds, ...header } = (await records.read(reviewId))!;
         const artifact = createPlainArtifactHttpFixture({
             id: reviewId, title: 'PR Review', isDecrypted: true, headerVersion: 1, bodyVersion: 1, seq: 1,
             createdAt: 1, updatedAt: 2, sessions: [],
-            rawHeader: { kind: 'review.v1', v: 1, reviewId, title: 'PR Review' },
-            body: JSON.stringify({ v: 1, rounds: [
-                { ordinal: 1, state: 'completed', startedAt: 1, finishedAt: 2, reviewerIds: ['older'], runs: [],
-                    reviewerQuality: [{ reviewerId: 'older', score: 4, rationale: 'Earlier round' }] },
-                { ordinal: 2, state: 'completed', startedAt: 3, finishedAt: 4, reviewerIds: reviewerQuality.map(row => row.reviewerId),
-                    runs: [], reviewerQuality, comparisonId, comparisonCapture: {
-                        target: { kind: 'machine', machineId }, input: { cwd, source, comparisonId },
-                    } },
-            ] }),
+            rawHeader: header,
+            body: JSON.stringify({ v: 1, rounds }),
         }, 'account-a');
-        const { native, lifetime } = await mount(async request => {
+        const { controller, native, lifetime } = await mount(async request => {
             if (request.url.pathname === '/v1/reviews/get') return Response.json({
-                review: { reviewId, projectSourceId: null, workflowId: null, subjectKind: 'pull_request',
+                review: { reviewId, projectSourceId: null, workflowId: null, subjectKind,
                     sourceKind: 'direct', state: 'completed', currentRoundOrdinal: 2, startedAt: 3, finishedAt: 4,
                     createdAt: 1, updatedAt: 4, counts: { total: 0, needsDecision: 0 } },
                 human: { reviewId, roundOrdinal: 2, requests: [], verdicts: [],
@@ -240,21 +264,49 @@ describe('mounted native and hosted host reads', () => {
                 analysis: { suppliedChangeRefs: [], analysedChangeRefs: [], remainingChangeRefs: [] },
             },
         } });
+        let evidence: ReturnType<typeof useHappierReviewPublicationEvidence> | undefined;
+        let withoutHead: ReturnType<typeof useHappierReviewPublicationEvidence> | undefined;
+        function Probe() {
+            evidence = useHappierReviewPublicationEvidence(reviewId, first.roundOrdinal, observedHead);
+            withoutHead = useHappierReviewPublicationEvidence(reviewId, first.roundOrdinal, undefined);
+            return null;
+        }
+        const screen = await renderScreen(<PluginHostApiProviderInternal hostApi={native.api} resourceStore={controller.resourceStore}
+            accountLifetime={lifetime} mountedPluginId="happier.scm.forge.github"><Probe /></PluginHostApiProviderInternal>);
         try {
+            if (status === 'current') {
+                await expect.poll(() => evidence).toMatchObject({ status, roundOrdinal: second.roundOrdinal,
+                    reviewedHead: observedHead, quality: { roundOrdinal: second.roundOrdinal, score: 2 },
+                    walkthrough: [{ title: stop.title }] });
+            } else {
+                await expect.poll(() => evidence).toMatchObject({ status, roundOrdinal: first.roundOrdinal,
+                    reviewedHead: originalSource.locator.headOid, blockedReason: 'reviewMoved' });
+                expect(evidence?.quality).toBeUndefined();
+                expect(evidence?.walkthrough).toBeUndefined();
+            }
+            expect(withoutHead).toMatchObject({ status: 'unknown', roundOrdinal: first.roundOrdinal });
+            expect(withoutHead?.blockedReason).toBeUndefined();
             const content = await native.api.readResource(resource);
             const body = new TextDecoder().decode(content.bytes);
             expect(JSON.parse(body)).toMatchObject({
-                roundQuality: { roundOrdinal: 2, aggregation: 'lowest', score: 2, reviewers: [{ displayName: 'Claude', score: 2 }, { score: 5 }] },
+                roundRevision: { roundOrdinal: 2, reviewedHead: source.headOid },
+                roundQuality: { roundOrdinal: 2, aggregation: 'lowest', score: 2, reviewers: [{ score: 2 }, { score: 5 }] },
                 roundWalkthrough: { roundOrdinal: 2, stops: [{ title: stop.title, explanationMarkdown: stop.explanationMarkdown }] },
             });
             expect(body).not.toContain('Private reason');
             expect(body).not.toContain('reviewer-one');
-        } finally { retireScmDiffSummaryScope(lifetime.scope); native.dispose(); }
+            const earlier = await native.api.readResource({ ...resource, input: { reviewId, roundOrdinal: first.roundOrdinal } });
+            const earlierBody = JSON.parse(new TextDecoder().decode(earlier.bytes));
+            expect(earlierBody).toMatchObject({ roundRevision: { roundOrdinal: 1, reviewedHead: originalSource.locator.headOid } });
+            expect(earlierBody).not.toHaveProperty('roundQuality');
+            expect(earlierBody).not.toHaveProperty('roundWalkthrough');
+            expect(home!.requests.filter(request => request.path === '/v1/reviews/get')).toHaveLength(1);
+        } finally { await screen.unmount(); retireScmDiffSummaryScope(lifetime.scope); native.dispose(); }
     });
 
     it('admits Review detail through its original Action and propagates the canonical Account refusal', async () => {
         let enabled = false;
-        const resource = { hostRead: 'review.get', input: { reviewId: 'selected-review' } } satisfies PluginUiHostReadReferenceV1;
+        const resource = { hostRead: 'review.get', input: { reviewId: 'selected-review', roundOrdinal: 1 } } satisfies PluginUiHostReadReferenceV1;
         const { native } = await mount(request => request.url.pathname === '/v1/reviews/get'
             ? Response.json({ error: 'forbidden' }, { status: 403 }) : undefined, () => enabled, resource);
         const reads = () => home!.requests.filter(request => request.path.split('?')[0] === '/v1/reviews/get');

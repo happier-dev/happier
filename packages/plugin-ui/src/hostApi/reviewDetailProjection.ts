@@ -6,6 +6,8 @@ import type { PluginUiResourceProjection } from './resourceStore.js';
 
 type RoundWalkthrough = Readonly<{ roundOrdinal: number; stops: readonly ReviewPublicationWalkthroughStopV1[] }>;
 type ReviewDetailResource = PluginActionResultById['review.get'] & Readonly<{
+  roundRevision?: Readonly<{ roundOrdinal: number; reviewedHead: string }>;
+  roundRevisions?: readonly Readonly<{ ordinal: number; reviewedHead: string }>[];
   roundQuality?: ReviewPrRoundQualityV1;
   roundWalkthrough?: RoundWalkthrough;
 }>;
@@ -14,11 +16,13 @@ const utf8Decoder = new TextDecoder();
 
 export const reviewDetailProjection: PluginUiResourceProjection<ReviewDetailResource> = {
   decode(content, previous) {
-    // The admitted host owns these bytes and projects only scores from encrypted content.
+    // The admitted host owns the protected round projection.
     const next = JSON.parse(utf8Decoder.decode(content.bytes)) as ReviewDetailResource;
     if (previous && pluginJsonValuesEqual(previous, next)) return previous;
     return previous ? {
       ...next,
+      roundRevision: pluginJsonValuesEqual(previous.roundRevision, next.roundRevision) ? previous.roundRevision : next.roundRevision,
+      roundRevisions: pluginJsonValuesEqual(previous.roundRevisions, next.roundRevisions) ? previous.roundRevisions : next.roundRevisions,
       roundQuality: pluginJsonValuesEqual(previous.roundQuality, next.roundQuality) ? previous.roundQuality : next.roundQuality,
       roundWalkthrough: pluginJsonValuesEqual(previous.roundWalkthrough, next.roundWalkthrough) ? previous.roundWalkthrough : next.roundWalkthrough,
     } : next;

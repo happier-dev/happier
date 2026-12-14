@@ -147,6 +147,13 @@ counts, and any summary you wrote. When the publisher supplies a shareable
 Happier address, **Open in Happier** links to the Review and **Fix in Happier**
 links to a selected finding.
 
+For a pull request linked to a Happier Review, GitHub, GitLab, Azure DevOps, and
+Bitbucket require the reviewed commit to match the pull request’s current
+commit before publishing a verdict. If new commits arrive while you’re writing,
+your draft stays open. Run a new round for the current commit to publish its
+verdict from the same Review. GitHub and GitLab keep the prior review history
+available from the pull request.
+
 In the development Publish sheet for GitHub, GitLab, Azure DevOps, and
 Bitbucket, an agent can load the next page of proposed comments while the sheet
 offers more. Read the sheet's commands with `ui.current_context.read` and pass
@@ -155,9 +162,10 @@ the paging command ID to `ui.current_context.command.invoke`.
 Plugin authors can import `buildReviewPublicationSummaryV1` from
 `@happier-dev/plugin-sdk/reviews` to build the preview parts. Pass the captured head
 and the approved findings, including their canonical comment IDs as
-`happierCommentId`. When your surface has an admitted Review ID, captured
-Walkthrough stops, or completed round quality, pass them as `reviewId`,
-`walkthrough`, and `quality`. Pass `shareableBaseUrl` only when the application
+`happierCommentId`. On a pull request linked to a Happier Review, use
+`useHappierReviewPublicationEvidence` with the admitted Review ID, round ordinal,
+and observed head. Its `current` result provides the round’s `quality` and
+`walkthrough` for the preview and publication. Pass `shareableBaseUrl` only when the application
 base URL can be shared with the forge audience. Use `ReviewPublicationSummaryPreview` from
 `@happier-dev/plugin-ui` to show the parts and
 `serializeReviewPublicationSummaryForForgeV1` for the approved forge write.

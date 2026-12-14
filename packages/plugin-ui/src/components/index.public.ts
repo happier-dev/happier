@@ -1748,7 +1748,7 @@ export {
 export { HappierReviewSummaryHost, type HappierReviewSummaryHostProps, type HappierReviewSummaryHandle, type HappierReviewFindingWindow } from './ReviewSummaryHost.js';
 export { ReviewPublicationSummaryPreview } from './ReviewPublicationSummaryPreview.js';
 export {
-  ReviewPublicationEntry, ReviewPublicationSheet, reviewPublicationFindingTitle, reviewPublicationPublish, useReviewPublicationSelection,
+  ReviewPublicationEntry, ReviewPublicationSheet, reviewPublicationBlockedReason, reviewPublicationFindingTitle, reviewPublicationPublish, useReviewPublicationSelection,
   type ReviewPublicationBlockedCause, type ReviewPublicationSheetProps,
 } from './ReviewPublicationSheet.js';
 export {

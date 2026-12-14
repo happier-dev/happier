@@ -621,7 +621,7 @@ it('opens one persisted finding from PR, Inbox and Review across Sessions and ro
                 const screen = await fixture.render(React.createElement(PluginUiProvider, { hostApi: native.api, context: surface,
                     presentationHost: createPluginUiPrivatePresentationHost(undefined, { pluginId,
                         markdownWorkspace: { target: surface.target, serverId: lifetime.scope.serverId } }) },
-                    placement === 'PR' ? React.createElement(GithubHappierReviewSummary, { reviewId })
+                    placement === 'PR' ? React.createElement(GithubHappierReviewSummary, { admittedReview: second })
                         : React.createElement(ReviewDetail, { context, input })));
                 try {
                     await vi.waitFor(() => expect(screen.findHostByTestId(`review-summary:row:${initial.id}`), screen.getTextContent()).not.toBeNull());
@@ -1202,7 +1202,7 @@ it('persists a mounted gutter comment through a cold PR read while keeping Viewe
                             mount: { kind: 'destination', destination: { pluginId: githubManifest.id, localId: GITHUB_TRIAGE_CONTRIBUTION_LOCAL_ID_V1 }, container: 'appPage' }, target: { kind: 'app' } });
                         const native = createCanonicalPluginReactNativeHostApiAdapter({ surface, requestSurface: controller.surfaceContext,
                             handleRequest: controller.hostApi.handleRequest, installedMethods: controller.installedMethods });
-                        const pr = await fixture.render(React.createElement(PluginUiProvider, { hostApi: native.api, context: surface }, React.createElement(GithubHappierReviewSummary, { reviewId })));
+                        const pr = await fixture.render(React.createElement(PluginUiProvider, { hostApi: native.api, context: surface }, React.createElement(GithubHappierReviewSummary, { admittedReview: binding })));
                         try {
                             // Gutter comments are comments, not structured finding rows. The
                             // actual PR entry opens their existing Review rather than inventing a finding.

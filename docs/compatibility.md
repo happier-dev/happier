@@ -1757,6 +1757,15 @@ ignore it because the POST body is unchanged. When the response omits
 include the new field only on explicit demand, so existing strict clients keep
 their original response shape.
 
+For `pullRequest` and `revisionRange` captures, round preparation seals the
+resolved after endpoint as optional `reviewedHead` in the protected round body.
+Existing bodies open without the field, and their reviewed commit is unknown.
+The host-only `review.get` Resource selects the requested `roundOrdinal` and lists
+reviewed heads from that ordinal onward after the existing authorized content read.
+The Action, HTTP request, Artifact header and Triage round binding keep their
+existing shapes. Matching 0.3 development hosts and plugin UI readers consume the
+new projection together.
+
 ## Failure cause carriers (unreleased 0.3)
 
 Computer source-admission and relay-start refusals retain optional canonical
