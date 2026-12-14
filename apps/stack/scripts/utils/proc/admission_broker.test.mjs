@@ -3843,6 +3843,44 @@ test('worker disk reservations leave a fitting second request queued until the f
   await resumed.release();
 });
 
+test('focused validation reserves disk scratch until its slot releases', linux, async t => {
+  const diskOptions = request => ({ ...request, commandClass: request.className,
+    observeFilesystem: () => ({ device: 'worker-scratch', totalBytes: 40_000_000_000, availableBytes: 22_500_000_000 }) });
+  const { root } = await fixture(t, {
+    admitDisk: request => admitWorkerDiskBudget(diskOptions(request)),
+    checkDisk: request => inspectWorkerDiskBudget(diskOptions(request)),
+  });
+  const options = { className: 'validation', resourceClass: 'focused-validation-cli', minimumFreeBytes: 20_000_000_000 };
+  const first = await (await acquire(root, 10, t, options)).admit();
+  const second = await acquire(root, 10, t, options);
+  const held = await requestAdmissionSample(root);
+  assert.equal(held.activeCount, 1, 'there is room for only one validation scratch reservation');
+  assert.equal(held.waitingCount, 1);
+  await first.release();
+  await (await second.admit()).release();
+});
+
+test('a typecheck declaring its own class cannot reserve more than half of host memory', linux, async t => {
+  const gib = 1024 * 1024;
+  const { root } = await fixture(t, {
+    readMemory: () => ({
+      availableMemoryKiB: 24 * gib, totalMemoryKiB: 24 * gib,
+      hostAvailableMemoryKiB: 32 * gib, hostTotalMemoryKiB: 32 * gib,
+    }),
+  });
+  const options = { className: 'compilation', resourceClass: 'compilation', component: '.',
+    entry: 'node combined1-tests/typecheck-packages.mjs' };
+  const oversized = await acquire(root, 17 * gib, t, options);
+  const result = await oversized.next();
+  assert.equal(result.kind, 'refused');
+  assert.equal(result.reason, 'HSTACK_MEMORY_CAPACITY');
+  const boundary = await (await acquire(root, 16 * gib, t, options)).admit();
+  assert.equal(boundary.reserved.floorKiB, 16 * gib);
+  await boundary.release();
+  const validation = await (await acquire(root, 17 * gib, t)).admit();
+  await validation.release();
+});
+
 test('a successor waits for the disk reservation carried by a retained slot', { ...linux, timeout: 6000 }, async t => {
   const diskOptions = request => ({ ...request, commandClass: request.resourceClass,
     observeFilesystem: () => ({ device: 'worker-scratch', totalBytes: 40_000_000_000, availableBytes: 22_500_000_000 }) });

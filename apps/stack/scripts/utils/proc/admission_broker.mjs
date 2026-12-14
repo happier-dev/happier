@@ -4,7 +4,7 @@ import { appendFileSync, closeSync, existsSync, lstatSync, mkdirSync, openSync, 
 import { createConnection, createServer } from 'node:net';
 import { dirname, isAbsolute, join, posix, relative } from 'node:path';
 import { availableParallelism, hostname } from 'node:os';
-import { COLD_ADMISSION_CPU_CORES, COMMIT_TYPE_COHERENCE_ADMISSION_CLASS, COMMIT_TYPE_COHERENCE_SCOPED_PROJECT, FOCUSED_TEST_ADMISSION_CLASSES, HEAVYWEIGHT_COMMAND_RESOURCES, LEGACY_VALIDATION_ADMISSION_CLASSES, SOURCE_RELOAD_ADMISSION_CLASS, SOURCE_WEB_EXPORT_ADMISSION_CLASS, SOURCE_WEB_EXPORT_MEMORY, resolveSourceWebExportMemoryFloorKiB, resolveColdAdmissionCpuCost, usesElasticAdmissionWorkers } from '../dev_targets/command_resources.mjs';
+import { COLD_ADMISSION_CPU_CORES, COMMIT_TYPE_COHERENCE_ADMISSION_CLASS, COMMIT_TYPE_COHERENCE_SCOPED_PROJECT, FOCUSED_TEST_ADMISSION_CLASSES, HEAVYWEIGHT_COMMAND_RESOURCES, LEGACY_VALIDATION_ADMISSION_CLASSES, SOURCE_RELOAD_ADMISSION_CLASS, SOURCE_WEB_EXPORT_ADMISSION_CLASS, SOURCE_WEB_EXPORT_MEMORY, resolveSourceWebExportMemoryFloorKiB, resolveColdAdmissionCpuCost, isTypeScriptCompilationClass, usesElasticAdmissionWorkers } from '../dev_targets/command_resources.mjs';
 import { createInterface } from 'node:readline';
 import { appendExecutionProvenance, DURATION_WINDOW, nearestRankP99 } from '../dev_targets/execution_provenance.mjs';
 import { pathToFileURL } from 'node:url';
@@ -695,8 +695,7 @@ export function createAdmissionBroker({ root,
   }
   function ordinaryCapacityWaiter(item) {
     return !isCommitEntry(item) && !item.slot && !item.blocked && !item.socket.destroyed && hostMemoryFloorFits(item)
-      && (item.floorOptions?.at(-1).floorKiB ?? item.floorKiB) <= sample.totalMemoryKiB
-      && minimumCpuCores(item) <= totalCpuCores;
+      && memoryCapacityFits(item) && minimumCpuCores(item) <= totalCpuCores;
   }
   function canReserveHead(item, pressure, now) {
     const minimumFloorKiB = minimumFloor(item);
@@ -721,8 +720,11 @@ export function createAdmissionBroker({ root,
     return first;
   }
   function memoryCapacityFits(item) {
+    // The jobs slice limit is a separate constraint from physical host memory.
+    const hostTotalMemoryKiB = sample.hostTotalMemoryKiB ?? Infinity;
     return minimumFloor(item) <= sample.totalMemoryKiB
-      && (item.autoHostMemoryFloorKiB ?? 0) <= (sample.hostTotalMemoryKiB ?? Infinity);
+      && (item.autoHostMemoryFloorKiB ?? 0) <= hostTotalMemoryKiB
+      && (!isTypeScriptCompilationClass(item.resourceClass ?? item.className) || item.floorKiB <= hostTotalMemoryKiB / 2);
   }
   function oldestOverdueWaiter(now) {
     // Keep ownership through the client's ready handshake. A workspace block
@@ -1132,7 +1134,6 @@ export function createAdmissionBroker({ root,
     return true;
   }
   async function observeDiskAtOffer(item) {
-    if (item.resourceClass !== 'gate-entry-loads') return checkDisk(item);
     const reservations = new Map();
     let recoveringDisk = false;
     for (const slot of slots.values()) {
@@ -1463,7 +1464,7 @@ export function createAdmissionBroker({ root,
       const slotId = randomUUID();
       const pressureExempt = cpuCores > availableCpuCores;
       hasExemption ||= pressureExempt;
-      const holdsDisk = item.resourceClass === 'gate-entry-loads' && disk.requiredAdditionalBytes > 0;
+      const holdsDisk = disk.requiredAdditionalBytes > 0;
       const address = slotAddress(root, item.pid, floorKiB, slotId, cpuCores, pressureExempt, holdsDisk);
       const key = identityKey(item);
       const slot = { address, pid: item.pid, className: item.className, resourceClass: item.resourceClass, projects: item.projects, floorKiB, cpuCores, workers: cpuCores, control: item.socket,
@@ -1669,11 +1670,12 @@ export function createAdmissionBroker({ root,
         const minimumFloorKiB = probe.floorOptions?.at(-1).floorKiB ?? probe.floorKiB;
         const memoryFits = minimumFloorKiB <= available.unreservedMemoryKiB;
         const cpuCores = valid ? minimumCpuCores(probe) : 0;
-        const admitted = valid && memoryFits && cpuCores <= available.unreservedCpuCores
+        const capacityFits = valid && memoryCapacityFits(probe);
+        const admitted = capacityFits && memoryFits && cpuCores <= available.unreservedCpuCores
           && !(isCommitEntry(probe) && hasCommitEntry() && waiting.some(ordinaryCapacityWaiter));
         send(socket, { kind: admitted ? 'admitted' : 'refused',
           ...(!admitted ? { reason: !valid ? 'HSTACK_INVALID_ADMISSION'
-            : minimumFloorKiB > sample.totalMemoryKiB ? 'HSTACK_MEMORY_CAPACITY'
+            : !capacityFits ? 'HSTACK_MEMORY_CAPACITY'
               : cpuCores > totalCpuCores ? 'HSTACK_CPU_CAPACITY'
                 : !memoryFits ? 'HSTACK_MEMORY_BUSY' : 'HSTACK_CPU_BUSY' } : {}) }, available);
         socket.end(); return;
