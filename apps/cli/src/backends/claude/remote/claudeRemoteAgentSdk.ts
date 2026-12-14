@@ -1083,7 +1083,7 @@ Current model: ${lastAppliedRuntimeSettings.model ?? 'provider default'}.${messa
         const stoppedProviderTaskIds = new Set<string>();
         // Once interrupt() is requested the turn is ending; late buffered events must not reopen it.
         let didRequestProviderInterruptThisTurn = false;
-        // Identifies the foreground turn so a late interrupt acknowledgement cannot mark its successor.
+        // Identifies the foreground turn so a late interrupt acknowledgement cannot affect its successor.
         let foregroundTurnSerial = 0;
         let deferredInterruptedReason: string | null = null;
         const resolveProviderStopTaskFn = (): ((taskId: string) => Promise<void>) | null => {
@@ -1093,6 +1093,8 @@ Current model: ${lastAppliedRuntimeSettings.model ?? 'provider default'}.${messa
 
 	        const interruptTurn = async (): Promise<void> => {
                 let stopTaskSucceeded = false;
+                // A late provider acknowledgement must not end or mark the turn that started after this one.
+                const interruptedTurnSerial = foregroundTurnSerial;
 	            try {
                     const stopTask = resolveProviderStopTaskFn();
                     const taskId = foregroundTaskInterruptId
@@ -1124,7 +1126,6 @@ Current model: ${lastAppliedRuntimeSettings.model ?? 'provider default'}.${messa
 	                    didRequestTurnInterrupt = true;
                         deferredInterruptedReason = deferredInterruptedReason ?? 'turn-interrupt';
 	                    awaitingRequestedTurnInterruptResult = true;
-                        const interruptedTurnSerial = foregroundTurnSerial;
 	                    await interrupt.call(response);
                         // Only an accepted interrupt ends the turn; a rejected one leaves Abort restorable.
                         if (interruptedTurnSerial === foregroundTurnSerial) didRequestProviderInterruptThisTurn = true;
@@ -1133,11 +1134,12 @@ Current model: ${lastAppliedRuntimeSettings.model ?? 'provider default'}.${messa
 	                awaitingRequestedTurnInterruptResult = false;
                     logger.warnFile('[claudeRemoteAgentSdk] Turn interrupt failed; the turn may still be running', { error });
 	            } finally {
+                    const isInterruptedTurnCurrent = interruptedTurnSerial === foregroundTurnSerial;
 	                // Ensure UI thinking state is released even if Claude does not emit a clean result.
-	                updateThinking(false);
+	                if (isInterruptedTurnCurrent) updateThinking(false);
                     if (!stopTaskSucceeded) {
                         try {
-                            cleanupBufferedAssistantMessages?.(null);
+                            if (isInterruptedTurnCurrent) cleanupBufferedAssistantMessages?.(null);
                         } catch {
                             // ignore
                         }

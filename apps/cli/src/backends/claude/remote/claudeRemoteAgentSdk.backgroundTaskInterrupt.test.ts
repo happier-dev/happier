@@ -3,11 +3,15 @@ import { mkdir, mkdtemp, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
+import type { Query } from '@anthropic-ai/claude-agent-sdk';
 import type { SessionRuntimeActivitySnapshot } from '@happier-dev/protocol';
 import { claudeRemoteAgentSdk } from './claudeRemoteAgentSdk';
 import { makeMode } from './claudeRemoteAgentSdk.testkit';
 import { createClaudeRuntimeActivityEvidence } from './runtimeActivityEvidence';
 import { createClaudeProviderRuntimeActivityAdapter } from '@/backends/claude/providerActivity/createClaudeProviderRuntimeActivityAdapter';
+
+type RunnerOptions = Parameters<typeof claudeRemoteAgentSdk>[0];
+type QueryFactory = NonNullable<RunnerOptions['createQuery']>;
 
 function createDeferred<T>() {
     let resolve: (value: T) => void = () => {};
@@ -72,7 +76,8 @@ describe('claudeRemoteAgentSdk abort during Claude background tasks (#1211)', ()
             releaseForegroundTurnResult.resolve(undefined);
         });
 
-        const createQuery = vi.fn((params: any) => ({
+        // Fake SDK query boundary: implements only the members this runner calls.
+        const createQuery = vi.fn<QueryFactory>((params) => ({
             async *[Symbol.asyncIterator]() {
                 const input = (params.prompt as AsyncIterable<any>)[Symbol.asyncIterator]();
                 const first = await input.next();
@@ -106,7 +111,7 @@ describe('claudeRemoteAgentSdk abort during Claude background tasks (#1211)', ()
             setPermissionMode: vi.fn(),
             setModel: vi.fn(),
             setMaxThinkingTokens: vi.fn(),
-        }));
+        }) as unknown as Query);
 
         let sentInitial = false;
         const onReady = vi.fn();
@@ -139,7 +144,7 @@ describe('claudeRemoteAgentSdk abort during Claude background tasks (#1211)', ()
             providerRuntimeActivityEvidence: evidence,
             runtimeActivityAdapter: adapter,
             createQuery,
-        } as any);
+        });
 
         await taskStarted.promise;
         await new Promise((resolve) => setTimeout(resolve, 0));
@@ -175,7 +180,8 @@ describe('claudeRemoteAgentSdk abort during Claude background tasks (#1211)', ()
 
         const stopTask = vi.fn(async (_taskId: string) => {});
 
-        const createQuery = vi.fn((_params: any) => ({
+        // Fake SDK query boundary: implements only the members this runner calls.
+        const createQuery = vi.fn<QueryFactory>(() => ({
             async *[Symbol.asyncIterator]() {
                 yield { type: 'system', subtype: 'init', session_id: 'sess_fix_d' } as any;
                 yield { type: 'system', subtype: 'task_started', task_id: 'task_sub_1', session_id: 'sess_fix_d' } as any;
@@ -224,7 +230,7 @@ describe('claudeRemoteAgentSdk abort during Claude background tasks (#1211)', ()
             setPermissionMode: vi.fn(),
             setModel: vi.fn(),
             setMaxThinkingTokens: vi.fn(),
-        }));
+        }) as unknown as Query);
 
         let sentInitial = false;
         const emittedMessages: any[] = [];
@@ -261,7 +267,7 @@ describe('claudeRemoteAgentSdk abort during Claude background tasks (#1211)', ()
             providerRuntimeActivityEvidence: evidence,
             runtimeActivityAdapter: adapter,
             createQuery,
-        } as any);
+        });
 
         await firstTaskStarted.promise;
         await new Promise((resolve) => setTimeout(resolve, 0));
@@ -313,7 +319,8 @@ describe('claudeRemoteAgentSdk abort during Claude background tasks (#1211)', ()
             releaseResult.resolve(undefined);
         });
 
-        const createQuery = vi.fn((_params: any) => ({
+        // Fake SDK query boundary: implements only the members this runner calls.
+        const createQuery = vi.fn<QueryFactory>(() => ({
             async *[Symbol.asyncIterator]() {
                 yield { type: 'system', subtype: 'init', session_id: 'sess_fix_f' } as any;
                 yield { type: 'system', subtype: 'task_started', task_id: 'task_sub_1', session_id: 'sess_fix_f' } as any;
@@ -345,7 +352,7 @@ describe('claudeRemoteAgentSdk abort during Claude background tasks (#1211)', ()
             setPermissionMode: vi.fn(),
             setModel: vi.fn(),
             setMaxThinkingTokens: vi.fn(),
-        }));
+        }) as unknown as Query);
 
         let sentInitial = false;
         const runPromise = claudeRemoteAgentSdk({
@@ -376,7 +383,7 @@ describe('claudeRemoteAgentSdk abort during Claude background tasks (#1211)', ()
             providerRuntimeActivityEvidence: evidence,
             runtimeActivityAdapter: adapter,
             createQuery,
-        } as any);
+        });
 
         await firstTaskStarted.promise;
         await new Promise((resolve) => setTimeout(resolve, 0));
@@ -416,7 +423,8 @@ describe('claudeRemoteAgentSdk abort during Claude background tasks (#1211)', ()
             throw new Error('interrupt transport failed');
         });
 
-        const createQuery = vi.fn((params: any) => ({
+        // Fake SDK query boundary: implements only the members this runner calls.
+        const createQuery = vi.fn<QueryFactory>((params) => ({
             async *[Symbol.asyncIterator]() {
                 const input = (params.prompt as AsyncIterable<any>)[Symbol.asyncIterator]();
                 const first = await input.next();
@@ -448,7 +456,7 @@ describe('claudeRemoteAgentSdk abort during Claude background tasks (#1211)', ()
             setPermissionMode: vi.fn(),
             setModel: vi.fn(),
             setMaxThinkingTokens: vi.fn(),
-        }));
+        }) as unknown as Query);
 
         let sentInitial = false;
         const thinkingEvents: boolean[] = [];
@@ -480,7 +488,7 @@ describe('claudeRemoteAgentSdk abort during Claude background tasks (#1211)', ()
             providerRuntimeActivityEvidence: evidence,
             runtimeActivityAdapter: adapter,
             createQuery,
-        } as any);
+        });
 
         await taskStarted.promise;
         await new Promise((resolve) => setTimeout(resolve, 0));
@@ -519,7 +527,8 @@ describe('claudeRemoteAgentSdk abort during Claude background tasks (#1211)', ()
             await interruptAccepted.promise;
         });
 
-        const createQuery = vi.fn((params: any) => ({
+        // Fake SDK query boundary: implements only the members this runner calls.
+        const createQuery = vi.fn<QueryFactory>((params) => ({
             async *[Symbol.asyncIterator]() {
                 const input = (params.prompt as AsyncIterable<any>)[Symbol.asyncIterator]();
                 const first = await input.next();
@@ -560,7 +569,7 @@ describe('claudeRemoteAgentSdk abort during Claude background tasks (#1211)', ()
             setPermissionMode: vi.fn(),
             setModel: vi.fn(),
             setMaxThinkingTokens: vi.fn(),
-        }));
+        }) as unknown as Query);
 
         let sentMessages = 0;
         const thinkingEvents: boolean[] = [];
@@ -591,7 +600,7 @@ describe('claudeRemoteAgentSdk abort during Claude background tasks (#1211)', ()
             providerRuntimeActivityEvidence: evidence,
             runtimeActivityAdapter: adapter,
             createQuery,
-        } as any);
+        });
 
         await firstTurnStarted.promise;
         const handler = await waitForInterruptHandler(() => interruptHandler);
@@ -600,9 +609,12 @@ describe('claudeRemoteAgentSdk abort during Claude background tasks (#1211)', ()
         await vi.waitFor(() => {
             expect(thinkingEvents.at(-1)).toBe(true);
         });
+        const secondTurnThinkingEvents = thinkingEvents.length;
 
         interruptAccepted.resolve(undefined);
         await pendingInterrupt;
+        // The late acknowledgement belongs to the first turn and must not release the second.
+        expect(thinkingEvents.slice(secondTurnThinkingEvents)).toEqual([]);
 
         continueSecondTurn.resolve(undefined);
         await vi.waitFor(() => {
