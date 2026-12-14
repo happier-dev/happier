@@ -14,11 +14,18 @@ import { createApiSessionSocketStub, createSessionRuntimeActivityHomeStub, creat
 import { createInitialHostRuntimeActivityMutation } from '@/agent/runtime/session/activity/createHostRuntimeActivityProjection';
 import { buildSessionMetadataEnvelopeFields } from '@/session/metadata/buildSessionMetadataEnvelopeCreateFields';
 import { bindRequesterSessionCredentialScope, type StoredCredentials } from '@/persistence';
-import type { AgentState } from '@/api/types';
+import type { AgentState, Metadata } from '@/api/types';
 import { ApiSessionClient } from './sessionClient';
 import { createSessionScopedSocketConnection } from './sockets';
 import { AgentStateRequestStore } from '@/agent/permissions/agentStateRequestStore';
 import { publishNativeAgentTerminalHostBinding } from '@/agent/runtime/session/terminal/terminalHostBinding';
+import { bindHappierSessionTasks, createNativeAgentSessionWorkStateService } from '@/agent/runtime/registry/engineRegistry/nativeAgentSessionWorkState';
+import {
+  applySessionOwnerRuntimeFacts,
+  SessionOwnerRuntimeFactsSchema,
+  type SessionOwnerRuntimeFacts,
+} from '@/agent/runtime/identity/metadata/ownerRuntimeFacts';
+import { readSessionWorkStateV1FromMetadata } from '@happier-dev/protocol/sessions/work/state/sessionWorkStateV1';
 import { buildTerminalMetadataFromHostHandle } from '@/terminal/runtime/terminalMetadata';
 import { createResourceDataKey } from '@/api/encryption/resourceDataKey';
 import { decryptStoredSessionPayload, tryOpenSessionOwnerMetadata } from '@/session/transport/encryption/sessionEncryptionContext';
@@ -540,5 +547,48 @@ describe('ApiSessionClient owner tuple writer snapshot', () => {
     expect(publishOwnerRuntimeFacts.mock.calls).toEqual([[{ terminal }]]);
     expect(reportSessionMetadataToDaemon.mock.calls[0]?.[0].metadata.terminal).toEqual(terminal);
     expect(readSharedLayer()).not.toHaveProperty('terminal');
+  });
+
+  it('sends a protected Session\'s todos to its daemon though the runner holds only the Session key', async () => {
+    const { client, readSharedLayer } = await createProtectedHostClient('protected-work-state', {});
+    // The runner→daemon process boundary; the daemon merges the publication with the owner key.
+    const publishOwnerRuntimeFacts = vi.fn(async (_facts: SessionOwnerRuntimeFacts) => undefined);
+    // The real writer an Agent's todo or goal update runs.
+    const publisher = createNativeAgentSessionWorkStateService({
+      session: client, pluginId: 'acme.agent', contributionId: 'runtime', agentId: 'runtime', occurrenceId: 'occurrence-1',
+      declarations: [{ id: 'todos', itemKinds: ['todo'] }], isCurrent: () => true,
+      readOwnerRuntimeFactsPublisher: () => publishOwnerRuntimeFacts,
+    }).publisher('todos');
+
+    const result = await publisher.publish({ sourceSequence: 1, observedAtMs: 5, items: [{
+      localId: 'todo-1', kind: 'todo', origin: 'vendor', status: 'active', title: 'Write the migration', updatedAtMs: 5,
+    }] });
+
+    expect(result).toMatchObject({ status: 'applied' });
+    expect(publishOwnerRuntimeFacts).toHaveBeenCalledTimes(1);
+    const facts = SessionOwnerRuntimeFactsSchema.parse(publishOwnerRuntimeFacts.mock.calls[0]![0]);
+    // The daemon's merge of those facts is the todo list the person sees.
+    expect(readSessionWorkStateV1FromMetadata(applySessionOwnerRuntimeFacts({} as Metadata, facts))).toMatchObject({
+      agentId: 'runtime', items: [{ kind: 'todo', status: 'active', title: 'Write the migration' }],
+    });
+    expect(readSharedLayer()).not.toHaveProperty('sessionWorkStateV1');
+  });
+
+  it('sends a protected Session\'s task checklist to the daemon publisher that arrives after the checklist binds', async () => {
+    const { client, readSharedLayer } = await createProtectedHostClient('protected-task-checklist', {});
+    // runHostSessionRuntime binds the checklist before the runtime hands over its daemon publisher.
+    let ownerRuntimeFactsPublisher: ((facts: SessionOwnerRuntimeFacts) => Promise<void>) | undefined;
+    const publishTasks = bindHappierSessionTasks({ session: client, agentId: 'claude', occurrenceId: 'occurrence-1',
+      isCurrent: () => true, readOwnerRuntimeFactsPublisher: () => ownerRuntimeFactsPublisher });
+    const sentToDaemon: SessionOwnerRuntimeFacts[] = [];
+    ownerRuntimeFactsPublisher = async (facts) => { sentToDaemon.push(facts); };
+
+    await publishTasks([{ title: 'Read the brief', status: 'active' }]);
+
+    expect(sentToDaemon).toHaveLength(1);
+    expect(readSessionWorkStateV1FromMetadata(applySessionOwnerRuntimeFacts({} as Metadata, sentToDaemon[0]!))).toMatchObject({
+      items: [{ kind: 'task', status: 'active', title: 'Read the brief' }],
+    });
+    expect(readSharedLayer()).not.toHaveProperty('sessionWorkStateV1');
   });
 });

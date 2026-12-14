@@ -4,10 +4,27 @@ import { SessionOwnerMetadataV1Schema } from '@happier-dev/protocol/sessions/met
 import { SessionCapabilityAgentFactsV1Schema } from '@happier-dev/protocol/reach/capabilityApplyTimingV1';
 import { SessionActiveModelSelectionSchema } from '@happier-dev/protocol/providers/selection/v2';
 import { SessionProviderBindingMetadataV1Schema } from '@happier-dev/protocol/providers/sessions/bindingMetadataV1';
+import {
+  SessionWorkStateItemKindV1Schema,
+  SessionWorkStateItemV1Schema,
+  SessionWorkStateTruncationV1Schema,
+} from '@happier-dev/protocol/sessions/work/state/sessionWorkStateV1';
+import {
+  buildSessionRollbackRangesV1,
+  readSessionRollbackRangesV1FromMetadata,
+  SessionRollbackRangeV1Schema,
+  type SessionRollbackRangeV1,
+} from '@happier-dev/protocol/sessions/metadata/sessionRollbackRangesV1';
 
 import type { ApiSessionClient } from '@/api/session/sessionClient';
 import type { Metadata } from '@/api/types';
 import { asHostProtocolZod } from '@/plugins/runtime/protocolComposableZodAdapter';
+import { applySessionWorkStateSourcePublication } from '@/agent/runtime/registry/engineRegistry/nativeAgentSessionWorkStateMerge';
+import { SESSION_AGENT_ACTIVITY_HEADLINE_METADATA_KEY } from '@happier-dev/protocol/sessions/work/agentActivity/agentActivityHeadlineV1';
+import {
+  SessionActivityHeadlineBundleV1Schema,
+  type SessionActivityHeadlineBundleV1,
+} from '@happier-dev/protocol/sessions/work/sessionActivityHeadlineBundleV1';
 
 const runtime = SessionOwnerMetadataV1Schema.shape.runtime._zod.def.innerType.shape;
 export const SessionOwnerRuntimeFactsSchema = z.strictObject({
@@ -22,6 +39,24 @@ export const SessionOwnerRuntimeFactsSchema = z.strictObject({
   agentRuntimeFacetsV1: z.optional(z.nullable(asHostProtocolZod(runtime.agentRuntimeFacetsV1._zod.def.innerType))),
   /** The terminal host this runner bound; written at the first message, after Open. */
   terminal: z.optional(asHostProtocolZod(runtime.terminal._zod.def.innerType)),
+  /** One work-state source's normalized publication (goals, todos, tasks); the daemon merges it. */
+  workState: z.optional(z.strictObject({
+    sourceKey: z.string().check(z.minLength(1)),
+    sourceFamily: z.string().check(z.minLength(1)),
+    itemKinds: z.array(asHostProtocolZod(SessionWorkStateItemKindV1Schema)).check(z.minLength(1)),
+    agentId: z.string().check(z.minLength(1)),
+    observedAtMs: z.number().check(z.int(), z.nonnegative()),
+    items: z.array(asHostProtocolZod(SessionWorkStateItemV1Schema)),
+    primaryItemId: z.nullable(z.string().check(z.minLength(1))),
+    truncation: z.optional(asHostProtocolZod(SessionWorkStateTruncationV1Schema)),
+    transcriptSeq: z.optional(z.number().check(z.int(), z.nonnegative())),
+  })),
+  /** The Agent's compact activity headlines; both keys are replaced together. */
+  activityHeadline: z.optional(asHostProtocolZod(SessionActivityHeadlineBundleV1Schema)),
+  /** Ranges a conversation rollback just removed; the daemon appends them. */
+  rollbackRanges: z.optional(z.strictObject({
+    ranges: z.array(asHostProtocolZod(SessionRollbackRangeV1Schema)).check(z.minLength(1)),
+  })),
 });
 
 export type SessionOwnerRuntimeFacts = z.infer<typeof SessionOwnerRuntimeFactsSchema>;
@@ -34,11 +69,27 @@ export function applySessionOwnerRuntimeFacts(metadata: Metadata, facts: Session
     ? agentRuntimeFacetsV1 : facts.agentRuntimeFacetsV1;
   const nextCapabilities = facts.capabilitySelection
     ? { ...capabilities, capabilitySelection: facts.capabilitySelection } : capabilities;
-  return {
+  let next: Metadata = {
     ...retained,
     ...(nextCapabilities ? { agentRuntimeCapabilitiesV1: nextCapabilities } : {}),
     ...(facets ? { agentRuntimeFacetsV1: facets } : {}),
     ...(facts.terminal ? { terminal: facts.terminal } : {}),
+  };
+  if (facts.workState) next = applySessionWorkStateSourcePublication(next, facts.workState);
+  if (facts.rollbackRanges) next = appendSessionRollbackRanges(next, facts.rollbackRanges.ranges);
+  if (facts.activityHeadline) next = applySessionActivityHeadlines(next, facts.activityHeadline);
+  return next;
+}
+
+/** A conversation rollback's metadata write, used by the runner and by its daemon. */
+export function appendSessionRollbackRanges(metadata: Metadata, ranges: readonly SessionRollbackRangeV1[]): Metadata {
+  const existing = readSessionRollbackRangesV1FromMetadata(metadata);
+  return {
+    ...metadata,
+    sessionRollbackRangesV1: buildSessionRollbackRangesV1({
+      updatedAt: ranges.reduce((latest, range) => Math.max(latest, range.rolledBackAt), 0),
+      ranges: [...(existing?.ranges ?? []), ...ranges],
+    }),
   };
 }
 
@@ -57,4 +108,13 @@ export async function writeSessionOwnerRuntimeFacts(input: Readonly<{
     return;
   }
   await input.publishToDaemon(input.facts);
+}
+
+/** ONE merge, both keys; the workflow key keeps its exact released name and shape. */
+export function applySessionActivityHeadlines(metadata: Metadata, bundle: SessionActivityHeadlineBundleV1): Metadata {
+  return {
+    ...metadata,
+    sessionWorkflowActivityHeadlineV1: bundle.workflow,
+    [SESSION_AGENT_ACTIVITY_HEADLINE_METADATA_KEY]: bundle.agentActivity,
+  };
 }

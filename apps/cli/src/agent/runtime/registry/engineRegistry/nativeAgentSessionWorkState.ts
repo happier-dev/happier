@@ -1,6 +1,5 @@
 import { SessionWorkStateItemV1Schema, readSessionWorkStateV1FromMetadata, writeSessionWorkStateV1ToMetadata } from '@happier-dev/protocol/sessions/work/state/sessionWorkStateV1';
 import { buildDeterministicSessionWorkStateItemId } from '@happier-dev/protocol/sessions/work/state/sessionWorkStateItemIds';
-import { mergeSessionWorkStateV1 } from '@happier-dev/protocol/sessions/work/state/sessionWorkStateMerge';
 import type { SessionWorkStateItemKindV1, SessionWorkStateTruncationV1, SessionWorkStateV1 } from '@happier-dev/protocol';
 import { createSessionTaskSnapshotPublisher } from '@happier-dev/plugin-sdk/sessions/work-state';
 import type {
@@ -11,11 +10,16 @@ import type {
 } from '@happier-dev/plugin-sdk/sessions/work-state';
 
 import type { ApiSessionClient } from '@/api/session/sessionClient';
+import { writeSessionOwnerRuntimeFacts, type SessionOwnerRuntimeFacts } from '@/agent/runtime/identity/metadata/ownerRuntimeFacts';
 import type { HostRuntimeLimitMeasurementRecorder } from '@/agent/runtime/state/runtimeLimitMeasurement';
 import { deterministicStringify } from '@/utils/deterministicJson';
 import { logger } from '@/ui/logger';
 
-const SOURCE_PREFIX_MARKER = '__happier_source_prefix__';
+import {
+    mergeSessionWorkStateSourcePublication,
+    readStepSeq,
+    type SessionWorkStateSourcePublication,
+} from './nativeAgentSessionWorkStateMerge';
 
 type WorkStateSourceDeclaration = Readonly<{
     id: string;
@@ -55,15 +59,6 @@ function qualifiedItemId(params: Readonly<{
         sourceFamily: params.sourceFamily,
         stableParts: [params.localId],
     });
-}
-
-function ownedItemPrefix(kind: SessionWorkStateItemKindV1, sourceFamily: string): string {
-    const marked = buildDeterministicSessionWorkStateItemId({
-        kind,
-        sourceFamily,
-        stableParts: [SOURCE_PREFIX_MARKER],
-    });
-    return marked.slice(0, -SOURCE_PREFIX_MARKER.length);
 }
 
 function normalizeTruncation(
@@ -114,75 +109,6 @@ function normalizeItem(params: Readonly<{
         ...(item.providerData === undefined ? {} : { providerData: item.providerData }),
     });
     return parsed.success ? parsed.data : null;
-}
-
-type WorkStateItemV1 = SessionWorkStateV1['items'][number];
-
-function readStepSeq(value: unknown): number | undefined {
-    return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : undefined;
-}
-
-/**
- * Pairs each published item with the same step in the source's previous snapshot.
- * Identity: same id (position for checklist publishers) and title, then the same title
- * (a re-plan inserted or reordered steps), then the same id (the step was renamed in place).
- * A finished step is never renamed in place: a different title in its position is a new plan's step.
- */
-function matchPreviousSteps(
-    items: readonly WorkStateItemV1[],
-    previous: readonly WorkStateItemV1[],
-): Array<WorkStateItemV1 | undefined> {
-    const unmatched = new Set(previous);
-    const matches: Array<WorkStateItemV1 | undefined> = items.map(() => undefined);
-    const rules: Array<(item: WorkStateItemV1, prior: WorkStateItemV1) => boolean> = [
-        (item, prior) => prior.id === item.id && prior.title === item.title,
-        (item, prior) => prior.title === item.title,
-        (item, prior) => prior.id === item.id && prior.status !== 'complete',
-    ];
-    for (const rule of rules) {
-        items.forEach((item, index) => {
-            if (matches[index]) return;
-            for (const prior of unmatched) {
-                if (prior.kind !== item.kind || !rule(item, prior)) continue;
-                matches[index] = prior;
-                unmatched.delete(prior);
-                return;
-            }
-        });
-    }
-    return matches;
-}
-
-/**
- * Stamps task/todo steps with the transcript position current at publication: `startedSeq`
- * when a step first becomes active, `completedSeq` when it completes. Stamps carry across
- * replacement snapshots; an unchanged status is never restamped. One span per step: a step
- * that returns to active keeps its first `startedSeq` and drops `completedSeq`. A pending step has not
- * started, so it carries no span and owns no transcript rows.
- */
-function stampStepBoundaries(params: Readonly<{
-    items: readonly WorkStateItemV1[];
-    previous: readonly WorkStateItemV1[];
-    transcriptSeq: number | undefined;
-}>): WorkStateItemV1[] {
-    const matches = matchPreviousSteps(params.items, params.previous);
-    return params.items.map((item, index) => {
-        if (item.kind !== 'task' && item.kind !== 'todo') return item;
-        if (item.status === 'pending') return item;
-        const prior = matches[index];
-        // Only a transition stamps; an unchanged status (including an old unstamped item) carries.
-        const transitionSeq = prior?.status === item.status ? undefined : params.transcriptSeq;
-        const startedSeq = readStepSeq(prior?.startedSeq)
-            ?? (item.status === 'active' ? transitionSeq : undefined);
-        const completedSeq = item.status !== 'complete'
-            ? undefined
-            : readStepSeq(prior?.completedSeq) ?? transitionSeq;
-        return {
-            ...item,
-            ...(startedSeq === undefined ? {} : { startedSeq }),
-            ...(completedSeq === undefined ? {} : { completedSeq }),
-        };
-    });
 }
 
 function validateAndNormalizePublication(params: Readonly<{
@@ -244,21 +170,6 @@ function validateAndNormalizePublication(params: Readonly<{
     };
 }
 
-function buildAggregateTruncation(
-    sourceTruncations: Readonly<Record<string, SessionWorkStateTruncationV1>>,
-): SessionWorkStateTruncationV1 | undefined {
-    const values = Object.values(sourceTruncations);
-    if (values.length === 0) return undefined;
-    const reason = values.some((value) => value.reason === 'item_limit')
-        ? 'item_limit' as const
-        : 'provider_limit' as const;
-    const omittedCounts = values.map((value) => value.omittedCount);
-    const omittedCount = omittedCounts.every((value): value is number => value !== undefined)
-        ? omittedCounts.reduce((sum, value) => sum + value, 0)
-        : undefined;
-    return { reason, ...(omittedCount === undefined ? {} : { omittedCount }) };
-}
-
 function unavailablePublisher(code: string): WorkStatePublisher {
     return Object.freeze({
         async publish() {
@@ -269,7 +180,12 @@ function unavailablePublisher(code: string): WorkStatePublisher {
 
 export function createNativeAgentSessionWorkStateService(params: Readonly<{
     session: Pick<ApiSessionClient, 'sessionId' | 'updateMetadata'>
-        & Partial<Pick<ApiSessionClient, 'getLastObservedMessageSeq'>>;
+        & Partial<Pick<ApiSessionClient, 'getLastObservedMessageSeq' | 'canWriteOwnerMetadata'>>;
+    /**
+     * A protected runner's route to its daemon, which writes the owner work state. Read at each
+     * publication: a host can bind its checklist before the Session's runtime exists.
+     */
+    readOwnerRuntimeFactsPublisher?: () => ((facts: SessionOwnerRuntimeFacts) => Promise<void>) | undefined;
     pluginId: string;
     contributionId: string;
     agentId: string;
@@ -386,52 +302,39 @@ export function createNativeAgentSessionWorkStateService(params: Readonly<{
 
                         let retiredDuringMerge = false;
                         try {
-                            await params.session.updateMetadata((metadata) => {
-                                if (!params.isCurrent()) {
-                                    retiredDuringMerge = true;
-                                    return metadata;
-                                }
-                                const current = readSessionWorkStateV1FromMetadata(metadata);
-                                const sourceTruncations = {
-                                    ...((current?.sourceTruncations && typeof current.sourceTruncations === 'object')
-                                        ? current.sourceTruncations as Record<string, SessionWorkStateTruncationV1>
-                                        : {}),
-                                };
-                                if (normalized.truncation) sourceTruncations[sourceKey] = normalized.truncation;
-                                else delete sourceTruncations[sourceKey];
-                                const ownedPrefixes = declaration.itemKinds.map((kind) => ownedItemPrefix(kind, sourceFamily));
-                                const items = stampStepBoundaries({
-                                    items: normalized.items,
-                                    previous: (current?.items ?? [])
-                                        .filter((item) => ownedPrefixes.some((prefix) => item.id.startsWith(prefix))),
-                                    transcriptSeq,
-                                });
-                                const nextOwned = {
-                                    v: 1 as const,
-                                    backendId: params.agentId,
-                                    agentId: params.agentId,
-                                    updatedAt: request.observedAtMs,
-                                    items,
-                                    primaryItemId: normalized.primaryItemId,
-                                    sourceTruncations,
-                                    ...(buildAggregateTruncation(sourceTruncations)
-                                        ? { truncated: buildAggregateTruncation(sourceTruncations) }
-                                        : {}),
-                                } satisfies SessionWorkStateV1;
-                                const merged = mergeSessionWorkStateV1({
-                                    existing: current,
-                                    nextOwned,
-                                    ownedItemIdPrefixes: ownedPrefixes,
-                                });
-                                params.recordRuntimeLimitMeasurement?.({
-                                    family: 'native-work-state-aggregate',
-                                    decodedBytes: Buffer.byteLength(
-                                        JSON.stringify(merged),
-                                        'utf8',
-                                    ),
-                                    itemCount: merged.items.length,
-                                });
-                                return writeSessionWorkStateV1ToMetadata(metadata, merged as SessionWorkStateV1);
+                            const publication: SessionWorkStateSourcePublication = {
+                                sourceKey,
+                                sourceFamily,
+                                itemKinds: [...declaration.itemKinds],
+                                agentId: params.agentId,
+                                observedAtMs: request.observedAtMs,
+                                items: normalized.items,
+                                primaryItemId: normalized.primaryItemId,
+                                ...(normalized.truncation ? { truncation: normalized.truncation } : {}),
+                                ...(transcriptSeq === undefined ? {} : { transcriptSeq }),
+                            };
+                            // A protected runner holds only the Session key; its daemon merges the same publication.
+                            await writeSessionOwnerRuntimeFacts({
+                                session: { canWriteOwnerMetadata: () => params.session.canWriteOwnerMetadata?.() ?? true },
+                                facts: { workState: publication },
+                                publishToDaemon: params.readOwnerRuntimeFactsPublisher?.(),
+                                writeLocally: () => params.session.updateMetadata((metadata) => {
+                                    if (!params.isCurrent()) {
+                                        retiredDuringMerge = true;
+                                        return metadata;
+                                    }
+                                    const merged = mergeSessionWorkStateSourcePublication(
+                                        readSessionWorkStateV1FromMetadata(metadata), publication);
+                                    params.recordRuntimeLimitMeasurement?.({
+                                        family: 'native-work-state-aggregate',
+                                        decodedBytes: Buffer.byteLength(
+                                            JSON.stringify(merged),
+                                            'utf8',
+                                        ),
+                                        itemCount: merged.items.length,
+                                    });
+                                    return writeSessionWorkStateV1ToMetadata(metadata, merged);
+                                }),
                             });
                         } catch {
                             resolveResult({
@@ -472,7 +375,7 @@ export function createNativeAgentSessionWorkStateService(params: Readonly<{
 
 /** The current Session host owns one checklist publisher across its request-local MCP bridges. */
 export function bindHappierSessionTasks(params: Pick<Parameters<typeof createNativeAgentSessionWorkStateService>[0],
-    'session' | 'agentId' | 'occurrenceId' | 'isCurrent'>) {
+    'session' | 'agentId' | 'occurrenceId' | 'isCurrent' | 'readOwnerRuntimeFactsPublisher'>) {
     const source = createNativeAgentSessionWorkStateService({
         ...params,
         pluginId: 'happier',

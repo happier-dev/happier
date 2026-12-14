@@ -304,7 +304,7 @@ import {
 } from '@/providers/sessions/authorizeSessionModelTransitionTarget';
 import { resolveNativeAgentModelApplyPolicy } from '@/providers/sessions/resolveNativeAgentModelApplyPolicy';
 import { applyActiveModelFacts } from '@/providers/sessions/applyActiveModelFacts';
-import { writeSessionOwnerRuntimeFacts } from '@/agent/runtime/identity/metadata/ownerRuntimeFacts';
+import { writeSessionOwnerRuntimeFacts, type SessionOwnerRuntimeFacts } from '@/agent/runtime/identity/metadata/ownerRuntimeFacts';
 import { readProcessIdentityByPid } from '@/daemon/processIdentity';
 import { notifyComposerAttachmentsAfterMessageAccepted } from '@/session/composer/notifyComposerAttachmentsAfterMessageAccepted';
 import {
@@ -1432,9 +1432,12 @@ async function runHostedSessionRuntime(
       : augmented;
   };
   let bindSessionClientObservers: ((client: ApiSessionClient) => void) | null = null;
+  // The checklist binds before the runtime exists; a protected runner's daemon publisher comes with the runtime.
+  let ownerRuntimeFactsPublisher: ((facts: SessionOwnerRuntimeFacts) => Promise<void>) | undefined;
   const makeSessionTaskPublisher = (target: ApiSessionClient) => bindHappierSessionTasks({
     session: target, agentId: policyAgentId, occurrenceId: sessionTag,
     isCurrent: () => session === target && !startupRegistrationLifetime.signal.aborted,
+    readOwnerRuntimeFactsPublisher: () => ownerRuntimeFactsPublisher,
   });
   const applySessionSwap = async (newSession: ApiSessionClient): Promise<void> => {
     const previousSession = typeof session === 'undefined' ? null : session;
@@ -3564,6 +3567,7 @@ async function runHostedSessionRuntime(
     admittedProviderBindingHandoff,
     skillsDelivered,
   } = resolveHostSessionRuntimeFactoryResult(createdRuntime);
+  ownerRuntimeFactsPublisher = publishOwnerRuntimeFacts;
   const hookRuntime = (nativeRuntime ?? runtime) as HostSessionRuntimeHookRuntime;
   const idleCompactionCapability = hookRuntime.readSessionCompactionCapability?.()?.idle;
   const idleCompactionPreference = resolveSessionIdleCompactionSeed({

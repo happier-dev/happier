@@ -79,7 +79,10 @@ export async function persistProtectedRunnerOwnerMetadata(input: Readonly<{
             sessionBindingMetadata: activeModel.sessionBindingMetadata,
             providerBinding: model ? { model } : null,
           }, agentId, activeModel.activeSelectionV1) : metadata;
-          return applySessionOwnerRuntimeFacts(withModel, publication.facts);
+          // The work state is labelled with the Session's Agent, which matched the retained runner above.
+          const facts = publication.facts.workState
+            ? { ...publication.facts, workState: { ...publication.facts.workState, agentId } } : publication.facts;
+          return applySessionOwnerRuntimeFacts(withModel, facts);
         }
 
         const updated = publication.openedRuntimeDescriptor

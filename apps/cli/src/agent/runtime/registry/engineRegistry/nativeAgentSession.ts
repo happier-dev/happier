@@ -55,7 +55,6 @@ import { supportsAgentWorkspaceWriteDenial } from '@happier-dev/protocol/plugins
 import { readSessionMemoryEnabledV1 } from '@happier-dev/protocol/sessions/context/sessionContextV1';
 import { isSessionTerminalPermanentlyAbsent, SessionTerminalMetadataSchema } from '@happier-dev/protocol/sessions/metadata/terminalMetadata';
 import { resolveLinkedExternalSessionMetadataV1 } from '@happier-dev/protocol/sessions/external/linked-metadata';
-import { SESSION_AGENT_ACTIVITY_HEADLINE_METADATA_KEY } from '@happier-dev/protocol/sessions/work/agentActivity/agentActivityHeadlineV1';
 import { SessionActivityHeadlineBundleV1Schema } from '@happier-dev/protocol/sessions/work/sessionActivityHeadlineBundleV1';
 import { SessionRuntimeFailureCauseV1Schema, SessionRuntimeIssueSourceV1Schema, SessionRuntimeUsageLimitDetailsV1Schema } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import type { ExternalSessionsSource, SessionEnvOverlayV1, SessionRuntimeIssueV1, SessionInputCausalPermissionAuthorityV1, PluginMachineMaterializationRefV1, PluginSourceCustodyV1, AgentStartSessionCallerV1, CodingPromptBehaviorV1 } from '@happier-dev/protocol';
@@ -238,7 +237,7 @@ import { createNativeAgentSessionWorkStateService } from './nativeAgentSessionWo
 import { createPluginInvocationPresentation } from '@/plugins/runtime/invocation/services/interactions';
 import { createPluginSessionMediaHostAdapter } from './nativeAgentSessionMedia';
 import type { McpServerConfig } from '@/agent/core/AgentTypes';
-import { buildSessionRollbackRangesV1, readSessionRollbackRangesV1FromMetadata } from '@happier-dev/protocol/sessions/metadata/sessionRollbackRangesV1';
+import type { SessionRollbackRangeV1 } from '@happier-dev/protocol/sessions/metadata/sessionRollbackRangesV1';
 import { SessionTurnProviderCheckpointV1Schema } from '@happier-dev/protocol/sessions/turns/sessionTurnMutationV1';
 import type { SessionRollbackRpcParams, SessionRollbackRpcResult } from '@happier-dev/protocol';
 import { PluginTerminalHostError } from '@/plugins/runtime/context/terminalHost';
@@ -283,7 +282,7 @@ import { consumeRuntimeTranscriptSourceFact } from '@/agent/runtime/session/tran
 import { publishRuntimeSessionEvent } from '@/agent/runtime/session/transcripts/publishRuntimeSessionEvent';
 import { createExternalSessionTerminalFollowProjector } from '@/session/external/terminalFollowProjection';
 import { publishNativeAgentTerminalHostBinding } from '@/agent/runtime/session/terminal/terminalHostBinding';
-import type { SessionOwnerRuntimeFacts } from '@/agent/runtime/identity/metadata/ownerRuntimeFacts';
+import { appendSessionRollbackRanges, applySessionActivityHeadlines, writeSessionOwnerRuntimeFacts, type SessionOwnerRuntimeFacts } from '@/agent/runtime/identity/metadata/ownerRuntimeFacts';
 import { reportSessionToDaemonIfRunning } from '@/agent/runtime/startupSideEffects';
 import { normalizeUnsetEnvKeys } from '@/utils/processEnv/buildScopedProcessEnv';
 import { readSessionRuntimeFailureCause, projectSessionRuntimeFailureCause } from '@/agent/runtime/session/errors/readSessionRuntimeFailureCause';
@@ -675,9 +674,11 @@ export function createNativeAgentSessionHostServices(params: Readonly<{
     auth?: AgentSessionHostServices['auth'];
     followSource?: AgentSessionHostServices['transcripts']['followSource'];
     nativeHome?: NonNullable<AgentSessionHostServices['nativeHome']>;
-    session: Pick<ApiSessionClient, 'updateMetadata' | 'enqueueAgentMessageCommitted'> & Partial<Pick<ApiSessionClient, 'getMetadataSnapshot' | 'awaitTurnPublication' | 'getServerBinding'>> & Readonly<{
+    session: Pick<ApiSessionClient, 'updateMetadata' | 'enqueueAgentMessageCommitted'> & Partial<Pick<ApiSessionClient, 'getMetadataSnapshot' | 'awaitTurnPublication' | 'getServerBinding' | 'canWriteOwnerMetadata'>> & Readonly<{
         sessionId: string;
     }>;
+    /** A protected runner's route to its daemon for owner fields such as activity headlines. */
+    publishOwnerRuntimeFacts?: ((facts: SessionOwnerRuntimeFacts) => Promise<void>) | undefined;
     transcriptIdentity?: Readonly<{
         session: Pick<ApiSessionClient, 'sessionId' | 'getMetadataSnapshot' | 'fetchCommittedTranscriptIdentitySnapshot'>;
         readProviderSessionId: () => string | null;
@@ -907,17 +908,17 @@ export function createNativeAgentSessionHostServices(params: Readonly<{
             // describe the same snapshots would leave the two disagreeing about what exists.
             const parsed = SessionActivityHeadlineBundleV1Schema.parse(bundle);
             let retiredDuringMerge = false;
-            await params.session.updateMetadata((current) => {
-                if (!isSessionScopeCurrent()) {
-                    retiredDuringMerge = true;
-                    return current;
-                }
-                // ONE merge, both keys. The workflow key keeps its exact released name and shape.
-                return {
-                    ...current,
-                    sessionWorkflowActivityHeadlineV1: parsed.workflow,
-                    [SESSION_AGENT_ACTIVITY_HEADLINE_METADATA_KEY]: parsed.agentActivity,
-                };
+            await writeSessionOwnerRuntimeFacts({
+                session: { canWriteOwnerMetadata: () => params.session.canWriteOwnerMetadata?.() ?? true },
+                facts: { activityHeadline: parsed },
+                publishToDaemon: params.publishOwnerRuntimeFacts,
+                writeLocally: () => params.session.updateMetadata((current) => {
+                    if (!isSessionScopeCurrent()) {
+                        retiredDuringMerge = true;
+                        return current;
+                    }
+                    return applySessionActivityHeadlines(current, parsed);
+                }),
             });
             if (retiredDuringMerge) {
                 assertSessionScopeAvailable('workflow-activity');
@@ -1767,6 +1768,8 @@ type NativeAgentSessionInteractionLifecycle = Readonly<{
     getCommittedUserMessageSeq?(localId: string): number | null;
     getLastObservedMessageSeq?(): number;
     updateMetadata?(updater: (metadata: Metadata) => Metadata): Promise<void> | void;
+    /** Records the ranges a rollback removed, through the daemon when this runner can't write owner metadata. */
+    publishRollbackRanges?(ranges: readonly SessionRollbackRangeV1[]): Promise<void>;
     onRollbackBoundary?(input: RuntimeRollbackBoundaryObservation): void | Promise<void>;
     onRollbackApplied?(input: Readonly<{
         turnId: string;
@@ -3415,25 +3418,13 @@ export function createNativeAgentSessionOperations(
                         };
                         const restoredConversation = effects?.restoredScopes.includes('conversation') ?? request.mode !== 'workspace_only';
                         if (!restoredConversation) return receipt;
-                        if (rollbackRange && interactionLifecycle?.updateMetadata) {
+                        if (rollbackRange && interactionLifecycle?.publishRollbackRanges) {
                             const rolledBackAt = Date.now();
-                            await Promise.resolve(interactionLifecycle.updateMetadata((current) => {
-                                const existing = readSessionRollbackRangesV1FromMetadata(current);
-                                return {
-                                    ...current,
-                                    sessionRollbackRangesV1: buildSessionRollbackRangesV1({
-                                        updatedAt: rolledBackAt,
-                                        ranges: [
-                                            ...(existing?.ranges ?? []),
-                                            {
-                                                target: request.target,
-                                                ...rollbackRange,
-                                                rolledBackAt,
-                                            },
-                                        ],
-                                    }),
-                                };
-                            })).catch((error) => {
+                            await Promise.resolve(interactionLifecycle.publishRollbackRanges([{
+                                target: request.target,
+                                ...rollbackRange,
+                                rolledBackAt,
+                            }])).catch((error) => {
                                 logger.debug(
                                     '[NativeAgentSession] failed to publish conversation rollback range metadata (non-fatal)',
                                     error,
@@ -5765,6 +5756,14 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
                         { exec: services.exec, signal },
                     )
                     : null;
+            // Owner facts a protected runner sends to its daemon once this Open is recorded
+            // (terminal binding, work state, rollback ranges).
+            const publishOwnerRuntimeFactsAfterOpen = params.attestSessionOpen
+                ? async (ownerRuntimeFacts: SessionOwnerRuntimeFacts) => {
+                    signal.throwIfAborted();
+                    await attestOpenOutcome('commit', { ownerRuntimeFacts });
+                }
+                : undefined;
             const terminalHostScope = sessionHostServices.terminalHost
                 ? createNativeAgentTerminalHostScope({
                     owner: sessionHostServices.terminalHost,
@@ -5775,12 +5774,7 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
                     reportSessionMetadataToDaemon:
                         params.reportSessionMetadataToDaemon ?? reportSessionToDaemonIfRunning,
                     // The terminal binds at the first message, after the daemon recorded this Open.
-                    ...(params.attestSessionOpen ? {
-                        publishOwnerRuntimeFacts: async (ownerRuntimeFacts: SessionOwnerRuntimeFacts) => {
-                            signal.throwIfAborted();
-                            await attestOpenOutcome('commit', { ownerRuntimeFacts });
-                        },
-                    } : {}),
+                    ...(publishOwnerRuntimeFactsAfterOpen ? { publishOwnerRuntimeFacts: publishOwnerRuntimeFactsAfterOpen } : {}),
                 })
                 : null;
             const publications = createNativeAgentSessionPublications({
@@ -5897,6 +5891,7 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
                     signal,
                     isCurrent: identity.isCurrent,
                     session: hostRuntimeParams.session,
+                    publishOwnerRuntimeFacts: publishOwnerRuntimeFactsAfterOpen,
                     requireTurnPublication: liveTeamCredentialOpen?.deliveryMode === 'brokered',
                     transcriptIdentity: {
                         session: hostRuntimeParams.session,
@@ -5972,6 +5967,7 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
                     { id: 'acp-plan', itemKinds: ['todo'] },
                 ],
                 isCurrent: identity.isCurrent,
+                readOwnerRuntimeFactsPublisher: () => publishOwnerRuntimeFactsAfterOpen,
                 ...(hostRuntimeParams.recordRuntimeLimitMeasurement
                     ? { recordRuntimeLimitMeasurement: hostRuntimeParams.recordRuntimeLimitMeasurement }
                     : {}),
@@ -6642,6 +6638,13 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
                         : {}),
                     getLastObservedMessageSeq: () => hostRuntimeParams.session.getLastObservedMessageSeq(),
                     updateMetadata: (updater) => hostRuntimeParams.session.updateMetadata(updater),
+                    publishRollbackRanges: (ranges) => writeSessionOwnerRuntimeFacts({
+                        session: { canWriteOwnerMetadata: () => hostRuntimeParams.session.canWriteOwnerMetadata?.() ?? true },
+                        facts: { rollbackRanges: { ranges: [...ranges] } },
+                        writeLocally: () => hostRuntimeParams.session.updateMetadata((current) =>
+                            appendSessionRollbackRanges(current, ranges)),
+                        publishToDaemon: publishOwnerRuntimeFactsAfterOpen,
+                    }),
                     onRollbackApplied: (input) => (
                         hostRuntimeParams.session.enqueueSessionTurnMutation?.({
                             v: 1,

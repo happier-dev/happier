@@ -243,6 +243,10 @@ it('seals the admitted Provider binding at a protected reopen and protected runt
       activeModel: { modelId: 'applied-model', activeSelectionV1, sessionBindingMetadata },
       agentRuntimeCapabilitiesV1: { localControl: { supported: true } },
       terminal: { mode: 'plain' as const },
+      workState: { sourceKey: 'acme/runtime/session/todos', sourceFamily: 'plugin-agent/acme/runtime/todos', itemKinds: ['todo' as const],
+        agentId: 'not-the-runner-agent', observedAtMs: 5, primaryItemId: null, items: [{ id: 'todo:plugin-agent/acme/runtime/todos:todo-1',
+          kind: 'todo' as const, origin: 'vendor' as const, status: 'active' as const, title: 'protected-todo-title', updatedAt: 5 }] },
+      rollbackRanges: { ranges: [{ target: { type: 'latest_turn' as const }, startSeqInclusive: 4, endSeqInclusive: 9, rolledBackAt: 7 }] },
     } };
   expect(await fixture.dispatch(publication)).toMatchObject({ ok: true, result: { status: 'recorded' } });
   const openShared = (value: string) => decryptStoredSessionPayload({
@@ -263,11 +267,27 @@ it('seals the admitted Provider binding at a protected reopen and protected runt
   const sealed = tryOpenSessionOwnerMetadata({ credentials, accountEncryptionMode: 'e2ee', rawSession: row });
   expect(JSON.stringify(sealed)).toContain('changed-endpoint');
   expect(JSON.stringify(openShared(row.metadata))).not.toContain('changed-endpoint');
+  // Work state and rollback ranges are owner fields: sealed with the owner key, never in the Session-key layer.
+  expect(JSON.stringify(sealed)).toContain('protected-todo-title');
+  expect(JSON.stringify(sealed)).toMatch(/"startSeqInclusive":4,"endSeqInclusive":9/);
+  expect(JSON.stringify(openShared(row.metadata))).not.toContain('protected-todo-title');
+  expect(JSON.stringify(openShared(row.metadata))).not.toContain('startSeqInclusive');
+  // The daemon labels the work state with the Session's own Agent, never the process's claim.
+  expect(JSON.stringify(sealed)).not.toContain('not-the-runner-agent');
   const committedVersion = row.metadataVersion;
   expect(await fixture.dispatch({
     ...publication, requestId: 'foreign-session-facts',
     request: { ...publication.request, sessionId: 'custodian-session' },
   })).toMatchObject({ ok: false });
+  expect(row.metadataVersion).toBe(committedVersion);
+  // Strict facts: the request contract refuses an unknown key, top-level or nested, by its name, so nothing is written.
+  for (const ownerRuntimeFacts of [
+    { ...publication.ownerRuntimeFacts, sessionWorkStateV1: { v: 1 } },
+    { ...publication.ownerRuntimeFacts, workState: { ...publication.ownerRuntimeFacts.workState, ownedItemIdPrefixes: [''] } },
+    { ...publication.ownerRuntimeFacts, rollbackRanges: { ...publication.ownerRuntimeFacts.rollbackRanges, sessionId: 'custodian-session' } },
+  ]) {
+    await expect(fixture.dispatch({ ...publication, requestId: 'extra-key-facts', ownerRuntimeFacts } as never)).rejects.toThrow(/Unrecognized key/);
+  }
   expect(row.metadataVersion).toBe(committedVersion);
 
   const wrongAgent = sealMetadata(createTestMetadata({ flavor: 'opencode' }));

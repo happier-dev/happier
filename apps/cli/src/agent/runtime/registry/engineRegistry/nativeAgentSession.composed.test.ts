@@ -129,6 +129,7 @@ import {
 } from '@/agent/runtime/session/terminal/contract';
 import type { Credentials } from '@/persistence';
 import type { Metadata } from '@/api/types';
+import { applySessionOwnerRuntimeFacts, type SessionOwnerRuntimeFacts } from '@/agent/runtime/identity/metadata/ownerRuntimeFacts';
 import type { RpcHandler } from '@/api/rpc/types';
 import { captureSessionLaunchControlMetadata, createSessionMetadata } from '@/agent/runtime/createSessionMetadata';
 import type { AgentRuntimeRegistrationLease } from '@/plugins/runtime/lifecycle/contributions/targetAgents';
@@ -5157,6 +5158,53 @@ describe('native Agent session host adapter', () => {
         await created.operations.resetOrDisposeRuntime();
     });
 
+    it('sends a Session-key-only runner\'s activity headlines to its daemon in one fact', async () => {
+        let workflowActivity: Readonly<{ publishHeadlines(bundle: unknown): Promise<void> }> | undefined;
+        const runtime: AgentRuntime = {
+            sessions: {
+                open: vi.fn(async (_request, context) => {
+                    workflowActivity = (context.session.services as unknown as Readonly<{
+                        workflowActivity: NonNullable<typeof workflowActivity>;
+                    }>).workflowActivity;
+                    return { send: vi.fn(async () => ({ status: 'admitted' as const })), watch: () => ({ dispose: () => undefined }), dispose: vi.fn() };
+                }),
+            },
+        };
+        const agentId = 'acme-native-protected-activity-agent';
+        const contributions = createExternalContributionFixtures(agentId);
+        // Blocker 23: an encrypted Session's runner holds only the Session key.
+        const session = createNativeSessionClientTestPort('session-native-protected-activity', { canWriteOwnerMetadata: () => false });
+        const ownerFactsSentToDaemon: SessionOwnerRuntimeFacts[] = [];
+        const plan = await createNativeAgentRuntimeSessionPlan({
+            runtime, lease: createLease(agentId), backend: contributions.backend, agent: contributions.agent,
+            sessionInput: buildPluginSessionBindingInput({
+                credentials, directory: '/tmp/acme-native-protected-activity', backendTarget: { kind: 'backend', backendId: agentId },
+            }),
+            createSessionHostServiceOwners: () => createSessionHostServiceOwners(),
+            // The runner→daemon process boundary; the daemon applies the facts with the owner key.
+            attestSessionOpen: async ({ ownerRuntimeFacts }) => { if (ownerRuntimeFacts) ownerFactsSentToDaemon.push(ownerRuntimeFacts); },
+        });
+        if (!plan.config.createSessionRuntime) throw new Error('expected a session runtime factory');
+        const created = await plan.config.createSessionRuntime({
+            directory: '/tmp/acme-native-protected-activity', metadata: {}, machineId: 'machine-1', session,
+            transcriptSession: {}, messageBuffer: {}, mcpServers: {}, permissionHandler: {},
+            getPermissionMode: () => 'default', setThinking: () => undefined, memoryRecallGuidanceEnabled: false,
+        } as never);
+        if (!workflowActivity) throw new Error('expected workflow activity services');
+        const headline = createWorkflowActivityHeadline();
+        const agentActivity = createAgentActivityHeadline();
+
+        await workflowActivity.publishHeadlines({ workflow: headline, agentActivity });
+
+        expect(session.getMetadataSnapshot()).not.toHaveProperty('sessionWorkflowActivityHeadlineV1');
+        expect(session.getMetadataSnapshot()).not.toHaveProperty('sessionAgentActivityHeadlineV1');
+        expect(ownerFactsSentToDaemon).toHaveLength(1);
+        const ownerMetadata = applySessionOwnerRuntimeFacts({} as Metadata, ownerFactsSentToDaemon[0]!);
+        expect(ownerMetadata.sessionWorkflowActivityHeadlineV1).toEqual(headline);
+        expect(ownerMetadata.sessionAgentActivityHeadlineV1).toEqual(agentActivity);
+        await created.operations.resetOrDisposeRuntime();
+    });
+
     it('projects the canonical terminal host only into an eligible session scope and fences its lifecycle', async () => {
         const handles: TerminalHostHandle[] = [];
         const injectionSignals: AbortSignal[] = [];
@@ -5468,13 +5516,15 @@ describe('native Agent session host adapter', () => {
     });
 
     it.each([
-        ['live', 'revert'],
-        ['resume', 'revert'],
-        ['resume', 'methodNotFound'],
-        ['resume', 'applied'],
-        ['resume', 'notApplied'],
-        ['resume', 'missingCheckpoint'],
-    ] as const)('rolls back completed and interrupted Codex turns through native evidence (%s, %s)', async (attachment, outcome) => {
+        ['live', 'revert', false],
+        ['resume', 'revert', false],
+        ['resume', 'methodNotFound', false],
+        ['resume', 'applied', false],
+        ['resume', 'notApplied', false],
+        ['resume', 'missingCheckpoint', false],
+        // Blocker 23: an encrypted Session's runner holds only the Session key, so its daemon records the ranges.
+        ['live', 'revert', true],
+    ] as const)('rolls back completed and interrupted Codex turns through native evidence (%s, %s, Session key only: %s)', async (attachment, outcome, sessionKeyOnly) => {
         // Load the actual cross-package UI consumer without pulling its UI-owned @ alias
         // source graph into the CLI compiler program. Vitest resolves its real imports.
         const rollbackUiModulePath = '../../../../../../../apps/ui/sources/sync/domains/sessionRollback/rollbackUiSupport.ts';
@@ -5501,10 +5551,12 @@ describe('native Agent session host adapter', () => {
             const mutations: SessionTurnMutationV1[] = [];
             const events: AgentSessionRuntimeEvent[] = [];
             let persisted: ReturnType<typeof SessionTurnsProjectionV1Schema.parse> | null = null;
+            const ownerFactsSentToDaemon: SessionOwnerRuntimeFacts[] = [];
             const hostSession = createNativeSessionClientTestPort(sessionId, {
                 readSessionTurnsProjection: async () => persisted,
                 getLastObservedMessageSeq: () => 25,
                 enqueueSessionTurnMutation: (mutation: SessionTurnMutationV1) => { mutations.push(mutation); },
+                ...(sessionKeyOnly ? { canWriteOwnerMetadata: () => false } : {}),
             });
             const openHost = async (resume: boolean) => {
                 const plan = await createNativeAgentRuntimeSessionPlan({
@@ -5516,6 +5568,10 @@ describe('native Agent session host adapter', () => {
                         ...(resume ? { resume: 'fresh-thread' } : {}),
                     }),
                     createSessionHostServiceOwners: () => createSessionHostServiceOwners(),
+                    // The runner→daemon process boundary; the daemon applies the facts with the owner key.
+                    ...(sessionKeyOnly ? { attestSessionOpen: async ({ ownerRuntimeFacts }) => {
+                        if (ownerRuntimeFacts) ownerFactsSentToDaemon.push(ownerRuntimeFacts);
+                    } } : {}),
                 });
                 if (!plan.config.createSessionRuntime) throw new Error('Expected native session runtime');
                 const created = await plan.config.createSessionRuntime({
@@ -5618,7 +5674,11 @@ describe('native Agent session host adapter', () => {
                     ? { method: 'thread/rollback', params: { threadId: 'fresh-thread', numTurns: 2 } }
                     : { method: 'thread/revert', params: { threadId: 'fresh-thread', beforeTurnId: 'provider-turn-1' } });
                 if (outcome === 'applied') expect(fixture.requests.some((request) => request.method === 'thread/turns/list')).toBe(true);
-                const rollbackRanges = readSessionRollbackRangesV1(hostSession.getMetadataSnapshot());
+                if (sessionKeyOnly) expect(hostSession.getMetadataSnapshot()).not.toHaveProperty('sessionRollbackRangesV1');
+                const ownerMetadata = sessionKeyOnly
+                    ? ownerFactsSentToDaemon.reduce<Metadata>((metadata, facts) => applySessionOwnerRuntimeFacts(metadata, facts), {} as Metadata)
+                    : hostSession.getMetadataSnapshot();
+                const rollbackRanges = readSessionRollbackRangesV1(ownerMetadata);
                 expect(rollbackRanges).toEqual([{ startSeqInclusive: 10, endSeqInclusive: 25 }]);
                 for (const seq of [10, 11, 21, 22]) expect(isMessageRolledBack({ message: { seq } as Message, rollbackRanges })).toBe(true);
             } finally {
