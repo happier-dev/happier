@@ -13,6 +13,7 @@ import { readActionCredentialScopeDeniedHttpFailureV1 } from '@happier-dev/proto
 import { projectUsageSessionTimingV1 } from '@happier-dev/protocol/usage/usageWorkEvidence';
 import type { UsageSessionTimingV1 } from '@happier-dev/protocol/usage/usageTimingV1';
 import { SESSION_CONTENT_ROOT_UPGRADE_PENDING_CODE, SESSION_LAUNCH_HEADER_V1 } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
+import { projectAutomationSessionLifecycleLaunchProfileId } from '@happier-dev/protocol/automations/automationSessionLifecycle';
 
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
 import { HappyError } from '@/utils/errors/errors';
@@ -283,7 +284,13 @@ export async function createSessionCreateOrLoad(input: SessionCreateOrLoadInput)
     input.assertCurrent();
     const headers = new Headers({ 'Content-Type': 'application/json' });
     headers.set('Authorization', `Bearer ${input.credentials.token}`);
-    if (input.selfBirthTarget) headers.set(SESSION_LAUNCH_HEADER_V1, JSON.stringify(input.selfBirthTarget));
+    const { profileId, machineId } = input.metadata;
+    const launchTarget = input.selfBirthTarget ?? (typeof machineId === 'string' && typeof profileId === 'string'
+        ? { machineId } : undefined);
+    if (launchTarget) headers.set(SESSION_LAUNCH_HEADER_V1, JSON.stringify({
+        ...launchTarget,
+        ...(typeof profileId === 'string' ? { profileDigest: projectAutomationSessionLifecycleLaunchProfileId(profileId) } : {}),
+    }));
     const response = await input.request('/v1/sessions', {
         method: 'POST', headers, body: JSON.stringify(body),
     });

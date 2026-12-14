@@ -48,6 +48,21 @@ import { clearActiveAccountSettingsSnapshot, setActiveAccountSettingsSnapshot } 
 import { artifactListResponse } from '../../../../cli/src/testkit/http/artifactHome';
 import { reloadConfiguration } from '../../../../cli/src/configuration';
 import { buildAcpAgentMessageEnvelope } from '../../../../cli/src/api/session/acpMessageEnvelope';
+import { ApiClient } from '../../../../cli/src/api/api';
+import { runWithServerHttpBaseUrl } from '../../../../cli/src/api/client/serverHttpBaseUrl';
+import { readOrCreateInstallationIdentity } from '../../../../cli/src/daemon/identity/store';
+import { commitDaemonLaunchSession } from '../../../../cli/src/daemon/spawn/commitDaemonLaunchSession';
+import { resolveSpawnLaunchProfileDefaults } from '../../../../cli/src/daemon/spawn/resolveSpawnLaunchProfileDefaults';
+import { readProfilesFromAccountSettings } from '../../../../cli/src/settings/profiles/readProfilesFromAccountSettings';
+import { deriveSessionCreationTagV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationIdentityV1';
+import { readSessionLaunchHeaderV1, SESSION_LAUNCH_HEADER_V1 } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
+import { StoredSessionOwnerMetadataEnvelopeV1Schema } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
+import { encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol';
+import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
+import { featuresRoutes } from '@/app/api/routes/features/featuresRoutes';
+import { registerAccountEncryptionRoutes } from '@/app/api/routes/account/registerAccountEncryptionRoutes';
+import { registerSessionCreateOrLoadRoute } from '@/app/api/routes/session/registerSessionCreateOrLoadRoute';
+import { registerSessionListingRoutes } from '@/app/api/routes/session/registerSessionListingRoutes';
 
 const serverId = 'srv_00000000000000000000000000000000';
 const authentication = createPresentUserSessionAccessAuthentication();
@@ -101,6 +116,76 @@ describe('Session lifecycle scoped admission', () => {
         if (!prepared.ok) throw new Error(prepared.rejection.reason);
         return inTx(tx => createOrRejoinLayout1SessionByTagInTx(tx, prepared.prepared, authentication));
     }
+
+    it('admits a matching Preset automation exactly once from the first daemon birth POST', async () => {
+        harness.resetEnv({ HAPPIER_SERVER_IDENTITY_ID: serverId, HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional' });
+        const current = await owner();
+        const presetId = 'matching-preset';
+        const installation = await readOrCreateInstallationIdentity();
+        await db.machine.update({ where: { id: current.machineId }, data: {
+            installationId: installation.installationId,
+            installationPublicKey: new Uint8Array(Buffer.from(installation.publicKey, 'base64url')),
+            metadata: encodePlainMachineStoredContent({ host: 'preset-launch', platform: process.platform,
+                happyCliVersion: 'test', homeDir: '/home/test', happyHomeDir: '/home/test/.happier' }),
+            dataEncryptionKey: new Uint8Array(Buffer.from(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64')),
+        } });
+        const startHabit = (id: string) => habit(current, { kind: 'sessionLifecycle', events: ['sessionStarted'],
+            policy: { kind: 'everyMatch' }, filter: { v: 1, all: [{ op: 'eq', field: '/launchProfileId', value: id }] } });
+        const matching = await startHabit(presetId);
+        const other = await startHabit('other-preset');
+        const credentials = { token: await createAccountTokenForTests(current.accountId, {
+            kind: 'account', authority: 'present_user',
+        }), encryption: null };
+        const directory = harness.baseDir;
+        const agentTarget = { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } as const;
+        const record = ProfileRecordV1Schema.parse({ v: 1, id: presetId, enabled: true, promptStack: [], secretBindings: {},
+            definition: { kind: 'inline', profile: { v: 2, id: presetId,
+                name: 'Matching Preset', createdAt: 1, updatedAt: 1 } },
+        });
+        const profileCatalog = { status: 'ready', source: 'destination', authority: 'active', control: null,
+            controlRevision: 'absent', records: [{ record, revision: 1 }], diagnostics: [], referenceGuardRevision: 1,
+        } as const;
+        const admitted = await resolveSpawnLaunchProfileDefaults({
+            options: { directory, profileId: presetId, agentTarget, machineId: current.machineId },
+            effectiveBackendTarget: agentTarget, rawSettings: {}, profileCatalog,
+            profilesSnapshot: readProfilesFromAccountSettings({}, undefined, undefined, profileCatalog),
+        });
+        if (!admitted.ok) throw new Error(`The daemon refused the selected Preset: ${JSON.stringify(admitted.result)}`);
+        const tag = deriveSessionCreationTagV1({ callerCreationNamespace: 'daemon.spawn', creationKey: randomUUID() });
+        const posts: Array<{ launch: unknown; owner: unknown }> = [];
+        await withAuthenticatedTestApp((app) => {
+            featuresRoutes(app);
+            registerAccountEncryptionRoutes(app);
+            registerSessionCreateOrLoadRoute(app);
+            registerSessionListingRoutes(app);
+            app.addHook('preHandler', async request => {
+                if (request.method !== 'POST' || request.url !== '/v1/sessions') return;
+                const body = request.body as { ownerMetadata?: unknown };
+                posts.push({ launch: readSessionLaunchHeaderV1(request.headers[SESSION_LAUNCH_HEADER_V1]), owner: body.ownerMetadata });
+            });
+        }, async app => {
+            const serverUrl = await app.listen({ host: '127.0.0.1', port: 0 });
+            const api = await ApiClient.create(credentials);
+            const create = () => runWithServerHttpBaseUrl(serverUrl, () => commitDaemonLaunchSession({
+                api, credentials, options: { ...admitted.options, sessionCreationTag: tag },
+                directory, accountSettings: {}, localBirthMachineId: current.machineId,
+            }));
+            const first = await create();
+            expect(first, JSON.stringify(first)).toMatchObject({ ok: true, session: { created: true } });
+            if (!first.ok) throw new Error('Session birth did not commit');
+            const sourceSessionId = first.session.sessionId;
+            const runs = () => db.automationRun.findMany({ where: { causeSourceSessionId: sourceSessionId,
+                triggerId: { in: [matching.trigger.id, other.trigger.id] } }, select: { triggerId: true } });
+            expect.soft(posts[0]?.launch).toMatchObject({ profileDigest: projectAutomationSessionLifecycleLaunchProfileId(presetId) });
+            expect.soft(StoredSessionOwnerMetadataEnvelopeV1Schema.parse(posts[0]?.owner)).toMatchObject({
+                t: 'plain', v: { workspace: { profileId: presetId } },
+            });
+            expect.soft(await runs()).toEqual([{ triggerId: matching.trigger.id }]);
+            expect(await create()).toMatchObject({ ok: true, session: { created: false, sessionId: sourceSessionId } });
+            expect(posts).toHaveLength(2);
+            expect(await runs()).toEqual([{ triggerId: matching.trigger.id }]);
+        }, { authentication: 'real' });
+    });
 
     it('includes Account habits once as inherited context without exposing another Account habits', async () => {
         const current = await owner();
