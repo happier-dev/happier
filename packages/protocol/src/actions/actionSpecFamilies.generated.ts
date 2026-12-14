@@ -568,6 +568,8 @@ export const ACTION_SPEC_MCP_TOOL_BINDINGS: readonly (readonly [name: string, id
   ["supporter_ring_set", "supporter.ring.set"],
   ["supporter_ask_close", "supporter.ask.close"],
   ["github_star_status", "github.star.status"],
+  ["app_icon_list", "app.icon.list"],
+  ["app_icon_set", "app.icon.set"],
   ["session_retention_leaving_list", "session.retention.leaving.list"],
   ["session_retention_leaving_dismiss", "session.retention.leaving.dismiss"],
   ["session_retention_summary_get", "session.retention.summary.get"],

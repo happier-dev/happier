@@ -31,7 +31,7 @@ import { isSideChatActionId } from '@happier-dev/protocol/actions/sideChatAction
 import { isSettingsDeclarationActionIdV1 } from '@happier-dev/protocol/actions/settingsDeclarationActionFamily';
 import { isUpdatesActionId } from '@happier-dev/protocol/actions/updatesActionFamily';
 import { isWorkspaceActionId } from '@happier-dev/protocol/actions/workspaceActionFamily';
-import { isCurrentUiContextActionId, isSessionClientControlActionId, isSessionOrganizationAppearanceActionId, SESSION_PENDING_SEND_NOW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { APP_ICON_LIST_ACTION_ID_V1, APP_ICON_SET_ACTION_ID_V1, isCurrentUiContextActionId, isSessionClientControlActionId, isSessionOrganizationAppearanceActionId, SESSION_PENDING_SEND_NOW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { readWidgetActionSessionTargetV1, readWidgetActionSurfaceV1 } from '@happier-dev/protocol/widgets/actionsV1';
 
 export type ClientActionMachineRpc = Readonly<{
@@ -58,7 +58,8 @@ export function createClientActionReverseDispatcher(
     const exactUiRoute = currentUiContextAction && !voiceRun ? context.sideChatUiRouteV1 : undefined;
     const clientNotAvailable = () => ({ ok: false as const, errorCode: 'client_not_available', error: 'client_not_available' });
     const sideChatAction = isSideChatActionId(actionId);
-    if ((currentUiContextAction || sideChatAction) && !voiceRun && context.actionCaller?.kind === 'session'
+    const appIconAction = actionId === APP_ICON_LIST_ACTION_ID_V1 || actionId === APP_ICON_SET_ACTION_ID_V1;
+    if ((currentUiContextAction || sideChatAction || appIconAction) && !voiceRun && context.actionCaller?.kind === 'session'
       && (!principalAccountId || context.actionRequestAttributionV1?.requester?.accountId !== principalAccountId)) {
       return clientNotAvailable();
     }

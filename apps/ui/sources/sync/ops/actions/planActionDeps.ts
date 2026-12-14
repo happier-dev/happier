@@ -75,6 +75,7 @@ function deviceIconActions(readEntitlement: (refresh: boolean) => Promise<Readon
             } catch {
                 return refusal('app_icon_change_failed');
             }
+            return { iconId: icon.id };
         },
     };
 }

@@ -25,7 +25,9 @@ describe('device icon Actions', () => {
     beforeEach(() => { native.current = null; native.supported = true; native.ignoresChange = false; });
 
     it('sets a free icon through the installed native host and lists the resulting selection', async () => {
-        await expect(execute(APP_ICON_SET_ACTION_ID_V1, { iconId: 'night' }, context)).resolves.toMatchObject({ ok: true });
+        await expect(execute(APP_ICON_SET_ACTION_ID_V1, { iconId: 'night' }, context)).resolves.toMatchObject({
+            ok: true, result: { iconId: 'night' },
+        });
         expect(await execute(APP_ICON_LIST_ACTION_ID_V1, {}, context)).toMatchObject({ ok: true, result: {
             supported: true, currentIconId: 'night', icons: [
                 { id: 'default', locked: false }, { id: 'night', locked: false },

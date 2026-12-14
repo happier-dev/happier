@@ -29,6 +29,8 @@ export const autoApprovedNames: readonly string[] = Object.freeze([
   "agents_config_options_list",
   "agents_models_list",
   "agents_session_modes_list",
+  "app_icon_list",
+  "app_icon_set",
   "app_updates_check",
   "app_updates_get",
   "app_updates_skip",

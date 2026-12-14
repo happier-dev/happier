@@ -584,6 +584,16 @@ existing Draft Save Action. Use matching 0.3 development clients and daemons
 for these strict Action DTOs. Save writes the same Workflow definition and
 trigger formats.
 
+## Connected App icon Actions (unreleased 0.3)
+
+CLI, MCP and Agent Sessions use the existing client Action transport to list and
+change icons on one connected App. The receiving App returns the applied icon ID
+after a successful native change. Use matching 0.3 development daemon and App
+builds for remote icon changes. An earlier development App can apply the icon
+without the typed receipt. If the caller reports `outcome_uncertain`, list the
+current icon before retrying. Local selection and the 0.2 UI route keep their
+existing behavior.
+
 ## Mounted Team credential Usage reads (unreleased 0.3)
 
 A Team Usage period selected by a Session caller returns its typed Home result

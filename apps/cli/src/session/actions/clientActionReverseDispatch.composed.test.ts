@@ -8,7 +8,7 @@ import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSet
 import { createBlockingApprovalCoordinator } from '@happier-dev/protocol/actions/blockingApprovalCoordinator';
 import { WORKFLOW_LIBRARY_VIEW_ACTION_IDS, WORKFLOW_RUN_VIEW_ACTION_IDS } from '@happier-dev/protocol/actions/scopeActionIdsV1';
 import { SIDE_CHAT_ACTION_IDS } from '@happier-dev/protocol/actions/sideChatActionIds';
-import { BILLING_CHECKOUT_OPEN_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { APP_ICON_LIST_ACTION_ID_V1, APP_ICON_SET_ACTION_ID_V1, BILLING_CHECKOUT_OPEN_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { TEAM_BILLING_CHECKOUT_OPEN_ACTION_ID_V1 } from '@happier-dev/protocol/teams/actionIdsV1';
 import { describe, expect, it } from 'vitest';
 import { createActionExecutor, getActionSpec, RPC_METHODS, RPC_ERROR_CODES, UiActionDispatchRequestV1Schema, ActionIdSchema } from '@happier-dev/protocol';
@@ -25,9 +25,11 @@ import { WidgetInstanceActionInputSchemasV1 } from '@happier-dev/protocol/widget
 import { normalizeUsageQuery } from '@happier-dev/protocol/inputs/usageQuery';
 import { ExternalActionExecutionAuthorizationV1Schema, projectExternalActionExecutionResultV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { normalizeActionExecuteResult, projectCliActionFailure } from '@/cli/commands/session/shared/normalizeActionExecuteResult';
+import { createEmptyActionAutomationPortV1 } from '../../../../../packages/protocol/src/actions/executor/actionAutomationAdmission.testkit';
 
-function executor(client: ClientActionMachineRpc | null) {
+function executor(client: ClientActionMachineRpc | null, actionAutomations?: ReturnType<typeof createEmptyActionAutomationPortV1>) {
   return createActionExecutor({ ...createUnavailableActionTransportDeps(),
+    ...(actionAutomations ? { actionAutomations } : {}),
     clientActionExecute: createClientActionReverseDispatcher(() => client),
     settingsDeclarationAction: createCliSettingsDeclarationAction({}) });
 }
@@ -38,6 +40,109 @@ const disconnectedClient: ClientActionMachineRpc = {
 };
 
 describe('client Action reverse delivery', () => {
+  const iconSessionId = 'background-session';
+  const iconRequester = (accountId: string) => ActionRequestAttributionV1Schema.parse({
+    requestRef: 'admitted-icon-turn', requester: { serverId: 'home', accountId },
+    persona: { serverId: 'home', sessionId: iconSessionId }, origin: null,
+  });
+  const iconSessionCaller = { kind: 'session', sessionId: iconSessionId, starterDepth: 0, turnDepth: 0 } as const;
+
+  it.each(['cli', 'mcp', 'agent'] as const)('lists and sets the icon in the requesting Account app from %s', async surface => {
+    let currentIconId = 'default';
+    const actions = executor({
+      hasConnectedClientRpcHandler: method => method === RPC_METHODS.UI_ACTION_EXECUTE,
+      callConnectedClientRpc: async (method, raw, options) => {
+        expect(method).toBe(RPC_METHODS.UI_ACTION_EXECUTE);
+        expect(options.principalAccountId).toBe('alice');
+        expect(options.answeringClient).toEqual({ requireSingle: true });
+        const request = UiActionDispatchRequestV1Schema.parse(raw);
+        expect(request.sessionId).toBeUndefined();
+        options.onIssued();
+        if (request.actionId === APP_ICON_SET_ACTION_ID_V1) {
+          expect(request.input).toEqual({ iconId: 'night' });
+          currentIconId = 'night';
+          return { ok: true, result: { v: 1, execution: { ok: true, result: { iconId: currentIconId } } } };
+        }
+        expect(request.actionId).toBe(APP_ICON_LIST_ACTION_ID_V1);
+        const result = { supported: true, currentIconId, icons: [
+          { id: 'default', name: 'Default', locked: false }, { id: 'night', name: 'Night', locked: false },
+        ] };
+        return { ok: true, result: { v: 1, execution: { ok: true, result } } };
+      },
+    });
+    const context: ActionExecutorContext = {
+      surface, authority: 'account_automation', serverId: 'home', runtimeAccountId: 'alice',
+      ...(surface === 'agent' ? {
+        defaultSessionId: iconSessionId,
+        actionCaller: iconSessionCaller,
+        actionRequestAttributionV1: iconRequester('alice'),
+      } : {}),
+    };
+    await expect(actions.execute(APP_ICON_LIST_ACTION_ID_V1, {}, context)).resolves.toMatchObject({
+      ok: true, result: { currentIconId: 'default' },
+    });
+    await expect(actions.execute(APP_ICON_SET_ACTION_ID_V1, { iconId: 'night' }, context)).resolves.toMatchObject({
+      ok: true, result: { iconId: 'night' },
+    });
+    await expect(actions.execute(APP_ICON_LIST_ACTION_ID_V1, {}, context)).resolves.toMatchObject({
+      ok: true, result: { currentIconId: 'night' },
+    });
+  });
+
+  it('refuses to set the installed Account’s icon for another Session requester without their own App binding', async () => {
+    const calls: string[] = [];
+    const actions = executor({
+      hasConnectedClientRpcHandler: () => true,
+      callConnectedClientRpc: async (method) => {
+        calls.push(method);
+        return { ok: true, result: { v: 1, execution: { ok: true, result: { iconId: 'night' } } } };
+      },
+    });
+    const result = await actions.execute(APP_ICON_SET_ACTION_ID_V1, { iconId: 'night' }, {
+      surface: 'agent', authority: 'account_automation', serverId: 'home', runtimeAccountId: 'alice',
+      defaultSessionId: iconSessionId, actionCaller: iconSessionCaller, actionRequestAttributionV1: iconRequester('bob'),
+    });
+    expect({ result, calls }).toMatchObject({ result: { ok: false, errorCode: 'client_not_available' }, calls: [] });
+  });
+
+  it('sets the requester’s device icon when the admitted App binding belongs to them', async () => {
+    const { computeExternalActionRequestEnvelopeDigestV1 } = await import('@happier-dev/protocol/actions/externalActionExecutionAuthorization');
+    const actionId = APP_ICON_SET_ACTION_ID_V1;
+    const input = { iconId: 'night', clientId: 'bob-phone' };
+    const target = { kind: 'machine', machineId: 'shared-machine' } as const;
+    const source = { machineId: target.machineId, installationId: 'alice-installation' };
+    const requestId = 'icon-change';
+    const attribution = iconRequester('bob');
+    const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-admitted-source', binding: {
+      serverIdentityId: 'stable-home', accountId: 'bob', custodianAccountId: 'alice', ...source, actionId, requestId, target,
+      authentication: { kind: 'account', tokenEpoch: 0 },
+      requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1({ v: 1, requestId, target, input }),
+      sessionActionOrigin: { v: 1, caller: iconSessionCaller, sourceTurnId: 'bob-turn', callerPermissionMode: 'yolo',
+        requestId, causalPermissionAuthority: { kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'yolo' },
+        actionRequestAttributionV1: attribution },
+      sessionActionSource: source,
+    } });
+    const deliveries: Array<{ principalAccountId: string | undefined; clientId: string | undefined }> = [];
+    const actions = executor({
+      hasConnectedClientRpcHandler: method => method === RPC_METHODS.UI_ACTION_EXECUTE,
+      callConnectedClientRpc: async (method, params, options) => {
+        expect(method).toBe(RPC_METHODS.UI_ACTION_EXECUTE);
+        const request = UiActionDispatchRequestV1Schema.parse(params);
+        expect(request.actionId).toBe(actionId);
+        deliveries.push({ principalAccountId: options.principalAccountId, clientId: options.answeringClient?.clientId });
+        options.onIssued();
+        return { ok: true, result: { v: 1, execution: { ok: true, result: { iconId: 'night' } } } };
+      },
+    }, createEmptyActionAutomationPortV1('bob'));
+    const result = await actions.execute(actionId, input, {
+      surface: 'agent', authority: 'account_automation', serverId: 'home', serverIdentityId: 'stable-home', runtimeAccountId: 'alice',
+      defaultSessionId: iconSessionId, actionCaller: iconSessionCaller, actionRequestAttributionV1: attribution,
+      externalActionExecutionAuthorization: authorization, externalActionTarget: target, actionRequestId: requestId,
+    });
+    expect(result).toEqual({ ok: true, result: { iconId: 'night' } });
+    expect(deliveries).toEqual([{ principalAccountId: 'bob', clientId: 'bob-phone' }]);
+  });
+
   it.each([
     { actionId: BILLING_CHECKOUT_OPEN_ACTION_ID_V1, input: { offerId: 'pro', interval: 'month' },
       execution: { ok: true, result: { opened: true } } },
