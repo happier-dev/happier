@@ -52,6 +52,11 @@ const SOURCE_CONTRIBUTION = Object.freeze({
 });
 
 const HEAD_REVISION = '9f2c1a7d4b6e08f3a5c9d2e1b0847af63d5c1e29';
+const REPOSITORY_ID = 1296269;
+const DEFAULT_MERGE_MESSAGE = {
+  commitTitle: 'Consolidate the rounding logic',
+  commitMessage: 'Move rounding to the pricing service.',
+};
 
 function launchInput(): JsonValue {
   return {
@@ -77,7 +82,7 @@ function launchInput(): JsonValue {
       entryRef: {
         source: SOURCE_CONTRIBUTION,
         kindId: 'pull-request',
-        collisionScope: 'github:1296269',
+        collisionScope: `github:${REPOSITORY_ID}`,
         entryId: '1284',
       },
       observedAtMs: 1_760_000_700_000,
@@ -170,7 +175,7 @@ async function withNativeOverviewStatus(answer: JsonValue, checks: JsonValue = f
       state: overview.state ?? 'open', merged: overview.merged ?? false, draft: overview.draft ?? false,
       mergeable: overview.mergeable ?? null, mergeable_state: overview.mergeableState ?? 'unknown',
       head: { ...GITHUB_PULL_REQUEST_RESPONSE.head, sha: HEAD_REVISION },
-      base: { ...GITHUB_PULL_REQUEST_RESPONSE.base, repo: { ...GITHUB_PULL_REQUEST_RESPONSE.base.repo, id: 1296269 } },
+      base: { ...GITHUB_PULL_REQUEST_RESPONSE.base, repo: { ...GITHUB_PULL_REQUEST_RESPONSE.base.repo, id: REPOSITORY_ID } },
     } };
     if (path.includes('/rules/branches/')) return { status: 200, body: [] };
     if (path === '/graphql') return { status: 200, body: { data: { repository: {
@@ -369,6 +374,20 @@ async function mountPanel(panel: string | (() => string), options: Readonly<{
           }
           if (localId === GITHUB_TRIAGE_DETAIL_ACTION_IDS_V1.readChecks) return options.checks ?? failingChecksAnswer();
           if (localId === GITHUB_TRIAGE_DETAIL_ACTION_IDS_V1.readOverview) {
+            if (typeof input === 'object' && input !== null && 'prepareMergeMessage' in input && input.prepareMergeMessage === true) {
+              const { context } = createStubGithubTransport({ signal, respond: request => {
+                if (new URL(request.url).pathname !== '/graphql') return undefined;
+                return { status: 200, body: { data: { repository: {
+                  fullDatabaseId: REPOSITORY_ID,
+                  pullRequest: {
+                    headRefOid: HEAD_REVISION, isMergeQueueEnabled: false, isInMergeQueue: false,
+                    viewerMergeHeadlineText: DEFAULT_MERGE_MESSAGE.commitTitle,
+                    viewerMergeBodyText: DEFAULT_MERGE_MESSAGE.commitMessage,
+                  },
+                } } } };
+              } });
+              return projectNativeJsonValueForTransport(await readGithubOverview(input, context));
+            }
             overviewReads.push(localId);
             return withNativeOverviewStatus(await (options.overview ?? overviewAnswer()), options.checks ?? failingChecksAnswer());
           }
@@ -513,24 +532,37 @@ describe('the GitHub detail as Triage panels', () => {
     let reviewId = 'first-pr-review';
     let refused = true;
     let refreshGeneration = 0;
+    const first = { reviewId, roundOrdinal: 1 };
+    const second = { reviewId: 'second-pr-review', roundOrdinal: 2 };
     const fixture = await mountPanel('overview', {
       refreshGeneration: () => refreshGeneration,
-      admittedReview: () => ({ reviewId, roundOrdinal: 1 }),
-      rejectRead: id => id === 'review.get' && reviewId === 'second-pr-review' && refused
+      admittedReview: () => reviewId === first.reviewId ? first : second,
+      rejectRead: id => id === 'review.get' && reviewId === second.reviewId && refused
         ? new PluginError({ code: 'permission_denied', message: 'Review access was withdrawn', retryable: false }) : undefined,
-      onAction: id => id === 'review.get' && !(reviewId === 'second-pr-review' && refused)
-        ? { review: { reviewId, state: 'completed', counts: { total: 7, needsDecision: 3 } }, human: { needsYou: { needsYou: false } } }
-        : undefined,
+      onAction: (id, input) => {
+        if (id !== 'review.get') return undefined;
+        const request = input as typeof first;
+        const admission = [first, second].find(candidate =>
+          candidate.reviewId === request.reviewId && candidate.roundOrdinal === request.roundOrdinal);
+        if (!admission || (admission === second && refused)) return undefined;
+        return {
+          review: { reviewId: admission.reviewId, state: 'completed', currentRoundOrdinal: admission.roundOrdinal,
+            counts: { total: 7, needsDecision: admission === first ? 3 : 2 } },
+          human: { needsYou: { needsYou: false } },
+          roundRevision: { roundOrdinal: admission.roundOrdinal, reviewedHead: HEAD_REVISION },
+        };
+      },
     });
     await expect(fixture.getByText('3 findings to decide')).resolves.toBeDefined();
-    reviewId = 'second-pr-review';
+    reviewId = second.reviewId;
     await act(async () => { await fixture.updateSurface(createSurfaceContextFixture()); });
     expect(await fixture.queryByText('3 findings to decide')).toBeUndefined();
     await expect(fixture.getByText('This review didn’t open')).resolves.toBeDefined();
     refused = false;
     refreshGeneration++;
     await act(async () => { await fixture.updateSurface(createSurfaceContextFixture()); });
-    await expect(fixture.getByText('3 findings to decide')).resolves.toBeDefined();
+    await expect(fixture.getByText('2 findings to decide')).resolves.toBeDefined();
+    expect(await fixture.queryByText('3 findings to decide')).toBeUndefined();
   });
 
   it('publishes direct page Items, honors saved strip order and selects the real Files body from the phone host', async () => {
@@ -657,7 +689,9 @@ describe('the GitHub detail as Triage panels', () => {
     visible = false;
     await act(async () => { await detail.updateSurface(createSurfaceContextFixture()); });
     await act(async () => { await write.execute('merge'); });
-    expect(writes).toHaveLength(1);
+    expect(writes).toMatchObject([{ localId: GITHUB_TRIAGE_MUTATION_ACTION_IDS_V1.pullRequestMerge,
+      input: { headRevision: HEAD_REVISION, mergeMethod: 'merge', preparedMessage: DEFAULT_MERGE_MESSAGE } }]);
+    expect(overviewReads).toHaveLength(1);
     await act(async () => { await detail.dispose(); });
     mounted.splice(mounted.indexOf(detail), 1);
     await act(async () => { await write.execute('merge'); });
@@ -724,7 +758,7 @@ describe('the GitHub detail as Triage panels', () => {
     expect(writes).toHaveLength(disabled ? 0 : 1);
     if (!disabled) expect(writes[0]).toMatchObject({
       localId: facts.draft ? GITHUB_TRIAGE_MUTATION_ACTION_IDS_V1.pullRequestMarkReady : GITHUB_TRIAGE_MUTATION_ACTION_IDS_V1.pullRequestMerge,
-      input: { headRevision: HEAD_REVISION, ...(facts.draft ? {} : { mergeMethod: 'merge' }) },
+      input: { headRevision: HEAD_REVISION, ...(facts.draft ? {} : { mergeMethod: 'merge', preparedMessage: DEFAULT_MERGE_MESSAGE }) },
     });
   });
 
