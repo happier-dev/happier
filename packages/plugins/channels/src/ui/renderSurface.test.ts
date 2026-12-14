@@ -9320,6 +9320,83 @@ describe('Channels offline Account-local binding policy', () => {
     });
   });
 
+  it('settles each selected Account-local binding once through admission and CAS', async () => {
+    const account = createOfflineChannelStateFixture();
+    const second = offlineBindingRow();
+    account.collection.rows.set('binding-2', {
+      ...second,
+      rowId: 'binding-2',
+      revision: 8,
+      value: {
+        ...second.value,
+        id: 'binding-2',
+        'binding-id': 'binding-2',
+        payload: { ...second.value.payload, endpoint: { ...second.value.payload.endpoint, id: 'chat-2', label: 'Ops on-call' } },
+      },
+    });
+    let finishFirst!: () => void;
+    const first = new Promise<void>(resolve => { finishFirst = resolve; });
+    let inFlight = 0;
+    let peak = 0;
+    const admitAction = vi.fn<NonNullable<PluginUiTestkitHostHandlers['admitAction']>>(async ({ input }) => {
+      inFlight += 1;
+      peak = Math.max(peak, inFlight);
+      try {
+        if (typeof input === 'object' && input !== null && 'bindingId' in input && input.bindingId === 'binding-2') {
+          throw new PluginError({ code: 'channels_binding_set_enabled_conflict' });
+        }
+        await first;
+        return true;
+      } finally {
+        inFlight -= 1;
+      }
+    });
+    const describeFailure = vi.fn<NonNullable<PluginUiTestkitHostHandlers['presentActionFailure']>>(async () => ({
+      reason: 'This conversation changed.', nextStep: null, technicalDetails: [],
+    }));
+    const query = vi.spyOn(account.collection, 'query');
+    const bindingReads = () => query.mock.calls.filter(([request]) => request.prefix?.[0] === 'binding').length;
+    const fixture = await createPluginUiTestkit({
+      identity: { instanceId: 'channels-offline-bulk', mountNonce: 'channels-offline-bulk' },
+      authorPlugin: { id: 'happier.channels', version: '0.0.0' },
+      surface: renderSurface,
+      surfaceContext: { ...createChannelsPageSurfaceContext(), machineExecutionReady: false },
+      adapter: createChannelsSemanticAdapter(account.dataClient),
+      handlers: { admitAction, presentActionFailure: describeFailure },
+    });
+    try {
+      await selectConversationRows('channels-page-row-binding-1');
+      const earlierReads = bindingReads();
+      await fixture.press(await fixture.getByRole('button', { name: 'Resume selected' }));
+      await vi.waitFor(() => expect(admitAction).toHaveBeenCalledTimes(1));
+      const disabled = await fixture.getByRole('button', { name: 'Resume selected', state: { disabled: true } });
+      await expect(fixture.press(disabled)).rejects.toMatchObject({ code: 'stale_surface' });
+      expect(admitAction).toHaveBeenCalledTimes(1);
+      expect(account.collection.batches).toHaveLength(0);
+      expect(bindingReads()).toBe(earlierReads);
+
+      await act(async () => { finishFirst(); });
+      await vi.waitFor(() => expect(admitAction).toHaveBeenCalledTimes(2));
+      expect(admitAction.mock.calls.map(([request]) => request.input)).toEqual([
+        { bindingId: 'binding-1', expectedRevision: 5, enabled: true },
+        { bindingId: 'binding-2', expectedRevision: 8, enabled: true },
+      ]);
+      await vi.waitFor(() => expect(bindingReads()).toBe(earlierReads + 1));
+      await expect(fixture.getByText('This conversation changed.')).resolves.toBeDefined();
+      expect(describeFailure).toHaveBeenCalledWith(expect.objectContaining({
+        failure: expect.objectContaining({ errorCode: 'channels_binding_set_enabled_conflict' }),
+      }));
+      expect(document.querySelector('[data-testid="channels-binding-selection-result-binding-2"]')?.textContent).toContain('Ops on-call');
+      expect(account.collection.batches).toHaveLength(1);
+      expect(account.collection.rows.get('binding-1')).toMatchObject({ revision: 6, value: { payload: { enabled: true } } });
+      expect(account.collection.rows.get('binding-2')).toMatchObject({ revision: 8, value: { payload: { enabled: false } } });
+      expect(peak).toBe(1);
+    } finally {
+      finishFirst();
+      await fixture.dispose();
+    }
+  });
+
   it('does not present an unread Resource as retained binding details after its first read fails', async () => {
     const fixture = await createPluginUiTestkit({
       identity: { instanceId: 'channels-unread', mountNonce: 'channels-unread' },
@@ -10459,26 +10536,46 @@ describe('Channels Session tab (round 2)', () => {
   it.each([false, true])('selects across Session groups and preserves a typed per-row pause failure (inspector=%s)', async (inInspector) => {
     const conversations = jsonResource({ bindings: [
       sessionBinding({ bindingId: 'binding-live', endpoint: { audience: 'shared', label: 'happier-dev' } }),
-      sessionBinding({ bindingId: 'binding-paused', enabled: false, endpoint: { audience: 'shared', label: 'Ops on-call' } }),
+      sessionBinding({ bindingId: 'binding-paused', revision: 7, enabled: false, endpoint: { audience: 'shared', label: 'Ops on-call' } }),
     ] }, 'b');
+    let finishFirst!: () => void;
+    const first = new Promise<void>(resolve => { finishFirst = resolve; });
+    let inFlight = 0;
+    let peak = 0;
     const executeAction = vi.fn(async ({ input }: PluginUiTestkitExecuteActionInput): Promise<JsonValue> => {
-      if (typeof input === 'object' && input !== null && 'bindingId' in input && input.bindingId === 'binding-paused') {
-        throw new PluginError({ code: 'channels_binding_set_enabled_conflict', details: { requestId: 'bulk-row-conflict', effectAttempted: false } });
+      inFlight += 1;
+      peak = Math.max(peak, inFlight);
+      try {
+        if (typeof input === 'object' && input !== null && 'bindingId' in input && input.bindingId === 'binding-paused') {
+          throw new PluginError({ code: 'channels_binding_set_enabled_conflict', details: { requestId: 'bulk-row-conflict', effectAttempted: false } });
+        }
+        await first;
+        return { kind: 'updated' };
+      } finally {
+        inFlight -= 1;
       }
-      return { kind: 'updated' };
     });
+    const readConversations = vi.fn(() => conversations);
     const presentActionFailure = vi.fn<NonNullable<PluginUiTestkitHostHandlers['presentActionFailure']>>(async () => ({
       reason: 'This conversation changed.', nextStep: null, technicalDetails: [],
     }));
-    const fixture = await mountSessionTab({ conversations, executeAction, presentActionFailure, inInspector });
+    const fixture = await mountSessionTab({ conversations, executeAction, presentActionFailure, inInspector, readConversations });
     try {
       await selectConversationRows('channels-session-conversation:binding-live');
       expect(document.querySelectorAll('[data-testid="channels-binding-selection-actions"]')).toHaveLength(1);
+      const earlierReads = readConversations.mock.calls.length;
       await fixture.press(await fixture.getByRole('button', { name: 'Pause selected' }));
+      await vi.waitFor(() => expect(executeAction).toHaveBeenCalledTimes(1));
+      const disabled = await fixture.getByRole('button', { name: 'Pause selected', state: { disabled: true } });
+      await expect(fixture.press(disabled)).rejects.toMatchObject({ code: 'stale_surface' });
+      expect(executeAction).toHaveBeenCalledTimes(1);
+      expect(readConversations).toHaveBeenCalledTimes(earlierReads);
+
+      await act(async () => { finishFirst(); });
       await vi.waitFor(() => expect(executeAction).toHaveBeenCalledTimes(2));
       expect(executeAction.mock.calls.map(([request]) => request.input)).toEqual([
         { bindingId: 'binding-live', expectedRevision: 3, enabled: false },
-        { bindingId: 'binding-paused', expectedRevision: 3, enabled: false },
+        { bindingId: 'binding-paused', expectedRevision: 7, enabled: false },
       ]);
       await vi.waitFor(() => expect(presentActionFailure).toHaveBeenCalledWith(expect.objectContaining({
         failure: expect.objectContaining({ errorCode: 'channels_binding_set_enabled_conflict', requestId: 'bulk-row-conflict', effectAttempted: false }),
@@ -10486,7 +10583,12 @@ describe('Channels Session tab (round 2)', () => {
       await expect(fixture.getByText('This conversation changed.')).resolves.toBeDefined();
       expect(document.querySelector('[data-testid="channels-binding-selection-result-binding-paused"]')?.textContent).toContain('Ops on-call');
       expect(document.body.textContent).toContain('1 completed');
-    } finally { await fixture.dispose(); }
+      await vi.waitFor(() => expect(readConversations).toHaveBeenCalledTimes(earlierReads + 1));
+      expect(peak).toBe(1);
+    } finally {
+      finishFirst();
+      await fixture.dispose();
+    }
   });
 
   it.each([
