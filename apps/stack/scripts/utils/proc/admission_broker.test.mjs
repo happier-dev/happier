@@ -603,6 +603,34 @@ test('a replayed commit retains its original arrival in each gate class', { ...l
   }
 });
 
+test('a run\'s preparation step queues at the run\'s carried arrival', { ...linux, timeout: 6000 }, async t => {
+  // nl1 2026-12-14 19:41 UTC: a placed compile run's dependency install queued at
+  // position 138 as a fresh arrival, and its compile would queue again after it.
+  for (const className of ['dependency-install', 'package-dist']) {
+    await t.test(className, async t => {
+      const chargeKiB = HEAVYWEIGHT_COMMAND_RESOURCES[className].memoryKiB;
+      const totalMemoryKiB = chargeKiB + 100;
+      let availableMemoryKiB = totalMemoryKiB;
+      const { root, broker } = await fixture(t, { readMemory: () => ({ availableMemoryKiB, totalMemoryKiB }) });
+      const order = [];
+      const signal = AbortSignal.timeout(4000);
+      const submit = (name, env = {}) => runAdmittedTask({ root, className, floorKiB: chargeKiB, repoDir: root, env, signal },
+        async () => { order.push(name); return 0; });
+      const runEnv = { HAPPIER_COMMIT_GATE_ARRIVED_AT: String(Date.now() - 1) };
+      availableMemoryKiB = 0;
+      await requestAdmissionSample(root);
+      const newcomer = submit('newcomer');
+      while (broker.status().waitingCount !== 1 && !signal.aborted) await new Promise(resolve => setImmediate(resolve));
+      const preparation = submit('run preparation', runEnv);
+      while (broker.status().waitingCount !== 2 && !signal.aborted) await new Promise(resolve => setImmediate(resolve));
+      availableMemoryKiB = totalMemoryKiB;
+      await requestAdmissionSample(root);
+      await Promise.all([newcomer, preparation]);
+      assert.deepEqual(order, ['run preparation', 'newcomer']);
+    });
+  }
+});
+
 test('an overdue head keeps its held memory across a broker succession (nl1/controller 2026-11-18)', linux, async t => {
   // The successor restarted the head's 18 GiB (nl1) and 8 GiB (controller) holds at 0 and
   // admitted work ahead of it. The waiting client re-registers with the hold it was told.

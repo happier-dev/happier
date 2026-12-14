@@ -2163,7 +2163,8 @@ export async function runGitTypecheckWorker({ ssh, remoteRepo, controllerTree, e
   const target = { ...ssh, ssh: ssh.alias, platform: 'posix' };
   const execution = `commit-typecheck-${randomUUID()}`;
   const pidFile = `${ssh.cliHomeDir}/remote-exec/${execution}.pid`;
-  const gateArrival = env.HAPPIER_COMMIT_GATE_ARRIVED_AT;
+  // A packet's arrival, else this dispatch's: every admission of the run keeps it.
+  const gateArrival = env.HAPPIER_COMMIT_GATE_ARRIVED_AT || String(Date.now());
   const compiler = env.HAPPIER_TYPESCRIPT_COMPILER;
   const ref = args.find(arg => arg.startsWith('--ref='))?.slice('--ref='.length);
   const cleanupRef = exactWorkerTurnRef(ref) ? `git --git-dir "$repository" update-ref -d ${posixQuote(`refs/heads/${ref}`)}; ` : '';

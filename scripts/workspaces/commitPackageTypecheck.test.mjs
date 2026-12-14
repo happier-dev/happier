@@ -3048,6 +3048,31 @@ test('exact gate worktree jobs can hold four distinct turns at once', async t =>
   assert.deepEqual(queue(), []);
 });
 
+test('a worker dispatch carries one run arrival to every admission of that run', async () => {
+  // nl1 2026-12-14 19:41 UTC: without a carried arrival, a compile run queued once for
+  // its dependency install and again for the compile after it.
+  const { runGitTypecheckWorker } = await import('./commitPackageTypecheck.mjs');
+  for (const supplied of [undefined, '1797232500000']) {
+    const child = Object.assign(new EventEmitter(), { stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough() });
+    let script;
+    const result = runGitTypecheckWorker({
+      ssh: { alias: 'fixture', config: '/dev/null', cliHomeDir: '/fixture', hostMemoryFloorKiB: 0 },
+      remoteRepo: 'fixture/repo.git', controllerTree: 'fixture', entry: 'scripts/workspaces/commitPackageTypecheck.mjs',
+      args: ['--worker-rows'], env: supplied ? { HAPPIER_COMMIT_GATE_ARRIVED_AT: supplied } : {},
+      spawnWorker: (_file, args) => {
+        script = args.at(-1);
+        setImmediate(() => { child.stdout.end(); child.stderr.end(); child.emit('close', 0, null); });
+        return child;
+      },
+    });
+    await result;
+    // The remote script is shell-quoted inside the SSH argument.
+    const arrival = /export HAPPIER_COMMIT_GATE_ARRIVED_AT=\D{0,8}(\d+)/u.exec(script)?.[1];
+    assert.match(arrival ?? '', /^\d+$/u, 'the dispatch names the run arrival');
+    if (supplied) assert.equal(arrival, supplied);
+  }
+});
+
 test('cold entry-load preparation preserves the execution request arrival', async t => {
   const home = await mkdtemp(join(tmpdir(), 'entry-load-arrival-'));
   t.after(() => rm(home, { recursive: true, force: true }));

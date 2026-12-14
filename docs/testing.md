@@ -833,6 +833,14 @@ service order when the workspace becomes available. Newer requests wait
 through the overdue head's admission handshake. Requests larger than the
 host's capacity are refused.
 
+A Git worker run (commit gate, rolling typecheck, exact tests) carries one
+arrival: the packet's original arrival, or else its dispatch time. Its
+preparation steps (`dependency-install`, `package-dist`, `source-asset`,
+`native-custody`) and its `gate-*` steps queue at that arrival, so a run that
+must install dependencies first does not queue again for its main step. On
+2026-12-14 a compile run's install waited at position 138 on nl1 and would
+have rejoined the back of the queue for its compile.
+
 Before the bound, the broker considers achievable capacity when choosing which
 waiter can reserve. Subsequent slot releases contribute to the head's pledge.
 The waiting client sends its arrival time and held capacity when it reconnects

@@ -350,7 +350,10 @@ export async function runAdmittedTask({ root, className, floorKiB, machine,
       env, signal: cancellation.signal });
     const now = Date.now();
     // Gate writers provide the original arrival only after a passed packet replays.
-    const gateArrival = className?.startsWith('gate-') ? Number(env.HAPPIER_COMMIT_GATE_ARRIVED_AT) : NaN;
+    // A worker run carries its dispatch arrival the same way, so its preparation
+    // and its gate step keep one queue position instead of queueing twice.
+    const gateArrival = className?.startsWith('gate-') || PREPARATION_ADMISSION_CLASSES.has(className)
+      ? Number(env.HAPPIER_COMMIT_GATE_ARRIVED_AT) : NaN;
     const arrivedAt = Number.isSafeInteger(gateArrival) && gateArrival > 0
       ? Math.min(now, gateArrival) : now;
     const ownsScope = !env.HAPPIER_HEAVYWEIGHT_ADMISSION_SLOT && !env.HAPPIER_HEAVYWEIGHT_ADMISSION_TOKEN;
