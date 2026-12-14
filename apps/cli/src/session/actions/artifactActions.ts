@@ -77,7 +77,12 @@ export function createCliArtifactActions(params: Readonly<{
         case 'doc.edit.decline':
           return await params.store.decideDocEditProposal({ actionId: args.actionId, input: DocEditDeclineInputV1Schema.parse(args.input), signal,
             ...(resolveAuthorization ? { authorizationHeaders: resolveAuthorization(args.context, args.actionId) } : {}) });
-        case 'artifact.public_link.create':
+        case 'artifact.public_link.create': {
+          const input = ArtifactActionInputSchemasV1[args.actionId].parse(args.input);
+          return await params.store.publicLinks({ actionId: args.actionId,
+            input: input.audience === 'signed_in' ? input : { ...input, commentMode: input.commentMode ?? 'off' }, signal },
+          params.onPublicLinkIssued, effectAuthorization?.(args.context, args.actionId), params.resolveReviewLinkMaterial);
+        }
         case 'artifact.public_link.update':
         case 'artifact.public_link.comments.list':
         case 'artifact.public_link.comments.set_hidden':

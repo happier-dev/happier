@@ -2004,6 +2004,30 @@ describe('createAccountArtifactStore', () => {
     expect(openEncryptedDataKeyEnvelopeV1({ envelope: decodeBase64(body.keyEnvelope.encryptedDataKey), recipientSecretKeyOrSeed: contentSecret }))
       .toEqual(dataKey);
   });
+  it.each([undefined, 'off', 'open', 'view_only'] as const)(
+    'sends an explicit anonymous public-link comment mode from the CLI (%s)', async commentMode => {
+      const store = createAccountArtifactStore({ credentials: { token: 'token', encryption: null }, getAccountEncryptionMode: async () => 'plain' });
+      mockGet.mockResolvedValue({ status: 200, data: {
+        id: 'document', ownerAccountId: 'owner', access: 'owner', encryptionMode: 'plain', publicAudience: 'none',
+        header: encodePlainArtifactStoredContent({ kind: 'workflow-definition.v1', definitionId: 'document',
+          revision: { headerVersion: 1, bodyVersion: 1 }, metadata: { title: 'Workflow' } }),
+        body: encodePlainArtifactStoredContent({ body: 'definition' }), dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER,
+        headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1,
+      } });
+      mockPost.mockResolvedValue({ status: 503, data: { error: 'public_share_isolation_unavailable' } });
+      const executor = createActionExecutor({ ...createUnavailableActionTransportDeps(),
+        artifactAction: createCliArtifactActions({ store, beforeDelete: fixtureArtifactDeletionGuard(store), resolvePublishCaller: async () => null }),
+      });
+      expect(await executor.execute('artifact.public_link.create', { artifactId: 'document',
+        ...(commentMode === undefined ? {} : { commentMode }) },
+      { surface: 'cli', serverId: 'home', authority: 'present_user',
+        presentUserConfirmation: { actionId: 'artifact.public_link.create' } }))
+        .toMatchObject({ ok: false, errorCode: 'public_share_isolation_unavailable' });
+      expect(mockPost).toHaveBeenCalledWith(expect.stringContaining('/v1/public-shares'),
+        expect.objectContaining({ subject: { kind: 'artifact', id: 'document' }, commentMode: commentMode ?? 'off' }),
+        expect.objectContaining({ validateStatus: expect.any(Function) }));
+    });
+
   it.each([
     { data: { error: 'public_share_isolation_unavailable' }, expected: { errorCode: 'public_share_isolation_unavailable' } },
     { data: { error: 'untrusted_server_detail' }, expected: { errorCode: 'public_share_request_failed' } },

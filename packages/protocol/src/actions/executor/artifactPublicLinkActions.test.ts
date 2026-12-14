@@ -147,7 +147,7 @@ describe('keyholding Artifact public-link Actions', () => {
     expect(JSON.stringify(requests)).not.toContain(link.secret);
   });
 
-  it('gives E2EE reviews a separate Discussion key held by the owner and the link fragment', async () => {
+  it.each(['open', 'off'] as const)('gives an E2EE link created with comments %s a separate Discussion key held by the owner and the link fragment', async commentMode => {
     const ownerSecret = new Uint8Array(32).fill(11);
     const ownerPublic = x25519.getPublicKey(ownerSecret);
     const enrolled = await enrolledRecipient('owner', ownerSecret);
@@ -163,7 +163,7 @@ describe('keyholding Artifact public-link Actions', () => {
       onPublicLinkIssued: value => { issued = value; },
       request: async request => { requests.push(request.body); return { publicShare, viewerOrigin: 'https://share.example.test' }; },
     });
-    await execute({ actionId: 'artifact.public_link.create', input: { artifactId: 'artifact-1', commentMode: 'open' } });
+    await execute({ actionId: 'artifact.public_link.create', input: { artifactId: 'artifact-1', commentMode } });
     expect(requests[0]).toMatchObject({ reviewKeys: { sealedDiscussionKey: expect.any(String),
       dataEncryptionKey: expect.any(String), titleContent: { t: 'encrypted' } } });
     const body = requests[0] as { reviewKeys: { sealedDiscussionKey: string; dataEncryptionKey: string } };

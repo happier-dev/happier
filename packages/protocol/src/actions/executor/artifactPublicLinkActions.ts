@@ -368,7 +368,7 @@ export function createArtifactPublicLinkActionsV1(params: OwnerReviewContent & R
     const material = generateStoredContentPublicShareMaterialV1(params.randomBytes);
     const encryptedDataKey = resource.dataKey === null ? undefined : sealPublicShareDataKeyV1({ dataKey: resource.dataKey, secret: material.secret, randomBytes: params.randomBytes });
     const { commentMode } = create;
-    const mayPrepareReview = audience === 'anonymous' && resource.encryptionMode === 'e2ee' && commentMode !== 'off'
+    const mayPrepareReview = audience === 'anonymous' && resource.encryptionMode === 'e2ee'
       && hasReviewRecipient;
     const reviewKeys = mayPrepareReview && commentMode !== undefined ? await prepareArtifactPublicReviewKeys(material.secret, params, args.signal) : undefined;
     args.signal?.throwIfAborted();

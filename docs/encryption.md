@@ -9506,11 +9506,20 @@ email seals it separately to the owner's verified Account content key. A plain
 Home stores Discussion content and optional contact information as plaintext
 over TLS. Contact information is available on the authenticated owner read.
 
-Review keys are prepared only when the publication enables comments. A
-keyholding host that still holds the exact fragment can enable a retained
-encrypted publication in place. The Home checks that the lookup still identifies
-the current bearer before accepting wrapped Discussion keys. The fragment
-stays with the host. A host without the fragment receives
+When a keyholding host has the owner's current Account recipient, creating an
+encrypted anonymous link with an explicit comment mode prepares review keys,
+including when that mode is Off. The Home retains the review binding while Off;
+the guest response hides the Discussion key and review email capability. The
+owner can later select View only or Open on that publication without supplying
+the guest bearer.
+
+The CLI create caller sends Off explicitly when an anonymous link's comment mode
+is omitted; explicit Open and View only choices are preserved. Other keyholding
+callers that omit comment mode retain the existing default and refusal-driven
+key preparation. An encrypted publication without a review binding still needs its
+exact fragment to enable comments in place. The Home checks that the lookup
+identifies the current bearer before accepting wrapped Discussion keys. The
+fragment stays with the host. A host without that fragment receives
 `public_share_review_key_required` and can explicitly issue a replacement link.
 
 The optional Happier Cloud Design link in 0.3 development uses the connected
