@@ -64,7 +64,10 @@ export async function decideSessionTurnMutation(params: Readonly<{
     if (!params.archiveWaitingTurn && terminalStatus && requestedTurnId && latestTurnId && requestedTurnId !== latestTurnId
         && await params.loadLatestTurnStatus(latestTurnId) === 'in_progress') return terminal();
     if (mutation.action === 'touch_active' && latestTurnId && targetTurnId !== latestTurnId) return terminal();
-    if (updatesRollbackFacet && currentTurn?.status !== 'completed') return terminal();
+    const rollbackTargetStatus = currentTurn?.status;
+    const marksInterruptedTurn = mutation.action === 'mark_rolled_back'
+        && (rollbackTargetStatus === 'cancelled' || rollbackTargetStatus === 'failed');
+    if (updatesRollbackFacet && rollbackTargetStatus !== 'completed' && !marksInterruptedTurn) return terminal();
     if (mutation.action === 'touch_active' && currentTurn
         && BigInt(Math.max(0, Math.floor(mutation.observedAt))) <= currentTurn.updatedAt) {
         return { ok: false, reason: 'stale-in-progress', decision: 'stale-in-progress' };

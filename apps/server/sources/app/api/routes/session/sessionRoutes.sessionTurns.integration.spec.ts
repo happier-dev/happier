@@ -1,6 +1,9 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { UpdateBodySchema } from "@happier-dev/protocol";
+import { CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION, buildAccountStoredContentCompatibilityHttpHeadersV1 } from "@happier-dev/protocol/clientCompatibility/accountStoredContentCompatibilityV1";
+import { SessionTurnsProjectionV1Schema } from "@happier-dev/protocol/sessions/turns/sessionTurnV1";
+import type { SessionTurnMutationV1 } from "@happier-dev/protocol/sessions/turns/sessionTurnMutationV1";
 import { eventRouter } from "@/app/events/eventRouter";
 import { publishSessionAfterCommit } from "@/app/session/publishSessionAfterCommit";
 import { createPresentUserSessionAccessAuthentication } from "@/app/session/access/sessionAccessAuthentication.testkit";
@@ -153,6 +156,106 @@ describe("sessionRoutes session turns (integration)", () => {
             action: "begin",
             decision: "applied",
             observedAt: BigInt(100),
+        });
+    });
+
+    it("records confirmed rollback marks on interrupted turns without changing their terminal lifecycle", async () => {
+        const account = await db.account.create({
+            data: { publicKey: "pk-session-turn-rollback", encryptionMode: "plain" },
+        });
+        const session = await db.session.create({
+            data: {
+                tag: "session-turn-rollback",
+                accountId: account.id,
+                encryptionMode: "plain",
+                metadata: JSON.stringify({ t: "plain", v: {} }),
+                agentState: null,
+            },
+        });
+
+        await withAuthenticatedTestApp(sessionRoutes, async (app) => {
+            const url = `/v1/sessions/${session.id}/turns`;
+            const headers = { "x-test-user-id": account.id, ...buildAccountStoredContentCompatibilityHttpHeadersV1(CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION) };
+            type TurnMutation<Mutation = SessionTurnMutationV1> = Mutation extends SessionTurnMutationV1
+                ? Omit<Mutation, "v" | "sessionId" | "mutationId">
+                : never;
+            let mutationCount = 0;
+            async function write(mutation: TurnMutation, decision: "applied" | "stale-terminal" = "applied") {
+                const response = await app.inject({
+                    method: "POST",
+                    url: `${url}/mutations`,
+                    headers,
+                    payload: { v: 1, sessionId: session.id, mutationId: `rollback-${++mutationCount}`, ...mutation },
+                });
+                expect(response.statusCode).toBe(200);
+                expect.soft(response.json()).toMatchObject({
+                    applied: decision === "applied",
+                    receipt: { turnId: "turnId" in mutation ? mutation.turnId : undefined, decision },
+                });
+            }
+
+            await write({ action: "begin", turnId: "kept", agentId: "codex", observedAt: 100 });
+            await write({ action: "complete", turnId: "kept", observedAt: 110 });
+            await write({ action: "begin", turnId: "completed", agentId: "codex", observedAt: 120 });
+            await write({ action: "complete", turnId: "completed", observedAt: 130 });
+            await write({ action: "begin", turnId: "cancelled", agentId: "codex", observedAt: 140 });
+            await write({ action: "cancel", turnId: "cancelled", observedAt: 150 });
+            await write({
+                action: "append_transcript_anchors", turnId: "cancelled", observedAt: 155,
+                transcriptAnchors: { userMessageSeqs: [14], startSeqInclusive: 14, endSeqInclusive: 19 },
+            });
+            await write({ action: "begin", turnId: "failed", agentId: "codex", observedAt: 160 });
+            const failure = {
+                v: 1, scope: "primary_session", status: "failed", code: "session_host_lost",
+                source: "agent_process_exit", occurredAt: 170,
+            } as const;
+            await write({ action: "fail", turnId: "failed", observedAt: 170, issue: failure });
+            await write({ action: "begin", turnId: "waiting", agentId: "codex", observedAt: 180 });
+            await write({ action: "wait", turnId: "waiting", observedAt: 190 });
+            await write({ action: "begin", turnId: "in-flight", agentId: "codex", observedAt: 200 });
+
+            await write({
+                action: "mark_rollback_eligible", turnId: "cancelled", observedAt: 210, agentRollbackOrdinal: 2,
+            }, "stale-terminal");
+            for (const [index, turnId] of ["completed", "cancelled", "failed"].entries()) {
+                await write({
+                    action: "mark_rolled_back", turnId, observedAt: 220 + index,
+                    restoredToTurnId: "kept", agentRollbackOrdinal: index + 1,
+                });
+            }
+            for (const turnId of ["waiting", "in-flight"]) {
+                await write({
+                    action: "mark_rolled_back", turnId, observedAt: 230, restoredToTurnId: "kept",
+                }, "stale-terminal");
+            }
+
+            const response = await app.inject({ method: "GET", url, headers });
+            expect(response.statusCode).toBe(200);
+            const { turns } = SessionTurnsProjectionV1Schema.parse(response.json());
+            const byId = new Map(turns.map(turn => [turn.turnId, turn]));
+            expect.soft(byId.get("completed")).toMatchObject({
+                status: "completed", terminalAt: 130, rollback: { state: "rolled_back", agentRollbackOrdinal: 1 },
+            });
+            expect.soft(byId.get("cancelled")).toMatchObject({
+                status: "cancelled", terminalAt: 150, rollback: { state: "rolled_back", agentRollbackOrdinal: 2 },
+                transcriptAnchors: { startSeqInclusive: 14, endSeqInclusive: 19 },
+            });
+            expect.soft(byId.get("failed")).toMatchObject({
+                status: "failed", terminalAt: 170, lastRuntimeIssue: failure,
+                rollback: { state: "rolled_back", agentRollbackOrdinal: 3 },
+            });
+            expect(byId.get("failed")?.transcriptAnchors?.finalAssistantMessageSeq).toBeUndefined();
+            for (const [turnId, status] of [["kept", "completed"], ["waiting", "waiting"], ["in-flight", "in_progress"]]) {
+                expect(byId.get(turnId)?.status).toBe(status);
+                expect(byId.get(turnId)?.rollback?.state).not.toBe("rolled_back");
+            }
+        });
+
+        await expect.soft(db.sessionTurn.findUniqueOrThrow({
+            where: { sessionId_turnId: { sessionId: session.id, turnId: "cancelled" } },
+            select: { status: true, terminalAt: true, rollbackState: true, agentRollbackOrdinal: true },
+        })).resolves.toEqual({
+            status: "cancelled", terminalAt: BigInt(150), rollbackState: "rolled_back", agentRollbackOrdinal: 2,
         });
     });
 
