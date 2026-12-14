@@ -18,7 +18,10 @@ const hostCollectionState = vi.hoisted(() => ({
 }));
 
 vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
-vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
+vi.mock('react-native', async () => {
+    const { createReactNativeWebMock } = await import('@/dev/testkit/mocks/reactNative');
+    return createReactNativeWebMock();
+});
 vi.mock('@/components/appShell/workspace/destinationRoute', () => ({
     useIsFocused: () => true,
     usePathname: () => '/reviews',
@@ -93,16 +96,17 @@ vi.mock('@/utils/errors/alertActionFailure', () => ({
 vi.mock('@/components/ui/text/Text', () => ({
     Text: ({ children }: { children?: React.ReactNode }) => React.createElement(React.Fragment, null, children),
 }));
-vi.mock('@/constants/Typography', () => ({
-    Typography: { variant: () => ({}) },
-}));
-vi.mock('@/text', () => ({
-    t: (key: string) => key,
-}));
+vi.mock('@/text', async () => {
+    const { createTextModuleMock } = await import('@/dev/testkit/mocks/text');
+    return createTextModuleMock({
+        translate: (key: string) => key,
+    });
+});
 vi.mock('@/utils/time/formatShortRelativeTime', () => ({
     formatShortRelativeTimeAt: () => '1m',
 }));
-vi.mock('@happier-dev/plugin-ui/presentation', () => ({
+vi.mock('@happier-dev/plugin-ui/presentation', async (importOriginal) => ({
+    ...(await importOriginal<typeof import('@happier-dev/plugin-ui/presentation')>()),
     HAPPIER_PAGE_METRICS: { sheetInsetPx: 16, controlHeightPx: 36 },
 }));
 vi.mock('@/components/navigation/connectionStatus/HomeReachabilityGate', () => ({

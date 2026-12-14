@@ -11,7 +11,9 @@ import { darkTheme } from '@/theme';
 import { ArtifactReadOnlyPreview } from './ArtifactReadOnlyPreview.web';
 import { resolveArtifactReadOnlyViewer } from './artifactReadOnlyViewer.web';
 
-vi.mock('react-native', async () => vi.importActual('react-native-web'));
+vi.mock('react-native', async () =>
+    (await import('@/dev/testkit/render/measureWebLayout')).createReactNativeWebLayoutMock(),
+);
 vi.mock('react-native-unistyles', async () => {
     const { createUnistylesMock } = await import('@/dev/testkit/mocks/unistyles');
     const { darkTheme } = await import('@/theme');
@@ -84,6 +86,12 @@ it('opens a declared Workflow viewer and falls back for unrecognized kinds and u
         <ArtifactReadOnlyPreview artifact={value}><p>Generic artifact preview</p></ArtifactReadOnlyPreview>,
     ));
 
+    // jsdom has no ResizeObserver; the Workflow viewer measures its host with the browser's.
+    vi.stubGlobal('ResizeObserver', class {
+        observe() {}
+        unobserve() {}
+        disconnect() {}
+    });
     try {
         const load = resolveArtifactReadOnlyViewer(WORKFLOW_DEFINITION_ARTIFACT_KIND_V1);
         expect(load).toBeDefined();
@@ -99,6 +107,7 @@ it('opens a declared Workflow viewer and falls back for unrecognized kinds and u
         await vi.waitFor(() => expect(host.textContent).toBe('Generic artifact preview'));
     } finally {
         await act(async () => root.unmount());
+        vi.unstubAllGlobals();
         host.remove();
     }
 });
