@@ -28,6 +28,25 @@ it.each(['report', 'fix'] as const)('reads the settled Review only when the next
   expect(validateWorkflowDefinition(built.definition)).toMatchObject({ valid: true });
 });
 
+it('compiles each Review step with its own reviewers and Focus, one leaf per executable reviewer', () => {
+  const first = [{ kind: 'engine' as const, engineId: 'claude', modelId: 'security-model' },
+    { kind: 'engine' as const, engineId: 'claude', modelId: 'storage-model' },
+    { kind: 'person' as const, principal: { kind: 'account' as const, accountId: 'alice' }, required: true }];
+  const second = [{ kind: 'engine' as const, engineId: 'codex', modelId: 'verification-model' }];
+  const built = buildReviewStepsWorkflowV1(ReviewStartInputSchema.parse({ scope: 'repository', instructions: 'Inspect this mixed roster.',
+    reviewers: first, steps: [
+      { kind: 'review', reviewers: first, instructions: 'Inspect authentication and storage' },
+      { kind: 'verify', reviewers: second, instructions: 'Verify only the reported defects' },
+    ] }), { reviewId: 'review', roundOrdinal: 1 });
+  const leaf = (reviewer: unknown, focus: string) => expect.objectContaining({ blocks: [expect.objectContaining({
+    actionId: 'review.start', input: expect.objectContaining({ reviewers: { kind: 'literal', value: [reviewer] },
+      instructions: expect.objectContaining({ document: expect.objectContaining({ text: expect.stringContaining(focus) }) }) }) })] });
+  expect(built.definition.blocks.flatMap(block => block.kind === 'parallel' ? [block.branches] : [])).toEqual([
+    [leaf(first[0], 'Inspect authentication and storage'), leaf(first[1], 'Inspect authentication and storage')],
+    [leaf(second[0], 'Verify only the reported defects')],
+  ]);
+});
+
 it.each([undefined, 'paid-profile'])('previews each accepted Review participant with its actual profile (%s)', async profileId => {
   const review = ReviewStartInputSchema.parse({ scope: 'repository', instructions: 'Review this repository.',
     ...(profileId ? { profileId, profileSourceCustody: { kind: 'development', registeredRootId: '/private/plugin-root' } } : {}), reviewers: [

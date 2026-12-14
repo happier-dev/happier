@@ -3,11 +3,6 @@ import { validateWorkflowEditorDraft } from '@/sync/domains/workflows/workflowAu
 import { setWorkflowBlockName } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
 import * as React from 'react';
 import { writeFile } from 'node:fs/promises';
-import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
-import type { PluginServices } from '@happier-dev/plugin-sdk';
-import type { AgentExecutionRunEvent, AgentExecutionRunOpenRequest, AgentExecutionRunRuntimeContextV1 } from '@happier-dev/plugin-sdk/agents/runtime';
-import { StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
-import { activate as activateDeepSec, PLUGIN_MANIFEST as DEEPSEC_MANIFEST } from '../../../../../../../packages/plugins/review-deepsec/src/index';
 import { SESSION_CONSUMPTION_REPLACE_EVENT, SessionConsumptionReplaceV1Schema, SessionConsumptionReplaceAckV1Schema } from '@happier-dev/protocol/sessions/sessionConsumptionV1';
 import { Dimensions } from 'react-native';
 import { act } from 'react-test-renderer';
@@ -19,7 +14,6 @@ import { ExecutionRunPublicStateSchema} from '@happier-dev/protocol/execution/ru
 import { ExecutionRunStartRequestSchema } from '@happier-dev/protocol/execution/runs/startRequest';
 import { FeaturesResponseSchema} from '@happier-dev/protocol/features/payload/featuresResponseSchema';
 import { V2SessionByIdResponseSchema } from '@happier-dev/protocol/sessions/control/contract';
-import { SessionMessagesPageV1Schema, SessionMessageV1Schema } from '@happier-dev/protocol/sessions/messages/sessionMessagesPageV1';
 import { MachineAgentInventoryItemSchema } from '@happier-dev/protocol/capabilities';
 import { ManagedMachineActionOutputSchemasV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { ReviewWalkthroughResponseSchema } from '@happier-dev/protocol/reviews/reviewNarration';
@@ -46,16 +40,18 @@ import { createPlainSessionCurrentProjectionRecordFixture, createSessionAccessFi
 import { serveActionHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { createSessionReadBatchHttpBoundary } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
 import { createExternalActionAccountHttpBoundary } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
-import { createArtifactStoreBoundary } from '@/dev/testkit/harness/artifactStoreBoundary';
+import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
 import { createWorkflowRunSummaryFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
+import { DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1, PROVIDER_CONNECTIONS_ROWS_ROUTE_V1, ProviderConnectionsRowReadResponseV1Schema } from '@happier-dev/protocol/providers/connections/connectionRowsV1';
+import { createArtifactStoreBoundary } from '@/dev/testkit/harness/artifactStoreBoundary';
 import { artifactViewRoute } from '@/components/artifacts/artifactViewRoute';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { readActionFailureEnvelope } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
-import { WorkflowRunStartRequestV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
+import { readReviewStartActionResultV1 } from '@happier-dev/protocol/actions/specs/executionRunCompletion';
+import { ExternalActionHttpErrorSchema } from '@happier-dev/protocol/actions/externalActionApi';
 import { ScmComparisonCaptureInputSchema, ScmComparisonCaptureOutputSchema, ScmStatusSnapshotResponseSchema } from '@happier-dev/protocol/scm';
-import { REVIEW_ARTIFACT_KIND_V1, ReviewRoundBindingV1Schema } from '@happier-dev/protocol/reviews/reviewArtifactV1';
-import { ReviewStartInputSchema, reviewReviewerIdForSelectionV1, type ReviewStartInput } from '@happier-dev/protocol/reviews/reviewStart';
-import { ReviewHumanStateV1Schema, ReviewReviewersSetInputV1Schema } from '@happier-dev/protocol/reviews/reviewHumanV1';
+import { ReviewRoundBindingV1Schema } from '@happier-dev/protocol/reviews/reviewArtifactV1';
+import { ReviewStartInputSchema, requiresReviewWorkflowCompositionV1, reviewReviewerIdForSelectionV1, reviewReviewerIdsForStartV1, type ReviewStartInput } from '@happier-dev/protocol/reviews/reviewStart';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { PLUGIN_PROVIDER_DAEMON_PROJECTION_FIXTURE } from '@/dev/testkit/fixtures/pluginProviderDaemonProjection';
 import { EXECUTION_RUN_CAPABILITIES_DESCRIBE_FIXTURE } from '@/dev/testkit/fixtures/executionRunCapabilitiesDescribe';
@@ -105,7 +101,7 @@ import { ExternalActionResponseEnvelopeV1Schema } from '@happier-dev/protocol/ac
 import { ReviewEngineListItemSchema } from '@happier-dev/protocol/reviews/reviewEngines';
 import { askSelectionQuote, type AskSelectionTargetContext } from '@/components/ui/code/selection/askSelectionTarget';
 import type { DetailsTab } from '@/components/appShell/panes/model/appPaneReducer';
-import { TEAM_CREDENTIAL_RESOURCE_DISCOVERY_PATH_V1, TeamCredentialResourceCatalogEntryV1Schema, TeamCredentialResourceDiscoverInputV1Schema, TeamCredentialResourceReadInputV1Schema } from '@happier-dev/protocol/teams';
+import { TEAM_CREDENTIAL_RESOURCE_DISCOVERY_PATH_V1, TeamCredentialResourceCatalogEntryV1Schema, TeamCredentialResourceDiscoverInputV1Schema, TeamCredentialResourceDiscoveryPageV1Schema, TeamCredentialResourceReadInputV1Schema } from '@happier-dev/protocol/teams';
 import { teamCredentialDisplayNameFixture, teamSummaryFixture } from '@/dev/testkit/fixtures/teamFixtures';
 import { sessionModelSelectionKey } from '@/components/sessions/modelPicker/sessionModelSelectionKey';
 import { resetTeamsDirectoryEngineForTests } from '@/sync/engine/teams/teamsDirectoryEngine';
@@ -180,15 +176,10 @@ vi.mock('socket.io-client', async () => {
             const target = raw.method.slice(0, colon);
             const method = raw.method.slice(colon + 1);
             const { listServerProfiles, resolveServerProfileScopeIdForIdentifier } = await import('@/sync/domains/server/serverProfiles');
-            const profile = listServerProfiles().find((candidate) => candidate.serverUrl === url);
+            const profile = listServerProfiles().find((candidate) => new URL(candidate.serverUrl).href === new URL(url).href);
             const serverId = profile ? resolveServerProfileScopeIdForIdentifier(profile.id) : undefined;
             const result = await transport.call({ method, payload: raw.params, serverId,
                 ...(target === 'machine_1' ? { machineId: target } : { sessionId: target }) });
-            // Relay acknowledgements are outside the target handler's result envelope.
-            if (startRelayFailure && (method === SESSION_RPC_METHODS.EXECUTION_RUN_START
-                || method === SESSION_RPC_METHODS.EXECUTION_RUN_ENSURE_OR_START_PROVIDER_SAFE_V1)) {
-                return { ok: false, ...startRelayFailure };
-            }
             return { ok: true, result };
         });
         return socket;
@@ -233,20 +224,17 @@ let capabilitiesFailure = false;
 /** Holds the Roles catalog read the same way. */
 let rolesGate: Promise<void> | null = null;
 let startResults: Array<unknown | Promise<unknown>>;
-let startRelayFailure: Readonly<{ error: string; errorCode: string }> | null = null;
 let listedRuns: Run[];
 let listResult: Promise<unknown> | null;
 let emittedStarts: Array<Record<string, unknown>>;
-let externalStartBoundary: ((input: unknown) => Promise<unknown>) | undefined;
-let transcriptMessagesBoundary: ((request: ServedHomeRequest) => Response) | undefined;
 let reviewTranscriptAvailable = false;
 /** Optional real producer behind the Review inventory HTTP boundary. */
 let reviewInventoryBoundary: ((request: ServedHomeRequest) => Promise<Response>) | undefined;
-let emittedWorkflowStarts: Array<ReturnType<typeof WorkflowRunStartRequestV1Schema.parse>>;
-let emittedHumanReviewerRequests: Array<ReturnType<typeof ReviewReviewersSetInputV1Schema.parse>>;
-let refuseWorkflowStart = false;
-let answerReviewStart: ((input: ReviewStartInput, requestId: string | undefined) => unknown) | undefined;
-let artifactStore: ReturnType<typeof createArtifactStoreBoundary>;
+/** Every Review start the app relayed to the Machine. Its daemon owns the Review record, people, Workflow and Runs. */
+let relayedReviewStarts: ReviewStartInput[];
+let answerReviewStart: (input: ReviewStartInput, requestId: string | undefined) => unknown;
+/** The Home lost the daemon's acknowledgement after it dispatched the Review start. */
+let loseReviewStartAcknowledgement = false;
 let detachedInputs: Array<{ input: Record<string, unknown>; machineId: string }>;
 let outbound: Array<{ input: Extract<SessionMessageSendAuthoredInput, { message: string }>; machineId: string }>;
 let pluginProjection = false;
@@ -303,6 +291,20 @@ function childChoiceRefusal(agentTargetKey = 'agent:codex', parentModelSelection
         childChoice: projectExecutionRunChildChoiceV1({ agentTargetKey, parentModelSelection }), executionRunStart: { v: 1, runCreation: 'noRunCreated' } } };
 }
 function noRun() { return { ok: false, error: 'not started', details: { executionRunStart: { v: 1, runCreation: 'noRunCreated' } } }; }
+/** The round the daemon answers the latest relayed Review start with. */
+function acceptedReviewRound() { return ReviewRoundBindingV1Schema.parse({ reviewId: `review-${relayedReviewStarts.length}`, roundOrdinal: 1 }); }
+function reviewStartResults(request: ReviewStartInput, results: readonly unknown[]) {
+    return { intent: 'review', sessionId: request.sessionId ?? null, reviewRound: acceptedReviewRound(), results };
+}
+/** The daemon's receipt for an admitted Review: none of its later work, which the app never sees here. */
+function acceptedReviewStart(request: ReviewStartInput): unknown {
+    const reviewerIds = reviewReviewerIdsForStartV1(request);
+    if (reviewerIds.length > 0 && requiresReviewWorkflowCompositionV1(request)) return { admission: 'created',
+        run: createWorkflowRunSummaryFixture({ machineId: 'machine_1', ownerAccountId: 'account_1', origin: { kind: 'direct' } }),
+        reviewRound: acceptedReviewRound() };
+    return { ...reviewStartResults(request, reviewerIds.map(key => ({ key, ok: true, result: started('review-run') }))),
+        ...(reviewerIds.length === 0 ? { reviewedFingerprint: null } : {}) };
+}
 function run(runId: string, launchOrigin?: unknown): Run {
     return ExecutionRunPublicStateSchema.parse({ ...started(runId), intent: 'delegate', backendTarget: { kind: 'builtInAgent', agentId: 'claude' }, permissionMode: 'read_only', status: 'running', startedAtMs: 1,
         retentionPolicy: 'resumable', runClass: 'long_lived', ioMode: 'streaming', ...(launchOrigin ? { launchOrigin } : {}) });
@@ -461,18 +463,14 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
         backends = { claude: { available: true, intents: ['delegate', 'review', 'plan'] }, codex: { available: true, intents: ['delegate', 'review', 'plan'] } };
         startResults = [];
         reviewRouterPush.mockClear();
-        startRelayFailure = null;
         listedRuns = [];
         listResult = null;
         emittedStarts = [];
-        externalStartBoundary = undefined;
-        transcriptMessagesBoundary = undefined;
         reviewTranscriptAvailable = false;
         reviewInventoryBoundary = undefined;
-        emittedWorkflowStarts = [];
-        emittedHumanReviewerRequests = [];
-        refuseWorkflowStart = false;
-        answerReviewStart = undefined;
+        relayedReviewStarts = [];
+        answerReviewStart = acceptedReviewStart;
+        loseReviewStartAcknowledgement = false;
         detachedInputs = [];
         outbound = [];
         modal.alert.mockClear();
@@ -579,7 +577,6 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
                 expect(context.invocation).toMatchObject({ caller: { kind: 'host' }, surface: 'ui', authority: 'present_user' });
                 expect(context.invocation.defaultSessionId).toBeUndefined();
                 emittedStarts.push(record(input));
-                if (externalStartBoundary) return await externalStartBoundary(input);
                 return await (startResults.shift() ?? started());
             },
         });
@@ -590,22 +587,21 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
                 return { ok: true };
             },
         });
-        artifactStore = createArtifactStoreBoundary({ ownerAccountId: () => 'account_1', encryptionMode: 'plain' });
-        const workflowStart = await createExternalActionAccountHttpBoundary({ serverUrl, serverIdentityId,
-            accountId: 'account_1', machineId: 'machine_1', actionId: 'workflow.run.start', tokenEpoch: 0,
-            failure: readActionFailureEnvelope,
-            execute: (raw) => {
-                const input = WorkflowRunStartRequestV1Schema.parse(raw);
-                emittedWorkflowStarts.push(input);
-                if (refuseWorkflowStart) return { ok: false, errorCode: 'machine_unavailable', error: 'machine_unavailable' };
-                return { admission: 'created', run: createWorkflowRunSummaryFixture({ id: input.runId,
-                    machineId: 'machine_1', ownerAccountId: 'account_1', origin: { kind: 'direct' } }) };
-            },
-        });
+        // The Prompt Library's Roles are Artifacts of this Account; a Review's own Artifact is the Machine's to write.
+        const artifactStore = createArtifactStoreBoundary({ ownerAccountId: () => 'account_1', encryptionMode: 'plain' });
         const reviewStart = await createExternalActionAccountHttpBoundary({ serverUrl, serverIdentityId,
             accountId: 'account_1', machineId: 'machine_1', actionId: 'review.start', tokenEpoch: 0,
             failure: readActionFailureEnvelope,
-            execute: (input, context) => answerReviewStart?.(ReviewStartInputSchema.parse(input), context.requestId),
+            execute: (raw, context) => {
+                const input = ReviewStartInputSchema.parse(raw);
+                relayedReviewStarts.push(input);
+                const answer = answerReviewStart(input, context.requestId);
+                // A typed refusal is parsed by the response envelope; a receipt must satisfy its own published reader.
+                if (!readActionFailureEnvelope(answer) && readReviewStartActionResultV1(answer, input).kind === 'outcome_unknown') {
+                    throw new Error(`Malformed Review start receipt: ${JSON.stringify(answer)}`);
+                }
+                return answer;
+            },
         });
         const messageSend = await createExternalActionAccountHttpBoundary({ serverUrl, serverIdentityId,
             accountId: 'account_1', machineId: 'machine_1', actionId: 'session.message.send', tokenEpoch: 0,
@@ -631,8 +627,17 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
             route: createSessionReadBatchHttpBoundary(async (request) => {
                 if (teamModelsEnabled && request.path === '/v1/teams/list') return Response.json({ items: [teamSummaryFixture({ id: teamModel.teamId, name: 'Engineering' })], nextCursor: null });
                 if (teamModelsEnabled && request.path === TEAM_CREDENTIAL_RESOURCE_DISCOVERY_PATH_V1) {
-                    const { application } = TeamCredentialResourceDiscoverInputV1Schema.parse(request.body);
-                    return Response.json({ resources: [teamResource(application)], nextCursor: null, failures: [] });
+                    const { application, applications } = TeamCredentialResourceDiscoverInputV1Schema.parse(request.body);
+                    // A model belongs to the one Provider application that serves it, as the Home's catalog states it.
+                    const page = (binding?: typeof application) => ({ resources: [teamResource(
+                        !applications || binding?.implementationIdentity.localId === 'openai' ? binding : undefined)], nextCursor: null });
+                    return Response.json(TeamCredentialResourceDiscoveryPageV1Schema.parse({ ...page(application), failures: [],
+                        ...(applications ? { applicationPages: applications.map(page) } : {}) }));
+                }
+                // An unanswered catalog reads as an unsupported Home, which withdraws every Provider model this Machine supplied.
+                if (request.path === PROVIDER_CONNECTIONS_ROWS_ROUTE_V1 && request.method === 'GET') {
+                    return Response.json(ProviderConnectionsRowReadResponseV1Schema.parse({ status: 'present', revision: 1,
+                        content: { t: 'plain', v: DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1 } }));
                 }
                 // Session-status admission still performs a finite single-Team read.
                 if (teamModelsEnabled && request.path === '/v1/teams/credential-resources/entitled/list') {
@@ -647,16 +652,14 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
                     headers: request.headers, signal: request.signal,
                     ...(request.body !== undefined ? { body: JSON.stringify(request.body) } : {}) });
                 if (detachedSendResponse) return detachedSendResponse;
-                const workflowResponse = await workflowStart.handle(request.url, { method: request.method,
+                const reviewResponse = await reviewStart.handle(request.url, { method: request.method,
                     headers: request.headers, signal: request.signal,
                     ...(request.body !== undefined ? { body: JSON.stringify(request.body) } : {}) });
-                if (workflowResponse) return workflowResponse;
-                if (answerReviewStart) {
-                    const reviewResponse = await reviewStart.handle(request.url, { method: request.method,
-                        headers: request.headers, signal: request.signal,
-                        ...(request.body !== undefined ? { body: JSON.stringify(request.body) } : {}) });
-                    if (reviewResponse) return reviewResponse;
+                if (reviewResponse && loseReviewStartAcknowledgement && request.path === '/v1/actions/review.start') {
+                    return Response.json(ExternalActionHttpErrorSchema.parse({ error: 'invalid_request', code: 'action_outcome_unknown',
+                        requestId: record(request.body).requestId, diagnostic: { reason: 'daemon_acknowledgement_lost' } }), { status: 502 });
                 }
+                if (reviewResponse) return reviewResponse;
                 for (const boundary of [messageSend, messageDescriptor]) {
                     const response = await boundary.handle(request.url, { method: request.method,
                         headers: request.headers, signal: request.signal,
@@ -693,15 +696,6 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
                 if (request.path === '/v1/machines/machine_1') return Response.json({ machine: createPlainMachineRowFixture({ id: 'machine_1', accountId: 'account_1' }) });
                 if (request.path === '/v1/account/encryption/currentness') return Response.json(createPlainAccountEncryptionCurrentnessFixture());
                 if (request.path === '/v1/account/project-rows/list') return Response.json(createPlainProjectAccountRowListFixture());
-                if (request.method === 'POST' && /^\/v1\/reviews\/[^/]+\/reviewers$/.test(request.path)) {
-                    const input = ReviewReviewersSetInputV1Schema.parse({ ...record(request.body), reviewId: request.path.split('/')[3] });
-                    emittedHumanReviewerRequests.push(input);
-                    return Response.json(ReviewHumanStateV1Schema.parse({ reviewId: input.reviewId, roundOrdinal: input.roundOrdinal,
-                        requests: input.reviewers.map((reviewer, index) => ({ ...reviewer, id: `request-${index}`,
-                            roundOrdinal: input.roundOrdinal, needsAccess: false })), verdicts: [],
-                        needsYou: { reviewId: input.reviewId, roundOrdinal: input.roundOrdinal, reason: 'review_needs_you',
-                            requestedVerdict: false, pendingDecisions: false, needsYou: false, canSubmitVerdict: false } }));
-                }
                 if (request.path === ACP_CATALOG_ROWS_ROUTE_V1) return Response.json(AcpCatalogRowReadResponseV1Schema.parse({ status: 'absent' }));
                 if (request.path === PROFILE_ROWS_ROUTE_V1 || request.path === PROFILE_TRANSFER_ROUTE_V1 || request.path === PROFILE_REFERENCE_GUARD_ROUTE_V1) {
                     const transferControl = ProfileTransferRowReadResponseV1Schema.parse({ status: 'present', revision: 1,
@@ -732,7 +726,6 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
                         id: session.id, active: session.active, seq: session.seq, metadata: session.metadata,
                     }) }));
                 }
-                if (request.path === '/v1/sessions/session_1/messages' && transcriptMessagesBoundary) return transcriptMessagesBoundary(request);
                 return undefined;
             }).handle,
         });
@@ -746,9 +739,10 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
         // Account activation reloads the persisted settings of its scope, so the Account's choices live there too.
         const launcherSettings = { ...settingsDefaults, experiments: true, featureToggles: { 'execution.runs': true, teams: true }, backendEnabledByTargetKey: {}, sessionMessageSendMode: 'server_pending' as const, currentSecretBindingsByProfileId: {} };
         saveAccountSettings({ serverId, accountId: 'account_1' }, launcherSettings, 1);
-        getStorage().setState({ sessions: { session_1: session }, machines: { machine_1: machine }, machineListByServerId: { [serverId]: [machine] },
+        getStorage().setState({ sessions: { session_1: session },
             settings: launcherSettings,
             settingsScope: { serverId, accountId: 'account_1' }, profileScope: { serverId, accountId: 'account_1' } });
+        await publishMachineInventoryForTest({ serverId, accountId: 'account_1' }, [machine]);
         await ensureSessionDraftRepositoryHydrated({ serverId, accountId: 'account_1' });
     });
     afterEach(async () => { await disconnectActiveServerConnection(); await standardCleanup(); await home?.dispose(); restorePopoverGlobals?.(); });
@@ -811,7 +805,7 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
         expect(savedInput).not.toHaveProperty('reviewReviewerId');
         expect(setWorkflowBlockName(seed.draft, block.id, 'Edited Review').blocks[0]?.name).toBe('Edited Review');
         expect(emittedStarts).toEqual([]);
-        expect(emittedWorkflowStarts).toEqual([]);
+        expect(relayedReviewStarts).toEqual([]);
         expect(home.requests.slice(requestsBeforeSave).filter(request => request.method !== 'GET'
             && !(request.method === 'POST' && request.path === '/v1/plugins/availability/materializations/read'))).toEqual([]);
         expect(input().props.value).toBe('Inspect the current changes');
@@ -837,7 +831,7 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
         expect(reviewRouterPush).not.toHaveBeenCalled();
         expect(input().props.value).toBe('Inspect the current changes');
         expect(emittedStarts).toEqual([]);
-        expect(emittedWorkflowStarts).toEqual([]);
+        expect(relayedReviewStarts).toEqual([]);
     });
     it('saves an ordinary detached Review with its selected project and no invented Session', async () => {
         await mount({ intent: 'review', sessionId: null, workspace: { machineId: 'machine_1', cwd: '/repo' },
@@ -857,7 +851,7 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
         expect(block.input).not.toHaveProperty('sessionId');
         expect(block.input).not.toHaveProperty('sourceSession');
         expect(emittedStarts).toEqual([]);
-        expect(emittedWorkflowStarts).toEqual([]);
+        expect(relayedReviewStarts).toEqual([]);
         expect(home.requests.slice(requestsBeforeSave).filter(request => request.method !== 'GET')).toEqual([]);
     });
     it.each([
@@ -895,8 +889,7 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
         })));
         if (sessionId !== null) expect(onLaunchSelection.mock.calls[0]?.[0].input).not.toHaveProperty('target');
         expect(emittedStarts).toEqual([]);
-        expect(emittedWorkflowStarts).toEqual([]);
-        expect(emittedHumanReviewerRequests).toEqual([]);
+        expect(relayedReviewStarts).toEqual([]);
         expect(outbound).toEqual([]);
     });
 
@@ -906,7 +899,7 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
         await settle();
         expect(composer().isSendDisabled).toBe(true);
         expect(emittedStarts).toEqual([]);
-        expect(emittedWorkflowStarts).toEqual([]);
+        expect(relayedReviewStarts).toEqual([]);
         expect(outbound).toEqual([]);
     });
 
@@ -972,7 +965,7 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
             executionRunLauncherDraftFieldPath(draftKey, 'selection'))?.value).toMatchObject({ actionInput: { reviewers: [
                 { ...reviewers[0], options: { ...reviewers[0]!.options, thinkingLevel: 'high' } }, reviewers[1],
             ] } }));
-        expect(emittedStarts).toEqual([]);
+        expect(relayedReviewStarts).toEqual([]);
     });
 
     it('retains sequential option patches from the same opened profile detail', async () => {
@@ -1054,7 +1047,7 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
         expect(screen.getTextContent()).not.toContain('codex contributed options');
         await screen.pressByTestIdAsync(`contextual-start-change:${claude.id}`);
         expect(screen.getTextContent()).not.toContain('contributed options');
-        expect(emittedStarts).toEqual([]);
+        expect(relayedReviewStarts).toEqual([]);
     });
     it.each([[1, 'claude'], [2, 'claude'], [1, 'deepsec']] as const)('acknowledges each of %i engine costs for this start while retaining the mixed roster (%s)', async (engineCount, engineId) => {
         reviewCostEngineId = engineId;
@@ -1092,7 +1085,7 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
             ] } }));
         }
         expect(getStorage().getState().settings).toBe(settings);
-        expect(emittedStarts).toEqual([]);
+        expect(relayedReviewStarts).toEqual([]);
         await screen.unmount();
         await mount({ intent: 'review', sessionId: null, workspace: { machineId: 'machine_1', cwd: '/repo' },
             initialActionInput: { reviewers } });
@@ -1102,117 +1095,32 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
         });
     });
 
-    it('carries the mounted DeepSec estimate consent through the Review Action to its registered native adapter for this start only', async () => {
+    // The daemon's own cases cover what happens after the relay: the paid start reaching the native reviewer
+    // (review-deepsec activate.test) and fresh consent per round (Protocol actionExecutor.reviewRounds.test).
+    it('relays the mounted DeepSec estimate consent on this start only, without saving it', async () => {
         backends.deepsec = { available: true, intents: ['review'] };
         reviewCostEngineId = 'deepsec';
         reviewCostConsent = { optionKey: 'confirmedCostWarning', title: 'Accept DeepSec estimate', description: 'Paid model access for this start' };
-        const reviewers = [{ kind: 'engine', engineId: 'deepsec', options: { mode: 'repository_security_audit' } }];
-        const nativeRequests: Parameters<PluginServices['exec']['run']>[0][] = [];
-        const events: AgentExecutionRunEvent[] = [];
-        const unexpected = (): never => { throw new Error('Unexpected host service in paid Review'); };
-        const run: PluginServices['exec']['run'] = async request => {
-            nativeRequests.push(request);
-            if (request.args?.[0] === 'export') {
-                const destination = request.args[request.args.indexOf('--out') + 1];
-                if (!destination) throw new Error('Missing native DeepSec export destination');
-                await writeFile(destination, '[]', 'utf8');
-            }
-            return { termination: { observed: { kind: 'exit', exitCode: 0 }, requestedBy: { kind: 'none' } },
-                stdout: new Uint8Array(), stderr: new Uint8Array(), stdoutTruncated: false, stderrTruncated: false };
-        };
-        // This host boundary supplies only process/readiness services; every other service fails visibly.
-        const services: PluginServices = { availability: () => ({ status: 'available' }), exec: {
-            run, agentCli: { checkReadiness: async () => ({ launchable: [{ agentId: 'codex' }] }) },
-            systemTools: { resolve: async () => ({ executable: { kind: 'systemTool', id: 'deepsec-cli' }, executablePath: '/native/deepsec' }) },
-            prepareNativeSocketDirectory: unexpected, withSpawnAdmission: unexpected, spawn: unexpected,
-            get clients(): never { return unexpected(); },
-        },
-            actions: { execute: unexpected, observe: unexpected, executeAdmittedTargetedOperation: unexpected,
-                observeAdmittedTargetedOperation: unexpected, executeWithExecutionOrigin: unexpected,
-                executeAdmittedTargetedOperationWithExecutionOrigin: unexpected },
-            get logger(): never { return unexpected(); },
-            get backgroundServices(): never { return unexpected(); },
-            get storage(): never { return unexpected(); },
-            get settings(): never { return unexpected(); },
-            get secrets(): never { return unexpected(); },
-            get events(): never { return unexpected(); },
-            get http(): never { return unexpected(); },
-            get healthChecks(): never { return unexpected(); },
-            get fs(): never { return unexpected(); },
-            get providers(): never { return unexpected(); },
-            get managedServices(): never { return unexpected(); },
-            get machineProvisioners(): never { return unexpected(); },
-            get deploymentSource(): never { return unexpected(); },
-            get deploymentExecEnv(): never { return unexpected(); },
-            get deploymentTelemetry(): never { return unexpected(); },
-            get sessions(): never { return unexpected(); },
-            get resources(): never { return unexpected(); },
-            get mcp(): never { return unexpected(); },
-            get notifications(): never { return unexpected(); },
-            get connectedAccounts(): never { return unexpected(); },
-            get targetedContributions(): never { return unexpected(); },
-            get interactions(): never { return unexpected(); },
-            get composerContent(): never { return unexpected(); },
-        };
-        const signal = new AbortController().signal;
-        const context: AgentExecutionRunRuntimeContextV1 = { plugin: { id: DEEPSEC_MANIFEST.id, version: DEEPSEC_MANIFEST.version },
-            contribution: { id: 'deepsec', qualifiedId: `${DEEPSEC_MANIFEST.id}/agents/deepsec` },
-            surface: 'agent', invokedAtMs: 1, signal, services, agent: { id: 'deepsec' },
-            protocols: { acp: { open: unexpected, openExecutionRunConversationV1: unexpected } },
-            scope: { kind: 'execution_run', executionRunId: 'paid-review' },
-            executionRun: { id: 'paid-review', services: {
-                get features(): never { return unexpected(); },
-                get hooks(): never { return unexpected(); },
-                get fileFollow(): never { return unexpected(); },
-                get mcp(): never { return unexpected(); },
-                get toolExecution(): never { return unexpected(); },
-            } },
-        };
-        const plugin = await createPluginTestkit({ manifest: DEEPSEC_MANIFEST, module: { activate: activateDeepSec } });
-        try {
-            const factory = plugin.registration('agents', 'deepsec')?.factory;
-            if (!factory) throw new Error('Registered DeepSec Agent missing');
-            const agent = await factory({ plugin: context.plugin, agent: context.agent, signal });
-            externalStartBoundary = async raw => {
-                const start = ExecutionRunStartRequestSchema.parse(raw);
-                expect(start.intentInput).toMatchObject({ reviewers: [{ options: { confirmedCostWarning: true } }] });
-                // The host envelope carries the actual Protocol dispatch operand unchanged.
-                const request = { kind: 'create', runId: 'paid-review', cwd: '/repo',
-                    profile: { pluginId: DEEPSEC_MANIFEST.id, localId: 'review' },
-                    input: { text: start.instructions ?? '', structuredInput: StrictJsonValueSchema.parse(start.intentInput) },
-                } satisfies AgentExecutionRunOpenRequest;
-                const runtime = await agent.executionRuns?.open(request, context);
-                if (!runtime) throw new Error('Registered DeepSec execution runtime missing');
-                try {
-                    await new Promise<void>(resolve => runtime.watch(event => {
-                        events.push(event);
-                        if (event.kind === 'run-complete' || event.kind === 'run-failed') resolve();
-                    }));
-                } finally { await runtime.dispose(); }
-                expect(events.at(-1), JSON.stringify(events)).toMatchObject({ kind: 'run-complete' });
-                return started('paid-review');
-            };
-            const launch = { intent: 'review' as const, sessionId: null, workspace: { machineId: 'machine_1', cwd: '/repo' },
-                initialActionInput: { scope: 'repository', reviewers } };
-            await mount(launch);
-            await waitFor(() => expect(screen.findHostByTestId('review-start-cost-consent')).not.toBeNull());
-            const settings = getStorage().getState().settings;
-            expect(nativeRequests).toEqual([]);
-            await screen.pressByTestIdAsync('review-start-cost-consent');
-            await send('Review the repository');
-            expect(emittedStarts).toHaveLength(1);
-            expect(nativeRequests.map(request => request.args?.[0]), JSON.stringify({ starts: emittedStarts, events,
-                visible: screen.getTextContent() })).toEqual(['scan', 'process', 'export']);
-            expect(getStorage().getState().settings).toBe(settings);
-            await screen.unmount();
-            await mount(launch);
-            await waitFor(() => {
-                const checkbox = screen.findHostByTestId('review-start-cost-consent');
-                expect(checkbox?.props.accessibilityState?.checked ?? checkbox?.props['aria-checked']).toBe(false);
-            });
-            expect(emittedStarts).toHaveLength(1);
-            expect(getStorage().getState().settings).toBe(settings);
-        } finally { await plugin.dispose(); }
+        const launch = { intent: 'review' as const, sessionId: null, workspace: { machineId: 'machine_1', cwd: '/repo' },
+            initialActionInput: { scope: 'repository', reviewers: [{ kind: 'engine', engineId: 'deepsec', options: { mode: 'repository_security_audit' } }] } };
+        await mount(launch);
+        await waitFor(() => expect(screen.findHostByTestId('review-start-cost-consent')).not.toBeNull());
+        const settings = getStorage().getState().settings;
+        await screen.pressByTestIdAsync('review-start-cost-consent');
+        expect(relayedReviewStarts).toEqual([]);
+        await send('Review the repository');
+        expect(relayedReviewStarts).toMatchObject([{ scope: 'repository', cwd: '/repo', instructions: 'Review the repository', reviewers: [
+            { kind: 'engine', engineId: 'deepsec', options: { mode: 'repository_security_audit', confirmedCostWarning: true } },
+        ] }]);
+        expect(getStorage().getState().settings).toBe(settings);
+        await screen.unmount();
+        await mount(launch);
+        await waitFor(() => {
+            const checkbox = screen.findHostByTestId('review-start-cost-consent');
+            expect(checkbox?.props.accessibilityState?.checked ?? checkbox?.props['aria-checked']).toBe(false);
+        });
+        expect(relayedReviewStarts).toHaveLength(1);
+        expect(getStorage().getState().settings).toBe(settings);
     });
     it.each([false, true])('summarizes the reviewed working changes from the scoped SCM source (detached=%s)', async detached => {
         const snapshot: ScmWorkingSnapshot = {
@@ -1239,9 +1147,9 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
 
     it.each([false, true])('A2: shares intent-appropriate Who and retains the rich question (detached=%s)', async detached => {
         const otherMachine = createMachineFixture({ id: 'other_machine', activeAt: Date.now(), storageMode: 'plain' });
-        getStorage().setState(state => ({ machineListByServerId: { ...state.machineListByServerId,
-            [serverId]: [...(state.machineListByServerId[serverId] ?? []), otherMachine] },
-            sessions: { ...state.sessions, existing_other: createSessionFixture({ id: 'existing_other', serverId,
+        await publishMachineInventoryForTest({ serverId, accountId: 'account_1' },
+            [...(getStorage().getState().machineListByServerId[serverId] ?? []), otherMachine]);
+        getStorage().setState(state => ({ sessions: { ...state.sessions, existing_other: createSessionFixture({ id: 'existing_other', serverId,
                 metadata: { machineId: otherMachine.id, path: '/elsewhere', host: 'other' } }) } }));
         await mount({ intent: detached ? undefined : 'review', initialActionInput: detached ? undefined : { reviewers: [{ kind: 'engine', engineId: 'claude' }] },
             ...(detached ? { sessionId: null, workspace: { machineId: 'machine_1', cwd: '/repo' } } : {}) });
@@ -1269,6 +1177,7 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
         await type('Keep this rich question');
         expect(input().props.value).toBe('Keep this rich question');
         expect(emittedStarts).toEqual([]);
+        expect(relayedReviewStarts).toEqual([]);
         if (detached) {
             await screen.pressByTestIdAsync('agent-input-path-chip');
             const picker = screen.findByType(PathSelectionList);
@@ -1289,10 +1198,15 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
         } });
         await waitFor(() => expect(screen.findByTestId('agent-input-machine-chip')).not.toBeNull());
         expect(screen.findAllHostsByTestId('agent-input-machine-chip')).toHaveLength(1);
-        expect(emittedStarts).toEqual([]);
+        expect(relayedReviewStarts).toEqual([]);
         expect(accepted).not.toHaveBeenCalled();
         await screen.pressByTestIdAsync('agent-input-machine-chip');
-        await screen.pressByTestIdAsync('run-start-machine-option:machine_1');
+        // The picker windows its rows and this renderer has no viewport, so the row is chosen through the list it was given.
+        const machineRow = () => screen.findAllByType(SelectionList).flatMap(list => list.props.rootStep.sections)
+            .flatMap((section: SelectionListSectionDescriptor) => section.kind === 'static' ? section.options : [])
+            .find((option: SelectionListOption) => option.testID === 'run-start-machine-option:machine_1');
+        await waitFor(() => expect(machineRow()).toBeDefined());
+        await act(async () => machineRow()!.onSelect?.());
         await waitFor(() => expect(composer().workspace?.machineId).toBe('machine_1'));
         expect(screen.findAllHostsByTestId('agent-input-machine-chip')).toHaveLength(1);
         await screen.pressByTestIdAsync('agent-input-path-chip');
@@ -1301,7 +1215,8 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
         await waitFor(() => expect(composer().workspace).toEqual({ machineId: 'machine_1', cwd: '/chosen-review-folder' }));
         await type('Review this folder');
         await send('Review this folder');
-        expect(emittedStarts[0]).toMatchObject({ cwd: '/chosen-review-folder' });
+        expect(relayedReviewStarts).toMatchObject([{ cwd: '/chosen-review-folder', instructions: 'Review this folder',
+            reviewers: [{ kind: 'engine', engineId: 'claude' }] }]);
         expect(accepted).toHaveBeenCalledOnce();
         expect(home.requests.filter(request => request.path.includes('/session_1/resume'))).toEqual([]);
     });
@@ -1323,7 +1238,7 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
         expect(footerScreen.getTextContent()).toContain('/captured-folder');
         expect(composer().workspace).toEqual({ machineId: 'machine_1', cwd: '/captured-folder' });
         expect(screen.findAllByType(MachineSelector)).toHaveLength(0);
-        expect(emittedStarts).toEqual([]);
+        expect(relayedReviewStarts).toEqual([]);
         const publications = onFooterChange.mock.calls.length;
         await act(async () => screen.changeTextByTestId('review-start-step:0:focus', 'Review only this changed focus'));
         expect(onFooterChange).toHaveBeenCalledTimes(publications);
@@ -1346,10 +1261,11 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
             listPaths: home.requests.filter(request => /^\/v[12]\/sessions(?:\/query)?$/.test(request.path)).map(request => request.url),
             memoryPaths: home.requests.filter(request => request.path.includes('authoring-memory')).map(request => request.path) }));
         // Canonical Run startup already detects its exact target and reads its merged catalog
-        // (the G1 baseline), while Sync bootstraps authoring memory once. Shared fields must not
+        // (the G1 baseline). Sync reads authoring memory only when a surface asks for it
+        // (f28e2f6ce09), and a Start asks for none. Shared fields must not
         // activate Opinion's separate participant discovery or another authoring-memory owner.
         expect(before.capabilities).toBe(5);
-        expect(before.accountMemory).toBe(1);
+        expect(before.accountMemory).toBe(0);
         const codex = [...new Set(screen.root.findAll(node => typeof node.props.testID === 'string'
             && node.props.testID.startsWith('contextual-start-agent:') && node.props.testID.includes('codex')).map(node => node.props.testID))][0];
         expect(codex).toBeDefined();
@@ -2204,52 +2120,25 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
         await send();
         expect(emittedStarts[0]).toMatchObject({ notifyParentOnCompletion: true });
     });
-    it.each(['unselected', 'selected', 'denied'] as const)('reads optional Review transcript through the mounted Action and Session authority (%s)', async mode => {
+    // Reading, paging and quoting the transcript is the daemon's work (Protocol actionExecutor.reviewTranscript.test).
+    it.each(['unselected', 'selected', 'denied'] as const)('relays the optional Review transcript choice with its source Session and keeps the draft when the reader is refused (%s)', async mode => {
         reviewTranscriptAvailable = true;
-        const pages: URL[] = [];
-        const sourceTexts = ['The build passed.', 'The integration command was skipped.'];
-        const rows = sourceTexts.map((text, index) => SessionMessageV1Schema.parse({
-            id: `transcript-${index + 1}`, seq: index + 1, localId: null, messageRole: 'agent', sidechainId: null,
-            content: { t: 'plain', v: { role: 'agent', content: { type: 'text', text } } }, createdAt: index + 1,
-        }));
-        // Only the authenticated Home HTTP boundary is substituted. The Action, captured
-        // Account/Session authority, envelope reader and transcript pagination run for real.
-        transcriptMessagesBoundary = request => {
-            expect([request.home, request.accountId]).toEqual(['home', 'account_1']);
-            const url = new URL(request.url);
-            pages.push(url);
-            if (mode === 'denied') return Response.json({ error: 'forbidden' }, { status: 403 });
-            const second = url.searchParams.get('afterSeq') === '1';
-            return Response.json(SessionMessagesPageV1Schema.parse({ messages: [rows[second ? 1 : 0]],
-                hasMore: !second, nextBeforeSeq: null, nextAfterSeq: second ? null : 1 }));
-        };
+        if (mode === 'denied') answerReviewStart = () => ({ ok: false, errorCode: 'permission_denied', error: 'permission_denied' });
         await mount({ intent: 'review', initialActionInput: { scope: 'repository' } });
         await reviewers(['claude']);
         if (mode !== 'unselected') await screen.pressByTestIdAsync('review-start-step:0:transcript');
-        expect(pages).toEqual([]);
+        expect(relayedReviewStarts).toEqual([]);
         await send('Inspect the change');
+        expect(relayedReviewStarts).toMatchObject([{ scope: 'repository', instructions: 'Inspect the change', reviewers: [{ kind: 'engine', engineId: 'claude' }] }]);
+        const relayed = relayedReviewStarts[0]!;
+        if (mode === 'unselected') expect(relayed.reviewers[0]).not.toMatchObject({ includeSessionTranscript: true });
+        else expect(relayed).toMatchObject({ sourceSession: { serverId, sessionId: 'session_1' }, reviewers: [{ includeSessionTranscript: true }] });
         if (mode === 'denied') {
-            expect(pages).toHaveLength(1);
-            expect(emittedStarts).toEqual([]);
-            expect(emittedWorkflowStarts).toEqual([]);
             expect(reviewRouterPush).not.toHaveBeenCalled();
             expect(input().props.value).toBe('Inspect the change');
             expect(screen.findByTestId('execution-run-conversation-error')).not.toBeNull();
             expect(screen.getTextContent()).toContain(t('errors.permissionDenied'));
-        } else {
-            expect(emittedStarts).toHaveLength(1);
-            const instructions = emittedStarts[0]?.instructions;
-            expect(instructions).toContain('Inspect the change');
-            if (mode === 'selected') {
-                expect(pages.map(url => [url.searchParams.get('scope'), url.searchParams.get('afterSeq')]))
-                    .toEqual([['main', null], ['main', '1']]);
-                for (const text of sourceTexts) expect(instructions).toContain(text);
-                expect(instructions).toContain('Session transcript (complete coverage)');
-            } else {
-                expect(pages).toEqual([]);
-                for (const text of sourceTexts) expect(instructions).not.toContain(text);
-            }
-        }
+        } else expect(reviewRouterPush).toHaveBeenCalledWith(artifactViewRoute(acceptedReviewRound().reviewId));
     });
     it('opens the accepted person-only Review without starting an agent Run or retaining the draft', async () => {
         const accepted = vi.fn();
@@ -2258,13 +2147,11 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
                 { kind: 'person', principal: { kind: 'account', accountId: 'alice' }, required: true },
             ] } });
         await send();
-        const reviews = artifactStore.list().filter(artifact => artifact.kindHint === REVIEW_ARTIFACT_KIND_V1);
-        expect(reviews).toHaveLength(1);
-        expect(emittedHumanReviewerRequests).toMatchObject([{ reviewId: reviews[0]!.id,
-            reviewers: [{ principal: { kind: 'account', accountId: 'alice' }, required: true }] }]);
+        expect(relayedReviewStarts).toMatchObject([{ scope: 'repository', cwd: '/repo', instructions: 'Inspect this',
+            reviewers: [{ kind: 'person', principal: { kind: 'account', accountId: 'alice' }, required: true }] }]);
+        expect(relayedReviewStarts[0]?.reviewers).toHaveLength(1);
         expect(emittedStarts).toEqual([]);
-        expect(emittedWorkflowStarts).toEqual([]);
-        expect(reviewRouterPush).toHaveBeenCalledWith(artifactViewRoute(reviews[0]!.id));
+        expect(reviewRouterPush).toHaveBeenCalledWith(artifactViewRoute(acceptedReviewRound().reviewId));
         expect(accepted).toHaveBeenCalledOnce();
         expect(input().props.value).toBe('');
         expect(screen.findByTestId('execution-run-conversation-error')).toBeNull();
@@ -2281,38 +2168,30 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
             start: input => createDefaultActionExecutor().execute('review.start', input,
                 { defaultSessionId: 'session_1', serverId, expectedAccountId: 'account_1' }),
         });
-        expect(emittedHumanReviewerRequests, JSON.stringify(outcome)).toHaveLength(1);
+        expect(relayedReviewStarts, JSON.stringify(outcome)).toMatchObject([{ comparisonId: capturedBranchComparisonId,
+            instructions: 'Human review only', reviewers }]);
         expect(emittedStarts).toEqual([]);
-        expect(emittedWorkflowStarts).toEqual([]);
         expect(outcome).toEqual({ ok: true, comparisonId: capturedBranchComparisonId,
             reviewRunIds: [], notStartedEngineIds: [], narrationError: null });
     });
     it('keeps a single native reviewer refusal and opens its Review after choosing the Agent default', async () => {
-        const reviewStarts: ReviewStartInput[] = [];
-        const acceptedRound = ReviewRoundBindingV1Schema.parse({ reviewId: 'review-retried', roundOrdinal: 1 });
         answerReviewStart = request => {
-            reviewStarts.push(request);
-            const key = reviewReviewerIdForSelectionV1(0);
-            const first = reviewStarts.length === 1;
-            return { intent: 'review', sessionId: request.sessionId,
-                reviewRound: first ? { ...acceptedRound, reviewId: 'review-refused' } : acceptedRound,
-                results: [first ? { key, ...childChoiceRefusal('agent:claude') }
-                    : { key, ok: true, result: started('review-run') }] };
+            if (relayedReviewStarts.length > 1) return acceptedReviewStart(request);
+            return reviewStartResults(request, [{ key: reviewReviewerIdForSelectionV1(0), ...childChoiceRefusal('agent:claude') }]);
         };
         await mount({ intent: 'review', initialActionInput: { scope: 'repository', reviewers: [
             { kind: 'engine', engineId: 'claude' },
         ] } });
         await send();
-        expect(reviewStarts).toMatchObject([{ sessionId: 'session_1', reviewers: [{ kind: 'engine', engineId: 'claude' }] }]);
+        expect(relayedReviewStarts).toMatchObject([{ sessionId: 'session_1', reviewers: [{ kind: 'engine', engineId: 'claude' }] }]);
         expect(screen.findByTestId('execution-run-child-choice')).not.toBeNull();
         expect(reviewRouterPush).not.toHaveBeenCalled();
         expect(input().props.value).toBe('Inspect this');
         await screen.pressByTestIdAsync('execution-run-child-choice.default');
-        await waitFor(() => expect(reviewRouterPush).toHaveBeenCalledExactlyOnceWith(artifactViewRoute(acceptedRound.reviewId)));
-        expect(reviewStarts).toHaveLength(2);
-        expect(reviewStarts[1]?.reviewers).toMatchObject([{ kind: 'engine', engineId: 'claude', childSelection: 'agentDefault' }]);
+        await waitFor(() => expect(reviewRouterPush).toHaveBeenCalledExactlyOnceWith(artifactViewRoute(acceptedReviewRound().reviewId)));
+        expect(relayedReviewStarts).toHaveLength(2);
+        expect(relayedReviewStarts[1]?.reviewers).toMatchObject([{ kind: 'engine', engineId: 'claude', childSelection: 'agentDefault' }]);
         expect(emittedStarts).toEqual([]);
-        expect(emittedWorkflowStarts).toEqual([]);
         expect(input().props.value).toBe('');
     });
     it.each([
@@ -2320,7 +2199,7 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
         { detached: true, comparison: false, walkthrough: false },
         { detached: false, comparison: true, walkthrough: false },
         { detached: true, comparison: true, walkthrough: true },
-    ])('admits all selected reviewers as one Workflow and opens the accepted Review ($detached, $comparison, $walkthrough)', async ({ detached, comparison, walkthrough }) => {
+    ])('relays all selected reviewers in one start and opens the accepted Review ($detached, $comparison, $walkthrough)', async ({ detached, comparison, walkthrough }) => {
         const opened = vi.fn();
         await mount({ intent: 'review', onRunStarted: opened,
             ...(detached ? { sessionId: null, workspace: { machineId: 'machine_1', cwd: '/repo' } } : {}),
@@ -2332,23 +2211,24 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
         expect(await reviewers()).toHaveLength(2);
         expect(reviewerKeys()).toHaveLength(2);
         await send();
-        expect(emittedWorkflowStarts, JSON.stringify({ visible: screen.getTextContent(),
+        expect(relayedReviewStarts, JSON.stringify({ visible: screen.getTextContent(),
             http: home.requests.map(request => ({ method: request.method, path: request.path,
-                ...(/workflow|artifact/.test(request.path) ? { body: request.body } : {}) })),
+                ...(/review/.test(request.path) ? { body: request.body } : {}) })),
             rpc: transport.call.mock.calls.map(([request]) => request) })).toHaveLength(1);
-        const accepted = emittedWorkflowStarts[0]!;
-        expect(accepted.inputs?.reviewInput).toMatchObject({ instructions: 'Inspect this', reviewers: [
+        const relayed = relayedReviewStarts[0]!;
+        expect(relayed).toMatchObject({ instructions: 'Inspect this', reviewers: [
             { kind: 'engine', engineId: 'claude' }, { kind: 'engine', engineId: 'codex' },
         ] });
+        expect(relayed.reviewers).toHaveLength(2);
         expect(emittedStarts).toEqual([]);
-        if (comparison) expect(accepted.inputs?.reviewInput).toMatchObject({ comparisonId: capturedBranchComparisonId,
+        if (comparison) expect(relayed).toMatchObject({ comparisonId: capturedBranchComparisonId,
             ...(walkthrough ? { outputs: ['walkthrough'] } : {}) });
         expect(input().props.value).toBe('');
         expect(opened).not.toHaveBeenCalled();
         await waitFor(() => expect(reviewRouterPush).toHaveBeenCalledWith(artifactViewRoute(
-            ReviewRoundBindingV1Schema.parse(accepted.inputs?.reviewRound).reviewId)));
+            acceptedReviewRound().reviewId)));
     });
-    it('submits duplicate Agent models, a required person and independent step Focus through the Review Workflow compiler', async () => {
+    it('relays duplicate Agent models, a required person and independent step Focus', async () => {
         const firstReviewers = [
             { kind: 'engine', engineId: 'claude', modelId: 'security-model' },
             { kind: 'engine', engineId: 'claude', modelId: 'storage-model' },
@@ -2370,42 +2250,16 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
         await screen.pressByTestIdAsync('review-start-step:1:header');
         await focus(1, 'Verify only the reported defects');
         await send('Inspect this mixed roster');
-        expect(emittedWorkflowStarts, JSON.stringify({ visible: screen.getTextContent(),
-            alerts: modal.alert.mock.calls, starts: emittedStarts,
-            http: home.requests.map(request => ({ method: request.method, path: request.path,
-                ...(/workflow|artifact/.test(request.path) ? { body: request.body } : {}) })),
-        })).toHaveLength(1);
-        const accepted = emittedWorkflowStarts[0]!;
-        const review = ReviewStartInputSchema.parse(accepted.inputs?.reviewInput);
-        expect(emittedHumanReviewerRequests).toEqual([{ ...ReviewRoundBindingV1Schema.parse(accepted.inputs?.reviewRound),
-            reviewers: [{ principal: { kind: 'account', accountId: 'alice' }, required: true }] }]);
-        expect(review.steps).toEqual([
+        expect(relayedReviewStarts, JSON.stringify({ visible: screen.getTextContent(), alerts: modal.alert.mock.calls })).toHaveLength(1);
+        // Compiling each step's own roster and Focus into the Workflow is the daemon's work (Protocol workflowStartPreparationV1.test).
+        expect(relayedReviewStarts[0]?.reviewers).toEqual(firstReviewers);
+        expect(relayedReviewStarts[0]?.steps).toEqual([
             { kind: 'review', reviewers: firstReviewers, instructions: 'Inspect authentication and storage' },
             { kind: 'verify', reviewers: secondReviewers, instructions: 'Verify only the reported defects' },
         ]);
-        expect(accepted.source).toMatchObject({ kind: 'inline', definition: { blocks: [
-            expect.anything(),
-            expect.objectContaining({ kind: 'parallel', branches: [
-                expect.objectContaining({ blocks: [expect.objectContaining({ actionId: 'review.start', input: expect.objectContaining({
-                    reviewers: { kind: 'literal', value: [firstReviewers[0]] },
-                    instructions: expect.objectContaining({ document: expect.objectContaining({ text: expect.stringContaining('Inspect authentication and storage') }) }),
-                }) })] }),
-                expect.objectContaining({ blocks: [expect.objectContaining({ actionId: 'review.start', input: expect.objectContaining({
-                    reviewers: { kind: 'literal', value: [firstReviewers[1]] },
-                }) })] }),
-            ] }),
-            expect.anything(),
-            expect.objectContaining({ kind: 'parallel', branches: [expect.objectContaining({ blocks: [expect.objectContaining({
-                actionId: 'review.start', input: expect.objectContaining({
-                    reviewers: { kind: 'literal', value: secondReviewers },
-                    instructions: expect.objectContaining({ document: expect.objectContaining({ text: expect.stringContaining('Verify only the reported defects') }) }),
-                }),
-            })] })] }),
-            expect.anything(), expect.anything(),
-        ] } });
+        expect(relayedReviewStarts[0]).toMatchObject({ scope: 'repository', cwd: '/repo', instructions: 'Inspect this mixed roster' });
         expect(emittedStarts).toEqual([]);
-        await waitFor(() => expect(reviewRouterPush).toHaveBeenCalledWith(artifactViewRoute(
-            ReviewRoundBindingV1Schema.parse(accepted.inputs?.reviewRound).reviewId)));
+        await waitFor(() => expect(reviewRouterPush).toHaveBeenCalledWith(artifactViewRoute(acceptedReviewRound().reviewId)));
     });
     it('does not probe discarded model pickers when opening a Review draft', async () => {
         teamModelsEnabled = true;
@@ -2420,18 +2274,18 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
         await screen.pressByTestIdAsync(`contextual-start-change:${reviewer.id}`);
         await waitFor(() => expect(modelReads()).toBeGreaterThan(0));
         await waitFor(() => expect(screen.getTextContent()).toContain('6.1 Luna'));
-        expect(emittedStarts).toEqual([]);
+        expect(relayedReviewStarts).toEqual([]);
     });
     it('removes one chosen reviewer from its shared Who row', async () => {
         await mount({ intent: 'review' });
         await reviewers();
-        const first = reviewerKeys()[0]!;
-        await selectEngine(first);
+        const [first, kept] = reviewerKeys();
+        await selectEngine(first!);
         await send();
-        expect(emittedStarts).toHaveLength(1);
-        const reviews = artifactStore.list().filter(artifact => artifact.kindHint === REVIEW_ARTIFACT_KIND_V1);
-        expect(reviews).toHaveLength(1);
-        expect(reviewRouterPush).toHaveBeenCalledWith(artifactViewRoute(reviews[0]!.id));
+        expect(relayedReviewStarts).toHaveLength(1);
+        expect(relayedReviewStarts[0]?.reviewers.map(reviewer => reviewer.kind === 'engine' ? canonicalTargetKey(reviewer.engineId) : reviewer.kind))
+            .toEqual([canonicalTargetKey(kept!)]);
+        expect(reviewRouterPush).toHaveBeenCalledWith(artifactViewRoute(acceptedReviewRound().reviewId));
     });
     it('configures a captured comparison and narration in the shared Run draft before admission', async () => {
         await mount({ intent: 'review', comparisonReview: { cwd: '/repo',
@@ -2444,15 +2298,15 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
         await settle();
         const after = await renderChipContent('execution-run-start-walkthrough');
         expect(after.findByTestId('start-review-walkthrough')?.props.accessibilityState?.checked).toBe(false);
-        expect(emittedStarts).toHaveLength(0);
+        expect(relayedReviewStarts).toEqual([]);
     });
-    it('retains the Review draft when its composed Workflow admission is refused', async () => {
-        refuseWorkflowStart = true;
+    it('retains the Review draft when the Machine refuses its composed Workflow admission', async () => {
+        answerReviewStart = () => ({ ok: false, errorCode: 'machine_unavailable', error: 'machine_unavailable' });
         const opened = vi.fn();
         await mount({ intent: 'review', onRunStarted: opened, initialActionInput: { scope: 'repository' } });
         await reviewers();
         await send();
-        expect(emittedWorkflowStarts).toHaveLength(1);
+        expect(relayedReviewStarts).toHaveLength(1);
         expect(emittedStarts).toEqual([]);
         expect(reviewRouterPush).not.toHaveBeenCalled();
         expect(opened).not.toHaveBeenCalled();
@@ -2515,7 +2369,6 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
             pane.openDetailsTab(originTab, { intent: 'pinned' });
             pane.openDetailsTab(draft, { intent: 'preview', start: true });
         });
-        if (!walkthrough) startResults.push(started('comparison-claude'));
         await reviewers(walkthrough ? ['claude', 'codex'] : ['claude']);
         if (walkthrough) {
             const narrators = await renderChipContent('execution-run-start-walkthrough');
@@ -2524,19 +2377,12 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
             await settle();
         }
         await send();
-        const reviews = artifactStore.list().filter(artifact => artifact.kindHint === REVIEW_ARTIFACT_KIND_V1);
-        expect(reviews).toHaveLength(1);
-        await waitFor(() => expect(reviewRouterPush).toHaveBeenCalledWith(artifactViewRoute(reviews[0]!.id)));
-        if (walkthrough) {
-            expect(emittedWorkflowStarts).toHaveLength(1);
-            expect(emittedStarts).toEqual([]);
-            expect(emittedWorkflowStarts[0]?.inputs?.reviewInput).toMatchObject({
-                comparisonId: capturedBranchComparisonId, changeType: 'all', outputs: ['walkthrough'], narrator: { engineId: 'codex' },
-            });
-        } else {
-            expect(emittedStarts).toHaveLength(1);
-            expect(emittedStarts[0]?.intentInput).toMatchObject({ comparisonId: capturedBranchComparisonId, changeType: 'all' });
-        }
+        expect(relayedReviewStarts).toHaveLength(1);
+        await waitFor(() => expect(reviewRouterPush).toHaveBeenCalledWith(artifactViewRoute(acceptedReviewRound().reviewId)));
+        expect(emittedStarts).toEqual([]);
+        expect(relayedReviewStarts[0]).toMatchObject({ comparisonId: capturedBranchComparisonId, changeType: 'all' });
+        if (walkthrough) expect(relayedReviewStarts[0]).toMatchObject({ outputs: ['walkthrough'], narrator: { engineId: 'codex' } });
+        else expect(relayedReviewStarts[0]?.outputs ?? []).not.toContain('walkthrough');
     });
     it('keeps the typed draft when the real plan Action refuses every start', async () => {
         startResults.push({ ok: false, error: 'backend_unavailable' });
@@ -2590,6 +2436,27 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
         expect(screen.getTextContent()).not.toContain(t('runPage.launcher.unavailableReason'));
     });
 
+    it('offers the reviewers of a Machine that comes back online without reopening the screen', async () => {
+        // The Home owns this Machine's presence and reports it gone, so its RPCs fail; then the Home reports it back.
+        const scope = { serverId, accountId: 'account_1' };
+        const report = (active: boolean, activeAt: number) => getStorage().getState().applyMachineActivityUpdates(
+            [{ id: 'machine_1', active, activeAt }], { sourceServerId: serverId, sourceAccountId: scope.accountId });
+        await publishMachineInventoryForTest(scope, [createMachineFixture({ id: 'machine_1', activeAt: Date.now(),
+            presenceProtocolVersion: 1, storageMode: 'plain' })]);
+        report(false, Date.now() + 1);
+        capabilitiesFailure = true;
+        await mount({ intent: 'review' });
+        await waitFor(() => expect(screen.findByTestId('execution-run-start-blocked')).not.toBeNull());
+        expect(composer().isSendDisabled).toBe(true);
+        capabilitiesFailure = false;
+        await act(async () => report(true, Date.now() + 2));
+        await waitFor(() => expect(screen.findByTestId('execution-run-start-blocked')).toBeNull());
+        await reviewers();
+        await send('Review once it is back');
+        expect(relayedReviewStarts).toHaveLength(1);
+        expect(relayedReviewStarts[0]!.reviewers).toHaveLength(2);
+    });
+
     it.each(['codex', 'coderabbit', 'deepsec'] as const)('opens Machine setup from a not-ready Review engine without selecting or starting it (%s)', async engineId => {
         uninstalledAgentId = engineId;
         backends[engineId] = { available: false, intents: ['review'] };
@@ -2602,7 +2469,7 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
         await waitFor(() => expect(screen.findByTestId(`engine-setup-pane.${engineId}`)).not.toBeNull());
         expect(selectedAgentIds()).toEqual(selected);
         expect(emittedStarts).toEqual([]);
-        expect(emittedWorkflowStarts).toEqual([]);
+        expect(relayedReviewStarts).toEqual([]);
     });
 
     it.each(['coderabbit', 'deepsec'] as const)('names the daemon Review refusal without a MachineAgent row and never selects a fallback (%s)', async engineId => {
@@ -2619,7 +2486,7 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
         await screen.pressByTestIdAsync(row.testID!);
         expect(selectedAgentIds()).toEqual([]);
         expect(emittedStarts).toEqual([]);
-        expect(emittedWorkflowStarts).toEqual([]);
+        expect(relayedReviewStarts).toEqual([]);
         expect(row.subtitle).toContain(t('machineAgents.notInstalled'));
     });
 
@@ -2650,7 +2517,7 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
                 steps: [first, { ...second, reviewers: [person] }],
             } }));
         expect(emittedStarts).toEqual([]);
-        expect(emittedWorkflowStarts).toEqual([]);
+        expect(relayedReviewStarts).toEqual([]);
     });
 
     async function chooseRole(roleId: string) {
@@ -2683,10 +2550,11 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
         await waitFor(() => expect(roleLabel()).toBe('Reviewer'));
         await reviewers();
         await send();
-        expect(emittedWorkflowStarts).toHaveLength(1);
-        const accepted = ReviewStartInputSchema.parse(emittedWorkflowStarts[0]?.inputs?.reviewInput);
-        expect(accepted).not.toHaveProperty('roleId');
-        for (const reviewer of accepted.reviewers) expect(reviewer).not.toHaveProperty('roleId');
+        expect(relayedReviewStarts).toHaveLength(1);
+        const relayed = relayedReviewStarts[0]!;
+        expect(relayed.reviewers).toHaveLength(2);
+        expect(relayed).not.toHaveProperty('roleId');
+        for (const reviewer of relayed.reviewers) expect(reviewer).not.toHaveProperty('roleId');
     });
     it('names the review for what it is on the tab and in its heading, and says where it looks instead of which machine', async () => {
         await mount({ intent: 'review', roleId: 'second_opinion', heading: 'Second opinion' });
@@ -2719,7 +2587,7 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
         const roleLabels = screen.findAllHostsByTestId('contextual-start-who-accessory')
             .map(node => node.props.accessibilityLabel);
         expect(roleLabels).toEqual(['Reviewer', 'Scout']);
-        expect(emittedStarts).toEqual([]);
+        expect(relayedReviewStarts).toEqual([]);
     });
     it('edits a mixed review roster through the shared Who picker without dropping its Session or engine', async () => {
         await mount({ intent: 'review', initialActionInput: { reviewers: [
@@ -2736,7 +2604,7 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
         await waitFor(() => expect(selected()).not.toContain('account:alice'));
         expect(selected()).toHaveLength(2);
         expect(selectedAgentIds()).toHaveLength(1);
-        expect(emittedStarts).toEqual([]);
+        expect(relayedReviewStarts).toEqual([]);
     });
     it('starts Second opinion through the real review Action with its explicit role', async () => {
         await mount({ intent: 'review', roleId: 'second_opinion' });
@@ -2751,12 +2619,11 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
         const snapshot = readComposerPresentationSnapshot(screen.root.findByType(Reflect.get(AgentInput, 'type')).props.composerRef);
         expect(ComposerSnapshotV1Schema.parse(snapshot).state).toMatchObject({ editable: true, submittable: false });
         await act(async () => { await sendButton().props.onPress(); });
-        expect(emittedStarts).toEqual([]);
+        expect(relayedReviewStarts).toEqual([]);
         await reviewers();
         expect(selectedAgentIds()).toHaveLength(2);
         await send();
-        expect(emittedWorkflowStarts).toHaveLength(1);
-        expect(emittedWorkflowStarts[0]?.inputs?.reviewInput).toMatchObject({ roleId: 'second_opinion' });
+        expect(relayedReviewStarts).toMatchObject([{ roleId: 'second_opinion' }]);
     });
     it('carries a chosen conversation role after the exact daemon confirms binding support', async () => {
         await mount();
@@ -2808,25 +2675,25 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
         await waitFor(() => expect(screen.getTextContent()).toContain('Personal secret'));
         await send();
         await settle();
-        expect(emittedStarts).toEqual([]);
+        expect(relayedReviewStarts).toEqual([]);
         expect(screen.getTextContent()).toContain(t('sessionDrafts.executionRunStart.secretReferenceOverlayUpdateRequired'));
     });
     it('guides an unconfirmed comparison Start to Runs and Session resume without resending', async () => {
         const onStarted = vi.fn();
-        startRelayFailure = { error: 'RPC target disconnected after request submission', errorCode: RPC_ERROR_CODES.OUTCOME_UNKNOWN };
+        loseReviewStartAcknowledgement = true;
         await mount({ intent: 'review', onRunStarted: onStarted, comparisonReview: { cwd: '/repo',
             comparison: { kind: 'workingTree' }, comparisonId: capturedWorkingComparisonId, scopeLabel: 'Pending changes', defaultWalkthrough: false } });
         await reviewers(['claude']);
         await settle();
         await send('Keep this review request');
         await waitFor(() => expect(screen.getTextContent()).toContain('sessionDrafts.executionRunStart.submittedUnknown'));
-        expect(screen.getTextContent()).not.toContain(startRelayFailure.error);
-        expect(emittedStarts).toHaveLength(1);
+        expect(screen.getTextContent()).not.toContain('action_outcome_unknown');
+        expect(relayedReviewStarts).toHaveLength(1);
         expect(outbound).toEqual([]);
         expect(onStarted).not.toHaveBeenCalled();
         expect(input().props.value).toBe('Keep this review request');
         await settle();
-        expect(emittedStarts).toHaveLength(1);
+        expect(relayedReviewStarts).toHaveLength(1);
     });
     it.each([
         { detached: false, findingsOnly: false },
@@ -2835,8 +2702,8 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
     ])('translates a structured-output model refusal through the actual comparison Start ($detached, $findingsOnly)', async ({ detached, findingsOnly }) => {
         const onStarted = vi.fn();
         const code = 'model_structured_output_unsupported';
-        startResults.push({ ok: false, error: code, errorCode: code,
-            details: withExecutionRunStartFailureDetails({ modelId: 'default', structuredOutput: 'unknown' }, 'noRunCreated') });
+        answerReviewStart = request => reviewStartResults(request, [{ key: reviewReviewerIdForSelectionV1(0), ok: false, error: code, errorCode: code,
+            details: withExecutionRunStartFailureDetails({ modelId: 'default', structuredOutput: 'unknown' }, 'noRunCreated') }]);
         await mount({ intent: 'review', onRunStarted: onStarted,
             ...(detached ? { sessionId: null, workspace: { machineId: 'machine_1', cwd: '/repo' } } : {}),
             comparisonReview: { cwd: '/repo',
@@ -2850,7 +2717,7 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
         await send('Keep this review request');
         await waitFor(() => expect(screen.getTextContent()).toContain(t('walkthrough.generationFailure.modelUnavailable')));
         expect(screen.getTextContent()).not.toContain(code);
-        expect(emittedStarts).toHaveLength(1);
+        expect(relayedReviewStarts).toHaveLength(1);
         expect(outbound).toEqual([]);
         expect(onStarted).not.toHaveBeenCalled();
         expect(input().props.value).toBe('Keep this review request');
@@ -2858,20 +2725,19 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
     it('resumes the stopped host on its exact Home before the comparison starts a review', async () => {
         getStorage().setState((state) => ({ sessions: { session_1: { ...state.sessions.session_1!, active: false,
             metadata: { ...state.sessions.session_1!.metadata!, claudeSessionId: 'native-session-1' } } } }));
+        const resumes = () => transport.call.mock.calls.map(([request]) => request).filter(request =>
+            request.method === RPC_METHODS.SPAWN_HAPPY_SESSION || request.method === RPC_METHODS.SPAWN_HAPPY_SESSION_PROVIDER_SAFE);
+        let resumedBeforeStart: ReturnType<typeof resumes> = [];
+        answerReviewStart = request => { resumedBeforeStart = resumes(); return acceptedReviewStart(request); };
         await mount({ intent: 'review', onRunStarted: vi.fn(), comparisonReview: { cwd: '/repo',
             comparison: { kind: 'workingTree' }, comparisonId: capturedWorkingComparisonId, scopeLabel: 'Pending changes', defaultWalkthrough: false } });
         await reviewers(['claude']);
         await settle();
         await send();
-        await waitFor(() => expect(emittedStarts, JSON.stringify({ text: screen.getTextContent(), rpc: transport.call.mock.calls.map(([request]) => request), http: home.requests.map((request) => request.path) })).toHaveLength(1));
-        const resume = transport.call.mock.calls.findIndex(([request]) => request.method === RPC_METHODS.SPAWN_HAPPY_SESSION || request.method === RPC_METHODS.SPAWN_HAPPY_SESSION_PROVIDER_SAFE);
-        const review = transport.call.mock.calls.findIndex(([request]) => request.method === SESSION_RPC_METHODS.EXECUTION_RUN_START
-            || request.method === SESSION_RPC_METHODS.EXECUTION_RUN_ENSURE_OR_START_PROVIDER_SAFE_V1);
-        expect(resume).toBeGreaterThanOrEqual(0);
-        expect(resume).toBeLessThan(review);
-        expect(transport.call.mock.calls[resume]?.[0]).toMatchObject({ machineId: 'machine_1', serverId,
-            payload: { sessionId: 'session_1', spawnNonce: expect.stringMatching(/^execution-run-host-/) } });
-        expect(emittedStarts[0]).toMatchObject({ intent: 'review', intentInput: { comparisonId: capturedWorkingComparisonId } });
+        await waitFor(() => expect(relayedReviewStarts, JSON.stringify({ text: screen.getTextContent(), rpc: transport.call.mock.calls.map(([request]) => request), http: home.requests.map((request) => request.path) })).toHaveLength(1));
+        expect(resumedBeforeStart).toMatchObject([{ machineId: 'machine_1', serverId,
+            payload: { sessionId: 'session_1', spawnNonce: expect.stringMatching(/^execution-run-host-/) } }]);
+        expect(relayedReviewStarts[0]).toMatchObject({ sessionId: 'session_1', comparisonId: capturedWorkingComparisonId });
     });
     it('preflights a selected Saved Secret and creates no Run when the daemon lacks support', async () => {
         protocolSupported = false;
@@ -3013,7 +2879,7 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
             expect(JSON.stringify(inventory)).not.toContain(authSentinel);
             expect(JSON.stringify(inventory)).not.toContain(custodianSentinel);
             expect(emittedStarts).toEqual([]);
-            expect(emittedWorkflowStarts).toEqual([]);
+            expect(relayedReviewStarts).toEqual([]);
         } finally {
             await runtime.dispose();
             await removeTempDir(directory);
