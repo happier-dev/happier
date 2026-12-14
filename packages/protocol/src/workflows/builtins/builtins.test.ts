@@ -9,8 +9,12 @@ import { evaluateAutomationEventFilterV1 } from '../../automations/automationEve
 import { WorkflowStarterExampleV1Schema, WorkflowStartersListResultV1Schema, WorkflowStartersResolveResultV1Schema } from './starterActionsV1.js';
 import { ReviewStartInputSchema } from '../../reviews/reviewStart.js';
 import { readWorkflowActionFieldTextEncodingV1, renderWorkflowActionTextV1 } from '../workflowActionTextV1.js';
+import { actionSpecToActionDefinitionV1, freezeWorkflowActionContractV1 } from '../../actions/actionCatalog.js';
 import { zodSchemaToJsonSchemaObject } from '../../actions/actionInputJsonSchema.js';
+import { getActionSpec } from '../../actions/actionSpecs.js';
 import { InternalTaskTransitionInputSchema } from '../../actions/internalTaskActions.js';
+import { WORKFLOW_TRIGGER_ADD_ACTION_ID } from '../../actions/workflowTriggerActionIds.js';
+import { WorkflowTriggerAddRequestV1Schema } from '../triggers/workflowTriggerActionsV1.js';
 import { result as resultReference } from './definitionParts.js';
 
 function listBlocks(blocks: readonly WorkflowBlock[]): WorkflowBlock[] {
@@ -247,6 +251,41 @@ describe('built-in workflow catalog', () => {
     expect(example.definition.finalOutput).toMatchObject({ producer: { blockId: 'work' }, path: ['open-pr', 'pullRequest', 'url'] });
   });
 
+  it('arms one CI follow-up for the incident pull request in the chosen Session', () => {
+    const example = catalog.getWorkflowStarterExamplesV1().find(entry => entry.key === 'fix-an-incident');
+    if (!example) throw new Error('missing_incident_repair');
+    const resolved = WorkflowStartersResolveResultV1Schema.parse(materializeWorkflowStarterExample(example));
+    if (resolved.status !== 'ready') throw new Error('incident_starter_not_resolved');
+    const leaves = listBlocks(resolved.example.definition.blocks);
+    const watch = leaves.find(block => block.kind === 'action' && block.actionId === WORKFLOW_TRIGGER_ADD_ACTION_ID);
+    if (watch?.kind !== 'action' || watch.input.target?.kind !== 'literal' || watch.input.trigger?.kind !== 'text') {
+      throw new Error('missing_incident_ci_follow_up');
+    }
+    expect(example.definition.inputs).toContainEqual(expect.objectContaining({ name: 'watchCiDeadlineMs', required: true }));
+    expect(watch.input).toMatchObject({
+      lifetimeSession: { kind: 'object', fields: { sessionId: { kind: 'input', name: 'sourceSession', path: ['sessionId'] } } },
+    });
+    expect(watch.input.trigger.input).toEqual([
+      resultReference('open-pr', ['pullRequest', 'provider', 'nameWithOwner']),
+      resultReference('open-pr', ['pullRequest', 'number']),
+      { kind: 'input', name: 'watchCiDeadlineMs', path: [] },
+    ]);
+    const scheduledAt = Date.UTC(2027, 0, 15, 12);
+    const schema = freezeWorkflowActionContractV1(actionSpecToActionDefinitionV1(getActionSpec(WORKFLOW_TRIGGER_ADD_ACTION_ID)))!.inputSchema;
+    const trigger = renderWorkflowActionTextV1(watch.input.trigger.document, readWorkflowActionFieldTextEncodingV1(schema, 'trigger'),
+      index => ['acme/app', 42, scheduledAt][index]);
+    if (!trigger.ok) throw new Error('incident_ci_follow_up_trigger_did_not_render');
+    const armed = WorkflowTriggerAddRequestV1Schema.parse({ target: watch.input.target.value,
+      lifetimeSession: { sessionId: 'incident-session' }, inputs: { prUrl: 'https://github.com/acme/app/pull/42' },
+      trigger: trigger.value });
+    expect(armed).toMatchObject({
+      trigger: { kind: 'ciFailed', enabled: true, pullRequest: { repository: 'acme/app', number: 42 }, deadline: { kind: 'once', scheduledAt } },
+      target: { kind: 'inline', definition: {
+        defaults: { conversation: { kind: 'origin_session' } }, blocks: [{ kind: 'step', input: [{ kind: 'input', name: 'prUrl' }] }],
+      } },
+    });
+  });
+
   it.each(['work-a-labelled-queue', 'fix-an-incident'] as const)(
     'binds %s to one acquired Session and clears the exact Task claim on the no-PR path', (key) => {
       const example = catalog.getWorkflowStarterExamplesV1().find(entry => entry.key === key);
@@ -288,11 +327,13 @@ describe('built-in workflow catalog', () => {
       const issueId = 'sentry-issue-55';
       const incident = key === 'fix-an-incident';
       const pr = resultReference('work', ['open-pr', 'pullRequest', 'url'], { kind: 'outer', levels: 2 });
-      expect(finish.input.claim.input).toEqual(incident ? [pr, { kind: 'input', name: 'sentryIssueId' }] : [pr]);
+      const deployTo = { environmentId: 'production', projectSourceId: 'service-source' };
+      expect(finish.input.claim.input).toEqual(incident ? [pr, { kind: 'input', name: 'sentryIssueId' },
+        { kind: 'input', name: 'environmentId' }, { kind: 'input', name: 'projectSourceId' }] : [pr]);
       const rendered = renderWorkflowActionTextV1(finish.input.claim.document, readWorkflowActionFieldTextEncodingV1(schema, 'claim'),
-        index => index === 0 ? url : issueId);
+        index => [url, issueId, deployTo.environmentId, deployTo.projectSourceId][index]);
       expect(rendered).toEqual({ ok: true, value: { kind: 'result', finish: {
-        kind: 'leave_in_review', prRef: { url }, ...(incident ? { sentryIssueId: issueId } : {}),
+        kind: 'leave_in_review', prRef: { url }, ...(incident ? { sentryIssueId: issueId, deployTo } : {}),
       } } });
     },
   );

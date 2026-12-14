@@ -100,15 +100,44 @@ const JSON_SOURCE_TYPES = new Set([
  */
 export function readWorkflowActionFieldTextEncodingV1(inputSchema: unknown, field: string): WorkflowActionTextEncodingV1 {
   if (!isRecord(inputSchema)) return 'plain';
-  const properties = isRecord(inputSchema.properties) ? inputSchema.properties : null;
-  const node = properties && Object.hasOwn(properties, field)
-    ? readLocalSchemaNode(inputSchema, properties[field]) : null;
+  const properties = inputSchema.properties;
+  if (isRecord(properties) && Object.hasOwn(properties, field)) {
+    return readDeclaredFieldEncoding(inputSchema, properties[field]);
+  }
+  // An authored input may be one variant of a closed Action contract that also
+  // accepts prepared inputs. Only the variants admitting this field can encode it.
+  const variants = inputSchema.anyOf ?? inputSchema.oneOf;
+  if (!Array.isArray(variants)) return 'plain';
+  const encodings = new Set<WorkflowActionTextEncodingV1>();
+  for (const candidate of variants) {
+    const variant = readLocalSchemaNode(inputSchema, candidate);
+    if (variant?.type !== 'object' || variant.additionalProperties !== false) return 'plain';
+    if (isRecord(variant.properties) && Object.hasOwn(variant.properties, field)) {
+      encodings.add(readDeclaredFieldEncoding(inputSchema, variant.properties[field]));
+    }
+  }
+  return encodings.size === 1 ? [...encodings][0]! : 'plain';
+}
+
+function readDeclaredFieldEncoding(root: Readonly<Record<string, unknown>>, declaration: unknown): WorkflowActionTextEncodingV1 {
+  const node = readLocalSchemaNode(root, declaration);
   if (!node) return 'plain';
   if (node.type === 'string') return isUrlJsonSchemaFormat(node.format) ? 'url' : 'plain';
   if (typeof node.type === 'string') return JSON_SOURCE_TYPES.has(node.type) ? 'json' : 'plain';
-  const variants = node.anyOf ?? node.oneOf;
-  return Array.isArray(variants) && variants.length > 0
-    && variants.every(variant => readLocalSchemaNode(inputSchema, variant)?.type === 'object') ? 'json' : 'plain';
+  return declaresOnlyObjects(root, declaration, new Set()) ? 'json' : 'plain';
+}
+
+/** A union can group other unions, including through shared schema references. */
+function declaresOnlyObjects(root: Readonly<Record<string, unknown>>, declaration: unknown, ancestors: Set<unknown>): boolean {
+  if (ancestors.has(declaration)) return false;
+  const node = readLocalSchemaNode(root, declaration);
+  if (typeof node?.type === 'string') return node.type === 'object';
+  const variants = node?.anyOf ?? node?.oneOf;
+  if (!Array.isArray(variants) || variants.length === 0) return false;
+  ancestors.add(declaration);
+  const objectVariants = variants.every(variant => declaresOnlyObjects(root, variant, ancestors));
+  ancestors.delete(declaration);
+  return objectVariants;
 }
 
 /** Frozen contracts share subschemas through local `#/definitions` or `#/$defs` pointers; sibling keywords still apply. */

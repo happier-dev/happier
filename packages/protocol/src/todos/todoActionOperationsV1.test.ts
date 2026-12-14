@@ -3,6 +3,9 @@ import { ACCOUNT_KV_MUTATION_BATCH_MAX } from '../account/accountJsonKv.js';
 import { executeInternalTaskAction, type AccountJsonKvCollectionPort } from './todoActionOperationsV1.js';
 import { TODO_LABEL_CATALOG_KEY_V1 } from './todoLabelColoursV1.js';
 import { createTodoItemV1 } from './todoSessionLinkV1.js';
+import { getWorkflowStarterExamplesV1 } from '../workflows/builtins/catalog.js';
+import { collectWorkflowLeavesV1 } from '../workflows/workflowDestinationsV1.js';
+import { renderWorkflowActionTextV1 } from '../workflows/workflowActionTextV1.js';
 
 describe('Internal Task Action revisions', () => {
   it('adopts the exact plan graph in one Task write, retaining only worker hints', async () => {
@@ -268,9 +271,22 @@ describe('Internal Task Action revisions', () => {
     'applies a $status deploy only to the linked incident Task with an exact verified repository revision', async ({ status, state }) => {
       const handoff = linkedTaskFixture();
       const deployTo = { environmentId: 'production', projectSourceId: 'service-source' };
-      await expect(handoff.transition(1, 'ready_for_review', { kind: 'result', finish: {
-        kind: 'leave_in_review', prRef: handoff.prRef, sentryIssueId: 'incident-53', deployTo,
-      } })).resolves.toMatchObject({ status: 'applied', todo: { state: 'ready_for_review', handoff: {
+      const starter = getWorkflowStarterExamplesV1().find(example => example.key === 'fix-an-incident');
+      if (!starter) throw new Error('Missing incident starter');
+      const finish = collectWorkflowLeavesV1(starter.definition).find(leaf => leaf.id === 'finish-task');
+      if (finish?.kind !== 'action' || finish.input.claim?.kind !== 'text') throw new Error('Missing incident finish claim');
+      const binding = finish.input.claim;
+      const configured = { sentryIssueId: 'incident-53', ...deployTo };
+      const claim = renderWorkflowActionTextV1(binding.document, 'json', index => {
+        const reference = binding.input[index];
+        if (reference?.kind === 'result') return handoff.prRef.url;
+        if (reference?.kind === 'input' && Object.hasOwn(configured, reference.name)) {
+          return configured[reference.name as keyof typeof configured];
+        }
+        throw new Error('Unexpected incident finish reference');
+      });
+      if (!claim.ok) throw new Error('Invalid incident finish claim');
+      await expect(handoff.transition(1, 'ready_for_review', claim.value)).resolves.toMatchObject({ status: 'applied', todo: { state: 'ready_for_review', handoff: {
         taskId: 'task', sentryIssueId: 'incident-53', prRef: handoff.prRef,
       } } });
       handoff.pr = { ...handoff.pr, state: 'merged', mergeCommitSha: handoff.sha };

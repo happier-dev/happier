@@ -264,16 +264,20 @@ Tasks, subject to your Action approval settings. Each Run uses a new worktree
 and reviews the committed fix before pushing the branch and opening a pull request.
 
 **Fix an incident** takes a Task ID, its owning Account ID, and the linked Sentry
-issue ID. Choose a project, base branch, review engine, and Session transcript.
+issue ID. Supply the Environment ID and Project Source ID that will deploy the
+merged fix. Choose a project, base branch, review engine, and source Session.
 The draft investigates the Task, reviews the investigation and transcript, then
 fixes the issue in a new worktree and opens a pull request. The Task handoff
-records the Sentry issue ID alongside the pull request.
+records the Sentry issue ID and deployment destination alongside the pull request.
+For a GitHub pull request, **Watch CI** follows up in the source Session when a
+check fails or the deadline arrives, whichever comes first. Choose the deadline
+at Run start as a Unix timestamp in milliseconds.
 
 After either workflow opens a pull request, the Run links it to the Task and
 leaves the Task **Ready for review**. The Run releases the claim if work finishes
 without a pull request. If you stop the Run or the work Session becomes
-unavailable before handoff, check the claim in Tasks. Use the linked work
-Session to [watch the pull request](#watch-a-linked-pull-request) with a separate Workflow.
+unavailable before handoff, check the claim in Tasks. You can also
+[watch a linked pull request](#watch-a-linked-pull-request) separately.
 
 Sentry and PostHog issue workflows list the sources connected to your Account.
 If the Source list is empty, open **PRs & Issues → Connect** and add a source.

@@ -1908,6 +1908,12 @@ export const WORKFLOW_STARTER_MAPS = {
    "label": "Open a pull request"
   },
   {
+   "nodeId": "watch-ci",
+   "kind": "action",
+   "parentNodeId": "work#then",
+   "label": "Watch CI"
+  },
+  {
    "nodeId": "settle-task",
    "kind": "if",
    "parentNodeId": null,

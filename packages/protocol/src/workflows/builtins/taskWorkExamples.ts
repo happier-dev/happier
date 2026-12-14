@@ -3,6 +3,7 @@ import {
   SCM_PULL_REQUEST_OPEN_OR_REUSE_ACTION_ID_V1,
   SCM_REMOTE_PUSH_ACTION_ID_V1,
 } from '../../actions/actionIds.js';
+import { WORKFLOW_TRIGGER_ADD_ACTION_ID } from '../../actions/workflowTriggerActionIds.js';
 import { MENTION_KIND_V1, buildMentionRefForKindV1 } from '../../runtime/input/mentionRefV1.js';
 import { formatInlineReferenceTokenV1 } from '../../runtime/input/inlineReferenceTokenV1.js';
 import type { PluginUiOpenAutomationEventRequestV1 } from '../../plugins/ui/hostApiRequests.js';
@@ -41,11 +42,17 @@ function actionValueToken(index: number, label: string) {
 
 function claimResult(sentryIssueId?: WorkflowValueReference): WorkflowActionLeafV1['input'][string] {
   const pr = actionValueToken(0, 'Pull request URL');
-  const sentry = sentryIssueId === undefined ? undefined : actionValueToken(1, 'Sentry issue ID');
+  const finish = `{"kind":"result","finish":{"kind":"leave_in_review","prRef":{"url":${pr.token}}`;
+  if (sentryIssueId === undefined) {
+    return { kind: 'text', document: { text: `${finish}}}`, references: [pr] }, input: [scopedPr(settlementScope)] };
+  }
+  const sentry = actionValueToken(1, 'Sentry issue ID');
+  const environment = actionValueToken(2, 'Deployment Environment ID');
+  const source = actionValueToken(3, 'Deployment Project Source ID');
   return { kind: 'text', document: {
-    text: `{"kind":"result","finish":{"kind":"leave_in_review","prRef":{"url":${pr.token}}${sentry ? `,"sentryIssueId":${sentry.token}` : ''}}}`,
-    references: sentry ? [pr, sentry] : [pr],
-  }, input: sentryIssueId === undefined ? [scopedPr(settlementScope)] : [scopedPr(settlementScope), sentryIssueId] };
+    text: `${finish},"sentryIssueId":${sentry.token},"deployTo":{"environmentId":${environment.token},"projectSourceId":${source.token}}}}`,
+    references: [pr, sentry, environment, source],
+  }, input: [scopedPr(settlementScope), sentryIssueId, input('environmentId'), input('projectSourceId')] };
 }
 
 function taskWork(address: TaskAddress, steps: WorkflowBlock[], sentryIssueId?: WorkflowValueReference): WorkflowBlock[] {
@@ -121,6 +128,40 @@ const openPr: WorkflowActionLeafV1 = {
     title: result('fix', ['title']), body: result('fix', ['body']) },
 };
 
+const openedPrRepository = result('open-pr', ['pullRequest', 'provider', 'nameWithOwner']);
+const openedPrNumber = result('open-pr', ['pullRequest', 'number']);
+const watchRepository = actionValueToken(0, 'Pull request repository');
+const watchNumber = actionValueToken(1, 'Pull request number');
+const watchDeadline = actionValueToken(2, 'Watch deadline');
+const incidentCiFollowUp = {
+  version: 1,
+  defaults: { conversation: { kind: 'origin_session' } },
+  inputs: [{ name: 'prUrl', valueType: 'string', required: true }],
+  blocks: [{ kind: 'step', id: 'check-incident-ci', name: 'Check the incident pull request',
+    execution: { permissionMode: 'read-only' },
+    document: { text: 'Check CI for the incident pull request. Report failing checks and the evidence needed to fix them. If none are failing, report the current CI status.', references: [], attachments: [] },
+    input: [{ kind: 'input', name: 'prUrl' }], result: { kind: 'text' } }],
+} satisfies WorkflowDefinitionV1;
+
+const watchIncidentCi: WorkflowActionLeafV1 = {
+  kind: 'action', id: 'watch-ci', name: 'Watch CI', actionId: WORKFLOW_TRIGGER_ADD_ACTION_ID,
+  onlyWhen: { kind: 'all', conditions: [
+    { kind: 'exists', value: openedPrRepository },
+    { kind: 'exists', value: openedPrNumber },
+    { kind: 'compare', operator: 'neq', left: openedPrNumber, right: literal(null) },
+    { kind: 'compare', operator: 'eq', left: result('open-pr', ['pullRequest', 'provider', 'kind']), right: literal('github') },
+  ] },
+  input: {
+    lifetimeSession: { kind: 'object', fields: { sessionId: input('sourceSession', ['sessionId']) } },
+    target: literal({ kind: 'inline', definition: incidentCiFollowUp }),
+    inputs: { kind: 'object', fields: { prUrl: result('open-pr', ['pullRequest', 'url']) } },
+    trigger: { kind: 'text', document: {
+      text: `{"kind":"ciFailed","enabled":true,"pullRequest":{"repository":${watchRepository.token},"number":${watchNumber.token}},"deadline":{"kind":"once","scheduledAt":${watchDeadline.token}}}`,
+      references: [watchRepository, watchNumber, watchDeadline],
+    }, input: [openedPrRepository, openedPrNumber, input('watchCiDeadlineMs')] },
+  },
+};
+
 const reviewFeedback = result('review', ['perEngineOutcome', 0, 'materialization', 'kind']);
 const reviewCompleted: WorkflowCondition = { kind: 'all', conditions: [
   { kind: 'exists', value: reviewFeedback },
@@ -174,8 +215,12 @@ export const FIX_AN_INCIDENT_EXAMPLE_V1: WorkflowDefinitionV1 = {
     { name: 'taskId', valueType: 'string', required: true, description: 'The incident Task ID.' },
     { name: 'ownerAccountId', valueType: 'string', required: true, description: 'The Account that owns the incident Task.' },
     { name: 'sentryIssueId', valueType: 'string', required: true, description: 'The Sentry issue ID linked to the incident.' },
+    { name: 'environmentId', valueType: 'string', required: true, description: 'The Environment that will receive the merged fix.' },
+    { name: 'projectSourceId', valueType: 'string', required: true, description: 'The Project Source that deploys the merged fix.' },
     { name: 'sourceSession', valueType: 'json', required: true, inputType: { hostType: 'session' },
-      defaultFrom: 'origin_session', description: 'The Session whose transcript the reviewer checks.' },
+      defaultFrom: 'origin_session', description: 'The Session whose transcript the reviewer checks and where CI follows up.' },
+    { name: 'watchCiDeadlineMs', valueType: 'number', required: true,
+      description: 'The CI watch deadline in Unix milliseconds.' },
     ...reviewInputs,
   ],
   blocks: taskWork({ taskId: input('taskId'), ownerAccountId: input('ownerAccountId') }, [
@@ -187,6 +232,7 @@ export const FIX_AN_INCIDENT_EXAMPLE_V1: WorkflowDefinitionV1 = {
     { ...fix, input: [task, result('investigate'), result('review')], onlyWhen: reviewCompleted },
     publish,
     openPr,
+    watchIncidentCi,
   ], input('sentryIssueId')),
   finalOutput: scopedPr(),
 };

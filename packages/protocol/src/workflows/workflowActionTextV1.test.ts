@@ -1,8 +1,15 @@
 import { describe, expect, it } from 'vitest';
 import { formatInlineReferenceTokenV1 } from '../runtime/input/inlineReferenceTokenV1.js';
 import { MENTION_KIND_V1 } from '../runtime/input/mentionRefV1.js';
+import { actionSpecToActionDefinitionV1, freezeWorkflowActionContractV1 } from '../actions/actionCatalog.js';
 import { zodSchemaToJsonSchemaObject } from '../actions/actionInputJsonSchema.js';
+import { getActionSpec } from '../actions/actionSpecs.js';
 import { InternalTaskTransitionInputSchema } from '../actions/internalTaskActions.js';
+import { WORKFLOW_TRIGGER_ADD_ACTION_ID } from '../actions/workflowTriggerActionIds.js';
+import { formatSharedSavedSecretRefV1 } from '../account/settings/savedSecretReferenceV1.js';
+import { DEPLOYMENT_BINDINGS_SET_ACTION_ID_V1 } from '../deployments/deploymentActionIdsV1.js';
+import { DeploymentBindingsSetInputV1Schema } from '../deployments/deploymentBindingPatchV1.js';
+import { WorkflowTriggerAddRequestV1Schema } from './triggers/workflowTriggerActionsV1.js';
 import {
   normalizeWorkflowActionTextBindingV1,
   readWorkflowActionFieldTextEncodingV1,
@@ -149,6 +156,35 @@ describe('workflow Action text substitution', () => {
     if (!claim.ok) throw new Error('invalid_claim');
     expect(InternalTaskTransitionInputSchema.safeParse({ taskId: 'task', expectedVersion: 1, state: 'ready_for_review', claim: claim.value }).success)
       .toBe(true);
+  });
+
+  it('passes a Watch CI trigger through the nested variants of its frozen Action field', () => {
+    const schema = freezeWorkflowActionContractV1(actionSpecToActionDefinitionV1(getActionSpec(WORKFLOW_TRIGGER_ADD_ACTION_ID)))!.inputSchema;
+    const trigger = renderWorkflowActionTextV1(
+      documentOf(['{"kind":"ciFailed","enabled":true,"pullRequest":{"repository":', run,
+        ',"number":17},"deadline":{"kind":"once","scheduledAt":', branch, '}}']),
+      readWorkflowActionFieldTextEncodingV1(schema, 'trigger'),
+      index => index === 0 ? 'example/repository' : 1_800_000_000_000,
+    );
+    if (!trigger.ok) throw new Error('Watch CI input did not render');
+    expect(WorkflowTriggerAddRequestV1Schema.safeParse({
+      workflow: 'builtin:review-and-converge', lifetimeSession: { sessionId: 'incident-session' }, trigger: trigger.value,
+    }).success).toBe(true);
+  });
+
+  it('passes an authored deployment binding through the closed Action input variants', () => {
+    const schema = freezeWorkflowActionContractV1(actionSpecToActionDefinitionV1(getActionSpec(DEPLOYMENT_BINDINGS_SET_ACTION_ID_V1)))!.inputSchema;
+    const ref = formatSharedSavedSecretRefV1('pooled');
+    const rendered = renderWorkflowActionTextV1(
+      documentOf(['[{"purpose":"variable","phase":"runtime","name":"DATABASE_URL","source":{"kind":"secret","ref":', run,
+        ',"resourceRevision":4}}]']),
+      readWorkflowActionFieldTextEncodingV1(schema, 'set'),
+      () => ref,
+    );
+    if (!rendered.ok) throw new Error('Deployment binding did not render');
+    expect(DeploymentBindingsSetInputV1Schema.parse({
+      serverId: 'home', environmentId: 'preview', expectedRevision: 3, set: rendered.value, remove: [],
+    })).toMatchObject({ set: [{ name: 'DATABASE_URL', source: { ref, resourceRevision: 4 } }] });
   });
 
   it('normalizes an edited field to the narrowest binding and renumbers only the values its text uses', () => {
