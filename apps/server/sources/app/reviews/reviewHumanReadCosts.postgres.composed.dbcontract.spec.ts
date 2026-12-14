@@ -5,7 +5,7 @@ import type { ZodTypeProvider } from 'fastify-type-provider-zod';
 import { afterAll, beforeAll, expect, it } from 'vitest';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
-import { ReviewListResponseV1Schema, type ReviewListRequestV1 } from '@happier-dev/protocol/reviews/reviewListV1';
+import { ReviewListResponseV1Schema, type ReviewListItemV1, type ReviewListRequestV1 } from '@happier-dev/protocol/reviews/reviewListV1';
 import { sealReviewCommentSensitiveEnvelopeV1, splitReviewCommentV1, type ReviewCommentV1 } from '@happier-dev/protocol';
 import { createAccountServerActionDeps } from '../../../../cli/src/api/accountServerActionDeps';
 import { auth } from '@/app/auth/auth';
@@ -13,6 +13,7 @@ import { enableAuthentication } from '@/app/api/utils/enableAuthentication';
 import { enableSchemaValidation } from '@/app/api/utils/enableSchemaValidation';
 import { db } from '@/storage/db';
 import { inTx } from '@/storage/inTx';
+import { portableQueryMaxChunkSize } from '@/storage/portableQueryChunks';
 import { createDatabaseIntegrationHarness } from '@/testkit/databaseIntegrationHarness';
 import { createDbMaintenanceClient, type PrismaClientType } from '@/storage/prisma';
 import { recordDriverStatements } from '@/testkit/driverStatements';
@@ -22,6 +23,7 @@ import { listReviewsInTx, readAdmittedReviewCountsInTx } from './reviewListServi
 import { readAdmittedReviewHumanStateInTx, readAdmittedReviewNeedsYouInTx } from './reviewHumanService';
 import { registerReviewReadRoutes } from './readRoutes';
 import { registerReviewHumanRoutes } from './reviewHumanRoutes';
+import { reviewReviewerPrincipalKey } from './reviewReviewerAdmission';
 import { ReviewHumanStateV1Schema } from '@happier-dev/protocol/reviews/reviewHumanV1';
 import { buildReviewCommentCanonicalStorageValues } from './comments/accountEncryptionMigrationPersistence';
 
@@ -129,6 +131,149 @@ it('batches human reviewer admission and writes while reusing mutation round fac
     }
 });
 
+it('bounds My work request-state reads by its admitted candidate page on PostgreSQL', async () => {
+    const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
+    const reader = await db.account.create({ data: { encryptionMode: 'plain' } });
+    const peer = await db.account.create({ data: { encryptionMode: 'plain' } });
+    const team = await db.team.create({ data: { name: 'My work Review requests' } });
+    await db.teamMembership.createMany({ data: [reader, peer].map(account => ({
+        teamId: team.id, accountId: account.id, role: 'member',
+    })) });
+    const accountToken = (accountId: string) => auth.createToken(accountId, undefined, {
+        signIn: { none: 'readiness' }, kind: 'account', authority: 'present_user',
+    });
+    const [ownerToken, readerToken, peerToken] = await Promise.all([owner, reader, peer].map(account => accountToken(account.id)));
+    const write = async (token: string, reviewId: string, resource: 'reviewers' | 'verdicts', payload: unknown) => {
+        const response = await app.inject({ method: 'POST', url: `/v1/reviews/${reviewId}/${resource}`,
+            headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+            payload: JSON.stringify(payload) });
+        expect(response.statusCode, response.body).toBe(200);
+    };
+    const projectSourceId = randomUUID();
+    const otherProjectSourceId = randomUUID();
+    const addRequestedReview = async (second: number, source: string, settled: boolean) => {
+        const at = new Date(second * 1000);
+        const artifact = await db.artifact.create({ data: {
+            id: randomUUID(), accountId: owner.id, header: new Uint8Array(), body: new Uint8Array(),
+            dataEncryptionKey: new Uint8Array(), updatedAt: at,
+            reviewMetadata: { create: { projectSourceId: source, subjectKind: 'comparison', sourceKind: 'direct',
+                state: 'completed', currentRoundOrdinal: 1, startedAt: at } },
+        } });
+        await db.artifactGrant.createMany({ data: [reader.id, peer.id].map(accountId => ({
+            artifactId: artifact.id, principalKind: 'account', accountId, accessLevel: 'view', createdByAccountId: owner.id,
+        })) });
+        await write(ownerToken, artifact.id, 'reviewers', { roundOrdinal: 1,
+            reviewers: [{ principal: { kind: 'team', teamId: team.id }, required: true }],
+        });
+        if (settled) await write(peerToken, artifact.id, 'verdicts', { roundOrdinal: 1, verdict: 'approve' });
+        return artifact.id;
+    };
+    const olderOpen = await addRequestedReview(1, projectSourceId, false);
+    await addRequestedReview(2, projectSourceId, true);
+    const newerOpen = await addRequestedReview(3, projectSourceId, false);
+    await addRequestedReview(4, projectSourceId, true);
+
+    const readMeasured = async (cursor?: string, token = readerToken) => {
+        statements.length = 0;
+        const joins: { rows: number; bytes: number }[] = [];
+        const requestJoin = (sql: string) => sql.includes('ReviewRequestedReviewerAccount') && sql.includes('caller');
+        const restore = observePrismaRequests(observedClient ?? db, { after: ({ rawSql }, result) => {
+            if (rawSql && requestJoin(rawSql) && Array.isArray(result)) {
+                joins.push({ rows: result.length, bytes: Buffer.byteLength(JSON.stringify(result)) });
+            }
+        } });
+        try {
+            const response = await app.inject({ method: 'POST', url: '/v1/reviews/list',
+                headers: { authorization: `Bearer ${token}` }, payload: { scope: 'myWork', limit: 1, projectSourceId, ...(cursor ? { cursor } : {}) } });
+            expect(response.statusCode, response.body).toBe(200);
+            return { page: ReviewListResponseV1Schema.parse(response.json()), joins, statements: statements.filter(requestJoin).length };
+        } finally { restore(); }
+    };
+    const baseline = await readMeasured();
+    for (let second = 20; second < 28; second++) await addRequestedReview(second, otherProjectSourceId, false);
+    const measured = await readMeasured();
+    console.info('[review-my-work-page]', { baseline: baseline.joins, measured: measured.joins, statements: measured.statements });
+    expect(measured).toEqual(baseline);
+    expect(measured.joins).toHaveLength(2);
+    expect(measured.statements).toBe(measured.joins.length);
+    expect(measured.joins.every(join => join.rows === 4)).toBe(true);
+    expect(measured.page.items.map(item => item.reviewId)).toEqual([newerOpen]);
+    expect(measured.page.items[0]?.needsYou.requestedVerdict).toBe(true);
+    expect(measured.page.cursor).not.toBeNull();
+    const next = await readMeasured(measured.page.cursor!);
+    expect(next.page.items.map(item => item.reviewId)).toEqual([olderOpen]);
+    expect(next.page.cursor).toBeNull();
+
+    // The peer settles their Team request. The reader still owes a separate personal verdict.
+    await write(ownerToken, newerOpen, 'reviewers', { roundOrdinal: 1, reviewers: [
+        { principal: { kind: 'team', teamId: team.id }, required: true },
+        { principal: { kind: 'account', accountId: reader.id }, required: true },
+    ] });
+    await write(peerToken, newerOpen, 'verdicts', { roundOrdinal: 1, verdict: 'approve' });
+    const readerPage = await readMeasured();
+    const peerPage = await readMeasured(undefined, peerToken);
+    expect(readerPage.page.items.map(item => item.reviewId)).toEqual([newerOpen]);
+    expect(peerPage.page.items.map(item => item.reviewId)).toEqual([olderOpen]);
+    expect(peerPage.page.cursor).toBeNull();
+});
+
+it('scans 1k and 10k settled My work requests in larger windows without skipping Reviews tied at the boundary', async () => {
+    const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
+    const reader = await db.account.create({ data: { encryptionMode: 'plain' } });
+    const projectSourceId = randomUUID();
+    const prefix = randomUUID();
+    const at = new Date(1_000);
+    const principal = { kind: 'account', accountId: reader.id } as const;
+    const token = await auth.createToken(reader.id, undefined, { signIn: { none: 'readiness' }, kind: 'account', authority: 'present_user' });
+    const idAt = (index: number) => `${prefix}-${String(index).padStart(5, '0')}`;
+    const open = [idAt(1), idAt(0)];
+
+    const seed = async (ids: string[], settled: boolean) => {
+        await db.artifact.createMany({ data: ids.map(id => ({ id, accountId: owner.id, updatedAt: at,
+            header: new Uint8Array(), body: new Uint8Array(), dataEncryptionKey: new Uint8Array() })) });
+        await db.reviewMetadata.createMany({ data: ids.map(artifactId => ({ artifactId, projectSourceId,
+            subjectKind: 'comparison', sourceKind: 'direct', state: 'completed', currentRoundOrdinal: 1, startedAt: at })) });
+        await db.artifactGrant.createMany({ data: ids.map(artifactId => ({ artifactId, accessLevel: 'view',
+            principalKind: 'account', accountId: reader.id, createdByAccountId: owner.id })) });
+        const requests = ids.map(reviewId => ({ id: randomUUID(), reviewId, roundOrdinal: 1,
+            principalKey: reviewReviewerPrincipalKey(principal), principal, required: true }));
+        await db.reviewRequestedReviewer.createMany({ data: requests });
+        await db.reviewRequestedReviewerAccount.createMany({ data: requests.map(({ id: requestId }) => ({ requestId, accountId: reader.id })) });
+        if (settled) {
+            await db.reviewVerdict.createMany({ data: ids.map(reviewId => ({ reviewId, roundOrdinal: 1,
+                accountId: reader.id, verdict: 'approve' })) });
+        }
+    };
+    await seed(open, false);
+    const limit = 50;
+    const window = portableQueryMaxChunkSize({ bindingsPerValue: 1, fixedBindings: 1 });
+    let settled = 0;
+    for (const inventory of [1_000, 10_000]) {
+        while (settled < inventory) {
+            const ids = Array.from({ length: Math.min(500, inventory - settled) }, (_, index) => idAt(settled + index + open.length));
+            await seed(ids, true);
+            settled += ids.length;
+        }
+        // Every tied settled ID sorts before the open IDs. At 1k the open ones begin a new window.
+        statements.length = 0;
+        const startedAt = performance.now();
+        const response = await app.inject({ method: 'POST', url: '/v1/reviews/list',
+            headers: { authorization: `Bearer ${token}` }, payload: { scope: 'myWork', limit, projectSourceId } });
+        const requestStatements = statements.filter(query => query.includes('ReviewRequestedReviewerAccount') && query.includes('caller')).length;
+        console.info('[review-my-work-settled]', { settled, statements: statements.length, requestStatements,
+            elapsedMs: Math.round(performance.now() - startedAt), status: response.statusCode });
+        expect.soft(response.statusCode, response.body).toBe(200);
+        if (response.statusCode !== 200) continue;
+        const page = ReviewListResponseV1Schema.parse(response.json());
+        expect.soft(page.items.map(row => row.reviewId)).toEqual(open);
+        expect.soft(page.items.every(row => row.updatedAt === at.getTime() && row.needsYou.requestedVerdict)).toBe(true);
+        expect.soft(page.cursor).toBeNull();
+        expect.soft(requestStatements, `${settled} settled in-scope requests`).toBe(
+            1 + Math.ceil((settled + open.length - (limit + 1)) / window),
+        );
+    }
+});
+
 it.each(['plain', 'e2ee'] as const)('preserves the Review list cursor refusal through the %s Account Action', async encryptionMode => {
     const account = await db.account.create({ data: { encryptionMode } });
     const projectSourceId = randomUUID();
@@ -181,6 +326,12 @@ it.each(['plain', 'e2ee'] as const)('keeps public %s Review list pages bodyless 
         ...(arm === 0 ? { principalKind: 'account', accountId: reader.id }
             : arm === 1 ? { principalKind: 'team', teamId: team.id } : { principalKind: 'group', teamGroupId: group.id }) });
     await db.artifactGrant.createMany({ data: wanted.slice(1).map((row, index) => grant(row.id, index)) });
+    const principal = { kind: 'account', accountId: reader.id } as const;
+    for (const row of wanted.slice(1)) {
+        await db.reviewRequestedReviewer.create({ data: { reviewId: row.id, roundOrdinal: 1, required: true,
+            principalKey: reviewReviewerPrincipalKey(principal), principal,
+            eligibleAccounts: { create: { accountId: reader.id } } } });
+    }
     const material = { type: 'dataKey', machineKey: randomBytes(32) } as const;
     for (const row of wanted.slice(0, 3)) {
         const rootId = randomUUID();
@@ -217,7 +368,7 @@ it.each(['plain', 'e2ee'] as const)('keeps public %s Review list pages bodyless 
     const selection = { limit: 2, projectSourceId, subjectKind: 'comparison', sourceKind: 'direct' } as const;
     const expected = [...wanted].sort((left, right) => right.id.localeCompare(left.id));
     const measurements: Array<{ inventory: number; selection: string; candidateRows: number; candidateBytes: number;
-        countQueries: number; artifactQueries: number; statements: number }> = [];
+        countQueries: number; artifactQueries: number; requestQueries: number; statements: number }> = [];
     let inventory = 0;
     for (const size of [1000, 10000]) {
         while (inventory < size) {
@@ -238,7 +389,7 @@ it.each(['plain', 'e2ee'] as const)('keeps public %s Review list pages bodyless 
         expect((await executor.execute('reviews.list', selection, context)).ok).toBe(true);
         const read = async (request: ReviewListRequestV1, name: string) => {
             const measured = { inventory, selection: name, candidateRows: 0, candidateBytes: 0,
-                countQueries: 0, artifactQueries: 0, statements: 0 };
+                countQueries: 0, artifactQueries: 0, requestQueries: 0, statements: 0 };
             statements.length = 0;
             const restore = observePrismaRequests(db, { after: (query, result) => {
                 if (query.model === 'ReviewComment' || query.model === 'ReviewCommentAppearance') {
@@ -262,8 +413,10 @@ it.each(['plain', 'e2ee'] as const)('keeps public %s Review list pages bodyless 
                 measured.countQueries = statements.filter(query => /GROUP BY c\."review_id"/.test(query)).length;
                 measured.artifactQueries = statements.filter(query => /FROM "public"\."Artifact"/.test(query)
                     && /LIMIT/.test(query)).length;
+                measured.requestQueries = statements.filter(query => query.includes('ReviewRequestedReviewerAccount') && query.includes('caller')).length;
                 measured.statements = statements.length;
                 expect(measured.countQueries).toBe(1);
+                expect(measured.requestQueries).toBe(request.scope === 'myWork' ? 1 : 0);
                 expect(measured.candidateRows).toBeLessThanOrEqual(4 * (request.limit + 1));
                 expect(statements.some(query => /^\s*(?:INSERT|UPDATE|DELETE)\b/.test(query))).toBe(false);
                 measurements.push(measured);
@@ -278,7 +431,12 @@ it.each(['plain', 'e2ee'] as const)('keeps public %s Review list pages bodyless 
         expect(second.items.map(row => row.reviewId)).toEqual(expected.slice(2).map(row => row.id));
         expect(second.cursor).toBeNull();
         for (const row of [...first.items, ...second.items]) {
-            expect(row.counts).toEqual(row.reviewId === wanted[3]!.id ? { total: 0, needsDecision: 0 } : { total: 2, needsDecision: 1 });
+            // These roots have no severity and replies do not add findings.
+            expect(row.counts).toEqual({
+                ...(row.reviewId === wanted[3]!.id ? { total: 0, needsDecision: 0 } : { total: 2, needsDecision: 1 }),
+                blockingCount: 0,
+                findingsBySeverity: {},
+            } satisfies Required<ReviewListItemV1['counts']>);
         }
         const pending = await read({ ...selection, needsDecision: true }, 'needs-decision');
         expect(pending.items.map(row => row.reviewId)).toEqual(expected.filter(row => row.id !== wanted[3]!.id).slice(0, 2).map(row => row.id));
@@ -286,10 +444,17 @@ it.each(['plain', 'e2ee'] as const)('keeps public %s Review list pages bodyless 
         const pendingLast = await read({ ...selection, needsDecision: true, cursor: pending.cursor! }, 'needs-decision-continuation');
         expect(pendingLast.items.map(row => row.reviewId)).toEqual(expected.filter(row => row.id !== wanted[3]!.id).slice(2).map(row => row.id));
         expect(pendingLast.cursor).toBeNull();
+        const myWork = { ...selection, scope: 'myWork' as const };
+        const myWorkFirst = await read(myWork, 'my-work-first');
+        expect(myWorkFirst.items.map(row => row.reviewId)).toEqual(expected.slice(0, 2).map(row => row.id));
+        expect(myWorkFirst.cursor).toEqual(expect.any(String));
+        const myWorkLast = await read({ ...myWork, cursor: myWorkFirst.cursor! }, 'my-work-continuation');
+        expect(myWorkLast.items.map(row => row.reviewId)).toEqual(expected.slice(2).map(row => row.id));
+        expect(myWorkLast.cursor).toBeNull();
         const changed = await executor.execute('reviews.list', { ...selection, sourceKind: 'workflow', cursor: first.cursor! }, context);
         expect(changed).toMatchObject({ ok: false, errorCode: 'review_comment_invalid_filter' });
     }
-    for (const name of ['first', 'continuation', 'needs-decision', 'needs-decision-continuation']) {
+    for (const name of ['first', 'continuation', 'needs-decision', 'needs-decision-continuation', 'my-work-first', 'my-work-continuation']) {
         const [small, large] = measurements.filter(row => row.selection === name);
         expect(large).toEqual({ ...small!, inventory: 10000 });
     }

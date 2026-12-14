@@ -1,18 +1,149 @@
 import { randomUUID } from 'node:crypto';
 import { encodeArtifactKindV1, REVIEW_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
+import Fastify from 'fastify';
+import type { ZodTypeProvider } from 'fastify-type-provider-zod';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { ReviewListResponseV1Schema } from '@happier-dev/protocol/reviews/reviewListV1';
+import { auth } from '@/app/auth/auth';
+import { enableAuthentication } from '@/app/api/utils/enableAuthentication';
+import { enableSchemaValidation } from '@/app/api/utils/enableSchemaValidation';
 import { db } from '@/storage/db';
 import { inTx } from '@/storage/inTx';
 import { createDatabaseIntegrationHarness } from '@/testkit/databaseIntegrationHarness';
+import { observePrismaRequests } from '@/testkit/observeSqliteRequests';
 import { resolveReviewAccessInTx } from './reviewAccess';
 import { listReviewsInTx, readReviewHistoryInTx, readAdmittedReviewDetailInTx } from './reviewListService';
 import { createReviewCommentOperations } from './comments/operations';
 import { createSqlReviewCommentStore } from './comments/store';
+import { registerReviewReadRoutes } from './readRoutes';
 
 describe('Review metadata demand', () => {
     let harness: Awaited<ReturnType<typeof createDatabaseIntegrationHarness>>;
-    beforeAll(async () => { harness = await createDatabaseIntegrationHarness({ tempDirPrefix: 'happier-review-list-' }); }, 180_000);
+    beforeAll(async () => { harness = await createDatabaseIntegrationHarness({ tempDirPrefix: 'happier-review-list-', initAuth: true }); }, 180_000);
     afterAll(async () => { await harness?.close(); });
+
+    it('pages My work across owned Reviews and open requests after collective settlement', async () => {
+        const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const reader = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const peer = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const projectSourceId = randomUUID();
+        const make = async (second: number, accountId = owner.id, source = projectSourceId) => {
+            const artifact = await db.artifact.create({ data: { id: randomUUID(), accountId,
+                header: new Uint8Array(), body: new Uint8Array(), dataEncryptionKey: new Uint8Array(), updatedAt: new Date(second * 1000),
+                reviewMetadata: { create: { projectSourceId: source, subjectKind: 'comparison', sourceKind: 'direct', state: 'completed',
+                    currentRoundOrdinal: 2, startedAt: new Date(second * 1000) } },
+            } });
+            if (accountId !== reader.id) await db.artifactGrant.create({ data: {
+                artifactId: artifact.id, principalKind: 'account', accountId: reader.id, accessLevel: 'view', createdByAccountId: owner.id,
+            } });
+            return artifact.id;
+        };
+        const request = (reviewId: string, accounts: string[], roundOrdinal = 2) => db.reviewRequestedReviewer.create({ data: {
+            reviewId, roundOrdinal, required: true, principalKey: randomUUID(), principal: { kind: 'account', accountId: accounts[0]! },
+            eligibleAccounts: { create: accounts.map(accountId => ({ accountId })) },
+        } });
+        const submit = (reviewId: string, roundOrdinal = 2) => db.reviewVerdict.create({ data: {
+            reviewId, roundOrdinal, accountId: peer.id, verdict: 'approve',
+        } });
+        const owned = await make(1, reader.id);
+        const separate = await make(2);
+        await request(separate, [reader.id, peer.id]);
+        await submit(separate);
+        await request(separate, [reader.id]);
+        const settled = await make(3);
+        await request(settled, [reader.id, peer.id]);
+        await submit(settled);
+        const current = await make(7);
+        await request(current, [reader.id, peer.id]);
+        await submit(current, 1);
+        const stale = await make(4);
+        await request(stale, [reader.id], 1);
+        const passive = await make(5);
+        await request(passive, [peer.id]);
+        const unavailable = await make(6);
+        await request(unavailable, [reader.id]);
+        await db.artifactGrant.deleteMany({ where: { artifactId: unavailable } });
+
+        const app = Fastify().withTypeProvider<ZodTypeProvider>();
+        enableSchemaValidation(app);
+        enableAuthentication(app);
+        registerReviewReadRoutes(app);
+        try {
+            const token = await auth.createToken(reader.id, undefined, { signIn: { none: 'readiness' }, kind: 'account', authority: 'present_user' });
+            const inject = (payload: object) => app.inject({ method: 'POST', url: '/v1/reviews/list',
+                headers: { authorization: `Bearer ${token}` }, payload });
+            const read = async (payload: object) => {
+                const response = await inject(payload);
+                expect(response.statusCode, response.body).toBe(200);
+                return ReviewListResponseV1Schema.parse(response.json());
+            };
+            const ordinary = await read({ limit: 10, projectSourceId });
+            expect(ordinary.items.map(row => row.reviewId)).toEqual([current, passive, stale, settled, separate, owned]);
+            expect(ordinary.items.find(row => row.reviewId === settled)?.needsYou.requestedVerdict).toBe(false);
+
+            const input = { scope: 'myWork', limit: 1, projectSourceId };
+            const captureFirst = async () => {
+                const joins: { rows: number; bytes: number }[] = [];
+                const stop = observePrismaRequests(db, { after: ({ rawSql }, result) => {
+                    if (rawSql?.includes('ReviewRequestedReviewerAccount') && rawSql.includes('caller') && Array.isArray(result)) {
+                        joins.push({ rows: result.length, bytes: Buffer.byteLength(JSON.stringify(result)) });
+                    }
+                } });
+                try { return { page: await read(input), joins }; }
+                finally { stop(); }
+            };
+            const baseline = await captureFirst();
+            const otherSource = randomUUID();
+            for (let second = 20; second < 28; second++) {
+                await request(await make(second, owner.id, otherSource), [reader.id, peer.id]);
+            }
+            const measured = await captureFirst();
+            expect(baseline.joins.length).toBeGreaterThan(0);
+            expect(measured).toEqual(baseline);
+            const first = measured.page;
+            expect(first.items.map(row => row.reviewId)).toEqual([current]);
+            expect(first.items[0]?.needsYou).toEqual(ordinary.items[0]?.needsYou);
+            expect((await inject({ limit: 1, cursor: first.cursor })).statusCode).toBe(400);
+            const second = await read({ ...input, cursor: first.cursor });
+            expect(second.items.map(row => row.reviewId)).toEqual([separate]);
+            expect(second.items[0]?.needsYou.requestedVerdict).toBe(true);
+            const third = await read({ ...input, cursor: second.cursor });
+            expect(third.items.map(row => row.reviewId)).toEqual([owned]);
+            expect(third.cursor).toBeNull();
+        } finally {
+            await app.close();
+        }
+    });
+
+    it('includes my own Team Reviews in My work while keeping the ordinary Team access scope', async () => {
+        const reader = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const team = await db.team.create({ data: { name: 'Team My work' } });
+        await db.teamMembership.create({ data: { teamId: team.id, accountId: reader.id, role: 'member' } });
+        await db.teamMembership.create({ data: { teamId: team.id, accountId: owner.id, role: 'owner' } });
+        const projectSourceId = randomUUID();
+        const make = async (accountId: string, shared: boolean) => {
+            const { id } = await db.artifact.create({ data: {
+                id: randomUUID(), accountId, kind: encodeArtifactKindV1({ kind: 'other', kindHint: REVIEW_ARTIFACT_KIND_V1 }),
+                header: new Uint8Array(), body: new Uint8Array(), dataEncryptionKey: new Uint8Array(),
+                reviewMetadata: { create: { projectSourceId, subjectKind: 'comparison', sourceKind: 'direct',
+                    state: 'completed', currentRoundOrdinal: 1, startedAt: new Date(1) } },
+            } });
+            if (shared) await db.artifactGrant.create({ data: {
+                artifactId: id, principalKind: 'team', teamId: team.id, accessLevel: 'view', createdByAccountId: accountId,
+            } });
+            return id;
+        };
+        const mine = await make(reader.id, true);
+        const passive = await make(owner.id, true);
+        await make(reader.id, false);
+        const filters = { actorAccountId: reader.id, sharedWithTeamId: team.id, projectSourceId, limit: 10 };
+        const ordinary = await inTx(tx => listReviewsInTx(tx, filters));
+        const myWork = await inTx(tx => listReviewsInTx(tx, { ...filters, scope: 'myWork' }));
+        expect(new Set(ordinary.items.map(row => row.reviewId))).toEqual(new Set([mine, passive]));
+        expect(myWork.items.map(row => row.reviewId)).toEqual([mine]);
+        expect(myWork.cursor).toBeNull();
+    });
 
     it('finds sparse matches before LIMIT, includes clean Reviews and binds tied continuation to its filter', async () => {
         const owner = await db.account.create({ data: { encryptionMode: 'plain' } });

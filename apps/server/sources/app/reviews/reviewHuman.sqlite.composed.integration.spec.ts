@@ -546,9 +546,17 @@ describe('Review requested-person HTTP flow', () => {
             actorAccountId: owner.id, artifactId: reviewId, principal: { kind: 'account', accountId }, accessLevel: 'view',
         }))).toMatchObject({ ok: true });
         await withAuthenticatedTestApp(registerHttpRoutes, async app => {
-            const headers = (accountId: string) => ({ 'x-test-user-id': accountId });
+            const byAccount = new Map(await Promise.all([owner, alice, bob, guest, unsharedMember].map(async account => [account.id,
+                await createAccountTokenForTests(account.id, { kind: 'account', authority: 'present_user' })] as const)));
+            const headers = (accountId: string) => ({ authorization: `Bearer ${byAccount.get(accountId)}` });
             const post = (accountId: string, tail: string, payload: unknown) => app.inject({ method: 'POST',
                 url: `/v1/reviews/${reviewId}/${tail}`, headers: headers(accountId), payload });
+            const myWork = async (accountId: string) => {
+                const response = await app.inject({ method: 'POST', url: homeDomainActionPathForMethod('reviews.list', 'POST'),
+                    headers: headers(accountId), payload: { scope: 'myWork', limit: 1, reviewIds: [reviewId] } });
+                expect(response.statusCode, response.body).toBe(200);
+                return ReviewListResponseV1Schema.parse(response.json()).items.map(item => item.reviewId);
+            };
             const requested = await post(owner.id, 'reviewers', { roundOrdinal: 1, reviewers: [
                 { principal: { kind: 'team', teamId: team.id }, required: true },
                 { principal: { kind: 'account', accountId: alice.id }, required: true },
@@ -558,6 +566,8 @@ describe('Review requested-person HTTP flow', () => {
             expect(requested.json().requests).toEqual(expect.arrayContaining([expect.objectContaining({
                 principal: { kind: 'team', teamId: team.id }, needsAccess: true,
             })]));
+            expect(await myWork(alice.id)).toEqual([reviewId]);
+            expect(await myWork(unsharedMember.id)).toEqual([]);
             expect((await app.inject({ method: 'GET', url: `/v1/reviews/${reviewId}/human`,
                 headers: headers(unsharedMember.id) })).statusCode).toBe(404);
             const { resolveReviewAccessInTx } = await import('./reviewAccess');
@@ -576,10 +586,13 @@ describe('Review requested-person HTTP flow', () => {
             await db.teamMembership.update({ where: { teamId_accountId: { teamId: team.id, accountId: bob.id } }, data: { status: 'suspended' } });
             await db.teamMembership.update({ where: { teamId_accountId: { teamId: team.id, accountId: guest.id } }, data: { role: 'member' } });
             expect((await post(bob.id, 'verdicts', { roundOrdinal: 1, verdict: 'approve' })).statusCode).toBe(200);
+            expect(await myWork(alice.id)).toEqual([reviewId]);
+            expect(await myWork(bob.id)).toEqual([]);
             const outstanding = await app.inject({ method: 'GET', url: `/v1/reviews/${reviewId}/human`, headers: headers(alice.id) });
             expect(outstanding.json().needsYou).toMatchObject({ requestedVerdict: true, needsYou: true });
             expect((await post(alice.id, 'verdicts', { roundOrdinal: 1, verdict: 'comment' })).json().needsYou)
                 .toMatchObject({ requestedVerdict: false, needsYou: false });
+            expect(await myWork(alice.id)).toEqual([]);
             await inTx(tx => writeReviewRoundState(tx, { reviewId, actorAccountId: owner.id, metadata: { projectSourceId: null, workflowId: null,
                 subjectKind: 'comparison', sourceKind: 'direct', state: 'running', currentRoundOrdinal: 2, startedAt: 3, finishedAt: null } }));
             const renewedRequests = await db.reviewRequestedReviewer.findMany({ where: { reviewId, roundOrdinal: 2 },
@@ -590,9 +603,10 @@ describe('Review requested-person HTTP flow', () => {
                 { principal: { kind: 'account', accountId: alice.id }, required: true },
                 { principal: { kind: 'account', accountId: unsharedMember.id }, required: false },
             ]));
+            expect(await myWork(alice.id)).toEqual([reviewId]);
             expect((await post(bob.id, 'verdicts', { roundOrdinal: 2, verdict: 'approve' })).json())
                 .toMatchObject({ error: 'review_reviewer_not_requested' });
             expect((await post(guest.id, 'verdicts', { roundOrdinal: 2, verdict: 'approve' })).statusCode).toBe(200);
-        });
+        }, { authentication: 'real' });
     });
 });

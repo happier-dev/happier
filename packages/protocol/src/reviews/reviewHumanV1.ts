@@ -114,26 +114,39 @@ export async function prepareReviewVerdictTransportInputV1(input: ReviewVerdictA
       accountId: context.accountId, revision: revision + 1, body }) };
 }
 
+type ReviewRequestProjectionInputV1 = Readonly<{
+  roundOrdinal: number;
+  actorAccountId: string;
+  requests: readonly Readonly<{ roundOrdinal: number; eligibleAccountIds: readonly string[] }>[];
+  verdicts: readonly Pick<ReviewVerdictV1, 'roundOrdinal' | 'accountId'>[];
+}>;
+type ReviewRequestStateV1 = Readonly<{ eligible: boolean; open: boolean }>;
+
+export function projectReviewRequestStateV1(input: ReviewRequestProjectionInputV1): ReviewRequestStateV1 {
+  const submitted = new Set(input.verdicts.filter(verdict => verdict.roundOrdinal === input.roundOrdinal).map(verdict => verdict.accountId));
+  const ownRequests = input.requests.filter(request => request.roundOrdinal === input.roundOrdinal && request.eligibleAccountIds.includes(input.actorAccountId));
+  return {
+    eligible: ownRequests.length > 0,
+    open: ownRequests.some(request => !request.eligibleAccountIds.some(accountId => submitted.has(accountId))),
+  };
+}
+
 /** Review-owned classification; consumers never infer attention from finding/verdict rows. */
 export function projectReviewNeedsYouV1(input: Readonly<{
   reviewId: string;
   roundOrdinal: number;
-  actorAccountId: string;
   canRead: boolean;
   canDecide: boolean;
   pendingDecisionCount: number;
-  requests: readonly Readonly<{ roundOrdinal: number; eligibleAccountIds: readonly string[] }>[];
-  verdicts: readonly Pick<ReviewVerdictV1, 'roundOrdinal' | 'accountId'>[];
-}>): ReviewNeedsYouV1 {
-  const submitted = new Set(input.verdicts.filter(verdict => verdict.roundOrdinal === input.roundOrdinal).map(verdict => verdict.accountId));
-  const ownRequests = input.canRead
-    ? input.requests.filter(request => request.roundOrdinal === input.roundOrdinal && request.eligibleAccountIds.includes(input.actorAccountId))
-    : [];
-  const requestedVerdict = ownRequests.some(request => !request.eligibleAccountIds.some(accountId => submitted.has(accountId)));
+}> & (Readonly<{ requestState: ReviewRequestStateV1 }> | ReviewRequestProjectionInputV1)): ReviewNeedsYouV1 {
+  const requestState = input.canRead
+    ? 'requestState' in input ? input.requestState : projectReviewRequestStateV1(input)
+    : undefined;
+  const requestedVerdict = requestState?.open === true;
   const pendingDecisions = input.canRead && input.canDecide && input.pendingDecisionCount > 0;
   return { reviewId: input.reviewId, roundOrdinal: input.roundOrdinal, reason: 'review_needs_you',
     needsYou: requestedVerdict || pendingDecisions, requestedVerdict, pendingDecisions,
-    canSubmitVerdict: ownRequests.length > 0 };
+    canSubmitVerdict: requestState?.eligible === true };
 }
 
 export const ReviewHumanGetInputV1Schema = lazyZodSchema(() => z.strictObject({

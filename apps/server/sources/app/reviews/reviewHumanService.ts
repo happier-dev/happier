@@ -1,6 +1,7 @@
 import { hasResourceAccessLevelV1 } from '@happier-dev/protocol/teams/resourceGrantAccessV1';
 import {
     projectReviewNeedsYouV1,
+    projectReviewRequestStateV1,
     ReviewVerdictContentV1Schema,
     type ReviewHumanStateV1,
     type ReviewNeedsYouV1,
@@ -18,6 +19,7 @@ import { resolveArtifactAudiencesInTx } from '@/app/artifacts/artifactAccessServ
 import { admitReviewRequestedReviewersInTx, reviewReviewerPrincipalKey } from './reviewReviewerAdmission';
 import { publishReviewChangeInTx } from './comments/store';
 import { prismaRuntime } from '@/storage/prisma';
+import { storageSql } from '@/storage/storageSql';
 
 type HumanRows = Readonly<{
     requests: readonly ReviewRequestedReviewerV1[];
@@ -96,7 +98,55 @@ type HumanReadInput = Readonly<{
     reviews: readonly ReviewAccessCapability[];
     /** Metadata and counts already read in this admitted list snapshot. */
     facts?: ReadonlyMap<string, AdmittedReviewAttentionFact>;
+    currentRequests?: ReadonlyMap<string, boolean>;
 }>;
+
+/** Review human-state selection for ordered lists. Each request settles independently. */
+export async function readCurrentReviewRequestStateInTx(tx: Tx, actorAccountId: string,
+    reviewIds: readonly string[]): Promise<ReadonlyMap<string, boolean>> {
+    if (reviewIds.length === 0) return new Map();
+    const { sql: runtime, identifier: name } = storageSql();
+    const sql = runtime.sql;
+    const review = name('reviewId');
+    const round = name('roundOrdinal');
+    const request = name('requestId');
+    const account = name('accountId');
+    const result = new Map<string, boolean>();
+    for (const chunk of portableQueryChunks({ values: reviewIds, bindingsPerValue: 1, fixedBindings: 1 })) {
+        const rows = await tx.$queryRaw<{
+            reviewId: string; roundOrdinal: number; requestId: string; accountId: string; submittedBy: string | null;
+        }[]>(sql`
+            SELECT r.${review} AS ${review}, r.${round} AS ${round}, r.id AS ${request},
+                eligible.${account} AS ${account}, v.${account} AS ${name('submittedBy')}
+            FROM ${name('ReviewRequestedReviewerAccount')} caller
+            JOIN ${name('ReviewRequestedReviewer')} r ON r.id = caller.${request}
+            JOIN ${name('ReviewMetadata')} m ON m.${name('artifactId')} = r.${review} AND m.${name('currentRoundOrdinal')} = r.${round}
+            JOIN ${name('ReviewRequestedReviewerAccount')} eligible ON eligible.${request} = r.id
+            LEFT JOIN ${name('ReviewVerdict')} v ON v.${review} = r.${review}
+                AND v.${round} = r.${round} AND v.${account} = eligible.${account}
+            WHERE r.${review} IN (${runtime.join(chunk)}) AND caller.${account} = ${actorAccountId}
+        `);
+        for (const [reviewId, members] of groupByReview(rows)) {
+            const roundOrdinal = members[0]!.roundOrdinal;
+            const byRequest = new Map<string, string[]>();
+            const submitted = new Set<string>();
+            for (const member of members) {
+                const prior = byRequest.get(member.requestId);
+                if (prior) prior.push(member.accountId);
+                else byRequest.set(member.requestId, [member.accountId]);
+                if (member.submittedBy !== null) submitted.add(member.submittedBy);
+            }
+            const state = projectReviewRequestStateV1({
+                actorAccountId,
+                roundOrdinal,
+                requests: [...byRequest.values()].map(eligibleAccountIds => ({ roundOrdinal, eligibleAccountIds })),
+                verdicts: [...submitted].map(accountId => ({ roundOrdinal, accountId })),
+            });
+            if (state.eligible) result.set(reviewId, state.open);
+        }
+    }
+    return result;
+}
 
 async function readHumanRowsInTx(tx: Tx, input: HumanReadInput): Promise<ReadonlyMap<string, HumanRows>> {
     const result = new Map<string, HumanRows>();
@@ -203,6 +253,20 @@ export async function readAdmittedReviewNeedsYouInTx(tx: Tx, input: HumanReadInp
             ? await tx.reviewMetadata.findMany({ where: { artifactId: { in: accesses.map(access => access.reviewId) } },
                 select: { artifactId: true, currentRoundOrdinal: true } })
             : accesses.map(access => ({ artifactId: access.reviewId, currentRoundOrdinal: input.facts!.get(access.reviewId)!.currentRoundOrdinal }));
+        const currentRequests = input.currentRequests;
+        if (currentRequests !== undefined) {
+            const metadataById = new Map(metadataRows.map(row => [row.artifactId, row]));
+            for (const access of accesses) {
+                const metadata = metadataById.get(access.reviewId);
+                if (!metadata) throw Object.assign(new Error('review_not_found'), { code: 'review_not_found' });
+                const pendingDecisionCount = input.facts?.get(access.reviewId)?.pendingDecisionCount ?? counts?.get(access.reviewId)?.needsDecision ?? 0;
+                result.set(access.reviewId, projectReviewNeedsYouV1({ reviewId: access.reviewId,
+                    roundOrdinal: metadata.currentRoundOrdinal, canRead: true, canDecide: access.level !== 'view', pendingDecisionCount,
+                    requestState: { eligible: currentRequests.has(access.reviewId), open: currentRequests.get(access.reviewId) === true },
+                }));
+            }
+            continue;
+        }
         const currentRounds = metadataRows.map(row => ({ reviewId: row.artifactId, roundOrdinal: row.currentRoundOrdinal }));
         const requestRows = currentRounds.length === 0 ? [] : await tx.reviewRequestedReviewer.findMany({
             where: { OR: currentRounds, eligibleAccounts: { some: { accountId: input.actorAccountId } } },
