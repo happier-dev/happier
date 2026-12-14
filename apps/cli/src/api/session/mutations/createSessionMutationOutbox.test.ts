@@ -3779,4 +3779,130 @@ describe('createSessionMutationOutbox', () => {
         expect(persistedRows).toEqual([]);
         await outbox.close();
     });
+
+    it('rechecks recovered_history parking after acquiring a delivery slot when the server contract resolves mid-wait', async () => {
+        process.env.HAPPIER_SESSION_MUTATION_OUTBOX_DELIVERY_CONCURRENCY = '1';
+        const sessionId = 's-slot-wait-contract-race';
+        let persistedRows: unknown[] = [];
+        const recoveryStarted = createDeferred<void>();
+        const holdSlot = createDeferred<void>();
+        const slotHeld = createDeferred<void>();
+
+        const { createTranscriptMessageAppendMutation } = await import('./sessionMutationTypes');
+        const historyPayload = createTranscriptMessageAppendMutation({
+            sessionId,
+            provenance: { kind: 'non_dependent', source: 'history' },
+            localId: 'history-slot-race',
+            messageRole: 'agent',
+            content: { t: 'plain', v: { role: 'agent', content: { type: 'text', text: 'Historical' } } },
+            createdAt: 1_234,
+            updatedAt: 5_678,
+        });
+        const livePayload = createTranscriptMessageAppendMutation({
+            sessionId,
+            provenance: { kind: 'non_dependent', source: 'external' },
+            localId: 'live-after-slot-race',
+            messageRole: 'agent',
+            content: { t: 'plain', v: { role: 'agent', content: { type: 'text', text: 'Live' } } },
+            createdAt: 2_000,
+            updatedAt: 2_100,
+        });
+        const initialMutations = [
+            {
+                kind: 'transcript_message_append' as const,
+                mutationId: historyPayload.mutationId,
+                payload: historyPayload,
+                intentOrder: 1,
+                createdAt: 1_234,
+                attempts: 0,
+                nextAttemptAt: 0,
+            },
+            {
+                kind: 'transcript_message_append' as const,
+                mutationId: livePayload.mutationId,
+                payload: livePayload,
+                intentOrder: 2,
+                createdAt: 2_000,
+                attempts: 0,
+                nextAttemptAt: 0,
+            },
+        ];
+        persistedRows = [...initialMutations];
+
+        installPersistenceMock(async (importOriginal) => {
+            const actual = await importOriginal<typeof import('./sessionMutationPersistence')>();
+            return {
+                ...actual,
+                loadSessionMutationOutbox: vi.fn(async () => [...initialMutations]),
+                saveSessionMutationOutbox: vi.fn(async (_context, nextMutations) => {
+                    persistedRows = [...nextMutations];
+                }),
+                recoverAuthoritativeSessionMutationDeadLetters: vi.fn(async () => {
+                    recoveryStarted.resolve();
+                    return [];
+                }),
+                appendSessionMutationDeadLetters: vi.fn(async () => undefined),
+            };
+        });
+
+        const emitted: Array<{ event: string; payload: unknown }> = [];
+        const socket = createApiSessionSocketStub({
+            connected: true,
+            emitWithAck: async (event, payload) => {
+                emitted.push({ event, payload });
+                if (event === 'message') {
+                    const localId = String((payload as { localId?: unknown }).localId ?? '');
+                    return { ok: true, id: `legacy-${localId}`, seq: 1, localId, didWrite: true };
+                }
+                return { ok: false, error: 'unsupported' };
+            },
+        });
+
+        const { withSessionMutationDeliverySlot } = await import('./sessionMutationDeliveryLimiter');
+        const { createSessionMutationOutbox } = await import('./createSessionMutationOutbox');
+        const outbox = createSessionMutationOutbox({
+            token: 'tok',
+            sessionId,
+            getSocket: () => socket,
+            requestReconnect: () => {},
+        });
+        await outbox.awaitReady();
+
+        const holder = withSessionMutationDeliverySlot(async () => {
+            slotHeld.resolve();
+            await holdSlot.promise;
+        });
+        await slotHeld.promise;
+
+        const flushPromise = outbox.flush('flush');
+        await recoveryStarted.promise;
+        await new Promise((resolve) => setTimeout(resolve, 10));
+
+        // Compatibility resolves to released_server_v0_2_1 while history-slot-race is waiting for a delivery slot.
+        const contractPromise = outbox.setSessionSyncPendingInputServerContract(serverContract('released_server_v0_2_1'));
+        await Promise.resolve();
+        await Promise.resolve();
+
+        holdSlot.resolve();
+        await holder;
+        await flushPromise;
+        await contractPromise;
+
+        const legacyLocalIds = emitted
+            .filter((entry) => entry.event === 'message')
+            .map((entry) => (entry.payload as { localId?: string }).localId);
+        expect(legacyLocalIds).toEqual(['live-after-slot-race']);
+        expect(persistedRows).toEqual([
+            expect.objectContaining({
+                kind: 'transcript_message_append',
+                payload: expect.objectContaining({
+                    localId: 'history-slot-race',
+                    createdAt: 1_234,
+                    updatedAt: 5_678,
+                    provenance: { kind: 'non_dependent', source: 'history' },
+                }),
+            }),
+        ]);
+        await outbox.close();
+    });
 });

@@ -1095,7 +1095,30 @@ function createSessionMutationOutboxInstance(params: CreateSessionMutationJourna
                 }
                 let deliveryErrorCode: string | null = null;
                 try {
-                    const outcome = await withSessionMutationDeliverySlot(() => deliver(mutation));
+                    const outcome = await withSessionMutationDeliverySlot(async () => {
+                        const parkedAfterSlot = resolveReleasedServerParkedMutation(
+                            mutation,
+                            sessionSyncPendingInputServerContract,
+                        );
+                        if (parkedAfterSlot) {
+                            return { status: 'parked' as const, parked: parkedAfterSlot };
+                        }
+                        return await deliver(mutation);
+                    });
+                    if (outcome.status === 'parked') {
+                        if (mutation.kind === 'transcript_message_append') {
+                            transcriptDeliveriesThisFlush = Math.max(0, transcriptDeliveriesThisFlush - 1);
+                        }
+                        if (outcome.parked === 'recovered_history' && !loggedParkedRecoveredHistory) {
+                            loggedParkedRecoveredHistory = true;
+                            logger.warnFile('[API] Recovered transcript history is queued until the relay supports transcript observations', {
+                                sessionId: params.sessionId,
+                            });
+                        }
+                        remaining.push(mutation);
+                        refreshInFlightMutations(index + 1);
+                        continue;
+                    }
                     if (outcome.status === 'delivered' || outcome.status === 'ignored_lossy') {
                         if (mutation.kind === 'session_turn' && outcome.status === 'delivered') {
                             params.onSessionTurnDelivered?.(mutation.payload);
