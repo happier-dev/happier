@@ -4148,9 +4148,9 @@ describe('render scope', () => {
       const layout = cell === null || cell === row ? undefined
         : Reflect.get(cell, '__reactLayoutHandler') as ((event: HappierLayoutChangeEvent) => void);
       act(() => layout?.({ nativeEvent: { layout: { x: 0, y: 0, width: 124, height: 28 } } }));
-      // The header's end slot grows from the ⋯'s 28 pt to the control's measured width plus its end inset (the row's
-      // trailing text edge, 20, past the content's own 12 inset: owner 2026-12-01 D16).
-      expect(headerEnd() - before).toBe(124 + 8);
+      // The header's end slot grows from the ⋯'s 28 pt to the control's measured width plus the 12 pt gap its row draws
+      // after it (real layout: CollectionTotalsEdges.webLayout).
+      expect(headerEnd() - before).toBe(124 + 12);
     } finally { view.unmount(); }
   });
   it("keeps a table's column titles over their figures when its rows hold their ⋯ at rest", () => {
@@ -4186,7 +4186,7 @@ describe('render scope', () => {
         : Reflect.get(cell, '__reactLayoutHandler') as ((event: HappierLayoutChangeEvent) => void);
       act(() => layout?.({ nativeEvent: { layout: { x: 0, y: 0, width: 28, height: 28 } } }));
       // The header keeps the ⋯'s measured cell and its end inset after its last title, as it does for a row's own control.
-      expect(headerEnd() - before).toBe(28 + 8);
+      expect(headerEnd() - before).toBe(28 + 12);
       // The row without actions holds the same slot after its cells.
       const holdsSlot = [...view.query('row:b:cell')!.querySelectorAll<HTMLElement>('*')]
         .some((node) => getComputedStyle(node).minWidth === '28px');
@@ -5233,7 +5233,8 @@ describe('the table sheet', () => {
       const holdsSlot = [...rowB.querySelectorAll<HTMLElement>('*')].some((node) => getComputedStyle(node).minWidth === '28px');
       expect(holdsSlot).toBe(true);
       // Its totals stand on that same edge: they end past the slot as its rows' figures and its sort header do.
-      expect(totalPaddingEnd() - totalBefore).toBeGreaterThanOrEqual(28);
+      // The slot, between the row's content end (press edge and 12 pt) and the row's inset.
+      expect(totalPaddingEnd() - totalBefore).toBe(1 + 12 + 28);
     } finally {
       view.unmount();
     }

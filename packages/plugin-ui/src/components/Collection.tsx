@@ -996,6 +996,14 @@ function ruledRowInset(theme: HappierUiTheme, restingRows: HappierCollectionRest
   return restingRows === 'air-page' ? theme.spacing.large : LIST_ACTION_INSET + theme.spacing.medium;
 }
 const listActionStyle: HappierPortableStyle = { marginRight: LIST_ACTION_INSET };
+/**
+ * Where a row's values end, from the row's own edge: on its resting end or, while its rows keep a control's slot, before
+ * that slot (the press edge, the content's own end, the slot, then the gap the row draws after it). The totals and the
+ * titles over the columns end there too: one sum, so none of them can drift from the figures (Processes at 390).
+ */
+function rowValueEndPx(restingEndPx: number, slotPx: number, slotGapPx: number = restingEndPx): number {
+  return slotPx === 0 ? restingEndPx : 1 + TABLE.insetEnd + slotPx + slotGapPx;
+}
 /** The title meta: end-aligned, whole (it never shrinks; the title gives way). */
 const metaCellStyle: HappierPortableStyle = { flexShrink: 0, alignItems: 'flex-end', marginLeft: HAPPIER_ROW_TITLE_META_GAP_PX };
 /** A two-line row's meta as its own end column, centred on both lines (`titleMetaAlign: 'row'`). */
@@ -2694,7 +2702,10 @@ export function HostCollection<Item>(props: HostCollectionProps<Item>): ReactEle
   const reportAccessoryWidth = useCallback((width: number) => {
     setMeasuredAccessoryWidth((held) => (width > held ? width : held));
   }, []);
-  const rowAccessoryWidth = measuredAccessoryWidth === 0 ? 0 : measuredAccessoryWidth + LIST_ACTION_INSET;
+  // The row draws the gap after its control: its section's inset, or its own off a section (`HappierListItem`).
+  const tableSlotGapPx = enclosingPageSheet?.rowInsetPx ?? theme.spacing.medium;
+  const rowAccessoryWidth = measuredAccessoryWidth === 0 ? 0 : measuredAccessoryWidth + tableSlotGapPx;
+  const tableValueEndPx = rowValueEndPx(TABLE.insetEnd + 1, measuredAccessoryWidth, tableSlotGapPx);
   // A nested table leads every row with the disclosure slot (an owner's depth); the list draws owners only.
   const tree = presentation === 'table' || presentation === 'list' ? model.tree : null;
   const treeLeadingWidth = tree !== null && presentation === 'table' ? TABLE.treeIndent + TABLE.gap : 0;
@@ -3111,7 +3122,7 @@ export function HostCollection<Item>(props: HostCollectionProps<Item>): ReactEle
       // Its rule runs the rows' content width, like their own rules; after the last head it keeps the rows' ⋯ slot, so
       // each head stands over its figures (Services → Apps).
       style={[pageSheetHeaderStyle, listColumnsHeaderStyle, { borderBottomColor: palette?.rowDivider ?? theme.colors.divider,
-        paddingRight: rowAccessoryWidth },
+        paddingRight: rowValueEndPx(0, measuredAccessoryWidth) },
         // A flat page list's rows stand on the page edge (`rowInsetPx` below); its bar names their columns from there.
         enclosingPageSheet === null && !sheetTable ? flatListColumnsHeaderStyle : null]}
     >
@@ -3123,13 +3134,16 @@ export function HostCollection<Item>(props: HostCollectionProps<Item>): ReactEle
         </View>
       ))}
     </View>
-  ), [accessibility.textScale, anatomy.columnTitles.title, enclosingPageSheet, listColumns, palette?.rowDivider, props.hideListColumnHeader, props.testID, rowAccessoryWidth, sheetTable, theme.colors.divider]);
+  ), [accessibility.textScale, anatomy.columnTitles.title, enclosingPageSheet, listColumns, palette?.rowDivider, props.hideListColumnHeader, props.testID, measuredAccessoryWidth, sheetTable, theme.colors.divider]);
   const pageSheetHeader = useMemo(() => listColumnsHeader ?? (!pageSections || (grouped && !pageTable) || sort === undefined || sortedField === undefined ? null : (
     <View
       testID={props.testID === undefined ? undefined : `${props.testID}:sheet-header`}
-      // Its order stands over the rows' figures: past the slot they keep for a row's control (R4-15).
+      // Its order stands over the rows' figures (`rowValueEndPx`). Laid flat, it starts on the rows' marks and its
+      // rule runs between the page's text edges, as theirs do.
       style={[pageSheetHeaderStyle, { borderBottomColor: palette?.rowDivider ?? theme.colors.divider },
-        rowAccessoryWidth > 0 ? { paddingRight: HAPPIER_PAGE_METRICS.rowPaddingHorizontalPx + rowAccessoryWidth } : null]}
+        enclosingPageSheet === null && !sheetTable
+          ? [flatListColumnsHeaderStyle, { paddingLeft: 0, paddingRight: rowValueEndPx(0, measuredAccessoryWidth) }]
+          : { paddingRight: rowValueEndPx(HAPPIER_PAGE_METRICS.rowPaddingHorizontalPx, measuredAccessoryWidth) }]}
     >
       <HappierText variant="meta" tone="muted" numberOfLines={1} style={flexTextStyle}>{anatomy.columnTitles.title}</HappierText>
       <CollectionSortHeader
@@ -3141,7 +3155,7 @@ export function HostCollection<Item>(props: HostCollectionProps<Item>): ReactEle
         {...(props.testID === undefined ? {} : { testID: `${props.testID}:sort:${sortedField.key}` })}
       />
     </View>
-  )), [anatomy.columnTitles.title, grouped, listColumnsHeader, pageSections, pageTable, palette?.rowDivider, props.testID, rowAccessoryWidth, sort, sortedField, theme.colors.divider]);
+  )), [anatomy.columnTitles.title, grouped, listColumnsHeader, pageSections, pageTable, palette?.rowDivider, props.testID, enclosingPageSheet, measuredAccessoryWidth, sheetTable, sort, sortedField, theme.colors.divider]);
   cellsRef.current = useMemo(() => {
     const cells: HappierCollectionTransitionCell[] = [];
     for (const section of sections) {
@@ -3704,7 +3718,7 @@ export function HostCollection<Item>(props: HostCollectionProps<Item>): ReactEle
         {...(sortableHeader || tableColumnSizing?.renderHandle !== undefined ? {} : { 'aria-hidden': true, accessibilityElementsHidden: true, importantForAccessibility: 'no-hide-descendants' as const })}
         // No press border here: the full inset puts the first label on the rows' glyph edge.
         style={[tableRowContentStyle, { height: headerHeight - 1, paddingLeft: tableRulesOnTextEdges ? 0 : TABLE.insetStart,
-          paddingRight: (tableRulesOnTextEdges ? 0 : TABLE.insetEnd) + rowAccessoryWidth + 1 }]}
+          paddingRight: tableValueEndPx - (tableRulesOnTextEdges ? TABLE.insetEnd : 0) }]}
       >
         {treeStage === null ? null : <View style={{ width: TABLE.treeIndent }} />}
         {headerColumns.map((column) => (
@@ -3861,12 +3875,13 @@ export function HostCollection<Item>(props: HostCollectionProps<Item>): ReactEle
       geometry={rowGeometry}
       columns={columns as readonly ResolvedColumn<unknown>[]}
       leadingWidth={treeStage === null ? 0 : TABLE.treeIndent}
-      paddingEnd={TABLE.insetEnd + rowAccessoryWidth + 1}
+      paddingEnd={tableValueEndPx}
       onSectionTextEdges={flatSectionTable}
       height={metrics.tableRow}
       fields={anatomy.fields ?? NO_FIELDS}
       pageRowInsetPx={pageSections && rowGeometry === 'list' ? pageRowInsetPx : null}
-      pageRowSlotPx={rowAccessoryWidth}
+      pageRowSlotPx={measuredAccessoryWidth}
+      framed={sheetTable || enclosingPageSheet?.framed === true}
     />
   );
 
@@ -4470,6 +4485,8 @@ function CollectionSummaryRows(props: Readonly<{
   pageRowInsetPx: number | null;
   /** A page list's row control slot: its totals' figures end where its rows' figures do, before that slot. */
   pageRowSlotPx: number;
+  /** The totals close a sheet, whose edge their rules run to; on the page they end where its rows' rules do. */
+  framed: boolean;
   /** A table in a flat section: the rules run between the section's text edges, not across the rows' bleed. */
   onSectionTextEdges?: boolean;
 }>): ReactElement {
@@ -4477,23 +4494,28 @@ function CollectionSummaryRows(props: Readonly<{
   const palette = useOptionalHappierUiPalette() ?? resolveHappierUiPalette(theme);
   const lead = props.fields.reduce<Readonly<{ key: string; priority: number }> | null>(
     (best, field) => (best === null || field.priority > best.priority ? field : best), null);
+  const pageRule = props.pageRowInsetPx === null ? null : happierPageRowDividerInset({ rowInsetPx: props.pageRowInsetPx,
+    leadingPx: HAPPIER_PAGE_METRICS.rowLeadingColumnPx + HAPPIER_PAGE_METRICS.rowLeadingGapPx, framed: props.framed });
   return (
     <View>
       {props.rows.map((row) => (
         <View
           key={row.key}
           {...(row.testID === undefined ? {} : { testID: row.testID })}
-          style={[tableRowContentStyle, { minHeight: props.height - 2, borderTopWidth: 1, borderTopColor: palette.rowDivider },
-            props.geometry === 'table' ? { paddingRight: props.paddingEnd }
-              : props.pageRowInsetPx !== null ? { paddingRight: props.pageRowInsetPx - 1 + props.pageRowSlotPx }
+          // A total that says more than one line keeps its rows' own air above and below.
+          style={[tableRowContentStyle, { minHeight: props.height - 2,
+            paddingVertical: props.geometry === 'table' ? TABLE_ROW_AIR / 2 : HAPPIER_PAGE_METRICS.browseRowPaddingVerticalPx,
+            borderTopWidth: 1, borderTopColor: palette.rowDivider },
+            // No press edge here: the full inset puts its title under its rows' titles, as the header's does.
+            props.geometry === 'table' ? { paddingLeft: TABLE.insetStart, paddingRight: props.paddingEnd }
               : { paddingRight: TABLE.insetTrailing },
             props.geometry === 'table' && props.onSectionTextEdges === true
               ? [flatSectionTableRuleStyle, { paddingLeft: 0, paddingRight: props.paddingEnd - TABLE.insetEnd }] : null,
-            // A page list's totals start their hairline where its rows' hairlines do, at the title edge after the
-            // leading column, not across the glyph column (one rule edge down the sheet).
-            props.geometry === 'list' && props.pageRowInsetPx !== null
-              ? { marginLeft: props.pageRowInsetPx + HAPPIER_PAGE_METRICS.rowLeadingColumnPx + HAPPIER_PAGE_METRICS.rowLeadingGapPx,
-                paddingLeft: 0 } : null]}
+            // A page list's totals run their hairline where its rows' hairlines run, from the title edge after the
+            // leading column, and end their figures where its rows' figures end.
+            props.geometry === 'list' && props.pageRowInsetPx !== null && pageRule !== null
+              ? { marginLeft: pageRule.marginStart, marginRight: pageRule.marginEnd, paddingLeft: 0,
+                paddingRight: rowValueEndPx(props.pageRowInsetPx, props.pageRowSlotPx) - pageRule.marginEnd } : null]}
         >
           {props.geometry === 'table' ? (
             <>

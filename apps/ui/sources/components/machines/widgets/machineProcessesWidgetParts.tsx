@@ -5,6 +5,7 @@ import {
   Collection,
   useHappierCollection,
   type CollectionAnatomy,
+  type CollectionRowActions,
   type CollectionSummaryRow,
 } from '@happier-dev/plugin-ui';
 import { CapacityBar, HappierDataMetric } from '@happier-dev/plugin-ui/presentation';
@@ -189,6 +190,7 @@ export function MachineWidgetSectionLabel(
 }
 
 const keyOf = (item: ProcessesItem) => item.key;
+const NO_ROW_ACTIONS: CollectionRowActions = {};
 
 /**
  * A row's share as the hairline beneath it: the row's rule filled in ink as far as its share of the total, from
@@ -290,9 +292,16 @@ export function MachineProcessesWidgetRows(
     ],
   );
   const base = useProcessesCollectionAnatomy(anatomyInput);
+  // The table owns its rows' control slot, so its titles and totals stand over the figures; a list row keeps its control beside it.
+  const tableAccessory = props.table ? accessory : undefined;
+  const listAccessory = props.table ? undefined : accessory;
+  const useRowActions = React.useCallback((item: ProcessesItem): CollectionRowActions => {
+    const control = tableAccessory?.(item);
+    return control == null ? NO_ROW_ACTIONS : { accessory: control };
+  }, [tableAccessory]);
   const anatomy = React.useMemo(
     (): CollectionAnatomy<ProcessesItem> =>
-      accessory || leaving || shareOf
+      listAccessory || leaving || shareOf
         ? {
             ...base,
             wrapItem: (item, content) => (
@@ -302,13 +311,13 @@ export function MachineProcessesWidgetRows(
                     {content}
                     {shareOf ? <RowShareHairline share={shareOf(item)} testID={`machine-processes-share-${item.key}`} /> : null}
                   </View>
-                  {accessory?.(item)}
+                  {listAccessory?.(item)}
                 </View>
               </ProcessRowPresence>
             ),
           }
         : base,
-    [accessory, base, leaving, shareOf],
+    [base, leaving, listAccessory, shareOf],
   );
   return (
     <CoreCollectionScope>
@@ -323,6 +332,7 @@ export function MachineProcessesWidgetRows(
         minListWidth={0}
         minDetailWidth={0}
         preferredListRatio={1}
+        {...(tableAccessory ? { useRowActions } : {})}
         {...(props.summaryRows ? { summaryRows: props.summaryRows } : {})}
       />
     </CoreCollectionScope>
