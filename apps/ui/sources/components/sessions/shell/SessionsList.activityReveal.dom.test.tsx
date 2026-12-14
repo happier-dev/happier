@@ -16,7 +16,11 @@ import { createPlainSessionCurrentProjectionRecordFixture, createSessionFixture,
 installDisconnectedServerSocketBoundary();
 
 // The browser list runtime is the boundary under test, so react-native resolves to react-native-web.
-vi.mock('react-native', async () => vi.importActual('react-native-web'));
+vi.mock('react-native', async () =>
+    (await import('@/dev/testkit/render/measureWebLayout')).createReactNativeWebLayoutMock(),
+);
+vi.mock('react-native-reanimated', async () =>
+    (await import('@/dev/testkit/mocks/reanimated')).createReanimatedWebHostsMock());
 vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock().module);
 vi.mock('@/text', async () => (await import('@/dev/testkit/mocks/text')).createTextModuleMock());
 
