@@ -597,6 +597,45 @@ function isProcessLocalPreparedPluginGeneration(
   );
 }
 
+const processLocalPreparedInstallationStateRevisionReferences = new Map<string, number>();
+
+function processLocalPreparedInstallationStateRevisionKey(
+  paths: PluginStorePaths,
+  revisionId: string,
+): string {
+  return resolve(paths.stateRevisionsDir, PortableStorageIdSchema.parse(revisionId));
+}
+
+export function retainProcessLocalPreparedInstallationStateRevision(
+  paths: PluginStorePaths,
+  revisionId: string,
+): Readonly<{ release(): void }> {
+  const key = processLocalPreparedInstallationStateRevisionKey(paths, revisionId);
+  processLocalPreparedInstallationStateRevisionReferences.set(
+    key,
+    (processLocalPreparedInstallationStateRevisionReferences.get(key) ?? 0) + 1,
+  );
+  let retained = true;
+  return Object.freeze({
+    release() {
+      if (!retained) return;
+      retained = false;
+      const remaining = (processLocalPreparedInstallationStateRevisionReferences.get(key) ?? 1) - 1;
+      if (remaining > 0) processLocalPreparedInstallationStateRevisionReferences.set(key, remaining);
+      else processLocalPreparedInstallationStateRevisionReferences.delete(key);
+    },
+  });
+}
+
+function isProcessLocalPreparedInstallationStateRevision(
+  paths: PluginStorePaths,
+  revisionId: string,
+): boolean {
+  return processLocalPreparedInstallationStateRevisionReferences.has(
+    processLocalPreparedInstallationStateRevisionKey(paths, revisionId),
+  );
+}
+
 function retiredPluginGenerationMarkerFileName(
   immutableGenerationId: string,
 ): string {
@@ -1784,12 +1823,20 @@ export async function persistInstallationStateRevision(input: Readonly<{
   } catch (error) {
     if ((error as NodeJS.ErrnoException | null)?.code !== 'ENOENT') throw error;
   }
-  await writeJsonAtomic(path, state);
-  await flushFileDurably(path);
-  const flushDirectoryDurably = input.flushDirectory ?? flushDirectoryDurablyDefault;
-  await flushDirectoryDurably(dirname(path));
-  await flushDirectoryDurably(input.paths.stateRevisionsDir);
-  return reference;
+  const preparedStateRevision = retainProcessLocalPreparedInstallationStateRevision(
+    input.paths,
+    state.revisionId,
+  );
+  try {
+    await writeJsonAtomic(path, state);
+    await flushFileDurably(path);
+    const flushDirectoryDurably = input.flushDirectory ?? flushDirectoryDurablyDefault;
+    await flushDirectoryDurably(dirname(path));
+    await flushDirectoryDurably(input.paths.stateRevisionsDir);
+    return reference;
+  } finally {
+    preparedStateRevision.release();
+  }
 }
 
 const StoredInstallationStateRevisionSchema = createStoredReadSchema(PluginInstallationStateRevisionSchema);
@@ -2171,6 +2218,7 @@ async function cleanupUnreferencedInstallationStateRevisions(input: Readonly<{
     if (entry.name === input.currentRevisionId) continue;
     const parsed = PortableStorageIdSchema.safeParse(entry.name);
     if (!parsed.success) continue;
+    if (isProcessLocalPreparedInstallationStateRevision(input.paths, parsed.data)) continue;
     obsoleteRevisionIds.push(parsed.data);
   }
   if (obsoleteRevisionIds.length === 0) return;
@@ -2180,6 +2228,7 @@ async function cleanupUnreferencedInstallationStateRevisions(input: Readonly<{
     if (input.isCommitCurrent && !await input.isCommitCurrent()) return;
     for (const revisionId of obsoleteRevisionIds) {
       if (input.isCommitCurrent && !await input.isCommitCurrent()) break;
+      if (isProcessLocalPreparedInstallationStateRevision(input.paths, revisionId)) continue;
       try {
         await rm(join(input.paths.stateRevisionsDir, revisionId), { recursive: true, force: true });
         removedAny = true;

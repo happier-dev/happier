@@ -51,6 +51,7 @@ import {
   readPreparedImmutablePluginGeneration,
   readInstallationStateRevision,
   readPluginRegistryCommitInstallationAuthority,
+  retainProcessLocalPreparedInstallationStateRevision,
   type OwnedPreparedImmutablePluginGeneration,
   type PluginInstallationAvailabilityProjection,
   type PluginInstallationStateRevision,
@@ -584,36 +585,44 @@ export function createPluginRegistryStateStore(params?: Readonly<{
       const existing = await readCurrentCommit();
       if (existing) return existing;
       const transactionId = `cutover-${randomUUID()}`;
-      const result = await coordinator.commit({
-        transactionId,
-        baseRevision: null,
-        expectedCurrent: null,
-        buildNext: async () => {
-          const createdAtMs = nowMs();
-          const revision: PluginInstallationStateRevision = {
-            t: 'happier_plugin_installations_v1',
-            schemaVersion: 1,
-            revisionId: `state-${randomUUID()}`,
-            createdAtMs,
-            plugins: {},
-            rollbackRetention: [],
-            runtimeCatalog: emptyState(),
-            retainedRuntimeCatalog: {},
-          };
-          const installationState = await persistInstallationStateRevision({ paths, state: revision });
-          return PluginRegistryCommitRecordSchema.parse({
-            t: 'happier_plugin_registry_commit_v1',
-            schemaVersion: 1,
-            revision: 0,
+      const revisionId = `state-${randomUUID()}`;
+      const preparedStateRevision = retainProcessLocalPreparedInstallationStateRevision(paths, revisionId);
+      const result = await (async () => {
+        try {
+          return await coordinator.commit({
             transactionId,
             baseRevision: null,
-            installationState,
-            pluginOccurrenceIds: {},
-            createdAtMs,
-            creator: owner,
+            expectedCurrent: null,
+            buildNext: async () => {
+              const createdAtMs = nowMs();
+              const revision: PluginInstallationStateRevision = {
+                t: 'happier_plugin_installations_v1',
+                schemaVersion: 1,
+                revisionId,
+                createdAtMs,
+                plugins: {},
+                rollbackRetention: [],
+                runtimeCatalog: emptyState(),
+                retainedRuntimeCatalog: {},
+              };
+              const installationState = await persistInstallationStateRevision({ paths, state: revision });
+              return PluginRegistryCommitRecordSchema.parse({
+                t: 'happier_plugin_registry_commit_v1',
+                schemaVersion: 1,
+                revision: 0,
+                transactionId,
+                baseRevision: null,
+                installationState,
+                pluginOccurrenceIds: {},
+                createdAtMs,
+                creator: owner,
+              });
+            },
           });
-        },
-      });
+        } finally {
+          preparedStateRevision.release();
+        }
+      })();
       if (result.status === 'committed') {
         // The durable record is authoritative even when a derived surface is
         // temporarily unavailable; startup will retry reconciliation.
@@ -831,45 +840,50 @@ export function createPluginRegistryStateStore(params?: Readonly<{
         runtimeCatalog: nextCatalog,
         prior: current.revision,
       });
-      const installationState = await persistInstallationStateRevision({ paths, state: revision });
-      const result = await transactionService.execute({
-        transactionId,
-        baseRevision: current.commit.revision,
-        expectedCurrent: current.commit,
-        prepare: async () => ({ revision, installationState }),
-        validateAndActivate: async () => await lifecycle.prepare({
-          mutationKind: 'state',
-          runningSessionDisposition: 'retainRunningSessions',
-          changedPluginIds: resolveChangedPluginIds(current.catalog, nextCatalog),
-          runtimeCatalog: nextCatalog,
-          installationState: revision,
-          pluginOccurrenceIds: current.commit.pluginOccurrenceIds,
-        }),
-        persist: async () => PluginRegistryCommitRecordSchema.parse({
-            ...current.commit,
-            revision: current.commit.revision + 1,
-            transactionId,
-            baseRevision: current.commit.revision,
-            installationState,
-            createdAtMs,
-            creator: owner,
+      const preparedStateRevision = retainProcessLocalPreparedInstallationStateRevision(paths, revision.revisionId);
+      try {
+        const installationState = await persistInstallationStateRevision({ paths, state: revision });
+        const result = await transactionService.execute({
+          transactionId,
+          baseRevision: current.commit.revision,
+          expectedCurrent: current.commit,
+          prepare: async () => ({ revision, installationState }),
+          validateAndActivate: async () => await lifecycle.prepare({
+            mutationKind: 'state',
+            runningSessionDisposition: 'retainRunningSessions',
+            changedPluginIds: resolveChangedPluginIds(current.catalog, nextCatalog),
+            runtimeCatalog: nextCatalog,
+            installationState: revision,
+            pluginOccurrenceIds: current.commit.pluginOccurrenceIds,
           }),
-        abortPrepared: async (_prepared, runtime) => await runtime?.abort(),
-        adopt: async (record, runtime) => {
-          runtime.notifyDurableRunningSessionDisposition?.(record);
-          const appliedGenerationsByPluginId = await runtime.adopt(record);
-          onApplied?.(record);
-          return appliedGenerationsByPluginId;
-        },
-        reconcile: reconcileRecord,
-        retirePrevious: async () => undefined,
-        cleanup: async () => undefined,
-      });
-      if (result.status === 'committed' || result.status === 'outcomeUnknown') {
-        return Object.freeze({ catalog: nextCatalog, transaction: result });
+          persist: async () => PluginRegistryCommitRecordSchema.parse({
+              ...current.commit,
+              revision: current.commit.revision + 1,
+              transactionId,
+              baseRevision: current.commit.revision,
+              installationState,
+              createdAtMs,
+              creator: owner,
+            }),
+          abortPrepared: async (_prepared, runtime) => await runtime?.abort(),
+          adopt: async (record, runtime) => {
+            runtime.notifyDurableRunningSessionDisposition?.(record);
+            const appliedGenerationsByPluginId = await runtime.adopt(record);
+            onApplied?.(record);
+            return appliedGenerationsByPluginId;
+          },
+          reconcile: reconcileRecord,
+          retirePrevious: async () => undefined,
+          cleanup: async () => undefined,
+        });
+        if (result.status === 'committed' || result.status === 'outcomeUnknown') {
+          return Object.freeze({ catalog: nextCatalog, transaction: result });
+        }
+        if (result.status === 'conflict') continue;
+        throwPrecommitFailure(result);
+      } finally {
+        preparedStateRevision.release();
       }
-      if (result.status === 'conflict') continue;
-      throwPrecommitFailure(result);
     }
   }
 
@@ -911,26 +925,31 @@ export function createPluginRegistryStateStore(params?: Readonly<{
         runtimeCatalog: current.catalog,
         prior: current.revision,
       });
-      const installationState = await persistInstallationStateRevision({ paths, state: revision });
-      const result = await coordinator.commit({
-        transactionId,
-        baseRevision: current.commit.revision,
-        expectedCurrent: current.commit,
-        buildNext: async () => PluginRegistryCommitRecordSchema.parse({
-          ...current.commit,
-          revision: current.commit.revision + 1,
+      const preparedStateRevision = retainProcessLocalPreparedInstallationStateRevision(paths, revision.revisionId);
+      try {
+        const installationState = await persistInstallationStateRevision({ paths, state: revision });
+        const result = await coordinator.commit({
           transactionId,
           baseRevision: current.commit.revision,
-          installationState,
-          createdAtMs,
-          creator: owner,
-        }),
-      });
-      if (result.status === 'conflict') continue;
-      if (result.status === 'aborted') {
-        throw new Error('Plugin registry availability migration was aborted');
+          expectedCurrent: current.commit,
+          buildNext: async () => PluginRegistryCommitRecordSchema.parse({
+            ...current.commit,
+            revision: current.commit.revision + 1,
+            transactionId,
+            baseRevision: current.commit.revision,
+            installationState,
+            createdAtMs,
+            creator: owner,
+          }),
+        });
+        if (result.status === 'conflict') continue;
+        if (result.status === 'aborted') {
+          throw new Error('Plugin registry availability migration was aborted');
+        }
+        return current.catalog;
+      } finally {
+        preparedStateRevision.release();
       }
-      return current.catalog;
     }
   }
 
@@ -992,75 +1011,80 @@ export function createPluginRegistryStateStore(params?: Readonly<{
         ? { hardRevocationRevisions }
         : {}),
     };
-    const installationState = await persistInstallationStateRevision({ paths, state: revision });
-    const result = await transactionService.execute({
-      transactionId: params.transactionId,
-      baseRevision: params.current.commit.revision,
-      expectedCurrent: params.current.commit,
-      prepare: async () => ({ installationState }),
-      validateAndActivate: async () => {
-        if (params.preparedRuntime) return params.preparedRuntime;
-        const candidate = {
-          mutationKind: params.mutationKind,
-          runningSessionDisposition: params.runningSessionDisposition,
-          ...(params.runningSessionRevocationScope
-            ? {
-                runningSessionRevocationScope:
-                  params.runningSessionRevocationScope,
-              }
-            : {}),
-          changedPluginIds: params.changedPluginIds,
-          runtimeCatalog: revision.runtimeCatalog ?? emptyState(),
-          installationState: revision,
-          pluginOccurrenceIds: params.pluginOccurrenceIds,
-          ...(params.preparedActivationGraphsByPluginId
-            ? { preparedActivationGraphsByPluginId: params.preparedActivationGraphsByPluginId }
-            : {}),
-        } satisfies PluginRegistryRuntimeCandidate;
-        if (!params.retryRuntime) return await lifecycle.prepare(candidate);
-        if (!params.retryRuntime.rebase) {
-          await params.retryRuntime.abort();
-          return await lifecycle.prepare(candidate);
-        }
-        try {
-          return await params.retryRuntime.rebase(candidate);
-        } catch (error) {
-          await params.retryRuntime.abort().catch(() => undefined);
-          throw error;
-        }
-      },
-      persist: async () => PluginRegistryCommitRecordSchema.parse({
-          ...params.current.commit,
-          revision: params.current.commit.revision + 1,
-          transactionId: params.transactionId,
-          baseRevision: params.current.commit.revision,
-          installationState,
-          pluginOccurrenceIds: params.pluginOccurrenceIds,
-          createdAtMs: params.createdAtMs,
-          creator: owner,
-        }),
-      abortPrepared: async (_prepared, runtime) => await runtime?.abort(),
-      adopt: async (record, runtime) => {
-        runtime.notifyDurableRunningSessionDisposition?.(record);
-        const appliedGenerationsByPluginId = await runtime.adopt(record);
-        onApplied?.(record);
-        params.onApplied?.();
-        return appliedGenerationsByPluginId;
-      },
-      reconcile: reconcileRecord,
-      retirePrevious: async () => undefined,
-      cleanup: async () => undefined,
-      retainActivatedOnConflict: params.retainRuntimeOnConflict === true,
-    });
-    if (result.status === 'conflict' && 'retryActivation' in result) {
-      return Object.freeze({
-        status: 'conflict',
-        expectedRevision: result.expectedRevision,
-        actualRevision: result.actualRevision,
-        retryRuntime: result.retryActivation,
+    const preparedStateRevision = retainProcessLocalPreparedInstallationStateRevision(paths, revision.revisionId);
+    try {
+      const installationState = await persistInstallationStateRevision({ paths, state: revision });
+      const result = await transactionService.execute({
+        transactionId: params.transactionId,
+        baseRevision: params.current.commit.revision,
+        expectedCurrent: params.current.commit,
+        prepare: async () => ({ installationState }),
+        validateAndActivate: async () => {
+          if (params.preparedRuntime) return params.preparedRuntime;
+          const candidate = {
+            mutationKind: params.mutationKind,
+            runningSessionDisposition: params.runningSessionDisposition,
+            ...(params.runningSessionRevocationScope
+              ? {
+                  runningSessionRevocationScope:
+                    params.runningSessionRevocationScope,
+                }
+              : {}),
+            changedPluginIds: params.changedPluginIds,
+            runtimeCatalog: revision.runtimeCatalog ?? emptyState(),
+            installationState: revision,
+            pluginOccurrenceIds: params.pluginOccurrenceIds,
+            ...(params.preparedActivationGraphsByPluginId
+              ? { preparedActivationGraphsByPluginId: params.preparedActivationGraphsByPluginId }
+              : {}),
+          } satisfies PluginRegistryRuntimeCandidate;
+          if (!params.retryRuntime) return await lifecycle.prepare(candidate);
+          if (!params.retryRuntime.rebase) {
+            await params.retryRuntime.abort();
+            return await lifecycle.prepare(candidate);
+          }
+          try {
+            return await params.retryRuntime.rebase(candidate);
+          } catch (error) {
+            await params.retryRuntime.abort().catch(() => undefined);
+            throw error;
+          }
+        },
+        persist: async () => PluginRegistryCommitRecordSchema.parse({
+            ...params.current.commit,
+            revision: params.current.commit.revision + 1,
+            transactionId: params.transactionId,
+            baseRevision: params.current.commit.revision,
+            installationState,
+            pluginOccurrenceIds: params.pluginOccurrenceIds,
+            createdAtMs: params.createdAtMs,
+            creator: owner,
+          }),
+        abortPrepared: async (_prepared, runtime) => await runtime?.abort(),
+        adopt: async (record, runtime) => {
+          runtime.notifyDurableRunningSessionDisposition?.(record);
+          const appliedGenerationsByPluginId = await runtime.adopt(record);
+          onApplied?.(record);
+          params.onApplied?.();
+          return appliedGenerationsByPluginId;
+        },
+        reconcile: reconcileRecord,
+        retirePrevious: async () => undefined,
+        cleanup: async () => undefined,
+        retainActivatedOnConflict: params.retainRuntimeOnConflict === true,
       });
+      if (result.status === 'conflict' && 'retryActivation' in result) {
+        return Object.freeze({
+          status: 'conflict',
+          expectedRevision: result.expectedRevision,
+          actualRevision: result.actualRevision,
+          retryRuntime: result.retryActivation,
+        });
+      }
+      return result;
+    } finally {
+      preparedStateRevision.release();
     }
-    return result;
   }
 
   async function hardRevokeRunningSessionsForGenerationIntegrityFailure(
