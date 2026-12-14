@@ -498,8 +498,8 @@ async function readVerifiedTeamControllerArmingRecipientInTx(
 ) {
     const { homeId, accountId } = scope;
     const { machineId, installationId } = target;
-    const admission = await resolveMachineAdmissionInTx(tx, { actorAccountId: accountId, machineId, purpose: 'workflow' });
-    if (admission.kind !== 'admitted' || admission.availability !== 'available' || admission.installationId !== installationId
+    const admission = await resolveMachineAdmissionInTx(tx, { actorAccountId: accountId, machineId });
+    if (admission.kind !== 'admitted' || admission.installationId !== installationId
         || (target.accountId !== undefined && admission.custodianAccountId !== target.accountId)) return null;
     const custodian = admission.custodianAccountId;
     if (!await hasFullControllerInTx(tx, custodian, machineId, installationId)) return null;
