@@ -101,17 +101,17 @@ test('the dirty producer probe batches blobs behind a wide star barrel', async t
     'read the barrel and its leaves in batches before probing members');
 });
 
-test('repeated member demand scans each dirty producer once and retains every stranded consumer', async t => {
+test('repeated binding and member demand scans each dirty producer once and retains every stranded consumer', async t => {
   const { repo, write, commit } = await fixture(t);
   await write(presets, 'export const value = { existing: 1 };\n');
   const base = commit('apps/ui');
   const consumers = [hook, query];
   await Promise.all(consumers.map(file => write(file, [
     "import { value } from './machinePresetsResource.js';",
-    "export const used = [value.added, value['added'], value.existing, value.unknown];",
+    "export const used = [value.added, value['added'], value.existing, value.unknown, added(), added()];",
   ].join('\n'))));
   const tree = commit(...consumers);
-  const overlay = 'export const value = { existing: 1, added: 2 };\n';
+  const overlay = 'export const value = { existing: 1, added: 2 };\nexport function added() {}\n';
   await write(presets, overlay);
 
   // Count reads of the actual dirty producer rather than using a host-dependent timer.
@@ -125,7 +125,10 @@ test('repeated member demand scans each dirty producer once and retains every st
   try { result = commitLocalImportClosure({ repo, base, tree }); }
   finally { String.prototype.includes = includes; }
 
-  assert.deepEqual(result.findings, consumers.sort().map(file => `uncommitted producer member: ${file} uses added from ${presets}`));
+  assert.deepEqual(result.findings, consumers.flatMap(file => [
+    `uncommitted producer export: ${file} calls added from ${presets}`,
+    `uncommitted producer member: ${file} uses added from ${presets}`,
+  ]).sort());
   assert.equal(scans, 1);
 });
 

@@ -493,19 +493,25 @@ function buildRevisionView(repo, git, rev, trackedOnly, changedOnDisk, observe, 
     visit(source);
     return { source, imports };
   };
-  // Each consumer retains its own producer set. Index substring matches by
-  // demanded member and producer so repeated uses share the same source scan.
+  // Bare calls and member probes both search the same dirty producer text.
   const memberDemand = new Map();
-  const matchesDirtyMemberDemand = (name, producers) => {
+  const matchesForMember = name => {
     let matches = memberDemand.get(name);
     if (!matches) memberDemand.set(name, matches = new Map());
+    return matches;
+  };
+  const dirtyTextContains = (file, text, name, matches) => {
+    let contains = matches.get(file);
+    if (contains === undefined) {
+      contains = text.includes(name);
+      matches.set(file, contains);
+    }
+    return contains;
+  };
+  const matchesDirtyMemberDemand = (name, producers) => {
+    const matches = matchesForMember(name);
     for (const [file, text] of producers) {
-      let contains = matches.get(file);
-      if (contains === undefined) {
-        contains = text.includes(name);
-        matches.set(file, contains);
-      }
-      if (contains) return true;
+      if (dirtyTextContains(file, text, name, matches)) return true;
     }
     return false;
   };
@@ -637,11 +643,13 @@ function buildRevisionView(repo, git, rev, trackedOnly, changedOnDisk, observe, 
     const host = ts.createCompilerHost(options);
     host.getSourceFile = name => name === source.fileName ? source : undefined;
     let checker;
+    const unresolved = new Set();
     const visit = node => {
       if (ts.isCallExpression(node) && ts.isIdentifier(node.expression)) {
         checker ??= ts.createProgram([source.fileName], options, host).getTypeChecker();
         const name = node.expression.text;
-        if (!checker.getSymbolAtLocation(node.expression)) {
+        if (!unresolved.has(name) && !checker.getSymbolAtLocation(node.expression)) {
+          unresolved.add(name);
           for (const { target, specifier } of producers) {
             if (changed.has(target.path) && exportsName(target.path, name) === true) {
               found.set(`${source.fileName}\0binding\0${name}\0${specifier}`,
@@ -650,7 +658,7 @@ function buildRevisionView(repo, git, rev, trackedOnly, changedOnDisk, observe, 
             }
             if (!checkUncommitted) continue;
             const text = dirtyText(target.path);
-            if (!text?.includes(name)) continue;
+            if (!text || !dirtyTextContains(target.path, text, name, matchesForMember(name))) continue;
             if (!liveTables.has(target.path)) liveTables.set(target.path, exportTable(target.path, text));
             if (liveTables.get(target.path).names.has(name) && exportsName(target.path, name) === false) {
               found.set(`${source.fileName}\0binding\0${name}\0${specifier}`,
