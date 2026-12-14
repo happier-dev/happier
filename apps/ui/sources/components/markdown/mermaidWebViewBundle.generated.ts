@@ -10,4 +10,4 @@ export function requireMermaidWebViewBundleAsset(): Parameters<typeof Asset.from
     return require('./mermaidWebViewBundle.generated.bundle');
 }
 
-export const MERMAID_WEBVIEW_BUNDLE_BYTES = 2743777;
+export const MERMAID_WEBVIEW_BUNDLE_BYTES = 2743863;
