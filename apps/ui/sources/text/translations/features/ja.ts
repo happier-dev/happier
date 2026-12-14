@@ -4332,8 +4332,6 @@ const artifactsBrowserTranslations = { ja: {
             sharedWithTeam: ({ team }) => `${team} と共有`,
             shared: '共有中',
             onlyYou: '自分のみ',
-                sharedWithCount: ({ count }) => `${count}人と共有中`,
-            onlyYou: '自分のみ',
             suggestions: ({ count }) => `提案 ${count} 件`,
         },
         passage: {
@@ -11324,6 +11322,8 @@ const machineDetailPageTranslations = { ja: translated({
             summaries: {
                 sharedByOwner: ({ owner }) => `${owner} が共有`,
                 sharedWithYou: "共有されています",
+                onlyYou: '自分のみ',
+                sharedWithCount: ({ count }) => `${count}人と共有中`,
                 agentReady: ({ agent }) => `${agent} は使用可能です`,
                 agentsReadyPair: ({ first, second }) => `${first} と ${second} は使用可能です`,
                 agentsReadyCount: ({ count }) => `${count} 個のエージェントが使用可能です`,

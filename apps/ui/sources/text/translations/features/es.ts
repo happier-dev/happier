@@ -4269,8 +4269,6 @@ const artifactsBrowserTranslations = { es: {
             sharedWithTeam: ({ team }) => `Compartido con ${team}`,
             shared: 'Compartido',
             onlyYou: 'Solo tú',
-                sharedWithCount: ({ count }) => count === 1 ? 'Compartida con 1 persona' : `Compartida con ${count} personas`,
-            onlyYou: 'Solo tú',
             suggestions: ({ count }) => count === 1 ? '1 sugerencia' : `${count} sugerencias`,
         },
         passage: {
@@ -11265,6 +11263,8 @@ const machineDetailPageTranslations = { es: translated({
             summaries: {
                 sharedByOwner: ({ owner }) => `Compartida contigo por ${owner}`,
                 sharedWithYou: "Compartida contigo",
+                onlyYou: 'Solo tú',
+                sharedWithCount: ({ count }) => count === 1 ? 'Compartida con 1 persona' : `Compartida con ${count} personas`,
                 agentReady: ({ agent }) => `${agent} está listo`,
                 agentsReadyPair: ({ first, second }) => `${first} y ${second} están listos`,
                 agentsReadyCount: ({ count }) => `${count} agentes están listos`,

@@ -4385,8 +4385,6 @@ const artifactsBrowserTranslations = { ru: {
             sharedWithTeam: ({ team }) => `Доступно: ${team}`,
             shared: 'Общий доступ',
             onlyYou: 'Только вы',
-                sharedWithCount: ({ count }) => `Открыт доступ: ${count}`,
-            onlyYou: 'Только вы',
             suggestions: ({ count }) => count === 1 ? '1 предложение' : `Предложений: ${count}`,
         },
         passage: {
@@ -11413,6 +11411,8 @@ const machineDetailPageTranslations = { ru: translated({
             summaries: {
                 sharedByOwner: ({ owner }) => `${owner} поделился с вами`,
                 sharedWithYou: "Доступно вам",
+                onlyYou: 'Только вы',
+                sharedWithCount: ({ count }) => `Открыт доступ: ${count}`,
                 agentReady: ({ agent }) => `${agent} готов`,
                 agentsReadyPair: ({ first, second }) => `${first} и ${second} готовы`,
                 agentsReadyCount: ({ count }) => `Готово агентов: ${count}`,

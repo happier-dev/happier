@@ -4277,8 +4277,6 @@ const artifactsBrowserTranslations = { 'zh-Hans': {
             sharedWithTeam: ({ team }) => `已与 ${team} 共享`,
             shared: '已共享',
             onlyYou: '仅你自己',
-                sharedWithCount: ({ count }) => `已与 ${count} 人共享`,
-            onlyYou: '仅你自己',
             suggestions: ({ count }) => `${count} 条建议`,
         },
         passage: {
@@ -11264,6 +11262,8 @@ const machineDetailPageTranslations = { 'zh-Hans': translated({
             summaries: {
                 sharedByOwner: ({ owner }) => `${owner} 与你共享`,
                 sharedWithYou: "已与你共享",
+                onlyYou: '仅你自己',
+                sharedWithCount: ({ count }) => `已与 ${count} 人共享`,
                 agentReady: ({ agent }) => `${agent} 已就绪`,
                 agentsReadyPair: ({ first, second }) => `${first} 和 ${second} 已就绪`,
                 agentsReadyCount: ({ count }) => `${count} 个智能体已就绪`,

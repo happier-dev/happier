@@ -4374,8 +4374,6 @@ const artifactsBrowserTranslations = { ca: {
             sharedWithTeam: ({ team }) => `Compartit amb ${team}`,
             shared: 'Compartit',
             onlyYou: 'Només tu',
-                sharedWithCount: ({ count }) => count === 1 ? 'Compartida amb 1 persona' : `Compartida amb ${count} persones`,
-            onlyYou: 'Només tu',
             suggestions: ({ count }) => count === 1 ? '1 suggeriment' : `${count} suggeriments`,
         },
         passage: {
@@ -11370,6 +11368,8 @@ const machineDetailPageTranslations = { ca: translated({
             summaries: {
                 sharedByOwner: ({ owner }) => `Compartida amb tu per ${owner}`,
                 sharedWithYou: "Compartida amb tu",
+                onlyYou: 'Només tu',
+                sharedWithCount: ({ count }) => count === 1 ? 'Compartida amb 1 persona' : `Compartida amb ${count} persones`,
                 agentReady: ({ agent }) => `${agent} està a punt`,
                 agentsReadyPair: ({ first, second }) => `${first} i ${second} estan a punt`,
                 agentsReadyCount: ({ count }) => `${count} agents estan a punt`,
