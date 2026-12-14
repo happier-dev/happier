@@ -1236,6 +1236,8 @@ async function contributedInvocationAuthority(
     if (input.resourceCaller || input.invocation?.kind === 'clientPluginAction' || resolveMountedPluginActionCaller(input)) {
         return PLUGIN_ACTION_CALLER_AUTHORITY;
     }
+    // A document an agent wrote chose this Action, so a click inside it is the agent's request, not the person's.
+    if (input.hostAction?.context?.agentAuthoredContent) return 'account_automation';
     if (input.hostAction?.context?.authority) return input.hostAction.context.authority;
     const serverId = (targetServerId ?? input.contributedAction?.serverId ?? input.hostAction?.context?.serverId)?.trim();
     const surface = input.invocationSurface ?? 'ui';

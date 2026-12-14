@@ -11639,6 +11639,115 @@ describe('present-user confirmation for daemon-target Actions', () => {
         expect(contributed).not.toHaveBeenCalled();
     });
 
+    // A document an agent wrote chose the Action and its input, so a click inside it is the agent's request. The declared
+    // `presentUserUi` policy answers only for the person in the app; Actions that never ask keep working from a document.
+    it.each([
+        ['board_button', 'channels', 'binding/update-v1', true],
+        ['board_button', 'scm-github', 'github/releases/draft-edit', true],
+        ['board_button', 'channels', 'binding/read-v1', false],
+        ['html', 'channels', 'binding/update-v1', true],
+        ['html', 'scm-github', 'github/releases/draft-edit', true],
+        ['html', 'channels', 'binding/read-v1', false],
+        ['own_page', 'channels', 'binding/update-v1', true],
+    ] as const)('settles a press in %s on the %s Action %s for who chose it (asks: %s)', async (from, plugin, localId, asks) => {
+        const { PLUGIN_MANIFEST } = plugin === 'channels' ? await import('../../../../../../packages/plugins/channels/src/manifest')
+            : await import('../../../../../../packages/plugins/scm-github/src/manifest');
+        const { createExternalActionAccountHttpBoundary } = await import('@/dev/testkit/harness/externalActionAccountHttpBoundary');
+        const normalized = ingestPluginManifestV2(PLUGIN_MANIFEST);
+        if (!normalized.ok) throw new Error('Plugin manifest must ingest');
+        const identity = { pluginId: normalized.manifest.id, localId };
+        const declared = normalized.manifest.contributes.actions.find(entry => entry.id === localId);
+        if (!declared) throw new Error('Expected the plugin Action declaration');
+        const qualifiedId = buildQualifiedPluginContributionKey(identity);
+        clientActionSchemasByQualifiedId.set(qualifiedId, { inputSchema: { type: 'object' } });
+        onTestFinished(() => { clientActionSchemasByQualifiedId.delete(qualifiedId); });
+        const home = rpcHomes.get('server-client-action')!;
+        const executionOrigin = clientActionExecutionOrigin(identity.pluginId);
+        const { machineId, materializationId } = getPluginMachineExecutionOriginRef(executionOrigin);
+        const action = { ...PluginProjectedActionV2Schema.parse({ ...resolveDaemonTargetAction(identity),
+            scopes: declared.scopes, surfaces: declared.surfaces, dangerLevel: declared.dangerLevel,
+            confirmation: declared.confirmation, confirmationWhen: declared.confirmationWhen }),
+            executionOrigin, hostOrigin: { ...CLIENT_ACTION_HOST_ORIGIN, serverId: home.id, executionOrigin } };
+        const projection: PluginUiProjectionModel = { ...EMPTY_PLUGIN_UI_PROJECTION, generation: 1, actionsById: { [qualifiedId]: action } };
+        const input = localId === 'binding/update-v1' ? { bindingId: 'binding-1', expectedRevision: 2, enabled: false,
+            allowBotSenders: false, inputMode: 'directMentionsOnly' } : { bindingId: 'binding-1' };
+
+        // The Machine is the boundary: it answers the RPC, or the Home's confirmed-Action request.
+        const effects: unknown[] = [];
+        const settle = (value: unknown) => { effects.push(value); return { saved: true }; };
+        daemonRpc.mockImplementation(async (request: Readonly<{ method: string; payload?: unknown }>) => {
+            if (request.method !== RPC_METHODS.DAEMON_PLUGIN_STRUCTURED_MESSAGE_ACTION_EXECUTE) return answerActionSchemasRead(request);
+            return { ok: true, result: settle(DaemonPluginStructuredMessageActionExecuteRequestSchema.parse(request.payload).input) };
+        });
+        const boundary = await createExternalActionAccountHttpBoundary({ serverUrl: home.serverUrl, serverIdentityId: 'srv_client_action',
+            accountId: home.accountId, machineId, installationId: 'document-fixture-installation', actionId: 'action.invoke',
+            tokenEpoch: 0, requesterInvocation: 'optional', execute: value => settle((value as { input?: unknown }).input) });
+        network.setHttpResponder(async (url, init) => {
+            const request = new URL(String(url));
+            return await boundary.handle(request, init) ?? createEmptyAccountBootstrapHttpResponse(request.pathname, init);
+        });
+
+        let confirms = false;
+        const shown = vi.fn((approve: () => void, decline: () => void) => { if (confirms) approve(); else decline(); });
+        nestedActionConfirmation.onShow = shown;
+        onTestFinished(() => { nestedActionConfirmation.onShow = null; });
+        let press: () => Promise<unknown>;
+        if (from === 'html') {
+            const [{ createSessionCallerHostedHtmlRequestController }, { createFrontDoorActionExecute }] = await Promise.all([
+                import('@/components/ui/surfaces/hostedHtml/sessionCallerHostedHtmlRequestController'),
+                import('@/sync/ops/actions/frontDoorRuntimeActionExecutor'),
+            ]);
+            const controller = createSessionCallerHostedHtmlRequestController({
+                sessionId: 'session-1', serverId: home.id, serverIdentityId: 'srv_client_action', accountId: home.accountId,
+                executeHostAction: createFrontDoorActionExecute(),
+                isAccountCurrent: () => true, isSessionCurrent: () => true, isSessionOwned: () => true,
+                pluginTarget: { machineId, serverId: home.id, projection, isCurrent: () => true },
+                publishResourceEvent: () => {}, notify: () => {},
+            });
+            onTestFinished(() => { controller.dispose(); });
+            press = () => controller.handleRequest({ requestId: 'document-press', method: 'executeAction', payload: { action: identity, input } });
+        } else if (from === 'board_button') {
+            const [{ publishCommittedAppShellPluginUiProjection }, { useSessionBoardHostActionBindings }, { createSessionBoardHostActionResolver }] =
+                await Promise.all([
+                    import('@/components/appShell/plugins/committedPluginUiProjection'),
+                    import('@/components/sessions/board/useSessionBoardHostActionBindings'),
+                    import('@/components/sessions/board/sessionBoardHostActions'),
+                ]);
+            let button: ReturnType<ReturnType<typeof createSessionBoardHostActionResolver>> = null;
+            const Button = () => {
+                const binding = useSessionBoardHostActionBindings({ serverId: home.id, sessionId: 'session-1', enabled: true })('item-1');
+                button = createSessionBoardHostActionResolver(binding)({ kind: 'action', hostAction: 'action.invoke', input: { action: identity, input } });
+                return null;
+            };
+            onTestFinished(publishCommittedAppShellPluginUiProjection(() => projection));
+            const screen = await renderScreen(React.createElement(Button));
+            onTestFinished(async () => { await screen.unmount(); });
+            press = async () => {
+                await act(async () => { button!.onPress!(); });
+                await vi.waitFor(() => { if (button!.busy) throw new Error('board_press_pending'); }, { timeout: 10_000 });
+            };
+        } else {
+            const requestSurface = { ...COMPOSED_SURFACE, pluginId: identity.pluginId, contributionId: 'channels-page' };
+            const host = createPluginSurfaceActionHostApi({ surfaceContext: requestSurface,
+                callerBinding: mountedCallerBinding({ pluginId: identity.pluginId, contributionLocalId: requestSurface.contributionId, machineId, materializationId }),
+                resolveContributedAction: () => action,
+                contributedAction: { machineId, serverId: home.id, execute: async (_machine, options) => ({
+                    supported: true, result: { ok: true, result: settle(options.input) } }) } });
+            const carrier = await physicalHostApiCarrier('react-native', host, () => true, 'plain', requestSurface, true);
+            onTestFinished(async () => { await carrier.dispose(); host.dispose?.(); });
+            press = () => carrier.api.executeAction(identity, input);
+        }
+
+        const refusal = await press().then(() => null, (error: unknown) => error);
+        expect(shown, JSON.stringify(refusal)).toHaveBeenCalledTimes(asks ? 1 : 0);
+        expect(effects).toEqual(asks ? [] : [input]);
+        if (!asks) return;
+        confirms = true;
+        await press();
+        expect(shown).toHaveBeenCalledTimes(2);
+        expect(effects).toEqual([input]);
+    });
+
     it('admits a cold mounted Channels Account connection save from its selected declaration without invoking the stopped Machine', async () => {
         const [{ PLUGIN_MANIFEST }, { CONVERSATION_MANAGEMENT_ACTION_IDS_V1 }] = await Promise.all([
             import('../../../../../../packages/plugins/channels/src/manifest'),
