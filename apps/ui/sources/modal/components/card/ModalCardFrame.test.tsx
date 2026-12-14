@@ -286,12 +286,12 @@ describe('ModalCardFrame', () => {
         const { ModalCardFooterActions } = await import('./ModalCardFooterActions');
         const back = { onPress: vi.fn(), title: 'Back', testID: 'flow.back' };
         // The modal host marks a phone sheet for its footer (`SheetDismissProvider`); the frame alone does not.
-        const frame = (presentation: 'card' | 'sheet') => React.createElement(SheetDismissProvider, { isBottomSheet: presentation === 'sheet', onDismiss: null },
-            React.createElement(ModalCardFrame, {
+        const frame = (presentation: 'card' | 'sheet') => React.createElement(SheetDismissProvider, { isBottomSheet: presentation === 'sheet', onDismiss: null,
+            children: React.createElement(ModalCardFrame, {
                 children: React.createElement('Child'), header: 'question', title: 'How should it build?', onClose: vi.fn(), presentation, back,
                 footer: React.createElement(ModalCardFooterActions, { note: 'Deploys main on vps-1 · free' },
                     React.createElement('Primary', { testID: 'flow.primary' })),
-            }));
+            }) });
         const wide = await renderScreen(frame('card'));
         expect(wide.findByTestId('flow.back')).toBeTruthy();
         expect(wide.findByTestId('flow.back-head')).toBeFalsy();
@@ -305,11 +305,11 @@ describe('ModalCardFrame', () => {
         const { ModalCardFrame } = await import('./ModalCardFrame');
         const { ModalCardFooterActions } = await import('./ModalCardFooterActions');
         const back = { onPress: vi.fn(), title: 'Back', testID: 'flow.back' };
-        const screen = await renderScreen(React.createElement(SheetDismissProvider, { isBottomSheet: true, onDismiss: null },
-            React.createElement(ModalCardFrame, {
+        const screen = await renderScreen(React.createElement(SheetDismissProvider, { isBottomSheet: true, onDismiss: null,
+            children: React.createElement(ModalCardFrame, {
                 children: React.createElement('Child'), header: 'band', title: 'Connect', onClose: vi.fn(), presentation: 'sheet', back,
                 footer: React.createElement(ModalCardFooterActions, null, React.createElement('Primary', { testID: 'flow.primary' })),
-            })));
+            }) }));
         expect(screen.findAllByTestId('flow.back').filter(node => typeof node.type === 'string')).toHaveLength(1);
         expect(screen.findByTestId('flow.back-head')).toBeFalsy();
         // The way out takes its own line below the primary on a phone pair.
@@ -581,9 +581,9 @@ describe('ModalCardFrame', () => {
         const { ModalCardFrame } = await import('./ModalCardFrame');
         const aboveHead = async (presentation: 'card' | 'sheet', header: 'question' | 'band', dismissable: boolean) => {
             const screen = await renderScreen(React.createElement(SheetDismissProvider,
-                { isBottomSheet: presentation === 'sheet', onDismiss: dismissable ? vi.fn() : null },
-                React.createElement(ModalCardFrame, { children: React.createElement('Child'), header, title: 'How should it run?',
-                    onClose: vi.fn(), presentation, testID: 'flow' })));
+                { isBottomSheet: presentation === 'sheet', onDismiss: dismissable ? vi.fn() : null,
+                children: React.createElement(ModalCardFrame, { children: React.createElement('Child'), header, title: 'How should it run?',
+                    onClose: vi.fn(), presentation, testID: 'flow' }) }));
             const zone = screen.findByTestId('flow.grabber') ?? screen.findByTestId('flow.grabber-room');
             const heightPx = zone ? [zone, zone.props.children].map((node) => flattenTestStyle(node.props.style))
                 .reduce((sum, style) => sum + Number(style.paddingTop ?? 0) + Number(style.paddingBottom ?? 0) + Number(style.height ?? 0), 0) : 0;

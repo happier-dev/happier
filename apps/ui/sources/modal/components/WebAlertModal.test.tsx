@@ -75,7 +75,11 @@ describe('WebAlertModal', () => {
             beforeConfirm: async () => { attempts += 1; if (attempts === 1) throw new Error('Failed to fetch'); },
             describeFailure: () => 'Couldn’t delete Hotfixes. Nothing was moved.',
         }} onClose={() => {}} onConfirm={onConfirm} />);
-        const confirm = () => screen.findByTestId('web-modal-confirm');
+        const confirm = () => {
+            const action = screen.findByTestId('web-modal-confirm');
+            if (!action) throw new Error('the confirm action is not on screen');
+            return action;
+        };
         await act(async () => { confirm().props.onPress(); });
         await act(async () => { await Promise.resolve(); });
         expect(onConfirm).not.toHaveBeenCalled();
