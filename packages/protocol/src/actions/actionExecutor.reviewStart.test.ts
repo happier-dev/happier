@@ -11,6 +11,8 @@ import { createReviewRecordPortV1, ReviewRoundBindingV1Schema, type ReviewArtifa
 import { WorkflowRunStartRequestV1Schema, WorkflowRunStartResultV1Schema } from '../workflows/actionsV1.js';
 import { createInMemoryReviewRecordPortV1 } from '../reviews/reviewArtifactV1.testkit.js';
 import { ReviewStartInputSchema, reviewReviewerIdForSelectionV1 } from '../reviews/reviewStart.js';
+import { ReviewHumanActionStateV1Schema, ReviewReviewersSetInputV1Schema } from '../reviews/reviewHumanV1.js';
+import { REVIEW_HUMAN_ACTION_IDS_V1 } from './actionIdsReviewHumanV1.js';
 import { dispatchReviewDispatch2 } from './executor/review/dispatch.js';
 import { startExecutionRunWithSelectionV1 } from './executor/executionRuns.js';
 import { ScmComparisonCaptureInputSchema, ScmComparisonCaptureOutputSchema } from '../scm/diffSummary.js';
@@ -689,6 +691,38 @@ describe('createActionExecutor (review.start)', () => {
     const request = WorkflowRunStartRequestV1Schema.parse(workflowStarts[0]);
     const round = ReviewRoundBindingV1Schema.parse(request.inputs?.reviewRound);
     expect((await records.read(round.reviewId))?.rounds[0]?.state).toBe('failed');
+  });
+  it('asks the person and starts the Workflow on the same round of a mixed roster', async () => {
+    const records = createInMemoryReviewRecordPortV1();
+    const steps: string[] = [];
+    let request: ReturnType<typeof ReviewReviewersSetInputV1Schema.parse> | undefined;
+    let workflowRound: unknown;
+    const principal = { kind: 'account', accountId: 'requested-user' } as const;
+    const executor = createActionExecutor({ reviewRecords: () => records,
+      // The Home answers the person request; the Review round and its Workflow stay real.
+      homeDomainAction: async invocation => {
+        if (invocation.actionId !== REVIEW_HUMAN_ACTION_IDS_V1.setReviewers) throw new Error(`Unexpected Home Action ${invocation.actionId}`);
+        request = ReviewReviewersSetInputV1Schema.parse(invocation.input);
+        steps.push('person');
+        const { reviewId, roundOrdinal } = request;
+        return ReviewHumanActionStateV1Schema.parse({ reviewId, roundOrdinal,
+          requests: [{ id: 'request', roundOrdinal, principal, required: true, needsAccess: false }], verdicts: [],
+          needsYou: { reviewId, roundOrdinal, reason: 'review_needs_you', needsYou: true, requestedVerdict: true,
+            pendingDecisions: false, canSubmitVerdict: true } });
+      },
+      workflowAction: async invocation => {
+        steps.push('workflow');
+        workflowRound = WorkflowRunStartRequestV1Schema.parse(invocation.input).inputs?.reviewRound;
+        return { ok: false, errorCode: 'content_unavailable', error: 'content_unavailable' };
+      },
+    } as ActionExecutorDeps);
+    const result = await executor.execute('review.start', { sessionId: 's1', scope: 'repository', instructions: 'Review together.',
+      reviewers: [{ kind: 'engine', engineId: 'codex' }, { kind: 'person', principal, required: true }] }, { surface: 'ui' });
+    expect(steps, JSON.stringify(result)).toEqual(['person', 'workflow']);
+    if (!request) throw new Error('Expected the person request');
+    expect(request.reviewers).toEqual([{ principal, required: true }]);
+    expect(ReviewRoundBindingV1Schema.parse(workflowRound)).toEqual({ reviewId: request.reviewId, roundOrdinal: request.roundOrdinal });
+    expect((await records.read(request.reviewId))?.rounds).toHaveLength(1);
   });
   it.each([
     { runCreation: 'noRunCreated', cancel: false, expectedState: 'failed' },
