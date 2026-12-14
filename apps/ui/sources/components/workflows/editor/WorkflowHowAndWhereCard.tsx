@@ -47,6 +47,7 @@ import {
   type WorkflowProjectTargetControlHandle,
   type WorkflowWhereRowRenderer,
 } from './WorkflowProjectTargetControl';
+import { useWorkflowSettingsReveal, type WorkflowSettingsReveal } from './workflowSettingsReveal';
 import { WorkflowFieldPair } from './WorkflowStepDataEditor';
 import type { WorkflowSessionDrop } from './useWorkflowSessionBinding';
 import { workflowEditorStyles } from './workflowEditorStyles';
@@ -139,10 +140,16 @@ export function WorkflowHowAndWhereCard(
     onChangeDescription?: (next: string) => void;
     /** `false`: the Sentence view's one card, which stands on the sentence's edge without the page's number column. */
     gutter?: boolean;
+    /** The part of the settings a press on the Starts card asked for, brought into view. */
+    reveal?: WorkflowSettingsReveal | null;
     testIDPrefix: string;
   }>,
 ): React.ReactElement {
   const id = `${props.testIDPrefix}-how-where`;
+  const whereGroupRef = React.useRef<View | null>(null);
+  const inputsGroupRef = React.useRef<View | null>(null);
+  useWorkflowSettingsReveal(whereGroupRef, 'defaults', props.reveal);
+  useWorkflowSettingsReveal(inputsGroupRef, 'inputs', props.reveal);
   const defaults = useWorkflowEditorSelector(props.draftStore, readDefaults);
   const roles = useWorkflowEditorSelector(props.draftStore, readRoles);
   const inputs = useWorkflowEditorSelector(props.draftStore, readInputs);
@@ -274,7 +281,7 @@ export function WorkflowHowAndWhereCard(
           onExpandedChange: props.onExpandedChange,
         }}
       >
-        <View style={styles.group} testID={`${id}-where`}>
+        <View ref={whereGroupRef} collapsable={false} style={styles.group} testID={`${id}-where`}>
           <Text style={styles.groupTitle}>
             {t('workflows.page.sections.whereTitle')}
           </Text>
@@ -369,7 +376,7 @@ export function WorkflowHowAndWhereCard(
             />
           )}
         </View>
-        <View style={[styles.group, styles.groupRule]} testID={`${id}-asks`}>
+        <View ref={inputsGroupRef} collapsable={false} style={[styles.group, styles.groupRule]} testID={`${id}-asks`}>
           {props.documentEditable ? (
             <WorkflowInputsEditor
               title={t('workflows.inputs.title')}
@@ -402,6 +409,7 @@ export function WorkflowHowAndWhereCard(
           {...(props.triggerDispatch === undefined ? {} : { triggerDispatch: props.triggerDispatch })}
           {...(props.description === undefined ? {} : { description: props.description })}
           {...(props.onChangeDescription === undefined ? {} : { onChangeDescription: props.onChangeDescription })}
+          reveal={props.reveal ?? null}
           testIDPrefix={props.testIDPrefix}
         />
       </WorkflowKindCard>

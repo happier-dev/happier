@@ -40,6 +40,7 @@ import {
 } from './workflowEditorDraftStore';
 import { WorkflowLastRun } from './WorkflowRecentRuns';
 import { WorkflowRolesEditor } from './WorkflowRolesEditor';
+import { useWorkflowSettingsReveal, type WorkflowSettingsReveal } from './workflowSettingsReveal';
 import { WORKFLOW_SESSION_FIELD_IDS_BESIDE_ENGINE } from './WorkflowStepInspector';
 import { renderWorkflowCardFieldRow } from './workflowCardFieldRow';
 
@@ -156,11 +157,17 @@ export function WorkflowMoreSettings(
     triggerDispatch?: WorkflowTriggerDispatchControl;
     description?: string;
     onChangeDescription?: (next: string) => void;
+    /** A press on the Starts card's Roles opens this group and brings Roles into view. */
+    reveal?: WorkflowSettingsReveal | null;
     testIDPrefix: string;
   }>,
 ): React.ReactElement {
   const { theme } = useUnistyles();
   const [open, setOpen] = React.useState(false);
+  const { reveal } = props;
+  React.useEffect(() => {
+    if (reveal?.part === 'roles') setOpen(true);
+  }, [reveal]);
   const defaults = useWorkflowEditorSelector(props.draftStore, readDefaults);
   const roles = useWorkflowEditorSelector(props.draftStore, readRoles);
   const values = React.useMemo(
@@ -261,7 +268,7 @@ export function WorkflowMoreSettings(
           />
           {renderWorkflowCardFieldRow('roles', t('workflows.page.sections.rolesRow'),
             <WorkflowRolesValue draftStore={props.draftStore} names={names} onChange={onChange}
-              editable={!readOnly} testID={`${id}-roles`} />)}
+              editable={!readOnly} reveal={reveal} testID={`${id}-roles`} />)}
           {props.description === undefined && props.onChangeDescription === undefined ? null
             : renderWorkflowCardFieldRow('description', t('workflows.page.descriptionLabel'),
               <FieldTextInput
@@ -383,16 +390,19 @@ function WorkflowRolesValue(
     names: string;
     onChange: (next: WorkflowEditorDraft) => void;
     editable: boolean;
+    reveal: WorkflowSettingsReveal | null | undefined;
     testID: string;
   }>,
 ): React.ReactElement {
   const { theme } = useUnistyles();
   const [open, setOpen] = React.useState(false);
   const anchorRef = React.useRef<React.ComponentRef<typeof View> | null>(null);
+  useWorkflowSettingsReveal(anchorRef, 'roles', props.reveal);
   return (
     <>
       <View
         ref={anchorRef}
+        testID={`${props.testID}-row`}
         collapsable={false}
         style={{ alignSelf: 'flex-start' }}
       >

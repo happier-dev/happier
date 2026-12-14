@@ -60,6 +60,7 @@ import { WorkflowAgentChangeTint } from '../editor/WorkflowAgentChangeTint';
 import { addWorkflowEditorBlock } from '../editor/WorkflowBlockListEditor';
 import { useWorkflowStepEngineSummary, WorkflowRetryPill } from '../editor/WorkflowBlockSummary';
 import { WorkflowBlockActionsMenu, type WorkflowBlockAction } from '../editor/WorkflowBlockActionsMenu';
+import type { WorkflowSettingsPart } from '../editor/workflowSettingsReveal';
 import {
   duplicateWorkflowBlockAction,
   removeWorkflowBlockAction,
@@ -119,7 +120,7 @@ type Props = Readonly<{
   /** Every attached trigger, from the trigger owner (its sentence presentation). */
   triggers: React.ReactNode;
   /** Opens Workflow settings (its inputs, defaults and roles): the Starts card's footer (lab `.wc-start` foot). */
-  onOpenSettings?: () => void;
+  onOpenSettings?: (part: WorkflowSettingsPart) => void;
   /** The workflow's Result, from its owner in the canvas presentation. */
   result: React.ReactNode;
   /** The Run the canvas shows state for: the editor's one inspected-Run answer. */
@@ -401,6 +402,7 @@ export function WorkflowEditorCanvas(props: Props): React.ReactElement {
   );
   const inputCount = props.definition.inputs?.length ?? 0;
   const roleCount = props.definition.roles?.length ?? 0;
+  const { onOpenSettings } = props;
   const canvasHeader = React.useMemo(
     () => (
       // The map holds the card's width: the Starts card heads the spine (lab `.wc-start`), or fills a narrow column.
@@ -416,20 +418,20 @@ export function WorkflowEditorCanvas(props: Props): React.ReactElement {
           </Text>
         </View>
         {props.triggers}
-        {props.onOpenSettings === undefined ? null : (
+        {onOpenSettings === undefined ? null : (
           <View testID={`${testIDPrefix}-starts-settings`} style={styles.startsFoot}>
             {/* What every run starts with, one press from the settings that hold it. */}
             <TextLinkButton testID={`${testIDPrefix}-starts-inputs`} tone="quiet" size="meta" icon="code"
-              label={withCount(t('workflows.canvas.inputs'), inputCount)} onPress={props.onOpenSettings} />
+              label={withCount(t('workflows.canvas.inputs'), inputCount)} onPress={() => onOpenSettings('inputs')} />
             <TextLinkButton testID={`${testIDPrefix}-starts-defaults`} tone="quiet" size="meta" icon="sliders-horizontal"
-              label={t('workflows.canvas.defaults')} onPress={props.onOpenSettings} />
+              label={t('workflows.canvas.defaults')} onPress={() => onOpenSettings('defaults')} />
             <TextLinkButton testID={`${testIDPrefix}-starts-roles`} tone="quiet" size="meta" icon="users"
-              label={withCount(t('workflows.canvas.roles'), roleCount)} onPress={props.onOpenSettings} />
+              label={withCount(t('workflows.canvas.roles'), roleCount)} onPress={() => onOpenSettings('roles')} />
           </View>
         )}
       </SurfaceCard>
     ),
-    [inputCount, props.onOpenSettings, props.triggers, roleCount, testIDPrefix, theme.colors.text.secondary],
+    [inputCount, onOpenSettings, props.triggers, roleCount, testIDPrefix, theme.colors.text.secondary],
   );
   const canvasEdit = React.useMemo(
     (): WorkflowFlowCanvasEdit => ({

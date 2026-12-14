@@ -223,7 +223,7 @@ describe('workflow canvas authoring', () => {
       expect(canvas.screen.findByTestId(`canvas-starts-${part}`)).not.toBeNull();
     }
     await canvas.screen.pressByTestIdAsync('canvas-starts-roles');
-    expect(canvas.onOpenSettings).toHaveBeenCalledTimes(1);
+    expect(canvas.onOpenSettings.mock.calls).toEqual([['roles']]);
   });
 
   it('drops a carried step on a connection as one "Move step" edit and refuses a step from another draft', async () => {

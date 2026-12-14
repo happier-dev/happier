@@ -1,0 +1,27 @@
+import * as React from 'react';
+import type { View } from 'react-native';
+
+import { usePopoverScrollSourceRef } from '@/components/ui/popover';
+import { revealInScrollSource } from '@/components/ui/popover/revealInScrollSource';
+import { useEventCallback } from '@/hooks/ui/useEventCallback';
+import { useReducedMotionPreference } from '@/hooks/ui/useReducedMotionPreference';
+
+/** The parts of Workflow settings the Starts card names. */
+export type WorkflowSettingsPart = 'inputs' | 'defaults' | 'roles';
+
+/** One press asking for a part; each press is a new object, so a part already asked for comes back into view. */
+export type WorkflowSettingsReveal = Readonly<{ part: WorkflowSettingsPart }>;
+
+/** Brings `ref` into view once per request that names `part`, in the list that scrolls it. */
+export function useWorkflowSettingsReveal(
+  ref: React.RefObject<View | null>,
+  part: WorkflowSettingsPart,
+  request: WorkflowSettingsReveal | null | undefined,
+): void {
+  const scrollSource = usePopoverScrollSourceRef();
+  const reducedMotion = useReducedMotionPreference();
+  const reveal = useEventCallback(() => revealInScrollSource(ref.current, scrollSource, { reducedMotion }));
+  React.useEffect(() => {
+    if (request?.part === part) reveal();
+  }, [part, request, reveal]);
+}

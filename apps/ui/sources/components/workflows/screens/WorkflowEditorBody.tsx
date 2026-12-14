@@ -135,6 +135,7 @@ import { Stack } from '@/components/appShell/workspace/destinationRoute';
 import { safeRouterBack } from '@/utils/navigation/safeRouterBack';
 import { useAppShellColumn } from '@/components/navigation/shell/appRail/appShellColumnContext';
 import { formatWorkflowIssueText } from '../editor/workflowIssueText';
+import type { WorkflowSettingsPart, WorkflowSettingsReveal } from '../editor/workflowSettingsReveal';
 import { WORKFLOW_DOCUMENT_INSET_PX, WORKFLOW_PAGE_TABS_EDGE_PX, WORKFLOW_PAGE_TITLE_EDGE_PX, WorkflowDocumentGridContext } from '../editor/workflowEditorStyles';
 
 /**
@@ -1288,7 +1289,11 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
     const closeFlowPane = pane.closeRight;
     React.useEffect(() => { if (compactLayout && flowOpen) closeFlowPane(); }, [closeFlowPane, compactLayout, flowOpen]);
     const closeSettings = React.useCallback(() => setDetailsCompanion(null), []);
-    const openSettingsDrawer = React.useCallback(() => setDetailsCompanion('settings'), []);
+    const [settingsReveal, setSettingsReveal] = React.useState<WorkflowSettingsReveal | null>(null);
+    const openSettingsDrawer = React.useCallback((part: WorkflowSettingsPart) => {
+        setSettingsReveal({ part });
+        setDetailsCompanion('settings');
+    }, []);
     const liveEventsAnchorRef = React.useRef<View | null>(null);
     const shownCompanion = detailsCompanion;
     const settingsOpen = shownCompanion !== null;
@@ -1760,7 +1765,10 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
             onSelect: props.onTestRun }] : []),
         // Workflow settings: the transient drawer (a sheet on a phone), closed with Esc.
         { id: 'workflow-settings', title: t('workflows.run.stepIo.workflowSettings'), testID: `${testIDPrefix}-workflow-settings`,
-            onSelect: () => setDetailsCompanion((current) => current === 'settings' ? null : 'settings') },
+            onSelect: () => {
+                setSettingsReveal(null);
+                setDetailsCompanion((current) => current === 'settings' ? null : 'settings');
+            } },
         ...(props.menuActions ?? []),
     ];
     const pageMenu = pageMenuActions.length === 0 ? null : props.onTestRun === undefined || testRunBeside ? (
@@ -1965,7 +1973,7 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
             <View style={styles.flowBody}>
                 <WorkflowDocumentGridContext.Provider value="compact">
                     <WorkflowHowAndWhereCard {...howAndWhereCardProps} whereRef={drawerWhereRef} testIDPrefix={`${testIDPrefix}-settings-drawer`}
-                        gutter={false} expanded onExpandedChange={noopExpanded} />
+                        gutter={false} expanded onExpandedChange={noopExpanded} reveal={settingsReveal} />
                 </WorkflowDocumentGridContext.Provider>
             </View>
         </ItemList>

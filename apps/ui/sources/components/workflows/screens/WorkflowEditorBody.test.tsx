@@ -4901,6 +4901,37 @@ describe('Step I/O overlay (Plan D UD4)', () => {
         await vi.waitFor(() => expect(companion()).toBeNull());
     });
 
+    it('opens Workflow settings at the part the Starts card names, each time it is pressed (C08)', async () => {
+        const harness = await loadHarness();
+        const revealed: string[] = [];
+        // The scroll is the platform's: each mounted View records that it was asked to come into view.
+        const screen = await renderBody(harness, { view: 'flow', onSave: () => {}, onRunNow: () => {}, triggersSummary: 'Manual' }, {
+            createNodeMock: (element) => {
+                const testID = (element.props as { testID?: unknown }).testID;
+                return element.type !== 'View' || typeof testID !== 'string' || !testID.startsWith('workflow-editor-settings-drawer-') ? null : {
+                    addEventListener() {}, removeEventListener() {},
+                    getBoundingClientRect: () => ({ left: 100, top: 100, width: 400, height: 40 }),
+                    measureInWindow: (callback: (x: number, y: number, width: number, height: number) => void) => callback(100, 100, 400, 40),
+                    scrollIntoView: () => { revealed.push(testID); },
+                    measureLayout: () => { revealed.push(testID); },
+                };
+            },
+        });
+        const drawer = 'workflow-editor-settings-drawer';
+        await screen.pressByTestIdAsync('workflow-editor-flow-starts-inputs');
+        expect(revealed.at(-1)).toBe(`${drawer}-how-where-asks`);
+        // Roles sit under More settings, which opens to show them.
+        expect(screen.findHostByTestId(`${drawer}-more-settings-roles`)).toBeNull();
+        await screen.pressByTestIdAsync('workflow-editor-flow-starts-roles');
+        expect(screen.findHostByTestId(`${drawer}-more-settings-roles`)).not.toBeNull();
+        expect(revealed.at(-1)).toBe(`${drawer}-more-settings-roles-row`);
+        await screen.pressByTestIdAsync('workflow-editor-flow-starts-defaults');
+        expect(revealed.at(-1)).toBe(`${drawer}-how-where-where`);
+        const before = revealed.length;
+        await screen.pressByTestIdAsync('workflow-editor-flow-starts-defaults');
+        expect(revealed).toHaveLength(before + 1);
+    });
+
     it('lays Workflow settings out for its narrow drawer: inputs as rows, the rest of an input one press away', async () => {
         const harness = await loadHarness();
         const screen = await renderBody(harness, {
