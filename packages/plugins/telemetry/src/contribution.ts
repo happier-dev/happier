@@ -15,22 +15,42 @@ export type LocalCaptureContributionOptions = Readonly<{
  signal?: AbortSignal;
 }>;
 
-function captureUnavailableMessage(reason: string): string {
- switch (reason) {
-  case 'EADDRINUSE': return "Capture isn't available: the listener port is already in use.";
-  case 'EACCES': return "Capture isn't available: the listener port could not be opened.";
-  case 'unsupported_execution_placement': return "Capture isn't available in this service's execution environment.";
-  case 'unsupported_otlp_transport': return "Capture isn't available with the configured OTLP protocol.";
-  default: return "Capture isn't available: capture setup could not be completed.";
- }
-}
+/**
+ * The closed causes Capture names to the person, each with its own public text. The same code becomes the diagnostic
+ * code, so a cause is never a generic sentence. Any other reason (a codeless throw, an unexpected error code, text that
+ * may carry a launch input) keeps the one generic code and sentence and is never echoed.
+ */
+const CAPTURE_UNAVAILABLE_CAUSES: Readonly<Record<string, string>> = {
+ EADDRINUSE: "Capture isn't available: the listener port is already in use.",
+ EACCES: "Capture isn't available: the listener port could not be opened.",
+ unsupported_execution_placement: "Capture isn't available in this service's execution environment.",
+ unsupported_otlp_transport: "Capture isn't available with the configured OTLP protocol.",
+ unsupported_database_url: "Capture isn't available: this database URL is not one Capture can relay.",
+ unsupported_loopback_authority: "Capture isn't available: only a database on this Machine can be captured.",
+ tls_required: "Capture isn't available: this database connection requires TLS.",
+ host_override: "Capture isn't available: this database URL overrides its host.",
+ project_worktree_ports_unavailable: "Capture isn't available: no listener port could be reserved for this worktree.",
+ port_selection_failed: "Capture isn't available: no listener port could be reserved for this worktree.",
+ activity_unavailable: "Capture isn't available: this worktree's activity could not be read to reserve a listener port.",
+ active: "Capture isn't available: this worktree's listener ports are in use by a running service.",
+ state_corrupt: "Capture isn't available: this worktree's saved listener ports are unreadable.",
+ state_read_failed: "Capture isn't available: this worktree's saved listener ports could not be read.",
+ state_write_failed: "Capture isn't available: this worktree's listener ports could not be saved.",
+ root_unavailable: "Capture isn't available: this worktree's folder could not be found.",
+ cancelled: "Capture isn't available: setup was cancelled before it finished.",
+ plugin_service_unavailable: "Capture isn't available: the capture service isn't running on this Machine.",
+ daemon_database_quota_exceeded: "Capture isn't available: this Machine has no room left for capture data.",
+};
+const GENERIC_CAPTURE_UNAVAILABLE = { code: 'telemetry_capture_unavailable', message: "Capture isn't available: capture setup could not be completed." };
+const captureUnavailableDiagnostic = (reason: string) => Object.hasOwn(CAPTURE_UNAVAILABLE_CAUSES, reason)
+ ? { code: reason, message: CAPTURE_UNAVAILABLE_CAUSES[reason]! } : GENERIC_CAPTURE_UNAVAILABLE;
 
 /** B assigns sockets; A alone applies these selected transformations and defaults. */
 export function createLocalCaptureContribution(options: LocalCaptureContributionOptions): PluginServiceLaunchEnvironmentRuntimeV1 {
  return { async prepare(input) {
   const unavailable = (reason: string) => ({
    kind: 'unavailable' as const, code: 'service_launch_environment_unavailable' as const, reason,
-   diagnostic: { code: 'telemetry_capture_unavailable', message: captureUnavailableMessage(reason) },
+   diagnostic: captureUnavailableDiagnostic(reason),
   });
   const scope = { serverId: input.project.serverId, machineId: input.workspace.machineId, projectId: input.project.projectId };
   // Captures belong to the admitted launch requester; an unattributed launch records nothing.

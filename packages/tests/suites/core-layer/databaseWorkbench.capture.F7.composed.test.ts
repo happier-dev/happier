@@ -636,7 +636,7 @@ it('P5-F7-known-good-capture records a Happier-started service query and turns r
 
       const localEnvironmentPath = join(root, '.env.local');
       const localEnvironment = await readFile(localEnvironmentPath, 'utf8');
-      const startWithOriginalUrl = async (url: URL, expectedSsl: boolean, context: string) => {
+      const startWithOriginalUrl = async (url: URL, expectedSsl: boolean, captureCause: string, context: string) => {
         await writeFile(localEnvironmentPath, localEnvironment.replace(/^DATABASE_URL=.*$/m, () => `DATABASE_URL=${url.href}`), { mode: 0o600 });
         const started = await fixture.owner.executeReviewed('localServices.launcher.start', {
           machineId: project.machineId, targetId: service.id, workspace: service.workspace, declaration: service.declaration,
@@ -653,7 +653,7 @@ it('P5-F7-known-good-capture records a Happier-started service query and turns r
         if (!snapshot.ok) throw new Error(`F7 pass-through service snapshot refused (${snapshot.errorCode})`);
         expect(LocalServiceLauncherSnapshotV1Schema.parse(snapshot.result).targets.find(row => row.id === service.id))
           .toMatchObject({ diagnostics: expect.arrayContaining([
-            expect.objectContaining({ code: 'telemetry_capture_unavailable', severity: 'warning' }),
+            expect.objectContaining({ code: captureCause, severity: 'warning' }),
           ]) });
         return launch.currentTarget;
       };
@@ -661,11 +661,11 @@ it('P5-F7-known-good-capture records a Happier-started service query and turns r
       const tlsUrl = new URL(original);
       tlsUrl.searchParams.set('sslmode', 'verify-ca');
       tlsUrl.searchParams.set('sslrootcert', tls.caCertificatePath);
-      await stopService(await startWithOriginalUrl(tlsUrl, true, 'F7 TLS-required URL reaches PostgreSQL unchanged'));
+      await stopService(await startWithOriginalUrl(tlsUrl, true, 'tls_required', 'F7 TLS-required URL reaches PostgreSQL unchanged'));
 
       const hostOverrideUrl = new URL(original);
       hostOverrideUrl.searchParams.set('hostaddr', '127.0.0.1');
-      await stopService(await startWithOriginalUrl(hostOverrideUrl, false, 'F7 unsafe host override reaches PostgreSQL unchanged'));
+      await stopService(await startWithOriginalUrl(hostOverrideUrl, false, 'host_override', 'F7 unsafe host override reaches PostgreSQL unchanged'));
       const sqlite = new DatabaseSync(storePath, { readOnly: true });
       try {
         expect(sqlite.prepare('SELECT outcome FROM captureSummaries WHERE id = ? AND kind = ?')

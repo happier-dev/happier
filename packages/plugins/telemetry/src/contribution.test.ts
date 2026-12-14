@@ -37,7 +37,7 @@ describe('local capture SDK launch contribution', () => {
   const executionPlacement = { mode: 'native', machineId: 'machine', hostLoopback: 'unverified' } as const;
   await expect(contribution.prepare({ ...input({}), executionPlacement, readEnvironment: unexpected, requestListenerPorts: unexpected }))
    .resolves.toMatchObject({ kind: 'unavailable', code: 'service_launch_environment_unavailable',
-    reason: 'unsupported_execution_placement', diagnostic: { code: 'telemetry_capture_unavailable' } });
+    reason: 'unsupported_execution_placement', diagnostic: { code: 'unsupported_execution_placement' } });
  });
  it('binds one B-assigned listener per database variable, preserves authored OTLP and releases real sockets', async () => {
   const f = createCaptureSqliteFixture();
@@ -172,11 +172,51 @@ describe('local capture SDK launch contribution', () => {
   try {
    expect(await contribution.prepare({ ...original, async requestListenerPorts(keys) { return { kind: 'ready', assignment: { ports: [], listenerPorts: Object.fromEntries(keys.map(key => [key, occupied.port])) } }; } })).toMatchObject({
     kind: 'unavailable', reason: 'EADDRINUSE', diagnostic: {
-     code: 'telemetry_capture_unavailable', message: expect.stringContaining('listener port is already in use'),
+     code: 'EADDRINUSE', message: expect.stringContaining('listener port is already in use'),
     },
    });
-   expect(await contribution.prepare({ ...original, async requestListenerPorts() { return { kind: 'unavailable', code: 'project_worktree_ports_unavailable', reason: 'port_selection_failed' }; } })).toMatchObject({ kind: 'unavailable', code: 'service_launch_environment_unavailable', reason: 'port_selection_failed' });
+   expect(await contribution.prepare({ ...original, async requestListenerPorts() { return { kind: 'unavailable', code: 'project_worktree_ports_unavailable', reason: 'port_selection_failed' }; } })).toMatchObject({ kind: 'unavailable', code: 'service_launch_environment_unavailable', reason: 'port_selection_failed', diagnostic: { code: 'port_selection_failed' } });
   } finally { await occupied.close(); f.close(); }
+ });
+ describe('names each known Capture setup failure and keeps one generic notice for an unknown throw', () => {
+  const generic = "Capture isn't available: capture setup could not be completed.";
+  const ready = async (keys: readonly string[]) => ({ kind: 'ready' as const,
+   assignment: { ports: [], listenerPorts: Object.fromEntries(keys.map(key => [key, 41000])) } });
+  const environment = { DATABASE_URL: 'postgres://localhost/db' };
+  const acquireThrowing = (error: unknown) => createLocalCaptureContribution({ environmentNames: ['DATABASE_URL'],
+   acquireLocalCapture: async () => { throw error; } });
+  it.each(['plugin_service_unavailable', 'daemon_database_quota_exceeded'])('carries the %s code and its own text when acquiring Capture is refused', async code => {
+   const result = await acquireThrowing(Object.assign(new Error('private detail'), { code })).prepare({ ...input(environment), requestListenerPorts: ready });
+   expect(result).toMatchObject({ kind: 'unavailable', reason: code, diagnostic: { code, message: expect.stringContaining("Capture isn't available") } });
+   if (result.kind !== 'unavailable') throw new Error('Expected an unavailable Capture result');
+   expect(result.diagnostic?.message).not.toBe(generic);
+   expect(JSON.stringify(result.diagnostic)).not.toContain('private detail');
+  });
+  it.each(['project_worktree_ports_unavailable', 'state_corrupt', 'state_read_failed', 'state_write_failed', 'root_unavailable', 'port_selection_failed', 'activity_unavailable', 'active', 'cancelled'] as const)(
+   'carries the port owner reason %s', async reason => {
+    const result = await acquireThrowing(new Error('unused')).prepare({ ...input(environment),
+     async requestListenerPorts() { return { kind: 'unavailable', code: 'project_worktree_ports_unavailable', reason }; } });
+    if (result.kind !== 'unavailable') throw new Error('Expected an unavailable Capture result');
+    expect(result.diagnostic).toMatchObject({ code: reason });
+    expect(result.diagnostic?.message).not.toBe(generic);
+  });
+  it.each([
+   ['unsupported_database_url', 'mysql://localhost/db'], ['unsupported_loopback_authority', 'postgres://db.example/db'],
+   ['tls_required', 'postgres://localhost/db?sslmode=verify-ca&sslrootcert=/ca.pem'], ['host_override', 'postgres://localhost/db?hostaddr=127.0.0.1'],
+  ])('names why a database that Capture cannot relay is not captured: %s', async (reason, url) => {
+   const unexpected = () => { throw new Error('Unexpected listener request'); };
+   const result = await createLocalCaptureContribution({ environmentNames: ['DATABASE_URL'], acquireLocalCapture: unexpected })
+    .prepare({ ...input({ DATABASE_URL: url, OTEL_EXPORTER_OTLP_ENDPOINT: 'https://collector' }), requestListenerPorts: unexpected });
+   if (result.kind !== 'unavailable') throw new Error('Expected an unavailable Capture result');
+   expect(result.diagnostic).toMatchObject({ code: reason });
+   expect(result.diagnostic?.message).not.toBe(generic);
+  });
+  it.each([new Error('codeless failure with a postgres://user:secret@host/db detail'), Object.assign(new Error('x'), { code: 'ECONNRESET' })])(
+   'keeps the single generic code and text for a throw whose code is not a known cause', async error => {
+    const result = await acquireThrowing(error).prepare({ ...input(environment), requestListenerPorts: ready });
+    expect(result).toMatchObject({ kind: 'unavailable', diagnostic: { code: 'telemetry_capture_unavailable', message: generic } });
+    expect(JSON.stringify(result)).not.toContain('secret');
+  });
  });
  it('keeps PostgreSQL forwarding with a typed warning when the OTLP listener cannot bind', async () => {
   const f = createCaptureSqliteFixture();

@@ -161,10 +161,12 @@ it('carries listener demand privately to the contribution without allocating bef
 it('applies a working replacement and retains its warning and cleanup through launch', async () => {
     const selected = await workspace();
     await writeFile(join(selected.rootPath, '.env'), 'URL=original-file\nTOKEN=private-token\n');
-    const diagnostic = { code: 'telemetry_capture_unavailable', message: 'The capture listener port is already in use.' };
+    // The contribution names its own cause: its public code and text are the diagnostic, its private reason stays private.
+    const diagnostic = { code: 'EADDRINUSE', message: 'The capture listener port is already in use.' };
+    const generic = { code: 'telemetry_capture_unavailable', message: "Capture isn't available: capture setup could not be completed." };
     const warning = { kind: 'unavailable', code: 'service_launch_environment_unavailable', reason: 'EADDRINUSE', diagnostic } as const;
     const placement = { ...warning, reason: 'unsupported_execution_placement', diagnostic: {
-        ...diagnostic, message: "Capture isn't available in this service's execution environment.",
+        code: 'unsupported_execution_placement', message: "Capture isn't available in this service's execution environment.",
     } } as const;
     let released = false;
     const result = await prepareProjectLaunchEnvironment({ workspace: selected, originalEnvironment: { TOKEN: 'host-token' },
@@ -181,16 +183,16 @@ it('applies a working replacement and retains its warning and cleanup through la
                     async release() { released = true; } } },
                 { contribution: { pluginId: 'happier.telemetry', localId: 'capture-launch' }, result: placement },
                 { contribution: { pluginId: 'happier.telemetry', localId: 'capture-launch' }, result: {
-                    ...warning, reason: 'private launch detail',
+                    ...warning, reason: 'private launch detail', diagnostic: generic,
                 } },
                 { contribution: { pluginId: 'fixture.other', localId: 'launch' }, result: warning }];
             } } });
     if (result.kind !== 'prepared') throw new Error('Expected private launch preparation');
     expect(result.launchInput.environment).toEqual({ URL: 'local-proxy' });
     expect(result.launchInput.serviceDiagnostics).toEqual([
-        { ...diagnostic, code: 'EADDRINUSE', severity: 'warning' },
-        { ...placement.diagnostic, code: 'unsupported_execution_placement', severity: 'warning' },
         { ...diagnostic, severity: 'warning' },
+        { ...placement.diagnostic, severity: 'warning' },
+        { ...generic, severity: 'warning' },
         { ...diagnostic, severity: 'warning' },
     ]);
     expect(JSON.stringify(result.launchInput.serviceDiagnostics)).not.toContain('private launch detail');
