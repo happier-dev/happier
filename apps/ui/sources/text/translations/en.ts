@@ -3396,6 +3396,10 @@ const enUi = {
     captureTransactionCommitted: "Transaction · committed",
     captureTransactionRolledBack: "Transaction · rolled back",
     captureTransactionIncomplete: "Transaction · incomplete",
+    captureShowOlder: "Show older",
+    captureStatement: "Statement",
+    captureQueries: "Queries",
+    captureNoQueries: "No queries in this window",
     agentActionStartNeedsTask: "This action names no task, so it opens the composer.",
   },
 };

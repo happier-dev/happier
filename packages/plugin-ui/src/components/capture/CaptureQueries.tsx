@@ -40,7 +40,7 @@ export function CaptureMoreButton(
       size="small"
       busy={props.more.busy}
       disabled={props.more.busy}
-      title={text('plugins.telemetry.capture.older', 'Show older')}
+      title={text('happier.plugin-ui.capture.older', 'Show older')}
       onPress={props.more.onPress}
     />
   );
@@ -211,7 +211,7 @@ export function CaptureQueries(
           }
         }
         return item.shape == null
-          ? text('plugins.telemetry.capture.unnamedQuery', 'Statement')
+          ? text('happier.plugin-ui.capture.unnamedQuery', 'Statement')
           : displayDatabaseStatementShape(item.shape);
       },
     };
@@ -236,7 +236,7 @@ export function CaptureQueries(
       accessibilityLabel: (item) => `${shape(item)}, ${facts(item)}`,
       testID: (item) => `telemetry.capture.query.${item.id}`,
       columnTitles: {
-        title: text('plugins.telemetry.capture.statement', 'Statement'),
+        title: text('happier.plugin-ui.capture.statement', 'Statement'),
       },
     };
   }, [facts, locale, shape, text]);
@@ -248,13 +248,13 @@ export function CaptureQueries(
   return (
     <CaptureList
       testID="telemetry.capture.queries"
-      label={text('plugins.telemetry.capture.queries', 'Queries')}
+      label={text('happier.plugin-ui.capture.queries', 'Queries')}
       items={props.items}
       loading={props.loading}
       keyOf={summaryKey}
       anatomy={anatomy}
       empty={text(
-        'plugins.telemetry.capture.noQueries',
+        'happier.plugin-ui.capture.noQueries',
         'No queries in this window',
       )}
       {...(props.detail ? { detail: props.detail } : {})}
