@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { View } from 'react-native';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
 import { type ActionExecuteFailure, withActionAutomationNoticesV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -38,6 +39,11 @@ import { executeCurrentUiContextAction } from '@/components/appShell/currentUiCo
 import { CurrentUiContextSnapshotV1Schema } from '@happier-dev/protocol/plugins/ui/currentUiContext';
 import { getStorage } from '@/sync/domains/state/storage';
 import type { Modal } from '@/modal';
+import { CardGrid, CardGridCell } from '@/components/ui/cardGrid/CardGrid';
+import { renderScreen as renderLayout } from '@/dev/testkit/render/renderScreen';
+import { WidgetGroupFrame } from '@/components/widgets/group/WidgetGroupFrame';
+import { useDeviceType } from '@/utils/platform/responsive';
+import { resolveWidgetGroupColumns } from '@happier-dev/plugin-ui/presentation';
 
 it('does not call a failed Machine census an empty fleet', async () => {
   getStorage().setState({ machineListStatusByServerId: { home: 'error' } });
@@ -96,9 +102,20 @@ it('retains source inventory but withdraws execution from machines with locked c
 const confirm = vi.fn<(title: string, message?: string) => Promise<boolean>>();
 const prompt = vi.fn<(options: Parameters<typeof Modal.prompt>[2]) => Promise<string | null>>();
 const machineHostRenders = vi.hoisted(() => new Map<string, number>());
+const viewport = vi.hoisted(() => {
+  const defaultSize = { width: 800, height: 600, scale: 2, fontScale: 1 };
+  return { defaultSize, size: defaultSize, listeners: new Set<() => void>() };
+});
 vi.mock('react-native', async () => {
   const React = await import('react');
   return (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock({
+    Dimensions: {
+      get: () => viewport.size,
+      addEventListener: (_event: 'change', listener: () => void) => {
+        viewport.listeners.add(listener);
+        return { remove: () => viewport.listeners.delete(listener) };
+      },
+    },
     View: React.forwardRef((props: Record<string, unknown>, ref) => {
       const id = props.testID;
       if (typeof id === 'string' && /^sources\.machine\.[^.]+$/.test(id)) {
@@ -271,6 +288,7 @@ beforeEach(async () => {
 });
 afterEach(async () => {
   standardCleanup();
+  viewport.size = viewport.defaultSize;
   confirm.mockReset();
   prompt.mockReset();
   retireActiveServerAccountScopeLifetime();
@@ -679,6 +697,79 @@ describe('Usage Sources body', () => {
     expect(boundary.calls.filter(actionId => actionId === 'usage.sources.stop')).toHaveLength(2);
     expect(boundary.calls).not.toContain('usage.sources.history.delete');
     await screen.unmount();
+  });
+
+  it('keeps the active Sources refusal and reads mixed cards in insertion order after resizing to phone', async () => {
+    const active = { ...found, consent: 'enabled', status: 'ready' } satisfies UsageSourceV1;
+    const sibling = {
+      ...found, sourceId: 'codex-default', agent: { pluginId: 'happier.agent.codex', localId: 'codex' },
+      root: { kind: 'default', path: '/Users/ada/.codex' },
+    } satisfies UsageSourceV1;
+    const boundary = machineBoundary(active, [active, sibling]);
+    boundary.setStopRefusal({ ok: false, errorCode: 'action_disabled', error: 'action_disabled' });
+    const scope = { ...lifetime };
+    function SourcesGroup() {
+      const columns = resolveWidgetGroupColumns('full', useDeviceType() === 'phone');
+      return <WidgetGroupFrame testID="group" group={{ id: 'group', width: 'full', dividers: 'hairline', frameStyle: 'card' }}
+        placement="board" columns={columns} customizing={false} title={null} accessibilityLabel="Sources group"
+        cells={[{ id: 'sources', columnSpan: 2, rowSpan: 4 }, { id: 'coverage', columnSpan: 1, rowSpan: 1 }, { id: 'unpriced', columnSpan: 1, rowSpan: 1 }]}
+        renderChild={(id) => id === 'sources' ? <UsageSourcesMachines lifetime={scope} serverId="home" executor={boundary.executor}
+          testID="sources" machines={[{ id: 'mac', name: 'MacBook Pro', online: true }]}
+          input={{ agents: [], machines: ['mac'], sources: [] }} /> : <View />} />;
+    }
+    const mountGrid = () => renderLayout(
+      <CardGrid testID="grid" columns={2}>
+        <CardGridCell key="first" rows={1}><View testID="reading.first" /></CardGridCell>
+        <CardGridCell key="second" rows={2}><View testID="reading.second" /></CardGridCell>
+        <CardGridCell key="third" rows={1}><View testID="reading.third" /></CardGridCell>
+        <CardGridCell key="sources-group" rows={6} span="row"><View testID="reading.sources"><SourcesGroup /></View></CardGridCell>
+        <CardGridCell key="last" rows={1}><View testID="reading.last" /></CardGridCell>
+      </CardGrid>,
+    );
+    viewport.size = { ...viewport.defaultSize, width: 1440, height: 900 };
+    const screen = await mountGrid();
+    const layoutGrid = (width: number) => {
+      const [grid] = screen.findAll((node) => node.props.testID === 'grid' && typeof node.props.onLayout === 'function');
+      grid!.props.onLayout({ nativeEvent: { layout: { width, height: 900 } } });
+    };
+    const resize = (width: number) => act(() => {
+      viewport.size = { ...viewport.size, width };
+      for (const listener of [...viewport.listeners]) listener();
+      layoutGrid(width);
+    });
+    const readingOrder = () => screen.findAll((node) => typeof node.type === 'string'
+      && typeof node.props.testID === 'string' && node.props.testID.startsWith('reading.'))
+      .map((node) => node.props.testID);
+    const machine = 'sources.machine.mac';
+    const card = `${machine}.source.claude-default`;
+    const siblingAdd = `${machine}.source.codex-default.add`;
+    const refusal = `${machine}.actionFailed`;
+    const desktopOrder = ['reading.first', 'reading.third', 'reading.second', 'reading.sources', 'reading.last'];
+    act(() => layoutGrid(1440));
+    expect(readingOrder()).toEqual(desktopOrder);
+    await vi.waitFor(() => expect(screen.findByTestId(`${card}.counted`)?.props.value).toBe(true));
+    await setCounted(screen, card, false);
+    expect(screen.findByTestId(refusal)).toBeTruthy();
+    expect(screen.findByTestId(siblingAdd)).toBeTruthy();
+
+    act(() => layoutGrid(390));
+    expect(readingOrder()).toEqual(desktopOrder);
+    expect(screen.findByTestId(refusal)).toBeTruthy();
+
+    resize(390);
+
+    expect(readingOrder()).toEqual(['reading.first', 'reading.second', 'reading.third', 'reading.sources', 'reading.last']);
+    expect(screen.findByTestId(`${card}.counted`)?.props.value).toBe(true);
+    expect(screen.findByTestId(siblingAdd)).toBeTruthy();
+    expect(screen.findByTestId(refusal)).toBeTruthy();
+    expect(boundary.calls).toEqual(['usage.sources.discover', 'usage.sources.stop']);
+
+    await screen.unmount();
+    const reopened = await mountGrid();
+    await vi.waitFor(() => expect(reopened.findByTestId(`${card}.counted`)?.props.value).toBe(true));
+    expect(reopened.findByTestId(refusal)).toBeFalsy();
+    expect(boundary.calls).toEqual(['usage.sources.discover', 'usage.sources.stop', 'usage.sources.discover']);
+    await reopened.unmount();
   });
 
   it('keeps the partial Delete settlement visible when the source becomes a found row', async () => {

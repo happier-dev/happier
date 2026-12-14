@@ -47,10 +47,6 @@ export const CardGrid = React.memo(function CardGrid(props: Readonly<{
     }, [requested, props.compact]);
     React.useEffect(() => { onColumnCountChange?.(columns); }, [columns, onColumnCountChange]);
 
-    // Cards that say how many rows they take (widget footprints) pack in two dimensions on a two-column grid,
-    // with the widget groups' packer: each half card takes the shorter column, so two Smalls stack beside a
-    // Medium (lab widget-groups wgvar). The packing follows the device, never the measured width, so no card
-    // remounts when the first measure lands; a pane too narrow for two columns stacks a band's columns.
     const phone = useDeviceType() === 'phone';
     const entries: CardGridEntry[] = [];
     React.Children.forEach(props.children, (child) => {
@@ -60,19 +56,40 @@ export const CardGrid = React.memo(function CardGrid(props: Readonly<{
         const key = React.isValidElement(child) && child.key != null ? String(child.key) : String(entries.length);
         entries.push({ id: key, span: cell?.span, rows: cell?.rows, columns: cell?.columns, startRow: cell?.startRow === true, node: child });
     });
-    const twoDimensional = requested === 2 && !phone && entries.some((entry) => entry.rows !== undefined);
-
-    if (twoDimensional) {
+    if (requested === 2 && entries.some((entry) => entry.rows !== undefined)) {
         const byId = new Map(entries.map((entry) => [entry.id, entry]));
         // `customize` keeps a lone half card at its half; the grid never stretches a card wider than its size.
         const bands = packWidgetGroupBands(entries.map((entry) => ({ id: entry.id, columnSpan: entry.span ? 2 : 1, rowSpan: entry.rows ?? 1 })), 2, 'customize');
+        let nextEntry = 0;
         return (
             <View testID={props.testID} style={[bandListStyle, props.style]} onLayout={onLayout}>
-                {bands.map((band) => <CardGridBand key={band.key} band={band} byId={byId} stacked={columns < 2} testID={props.testID} />)}
+                {bands.map((band) => {
+                    if (band.kind === 'slot') return null;
+                    const start = nextEntry;
+                    nextEntry += band.kind === 'row' ? 1 : band.columns[0].length + band.columns[1].length;
+                    // A full row owns the same subtree at every width. Only the half cards need
+                    // re-packing on a phone, where their card and keyboard order follow the saved list.
+                    if (phone && band.kind === 'columns') {
+                        return <CardGridFlatCells key={band.key} entries={entries.slice(start, nextEntry)} requested={requested} columns={columns} />;
+                    }
+                    return <CardGridBand key={band.key} band={band} byId={byId} stacked={columns < 2} testID={props.testID} />;
+                })}
             </View>
         );
     }
 
+    return (
+        <View testID={props.testID} style={props.style} onLayout={onLayout}>
+            <CardGridFlatCells entries={entries} requested={requested} columns={columns} />
+        </View>
+    );
+});
+
+function CardGridFlatCells({ entries, columns, requested }: Readonly<{
+    entries: readonly CardGridEntry[];
+    columns: number;
+    requested: 1 | 2 | 3;
+}>) {
     // Mixed row capacities keep every card under one keyed parent. Finish a partial row before the
     // next capacity starts (a trio collapsed to two columns must not borrow the following pair).
     const cells: React.ReactNode[] = [];
@@ -93,28 +110,25 @@ export const CardGrid = React.memo(function CardGrid(props: Readonly<{
         previousCapacity = capacity;
     }
     return (
-        <View testID={props.testID} style={props.style} onLayout={onLayout}>
-            <ItemGroupColumns
-                activeColumns={columns}
-                paddingHorizontal={0}
-                paddingVertical={0}
-                columnGap={CARD_GRID.gapPx}
-                rowGap={CARD_GRID.gapPx}
-            >
-                {cells}
-            </ItemGroupColumns>
-        </View>
+        <ItemGroupColumns
+            activeColumns={columns}
+            paddingHorizontal={0}
+            paddingVertical={0}
+            columnGap={CARD_GRID.gapPx}
+            rowGap={CARD_GRID.gapPx}
+        >
+            {cells}
+        </ItemGroupColumns>
     );
-});
+}
 
 /**
  * One band: a full-width card, or two columns. The column holding the band's rows shares its height among its
  * cards in proportion to their rows; a column with fewer rows keeps each card at its own height and leaves quiet
  * paper under it (lab widget-groups), so a Small never stretches to a Medium's height.
  */
-function CardGridBand(props: Readonly<{ band: WidgetGroupBand; byId: ReadonlyMap<string, CardGridEntry>; stacked: boolean; testID?: string }>) {
+function CardGridBand(props: Readonly<{ band: Exclude<WidgetGroupBand, { kind: 'slot' }>; byId: ReadonlyMap<string, CardGridEntry>; stacked: boolean; testID?: string }>) {
     const { band } = props;
-    if (band.kind === 'slot') return null;
     if (band.kind === 'row') return <View style={rowBandStyle}>{props.byId.get(band.cell.id)?.node}</View>;
     const rows = band.columns.map((column) => column.reduce((total, cell) => total + cell.rowSpan, 0));
     const bandRows = Math.max(...rows);
