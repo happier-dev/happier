@@ -1,4 +1,5 @@
-import { resolveCliAccountScopedPredecessorMaterial } from '@/auth/accountScopedCryptoMaterial';
+import { createAccountSealCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
+import { projectVerifiedOtherResourceRecipientV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { createDeferred } from '@/testkit/async/deferred';
@@ -26,10 +27,8 @@ import { installPackage } from '../../../../../packages/plugins/machine-recipes/
 import { REPAIR_ACCESS_RECIPE } from '../../../../../packages/plugins/machine-recipes/src/repairAccess';
 import { randomBytes } from 'node:crypto';
 import tweetnacl from 'tweetnacl';
-import { resolveAccountContentSecretKey } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { computeAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
 import { sealAccountSettingsV2RawContent } from '@/settings/accountSettings/updateAccountSettingsV2WithRetry';
-import { libsodiumPublicKeyFromSecretKey } from '@/api/encryption';
 import { projectManagedMachinePresetForRecipientV1, transitionManagedMachinePresetContentEncryptionModeV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
 import type { StoredCredentials } from '@/persistence';
 import { configuration } from '@/configuration';
@@ -79,21 +78,21 @@ describe('admitted Machine setup snapshot lifetime', () => {
   it.each(['owner', 'member', 'plain-member', 'plain-member-personal', 'plain-member-retained-personal', 'wrong-recipient', 'unadmitted-member'] as const)('opens the Home-selected preset with its admitted %s custody', async principal => {
     const { createRequesterCurrentnessSocketHarness } = await import('@/testkit/backends/requesterCurrentnessSocketHarness');
     const { admitRequesterAccountActionContext } = await import('@/daemon/sessionEncryption/requesterAccountActionProjection');
-    const fixture = await createNativeSoftwareInstallFixture({ scenario: 'apt', accountEncryptionMode: 'e2ee' });
+    const fixture = await createNativeSoftwareInstallFixture({ scenario: 'apt', accountEncryptionMode: 'e2ee',
+      accountContentRoot: new Uint8Array(32).fill(52) });
     const channel = await createRequesterCurrentnessSocketHarness();
     onTestFinished(() => channel.close());
     const memberSecret = new Uint8Array(32).fill(51);
     const mode = principal.startsWith('plain-member') ? 'plain' : 'e2ee';
     const member: StoredCredentials = { token: `header.${Buffer.from(JSON.stringify({ sub: 'bob', tokenEpoch: 0,
       provenance: { v: 1, kind: 'account', authority: 'present_user' } })).toString('base64url')}.signature`,
-      encryption: mode === 'plain' ? null : { type: 'dataKey', machineKey: memberSecret,
+      encryption: mode === 'plain' ? null : { type: 'dataKey', machineKey: memberSecret, contentRoot: new Uint8Array(32).fill(53),
         publicKey: tweetnacl.box.keyPair.fromSecretKey(memberSecret).publicKey }, credentialProvenance: 'stored_session' };
     // The negative carries a valid owner envelope, so borrowing the owner's
     // key after requester decryption fails would incorrectly accept it.
     const credentials = principal === 'owner' || principal === 'wrong-recipient' ? fixture.credentials : member;
     const accountId = principal === 'owner' || principal === 'wrong-recipient' ? 'alice' : 'bob';
-    const material = resolveCliAccountScopedPredecessorMaterial(credentials);
-    const publicKey = material ? libsodiumPublicKeyFromSecretKey(resolveAccountContentSecretKey(material)) : undefined;
+    const sealCurrentness = await createAccountSealCurrentnessFixture(credentials, 'srv_home');
     const currentness = { mode, version: 1, settingsVersion: 1, signingKeyFingerprint: null,
       contentKeyFingerprint: mode === 'plain' ? null : computeAccountEncryptionMigrateKeyFingerprintV1(tweetnacl.box.keyPair.fromSecretKey(memberSecret).publicKey), updatedAt: 1 };
     const boundaryGet = vi.mocked(axios.get).getMockImplementation()!;
@@ -130,8 +129,10 @@ describe('admitted Machine setup snapshot lifetime', () => {
       secretRefs: { v: 1 as const, bindings: { SETUP_TOKEN: { ref: 'same-personal-id' } } },
     } : {};
     const content = { t: 'plain' as const, v: { v: 1 as const, name: 'Shared setup', setup } };
-    const sealed = mode === 'plain' ? { content, recipients: [] } : publicKey && transitionManagedMachinePresetContentEncryptionModeV1({ presetId, fromMode: 'plain', toMode: 'e2ee',
-      source: { content, recipientEnvelope: null }, accountId, targetContentPublicKey: publicKey, randomBytes });
+    const sealed = mode === 'plain' ? { content, recipients: [] } : sealCurrentness.signedXWingRecipient
+      && await transitionManagedMachinePresetContentEncryptionModeV1({ presetId, fromMode: 'plain', toMode: 'e2ee',
+        source: { content, recipientEnvelope: null }, accountId,
+        targetAccountRecipient: projectVerifiedOtherResourceRecipientV1(sealCurrentness.signedXWingRecipient.binding), randomBytes });
     if (!sealed) throw new Error('Expected encrypted Team preset');
     const source = { kind: 'accountPresetOpaque', presetId, presetRevision: 2, setupRevision: 1, contentEncryptionMode: mode } satisfies MachineSetupOpaquePresetSourceV1;
     const direct = { kind: 'direct' as const, setup: {} };
@@ -190,7 +191,7 @@ describe('admitted Machine setup snapshot lifetime', () => {
     expect(fixture.metadataWrites).toEqual([]);
   });
   it.each([
-    { status: 401, body: { error: 'invalid_token', authorizationRefusal: 'verification_purpose' }, code: 'invalid_token' },
+    { status: 401, body: { error: 'invalid_token', authorizationRefusal: 'verification_purpose' }, code: 'action_forbidden' },
     { status: 409, body: { code: 'preset_archived' }, code: 'preset_archived' },
     { status: 500, body: { code: 'private_server_code', message: 'PRIVATE_HOME_RESPONSE' }, code: 'machine_setup_request_failed' },
   ])('preserves closed Home refusal and HTTP status in preset Plan ($status)', async ({ status, body, code }) => {
@@ -207,9 +208,9 @@ describe('admitted Machine setup snapshot lifetime', () => {
         { kind: 'direct', setup: {} }],
     }, fixture.context('machines.setup.plan'));
     expect(result).toMatchObject({ ok: false, errorCode: code,
-      failureCause: { phase: 'machines.setup.plan', httpStatus: status } });
+      failureCause: { phase: status === 401 ? 'home.authorization.verification_purpose' : 'machines.setup.plan', httpStatus: status } });
     if (status === 401) expect(result).toMatchObject({ details: {
-      error: 'invalid_token', authorizationRefusal: 'verification_purpose',
+      requiredFact: 'verification_purpose', remedy: expect.any(String),
     } });
     expect(JSON.stringify(result)).not.toContain('PRIVATE_HOME_RESPONSE');
     expect(JSON.stringify(result)).not.toContain('private_server_code');
@@ -896,6 +897,10 @@ describe('admitted Machine setup snapshot lifetime', () => {
   });
   it('checks and publishes OS updates through Plan without changing desired Software or loading recipes', async () => {
     const fixture = await createNativeSoftwareInstallFixture({ scenario: 'apt' });
+    // This native command fixture models Linux, independently of the test host.
+    const platform = Object.getOwnPropertyDescriptor(process, 'platform')!;
+    Object.defineProperty(process, 'platform', { value: 'linux' });
+    onTestFinished(() => Object.defineProperty(process, 'platform', platform));
     const commands: string[] = [];
     const planAction = createMachineSetupPlanAction({ apiMachine: fixture.client,
       machineId: fixture.machine.id, homeId: 'srv_home', runNative: async command => {
@@ -907,6 +912,7 @@ describe('admitted Machine setup snapshot lifetime', () => {
         if (command.executable === 'dpkg-query') return { code: 0,
           stdout: 'jq\tinstall ok installed\t0.9\tamd64\n', stderr: '' };
         if (command.executable === 'test') return { code: 0, stdout: '', stderr: '' };
+        if (command.executable === '/usr/bin/dpkg') return { code: 1, stdout: '', stderr: '' };
         throw new Error(`Unexpected native read: ${command.executable}`);
       } });
     const before = fixture.machine.metadata?.setup;
@@ -921,10 +927,13 @@ describe('admitted Machine setup snapshot lifetime', () => {
     expect(fixture.machine.daemonState?.setup?.updates).toEqual(result.updates?.observation);
     expect(fixture.machine.metadata?.setup).toEqual(before);
     expect(fixture.metadataWrites).toHaveLength(0);
-    expect(commands).toEqual(['apt-get', 'python3', 'dpkg-query', 'test']);
+    expect(commands).toEqual(['apt-get', 'python3', 'dpkg-query', 'test', '/usr/bin/dpkg']);
   });
   it('observes pending updates once after native Software settlement and publishes the reboot fact', async () => {
     const fixture = await createNativeSoftwareInstallFixture({ scenario: 'apt' });
+    const platform = Object.getOwnPropertyDescriptor(process, 'platform')!;
+    Object.defineProperty(process, 'platform', { value: 'linux' });
+    onTestFinished(() => Object.defineProperty(process, 'platform', platform));
     const plan = MachineSetupPlanResultV1Schema.parse(await fixture.machineSetupPlan({
       input: { homeId: 'srv_home', machineId: fixture.machine.id, sources: fixture.sources, mode: 'effects' },
       context: fixture.context('machines.setup.plan'),
