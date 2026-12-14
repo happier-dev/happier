@@ -6,6 +6,7 @@ import { createDeferred, createMachineFixture, renderHook, standardCleanup } fro
 import type { Machine } from '@/sync/domains/state/storageTypes';
 import { installApprovalCommonModuleMocks } from '@/components/approvals/approvalsTestHelpers';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
+import { observeMachinePresenceForTest, publishMachineActivityForTest } from '@/dev/testkit/harness/machinePresence';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 
 installApprovalCommonModuleMocks();
@@ -40,7 +41,9 @@ function machine(overrides: Partial<Machine> = {}) {
         ...overrides });
 }
 function setMachine(value: Machine, serverId = HOME) {
+    publishMachineActivityForTest([value]);
     storage.setState({ machines: {}, machineListByServerId: { [serverId]: [value] }, machineListStatusByServerId: { [serverId]: 'idle' } });
+    observeMachinePresenceForTest({ serverId, accountId: 'owner' }, [value.id]);
 }
 
 async function actionHome() {

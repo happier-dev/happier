@@ -4,8 +4,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createDeferred, flushHookEffects, renderHook } from '@/dev/testkit';
 import type { createReactNativeAppStateEmitter } from '@/dev/testkit/mocks/reactNative';
 import { RPC_ERROR_CODES, RpcError } from '@happier-dev/protocol/rpcErrors';
+import { RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { formatHappierDataBytes } from '@happier-dev/plugin-ui/presentation';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
-import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
+import { configureConnectedServerSocketBoundary, installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 
 const boundary = vi.hoisted(() => ({
@@ -24,9 +26,18 @@ vi.mock('react-native', async () => {
     boundary.appState = createReactNativeAppStateEmitter('active');
     return createReactNativeWebMock({ AppState: boundary.appState.appState });
 });
+// The recycler is a native layout boundary; this renderer has no browser DOM.
+vi.mock('@legendapp/list/react-native', async () => {
+    const { createLegendListModuleMock } = await import('@/dev/testkit/mocks/legendList');
+    return createLegendListModuleMock({ renderItems: true, memoizeItems: true });
+});
 // The real encrypted/scoped RPC transport is the external boundary; all subscription logic stays real.
 vi.mock('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc', () => ({
     machineRpcWithServerScope: (input: Parameters<typeof boundary.rpc>[0]) => {
+        // Exercise the real stream-to-watch compatibility decision for an older daemon.
+        if (input.method === RPC_METHODS.DAEMON_MACHINE_LIVE_STREAM_SOURCE_ADMIT) {
+            return Promise.resolve({ protocolVersion: 1, result: { ok: false, reasonCode: 'stream_unsupported' } });
+        }
         const reply = boundary.rpc(input);
         input.onDispatched?.();
         return reply;
@@ -39,7 +50,10 @@ vi.mock('expo-router/build/react-navigation/native/index', async () => {
 
 const homes = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(homes);
-installDisconnectedServerSocketBoundary();
+installDisconnectedServerSocketBoundary(socket => {
+    socket.id = 'resource-hooks-viewer';
+    configureConnectedServerSocketBoundary(socket);
+});
 // Cold app-entry registration belongs to collection, after installing physical boundaries.
 // Per-case setup below still restores the real singleton after each Home reset.
 await loadSyncSingletonForTests();
@@ -181,7 +195,7 @@ describe('machine resource visibility and demand', () => {
         } finally { pending.resolve({ changed: false }); await screen.unmount(); }
     });
 
-    it('keeps the session chooser passive when it presents published machine presence', async () => {
+    it('shares one live summary for the session chooser columns and releases it on close', async () => {
         const { NewSessionMachineSelectionContent } = await import('@/components/sessions/new/components/NewSessionMachineSelectionContent');
         const { renderScreen } = await import('@/dev/testkit/render/renderScreen');
         const { createMachineFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
@@ -190,17 +204,32 @@ describe('machine resource visibility and demand', () => {
             serverId: homeA, serverName: 'Home A' };
         storage.setState({ machineListByServerId: { [homeA]: [machine] }, machineListStatusByServerId: { [homeA]: 'idle' } });
         const pending = createDeferred<unknown>();
-        boundary.rpc.mockImplementation(async input => input.method === 'daemon.vitals.watch' ? pending.promise
-            : { state: 'reporting', sample: null, series5m: { cpu: [], memory: [], networkRx: [], networkTx: [] } });
-        const screen = await renderScreen(<NewSessionMachineSelectionContent
+        let watchSignal: AbortSignal | undefined;
+        boundary.rpc.mockImplementation(async input => {
+            if (input.method === 'daemon.vitals.watch') {
+                watchSignal = input.signal;
+                input.signal?.addEventListener('abort', () => pending.resolve({ changed: false }), { once: true });
+                return pending.promise;
+            }
+            return { state: 'reporting', sample: null, series5m: { cpu: [], memory: [], networkRx: [], networkTx: [] } };
+        });
+        const body = () => <NewSessionMachineSelectionContent
             groups={[{ serverId: homeA, serverName: 'Home A', loading: false, signedOut: false, machines: [machine] }]}
             selectedMachine={machine} selectedServerId={homeA} recentMachines={[]} favoriteMachines={[]}
             onSelectMachine={() => {}} onSelectScopedMachine={() => {}} serverId={homeA} onToggleFavorite={() => {}}
-            showCliGlyphs={false} autoDetectCliGlyphs={false} showSearch={false} />);
+            showCliGlyphs={false} autoDetectCliGlyphs={false} showSearch={false} />;
+        const screen = await renderScreen(body());
         try {
+            // machine-pick-1204 (e1dd9186ff2) made the visible chooser columns live.
+            await waitForHomeGovernance(() => expect(watchSignal).toBeDefined());
+            expect(boundary.rpc.mock.calls.map(([input]) => input.method)).toEqual([
+                'machines.vitals.get', 'daemon.vitals.watch',
+            ]);
+            await screen.update(body());
             await flushHookEffects({ cycles: 20 });
-            expect(boundary.rpc).not.toHaveBeenCalled();
-        } finally { pending.resolve({ changed: false }); await screen.unmount(); }
+            expect(boundary.rpc).toHaveBeenCalledTimes(2);
+        } finally { await screen.unmount(); pending.resolve({ changed: false }); }
+        expect(watchSignal?.aborted).toBe(true);
     });
 
     it('reads ceiling Room from the captured Home only while the approval fields are open', async () => {
@@ -248,7 +277,9 @@ describe('machine resource visibility and demand', () => {
             await act(async () => disclosure.props.onExpandedChange(expanded));
         };
         await setExpanded(true);
-        await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('2 GB free of 8 GB'));
+        const available = formatHappierDataBytes(2 * 2 ** 30, { kind: 'memory' });
+        const total = formatHappierDataBytes(8 * 2 ** 30, { kind: 'memory' });
+        await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain(`${available} free of ${total}`));
         expect(reads()).toHaveLength(1);
         expect(watches()).toHaveLength(1);
         expect(reads()[0]![0].serverId).toBe(homeA);
@@ -923,7 +954,9 @@ describe('machine resource visibility and demand', () => {
         } });
         storage.setState({ machineListByServerId: { [homeA]: [machine] }, machineListStatusByServerId: { [homeA]: 'idle' } });
         const hook = await renderHook(() => useMachineResourceSummary({ serverId: homeA, machineId: 'machine-a' }));
-        expect(hook.getCurrent()).toEqual(expected);
+        const actual = hook.getCurrent();
+        // The optional disk projection has no value before the first sample.
+        expect(actual).toEqual({ ...expected, ...(actual && 'dataFolderDisk' in actual ? { dataFolderDisk: null } : {}) });
         expect(boundary.rpc).not.toHaveBeenCalled();
         await hook.unmount();
     });
