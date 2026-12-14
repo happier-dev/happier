@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { router as appRouter, type Href, type Router } from 'expo-router';
+import { router as appRouter, type Href, type ImperativeRouter } from 'expo-router';
 import { serverAccountScopeKeySuffix } from '@/sync/domains/scope/serverAccountScope';
 
 import { usePathname, useRouter } from '@/components/appShell/workspace/destinationRoute';
@@ -203,8 +203,8 @@ export function useNewSessionEntryRouter(): ReturnType<typeof useRouter> {
     const router = useRouter();
     const shell = React.useContext(ShellHostContext);
     return React.useMemo(() => ({ ...router,
-        push: ((href, options) => { if (!interceptNewSessionEntry(href)) router.push(href, options); }) as Router['push'],
-        replace: ((href, options) => { if (!interceptNewSessionEntry(href)) router.replace(href, options); }) as Router['replace'],
+        push: ((href, options) => { if (!interceptNewSessionEntry(href)) router.push(href, options); }) as ImperativeRouter['push'],
+        replace: ((href, options) => { if (!interceptNewSessionEntry(href)) router.replace(href, options); }) as ImperativeRouter['replace'],
     }), [router, shell?.open]);
 }
 

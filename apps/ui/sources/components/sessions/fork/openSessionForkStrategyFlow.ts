@@ -1,6 +1,6 @@
 import type { SessionForkPoint } from '@happier-dev/protocol/sessions/fork';
 import { resolveSelectedForkMessageBoundary } from '@happier-dev/protocol/sessions/forkPoint';
-import type { Router } from 'expo-router';
+import type { ImperativeRouter } from 'expo-router';
 
 import type { CurrentProjectedAgentCapabilities } from '@/agents/backendCatalog/currentAgentCapabilities';
 import { openNewSessionSourceContextNavigation } from '@/components/sessions/new/navigation/newSessionSourceContextNavigation';
@@ -50,7 +50,7 @@ export type OpenSessionForkStrategyFlowParams = Readonly<{
     sourcePreview?: string | null;
     writeForkInitialPrompt?: boolean;
     navigateToSession: (childSessionId: string, options?: Readonly<{ serverId?: string }>) => void | Promise<void>;
-    navigation: Pick<Router, 'push'>;
+    navigation: Pick<ImperativeRouter, 'push'>;
     navigateToNewSession: (
         route: Readonly<{ pathname: '/new'; params: Readonly<Record<string, string>> }>,
     ) => void;

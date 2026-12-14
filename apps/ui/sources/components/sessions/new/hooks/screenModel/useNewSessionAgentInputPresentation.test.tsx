@@ -7,7 +7,7 @@ import { clearMachineRequestReachabilityForTest } from '@/sync/domains/machines/
 import { publishMachineActivityForTest } from '@/dev/testkit/harness/machinePresence';
 import { installSessionOpsNetworkBoundary } from '@/dev/testkit/harness/sessionOpsNetworkBoundary';
 import { createExpoRouterMock } from '@/dev/testkit/mocks/router';
-import type { Router } from 'expo-router';
+import type { ImperativeRouter } from 'expo-router';
 import type { Machine } from '@/sync/domains/state/storageTypes';
 import { canAttemptMachineSpawn, resolveMachineSpawnReadiness, type MachineSpawnReadiness } from '@/sync/domains/machines/identity/resolveMachineSpawnReadiness';
 
@@ -38,22 +38,22 @@ afterAll(() => network.dispose());
 await import('./useNewSessionAgentInputPresentation');
 
 describe('useNewSessionAgentInputPresentation', () => {
-    function createRouter(): Router {
+    function createRouter(): ImperativeRouter {
         const routerMock = createExpoRouterMock();
         return {
             back: () => routerMock.state.router.back(),
             canGoBack: vi.fn(() => false),
             push: (value: any) => routerMock.state.router.push(value),
-            navigate: vi.fn<Router['navigate']>(),
+            navigate: vi.fn<ImperativeRouter['navigate']>(),
             replace: (value: any) => routerMock.state.router.replace(value),
-            dismiss: vi.fn<Router['dismiss']>(),
-            dismissTo: vi.fn<Router['dismissTo']>(),
-            dismissAll: vi.fn<Router['dismissAll']>(),
+            dismiss: vi.fn<ImperativeRouter['dismiss']>(),
+            dismissTo: vi.fn<ImperativeRouter['dismissTo']>(),
+            dismissAll: vi.fn<ImperativeRouter['dismissAll']>(),
             canDismiss: vi.fn(() => false),
             setParams: vi.fn() as any,
-            reload: vi.fn<Router['reload']>(),
-            prefetch: vi.fn<Router['prefetch']>(),
-        } as unknown as Router;
+            reload: vi.fn<ImperativeRouter['reload']>(),
+            prefetch: vi.fn<ImperativeRouter['prefetch']>(),
+        } as unknown as ImperativeRouter;
     }
 
     it('stays quiet for an online machine, even while exact spawn readiness is unknown, and speaks only when it cannot start', async () => {
@@ -357,16 +357,16 @@ describe('useNewSessionAgentInputPresentation', () => {
             back: () => routerMock.state.router.back(),
             canGoBack: vi.fn(() => false),
             push: (value: any) => routerMock.state.router.push(value),
-            navigate: vi.fn<Router['navigate']>(),
+            navigate: vi.fn<ImperativeRouter['navigate']>(),
             replace: (value: any) => routerMock.state.router.replace(value),
-            dismiss: vi.fn<Router['dismiss']>(),
-            dismissTo: vi.fn<Router['dismissTo']>(),
-            dismissAll: vi.fn<Router['dismissAll']>(),
+            dismiss: vi.fn<ImperativeRouter['dismiss']>(),
+            dismissTo: vi.fn<ImperativeRouter['dismissTo']>(),
+            dismissAll: vi.fn<ImperativeRouter['dismissAll']>(),
             canDismiss: vi.fn(() => false),
             setParams: vi.fn() as any,
-            reload: vi.fn<Router['reload']>(),
-            prefetch: vi.fn<Router['prefetch']>(),
-        } as unknown as Router;
+            reload: vi.fn<ImperativeRouter['reload']>(),
+            prefetch: vi.fn<ImperativeRouter['prefetch']>(),
+        } as unknown as ImperativeRouter;
 
         const hook = await renderHook(() => useNewSessionAgentInputPresentation({
             theme: {
@@ -457,16 +457,16 @@ describe('useNewSessionAgentInputPresentation', () => {
             back: () => routerMock.state.router.back(),
             canGoBack: vi.fn(() => false),
             push: (value: any) => routerMock.state.router.push(value),
-            navigate: vi.fn<Router['navigate']>(),
+            navigate: vi.fn<ImperativeRouter['navigate']>(),
             replace: (value: any) => routerMock.state.router.replace(value),
-            dismiss: vi.fn<Router['dismiss']>(),
-            dismissTo: vi.fn<Router['dismissTo']>(),
-            dismissAll: vi.fn<Router['dismissAll']>(),
+            dismiss: vi.fn<ImperativeRouter['dismiss']>(),
+            dismissTo: vi.fn<ImperativeRouter['dismissTo']>(),
+            dismissAll: vi.fn<ImperativeRouter['dismissAll']>(),
             canDismiss: vi.fn(() => false),
             setParams: vi.fn() as any,
-            reload: vi.fn<Router['reload']>(),
-            prefetch: vi.fn<Router['prefetch']>(),
-        } as unknown as Router;
+            reload: vi.fn<ImperativeRouter['reload']>(),
+            prefetch: vi.fn<ImperativeRouter['prefetch']>(),
+        } as unknown as ImperativeRouter;
 
         const hook = await renderHook(() => useNewSessionAgentInputPresentation({
             theme: {
@@ -603,16 +603,16 @@ describe('useNewSessionAgentInputPresentation', () => {
             back: () => routerMock.state.router.back(),
             canGoBack: vi.fn(() => false),
             push: (value: any) => routerMock.state.router.push(value),
-            navigate: vi.fn<Router['navigate']>(),
+            navigate: vi.fn<ImperativeRouter['navigate']>(),
             replace: (value: any) => routerMock.state.router.replace(value),
-            dismiss: vi.fn<Router['dismiss']>(),
-            dismissTo: vi.fn<Router['dismissTo']>(),
-            dismissAll: vi.fn<Router['dismissAll']>(),
+            dismiss: vi.fn<ImperativeRouter['dismiss']>(),
+            dismissTo: vi.fn<ImperativeRouter['dismissTo']>(),
+            dismissAll: vi.fn<ImperativeRouter['dismissAll']>(),
             canDismiss: vi.fn(() => false),
             setParams: vi.fn() as any,
-            reload: vi.fn<Router['reload']>(),
-            prefetch: vi.fn<Router['prefetch']>(),
-        } as unknown as Router;
+            reload: vi.fn<ImperativeRouter['reload']>(),
+            prefetch: vi.fn<ImperativeRouter['prefetch']>(),
+        } as unknown as ImperativeRouter;
         const promptStore = createNewSessionPromptStore('');
         const setSessionPrompt = vi.fn((next: string | ((previous: string) => string)) => {
             promptStore.setPrompt(next);

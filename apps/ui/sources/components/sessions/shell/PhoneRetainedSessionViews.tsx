@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { useLocalSearchParams, usePathname, type Router } from 'expo-router';
+import { useLocalSearchParams, usePathname, type ImperativeRouter } from 'expo-router';
 
 import type { DestinationRef } from '@/components/appShell/destinations/compactAppDestinationCatalog';
 import { DestinationInstanceHost } from '@/components/appShell/workspace/DestinationInstanceHost';
@@ -24,7 +24,7 @@ export function useSessionRouteRetainedAddress(): SessionAddress | null {
     return React.useContext(SessionRouteRetentionContext)?.address ?? null;
 }
 
-export function useSessionRouteBack(router: Pick<Router, 'back' | 'canGoBack' | 'replace'>): () => void {
+export function useSessionRouteBack(router: Pick<ImperativeRouter, 'back' | 'canGoBack' | 'replace'>): () => void {
     const retainedBack = React.useContext(SessionRouteRetentionContext)?.back;
     const surfaceNavigation = useSessionCockpitSurfaceNavigation();
     return React.useCallback(() => {

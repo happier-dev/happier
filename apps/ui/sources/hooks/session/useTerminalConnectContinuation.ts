@@ -1,5 +1,5 @@
 import * as React from 'react';
-import type { Router } from 'expo-router';
+import type { ImperativeRouter } from 'expo-router';
 import { useAuth } from '@/auth/context/AuthContext';
 import { focusTerminalConnectTarget, prepareTerminalConnect, resolveTerminalConnectLinkState, type TerminalConnectHomeFailure } from '@/auth/terminal/terminalConnectContinuation';
 import { useConnectTerminal, type TerminalConnectSuccess } from './useConnectTerminal';
@@ -12,7 +12,7 @@ import { clearPendingTerminalConnect } from '@/sync/domains/pending/pendingTermi
 /** One continuation for both terminal route adapters; approval remains explicit. */
 export function useTerminalConnectContinuation(options: Readonly<{
     request: ParsedTerminalConnectUrl | null;
-    replace: Router['replace'];
+    replace: ImperativeRouter['replace'];
     onReject: () => void;
     allowLoopbackServerOverride?: boolean;
     onCaptured?: () => void;

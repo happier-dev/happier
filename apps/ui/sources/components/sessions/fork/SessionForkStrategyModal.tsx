@@ -1,4 +1,4 @@
-import type { Router } from 'expo-router';
+import type { ImperativeRouter } from 'expo-router';
 import * as React from 'react';
 import { FIRST_PROMPT_FORK_STRATEGY } from '@happier-dev/protocol/sessions/metadata/sessionForkV1';
 import { useCurrentUiContextLocalCommands } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
@@ -39,7 +39,7 @@ export type SessionForkStrategyModalProps = CustomModalInjectedProps & Readonly<
     /** Short quotation of the message this fork branches from, when there is one. */
     sourcePreview?: string | null;
     navigate: (childSessionId: string, options?: Readonly<{ serverId?: string }>) => void | Promise<void>;
-    navigation: Pick<Router, 'push'>;
+    navigation: Pick<ImperativeRouter, 'push'>;
     /**
      * Leaves for the canonical New Session screen with this fork point attached,
      * or `null` when source-context continuation is not offered for this Session.

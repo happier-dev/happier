@@ -1,6 +1,6 @@
 import { Modal } from '@/modal';
 import type { BaseModalConfig } from '@/modal/types';
-import type { Router } from 'expo-router';
+import type { ImperativeRouter } from 'expo-router';
 import { t } from '@/text';
 import type { SessionForkStrategyAvailability } from '@/sync/domains/sessionFork/forkUiSupport';
 import type { SessionForkStrategyRequest } from '@/sync/domains/sessionFork/useSessionForkStrategyFlow';
@@ -18,7 +18,7 @@ export type OpenSessionForkStrategyModalParams = Readonly<{
     /** Short quotation of the message this fork branches from, when there is one. */
     sourcePreview?: string | null;
     navigate: (childSessionId: string, options?: Readonly<{ serverId?: string }>) => void | Promise<void>;
-    navigation: Pick<Router, 'push'>;
+    navigation: Pick<ImperativeRouter, 'push'>;
     /**
      * Navigates to the canonical New Session screen with this fork point
      * attached, or `null` when `sessions.agentSwitching` is closed for this

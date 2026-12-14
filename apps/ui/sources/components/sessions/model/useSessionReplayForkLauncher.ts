@@ -1,4 +1,4 @@
-import type { Router } from 'expo-router';
+import type { ImperativeRouter } from 'expo-router';
 import { useCurrentUiContextCommandBridge } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
 import { resolveAgentIdFromSessionMetadata } from '@happier-dev/agents';
 
@@ -27,7 +27,7 @@ export function useSessionReplayForkLauncher(params: Readonly<{
     /** Whether this surface can launch it now; otherwise the capability read is skipped. */
     enabled: boolean;
     executionRunsEnabled: boolean;
-    router: Pick<Router, 'push'>;
+    router: Pick<ImperativeRouter, 'push'>;
 }>): () => void {
     const commandBridge = useCurrentUiContextCommandBridge();
     const ownerMetadata = params.session ? readSessionOwnerMetadataView(params.session) : null;

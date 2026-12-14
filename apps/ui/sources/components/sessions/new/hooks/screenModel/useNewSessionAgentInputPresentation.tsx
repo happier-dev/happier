@@ -5,7 +5,7 @@ import { View } from 'react-native';
 import type { ActionId} from '@happier-dev/protocol/actions/actionIds';
 import type { BackendTargetRefV2} from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import type { WindowsRemoteSessionLaunchMode } from '@happier-dev/protocol/sessions/metadata/windowsRemoteSessionLaunchMode';
-import type { Router } from 'expo-router';
+import type { ImperativeRouter } from 'expo-router';
 
 import { useNewSessionCheckoutActionChip, type NewSessionPullRequestReview } from '@/components/sessions/new/hooks/screenModel/useNewSessionCheckoutActionChip';
 import { useNewSessionAgentInputExtraActionChips } from '@/components/sessions/new/hooks/screenModel/useNewSessionAgentInputExtraActionChips';
@@ -65,7 +65,7 @@ export function useNewSessionAgentInputPresentation(params: Readonly<{
     pendingGitWorktreeBaseRefRef: React.MutableRefObject<string | null>;
     pendingGitWorktreeSourceKindRef: React.MutableRefObject<'current' | 'local' | 'remote'>;
     shouldReconcileInitialHydratedCheckoutCreationDraftRef: React.MutableRefObject<boolean>;
-    router: Router;
+    router: ImperativeRouter;
     promptStore: NewSessionPromptStore;
     setSessionPrompt: React.Dispatch<React.SetStateAction<string>>;
     handleCreateSession: (opts?: HandleCreateSessionOptions) => void;

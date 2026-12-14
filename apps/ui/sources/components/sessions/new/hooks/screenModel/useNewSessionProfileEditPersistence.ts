@@ -1,6 +1,6 @@
 import * as React from 'react';
 
-import type { Href, Router } from 'expo-router';
+import type { Href, ImperativeRouter } from 'expo-router';
 
 import { buildBackendTargetRouteParams, type SerializedBackendTargetRouteParams } from '@/agents/backendCatalog/backendTargetRouteParams';
 import type { AIBackendProfile } from '@/sync/domains/profiles/profileCompatibility';
@@ -13,7 +13,7 @@ import { runAfterInteractionsWithFallback } from '@/utils/timing/runAfterInterac
 import { useNewSessionHostFocused } from '@/components/sessions/new/navigation/newSessionHost';
 
 export function useNewSessionProfileEditPersistence(params: Readonly<{
-    router: Router;
+    router: ImperativeRouter;
     draftId: string;
     selectedMachineId: string | null;
     backendTargetRouteParams: SerializedBackendTargetRouteParams;

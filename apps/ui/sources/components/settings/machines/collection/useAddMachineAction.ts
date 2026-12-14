@@ -1,12 +1,12 @@
 import { useMemo } from 'react';
-import type { Router } from 'expo-router';
+import type { ImperativeRouter } from 'expo-router';
 
 import { t } from '@/text';
 import { runGuardedNavigation } from '@/utils/navigation/runGuardedNavigation';
 
 import { MACHINES_ADD_ROUTE } from './machineCollectionModel';
 
-export function useAddMachineAction(router: Pick<Router, 'push'>) {
+export function useAddMachineAction(router: Pick<ImperativeRouter, 'push'>) {
     const label = t('settings.addMachine');
     return useMemo(() => ({
         label,

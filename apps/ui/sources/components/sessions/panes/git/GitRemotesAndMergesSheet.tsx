@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { GITHUB_CONNECTED_SERVICE_ROUTE } from '@/sync/domains/connectedServices/githubConnectedServiceRoute';
-import type { Router } from 'expo-router';
+import type { ImperativeRouter } from 'expo-router';
 import { ScrollView, View } from 'react-native';
 import { useUnistyles } from 'react-native-unistyles';
 
@@ -18,7 +18,7 @@ import { t } from '@/text';
 import { useSessionGitRepositoryMutations } from './useSessionGitRepositoryMutations';
 import { machinePageHref } from '@/components/settings/machines/collection/machineCollectionModel';
 
-type Props = Readonly<{ sessionId: string; serverId?: string; navigation: Pick<Router, 'push'>; onClose: () => void }>;
+type Props = Readonly<{ sessionId: string; serverId?: string; navigation: Pick<ImperativeRouter, 'push'>; onClose: () => void }>;
 
 /**
  * The rare repository tasks the Git pane's one scroll does not carry (Git lab: "Sync stops being a place"):
@@ -94,7 +94,7 @@ function GitRemotesAndMergesSheetBody(props: Props) {
     );
 }
 
-export function showGitRemotesAndMergesSheet(input: Readonly<{ sessionId: string; serverId?: string; navigation: Pick<Router, 'push'> }>): void {
+export function showGitRemotesAndMergesSheet(input: Readonly<{ sessionId: string; serverId?: string; navigation: Pick<ImperativeRouter, 'push'> }>): void {
     Modal.show({
         component: GitRemotesAndMergesSheetBody,
         props: { sessionId: input.sessionId, serverId: input.serverId, navigation: input.navigation },

@@ -1,5 +1,5 @@
 import type { TerminalConnectHomeFailure, TerminalConnectLinkState } from '@/auth/terminal/terminalConnectContinuation';
-import type { Router } from 'expo-router';
+import type { ImperativeRouter } from 'expo-router';
 import { t } from '@/text';
 import { homeConnectFailureMessage } from '@/components/homes/add/homeConnectPresentation';
 
@@ -19,7 +19,7 @@ export function terminalLinkProblemMessage(params: Readonly<{
     homeFailure?: TerminalConnectHomeFailure | null;
     serverUrl?: string;
     signedIn: boolean;
-    navigate: Router['replace'];
+    navigate: ImperativeRouter['replace'];
 }>): TerminalConnectSurfaceState {
     const copy = params.linkState === 'update_required'
         ? { title: t('connect.updateRequiredTitle'), description: t('connect.legacyPairingUpdateRequiredBody') }

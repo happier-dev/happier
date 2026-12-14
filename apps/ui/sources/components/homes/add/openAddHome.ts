@@ -1,4 +1,4 @@
-import type { Router } from 'expo-router';
+import type { ImperativeRouter } from 'expo-router';
 
 import { getCurrentAuth } from '@/auth/context/currentAuth';
 import { SETTINGS_ROUTES } from '@/components/settings/catalog/routes';
@@ -10,7 +10,7 @@ import { presentAddHomeSheet } from './presentAddHomeSheet';
  * that only forwards, `replace`, lands on Settings → Homes under it); a named Home to connect at once (`auto`) keeps
  * its route. Signed out, it is the welcome's Home step; an already-open welcome keeps its in-pane navigation.
  */
-export function openAddHome(router: Pick<Router, 'push' | 'replace'>, options: Readonly<{
+export function openAddHome(router: Pick<ImperativeRouter, 'push' | 'replace'>, options: Readonly<{
     replace?: boolean;
     address?: string;
     auto?: boolean;
@@ -24,7 +24,7 @@ export function openAddHome(router: Pick<Router, 'push' | 'replace'>, options: R
         return;
     }
     if (signedIn && !options.auto) {
-        if (options.replace) router.replace(SETTINGS_ROUTES.servers as Parameters<Router['replace']>[0]);
+        if (options.replace) router.replace(SETTINGS_ROUTES.servers as Parameters<ImperativeRouter['replace']>[0]);
         presentAddHomeSheet({ initialPath: options.path, initialAddress: options.address });
         return;
     }
@@ -38,6 +38,6 @@ export function openAddHome(router: Pick<Router, 'push' | 'replace'>, options: R
     }
     const search = query.toString();
     const href = `${signedIn ? SETTINGS_ROUTES.serversAdd : '/'}${search ? `?${search}` : ''}`;
-    if (options.replace) router.replace(href as Parameters<Router['replace']>[0]);
-    else router.push(href as Parameters<Router['push']>[0]);
+    if (options.replace) router.replace(href as Parameters<ImperativeRouter['replace']>[0]);
+    else router.push(href as Parameters<ImperativeRouter['push']>[0]);
 }
