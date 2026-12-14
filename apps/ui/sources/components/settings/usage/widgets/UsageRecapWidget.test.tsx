@@ -7,7 +7,9 @@ import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 
 import * as Clipboard from 'expo-clipboard';
 import { act } from 'react-test-renderer';
 import { normalizeUsageQuery, getUsageQueryKey, usageQueryToAnalyticsRequest } from '@happier-dev/protocol/inputs/usageQuery';
-import { buildUsageFileResult } from '@happier-dev/protocol/usage/usageExport';
+import { buildUsageFileResult, type UsageExportInput } from '@happier-dev/protocol/usage/usageExport';
+import { USAGE_EXPORT_ACTION_ID_V1 } from '@happier-dev/protocol/usage/usageActionIdsV1';
+import { executeUsageAction } from '@happier-dev/protocol/actions/executor/usageActions';
 import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { resolveUsagePageAggregation, type UsageQueryResultSlice } from '@happier-dev/protocol/usage/resolveUsagePageAggregation';
 import type { UsageWorkEvidence } from '@happier-dev/protocol/usage/usageOutcomeAllocation';
@@ -102,6 +104,19 @@ it('draws the period by Agent inside the report, after its fact row', async () =
 async function pressExport(screen: Awaited<ReturnType<typeof mount>>, id: string) {
   await screen.pressByTestIdAsync('recap.exports');
   await screen.pressByTestIdAsync(id);
+}
+
+async function expectRecapExportRequest(input: UsageExportInput, value: UsageAnalyticsQueryResponse) {
+  const expected: ReturnType<typeof usageQueryToAnalyticsRequest>[] = [];
+  const result = await executeUsageAction(USAGE_EXPORT_ACTION_ID_V1, input, {
+    query: async ({ queries }) => {
+      expected.push(...queries.map(query => usageQueryToAnalyticsRequest(query)));
+      return resolveUsagePageAggregation({ queries, accounting: queries.map(query => ({ query, value, status: 'available' })) },
+        bundledUsageModelPriceCatalog);
+    },
+  }, { surface: 'ui' });
+  expect(result.ok).toBe(true);
+  expect(home!.requests.filter(request => request.path === '/v2/usage/query').map(request => request.body)).toEqual(expected);
 }
 
 it('plays measured agent mix, linked Work, and recorded night activity from the shown slice', async () => {
@@ -232,9 +247,9 @@ describe('Recap table/text controls through the admitted export Action', () => {
     await act(async () => { expect(await executeCurrentUiContextAction({ actionId: 'ui.current_context.command.invoke',
       input: { commandId: summary!.id }, context: { surface: 'agent' } })).toMatchObject({ ok: true }); });
     await vi.waitFor(() => expect(home!.requests.filter(request => request.path === '/v2/usage/query')).not.toHaveLength(0));
-    expect(home!.requests.filter(request => request.path === '/v2/usage/query').map(request => request.body))
-      .toContainEqual(usageQueryToAnalyticsRequest(shownQuery));
-    const file = buildUsageFileResult({ query: shownQuery, format: 'text', fields: ['totals'] }, accounting, null);
+    const input = { query: shownQuery, format: 'text', fields: ['totals'] } satisfies UsageExportInput;
+    await expectRecapExportRequest(input, accounting);
+    const file = buildUsageFileResult(input, accounting, null);
     await vi.waitFor(() => expect(clipboard).toHaveBeenCalledWith(new TextDecoder().decode(decodeBase64(file.base64))));
   });
 
@@ -327,11 +342,11 @@ describe('Recap table/text controls through the admitted export Action', () => {
     expect(home!.requests.filter(request => request.path === '/v2/usage/query')).toEqual([]);
     await pressExport(screen, `recap.${format}`);
     await vi.waitFor(() => expect(downloads.length).toBe(1));
-    const expected = buildUsageFileResult({ query: shownQuery, format, fields: ['totals', 'breakdowns', 'contributions'] }, details, null);
+    const input = { query: shownQuery, format, fields: ['totals', 'breakdowns', 'contributions'] } satisfies UsageExportInput;
+    const expected = buildUsageFileResult(input, details, null);
     expect(await blobs[0]!.text()).toBe(new TextDecoder().decode(decodeBase64(expected.base64)));
     expect(downloads[0]).toBe(expected.fileName);
-    expect(home!.requests.filter(request => request.path === '/v2/usage/query').map(request => request.body))
-      .toContainEqual(usageQueryToAnalyticsRequest(shownQuery));
+    await expectRecapExportRequest(input, details);
   });
 });
 
