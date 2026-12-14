@@ -1,5 +1,8 @@
 import type { AppVariant } from '@/sync/runtime/appVariant';
-import { resolvePublicReleaseRingLabelForId, type PublicReleaseRingId } from '@happier-dev/release-runtime/releaseRings';
+import { resolvePublicReleaseRingLabelForId, type PublicReleaseRingId, type PublicReleaseRingLabel } from '@happier-dev/release-runtime/releaseRings';
+
+// Alpha ships its own installer script; the shared one never installs it.
+const ALPHA_INSTALLER_URL = 'https://next.happier.dev/install-alpha';
 
 function toOptionalNonEmptyString(value: unknown): string | null {
     if (typeof value !== 'string') return null;
@@ -11,7 +14,7 @@ function resolveInstallChannel(input: Readonly<{
     appVariant: AppVariant;
     distTagOverride?: unknown;
     publicReleaseRingOverride?: PublicReleaseRingId;
-}>): 'stable' | 'preview' | 'dev' {
+}>): PublicReleaseRingLabel {
     if (input.publicReleaseRingOverride) {
         return resolvePublicReleaseRingLabelForId(input.publicReleaseRingOverride);
     }
@@ -27,6 +30,7 @@ export function buildHappierCliInstallCommand(input: Readonly<{
     publicReleaseRingOverride?: PublicReleaseRingId;
 }>): string {
     const channel = resolveInstallChannel(input);
+    if (channel === 'alpha') return `curl -fsSL ${ALPHA_INSTALLER_URL} | bash`;
     if (channel === 'preview') {
         return 'curl -fsSL https://happier.dev/install | bash -s -- --channel preview';
     }
@@ -45,8 +49,9 @@ export type HappierInstallerRunAction =
     | 'providers-setup';
 
 function buildPowershellInstallerInvocation(input: Readonly<{
-    channel: 'stable' | 'preview' | 'dev';
+    channel: PublicReleaseRingLabel;
 }>): string {
+    if (input.channel === 'alpha') return `& ([ScriptBlock]::Create((irm ${ALPHA_INSTALLER_URL}.ps1)))`;
     const base = '& ([ScriptBlock]::Create((irm https://happier.dev/install.ps1)))';
     if (input.channel === 'preview') return `${base} -Channel preview`;
     if (input.channel === 'dev') return `${base} -Channel dev`;
@@ -73,7 +78,8 @@ export function buildHappierCliInstallAndRunCommand(
     args.push(`--run ${run.action}`);
     if (run.args?.length) args.push(`-- ${run.args.join(' ')}`);
     // The installer owns the installed binary path; its child cannot update this shell's PATH.
-    return `curl -fsSL https://happier.dev/install | bash -s -- ${args.join(' ')}`;
+    const installerUrl = channel === 'alpha' ? ALPHA_INSTALLER_URL : 'https://happier.dev/install';
+    return `curl -fsSL ${installerUrl} | bash -s -- ${args.join(' ')}`;
 }
 
 export function buildHappierCliInstallPowershellCommand(input: Readonly<{

@@ -117,6 +117,29 @@ describe('HomeAdministrationReachScreen', () => {
         expect(screen.findByTestId('home-relay-selected-controls')).toBeNull();
     });
 
+    // The app identity supplies the ring; alpha has no Relay runtime, so its controls start on Stable.
+    it.each([['publicdev', 'dev'], ['alpha', 'stable']] as const)('opens Relay controls in a %s app on the %s channel', async (ring, channel) => {
+        const home = await addHome();
+        harness.answer(home, SETTINGS_GET, { body: reachSettings() });
+        harness.answer(home, REACH_GET, { body: homeReachabilityFixture() });
+        const [{ config }, { getStorage }, { createMachineFixture }, { MachineSelector }] = await Promise.all([
+            import('@/config'), import('@/sync/domains/state/storageStore'), import('@/dev/testkit/fixtures/machineFixtures'),
+            import('@/components/sessions/new/components/MachineSelector'),
+        ]);
+        const identityVariant = config.identityVariant;
+        config.identityVariant = ring;
+        try {
+            const machine = createMachineFixture({ id: 'relay-host', activeAt: Date.now() });
+            getStorage().setState({ machineListByServerId: { [home]: [machine] }, machineListStatusByServerId: { [home]: 'idle' } });
+            const screen = await renderReach(home);
+            await act(async () => { screen.root.findByType(MachineSelector).props.onSelect(machine); });
+            expect(screen.findByTestId('home-relay-selected-controls')).not.toBeNull();
+            expect(screen.root.findAll(node => node.props.testID === 'home-relay-channel' && 'selectedId' in node.props)[0]?.props.selectedId).toBe(channel);
+        } finally {
+            config.identityVariant = identityVariant;
+        }
+    });
+
     it.each(['owner', 'admin'] as const)('offers public-link configuration only to the Home %s', async (role) => {
         const projection = homeGovernanceProjectionFixture();
         const home = await addHome({

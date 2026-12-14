@@ -76,6 +76,20 @@ describe('buildHappierCliInstallAndRunCommand', () => {
     });
 });
 
+describe('alpha app install commands', () => {
+    const app = { appVariant: 'preview', publicReleaseRingOverride: 'alpha' } as const;
+
+    it('installs the alpha CLI through its own installer instead of stable', () => {
+        expect(buildHappierCliInstallCommand(app)).toBe('curl -fsSL https://next.happier.dev/install-alpha | bash');
+        expect(buildHappierCliInstallAndRunCommand(app, { action: 'setup', args: ['--yes'] }))
+            .toBe('curl -fsSL https://next.happier.dev/install-alpha | bash -s -- --run setup -- --yes');
+        expect(buildHappierCliInstallPowershellCommand(app))
+            .toBe('& ([ScriptBlock]::Create((irm https://next.happier.dev/install-alpha.ps1)))');
+        expect(buildHappierCliInstallAndRunPowershellCommand(app, { action: 'setup', args: ['--yes'] }))
+            .toBe('& ([ScriptBlock]::Create((irm https://next.happier.dev/install-alpha.ps1))) -Run setup --yes');
+    });
+});
+
 describe('buildHappierCliInstallPowershellCommand', () => {
     it('builds a stable-channel PowerShell installer command for production builds', () => {
         const appVariant: AppVariant = 'production';

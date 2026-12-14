@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { filterRelayAccessProviderDescriptors, parseRelayAccessConfig } from '@happier-dev/cli-common/relayAccess/catalog';
 import { accessProviderRefsEqualV1, type AccessProviderSelectionV1 } from '@happier-dev/protocol/plugins/contributions/accessProviders';
-import { MachineHomeRelayTargetV1Schema, MachineReachabilityInspectResultV1Schema } from '@happier-dev/protocol/machines/reachability/actionsV1';
+import { MachineHomeRelayTargetV1Schema, MachineReachabilityInspectResultV1Schema, type MachineHomeRelayTargetV1 } from '@happier-dev/protocol/machines/reachability/actionsV1';
 import type { RelayAccessTaskSnapshotV1 } from '@happier-dev/protocol/system/tasks/relayAccessConfigV1';
 import { useDaemonMergedProjectionInputs } from '@/agents/backendCatalog/useDaemonMergedProjectionInputs';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
@@ -22,13 +22,22 @@ import { useFeatureEnabled } from '@/hooks/server/useFeatureEnabled';
 import { createPluginLocalizedTextResolver } from '@/sync/domains/plugins/ui/i18n';
 import { useMachineListForServer } from '@/sync/store/hooks';
 import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
-import { resolvePreferredPublicReleaseRingIdForCurrentApp } from '@/sync/runtime/resolvePublicReleaseRing';
+import { resolvePreferredPublicReleaseRingLabelForCurrentApp } from '@/sync/runtime/resolvePublicReleaseRing';
 import { t } from '@/text';
 import { usePreferredLanguage } from '@/text/usePreferredLanguage';
 import { requestOpenExternalUrl } from '@/utils/url/requestOpenExternalUrl';
 
 const SECTIONS = ['familiesById.accessProviders', 'familiesById.pluginUi'] as const;
 const EMPTY_MACHINES = [] as const;
+const RELAY_CHANNELS: readonly Readonly<{ id: MachineHomeRelayTargetV1['channel']; title: string }>[] = [
+    { id: 'stable', title: 'Stable' }, { id: 'preview', title: 'Preview' }, { id: 'dev', title: 'Dev' },
+];
+
+/** The app's own channel when a Relay can run on it. Alpha has no Relay runtime, so it starts on Stable. */
+function readInitialRelayChannel(): MachineHomeRelayTargetV1['channel'] {
+    const appChannel = resolvePreferredPublicReleaseRingLabelForCurrentApp();
+    return RELAY_CHANNELS.find(entry => entry.id === appChannel)?.id ?? 'stable';
+}
 
 /** Pick an enrolled Machine in this Account before mounting a Relay Action consumer. */
 export function HomeRelayManageSection(props: Readonly<{ serverId: string; disabled: boolean }>) {
@@ -48,7 +57,7 @@ function HomeRelayMachineControls(props: Readonly<{ serverId: string; machineId:
     const target = React.useMemo(() => ({ serverId: props.serverId, machineId: props.machineId }), [props.serverId, props.machineId]);
     const router = useRouter();
     const openApproval = (approval: ActionApprovalContinuation) => router.push(buildApprovalHref(approval.artifactId, props.serverId) as never);
-    const [channel, setChannel] = React.useState(resolvePreferredPublicReleaseRingIdForCurrentApp);
+    const [channel, setChannel] = React.useState(readInitialRelayChannel);
     const [mode, setMode] = React.useState<'user' | 'system'>('user');
     const relay = React.useMemo(() => MachineHomeRelayTargetV1Schema.parse({ channel, mode }), [channel, mode]);
     const [snapshot, setSnapshot] = React.useState<RelayAccessTaskSnapshotV1 | null>(null);
@@ -130,8 +139,8 @@ function HomeRelayMachineControls(props: Readonly<{ serverId: string; machineId:
 
     return <ItemGroup testID="home-relay-selected-controls" surface="none">
         <ValueFieldSelect testID="home-relay-channel" label={t('homeGovernance.reach.relayChannel')} selectedId={channel}
-            items={[{ id: 'stable', title: 'Stable' }, { id: 'preview', title: 'Preview' }, { id: 'dev', title: 'Dev' }]}
-            onSelect={id => { if (id === 'stable' || id === 'preview' || id === 'dev') { cancel(); setChannel(id); } }} disabled={preparing} />
+            items={RELAY_CHANNELS}
+            onSelect={id => { const next = RELAY_CHANNELS.find(entry => entry.id === id); if (next) { cancel(); setChannel(next.id); } }} disabled={preparing} />
         <ValueFieldSelect testID="home-relay-mode" label={t('homeGovernance.reach.relayMode')} selectedId={mode}
             items={[{ id: 'user', title: t('homeGovernance.reach.relayModeUser') }, { id: 'system', title: t('homeGovernance.reach.relayModeSystem') }]}
             onSelect={id => { if (id === 'user' || id === 'system') { cancel(); setMode(id); } }} disabled={preparing} />
