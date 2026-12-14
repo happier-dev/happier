@@ -1,4 +1,4 @@
-import { parseDocument } from 'htmlparser2';
+import { DomHandler, Parser, Tokenizer, parseDocument, type TokenizerCallbacks } from 'htmlparser2';
 import { computeSha256HexDigest } from '@happier-dev/plugin-sdk';
 import postcss from 'postcss';
 import valueParser from 'postcss-value-parser';
@@ -19,6 +19,7 @@ const isDesignTargetId = (value: string) => /^[\w.-]+$/u.test(value) && designId
 const words = (value: string) => new Set(value.split(' '));
 
 const htmlTags = words('article aside b blockquote br button caption code dd details div dl dt em figcaption figure footer h1 h2 h3 h4 h5 h6 header hr i img label li main nav ol p pre section small span strong sub summary sup table tbody td th thead tr u ul');
+export const designHtmlVoidTags: ReadonlySet<string> = words('br hr img');
 // SEC D16: filter primitives are admitted without `feImage`, and no tag admits `href`/`xlink:href`.
 const svgTags = words('svg g path circle ellipse line polyline polygon rect text tspan defs symbol use clipPath mask linearGradient radialGradient stop title desc filter feBlend feColorMatrix feComponentTransfer feComposite feFlood feFuncA feFuncB feFuncG feFuncR feGaussianBlur feMerge feMergeNode feOffset');
 const svgTagNames = new Map([...svgTags].map(tag => [tag.toLowerCase(), tag]));
@@ -292,13 +293,38 @@ type RepoImport = Readonly<{
     frameStyles: (styles: DesignStylesV1) => void;
 }>;
 
+/** HTML entity decoding without HTML's implied-close tree repair. */
+class DesignRepoTokenizer extends Tokenizer {
+    constructor(options: ConstructorParameters<typeof Tokenizer>[0], callbacks: TokenizerCallbacks) {
+        super({ ...options, xmlMode: false }, callbacks);
+    }
+}
+
+class DesignRepoParser extends Parser {
+    protected override isVoidElement(name: string): boolean {
+        return designHtmlVoidTags.has(name);
+    }
+
+    override isInForeignContext(): boolean {
+        // Repo layers retain XML children, including SVG <title>, rather than HTML raw-text rules.
+        return true;
+    }
+}
+
+function parseDesignRepoDocument(html: string) {
+    const options = { xmlMode: true, lowerCaseTags: true, lowerCaseAttributeNames: true, withStartIndices: true,
+        Tokenizer: DesignRepoTokenizer };
+    const handler = new DomHandler(undefined, options);
+    new DesignRepoParser(handler, options).end(html);
+    return handler.root;
+}
+
 export function importDesignHtml(html: string, options?: Readonly<{ rejectUnsafe?: boolean; repo?: RepoImport }>): DesignLayerTreeV1 {
     const refuse = () => { throw new Error('Paste or import requires safe HTML or SVG.'); };
     const repo = options?.repo;
     const repoDocument = repo && /^\s*<div\b[^>]*\bdata-design-repo-frame\s*=\s*(?:""|'')(?=\s|>)/iu.test(html);
-    const document = parseDocument(html, repoDocument ? {
-        xmlMode: true, lowerCaseTags: true, lowerCaseAttributeNames: true, withStartIndices: true,
-    } : { withStartIndices: repo !== undefined });
+    const document = repoDocument ? parseDesignRepoDocument(html)
+        : parseDocument(html, { withStartIndices: repo !== undefined });
     const tree: DesignLayerTreeV1 = { roots: [], nodes: {} };
     const report = (node: { startIndex: number | null }, message: string) => repo?.issue(node.startIndex ?? 0, message);
     const reserveId = (node: { startIndex: number | null }, requested?: unknown): string => {

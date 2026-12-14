@@ -60,6 +60,62 @@ it('round trips ordered Work and layer roots, media binding, styles, locks and C
     }])) });
 });
 
+it('reopens ordinary HTML void elements and named entities in Studio-produced files without changing siblings', async () => {
+    const { decodeDesignRepoFrame, encodeDesignRepoFrame } = await import('./designRepoFormat.js');
+    const original = work.frames.Frame!;
+    const entry = { id: 'Frame', file: 'frames/one.html', rootOrder: original.layerTree.roots };
+    const encoded = encodeDesignRepoFrame(original, { html: '\r\n', css: '\r\n' });
+    const html = text.decode(encoded.html)
+        .replace('Hello &amp; welcome', 'Two&nbsp;words &copy;')
+        .replace(/(<img[^>]+) \/>/u, '$1>')
+        .replace('</div>', '  <p data-node-id="after"><!--design-text:"after-text"-->After image</p>\r\n</div>');
+    const opened = decodeDesignRepoFrame(entry, utf8.encode(html), encoded.css);
+    expect(opened.diagnostics).toEqual([]);
+    expect(opened.frame.layerTree.roots).toEqual(['heading', 'image', 'after']);
+    expect(opened.frame.layerTree.nodes.image).toMatchObject({ children: [], assetId: 'imageAsset' });
+    expect(opened.frame.layerTree.nodes.label).toEqual({ kind: 'text', text: 'Two\u00a0words \u00a9\r\n ' });
+    opened.frame.layerTree.nodes['after-text'] = { kind: 'text', text: 'Edited sibling' };
+    const saved = encodeDesignRepoFrame(opened.frame, { html: '\r\n', css: '\r\n' });
+    const reopened = decodeDesignRepoFrame(entry, saved.html, saved.css);
+    expect(reopened.diagnostics).toEqual([]);
+    expect(reopened.frame.layerTree).toEqual(opened.frame.layerTree);
+    expect(text.decode(saved.html)).not.toMatch(/(?<!\r)\n/u);
+});
+
+it.each([['p', 'div'], ['li', 'li'], ['tr', 'tr'], ['td', 'td']] as const)(
+    'reopens Studio-saved <%s> with a <%s> child without HTML implied closing', async (parentTag, childTag) => {
+        const { decodeDesignRepoFrame, encodeDesignRepoFrame } = await import('./designRepoFormat.js');
+        const frame = DesignWorkV1Schema.shape.frames.parse({ Frame: {
+            ...work.frames.Frame!, layerTree: { roots: ['parent', 'after'], nodes: {
+                parent: { kind: 'element', namespace: 'html', tag: parentTag, attributes: {}, styles: {}, children: ['block'] },
+                block: { kind: 'element', namespace: 'html', tag: childTag, attributes: {}, styles: {}, children: ['label'] },
+                label: { kind: 'text', text: 'Nested block' },
+                after: { kind: 'element', namespace: 'html', tag: 'span', attributes: {}, styles: {}, children: [] },
+            } },
+        } }).Frame!;
+        const bytes = encodeDesignRepoFrame(frame);
+        const opened = decodeDesignRepoFrame({ id: 'Frame', file: 'frames/one.html', rootOrder: frame.layerTree.roots }, bytes.html, bytes.css);
+        expect(opened.frame.layerTree).toEqual(frame.layerTree);
+        expect(opened.diagnostics).toEqual([]);
+    },
+);
+
+it('retains nested SVG title layers in repo bytes rather than treating them as HTML raw text', async () => {
+    const { decodeDesignRepoFrame, encodeDesignRepoFrame } = await import('./designRepoFormat.js');
+    const frame = DesignWorkV1Schema.shape.frames.parse({ Frame: {
+        ...work.frames.Frame!, layerTree: { roots: ['title', 'after'], nodes: {
+            title: { kind: 'element', namespace: 'svg', tag: 'title', attributes: {}, styles: {}, children: ['span'] },
+            span: { kind: 'element', namespace: 'svg', tag: 'tspan', attributes: {}, styles: {}, children: ['label'] },
+            label: { kind: 'text', text: 'Nested title & description' },
+            after: { kind: 'element', namespace: 'svg', tag: 'path', attributes: { d: 'M 0 0 L 1 1' }, styles: {}, children: [] },
+        } },
+    } }).Frame!;
+    const bytes = encodeDesignRepoFrame(frame);
+    const opened = decodeDesignRepoFrame({ id: 'Frame', file: 'frames/one.html', rootOrder: frame.layerTree.roots }, bytes.html, bytes.css);
+    expect(opened.frame.layerTree).toEqual(frame.layerTree);
+    expect(opened.diagnostics).toEqual([]);
+});
+
 it('rejects absolute paths, traversal, reserved filenames and case aliases before opening operands', async () => {
     const { createDesignRepoFrameEntries, decodeDesignRepoManifest } = await import('./designRepoFormat.js');
     const frames = createDesignRepoFrameEntries(work.frames);

@@ -4,7 +4,7 @@ import { compile } from 'css-select';
 import { AttributeAction, parse, SelectorType, type Selector } from 'css-what';
 import { Document, Element, Text, type AnyNode, type ChildNode } from 'domhandler';
 import postcss from 'postcss';
-import { DESIGN_BLOCK_BASE_ATTRIBUTE, type DesignLayerV1, type DesignStylesV1, type DesignLayerTreeV1 } from './designMarkup.js';
+import { DESIGN_BLOCK_BASE_ATTRIBUTE, designHtmlVoidTags, type DesignLayerV1, type DesignStylesV1, type DesignLayerTreeV1 } from './designMarkup.js';
 import { DESIGN_UNSPLASH_PHOTO_ATTRIBUTE, designUnsplashCreditParts, readDesignUnsplashPhoto } from './designUnsplashPhoto.js';
 import type { DesignPackageAssetV1, DesignPackageFontFaceV1 } from './designPackageV1.js';
 import { projectDesignFrameReferenceScene, projectDesignReferences } from './designReferences.js';
@@ -504,8 +504,7 @@ function serializeDesignLayers(
     return chunks.join('');
 }
 
-const voidTags = new Set(['br', 'hr', 'img']);
-const isVoid = (layer: ElementLayer) => layer.namespace === 'html' && voidTags.has(layer.tag);
+const isVoid = (layer: ElementLayer) => layer.namespace === 'html' && designHtmlVoidTags.has(layer.tag);
 const escapeXmlCharacters = (value: string) => value.replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\ud800-\udfff\ufffe\uffff]/gu, '\ufffd');
 export const escapeDesignMarkupText = (value: string) => value.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
 export const escapeDesignXmlText = (value: string) => escapeDesignMarkupText(escapeXmlCharacters(value));

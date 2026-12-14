@@ -4,6 +4,7 @@
  * canvas draws. Values this model cannot read stay as written and are offered as raw text, never rewritten.
  */
 import valueParser from 'postcss-value-parser';
+import { designHtmlVoidTags } from '../../artifacts/designMarkup.js';
 import {
   designLayerLocation,
   type DesignLayerEditV1,
@@ -510,7 +511,6 @@ export type DesignProgressiveBlur = Readonly<{
   fade: DesignFade;
 }>;
 
-const VOID_TAGS = new Set(['img', 'br', 'hr']);
 /** A progressive blur needs an HTML layer that can hold the band. */
 export function canAddDesignProgressiveBlur(
   tree: DesignLayerTreeV1,
@@ -520,7 +520,7 @@ export function canAddDesignProgressiveBlur(
   return (
     layer?.kind === 'element' &&
     layer.namespace === 'html' &&
-    !VOID_TAGS.has(layer.tag) &&
+    !designHtmlVoidTags.has(layer.tag) &&
     !designProgressiveBlurOf(tree, layerId)
   );
 }
