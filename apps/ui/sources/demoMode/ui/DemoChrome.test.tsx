@@ -22,7 +22,11 @@ vi.mock(
       pathname: () => route.pathname,
     }).module,
 );
-vi.mock('react-native', async () => vi.importActual<typeof import('react-native-web')>('react-native-web'));
+vi.mock('react-native', async () =>
+    (await import('@/dev/testkit/render/measureWebLayout')).createReactNativeWebLayoutMock(),
+);
+vi.mock('react-native-reanimated', async () =>
+    (await import('@/dev/testkit/mocks/reanimated')).createReanimatedWebHostsMock());
 vi.mock('@/components/ui/popover', async (importOriginal) =>
   (await import('@/dev/testkit/mocks/popover')).createInlinePopoverModuleMock(
     importOriginal,

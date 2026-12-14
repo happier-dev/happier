@@ -9,7 +9,10 @@ import { FindBarPlacement } from './FindBarPlacement';
 import { FindComposerSlotHost, FindComposerSlotProvider, useFindComposerSlotSeat } from './FindComposerSlot';
 
 // The real RNW host, so `display: none` and layout reach the DOM.
-vi.mock('react-native', async () => await import('react-native-web'));
+vi.mock('react-native', async () =>
+    (await import('@/dev/testkit/render/measureWebLayout')).createReactNativeWebLayoutMock());
+vi.mock('react-native-reanimated', async () =>
+    (await import('@/dev/testkit/mocks/reanimated')).createReanimatedWebHostsMock());
 
 /** A surface that folds the composer away (a phone transcript's "Hide composer"): it claims the slot with no bar. */
 function Fold(props: Readonly<{ folded: boolean; onDisplaced: () => void }>) {
