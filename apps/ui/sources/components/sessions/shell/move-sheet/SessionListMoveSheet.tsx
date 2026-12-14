@@ -4,6 +4,8 @@ import type { EntityDropOutcomeV1 } from '@happier-dev/protocol/plugins/ui';
 import { SelectionList, type SelectionListStep } from '@/components/ui/selectionList';
 import { useEntityDragChooser, type EntityDragDropRuntime, type EntityDropDestination } from '@/components/ui/treeDragDrop';
 import { t } from '@/text';
+import { Platform } from 'react-native';
+import { useHappierTouchPrimaryPointer } from '@happier-dev/plugin-ui/environment';
 import { buildSessionFolderSelectionListOption } from '@/components/sessions/organization/sessionFolderSelectionOptions';
 import { buildSessionFolderMoveSelectionStep } from '@/components/sessions/organization/SessionFolderSelection';
 import { buildSessionSectionMoveMenuItems, readSessionSectionMoveMenuChoice,
@@ -29,6 +31,8 @@ export type SessionListMoveSheetProps = Readonly<{
 /** The mounted Session source offers every current applicable destination, with its owner's reason. */
 export function SessionListMoveSheet(props: SessionListMoveSheetProps): React.ReactElement {
     const chooser = useEntityDragChooser(props.runtime, props.sourceId);
+    // A phone opens on the places; its keyboard waits for a tap on the search.
+    const touchPrimary = useHappierTouchPrimaryPointer(Platform.OS);
     const onOpenChange = chooser.onOpenChange;
     const selectDestination = chooser.select;
     const selecting = React.useRef(false);
@@ -130,6 +134,7 @@ export function SessionListMoveSheet(props: SessionListMoveSheetProps): React.Re
         onCancel.current();
     }, [onOpenChange]);
     return <SelectionList rootStep={rootStep} optionPresentation={folderChoices ? 'menu' : undefined}
+        autoFocusInputOnWeb={!touchPrimary}
         onSelect={handleSelect}
         onRequestClose={handleRequestClose}
         keyboardHintsEnabled={false} disableTransitions testID="session-list-move-sheet" />;

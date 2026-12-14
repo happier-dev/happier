@@ -6303,6 +6303,7 @@ const zhHant: EntityDragDropTranslations = {
         gone: '那個位置剛剛消失了',
         generic: '這裡無法放置',
         otherGroup: '工作階段會留在它執行的專案中。請改為放入分區',
+        folderScope: '資料夾不能移到其他專案，也不能在專案與分區之間移動',
         cantHold: '這一列不能容納任何內容',
         fixedItem: '它不能在此列表中移動',
     },

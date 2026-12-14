@@ -1,8 +1,9 @@
 import { sessionFolderProjectAcceptsSessionV1 } from '@happier-dev/protocol/sessions/organization/folders';
 import type { SessionListIndexItem } from '@/sync/domains/sessionList/sessionListIndex';
 import type { QualifiedProjectKeyV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
+import { isSessionListSessionSiblingReorder } from '@/sync/domains/session/listing/sessionListLayout';
 import { SESSION_FOLDER_MAX_DEPTH } from '@/sync/domains/session/folders/constants';
-import type { SessionListTreeContainerMetadata, SessionListTreeDragSource, SessionListTreeRowMetadata } from './sessionListTreeTypes';
+import type { SessionListTreeContainerMetadata, SessionListTreeDragSource, SessionListTreeDropResult, SessionListTreeRowMetadata } from './sessionListTreeTypes';
 
 export function readSessionListItemProjectKey(item: SessionListIndexItem): QualifiedProjectKeyV1 | null {
     if (!('projectKey' in item) || !item.projectKey || typeof item.projectKey !== 'object') return null;
@@ -18,6 +19,38 @@ export function resolveSessionListDestinationFolderId(
     return container.destinationKind === 'pinned' ? source.folderId : container.folderId;
 }
 
+/** What a placement changes: the folder the source belongs to (null: none), or only its order where it already is. */
+export type SessionListPlacementChange =
+    | Readonly<{ kind: 'membership'; folderId: string | null }>
+    | Readonly<{ kind: 'order' }>;
+
+const ORDER_ONLY: SessionListPlacementChange = Object.freeze({ kind: 'order' });
+
+/** The one decision a drop's mark, words and effect all read. */
+export function resolveSessionListPlacementChange(
+    source: SessionListTreeRowMetadata,
+    container: SessionListTreeContainerMetadata,
+): SessionListPlacementChange {
+    if (source.kind === 'session') {
+        const folderId = resolveSessionListDestinationFolderId(source, container);
+        return isSessionListSessionSiblingReorder({ sourceFolderId: source.folderId, destinationFolderId: folderId })
+            ? ORDER_ONLY : { kind: 'membership', folderId };
+    }
+    return source.kind === 'folder' && source.containerId !== container.containerId
+        ? { kind: 'membership', folderId: container.folderId } : ORDER_ONLY;
+}
+
+/** Filing into a folder carries no position, so the folder is marked rather than a slot between its rows. */
+export function withSessionListMembershipMark(
+    result: SessionListTreeDropResult,
+    source: SessionListTreeRowMetadata,
+    container: SessionListTreeContainerMetadata,
+): SessionListTreeDropResult {
+    const change = resolveSessionListPlacementChange(source, container);
+    return change.kind === 'membership' && change.folderId !== null && result.visual.kind === 'line'
+        ? { ...result, visual: { kind: 'outline', targetId: container.containerId } } : result;
+}
+
 /** Folder depths are zero-based. The branch height counts the moved folder itself. */
 export function doesSessionListFolderBranchFit(
     source: SessionListTreeDragSource,
@@ -27,23 +60,33 @@ export function doesSessionListFolderBranchFit(
     return source.folderBranchHeight === 0 || container.depth + source.folderBranchHeight <= maxDepth;
 }
 
+/**
+ * Why a place refuses the source: another Home, the Project rule on a Session, or a folder leaving its own Project or
+ * the Sections. `workspace-scope-mismatch` is the structural rest.
+ */
+export type SessionListContainerMoveRefusal =
+    | 'workspace-scope-mismatch' | 'scope-mismatch' | 'folder_project_mismatch' | 'folder_scope_mismatch';
+
 /** Sections own membership within one Home; Project destinations never change execution identity. */
 export function resolveSessionListContainerMove(
     source: SessionListTreeRowMetadata,
     container: SessionListTreeContainerMetadata,
-): 'allowed' | 'workspace-scope-mismatch' | 'folder_project_mismatch' {
+): 'allowed' | SessionListContainerMoveRefusal {
     const mismatch = 'workspace-scope-mismatch';
     if (source.kind === 'workspace-root') {
         return container.kind === 'workspace-order' && container.containerId === source.containerId ? 'allowed' : mismatch;
     }
     if (container.kind !== 'children') return mismatch;
     const serverId = container.serverId ?? container.workspace?.serverId;
-    if (serverId && source.serverId !== serverId) return mismatch;
+    if (serverId && source.serverId !== serverId) return 'scope-mismatch';
+    const isFolder = source.kind === 'folder';
     if (container.destinationKind === 'section') {
-        return (source.kind === 'session' || !source.workspace) && serverId ? 'allowed' : mismatch;
+        if (!serverId) return mismatch;
+        return isFolder && source.workspace ? 'folder_scope_mismatch' : 'allowed';
     }
     if (container.destinationKind === 'section-order') {
-        return source.kind === 'folder' && !source.workspace && serverId ? 'allowed' : mismatch;
+        if (!serverId || !isFolder) return mismatch;
+        return source.workspace ? 'folder_scope_mismatch' : 'allowed';
     }
     if (container.destinationKind === 'pinned') return source.rootId === container.rootId ? 'allowed' : mismatch;
     if (container.destinationKind === 'project') {
@@ -51,7 +94,7 @@ export function resolveSessionListContainerMove(
         if (sessionFolderProjectAcceptsSessionV1(container.workspace, {
             projectKey: readSessionListItemProjectKey(source.item), workspace,
         }, container.folderId === null ? container.projectKey : null)) return 'allowed';
-        return source.kind === 'session' && container.folderId ? 'folder_project_mismatch' : mismatch;
+        return isFolder ? 'folder_scope_mismatch' : 'folder_project_mismatch';
     }
     return source.rootId === container.rootId
         && sessionFolderProjectAcceptsSessionV1(container.workspace, { workspace: source.workspace }) ? 'allowed' : mismatch;

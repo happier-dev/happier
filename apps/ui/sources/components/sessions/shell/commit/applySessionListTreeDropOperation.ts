@@ -1,5 +1,4 @@
 import {
-    isSessionListSessionSiblingReorder,
     resolveSessionListSessionRowDragPolicy,
 } from '@/sync/domains/session/listing/sessionListLayout';
 
@@ -13,7 +12,7 @@ import type {
     SessionListTreeModel,
     SessionListTreeRowMetadata,
 } from '../drop-resolution/sessionListTreeTypes';
-import { resolveSessionListContainerMove, resolveSessionListDestinationFolderId } from '../drop-resolution/sessionListDestinationScope';
+import { resolveSessionListContainerMove, resolveSessionListDestinationFolderId, resolveSessionListPlacementChange } from '../drop-resolution/sessionListDestinationScope';
 import type { SessionSection } from '@/sync/domains/session/organization/sections';
 import { compareSessionFolderWorkspaceRefs } from '@/sync/domains/session/folders';
 
@@ -176,10 +175,7 @@ function classifyDropOperation(params: Readonly<{
     if (!destination) return 'invalid';
 
     if (source.metadata.kind === 'session') {
-        return isSessionListSessionSiblingReorder({
-            sourceFolderId: source.metadata.folderId,
-            destinationFolderId: resolveSessionListDestinationFolderId(source.metadata, destination.container),
-        })
+        return resolveSessionListPlacementChange(source.metadata, destination.container).kind === 'order'
             ? 'sessionSiblingReorder'
             : 'sessionContainerContainmentMove';
     }

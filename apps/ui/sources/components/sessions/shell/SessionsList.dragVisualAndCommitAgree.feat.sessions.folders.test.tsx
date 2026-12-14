@@ -24,13 +24,6 @@ const workspaceA: SessionFolderWorkspaceRefV1 = {
     machineId: 'machine-a',
     rootPath: '/repo/a',
 };
-
-const workspaceB: SessionFolderWorkspaceRefV1 = {
-    t: 'workspaceScope',
-    serverId: 'server-a',
-    machineId: 'machine-b',
-    rootPath: '/repo/b',
-};
 const projectAGroupKey = 'project-a';
 const rootAGroupKey = projectAGroupKey;
 const folderAGroupKey = buildSessionSectionGroupKey({ serverId: 'server-a', sectionId: 'folder-a' });
@@ -58,7 +51,7 @@ function folderHeader(params: Readonly<{
     id: string;
     groupKey: string;
     depth: number;
-    workspace: SessionFolderWorkspaceRefV1;
+    workspace?: SessionFolderWorkspaceRefV1;
 }>): Extract<SessionListIndexItem, { type: 'header' }> {
     return {
         type: 'header',
@@ -100,7 +93,7 @@ function items(): SessionListIndexItem[] {
         sessionItem({ id: 'inside-a', groupKey: folderAGroupKey, folderId: 'folder-a', depth: 1, workspace: workspaceA }),
         folderHeader({ id: 'child-a', groupKey: childAGroupKey, depth: 0, workspace: workspaceA }),
         folderHeader({ id: 'folder-b', groupKey: folderBGroupKey, depth: 0, workspace: workspaceA }),
-        folderHeader({ id: 'folder-c', groupKey: folderCGroupKey, depth: 0, workspace: workspaceB }),
+        folderHeader({ id: 'folder-c', groupKey: folderCGroupKey, depth: 0 }),
     ];
 }
 
@@ -181,9 +174,9 @@ describe('SessionsList drag result consistency', () => {
         {
             name: 'session out to workspace root',
             sourceRowId: treeRowId.session('server-a', 'inside-a'),
-            y: 90,
+            y: 20,
             expectedAssignment: { serverId: 'server-a', sessionId: 'inside-a', folderId: null },
-            expectedOrder: { [rootAGroupKey]: [sessionOrderKey('root-a'), sessionOrderKey('inside-a')] },
+            expectedOrder: { [rootAGroupKey]: [sessionOrderKey('inside-a'), sessionOrderKey('root-a')] },
         },
         {
             name: 'Section header before another Section',
@@ -192,13 +185,13 @@ describe('SessionsList drag result consistency', () => {
             expectedSectionOrder: { serverId: 'server-a', sectionId: 'folder-b', beforeSectionId: 'folder-a' },
         },
         {
-            name: 'refused Section header around an ordinary Project Session',
+            name: 'refused Project folder onto a Section',
             sourceRowId: treeRowId.folder('server-a', 'folder-b'),
-            y: 44,
+            y: 380,
             expectedBlocked: true,
         },
         {
-            name: 'same-Home Section across machines',
+            name: 'Project Session into a Section',
             sourceRowId: treeRowId.session('server-a', 'inside-a'),
             y: 380,
             expectedAssignment: { serverId: 'server-a', sessionId: 'inside-a', folderId: 'folder-c' },

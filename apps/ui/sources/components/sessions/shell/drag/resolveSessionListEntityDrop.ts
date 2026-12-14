@@ -12,11 +12,11 @@ import { resolveSessionListDragIntent, resolveSessionListDragTree, type CommitSe
     type SessionListDragAdmission } from './commitSessionListDragIntent';
 import type { SessionListDragIntent } from './_types';
 import { treeRowId } from '../drop-resolution/treeRowId';
-import type { SessionListTreeRowMetadata } from '../drop-resolution/sessionListTreeTypes';
+import type { SessionListTreeContainerMetadata, SessionListTreeModel, SessionListTreeRowMetadata } from '../drop-resolution/sessionListTreeTypes';
 import type { EntityDropSemanticDestination, TreeDropResult } from '@/components/ui/treeDragDrop';
 import { buildSessionListDragIntent } from './sessionListDragIntent';
 import { resolveSessionListSectionBeforeId, resolveSessionListTreeDropDestination } from '../commit/applySessionListTreeDropOperation';
-import { readSessionListItemProjectKey, resolveSessionListDestinationFolderId } from '../drop-resolution/sessionListDestinationScope';
+import { readSessionListItemProjectKey, resolveSessionListPlacementChange } from '../drop-resolution/sessionListDestinationScope';
 import { sessionFolderProjectAcceptsSessionV1 } from '@happier-dev/protocol/sessions/organization/folders';
 
 function sourceRowIdForItem(item: EntityDragItemV1): string | null {
@@ -123,11 +123,35 @@ export function resolveSessionListFolderAssignmentDrop(params: Readonly<{
     }, preview: params.preview(folderTitle) } };
 }
 
+/** What a drop does, in rows: the effect is built from it and the preview words it, so they cannot disagree. */
+export type SessionListDropPlacement =
+    | Readonly<{ kind: 'put-under'; lead: SessionListTreeRowMetadata }>
+    | Readonly<{ kind: 'membership'; source: SessionListTreeRowMetadata; folderId: string | null; folder: SessionListTreeRowMetadata | null }>
+    | Readonly<{ kind: 'order'; edge: 'above' | 'below'; sibling: SessionListTreeRowMetadata | null }>;
+
+function describePlacement(params: Readonly<{
+    tree: SessionListTreeModel;
+    source: SessionListTreeRowMetadata;
+    container: SessionListTreeContainerMetadata;
+    beforeRowId: string | null;
+    afterRowId: string | null;
+}>): SessionListDropPlacement {
+    const { tree, source, container } = params;
+    const change = resolveSessionListPlacementChange(source, container);
+    if (change.kind === 'membership') {
+        return { kind: 'membership', source, folderId: change.folderId,
+            folder: change.folderId === null ? null : tree.rowMetadataById.get(container.containerId) ?? null };
+    }
+    const siblingId = params.beforeRowId ?? params.afterRowId;
+    return { kind: 'order', edge: params.afterRowId && !params.beforeRowId ? 'below' : 'above',
+        sibling: siblingId ? tree.rowMetadataById.get(siblingId) ?? null : null };
+}
+
 /** Current semantic places, including denied applicable rows. The resolver alone admits them. */
 export function listSessionListEntityDropDestinations(params: Readonly<{
     item: EntityDragItemV1;
     context: CommitSessionListDragIntentContext;
-    preview: (intent: SessionListDragIntent, target: SessionListTreeRowMetadata | null) => EntityDropPreviewV1;
+    preview: (placement: SessionListDropPlacement) => EntityDropPreviewV1;
     folderPreview: (folderName: string | null) => EntityDropPreviewV1;
     spacePreview?: (spaceName: string, operation: SessionSpaceMembershipSetInputV1['operation']) => EntityDropPreviewV1;
 }>): readonly EntityDropSemanticDestination[] {
@@ -157,11 +181,20 @@ export function listSessionListEntityDropDestinations(params: Readonly<{
             && row.serverId === item.address.serverId && row.sessionId === item.address.sessionId) : null);
     if (!source || source.serverId !== item.scope.serverId) return destinations;
     const append = (result: TreeDropResult, target: SessionListTreeRowMetadata | null) => {
+        const { instruction } = result;
+        if (instruction.kind === 'blocked' || instruction.kind === 'idle') return;
+        const container = tree.containerMetadataById.get(instruction.containerId);
+        const placement: SessionListDropPlacement | null = instruction.kind === 'nest-into' && target?.kind === 'session'
+            ? { kind: 'put-under', lead: target }
+            : container ? describePlacement({ tree, source, container,
+                beforeRowId: instruction.kind === 'reorder-before' ? instruction.targetId : null,
+                afterRowId: instruction.kind === 'reorder-after' ? instruction.targetId : null }) : null;
+        if (!placement) return;
         const intent = buildSessionListDragIntent({ result, sourceRowId: source.rowId,
             sourceKind: source.kind === 'session' ? 'leaf' : 'container', snapshotSignature: '' });
         const { scope: _scope, sourceSnapshotSignature: _signature, ...destination } = intent;
         destinations.push({ destination: { ...destination, ...(target?.folderDepth ? { depth: target.folderDepth } : {}) },
-            label: params.preview(intent, target).verb });
+            label: params.preview(placement).verb });
     };
     for (const target of tree.rowMetadataById.values()) {
         if (target.rowId === source.rowId || target.serverId !== item.scope.serverId) continue;
@@ -194,7 +227,7 @@ export function resolveSessionListEntityDrop(params: Readonly<{
     item: EntityDragItemV1;
     intent: SessionListDragIntent;
     context: CommitSessionListDragIntentContext;
-    preview: (admission: Extract<SessionListDragAdmission, { ok: true }>) => EntityDropPreviewV1;
+    preview: (placement: SessionListDropPlacement, admission: Extract<SessionListDragAdmission, { ok: true }>) => EntityDropPreviewV1;
     refusedPreview?: (input: Readonly<{ intent: SessionListDragIntent; target: SessionListTreeRowMetadata | null;
         reason: EntityDropReasonV1 }>) => EntityDropPreviewV1 | undefined;
     reason: (code: string) => EntityDropReasonV1;
@@ -222,29 +255,27 @@ export function resolveSessionListEntityDrop(params: Readonly<{
         return { status: 'allowed', effect: { actionId: 'session.manager.set', input: {
             sessionId: admission.source.sessionId!, managerSessionId: admission.lead.sessionId!,
             expectedManagerSessionId: admission.expectedManagerSessionId,
-        }, preview: params.preview(admission) } };
+        }, preview: params.preview({ kind: 'put-under', lead: admission.lead }, admission) } };
     }
     const destination = resolveSessionListTreeDropDestination(admission);
     if (!destination) return refuse('unavailable');
-    if (admission.source.metadata.kind === 'folder') {
-        if (admission.source.metadata.containerId !== destination.container.containerId) {
-            return { status: 'allowed', effect: { actionId: 'session.folders.update', input: {
-                folderId: admission.source.metadata.folderId!, parentId: destination.container.folderId,
-            }, preview: params.preview(admission) } };
-        }
-        return { status: 'allowed', effect: { actionId: 'session.folders.reorder', input: {
-            folderId: admission.source.metadata.folderId!, beforeFolderId: resolveSessionListSectionBeforeId({ ...admission, destination, context }),
-        }, preview: params.preview(admission) } };
+    const moved = admission.source.metadata;
+    const placement = describePlacement({ ...destination, tree: admission.tree, source: moved });
+    const preview = params.preview(placement, admission);
+    if (moved.kind === 'folder') {
+        return placement.kind === 'membership'
+            ? { status: 'allowed', effect: { actionId: 'session.folders.update', input: {
+                folderId: moved.folderId!, parentId: placement.folderId }, preview } }
+            : { status: 'allowed', effect: { actionId: 'session.folders.reorder', input: {
+                folderId: moved.folderId!, beforeFolderId: resolveSessionListSectionBeforeId({ ...admission, destination, context }) }, preview } };
     }
-    const destinationFolderId = resolveSessionListDestinationFolderId(admission.source.metadata, destination.container);
-    if (admission.source.metadata.kind === 'session' && admission.source.metadata.folderId !== destinationFolderId) {
+    if (placement.kind === 'membership') {
         return { status: 'allowed', effect: { actionId: 'session.folder.set', input: {
-            sessionIds: [admission.source.metadata.sessionId!], folderId: destinationFolderId,
-        }, preview: params.preview(admission) } };
+            sessionIds: [moved.sessionId!], folderId: placement.folderId }, preview } };
     }
     const { sourceSnapshotSignature: _signature, ...semanticInput } = intent;
     const parsed = SessionOrganizationMoveInputSchema.safeParse(semanticInput);
     if (!parsed.success) return refuse('invalid_parameters');
     return { status: 'allowed', effect: { actionId: 'session.organization.move', input: parsed.data,
-        preview: params.preview(admission) } };
+        preview } };
 }

@@ -2,6 +2,8 @@ import type { EntityDropPreviewV1, EntityDropReasonV1 } from '@happier-dev/proto
 import type { SessionSpaceMembershipSetInputV1 } from '@happier-dev/protocol/actions';
 
 import { t } from '@/text';
+import type { SessionListDropPlacement } from '../drag/resolveSessionListEntityDrop';
+import type { SessionListTreeRowMetadata } from '../drop-resolution/sessionListTreeTypes';
 import { ENTITY_DROP_UNCHANGED_CODES } from '@/components/ui/treeDragDrop/entityDropNoChange';
 
 /**
@@ -75,6 +77,20 @@ export function describeSessionListDropPreview(target: SessionListDropTargetPrev
     }
 }
 
+/** Words the resolver's placement. A Session filed nowhere goes back to its Project; a folder goes to the top level. */
+export function describeSessionListPlacementPreview(placement: SessionListDropPlacement,
+    rowName: (row: SessionListTreeRowMetadata) => string): EntityDropPreviewV1 {
+    if (placement.kind === 'put-under') return describeSessionListDropPreview({ kind: 'put-under', leadName: rowName(placement.lead) });
+    if (placement.kind === 'membership' && placement.folder) {
+        return describeSessionListDropPreview({ kind: 'folder', folderName: rowName(placement.folder) });
+    }
+    if (placement.kind === 'membership' && placement.source.kind === 'session') return describeSessionListDropPreview({ kind: 'project' });
+    if (placement.kind === 'order' && placement.sibling) {
+        return describeSessionListDropPreview({ kind: 'reorder', edge: placement.edge, siblingName: rowName(placement.sibling) });
+    }
+    return describeSessionListDropPreview({ kind: 'top-level' });
+}
+
 /** The refusal headline when the place is a Session that will not take reports. */
 export function describeSessionListRefusedPutUnder(leadName: string): EntityDropPreviewV1 {
     return { glyph: 'refused', verb: t('entityDragDrop.preview.cantPutUnder', { target: leadName }), target: leadName };
@@ -107,10 +123,11 @@ function reasonMessage(code: string): string {
         case 'descendant-cycle': return t('entityDragDrop.reasons.descendantCycle');
         case 'max-depth-exceeded': return t('entityDragDrop.reasons.maxDepth');
         // The tree's structural blocks: each says why, so a refusal never reads "can't · can't".
-        case 'folder_project_mismatch':
-        case 'workspace-scope-mismatch': return t('entityDragDrop.reasons.otherGroup');
+        case 'folder_project_mismatch': return t('entityDragDrop.reasons.otherGroup');
+        case 'folder_scope_mismatch': return t('entityDragDrop.reasons.folderScope');
         case 'invalid-parent-folder':
         case 'leaf-cannot-be-parent': return t('entityDragDrop.reasons.cantHold');
+        case 'workspace-scope-mismatch':
         case 'unsupported-item': return t('entityDragDrop.reasons.fixedItem');
         case 'scope-unavailable': return t('entityDragDrop.reasons.unavailable');
         case 'feature-disabled': return t('entityDragDrop.reasons.foldersOff');

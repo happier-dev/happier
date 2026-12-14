@@ -501,6 +501,7 @@ describe('resolveSessionListDragPointer — folder topology', () => {
 
         expect(resolved.result).toEqual({
             instruction: { kind: 'blocked', reason: 'workspace-scope-mismatch', hintTargetId: treeRowId.workspaceRoot('project-a') },
+            sessionListBlockReason: 'folder_scope_mismatch',
             visual: { kind: 'none' },
         });
         expect(resolved.geometry).toEqual({ kind: 'none' });

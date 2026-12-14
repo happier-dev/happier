@@ -1,13 +1,15 @@
 import * as React from 'react';
-import { SelectionList, type SelectionListStep } from '@/components/ui/selectionList';
+import { SelectionList, type SelectionListOption, type SelectionListStep } from '@/components/ui/selectionList';
+import { rankOptionsByQuery } from '@/components/ui/selectionList/SelectionListRenderPlan';
 import { Modal } from '@/modal';
 import type { SectionAddress, SessionSection } from '@/sync/domains/session/organization/sections';
 import type { SessionFolderProjectFactsV1 } from '@happier-dev/protocol/sessions/organization/folders';
 import { buildSessionFolderSelectionListOption, useSessionFolderProjectDisplay } from './sessionFolderSelectionOptions';
 import { useHappyAction } from '@/hooks/ui/useHappyAction';
 import { t } from '@/text';
-import { buildSessionSectionMoveMenuItems, readSessionSectionMoveMenuChoice } from './sessionSectionMoveMenu';
-import type { DropdownMenuItem } from '@/components/ui/forms/dropdown/DropdownMenu';
+import { Platform } from 'react-native';
+import { useHappierTouchPrimaryPointer } from '@happier-dev/plugin-ui/environment';
+import { buildSessionSectionMoveMenuItems, readSessionSectionMoveMenuChoice, type SessionSectionMoveMenuItem } from './sessionSectionMoveMenu';
 
 export type SessionSectionChooserProps = Readonly<{
     sourceLabel: string;
@@ -30,6 +32,7 @@ export type SessionSectionChooserProps = Readonly<{
 
 /** Controlled Info/bulk chooser. Loading, Account lifetime and writes remain with its host. */
 export function SessionSectionChooser(props: SessionSectionChooserProps): React.ReactElement {
+    const touchPrimary = useHappierTouchPrimaryPointer(Platform.OS);
     const projects = useSessionFolderProjectDisplay(props.serverId, props.entityKind === 'workflow');
     const items = buildSessionSectionMoveMenuItems({
         serverId: props.serverId, sections: props.sections,
@@ -57,7 +60,7 @@ export function SessionSectionChooser(props: SessionSectionChooserProps): React.
         title: resolveSessionFolderSelectionTitle(props), items,
         disabledReason: props.disabledReason, busy,
     });
-    return <SelectionList rootStep={rootStep} optionPresentation="menu"
+    return <SelectionList rootStep={rootStep} optionPresentation="menu" autoFocusInputOnWeb={!touchPrimary}
         onSelect={select}
         onRequestClose={props.onCancel}
         keyboardHintsEnabled={false} disableTransitions testID="session-folder-selection" />;
@@ -65,7 +68,7 @@ export function SessionSectionChooser(props: SessionSectionChooserProps): React.
 
 export function buildSessionFolderMoveSelectionStep(params: Readonly<{
     title: string;
-    items: readonly DropdownMenuItem[];
+    items: readonly SessionSectionMoveMenuItem[];
     disabledReason?: string;
     busy?: boolean;
     readRefusal?: (id: string) => string | null;
@@ -76,9 +79,10 @@ export function buildSessionFolderMoveSelectionStep(params: Readonly<{
         inputPlaceholder: t('sessionsList.moveSheetSearchPlaceholder'),
         emptyStateLabel: params.disabledReason ?? t('sessionsList.moveSheetEmpty'),
         // The menu's groups (Sections, the Project, then New section…), each under its own title.
-        sections: groupSessionFolderMoveItems(params.items).map((group, index) => ({
-            kind: 'static', id: `folders:${index}`, ...(group.title ? { title: group.title } : {}),
-            options: group.items.map(item => {
+        // A search leaves the tree, so each match says the place it sits in instead (lab fFolders search).
+        searchAcrossSections: true,
+        sections: groupSessionFolderMoveItems(params.items).map((group, index) => {
+            const options = group.items.map((item): SelectionListOption => {
                 // A row the list itself refuses says its own reason; the rest ask the destination's owner.
                 const refusal = item.checked ? null : item.disabled && item.subtitle ? item.subtitle : params.readRefusal?.(item.id);
                 return buildSessionFolderSelectionListOption({ id: item.id, label: item.title,
@@ -87,8 +91,16 @@ export function buildSessionFolderMoveSelectionStep(params: Readonly<{
                     // The current place stays in the tree, dimmed and saying so (lab fFolders-moveto).
                     ...(item.checked ? { rightAccessory: t('sessionsList.moveSheetAlreadyHere') } : {}),
                     ...(item.icon ? { icon: item.icon } : {}) }, item.treeDepth);
-            }),
-        })),
+            });
+            const matches = options.map((option, position) => {
+                const path = group.items[position]?.path;
+                return { ...option, treeDepth: undefined, ...(path ? { titleQualifier: path } : {}) };
+            });
+            return {
+                kind: 'static', id: `folders:${index}`, ...(group.title ? { title: group.title } : {}), options,
+                filterOptions: (query: string) => rankOptionsByQuery(matches, query),
+            };
+        }),
     };
 }
 
@@ -98,8 +110,8 @@ function resolveSessionFolderSelectionTitle(params: Pick<SessionSectionChooserPr
         : t('sessionsList.moveSheetTitle', { item: params.sourceLabel });
 }
 
-function groupSessionFolderMoveItems(items: readonly DropdownMenuItem[]): { title?: string; items: DropdownMenuItem[] }[] {
-    const groups: { title?: string; items: DropdownMenuItem[] }[] = [];
+function groupSessionFolderMoveItems(items: readonly SessionSectionMoveMenuItem[]): { title?: string; items: SessionSectionMoveMenuItem[] }[] {
+    const groups: { title?: string; items: SessionSectionMoveMenuItem[] }[] = [];
     for (const item of items) {
         const last = groups.at(-1);
         if (last && last.title === item.category) last.items.push(item);

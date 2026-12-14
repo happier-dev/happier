@@ -6399,6 +6399,7 @@ const de: EntityDragDropTranslations = {
         gone: 'Dieser Ort ist gerade verschwunden',
         generic: 'Dieser Ort kann das nicht aufnehmen',
         otherGroup: 'Eine Sitzung bleibt bei dem Projekt, in dem sie läuft. Lege sie stattdessen in einen Abschnitt',
+        folderScope: 'Ordner können nicht in ein anderes Projekt oder zwischen Projekt und Abschnitten verschoben werden',
         cantHold: 'Diese Zeile kann nichts aufnehmen',
         fixedItem: 'Es lässt sich in dieser Liste nicht verschieben',
     },

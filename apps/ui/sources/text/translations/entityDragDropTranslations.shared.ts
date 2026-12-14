@@ -75,6 +75,7 @@ export const en = {
         gone: 'That place just went away',
         generic: 'This place can’t take it',
         otherGroup: 'A session stays with the project it runs in. Put it in a section instead',
+        folderScope: 'Folders can’t move to another project, or between a project and sections',
         cantHold: 'That row can’t hold anything',
         fixedItem: 'It can’t be moved in this list',
     },

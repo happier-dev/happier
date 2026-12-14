@@ -6281,6 +6281,7 @@ const es: EntityDragDropTranslations = {
         gone: 'Ese lugar acaba de desaparecer',
         generic: 'Este lugar no lo admite',
         otherGroup: 'Una sesión se queda en el proyecto donde se ejecuta. Ponla en una sección',
+        folderScope: 'Las carpetas no pueden pasar a otro proyecto ni entre un proyecto y las secciones',
         cantHold: 'Esa fila no puede contener nada',
         fixedItem: 'No se puede mover en esta lista',
     },

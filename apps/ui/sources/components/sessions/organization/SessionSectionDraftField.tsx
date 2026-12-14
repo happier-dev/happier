@@ -13,7 +13,7 @@ import { resolveHappierCollectionTreeChildIndentPx } from '@happier-dev/plugin-u
 import { RowStatusLine } from '@/components/ui/status/RowStatusLine';
 import { reanimatedMotionTokens } from '@/components/ui/motion/reanimatedMotionTokens';
 import { Text, TextInput } from '@/components/ui/text/Text';
-import { Typography } from '@/constants/Typography';
+import { useCollectionListGroupTitleType } from '@/components/ui/lists/collection/CollectionList';
 import { useReducedMotionPreference } from '@/hooks/ui/useReducedMotionPreference';
 import { t } from '@/text';
 
@@ -51,7 +51,6 @@ const stylesheet = StyleSheet.create((theme) => ({
     flex: 1,
     minWidth: 0,
     paddingVertical: 0,
-    ...Typography.variant('meta', 'medium'),
     color: theme.colors.text.primary,
     outlineStyle: 'none',
   } as object,
@@ -80,6 +79,7 @@ export function SessionSectionDraftField(
   const folder = props.draft.kind === 'folder';
   const indentPx = (props.draft.parent?.level ?? 0) * resolveHappierCollectionTreeChildIndentPx();
   const touchPrimary = useHappierTouchPrimaryPointer(Platform.OS);
+  const headingType = useCollectionListGroupTitleType(props.draft.parent ? 'subgroup' : 'group');
   const height = useSharedValue(0);
   const inputRef = React.useRef<React.ElementRef<typeof TextInput> | null>(null);
   const [measured, setMeasured] = React.useState<number | null>(null);
@@ -154,7 +154,7 @@ export function SessionSectionDraftField(
             onSubmitEditing={() => props.onSubmit(name)}
             onKeyPress={handleKeyPress}
             onBlur={handleBlur}
-            style={styles.input}
+            style={[headingType, styles.input]}
           />
           <Text
             variant="micro"

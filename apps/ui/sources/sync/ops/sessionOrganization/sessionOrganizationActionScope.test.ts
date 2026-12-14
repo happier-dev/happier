@@ -64,6 +64,20 @@ describe('Session organization Action scope', () => {
         expect(assignedSpace).toBeNull();
     });
 
+    it.each([
+        ['session.folders.create', { name: 'Launch', icon: null }, 'POST /v2/session-organization/folders'],
+        ['session.folders.delete', { folderId: 'launch' }, 'DELETE /v2/session-organization/folders/launch'],
+    ] as const)('says the Home could not be reached when %s gets no answer', async (actionId, input, route) => {
+        const accountId = 'account-offline-folders';
+        const serverId = await home.addHome({ name: 'Offline folders', serverUrl: 'https://offline-folders.example', accountId });
+        home.answer(serverId, 'GET /v2/session-organization', { dispatchThenFail: true });
+        home.answer(serverId, route, { dispatchThenFail: true });
+        const { scopedHomeActionExecutor } = await import('@/sync/ops/actions/scopedHomeActionExecutor');
+        expect(await scopedHomeActionExecutor({ serverId, accountId })(actionId, input,
+            { serverId, surface: 'ui', authority: 'present_user' })).toMatchObject({ ok: false, errorCode: 'server_unreachable' });
+        expect(home.requests.some(request => request.path.startsWith('/v2/session-organization'))).toBe(true);
+    });
+
     it('retains a Review space when association cleanup is refused and deletes it after cleanup succeeds', async () => {
         const accountId = 'account-delete-review-space';
         const serverId = await home.addHome({ name: 'Review spaces', serverUrl: 'https://delete-review-space.example', accountId });

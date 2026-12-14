@@ -6282,6 +6282,7 @@ const zhHans: EntityDragDropTranslations = {
         gone: '那个位置刚刚消失了',
         generic: '这里无法放置',
         otherGroup: '会话留在它运行的项目中。请改为放入分区',
+        folderScope: '文件夹不能移到其他项目，也不能在项目与分区之间移动',
         cantHold: '这一行不能容纳任何内容',
         fixedItem: '它不能在此列表中移动',
     },

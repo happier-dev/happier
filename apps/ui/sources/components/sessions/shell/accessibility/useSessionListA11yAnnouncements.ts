@@ -50,6 +50,8 @@ function formatBlockedReason(reason: BlockedReason): string {
 function formatSessionListBlockReason(reason: SessionListInstructionBlockReason): string {
     switch (reason) {
         case 'folder_project_mismatch':
+        case 'folder_scope_mismatch':
+        case 'scope-mismatch':
         case 'no-row-above':
             return describeSessionListDropReason(reason).message;
         case 'feature-disabled':

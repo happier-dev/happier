@@ -5,6 +5,11 @@ import { invokeTestInstanceHandler, renderScreen } from '@/dev/testkit';
 import { createEntityDragDropRuntime } from '@/components/ui/treeDragDrop';
 import { SessionListMoveSheet } from './SessionListMoveSheet';
 
+vi.mock('react-native', async () => {
+    const { createReactNativeWebMock } = await import('@/dev/testkit/mocks/reactNative');
+    return createReactNativeWebMock();
+});
+
 describe('SessionListMoveSheet runtime destinations', () => {
     it('shows the shared Folder tree for a staged folder move and executes the real admitted destination', async () => {
         const runtime = createEntityDragDropRuntime();
@@ -30,6 +35,20 @@ describe('SessionListMoveSheet runtime destinations', () => {
         await screen.pressByTestIdAsync('session-list-move-sheet:root:option:session.section.move:section:release');
         expect(execute).toHaveBeenCalledOnce();
         expect(runtime.getSnapshot().outcome).toEqual({ status: 'applied' });
+        await screen.unmount();
+    });
+
+    it('opens ready to type on a desktop', async () => {
+        const runtime = createEntityDragDropRuntime();
+        const scope = { serverId: 'home', accountId: 'account' };
+        runtime.registerSource({ id: 'source', scope, isCurrent: () => true,
+            getItem: () => ({ kind: 'session-folder', scope, folderId: 'source-folder' }) });
+        const focus = vi.fn();
+        const screen = await renderScreen(<SessionListMoveSheet sourceLabel="Hotfixes" runtime={runtime} sourceId="source" onCancel={vi.fn()}
+            folderChoices={{ serverId: 'home', projectTitle: null, currentSectionIds: [null], canCreate: false, sections: [], readDestination: () => null }} />,
+        { createNodeMock: element => element.type === 'TextInput'
+            ? { focus, addEventListener: () => {}, removeEventListener: () => {} } : {} });
+        expect(focus).toHaveBeenCalled();
         await screen.unmount();
     });
 

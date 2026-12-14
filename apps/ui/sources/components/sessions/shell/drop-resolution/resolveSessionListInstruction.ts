@@ -1,8 +1,7 @@
 import { resolveTreeInstruction, type TreeDropResult, type WindowPointer } from '@/components/ui/treeDragDrop';
 import { resolveSessionListItemOrganizationEligibility } from '@/sync/domains/sessionList/sessionListIndex';
 import { SESSION_FOLDER_MAX_DEPTH } from '@/sync/domains/session/folders/constants';
-import { isSessionListSessionSiblingReorder } from '@/sync/domains/session/listing/sessionListLayout';
-import { doesSessionListFolderBranchFit, resolveSessionListContainerMove, resolveSessionListDestinationFolderId } from './sessionListDestinationScope';
+import { doesSessionListFolderBranchFit, resolveSessionListContainerMove, resolveSessionListPlacementChange, withSessionListMembershipMark } from './sessionListDestinationScope';
 
 import type {
     SessionListInstructionBlockReason,
@@ -63,10 +62,7 @@ function isSessionSiblingReorder(params: Readonly<{
     if (instruction.kind === 'blocked' || instruction.kind === 'idle') return false;
     const destination = params.tree.containerMetadataById.get(instruction.containerId);
     if (!destination) return false;
-    return isSessionListSessionSiblingReorder({
-        sourceFolderId: params.source.metadata.folderId,
-        destinationFolderId: resolveSessionListDestinationFolderId(params.source.metadata, destination),
-    });
+    return resolveSessionListPlacementChange(params.source.metadata, destination).kind === 'order';
 }
 
 /**
@@ -95,11 +91,11 @@ export function resolveSessionListInstruction(params: Readonly<{
      */
     canPutSessionUnder?: (sessionId: string, managerSessionId: string) => boolean;
 }>): SessionListTreeDropResult {
-    let projectMismatch = false;
+    let moveRefusal: SessionListInstructionBlockReason | null = null;
     const canMoveTo = (container: SessionListTreeContainerMetadata | undefined | null) => {
         if (!container) return false;
         const decision = resolveSessionListContainerMove(params.source.metadata, container);
-        projectMismatch = decision === 'folder_project_mismatch';
+        moveRefusal = decision === 'allowed' || decision === 'workspace-scope-mismatch' ? null : decision;
         return decision === 'allowed';
     };
     const resolved: TreeDropResult = resolveTreeInstruction({
@@ -176,16 +172,17 @@ export function resolveSessionListInstruction(params: Readonly<{
         return blocked(eligibilityBlock);
     }
 
-    if (projectMismatch && resolved.instruction.kind === 'blocked' && resolved.instruction.reason === 'workspace-scope-mismatch') {
-        return { ...resolved, sessionListBlockReason: 'folder_project_mismatch' };
+    if (moveRefusal && resolved.instruction.kind === 'blocked' && resolved.instruction.reason === 'workspace-scope-mismatch') {
+        return { ...resolved, sessionListBlockReason: moveRefusal };
     }
     const instruction = resolved.instruction;
-    if (instruction.kind !== 'idle' && instruction.kind !== 'blocked' && params.source.folderBranchHeight > 0) {
+    if (instruction.kind !== 'idle' && instruction.kind !== 'blocked') {
         const container = params.tree.containerMetadataById.get(instruction.containerId);
         if (container && !doesSessionListFolderBranchFit(params.source, container, params.maxDepth)) {
             const hintTargetId = instruction.kind === 'move-to-root' ? instruction.containerId : instruction.targetId;
             return { instruction: { kind: 'blocked', reason: 'max-depth-exceeded', hintTargetId }, visual: { kind: 'none' } };
         }
+        if (container) return withSessionListMembershipMark(resolved, params.source.metadata, container);
     }
     return resolved;
 }

@@ -40,7 +40,6 @@ import type { SessionSection } from '@/sync/domains/session/organization/section
 import type { SessionSpaceMembershipTargetV1 } from '@happier-dev/protocol/actions';
 import type { QualifiedSessionSpaceTagV1 } from '@happier-dev/protocol/collections/spaces/collectionSpacesV1';
 import {
-    isSessionListSessionSiblingReorder,
     resolveSessionListSessionRowDragPolicy,
 } from '@/sync/domains/session/listing/sessionListLayout';
 
@@ -70,7 +69,8 @@ import type {
     SessionListTreeModel,
     SessionListTreeRowMetadata,
 } from '../drop-resolution/sessionListTreeTypes';
-import { doesSessionListFolderBranchFit, resolveSessionListContainerMove, resolveSessionListDestinationFolderId } from '../drop-resolution/sessionListDestinationScope';
+import { doesSessionListFolderBranchFit, resolveSessionListContainerMove, resolveSessionListPlacementChange,
+    withSessionListMembershipMark } from '../drop-resolution/sessionListDestinationScope';
 
 type SessionListGroupOrderV1 = Readonly<Record<string, ReadonlyArray<string> | undefined>>;
 type SessionWorkspaceOrderV1 = Readonly<Record<string, ReadonlyArray<string> | undefined>>;
@@ -288,9 +288,7 @@ function isNoChangeCommit(params: Readonly<{
         return source.metadata.containerId === destination.container.containerId && index >= 0
             && (siblings[index + 1] ?? null) === resolveSessionListSectionBeforeId(params);
     }
-    const folderAssignmentChanges = source.metadata.kind === 'session'
-        && (source.metadata.folderId ?? null) !== resolveSessionListDestinationFolderId(source.metadata, destination.container);
-    if (folderAssignmentChanges) return false;
+    if (resolveSessionListPlacementChange(source.metadata, destination.container).kind === 'membership') return false;
     if (source.metadata.containerId !== destination.container.containerId) return false;
     if (!nextOrder) return false;
 
@@ -315,10 +313,7 @@ function isSessionSiblingReorderBlockedByOrderingMode(params: Readonly<{
 }>): boolean {
     const { source, context, destination } = params;
     if (source.metadata.kind !== 'session') return false;
-    if (!isSessionListSessionSiblingReorder({
-        sourceFolderId: source.metadata.folderId,
-        destinationFolderId: resolveSessionListDestinationFolderId(source.metadata, destination.container),
-    })) return false;
+    if (resolveSessionListPlacementChange(source.metadata, destination.container).kind === 'membership') return false;
 
     const item = source.metadata.item;
     if (!isSessionListSessionIndexItem(item)) return false;
@@ -390,10 +385,10 @@ export function resolveSessionListDragIntent(params: Readonly<{
 
     // Incompatible workspace / server / scope between source and destination.
     const placement = resolveSessionListContainerMove(sourceMetadata, container);
-    if (placement !== 'allowed') return noOp(placement === 'folder_project_mismatch' ? placement : 'scope-mismatch');
-    // An unanchored root destination names containment, not "append to this order".
+    if (placement !== 'allowed') return noOp(placement === 'workspace-scope-mismatch' ? 'scope-mismatch' : placement);
+    // A heading or an unanchored root destination names containment, not "append to this order".
     // Pointer, staged moves and the same-pane chooser share this no-change verdict.
-    if (intent.instructionKind === 'move-to-root' && intent.edge === null
+    if ((intent.instructionKind === 'nest-into' || (intent.instructionKind === 'move-to-root' && intent.edge === null))
         && sourceMetadata.containerId === container.containerId
         && (sourceMetadata.kind !== 'session' || container.destinationKind === 'pinned'
             || sourceMetadata.folderId === container.folderId)) return noOp('no-change');
@@ -415,8 +410,10 @@ export function resolveSessionListDragIntent(params: Readonly<{
     });
     if (source.metadata.kind === 'session' && destination?.target?.item.type === 'session'
         && destination.target.item.supplementalAttention === true
-        && isSessionListSessionSiblingReorder({ sourceFolderId: source.metadata.folderId,
-            destinationFolderId: resolveSessionListDestinationFolderId(source.metadata, destination.container) })) return noOp('blocked-intent');
+        && resolveSessionListPlacementChange(source.metadata, destination.container).kind === 'order') return noOp('blocked-intent');
+    // Folders and Sessions keep separate orders, so a place beside a Session holds no new place for a folder already there.
+    if (source.metadata.kind === 'folder' && destination?.target?.kind === 'session'
+        && resolveSessionListPlacementChange(source.metadata, destination.container).kind === 'order') return noOp('no-change');
     if (destination && isSessionSiblingReorderBlockedByOrderingMode({ source, context, destination })) {
         return noOp('date-ordering-mode');
     }
@@ -426,11 +423,11 @@ export function resolveSessionListDragIntent(params: Readonly<{
     }
     if (context.isFolderOrganizationEnabled?.(source.metadata.serverId) === false && (source.metadata.kind === 'folder'
         || (source.metadata.kind === 'session' && destination
-            && source.metadata.folderId !== resolveSessionListDestinationFolderId(source.metadata, destination.container)))) {
+            && resolveSessionListPlacementChange(source.metadata, destination.container).kind === 'membership'))) {
         return noOp('feature-disabled');
     }
     const destinationKey = destination ? organizationDestinationKey({ tree, source, destination, nextOrder, context }) : null;
-    return { ok: true, effect: 'organization', destinationKey, tree, source, result };
+    return { ok: true, effect: 'organization', destinationKey, tree, source, result: withSessionListMembershipMark(result, source.metadata, container) };
 }
 
 export async function commitSessionListDragIntent(params: Readonly<{

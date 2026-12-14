@@ -463,7 +463,7 @@ describe('resolveSessionListInstruction', () => {
         expect(reorder.sessionListBlockReason).toBe('ordering-mode');
 
         const mixedTree = buildTree();
-        const reorderAroundFolder = resolveSessionListInstruction({
+        const folderHeadingEdge = resolveSessionListInstruction({
             tree: mixedTree,
             source: buildSessionListDragSource({
                 tree: mixedTree,
@@ -474,9 +474,7 @@ describe('resolveSessionListInstruction', () => {
             canReorderSessionSiblings: false,
         });
 
-        expect(reorderAroundFolder.instruction.kind).toBe('blocked');
-        expect(reorderAroundFolder.visual).toEqual({ kind: 'none' });
-        expect(reorderAroundFolder.instruction).toMatchObject({ reason: 'workspace-scope-mismatch' });
+        expect(folderHeadingEdge.instruction).toMatchObject({ kind: 'nest-into', targetId: treeRowId.folder('server-a', 'folder-a') });
 
         const folderTree = buildTree();
         const containment = resolveSessionListInstruction({
@@ -534,13 +532,27 @@ describe('resolveSessionListInstruction', () => {
         expect(result.sessionListBlockReason).toBeUndefined();
     });
 
-    it('refuses another Project’s folder on the same Home', () => {
+    it.each([162, 180, 198])('takes a Session anywhere on a folder heading (y %i)', y => {
+        const tree = buildTree();
+        const result = resolveSessionListInstruction({ tree, pointer: pointer(y), foldersFeatureEnabled: true,
+            source: buildSessionListDragSource({ tree, sourceRowId: treeRowId.session('server-a', 'root-a') }) });
+        expect(result.instruction).toMatchObject({ kind: 'nest-into', targetId: treeRowId.folder('server-a', 'folder-b') });
+    });
+
+    it.each([2, 20, 38])('takes a Session back to its Project anywhere on the Project heading (y %i)', y => {
+        const tree = buildTree();
+        const result = resolveSessionListInstruction({ tree, pointer: pointer(y), foldersFeatureEnabled: true,
+            source: buildSessionListDragSource({ tree, sourceRowId: treeRowId.session('server-a', 'inside-a') }) });
+        expect(result.instruction).toMatchObject({ kind: 'nest-into', targetId: treeRowId.workspaceRoot('project-a') });
+    });
+
+    it.each([342, 360, 378])('refuses another Project’s folder on the same Home anywhere on its heading (y %i)', y => {
         const tree = buildTree();
 
         const result = resolveSessionListInstruction({
             tree,
             source: buildSessionListDragSource({ tree, sourceRowId: treeRowId.session('server-a', 'inside-a') }),
-            pointer: pointer(360),
+            pointer: pointer(y),
             foldersFeatureEnabled: true,
         });
 
@@ -721,8 +733,27 @@ describe('resolveSessionListInstruction', () => {
             foldersFeatureEnabled: true,
         });
 
-        expect(result.instruction).toMatchObject({ kind: 'blocked', reason: 'workspace-scope-mismatch' });
-        expect(result.visual).toEqual({ kind: 'none' });
+        expect(result.instruction).toMatchObject({ kind: 'nest-into', targetId: treeRowId.folder('server-a', 'folder-b') });
+        expect(result.visual).toEqual({ kind: 'outline', targetId: treeRowId.folder('server-a', 'folder-b') });
+    });
+
+    it('says why a Session cannot go among another Project’s rows, and not that of a folder', () => {
+        const tree = buildTree();
+        const over = (sourceRowId: string, y: number) => resolveSessionListInstruction({ tree, pointer: pointer(y),
+            foldersFeatureEnabled: true, source: buildSessionListDragSource({ tree, sourceRowId }) });
+        expect(over(treeRowId.session('server-a', 'root-a'), 320)).toMatchObject({
+            instruction: { kind: 'blocked' }, sessionListBlockReason: 'folder_project_mismatch' });
+        const folder = over(treeRowId.folder('server-a', 'folder-b'), 320);
+        expect(folder.instruction.kind).toBe('blocked');
+        expect(folder.sessionListBlockReason).toBe('folder_scope_mismatch');
+    });
+
+    it('marks the folder, not a slot, when a Session lands between another folder’s Sessions', () => {
+        const tree = buildTree();
+        const result = resolveSessionListInstruction({ tree, pointer: pointer(82), foldersFeatureEnabled: true,
+            source: buildSessionListDragSource({ tree, sourceRowId: treeRowId.session('server-a', 'root-a') }) });
+        expect(result.instruction).toMatchObject({ containerId: treeRowId.folder('server-a', 'folder-a') });
+        expect(result.visual).toEqual({ kind: 'outline', targetId: treeRowId.folder('server-a', 'folder-a') });
     });
 
     it('keeps imported folders nested and refuses a move into their descendants', () => {

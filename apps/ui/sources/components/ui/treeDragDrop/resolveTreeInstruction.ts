@@ -82,14 +82,14 @@ function resolveRowInstruction(params: ResolveTreeInstructionParams, target: Tre
         params.pointer!,
         canHaveChildren ? CONTAINER_NEST_BAND_RATIO : undefined,
     );
-    if (verticalThird === 'top' || verticalThird === 'bottom') {
+    // A container the source cannot order around is one target, edge to edge: nesting decides it, with its own refusal.
+    const canReorder = params.rules.canReorderAround(params.source, target, target.parentId);
+    if ((verticalThird === 'top' || verticalThird === 'bottom') && (canReorder || !isContainer)) {
         const depth = computeReorderInstructionDepth(target);
         if (typeof params.rules.maxDepth === 'number' && depth > params.rules.maxDepth) {
             return blocked('max-depth-exceeded', target.id);
         }
-        if (!params.rules.canReorderAround(params.source, target, target.parentId)) {
-            return blocked('workspace-scope-mismatch', target.id);
-        }
+        if (!canReorder) return blocked('workspace-scope-mismatch', target.id);
         const kind = verticalThird === 'top' ? 'reorder-before' : 'reorder-after';
         const edge = verticalThird === 'top' ? 'top' : 'bottom';
         return result({
@@ -107,6 +107,10 @@ function resolveRowInstruction(params: ResolveTreeInstructionParams, target: Tre
     }
 
     if (!canHaveChildren) return blocked('leaf-cannot-be-parent', target.id);
+    return resolveNestIntoRow(params, target, adoptsLeaf);
+}
+
+function resolveNestIntoRow(params: ResolveTreeInstructionParams, target: TreeRow, adoptsLeaf = false): TreeDropResult {
     const depth = Math.max(0, target.depth + 1);
     if (!adoptsLeaf) {
         if (typeof params.rules.maxDepth === 'number' && depth > params.rules.maxDepth) {
@@ -139,11 +143,13 @@ function resolveDropZoneInstruction(params: ResolveTreeInstructionParams, zone: 
         if (params.source.excludedDescendantIds.has(target.id)) {
             return blocked('descendant-cycle', target.id);
         }
+        if (!params.rules.canReorderAround(params.source, target, zone.parentId)) {
+            // The gap belongs to the heading below it, so it takes what that heading takes.
+            return canTreeRowHaveChildren(target) ? resolveNestIntoRow(params, target)
+                : blocked('workspace-scope-mismatch', target.id);
+        }
         if (typeof params.rules.maxDepth === 'number' && zone.depth > params.rules.maxDepth) {
             return blocked('max-depth-exceeded', target.id);
-        }
-        if (!params.rules.canReorderAround(params.source, target, zone.parentId)) {
-            return blocked('workspace-scope-mismatch', target.id);
         }
         const kind = zone.role === 'sibling-before' ? 'reorder-before' : 'reorder-after';
         const edge = zone.role === 'sibling-before' ? 'top' : 'bottom';

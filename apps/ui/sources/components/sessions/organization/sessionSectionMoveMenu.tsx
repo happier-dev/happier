@@ -58,6 +58,11 @@ export type SessionSectionMoveMenuInput = Readonly<{
     showUnavailable?: boolean;
 }>;
 
+/** A place in the choice list. `path` names the Section, Project and folders it sits in, for a list that shows it out of its tree. */
+export type SessionSectionMoveMenuItem = DropdownMenuItem & Readonly<{ path?: string }>;
+
+const PATH_SEPARATOR = ' › ';
+
 /**
  * The one Move to section choice list (lab `fFolders-moveto`): this Home's sections and their folders under
  * "Sections", then the moved Session's project as its own group (Back to {project}, then that Project's folders one
@@ -65,7 +70,7 @@ export type SessionSectionMoveMenuInput = Readonly<{
  * Section draws its icon and a folder the folder glyph. The row menu draws it as a submenu and the Move to… dialog and
  * bulk move offer the same choices, so every entry point files through the same places with the same names.
  */
-export function buildSessionSectionMoveMenuItems(input: SessionSectionMoveMenuInput): DropdownMenuItem[] {
+export function buildSessionSectionMoveMenuItems(input: SessionSectionMoveMenuInput): SessionSectionMoveMenuItem[] {
     const projectTitle = input.projectTitle?.trim() || null;
     const workflow = input.entityKind === 'workflow';
     const rows = projectSessionFolderSelectionTargets(input.sections, input.serverId, input.project, {
@@ -90,18 +95,31 @@ export function buildSessionSectionMoveMenuItems(input: SessionSectionMoveMenuIn
     const allIn = (sectionId: string | null) => input.currentSectionIds.length > 0
         && input.currentSectionIds.every((current) => current === sectionId);
     const projectCategory = input.entityKind === 'workflow' ? null : projectTitle;
-    const toItem = ({ section, title, depth }: (typeof rows)[number], category: string, treeDepth: number): DropdownMenuItem => ({
-        id: `${SECTION_ITEM_PREFIX}${section.address.sectionId}`,
-        title,
-        category,
-        ...(treeDepth > 0 ? { treeDepth } : {}),
-        icon: <MoveIcon name={resolveSessionSectionIcon(section.display.status === 'available' ? section.display.value.icon : null,
-            { folder: depth > 0 || Boolean(section.project) })} color={input.iconColor} />,
-        ...(allIn(section.address.sectionId) ? { checked: true }
-            : movingBranch.has(section.address.sectionId)
-                ? { disabled: true, subtitle: t('entityDragDrop.reasons.descendantCycle') } : {}),
-    });
-    const items: DropdownMenuItem[] = groups.filter(entry => entry.group?.kind === 'sections')
+    const placesById = new Map([...rows, ...unavailable].map(row => [row.section.address.sectionId, row]));
+    const readPath = (row: (typeof rows)[number]): string => {
+        const places: string[] = [];
+        for (let parent = row.section.parentId ? placesById.get(row.section.parentId) : undefined; parent;
+            parent = parent.section.parentId ? placesById.get(parent.section.parentId) : undefined) places.unshift(parent.title);
+        if (row.group.kind === 'project') places.unshift(row.group.title);
+        return places.join(PATH_SEPARATOR);
+    };
+    const toItem = (row: (typeof rows)[number], category: string, treeDepth: number): SessionSectionMoveMenuItem => {
+        const { section, title, depth } = row;
+        const path = readPath(row);
+        return {
+            id: `${SECTION_ITEM_PREFIX}${section.address.sectionId}`,
+            title,
+            category,
+            ...(treeDepth > 0 ? { treeDepth } : {}),
+            icon: <MoveIcon name={resolveSessionSectionIcon(section.display.status === 'available' ? section.display.value.icon : null,
+                { folder: depth > 0 || Boolean(section.project) })} color={input.iconColor} />,
+            ...(allIn(section.address.sectionId) ? { checked: true }
+                : movingBranch.has(section.address.sectionId)
+                    ? { disabled: true, subtitle: t('entityDragDrop.reasons.descendantCycle') } : {}),
+            ...(path ? { path } : {}),
+        };
+    };
+    const items: SessionSectionMoveMenuItem[] = groups.filter(entry => entry.group?.kind === 'sections')
         .flatMap(entry => entry.targets.map(row => toItem(row, row.group.title, row.depth)));
     items.push({
         id: PROJECT_ITEM_ID,

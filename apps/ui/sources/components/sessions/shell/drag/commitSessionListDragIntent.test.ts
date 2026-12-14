@@ -27,6 +27,7 @@ import { buildSessionListDragSource } from '../drop-resolution/buildSessionListD
 import { resolveSessionListInstruction } from '../drop-resolution/resolveSessionListInstruction';
 import { beginSessionListStagedMove, stepSessionListStagedMove, resolveSessionListStagedMoveResult } from '../keyboardMove/sessionListStagedMove';
 import { buildSessionListDragIntent } from './sessionListDragIntent';
+import { describeSessionListDropPreview, describeSessionListPlacementPreview } from '../dropPreview/sessionListDropPresentation';
 import { buildSessionWorkspaceOrderAfterTreeDrop } from '../commit/applyWorkspaceOrderUpdate';
 import {
     buildSessionProjectGroupingIdentity,
@@ -236,7 +237,7 @@ describe('Account section destinations', () => {
             sessionItem('filed', 'section-launch', 'launch', 1), projectHeader(), otherProject] });
         const intent: SessionListDragIntent = { ...sectionIntent('filed'), instructionKind: 'move-to-root',
             targetRowId: null, containerId: treeRowId.workspaceRoot('project-b'), depth: 0 };
-        expect(await commitSessionListDragIntent({ intent, context })).toEqual({ ok: false, reason: 'scope-mismatch' });
+        expect(await commitSessionListDragIntent({ intent, context })).toEqual({ ok: false, reason: 'folder_project_mismatch' });
         expect(spies.setSessionFolderAssignment).not.toHaveBeenCalled();
         expect(await commitSessionListDragIntent({ intent: { ...intent, containerId: treeRowId.workspaceRoot(projectGroupKey) }, context })).toEqual({ ok: true });
         expect(spies.setSessionFolderAssignment.mock.calls).toEqual([[{ serverId: 'server-a', sessionId: 'filed', folderId: null }]]);
@@ -273,7 +274,7 @@ describe('Account section destinations', () => {
         expect(resolve(ownProject)).toMatchObject({ status: 'allowed', effect: {
             actionId: 'session.folder.set', input: { sessionIds: ['filed'], folderId: null },
         } });
-        expect(resolve(foreignProject)).toMatchObject({ status: 'refused', reason: { code: 'scope-mismatch' } });
+        expect(resolve(foreignProject)).toMatchObject({ status: 'refused', reason: { code: 'folder_project_mismatch' } });
         expect(spies.setSessionFolderAssignment).not.toHaveBeenCalled();
     });
 
@@ -295,9 +296,9 @@ describe('Account section destinations', () => {
             actionId: 'session.folder.set', input: { sessionIds: ['filed'], folderId: null },
         } });
         expect(resolveSessionListEntityDrop({ ...input, intent: { ...intent, containerId: treeRowId.workspaceRoot('project-b') } }))
-            .toMatchObject({ status: 'refused', reason: { code: 'scope-mismatch' } });
+            .toMatchObject({ status: 'refused', reason: { code: 'folder_project_mismatch' } });
         expect(resolveSessionListEntityDrop({ ...input, intent: { ...intent, containerId: treeRowId.workspaceRoot('foreign-key-home') } }))
-            .toMatchObject({ status: 'refused', reason: { code: 'scope-mismatch' } });
+            .toMatchObject({ status: 'refused', reason: { code: 'folder_project_mismatch' } });
         expect(spies.setSessionFolderAssignment).not.toHaveBeenCalled();
     });
 
@@ -392,6 +393,73 @@ describe('Account section destinations', () => {
         expect(resolveSessionListFolderAssignmentDrop({ ...input, context: { ...context, sessionSections: [] } }).status).toBe('refused');
     });
 });
+
+describe('what a drop says and what it does', () => {
+    const scope = { serverId: 'server-a', accountId: 'account' };
+    const folderA = treeRowId.folder('server-a', 'folder-a');
+    const root = treeRowId.workspaceRoot(projectGroupKey);
+    function drop(sourceId: string, patch: Partial<SessionListDragIntent>) {
+        const { context } = makeContext({ scope, isFolderOrganizationEnabled: () => true });
+        const admission = resolveSessionListEntityDrop({
+            item: { kind: 'session', scope, address: { serverId: 'server-a', sessionId: sourceId } }, context,
+            intent: { sourceRowId: treeRowId.session('server-a', sourceId), sourceKind: 'leaf', instructionKind: 'reorder-before',
+                targetRowId: null, containerId: root, parentRowId: null, depth: 0, edge: 'top', sourceSnapshotSignature: '', ...patch },
+            preview: placement => describeSessionListPlacementPreview(placement, row => row.sessionId ?? row.folderId ?? row.kind),
+            reason: code => ({ code, message: code }),
+        });
+        return admission.status === 'allowed'
+            ? { actionId: admission.effect.actionId, input: admission.effect.input, says: admission.effect.preview }
+            : { refused: admission.reason.code };
+    }
+
+    it('names the folder when a Session lands between that folder’s Sessions', () => {
+        expect(drop('root-a', { targetRowId: treeRowId.session('server-a', 'inside-a'), containerId: folderA, parentRowId: folderA, depth: 1 }))
+            .toEqual({ actionId: 'session.folder.set', input: { sessionIds: ['root-a'], folderId: 'folder-a' },
+                says: describeSessionListDropPreview({ kind: 'folder', folderName: 'folder-a' }) });
+    });
+
+    it('says the Session leaves its folder when it lands between its Project’s own Sessions', () => {
+        expect(drop('inside-a', { targetRowId: treeRowId.session('server-a', 'root-a') }))
+            .toEqual({ actionId: 'session.folder.set', input: { sessionIds: ['inside-a'], folderId: null },
+                says: describeSessionListDropPreview({ kind: 'project' }) });
+    });
+
+    it('promises only an order change when the Session stays where it belongs', () => {
+        expect(drop('root-b', { targetRowId: treeRowId.session('server-a', 'root-a') }))
+            .toMatchObject({ actionId: 'session.organization.move',
+                says: describeSessionListDropPreview({ kind: 'reorder', edge: 'above', siblingName: 'root-a' }) });
+    });
+
+    it('changes nothing when a Session is dropped on the heading it is already under', () => {
+        expect(drop('root-b', { instructionKind: 'nest-into', targetRowId: root, parentRowId: root, depth: 1, edge: null })).toEqual({ refused: 'no-change' });
+        expect(drop('inside-a', { instructionKind: 'nest-into', targetRowId: folderA, containerId: folderA, parentRowId: folderA, depth: 1, edge: null }))
+            .toEqual({ refused: 'no-change' });
+    });
+
+    it('changes nothing when a folder is dropped beside a Session it already sits with', () => {
+        const { context } = makeContext({ scope, isFolderOrganizationEnabled: () => true });
+        for (const instructionKind of ['reorder-before', 'reorder-after'] as const) {
+            expect(resolveSessionListDragIntent({ context, intent: { scope, sourceRowId: folderA, sourceKind: 'container', instructionKind,
+                targetRowId: treeRowId.session('server-a', 'root-a'), containerId: root, parentRowId: null, depth: 0,
+                edge: 'top', sourceSnapshotSignature: '' } })).toEqual({ ok: false, reason: 'no-change' });
+        }
+    });
+
+    it('labels a chooser place by the same effect', () => {
+        const { context } = makeContext({ scope, isFolderOrganizationEnabled: () => true });
+        const labels = listSessionListEntityDropDestinations({ context,
+            item: { kind: 'session', scope, address: { serverId: 'server-a', sessionId: 'root-a' } },
+            preview: placement => describeSessionListPlacementPreview(placement, row => row.sessionId ?? row.folderId ?? row.kind),
+            folderPreview: () => ({ verb: 'assignment', target: '' }) })
+            .filter(entry => readString(entry.destination, 'targetRowId') === treeRowId.session('server-a', 'inside-a')
+                && readString(entry.destination, 'instructionKind') !== 'nest-into').map(entry => entry.label);
+        expect(labels).toEqual(Array(2).fill(describeSessionListDropPreview({ kind: 'folder', folderName: 'folder-a' }).verb));
+    });
+});
+
+function readString(value: unknown, key: string): unknown {
+    return value && typeof value === 'object' ? (value as Readonly<Record<string, unknown>>)[key] : undefined;
+}
 
 describe('admitted session-list destination identity', () => {
     function destinationKey(intent: SessionListDragIntent, context: Parameters<typeof resolveSessionListDragIntent>[0]['context']) {

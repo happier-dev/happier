@@ -39,10 +39,11 @@ import { getSessionCarriedLine, getSessionName } from '@/utils/sessions/sessionU
 import { readSessionPresentationAgentId } from '@/sync/domains/session/presentation/readSessionPresentationAgentId';
 import { AgentIcon } from '@/agents/registry/AgentIcon';
 
-import { resolveSessionListDragTree, type CommitSessionListDragIntentContext, type SessionListDragAdmission } from './drag/commitSessionListDragIntent';
+import { resolveSessionListDragTree, type CommitSessionListDragIntentContext } from './drag/commitSessionListDragIntent';
 import type { SessionListDragIntent, SessionListDragSnapshot, SessionListFolderAssignmentDestination, SessionListSpaceMembershipDestination } from './drag/_types';
 import { listSessionListEntityDropDestinations, readSessionListFolderAssignmentDestination, resolveSessionListFolderAssignmentDrop,
-    readSessionListSpaceMembershipDestination, resolveSessionListSpaceMembershipDrop, resolveSessionListEntityDrop } from './drag/resolveSessionListEntityDrop';
+    readSessionListSpaceMembershipDestination, resolveSessionListSpaceMembershipDrop, resolveSessionListEntityDrop,
+    type SessionListDropPlacement } from './drag/resolveSessionListEntityDrop';
 import {
     createSessionListOrganizationActionAdapter,
     registerMountedSessionListOrganizationAction,
@@ -55,6 +56,7 @@ import type { SessionListTreeRowMetadata } from './drop-resolution/sessionListTr
 import {
     describeSessionListDropPreview,
     describeSessionListDropReason,
+    describeSessionListPlacementPreview,
     describeSessionListRefusedPutUnder,
     SESSION_LIST_NO_TARGET_CODE,
 } from './dropPreview/sessionListDropPresentation';
@@ -165,27 +167,8 @@ function previewForSpaceMembership(spaceName: string, operation: SessionListSpac
     return describeSessionListDropPreview({ kind: 'space-membership', spaceName, operation });
 }
 
-function previewForDestination(intent: Pick<SessionListDragIntent, 'instructionKind'>, target: SessionListTreeRowMetadata | null) {
-    if (intent.instructionKind === 'nest-into') {
-        return target?.kind === 'session'
-            ? describeSessionListDropPreview({ kind: 'put-under', leadName: rowName(target) })
-            : describeSessionListDropPreview({ kind: 'folder', folderName: rowName(target ?? undefined) });
-    }
-    if (intent.instructionKind === 'reorder-before' || intent.instructionKind === 'reorder-after') {
-        return describeSessionListDropPreview({
-            kind: 'reorder',
-            edge: intent.instructionKind === 'reorder-before' ? 'above' : 'below',
-            siblingName: rowName(target ?? undefined),
-        });
-    }
-    return describeSessionListDropPreview({ kind: 'top-level' });
-}
-
-function previewForAdmission(admission: Extract<SessionListDragAdmission, { ok: true }>) {
-    if (admission.effect === 'manager') return describeSessionListDropPreview({ kind: 'put-under', leadName: rowName(admission.lead) });
-    const instruction = admission.result.instruction;
-    const target = 'targetId' in instruction ? admission.tree.rowMetadataById.get(instruction.targetId) ?? null : null;
-    return previewForDestination({ instructionKind: instruction.kind }, target);
+function previewForPlacement(placement: SessionListDropPlacement) {
+    return describeSessionListPlacementPreview(placement, rowName);
 }
 
 export function useSessionListEntityDragDrop(input: UseSessionListEntityDragDropInput): Readonly<{
@@ -315,14 +298,14 @@ export function useSessionListEntityDragDrop(input: UseSessionListEntityDragDrop
             item: context.item,
             intent,
             context: commitContext,
-            preview: admitted => {
+            preview: (placement, admitted) => {
                 destinationKey = admitted.destinationKey;
                 if (context.input === 'keyboard') {
                     const visual: TreeInstructionVisual = admitted.effect === 'manager'
                         ? { kind: 'outline', targetId: admitted.lead.rowId } : admitted.result.visual;
                     inputRef.current.onKeyboardGeometry?.(inputRef.current.resolveKeyboardGeometry?.(visual) ?? NO_GEOMETRY);
                 }
-                return previewForAdmission(admitted);
+                return previewForPlacement(placement);
             },
             refusedPreview: ({ intent, target }) => intent.instructionKind === 'nest-into' && target?.kind === 'session'
                 ? describeSessionListRefusedPutUnder(rowName(target)) : undefined,
@@ -349,7 +332,7 @@ export function useSessionListEntityDragDrop(input: UseSessionListEntityDragDrop
             getBounds: () => inputRef.current.getListBounds(),
             listDestinations: (item) => {
                 const context = buildContext(item.scope);
-                return context ? listSessionListEntityDropDestinations({ item, context, preview: previewForDestination,
+                return context ? listSessionListEntityDropDestinations({ item, context, preview: previewForPlacement,
                     folderPreview: previewForFolderAssignment, spacePreview: previewForSpaceMembership }) : [];
             },
             resolve,

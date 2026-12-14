@@ -14,6 +14,7 @@ import { getStorage } from '@/sync/domains/state/storageStore';
 import { runWithServerRequestAuthorityForServerAccountScope } from '@/sync/runtime/orchestration/serverScopedRpc/createServerRequestWithServerScope';
 import { readSessionSnapshotsForAuthority } from '@/sync/runtime/orchestration/serverScopedRpc/readSessionSnapshotForAuthority';
 import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
+import { readServerUnreachableFetchCode } from '@/sync/runtime/connectivity/transientConnectivityErrors';
 import { fetchAndApplySessionOrganizationSnapshot } from './fetchSessionOrganizationSnapshot';
 import { allocateSessionOrganizationFolderId, upsertSessionFolder } from './upsertSessionFolder';
 import { upsertSessionTag } from './upsertSessionTag';
@@ -39,6 +40,20 @@ function projectDisplay<T extends Readonly<{ display: SessionOrganizationContent
 
 /** Action projection of the same live organization readers/writers used by UI. */
 export function createSessionOrganizationResourceAction(account: LazyActionAccountContext): NonNullable<ActionExecutorDeps['homeDomainAction']> {
+    const run = createResourceActionRunner(account);
+    return async request => {
+        try {
+            return await run(request);
+        } catch (error) {
+            // The executor cannot name a browser's bare fetch failure; the connectivity owner can.
+            const errorCode = readServerUnreachableFetchCode(error);
+            if (errorCode) return { ok: false, errorCode, error: errorCode };
+            throw error;
+        }
+    };
+}
+
+function createResourceActionRunner(account: LazyActionAccountContext): NonNullable<ActionExecutorDeps['homeDomainAction']> {
     return async ({ actionId, input, archiveSession }) => {
         account.assertCurrent();
         const params = { credentials: account.credentials, serverId: account.serverId,

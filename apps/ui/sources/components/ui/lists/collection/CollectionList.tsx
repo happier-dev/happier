@@ -628,6 +628,19 @@ export function CollectionListGroupLabel(props: Omit<React.ComponentProps<typeof
     return <HappierCollectionListGroupLabel host={touch ? collectionListTouchHost : collectionListHost} {...props} />;
 }
 
+/** The type of a group label here, for a field that names a group in its label's place. */
+export function useCollectionListGroupTitleType(level: 'group' | 'subgroup') {
+    const touch = useTouchCompactRow(true);
+    return level === 'subgroup'
+        ? touch ? groupTitleTypes.subgroupTitleTouch : groupTitleTypes.subgroupTitle
+        : touch ? groupTitleTypes.groupTitleTouch : groupTitleTypes.groupTitle;
+}
+
+const groupTitleTypes = {
+    groupTitle: listText('groupTitle'), groupTitleTouch: listText('groupTitleTouch'),
+    subgroupTitle: listText('subgroupTitle'), subgroupTitleTouch: listText('subgroupTitleTouch'),
+};
+
 /**
  * One navigation row in a column (Settings, Plugins, a Home console, settings search results): core's
  * binding of the list anatomy's row — the same gutter, content inset, chip and heavier open title a

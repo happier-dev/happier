@@ -6386,6 +6386,7 @@ const ca: EntityDragDropTranslations = {
         gone: 'Aquest lloc acaba de desaparèixer',
         generic: 'Aquest lloc no ho pot acceptar',
         otherGroup: 'Una sessió es queda al projecte on s’executa. Posa-la en una secció',
+        folderScope: 'Les carpetes no es poden moure a un altre projecte ni entre un projecte i les seccions',
         cantHold: 'Aquesta fila no pot contenir res',
         fixedItem: 'No es pot moure en aquesta llista',
     },

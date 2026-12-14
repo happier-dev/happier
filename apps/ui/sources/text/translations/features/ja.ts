@@ -6342,6 +6342,7 @@ const ja: EntityDragDropTranslations = {
         gone: 'その場所はなくなりました',
         generic: 'この場所には置けません',
         otherGroup: 'セッションは実行中のプロジェクトに残ります。代わりにセクションに入れてください',
+        folderScope: 'フォルダを別のプロジェクトへ、またはプロジェクトとセクションの間で移動することはできません',
         cantHold: 'この行には何も入れられません',
         fixedItem: 'このリストでは移動できません',
     },

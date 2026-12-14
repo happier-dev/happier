@@ -476,7 +476,7 @@ describe('resolveTreeInstruction', () => {
             source: source(),
             pointer: { x: 12, y: 103 },
             rules: {
-                canNestInto: () => true,
+                canNestInto: () => false,
                 canReorderAround: () => false,
             },
         })).toEqual({
@@ -486,6 +486,27 @@ describe('resolveTreeInstruction', () => {
                 hintTargetId: 'folder:b',
             },
             visual: { kind: 'none' },
+        });
+    });
+
+    it.each([
+        ['its top edge', { x: 12, y: 101 }],
+        ['its middle', { x: 12, y: 115 }],
+        ['its bottom edge', { x: 12, y: 129 }],
+        ['the gap before it', { x: 12, y: 96 }],
+    ])('takes a source a container cannot order around it across its whole row: %s', async (_place, pointer) => {
+        expect(resolveTreeInstruction({
+            rows: baseRows,
+            dropZones: [...baseDropZones, {
+                containerId: 'workspace:alpha', rootId: 'workspace:alpha', parentId: null, depth: 0,
+                bounds: { x: 0, y: 90, width: 320, height: 10 }, role: 'sibling-before', targetId: 'folder:b',
+            }],
+            source: source(),
+            pointer,
+            rules: { canNestInto: () => true, canReorderAround: () => false },
+        })).toEqual({
+            instruction: { kind: 'nest-into', targetId: 'folder:b', containerId: 'folder:b', parentId: 'folder:b', depth: 1 },
+            visual: { kind: 'outline', targetId: 'folder:b' },
         });
     });
 

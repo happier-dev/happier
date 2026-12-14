@@ -8,7 +8,8 @@ import type { ProjectAccountRowsSnapshot } from '@/sync/domains/workspaces/proje
 import { buildProjectAccountRowPhysicalKeyV1 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
 import { computeWorkspaceSyncPolicyDigest } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
 import type { SectionAddress, SessionSection } from '@/sync/domains/session/organization/sections';
-import { openSessionFolderSelection } from './SessionFolderSelection';
+import { buildSessionFolderMoveSelectionStep, openSessionFolderSelection } from './SessionFolderSelection';
+import { synthesizeSelectionListRenderPlan } from '@/components/ui/selectionList/SelectionListRenderPlan';
 import { buildSessionSectionMoveMenuItems } from './sessionSectionMoveMenu';
 import { readSessionSectionChoiceLabels } from '@/sync/domains/session/organization/useSessionSectionChoiceLabels';
 
@@ -74,6 +75,22 @@ describe('qualified Session Section selection', () => {
         await screen.pressByTestIdAsync('session-folder-selection:root:option:session.section.move:section:relay');
         await expect(selection).resolves.toEqual(relay.address);
         await screen.unmount();
+    });
+
+    it('lists search matches flat, each with the place it sits in', async () => {
+        const project = { t: 'workspaceScope', serverId: 'home', rootPath: '/work/happier', machineId: 'machine' } as const;
+        const folder = (sectionId: string, name: string, parentId: string | null, inProject = false): SessionSection => ({
+            address: { serverId: 'home', sectionId }, parentId, sortKey: null, ...(inProject ? { project } : {}),
+            display: { status: 'available', value: { name, icon: null } } });
+        const items = buildSessionSectionMoveMenuItems({ serverId: 'home', currentSectionIds: [null], projectTitle: 'happier',
+            canCreate: true, project: { workspace: project }, sections: [folder('release', 'Release', null),
+                folder('hotfixes', 'Hotfixes', 'release'), folder('spikes', 'Spikes', null, true), folder('paths', 'Hot paths', 'spikes', true)] });
+        const step = buildSessionFolderMoveSelectionStep({ title: 'Move', items });
+        const read = (query: string) => synthesizeSelectionListRenderPlan({ sections: step.sections, inputValue: query, filterQuery: query,
+            dynamicSectionStates: new Map(), searchAcrossSections: step.searchAcrossSections })
+            .map(section => [section.title, section.options.map(option => [option.label, option.titleQualifier, option.treeDepth])]);
+        expect(read('hot')).toEqual([[undefined, [['Hotfixes', 'Release', undefined], ['Hot paths', 'happier › Spikes', undefined]]]]);
+        expect(read('').flatMap(([, options]) => options as unknown[][]).find(([label]) => label === 'Hot paths')).toEqual(['Hot paths', undefined, 2]);
     });
 
     it('does not render a mounted Workflow filing chooser when a Project relationship changes', async () => {
