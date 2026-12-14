@@ -1,4 +1,5 @@
 // Happier Store: one presentation for every kind, a listing sheet, and an honest "Add to Happier".
+import { HAPPIER_COMMUNITY_SOURCE_ID, communityStoreListingPageUrlV1, readCommunityStoreListingPageSlugV1 } from '@happier-dev/protocol/registries';
 import { mountNav, mountFooter, armReveals, armCopy, isDark, reduced, onTheme } from '../engines/lab-shim.js';
 import { createField } from '../engines/field.js';
 import { fieldOptions, skyOptions } from '../engines/calm.js';
@@ -6,7 +7,7 @@ import { createSky } from '../engines/moods.js';
 import { attachDots } from '../engines/dotfield.js';
 import { SCENES } from '../engines/art.js';
 import { STORE_KINDS, storeKindAnchor } from '../storeKinds';
-import { createStoreData } from '../storeData.js';
+import { communityStoreItemSlug, createStoreData } from '../storeData.js';
 import { renderCommunityListingMarkdown } from '../../../../ui/sources/components/store/catalog/communityListingMarkdown.ts';
 import { ALPHA_MODE } from '../engines/alpha-shim.js';
 
@@ -648,7 +649,7 @@ function listingBody(it, { related = '#page-', lede = null } = {}) {
     ${rel.list.length ? `<section class="lp__related">
       <h2>${rel.byCategory ? `More in ${esc(it.category)}` : `More ${esc(k.label)}`}</h2>
       <p>${rel.byCategory ? `Other ${esc(k.label)} for the same job.` : `Other ${esc(k.label)} from the same registry.`}</p>
-      <div class="rel">${rel.list.map((x) => `<a class="rel__card group" href="${related === '#item-' ? '#' + x.slug : '#' + pageId(x)}">${markHTML(x)}<h3>${esc(x.title)}</h3><p>${esc(x.description)}</p><span class="rel__go">View listing ${ICON.chev}</span></a>`).join('')}</div>
+      <div class="rel">${rel.list.map((x) => `<a class="rel__card group" href="${related === '#item-' ? '#' + x.slug : pageHref(x)}">${markHTML(x)}<h3>${esc(x.title)}</h3><p>${esc(x.description)}</p><span class="rel__go">View listing ${ICON.chev}</span></a>`).join('')}</div>
     </section>` : ''}`;
 }
 function itemHTML(it) {
@@ -768,7 +769,9 @@ async function route() {
   if (kind) { closeSheet(); showStore(); setKind(kind.id, { scroll: true }); return; }
   const page = h.startsWith('page-');
   if (page || h.startsWith('item-')) {
-    const slug = page ? 'item-' + h.slice(5) : h;
+    const communityItemId = readCommunityStoreListingPageSlugV1(hash);
+    if (communityItemId === null) { closeSheet(); showStore(); return; }
+    const slug = communityItemId === undefined ? (page ? 'item-' + h.slice(5) : h) : communityStoreItemSlug(communityItemId);
     const navigation = new AbortController();
     detailNavigation = navigation;
     const it = await storeData.detail(slug, navigation.signal).catch(() => null);
@@ -782,7 +785,7 @@ async function route() {
       mountLiveCommunityPreview(pageEl.querySelector('[data-stage]'), it, true);
       return;
     }
-    showStore(); openSheet(itemHTML(it), KIND[it.kind].label, '#' + pageId(it));
+    showStore(); openSheet(itemHTML(it), KIND[it.kind].label, pageHref(it));
     mountLiveCommunityPreview(sheetBody.querySelector('[data-sheet-stage]'), it, false);
   } else if (h.startsWith('job-')) {
     const j = DATA.jobs.find((x) => 'job-' + x.id === h);
@@ -832,7 +835,9 @@ addEventListener('keydown', (e) => {
 /* ── Listing page: a standalone view per listing, routed by #page-… ────── */
 const pageEl = $('[data-page]');
 const storeEl = $('.store');
-const pageId = (it) => 'page-' + it.slug.replace(/^item-/, '');
+const pageHref = (it) => it.sourceId === HAPPIER_COMMUNITY_SOURCE_ID
+  ? communityStoreListingPageUrlV1(it.itemId).hash
+  : '#page-' + it.slug.replace(/^item-/, '');
 let mode = 'store', storeScroll = 0;
 const baseTitle = document.title;
 
@@ -917,7 +922,7 @@ function pageHTML(it) {
   const rel = relatedOf(it);
   const site = safeUrl(it.links?.website) || safeUrl(it.links?.docs) || safeUrl(it.links?.repository);
   const step = (x, dir) => x
-    ? `<a class="lp__step lp__step--${dir} card-surface" href="#${pageId(x)}" aria-label="${dir === 'prev' ? 'Previous' : 'Next'}: ${esc(x.title)}" title="${esc(x.title)}">${ICON[dir === 'prev' ? 'left' : 'right']}</a>`
+    ? `<a class="lp__step lp__step--${dir} card-surface" href="${pageHref(x)}" aria-label="${dir === 'prev' ? 'Previous' : 'Next'}: ${esc(x.title)}" title="${esc(x.title)}">${ICON[dir === 'prev' ? 'left' : 'right']}</a>`
     : `<span class="lp__step lp__step--${dir} card-surface" aria-disabled="true">${ICON[dir === 'prev' ? 'left' : 'right']}</span>`;
   const na = '<span class="na">Not stated</span>';
   const meta = [

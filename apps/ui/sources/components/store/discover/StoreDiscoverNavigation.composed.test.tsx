@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { expect, it, onTestFinished, vi } from 'vitest';
-import { act, flushHookEffects, renderScreen, standardCleanup } from '@/dev/testkit';
+import { act, flushHookEffects, renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
 import { createNavigationPropMock } from '@/dev/testkit/mocks/reactNavigation';
 import { installPromptRegistriesCommonModuleMocks } from '@/components/settings/prompts/registries/promptRegistriesScreenTestHelpers';
 
@@ -109,7 +109,11 @@ vi.mock('@/components/appShell/panes/details/detailsPaneAvailability', () => ({
 }));
 
 const { MarketplaceIndexSourceSnapshotV1Schema, DEFAULT_CURATED_MARKETPLACE_SOURCE_URL, deriveMarketplaceSourceId } = await import('@happier-dev/protocol/marketplace');
-const { HAPPIER_PICKS_SOURCE_ID } = await import('@happier-dev/protocol/registries');
+const {
+  COMMUNITY_INDEX_CATALOG_HTTP_PATH_V1, COMMUNITY_INDEX_HTTP_PATH_V1,
+  HAPPIER_COMMUNITY_CATALOG_URL, HAPPIER_COMMUNITY_SOURCE_ID, HAPPIER_PICKS_SOURCE_ID, communityIndexListingUrlV1,
+  freezeRegistryWorkflowV1,
+} = await import('@happier-dev/protocol/registries');
 const { createRootLayoutFeaturesResponse } = await import('@/dev/testkit/fixtures/featureFixtures');
 const { DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1, PROVIDER_CONNECTIONS_ROWS_ROUTE_V1 } =
   await import('@happier-dev/protocol/providers/connections/connectionRowsV1');
@@ -205,14 +209,19 @@ async function renderDiscoverWithOneJob(options?: { view: string; focused: boole
   const catalogReads: string[] = [];
   const itemReads: string[] = [];
   const failureProbe = { failing: !allHealthy };
+  const homeUrl = `https://store-discover-navigation-${++fixtureSequence}.test`;
   const fixture = await createPlainPromptLibraryCatalogHomeFixture(
-    `https://store-discover-navigation-${++fixtureSequence}.test`,
-    { key: 'registry-sources', value: { v: 2, sources: withFailures ? [
-      { id: deriveMarketplaceSourceId('https://healthy-catalog.test/catalog.json'), title: 'Healthy catalog', format: 'happier-catalog', kinds: ['plugin', 'agent'],
-        url: 'https://healthy-catalog.test/catalog.json', enabled: true, addedAt: 1 },
-      { id: deriveMarketplaceSourceId('https://failure-catalog.test/catalog.json'), title: 'Failure probe', format: 'happier-catalog', kinds: ['plugin', 'agent'],
-        url: 'https://failure-catalog.test/catalog.json', enabled: true, addedAt: 1 },
-    ] : [], disabledSourceIds: [] } },
+    homeUrl,
+    { key: 'registry-sources', value: { v: 2, sources: [
+      ...(options?.communityFollowing ? [{ id: 'community-following', title: 'Following Index', format: 'happier-catalog' as const,
+        kinds: ['asset' as const], url: new URL(COMMUNITY_INDEX_CATALOG_HTTP_PATH_V1, homeUrl).href, enabled: true, addedAt: 1 }] : []),
+      ...(withFailures ? [
+        { id: deriveMarketplaceSourceId('https://healthy-catalog.test/catalog.json'), title: 'Healthy catalog', format: 'happier-catalog', kinds: ['plugin', 'agent'],
+          url: 'https://healthy-catalog.test/catalog.json', enabled: true, addedAt: 1 },
+        { id: deriveMarketplaceSourceId('https://failure-catalog.test/catalog.json'), title: 'Failure probe', format: 'happier-catalog', kinds: ['plugin', 'agent'],
+          url: 'https://failure-catalog.test/catalog.json', enabled: true, addedAt: 1 },
+      ] as const : []),
+    ], disabledSourceIds: [] } },
     'updated',
     {
       serverFeatures: options?.communityFollowing
@@ -343,6 +352,63 @@ it('mounts Following on Discover and opens its canonical registry listing', asyn
       type: 'registryItem', kind: 'asset', sourceId: 'community-following', itemId: 'nightly-triage', version: '2',
     }) },
   });
+});
+
+it('opens the exact custom Index listing from Following when Cloud has the same slug and version', async () => {
+  const homeUrl = 'https://following-index.test';
+  const catalogUrl = `${homeUrl}${COMMUNITY_INDEX_CATALOG_HTTP_PATH_V1}`;
+  const summary = {
+    sourceId: HAPPIER_COMMUNITY_SOURCE_ID, itemId: 'nightly-triage', kind: 'workflow',
+    version: '2', title: 'Followed triage workflow',
+  } as const;
+  const customExact = communityIndexListingUrlV1(catalogUrl, summary.itemId, summary.version);
+  const cloudExact = communityIndexListingUrlV1(HAPPIER_COMMUNITY_CATALOG_URL, summary.itemId, summary.version);
+  const exactReads: string[] = [];
+  const listing = (url: string, title: string) => {
+    exactReads.push(url);
+    const payload = freezeRegistryWorkflowV1({ version: summary.version, definition: { version: 1, inputs: [], defaults: {}, blocks: [{
+      kind: 'wait', id: 'notes', document: { text: `${title} instructions`, references: [], attachments: [] },
+    }] }, automations: [] });
+    return Response.json({ summary: { ...summary, title }, payload, fetchedAt: 1 });
+  };
+  const fixture = await createPlainPromptLibraryCatalogHomeFixture(homeUrl, {
+    key: 'registry-sources', value: { v: 2, disabledSourceIds: [], sources: [] },
+  }, 'updated', {
+    serverFeatures: createRootLayoutFeaturesResponse({ features: { communityIndex: { enabled: true } } }),
+    handleRequest: async path => {
+      if (path === COMMUNITY_INDEX_CATALOG_HTTP_PATH_V1) {
+        return Response.json({ v: 1, kind: 'happier-catalog', items: [{ summary }] });
+      }
+      if (path === `${COMMUNITY_INDEX_HTTP_PATH_V1}/following`) return Response.json({ listings: [summary] });
+      if (`${homeUrl}${path}` === customExact) return listing(customExact, 'Custom Index triage');
+      return null;
+    },
+    handleExternalRequest: async url => url === cloudExact
+      ? listing(cloudExact, 'Cloud Index triage')
+      : new Response(null, { status: 503 }),
+  });
+  onTestFinished(async () => { await standardCleanup(); await fixture.dispose(); nav.reset(); detailsPane.available = true; });
+  await fixture.hydrateAccountSettings();
+  const { useRegistrySourceMutations } = await import('@/registries/useRegistrySourceMutations');
+  const addSource = await renderHook(() => useRegistrySourceMutations());
+  await waitForHomeGovernance(() => expect(addSource.getCurrent().ready).toBe(true));
+  await act(async () => {
+    const added = await addSource.getCurrent().create({ url: `${catalogUrl}/`, kinds: [summary.kind] });
+    expect(added.existing).toBe(false);
+    expect(fixture.read().record).toMatchObject({
+      value: { sources: [{ id: added.source.id, format: 'happier-catalog', url: catalogUrl }] },
+    });
+  });
+  await addSource.unmount();
+  nav.reset();
+  nav.setParams({ view: 'discover' });
+  detailsPane.available = false;
+  const screen = await renderScreen(<AppPaneProvider><Harness nativeListing /></AppPaneProvider>);
+  await press(screen, `store.following.row.${summary.itemId}`);
+  await waitForHomeGovernance(() => expect(exactReads.length).toBeGreaterThan(0));
+  expect(exactReads).toContain(customExact);
+  expect(exactReads).not.toContain(cloudExact);
+  await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('Custom Index triage'));
 });
 
 it('counts Updates on its chip only after a completed check found some', async () => {

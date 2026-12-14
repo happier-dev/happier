@@ -2,7 +2,6 @@ import { readServerConfig } from '@happier-dev/protocol/serverConfig/serverConfi
 import { HAPPIER_CLOUD_FREE_LIMITS_V1 } from '@happier-dev/protocol/plans/happierCloudPlansCatalog';
 import { type ServerConfigEntry } from '@happier-dev/protocol/serverConfig/serverConfigEntry';
 import { INACTIVE_SESSION_RETENTION_MODES } from '@happier-dev/protocol/retention/serverRetentionPolicyV2';
-import { isHappierCloudServerUrl } from '@happier-dev/cli-common/happierCloud';
 
 import type {
     DeleteOlderThanRetentionPolicy,
@@ -14,7 +13,7 @@ import type {
 import { isCloudPlansCatalog } from '@/app/plans/plansConfig';
 import { readRetentionDomainDefinitions } from '@/app/retention/config/retentionDomains';
 import { RETENTION_SERVER_CONFIG as CONFIG } from '@/app/retention/config/retentionServerConfig';
-import { resolveConfiguredCanonicalServerUrl } from '@/app/serverUrls/effectiveServerUrls';
+import { isHappierCloudDeployment } from '@/app/serverUrls/effectiveServerUrls';
 
 import { readRetentionStartsAt } from "../retentionNotice";
 
@@ -120,7 +119,7 @@ function readDomainPolicies(env: NodeJS.ProcessEnv): RetentionDomainPolicies {
 
 /** Cloud's audit-retention ceiling is shared by the sweep and Home's settings projection. */
 export function withCloudAdministrationRetentionPolicy(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
-    if (!isHappierCloudServerUrl(resolveConfiguredCanonicalServerUrl(env) ?? '')) return env;
+    if (!isHappierCloudDeployment(env)) return env;
     return {
         ...env,
         HAPPIER_SERVER_RETENTION__HOME_ADMINISTRATION_EVENTS__MODE: 'delete_older_than',
@@ -130,7 +129,7 @@ export function withCloudAdministrationRetentionPolicy(env: NodeJS.ProcessEnv): 
 
 export function readRetentionSwitches(env: NodeJS.ProcessEnv): Pick<RetentionPolicy, 'enabled' | 'dryRun' | 'dryRunByDefault'> {
     const cloudCatalog = isCloudPlansCatalog(env);
-    const cloudAudit = isHappierCloudServerUrl(resolveConfiguredCanonicalServerUrl(env) ?? '');
+    const cloudAudit = isHappierCloudDeployment(env);
     const enabled = CONFIG.HAPPIER_SERVER_RETENTION__ENABLED;
     const dryRun = CONFIG.HAPPIER_SERVER_RETENTION__DRY_RUN;
     const configuredDryRun = readServerConfig(env, { ...dryRun, default: undefined });
@@ -144,7 +143,7 @@ export function readRetentionSwitches(env: NodeJS.ProcessEnv): Pick<RetentionPol
 
 export function readRetentionPolicyFromEnv(env: NodeJS.ProcessEnv): RetentionPolicy {
     const safeEnv = withCloudAdministrationRetentionPolicy(env ?? EMPTY_ENV);
-    const cloud = isHappierCloudServerUrl(resolveConfiguredCanonicalServerUrl(safeEnv) ?? '');
+    const cloud = isHappierCloudDeployment(safeEnv);
 
     const startsAt = readRetentionStartsAt(safeEnv);
     const noticeDays = readPositiveIntConfig(safeEnv, CONFIG.HAPPIER_SERVER_RETENTION__NOTICE_DAYS);

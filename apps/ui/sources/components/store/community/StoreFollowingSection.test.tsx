@@ -1,16 +1,17 @@
 import * as React from 'react';
+import { Text } from 'react-native';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { HAPPIER_CLOUD_ORIGIN } from '@happier-dev/cli-common/happierCloud';
 import { tryWriteServerEnabledBitInPlace } from '@happier-dev/protocol/features/serverEnabledBit';
-import type { RegistryItemSummaryV1 } from '@happier-dev/protocol/registries';
+import { HAPPIER_COMMUNITY_SOURCE_ID, type RegistryItemSummaryV1 } from '@happier-dev/protocol/registries';
 
-import { renderScreen, standardCleanup } from '@/dev/testkit';
+import { findTestInstanceByTypeContainingText, renderScreen, standardCleanup } from '@/dev/testkit';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
-import { serveActionHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
+import { createPlainPromptLibraryCatalogHomeFixture } from '@/dev/testkit/harness/promptLibraryCatalogBoundary';
 import {
   primeServerFeaturesSnapshot,
   resetServerFeaturesClientForTests,
 } from '@/sync/api/capabilities/serverFeaturesClient';
-import { getStorage } from '@/sync/domains/state/storage';
 
 vi.mock('react-native', async () =>
   (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock(),
@@ -18,7 +19,6 @@ vi.mock('react-native', async () =>
 
 const { StoreFollowingSection } = await import('./StoreFollowingSection');
 
-const accountId = 'account-follower';
 const FOLLOWED_LISTINGS: readonly RegistryItemSummaryV1[] = [
   {
     sourceId: 'community',
@@ -40,7 +40,7 @@ const FOLLOWED_LISTINGS: readonly RegistryItemSummaryV1[] = [
   },
 ];
 
-let served: Awaited<ReturnType<typeof serveActionHomes>> | null = null;
+let served: Awaited<ReturnType<typeof createPlainPromptLibraryCatalogHomeFixture>> | null = null;
 afterEach(async () => {
   await served?.dispose();
   served = null;
@@ -52,6 +52,7 @@ async function mountFollowing(options: Readonly<{
   enabled?: boolean;
   listings?: readonly RegistryItemSummaryV1[];
   status?: number;
+  homeUrl?: string;
   onOpenListing?: (listing: RegistryItemSummaryV1) => void;
 }> = {}) {
   let reads = 0;
@@ -59,11 +60,12 @@ async function mountFollowing(options: Readonly<{
   if (!tryWriteServerEnabledBitInPlace(features, 'communityIndex', options.enabled ?? true)) {
     throw new Error('Unable to set communityIndex feature bit');
   }
-  served = await serveActionHomes({
-    homes: [{ key: 'home', serverUrl: 'https://home.example.test', accountId }],
-    route: (request) => {
-      if (request.path === '/v1/features') return Response.json(features);
-      if (request.path !== '/v1/community-index/following') return undefined;
+  served = await createPlainPromptLibraryCatalogHomeFixture(options.homeUrl ?? HAPPIER_CLOUD_ORIGIN, {
+    key: 'registry-sources', value: { v: 2, sources: [], disabledSourceIds: [] },
+  }, 'updated', {
+    serverFeatures: features,
+    handleRequest: async path => {
+      if (path !== '/v1/community-index/following') return null;
       reads += 1;
       if (options.status && options.status >= 400) {
         return Response.json({ error: 'community_index_not_found' }, { status: options.status });
@@ -71,13 +73,11 @@ async function mountFollowing(options: Readonly<{
       return Response.json({ listings: options.listings ?? FOLLOWED_LISTINGS });
     },
   });
-  const serverId = served.homes.home!.id;
   primeServerFeaturesSnapshot({
-    serverId,
+    serverId: served.home.id,
     snapshot: { status: 'ready', features },
   });
-  const scope = { serverId, accountId };
-  getStorage().setState({ profileScope: scope, settingsScope: scope });
+  await served.hydrateAccountSettings();
   const screen = await renderScreen(
     <StoreFollowingSection onOpenListing={options.onOpenListing} />,
   );
@@ -98,10 +98,19 @@ describe('Store → Following section (community.following.list)', () => {
     }, { timeout: 4000 });
     expect(reads()).toBe(1);
     const firstRow = screen.findByTestId('store.following.row.nightly-triage')!;
-    expect(screen.getTextContent(firstRow)).toContain('Nightly Triage');
-    expect(screen.getTextContent(firstRow)).toContain('Ana Ruiz');
+    expect(findTestInstanceByTypeContainingText(firstRow, Text, 'Nightly Triage')).toBeDefined();
+    expect(findTestInstanceByTypeContainingText(firstRow, Text, 'Ana Ruiz')).toBeDefined();
     await screen.pressByTestIdAsync('store.following.row.nightly-triage');
     expect(opened.map((item) => item.itemId)).toEqual(['nightly-triage']);
+    expect(opened[0]?.sourceId).toBe(HAPPIER_COMMUNITY_SOURCE_ID);
+  });
+
+  it('offers Retry when the custom Home has no configured Index descriptor', async () => {
+    const { screen, reads } = await mountFollowing({ homeUrl: 'https://home.example.test' });
+    await vi.waitFor(() => expect(screen.findByTestId('store.following.error')).not.toBeNull());
+    await screen.pressByTestIdAsync('store.following.error-action');
+    await vi.waitFor(() => expect(reads()).toBe(2));
+    expect(screen.findByTestId('store.following.row.nightly-triage')).toBeNull();
   });
 
   it('shows a quiet empty state when no followed creators have published listings', async () => {

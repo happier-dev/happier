@@ -24,6 +24,7 @@ export * from './registryPetV1.js';
 export * from './happierCatalogV1.js';
 export * from './communityIndexV1.js';
 export * from './communityIndexReadV1.js';
+export * from './communityStoreListingLinkV1.js';
 export * from './registryAssetPackV1.js';
 export * from './registryWorkflowPublicationV1.js';
 export * from './registryCopyLineageV1.js';

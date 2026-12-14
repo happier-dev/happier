@@ -14,11 +14,15 @@ const base = '/r11/data/store';
 const canonicalSlug = /^item-([a-zA-Z0-9-]+)-[a-f0-9]{20}$/;
 const communityPrefix = 'item-community-';
 
+export function communityStoreItemSlug(itemId) {
+  return `${communityPrefix}${itemId}`;
+}
+
 function projectCommunitySummary(summary, extra = {}) {
   const { kind, itemId } = summary;
   return {
     ...summary,
-    slug: `${communityPrefix}${itemId}`,
+    slug: communityStoreItemSlug(itemId),
     sourceId: HAPPIER_COMMUNITY_SOURCE_ID,
     category: summary.appMetadata?.category ?? 'Community',
     updatedAt: summary.updatedAt === undefined ? undefined : new Date(summary.updatedAt).toISOString().slice(0, 10),

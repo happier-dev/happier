@@ -103,7 +103,7 @@ export const StoreFollowingSection = React.memo(function StoreFollowingSection(
               testID="store.following.error"
               kind="error"
               title={t('capabilities.store.community.mine.loadFailed')}
-              primaryAction={{
+              action={{
                 label: t('common.retry'),
                 onPress: () => setReloadToken((token) => token + 1),
               }}
@@ -126,7 +126,7 @@ export const StoreFollowingSection = React.memo(function StoreFollowingSection(
                   title={listing.title}
                   description={listing.description ? `${byline} · ${listing.description}` : byline}
                   mark={<FollowingListingMark listing={listing} />}
-                  divider={index < state.listings.length - 1}
+                  divider={index < state.listings.length - 1 ? undefined : false}
                   onPress={props.onOpenListing ? () => props.onOpenListing?.(listing) : undefined}
                 />
               );

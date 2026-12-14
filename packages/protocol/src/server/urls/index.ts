@@ -1,3 +1,5 @@
+export const HAPPIER_PUBLIC_WEBSITE_ORIGIN_V1 = 'https://happier.dev';
+
 export {
   isLiteralLoopbackHostname,
   isLoopbackHostname,

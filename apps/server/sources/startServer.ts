@@ -3,8 +3,7 @@ import { enableDatabaseRecordCountsOnScrape, setSocketAdapterModeInfo } from '@/
 import { activityCache } from '@/app/presence/sessionCache';
 import { initEncrypt } from '@/modules/encrypt';
 import { readServerKeyrings } from '@/modules/serverKeyring';
-import { isHappierCloudServerUrl } from '@happier-dev/cli-common/happierCloud';
-import { resolveConfiguredCanonicalServerUrl } from '@/app/serverUrls/effectiveServerUrls';
+import { isHappierCloudDeployment } from '@/app/serverUrls/effectiveServerUrls';
 import { loadFiles, initFilesLocalFromEnv, initFilesS3FromEnv } from '@/storage/blob/files';
 import {
     applySqliteRuntimePragmas,
@@ -172,7 +171,7 @@ export async function startServer(flavor: ServerFlavor, options?: StartServerOpt
     }
 
     // Validate Cloud configuration before Light installs local fallback keys.
-    const cloud = isHappierCloudServerUrl(resolveConfiguredCanonicalServerUrl(deploymentEnv) ?? '');
+    const cloud = isHappierCloudDeployment(deploymentEnv);
     if (cloud && (!deploymentEnv.HAPPIER_SERVER_AUTH_KEYRING || !deploymentEnv.HAPPIER_SERVER_STORAGE_KEYRING)) {
         throw Object.assign(new Error('Happier Cloud requires both the auth signing and storage sealing keyrings'), {
             code: 'CLOUD_SERVER_KEYRINGS_REQUIRED',

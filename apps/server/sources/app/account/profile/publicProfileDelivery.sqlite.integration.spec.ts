@@ -9,7 +9,11 @@ import { changeUsernameInTx } from '@/app/social/usernameUpdate';
 import { DEFAULT_PUBLIC_PROFILE_POLICY_V1 } from '@happier-dev/protocol/account/publicProfile';
 import { DEFAULT_PUBLIC_PROFILE_APPEARANCE_V1, PublicProfilePublishBodyV1Schema, PublicProfileReadResultV1Schema } from '@happier-dev/protocol/account/publicProfilePublication';
 import { normalizeUsageQuery } from '@happier-dev/protocol/inputs/usageQuery';
+import { HAPPIER_CLOUD_ORIGIN } from '@happier-dev/cli-common/happierCloud';
+import { COMMUNITY_INDEX_HTTP_PATH_V1, CommunityIndexListingReadV1Schema, freezeRegistryWorkflowV1,
+    HAPPIER_COMMUNITY_CATALOG_URL, communityIndexListingUrlV1, readCommunityStoreListingPageSlugV1 } from '@happier-dev/protocol/registries';
 import { registerAccountPublicProfileRoutes } from '@/app/api/routes/account/registerAccountPublicProfileRoutes';
+import { registerCommunityIndexRoutes } from '@/app/api/routes/communityIndex/registerCommunityIndexRoutes';
 import { readPublicProfileForAccount } from './publicProfileRead';
 import * as svgRenderer from './render/publicProfileSvg';
 import * as htmlRenderer from './render/publicProfileHtml';
@@ -299,26 +303,16 @@ describe('anonymous public-profile delivery', () => {
         });
     });
 
-    it('passes live published Store listings into renderPublicProfileHtml when the profile layout includes a store_published widget', async () => {
+    it.each(['cloud', 'custom'] as const)('delivers live published Store listings on a %s profile', async home => {
+        harness.resetEnv({
+            HAPPIER_FEATURE_COMMUNITY_INDEX__ENABLED: 'true',
+            HAPPIER_CANONICAL_SERVER_URL: home === 'cloud' ? HAPPIER_CLOUD_ORIGIN : 'https://custom-index.example',
+        });
+        const listingSlug = home === 'cloud' ? 'triage-bot' : 'custom-triage-bot';
         const account = await db.account.create({ data: { publicKey: 'public-profile-store-owner', username: 'store_owner' } });
         await db.communityIndexListing.create({
             data: {
-                slug: 'triage-bot',
-                kind: 'workflow',
-                publisherAccountId: account.id,
-                publisherByline: '@store_owner',
-                title: 'Triage Bot Workflow',
-                summary: 'Triages open session questions.',
-                markdownDescription: 'Detailed description',
-                galleryKeys: [],
-                tags: [],
-                license: 'MIT',
-                status: 'live',
-            },
-        });
-        await db.communityIndexListing.create({
-            data: {
-                slug: 'hidden-draft',
+                slug: `hidden-draft-${home}`,
                 kind: 'workflow',
                 publisherAccountId: account.id,
                 publisherByline: '@store_owner',
@@ -360,15 +354,39 @@ describe('anonymous public-profile delivery', () => {
         await withAuthenticatedTestApp(app => {
             registerAccountPublicProfileRoutes(app);
             registerPublicProfileReadRoutes(app);
+            registerCommunityIndexRoutes(app);
         }, async app => {
             const headers = { 'x-test-user-id': account.id };
+            const payload = freezeRegistryWorkflowV1({ version: '1', definition: { version: 1, inputs: [], defaults: {}, blocks: [{
+                kind: 'wait', id: 'triage', document: { text: 'Triage the report', references: [], attachments: [] },
+            }] }, automations: [] });
+            expect(payload).not.toBeNull();
+            const listing = await app.inject({ method: 'POST', url: `${COMMUNITY_INDEX_HTTP_PATH_V1}/listings`, headers, payload: {
+                slug: listingSlug, kind: 'workflow', version: '1', title: 'Triage Bot Workflow', summary: 'Triages open session questions.',
+                publisherByline: '@store_owner', markdownDescription: 'Detailed description', galleryKeys: [], tags: [],
+                cover: null, category: null, license: 'MIT', payload,
+            } });
+            expect(listing.statusCode, listing.body).toBe(201);
             const pub = await app.inject({ method: 'POST', url: '/v1/account/public-profile/publish', headers, payload: candidate });
             expect(pub.json().kind).toBe('updated');
             const page = await app.inject('/@store_owner');
             expect(page.statusCode).toBe(200);
             expect(page.body).toContain('Triage Bot Workflow');
             expect(page.body).toContain('Triages open session questions.');
-            expect(page.body).toContain('https://profiles.example/prefix/store/triage-bot');
+            const listingHref = page.body.match(/href="([^"]+)"[^>]*>Triage Bot Workflow<\/a>/)?.[1];
+            if (home === 'cloud') {
+                expect(listingHref).toBe('https://happier.dev/store#page-community-triage-bot');
+                const slug = readCommunityStoreListingPageSlugV1(new URL(listingHref!).hash);
+                expect(slug).toBe('triage-bot');
+                const exactUrl = new URL(communityIndexListingUrlV1(HAPPIER_COMMUNITY_CATALOG_URL, slug!));
+                const exact = await app.inject(exactUrl.pathname);
+                expect(exact.statusCode).toBe(200);
+                expect(CommunityIndexListingReadV1Schema.parse(exact.json()).summary).toMatchObject({
+                    itemId: 'triage-bot', title: 'Triage Bot Workflow', version: '1',
+                });
+            } else {
+                expect(listingHref).toBeUndefined();
+            }
             expect(page.body).not.toContain('Restricted Listing');
             const etag1 = String(page.headers.etag);
             expect(etag1.length).toBeGreaterThan(0);
@@ -377,7 +395,7 @@ describe('anonymous public-profile delivery', () => {
             expect(unchanged.statusCode).toBe(304);
 
             await db.communityIndexListing.update({
-                where: { slug: 'triage-bot' },
+                where: { slug: listingSlug },
                 data: { title: 'Triage Bot Workflow v2' },
             });
             const updated = await app.inject({ method: 'GET', url: '/@store_owner', headers: { 'if-none-match': etag1 } });
@@ -390,7 +408,7 @@ describe('anonymous public-profile delivery', () => {
             expect(unchangedAfterUpdate.statusCode).toBe(304);
 
             await db.communityIndexListing.update({
-                where: { slug: 'triage-bot' },
+                where: { slug: listingSlug },
                 data: { status: 'restricted' },
             });
             const restricted = await app.inject({ method: 'GET', url: '/@store_owner', headers: { 'if-none-match': etag2 } });

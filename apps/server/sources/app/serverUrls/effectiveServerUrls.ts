@@ -1,3 +1,4 @@
+import { isHappierCloudServerUrl } from '@happier-dev/cli-common/happierCloud';
 import { SERVER_CONFIG } from '@happier-dev/protocol/serverConfig/registry';
 import { readServerConfig } from '@happier-dev/protocol/serverConfig/serverConfigCodec';
 import { HAPPIER_HOSTED_WEBAPP_URL_V1 } from '@happier-dev/protocol/server/urls/hostedWebappUrl';
@@ -51,6 +52,10 @@ export function resolveConfiguredCanonicalServerUrl(env: NodeJS.ProcessEnv): str
         return undefined;
     }
     return resolveConfiguredPublicServerUrl(env);
+}
+
+export function isHappierCloudDeployment(env: NodeJS.ProcessEnv): boolean {
+    return isHappierCloudServerUrl(resolveConfiguredCanonicalServerUrl(env) ?? '');
 }
 
 export function resolveConfiguredPublicServerUrl(env: NodeJS.ProcessEnv): string | undefined {

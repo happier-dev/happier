@@ -17,12 +17,14 @@ it('returns from a listing to Discover while the catalog refresh is pending and 
     vi.stubGlobal('matchMedia', () => ({ matches: true, addEventListener() {} }));
     class TestObserver {
         observe() {}
+        unobserve() {}
         disconnect() {}
     }
     vi.stubGlobal('ResizeObserver', TestObserver);
     vi.stubGlobal('IntersectionObserver', TestObserver);
     vi.stubGlobal('requestIdleCallback', () => 1);
     vi.stubGlobal('cancelIdleCallback', () => {});
+    vi.stubGlobal('scrollTo', () => {});
     // jsdom provides the live DOM and history, but no canvas drawing context.
     const canvas = {
         clearRect() {},
@@ -31,7 +33,7 @@ it('returns from a listing to Discover while the catalog refresh is pending and 
     } as unknown as CanvasRenderingContext2D;
     vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(canvas);
     document.body.innerHTML = `<canvas data-field></canvas><canvas data-sky-canvas></canvas><main class="store">${HTML}</main>`;
-    history.replaceState(null, '', '#store');
+    history.replaceState(null, '', '/store#store');
     const navigateTo = (hash: string) => {
         const oldURL = location.href;
         history.pushState(null, '', hash);
@@ -95,6 +97,11 @@ it('returns from a listing to Discover while the catalog refresh is pending and 
         navigateTo('#item-community-starlight');
         await vi.waitFor(() => expect(sheet.querySelector('a[href="https://profiles.example.test/@creator_profile"]')?.textContent)
             .toBe('Creator profile'));
+
+        const fullPageLink = sheet.querySelector<HTMLAnchorElement>('[data-open-page]');
+        expect(`${fullPageLink?.pathname}${fullPageLink?.hash}`).toBe('/store#page-community-starlight');
+        navigateTo(fullPageLink!.hash);
+        await vi.waitFor(() => expect(document.querySelector('[data-page] h1')?.textContent).toBe('Starlight'));
     } finally {
         finishRefresh(catalog([]));
         vi.clearAllTimers();

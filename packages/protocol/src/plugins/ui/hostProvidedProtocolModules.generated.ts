@@ -2457,6 +2457,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_MODULE_IMPORTERS: Readonly<Record<
     '@happier-dev/protocol/registries/assetItemTypesV1': () => import('../../registries/assetItemTypesV1.js'),
     '@happier-dev/protocol/registries/communityIndexReadV1': () => import('../../registries/communityIndexReadV1.js'),
     '@happier-dev/protocol/registries/communityIndexV1': () => import('../../registries/communityIndexV1.js'),
+    '@happier-dev/protocol/registries/communityStoreListingLinkV1': () => import('../../registries/communityStoreListingLinkV1.js'),
     '@happier-dev/protocol/registries/formats/acpRegistry': () => import('../../registries/formats/acpRegistry.js'),
     '@happier-dev/protocol/registries/formats/chromeWebStore': () => import('../../registries/formats/chromeWebStore.js'),
     '@happier-dev/protocol/registries/formats/claudeMarketplace': () => import('../../registries/formats/claudeMarketplace.js'),

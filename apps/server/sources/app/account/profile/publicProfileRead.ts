@@ -1,6 +1,8 @@
 import type { PublicProfileContextV1, PublicProfileOwnerReadV1, PublicProfileOwnerRecordV1, PublicProfileReadResultV1 } from '@happier-dev/protocol/account/publicProfilePublication';
 import { projectPublicProfile, projectPublicProfileIdentity } from '@happier-dev/protocol/account/projectPublicProfile';
+import { communityStoreListingPageUrlV1 } from '@happier-dev/protocol/registries/communityStoreListingLinkV1';
 import { inReadSnapshot, type Tx } from '@/storage/inTx';
+import { isHappierCloudDeployment } from '@/app/serverUrls/effectiveServerUrls';
 import { parsePublicProfileRecord, type PublicProfileServerDependencies } from './publicProfileStorage';
 import { readPublicProfilePicture } from './publicProfilePicture';
 import { isServerFeatureEnabledForRequest } from '@/app/features/catalog/serverFeatureGate';
@@ -9,7 +11,7 @@ import { matchesHttpIfNoneMatch as matchesPublicProfileEtag } from '@/app/api/ut
 import { publicProfileSyncedAge } from './render/publicProfileLabels';
 
 export type PublicProfileStorePublished = Readonly<{
-    items: ReadonlyArray<Readonly<{ slug: string; title: string; kind: string; summary?: string; href: string }>>;
+    items: ReadonlyArray<Readonly<{ slug: string; title: string; kind: string; summary?: string; href?: string }>>;
 }>;
 
 export interface PublicProfileDelivery {
@@ -160,13 +162,14 @@ async function resolvePublicProfileInTx(tx: Tx, handle: string, env: NodeJS.Proc
         orderBy: { slug: 'asc' },
         select: { slug: true, title: true, kind: true, summary: true },
     });
+    const isCloudIndex = isHappierCloudDeployment(env);
     const storePublished: PublicProfileStorePublished = {
         items: rows.map(row => ({
             slug: row.slug,
             title: row.title,
             kind: row.kind,
             ...(row.summary ? { summary: row.summary } : {}),
-            href: new URL(`store/${encodeURIComponent(row.slug)}`, new URL('./', result.view.urls.page)).toString(),
+            ...(isCloudIndex ? { href: communityStoreListingPageUrlV1(row.slug).href } : {}),
         })),
     };
     return { result, accountId: account.id, storePublished };

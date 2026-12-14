@@ -1,12 +1,13 @@
 import { readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import { HAPPIER_PUBLIC_WEBSITE_ORIGIN_V1 } from '@happier-dev/protocol/server/urls';
 
 const PRODUCTION_DOCS_ORIGIN = 'https://docs.happier.dev';
 
 export function websiteDeployment(env = process.env) {
     const next = env.HAPPIER_NEXT_DEPLOYMENT === 'true';
     return {
-        siteOrigin: next ? 'https://next.happier.dev' : 'https://happier.dev',
+        siteOrigin: next ? 'https://next.happier.dev' : HAPPIER_PUBLIC_WEBSITE_ORIGIN_V1,
         docsOrigin: next ? 'https://docs.next.happier.dev' : PRODUCTION_DOCS_ORIGIN,
         noindex: false,
     };

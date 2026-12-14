@@ -1,7 +1,6 @@
 import type { Tx } from '@/storage/inTx';
-import { isHappierCloudServerUrl } from '@happier-dev/cli-common/happierCloud';
 import { HAPPIER_CLOUD_TERMS_VERSION, type HostedTermsAcceptance, type HostedTermsOptInContext } from '@happier-dev/protocol/auth/hostedTermsAcceptance';
-import { resolveConfiguredCanonicalServerUrl } from '@/app/serverUrls/effectiveServerUrls';
+import { isHappierCloudDeployment } from '@/app/serverUrls/effectiveServerUrls';
 
 export type TermsAcceptanceContext = 'signup' | HostedTermsOptInContext;
 
@@ -13,7 +12,7 @@ export class HostedTermsOptInRequiredError extends Error {
 }
 
 export function requiresHappierCloudTerms(env: NodeJS.ProcessEnv): boolean {
-    return isHappierCloudServerUrl(resolveConfiguredCanonicalServerUrl(env) ?? '');
+    return isHappierCloudDeployment(env);
 }
 
 /** Record a deliberate confirmation once at the effect's owning transaction. */
