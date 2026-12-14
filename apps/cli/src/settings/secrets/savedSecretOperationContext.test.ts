@@ -1,13 +1,28 @@
 import { expect, it } from 'vitest';
 import { AccountSettingsSchema, sealSavedSecretResourceStoredContentV1 } from '@happier-dev/protocol';
+import { normalizeCliActionThrownError } from '@/cli/commands/session/shared/normalizeActionExecuteResult';
+import { projectCliActionFailure } from '@/cli/commands/session/shared/projectCliActionFailure';
 import type { ActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { withdrawSavedSecretCatalogInSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { createSavedSecretMaterializerFromSnapshotV1 } from './savedSecretCatalog';
-import { createInvocationSavedSecretOperationContextV1 } from './savedSecretOperationContext';
+import { createInvocationSavedSecretOperationContextV1, createRequesterSettingsUnavailableError } from './savedSecretOperationContext';
 
 const ref = 'happier:shared-secret:v1:provider-key';
 const token = 'synthetic-operation-token';
+
+it('reports the Saved Secret custody refusal through the public Action result', () => {
+  const { failure } = normalizeCliActionThrownError(createRequesterSettingsUnavailableError('saved_secret'));
+  expect(projectCliActionFailure(failure)).toMatchObject({
+    code: 'requester_account_material_unavailable',
+    effectAttempted: false,
+    failureCause: {
+      phase: 'requester.settings',
+      errorCode: 'requester_account_material_unavailable',
+      nativeErrorReason: 'saved_secret',
+    },
+  });
+});
 
 function sourceSnapshot(version: number): ActiveAccountSettingsSnapshot {
   const resourceDataKey = new Uint8Array(32).fill(version);

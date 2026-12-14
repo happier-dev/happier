@@ -72,9 +72,16 @@ export function createRequesterSettingsUnavailableError(requirement: 'requester_
   /** The requester's Settings moved after it decided; sending again reads the current ones. */
   reason?: 'requester_settings_changed') {
   const errorCode = 'requester_account_material_unavailable';
-  return createActionExecuteFailureError({ ok: false, errorCode, error: errorCode, details: { requirement }, effectAttempted: false,
-    ...(reason ? { failureCause: { phase: 'execution_authorization', errorClass: 'Error', errorCode, httpStatus: null,
-      nativeErrorReason: reason } } : {}) });
+  return createActionExecuteFailureError({
+    ok: false, errorCode, error: errorCode, details: { requirement }, effectAttempted: false,
+    failureCause: {
+      phase: reason ? 'execution_authorization' : 'requester.settings',
+      errorClass: 'Error',
+      errorCode,
+      httpStatus: null,
+      nativeErrorReason: reason ?? requirement,
+    },
+  });
 }
 
 export function createInvocationSavedSecretOperationContextV1(input: Readonly<{
