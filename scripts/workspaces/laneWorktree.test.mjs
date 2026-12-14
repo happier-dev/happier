@@ -5,6 +5,7 @@ import { link, mkdtemp, mkdir, open, readFile, rm, writeFile } from 'node:fs/pro
 import { devNull, tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
+import { pathToFileURL } from 'node:url';
 
 import { CONTROLLER_DISK_FLOOR_BYTES } from './commitGateDiskFloor.mjs';
 import { runLaneWorktreeCommand } from './laneWorktree.mjs';
@@ -156,6 +157,48 @@ test('a sparse exact-testing lane includes cross-app tools without expanding the
       assert.equal(await readFile(join(lane.path, file), 'utf8'), 'fixture\n', file);
     }
     await assert.rejects(readFile(join(lane.path, otherSource)), { code: 'ENOENT' });
+  }
+});
+
+test('sparse lanes exposing the UI manifest can load its dependency-only postinstall inputs', async t => {
+  const repo = await fixture(t);
+  const files = {
+    'apps/ui/package.json': JSON.stringify({ scripts: { 'postinstall:real': 'node ./tools/postinstall.mjs' } }),
+    'apps/ui/tools/postinstall.mjs': `
+      import '../scripts/sourceUiAssetPaths.mjs';
+      import './postinstall/verify.mjs';
+      import { readFile } from 'node:fs/promises';
+      export default await readFile(new URL('./react-native-enriched-markdown/md4c.esm.single-file.js', import.meta.url), 'utf8');
+    `,
+    'apps/ui/tools/postinstall/verify.mjs': `
+      import { access } from 'node:fs/promises';
+      await access(new URL('../../../../patches/vendor.patch', import.meta.url));
+    `,
+    'apps/ui/tools/react-native-enriched-markdown/md4c.esm.single-file.js': 'vendored wasm',
+    'apps/ui/scripts/sourceUiAssetPaths.mjs': '',
+    'apps/ui/sources/feature/index.ts': '',
+    'apps/ui/sources/other/index.ts': '',
+    'patches/vendor.patch': '',
+    'scripts/testing/runExactTree.mjs': '',
+  };
+  for (const [file, contents] of Object.entries(files)) {
+    await mkdir(dirname(join(repo.repo, file)), { recursive: true });
+    await writeFile(join(repo.repo, file), contents);
+  }
+  repo.git('add', '--', ...Object.keys(files));
+  repo.git('-c', 'user.name=Lane Fixture', '-c', 'user.email=lane-fixture@example.invalid', 'commit', '-qm', 'UI install inputs');
+  for (const [index, selection] of ['scripts/testing', 'apps/ui/sources/feature', 'selected'].entries()) {
+    const args = ['create', `LANE-UI-${index}`, `--sparse=${selection}`];
+    const lane = await runLaneWorktreeCommand({ ...repo, args, write() {} });
+    const ui = join(lane.path, 'apps/ui');
+    await assert.rejects(readFile(join(ui, 'sources/other/index.ts')), { code: 'ENOENT' });
+    const manifest = readFile(join(ui, 'package.json'), 'utf8');
+    if (selection === 'selected') {
+      await assert.rejects(manifest, { code: 'ENOENT' });
+      continue;
+    }
+    const [, entry] = JSON.parse(await manifest).scripts['postinstall:real'].split(' ');
+    assert.equal((await import(pathToFileURL(join(ui, entry)).href)).default, 'vendored wasm');
   }
 });
 

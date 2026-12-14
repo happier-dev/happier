@@ -563,8 +563,15 @@ export async function runLaneWorktreeCommand({ args, repo = process.cwd(), env =
         return selected === 'scripts' || selected === join('scripts', 'testing');
       });
       const testingTools = includesExactTesting ? exactTestingDirectories : [];
+      const directories = new Set([...sparse, ...sparseInstallDirectories, ...testingTools]);
+      // Selecting any UI subdirectory exposes its package.json in cone mode.
+      // Dependency refresh then loads the UI postinstall and its asset helpers.
+      if ([...directories].some(directory => normalize(directory).startsWith(join('apps', 'ui') + sep))) {
+        directories.add('apps/ui/scripts');
+        directories.add('apps/ui/tools');
+      }
       const checkoutSelection = sparse.length
-        ? ['--cone', '--', ...new Set([...sparse, ...sparseInstallDirectories, ...testingTools])]
+        ? ['--cone', '--', ...directories]
         : ['--no-cone', '--', ...broadCheckoutPatterns];
       await git(['sparse-checkout', 'set', ...checkoutSelection], path);
       await git(['checkout', '--detach', record.base], path);
