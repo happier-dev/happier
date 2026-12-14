@@ -114,6 +114,14 @@ describe('runtime authentication recovery', () => {
     expect(SessionRuntimeIssueV1Schema.parse({ v: 1, scope: 'primary_session', status: 'failed',
       code: 'agent_session_error', source: 'agent_session_error', occurredAt: 1, failureCause: issue }).failureCause).toEqual(issue);
   });
+  it('retains the Action cause when publication requires private Session metadata', () => {
+    const failureCause = { phase: 'agent.turn', errorClass: 'TypeError', errorCode: 'ECONNRESET', httpStatus: 503 };
+    const error = { code: 'metadata_privacy_upgrade_required', failureCause };
+    expect(projectSessionRuntimeFailureCause(error, 'turn_start')).toEqual({
+      code: 'metadata_privacy_upgrade_required', phase: 'turn_start', failureReason: 'session_configuration_invalid',
+      retryable: false, actionCause: failureCause, providerErrorCode: 'ECONNRESET', httpStatus: 503,
+    });
+  });
   it.each(['native', 'action'] as const)('reads the canonical PluginError data %s cause at the Session boundary', kind => {
     const native = { phase: 'turn_start', failureReason: 'permission_denied', providerErrorCode: 'EACCES' };
     const action = { phase: 'agent.launch', errorClass: 'TypeError', errorCode: 'ECONNRESET', httpStatus: null };

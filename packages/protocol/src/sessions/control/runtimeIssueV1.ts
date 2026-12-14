@@ -541,6 +541,9 @@ export function readSessionRuntimeFailureCause(
       : {}),
   });
   if (parsed.success) return parsed.data;
+  const privacyFailure = phase && readDataField(error, 'code') === 'metadata_privacy_upgrade_required'
+    ? { code: 'metadata_privacy_upgrade_required', phase, failureReason: 'session_configuration_invalid', retryable: false } as const
+    : undefined;
   if (phase === 'client_start' && readDataField(error, 'code') === 'agent_isolation_unavailable'
     && readDataField(details, 'launchKind') === 'mcp_stdio') {
     const reason = McpStdioStartupRefusalReasonSchema.safeParse(readDataField(details, 'reason'));
@@ -552,12 +555,15 @@ export function readSessionRuntimeFailureCause(
   const action = ActionFailureCauseV1Schema.safeParse(cause);
   const code = (phase ? z.optional(SessionRuntimeFailureCauseCodeV1Schema) : ProviderErrorCodeV1Schema)
     .safeParse(readDataField(providerError, 'code'));
-  if (!action.success || !code.success || (!phase && action.data.phase !== 'providers.catalog')) return undefined;
+  if (!action.success || (!code.success && !privacyFailure) || (!phase && action.data.phase !== 'providers.catalog')) {
+    return privacyFailure;
+  }
   return {
     ...(code.data === undefined ? {} : { code: code.data }),
     phase: phase ?? 'client_start', failureReason: 'unknown', actionCause: action.data,
     ...(action.data.errorCode === null ? {} : { providerErrorCode: action.data.errorCode }),
     ...(action.data.httpStatus === null ? {} : { httpStatus: action.data.httpStatus }),
+    ...privacyFailure,
   };
 }
 

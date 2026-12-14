@@ -8,7 +8,7 @@ import { projectSessionModelTransitionRequestedSelectionV1, type SessionModelMut
 import type { AgentSessionProviderBinding } from '@happier-dev/plugin-sdk/agents/runtime';
 import type { TeamCredentialProviderModelSelectionV1 } from '@happier-dev/protocol/teams';
 import { resolveRetainedTeamProviderBindingRevisionV1 } from '@happier-dev/protocol/teams/credentials/sessionBindingIntentV1';
-import type { SessionModelSelectionV2 } from '@happier-dev/protocol/providers/selection/v2';
+import type { SessionModelSelection, SessionModelSelectionV2 } from '@happier-dev/protocol/providers/selection/v2';
 import type { SessionRouteModelTransitionDividerV2 } from '@happier-dev/protocol/sessions/agentTransitionDivider';
 import { projectPluginFailureMessage } from '@/plugins/runtime/lifecycle/utils';
 import { classifyPrimarySessionRuntimeIssue } from '@/agent/runtime/session/errors/classifyPrimarySessionRuntimeIssue';
@@ -321,7 +321,7 @@ export function createSessionModelTransitionCoordinator(params: Readonly<{
   initialActiveTarget: AuthorizedSessionModelTransitionTarget;
   initialActiveTargetConfirmed: boolean;
   /** Current durable source, distinct from the route still opened until restart. */
-  readModelSelectionIntent: () => SessionModelSelectionV2 | null;
+  readModelSelectionIntent: () => SessionModelSelection | null;
   isCurrentRun: () => boolean;
   checkCurrentPublisherAuthority: () => Promise<boolean>;
   authorize: (
@@ -407,6 +407,19 @@ export function createSessionModelTransitionCoordinator(params: Readonly<{
   dispose: () => Promise<void>;
 }> {
   let activeTarget = params.initialActiveTarget;
+  const isActivePromptModelSelection = (selection: SessionModelRef): boolean => {
+    if (!sameSelection(activeTarget.selection, projectSessionModelTransitionRequestedSelectionV1(selection))) return false;
+    if ('source' in selection && selection.source === 'connected_account') {
+      return areConnectedAccountSessionModelRefsEqual(selection, activeTarget.connectedAccountSelection);
+    }
+    const activeTeam = readTeamRoute(activeTarget);
+    if ('source' in selection && selection.source === 'team_resource') {
+      return activeTeam?.modelId === selection.modelId && sameTeamResourceBinding(selection, activeTeam);
+    }
+    // An unqualified model operand cannot stand in for an opened Team or Connected Account source.
+    return activeTeam == null && activeTarget.connectedAccountSelection === undefined
+      && activeTarget.providerBinding?.source?.kind !== 'connected_account';
+  };
   let runtimeReplacementTarget: AuthorizedSessionModelTransitionTarget | null = null;
   let observedAppliedTarget = params.initialActiveTargetConfirmed === false
     ? null : params.initialActiveTarget;
@@ -1067,10 +1080,12 @@ export function createSessionModelTransitionCoordinator(params: Readonly<{
     // Preserve explicit V2 source identity through admission. Legacy tuples
     // may retain the already opened Team source, but cannot select a new one.
     const explicitModel = 'source' in proposal.modelRef ? { v: 2 as const, updatedAt: 0, ref: proposal.modelRef } : null;
-    const desiredModel = explicitModel ?? (proposal.source === 'prompt'
+    const retainedIntent = proposal.source === 'prompt'
       || (proposal.source === 'metadata' && proposal.reuseInitialAdmission === true)
-      ? params.readModelSelectionIntent() : null);
-    const connectedAccountSelection = desiredModel?.ref.source === 'connected_account' ? desiredModel.ref : null;
+      ? params.readModelSelectionIntent() : null;
+    const retainedV2Ref = retainedIntent?.v === 2 ? retainedIntent.ref : null;
+    const desiredModel = explicitModel?.ref ?? retainedV2Ref;
+    const connectedAccountSelection = desiredModel?.source === 'connected_account' ? desiredModel : null;
     const carriesActiveConnectedAccountSelection = connectedAccountSelection !== null
       && sameSelection(activeTarget.selection, proposal.selection)
       && areConnectedAccountSessionModelRefsEqual(activeTarget.connectedAccountSelection, connectedAccountSelection)
@@ -1088,28 +1103,45 @@ export function createSessionModelTransitionCoordinator(params: Readonly<{
     let carriesActiveTeamSelection = false;
     if (proposal.source === 'prompt'
       && proposal.selection.providerConnectionId === null
-      && desiredModel?.ref.source === 'team_resource'
-      && desiredModel.ref.agentTargetKey === proposal.selection.agentTargetKey
-      && desiredModel.ref.modelId === proposal.selection.modelId) {
-      if (!explicitModel && (!sameTeamResourceBinding(desiredModel.ref, activeTeam)
+      && desiredModel?.source === 'team_resource'
+      && desiredModel.agentTargetKey === proposal.selection.agentTargetKey
+      && desiredModel.modelId === proposal.selection.modelId) {
+      if (!explicitModel && (!sameTeamResourceBinding(desiredModel, activeTeam)
         || (!sameSelection(activeTarget.selection, proposal.selection)
-          && desiredModel.ref.deliveryMode !== 'brokered'))) {
+          && desiredModel.deliveryMode !== 'brokered'))) {
         // A newly selected Team source is waiting for restart. Its V1 prompt
         // projection cannot authorize either the old source or native execution.
         await settleBeforeRuntimeEffect(proposal, failure('restart_required', activeTarget.selection,
           proposal.selection, 'team_resource_binding_changed'));
         return;
       }
-      carriesActiveTeamSelection = sameTeamResourceBinding(desiredModel.ref, activeTeam);
+      carriesActiveTeamSelection = sameTeamResourceBinding(desiredModel, activeTeam);
     }
+    const carriesRetainedTeamIntent = carriesActiveTeamSelection
+      && desiredModel?.source === 'team_resource'
+      && retainedV2Ref?.source === 'team_resource'
+      && retainedV2Ref.modelId === proposal.selection.modelId
+      && sameTeamResourceBinding(retainedV2Ref, activeTeam)
+      && resolveRetainedTeamProviderBindingRevisionV1(desiredModel, retainedV2Ref) !== null;
+    const carriesRetainedConnectedAccountIntent = carriesActiveConnectedAccountSelection
+      && retainedV2Ref?.source === 'connected_account'
+      && areConnectedAccountSessionModelRefsEqual(connectedAccountSelection, retainedV2Ref);
+    const carriesRetainedPersonalIntent = retainedIntent !== null
+      && (desiredModel === null || desiredModel.source === 'native' || desiredModel.source === 'account_provider_connection')
+      && (retainedV2Ref === null || retainedV2Ref.source === 'native' || retainedV2Ref.source === 'account_provider_connection')
+      && isActivePromptModelSelection(retainedIntent.ref)
+      && sameSelection(projectSessionModelTransitionRequestedSelectionV1(retainedIntent.ref), proposal.selection);
+    const promptCarriesDurableIntent = proposal.source === 'prompt'
+      && (armedSelection === null || isDeepStrictEqual(armedSelection, proposal.modelRef))
+      && (carriesRetainedTeamIntent || carriesRetainedConnectedAccountIntent || carriesRetainedPersonalIntent);
     // Startup metadata echoes the Provider already admitted by the launch
     // handoff. Runtime readback does not make that echo a new admission.
     const carriesOpenedSelection = proposal.reuseInitialAdmission === true
       && proposal.source === 'metadata'
       && activeTarget === params.initialActiveTarget
       && (activeTarget.providerBinding != null
-        || (desiredModel?.ref.source === 'team_resource'
-          && sameTeamResourceBinding(desiredModel.ref, activeTeam)))
+        || (desiredModel?.source === 'team_resource'
+          && sameTeamResourceBinding(desiredModel, activeTeam)))
       && sameSelection(activeTarget.selection, proposal.selection)
       && proposal.callerInputConstraints === undefined;
     try {
@@ -1170,21 +1202,9 @@ export function createSessionModelTransitionCoordinator(params: Readonly<{
     }
     if (proposal.captureBefore) proposal.capturedBefore = activeTarget.selection;
 
-    const qualifiedTeamPrompt = carriesActiveTeamSelection && explicitModel?.ref.source === 'team_resource'
-      ? explicitModel.ref : null;
-    const retainedIntent = qualifiedTeamPrompt ? params.readModelSelectionIntent()?.ref : null;
-    const carriesRetainedTeamIntent = qualifiedTeamPrompt !== null
-      && retainedIntent?.source === 'team_resource'
-      && retainedIntent.modelId === qualifiedTeamPrompt.modelId
-      && sameTeamResourceBinding(retainedIntent, activeTeam)
-      && resolveRetainedTeamProviderBindingRevisionV1(qualifiedTeamPrompt, retainedIntent) !== null;
-    // Metadata proposals are observations of an intent that already won the
-    // durable CAS. A resumed prompt can also carry that intent and an already
-    // opened binding. Republishing it can send an older revision to Home as
-    // a new binding mutation.
-    if (proposal.source !== 'metadata'
-      && !(proposal.source === 'prompt' && carriesActiveConnectedAccountSelection)
-      && (!carriesActiveTeamSelection || (explicitModel !== null && !carriesRetainedTeamIntent))) {
+    // Publish only new intent. Even an active selection needs a write if
+    // selecting it cancels a different durable restart proposal.
+    if (proposal.source !== 'metadata' && !promptCarriesDurableIntent) {
       // A durable CAS that has started must finish, but it is not the runtime
       // effect boundary. A newer proposal may still supersede this one; the
       // newer CAS runs afterward so accepted intent order remains preserved.
@@ -1231,9 +1251,6 @@ export function createSessionModelTransitionCoordinator(params: Readonly<{
       return;
     }
 
-    // The durable intent is the restart/reconnect source of truth. Publish the
-    // current target even when it is already active so choosing it cancels any
-    // previously persisted restart-required proposal.
     if (
       proposal.restartRuntime?.required !== true
       && !requiresConnectedAccountRestart
@@ -2176,26 +2193,16 @@ export function createSessionModelTransitionCoordinator(params: Readonly<{
     admitReplacementTarget,
     readActiveTarget: () => activeTarget,
     readEffectiveModelSelection: () => activeTarget.connectedAccountSelection ?? activeTarget.selection,
-    isActivePromptModelSelection: selection => {
-      if (!sameSelection(activeTarget.selection, projectSessionModelTransitionRequestedSelectionV1(selection))) return false;
-      if ('source' in selection && selection.source === 'connected_account') {
-        return areConnectedAccountSessionModelRefsEqual(selection, activeTarget.connectedAccountSelection);
-      }
-      const activeTeam = readTeamRoute(activeTarget);
-      if ('source' in selection && selection.source === 'team_resource') {
-        return activeTeam?.modelId === selection.modelId && sameTeamResourceBinding(selection, activeTeam);
-      }
-      // An unqualified model operand cannot stand in for an opened Team or Connected Account source.
-      return activeTeam == null && activeTarget.connectedAccountSelection === undefined;
-    },
+    isActivePromptModelSelection,
     readReplacementTarget: () => runtimeReplacementTarget ?? activeTarget,
     readArmedSelection: () => {
       if (armedSelection) return armedSelection;
       const intent = params.readModelSelectionIntent();
-      if (intent?.ref.source === 'connected_account') {
+      if (intent?.v !== 2) return null;
+      if (intent.ref.source === 'connected_account') {
         return areConnectedAccountSessionModelRefsEqual(intent.ref, activeTarget.connectedAccountSelection) ? null : intent.ref;
       }
-      if (intent?.ref.source !== 'team_resource') return null;
+      if (intent.ref.source !== 'team_resource') return null;
       const selection = { agentTargetKey: intent.ref.agentTargetKey,
         providerConnectionId: null, modelId: intent.ref.modelId };
       return sameSelection(activeTarget.selection, selection)

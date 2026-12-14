@@ -10642,6 +10642,30 @@ describe('runHostSessionRuntime', () => {
     await runHostSessionRuntime(harness.opts, harness.config, harness.deps);
   });
 
+  it('dispatches a protected first prompt using the admitted launch model without owner metadata or runtime readback', async () => {
+    const harness = createHarness('protected-launch-model');
+    const selection = {
+      agentTargetKey: 'agent:happier.agent.qwen/qwen', providerConnectionId: null, modelId: 'native-model',
+    } as const;
+    harness.opts.modelSelection = { v: 1, updatedAt: 1, ref: selection };
+    harness.session.canWriteOwnerMetadata.mockReturnValue(false);
+    harness.session.updateMetadataAsCurrentPublisher.mockRejectedValue(
+      Object.assign(new Error('Owner-private tuple unavailable'), { code: 'metadata_privacy_upgrade_required' }),
+    );
+
+    harness.deps.runPermissionModePromptLoopFn = async ({ transitionModelSelectionBeforePrompt }) => {
+      if (!transitionModelSelectionBeforePrompt) throw new Error('Model transition owner missing');
+      await expect(transitionModelSelectionBeforePrompt(selection, async transfer => {
+        await transfer({ abortSignal: new AbortController().signal,
+          dispatch: async () => { await harness.runtime.sendPrompt('first prompt'); } });
+      })).resolves.toMatchObject({ ok: true });
+    };
+
+    await runHostSessionRuntime(harness.opts, harness.config, harness.deps);
+    expect(harness.runtime.sendPrompt).toHaveBeenCalledOnce();
+    expect(harness.session.updateMetadataAsCurrentPublisher).not.toHaveBeenCalled();
+  });
+
   it('dispatches before-next-prompt configuration and publishes Running only after actual runtime readback', async () => {
     const harness = createHarness();
     harness.opts.modelSelection = {

@@ -3740,7 +3740,17 @@ async function runHostedSessionRuntime(
     initialActiveTarget,
     initialActiveTargetConfirmed:
       hookRuntime.models?.read().currentModelId === initialActiveTarget.selection.modelId,
-    readModelSelectionIntent: () => readSessionModelSelectionV2FromMetadata(session.getMetadataSnapshot()),
+    readModelSelectionIntent: () => {
+      const metadata = currentLifecycleSession.getMetadataSnapshot();
+      const typedIntent = readSessionModelSelectionV2FromMetadata(metadata);
+      if (typedIntent) return typedIntent;
+      if (metadata?.modelSelectionIntentV2 !== undefined) return null;
+      const intent = resolveModelSelectionIntentFromSessionMetadata(metadata, modelTargetKey);
+      if (intent) return intent.selection ? { v: 1, updatedAt: intent.updatedAt, ref: intent.selection } : null;
+      // A protected runner receives the admitted launch selection but cannot
+      // read the owner envelope where that intent was committed.
+      return currentLifecycleSession.canWriteOwnerMetadata() ? null : startupSeed.modelSelection;
+    },
     isCurrentRun: () => modelTransitionOwnerCurrent,
     checkCurrentPublisherAuthority:
       checkCurrentModelPublisherAuthority,

@@ -807,6 +807,159 @@ describe('createSessionModelTransitionCoordinator', () => {
     } finally { await harness.coordinator.dispose(); }
   });
 
+  it.each([native('review-model'), provider('pc_review', 'review-model')])(
+    'dispatches a first prompt carrying the durable launch selection %j without requiring a second metadata write',
+    async selection => {
+      const initialTarget = authorized(selection);
+      const ref = selection.providerConnectionId === null
+        ? { source: 'native' as const, agentTargetKey: selection.agentTargetKey, modelId: selection.modelId }
+        : { ...selection, source: 'account_provider_connection' as const };
+      const harness = createHarness({
+        initialTarget,
+        readModelSelectionIntent: () => SessionModelSelectionV2Schema.parse({ v: 2, updatedAt: 1, ref }),
+        publishIntent: async () => {
+          throw Object.assign(new Error('Owner-private tuple unavailable'), {
+            code: 'metadata_privacy_upgrade_required', retryable: false,
+          });
+        },
+      });
+      const dispatch = vi.fn(async () => undefined);
+      try {
+        await expect(harness.coordinator.submit(selection, {
+          source: 'prompt',
+          runWithActiveSelection: async transfer => {
+            await transfer({ abortSignal: new AbortController().signal, dispatch });
+          },
+        })).resolves.toMatchObject({ ok: true, status: 'already_active' });
+        expect(dispatch).toHaveBeenCalledOnce();
+      } finally {
+        await harness.coordinator.dispose();
+      }
+    },
+  );
+
+  it('reopens a changed Provider binding without rewriting the retained prompt model', async () => {
+    const connectionId = ProviderConnectionIdSchema.parse('pc_review');
+    const selection = provider(connectionId, 'review-model');
+    const intent = SessionModelSelectionV2Schema.parse({ v: 2, updatedAt: 1,
+      ref: { ...selection, source: 'account_provider_connection' } });
+    const activeBasis = runtimeBindingBasis(connectionId);
+    const currentBasis = runtimeBindingBasis(connectionId, 'https://rotated.example/v1');
+    const bindingMetadata = providerBindingMetadata(connectionId, selection.modelId);
+    const initialTarget = {
+      ...authorized(selection),
+      providerBinding: runtimeBinding(connectionId, selection.modelId, activeBasis),
+      sessionBindingMetadata: { ...bindingMetadata, runtimeBindingBasis: activeBasis },
+      runtimeBindingBasis: activeBasis,
+    };
+    const harness = createHarness({
+      initialTarget,
+      readModelSelectionIntent: () => intent,
+      publishIntent: async () => {
+        throw Object.assign(new Error('Owner-private tuple unavailable'), { code: 'metadata_privacy_upgrade_required' });
+      },
+    });
+    const authorizer = createSessionModelTransitionAuthorizer({
+      sessionId: 'session-provider-rotation', machineId: 'machine-1', agentId: 'claude',
+      agentTargetKey: selection.agentTargetKey, nativeModelApplyPolicy: 'live',
+      readActiveTarget: harness.coordinator.readActiveTarget,
+      authorizeProviderTarget: async () => ({
+        selection: { ...selection, providerConnectionId: connectionId },
+        policy: 'restart_session',
+        model: runtimeBinding(connectionId, selection.modelId, currentBasis).model,
+        sessionBindingMetadata: { ...bindingMetadata, runtimeBindingBasis: currentBasis },
+        runtimeBindingBasis: currentBasis,
+      }),
+    });
+    harness.authorize.mockImplementation(authorizer);
+    const reopen = vi.fn(async () => {
+      const target = harness.coordinator.readReplacementTarget();
+      expect(target.runtimeBindingBasis).toEqual(currentBasis);
+      await harness.coordinator.admitReplacementTarget(authorizer.bindCurrentAuthorizationProof({
+        ...target,
+        providerBinding: runtimeBinding(connectionId, selection.modelId, currentBasis),
+      }));
+    });
+    const dispatch = vi.fn(async () => undefined);
+    try {
+      await expect(harness.coordinator.submit(selection, {
+        source: 'prompt',
+        restartRuntime: { required: false, run: reopen },
+        runWithActiveSelection: async transfer => {
+          await transfer({ abortSignal: new AbortController().signal, dispatch });
+        },
+      })).resolves.toMatchObject({ ok: true, status: 'applied', activeSelection: selection });
+      expect(reopen).toHaveBeenCalledOnce();
+      expect(dispatch).toHaveBeenCalledOnce();
+    } finally {
+      await harness.coordinator.dispose();
+    }
+  });
+
+  it('cancels a durable restart-required intent when a prompt selects the still-active model', async () => {
+    const active = native('still-active');
+    const pending = provider('pc_review', 'requires-restart');
+    const pendingRef = { ...pending, source: 'account_provider_connection' as const };
+    let metadata = { modelSelectionIntentV2: SessionModelSelectionV2Schema.parse({ v: 2, updatedAt: 1, ref: pendingRef }) };
+    const harness = createHarness({
+      initialTarget: authorized(active),
+      readModelSelectionIntent: () => readSessionModelSelectionV2FromMetadata(metadata),
+      authorize: async selection => authorized(selection, selection.modelId === pending.modelId ? 'restart_session' : 'live'),
+      publishIntent: async selection => {
+        if ('source' in selection) throw new Error('Expected the native model tuple');
+        const candidate = createModelIntentMetadataCasCandidate({ selection });
+        metadata = candidate.update(metadata);
+        return { accepted: candidate.readState().accepted, updatedAt: candidate.readState().updatedAt ?? 0 };
+      },
+    });
+    try {
+      await expect(harness.coordinator.submit(pendingRef, { source: 'metadata' }))
+        .resolves.toMatchObject({ ok: false, status: 'restart_required' });
+      const dispatch = vi.fn(async () => undefined);
+      await expect(harness.coordinator.submit(active, {
+        source: 'prompt',
+        runWithActiveSelection: async transfer => {
+          await transfer({ abortSignal: new AbortController().signal, dispatch });
+        },
+      })).resolves.toMatchObject({ ok: true, status: 'already_active' });
+      expect(metadata).toMatchObject({ modelSelectionIntentV1: { selection: active } });
+      expect(readSessionModelSelectionV2FromMetadata(metadata)).toBeNull();
+      expect(harness.coordinator.readArmedSelection()).toBeNull();
+      expect(dispatch).toHaveBeenCalledOnce();
+    } finally {
+      await harness.coordinator.dispose();
+    }
+  });
+
+  it('retains the tuple owner cause when a new prompt model requires a refused write', async () => {
+    const active = native('still-active');
+    const harness = createHarness({
+      initial: active,
+      publishIntent: async () => {
+        throw Object.assign(new Error('Owner-private tuple unavailable'), {
+          code: 'metadata_privacy_upgrade_required', retryable: false,
+        });
+      },
+    });
+    const dispatch = vi.fn(async () => undefined);
+    try {
+      await expect(harness.coordinator.submit(native('different-model'), {
+        source: 'prompt',
+        runWithActiveSelection: async transfer => {
+          await transfer({ abortSignal: new AbortController().signal, dispatch });
+        },
+      })).resolves.toMatchObject({
+        ok: false, status: 'apply_failed',
+        failureCause: { code: 'metadata_privacy_upgrade_required', phase: 'turn_start',
+          failureReason: 'session_configuration_invalid', retryable: false },
+      });
+      expect(dispatch).not.toHaveBeenCalled();
+      expect(harness.readCurrent()).toEqual(active);
+    } finally {
+      await harness.coordinator.dispose();
+    }
+  });
+
   it.each([4, 6])('dispatches a resumed Workflow prompt through opened revision 6 with retained intent at revision %s', async retainedRevision => {
     const selection = { ...native('muse-spark-1.3-contributor'), agentTargetKey: 'agent:happier.agent.codex/codex' };
     const ref = { source: 'team_resource' as const, teamId: 'team-1', resourceId: 'muse-resource',
