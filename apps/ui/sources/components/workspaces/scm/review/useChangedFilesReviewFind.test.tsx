@@ -132,4 +132,35 @@ describe('review Find', () => {
         expect(reveal).toHaveBeenLastCalledWith(null);
         dispose();
     });
+
+    it('updates incrementally in O(N) as diffs stream in and steps matches in O(1) without rescanning every file', () => {
+        const FILE_COUNT = 200;
+        const manyPaths = Array.from({ length: FILE_COUNT }, (_, i) => `src/file-${i}.ts`);
+        const source = createChangedFilesReviewDiffStateSource();
+        const getDiffStateSpy = vi.spyOn(source, 'getDiffState');
+        const model = createChangedFilesReviewFind();
+        const reveal = vi.fn();
+        const dispose = model.connect({ paths: manyPaths, diffStateSource: source, reveal });
+        model.open();
+        model.setQuery('needle');
+        getDiffStateSpy.mockClear();
+
+        for (let i = 0; i < FILE_COUNT; i += 1) {
+            const diff = `@@ -1,2 +1,2 @@\n-old ${i}\n+needle ${i}\n`;
+            source.setDiffState(manyPaths[i]!, { status: 'loaded', diff, error: null });
+        }
+
+        // Incremental per-path updates should read only the changed file per arrival (~200), not O(N^2) (~40,000).
+        expect(getDiffStateSpy.mock.calls.length).toBeLessThanOrEqual(FILE_COUNT * 2);
+        expect(model.status).toMatchObject({ kind: 'results', total: FILE_COUNT, current: 1, files: FILE_COUNT, coverage: 'complete' });
+
+        // Stepping through 20 matches should not re-read any diff states at all.
+        getDiffStateSpy.mockClear();
+        for (let i = 0; i < 20; i += 1) {
+            model.step(1);
+        }
+        expect(getDiffStateSpy).toHaveBeenCalledTimes(0);
+        expect(model.status).toMatchObject({ kind: 'results', total: FILE_COUNT, current: 21, files: FILE_COUNT, coverage: 'complete' });
+        dispose();
+    });
 });

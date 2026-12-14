@@ -46,24 +46,38 @@ export function createChangedFilesReviewFind() {
     let unsubscribes: Array<() => void> = [];
     let matches: Match[] = [];
     let current: Match | null = null;
+    let currentIndex = -1;
+    let invalidPattern = false;
+    let pendingCount = 0;
+    let partialCount = 0;
+    const EMPTY_MATCHES: readonly Match[] = [];
+    type PathEval = Readonly<{ pending: boolean; partial: boolean; matches: readonly Match[] }>;
+    const pathEvals = new Map<string, PathEval>();
+    const logicalFileMatchCounts = new Map<string, number>();
     const refolders = new Map<string, NonNullable<FindController['refold']>>();
     const publish = () => { for (const listener of listeners) listener(); };
-    const decorate = () => {
-        const rangesByPath = new Map<string, Map<string, FindTextRange[]>>();
-        for (const match of matches) {
-            let ranges = rangesByPath.get(match.filePath);
-            if (!ranges) { ranges = new Map(); rangesByPath.set(match.filePath, ranges); }
-            const line = ranges.get(match.lineId) ?? [];
-            line.push({ start: match.start, end: match.end, current: match === current });
-            ranges.set(match.lineId, line);
-        }
-        for (const path of new Set([...files.keys(), ...(input?.paths ?? [])])) {
-            const draft = rangesByPath.get(path);
+
+    const logicalPathOf = (path: string): string => input?.filePathOf?.(path) ?? path;
+
+    const decoratePaths = (targetPaths: Iterable<string>) => {
+        for (const path of targetPaths) {
+            const pathMatches = snapshot.open && !invalidPattern ? (pathEvals.get(path)?.matches ?? EMPTY_MATCHES) : EMPTY_MATCHES;
+            let draft: Map<string, FindTextRange[]> | undefined;
+            if (pathMatches.length > 0) {
+                draft = new Map<string, FindTextRange[]>();
+                for (const match of pathMatches) {
+                    let line = draft.get(match.lineId);
+                    if (!line) { line = []; draft.set(match.lineId, line); }
+                    line.push({ start: match.start, end: match.end, current: match === current });
+                }
+            }
             const ranges = draft ? reconcileCodeLineFindRanges((files.get(path) ?? EMPTY_FILE).ranges, draft) : EMPTY_FILE.ranges;
             const lines = snapshot.open ? parsed.get(path)?.lines : undefined;
             const next = ranges.size === 0 && !lines ? EMPTY_FILE : {
                 targetLineId: current?.filePath === path ? current.lineId : undefined,
-                count: [...ranges.values()].reduce((sum, line) => sum + line.length, 0), ranges, ...(lines ? { lines } : {}),
+                count: pathMatches.length,
+                ranges,
+                ...(lines ? { lines } : {}),
             };
             if (sameFile(files.get(path) ?? EMPTY_FILE, next)) continue;
             if (next === EMPTY_FILE) files.delete(path);
@@ -71,65 +85,153 @@ export function createChangedFilesReviewFind() {
             for (const listener of fileListeners.get(path) ?? []) listener();
         }
     };
-    const refresh = (resetCurrent = false) => {
-        const previousCurrent = current;
-        const previousIndex = matches.indexOf(previousCurrent!);
-        matches = [];
-        let pending = false;
-        let partial = false;
-        let invalid = false;
-        if (snapshot.open && snapshot.query && input) {
-            invalid = 'invalidPattern' in matchFindText('', snapshot.query, snapshot.options);
-            if (!invalid) for (const path of input.paths) {
-                const viewer = resolveFileViewerKind({ path: input.filePathOf?.(path) ?? path, isBinaryContent: input.binaryPaths?.has(path) });
-                if (!isTextReadableFileViewerKind(viewer.kind)) { partial = true; continue; }
-                const state = input.diffStateSource.getDiffState(path);
-                if (state.status === 'idle' || state.status === 'loading') { pending = true; continue; }
-                if (state.status === 'error' || /^Binary files .* differ$/m.test(state.diff) || /^GIT binary patch$/m.test(state.diff)) {
-                    partial = true; continue;
-                }
-                if (state.context?.status === 'loading') pending = true;
-                if (state.context?.status === 'unavailable') partial = true;
-                const baseText = state.context?.status === 'loaded' ? state.context.baseText : undefined;
-                let projection = parsed.get(path);
-                if (!projection || projection.diff !== state.diff || projection.baseText !== baseText || projection.intraLineDiff !== input.intraLineDiff) {
-                    const lines = buildCodeLinesFromUnifiedDiff({ unifiedDiff: state.diff, hideFilePrelude: true, intraLineDiff: input.intraLineDiff });
-                    const expanded = baseText === undefined ? lines : expandUnifiedDiffContext({ unifiedDiff: state.diff, baseText, lines });
-                    projection = { diff: state.diff, baseText, intraLineDiff: input.intraLineDiff, lines: expanded ?? lines, incomplete: expanded === null };
-                    parsed.set(path, projection);
-                }
-                if (projection.incomplete) partial = true;
-                const cached = projection.matched;
-                if (!cached || cached.query !== snapshot.query || cached.options.regex !== snapshot.options.regex
-                    || cached.options.matchCase !== snapshot.options.matchCase) {
-                    const fileMatches: Match[] = [];
-                    for (const line of projection.lines) {
-                        if (line.renderIsHeaderLine) continue;
-                        const result = matchFindText(line.renderCodeText, snapshot.query, snapshot.options);
-                        if ('ranges' in result) for (const [start, end] of result.ranges) fileMatches.push({ filePath: path, lineId: line.id, start, end });
-                    }
-                    projection.matched = { query: snapshot.query, options: snapshot.options, matches: fileMatches };
-                }
-                for (const match of projection.matched!.matches) matches.push(match);
+
+    const evaluatePath = (path: string, currentInput: Input): PathEval => {
+        const viewer = resolveFileViewerKind({ path: currentInput.filePathOf?.(path) ?? path, isBinaryContent: currentInput.binaryPaths?.has(path) });
+        if (!isTextReadableFileViewerKind(viewer.kind)) return { pending: false, partial: true, matches: EMPTY_MATCHES };
+        const state = currentInput.diffStateSource.getDiffState(path);
+        if (state.status === 'idle' || state.status === 'loading') return { pending: true, partial: false, matches: EMPTY_MATCHES };
+        if (state.status === 'error' || /^Binary files .* differ$/m.test(state.diff) || /^GIT binary patch$/m.test(state.diff)) {
+            return { pending: false, partial: true, matches: EMPTY_MATCHES };
+        }
+        let pending = state.context?.status === 'loading';
+        let partial = state.context?.status === 'unavailable';
+        const baseText = state.context?.status === 'loaded' ? state.context.baseText : undefined;
+        let projection = parsed.get(path);
+        if (!projection || projection.diff !== state.diff || projection.baseText !== baseText || projection.intraLineDiff !== currentInput.intraLineDiff) {
+            const lines = buildCodeLinesFromUnifiedDiff({ unifiedDiff: state.diff, hideFilePrelude: true, intraLineDiff: currentInput.intraLineDiff });
+            const expanded = baseText === undefined ? lines : expandUnifiedDiffContext({ unifiedDiff: state.diff, baseText, lines });
+            projection = { diff: state.diff, baseText, intraLineDiff: currentInput.intraLineDiff, lines: expanded ?? lines, incomplete: expanded === null };
+            parsed.set(path, projection);
+        }
+        if (projection.incomplete) partial = true;
+        const cached = projection.matched;
+        if (!cached || cached.query !== snapshot.query || cached.options.regex !== snapshot.options.regex
+            || cached.options.matchCase !== snapshot.options.matchCase) {
+            const fileMatches: Match[] = [];
+            for (const line of projection.lines) {
+                if (line.renderIsHeaderLine) continue;
+                const result = matchFindText(line.renderCodeText, snapshot.query, snapshot.options);
+                if ('ranges' in result) for (const [start, end] of result.ranges) fileMatches.push({ filePath: path, lineId: line.id, start, end });
+            }
+            projection.matched = { query: snapshot.query, options: snapshot.options, matches: fileMatches };
+        }
+        return { pending, partial, matches: projection.matched!.matches };
+    };
+
+    const buildStatus = (): FindStatus => (
+        !snapshot.open || !snapshot.query ? { kind: 'idle' }
+            : invalidPattern ? { kind: 'invalidPattern' }
+            : pendingCount > 0 ? { kind: 'searching', current: currentIndex >= 0 ? currentIndex + 1 : null, total: matches.length }
+            : { kind: 'results', total: matches.length, current: currentIndex >= 0 ? currentIndex + 1 : null,
+                files: logicalFileMatchCounts.size, coverage: partialCount > 0 ? 'partialErrors' : 'complete' }
+    );
+
+    const reconcileCurrent = (previousCurrent: Match | null, previousIndex: number, resetCurrent: boolean) => {
+        if (previousCurrent && !resetCurrent) {
+            const foundIndex = matches.findIndex((match) => match.filePath === previousCurrent.filePath
+                && match.lineId === previousCurrent.lineId && match.start === previousCurrent.start && match.end === previousCurrent.end);
+            if (foundIndex >= 0) {
+                currentIndex = foundIndex;
+                current = matches[foundIndex]!;
+                return;
             }
         }
-        current = previousCurrent && !resetCurrent ? matches.find((match) => match.filePath === previousCurrent.filePath
-            && match.lineId === previousCurrent.lineId && match.start === previousCurrent.start && match.end === previousCurrent.end) ?? null : null;
-        current ??= matches[resetCurrent ? 0 : Math.max(0, Math.min(previousIndex, matches.length - 1))] ?? null;
-        const status: FindStatus = !snapshot.open || !snapshot.query ? { kind: 'idle' } : invalid ? { kind: 'invalidPattern' }
-            : pending ? { kind: 'searching', current: current ? matches.indexOf(current) + 1 : null, total: matches.length }
-            : { kind: 'results', total: matches.length, current: current ? matches.indexOf(current) + 1 : null,
-                files: new Set(matches.map((match) => input?.filePathOf?.(match.filePath) ?? match.filePath)).size, coverage: partial ? 'partialErrors' : 'complete' };
-        snapshot = { ...snapshot, status };
-        decorate(); publish();
+        if (matches.length === 0) {
+            currentIndex = -1;
+            current = null;
+            return;
+        }
+        currentIndex = resetCurrent ? 0 : Math.max(0, Math.min(previousIndex, matches.length - 1));
+        current = matches[currentIndex]!;
+    };
+
+    const refresh = (resetCurrent = false) => {
+        const previousCurrent = current;
+        const previousIndex = currentIndex;
+        matches = [];
+        pathEvals.clear();
+        logicalFileMatchCounts.clear();
+        pendingCount = 0;
+        partialCount = 0;
+        invalidPattern = false;
+        if (snapshot.open && snapshot.query && input) {
+            invalidPattern = 'invalidPattern' in matchFindText('', snapshot.query, snapshot.options);
+            if (!invalidPattern) for (const path of input.paths) {
+                const evalResult = evaluatePath(path, input);
+                pathEvals.set(path, evalResult);
+                if (evalResult.pending) pendingCount += 1;
+                if (evalResult.partial) partialCount += 1;
+                if (evalResult.matches.length > 0) {
+                    const logical = logicalPathOf(path);
+                    logicalFileMatchCounts.set(logical, (logicalFileMatchCounts.get(logical) ?? 0) + evalResult.matches.length);
+                    for (const match of evalResult.matches) matches.push(match);
+                }
+            }
+        }
+        reconcileCurrent(previousCurrent, previousIndex, resetCurrent);
+        snapshot = { ...snapshot, status: buildStatus() };
+        decoratePaths(new Set([...files.keys(), ...(input?.paths ?? [])]));
+        publish();
         if (previousCurrent && !current) input?.reveal(null);
         if (current && (resetCurrent || !previousCurrent || current.filePath !== previousCurrent.filePath || current.lineId !== previousCurrent.lineId)) {
             input?.reveal({ filePath: current.filePath, lineId: current.lineId });
         }
     };
+
+    const refreshPath = (changedPath: string) => {
+        if (!snapshot.open || !snapshot.query || !input || invalidPattern) return;
+        const previousCurrent = current;
+        const previousIndex = currentIndex;
+        const prevEval = pathEvals.get(changedPath);
+        const nextEval = evaluatePath(changedPath, input);
+        pathEvals.set(changedPath, nextEval);
+
+        if (prevEval) {
+            if (prevEval.pending !== nextEval.pending) pendingCount += nextEval.pending ? 1 : -1;
+            if (prevEval.partial !== nextEval.partial) partialCount += nextEval.partial ? 1 : -1;
+        } else {
+            if (nextEval.pending) pendingCount += 1;
+            if (nextEval.partial) partialCount += 1;
+        }
+
+        const prevMatchCount = prevEval?.matches.length ?? 0;
+        const nextMatchCount = nextEval.matches.length;
+        if (prevMatchCount !== nextMatchCount) {
+            const logical = logicalPathOf(changedPath);
+            const nextLogicalCount = (logicalFileMatchCounts.get(logical) ?? 0) - prevMatchCount + nextMatchCount;
+            if (nextLogicalCount > 0) logicalFileMatchCounts.set(logical, nextLogicalCount);
+            else logicalFileMatchCounts.delete(logical);
+        }
+
+        const matchesChanged = prevEval?.matches !== nextEval.matches && (prevMatchCount > 0 || nextMatchCount > 0);
+        if (matchesChanged) {
+            const rebuilt: Match[] = [];
+            for (const path of input.paths) {
+                const entry = pathEvals.get(path);
+                if (entry && entry.matches.length > 0) {
+                    for (const match of entry.matches) rebuilt.push(match);
+                }
+            }
+            matches = rebuilt;
+            reconcileCurrent(previousCurrent, previousIndex, false);
+        }
+
+        snapshot = { ...snapshot, status: buildStatus() };
+        const dirtyPaths = new Set<string>([changedPath]);
+        if (previousCurrent && previousCurrent !== current) dirtyPaths.add(previousCurrent.filePath);
+        if (current && current !== previousCurrent) dirtyPaths.add(current.filePath);
+        decoratePaths(dirtyPaths);
+        publish();
+        if (previousCurrent && !current) input.reveal(null);
+        if (current && (!previousCurrent || current.filePath !== previousCurrent.filePath || current.lineId !== previousCurrent.lineId)) {
+            input.reveal({ filePath: current.filePath, lineId: current.lineId });
+        }
+    };
+
     const observe = () => {
         for (const unsubscribe of unsubscribes) unsubscribe();
-        unsubscribes = snapshot.open && input ? input.paths.map((path) => input!.diffStateSource.subscribe(path, () => refresh())) : [];
+        unsubscribes = snapshot.open && input ? input.paths.map((path) => input!.diffStateSource.subscribe(path, () => refreshPath(path))) : [];
     };
     return {
         get query() { return snapshot.query; }, get options() { return snapshot.options; },
@@ -151,7 +253,8 @@ export function createChangedFilesReviewFind() {
         },
         connect(next: Input) {
             input = next;
-            for (const path of parsed.keys()) if (!next.paths.includes(path)) parsed.delete(path);
+            const allowedPaths = new Set(next.paths);
+            for (const path of parsed.keys()) if (!allowedPaths.has(path)) parsed.delete(path);
             observe(); refresh();
             return () => { for (const unsubscribe of unsubscribes) unsubscribe(); unsubscribes = []; input = null; };
         },
@@ -163,9 +266,15 @@ export function createChangedFilesReviewFind() {
         },
         step(direction: 1 | -1) {
             if (!matches.length) return;
-            current = matches[(matches.indexOf(current!) + direction + matches.length) % matches.length];
-            refresh();
-            input?.reveal({ filePath: current!.filePath, lineId: current!.lineId });
+            const previousCurrent = current;
+            currentIndex = (currentIndex + direction + matches.length) % matches.length;
+            current = matches[currentIndex]!;
+            snapshot = { ...snapshot, status: buildStatus() };
+            decoratePaths(previousCurrent && previousCurrent.filePath !== current.filePath
+                ? [previousCurrent.filePath, current.filePath]
+                : [current.filePath]);
+            publish();
+            input?.reveal({ filePath: current.filePath, lineId: current.lineId });
         },
         stop() {},
         close() { snapshot = { ...snapshot, open: false }; parsed.clear(); observe(); refresh(); input?.reveal(null); },

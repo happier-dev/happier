@@ -19,6 +19,8 @@ import { UiFindOutputSchema } from '@happier-dev/protocol/actions/findActionSpec
 
 // Focus, keyboard propagation and toolbar activation require the actual RNW DOM boundary.
 vi.mock('react-native', async () => await import('react-native-web'));
+vi.mock('react-native-reanimated', async () =>
+    (await import('@/dev/testkit/mocks/reanimated')).createReanimatedWebHostsMock());
 
 const patch = '@@ -1 +1 @@\n-needle needle\n+needle';
 const lines = buildCodeLinesFromUnifiedDiff({ unifiedDiff: patch, hideFilePrelude: true });
