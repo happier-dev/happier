@@ -27,7 +27,7 @@ describe('buildSeamCastShadow', () => {
         const { buildSeamCastShadow } = await import('./shadowElevation');
         const layers = (value: string) => value.split(/,(?![^(]*\))/).map((layer) => layer.trim());
         expect(layers(buildSeamCastShadow(false))).toEqual(['0 1px 2px rgba(0, 0, 0, 0.06)', '0 8px 24px rgba(0, 0, 0, 0.05)']);
-        expect(layers(buildSeamCastShadow(true))).toEqual(['0 0 0 0.5px rgba(255, 255, 255, 0.07)', '0 1px 2px rgba(0, 0, 0, 0.2)', '0 8px 24px rgba(0, 0, 0, 0.2)']);
+        expect(layers(buildSeamCastShadow(true))).toEqual(['0 0 0 0.5px rgba(255, 255, 255, 0.06)', '0 1px 2px rgba(0, 0, 0, 0.2)', '0 8px 24px rgba(0, 0, 0, 0.2)']);
     });
 });
 

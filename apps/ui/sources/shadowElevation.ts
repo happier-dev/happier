@@ -191,7 +191,8 @@ const SHEET_RING_PX = 0.5;
  *
  * Light: no line. A contact shadow and a wide faint one, both falling down, so the sheet lies on the plane like paper:
  * the top edge all but vanishes and the sides and foot carry the lift. Dark: a shadow barely shows there, so a
- * one-device-pixel white 7% ring draws the edge over a deeper pair.
+ * one-device-pixel white 6% ring draws the edge over a deeper pair: a hairline barely lighter than the page (owner
+ * 2026-12-12, down from 7%; at 4.5% it falls below the page and no line reads).
  *
  * Web-only by contract: native separates the two planes by their paint and the sheet's corners.
  *
@@ -199,7 +200,7 @@ const SHEET_RING_PX = 0.5;
  */
 export function buildSeamCastShadow(dark: boolean): string {
     return dark
-        ? `0 0 0 ${SHEET_RING_PX}px rgba(255, 255, 255, 0.07), 0 1px 2px rgba(0, 0, 0, 0.2), 0 8px 24px rgba(0, 0, 0, 0.2)`
+        ? `0 0 0 ${SHEET_RING_PX}px rgba(255, 255, 255, 0.06), 0 1px 2px rgba(0, 0, 0, 0.2), 0 8px 24px rgba(0, 0, 0, 0.2)`
         : '0 1px 2px rgba(0, 0, 0, 0.06), 0 8px 24px rgba(0, 0, 0, 0.05)';
 }
 
