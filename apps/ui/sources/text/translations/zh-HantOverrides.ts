@@ -15159,6 +15159,7 @@ settingsSession: {
             folderUnavailable: '此來源資料夾在這台機器上無法使用',
             formatUnsupported: '此版本的 Happier 無法讀取該來源格式',
             importHomeUnavailable: 'Home 無法接受來自此來源的用量',
+            recordsNotCounted: ({ count }: { count: string; records: number }) => `${count} 筆記錄尚未計入`,
             importCancelled: '已停止匯入',
         }, page: {
             tokensWithBreakdown: ({ tokens }: { tokens: string }) => `${tokens} 個權杖有明細`,

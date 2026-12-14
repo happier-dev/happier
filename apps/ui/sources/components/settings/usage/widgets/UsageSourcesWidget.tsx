@@ -298,6 +298,8 @@ export type UsageSourceRowStatus = Readonly<{
   kind: 'found' | 'missing' | 'reading' | 'counted' | 'stopped' | 'failed' | 'unsupported';
   label: string;
   tone: 'ok' | 'active' | 'quiet' | 'warning';
+  /** Records the Machine read that this Home has not counted: the usage numbers are short by them. */
+  notCounted: number;
 }>;
 
 /**
@@ -319,18 +321,29 @@ function usageSourceFailureLabel(errorCode: string | undefined, fallback: 'faile
 }
 
 export function resolveUsageSourceRowStatus(source: Pick<UsageSourceV1, 'consent' | 'status' | 'coverage' | 'root' | 'pendingCount' | 'asOfMs' | 'errorCode'>): UsageSourceRowStatus {
-  if (source.consent === 'disabled' && source.status === 'found') return { kind: 'found', label: '', tone: 'quiet' };
-  if (isUsageSourceMissing(source)) return { kind: 'missing', label: '', tone: 'quiet' };
-  if (source.status === 'reading') return { kind: 'reading', tone: 'active', label: source.pendingCount > 0
-    ? t('usage.board.sources.reading', { count: source.pendingCount }) : t('usage.board.sources.readingStarted') };
-  if (source.status === 'error' || source.status === 'unavailable') return { kind: 'failed', tone: 'warning',
+  if (source.consent === 'disabled' && source.status === 'found') return { kind: 'found', label: '', tone: 'quiet', notCounted: 0 };
+  if (isUsageSourceMissing(source)) return { kind: 'missing', label: '', tone: 'quiet', notCounted: 0 };
+  const notCounted = source.pendingCount;
+  // A read in progress says how many are left in its own words.
+  if (source.status === 'reading') return { kind: 'reading', tone: 'active', notCounted: 0, label: notCounted > 0
+    ? t('usage.board.sources.reading', { count: formatWithCachedNumberFormatter(notCounted, getPreferredLanguage()), records: notCounted })
+    : t('usage.board.sources.readingStarted') };
+  if (source.status === 'error' || source.status === 'unavailable') return { kind: 'failed', tone: 'warning', notCounted,
     label: usageSourceFailureLabel(source.errorCode, source.status === 'error' ? 'failed' : 'unavailable') };
   if (source.status === 'unsupported' || source.coverage === 'unsupported')
-    return { kind: 'unsupported', tone: 'quiet', label: t('usage.board.sources.unsupported') };
-  if (source.status === 'stopped' || source.consent === 'disabled') return { kind: 'stopped', tone: 'quiet', label: t('usage.board.sources.stopped') };
-  return { kind: 'counted', tone: 'ok', label: source.coverage === 'partial' ? t('usage.board.sources.countedPartial')
+    return { kind: 'unsupported', tone: 'quiet', notCounted, label: t('usage.board.sources.unsupported') };
+  if (source.status === 'stopped' || source.consent === 'disabled') return { kind: 'stopped', tone: 'quiet', notCounted, label: t('usage.board.sources.stopped') };
+  return { kind: 'counted', tone: 'ok', notCounted, label: source.coverage === 'partial' ? t('usage.board.sources.countedPartial')
     : source.asOfMs !== null ? t('usage.board.sources.countedAsOf', { time: formatUsageObservedAt(source.asOfMs) })
-      : t('usage.board.sources.counted') };
+      // Nothing read yet is counted while records wait: their number is the whole status, never "up to date".
+      : notCounted > 0 ? '' : t('usage.board.sources.counted') };
+}
+
+/** A status in words: what it is, then how many records the usage numbers are still short by. */
+function usageSourceStatusText(label: string | null, notCounted: number): string {
+  return [label, notCounted > 0 ? t('usage.board.sources.recordsNotCounted', {
+    count: formatWithCachedNumberFormatter(notCounted, getPreferredLanguage()), records: notCounted,
+  }) : null].filter(Boolean).join(' · ');
 }
 
 /**
@@ -649,11 +662,12 @@ function UsageSourceAgentGroup(props: Readonly<{
   const quiet = props.rows.filter(row => !USAGE_SOURCE_ACTIONABLE_KINDS.has(row.status.kind));
   const quietLabels = new Set(quiet.map(row => row.status.label));
   const oneStatus = new Set(props.rows.map(row => row.status.kind)).size === 1 && quietLabels.size === 1;
-  const summary = [t('usage.board.sources.folderCount', { count: props.rows.length }),
+  // The folded roots' uncounted records are said here; a root outside the fold says its own.
+  const summary = usageSourceStatusText([t('usage.board.sources.folderCount', { count: props.rows.length }),
     ...(oneStatus ? [quiet[0]!.status.label] : USAGE_SOURCE_GROUP_COUNTS.flatMap(([kind, key]) => {
       const count = props.rows.filter(row => row.status.kind === kind).length;
       return count ? [t(key, { count })] : [];
-    }))].join(' · ');
+    }))].filter(Boolean).join(' · '), quiet.reduce((total, row) => total + row.status.notCounted, 0));
   const statusSaid = quietLabels.size === 1;
   if (!props.visible) return null;
   return (
@@ -662,7 +676,7 @@ function UsageSourceAgentGroup(props: Readonly<{
         <View style={styles.sourceMark}><UsageAgentMark agentId={props.agentId} serverId={props.serverId} /></View>
         <View style={styles.sourceBody}>
           <Text style={[styles.sourceTitle, text.title]} numberOfLines={1}>{props.agent}</Text>
-          <Text testID={`${props.testID}.summary`} style={[styles.sourceSubtitle, text.detail]} numberOfLines={2}>{summary}</Text>
+          <Text testID={`${props.testID}.summary`} style={[styles.sourceSubtitle, text.detail]}>{summary}</Text>
           {props.importLine}
         </View>
       </View>
@@ -793,17 +807,19 @@ function TrackedSourceRow(props: SourceRowProps & Readonly<{ status: UsageSource
     ...(retained ? [{ id: `${props.testID}.delete`, title: t('usage.board.sources.deleteHistory'), icon: 'trash' as const, destructive: true,
       disabled: busy, onPress: () => { void controller.deleteHistory(source.sourceId); } }] : []),
   ];
+  // In its Agent's group a shared status is the group's to say; the records this root has not counted stay its own.
+  const statusText = usageSourceStatusText(props.grouped?.statusSaid ? null : status.label, status.notCounted);
   const stateLine = status.kind === 'failed' ? (
-    <SurfaceFreshnessLine testID={`${props.testID}.failed`} tone="warning" asOf={source.asOfMs} reason={status.label}
+    <SurfaceFreshnessLine testID={`${props.testID}.failed`} tone="warning" asOf={source.asOfMs} reason={statusText}
       action={{ label: t('common.retry'), onPress: () => controller.refresh(source.sourceId) }} />
   ) : (
     <View style={[styles.stateLine, props.wide && styles.stateColumn]}>
       {status.kind === 'reading' ? <ActivitySpinner size={ICON_SIZE.xs} color={theme.colors.text.link} /> : null}
-      <Text style={[styles.stateText, text.detail]} numberOfLines={2}>{status.label}</Text>
+      <Text style={[styles.stateText, text.detail]}>{statusText}</Text>
     </View>
   );
   const inlineState = props.wide && status.kind !== 'failed';
-  const shownState = props.grouped?.statusSaid ? null : stateLine;
+  const shownState = statusText ? stateLine : null;
   return props.visible ? <>
     <View testID={props.testID} style={styles.source} accessibilityState={{ busy }}>
       <SourceIdentity agentId={agentId} agent={agent} folder={folder} serverId={props.serverId} grouped={props.grouped !== undefined}>

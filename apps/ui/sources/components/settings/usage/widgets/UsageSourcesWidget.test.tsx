@@ -137,7 +137,8 @@ vi.mock('@/text', async () =>
       ? `${key}: ${params?.agent}` : key === 'machines.widgets.body.fleet.offlineGroup' ? `${params?.count} offline`
       : key === 'projects.identity.machineCount' ? `${params?.count} machines`
       : key === 'usage.board.sources.importReading' || key === 'usage.board.sources.importComplete'
-        || key === 'usage.board.sources.importedRecords' ? `${key} ${params?.count}`
+        || key === 'usage.board.sources.importedRecords' || key === 'usage.board.sources.reading'
+        || key === 'usage.board.sources.recordsNotCounted' ? `${key} ${params?.count}`
       : key === 'usage.board.sources.importRange' ? `${params?.result} ${params?.range}` : key,
   }),
 );
@@ -873,6 +874,57 @@ describe('Usage Sources body', () => {
     expect(screen.getTextContent()).not.toContain(t('usage.board.sources.unsupported'));
     expect(screen.findByTestId(`${card}.counted`)?.props.disabled).toBe(true);
     expect(screen.findByTestId(`${card}.add`)).toBeFalsy();
+  });
+
+  it('says how many records are not counted yet beside each source\'s own cause', async () => {
+    const source = (agent: string, facts: Partial<UsageSourceV1>): UsageSourceV1 => ({ ...found, sourceId: agent,
+      agent: { pluginId: `happier.agent.${agent}`, localId: agent }, root: { kind: 'default', path: `/Users/ada/.${agent}` },
+      consent: 'enabled', coverage: 'complete', ...facts });
+    const boundary = machineBoundary(found, [
+      // A cause this app has no words for yet keeps the general one.
+      source('codex', { status: 'error', errorCode: 'accounting_read_failed', pendingCount: 433_387, asOfMs: 100 }),
+      source('claude', { status: 'error', errorCode: 'native_ingest_unavailable', pendingCount: 59_371 }),
+      source('gemini', { status: 'unavailable', errorCode: 'source_unavailable', pendingCount: 1 }),
+      source('opencode', { status: 'stopped', consent: 'disabled', pendingCount: 12 }),
+      source('pi', { status: 'ready', pendingCount: 7 }),
+      source('qwen', { status: 'reading', pendingCount: 433_387 }),
+      source('kimi', { status: 'error', errorCode: 'accounting_read_failed', pendingCount: 0 }),
+    ]);
+    const screen = await mount(boundary.executor);
+    const words = (id: string) => (screen.findByTestId(id)?.findAll(node => typeof node.type === 'string') ?? [])
+      .flatMap(node => node.children.filter((child): child is string => typeof child === 'string')).join('|');
+    const row = (agent: string) => words(`sources.machine.mac.source.${agent}`);
+    await vi.waitFor(() => expect(row('codex')).not.toBe(''));
+    const behind = (count: string) => `usage.board.sources.recordsNotCounted ${count}`;
+    expect.soft(row('codex')).toContain(`usage.board.sources.failed · ${behind('433,387')}`);
+    expect.soft(row('claude')).toContain(`usage.board.sources.importHomeUnavailable · ${behind('59,371')}`);
+    expect.soft(row('gemini')).toContain(`usage.board.sources.folderUnavailable · ${behind('1')}`);
+    expect.soft(row('opencode')).toContain(`usage.board.sources.stopped · ${behind('12')}`);
+    // Records wait, so the source is not "up to date".
+    expect.soft(row('pi')).toContain(behind('7'));
+    expect.soft(row('pi').split('|')).not.toContain('usage.board.sources.counted');
+    // A read in progress already says how many are left.
+    expect.soft(row('qwen')).toContain('usage.board.sources.reading 433,387');
+    expect.soft(row('qwen')).not.toContain('recordsNotCounted');
+    expect.soft(row('kimi')).toContain('usage.board.sources.failed');
+    expect.soft(row('kimi')).not.toContain('recordsNotCounted');
+  });
+
+  it('adds up the records its folded roots have not counted in the Agent\'s summary, then says each root\'s own', async () => {
+    const root = (id: string, facts: Partial<UsageSourceV1>): UsageSourceV1 => ({ ...found, sourceId: id,
+      root: { kind: 'configured', path: `/tmp/${id}` }, consent: 'disabled', status: 'stopped', ...facts });
+    const boundary = machineBoundary(found, [root('a', { pendingCount: 433_000 }), root('b', { pendingCount: 387 }), root('c', {})]);
+    const screen = await mount(boundary.executor);
+    const group = 'sources.machine.mac.agent.claude';
+    await vi.waitFor(() => expect(screen.findByTestId(`${group}.summary`)).toBeTruthy());
+    expect(screen.findByTestId(`${group}.summary`)?.props.children)
+      .toBe('usage.board.sources.folderCount · usage.board.sources.stopped · usage.board.sources.recordsNotCounted 433,387');
+    await act(async () => { screen.findByTestId(`${group}.more.toggle`)?.props.onPress?.(); });
+    await vi.waitFor(() => expect(screen.findByTestId('sources.machine.mac.source.b')).toBeTruthy());
+    expect(screen.getTextContent()).toContain('usage.board.sources.recordsNotCounted 433,000');
+    expect(screen.getTextContent()).toMatch(/usage\.board\.sources\.recordsNotCounted 387(?!\d)/);
+    // The status they share is still said once.
+    expect(screen.getTextContent().split('usage.board.sources.stopped')).toHaveLength(2);
   });
 
   it('updates one mounted import line per Agent from Machine pushes across 23 roots and 520 offline Machines', async () => {
