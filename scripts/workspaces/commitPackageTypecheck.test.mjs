@@ -2972,6 +2972,35 @@ test('exact gate worktree jobs can hold four distinct turns at once', async t =>
   assert.deepEqual(queue(), []);
 });
 
+test('a direct publication render keeps its arrival after a worker disk refusal', async t => {
+  const { renderCommitPublicationOnWorker } = await import('./commitPackageTypecheck.mjs');
+  const { repo, commit } = await workspace(t);
+  const commitId = await commit('README.md', 'publication fixture');
+  const tree = execFileSync('git', ['rev-parse', `${commitId}^{tree}`], { cwd: repo, encoding: 'utf8' }).trim();
+  const env = {
+    HAPPIER_COMMIT_TYPECHECK_DIR: join(repo, 'rolling-state'),
+    HAPPIER_COMMIT_TYPECHECK_WORKERS: 'nl3 windows2-linux',
+  };
+  const attempts = [];
+  const transport = {
+    ssh: worker => ({ alias: worker }),
+    listRefs: () => '',
+    push: () => ({ status: 0 }),
+    async dispatch(worker, _args, _ssh, _toolingTree, _signal, options) {
+      attempts.push({ worker, arrival: (options.env ?? env).HAPPIER_COMMIT_GATE_ARRIVED_AT });
+      if (worker === 'nl3') return { status: 75, refusal: { code: 'HSTACK_DISK_UNAVAILABLE' } };
+      return { status: 0, stdout: 'HAPPIER_BUNDLED_MANIFEST_PUBLICATION {"generated":[]}' };
+    },
+  };
+  const result = await renderCommitPublicationOnWorker({
+    repo, env, toolingTree: tree, tree, publication: {}, generatedPaths: ['README.md'], transport,
+  });
+  assert.deepEqual(result, { generated: [] });
+  assert.deepEqual(attempts.map(({ worker }) => worker), ['nl3', 'windows2-linux']);
+  assert.match(attempts[0].arrival ?? '', /^\d+$/u);
+  assert.equal(attempts[1].arrival, attempts[0].arrival);
+});
+
 test('cold entry-load preparation preserves the execution request arrival', async t => {
   const home = await mkdtemp(join(tmpdir(), 'entry-load-arrival-'));
   t.after(() => rm(home, { recursive: true, force: true }));

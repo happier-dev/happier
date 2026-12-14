@@ -2451,7 +2451,7 @@ function gitTreeWorker({ repo, state, env, log, workers, lane = '', entry, trans
       }
       const dispatchTurn = turn => io.dispatch(worker, [...args, `--slug=${slug}`, `--ref=${turnRef}`,
         ...(controllerTree ? [`--tooling-tree=${controllerTree}`] : [])], ssh, controllerTree, turn,
-      { request, onStdoutLine });
+      { env, request, onStdoutLine });
       const reserve = activeWorkers && !activeWorkers.has(worker);
       if (reserve) activeWorkers.add(worker);
       try {
@@ -2889,12 +2889,15 @@ function publicationWorkerFailureReason(outcome) {
 export async function renderCommitPublicationOnWorker({ repo, env, toolingTree, tree, paths, generatedPaths,
   publication, transport, retainedOnly }) {
   if (!publication) throw new Error('Publication rendering requires a publication lifetime');
+  const suppliedArrival = Number(env.HAPPIER_COMMIT_GATE_ARRIVED_AT);
+  publication.arrivedAt ??= Number.isSafeInteger(suppliedArrival) && suppliedArrival > 0 ? suppliedArrival : Date.now();
+  const admissionEnv = { ...env, HAPPIER_COMMIT_GATE_ARRIVED_AT: String(publication.arrivedAt) };
   const renderer = publication.renderer;
   const state = commitPackageTypecheckStateDir(repo, env);
   mkdirSync(state, { recursive: true });
   const workers = (env.HAPPIER_COMMIT_TYPECHECK_WORKERS?.split(/\s+/u) ?? LINUX_ENTRY_LOAD_WORKERS)
     .filter(worker => LINUX_ENTRY_LOAD_WORKERS.includes(worker) && !publication.failedRenderWorkers?.has(worker));
-  const dispatch = gitTreeWorker({ repo, state, env, log: console.error, workers, lane: RUNTIME_ENTRY_LANE,
+  const dispatch = gitTreeWorker({ repo, state, env: admissionEnv, log: console.error, workers, lane: RUNTIME_ENTRY_LANE,
     entry: 'scripts/workspaces/commitPackageTypecheck.mjs', resourceClass: 'gate-entry-loads', rankingScope: 'packages', transport });
   if (retainedOnly && (!renderer?.signal || renderer.signal.aborted)) {
     throw Object.assign(new Error('Publication worker lost its admitted turn'), { exitCode: COMMIT_GATE_EXIT.unavailable });
