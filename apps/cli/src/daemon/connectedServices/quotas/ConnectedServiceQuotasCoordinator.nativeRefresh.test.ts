@@ -143,9 +143,8 @@ describe('native account usage collection', () => {
 
   it('links the saved Devin record to Sessions that use the same native login', async () => {
     const home = await mkdtemp(join(tmpdir(), 'happier-devin-usage-link-'));
-    const data = join(home, '.local', 'share', 'devin');
-    await mkdir(data, { recursive: true });
-    await writeFile(join(data, 'credentials.toml'), 'windsurf_api_key = "devin-session-token$fixture"');
+    const credentialsPath = join(home, 'credentials.toml');
+    await writeFile(credentialsPath, 'windsurf_api_key = "devin-session-token$fixture"');
     vi.stubGlobal('fetch', async () => Response.json({
       userStatus: { userId: 'devin-user', planStatus: { dailyQuotaRemainingPercent: 80 } },
     }));
@@ -159,7 +158,7 @@ describe('native account usage collection', () => {
       { sessionId: 'same-login', agentId: 'devin' },
       { sessionId: 'other-agent', agentId: 'claude' },
       { sessionId: 'own-key', agentId: 'devin', environmentVariables: { WINDSURF_API_KEY: 'other' } },
-      { sessionId: 'other-home', agentId: 'devin', environmentVariables: { HOME: join(home, 'elsewhere') } },
+      { sessionId: 'other-login', agentId: 'devin', environmentVariables: { HAPPIER_DEVIN_CREDENTIALS_PATH: join(home, 'other.toml') } },
     ];
     const credentials = { token: 'test', encryption: { type: 'legacy' as const, secret: new Uint8Array(32).fill(9) } };
     const api = {
@@ -174,7 +173,7 @@ describe('native account usage collection', () => {
     const persistence = createProviderAccountUsagePersistenceScheduler({ api, credentials, randomBytes, now: () => now });
     const coordinator = new ConnectedServiceQuotasCoordinator({
       api, credentials, randomBytes, accountUsageStore: createProviderAccountUsageStore(), accountUsagePersistence: persistence,
-      quotaFetchers: [createDevinQuotaFetcher({ env: { HOME: home }, staleAfterMs: 300_000 })],
+      quotaFetchers: [createDevinQuotaFetcher({ env: { HAPPIER_DEVIN_CREDENTIALS_PATH: credentialsPath }, staleAfterMs: 300_000 })],
       readAccountUsageReadSettings: () => allowed ? { byServiceId: { devin: true } } : null,
       listNativeUsageSessions: () => sessions,
       publishAccountUsageRecordId: async (link) => {
