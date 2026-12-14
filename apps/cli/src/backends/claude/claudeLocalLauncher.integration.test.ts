@@ -2245,8 +2245,12 @@ describe('claudeLocalLauncher', () => {
         .map((row) => buildClaudeJsonlMessageKey(row))
         .filter((key): key is string => Boolean(key)),
     );
+    const finishHistoricalAdmission = createDeferred<void>();
     const sendClaudeSessionMessageCommitted = vi.fn<NonNullable<DeferredApiSessionTarget['sendClaudeSessionMessageCommitted']>>(
-      async () => ({ persisted: true, delivered: true }),
+      async () => {
+        await finishHistoricalAdmission.promise;
+        return { persisted: true, delivered: false };
+      },
     );
     const sendClaudeSessionMessageCommittedExact = vi.fn<NonNullable<DeferredApiSessionTarget['sendClaudeSessionMessageCommittedExact']>>(
       async () => {},
@@ -2322,9 +2326,10 @@ describe('claudeLocalLauncher', () => {
     const { claudeLocalLauncher } = await import('./claudeLocalLauncher');
     const launch = claudeLocalLauncher(session, { entry: 'switch' });
     try {
+      await vi.waitFor(() => expect(mockClaudeLocal).toHaveBeenCalled());
       await localStarted.promise;
 
-      // Historical pre-Happier rows are durably backfilled via the attached client's committed transport.
+      // The exact live path must be usable while historical admission is still pending.
       expect(sendClaudeSessionMessageCommitted.mock.calls.map(([msg]) => msg)).toEqual(
         expect.arrayContaining([
           expect.objectContaining({ uuid: 'pre-happier-user' }),
@@ -2365,6 +2370,7 @@ describe('claudeLocalLauncher', () => {
         );
       }, { timeout: 5_000 });
     } finally {
+      finishHistoricalAdmission.resolve(undefined);
       finishLocal.resolve(undefined);
       await launch;
       env.restore();

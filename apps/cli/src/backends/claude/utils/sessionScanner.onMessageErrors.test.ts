@@ -76,6 +76,44 @@ describe('sessionScanner onMessage errors', () => {
     await waitFor(() => debugSpy.mock.calls.some((c) => String(c[0]).includes('[SESSION_SCANNER] onMessage callback threw')))
   })
 
+  it('follows new Claude output while the historical rows are awaiting durable custody', async () => {
+    const sessionId = '93a9705e-bc6a-406d-8dce-8acc014dedbf'
+    const sessionFile = join(projectDir, `${sessionId}.jsonl`)
+    const row = (uuid: string) => `${JSON.stringify({
+      type: 'user', uuid, sessionId,
+      timestamp: '2026-12-13T10:00:00.000Z',
+      message: { role: 'user', content: uuid },
+    })}\n`
+    await writeFile(sessionFile, row('historical'))
+    let releaseReplay!: () => void
+    const pendingReplay = new Promise<void>((resolve) => { releaseReplay = resolve })
+    let replayObserved = false
+    const liveMessages: string[] = []
+    const starting = createSessionScanner({
+      sessionId,
+      transcriptPath: sessionFile,
+      workingDirectory: testDir,
+      replayInitialMessages: true,
+      transcriptMissingWarningMs: 0,
+      onMessage: async (message, observation) => {
+        if (observation?.historicalReplay) {
+          replayObserved = true
+          await pendingReplay
+        } else if (message.type === 'user' && message.uuid) {
+          liveMessages.push(message.uuid)
+        }
+      },
+    })
+    try {
+      await waitFor(() => replayObserved)
+      await appendFile(sessionFile, row('live'))
+      await vi.waitFor(() => expect(liveMessages).toEqual(['live']))
+    } finally {
+      releaseReplay()
+      scanner = await starting
+    }
+  })
+
   it('logs scanner sync failures to the default session log file when historical replay throws', async () => {
     const warnFileSpy = vi.spyOn(logger, 'warnFile')
     const sessionId = '93a9705e-bc6a-406d-8dce-8acc014dedbe'

@@ -2845,7 +2845,7 @@ describe('createSessionMutationOutbox', () => {
         await outbox.close();
     });
 
-    it('retains exhausted transcript retries and preserves later exact turns while observation is unavailable', async () => {
+    it.each(['external', 'history'] as const)('preserves later exact turns after restoring a failed %s transcript observation', async (source) => {
         const deliveredUrls: string[] = [];
         vi.mocked(axios.post).mockImplementation(async (url) => {
             deliveredUrls.push(String(url));
@@ -2859,10 +2859,11 @@ describe('createSessionMutationOutbox', () => {
             createSessionTurnMutation,
             createTranscriptMessageAppendMutation,
         } = await import('./sessionMutationTypes');
-        const { saveSessionMutationOutbox } = await import('./sessionMutationPersistence');
+        const { loadSessionMutationOutbox, saveSessionMutationOutbox } = await import('./sessionMutationPersistence');
+        const context = await createRuntimePersistenceContext('s1');
         const transcript = createTranscriptMessageAppendMutation({
             sessionId: 's1',
-            provenance: { kind: 'non_dependent', source: 'external' },
+            provenance: { kind: 'non_dependent', source },
             localId: 'segment-1',
             messageRole: 'agent',
             content: { t: 'plain', v: { role: 'agent', content: { type: 'text', text: 'lost' } } },
@@ -2876,7 +2877,7 @@ describe('createSessionMutationOutbox', () => {
             turnId: 'turn-independent',
             observedAt: 2_000,
         });
-        await saveSessionMutationOutbox(await createRuntimePersistenceContext('s1'), [
+        await saveSessionMutationOutbox(context, [
             {
                 kind: 'transcript_message_append',
                 mutationId: transcript.mutationId,
@@ -2904,7 +2905,7 @@ describe('createSessionMutationOutbox', () => {
         await outbox.flush('flush');
 
         expect(deliveredUrls).toEqual([]);
-        await expect(readPersistedOutboxMutations('s1')).resolves.toEqual([
+        await expect(loadSessionMutationOutbox(context)).resolves.toEqual([
             expect.objectContaining({
                 kind: 'transcript_message_append',
                 mutationId: 'transcript:s1:segment-1',
@@ -3306,14 +3307,20 @@ describe('createSessionMutationOutbox', () => {
                 mutationId: 'turn-released-complete',
                 attempts: 0,
             }),
-            expect.objectContaining({ kind: 'transcript_message_append', payload: history, attempts: 0 }),
         ]);
         expect(requestReconnect).not.toHaveBeenCalled();
         expect(vi.mocked(axios.post)).not.toHaveBeenCalled();
 
+        await outbox.close();
         upgraded = true;
-        await outbox.setSessionSyncPendingInputServerContract(serverContract('session_sync_v2_pending_input_v1'));
-        await outbox.flush('connect');
+        const restarted = createSessionMutationOutbox({
+            token: 'tok',
+            sessionId: 's-gemini-released',
+            getSocket: () => socket,
+            requestReconnect,
+        });
+        await restarted.setSessionSyncPendingInputServerContract(serverContract('session_sync_v2_pending_input_v1'));
+        await restarted.flush('connect');
         expect(emitted).toContainEqual({
             event: 'session-turn-mutation',
             payload: expect.objectContaining({ mutationId: 'turn-released-complete' }),
@@ -3328,7 +3335,7 @@ describe('createSessionMutationOutbox', () => {
             }),
         });
         await expect(readPersistedOutboxMutations('s-gemini-released')).resolves.toEqual([]);
-        await outbox.close();
+        await restarted.close();
     });
 
     it('caps transcript deliveries per reconnect flush without blocking other mutation kinds', async () => {
