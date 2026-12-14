@@ -167,7 +167,7 @@ export const collectionDisplayStorageBinding: PortableAccountSettingBindingV1 = 
 /** Previously shipped Action address, backed by the same Account mutation as the view switch. */
 export const artifactCollectionDisplayStorageBinding: typeof collectionDisplayStorageBinding = {
     ...collectionDisplayStorageBinding,
-    read: settings => settings.collectionDisplayPreferencesV1.artifact ?? null,
+    read: settings => settings.collectionDisplayPreferencesV1.artifact,
     parse: value => {
         const result = ArtifactView.safeParse(value);
         return result.success ? { success: true, value: { kind: 'artifact', ...result.data } } : { success: false };

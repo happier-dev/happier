@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
-import { resolveSessionRowLayout } from './collectionDisplaySettingBinding.js';
+import { AccountSettingsSchema } from '../../account/settings/accountSettings.js';
+import { artifactCollectionDisplayStorageBinding, resolveSessionRowLayout } from './collectionDisplaySettingBinding.js';
 
 describe('session row presets', () => {
   it('right-align progress, pull request and changes out of the box', () => {
@@ -46,5 +47,16 @@ describe('session row presets', () => {
       },
     });
     expect(layout.middle).toEqual(['currentWork', 'progress']);
+  });
+});
+
+describe('Artifact view Action address', () => {
+  it('reads an unchosen view as unset, never as a value its own write refuses', () => {
+    const binding = artifactCollectionDisplayStorageBinding;
+    const unchosen = AccountSettingsSchema.parse({});
+    expect(binding.read(unchosen)).toBeUndefined();
+    const chosen = AccountSettingsSchema.parse({ collectionDisplayPreferencesV1: { artifact: { presentation: 'grid' } } });
+    const read = binding.read(chosen);
+    expect(binding.parse(read)).toMatchObject({ success: true });
   });
 });
