@@ -9156,7 +9156,7 @@ without requiring Machine execution. Permission-changing Actions require a perso
 decision for Agent and unresolved surfaces, and no waiver answers it. External MCP
 requests share that default: they also require a person decision unless the
 person's Account settings explicitly waive the MCP row of that Action (owner
-2026-12-04); approval profiles and an Agent waiver do not. Other recognized
+2026-10-12 and 2026-10-29); approval profiles and an Agent waiver do not. Other recognized
 callers (UI, CLI, Voice and the rest) retain their ordinary approval policy.
 `resolveActionApprovalRouting` decides this once.
 Literal leaf launch does not hydrate Launch Profiles;

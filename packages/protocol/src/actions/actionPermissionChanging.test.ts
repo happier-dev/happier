@@ -55,7 +55,7 @@ describe('declaration-owned permission-changing disclosure', () => {
   });
 
   it('asks a person for external MCP permission changes until the person waives MCP for that Action', () => {
-    // Owner 2026-12-04: MCP shares the Agent default; the Account's MCP row on the Action can waive it.
+    // Owner 2026-10-12 and 2026-10-29: MCP shares the Agent default; the Account's MCP row on the Action can waive it.
     for (const [actionId, input] of [
       ['settings.set', { anchor: 'actions.createSession.allowPermissionModeOverride', value: true }],
       ['actions.policy.set', { actionId: 'session.spawn_new', audience: 'agent', mode: 'allowed' }],

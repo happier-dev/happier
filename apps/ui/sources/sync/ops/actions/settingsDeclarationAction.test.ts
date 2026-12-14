@@ -1273,22 +1273,38 @@ describe('Instructions Agent edits policy declaration', () => {
             .toMatchObject({ ok: false, errorCode: 'invalid_setting_value' });
     });
 
-    it('retains a person approval for Agent policy-mode writes even when settings.set is waived', async () => {
+    it('runs an external MCP policy-mode write once its own MCP row is waived', async () => {
         const owner = createOwner(undefined, true, true, settingsParse({ actionsSettingsV1: { v: 1,
-            actions: {}, approvalWaivedSurfaces: { 'settings.set': ['agent', 'mcp'] },
+            actions: {}, approvalWaivedSurfaces: { 'settings.set': ['mcp'] },
+        } }));
+        const requests: ApprovalRequest[] = [];
+        const executor = throughActionExecutor(owner.action, () => owner.account().actionsSettingsV1, {
+            approvalsCreate: async ({ request }) => { requests.push(request); return { artifactId: 'unexpected' }; },
+        });
+        expect(await executor.execute('settings.set', { anchor, value: 'allowed' }, { surface: 'mcp',
+            serverId: 'home-a', runtimeAccountId: 'account-a', actionRequestId: 'policy-mcp-waived',
+            actionsSettings: owner.account().actionsSettingsV1 }))
+            .toMatchObject({ ok: true, result: { anchor, value: 'allowed' } });
+        expect(requests).toEqual([]);
+        expect(owner.account().actionsSettingsV1.approvalWaivedSurfaces?.['prompt_doc.update']).toEqual(['agent']);
+    });
+
+    it.each([
+        ['agent', ['agent', 'mcp']],
+        ['mcp', ['agent']],
+    ] as const)('retains a person approval for %s policy-mode writes when settings.set is waived for %j', async (surface, waivedSurfaces) => {
+        const owner = createOwner(undefined, true, true, settingsParse({ actionsSettingsV1: { v: 1,
+            actions: {}, approvalWaivedSurfaces: { 'settings.set': waivedSurfaces },
         } }));
         const requests: ApprovalRequest[] = [];
         const executor = throughActionExecutor(owner.action, () => owner.account().actionsSettingsV1, {
             approvalsCreate: async ({ request }) => { requests.push(request); return { artifactId: `policy-${requests.length}` }; },
         });
-        for (const surface of ['agent', 'mcp'] as const) {
-            expect(await executor.execute('settings.set', { anchor, value: 'allowed' }, { surface,
-                serverId: 'home-a', runtimeAccountId: 'account-a', defaultSessionId: 'worker', actionRequestId: `policy-${surface}`,
-                actionsSettings: owner.account().actionsSettingsV1 }))
-                .toMatchObject({ ok: true, result: { kind: 'approval_request_created', actionId: 'settings.set' } });
-        }
-        expect(requests).toHaveLength(2);
-        expect(requests).toEqual(expect.arrayContaining([expect.objectContaining({ status: 'open', actionArgs: { anchor, value: 'allowed' } })]));
+        expect(await executor.execute('settings.set', { anchor, value: 'allowed' }, { surface,
+            serverId: 'home-a', runtimeAccountId: 'account-a', defaultSessionId: 'worker', actionRequestId: `policy-${surface}`,
+            actionsSettings: owner.account().actionsSettingsV1 }))
+            .toMatchObject({ ok: true, result: { kind: 'approval_request_created', actionId: 'settings.set' } });
+        expect(requests).toEqual([expect.objectContaining({ status: 'open', deciderRequirement: 'person', actionArgs: { anchor, value: 'allowed' } })]);
         expect(owner.account().actionsSettingsV1.approvalWaivedSurfaces?.['prompt_doc.update']).toBeUndefined();
     });
 
@@ -1339,41 +1355,57 @@ describe('exact Action audience policy', () => {
         expect(owner.account().actionsSettingsV1.actions['prompt_doc.update'].approvalRequiredSurfaces).toEqual(['mcp']);
     });
 
-    it('keeps exact Agent/MCP policy requests inert until a human approves and refuses self-approval even with a waiver', async () => {
-        for (const surface of ['agent', 'mcp'] as const) {
-            const owner = createOwner(undefined, true);
-            const requests = new Map<string, ApprovalRequest>();
-            const executor = throughActionExecutor(owner.action, () => owner.account().actionsSettingsV1, {
-                approvalsCreate: async ({ request }) => { requests.set('audience-policy', request); return { artifactId: 'audience-policy' }; },
-                approvalsGet: async ({ artifactId }) => requests.get(artifactId) ?? null,
-                approvalsUpdate: async ({ artifactId, request }) => { requests.set(artifactId, request); return { ok: true }; },
-                isApprovalExecutionOriginCurrent: async () => true,
-            });
-            const input = { actionId: 'prompt_doc.update', audience: 'mcp', mode: 'allowed' } as const;
-            const context = { surface, serverId: 'home-a', defaultSessionId: 'worker', actionRequestId: `audience-${surface}` };
-            expect(await executor.execute('actions.policy.set', input, context)).toMatchObject({ ok: true });
-            expect(requests.get('audience-policy')).toMatchObject({ status: 'open', actionId: 'actions.policy.set', actionArgs: input });
-            expect(owner.account().actionsSettingsV1.approvalWaivedSurfaces?.['prompt_doc.update']).toBeUndefined();
-            expect(await executor.execute('approval.request.decide', { artifactId: 'audience-policy', decision: 'approve' }, context))
-                .toMatchObject({ ok: false });
-            expect(await executor.execute('approval.request.decide', { artifactId: 'audience-policy', decision: 'approve' }, {
-                surface: 'ui', authority: 'present_user', serverId: 'home-a',
-            })).toMatchObject({ ok: true });
-            expect(owner.account().actionsSettingsV1.approvalWaivedSurfaces?.['prompt_doc.update']).toEqual(['mcp']);
-            expect(requests.get('audience-policy')?.status).toBe('executed');
-            const waived = createOwner(undefined, true, true, settingsParse({ actionsSettingsV1: { v: 1,
-                approvalWaivedSurfaces: { 'actions.policy.set': [surface] },
-            } }));
-            // Permission-changing requests retain the person decision even with an Account waiver (Refs #1060).
-            const waivedRequests: ApprovalRequest[] = [];
-            expect(await throughActionExecutor(waived.action, () => waived.account().actionsSettingsV1, {
-                approvalsCreate: async ({ request }) => { waivedRequests.push(request); return { artifactId: 'waived-policy' }; },
-            }).execute('actions.policy.set', input, { ...context, runtimeAccountId: 'account-a',
-                actionsSettings: waived.account().actionsSettingsV1 }))
-                .toMatchObject({ ok: true, result: { kind: 'approval_request_created', artifactId: 'waived-policy' } });
-            expect(waivedRequests).toEqual([expect.objectContaining({ status: 'open', actionId: 'actions.policy.set', actionArgs: input })]);
-            expect(waived.account().actionsSettingsV1.approvalWaivedSurfaces?.['prompt_doc.update']).toBeUndefined();
-        }
+    it('runs an external MCP audience policy change once its own MCP row is waived', async () => {
+        const owner = createOwner(undefined, true, true, settingsParse({ actionsSettingsV1: { v: 1,
+            approvalWaivedSurfaces: { 'actions.policy.set': ['mcp'] },
+        } }));
+        const requests: ApprovalRequest[] = [];
+        const input = { actionId: 'prompt_doc.update', audience: 'mcp', mode: 'allowed' } as const;
+        expect(await throughActionExecutor(owner.action, () => owner.account().actionsSettingsV1, {
+            approvalsCreate: async ({ request }) => { requests.push(request); return { artifactId: 'unexpected' }; },
+        }).execute('actions.policy.set', input, { surface: 'mcp', serverId: 'home-a', runtimeAccountId: 'account-a',
+            actionRequestId: 'audience-mcp-waived', actionsSettings: owner.account().actionsSettingsV1 }))
+            .toMatchObject({ ok: true, result: { ...input } });
+        expect(requests).toEqual([]);
+        expect(owner.account().actionsSettingsV1.approvalWaivedSurfaces?.['prompt_doc.update']).toEqual(['mcp']);
+    });
+
+    it.each([
+        ['agent', ['agent', 'mcp']],
+        ['mcp', ['agent']],
+    ] as const)('keeps exact %s policy requests inert until a human approves and refuses self-approval with the Action waived for %j', async (surface, waivedSurfaces) => {
+        const owner = createOwner(undefined, true);
+        const requests = new Map<string, ApprovalRequest>();
+        const executor = throughActionExecutor(owner.action, () => owner.account().actionsSettingsV1, {
+            approvalsCreate: async ({ request }) => { requests.set('audience-policy', request); return { artifactId: 'audience-policy' }; },
+            approvalsGet: async ({ artifactId }) => requests.get(artifactId) ?? null,
+            approvalsUpdate: async ({ artifactId, request }) => { requests.set(artifactId, request); return { ok: true }; },
+            isApprovalExecutionOriginCurrent: async () => true,
+        });
+        const input = { actionId: 'prompt_doc.update', audience: 'mcp', mode: 'allowed' } as const;
+        const context = { surface, serverId: 'home-a', defaultSessionId: 'worker', actionRequestId: `audience-${surface}` };
+        expect(await executor.execute('actions.policy.set', input, context)).toMatchObject({ ok: true });
+        expect(requests.get('audience-policy')).toMatchObject({ status: 'open', actionId: 'actions.policy.set', actionArgs: input });
+        expect(owner.account().actionsSettingsV1.approvalWaivedSurfaces?.['prompt_doc.update']).toBeUndefined();
+        expect(await executor.execute('approval.request.decide', { artifactId: 'audience-policy', decision: 'approve' }, context))
+            .toMatchObject({ ok: false });
+        expect(await executor.execute('approval.request.decide', { artifactId: 'audience-policy', decision: 'approve' }, {
+            surface: 'ui', authority: 'present_user', serverId: 'home-a',
+        })).toMatchObject({ ok: true });
+        expect(owner.account().actionsSettingsV1.approvalWaivedSurfaces?.['prompt_doc.update']).toEqual(['mcp']);
+        expect(requests.get('audience-policy')?.status).toBe('executed');
+        const waived = createOwner(undefined, true, true, settingsParse({ actionsSettingsV1: { v: 1,
+            approvalWaivedSurfaces: { 'actions.policy.set': waivedSurfaces },
+        } }));
+        // No waiver answers an Agent, and an Agent waiver does not answer MCP (Refs #1060).
+        const waivedRequests: ApprovalRequest[] = [];
+        expect(await throughActionExecutor(waived.action, () => waived.account().actionsSettingsV1, {
+            approvalsCreate: async ({ request }) => { waivedRequests.push(request); return { artifactId: 'waived-policy' }; },
+        }).execute('actions.policy.set', input, { ...context, runtimeAccountId: 'account-a',
+            actionsSettings: waived.account().actionsSettingsV1 }))
+            .toMatchObject({ ok: true, result: { kind: 'approval_request_created', artifactId: 'waived-policy' } });
+        expect(waivedRequests).toEqual([expect.objectContaining({ status: 'open', deciderRequirement: 'person', actionId: 'actions.policy.set', actionArgs: input })]);
+        expect(waived.account().actionsSettingsV1.approvalWaivedSurfaces?.['prompt_doc.update']).toBeUndefined();
     });
 });
 

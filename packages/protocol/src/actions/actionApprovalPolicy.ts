@@ -470,7 +470,7 @@ export function readTriggeredQuestionCreatedAt(
  * A permission-changing request from an Agent or unresolved surface needs a person, and no
  * waiver answers it. External MCP shares that default, but the person's own Account waiver
  * for this Action's MCP row relaxes it; approval profiles and Agent waivers do not (owner
- * 2026-12-04). Other recognized surfaces keep their ordinary approval policy.
+ * 2026-10-12 and 2026-10-29). Other recognized surfaces keep their ordinary approval policy.
  */
 function requiresPermissionChangePersonDecision(args: ResolveActionApprovalRoutingArgs): boolean {
   if (!resolveActionPermissionChangingV1(args.spec, args.input, args.profileActionId)) return false;
