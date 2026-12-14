@@ -11,7 +11,7 @@ on:
       - main
       - hotfix/**
   schedule:
-    - cron: "43 1 * * *"
+    - cron: "43 4 * * *"
   workflow_call:
     inputs:
       artifact_namespace:
@@ -3044,7 +3044,7 @@ jobs:
 
   unit-summary:
     name: ${{ matrix.name }}
-    if: always()
+    if: ${{ always() && (!inputs.select_jobs_explicitly || inputs.run_cli || inputs.run_ui) }}
     needs: [ci_plan, trusted_ref_guard, cli, ui-unit]
     runs-on: ubuntu-24.04
     strategy:
