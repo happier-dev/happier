@@ -781,6 +781,8 @@ function createSessionRouteHydrationInFlightKey(sessionId: string, serverId?: st
     return `${serverId ?? ''}\n${sessionId}`;
 }
 
+type SessionRouteHydrationListener = (result: EnsureSessionVisibleForRouteResult) => void;
+
 function canUseSessionUserMessageRuntimeRpc(session: Readonly<{
     metadata?: { version?: unknown } | null;
 }> | null | undefined): boolean {
@@ -1041,6 +1043,7 @@ class Sync {
         context: Promise<ResolvedPendingQueueOwnerContext>;
     }>();
       private sessionByIdHydrationInFlight = new Map<string, Promise<EnsureSessionVisibleForRouteResult>>();
+      private sessionRouteHydrationListeners = new Map<string, Set<SessionRouteHydrationListener>>();
       private sessionReceivedMessages = new Map<string, Map<string, number>>();
       private sessionMessagesBeforeSeqByKey = new Map<string, number>();
       private sessionMessagesHasMoreOlderByKey = new Map<string, boolean>();
@@ -2438,6 +2441,21 @@ class Sync {
             }
         }
 
+        subscribeToSessionRouteHydration = (
+            sessionId: string,
+            serverId: string | null,
+            listener: SessionRouteHydrationListener,
+        ): (() => void) => {
+            const key = createSessionRouteHydrationInFlightKey(sessionId, resolveMessageRouteHydrationServerId(sessionId, serverId));
+            const listeners = this.sessionRouteHydrationListeners.get(key) ?? new Set<SessionRouteHydrationListener>();
+            listeners.add(listener);
+            this.sessionRouteHydrationListeners.set(key, listeners);
+            return () => {
+                listeners.delete(listener);
+                if (listeners.size === 0) this.sessionRouteHydrationListeners.delete(key);
+            };
+        };
+
         /**
          * Hydrate a visible session by id for deep links / hard refreshes.
          *
@@ -2631,8 +2649,11 @@ class Sync {
             });
 
             const result = await inFlight;
-            if (result.kind !== 'available' && hadDeferredSessionState && isRouteHydrationScopeCurrent()) {
-                this.markSessionStateHydrationDeferred(normalized);
+            if (isRouteHydrationScopeCurrent()) {
+                if (result.kind !== 'available' && hadDeferredSessionState) this.markSessionStateHydrationDeferred(normalized);
+                for (const listener of this.sessionRouteHydrationListeners.get(inFlightKey) ?? []) {
+                    listener(result);
+                }
             }
             if (result.kind === 'available') {
                 // A message invalidation may have observed the session before this route
