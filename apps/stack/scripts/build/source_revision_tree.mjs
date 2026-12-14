@@ -474,7 +474,7 @@ function revisionCloneStack(stacksRoot, treeDir) {
  * @returns {Promise<string[]>} deleted base directories
  */
 export async function sweepSourceRevisionBases({ treesRoot, repoDir, signal, dryRun = false, references = [], liveCommands, processReferences, retiredBundles = [],
-  result = { bases: [], bytes: 0 }, stackCloneIsStopped, retainedNamedCuts }) {
+  result = { bases: [], bytes: 0 }, stackCloneIsStopped, retainedNamedCuts, guestPayloadRoot }) {
   treesRoot = resolve(treesRoot);
   const stacksRoot = dirname(treesRoot);
   const namedCuts = retainedNamedCuts ?? await readRetainedNamedQaCuts({ repoDir, stacksRoot });
@@ -519,7 +519,7 @@ export async function sweepSourceRevisionBases({ treesRoot, repoDir, signal, dry
     }
     return clones;
   };
-  const retire = async (dir, clones = new Map(), payloadDir) => {
+  const retire = async (dir, clones = new Map(), payloadDir, guestOnly = false) => {
     const clonePaths = [...clones.keys()];
     const paths = payloadDir && existsSync(payloadDir) ? [...clonePaths, payloadDir] : clonePaths;
     if (processReferences === undefined) processReferences = observeSourceRuntimePaths();
@@ -542,8 +542,12 @@ export async function sweepSourceRevisionBases({ treesRoot, repoDir, signal, dry
           return await withJsonOwnerFileLock(() => removeUnderStartLocks(index + 1), { lockPath, signal, wait: false });
         }
         for (const stack of stacks) if (!await stackCloneIsStopped(stack)) return false;
-        for (const tree of clonePaths) {
+        for (const [tree, stack] of clones) {
           if ((await readJson(join(tree, TREE_MARKER)))?.baseDir !== dir) return false;
+          for (const path of [...readSourceSelectionPaths(stack), ...readSourceSelectionRollbackPaths(stack)]) {
+            const canonical = await realpath(path).catch(error => error.code === 'ENOENT' ? null : Promise.reject(error));
+            if (canonical === tree || canonical?.startsWith(tree + sep)) return false;
+          }
         }
         for (const tree of clonePaths) removeOwnedDirectorySync(tree);
         if (payloadDir) removeOwnedDirectorySync(payloadDir);
@@ -554,15 +558,23 @@ export async function sweepSourceRevisionBases({ treesRoot, repoDir, signal, dry
       catch (error) { if (error.code === JSON_OWNER_FILE_LOCK_BUSY_ERROR_CODE) return false; throw error; }
     }
     result.bytes += bytes;
-    result.bases.push(dir);
+    if (payloadDir && paths.includes(payloadDir)) (result.guestPayloads ??= []).push(payloadDir);
+    if (guestOnly) (result.guestPayloads ??= []).push(dir);
+    else result.bases.push(dir);
     if (clonePaths.length) (result.clones ??= []).push(...clonePaths);
     return true;
   };
   const entries = await readdir(treesRoot, { withFileTypes: true }).catch(error => error.code === 'ENOENT' ? [] : Promise.reject(error));
   const bases = [];
   const unpublished = [];
+  const guestPayloads = [];
   for (const entry of entries) {
     if (!entry.isDirectory()) continue;
+    const guest = /^([a-f0-9]{40,64})\.guest-payload$/.exec(entry.name);
+    if (guest) {
+      guestPayloads.push({ dir: join(treesRoot, entry.name), baseDir: join(treesRoot, guest[1]) });
+      continue;
+    }
     // A builder's staging directory (`<rev>.tmp-<uuid>`) belongs to its base lock.
     const staging = /^([a-f0-9]{40,64})\.tmp-[0-9a-f-]{36}$/.exec(entry.name);
     if (staging) { unpublished.push({ dir: join(treesRoot, entry.name), baseDir: join(treesRoot, staging[1]) }); continue; }
@@ -582,6 +594,27 @@ export async function sweepSourceRevisionBases({ treesRoot, repoDir, signal, dry
   const currentBase = bases.find(({ baseDir }) => basename(baseDir) === headBase) ?? bases[0];
   const previousBase = bases.find(base => base !== currentBase);
   const deleted = [];
+  for (const { dir, baseDir } of guestPayloads) {
+    if (guestPayloadRoot && dir !== guestPayloadRoot) continue;
+    if (existsSync(baseDir) || retainedRevision(basename(baseDir)) || basePinned(baseDir)
+      || isJsonOwnerFileLockActive(`${baseDir}.lock`, { staleAfterMs: Infinity })) continue;
+    const inspect = async () => {
+      if (existsSync(baseDir)) return;
+      const clones = await readRetirableClones(baseDir);
+      if (!clones || clones.size) return;
+      const lockRoot = join(treesRoot, 'guest-payload-input-locks');
+      const products = await readdir(dir).catch(error => error.code === 'ENOENT' ? [] : Promise.reject(error));
+      if (products.some(name => isJsonOwnerFileLockActive(join(lockRoot, name.replace(/\.building$/, '') + '.lock'),
+        { staleAfterMs: Infinity }))) return;
+      await retire(dir, undefined, undefined, true);
+    };
+    if (dryRun) await inspect();
+    else {
+      try { await withBaseLock(baseDir, signal, inspect, { wait: false }); }
+      catch (error) { if (error.code !== JSON_OWNER_FILE_LOCK_BUSY_ERROR_CODE) throw error; }
+    }
+  }
+  if (guestPayloadRoot) return deleted;
   // A builder holds the base lock until its marker publishes the base. Without a
   // live holder, a markerless base or staging directory is a failed or killed build.
   for (const { dir, baseDir } of unpublished) {
@@ -625,7 +658,7 @@ export async function sweepSourceRevisionBases({ treesRoot, repoDir, signal, dry
   result.installs = await sweepUnreferencedInstalls({ treesRoot, keep: installs, dryRun, signal, references, liveCommands, retiredBundles, retiredBases: dryRun ? deleted : [] });
   if (!dryRun) {
     await sweepUnreferencedSupport({ treesRoot });
-    if (result.bases.length) console.error(`[source-revision] reclaimed bases=${result.bases.length} bytesFreed=${result.bytes}`);
+    if (result.bases.length || result.guestPayloads?.length) console.error(`[source-revision] reclaimed bases=${result.bases.length} guestPayloads=${result.guestPayloads?.length ?? 0} bytesFreed=${result.bytes}`);
   }
   return deleted;
 }

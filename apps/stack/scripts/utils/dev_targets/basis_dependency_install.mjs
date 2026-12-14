@@ -1,6 +1,6 @@
 import { join } from 'node:path';
 import {
-  prepareRevisionInstall, readRevisionInstallWorkspaceLinks, releaseRevisionInstallPins, sweepUnreferencedInstalls,
+  prepareRevisionInstall, readRevisionInstallWorkspaceLinks, releaseRevisionInstallPins,
 } from '../../build/source_revision_install.mjs';
 import { resolveStacksStorageRoot } from '../stack/repo_stack_identity.mjs';
 
@@ -9,20 +9,14 @@ import { resolveStacksStorageRoot } from '../stack/repo_stack_identity.mjs';
 export async function withBasisDependencyInstall({ repoDir, workspaceDirs, env, signal, beforeInstall }, consume) {
   const pins = [];
   const treesRoot = join(resolveStacksStorageRoot(env), 'source-revision-trees');
-  let prepared = false;
   try {
     const installation = await prepareRevisionInstall({
       baseDir: repoDir, treesRoot,
       workspaceDirs, env, signal, pins, beforeInstall,
     });
     const { dir, identity } = installation;
-    prepared = installation.prepared;
     return await consume(dir, await readRevisionInstallWorkspaceLinks(dir), identity);
   } finally {
     await releaseRevisionInstallPins(pins);
-    if (prepared) {
-      try { await sweepUnreferencedInstalls({ treesRoot, signal }); }
-      catch (error) { console.error(`[source-revision] install retention failed: ${error.code ?? error.message}`); }
-    }
   }
 }

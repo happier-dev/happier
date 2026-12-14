@@ -701,9 +701,10 @@ async function retireSourceCandidates({ stacksRoot, bundleRoot, candidates, dryR
 }
 
 async function retainSourceBundles({ stacksRoot, repoDir, bundleRoot, newest, dryRun = false, privateStackNames,
-  reclaimShared = !privateStackNames, reclaimStoppedRevisionClones = false, signal }) {
+  reclaimShared = !privateStackNames, reclaimStoppedRevisionClones = false, guestPayloadRoot, signal }) {
   if (!dryRun) await mkdir(bundleRoot, { recursive: true });
   const references = [newest];
+  const revisionReferences = [];
   const candidates = [];
   const privateWeb = [];
   const runtimeStacks = [];
@@ -768,6 +769,9 @@ async function retainSourceBundles({ stacksRoot, repoDir, bundleRoot, newest, dr
     const records = await readSourceRetentionStack(stackBaseDir);
     const { active, sharedReferences } = records;
     references.push(...sharedReferences);
+    if (reclaimStoppedRevisionClones) {
+      revisionReferences.push(...records.references, ...readSourceSelectionRollbackPaths(stackBaseDir));
+    }
     if (existsSync(sourceRoot)) {
       const entries = await readdir(sourceRoot, {withFileTypes:true});
       // Maintenance nominates only its exact private stacks; ordinary
@@ -843,7 +847,7 @@ async function retainSourceBundles({ stacksRoot, repoDir, bundleRoot, newest, dr
       || liveCommands.includes(directory + sep) || liveCommands.includes(canonicalDirectory + sep);
   };
   // Dry-run qualifies shared products exactly like a real run, without retiring them.
-  let nominations = (!reclaimShared ? [] : candidates)
+  let nominations = (!reclaimShared || guestPayloadRoot ? [] : candidates)
     .filter(candidate => !isPinned(candidate.directory));
   // A live reader need not name its open bundle in argv. Linux observes it
   // through procfs, macOS through lsof; elsewhere every runtime stays retained.
@@ -882,7 +886,7 @@ async function retainSourceBundles({ stacksRoot, repoDir, bundleRoot, newest, dr
     nominations = nominations.filter(candidate => qualified.has(candidate.directory));
   }
   const stacks = [...runtimeStacks];
-  for (const group of privateWeb) {
+  for (const group of guestPayloadRoot ? [] : privateWeb) {
     const candidateNames = group.active ? [] : group.names.filter(name => !isPinned(join(group.parent, name)));
     // Private historical outputs retain the canonical historical age boundary,
     // ownership, descendant/inode, binding and immediate process-reference checks.
@@ -903,9 +907,10 @@ async function retainSourceBundles({ stacksRoot, repoDir, bundleRoot, newest, dr
   const sharedRoots = await retireSourceCandidates({ stacksRoot, bundleRoot, candidates: nominations, dryRun, signal });
   const revisions = { bases: [], bytes: 0 };
   await sweepSourceRevisionBases({ treesRoot: join(stacksRoot, 'source-revision-trees'), repoDir, dryRun, signal,
-    references: canonicalReferences, liveCommands, processReferences: activeRuntimeReferences, retiredBundles: sharedRoots, result: revisions, retainedNamedCuts: namedCuts,
-    stackCloneIsStopped: reclaimStoppedRevisionClones ? sourceRevisionCloneIsStopped : undefined });
-  const siblings = reclaimShared ? await retainSourceBundleSiblings({ bundleRoot, newest, dryRun, signal }) : undefined;
+    references: [...canonicalReferences, ...canonicalSourceReferences(revisionReferences)], liveCommands,
+    processReferences: activeRuntimeReferences, retiredBundles: sharedRoots, result: revisions, retainedNamedCuts: namedCuts,
+    stackCloneIsStopped: reclaimStoppedRevisionClones ? sourceRevisionCloneIsStopped : undefined, guestPayloadRoot });
+  const siblings = reclaimShared && !guestPayloadRoot ? await retainSourceBundleSiblings({ bundleRoot, newest, dryRun, signal }) : undefined;
   return { observationUnavailable: false, stacks, sharedRoots, revisions, ...(siblings ? { siblings } : {}) };
 }
 
@@ -978,9 +983,9 @@ export async function reclaimPrivateSourceWebExports({ stacksRoot, repoDir, stac
 
 /** Reuse publication retention without publishing a replacement or nominating
  * any Stack's private outputs. Current selections and live readers stay pinned. */
-export async function reclaimSourceBundles({ stacksRoot, repoDir, dryRun = true, signal }) {
+export async function reclaimSourceBundles({ stacksRoot, repoDir, dryRun = true, guestPayloadRoot, signal }) {
   return await retainSourceBundles({ stacksRoot, repoDir, bundleRoot: join(stacksRoot, 'source-bundles'),
-    dryRun, privateStackNames: [], reclaimShared: true, reclaimStoppedRevisionClones: true, signal });
+    dryRun, privateStackNames: [], reclaimShared: true, reclaimStoppedRevisionClones: true, guestPayloadRoot, signal });
 }
 
 export async function retainAfterSourcePublication({ stackBaseDir, repoDir, newest, signal }) {

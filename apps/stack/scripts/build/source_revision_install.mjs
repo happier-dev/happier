@@ -11,7 +11,7 @@ import { isJsonOwnerFileLockActive, JSON_OWNER_FILE_LOCK_BUSY_ERROR_CODE, withJs
 import { inspectDependencyInputs, inspectDependencyRefresh, resolveDependencyInstallRoot } from '../utils/proc/dependency_refresh.mjs';
 import { CURRENT_GENERATION_LINK, createDependencyGeneration, readCurrentDependencyGeneration, resolveDependencyGenerationContainer } from '../utils/proc/dependency_generations.mjs';
 import { resolveServerGeneratedClients } from './server_generated_clients.mjs';
-import { reapHistoricalTempRoots } from '../utils/dev_targets/historical_temp_roots.mjs';
+import { isHistoricalTreeReferenced, reapHistoricalTempRoots } from '../utils/dev_targets/historical_temp_roots.mjs';
 
 /**
  * The one owner of a source revision's dependency installation, for revision
@@ -103,7 +103,7 @@ export async function prepareRevisionInstall({ repoDir, baseDir, treesRoot, work
   const { installIdentity: identity } = await inspectDependencyInputs({ installDir: baseDir });
   const dir = join(resolve(treesRoot), INSTALLS, identity);
   await mkdir(dirname(dir), { recursive: true });
-  return await withBaseLock(dir, signal, async () => {
+  const installation = await withBaseLock(dir, signal, async () => {
     if (await isRevisionInstallComplete(dir, identity)) {
       await pinRevisionInstall(dir, pins, pinPath);
       return { dir, identity, prepared: false };
@@ -157,6 +157,13 @@ export async function prepareRevisionInstall({ repoDir, baseDir, treesRoot, work
     await pinRevisionInstall(dir, pins, pinPath);
     return { dir, identity, prepared: true };
   });
+  if (installation.prepared) {
+    // Publication and reader registration are complete. Sweep outside the
+    // install lock because retirement acquires each candidate's own lock.
+    try { await sweepUnreferencedInstalls({ treesRoot, keep: new Set([identity]), signal }); }
+    catch (error) { console.error(`[source-revision] install retention failed: ${error.code ?? error.message}`); }
+  }
+  return installation;
 }
 
 /** Workspace source paths belong to the selected tree. The installation retains only
@@ -343,12 +350,16 @@ export async function revisionReclaimableBytes(dir, linkedRemovals = []) {
 /** Installations follow their retained base/bundle mounts, active consumers and
  * the two newest completed installs. Busy builders are skipped, never waited on. */
 export async function sweepUnreferencedInstalls({ treesRoot, keep = new Set(), dryRun = false, signal,
-  references = [], liveCommands = '', retiredBundles = [], retiredBases = [] }) {
+  references = [], liveCommands, retiredBundles = [], retiredBases = [] }) {
   const result = { roots: [], bytes: 0 };
   const root = join(treesRoot, INSTALLS);
   const entries = (await readdir(root, { withFileTypes: true }).catch(error => error.code === 'ENOENT' ? [] : Promise.reject(error)))
     .filter(entry => entry.isDirectory());
   const complete = entries.filter(entry => !entry.name.includes('.tmp-') && existsSync(join(root, entry.name, INSTALL_MARKER)));
+  if (!entries.length) return result;
+  const { readSourceRuntimeProcessCommands, observeSourceRuntimePaths } = await import('./build_source_runtime.mjs');
+  if (liveCommands === undefined) liveCommands = await readSourceRuntimeProcessCommands();
+  if (liveCommands === null) return result;
   for (const { name } of entries) {
     // An interrupted install can leave its private staging directory behind.
     // The identity's install lock protects staging just as it protects publication.
@@ -383,6 +394,7 @@ export async function sweepUnreferencedInstalls({ treesRoot, keep = new Set(), d
   dated.sort((a, b) => b.at - a.at || a.name.localeCompare(b.name));
   for (const { name } of dated.slice(0, 2)) keep.add(name);
   for (const name of await readBundleInstallReferences(treesRoot, retiredBundles)) keep.add(name);
+  let processReferences;
   for (const { name } of dated) {
     const dir = join(root, name);
     if (keep.has(name) || liveCommands.includes(dir + sep) || liveCommands.includes(JSON.stringify(dir))
@@ -400,6 +412,8 @@ export async function sweepUnreferencedInstalls({ treesRoot, keep = new Set(), d
           .then(JSON.parse, error => error.code === 'ENOENT' ? null : Promise.reject(error));
         if (marker?.installIdentity === name && !retiredBases.includes(join(treesRoot, entry.name))) return;
       }
+      if (processReferences === undefined) processReferences = observeSourceRuntimePaths();
+      if (!processReferences || isHistoricalTreeReferenced(await realpath(dir), processReferences)) return;
       const bytes = await revisionReclaimableBytes(dir);
       if (!dryRun) {
         removeOwnedDirectorySync(dir);

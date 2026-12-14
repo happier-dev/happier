@@ -76,12 +76,68 @@ test('a completed basis install reclaims obsolete installs while preserving read
   let installed;
   assert.equal(await withBasisDependencyInstall({ repoDir, workspaceDirs, env }, async dir => {
     installed = dir;
-    assert.equal(existsSync(old[0]), true, 'cleanup waits for the admitted consumer to finish');
+    assert.equal(existsSync(installed), true, 'publication pins the installation before the consumer mounts it');
     return 'consumed';
   }), 'consumed');
   assert.equal(existsSync(old[0]), false, 'successful installation triggers existing keep-two retention');
   for (const dir of [old[1], old[2], installed]) assert.equal(existsSync(dir), true, dir);
   assert.deepEqual(await readdir(`${installed}.refs`), [], 'finite consumer pins are released');
+});
+
+test('worker revision install publication retains only the two newest unreferenced generations', async t => {
+  const { fixture, repoDir, env } = await createWorkspace(t);
+  const treesRoot = fixture.path('worker-stack-state/source-revision-trees');
+  const generations = [];
+  const lockPath = join(repoDir, 'pnpm-lock.yaml');
+  const lockfile = await readFile(lockPath, 'utf8');
+  for (const generation of [1, 2, 3]) {
+    await writeFile(lockPath, lockfile + `\n# fixture generation ${generation}\n`);
+    const { dir } = await prepareRevisionInstall({ baseDir: repoDir, treesRoot, workspaceDirs, env });
+    generations.push(dir);
+  }
+  assert.equal(new Set(generations).size, 3);
+  assert.equal(existsSync(generations[0]), false);
+  assert.equal(existsSync(generations[1]), true);
+  assert.equal(existsSync(generations[2]), true);
+});
+
+test('maintenance preserves an authored rollback tree and qualifies a guest payload whose base is gone', {
+  skip: process.platform === 'win32',
+}, async t => {
+  const fixture = await createTempFixture(t, { prefix: 'revision-retention-rollback-' });
+  const stacksRoot = fixture.path('stacks');
+  const treesRoot = join(stacksRoot, 'source-revision-trees');
+  const stack = join(stacksRoot, 'agent-qa-rollback');
+  const tree = join(stack, 'source-runtime', 'tree-server-01234567');
+  const previous = join(treesRoot, 'a'.repeat(40));
+  const orphan = join(treesRoot, 'b'.repeat(40) + '.guest-payload');
+  const secondOrphan = join(treesRoot, 'e'.repeat(40) + '.guest-payload');
+  for (const [base, builtAt] of [[previous, '2026-01-01'],
+    [join(treesRoot, 'c'.repeat(40)), '2026-01-02'], [join(treesRoot, 'd'.repeat(40)), '2026-01-03']]) {
+    await mkdir(base, { recursive: true });
+    await writeFile(join(base, '.happier-revision-tree.json'), JSON.stringify({ builtAt }));
+  }
+  await mkdir(tree, { recursive: true });
+  await mkdir(`${previous}.refs`);
+  const entrypoint = join(tree, 'server.mjs');
+  await writeFile(entrypoint, '');
+  await writeFile(join(tree, '.happier-revision-tree-ref.json'), JSON.stringify({ baseDir: previous, revision: 'a'.repeat(40) }));
+  await writeFile(join(`${previous}.refs`, 'clone.json'), JSON.stringify({ treeDir: tree }));
+  await writeFile(join(stack, 'source-runtime', 'rollback.json'), JSON.stringify({ selections: { server: { entrypoint } } }));
+  await mkdir(orphan);
+  await mkdir(secondOrphan);
+  await writeFile(join(orphan, 'payload'), 'guest');
+  const { reclaimSourceBundles } = await import('./build_source_runtime.mjs');
+  const preview = await reclaimSourceBundles({ stacksRoot });
+  assert.deepEqual(preview.revisions.bases, []);
+  assert.deepEqual(preview.revisions.guestPayloads.toSorted(), [orphan, secondOrphan]);
+  assert.equal(existsSync(orphan), true);
+  const applied = await reclaimSourceBundles({ stacksRoot, guestPayloadRoot: orphan, dryRun: false });
+  assert.deepEqual(applied.revisions.guestPayloads, [orphan]);
+  assert.deepEqual(applied.revisions.bases, []);
+  assert.equal(existsSync(entrypoint), true);
+  assert.equal(existsSync(orphan), false);
+  assert.equal(existsSync(secondOrphan), true);
 });
 
 test('source-bundle maintenance protects HEAD and named cuts over a newer unrelated revision base', {

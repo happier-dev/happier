@@ -2177,9 +2177,11 @@ preparation for `plugins dev install`, accepts physical paths in the tree and
 its declared install. Paths outside those roots are refused.
 
 In 0.3 development, successful source-bundle publication and shared maintenance
-also invoke the revision-base retention owner. Bases keep the newest fallback,
-and installations keep the two newest completed entries. Retained trees and
-bundles pin their installations. Finite producers pin their installation from
+also invoke the revision-base retention owner. Bases keep the newest fallback.
+Revision install publication also runs install retention on its execution host
+after releasing the per-install lock. Installations keep the two newest completed
+entries, plus retained tree, bundle and live process references. Finite producers
+pin their installation from
 admission through consumption. On Linux, maintenance also reclaims abandoned
 install staging directories after checking the install lock and live process
 references. A dry run reports eligible roots and allocated bytes without taking
@@ -2357,7 +2359,10 @@ Other products follow ordinary retention.
 Source revision-tree retention keeps the base selected by checkout HEAD and
 the most recently completed predecessor, together with their guest payloads.
 Mirrors without a local Git checkout use completion order. Named cuts, build
-locks and live tree or payload references can also keep bases.
+locks and live tree or payload references can also keep bases. Maintenance also
+keeps the recorded authored selection and rollback of a stopped Stack. A guest
+cache whose base is missing can be reclaimed after the owner checks the base
+lock, guest build locks, clone references and live readers.
 Remote commands carry the controller's retained-cut result through the existing
 command environment, so execution-host mirrors do not need a separate naming registry.
 Naming does not move the proven pointer; historical `READY ... phase=systemic_ruling`
