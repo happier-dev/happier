@@ -48,6 +48,8 @@ export type UseLocalServiceInventoryStateInput = Readonly<{
     serverId?: string | null;
     sessionId?: string | null;
     enabled?: boolean;
+    /** A closed detail view can keep its last held state without observing it. */
+    observe?: boolean;
     nowMs?: () => number;
     snapshotClient?: LocalServiceInventorySnapshotClient;
     watchClient?: LocalServiceInventoryWatchClient;
@@ -63,7 +65,7 @@ export function useLocalServiceInventoryStateController(
 ): LocalServiceInventoryStateController {
     const presented = useLayoutPresentationActive();
     const eligible = input.enabled ?? true;
-    const enabled = eligible && presented;
+    const enabled = eligible && presented && input.observe !== false;
     const machineId = normalizeId(input.machineId);
     const serverId = resolveMachineDaemonReadServerId(input.serverId);
     const { binding } = useServerCredentialAccountScopeBinding(serverId);

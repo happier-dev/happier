@@ -5,6 +5,8 @@ import {
     DaemonLocalServiceInventorySnapshotResponseV1Schema,
     DaemonLocalServiceInventoryWatchRequestV1Schema,
     DaemonLocalServiceInventoryWatchResponseV1Schema,
+    DaemonLocalServiceSessionProgramSummaryWatchResponseV1Schema,
+    type DaemonLocalServiceInventoryWatchRequestV1,
     LocalServiceInventoryCountResponseV1Schema,
     type LocalServiceMachineSummaryV1,
 } from '@happier-dev/protocol/local/services/inventory/v1';
@@ -159,5 +161,29 @@ export async function watchLocalServiceInventorySnapshotViaMachineRpc(
         return { ok: false, reason: 'request_failed',
             ...(isMachineRpcTimeoutError(error) ? { reasonCode: MACHINE_RPC_TIMEOUT_ERROR_CODE } : {}),
             ...readLocalServiceRpcFailure(error) };
+    }
+}
+
+
+/** Read the exact Session's passive projection from the existing inventory publication. */
+export async function watchLocalServiceSessionProgramSummaryViaMachineRpc(input: Readonly<{
+    serverId: string;
+    machineId: string;
+    accountId: string;
+    projection: NonNullable<DaemonLocalServiceInventoryWatchRequestV1['sessionProgramSummary']>;
+    signal: AbortSignal;
+}>) {
+    try {
+        const payload = DaemonLocalServiceInventoryWatchRequestV1Schema.parse({
+            machineId: input.machineId, sessionProgramSummary: input.projection,
+        });
+        const raw = await machineRpcWithServerScope<unknown, typeof payload>({
+            machineId: input.machineId, serverId: input.serverId, accountId: input.accountId,
+            method: RPC_METHODS.DAEMON_LOCAL_SERVICES_INVENTORY_WATCH, payload, signal: input.signal,
+        });
+        const parsed = DaemonLocalServiceSessionProgramSummaryWatchResponseV1Schema.safeParse(raw);
+        return parsed.success && parsed.data.changed ? parsed.data.summary : null;
+    } catch {
+        return null;
     }
 }

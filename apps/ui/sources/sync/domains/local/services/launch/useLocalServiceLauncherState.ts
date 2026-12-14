@@ -40,6 +40,8 @@ export type UseLocalServiceLauncherStateInput = Readonly<{
     scope?: 'workspace' | 'machine' | null;
     workspaceRoot?: string | null;
     enabled?: boolean;
+    /** A closed detail view can keep its last held state without observing it. */
+    observe?: boolean;
     nowMs?: () => number;
     snapshotClient?: LocalServiceLauncherSnapshotClient;
 }>;
@@ -67,7 +69,7 @@ export function useLocalServiceLauncherStateController(
 ): LocalServiceLauncherStateController {
     const presented = useLayoutPresentationActive();
     const eligible = input.enabled ?? true;
-    const enabled = eligible && presented;
+    const enabled = eligible && presented && input.observe !== false;
     const machineId = normalizeId(input.machineId);
     const serverId = resolveMachineDaemonReadServerId(input.serverId);
     const { binding } = useServerCredentialAccountScopeBinding(serverId);

@@ -1,4 +1,5 @@
 import * as React from 'react';
+import type { LocalServiceSessionProgramSummaryV1 } from '@happier-dev/protocol/local/services/inventory/v1';
 import { ActivityIndicator, Pressable, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
@@ -44,6 +45,7 @@ export type SessionRunningProgramItem = Readonly<{
 
 export type SessionRunningProgramsPillProps = Readonly<{
     programs: readonly SessionRunningProgramItem[];
+    summary?: LocalServiceSessionProgramSummaryV1 | null;
     /** Connection/reachability state of the Machine hosting these programs. */
     connectionState?: 'connected' | 'disconnected';
     /** The Machine’s last-seen timestamp, in epoch milliseconds. */
@@ -606,7 +608,9 @@ export function SessionRunningProgramsPill(
         [props.programs],
     );
 
-    const hasVisibleItems = runningPrograms.length > 0
+    const runningCount = props.summary?.runningCount ?? runningPrograms.length;
+    const reportedCount = props.summary?.runningCount ?? props.programs.length;
+    const hasVisibleItems = runningCount > 0
         || errorPrograms.length > 0
         || (disconnected && props.programs.length > 0);
 
@@ -614,7 +618,7 @@ export function SessionRunningProgramsPill(
         return null;
     }
 
-    const uniquePorts = [...new Set(runningPrograms.flatMap(program => program.ports ?? []))];
+    const uniquePorts = props.summary?.ports ?? [...new Set(runningPrograms.flatMap(program => program.ports ?? []))];
     const portsSummary = uniquePorts.length > 0 ? uniquePorts.map((port) => `:${port}`).join(' ') : null;
 
     const pillDotStatus: ServiceRowStatus = disconnected
@@ -633,13 +637,13 @@ export function SessionRunningProgramsPill(
                     accessibilityRole="button"
                     accessibilityLabel={
                         disconnected
-                            ? formatDisconnectedSummary(props.programs.length, props.lastSeenAt)
+                            ? formatDisconnectedSummary(reportedCount, props.lastSeenAt)
                             : portsSummary
                                 ? t('localServices.runningPrograms.runningWithPortsA11y', {
-                                      count: props.programs.length,
+                                      count: reportedCount,
                                       ports: portsSummary,
                                   })
-                                : t('localServices.pane.running', { count: props.programs.length })
+                                : t('localServices.pane.running', { count: reportedCount })
                     }
                     onPress={() => setOpen(!isOpen)}
                     style={({ pressed }) => [
@@ -654,14 +658,14 @@ export function SessionRunningProgramsPill(
                     />
                     {disconnected ? (
                         <Text style={styles.pillMuted}>
-                            {formatDisconnectedSummary(props.programs.length, props.lastSeenAt)}
+                            {formatDisconnectedSummary(reportedCount, props.lastSeenAt)}
                         </Text>
                     ) : errorPrograms.length > 0 ? (
                         <>
                             <View style={styles.pillLabelRow}>
-                                {runningPrograms.length > 0 ? (
+                                {runningCount > 0 ? (
                                     <>
-                                        <Text style={styles.pillCount}>{String(runningPrograms.length)}</Text>
+                                        <Text style={styles.pillCount}>{String(runningCount)}</Text>
                                         <Text style={styles.pillWord}>{t('localServices.runningPrograms.running')} ·</Text>
                                     </>
                                 ) : null}
@@ -675,7 +679,7 @@ export function SessionRunningProgramsPill(
                     ) : (
                         <>
                             <View style={styles.pillLabelRow}>
-                                <Text style={styles.pillCount}>{String(runningPrograms.length)}</Text>
+                                <Text style={styles.pillCount}>{String(runningCount)}</Text>
                                 <Text style={styles.pillWord}>{t('localServices.runningPrograms.running')}</Text>
                             </View>
                             {portsSummary ? (

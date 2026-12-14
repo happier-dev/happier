@@ -1,8 +1,9 @@
 import * as React from 'react';
+import type { LocalServiceSessionProgramSummaryV1, SessionBackgroundProgramV1 } from '@happier-dev/protocol/local/services/inventory/v1';
 
-import { useMachinePresenceSummary } from '@/components/sessions/model/useMachinePresenceSummary';
+import { useMachinePresenceSummary, type MachinePresenceSummary } from '@/components/sessions/model/useMachinePresenceSummary';
 import { selectLocalServiceInventoryPresentationRows } from '@/sync/domains/local/services/inventory/store';
-import { useLocalServiceInventoryHasRunningServices } from '@/sync/domains/local/services/inventory/useLocalServiceInventoryRunningCount';
+import { useLocalServiceSessionProgramSummary } from '@/sync/domains/local/services/inventory/useLocalServiceSessionProgramSummary';
 import { selectLocalServiceLaunchTargets } from '@/sync/domains/local/services/launch/store';
 import { buildLocalServiceRows, inventoryIdFromTarget, type ServiceRow } from '@/sync/domains/local/services/serviceRow';
 
@@ -16,34 +17,11 @@ import { useLocalServiceLiveFeeds } from './useLocalServiceLiveFeeds';
 import { useLocalServicePresentationFeatures } from './useLocalServicePublicPreviewFeature';
 import { useServicesOpenInBrowser } from './useServicesOpenInBrowser';
 
-export type SessionHeaderBackgroundProgram = Readonly<{
-    id: string;
-    sessionId: string;
-    terminalId?: string;
-    restartTerminalKey?: string;
-    workspacePath?: string;
-    pid: number;
-    command: string;
-    label: string;
-    uptimeMs?: number;
-    status: SessionRunningProgramStatus;
-    ports?: readonly Readonly<{
-        port: number;
-        inventoryId?: string;
-        previewUrl?: string;
-    }>[];
-    previewUrl?: string;
-}>;
-
 export type SessionHeaderRunningProgramsPillProps = Readonly<{
     sessionId: string;
     paneScopeId: string;
     serverId: string | null;
     machineId: string | null;
-    /** Optional Session-owned background child processes (including non-listening workers). */
-    backgroundPrograms?: readonly SessionHeaderBackgroundProgram[];
-    /** Optional stop callback for non-listening Session background processes. */
-    onStopBackgroundProgram?: (program: SessionHeaderBackgroundProgram) => void | Promise<unknown>;
 }>;
 
 function mapRowStatus(status: ServiceRow['status']): SessionRunningProgramStatus | null {
@@ -100,7 +78,7 @@ function toProgramItem(row: ServiceRow): SessionRunningProgramItem | null {
     };
 }
 
-function toBackgroundProgramItem(program: SessionHeaderBackgroundProgram): SessionRunningProgramItem {
+function toBackgroundProgramItem(program: SessionBackgroundProgramV1): SessionRunningProgramItem {
     return {
         id: program.id,
         name: program.label,
@@ -113,38 +91,34 @@ function toBackgroundProgramItem(program: SessionHeaderBackgroundProgram): Sessi
     };
 }
 
-/**
- * Passive Session header leaf for left-running background programs.
- * Subscribes only to the held local-services running-boolean summary (`enabled: false`),
- * mounting zero live feeds or DOM when nothing is running.
- */
+/** The closed header consumes one passive Session summary. */
 export const SessionHeaderRunningProgramsPill = React.memo(function SessionHeaderRunningProgramsPill(
     props: SessionHeaderRunningProgramsPillProps,
 ): React.ReactElement | null {
-    const hasRunning = useLocalServiceInventoryHasRunningServices({
-        sessionId: props.sessionId,
-        serverId: props.serverId ?? '',
-        machineId: props.serverId ? props.machineId : null,
-        enabled: false,
+    const { sessionId, serverId, machineId } = props;
+    const { localServicesArm } = useLocalServicePresentationFeatures(serverId);
+    const available = localServicesArm === 'available' && Boolean(serverId && machineId);
+    const [open, setOpen] = React.useState(false);
+    const machine = useMachinePresenceSummary(serverId, machineId);
+    const reachable = machine.reachability !== 'unreachable';
+    const summary = useLocalServiceSessionProgramSummary({
+        sessionId,
+        serverId,
+        machineId,
+        enabled: available && reachable && !open,
     });
-
-    const sessionBackgroundPrograms = React.useMemo(
-        () => (props.backgroundPrograms ?? []).filter((program) => program.sessionId === props.sessionId),
-        [props.backgroundPrograms, props.sessionId],
-    );
-
-    if ((hasRunning !== true && sessionBackgroundPrograms.length === 0) || !props.serverId || !props.machineId) {
-        return null;
-    }
+    if (!available || !serverId || !machineId || (!open && !summary?.runningCount)) return null;
 
     return (
         <SessionHeaderRunningProgramsPillActive
-            sessionId={props.sessionId}
+            sessionId={sessionId}
             paneScopeId={props.paneScopeId}
-            serverId={props.serverId}
-            machineId={props.machineId}
-            backgroundPrograms={sessionBackgroundPrograms}
-            onStopBackgroundProgram={props.onStopBackgroundProgram}
+            serverId={serverId}
+            machineId={machineId}
+            machine={machine}
+            open={open}
+            onOpenChange={setOpen}
+            summary={summary}
         />
     );
 });
@@ -155,15 +129,15 @@ const SessionHeaderRunningProgramsPillActive = React.memo(function SessionHeader
         paneScopeId: string;
         serverId: string;
         machineId: string;
-        backgroundPrograms: readonly SessionHeaderBackgroundProgram[];
-        onStopBackgroundProgram?: (program: SessionHeaderBackgroundProgram) => void | Promise<unknown>;
+        machine: MachinePresenceSummary;
+        open: boolean;
+        onOpenChange: (open: boolean) => void;
+        summary: LocalServiceSessionProgramSummaryV1 | null;
     }>,
 ): React.ReactElement | null {
-    const { sessionId, serverId, machineId, backgroundPrograms, onStopBackgroundProgram } = props;
-    const machine = useMachinePresenceSummary(serverId, machineId);
-    const { localServicesArm } = useLocalServicePresentationFeatures(serverId);
+    const { sessionId, serverId, machineId, machine, open } = props;
     const feeds = useLocalServiceLiveFeeds({
-        available: localServicesArm === 'available',
+        observe: open && machine.reachability !== 'unreachable',
         machineId,
         serverId,
         sessionId,
@@ -171,6 +145,7 @@ const SessionHeaderRunningProgramsPillActive = React.memo(function SessionHeader
     });
 
     const rows = React.useMemo(() => {
+        if (!open) return [];
         const inventoryRows = selectLocalServiceInventoryPresentationRows(feeds.inventoryState);
         return buildLocalServiceRows({
             inventoryRows,
@@ -178,30 +153,18 @@ const SessionHeaderRunningProgramsPillActive = React.memo(function SessionHeader
             sessionId,
             scope: 'workspace',
         }).filter((row) => !row.internal && row.scope === 'thisSession');
-    }, [feeds.inventoryState, feeds.launcherState, sessionId]);
+    }, [feeds.inventoryState, feeds.launcherState, open, sessionId]);
 
     const rowsById = React.useMemo(() => new Map(rows.map((row) => [row.id, row])), [rows]);
-    const effectiveBackgroundPrograms = React.useMemo(() => {
-        const feedPrograms = (feeds.inventoryState.backgroundPrograms ?? [])
-            .filter((program) => program.sessionId === sessionId);
-        if (feedPrograms.length === 0) return backgroundPrograms;
-        if (backgroundPrograms.length === 0) return feedPrograms;
-        const seen = new Set(backgroundPrograms.map((program) => program.id));
-        const merged = [...backgroundPrograms];
-        for (const program of feedPrograms) {
-            if (!seen.has(program.id)) {
-                seen.add(program.id);
-                merged.push(program);
-            }
-        }
-        return merged;
-    }, [backgroundPrograms, feeds.inventoryState.backgroundPrograms, sessionId]);
+    const effectiveBackgroundPrograms = React.useMemo(() => open
+        ? (feeds.inventoryState.backgroundPrograms ?? []).filter((program) => program.sessionId === sessionId)
+        : [], [feeds.inventoryState.backgroundPrograms, open, sessionId]);
     const backgroundProgramsById = React.useMemo(
         () => new Map(effectiveBackgroundPrograms.map((program) => [program.id, program])),
         [effectiveBackgroundPrograms],
     );
     const { programs, backgroundProgramsByRowId } = React.useMemo(() => {
-        const backgroundByInventoryId = new Map<string, SessionHeaderBackgroundProgram>();
+        const backgroundByInventoryId = new Map<string, SessionBackgroundProgramV1>();
         for (const program of effectiveBackgroundPrograms) {
             for (const binding of program.ports ?? []) {
                 if (binding.inventoryId) backgroundByInventoryId.set(binding.inventoryId, program);
@@ -232,7 +195,7 @@ const SessionHeaderRunningProgramsPillActive = React.memo(function SessionHeader
                 item: { ...selected.item, ...(preview ? { browserOpenTarget: preview } : {}) },
             });
         }
-        const backgroundProgramsByRowId = new Map<string, SessionHeaderBackgroundProgram>();
+        const backgroundProgramsByRowId = new Map<string, SessionBackgroundProgramV1>();
         for (const background of effectiveBackgroundPrograms) {
             const occurrence = toBackgroundProgramItem(background);
             const binding = matched.get(background.id);
@@ -276,14 +239,11 @@ const SessionHeaderRunningProgramsPillActive = React.memo(function SessionHeader
             return entryActions.handlers.onStopManagedService?.(row.target);
         }
         const bg = backgroundProgramsByRowId.get(program.id) ?? backgroundProgramsById.get(program.id);
-        if (bg && onStopBackgroundProgram) {
-            return onStopBackgroundProgram(bg);
-        }
         const inventoryId = bg?.id ?? (row?.target.source === 'inventory_entry' && row.target.actions.includes('terminate_detected')
             ? inventoryIdFromTarget(row.target) : null);
         if (!inventoryId) return;
         return entryActions.handlers.onTerminateDetectedService?.({ kind: 'background_program', id: inventoryId, sessionId });
-    }, [backgroundProgramsById, backgroundProgramsByRowId, entryActions.handlers, onStopBackgroundProgram, rowsById, sessionId]);
+    }, [backgroundProgramsById, backgroundProgramsByRowId, entryActions.handlers, rowsById, sessionId]);
 
     const handleRestart = React.useCallback((program: SessionRunningProgramItem) => {
         const bg = backgroundProgramsByRowId.get(program.id) ?? backgroundProgramsById.get(program.id);
@@ -301,14 +261,14 @@ const SessionHeaderRunningProgramsPillActive = React.memo(function SessionHeader
         return undefined;
     }, [backgroundProgramsByRowId, backgroundProgramsById, entryActions.handlers, entryActions.onRestartBackgroundProgram, rowsById]);
 
-    if (programs.length === 0) {
-        return entryActions.review;
-    }
-
     return (
         <>
             <SessionRunningProgramsPill
                 programs={programs}
+                summary={!open || programs.length === 0 ? props.summary : null}
+                open={open}
+                onOpenChange={props.onOpenChange}
+                forceOpenEmpty={open}
                 connectionState={machine.reachability === 'unreachable' ? 'disconnected' : 'connected'}
                 lastSeenAt={machine.lastSeenAt}
                 onOpenPreview={handleOpenPreview}

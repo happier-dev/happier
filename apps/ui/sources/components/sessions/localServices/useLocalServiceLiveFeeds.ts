@@ -47,6 +47,8 @@ export type LocalServiceLiveFeedsInput = Readonly<{
      * pass it; only tests and specimens that drive the feeds directly omit it.
      */
     available?: boolean;
+    /** Open and reachable detail presentation. False keeps held rows without live detail reads. */
+    observe?: boolean;
     /** Supplied state replaces the live feed (tests, previews); `undefined` reads live. */
     inventoryState?: LocalServiceInventoryState;
     launcherState?: LocalServiceLauncherState | null;
@@ -71,6 +73,7 @@ export function useLocalServiceLiveFeeds(input: LocalServiceLiveFeedsInput): Loc
         serverId: input.serverId,
         sessionId: input.sessionId,
         enabled: available && input.inventoryState === undefined,
+        observe: input.observe,
         snapshotClient: input.inventorySnapshotClient,
     });
     const liveLauncher = useLocalServiceLauncherStateController({
@@ -80,6 +83,7 @@ export function useLocalServiceLiveFeeds(input: LocalServiceLiveFeedsInput): Loc
         scope: input.scope,
         workspaceRoot: input.workspaceRoot ?? null,
         enabled: available && input.launcherState === undefined,
+        observe: input.observe,
         snapshotClient: input.launcherSnapshotClient,
     });
     // Launcher freshness is owned by its shared store for every consumer and mutation surface.
@@ -184,7 +188,7 @@ function isProjectRowsReadyForBinding(
  * The protocol observation owner selects accepted endpoints and proves native provenance. */
 function useProjectServiceBindings(input: LocalServiceLiveFeedsInput, sourceState: LocalServiceLauncherState | null) {
     const presented = useLayoutPresentationActive();
-    const enabled = presented && input.available !== false && input.launcherState === undefined && input.scope === 'workspace' && Boolean(input.workspaceRefId && input.serverId);
+    const enabled = presented && input.observe !== false && input.available !== false && input.launcherState === undefined && input.scope === 'workspace' && Boolean(input.workspaceRefId && input.serverId);
     const { binding } = useServerCredentialAccountScopeBinding(input.serverId ?? '');
     const rows = useStorage(state => enabled ? readCurrentProjectAccountRows(state) : null);
     const canObserve = enabled && binding?.isCurrent() === true && isProjectRowsReadyForBinding(rows, binding.accountId, input.serverId ?? '');
