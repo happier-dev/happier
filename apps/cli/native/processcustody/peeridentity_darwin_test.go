@@ -23,6 +23,21 @@ var darwinHelperBinaryPath string
 var darwinDialerBinaryPath string
 
 func TestMain(m *testing.M) {
+	// Cross-compiled native checks use matching helpers built on the worker.
+	if binDir := os.Getenv("HAPPIER_TEST_DARWIN_CUSTODY_BIN_DIR"); binDir != "" {
+		darwinHelperBinaryPath = filepath.Join(binDir, "happier-process-custody")
+		darwinDialerBinaryPath = filepath.Join(binDir, "dialunix")
+		for _, path := range []string{darwinHelperBinaryPath, darwinDialerBinaryPath} {
+			if _, err := os.Stat(path); err != nil {
+				_, _ = fmt.Fprintln(os.Stderr, err)
+				os.Exit(1)
+			}
+		}
+		os.Exit(m.Run())
+	}
+	if os.Args[len(os.Args)-1] == "census-fixture-child" {
+		os.Exit(m.Run())
+	}
 	tempDir, err := os.MkdirTemp("", "processcustody-peeridentity-*")
 	if err != nil {
 		_, _ = fmt.Fprintln(os.Stderr, err)

@@ -160,8 +160,10 @@ describe('process census', () => {
 
     it.each(['darwin', 'win32'] as const)('preserves native field demand for %s without enriching metrics-only reads', async platform => {
         const calls: string[][] = [];
-        const self = { pid: 42, ppid: 1, start: { startTimeMs: 900 }, principal: { kind: 'uid', value: '1000' },
-            name: 'self', memory: { bytes: 128, kind: 'rss' }, cpuTimeUs: 10 };
+        const principal = { kind: platform === 'win32' ? 'sid' : 'uid', value: '1000' };
+        const self = { pid: 42, ppid: 1, start: { startTimeMs: 900 }, principal,
+            name: 'self', memory: { bytes: 128, kind: platform === 'win32' ? 'private' : 'rss' }, cpuTimeUs: 10 };
+        const target = { ...self, pid: 43, ppid: self.pid, name: 'child', cpuTimeUs: 40 };
         const reader = createProcessCensusReader({ platform, selfPid: 42, helperExecutablePath: '/helper',
             async execFile(_file, args) {
                 calls.push([...args]);
@@ -170,19 +172,49 @@ describe('process census', () => {
                 return { stdout: JSON.stringify({ v: 1, capturedAtMs: 1000, logicalCpus: 1, rows: [{ ...self,
                     ...(identity ? { memory: null, cpuTimeUs: null } : {}),
                     ...(!identity && !metrics ? { argv: ['self'], cwd: '/work', ownerTag: 'v1.scope.session.id' } : {}),
-                }] }) };
+                }, ...(metrics ? [target] : [])] }) };
             },
         });
-        const metrics = await reader({ freshness: 'fresh', scope: 'all', pids: [42], fields: ['memory', 'cpuTimeUs'] });
+        const metrics = await reader({ freshness: 'fresh', scope: 'all', pids: [target.pid, target.pid], fields: ['memory', 'cpuTimeUs'] });
         expect(metrics.status).toBe('ok');
         if (metrics.status !== 'ok') throw new Error('Native metrics census unavailable');
-        expect(metrics.rows[0]).toEqual(self);
-        expect(calls[0]).toContain('--fields=memory,cpuTimeUs');
+        expect(metrics.rows).toEqual([self, target]);
+        expect(calls).toEqual([['process-census', '--caller-pid=42', '--scope=all', '--pids=43,42', '--fields=memory,cpuTimeUs']]);
         const identity = await reader({ freshness: 'fresh', fields: [] });
         expect(identity.status === 'ok' && identity.rows[0]).toEqual({ ...self, memory: null, cpuTimeUs: null });
         const full = await reader({ freshness: 'fresh' });
         expect(full.status === 'ok' && full.rows[0]).toMatchObject({ argv: ['self'], cwd: '/work', ownerTag: 'v1.scope.session.id' });
         expect(calls[2]?.some(arg => arg.startsWith('--fields=') || arg === '--identity-only=true')).toBe(false);
+    });
+
+    it('reads Linux metric PIDs and the caller witness without listing procfs or launching a helper', async () => {
+        const { boundary, files } = fixture();
+        const pidReads: string[] = [];
+        const reader = createProcessCensusReader({
+            platform: 'linux', selfPid: 42, helperExecutablePath: '/helper',
+            execFile: async () => { throw new Error('Linux metrics launched a helper'); },
+            linuxBoundary: {
+                ...boundary,
+                async readdir() { throw new Error('Linux metrics listed procfs'); },
+                readFileSync(path) {
+                    pidReads.push(path);
+                    const value = files.get(path);
+                    if (value === undefined) throw Object.assign(new Error('gone'), { code: 'ENOENT' });
+                    return value;
+                },
+            },
+        });
+        const request = { freshness: 'fresh', scope: 'all', pids: [43, 43], fields: ['memory', 'cpuTimeUs'] } as const;
+        const snapshot = await reader(request);
+        if (snapshot.status !== 'ok') throw new Error('Linux metrics census unavailable');
+        expect(snapshot.rows.map(row => row.pid).sort()).toEqual([42, 43]);
+        expect(snapshot.rows.find(row => row.pid === 43)).toMatchObject({
+            start: { native: 'linux-proc:430', startTimeMs: 4300 },
+            principal: { kind: 'uid', value: '1000' },
+            cpuTimeUs: 200000,
+            memory: { kind: 'rss' },
+        });
+        expect(pidReads.sort()).toEqual(['/proc/42/stat', '/proc/42/status', '/proc/43/stat', '/proc/43/status']);
     });
 
     it('reads exact filtered identity targets and their fresh protection ancestors without enriching unrelated rows', async () => {
@@ -254,16 +286,15 @@ describe('process census', () => {
 
     it.skipIf(process.platform !== 'linux')('allocates less procfs read storage than the same-run readFile comparator', async () => {
         let fileReads = 0;
-        const originalOpen = filesystem.open;
-        const opened = vi.spyOn(filesystem, 'open').mockImplementation((...args) => {
-            fileReads++;
-            return originalOpen(...args);
+        // Use the same async census path for both readers to isolate the buffer allocation.
+        const createReader = (read: typeof readLinuxProcFile) => createProcessCensusReader({
+            linuxBoundary: { readdir, readlink, readFile(path, encoding) {
+                fileReads++;
+                return read(path, encoding);
+            } },
         });
-        const legacy = createProcessCensusReader({ linuxBoundary: { readFile: async (path, encoding) => {
-            fileReads++;
-            return encoding ? readFile(path, encoding) : readFile(path);
-        }, readdir, readlink } });
-        const current = createProcessCensusReader();
+        const legacy = createReader((path, encoding) => encoding ? readFile(path, encoding) : readFile(path));
+        const current = createReader(readLinuxProcFile);
         const measure = async (reader: ReturnType<typeof createProcessCensusReader>, fields?: readonly []) => {
             fileReads = 0;
             let bytes = 0;
@@ -278,14 +309,9 @@ describe('process census', () => {
                 return { bytes, fileReads, elapsedMs: performance.now() - started, snapshot };
             } finally { slow.mockRestore(); unsafe.mockRestore(); }
         };
-        let before: Awaited<ReturnType<typeof measure>>;
-        let after: Awaited<ReturnType<typeof measure>>;
-        let identity: Awaited<ReturnType<typeof measure>>;
-        try {
-            before = await measure(legacy);
-            after = await measure(current);
-            identity = await measure(current, []);
-        } finally { opened.mockRestore(); }
+        const before = await measure(legacy);
+        const after = await measure(current);
+        const identity = await measure(current, []);
         expect(after.bytes).toBeLessThan(before.bytes);
         expect(after.fileReads).toBe(before.fileReads);
         expect(identity.fileReads).toBeLessThan(after.fileReads);

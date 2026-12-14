@@ -76,6 +76,28 @@ func (opts censusOptions) wants(field string) bool {
 	return !opts.IdentityOnly && (opts.Fields == nil || opts.Fields[field])
 }
 
+func (opts censusOptions) isTargetedMetrics() bool {
+	if len(opts.Pids) == 0 || opts.IdentityOnly || opts.IncludeAncestors || len(opts.JobNames) != 0 {
+		return false
+	}
+	for field := range opts.Fields {
+		if field != "memory" && field != "cpuTimeUs" {
+			return false
+		}
+	}
+	return len(opts.Fields) > 0
+}
+
+func (opts censusOptions) missingMetricIdentity() []string {
+	missing := []string{"start", "principal"}
+	for _, field := range []string{"memory", "cpuTimeUs"} {
+		if opts.wants(field) {
+			missing = append(missing, field)
+		}
+	}
+	return missing
+}
+
 func parseCensusOptions(args []string, selfPid int) (censusOptions, error) {
 	opts := censusOptions{Scope: "own_principal"}
 	for _, arg := range args {
