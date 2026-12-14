@@ -58,8 +58,9 @@ export function daemonStartGate({ env, cliHomeDir, serverUrl = '' }) {
 
 /**
  * Runtime snapshots can start a controlled server without credentials, while their daemon
- * remains a credential-dependent consumer. Source-backed starts retain the existing
- * fail-closed non-interactive behavior and interactive setup path.
+ * remains a credential-dependent consumer: it waits for sign-in (`awaitingSignIn`) and the
+ * runner's lifecycle reconciler starts it once credentials exist. Source-backed starts retain
+ * the existing fail-closed non-interactive behavior and interactive setup path.
  */
 export function resolveDaemonStartAdmission({
   daemonRequested,
@@ -70,15 +71,15 @@ export function resolveDaemonStartAdmission({
   serverUrl = '',
 } = {}) {
   if (!daemonRequested) {
-    return { startDaemon: false, gate: null, skipReason: null };
+    return { startDaemon: false, gate: null, skipReason: null, awaitingSignIn: false };
   }
 
   const gate = daemonStartGate({ env, cliHomeDir, serverUrl });
   if (runtimeBackedStart && !terminalIsInteractive && !gate.ok) {
-    return { startDaemon: false, gate, skipReason: gate.reason };
+    return { startDaemon: false, gate, skipReason: gate.reason, awaitingSignIn: true };
   }
 
-  return { startDaemon: true, gate, skipReason: null };
+  return { startDaemon: true, gate, skipReason: null, awaitingSignIn: false };
 }
 
 export function formatDaemonAuthRequiredError({ stackName, cliHomeDir, serverUrl = '' }) {

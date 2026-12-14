@@ -4,8 +4,8 @@ import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 
 import { createTempFixture } from '../../testkit/core/temp_fixture.mjs';
-import { readSourceSelectionRollbackPaths, recordSourceSelectionRollback, restoreSourceSelectionRollback,
-  settleSourceSelectionRollback } from './source_selection_rollback.mjs';
+import { isSourceSelectionRollbackComponentAbsent, readSourceSelectionRollbackPaths, recordSourceSelectionRollback,
+  restoreSourceSelectionRollback, settleSourceSelectionRollback } from './source_selection_rollback.mjs';
 
 // P03 ORCH 2026-11-17: a reload whose replacement fails readiness after the
 // incumbent's retirement restarts the incumbent's revision, which is still prepared.
@@ -30,8 +30,12 @@ test('a reload restores the selection it replaced, and only while that revision 
   assert.deepEqual(await restoreSourceSelectionRollback({ stackBaseDir }), ['server', 'daemon']);
   assert.deepEqual(await read('server'), { entrypoint: incumbentServer });
   await assert.rejects(readFile(selection('daemon')), { code: 'ENOENT' });
+  // The incumbent's restart starts only what it ran: its null daemon is not started, never refused.
+  assert.equal(await isSourceSelectionRollbackComponentAbsent({ stackBaseDir, component: 'daemon' }), true);
+  assert.equal(await isSourceSelectionRollbackComponentAbsent({ stackBaseDir, component: 'server' }), false);
 
   await settleSourceSelectionRollback({ stackBaseDir });
+  assert.equal(await isSourceSelectionRollbackComponentAbsent({ stackBaseDir, component: 'daemon' }), false);
   assert.deepEqual(readSourceSelectionRollbackPaths(stackBaseDir), []);
   await assert.rejects(restoreSourceSelectionRollback({ stackBaseDir }), { code: 'ESOURCEROLLBACKUNAVAILABLE' });
 

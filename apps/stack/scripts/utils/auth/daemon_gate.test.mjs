@@ -92,10 +92,13 @@ test('runtime starts skip an unavailable daemon without weakening source or inte
   const runtime = resolveDaemonStartAdmission({ ...base, runtimeBackedStart: true });
   assert.equal(runtime.startDaemon, false);
   assert.equal(runtime.skipReason, 'missing_credentials');
+  // The runner keeps the daemon waiting for sign-in rather than leaving it unowned.
+  assert.equal(runtime.awaitingSignIn, true);
 
   const source = resolveDaemonStartAdmission({ ...base, runtimeBackedStart: false });
   assert.equal(source.startDaemon, true);
   assert.equal(source.skipReason, null);
+  assert.equal(source.awaitingSignIn, false);
 
   const interactiveRuntime = resolveDaemonStartAdmission({
     ...base,

@@ -54,6 +54,7 @@ import {
   resolveDaemonStartAdmission,
   resolveStackDaemonStartRequested,
 } from './utils/auth/daemon_gate.mjs';
+import { isSourceSelectionRollbackComponentAbsent } from './runtime/shared/source_selection_rollback.mjs';
 import { buildServerRuntimeEnv } from './utils/server/server_env.mjs';
 import { applyBindModeToEnv, resolveBindModeFromArgs } from './utils/net/bind_mode.mjs';
 import { cmd, sectionTitle } from './utils/ui/layout.mjs';
@@ -320,20 +321,25 @@ async function main() {
   const remoteSourceDaemonPlan = remoteSourceTargetPlans.find(plan => plan.services.daemon);
   const remoteSourceDaemonRequested = sourceSnapshot && Boolean(remoteSourceDaemonPlan);
   const localDaemonRequested = daemonRequested && !remoteSourceDaemonRequested;
+  // An incumbent restart starts only what the incumbent ran on this host.
+  const incumbentDaemonAbsent = sourceSnapshot && localDaemonRequested
+    && process.env.HAPPIER_STACK_SOURCE_SELECTION_ROLLBACK === '1'
+    && await isSourceSelectionRollbackComponentAbsent({ stackBaseDir: autostart.baseDir, component: 'daemon' });
+  const localDaemonLaunch = localDaemonRequested && !incumbentDaemonAbsent;
   const sourceRuntimeIdentities = {};
   let sourceRuntimeEnv = {};
   let sourceUiLaunch = null;
-  if (sourceSnapshot && !json && (serverRequested || localDaemonRequested)) {
+  if (sourceSnapshot && !json && (serverRequested || localDaemonLaunch)) {
     const { buildSourceRuntimeBundle, prepareSourceRuntimeProducer } = await import('./build/build_source_runtime.mjs');
     const sourceRoot = join(autostart.baseDir, 'source-runtime');
     await mkdir(sourceRoot, { recursive: true });
     const repoDir = getRepoDir(rootDir);
-    const requireCoherentSelection = serverRequested && localDaemonRequested;
+    const requireCoherentSelection = serverRequested && localDaemonLaunch;
     const prepared = reuseSourceRuntime ? null : await prepareSourceRuntimeProducer({ repoDir,
       stackBaseDir: autostart.baseDir, env: process.env, signal: pendingSourceStart?.signal,
       sourceCapturedAfter: kv.get('--source-after'), components: [
         ...(serverRequested ? [{ component: 'server', serverComponent: serverComponentName, dbProvider }] : []),
-        ...(localDaemonRequested ? [{ component: 'daemon' }] : []),
+        ...(localDaemonLaunch ? [{ component: 'daemon' }] : []),
       ] });
     if (serverRequested) {
       const built = prepared?.server ?? await buildSourceRuntimeBundle({ repoDir, stackBaseDir:autostart.baseDir, component: 'server', serverComponent: serverComponentName, dbProvider, env: process.env, preparation: pendingSourceStart, signal:pendingSourceStart?.signal, reuseSelected: reuseSourceRuntime, requireCoherentSelection });
@@ -342,7 +348,7 @@ async function main() {
         env: process.env, stackBaseDir: autostart.baseDir });
       sourceRuntimeIdentities.server = { selected: built.identity, loaded: null };
     }
-    if (localDaemonRequested) {
+    if (localDaemonLaunch) {
       const built = prepared?.daemon ?? await buildSourceRuntimeBundle({ repoDir, stackBaseDir:autostart.baseDir, component: 'daemon', env: process.env, preparation: pendingSourceStart, signal:pendingSourceStart?.signal, reuseSelected: reuseSourceRuntime, requireCoherentSelection });
       cliLaunchSpec = await resolveCliRuntimeLaunchSpec({ sourceRuntimeLaunch: built });
       sourceRuntimeEnv = applyCliRuntimeLaunchProvenanceEnv({ cliLaunchSpec });
@@ -390,7 +396,7 @@ async function main() {
     throw new Error('[local] postgres requires DATABASE_URL when the selected preset does not manage Postgres');
   }
 
-  let startDaemon = localDaemonRequested;
+  let startDaemon = localDaemonLaunch;
   const serveUiWanted = sourceSnapshot ? sourceUi === 'export' && serverRequested
     : !flags.has('--no-ui') && (process.env.HAPPIER_STACK_SERVE_UI ?? '1') !== '0';
   let serveUi = serveUiWanted;
@@ -564,7 +570,7 @@ async function main() {
   });
 
   const daemonStartAdmission = resolveDaemonStartAdmission({
-    daemonRequested: localDaemonRequested,
+    daemonRequested: localDaemonLaunch,
     runtimeBackedStart,
     terminalIsInteractive,
     env: daemonScopeEnv,
@@ -572,7 +578,9 @@ async function main() {
     serverUrl: internalServerUrl,
   });
   startDaemon = daemonStartAdmission.startDaemon;
-  const controlledDaemonCustody = runtimeBackedStart && startDaemon && !serverRequested
+  // A host placed to run only the daemon keeps its owner up while that daemon
+  // waits for sign-in or was not part of the incumbent being restarted.
+  const controlledDaemonCustody = runtimeBackedStart && localDaemonRequested && !serverRequested
     && flags.has('--no-dev-targets') && baseEnv.HAPPIER_DEV_TARGET_EXECUTION === '1';
 
   const runtimeOwnershipObservationScope = createListenerOwnershipCommandScope();
@@ -616,8 +624,11 @@ async function main() {
     topologyObservation: serverTopologyObservation, serverPort, stackName, envPath, env: baseEnv,
   });
 
-  if (daemonStartAdmission.skipReason) {
-    console.log('[local] daemon: not started (credentials unavailable for this runtime snapshot)');
+  if (daemonStartAdmission.awaitingSignIn) {
+    console.log('[local] daemon: waiting for sign-in; it starts when this host has credentials');
+    process.stdout.write(formatDaemonReadinessLine({ state: 'sign-in-required' }));
+  } else if (incumbentDaemonAbsent) {
+    console.log('[local] daemon: not started (the incumbent revision ran no daemon on this host)');
   }
 
   if (startupDecision.startDaemon && !serviceMode && !terminalIsInteractive) {
@@ -1151,14 +1162,14 @@ async function main() {
 	    }
 	  }
 
-  if ((controlledDaemonCustody || (reuseSourceRuntime && startDaemon)) && !startupDecision.startDaemon) {
+  if (startDaemon && (controlledDaemonCustody || reuseSourceRuntime) && !startupDecision.startDaemon) {
     // The remote supervisor needs a foreground owner and loaded identity even
     // when its own daemon survived an earlier worker. Reconcile/adopt through
     // the existing lifecycle owner without restarting a healthy matching daemon.
     await startDaemonAndRecord({ forceRestart: false, preserveExistingRunning: true });
   }
 
-  if (startDaemon && stackMode && runtimeStatePath) {
+  if ((startDaemon || daemonStartAdmission.awaitingSignIn) && stackMode && runtimeStatePath) {
     const daemonRuntimeEnv = await getDaemonEnv({
       baseEnv: daemonScopeEnv,
       cliHomeDir,

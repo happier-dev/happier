@@ -86,6 +86,13 @@ async function readIncumbentHomeBindings({ stackBaseDir, env }) {
     serverId: resolveStackActiveServerId({ env, cliIdentity: identity }) })).filter(Boolean);
 }
 
+/** The incumbent ran no such component on this host when its selection was recorded as null.
+ * Its restart does not start that component; without a rollback record nothing is known absent. */
+export async function isSourceSelectionRollbackComponentAbsent({ stackBaseDir, component }) {
+  const selections = (await readJsonIfExists(rollbackPath(stackBaseDir)))?.selections;
+  return Boolean(selections) && Object.hasOwn(selections, component) && selections[component] === null;
+}
+
 /** Paths a pending rollback still needs; the retention and tree-release owners keep them. */
 export function readSourceSelectionRollbackPaths(stackBaseDir) {
   const record = readSourceReferenceRecord(rollbackPath(stackBaseDir));
