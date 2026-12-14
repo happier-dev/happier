@@ -387,14 +387,19 @@ export type AgentAcpRuntimeDefinition = Readonly<{
   /** Native update codecs; the host owns tool accumulation, transcript replay and session lifecycle. */
   sessionUpdates?: Readonly<{
     /**
-     * Interpret an exact native diagnostic emitted as assistant text, once at terminal completion.
+     * Interpret terminal assistant output and the peer's stop reason once per answer.
      * `providerSessionId` names the native session, for an Agent whose own store records the failure;
-     * `turnText` is the whole turn's assistant output, across steers and tool calls. A failure whose
+     * `turnText` is the whole turn's assistant output, across steers and tool calls. `stopReason`
+     * is the normalized ACP reason when the peer answered. A failure whose
      * `details.turnFailureContinuation` is `true` is transient after the model had already answered:
      * the host continues the turn once with a continuation prompt (showing its retry state) instead of
      * failing it, and fails it normally if the continuation fails too.
      */
-    projectOutputDiagnostic?(text: string, turn?: Readonly<{ providerSessionId: string | null; turnText?: string }>): PluginDiagnosticData | null;
+    projectOutputDiagnostic?(text: string, turn?: Readonly<{
+      providerSessionId: string | null;
+      turnText?: string;
+      stopReason?: string;
+    }>): PluginDiagnosticData | null;
     /**
      * Interpret native terminal evidence (request error data, a prompt response's stop reason and
      * `_meta`); null keeps the host default. `providerSessionId` as for `projectOutputDiagnostic`.

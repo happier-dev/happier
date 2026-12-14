@@ -48,6 +48,7 @@ import { PLUGIN_MANIFEST as QWEN_PLUGIN_MANIFEST } from '../../../../../../../pa
 import { createKimiAgentRuntime } from '../../../../../../../packages/plugins/kimi/src/agent/runtime/factory';
 import { PLUGIN_MANIFEST as KIMI_PLUGIN_MANIFEST } from '../../../../../../../packages/plugins/kimi/src/manifest';
 import { createCodeBuddyAgentRuntime } from '../../../../../../../packages/plugins/codebuddy/src/agent/runtime/factory';
+import { PLUGIN_MANIFEST as CURSOR_PLUGIN_MANIFEST } from '../../../../../../../packages/plugins/cursor/src/manifest';
 import { createCursorAgentRuntime } from '../../../../../../../packages/plugins/cursor/src/agent/runtime/engine';
 import { createGrokAgentRuntime } from '../../../../../../../packages/plugins/grok/src/agent/runtime/factory';
 import { createAntigravityAgentRuntime } from '../../../../../../../packages/plugins/antigravity/src/agent/runtime/factory';
@@ -117,7 +118,6 @@ import { buildAcpAgentMessageEnvelope } from '@/api/session/acpMessageEnvelope';
 import { TranscriptRawAgentContentV1Schema } from '@happier-dev/protocol/sessions/messages/transcriptRawRecordV1';
 import { withTempDir } from '@/testkit/fs/tempDir';
 import { waitForCondition } from '@/testkit/async/waitFor';
-import { withCursorEmptyResponseFailure } from '../../../../../../../packages/plugins/cursor/src/agent/runtime/emptyResponse';
 import { buildAcpModelSuffixOptionControls } from '../definition/modelSuffixOption';
 import { resolveAntigravityLaunch } from '../../../../../../../packages/plugins/antigravity/src/agent/runtime/factory';
 import { configuredAcpRuntimeConfiguration } from '@/agent/acp/runtime/definition/configured';
@@ -489,7 +489,7 @@ function writePublicComposerAgent(dir: string): string {
                 ? { _meta: { acme: { steering: scenario !== 'declared-steer-unavailable' } } }
                 : scenario === 'media' || scenario === 'structured-steer'
                 ? { promptCapabilities: { image: true } }
-                : scenario === 'capabilities'
+                : scenario === 'capabilities' || scenario === 'cursor-terminal-output'
                   ? {
                       loadSession: true,
                       sessionCapabilities: { list: {}, fork: {}, close: {}, delete: {} },
@@ -1196,6 +1196,19 @@ function writePublicComposerAgent(dir: string): string {
             } else if (scenario === 'kimi-native-reopen') {
               update(sessionId, JSON.stringify({ nativeOpenMethod, retainedPreviousInput, prompt: request.params.prompt }));
               ok(request.id, { stopReason: 'end_turn' });
+            } else if (scenario === 'cursor-terminal-output') {
+              const input = request.params.prompt?.find(block => block?.type === 'text')?.text;
+              if (input === 'cancelled') {
+                delayedPrompt = request.id;
+                updateRaw(sessionId, { sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: 'thinking' } });
+              } else {
+                if (input === 'text') update(sessionId, 'Cursor reply');
+                if (input === 'tools' || input === 'text') {
+                  updateRaw(sessionId, { sessionUpdate: 'tool_call', toolCallId: 'native-read-' + input, title: 'Read file', kind: 'read', status: 'in_progress', rawInput: { path: 'file.txt' } });
+                  updateRaw(sessionId, { sessionUpdate: 'tool_call_update', toolCallId: 'native-read-' + input, status: 'completed', rawOutput: { text: 'tool output' } });
+                }
+                ok(request.id, { stopReason: input === 'refused' ? 'refusal' : input === 'limited' ? 'max_tokens' : 'end_turn' });
+              }
             } else if (scenario === 'retained-conversation' || scenario === 'launch-argv' || scenario.startsWith('bundled-retained-')) {
               const nativeTurn = retainedPromptCount;
               retainedPromptCount += 1;
@@ -2428,8 +2441,7 @@ describe('createPublicAcpSession', () => {
         await session.send({ inputIds: ['output-input'], input: { text: 'go' }, delivery: { kind: 'newTurn', turnId: 'output-turn' } });
         await waitForCondition(() => events.some(event => event.kind === 'turn-failed' || event.kind === 'turn-complete'),
           { timeoutMs: 5000, intervalMs: 10, label: 'output outcome' });
-        expect(turns).toEqual([{ providerSessionId: expect.any(String), turnText: 'Provider failure' }]);
-        expect(turns[0]).toEqual({ providerSessionId: session.getProviderSessionId?.(), turnText: 'Provider failure' });
+        expect(turns).toEqual([{ providerSessionId: session.getProviderSessionId?.(), turnText: 'Provider failure', stopReason: 'end_turn' }]);
       } finally { subscription.dispose(); await session.dispose(); }
     });
   });
@@ -2470,6 +2482,98 @@ describe('createPublicAcpSession', () => {
       } finally { subscription.dispose(); await session.dispose(); }
     });
   });
+
+  it.each(['session', 'retained', 'finite'] as const)(
+    'classifies Cursor ACP terminal output through the real %s path', async scope => {
+      await withTempDir('happier-cursor-terminal-output-', async dir => {
+        const fixture = createFixture(dir, 'cursor-terminal-output');
+        const { signal } = fixture.dependencies;
+        const pluginId = CURSOR_PLUGIN_MANIFEST.id;
+        const agent = PluginAgentContributionV2Schema.parse(CURSOR_PLUGIN_MANIFEST.contributes.agents?.[0]);
+        const runtime = await createCursorAgentRuntime({ plugin: { id: pluginId, version: '0.0.0' }, agent: { id: agent.id }, signal });
+        const sessions = runtime.sessions!;
+        const unavailable = createUnavailablePluginServices();
+        const services = { ...unavailable, settings: { ...unavailable.settings,
+          forScope(scope: Parameters<typeof unavailable.settings.forScope>[0]) {
+            return { ...unavailable.settings.forScope(scope), async get() { return null; } };
+          },
+        } };
+        const dependencies = { ...fixture.dependencies, pluginId, agentId: agent.id };
+        const protocols = { acp: {
+          open: (request: AgentSessionOpenRequest, options: AgentAcpRuntimeOptions) =>
+            createPublicAcpSession(request, { ...options, transport: fixture.options.transport }, dependencies),
+          openExecutionRunConversationV1: (request: AgentExecutionRunOpenRequest, options: AgentAcpRuntimeOptions) =>
+            createPublicAcpExecutionRunConversation(request, { ...options, transport: fixture.options.transport }, dependencies),
+        } };
+        const launchEnvironment = { values: { CURSOR_API_KEY: 'fixture-cursor-key' }, unset: [] };
+        const request = { kind: 'create' as const, cwd: dir, runId: 'cursor-run', profile: { pluginId, localId: agent.id }, launchEnvironment };
+        const detached = createAcpExecutionRunRuntimeContextFixture({ pluginId, agentId: agent.id,
+          executionRunId: request.runId, directory: dir, signal, services, protocols });
+        const openConversation = (input: string) => sessions.executionRunContextV1!.openConversation({ ...request, input: { text: input } }, detached.context);
+        try {
+          if (scope === 'finite') {
+            for (const [input, expected] of [
+              ['text', 'run-complete'], ['empty', 'cursor_empty_provider_response'], ['limited', 'acp_turn_failed'],
+            ] as const) {
+              const run = await createExecutionRunHostBackendFromConversationRuntime({
+                request: { ...request, input: { text: input } }, openConversation: () => openConversation(input),
+              });
+              const events: AgentExecutionRunEvent[] = [];
+              const watch = run.watch(event => events.push(event));
+              try {
+                await vi.waitFor(() => expect(events.find(event => event.kind === 'run-complete' || event.kind === 'run-failed'))
+                  .toMatchObject(expected === 'run-complete' ? { kind: expected } : { kind: 'run-failed', diagnostic: { code: expected } }));
+                if (input === 'text') expect(events).toContainEqual(expect.objectContaining({ kind: 'output-delta', text: 'Cursor reply' }));
+                if (input === 'limited') expect(events.find(event => event.kind === 'run-failed'))
+                  .toMatchObject({ diagnostic: { details: { stopReason: 'max_tokens' } } });
+              } finally { watch.dispose(); await run.dispose(); }
+            }
+            return;
+          }
+          const sessionId = 'cursor-session';
+          const attached = scope === 'session' ? createAcpSessionRuntimeContextFixture({
+            agent, pluginId, sessionId, directory: dir, signal, services, protocols,
+          }) : null;
+          try {
+            const session = attached ? await sessions.open({ kind: 'create', sessionId, cwd: dir, launchEnvironment }, attached.context) : null;
+            const conversation = session ?? await openConversation('initial input belongs to the host');
+            const events: AgentExecutionRunConversationEventV1[] = [];
+            const watch = conversation.watch((event: AgentExecutionRunConversationEventV1) => events.push(event));
+            try {
+              if (session) expect(session.runtimeCapabilities?.sessionCapabilities).toMatchObject({
+                sessionListing: 'supported',
+                sessionFork: { conversation: 'supported', protocol: 'acp' },
+              });
+              for (const [input, expected] of [
+                ['text', 'turn-complete'], ['empty', 'cursor_empty_provider_response'], ['tools', 'cursor_empty_provider_response'],
+                ['limited', 'acp_turn_failed'], ['cancelled', 'turn-cancelled'], ['refused', 'acp_turn_refused'],
+              ] as const) {
+                const turnId = `cursor-${input}`;
+                await expect(conversation.send({ inputIds: [turnId], input: { text: input },
+                  delivery: { kind: 'newTurn', turnId },
+                })).resolves.toMatchObject({ status: 'admitted' });
+                if (input === 'cancelled') {
+                  await vi.waitFor(() => expect(events).toContainEqual(expect.objectContaining({ kind: 'turn-start', turnId })));
+                  await expect(conversation.cancel?.({ turnId, reason: 'user' })).resolves.toMatchObject({ status: 'requested', turnId });
+                }
+                await vi.waitFor(() => expect(events.find(event => 'turnId' in event && event.turnId === turnId
+                  && (event.kind === 'turn-complete' || event.kind === 'turn-failed' || event.kind === 'turn-cancelled')))
+                  .toMatchObject(expected === 'turn-complete' ? { kind: expected } : expected === 'turn-cancelled'
+                    ? { kind: expected, cause: 'user' } : { kind: 'turn-failed', diagnostic: { code: expected } }));
+                if (input === 'text') expect(events).toContainEqual(expect.objectContaining({ kind: 'message-delta', text: 'Cursor reply', turnId }));
+                if (input === 'text' || input === 'tools') {
+                  const call = events.find(event => event.kind === 'tool-call' && event.turnId === turnId);
+                  expect(call).toMatchObject({ kind: 'tool-call' });
+                  expect(events).toContainEqual(expect.objectContaining({ kind: 'tool-result',
+                    toolCallId: call?.kind === 'tool-call' ? call.toolCallId : undefined, turnId }));
+                }
+              }
+            } finally { watch.dispose(); await conversation.dispose(); }
+          } finally { await attached?.dispose(); }
+        } finally { await detached.dispose(); }
+      });
+    },
+  );
 
   it.each(['completed', 'prompt-effect-unobserved', 'max_tokens', 'max_turn_requests'] as const)('projects witnessed ACP consumption through an Execution Run without creating a Session identity (%s)', async scenario => {
     await withTempDir('happier-public-acp-execution-run-', async (dir) => {
@@ -2968,26 +3072,6 @@ describe('createPublicAcpSession', () => {
         expect(fixture.resolve).not.toHaveBeenCalled();
       } finally {
         subscription.dispose();
-        await session.dispose();
-      }
-    });
-  });
-
-  it('preserves ACP session capability evidence through Cursor output diagnostics', async () => {
-    await withTempDir('happier-cursor-acp-capabilities-', async (dir) => {
-      const fixture = createFixture(dir, 'capabilities');
-      const composed = await createPublicAcpSession({
-        kind: 'create',
-        sessionId: 'host-cursor-capabilities',
-        cwd: dir,
-      }, fixture.options, fixture.dependencies);
-      const session = withCursorEmptyResponseFailure(composed);
-      try {
-        expect(session.runtimeCapabilities?.sessionCapabilities).toMatchObject({
-          sessionListing: 'supported',
-          sessionFork: { conversation: 'supported', protocol: 'acp' },
-        });
-      } finally {
         await session.dispose();
       }
     });

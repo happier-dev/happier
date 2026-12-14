@@ -181,6 +181,11 @@ Ordinary prose, quoted errors and code examples remain assistant content. This
 executable development-source contract requires matching SDK, host and plugin
 source; older hosts do not consume the optional codec.
 
+The same ACP output projector supplies the normalized stop reason and the whole
+turn's assistant text to Cursor. An `end_turn` with no assistant text fails the
+Session or Run with `cursor_empty_provider_response`. A length stop with no
+assistant text keeps its length-stop failure reason.
+
 Native configuration refusals retain their typed diagnostic through Role policy
 preparation. The host's runtime-issue classifier supplies the same sanitized
 cause to the Session issue and Pending input settlement. Preparing input before

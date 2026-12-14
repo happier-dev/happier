@@ -113,7 +113,7 @@ describe('openCursorAcpSession', () => {
     const session = await openCursorAcpSession(request, context);
     const options = open.mock.calls[0]?.[1];
 
-    expect(session).not.toBe(composedSession);
+    expect(session).toBe(composedSession);
     expect(options?.transport).toMatchObject({ args: ['acp'] });
     expect(options?.definition).toMatchObject({
       auth: { methodId: 'cursor_login' },

@@ -63,7 +63,11 @@ export function projectAcpToolChildObservations(
   }
 }
 
-export function projectAcpOutputDiagnostic(codec: UpdateCodec | undefined, text: string, turn: TurnContext) {
+export function projectAcpOutputDiagnostic(
+  codec: UpdateCodec | undefined,
+  text: string,
+  turn: NonNullable<Parameters<NonNullable<UpdateCodec['projectOutputDiagnostic']>>[1]>,
+) {
   const projected = codec?.projectOutputDiagnostic?.(text, turn);
   if (!projected) return null;
   const parsed = AgentRuntimeDiagnosticDataV1Schema.safeParse(projected);

@@ -1019,7 +1019,7 @@ async function createPublicAcpConversationFromAwaitableAdapter(
   const usageLimitDeclaration = options.definition?.usageLimitDiagnostic;
   const usageLimitPattern = usageLimitDeclaration ? new RegExp(usageLimitDeclaration.pattern, 'u') : null;
   const selectedAccounts = readConnectedServiceChildSelectionsFromEnv(request.launchEnvironment?.values ?? {});
-  const classifyDeclaredOutputDiagnostic = (turn: ActiveTurn) => {
+  const classifyDeclaredOutputDiagnostic = (turn: ActiveTurn, stopReason: string | undefined) => {
     if (usageLimitDeclaration && usageLimitPattern) {
       const message = [turn.assistantSegmentText, turn.lastModelOutputText]
         .map(text => text.trim().replace(/\r\n/g, '\n'))
@@ -1042,12 +1042,12 @@ async function createPublicAcpConversationFromAwaitableAdapter(
       }
     }
     return projectAcpOutputDiagnostic(options.definition?.sessionUpdates, turn.assistantSegmentText,
-      { providerSessionId, turnText: turn.assistantTurnText });
+      { providerSessionId, turnText: turn.assistantTurnText, ...(stopReason ? { stopReason } : {}) });
   };
   /** The Agent's verdict on a turn it answered (completed or refused): null when the turn succeeded. */
   const classifyAnsweredTurnFailure = (turn: ActiveTurn, outcome: AcpTurnOutcome | null) =>
     outcome?.kind === 'completed' || outcome?.kind === 'refused' || !outcome
-      ? outcome?.diagnostic ?? classifyDeclaredOutputDiagnostic(turn) : null;
+      ? outcome?.diagnostic ?? classifyDeclaredOutputDiagnostic(turn, outcome?.stopReason) : null;
   /**
    * Continue, once, a turn the Agent answered with a failure it marks `turnFailureContinuation`
    * (transient after the model had answered); the backend keeps the turn open meanwhile. The turn

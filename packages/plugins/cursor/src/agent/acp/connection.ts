@@ -13,7 +13,6 @@ import type {
 
 import { CURSOR_API_KEY_ENV } from '../auth/status.js';
 import { selectCursorAcpAuthentication } from '../connectedAccount.js';
-import { withCursorEmptyResponseFailure } from '../runtime/emptyResponse.js';
 import { buildCursorEndpointArgs, readCursorRuntimeSettings } from '../settings.js';
 import { createCursorAcpRuntimeExtensions } from './extensions/index.js';
 import { resolveCursorGeneratedMediaRoot } from './mediaRoot.js';
@@ -25,6 +24,25 @@ const CURSOR_ACP_RUNTIME_DEFINITION = Object.freeze({
   toolNameResolver: resolveCursorAcpToolName,
   sanitizeToolUpdateContent: sanitizeCursorDiffContent,
   mcp: Object.freeze({ policy: 'pass_through' }),
+  sessionUpdates: Object.freeze({
+    project: () => null,
+    projectOutputDiagnostic: (_text, turn) => {
+      if (turn?.turnText !== '') return null;
+      switch (turn.stopReason) {
+        case 'end_turn':
+          return {
+            code: 'cursor_empty_provider_response',
+            severity: 'error',
+            message: 'Cursor completed the turn without returning an assistant message.',
+          };
+        case 'max_tokens':
+        case 'max_turn_requests':
+          return { code: 'acp_turn_failed', severity: 'error', details: { stopReason: turn.stopReason } };
+        default:
+          return null;
+      }
+    },
+  } satisfies NonNullable<AgentAcpRuntimeDefinition['sessionUpdates']>),
 } satisfies AgentAcpRuntimeDefinition);
 
 function buildCursorPermissionIntentArgs(
@@ -88,14 +106,13 @@ export async function openCursorAcpSession(
 ): Promise<AgentSessionRuntime> {
   const { options } = await resolveCursorAcpOptions(request, context);
   const mediaSourceRoot = resolveCursorGeneratedMediaRoot({ directory: request.cwd, env: request.launchEnvironment?.values ?? {} });
-  const runtime = await context.protocols.acp.open(request, {
+  return await context.protocols.acp.open(request, {
     ...options,
     extensions: createCursorAcpRuntimeExtensions({
       context,
       ...(mediaSourceRoot ? { mediaSourceRoot } : {}),
     }),
   });
-  return withCursorEmptyResponseFailure(runtime);
 }
 
 export async function openCursorAcpExecutionRunConversation(
