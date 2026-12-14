@@ -11,12 +11,10 @@ import {
 } from '@/components/ui/popover/phoneSheetPush';
 import {
   SelectionList,
-  type SelectionListDynamicSectionResolveResult,
   type SelectionListOption,
     type SelectionListSectionDescriptor,
   type SelectionListStep,
 } from '@/components/ui/selectionList';
-import { SelectionListSectionFailure } from '@/components/ui/selectionList/selectionListSectionFailure';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { t } from '@/text';
@@ -28,7 +26,6 @@ import {
   type StartAsFact,
   type StartAsRow,
   type StartAsSection,
-  type StartAsSource,
 } from './startAsPickerTypes';
 
 /** The list and, beside it, what the highlighted row starts (lab `startAs:ext`); narrower, the list stands alone. */
@@ -66,19 +63,6 @@ function matchesQuery(row: StartAsRow, query: string): boolean {
   );
 }
 
-/** Holds a section's skeletons until the next resolver (its source changing) aborts it. */
-function untilAborted(
-  signal: AbortSignal,
-): Promise<SelectionListDynamicSectionResolveResult> {
-  return new Promise((resolve) => {
-    if (signal.aborted) resolve({ options: [] });
-    else
-      signal.addEventListener('abort', () => resolve({ options: [] }), {
-        once: true,
-      });
-  });
-}
-
 /**
  * Start as: one list of what a new Session can start as (Recent, Presets, Roles, Crews), its details beside it.
  * Rows come from their owners as `StartAsRow`s; this body owns their look, search, selection and details.
@@ -99,11 +83,6 @@ export function StartAsPicker(props: StartAsPickerProps) {
     },
     [onChoose, onRequestClose],
   );
-
-  // A failing source says so once; the Retry on that line asks the source again.
-  const shownFailures = React.useRef(new Map<string, StartAsSource>());
-  const sourcesRef = React.useRef(props.sections);
-  sourcesRef.current = props.sections;
 
   const recentKeys = React.useMemo(
     () => props.recent.map(startAsChoiceKey),
@@ -251,29 +230,21 @@ export function StartAsPicker(props: StartAsPickerProps) {
         });
         continue;
       }
+      // The source says it is still loading or failed; the Retry on that line asks the source again.
       sections.push({
-        kind: 'dynamic',
+        kind: 'static',
         id: section.id,
         title: section.title,
         description: section.description,
-        resolverKey:
-          source.status === 'failed' ? `failed:${source.message}` : 'loading',
-        showSkeletonsOnFirstLoad: true,
-        loadingSkeletonRows: 2,
-        retryLabel: t('common.retry'),
-        resolve: async (_query, signal) => {
-          const current = sourcesRef.current.find(
-            (candidate) => candidate.id === section.id,
-          )?.source;
-          if (current?.status === 'failed') {
-            if (shownFailures.current.get(section.id) !== current) {
-              shownFailures.current.set(section.id, current);
-              throw new SelectionListSectionFailure({ hint: current.message });
-            }
-            current.retry();
-          }
-          return untilAborted(signal);
-        },
+        options: [],
+        status:
+          source.status === 'failed'
+            ? {
+                kind: 'failed',
+                hint: source.message,
+                retry: { label: t('common.retry'), onPress: source.retry },
+              }
+            : { kind: 'loading', skeletonRows: 2 },
       });
     }
     return {

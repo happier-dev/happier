@@ -121,6 +121,26 @@ describe('SelectionListRenderPlan (R14 extracted)', () => {
         })]);
     });
 
+    it('draws a static section its owner says is loading or failed, whatever is typed, without a resolver', async () => {
+        const { synthesizeSelectionListRenderPlan } = await import('../SelectionListRenderPlan');
+        const onPress = () => {};
+        const plan = synthesizeSelectionListRenderPlan({
+            sections: [
+                { kind: 'static', id: 'roles', title: 'Roles', options: [], status: { kind: 'loading', skeletonRows: 2 } },
+                { kind: 'static', id: 'crews', title: 'Crews', options: [],
+                    status: { kind: 'failed', hint: 'Crews couldn’t load.', retry: { label: 'Retry', onPress } } },
+            ],
+            inputValue: 'zz',
+            filterQuery: 'zz',
+            dynamicSectionStates: new Map(),
+        });
+        expect(plan).toEqual([
+            expect.objectContaining({ id: 'roles', title: 'Roles', options: [], dynamicState: 'loading', skeletonRowCount: 2 }),
+            expect.objectContaining({ id: 'crews', title: 'Crews', options: [], dynamicState: 'error',
+                hint: 'Crews couldn’t load.', retry: { label: 'Retry', onPress } }),
+        ]);
+    });
+
     it('renders an opted-in first-load skeleton during the initial idle state instead of the global empty state', async () => {
         const { synthesizeSelectionListRenderPlan } = await import('../SelectionListRenderPlan');
         const states = new Map<string, DynamicSectionState>();

@@ -172,6 +172,17 @@ export function synthesizeSelectionListRenderPlan(
     const plan: SectionRenderPlan[] = [];
     for (const descriptor of sections) {
         if (descriptor.kind === 'static') {
+            const { status } = descriptor;
+            if (status) {
+                const entry = { id: descriptor.id, title: descriptor.title, description: descriptor.description,
+                    rightAccessory: descriptor.rightAccessory, virtualization: descriptor.virtualization, options: EMPTY_OPTIONS };
+                plan.push(status.kind === 'loading'
+                    ? { ...entry, dynamicState: 'loading', isStale: false,
+                        skeletonRowCount: status.skeletonRows ?? SELECTION_LIST_DEFAULT_LOADING_SKELETON_ROWS }
+                    : { ...entry, dynamicState: 'error', isStale: false, hint: status.hint,
+                        ...(status.retry ? { retry: status.retry } : {}) });
+                continue;
+            }
             let filtered: (SelectionListSectionDescriptor & { kind: 'static' }) | undefined;
             if (anyVisibleNotFound || trimmedQuery.length === 0) {
                 filtered = descriptor;

@@ -338,6 +338,13 @@ export type SelectionListSection<TInvocation = unknown, TContext = unknown> = Re
     /** Optional non-activatable status rendered after this static section. */
     resultHint?: string;
     /**
+     * The owner already knows these rows are still on their way, or failed: the section draws skeleton rows, or its
+     * failure line with an optional Retry, in place of `options`, whatever is typed.
+     */
+    status?:
+        | Readonly<{ kind: 'loading'; skeletonRows?: number }>
+        | Readonly<{ kind: 'failed'; hint: string; retry?: Readonly<{ label: string; onPress: () => void }> }>;
+    /**
      * The section reads as ONE disclosure row (its title and count), closed until pressed; open, its rows follow
      * it in one column (owner 11-16). A search shows its matches whether it is open or not.
      */

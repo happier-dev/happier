@@ -153,10 +153,7 @@ describe('StartAsPicker', () => {
         })}
       />,
     );
-    // The failing section resolves after the list's dynamic-section debounce.
-    await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 200));
-    });
+    // Said on the first frame: the source already knows it failed.
     const text = screen.getTextContent();
     expect(text).toContain('Crews couldn’t load.');
     expect(text).toContain('Work');
@@ -175,10 +172,35 @@ describe('StartAsPicker', () => {
       )[0];
     expect(retryLink).toBeDefined();
     await act(async () => retryLink!.props.onPress());
-    await act(async () => {
+    expect(retry).toHaveBeenCalledTimes(1);
+  });
+
+  it('costs no commit for a loading source beyond the list’s own mount, and one when its rows arrive', async () => {
+    let commits = 0;
+    const draw = (crews: StartAsSection['source']) => (
+      <React.Profiler id="start-as" onRender={() => { commits += 1; }}>
+        <StartAsPicker {...props({ sections: sections(crews), recent: [] })} />
+      </React.Profiler>
+    );
+    const settle = () => act(async () => {
       await new Promise((resolve) => setTimeout(resolve, 200));
     });
-    expect(retry).toHaveBeenCalledTimes(1);
+    const ready = await renderScreen(draw({ status: 'ready', rows: [releaseCrew] }));
+    await settle();
+    const readyMount = commits;
+    await ready.unmount();
+
+    commits = 0;
+    const screen = await renderScreen(draw({ status: 'loading' }));
+    await settle();
+    const loadingMount = commits;
+    expect(screen.getTextContent()).not.toContain('Release crew');
+    commits = 0;
+    await screen.update(draw({ status: 'ready', rows: [releaseCrew] }));
+    await settle();
+    expect(screen.getTextContent()).toContain('Release crew');
+    // Before: 3 commits to draw the loading section (the list's mount plus two resolver state changes) and 2 to settle it.
+    expect([loadingMount - readyMount, commits]).toEqual([0, 1]);
   });
 
   it('on a phone sheet opens a row’s details as a step and uses it from there', async () => {
