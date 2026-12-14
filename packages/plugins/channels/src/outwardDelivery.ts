@@ -2151,7 +2151,7 @@ export async function readConversationOutwardDeliveryTranscriptActivities(
   const seenRowIds = new Set<string>();
   const pushActivity = (
     storedRow: StoredCollectionRow,
-    target: Readonly<{ connectionId: string; bindingId: string }>,
+    target: Readonly<{ connectionId: string; bindingId: string }> | undefined,
   ): 'continue' | 'full' | 'invalid' => {
     if (seenRowIds.has(storedRow.rowId)) return 'continue';
     seenRowIds.add(storedRow.rowId);
@@ -2160,6 +2160,7 @@ export async function readConversationOutwardDeliveryTranscriptActivities(
       row: storedRow,
     });
     const activity = record === null
+      || target === undefined
       || record.obligation.connectionId !== target.connectionId
       || record.obligation.bindingId !== target.bindingId
       ? projectUnreadableConversationOutwardDeliveryTranscriptActivity(storedRow.rowId)
@@ -2210,7 +2211,11 @@ export async function readConversationOutwardDeliveryTranscriptActivities(
 
   // 2. Attention-requiring deliveries (`notDelivered`/`notSent`/`partial`/
   // `outcomeUnknown`) live under `byOwnerAttention [connectionId, bindingId, true]`.
-  for (const target of targets) {
+  for (let offset = 0; offset < targets.length; offset += 1_000) {
+    const chunk = targets.slice(offset, offset + 1_000);
+    const chunkTargetsByKey = targets.length <= 1_000
+      ? targetsByKey
+      : new Map(chunk.map((target) => [`${target.connectionId}\0${target.bindingId}`, target] as const));
     let cursor: string | undefined;
     do {
       if (input.signal.aborted) return { kind: 'unavailable', reason: 'cancelled' };
@@ -2218,7 +2223,7 @@ export async function readConversationOutwardDeliveryTranscriptActivities(
       try {
         page = await input.deliveriesCollection.query({
           index: collections.CHANNEL_DELIVERIES_INDEX_ID.byOwnerAttention,
-          prefix: [target.connectionId, target.bindingId, true],
+          prefixes: chunk.map((target) => [target.connectionId, target.bindingId, true] as const),
           order: 'asc',
           limit: PLUGIN_COLLECTION_QUERY_MAX_ROWS_V1,
           ...(cursor === undefined ? {} : { cursor }),
@@ -2230,7 +2235,17 @@ export async function readConversationOutwardDeliveryTranscriptActivities(
         };
       }
       for (const row of page.rows) {
-        const status = pushActivity(row as unknown as StoredCollectionRow, target);
+        const storedRow = row as unknown as StoredCollectionRow;
+        const connectionId = isJsonRecord(storedRow.value)
+          ? storedRow.value[collections.CHANNEL_DELIVERIES_FIELD.connectionId]
+          : undefined;
+        const bindingId = isJsonRecord(storedRow.value)
+          ? storedRow.value[collections.CHANNEL_DELIVERIES_FIELD.bindingId]
+          : undefined;
+        const target = typeof connectionId === 'string' && typeof bindingId === 'string'
+          ? chunkTargetsByKey.get(`${connectionId}\0${bindingId}`)
+          : undefined;
+        const status = pushActivity(storedRow, target);
         if (status === 'invalid') return { kind: 'invalid', reason: 'invalidRow' };
         if (status === 'full') return { kind: 'ready', activities: Object.freeze(activities) };
       }

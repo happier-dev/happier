@@ -370,9 +370,11 @@ class BindingIndexedAccountCollection extends MemoryAccountCollection {
         if (request?.index === 'by-connection-attention') return (request.prefixes ?? [request.prefix ?? []])
           .some(prefix => row.value['connection-id'] === prefix[0] && row.value.attention === prefix[1]);
         if (request?.index !== 'by-owner-attention') return true;
-        return row.value['connection-id'] === request.prefix?.[0]
-          && (request.prefix?.[1] === undefined || (row.value['binding-id'] ?? null) === request.prefix[1])
-          && (request.prefix?.[2] === undefined || row.value.attention === request.prefix[2]);
+        return (request.prefixes ?? [request.prefix ?? []]).some((prefix) => (
+          row.value['connection-id'] === prefix[0]
+          && (prefix[1] === undefined || (row.value['binding-id'] ?? null) === prefix[1])
+          && (prefix[2] === undefined || row.value.attention === prefix[2])
+        ));
       })
       .sort((left, right) => left.rowId.localeCompare(right.rowId));
     const start = request?.cursor === undefined
@@ -868,7 +870,11 @@ describe('Channels control-response outward custody', () => {
       deliveriesCollection: {
         async query(request) {
           assertChannelsTestCollectionQueryLimit(request.limit);
-          queriedTargets.push(request.prefix?.join('/') ?? '');
+          if (request.prefixes !== undefined) {
+            queriedTargets.push(...request.prefixes.map((prefix) => prefix.join('/')));
+          } else {
+            queriedTargets.push(request.prefix?.join('/') ?? '');
+          }
           return { rows: [], changeCursor: 1 };
         },
       },
