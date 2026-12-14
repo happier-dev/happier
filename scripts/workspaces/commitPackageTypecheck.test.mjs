@@ -131,8 +131,136 @@ async function workspace(t) {
     git('commit', '--quiet', '-m', message);
     return git('rev-parse', 'HEAD');
   };
-  return { repo, commit };
+  return { repo, commit, write };
 }
+
+test('a manual package replay with no eligible worker leaves the controller worktree untouched', { skip: process.platform === 'win32' }, async t => {
+  const { commitPackageTypecheckMain } = await import('./commitPackageTypecheck.mjs');
+  const { repo, commit } = await workspace(t);
+  const target = await commit('packages/leaf/src/index.ts', 'export const value = 2;\n');
+  const state = join(repo, '.typecheck-state');
+  const previousDirectory = process.cwd();
+  const previousState = process.env.HAPPIER_COMMIT_TYPECHECK_DIR;
+  const localAdmission = t.mock.method(childProcess, 'spawnSync', () => ({ status: 0 }));
+  syncBuiltinESMExports();
+  try {
+    process.chdir(repo);
+    process.env.HAPPIER_COMMIT_TYPECHECK_DIR = state;
+    assert.equal(await commitPackageTypecheckMain([target]), 2);
+    assert.equal(existsSync(join(state, 'local-replay')), false);
+    assert.equal(localAdmission.mock.callCount(), 0);
+  } finally {
+    localAdmission.mock.restore();
+    syncBuiltinESMExports();
+    process.chdir(previousDirectory);
+    if (previousState === undefined) delete process.env.HAPPIER_COMMIT_TYPECHECK_DIR;
+    else process.env.HAPPIER_COMMIT_TYPECHECK_DIR = previousState;
+  }
+});
+
+async function manualReplayFixture(t, compiler) {
+  const { repo, commit, write } = await workspace(t);
+  await write('apps/stack/scripts/utils/dev_targets/remote_dependency_bootstrap.mjs', `
+    import { mkdirSync, writeFileSync } from 'node:fs';
+    mkdirSync('node_modules/typescript', { recursive: true });
+    writeFileSync('node_modules/typescript/index.js',
+      'exports.sys = {}; exports.getParsedCommandLineOfConfigFile = () => ({ options: {} });');
+  `);
+  const base = await commit('scripts/workspaces/runTypeScriptCli.mjs', compiler);
+  const tree = await commit('packages/leaf/src/index.ts', 'export const value = 2;\n');
+  const entry = fileURLToPath(new URL('./commitPackageTypecheck.mjs', import.meta.url));
+  const env = { ...process.env, HAPPIER_COMMIT_TYPECHECK_DIR: join(repo, '.typecheck-state') };
+  return { repo, base, tree, commit, entry, env };
+}
+
+test('native Windows manual package replay checks an uncached candidate against its parent', async t => {
+  const { repo, tree, entry, env } = await manualReplayFixture(t, `
+    import { readFileSync } from 'node:fs';
+    if (readFileSync('src/index.ts', 'utf8').includes('value = 2')) {
+      console.error('src/index.ts(1,14): error TS2322: fixture diagnostic');
+      process.exitCode = 2;
+    }
+  `);
+  const simulateWindows = process.platform === 'win32' ? '' : `
+    import childProcess from 'node:child_process';
+    import { syncBuiltinESMExports } from 'node:module';
+    const spawn = childProcess.spawnSync;
+    childProcess.spawnSync = (command, ...args) => command.endsWith('icacls.exe')
+      ? { status: 0 } : spawn(command, ...args);
+    syncBuiltinESMExports();
+    Object.defineProperty(process, 'platform', { value: 'win32' });
+    process.env.USERNAME = 'fixture';
+    process.env.SystemRoot = 'C:/Windows';
+    process.env.TEMP = process.cwd();
+  `;
+  const result = spawnSync(process.execPath, ['--input-type=module', '-e', `
+    ${simulateWindows}
+    const { commitPackageTypecheckMain } = await import(${JSON.stringify(pathToFileURL(entry).href)});
+    process.exitCode = await commitPackageTypecheckMain([${JSON.stringify(tree)}]);
+  `], { cwd: repo, env, encoding: 'utf8' });
+  assert.equal(result.status, 1, result.stdout + result.stderr);
+  assert.match(result.stdout, /INCOHERENT .* new=1 incomplete=0 unavailable=0/u, result.stderr);
+  assert.match(result.stdout, /packages\/leaf\/src\/index\.ts\(1,14\): TS2322/u);
+});
+
+test('an admitted manual replay with missing rows exits unavailable', async t => {
+  const { repo, base, tree, entry, env } = await manualReplayFixture(t, 'process.exitCode = 9;');
+  const result = spawnSync(process.execPath, [entry, '--compiler-admitted'], {
+    cwd: repo, encoding: 'utf8',
+    env: { ...env, HAPPIER_COMMIT_TYPECHECK_REPO: repo,
+      HAPPIER_COMMIT_TYPECHECK_REQUEST: JSON.stringify([{ base, tree, label: 'missing-rows' }]) },
+  });
+  assert.equal(result.status, 2, result.stdout + result.stderr);
+  assert.match(result.stdout, /UNAVAILABLE missing-rows:.*unavailable=1/u);
+});
+
+test('manual replay retains diagnostics when another package has no comparison rows', async t => {
+  const { repo, base, commit, entry, env } = await manualReplayFixture(t, `
+    import { readFileSync } from 'node:fs';
+    import { basename } from 'node:path';
+    if (basename(process.cwd()) === 'codex') {
+      process.exitCode = 9;
+    } else if (readFileSync('src/index.ts', 'utf8').includes('value = 2')) {
+      console.error('src/index.ts(1,14): error TS2322: fixture diagnostic');
+      process.exitCode = 2;
+    }
+  `);
+  const tree = await commit('packages/plugins/codex/src/index.ts', 'export const value = 2;\n');
+  const result = spawnSync(process.execPath, [entry, '--compiler-admitted'], {
+    cwd: repo, encoding: 'utf8',
+    env: { ...env, HAPPIER_COMMIT_TYPECHECK_REPO: repo,
+      HAPPIER_COMMIT_TYPECHECK_REQUEST: JSON.stringify([{ base, tree, label: 'mixed' }]) },
+  });
+  assert.equal(result.status, 2, result.stdout + result.stderr);
+  assert.match(result.stdout, /UNAVAILABLE mixed:.*new=1 incomplete=0 unavailable=1/u);
+  assert.match(result.stdout, /packages\/leaf\/src\/index\.ts\(1,14\): TS2322/u);
+});
+
+test('named app replay reports an unavailable scope through the manual verdict', async t => {
+  const { repo, tree, entry, env } = await manualReplayFixture(t, 'process.exitCode = 9;');
+  const result = spawnSync(process.execPath, [entry, '--scope=apps/cli', `--tree=${tree}`], {
+    cwd: repo, encoding: 'utf8',
+    env: { ...env, HAPPIER_COMMIT_TYPECHECK_WORKERS: '' },
+  });
+  assert.equal(result.status, 2, result.stdout + result.stderr);
+  assert.match(result.stdout, /UNAVAILABLE apps\/cli:.*(?:incomplete=1|unavailable=1)/u);
+});
+
+test('retained admitted app replay reports an incomplete compiler as unavailable', async t => {
+  const { repo, base, commit, entry, env } = await manualReplayFixture(t, 'process.exitCode = 9;');
+  const tree = await commit('apps/cli/package.json', JSON.stringify({
+    name: '@x/cli',
+    scripts: { 'typecheck:source:finite': 'node ../../scripts/workspaces/runTypeScriptCli.mjs' },
+  }));
+  const result = spawnSync(process.execPath, [entry, '--compiler-admitted'], {
+    cwd: repo, encoding: 'utf8',
+    env: { ...env, HAPPIER_COMMIT_TYPECHECK_REPO: repo,
+      HAPPIER_COMMIT_TYPECHECK_REQUEST: JSON.stringify([{ base, tree, scope: 'apps/cli', label: 'admitted-app' }]) },
+  });
+  assert.equal(result.status, 2, result.stdout + result.stderr);
+  assert.match(result.stdout, /UNAVAILABLE admitted-app:.*incomplete=1 unavailable=0/u);
+  assert.match(result.stderr, /apps\/cli .*incomplete exit=9/u);
+});
 
 test('simultaneous rolling scopes select distinct warm worktrees before transferring Git objects', async t => {
   const { repo } = await workspace(t);
@@ -1264,6 +1392,9 @@ test('the commit gate refuses only diagnostics the packet adds over its parent; 
   const unjudged = await commitGateTypecheck({ repo, base: `${later}^`, tree: later, env, remote, log: () => {} });
   assert.deepEqual(unjudged.unavailable, ['packages/plugins/codex']);
   assert.equal(commitPackageTypecheckRefuses(unjudged), false);
+  const lastVerdict = readFileSync(join(state, 'verdicts.log'), 'utf8').trimEnd().split('\n').at(-1);
+  assert.match(lastVerdict, /comparison unavailable, publication allowed, rolling pending/u);
+  assert.doesNotMatch(lastVerdict, /GATE-ok/u);
 });
 
 // P03 ORCH 2026-11-18: before it blocks, the gate check runs after each packages/plugins commit lands and posts an URGENT
@@ -2571,27 +2702,44 @@ symlinkSync(${JSON.stringify(join(source, 'node_modules'))}, 'node_modules', 'di
   git('add', '--', 'apps', 'scripts/workspaces/resolveTypeScriptCliInvocation.mjs');
   git('commit', '--quiet', '-m', 'app compiler inputs');
   const tree = git('rev-parse', 'HEAD^{tree}');
-  for (const [scope, compiler, expected] of [
+  await write('apps/ui/src/index.ts', 'export const value = 42;');
+  await write('scripts/workspaces/runTypeScriptCli.mjs', `
+import { readFileSync } from 'node:fs';
+if (!readFileSync('src/index.ts', 'utf8').includes('= 42')) process.exit(97);
+`);
+  git('commit', '--quiet', '-m', 'change UI source without changing dependencies', '--',
+    'apps/ui/src/index.ts', 'scripts/workspaces/runTypeScriptCli.mjs');
+  const next = git('rev-parse', 'HEAD^{tree}');
+  const trace = join(repo, 'git.trace');
+  for (const [scope, compiler, expected, selected = tree] of [
     ['apps/ui', 'tsrs', 'compilation-ui-tsrs'],
-    ['apps/ui', 'microsoft', 'compilation-ui'],
+    ['apps/ui', 'microsoft', 'compilation-ui', next],
     ['apps/cli', 'tsrs', 'compilation-cli'],
     ['apps/server', 'tsrs', 'compilation-server'],
   ]) {
     await writeFile(admissionLog, '');
     const script = `
       import { workerTreeRows } from ${JSON.stringify(new URL('./commitPackageTypecheck.mjs', import.meta.url).href)};
-      const rows = await workerTreeRows({ repo: process.cwd(), state: ${JSON.stringify(state)}, lane: 'named',
-        scope: ${JSON.stringify(scope)}, entry: 'scripts/workspaces/commitGateTypecheck.mjs' })(${JSON.stringify(tree)}, [${JSON.stringify(scope)}], 'head');
+      const rows = await workerTreeRows({ repo: process.cwd(), state: ${JSON.stringify(state)}, lane: 'attribution',
+        scope: ${JSON.stringify(scope)}, entry: 'scripts/workspaces/commitGateTypecheck.mjs' })(${JSON.stringify(selected)}, [${JSON.stringify(scope)}], 'head');
       console.log(JSON.stringify([...rows]));
     `;
     const result = spawnSync(process.execPath, ['--input-type=module', '-e', script], {
       cwd: repo, encoding: 'utf8', env: { ...process.env, GIT_SSH_VARIANT: 'ssh', PATH: `${bin}:${process.env.PATH}`,
-        HAPPIER_TYPESCRIPT_COMPILER: compiler },
+        HAPPIER_TYPESCRIPT_COMPILER: compiler, ...(selected === next ? { GIT_TRACE: trace } : {}) },
     });
     assert.equal(result.status, 0, result.stderr);
     assert.deepEqual(JSON.parse(result.stdout), [[scope, []]], result.stderr);
     const admissions = readFileSync(admissionLog, 'utf8').trim().split('\n').filter(line => line.startsWith('admit ') && line !== 'admit dependency-install');
     assert.deepEqual(admissions, [`admit ${expected}`], `${scope} ${compiler}`);
+    if (selected === next) {
+      assert.doesNotMatch(readFileSync(admissionLog, 'utf8'), /admit dependency-install/u);
+      const calls = await readFile(trace, 'utf8');
+      assert.deepEqual({
+        scans: calls.split(`built-in: git ls-tree -r -z --full-tree ${next}`).length - 1,
+        moves: calls.split(`built-in: git read-tree --reset -u ${next}`).length - 1,
+      }, { scans: 1, moves: 1 }, 'a warm app miss prepares the selected tree once across compiler admission');
+    }
   }
 });
 
@@ -4040,4 +4188,43 @@ test('runtime attribution bisects from the last green tree and verifies the intr
   assert.ok(checked.includes(revisions[15]));
   assert.equal(readRollingRuntimeEntryVerdict({ repo, env }).culprit, revisions[16]);
   assert.match(posts[0], /Fixture Lane/);
+});
+
+test('gate compiler waits for its occupied worktree before preparing the requested tree', {
+  skip: process.platform === 'win32', timeout: 15_000,
+}, async t => {
+  const home = await mkdtemp(join(tmpdir(), 'gate-compiler-lock-'));
+  t.after(() => rm(home, { recursive: true, force: true }));
+  const state = join(home, '.happier-stack/cache/commit-typecheck-worker/fixture/lane-gate');
+  const lockPath = join(state, 'worktree.lock');
+  await mkdir(join(state, 'worktree', 'node_modules'), { recursive: true });
+  await writeFile(join(state, 'dependencies-generation'), 'fixture');
+  execFileSync('git', ['init', '--bare', '--quiet', join(state, '..', 'repo.git')]);
+  const events = watch(state, { signal: t.signal });
+  let child;
+  let closed;
+  let stderr = '';
+  try {
+    await withWorkspaceBundleLock(async () => {
+      child = spawn(process.execPath, [
+        fileURLToPath(new URL('./commitPackageTypecheck.mjs', import.meta.url)), '--worker-rows',
+        '--slug=fixture', '--lane=gate', '--tree=missing-tree', '--packages=packages/fixture',
+      ], { env: { ...process.env, HOME: home, HAPPIER_DEV_TARGET_EXECUTION: '1' },
+        stdio: ['ignore', 'ignore', 'pipe'], signal: t.signal });
+      child.stderr.setEncoding('utf8').on('data', chunk => { stderr += chunk; });
+      closed = once(child, 'close');
+      const waiting = (async () => {
+        for await (const event of events) {
+          if (event.filename === 'worktree.lock.priority-claim') return true;
+        }
+      })();
+      assert.equal(await Promise.race([waiting, closed.then(() => false)]), true, stderr);
+    }, { lockPath });
+    assert.equal((await closed)[0], 2, stderr);
+    assert.match(stderr, /Not a valid object name missing-tree/u);
+  } finally {
+    child?.kill();
+    await closed;
+    await events.return();
+  }
 });

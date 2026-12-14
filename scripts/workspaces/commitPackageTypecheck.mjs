@@ -702,7 +702,7 @@ export function treeTypechecker({ repo, state, env, log, compile = compileScope,
     writeFileSync(temporary, JSON.stringify({ tree: treeId, package: dir, rows, ms }));
     renameSync(temporary, path);
   };
-  const rowsAt = (treeId, packages, side = treeId.slice(0, 10)) => {
+  const rowsAt = (treeId, packages, side = treeId.slice(0, 10), { worktreePrepared = false } = {}) => {
     const { rows, missing } = rowsAndMissing(treeId, packages, side);
     if (!missing.length) return rows;
     if (remote) return (async () => {
@@ -721,8 +721,7 @@ export function treeTypechecker({ repo, state, env, log, compile = compileScope,
       }
       return rows;
     })();
-    // Dependencies first (a no-op when the worker's preparation step already installed this generation).
-    if (!capturedWorktree) {
+    if (!capturedWorktree && !worktreePrepared) {
       const bootstrapStarted = Date.now();
       if (prepareDependencies(treeId)) timings.push({ side, step: 'dependencies', ms: Date.now() - bootstrapStarted });
       const moveStarted = Date.now();
@@ -989,30 +988,31 @@ export async function commitPackageTypecheck({ repo, base, tree, env = process.e
 }
 
 
-/** True when both trees' results for every selected package are cached (no compiler needed). */
-export function commitPackageTypecheckCached({ repo, base, tree, env = process.env }) {
-  const git = gitAt(repo);
-  const state = commitPackageTypecheckStateDir(repo, env);
-  const { packages } = commitTypecheckPackages({ repo, base, tree });
-  return [base, tree].every(rev => {
-    const treeId = git(['rev-parse', `${rev}^{tree}`]).trim();
-    const manifests = readBlobs(repo, packages.map(dir => `${treeId}:${dir}/package.json`));
-    return packages.every((dir, index) => manifests[index] === undefined || existsSync(resultCachePath(state, treeId, dir, env)));
-  });
-}
-
 /** Human-readable verdict lines; also what committers see when a packet is refused. */
 export function formatCommitPackageTypecheck(result) {
   if (result.skipped) return ['package typecheck: skipped (no packages/* source touched)'];
   const lines = [`package typecheck: ${result.packages.join(', ')} new=${result.fresh.length} incomplete=${result.incomplete.length} unavailable=${result.unavailable.length} ${(result.ms / 1000).toFixed(1)}s`];
   for (const row of result.fresh) lines.push(`  ${row.file}(${row.line},${row.column}): TS${row.code} ${row.text}`);
-  for (const dir of result.incomplete) lines.push(`  ${dir}: the candidate's typecheck did not complete (its parent's did)`);
+  for (const dir of result.incomplete) {
+    lines.push(`  ${dir}: ${result.trees?.base === null ? 'typecheck did not complete' : "the candidate's typecheck did not complete (its parent's did)"}`);
+  }
   for (const dir of result.unavailable) lines.push(`  ${dir}: typecheck comparison unavailable`);
   for (const reason of result.environment ?? []) lines.push(`  ${reason}`);
   return lines;
 }
 
 export const commitPackageTypecheckRefuses = result => !result.skipped && (result.fresh.length > 0 || result.incomplete.length > 0);
+
+function reportManualPackageReplay(label, result) {
+  const refused = commitPackageTypecheckRefuses(result);
+  const unavailable = !result.skipped && (result.unavailable.length > 0 || (result.trees?.base === null && result.incomplete.length > 0));
+  const verdict = unavailable ? 'UNAVAILABLE' : refused ? 'INCOHERENT' : 'coherent';
+  console.log(`${verdict} ${label}: ${formatCommitPackageTypecheck(result).join('\n')}`);
+  if (!result.skipped) {
+    console.log(`[commit-package-typecheck-timings] ${JSON.stringify({ label, lockWaitMs: result.lockWaitMs, ms: result.ms, timings: result.timings })}`);
+  }
+  return unavailable ? 2 : refused ? 1 : 0;
+}
 
 /** The commit gate's worker lane: its own warm worktree beside the rolling one (sharing its bare repository), so a gate
  * never waits behind a rolling app compile (up to hours) for the worktree, and its own admission identity. */
@@ -1042,10 +1042,14 @@ export async function commitGateTypecheck({ repo, base, tree, env = process.env,
     return await worker(trees, dirs, sides);
   } : requireInherited ? async () => new Map() : worker);
   const result = await commitPackageTypecheck({ repo, base, tree, env, log, packages: plan.blocking, cachedOnly, remote: compare });
+  const refuses = commitPackageTypecheckRefuses(result);
+  const pending = !refuses && result.unavailable?.length > 0;
+  const note = pending ? 'comparison unavailable, publication allowed, rolling pending' : '';
+  if (note) log(`[commit-package-typecheck] ${note}: ${result.unavailable.join(', ')}`);
   if (!result.skipped && record && !cachedOnly) {
     mkdirSync(state, { recursive: true });
-    const verdict = commitPackageTypecheckRefuses(result) ? 'REFUSED' : result.environment.length ? 'environment' : 'ok';
-    const reason = result.environment.length ? ` reason=${result.environment.join(', ')}` : '';
+    const verdict = refuses ? 'REFUSED' : pending ? 'unavailable' : result.environment.length ? 'environment' : 'ok';
+    const reason = (note ? ` note=${note}` : '') + (result.environment.length ? ` reason=${result.environment.join(', ')}` : '');
     appendFileSync(join(state, 'verdicts.log'), `${new Date().toISOString()} GATE-${verdict} base=${result.trees.base} tree=${result.trees.head} packages=${result.packages.join(',')} new=${result.fresh.length} incomplete=${result.incomplete.join(',') || '-'} unavailable=${result.unavailable.join(',') || '-'} ${(result.ms / 1000).toFixed(1)}s${reason}\n`);
   }
   return { ...result, detached: plan.detached };
@@ -3272,6 +3276,8 @@ async function workerRows(argv, entry) {
           // Read the selected tree's config even when its dependency generation
           // is already warm. Interactive checks use this same package/compiler owner.
           moveWorktree({ repo: request.repo, state, worktreeRev: request.ref, log: () => {} }, tree);
+          // The parent holds the worktree lock through this single-tree compiler job.
+          job.worktreePrepared = true;
           reportWorkerRowsProgress(`warm worktree moved in ${Date.now() - moveStarted}ms`);
           // The archived runner has no dependencies. Resolve in the prepared
           // tree, in a fresh process so another judged tree cannot reuse its modules.
@@ -3315,11 +3321,7 @@ async function workerRows(argv, entry) {
     }
     process.stdout.write(`${WORKER_ROWS}${JSON.stringify(rows)}\n`);
     return 0;
-  }, { lockPath: join(state, 'worktree.lock'), timeoutMs: null, wait: lane !== GATE_LANE }).catch(error => {
-    if (error?.code !== WORKSPACE_BUNDLE_LOCK_BUSY_ERROR_CODE) throw error;
-    console.error('[rolling-head-typecheck] exact-tree worker worktree busy');
-    return 2;
-  }).finally(stopProgress);
+  }, { lockPath: join(state, 'worktree.lock'), timeoutMs: null }).finally(stopProgress);
 }
 
 const rollingPendingPath = (state, scope) => join(state, `attribution-pending-${scope.replaceAll('/', '__')}.json`);
@@ -4462,7 +4464,7 @@ export async function commitPackageTypecheckMain(argv, entry = fileURLToPath(imp
         return [tree, Object.fromEntries(request.packages.map(dir => [dir, { failure: 'installed-lockfile-mismatch' }]))];
       }
       const identifyInstalled = row => installedLockfile && installedDependencyPath(row.file) ? { ...row, installedLockfile } : row;
-      const rows = rowsAt(tree, request.packages, request.sides[index] || tree.slice(0, 10));
+      const rows = rowsAt(tree, request.packages, request.sides[index] || tree.slice(0, 10), request);
       return [tree, Object.fromEntries([...rows].map(([dir, value]) => {
         const failure = rows.failures?.get(dir);
         let detail = rows.failureDetails?.get(dir);
@@ -4496,14 +4498,12 @@ export async function commitPackageTypecheckMain(argv, entry = fileURLToPath(imp
   const admitted = argv.includes('--compiler-admitted') && process.env.HAPPIER_COMMIT_TYPECHECK_REQUEST;
   if (admitted) {
     const repo = process.env.HAPPIER_COMMIT_TYPECHECK_REPO;
-    let refused = 0;
+    let exit = 0;
     for (const target of JSON.parse(process.env.HAPPIER_COMMIT_TYPECHECK_REQUEST)) {
       const result = await commitPackageTypecheck({ repo, base: target.base, tree: target.tree, scope: target.scope });
-      if (commitPackageTypecheckRefuses(result)) refused += 1;
-      console.log(`${commitPackageTypecheckRefuses(result) ? 'INCOHERENT' : 'coherent'} ${target.label}: ${formatCommitPackageTypecheck(result).join('\n')}`);
-      console.log(`[commit-package-typecheck-timings] ${JSON.stringify({ label: target.label, lockWaitMs: result.lockWaitMs, ms: result.ms, timings: result.timings })}`);
+      exit = Math.max(exit, reportManualPackageReplay(target.label, result));
     }
-    return refused ? 1 : 0;
+    return exit;
   }
   const repo = execFileSync('git', ['rev-parse', '--show-toplevel'], { encoding: 'utf8' }).trim();
   if (argv.includes('--kick')) {
@@ -4555,11 +4555,10 @@ export async function commitPackageTypecheckMain(argv, entry = fileURLToPath(imp
     const tree = rev(`${option('tree')}^{tree}`);
     const state = commitPackageTypecheckStateDir(repo);
     mkdirSync(state, { recursive: true });
-    const remote = workerTreeRows({ repo, state, scope, lane: 'replay' });
+    const remote = process.platform === 'win32' ? null : workerTreeRows({ repo, state, scope, lane: 'replay' });
     const result = await commitPackageTypecheck({ repo, tree, scope, remote });
     console.log(`[typecheck-replay] tree=${tree} scope=${scope}`);
-    for (const line of formatCommitPackageTypecheck(result)) console.log(line);
-    return result.incomplete.length || result.unavailable.length ? 2 : result.fresh.length ? 1 : 0;
+    return reportManualPackageReplay(scope, result);
   }
   const targets = [];
   if (option('tree')) targets.push({ label: option('tree'), base: rev(option('base') ?? 'HEAD'), tree: rev(option('tree')) });
@@ -4571,28 +4570,15 @@ export async function commitPackageTypecheckMain(argv, entry = fileURLToPath(imp
     console.error('usage: commitPackageTypecheck.mjs --kick | --rolling [--follow] | --base=<rev> --tree=<tree-ish> | <commit>...');
     return 2;
   }
-  // Packets without packages/* sources need no compiler, no worktree and no admission.
-  const checked = targets.filter(target => commitTypecheckPackages({ repo, ...target }).packages.length);
-  for (const target of targets.filter(target => !checked.includes(target)))
-    console.log(`coherent ${target.label}: ${formatCommitPackageTypecheck({ skipped: true }).join('')}`);
-  if (!checked.length) return 0;
   const state = commitPackageTypecheckStateDir(repo);
-  const worktreeState = join(state, 'local-replay');
-  const worktree = join(worktreeState, 'worktree');
-  const lockPath = join(worktreeState, 'worktree.lock');
-  // The worktree lock is taken BEFORE compiler admission and held by this parent for the admitted
-  // payload's lifetime, so a queued check never holds a compiler reservation while it waits.
-  return await withWorkspaceBundleLock(async () => {
-    ensureWorktree(repo, worktree);
-    const env = { ...process.env, HAPPIER_COMMIT_TYPECHECK_REQUEST: JSON.stringify(checked),
-      HAPPIER_COMMIT_TYPECHECK_REPO: repo, HAPPIER_COMMIT_TYPECHECK_LOCKED: lockPath };
-    const payload = [process.execPath, ...process.execArgv, fileURLToPath(import.meta.url), '--compiler-admitted'];
-    // Fully cached verdicts need no compiler and therefore no admission.
-    const command = admittedCommand(repo, payload, checked.every(target => commitPackageTypecheckCached({ repo, ...target })));
-    const result = spawnSync(command[0], command.slice(1), { cwd: worktree, env, stdio: 'inherit' });
-    if (result.error) throw result.error;
-    return result.status ?? 2;
-  }, { lockPath, timeoutMs: null });
+  // Native Windows has no remote replay pool. The local compiler owns its worktree lock.
+  const remote = process.platform === 'win32' ? null : workerTreeRows({ repo, state, lane: 'replay' });
+  let exit = 0;
+  for (const target of targets) {
+    const result = await commitPackageTypecheck({ repo, base: target.base, tree: target.tree, remote });
+    exit = Math.max(exit, reportManualPackageReplay(target.label, result));
+  }
+  return exit;
 }
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === resolve(process.argv[1])) {
