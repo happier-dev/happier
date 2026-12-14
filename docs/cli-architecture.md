@@ -11362,6 +11362,8 @@ Doctor repair's auth context uses the process's selected Home unless an explicit
 saved selection. It probes only that Home's API endpoint and renders other stored
 credentials as unverified. Successful `auth status --json` includes `serverId`.
 Plain Accounts report `encryption.type: "none"` in the v1 success envelope.
+Otherwise it names the key material this computer holds: `legacy`, `dataKey` or
+`rotatedContent`. Session list and status report the same kinds, or `null` without any.
 In 0.3 development, SSH enrollment with an explicit Home pairs before using
 guest credentials. For a URL-only Home, the authenticated pairing result selects
 the guest's saved profile by Home identity before credential persistence. A

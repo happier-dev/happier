@@ -32,6 +32,7 @@ import { PluginAccountSettingsReadResponseV1Schema } from '@happier-dev/protocol
 import { PROFILE_ACTION_OUTPUT_SCHEMAS_V1 } from '@happier-dev/protocol/profiles/profileActionsV1';
 import { LaunchProfileV2Schema } from '@happier-dev/protocol/profiles/v2/schema';
 import { OpenProjectResultV1Schema } from '@happier-dev/protocol/projects/openProjectV1';
+import { AuthStatusEnvelopeSchema, SessionListEnvelopeSchema, SessionStatusEnvelopeSchema } from '@happier-dev/protocol/sessions/control/contract';
 import { SessionSpawnNewActionResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { SessionOwnerMetadataEnvelopeV1Schema } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { TEAM_CREDENTIAL_CREATE_ACTION_ID_V1, TEAM_CREDENTIAL_GET_ACTION_ID_V1 } from '@happier-dev/protocol/teams/credentials/actionIdsV1';
@@ -276,6 +277,19 @@ describe('real Machine re-pair after Account recovery rotation', () => {
     expect(readback).toMatchObject({ presentation: { content: { mode: 'e2ee', keyState: 'opened' } },
       ownerMetadata: { machineId: repaired.machineId, path: workspace } });
     expect(readSessionMetadataViews({ credentials: originalMachine, accountEncryptionMode: 'e2ee', rawSession }).ownerMetadata).toBeNull();
+
+    // These answers name the kind of key this Machine holds. A kind the schema does not know refuses the whole answer.
+    const encryption = { type: 'rotatedContent' };
+    const listed = await cli('session-list-after-rotation', ['session', 'list', '--json']);
+    expect.soft(listed, 'session list').toMatchObject({ ok: true, kind: 'session_list',
+      data: { sessions: expect.arrayContaining([expect.objectContaining({ id: sessionId, encryption })]) } });
+    expect.soft(SessionListEnvelopeSchema.safeParse(listed).error, 'session list contract').toBeUndefined();
+    const status = await cli('session-status-after-rotation', ['session', 'status', sessionId, '--json']);
+    expect.soft(status, 'session status').toMatchObject({ ok: true, kind: 'session_status', data: { session: { id: sessionId, encryption } } });
+    expect.soft(SessionStatusEnvelopeSchema.safeParse(status).error, 'session status contract').toBeUndefined();
+    const signedIn = await cli('auth-status-after-rotation', ['auth', 'status', '--json']);
+    expect.soft(signedIn, 'auth status').toMatchObject({ ok: true, kind: 'auth_status', data: { encryption } });
+    expect.soft(AuthStatusEnvelopeSchema.safeParse(signedIn).error, 'auth status contract').toBeUndefined();
   });
 
   it('seals Direct initial access at signed own-Machine birth', async () => {

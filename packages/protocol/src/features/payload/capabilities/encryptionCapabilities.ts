@@ -7,6 +7,9 @@ export type EncryptionStoragePolicy = z.infer<typeof EncryptionStoragePolicySche
 export const AccountEncryptionModeSchema = lazyZodSchema(() => z.enum(['e2ee', 'plain']));
 export type AccountEncryptionMode = z.infer<typeof AccountEncryptionModeSchema>;
 
+/** The kinds of Account key material a computer can hold. Every output that reports the kind lists these. */
+export const ACCOUNT_ENCRYPTION_MATERIAL_TYPES = ['legacy', 'dataKey', 'rotatedContent'] as const;
+
 export const PlainAccountAtRestPolicySchema = lazyZodSchema(() => z.enum(['none', 'server_sealed']));
 export type PlainAccountAtRestPolicy = z.infer<typeof PlainAccountAtRestPolicySchema>;
 

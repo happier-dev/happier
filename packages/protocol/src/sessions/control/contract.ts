@@ -46,7 +46,7 @@ import { PendingActivationAuthorizationV1Schema, PendingActivationFailureDetails
 import { SubAgentRunResultV2Schema } from '../../tools/v2/schemas.js';
 import { SessionStopProcessFailureSchema, StopSessionIncompleteReasonSchema } from '../../sessionStop.js';
 import { ActionFailureCauseV1Schema } from '../../actions/actionExecutionResult.js';
-import { AccountEncryptionModeSchema } from '../../features/payload/capabilities/encryptionCapabilities.js';
+import { ACCOUNT_ENCRYPTION_MATERIAL_TYPES, AccountEncryptionModeSchema } from '../../features/payload/capabilities/encryptionCapabilities.js';
 import { ActionDefinitionIdV1Schema, ActionDefinitionSummaryV1Schema } from '../../actions/actionDefinitionV1.js';
 import {
   PrimaryTurnStatusV1Schema,
@@ -227,7 +227,7 @@ export type SessionControlEnvelopeBase = z.infer<typeof SessionControlEnvelopeBa
 export const AuthStatusResultSchema = lazyZodSchema(() => z.looseObject({
   authenticated: z.literal(true),
   encryption: z.looseObject({
-    type: z.enum(['legacy', 'dataKey', 'none']),
+    type: z.enum([...ACCOUNT_ENCRYPTION_MATERIAL_TYPES, 'none']),
   }),
   machineRegistered: z.boolean(),
   machineId: z.optional(z.string().check(z.minLength(1))),

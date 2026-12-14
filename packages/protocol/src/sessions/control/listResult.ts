@@ -2,7 +2,7 @@ import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
 import { SessionManagerV1Schema, SessionManagedSessionsV1Schema } from '../follow/sessionManagerV1.js';
 import { SessionEffectiveAccessV1Schema } from '../access/sessionEffectiveAccessV1.js';
-import { AccountEncryptionModeSchema } from '../../features/payload/capabilities/encryptionCapabilities.js';
+import { ACCOUNT_ENCRYPTION_MATERIAL_TYPES, AccountEncryptionModeSchema } from '../../features/payload/capabilities/encryptionCapabilities.js';
 import { SESSION_PERMISSION_MODES } from '../metadata/sessionPermissionModes.js';
 import { TurnIdSchema } from '../idsV1.js';
 import { PendingActivationAuthorizationV1Schema } from '../pending/pendingActivationAuthorizationV1.js';
@@ -42,7 +42,7 @@ export const SessionSummarySchema = lazyZodSchema(() => z.looseObject({
   // persisted Session mode. Token-only callers use null, including when listing a
   // retained E2EE Session whose private metadata remains locked.
   encryption: z.nullable(z.looseObject({
-    type: z.enum(['legacy', 'dataKey']),
+    type: z.enum(ACCOUNT_ENCRYPTION_MATERIAL_TYPES),
   })),
   latestTurnId: z.optional(z.nullable(TurnIdSchema)),
   latestTurnStatus: z.optional(z.nullable(PrimaryTurnStatusV1Schema)),
