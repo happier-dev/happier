@@ -2229,8 +2229,17 @@ EOF
         "$candidate_name" "${candidate_cpu_saturation#darwin }" >&2
       ;;
     linux)
-      candidate_available=0
-      candidate_cache=cpu-saturation
+      if [ "$heavyweight_admission_required" = 1 ]; then
+        # The worker's broker owns CPU admission. An instant run queue swings
+        # several-fold within seconds (nl3 2026-12-14: 69-236 runnable over
+        # 10 s with 46% of 128 cores idle), so the job ranks after workers
+        # that fit and waits in this broker instead of being refused.
+        candidate_available=busy
+        printf 'HSTACK_PLACEMENT_WAIT target=%s reason=cpu-saturation class=%s\n' "$candidate_name" "${heavyweight_placement_class:-$command_class}" >&2
+      else
+        candidate_available=0
+        candidate_cache=cpu-saturation
+      fi
       ;;
   esac
   if [ "$candidate_available" != 1 ] && [ "$candidate_available" != busy ]; then

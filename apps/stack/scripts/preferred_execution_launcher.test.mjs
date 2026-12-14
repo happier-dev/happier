@@ -2509,17 +2509,27 @@ test('lightweight AUTO announces configured local selection after excluding ever
   await assert.rejects(access(fixture.invocation.env.DISPATCHES), { code: 'ENOENT' });
 });
 
-test('AUTO routes away from a CPU-saturated worker even when its broker cache still shows room', { skip: process.platform !== 'linux' }, async t => {
+test('AUTO prefers an unsaturated worker and queues on a CPU-saturated one instead of refusing', { skip: process.platform !== 'linux' }, async t => {
   const room = { availableKiB: gibKiB(16), unreservedKiB: gibKiB(16), achievableKiB: gibKiB(16),
     ceilingKiB: gibKiB(24), expectedStartMs: 0 };
+  const saturated = placementSample({ ...room, load: 0.1, runQueue: 12 });
   const fixture = await placementFleet(t, {
-    linux1: placementSample({ ...room, load: 0.1, runQueue: 12 }),
+    linux1: saturated,
     nl1: placementSample({ ...room, load: 70, cores: 48, runQueue: 5 }),
   });
-  const result = spawnSync('/bin/sh', [launcher, '--', 'node', '--test', 'focused.test.mjs'], fixture.invocation);
+  const payload = ['--', 'node', '--test', 'focused.test.mjs'];
+  const result = spawnSync('/bin/sh', [launcher, ...payload], fixture.invocation);
   assert.equal(result.status, 0, result.stderr);
   assert.equal(result.stdout, 'remote:nl1\n');
-  assert.match(result.stderr, /HSTACK_PLACEMENT_EXCLUDED target=linux1 reason=cpu-saturation/);
+  assert.match(result.stderr, /HSTACK_PLACEMENT_WAIT target=linux1 reason=cpu-saturation/);
+
+  // The worker's broker owns CPU admission: an instant run queue above its
+  // cores keeps the job queued there (nl3 2026-12-14 refused exact runs).
+  const alone = await placementFleet(t, { linux1: saturated });
+  const queued = spawnSync('/bin/sh', [launcher, ...payload], alone.invocation);
+  assert.equal(queued.status, 0, queued.stderr);
+  assert.equal(queued.stdout, 'remote:linux1\n');
+  assert.doesNotMatch(queued.stderr, /HSTACK_PLACEMENT_EXCLUDED target=linux1/);
 });
 
 test('Mac CPU saturation refuses pinned and automatic dispatch above 1.5 times its cores', async t => {
