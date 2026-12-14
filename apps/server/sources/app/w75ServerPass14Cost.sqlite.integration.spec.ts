@@ -732,6 +732,7 @@ describe("W75-SERVER-P14 Single-Query Read TX, N+1 Write/Read Batching & Portabl
         const source = await db.projectSource.create({
             data: {
                 createdByAccountId: owner.id,
+                owner: { kind: "account", accountId: owner.id },
                 name: "repo",
                 audience: {},
                 attachments: [],

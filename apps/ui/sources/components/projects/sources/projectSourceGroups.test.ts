@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import type { ProjectSourceDraft } from './projectSourcesController';
-import { readSourceTeamId } from './projectSourceGroups';
+import { groupProjectSources, readSourceTeamId } from './projectSourceGroups';
 
 describe('Source audience identity', () => {
     it('keeps an editable Source draft without an audience readable', () => {
@@ -17,5 +17,13 @@ describe('Source audience identity', () => {
         expect(readSourceTeamId({ owner: { kind: 'team', teamId: 'owner-team' },
             audience: [{ principal: { kind: 'team', teamId: 'audience-team' }, level: 'view' }] })).toBe('owner-team');
         expect(readSourceTeamId({ owner: { kind: 'team', teamId: 'owner-team' }, audience: [] })).toBe('owner-team');
+    });
+
+    it('groups a moved Source by its canonical Team owner rather than creator attribution', () => {
+        const source = { id: 'moved-source', revision: 1, name: 'Moved', owner: { kind: 'team' as const, teamId: 'owner-team' },
+            audience: [], createdByAccountId: 'creator' };
+        expect(groupProjectSources({ sources: [source], accountId: 'creator', teamName: () => 'Owner team' })
+            .map(group => ({ id: group.id, sourceIds: group.sources.map(item => item.id) })))
+            .toEqual([{ id: 'team:owner-team', sourceIds: ['moved-source'] }]);
     });
 });

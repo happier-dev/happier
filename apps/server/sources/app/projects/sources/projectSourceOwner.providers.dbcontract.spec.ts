@@ -3,6 +3,7 @@ import type { Prisma } from '@prisma/client';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { db, getDbProviderFromEnv, initDbMysql, initDbPostgres } from '@/storage/db';
 import { inTx } from '@/storage/inTx';
+import { deleteAccountForErasure } from '@/app/plugins/data/accountDataErase';
 import { listTeamsForActorInTx } from '@/app/teams/queries';
 import { createProjectSourceInTx, readProjectSourceInTx, updateProjectSourceInTx, listProjectSourcesInTx } from './projectSourceService';
 import { runPostgresMigrationDeploy } from '../../../../scripts/migrate.full.deploy';
@@ -130,10 +131,16 @@ describe.skipIf(provider !== 'postgres' && provider !== 'mysql')('Source owner p
         await db.projectSource.delete({ where: { id: created.source.id } });
     });
 
-    it('backfills ownership and widens repository storage while retaining Source rows and both FK children', async () => {
+    it('backfills ownership and widens repository storage and erases migrated and new personal Sources while retaining Team Sources', async () => {
         const creator = await db.account.create({ data: { encryptionMode: 'plain' } });
         const retained = await db.projectSource.create({ data: { createdByAccountId: creator.id,
-            name: 'Retained repository', repository, audience: [], attachments: [] } });
+            owner: { kind: 'account', accountId: creator.id }, name: 'Retained repository', repository, audience: [], attachments: [] } });
+        const retiringCreator = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const migratedSource = await db.projectSource.create({ data: {
+            createdByAccountId: retiringCreator.id, name: 'Existing personal Source',
+            owner: { kind: 'account', accountId: retiringCreator.id },
+            repository, audience: [], attachments: [],
+        } });
         // The harness owns a disposable worker database. Removing only the new
         // column recreates the actual prior Source schema for the forward SQL.
         const quote = (name: string) => provider === 'mysql' ? `\`${name}\`` : `"${name}"`;
@@ -168,6 +175,36 @@ describe.skipIf(provider !== 'postgres' && provider !== 'mysql')('Source owner p
         expect(await db.projectDeploymentDefaults.findUniqueOrThrow({ where: { projectSourceId: defaults.projectSourceId } })).toEqual(defaults);
         expect(await db.deploymentEnvironment.count({ where: { projectSourceId: retained.id } })).toBe(1);
         expect(await db.projectDeploymentDefaults.count({ where: { projectSourceId: retained.id } })).toBe(1);
+
+        expect(await db.projectSource.findUnique({ where: { id: migratedSource.id }, select: { owner: true } }))
+            .toEqual({ owner: { kind: 'account', accountId: retiringCreator.id } });
+        const administrator = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const survivingTeam = await db.team.create({ data: { name: 'Source continuity' } });
+        await db.teamMembership.createMany({ data: [
+            { teamId: survivingTeam.id, accountId: retiringCreator.id, role: 'admin' },
+            { teamId: survivingTeam.id, accountId: administrator.id, role: 'owner' },
+        ] });
+        const create = (name: string, owner?: { kind: 'team'; teamId: string }) => inTx(tx => createProjectSourceInTx(tx, retiringCreator.id, {
+            serverId: 'home', requestKey: crypto.randomUUID(), name, ...(owner ? { owner } : {}),
+        }));
+        const personal = await create('New personal Source');
+        const owner = { kind: 'team' as const, teamId: survivingTeam.id };
+        const shared = await create('Team Source', owner);
+        if (!personal.ok || !shared.ok) throw new Error('Could not create the Source fixtures');
+        expect(await deleteAccountForErasure({ accountId: retiringCreator.id })).toEqual({ status: 'deleted' });
+        expect(await db.account.findUnique({ where: { id: retiringCreator.id } })).toBeNull();
+        expect(await db.projectSource.count({ where: { id: { in: [migratedSource.id, personal.source.id] } } })).toBe(0);
+        const address = { serverId: 'home', sourceId: shared.source.id };
+        const open = () => inTx(tx => readProjectSourceInTx(tx, administrator.id, address));
+        const first = await open();
+        expect(first).toMatchObject({ ok: true, source: { owner, createdByAccountId: null } });
+        if (!first.ok) throw new Error(first.error);
+        await expect(inTx(tx => updateProjectSourceInTx(tx, administrator.id, {
+            ...address, expectedRevision: first.source.revision, patch: { name: 'Retained Team Source' },
+        }))).resolves.toMatchObject({ ok: true });
+        await expect(open()).resolves.toMatchObject({
+            ok: true, source: { owner, name: 'Retained Team Source', revision: first.source.revision + 1 },
+        });
     });
 
     it('admits explicit Team ownership without audience inference and rejects stale or unadmitted owner changes', async () => {

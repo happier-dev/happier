@@ -25,8 +25,7 @@ export function createPublishCatalogPreparation(host: Readonly<{
       const selected = await host.readSelection(input, context);
       if (input.newProject ? !sameStrictJsonValue(input.newProject, selected.newProject)
         : selected.source?.id !== input.projectSourceId || selected.source?.revision !== input.sourceRevision) return failure('source_changed');
-      const owner = selected.newProject?.owner ?? selected.source?.owner
-        ?? (selected.source ? { kind: 'account' as const, accountId: selected.source.createdByAccountId } : undefined);
+      const owner = selected.newProject?.owner ?? selected.source?.owner;
       if (!owner) return failure('source_changed');
       const creationDefaults = resolveDeploymentCreationDefaultsV1({ projectSourceId: input.projectSourceId,
         projectOwner: owner, ...selected.defaultInputs, explicit: input.explicit,

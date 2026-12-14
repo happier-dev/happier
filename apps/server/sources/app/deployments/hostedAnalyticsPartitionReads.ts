@@ -1,17 +1,13 @@
-import type { ProjectSourceOwnerV1 } from '@happier-dev/protocol/projects/sources/projectSourceV1';
 import { readAnalyticsFunnel, type createClickHouseAnalyticsStore } from '@happier-dev/plugins-telemetry/analytics';
 
-export function hostedAnalyticsPartitionAccountId(owner: ProjectSourceOwnerV1, sourceCreatorAccountId: string) {
-    // Team Sources retain their creator Account as the storage namespace. Team membership never changes it.
-    return owner.kind === 'account' ? owner.accountId : sourceCreatorAccountId;
+const hostedPrefix = 'hosted:';
+
+export function hostedAnalyticsPartition(projectSourceId: string, environmentId: string): string {
+    return `${hostedPrefix}source:${projectSourceId}:${environmentId}`;
 }
 
-export function hostedAnalyticsPartitionForAccount(accountId: string, environmentId: string) {
-    return `hosted:${accountId}:${environmentId}`;
-}
-
-export function hostedAnalyticsPartition(owner: ProjectSourceOwnerV1, sourceCreatorAccountId: string, environmentId: string) {
-    return hostedAnalyticsPartitionForAccount(hostedAnalyticsPartitionAccountId(owner, sourceCreatorAccountId), environmentId);
+export function hostedAnalyticsInFlightPrefix(partition: string): string {
+    return `hosted-analytics.inflight.v1:${partition.slice(hostedPrefix.length)}:`;
 }
 
 type Store = ReturnType<typeof createClickHouseAnalyticsStore>;

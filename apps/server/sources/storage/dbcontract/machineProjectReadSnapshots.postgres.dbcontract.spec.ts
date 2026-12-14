@@ -187,7 +187,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('M
 
     it.each(['list', 'read'] as const)('keeps Project Source %s metadata and admission coherent without predicate locks', async kind => {
         const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
-        const source = await db.projectSource.create({ data: { name: 'before', repository, audience: [], attachments: [], createdByAccountId: owner.id } });
+        const source = await db.projectSource.create({ data: { name: 'before', repository, audience: [], attachments: [], createdByAccountId: owner.id, owner: { kind: 'account', accountId: owner.id } } });
         try {
             await withAuthenticatedTestApp(projectSourceRoutes, async (app: FastifyInstance) => {
                 const read = () => app.inject({ method: 'GET', url: kind === 'list' ? '/v1/projects/sources?serverId=home'

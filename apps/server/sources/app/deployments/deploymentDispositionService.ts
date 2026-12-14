@@ -29,7 +29,7 @@ import { loadDeploymentTargetRowsInTx, projectDeploymentTargetHeader, readDeploy
 import { readDeploymentBindingSavedSecretRevisionsV1 } from '@happier-dev/protocol/deployments/deploymentBindingPatchV1';
 import { publishSavedSecretUsageChangesInTx } from '@/app/account/savedSecrets/savedSecretResourceService';
 import { prepareDeploymentAppMachineRevocationInTx } from './deploymentAppRevocation';
-import { deleteProjectSourceInTx, resolveProjectSourceAudienceInTx, sourceOwner } from '@/app/projects/sources/projectSourceService';
+import { deleteProjectSourceInTx, resolveProjectSourceAudienceInTx } from '@/app/projects/sources/projectSourceService';
 import { recordHostedAnalyticsEnvironmentErasureInTx } from './hostedAnalyticsService';
 
 type DispositionInput = Pick<DeploymentEnvironmentDeleteInputV1,
@@ -416,10 +416,6 @@ export async function removeAdmittedDeploymentEnvironmentInTx(tx: Tx, input: Rea
     forwardManagedWebhook?: ForwardManagedPluginWebhookOperation;
 }>): Promise<number | DeploymentFailure> {
     const { environment, now } = input;
-    const analyticsScope = {
-        environmentId: environment.id, source: sourceOwner(input.source),
-        sourceCreatorAccountId: input.source.createdByAccountId,
-    };
     const knownAccountIds = input.knownAccountIds ?? await resolveProjectSourceAudienceInTx(tx, [input.source]);
     const revokeAppMachines = input.revokeAppMachines ?? await prepareDeploymentAppMachineRevocationInTx(tx, {
         environmentId: environment.id,
@@ -487,7 +483,7 @@ export async function removeAdmittedDeploymentEnvironmentInTx(tx: Tx, input: Rea
             telemetryEventsEnabled: false, analyticsPublicKeyHash: null, ...clearedDeploymentTelemetryPendingAssignment,
             revision: { increment: 1 } } });
     if (changed.count !== 1) throw new Error('Locked deployment Environment changed during deletion');
-    await recordHostedAnalyticsEnvironmentErasureInTx(tx, analyticsScope, process.env);
+    await recordHostedAnalyticsEnvironmentErasureInTx(tx, environment, process.env);
     await publishSavedSecretUsageChangesInTx(tx,
         (readDeploymentBindingSavedSecretRevisionsV1(environment.referencedSavedSecretRevisions) ?? []).map(capture => capture.resourceId));
     const revision = environment.revision + 1;

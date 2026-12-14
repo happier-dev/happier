@@ -21,7 +21,7 @@ export const ProjectSourceIdentityV1Schema = lazyZodSchema(() => z.strictObject(
   id: z.string().check(z.minLength(1)),
   revision: z.number().check(z.int(), z.positive()),
   name: projectSourceCreateFieldsV1.name,
-  owner: z.optional(ProjectSourceOwnerV1Schema),
+  owner: ProjectSourceOwnerV1Schema,
 }));
 export type ProjectSourceIdentityV1 = z.infer<typeof ProjectSourceIdentityV1Schema>;
 

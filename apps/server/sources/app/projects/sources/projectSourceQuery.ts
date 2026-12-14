@@ -15,9 +15,6 @@ const column = (name: string) => prismaRuntime.raw(dialect() === 'mysql'
     ? `s.\`${name}\`` : `s."${name}"`);
 const either = (arms: readonly Prisma.Sql[]) => arms.length ? prismaRuntime.sql`(${prismaRuntime.join([...arms], ' OR ')})` : prismaRuntime.sql`1 = 0`;
 const sourceTable = () => prismaRuntime.raw(dialect() === 'mysql' ? '`ProjectSource`' : '"ProjectSource"');
-const legacyAccountOwnerSql = (actorAccountId: string) =>
-    prismaRuntime.sql`(${column('owner')} IS NULL AND ${column('createdByAccountId')} = ${actorAccountId})`;
-
 /** JSON admission remains in the database, before ordering, cursor and limit.
  * PostgreSQL containment consumes the Source owner's partial GIN indexes. */
 function contains(columnName: 'owner' | 'audience', principal: PrincipalRefV1): Prisma.Sql {
@@ -33,6 +30,30 @@ function contains(columnName: 'owner' | 'audience', principal: PrincipalRefV1): 
             WHERE ${match(prismaRuntime.raw("json_extract(grant_entry.value, '$.principal')"))})`;
 }
 
+/** Use the same typed principal containment as the catalog across database providers. */
+export function readAccountOwnedProjectSourceIdsInTx(tx: Tx, accountId: string): Promise<Array<{ id: string }>> {
+    return tx.$queryRaw`SELECT s.id FROM ${sourceTable()} s WHERE ${contains('owner', { kind: 'account', accountId })}`;
+}
+
+/** Find retained sources with direct grants or setup attribution for the erased Account. */
+export function readProjectSourceAccountReferencesInTx(tx: Tx, accountId: string): Promise<Array<{ id: string }>> {
+    const publisher = [{ purpose: 'setup', publishedBy: { accountId } }];
+    const attachments = column('attachments');
+    const provider = dialect();
+    const authoredSetup = provider === 'postgres'
+        ? prismaRuntime.sql`(${attachments} @> ${JSON.stringify(publisher)}::jsonb
+            OR ${attachments} @> ${JSON.stringify({ items: publisher })}::jsonb)`
+        : provider === 'mysql'
+            ? prismaRuntime.sql`(JSON_CONTAINS(${attachments}, ${JSON.stringify(publisher)})
+                OR JSON_CONTAINS(${attachments}, ${JSON.stringify(publisher)}, '$.items'))`
+            : prismaRuntime.sql`EXISTS (SELECT 1 FROM json_each(CASE WHEN json_type(${attachments}) = 'array'
+                THEN ${attachments} ELSE json_extract(${attachments}, '$.items') END) attachment
+                WHERE json_extract(attachment.value, '$.purpose') = 'setup'
+                  AND json_extract(attachment.value, '$.publishedBy.accountId') = ${accountId})`;
+    return tx.$queryRaw`SELECT s.id FROM ${sourceTable()} s
+        WHERE ${contains('audience', { kind: 'account', accountId })} OR ${authoredSetup}`;
+}
+
 async function resolveSourceVisibilityInTx(tx: Tx, input: Readonly<{
     actorAccountId: string;
     authentication?: Partial<TeamOperationAuthenticationContext>;
@@ -45,11 +66,8 @@ async function resolveSourceVisibilityInTx(tx: Tx, input: Readonly<{
     const admission = await resolveProjectSourceAdmissionInTx(tx, input.actorAccountId, grants, input.authentication ?? {}, [owner], input.admittedTeamActors);
     if (!admission.active) return null;
     const principals = admission.effectivePrincipals(owner, grants);
-    const readable = either([
-        legacyAccountOwnerSql(input.actorAccountId),
-        ...principals.flatMap(principal => principal.kind === 'group'
-            ? [contains('audience', principal)] : [contains('owner', principal), contains('audience', principal)]),
-    ]);
+    const readable = either(principals.flatMap(principal => principal.kind === 'group'
+        ? [contains('audience', principal)] : [contains('owner', principal), contains('audience', principal)]));
     const membershipTeamIds = new Set(memberships.map(({ teamId }) => teamId));
     const groupsByTeam = new Map<string, Extract<PrincipalRefV1, { kind: 'group' }>[]>();
     for (const principal of principals) {
@@ -133,7 +151,6 @@ export function projectSourcePostgresVisibilitySql(input: Readonly<{
     )`;
     const readable = either([
         sql`(EXISTS (SELECT 1 FROM project_source_actor) AND ${either([
-            legacyAccountOwnerSql(input.actorAccountId),
             contains('owner', actorAccount),
             contains('audience', actorAccount),
         ])})`,

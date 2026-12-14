@@ -39,7 +39,7 @@ export async function readProjectDeploymentDefaults(lifetime: ServerAccountScope
             if (!payload.success || payload.data.projectSourceId !== projectSourceId) return refuse('project_defaults_content_unavailable');
             preferences = payload.data.deploymentDefaults;
         }
-        const owner = source.source.owner ?? { kind: 'account' as const, accountId: source.source.createdByAccountId };
+        const owner = source.source.owner;
         account.assertCurrent();
         return { source: source.source, owner, canManage: source.canManage, metadata, preferences };
     } finally { account.dispose(); }

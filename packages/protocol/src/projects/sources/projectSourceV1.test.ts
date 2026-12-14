@@ -7,6 +7,7 @@ const repository = {
   repository: { nameWithOwner: 'acme/repo', cloneUrl: 'https://github.com/acme/repo.git', visibility: 'private' },
   protocol: 'https',
 };
+const personalOwner = { kind: 'account' as const, accountId: 'owner' };
 describe('Source metadata admission', () => {
   it('creates and reads a Source without a repository and preserves explicit repository removal', () => {
     const input = { serverId: 'home', requestKey: 'stored-app', name: 'App', owner: { kind: 'account', accountId: 'owner' } };
@@ -29,10 +30,9 @@ describe('Source metadata admission', () => {
       expect(ProjectSourcesUpdateInputV1Schema.parse({ serverId: 'home', sourceId: 'source', expectedRevision: 1, patch: { owner } }).patch.owner)
         .toEqual(owner);
     }
-    // Owner-less personal producers remain accepted during the additive S0 transition.
-    // Audience order never chooses an owner; persistence admits and projects it.
+    // Create defaults a missing owner to the actor; stored/read Source DTOs do not.
     expect(ProjectSourcesCreateInputV1Schema.parse(input)).not.toHaveProperty('owner');
-    expect(ProjectSourceV1StoredSchema.parse(row)).not.toHaveProperty('owner');
+    expect(ProjectSourceV1StoredSchema.safeParse(row).success).toBe(false);
     for (const owner of [null, [], { kind: 'group', teamId: 'team', groupId: 'group' },
       { kind: 'account', accountId: 'creator', teamId: 'team' }, { kind: 'team', teamId: 'team', accountId: 'creator' },
       { kind: 'team', teamId: '' }]) {
@@ -44,7 +44,7 @@ describe('Source metadata admission', () => {
     }
   });
   it('returns needs_repository only after current Source read admission without inventing a selector', async () => {
-    const source = { id: 'source', revision: 1, name: 'App', audience: [], createdByAccountId: 'owner' };
+    const source = { id: 'source', revision: 1, name: 'App', owner: personalOwner, audience: [], createdByAccountId: 'owner' };
     for (const captured of [{}, { selector: ProjectSourcesCreateInputV1Schema.parse({
       serverId: 'home', requestKey: 'intent', name: 'Repo', repository }).repository }]) {
       expect(await admitProjectSourceSelectionV1({ serverId: 'home', sourceId: 'source', captured,
@@ -62,7 +62,7 @@ describe('Source metadata admission', () => {
     const legacyRepository = { ...repository, provider: { ...repository.provider, id: 'github' } };
     const created = ProjectSourcesCreateInputV1Schema.parse({ serverId: 'home', requestKey: 'save-intent', name: 'Repo', repository: legacyRepository });
     const updated = ProjectSourcesUpdateInputV1Schema.parse({ serverId: 'home', sourceId: 'source', expectedRevision: 1, patch: { repository: legacyRepository } });
-    const stored = ProjectSourceV1StoredSchema.parse({ id: 'source', revision: 1, name: 'Repo', repository: legacyRepository, audience: [], createdByAccountId: 'owner' });
+    const stored = ProjectSourceV1StoredSchema.parse({ id: 'source', revision: 1, name: 'Repo', repository: legacyRepository, owner: personalOwner, audience: [], createdByAccountId: 'owner' });
     for (const selector of [created.repository!, updated.patch.repository!, stored.repository!]) {
       const clone = ScmRepositoryCloneInputSchema.parse({ ...selector, destinationParentPath: '/projects',
         destinationDirectoryName: 'repo', confirmed: true, authorizationToken: 'clone-repository' });
@@ -87,10 +87,10 @@ describe('Source metadata admission', () => {
     expect(ProjectSourcesUpdateInputV1Schema.parse({ serverId: 'home', sourceId: 'source', expectedRevision: 1,
       patch: { subdir } }).patch).toEqual({ subdir: null });
     expect(ProjectSourceV1StoredSchema.parse({ id: 'source', revision: 1, name: 'Repo', repository,
-      subdir, audience: [], createdByAccountId: 'owner' }).subdir).toBeUndefined();
+      owner: personalOwner, subdir, audience: [], createdByAccountId: 'owner' }).subdir).toBeUndefined();
   });
   it('normalizes execution identity while metadata and overridden defaults change', async () => {
-    const captured = ProjectSourceV1Schema.parse({ id: 'source', revision: 1, name: 'Repo', repository, audience: [], createdByAccountId: 'owner', defaultRef: 'main', subdir: 'packages/app' });
+    const captured = ProjectSourceV1Schema.parse({ id: 'source', revision: 1, name: 'Repo', repository, owner: personalOwner, audience: [], createdByAccountId: 'owner', defaultRef: 'main', subdir: 'packages/app' });
     const current: ProjectSourceV1 = { ...captured, revision: 5, name: 'New name', defaultRef: 'changed', subdir: 'changed',
       repository: { ...captured.repository!, provider: { ...captured.repository!.provider, displayName: 'New label', baseUrl: 'https://GITHUB.com:443/' },
         repository: { ...captured.repository!.repository, nameWithOwner: '/ACME/repo/', visibility: 'public', defaultBranch: 'changed' } } };
@@ -100,7 +100,7 @@ describe('Source metadata admission', () => {
       .toMatchObject({ kind: 'admitted', ref: 'main', subdir: 'packages/app', sourceRevision: 5 });
   });
   it.each(['hosting', 'protocol', 'locator', 'ref', 'subdir'] as const)('refuses material %s changes without using revision as a gate', async change => {
-    const source = ProjectSourceV1Schema.parse({ id: 'source', revision: 1, name: 'Repo', repository, audience: [], createdByAccountId: 'owner', defaultRef: 'main', subdir: 'packages/app' });
+    const source = ProjectSourceV1Schema.parse({ id: 'source', revision: 1, name: 'Repo', repository, owner: personalOwner, audience: [], createdByAccountId: 'owner', defaultRef: 'main', subdir: 'packages/app' });
     const current: ProjectSourceV1 = { ...source,
       ...(change === 'ref' ? { defaultRef: 'other' } : change === 'subdir' ? { subdir: 'other' } : {}),
       repository: { ...source.repository!,
@@ -122,7 +122,7 @@ describe('Source metadata admission', () => {
     expect(ProjectSourcesCreateInputV1Schema.safeParse({ ...input, subdir: '../outside' }).success).toBe(false);
   });
   it('drops stored nested extras while retaining required known fields and refuses malformed known fields', () => {
-    const row = { id: 'source', revision: 1, name: 'Repo', repository, audience: [{ principal: { kind: 'team', teamId: 'team' }, level: 'view' }], createdByAccountId: 'owner' };
+    const row = { id: 'source', revision: 1, name: 'Repo', repository, owner: personalOwner, audience: [{ principal: { kind: 'team', teamId: 'team' }, level: 'view' }], createdByAccountId: 'owner' };
     const stored = { ...row, repository: { ...repository, repository: { ...repository.repository, future: true } }, audience: [{ ...row.audience[0], principal: { ...row.audience[0]!.principal, future: true } }] };
     expect(ProjectSourceV1StoredSchema.parse(stored)).toEqual(ProjectSourceV1Schema.parse(row));
     expect(ProjectSourceV1Schema.safeParse(stored).success).toBe(false);
@@ -136,7 +136,7 @@ describe('Source metadata admission', () => {
     const entry = { id: 'entry', ref: { kind: 'doc', artifactId: 'document', credential: 'forbidden' }, placement: 'composer_insert', enabled: true };
     const attachment = { purpose: 'context', entry };
     expect(ProjectSourcesUpdateInputV1Schema.safeParse({ serverId: 'home', sourceId: 'source', expectedRevision: 1, patch: { attachment: { kind: 'attach', attachment } } }).success).toBe(false);
-    const row = { id: 'source', revision: 1, name: 'Repo', repository, audience: [], createdByAccountId: 'owner', attachments: [attachment] };
+    const row = { id: 'source', revision: 1, name: 'Repo', repository, owner: personalOwner, audience: [], createdByAccountId: 'owner', attachments: [attachment] };
     expect(ProjectSourceV1StoredSchema.parse(row).attachments).toEqual([{ purpose: 'context', entry: { ...entry, ref: { kind: 'doc', artifactId: 'document' } } }]);
   });
 });

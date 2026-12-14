@@ -71,9 +71,9 @@ export async function loadManagedSessionDefaultsContextV1(input: ProjectSessionD
     }) : null,
   ]);
   const source = sourceRead ? { id: sourceRead.source.id, revision: sourceRead.source.revision, name: sourceRead.source.name,
-    ...(sourceRead.source.owner ? { owner: sourceRead.source.owner } : {}) } : null;
+    owner: sourceRead.source.owner } : null;
   const sourceDefaultsRow = sourceRead?.sessionDefaults ?? null;
-  const projectSourceDefaults = source?.owner ? {
+  const projectSourceDefaults = source ? {
     sourceId: source.id, owner: source.owner, defaults: sourceDefaultsRow?.defaults ?? null,
   } : null;
   const primaryTeamId = resolveManagedSessionDefaultsTeamId({ primaryTeamId: input.primaryTeamId,

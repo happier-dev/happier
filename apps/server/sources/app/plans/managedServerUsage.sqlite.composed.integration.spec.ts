@@ -148,7 +148,7 @@ it('counts active Machine enrollments independently of coding, manual and API-on
         setManagedServerEnrollmentInTx(tx, account.id, { machineIds, enabled }));
     expect(await count()).toBe(0);
 
-    const project = await db.projectSource.create({ data: { createdByAccountId: account.id, name: 'Usage fixture', audience: {}, attachments: [] } });
+    const project = await db.projectSource.create({ data: { createdByAccountId: account.id, owner: { kind: 'account', accountId: account.id }, name: 'Usage fixture', audience: {}, attachments: [] } });
     const content = await db.artifact.create({ data: { id: randomUUID(), accountId: account.id,
         header: Buffer.from('{}'), body: Buffer.from('{}'), dataEncryptionKey: Buffer.alloc(0) } });
     const revision = { contentArtifactId: content.id, contentHeaderVersion: 1, contentBodyVersion: 1 };

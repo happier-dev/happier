@@ -1879,7 +1879,7 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
             const source = await publicationSources.projectSourcesRead!({ serverId: host.serverId, sourceId: environment.environment.projectSourceId }, context);
             if (!source.ok) return refuse('errorCode' in source ? source.errorCode : source.error);
             const defaults = readDefault ? await readCreationDefaultInputs({ projectSourceId: source.source.id,
-                sourceRevision: source.source.revision, projectOwner: source.source.owner ?? { kind: 'account', accountId: source.source.createdByAccountId },
+                sourceRevision: source.source.revision, projectOwner: source.source.owner,
                 actionId: DEPLOYMENT_ENVIRONMENT_TELEMETRY_SET_ACTION_ID_V1, context }) : undefined;
             const telemetryMachineId = defaults?.projectDefaults?.deploymentDefaults.telemetryMachineId;
             return { name: source.source.name, ...(telemetryMachineId ? { telemetryMachineId } : {}) };

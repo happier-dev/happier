@@ -1,5 +1,5 @@
 import { teamResourceGrantFixture } from '@/testkit/resourceGrant.testkit';
-import { afterAll, beforeAll, expect, it } from 'vitest';
+import { afterAll, beforeAll, expect, it, vi } from 'vitest';
 import * as privacyKit from 'privacy-kit';
 import nacl from 'tweetnacl';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent,
@@ -1114,10 +1114,14 @@ it('removes an empty Project through deleteEnvironment only when this Environmen
         expect((await db.projectSource.findUniqueOrThrow({ where: { id: f.sourceId } })).deletedAt).toBeNull();
 
         const beforeCursor = (await db.account.findUniqueOrThrow({ where: { id: f.owner.id }, select: { seq: true } })).seq;
+        vi.stubEnv('HAPPIER_HOSTED_ANALYTICS_CLICKHOUSE_URL', 'https://analytics.invalid');
         const deleted = await inTx(tx => deleteDeploymentEnvironmentInTx(tx, f.owner.id, {
             ...f.base, removeEmptyProject: true,
-        }));
+        })).finally(() => vi.unstubAllEnvs());
         expect(deleted).toMatchObject({ ok: true, environmentId: f.environmentId, detached: false });
+        expect(await db.repeatKey.findUnique({ where: {
+            key: `hosted-analytics.environment-erasure.v1:${f.environmentId}`,
+        } })).toMatchObject({ value: `hosted:source:${f.sourceId}:${f.environmentId}` });
         expect((await db.deploymentEnvironment.findUniqueOrThrow({ where: { id: f.environmentId } })).deletedAt).toBeInstanceOf(Date);
         expect((await db.projectSource.findUniqueOrThrow({ where: { id: f.sourceId } })).deletedAt).toBeInstanceOf(Date);
         expect(await db.accountChange.findFirst({ where: {

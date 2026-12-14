@@ -71,7 +71,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('S
         const prefix = randomUUID();
         const [first, , last] = await Promise.all(['a', 'b', 'c'].map(suffix => db.projectSource.create({
             data: { id: `${prefix}-${suffix}`, name: suffix, repository, createdByAccountId: suffix === 'b' ? other.id : actor.id,
-                audience: [], attachments: [] },
+                owner: { kind: 'account', accountId: suffix === 'b' ? other.id : actor.id }, audience: [], attachments: [] },
         })));
         const statements: Prisma.QueryEvent[] = [];
         const client = await createDbMaintenanceClient('postgres', undefined, { log: [{ emit: 'event', level: 'query' }] });

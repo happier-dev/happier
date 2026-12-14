@@ -83,6 +83,7 @@ it('batches direct source group names through useTeamGroups with stable groups a
     v: 1,
     id: 'src-1',
     revision: 1,
+    owner: { kind: 'account', accountId: scope.accountId },
     kind: 'git',
     name: 'app',
     createdByAccountId: 'acct-1',

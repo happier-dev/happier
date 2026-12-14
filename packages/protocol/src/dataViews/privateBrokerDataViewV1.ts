@@ -25,8 +25,6 @@ export const PrivateBrokerDataViewSeriesV1Schema = lazyZodSchema(() => z.discrim
 export const PrivateBrokerDataViewPinV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
     z.strictObject({
         kind: z.literal('analytics_view'),
-        // Account namespace of the native events, which may differ from the enrolled View owner's Account.
-        ownerAccountId: DeploymentIdentifierV1Schema,
         environmentId: DeploymentIdentifierV1Schema,
     }),
     z.strictObject({
@@ -75,7 +73,7 @@ export const PrivateBrokerDataViewArmV1Schema = lazyZodSchema(() => z.strictObje
     schedule: AutomationScheduleSchema, startsAt: DeploymentTimestampV1Schema,
     source: z.discriminatedUnion('kind', [
         z.strictObject({
-            kind: z.literal('analytics_view'), ownerAccountId: DeploymentIdentifierV1Schema,
+            kind: z.literal('analytics_view'),
             definition: PrivateBrokerAnalyticsViewDefinitionV1Schema,
         }),
         databaseSource,
@@ -131,8 +129,10 @@ export const PrivateBrokerDataViewRunV1Schema = lazyZodSchema(() => z.strictObje
     homeId: DeploymentIdentifierV1Schema, accountId: DeploymentIdentifierV1Schema,
     scheduledFor: DeploymentTimestampV1Schema, leaseExpiresAt: DeploymentTimestampV1Schema,
     databaseDefinition: z.optional(z.json()),
-    analyticsAddress: z.optional(PrivateBrokerDataViewAnalyticsAddressV1Schema),
-    analyticsPartitionAccountId: z.optional(DeploymentIdentifierV1Schema),
+    analyticsAddress: z.optional(z.strictObject({
+        ...PrivateBrokerDataViewAnalyticsAddressV1Schema.shape,
+        projectSourceId: DeploymentIdentifierV1Schema,
+    })),
 }));
 export type PrivateBrokerDataViewRunV1 = z.output<typeof PrivateBrokerDataViewRunV1Schema>;
 

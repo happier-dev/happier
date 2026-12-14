@@ -96,7 +96,7 @@ export function useProjectSourceShareController(input: Readonly<{
                     operation: scopedOperations[principal.key] ?? IDLE };
             });
     }, [source?.audience, source?.owner, scopedOperations, scopedConfirmingRemoval, names, scope.accountId, viewerProfile]);
-    const ownerRef = source ? source.owner ?? { kind: 'account' as const, accountId: source.createdByAccountId } : null;
+    const ownerRef = source?.owner ?? null;
     const ownerTeamName = ownerRef?.kind === 'team'
         ? source?.audienceTeams?.find(team => team.teamId === ownerRef.teamId)?.name : undefined;
     const model: ShareSheetModel = {

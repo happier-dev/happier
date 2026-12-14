@@ -21,7 +21,7 @@ export function groupProjectSources(input: Readonly<{
     const byTeam = new Map<string, ProjectSourceV1[]>();
     const shared: ProjectSourceV1[] = [];
     for (const source of input.sources) {
-        if (source.createdByAccountId === input.accountId) { yours.push(source); continue; }
+        if (source.owner.kind === 'account' && source.owner.accountId === input.accountId) { yours.push(source); continue; }
         const teamId = readSourceTeamId(source);
         if (teamId && input.teamName(teamId)) byTeam.set(teamId, [...(byTeam.get(teamId) ?? []), source]);
         else shared.push(source);

@@ -232,8 +232,7 @@ export function createDeploymentTemplateInstantiationForHost(host: Host) {
             const source = input.projectSourceId ? await readProjectSource(input.projectSourceId, context) : undefined;
             if (source && source.source.revision !== input.sourceRevision) return refuse('source_changed');
             const template = await readPinnedTemplate(input, context);
-            const projectOwner = input.newProject?.owner ?? source?.source.owner
-                ?? (source ? { kind: 'account' as const, accountId: source.source.createdByAccountId } : refuse('invalid_parameters'));
+            const projectOwner = input.newProject?.owner ?? source?.source.owner ?? refuse('invalid_parameters');
             const defaultInputs = await host.readCreationDefaultInputs({ projectSourceId: input.projectSourceId,
                 sourceRevision: input.sourceRevision, projectOwner, context, actionId: 'deployments.publish.prepare' });
             return { source: source?.source, newProject: input.newProject, template, defaultInputs };
@@ -368,8 +367,7 @@ export function createDeploymentTemplateInstantiationForHost(host: Host) {
             input = { ...input, deploy: creationReview?.deploy ?? deployIntent };
         }
         const name = current?.content.name ?? (input.environment.kind === 'create' ? input.environment.name : '');
-        const projectOwner = input.newProject?.owner ?? source?.source.owner
-            ?? (source ? { kind: 'account' as const, accountId: source.source.createdByAccountId } : refuse('invalid_parameters'));
+        const projectOwner = input.newProject?.owner ?? source?.source.owner ?? refuse('invalid_parameters');
         const defaultInputs: DeploymentCreationDefaultInputsForHost = input.environment.kind === 'create' && !creationReview?.creationDefaults ? await host.readCreationDefaultInputs({ projectSourceId: input.projectSourceId,
             sourceRevision: source?.source.revision, projectOwner, context, actionId }) : {};
         const defaults = creationReview?.creationDefaults ?? resolveDeploymentCreationDefaultsV1({ projectSourceId: input.projectSourceId,

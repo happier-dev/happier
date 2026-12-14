@@ -28,7 +28,7 @@ it('shows loading rows and no count while the catalog first loads', async () => 
 });
 
 it('keeps a repository-less Source in its catalog but excludes it from repository Open choices', async () => {
-    const source = ProjectSourceV1Schema.parse({ id: 'stored', revision: 1, name: 'Production', audience: [], createdByAccountId: 'account' });
+    const source = ProjectSourceV1Schema.parse({ id: 'stored', revision: 1, name: 'Production', owner: { kind: 'account', accountId: 'account' }, audience: [], createdByAccountId: 'account' });
     const groups = [{ id: 'yours', title: 'Your sources', sources: [source] }];
     const rail = await renderScreen(<ProjectSourcesRail groups={groups} total={1} loading={false} query="" onChangeQuery={() => {}}
         selectedId={source.id} drafting={false} teamName={() => null} stale={null} onSelect={() => {}} onAdd={() => {}} />);
@@ -42,7 +42,7 @@ it('keeps a repository-less Source in its catalog but excludes it from repositor
 
 it('keeps described Sources rail navigation compact and opens the selected Source', async () => {
     const source = ProjectSourceV1Schema.parse({
-        id: 'billing', revision: 1, name: 'Billing repository', audience: [], createdByAccountId: 'account',
+        id: 'billing', revision: 1, name: 'Billing repository', owner: { kind: 'account', accountId: 'account' }, audience: [], createdByAccountId: 'account',
         repository: { provider: { id: 'github', kind: 'github', displayName: 'GitHub', baseUrl: 'https://github.com' },
             repository: { nameWithOwner: 'acme/billing' }, protocol: 'https' },
     });

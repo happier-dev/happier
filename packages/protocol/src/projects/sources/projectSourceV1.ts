@@ -79,7 +79,7 @@ export const ProjectSourceV1Schema = lazyZodSchema(() => z.strictObject({
   ...ProjectSourceIdentityV1Schema.shape,
   repository: z.optional(ProjectSourceRepositorySelectorV1Schema),
   defaultRef: z.optional(z.string().check(z.trim(), z.minLength(1))), subdir: z.optional(ProjectSourceSubdirV1Schema),
-  audience: z.array(ProjectSourceGrantV1Schema), createdByAccountId: z.string().check(z.minLength(1)),
+  audience: z.array(ProjectSourceGrantV1Schema), createdByAccountId: z.nullable(z.string().check(z.minLength(1))),
   /** Server-observed creation time in epoch milliseconds. Older Source rows may omit it. */
   createdAt: z.optional(z.number().check(z.int(), z.nonnegative())),
   attachments: z.optional(z.array(SourceAttachmentV1Schema)),
@@ -106,7 +106,8 @@ const id = z.string().check(z.minLength(1));
 const revision = z.number().check(z.int(), z.positive());
 export const ProjectSourcesListInputV1Schema = lazyZodSchema(() => z.strictObject({ serverId: id, query: z.optional(z.string()), audience: z.optional(PrincipalRefV1Schema), sharedWithTeamId: z.optional(id), cursor: z.optional(id), limit: z.optional(z.number().check(z.int(), z.positive())) }));
 export const ProjectSourcesCreateInputV1Schema = lazyZodSchema(() => z.strictObject({
-  ...z.pick(ProjectSourceV1Schema, { name: true, repository: true, owner: true, defaultRef: true, subdir: true }).shape,
+  ...z.pick(ProjectSourceV1Schema, { name: true, repository: true, defaultRef: true, subdir: true }).shape,
+  owner: z.optional(ProjectSourceOwnerV1Schema),
   serverId: id, requestKey: projectSourceCreateFieldsV1.requestKey, audience: z.optional(z.array(ProjectSourceGrantV1Schema)),
 }));
 export const ProjectSourceAttachmentIntentV1Schema = lazyZodSchema(() => z.union([

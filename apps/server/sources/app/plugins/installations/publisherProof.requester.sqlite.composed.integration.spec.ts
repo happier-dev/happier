@@ -800,7 +800,7 @@ describe('admitted requester Event publisher', () => {
                     sourceSelectorId,
                 });
                 const project = await db.projectSource.create({ data: { createdByAccountId: requester.id,
-                    name: 'Preview Source fixture', audience: [], attachments: [] } });
+                    owner: { kind: 'account', accountId: requester.id }, name: 'Preview Source fixture', audience: [], attachments: [] } });
                 const artifact = await db.artifact.create({ data: { id: randomUUID(), accountId: requester.id,
                     header: new Uint8Array(), body: new Uint8Array(), dataEncryptionKey: new Uint8Array() } });
                 const template = await db.deploymentEnvironment.create({ data: { createdByAccountId: requester.id,

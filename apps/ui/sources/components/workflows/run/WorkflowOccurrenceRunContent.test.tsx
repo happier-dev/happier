@@ -443,9 +443,9 @@ describe('canonical Run page occurrence target', () => {
             const signingKey = await deriveAccountMlDsa65PublicKey(deriveAccountSigningSeedV2(secret));
             const wrappingKey = await createXWingDraft11Recipient(new Uint8Array(32).fill(50));
             const enrollment = PrivateBrokerDataViewEnrollmentPackageV1Schema.parse({
-                v: 1, binding: { homeId: RUN_HOME_IDENTITY, accountId, brokerId: 'private-broker', tenantId: 'tenant', projectId: 'project',
+                v: 1, binding: { homeId: RUN_HOME_IDENTITY, accountId, brokerId: 'private-broker', tenantId: 'tenant', projectId: 'team-project-source',
                     resourceId: 'broker:analytics-environment', resourceRevision: 1 },
-                target: { kind: 'analytics_view', ownerAccountId: 'team-source-creator', environmentId: 'analytics-environment' },
+                target: { kind: 'analytics_view', environmentId: 'analytics-environment' },
                 accountSigningPublicKey: encodeBase64(signingKey, 'base64url'),
                 wrappingKey: { keyId: 'broker-key', publicKey: encodeBase64(wrappingKey.publicKey, 'base64url') }, proofLifetimeMs: 30_000,
             });
@@ -487,6 +487,8 @@ describe('canonical Run page occurrence target', () => {
             const reconciliations: unknown[] = [];
             const signedRequests: unknown[] = [];
             const armsAtDueAdmission: unknown[] = [];
+            const intervalArmReceived = createDeferred<void>();
+            const acceptIntervalArm = createDeferred<void>();
             harness.answer(serverId, 'PUT /v3/automations/a1', { select: input => {
                 reconciliations.push(input);
                 const { enabled } = input as { enabled: boolean };
@@ -516,8 +518,7 @@ describe('canonical Run page occurrence target', () => {
             if (!paused && enrollment.target.kind === 'analytics_view') {
                 const { retainHostedDataViewBrokerEnrollment } = await import('@/sync/domains/workflows/hostedDataViewBroker');
                 retainHostedDataViewBrokerEnrollment(accountLifetime, artifactId, { automationId: 'a1', triggerId, triggerRevision: 1 },
-                    { ...enrollment, binding: { ...enrollment.binding, resourceId: 'broker:old-analytics-environment' },
-                        target: { ...enrollment.target, ownerAccountId: accountId } });
+                    { ...enrollment, binding: { ...enrollment.binding, projectId: 'previous-project-source', resourceId: 'broker:old-analytics-environment' } });
             }
             vi.mocked(Modal.prompt).mockResolvedValueOnce(JSON.stringify(enrollment));
             const screen = await open(row);
@@ -575,8 +576,7 @@ describe('canonical Run page occurrence target', () => {
                 expect(armedRevision).toBe(home.triggers[0]?.revision);
             }
             expect(signed.request).toMatchObject({ operation: 'dataView.arm', automationId: 'a1', triggerId,
-                dataViewId: hostedDataViewId, dataViewRevision: 1, series, source: { kind: 'analytics_view',
-                    ownerAccountId: 'team-source-creator',
+                projectId: enrollment.binding.projectId, dataViewId: hostedDataViewId, dataViewRevision: 1, series, source: { kind: 'analytics_view',
                     definition: { operation: 'trend', input: { environmentId: 'analytics-environment' } } } });
             await expect(verifyAccountMlDsa65(createPrivateBrokerDataViewArmSigningInputV1(signed.request),
                 decodeBase64(signed.signature, 'base64url'), signingKey)).resolves.toBe(true);
@@ -642,13 +642,13 @@ describe('canonical Run page occurrence target', () => {
         const signingKey = await deriveAccountMlDsa65PublicKey(mode === 'plain' ? secret : deriveAccountSigningSeedV2(secret));
         const wrappingKey = await createXWingDraft11Recipient(new Uint8Array(32).fill(49));
         const accountId = 'account-a';
-        const partitionAccountId = 'team-source-creator';
+        const projectSourceId = 'team-project-source';
         const environmentId = 'analytics-prod';
         const homeId = RUN_HOME_IDENTITY;
         const enrollment = PrivateBrokerDataViewEnrollmentPackageV1Schema.parse({
-            v: 1, binding: { homeId, accountId, brokerId: 'private-broker', tenantId: 'tenant', projectId: 'project',
+            v: 1, binding: { homeId, accountId, brokerId: 'private-broker', tenantId: 'tenant', projectId: projectSourceId,
                 resourceId: 'broker:analytics-prod', resourceRevision: 1 },
-            target: { kind: 'analytics_view', ownerAccountId: partitionAccountId, environmentId },
+            target: { kind: 'analytics_view', environmentId },
             accountSigningPublicKey: encodeBase64(signingKey, 'base64url'),
             wrappingKey: { keyId: 'broker-key', publicKey: encodeBase64(wrappingKey.publicKey, 'base64url') }, proofLifetimeMs: 30_000,
         });
@@ -691,8 +691,8 @@ describe('canonical Run page occurrence target', () => {
             await writeHostedDataViewBroker(enrollment, { operation: 'dataView.arm', ...trigger, dataViewId: 'view-activation',
                 dataViewRevision: 2, schedule, startsAt: 60_000, source }, { accountLifetime });
             const signed = SignedPrivateBrokerDataViewArmV1Schema.parse(signedBodies[0]);
-            expect(signed.request).toMatchObject({ operation: 'dataView.arm', homeId, accountId, triggerRevision: 3,
-                dataViewRevision: 2, schedule, source: { kind: 'analytics_view', ownerAccountId: partitionAccountId,
+            expect(signed.request).toMatchObject({ operation: 'dataView.arm', homeId, accountId, projectId: projectSourceId, triggerRevision: 3,
+                dataViewRevision: 2, schedule, source: { kind: 'analytics_view',
                     definition: { ...query, measure: 'conversionFromStart' } } });
             const signature = decodeBase64(signed.signature, 'base64url');
             await expect(verifyAccountMlDsa65(createPrivateBrokerDataViewArmSigningInputV1(signed.request), signature, signingKey))
@@ -705,10 +705,11 @@ describe('canonical Run page occurrence target', () => {
                 await import('@/dev/testkit/harness/workflowAutomationHttpBoundary');
             const stored = createWorkflowAutomationDetailFixture({
                 id: trigger.automationId, revision: trigger.triggerRevision, triggerId: trigger.triggerId });
-            harness.answer(serverId, 'POST /v3/automations/query', { select: input => ({
-                body: selectWorkflowAutomationListFixture([{ ...stored, hostedDataViewArtifactId: view.artifactId,
-                    triggers: stored.triggers.map(row => ({ ...row, revision: trigger.triggerRevision })) }], input),
-            }) });
+            harness.answer(serverId, 'POST /v3/automations/query', { select: input => {
+                expect(input).toMatchObject({ hostedDataViewArtifactId: view.artifactId });
+                return { body: selectWorkflowAutomationListFixture([{ ...stored, hostedDataViewArtifactId: view.artifactId,
+                    triggers: stored.triggers.map(row => ({ ...row, revision: trigger.triggerRevision })) }], input) };
+            } });
             await disarmHostedDataViewBrokerForArtifact(view.artifactId, { accountLifetime });
             const withdrawal = SignedPrivateBrokerDataViewCancelV1Schema.parse(cancelledBodies[0]);
             expect(withdrawal.request).toMatchObject({ ...trigger, homeId, accountId });

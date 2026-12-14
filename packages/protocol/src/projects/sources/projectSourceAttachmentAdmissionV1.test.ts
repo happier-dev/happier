@@ -22,7 +22,7 @@ describe('Source attachment Artifact admission', () => {
     const attachment = { purpose: 'setup' as const, ref: { kind: 'doc' as const, artifactId: 'setup' },
       contentRevision: { headerVersion: 1, bodyVersion: 1 } };
     const source = ProjectSourcesReadOutputV1Schema.parse({ ok: true, canManage: true,
-      source: { id: 'source', revision: 1, name: 'App', audience: [], createdByAccountId: 'owner', attachments: [attachment] } });
+      source: { id: 'source', revision: 1, name: 'App', owner: { kind: 'account', accountId: 'owner' }, audience: [], createdByAccountId: 'owner', attachments: [attachment] } });
     const reads: unknown[] = [];
     const readArtifact = async (ref: { artifactId: string }, options?: unknown) => {
       reads.push(options); return { artifactId: ref.artifactId, header: { kind: 'project_setup.v1' } };

@@ -265,7 +265,7 @@ it('renews ordinary watchers and opens finite preview reads under the original r
         expect(machineGrant.kind).toBe('saved');
         const machine = await resolveMachineAdmission({ actorAccountId: actor.id, machineId: initiatorMachineId, requiredRole: 'use' });
         if (machine.kind !== 'admitted') throw new Error('Requester Machine was not admitted');
-        const project = await db.projectSource.create({ data: { createdByAccountId: actor.id, name: 'Preview repo', audience: [], attachments: [] } });
+        const project = await db.projectSource.create({ data: { createdByAccountId: actor.id, owner: { kind: 'account', accountId: actor.id }, name: 'Preview repo', audience: [], attachments: [] } });
         const artifact = await db.artifact.create({ data: { id: crypto.randomUUID(), accountId: actor.id,
             header: Buffer.from(encodePlainArtifactStoredContent({ kind: 'deployment-environment.v1', title: 'Preview template' }), 'base64'),
             body: Buffer.from(encodePlainArtifactStoredContent({ body: '{}' }), 'base64'),

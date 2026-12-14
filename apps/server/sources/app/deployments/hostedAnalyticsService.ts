@@ -23,8 +23,9 @@ import { canEditDeploymentEnvironmentData, type DeploymentAuthentication } from 
 import { lockDeploymentEnvironmentInTx } from './deploymentEnvironmentService';
 import { readDeploymentDomainAnalyticsOrigins } from './deploymentReadService';
 import { readPlainDeploymentContentsInTx } from './deploymentStoredContent';
-import { createHostedAnalyticsPartitionReads, hostedAnalyticsPartition as hostedPartition,
-    hostedAnalyticsPartitionAccountId, hostedAnalyticsPartitionForAccount } from './hostedAnalyticsPartitionReads';
+import {
+    createHostedAnalyticsPartitionReads, hostedAnalyticsInFlightPrefix, hostedAnalyticsPartition,
+} from './hostedAnalyticsPartitionReads';
 import { admitHostedAnalyticsReadInTx } from './hostedAnalyticsReadAdmission';
 
 const unavailable = refuse(503, 'hosted_analytics_not_configured');
@@ -36,9 +37,6 @@ const environmentErasurePrefix = 'hosted-analytics.environment-erasure.v1:';
 function refuse(status: number, code: string, detail?: Readonly<Record<string, unknown>>) {
     return { status, body: { ok: false as const, code, ...detail } };
 }
-
-const inFlightPrefix = (accountId: string, environmentId?: string) =>
-    `hosted-analytics.inflight.v1:${accountId}:${environmentId ? `${environmentId}:` : ''}`;
 
 const preparedInsertPrefix = 'prepared:';
 const insertClaimSuperseded = new Error('Hosted Analytics event claim superseded');
@@ -58,27 +56,48 @@ async function revokePreparedInsertsAndReadSubmitted(prefix: string) {
     }, usageTx);
 }
 
-/** Account retirement and Environment removal consume this admitted-write custody before external erasure. */
-export async function eraseHostedAnalyticsForAccount(accountId: string, env: NodeJS.ProcessEnv): Promise<boolean> {
-    const submitted = await revokePreparedInsertsAndReadSubmitted(inFlightPrefix(accountId));
+export type HostedAnalyticsEnvironmentScope = Readonly<{ projectSourceId: string; id: string }>;
+
+/** Account retirement and Environment removal both consume admitted write custody before clearing a partition. */
+function createHostedAnalyticsPartitionEraser(env: NodeJS.ProcessEnv) {
     const url = env.HAPPIER_HOSTED_ANALYTICS_CLICKHOUSE_URL?.trim();
-    if (!url) return submitted.length === 0 && !requiresHappierCloudTerms(env);
-    const clickhouse = createClickHouseAnalyticsStore({ url });
-    if (!await clickhouse.hasQuiescentInserts(submitted)) return false;
-    await clickhouse.clearAccount(accountId);
-    await inTx(tx => tx.simpleCache.deleteMany({ where: { key: { startsWith: inFlightPrefix(accountId) } } }), usageTx);
+    const store = url ? createClickHouseAnalyticsStore({ url }) : undefined;
+    return async (partition: string, markerKey?: string): Promise<boolean> => {
+        const prefix = hostedAnalyticsInFlightPrefix(partition);
+        const submitted = await revokePreparedInsertsAndReadSubmitted(prefix);
+        if (store) {
+            if (!await store.hasQuiescentInserts(submitted)) return false;
+            await store.clear(partition);
+        } else if (submitted.length || requiresHappierCloudTerms(env)) {
+            return false;
+        }
+        await inTx(async tx => {
+            await tx.simpleCache.deleteMany({ where: { key: { startsWith: prefix } } });
+            if (markerKey) await tx.simpleCache.deleteMany({ where: { key: markerKey } });
+        }, usageTx);
+        return true;
+    };
+}
+
+export async function eraseHostedAnalyticsForEnvironments(
+    environments: readonly HostedAnalyticsEnvironmentScope[], env: NodeJS.ProcessEnv,
+): Promise<boolean> {
+    const erasePartition = createHostedAnalyticsPartitionEraser(env);
+    for (const { projectSourceId, id } of environments) {
+        if (!await erasePartition(hostedAnalyticsPartition(projectSourceId, id))) return false;
+    }
     return true;
 }
 
 /** Record the exact partition with the Environment tombstone; ClickHouse is touched after commit. */
-export async function recordHostedAnalyticsEnvironmentErasureInTx(tx: Tx, input: Readonly<{
-    environmentId: string; source: ProjectSourceOwnerV1; sourceCreatorAccountId: string;
-}>, env: NodeJS.ProcessEnv): Promise<void> {
+export async function recordHostedAnalyticsEnvironmentErasureInTx(
+    tx: Tx, environment: HostedAnalyticsEnvironmentScope, env: NodeJS.ProcessEnv,
+): Promise<void> {
     const url = env.HAPPIER_HOSTED_ANALYTICS_CLICKHOUSE_URL?.trim();
     if (!url && !requiresHappierCloudTerms(env)) return;
     await tx.simpleCache.create({ data: {
-        key: `${environmentErasurePrefix}${input.environmentId}`,
-        value: hostedPartition(input.source, input.sourceCreatorAccountId, input.environmentId),
+        key: `${environmentErasurePrefix}${environment.id}`,
+        value: hostedAnalyticsPartition(environment.projectSourceId, environment.id),
     } });
 }
 
@@ -89,21 +108,7 @@ export async function finishHostedAnalyticsEnvironmentErasure(environmentId: str
             where: { key: `${environmentErasurePrefix}${environmentId}` }, select: { key: true, value: true },
         }), { singleStatementRead: true });
         if (!marker) return true;
-        const inFlightPrefixForPartition = `hosted-analytics.inflight.v1:${marker.value.slice('hosted:'.length)}:`;
-        const submitted = await revokePreparedInsertsAndReadSubmitted(inFlightPrefixForPartition);
-        const url = env.HAPPIER_HOSTED_ANALYTICS_CLICKHOUSE_URL?.trim();
-        if (url) {
-            const clickhouse = createClickHouseAnalyticsStore({ url });
-            if (!await clickhouse.hasQuiescentInserts(submitted)) return false;
-            await clickhouse.clear(marker.value);
-        } else if (submitted.length || requiresHappierCloudTerms(env)) {
-            return false;
-        }
-        await inTx(async tx => {
-            await tx.simpleCache.deleteMany({ where: { key: { startsWith: inFlightPrefixForPartition } } });
-            await tx.simpleCache.deleteMany({ where: { key: marker.key } });
-        }, usageTx);
-        return true;
+        return await createHostedAnalyticsPartitionEraser(env)(marker.value, marker.key);
     } catch {
         log({ module: 'hostedAnalytics', errorCode: 'hosted_analytics_environment_erasure_retry_failed' });
         return false;
@@ -172,12 +177,8 @@ export function createHostedAnalyticsService(env: NodeJS.ProcessEnv, publishChan
             }
             const source = sourceFromRow(environment.projectSource);
             if (!source.success) return invalidKey;
-            const owner = sourceOwner(source.data);
-            const partitionAccountId = hostedAnalyticsPartitionAccountId(owner, source.data.createdByAccountId);
-            return { admitted: true as const, owner, accountId: source.data.createdByAccountId,
-                partitionAccountId,
-                environmentId: environment.id,
-                partition: hostedAnalyticsPartitionForAccount(partitionAccountId, environment.id) };
+            return { admitted: true as const, owner: sourceOwner(source.data), environmentId: environment.id,
+                partition: hostedAnalyticsPartition(source.data.id, environment.id) };
         });
     }
 
@@ -193,14 +194,12 @@ export function createHostedAnalyticsService(env: NodeJS.ProcessEnv, publishChan
         if (!store || !ingestionConfigured) return unavailable;
         const admission = await admitPublic(input);
         if (!admission.admitted) return admission.response;
-        const response = await ingestAdmitted(input, admission.owner, admission.accountId,
-            admission.partitionAccountId, admission.environmentId, admission.partition, store);
+        const response = await ingestAdmitted(input, admission.owner, admission.environmentId, admission.partition, store);
         return { ...response, origin: input.origin };
     }
 
     async function ingestAdmitted(
-        input: EventRequest, owner: ProjectSourceOwnerV1, accountId: string, partitionAccountId: string,
-        environmentId: string, partition: string,
+        input: EventRequest, owner: ProjectSourceOwnerV1, environmentId: string, partition: string,
         clickhouse: ReturnType<typeof createClickHouseAnalyticsStore>,
     ) {
         if (input.privacyOptOut) return { status: 200, body: { ok: true, accepted: 0, skipped: 'dnt' } };
@@ -227,7 +226,7 @@ export function createHostedAnalyticsService(env: NodeJS.ProcessEnv, publishChan
             metric: 'analytics_events', period: formatUtcUsagePeriod(now),
         };
         const queryId = randomUUID();
-        const prefix = inFlightPrefix(partitionAccountId, environmentId);
+        const prefix = hostedAnalyticsInFlightPrefix(partition);
         const prepared = `${preparedInsertPrefix}${queryId}`;
         const claims = uniqueEvents.map(event => ({
             event,
@@ -235,10 +234,12 @@ export function createHostedAnalyticsService(env: NodeJS.ProcessEnv, publishChan
         }));
         const claimKeys = claims.map(claim => claim.key);
         async function lockActivePartition(tx: Tx) {
-            // The Account fence orders this admission before retirement on every replica.
-            await acquireAccountSessionOwnerMetadataFenceInTx(tx, partitionAccountId, 'content');
-            const active = await tx.account.findUnique({ where: { id: partitionAccountId }, select: { status: true } });
-            if (active?.status !== 'active') return refuse(403, 'account_inactive');
+            if (owner.kind === 'account') {
+                // The Account fence orders personal writes before Account retirement on every replica.
+                await acquireAccountSessionOwnerMetadataFenceInTx(tx, owner.accountId, 'content');
+                const active = await tx.account.findUnique({ where: { id: owner.accountId }, select: { status: true } });
+                if (active?.status !== 'active') return refuse(403, 'account_inactive');
+            }
             await lockDeploymentEnvironmentInTx(tx, environmentId);
             const environment = await tx.deploymentEnvironment.findUnique({ where: { id: environmentId },
                 select: { deletedAt: true } });
@@ -336,7 +337,7 @@ export function createHostedAnalyticsService(env: NodeJS.ProcessEnv, publishChan
                     const limit = allowance.allowance.kind === 'unlimited' ? Infinity
                         : allowance.allowance.kind === 'limited' ? allowance.allowance.value : 0;
                     const settled = await reserveHostedUsageBucketInTx(tx, {
-                        ...key, accountId, delta: newCharges.length, limit, now, settleImmediately: true,
+                        ...key, delta: newCharges.length, limit, now, settleImmediately: true,
                     });
                     if (!settled.ok) return refuse(429, 'hosted_analytics_events_limit', { limit: settled.limit, current: settled.used });
                 }
@@ -390,7 +391,7 @@ export function createHostedAnalyticsService(env: NodeJS.ProcessEnv, publishChan
                             releasedCount += released.count;
                         }
                         if (releasedCount) {
-                            await releaseSettledHostedUsageBucketInTx(tx, { ...key, period, accountId, delta: releasedCount, now });
+                            await releaseSettledHostedUsageBucketInTx(tx, { ...key, period, delta: releasedCount, now });
                         }
                     }
                 }, usageTx);
@@ -478,7 +479,7 @@ export function createHostedAnalyticsService(env: NodeJS.ProcessEnv, publishChan
             });
             if (!admitted.ok) return admitted.response;
             const { loaded, snapshotData } = admitted;
-            const partition = hostedPartition(loaded.admission.owner, loaded.admission.source.createdByAccountId, loaded.row.id);
+            const partition = hostedAnalyticsPartition(loaded.row.projectSourceId, loaded.row.id);
             return { status: 200, body: { ok: true, result: await execute({ ...input, partition }, loaded, snapshotData) } };
         }
 

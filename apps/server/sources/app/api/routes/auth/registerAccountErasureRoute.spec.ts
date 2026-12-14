@@ -304,7 +304,7 @@ describe("registerAccountErasureRoute", () => {
         const account = await createAccount("provider-owner");
         const machine = await db.machine.create({ data: { id: "controller", accountId: account.id, metadata: "{}" } });
         const source = await db.projectSource.create({ data: {
-            createdByAccountId: account.id, name: "Deploy", audience: [], attachments: [],
+            createdByAccountId: account.id, owner: { kind: 'account', accountId: account.id }, name: "Deploy", audience: [], attachments: [],
         } });
         const artifact = await db.artifact.create({ data: { id: "definition", accountId: account.id, header: new Uint8Array(),
             body: new Uint8Array(), dataEncryptionKey: new Uint8Array() } });
@@ -340,7 +340,7 @@ describe("registerAccountErasureRoute", () => {
             await db.artifact.create({ data: { id, accountId, header: new Uint8Array(), body: new Uint8Array(),
                 dataEncryptionKey: new Uint8Array() } });
             await db.projectSource.create({ data: { id, createdByAccountId: accountId, name: id, attachments: [],
-                audience: audienceIds.map(accountId => ({ level: "view", principal: { kind: "account", accountId } })) } });
+                owner: { kind: 'account', accountId }, audience: audienceIds.map(accountId => ({ level: "view", principal: { kind: "account", accountId } })) } });
             await db.deploymentEnvironment.create({ data: { id, projectSourceId: id, createdByAccountId: accountId,
                 controllerMachineId: id, protection: "production", purpose: "standard", deployerMode: "members",
                 contentArtifactId: id, contentHeaderVersion: 1, contentBodyVersion: 1, deletedAt } });

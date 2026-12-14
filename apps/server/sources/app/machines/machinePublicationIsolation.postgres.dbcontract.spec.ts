@@ -118,7 +118,7 @@ describe.skipIf(process.env.HAPPIER_DB_PROVIDER !== 'postgres')('Machine publica
             let replacementId = current.replacement.id;
             if (operation === 'deployment revocation') {
                 const source = await db.projectSource.create({ data: { createdByAccountId: current.account.id,
-                    name: 'Controller revocation', audience: [], attachments: [] } });
+                    owner: { kind: 'account', accountId: current.account.id }, name: 'Controller revocation', audience: [], attachments: [] } });
                 const artifact = await db.artifact.create({ data: { id: randomUUID(), accountId: current.account.id,
                     header: new Uint8Array(), body: new Uint8Array(), dataEncryptionKey: controller.dataEncryptionKey! } });
                 const content = { contentArtifactId: artifact.id, contentHeaderVersion: 1, contentBodyVersion: 1 };

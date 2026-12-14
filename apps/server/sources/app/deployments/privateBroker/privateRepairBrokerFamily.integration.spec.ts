@@ -140,12 +140,12 @@ describe('private repair broker family', () => {
                 });
                 try {
                     const inactiveRepairEnv = { ...homeEnv, HAPPIER_PRIVATE_REPAIR_BROKER_RELAY_TOKEN: 'malformed-relay-token' };
-                    await expect(finishHostedAccountErasure({ accountId: scope.accountId, env: inactiveRepairEnv })).resolves.toBe(true);
+                    await expect(finishHostedAccountErasure({ retiringEnvironments: [], accountId: scope.accountId, env: inactiveRepairEnv })).resolves.toBe(true);
                     expect(upstream).not.toHaveBeenCalled();
                     await expect(store.read(scope.bindingId)).resolves.toMatchObject({ withdrawn: false });
 
                     for (let attempt = 0; attempt < 2; attempt++) {
-                        await expect(finishHostedAccountErasure({ accountId: scope.accountId, env: homeEnv })).resolves.toBe(true);
+                        await expect(finishHostedAccountErasure({ retiringEnvironments: [], accountId: scope.accountId, env: homeEnv })).resolves.toBe(true);
                     }
                     expect(upstream).toHaveBeenCalledTimes(2);
                 } finally { upstream.mockRestore(); }

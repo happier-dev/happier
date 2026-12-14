@@ -516,7 +516,7 @@ describe('private provision broker arm route', () => {
                         await expect(store.readOutcome(arm.operationId)).resolves.toBeUndefined();
                         await expect(cancelAutomationRun({ accountId, runId: arm.runId })).resolves.toMatchObject({ state: 'cancelled' });
                         await db.account.update({ where: { id: accountId }, data: { status: 'disabled' } });
-                        await expect(finishHostedAccountErasure({ accountId, env: { HAPPIER_SERVER_IDENTITY_ID: homeId } })).resolves.toBe(true);
+                        await expect(finishHostedAccountErasure({ retiringEnvironments: [], accountId, env: { HAPPIER_SERVER_IDENTITY_ID: homeId } })).resolves.toBe(true);
                         expect(await row()).toMatchObject({ allocation: 'confirmed-absent' });
                         expect(homeRequests).toEqual([request, { ...lifecycle, intent: 'cleanup' }]);
                         expect(requests).toEqual([]);

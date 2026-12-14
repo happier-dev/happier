@@ -20,7 +20,6 @@ export async function runPrivateHostedDataView(view: DataView, claim: CloudDataV
     let databaseDefinition: unknown;
     let display: HostedReportDisplay | undefined;
     let analyticsAddress: PrivateBrokerDataViewRunV1['analyticsAddress'];
-    let analyticsPartitionAccountId: PrivateBrokerDataViewRunV1['analyticsPartitionAccountId'];
     if (view.sourceKind === 'database_query') {
         try {
             databaseDefinition = JSON.parse(decryptString(
@@ -41,14 +40,13 @@ export async function runPrivateHostedDataView(view: DataView, claim: CloudDataV
         const admitted = await readScheduledHostedAnalyticsAdmission(view, claim.requesterAccountId, env, digest);
         if (!admitted.ok) return refuse(admitted.code);
         analyticsAddress = admitted.address;
-        analyticsPartitionAccountId = admitted.partitionAccountId;
         if (admitted.display) display = { kind: 'analytics', definition: admitted.display };
     }
     const input = PrivateBrokerDataViewRunV1Schema.safeParse({
         homeId, accountId: claim.requesterAccountId, automationId: claim.automationId, triggerId: claim.triggerId,
         triggerRevision: claim.causeTriggerRevision, dataViewId: claim.dataViewId, dataViewRevision: claim.dataViewRevision,
         scheduledFor: claim.causeScheduledFor, leaseExpiresAt: claim.leaseExpiresAt.getTime(),
-        databaseDefinition, analyticsAddress, analyticsPartitionAccountId,
+        databaseDefinition, analyticsAddress,
     });
     if (!input.success) return refuse('data_view_rearm_required');
     const answer = await submitPrivateBrokerRequest(PRIVATE_BROKER_DATA_VIEW_PRIVATE_RUN_HTTP_PATH_V1, input.data,

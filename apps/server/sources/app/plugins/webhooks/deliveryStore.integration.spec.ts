@@ -1124,7 +1124,7 @@ describe("plugin webhook durable delivery admission", () => {
     it("removes the preview webhook after the Environment tombstone commits", async () => {
         const { account, endpoint, triggers } = await seedManagedWebhook();
         const project = await db.projectSource.create({ data: {
-            name: 'Preview app', createdByAccountId: account.id, audience: [], attachments: [],
+            name: 'Preview app', createdByAccountId: account.id, owner: { kind: 'account', accountId: account.id }, audience: [], attachments: [],
         } });
         const artifact = await db.artifact.create({ data: { id: randomUUID(), accountId: account.id,
             header: new Uint8Array(), body: new Uint8Array(), dataEncryptionKey: new Uint8Array() } });

@@ -93,6 +93,7 @@ async function installSourceHostPorts() {
         audience: [],
         createdByAccountId: 'account-1',
         ...fields,
+        owner: fields.owner ?? { kind: 'account', accountId: 'account-1' },
       };
       shared.sources = [...shared.sources, source];
       return { ok: true, source, canManage: true };
@@ -278,7 +279,7 @@ describe('Projects › Sources', () => {
       expect(catalog.getSnapshot()).toMatchObject({ status: 'ready', rows: [] });
       expect(shared.calls.filter(call => call.actionId === 'projects.sources.list')).toHaveLength(1);
       shared.sources = [{ id: 'linked-source', revision: 1, name: 'Explicitly linked setup',
-        audience: [], createdByAccountId: 'account-1' }];
+        audience: [], owner: { kind: 'account', accountId: 'account-1' }, createdByAccountId: 'account-1' }];
       shared.routes.params = { source: 'linked-source', target: 'srv_empty_source_catalog' };
       const screen = await renderScreen(<ProjectSourcesScreen setupLink />);
       try {
@@ -323,7 +324,7 @@ describe('Projects › Sources', () => {
     try {
       signIn();
       shared.routes.params = { source: 'stored-source', target: 'srv_source_setup_link' };
-      shared.sources = [{ id: 'stored-source', revision: 1, name: 'Linked Source', audience: [], createdByAccountId: 'account-1',
+      shared.sources = [{ id: 'stored-source', revision: 1, name: 'Linked Source', audience: [], owner: { kind: 'account', accountId: 'account-1' }, createdByAccountId: 'account-1',
         repository: { provider: { id: 'github', kind: 'github', displayName: 'GitHub', baseUrl: 'https://github.com' },
           repository: { nameWithOwner: 'acme/linked' }, protocol: 'https' } }];
       const { WorkspaceRouteBody } = await import('@/app/(app)/projects/setup');
@@ -354,7 +355,7 @@ describe('Projects › Sources', () => {
   it('never reads a same-id Source on the focused Home when a setup link names an unknown Home', async () => {
     signIn();
     shared.routes.params = { source: 'stored-source', target: 'srv_unadopted_home' };
-    shared.sources = [{ id: 'stored-source', revision: 1, name: 'Wrong Home Source', audience: [], createdByAccountId: 'account-1' }];
+    shared.sources = [{ id: 'stored-source', revision: 1, name: 'Wrong Home Source', audience: [], owner: { kind: 'account', accountId: 'account-1' }, createdByAccountId: 'account-1' }];
     const screen = await renderScreen(<ProjectSourcesScreen setupLink />);
     await flushHookEffects();
     expect(shared.calls).toEqual([]);
@@ -394,7 +395,7 @@ describe('Projects › Sources', () => {
     ], route: request => { throw new Error(`Unexpected Home request: ${request.path}`); } });
     try {
       shared.routes.params = { serverId: homes.homes.source!.id, projectSourceId: 'stored-source' };
-      shared.sources = [{ id: 'stored-source', revision: 1, name: 'Production', audience: [], createdByAccountId: 'account-1' }];
+      shared.sources = [{ id: 'stored-source', revision: 1, name: 'Production', audience: [], owner: { kind: 'account', accountId: 'account-1' }, createdByAccountId: 'account-1' }];
       const { WorkspaceRouteBody } = await import('@/app/(app)/deployments/[projectSourceId]');
       const { DestinationInstanceContext } = await import('@/components/appShell/workspace/destinationInstanceContext');
       const { AccountNoticeInvestigationBoundary } = await import('@/hooks/inbox/AccountNoticeInvestigationProvider');
@@ -428,7 +429,7 @@ describe('Projects › Sources', () => {
   it('displays a repository-less Source and omits its repository Open action', async () => {
     signIn();
     shared.routes.params = { source: 'stored-source' };
-    shared.sources = [{ id: 'stored-source', revision: 1, name: 'Production', audience: [], createdByAccountId: 'account-1' }];
+    shared.sources = [{ id: 'stored-source', revision: 1, name: 'Production', audience: [], owner: { kind: 'account', accountId: 'account-1' }, createdByAccountId: 'account-1' }];
     const screen = await renderScreen(<ProjectSourcesScreen />);
     await vi.waitFor(() => expect(screen.findByTestId('projects.sources.detail.header')).not.toBeNull());
     expect(screen.getTextContent()).toContain('Production');
@@ -439,7 +440,7 @@ describe('Projects › Sources', () => {
   it('uses a setup-only Source for a checkout the person chooses in Open, never a direct Open of a repository', async () => {
     signIn();
     shared.routes.params = { source: 'setup-source' };
-    shared.sources = [{ id: 'setup-source', revision: 2, name: 'Acme web setup', audience: [], createdByAccountId: 'account-2',
+    shared.sources = [{ id: 'setup-source', revision: 2, name: 'Acme web setup', audience: [], owner: { kind: 'account', accountId: 'account-2' }, createdByAccountId: 'account-2',
       attachments: [{ purpose: 'setup', ref: { kind: 'doc', artifactId: 'setup-doc' }, contentRevision: { headerVersion: 1, bodyVersion: 4 } }] }];
     const { Modal } = await import('@/modal');
     vi.mocked(Modal.show).mockClear();
@@ -462,7 +463,7 @@ describe('Projects › Sources', () => {
         projectKey: 'web', source: { sourceId: 'setup-source', revision: 2 } }],
     }) });
     shared.routes.params = { source: 'setup-source' };
-    shared.sources = [{ id: 'setup-source', revision: 2, name: 'Acme web setup', audience: [], createdByAccountId: 'account-2',
+    shared.sources = [{ id: 'setup-source', revision: 2, name: 'Acme web setup', audience: [], owner: { kind: 'account', accountId: 'account-2' }, createdByAccountId: 'account-2',
       attachments: [{ purpose: 'setup', ref: { kind: 'doc', artifactId: 'setup-doc' }, contentRevision: { headerVersion: 1, bodyVersion: 4 } }] }];
     const screen = await renderScreen(<ProjectSourcesScreen />);
     await vi.waitFor(() => expect(screen.findByTestId('projects.sources.detail.useSetup')).not.toBeNull());
@@ -477,7 +478,7 @@ describe('Projects › Sources', () => {
   it('draws Back in the Source page header only where the detail stands alone, and Back leaves it', async () => {
     signIn();
     shared.routes.params = { source: 'stored-source' };
-    shared.sources = [{ id: 'stored-source', revision: 1, name: 'Production', audience: [], createdByAccountId: 'account-1' }];
+    shared.sources = [{ id: 'stored-source', revision: 1, name: 'Production', audience: [], owner: { kind: 'account', accountId: 'account-1' }, createdByAccountId: 'account-1' }];
     const screen = await renderScreen(<ProjectSourcesScreen />);
     await vi.waitFor(() => expect(screen.findByTestId('projects.sources.detail.header')).not.toBeNull());
     const layout = screen.findHostByTestId('projects.sources.layout')!;
@@ -494,7 +495,7 @@ describe('Projects › Sources', () => {
   it.each(['loading', 'unavailable'] as const)('gives the stacked %s Source detail the same Back, and Back leaves it', async (state) => {
     signIn();
     shared.routes.params = { source: 'gone' };
-    shared.sources = [{ id: 'stored-source', revision: 1, name: 'Production', audience: [], createdByAccountId: 'account-1' }];
+    shared.sources = [{ id: 'stored-source', revision: 1, name: 'Production', audience: [], owner: { kind: 'account', accountId: 'account-1' }, createdByAccountId: 'account-1' }];
     let release = () => {};
     if (state === 'loading') shared.readGate = new Promise<void>((resolve) => { release = resolve; });
     const screen = await renderScreen(<ProjectSourcesScreen />);
@@ -542,7 +543,7 @@ describe('Projects › Sources', () => {
 
   it('routes Delete directly to Action admission without a caller-owned confirmation floor', async () => {
     signIn();
-    shared.sources = [{ id: 'source-1', revision: 1, name: 'happier', audience: [], createdByAccountId: 'account-1',
+    shared.sources = [{ id: 'source-1', revision: 1, name: 'happier', audience: [], owner: { kind: 'account', accountId: 'account-1' }, createdByAccountId: 'account-1',
       repository: { provider: { id: 'happier.scm.forge.github/github', kind: 'github', displayName: 'GitHub', baseUrl: 'https://github.com' },
         repository: { nameWithOwner: 'happier-dev/happier' }, protocol: 'https' } }];
     shared.routes.params = { source: 'source-1' };
@@ -594,6 +595,7 @@ describe('Projects › Sources', () => {
         revision: 1,
         name: 'website',
         audience: [],
+        owner: { kind: 'account', accountId: 'account-1' },
         createdByAccountId: 'account-1',
         repository: {
           provider: {
@@ -770,6 +772,7 @@ describe('Projects › Sources', () => {
         revision: 1,
         name: 'happier',
         audience: [],
+        owner: { kind: 'account', accountId: 'account-1' },
         createdByAccountId: 'account-1',
         repository: {
           provider: { id: 'happier.scm.forge.github/github', kind: 'github', displayName: 'GitHub', baseUrl: 'https://github.com' },
@@ -811,7 +814,7 @@ describe('Projects › Sources', () => {
         ],
       }),
     });
-    shared.sources = [{ id: 'source-1', revision: 1, name: 'happier', audience: [], createdByAccountId: 'account-1',
+    shared.sources = [{ id: 'source-1', revision: 1, name: 'happier', audience: [], owner: { kind: 'account', accountId: 'account-1' }, createdByAccountId: 'account-1',
       repository: { provider: { id: 'happier.scm.forge.github/github', kind: 'github', displayName: 'GitHub', baseUrl: 'https://github.com' },
         repository: { nameWithOwner: 'happier-dev/happier' }, protocol: 'https' } }];
     shared.routes.params = { source: 'source-1' };
@@ -838,7 +841,7 @@ describe('Projects › Sources', () => {
     storage.setState({
       projectAccountRows: createProjectAccountRowsFixture(scope, { workspaceRefs: [localCheckout, linked] }),
     });
-    shared.sources = [{ id: 'source-1', revision: 1, name: 'happier', audience: [], createdByAccountId: 'account-1',
+    shared.sources = [{ id: 'source-1', revision: 1, name: 'happier', audience: [], owner: { kind: 'account', accountId: 'account-1' }, createdByAccountId: 'account-1',
       repository: { provider: { id: 'happier.scm.forge.github/github', kind: 'github', displayName: 'GitHub', baseUrl: 'https://github.com' },
         repository: { nameWithOwner: 'happier-dev/happier' }, protocol: 'https' } }];
     shared.routes.params = { source: 'source-1' };
@@ -871,6 +874,7 @@ describe('Projects › Sources', () => {
         revision: 1,
         name: 'happier',
         audience: [],
+        owner: { kind: 'account', accountId: 'account-1' },
         createdByAccountId: 'account-1',
         repository: {
           provider: { id: 'happier.scm.forge.github/github', kind: 'github', displayName: 'GitHub', baseUrl: 'https://github.com' },
@@ -936,7 +940,7 @@ describe('Projects › Sources', () => {
       workspaceRefs: [{ ...checkout, serverId }],
     }), artifacts: { [artifactId]: { id: artifactId, title: 'Local release', isDecrypted: true, access: 'edit',
       headerVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 } } });
-    shared.sources = [{ id: 'foreign-source', revision: 1, name: 'Repository', audience: [], createdByAccountId: 'source-owner',
+    shared.sources = [{ id: 'foreign-source', revision: 1, name: 'Repository', audience: [], owner: { kind: 'account', accountId: 'source-owner' }, createdByAccountId: 'source-owner',
       repository: { provider: { id: 'github', kind: 'github', displayName: 'GitHub', baseUrl: 'https://github.com' },
         repository: { nameWithOwner: 'owner/repo' }, protocol: 'https' },
       attachments: [{ purpose: 'dashboard', ref: { kind: 'doc', artifactId, serverId: foreignHome } }] }];

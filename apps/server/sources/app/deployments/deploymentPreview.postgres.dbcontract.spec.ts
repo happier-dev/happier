@@ -17,7 +17,7 @@ describe.skipIf(provider !== 'postgres')('PostgreSQL named preview companion rel
     it('retains ordinary NULL relations and enforces one companion, a real parent and physical delete restriction', async () => {
         const account = await db.account.create({ data: { encryptionMode: 'plain' } });
         const source = await db.projectSource.create({ data: { createdByAccountId: account.id,
-            name: 'Preview companion storage contract', audience: [], attachments: [] } });
+            owner: { kind: 'account', accountId: account.id }, name: 'Preview companion storage contract', audience: [], attachments: [] } });
         const machine = await db.machine.create({ data: { id: randomUUID(), accountId: account.id,
             metadata: '{}', installationId: randomUUID() } });
         const artifact = await db.artifact.create({ data: { id: randomUUID(), accountId: account.id,

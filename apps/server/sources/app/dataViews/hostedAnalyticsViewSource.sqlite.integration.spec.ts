@@ -33,6 +33,7 @@ import { HOSTED_ANALYTICS_QUERY_PATH_V1, HostedAnalyticsQueryResultV1Schema } fr
 import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { runAutomationScheduleWorkerPass } from '@/app/automations/automationScheduleWorker';
 import { startGrowthWorker } from '@/app/workers/growthWorker';
+import { deleteAccountForErasure } from '@/app/plugins/data/accountDataErase';
 import { db } from '@/storage/db';
 import { logger } from '@/utils/logging/log';
 import { inTx } from '@/storage/inTx';
@@ -65,9 +66,10 @@ function createFixtureArtifact(accountId: string) {
         body: decodeBase64(encodePlainArtifactStoredContent({})), dataEncryptionKey: decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER) } });
 }
 
-async function createSource(accountId: string) {
+async function createSource(accountId: string, teamId?: string) {
     const source = await inTx(tx => createProjectSourceInTx(tx, accountId, {
         serverId, requestKey: randomUUID(), name: 'Analytics source', audience: [],
+        owner: teamId ? { kind: 'team', teamId } : undefined,
     }));
     if (!source.ok) throw new Error(source.error);
     const machine = await db.machine.create({ data: { id: randomUUID(), accountId, metadata: 'test' } });
@@ -88,9 +90,11 @@ describe('hosted analytics Data View source', () => {
     });
     afterAll(async () => { vi.unstubAllGlobals(); await harness?.close(); });
 
-    it('uses each signed digest occurrence window and caps its admitted query deadline', async () => {
+    it.each(['Account', 'Team'] as const)('caps each signed %s digest at its admitted query deadline', async scopeOwner => {
         const owner = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
-        const { environment } = await createSource(owner.id);
+        const team = scopeOwner === 'Team' ? await db.team.create({ data: { name: 'Scheduled deadlines' } }) : null;
+        if (team) await db.teamMembership.create({ data: { teamId: team.id, accountId: owner.id, role: 'owner' } });
+        const { environment } = await createSource(owner.id, team?.id);
         const storage = await createBrokerTestDatabase();
         const binding = { brokerId: 'data-view-broker', homeId: serverId, accountId: owner.id,
             tenantId: owner.id, projectId: environment.projectSourceId, resourceId: 'broker:rolling-analytics', resourceRevision: 1 };
@@ -130,14 +134,16 @@ describe('hosted analytics Data View source', () => {
             if (sql.includes('WITH actor_days AS')) return jsonRows([
                 { cohortDay: since / dayMs, dayOffset: 0, actors: events, dau: events, wau: events, mau: events },
             ]);
-            if (sql.includes('windowFunnel')) return jsonRows([
-                { bucket: since, step: 1, actors: 10, median: null }, { bucket: since, step: 2, actors: events, median: 1 },
-            ]);
+            if (sql.includes('windowFunnel')) {
+                expect(url.searchParams.get('param_bucketMs')).toBe(String(dayMs));
+                expect(sql).toContain('AS conversionFromStart');
+                return jsonRows([{ at: since, conversionFromStart: events / 10 }]);
+            }
             throw new Error('Unexpected ClickHouse query');
         });
         try {
             await registerPrivateBrokerCredential(storage.url, {
-                binding, target: { kind: 'analytics_view', ownerAccountId: owner.id, environmentId: environment.id },
+                binding, target: { kind: 'analytics_view', environmentId: environment.id },
                 accountRecoveryPublicKey: account.enrollment.binding.ed25519Pk, enrollment: account.enrollment, proofLifetimeMs,
             });
             const broker = await createPrivateDeploymentBroker({ databaseUrl: storage.url, brokerId: binding.brokerId,
@@ -161,7 +167,7 @@ describe('hosted analytics Data View source', () => {
                     const signed = await account.signDataView({ ...binding, ...scope, operation: 'dataView.arm',
                         issuedAt, expiresAt: issuedAt + proofLifetimeMs, startsAt: firstDue,
                         schedule: { kind: 'interval', everyMs: dayMs, scheduleExpr: null, timezone: null },
-                        source: { kind: 'analytics_view', ownerAccountId: owner.id, definition },
+                        source: { kind: 'analytics_view', definition },
                         ...(rolling ? { series: { kind: 'digest' } } : {}),
                     });
                     const armed = await post(PRIVATE_BROKER_DATA_VIEW_PRIVATE_ARM_HTTP_PATH_V1, signed);
@@ -172,14 +178,29 @@ describe('hosted analytics Data View source', () => {
                         const timeout = vi.spyOn(AbortSignal, 'timeout');
                         const readCount = providerReads.length;
                         try {
-                            const run = await post(PRIVATE_BROKER_DATA_VIEW_PRIVATE_RUN_HTTP_PATH_V1, { ...scope,
-                                homeId: serverId, accountId: owner.id, scheduledFor, leaseExpiresAt: admittedAt + leaseMs,
-                                analyticsAddress: address, analyticsPartitionAccountId: owner.id });
-                            expect(run.statusCode, run.body).toBe(200);
+                            const analyticsAddress = { ...address, projectSourceId: environment.projectSourceId };
+                            const occurrence = { ...scope, homeId: serverId, accountId: owner.id, scheduledFor,
+                                leaseExpiresAt: admittedAt + leaseMs, analyticsAddress };
+                            if (team && definition === definitions[0] && scheduledFor === firstDue) {
+                                const other = await db.account.create({ data: { encryptionMode: 'plain' } });
+                                const differentAccount = await post(PRIVATE_BROKER_DATA_VIEW_PRIVATE_RUN_HTTP_PATH_V1, {
+                                    ...occurrence, accountId: other.id,
+                                });
+                                const differentSource = await post(PRIVATE_BROKER_DATA_VIEW_PRIVATE_RUN_HTTP_PATH_V1, {
+                                    ...occurrence, analyticsAddress: { ...analyticsAddress, projectSourceId: randomUUID() },
+                                });
+                                for (const refusal of [differentAccount, differentSource]) {
+                                    expect(refusal.statusCode, refusal.body).toBe(409);
+                                    expect(refusal.json()).toMatchObject({ ok: false, errorCode: 'data_view_rearm_required' });
+                                }
+                                expect(providerReads).toHaveLength(readCount);
+                            }
+                            const run = await post(PRIVATE_BROKER_DATA_VIEW_PRIVATE_RUN_HTTP_PATH_V1, occurrence);
+                            expect(run.statusCode, `${definition.operation}: ${run.body}`).toBe(200);
                             expect.soft(timeout, 'admitted query budget').toHaveBeenCalledExactlyOnceWith(budget);
                             const bounds = rolling ? { since: scheduledFor - dayMs, until: scheduledFor } : savedBounds;
                             expect.soft(providerReads.slice(readCount), definition.operation).toEqual([
-                                { ...bounds, partition: `hosted:${owner.id}:${environment.id}` },
+                                { ...bounds, partition: `hosted:source:${environment.projectSourceId}:${environment.id}` },
                             ]);
                             expect.soft(run.json()).toMatchObject({ ok: true, result: { kind: 'analytics_view',
                                 projection: projections[definition.operation](bounds.since, rolling ? events : 1) } });
@@ -214,9 +235,12 @@ describe('hosted analytics Data View source', () => {
             const team = await db.team.create({ data: { name: 'Scheduled analytics', paidSeats: 2 } });
             await db.teamMembership.createMany({ data: [
                 { teamId: team.id, accountId: creator.id, role: 'owner', status: 'active' },
-                { teamId: team.id, accountId: owner.id, role: 'member', status: 'active' },
+                { teamId: team.id, accountId: owner.id, role: 'owner', status: 'active' },
             ] });
             await db.projectSource.update({ where: { id: environment.projectSourceId }, data: { owner: { kind: 'team', teamId: team.id } } });
+            await db.deploymentEnvironment.update({ where: { id: environment.id }, data: {
+                createdByAccountId: owner.id, contentArtifactId: artifact.id, controllerMachineId: null,
+            } });
         }
         const id = randomUUID();
         const automationId = randomUUID();
@@ -250,7 +274,7 @@ describe('hosted analytics Data View source', () => {
             if (sql.startsWith('CREATE TABLE') || sql.startsWith('ALTER TABLE')) return new Response();
             if (sql.includes('grouping(bucket)')) {
                 queries++;
-                if (url.searchParams.get('param_partition') !== `hosted:${creator.id}:${environment.id}`) return new Response('');
+                if (url.searchParams.get('param_partition') !== `hosted:source:${environment.projectSourceId}:${environment.id}`) return new Response('');
                 return new Response([
                     { isTotal: 1, bucket: 0, events: 30, actors: 0 },
                     { isTotal: 0, bucket: since, events: 10, actors: 0, rawTransportCanary },
@@ -261,7 +285,7 @@ describe('hosted analytics Data View source', () => {
         });
         try {
             await registerPrivateBrokerCredential(storage.url, {
-                binding, target: { kind: 'analytics_view', ownerAccountId: creator.id, environmentId: environment.id },
+                binding, target: { kind: 'analytics_view', environmentId: environment.id },
                 accountRecoveryPublicKey: account.enrollment.binding.ed25519Pk, enrollment: account.enrollment, proofLifetimeMs,
             });
             const workerBroker = await createPrivateDeploymentBroker({ databaseUrl: storage.url, brokerId: binding.brokerId,
@@ -298,7 +322,7 @@ describe('hosted analytics Data View source', () => {
                     issuedAt, expiresAt: issuedAt + proofLifetimeMs,
                     automationId, triggerId, triggerRevision: trigger.revision, dataViewId: id, dataViewRevision: artifact.bodyVersion,
                     schedule: { kind: 'once', scheduledAt }, startsAt: scheduledAt,
-                    source: { kind: 'analytics_view', ownerAccountId: creator.id, definition },
+                    source: { kind: 'analytics_view', definition },
                 } as const;
                 const signed = await account.signDataView(arm);
                 const brokerHeaders = { authorization: `Bearer ${submissionToken}` };
@@ -320,6 +344,10 @@ describe('hosted analytics Data View source', () => {
                 const armed = await app.inject({ method: 'POST', url: PRIVATE_BROKER_DATA_VIEW_ARM_HTTP_PATH_V1,
                     headers, payload: signed });
                 expect(armed.statusCode, armed.body).toBe(200);
+                if (sourceOwner === 'Team') {
+                    expect(await deleteAccountForErasure({ accountId: creator.id })).toEqual({ status: 'deleted' });
+                    expect(await db.account.findUnique({ where: { id: creator.id } })).toBeNull();
+                }
                 await runAutomationScheduleWorkerPass({ now: new Date() });
                 const run = await db.automationRun.findFirstOrThrow({ where: { automationId }, include: { assignments: true } });
                 expect(run).toMatchObject({
@@ -330,25 +358,43 @@ describe('hosted analytics Data View source', () => {
                     assignments: [],
                 });
                 const view = await db.dataView.findUniqueOrThrow({ where: { id } });
-                const analyticsAddress = { serverId, environmentId: environment.id };
+                const analyticsAddress = { serverId, environmentId: environment.id, projectSourceId: environment.projectSourceId };
                 const privateRun = {
                     homeId: serverId, accountId: owner.id, automationId, triggerId,
                     triggerRevision: trigger.revision, dataViewId: id, dataViewRevision: artifact.bodyVersion,
-                    scheduledFor: scheduledAt, leaseExpiresAt: Date.now() + 30_000, analyticsPartitionAccountId: creator.id,
+                    scheduledFor: scheduledAt, leaseExpiresAt: Date.now() + 30_000,
                 };
+                const legacyOwner = JSON.stringify({ ownerAccountId: creator.id });
+                const writeLegacyPin = () => storage.database.query(`UPDATE broker_credential_binding SET target = target || $1::jsonb
+                    WHERE resource_id = $2`, [legacyOwner, binding.resourceId]);
+                const writeLegacyArm = () => storage.database.query(`UPDATE broker_data_view_arm
+                    SET arm = jsonb_set(arm, '{source}', (arm->'source') || $1::jsonb) WHERE trigger_id = $2`,
+                    [legacyOwner, triggerId]);
+                const requiresCurrentBinding = async () => {
+                    const refused = await workerBroker.app.inject({ method: 'POST',
+                        url: PRIVATE_BROKER_DATA_VIEW_PRIVATE_RUN_HTTP_PATH_V1, headers: brokerHeaders,
+                        payload: { ...privateRun, analyticsAddress, leaseExpiresAt: Date.now() + 30_000 } });
+                    expect(refused.statusCode, refused.body).toBe(409);
+                    expect(refused.json()).toMatchObject({ ok: false, errorCode: 'data_view_rearm_required' });
+                };
+                if (sourceOwner === 'Team') {
+                    await writeLegacyPin();
+                    await requiresCurrentBinding();
+                    expect(queries).toBe(0);
+                    await storage.database.query(`UPDATE broker_credential_binding SET target = target - 'ownerAccountId'
+                        WHERE resource_id = $1`, [binding.resourceId]);
+                }
                 const substitutedAddress = await workerBroker.app.inject({ method: 'POST',
                     url: PRIVATE_BROKER_DATA_VIEW_PRIVATE_RUN_HTTP_PATH_V1, headers: brokerHeaders,
-                    payload: { ...privateRun, analyticsAddress: { serverId, environmentId: randomUUID() } } });
+                    payload: { ...privateRun, analyticsAddress: { ...analyticsAddress, environmentId: randomUUID() } } });
                 expect(substitutedAddress.statusCode, substitutedAddress.body).toBe(409);
                 expect(substitutedAddress.json()).toMatchObject({ ok: false, errorCode: 'data_view_rearm_required' });
-                if (sourceOwner === 'Team') {
-                    const substitutedPartition = await workerBroker.app.inject({ method: 'POST',
-                        url: PRIVATE_BROKER_DATA_VIEW_PRIVATE_RUN_HTTP_PATH_V1, headers: brokerHeaders,
-                        payload: { ...privateRun, analyticsAddress, analyticsPartitionAccountId: owner.id } });
-                    expect(substitutedPartition.statusCode, substitutedPartition.body).toBe(409);
-                    expect(substitutedPartition.json()).toMatchObject({ ok: false, errorCode: 'data_view_rearm_required' });
-                    expect(queries).toBe(0);
-                }
+                const substitutedSource = await workerBroker.app.inject({ method: 'POST',
+                    url: PRIVATE_BROKER_DATA_VIEW_PRIVATE_RUN_HTTP_PATH_V1, headers: brokerHeaders,
+                    payload: { ...privateRun, analyticsAddress: { ...analyticsAddress, projectSourceId: randomUUID() } } });
+                expect(substitutedSource.statusCode, substitutedSource.body).toBe(409);
+                expect(substitutedSource.json()).toMatchObject({ ok: false, errorCode: 'data_view_rearm_required' });
+                expect(queries).toBe(0);
                 if (sourceOwner === 'Account') {
                     await db.account.update({ where: { id: owner.id }, data: { plan: 'plus' } });
                     const denied = await runPrivateHostedDataView(view, {
@@ -396,6 +442,14 @@ describe('hosted analytics Data View source', () => {
                     select: { settled: true },
                 })).toEqual([{ settled: 1 }]);
 
+                if (sourceOwner === 'Team') {
+                    // A renewed pin must not let an old arm read even the retained occurrence.
+                    await writeLegacyArm();
+                    await requiresCurrentBinding();
+                    expect(queries).toBe(1);
+                    // The Account can still cancel a legacy standing arm using its signed trigger identity.
+                    await writeLegacyPin();
+                }
                 // A different installed client can sign this exact trigger from its definition.
                 // This path has no browser-local copy of the original enrollment or arming request.
                 const cancellation = await account.signDataViewCancel({
@@ -494,11 +548,13 @@ describe('hosted analytics Data View source', () => {
                 { isTotal: 0, bucket: from, events: 40, actors: 12 },
                 { isTotal: 0, bucket: from + bucketMs, events: 60, actors: 15 },
             ].map(row => JSON.stringify(row)).join('\n'));
-            if (sql.includes('windowFunnel')) return new Response([
-                { bucket: from, step: 1, actors: 10, median: null },
-                { bucket: from, step: 2, actors: 4, median: 1 },
-                { bucket: from + bucketMs, step: 1, actors: 12, median: null },
-            ].map(row => JSON.stringify(row)).join('\n'));
+            if (sql.includes('windowFunnel')) {
+                expect(url.searchParams.get('param_bucketMs')).toBe(String(bucketMs));
+                expect(sql).toContain('AS conversionFromStart');
+                return new Response([
+                    { at: from, conversionFromStart: 0.4 }, { at: from + bucketMs, conversionFromStart: 0 },
+                ].map(row => JSON.stringify(row)).join('\n'));
+            }
             throw new Error('Unexpected ClickHouse query');
         });
         try {
@@ -542,7 +598,7 @@ describe('hosted analytics Data View source', () => {
             const source = PrivateBrokerAnalyticsViewDefinitionV1Schema.parse(JSON.parse(decryptString(
                 ['storage', 'dataViews', owner.id, view.id], new Uint8Array(view.hostedSourceCiphertext),
             )));
-            const partition = hostedAnalyticsPartition({ kind: 'account', accountId: owner.id }, owner.id, environment.id);
+            const partition = hostedAnalyticsPartition(environment.projectSourceId, environment.id);
             const outcome = await runHostedAnalyticsViewEffect({ view, source, partition, env: process.env, signal: new AbortController().signal,
                 leaseExpiresAt: new Date(Date.now() + 20_000), queryExpiresAt: new Date(Date.now() + 20_000),
                 alertSeries: { scheduledFor, seasonality: 'none' } });
@@ -597,7 +653,7 @@ describe('hosted analytics Data View source', () => {
         const input = { serverId, environmentId: environment.id, since: 0, until: Date.now() + 10_000, bucketMs: 60_000 };
         const view = { id, revision: 3, rowLimit: 1000, outputBytesLimit: 65536 };
         const source = { operation: 'trend', input } as const;
-        const partition = hostedAnalyticsPartition({ kind: 'account', accountId: owner.id }, owner.id, environment.id);
+        const partition = hostedAnalyticsPartition(environment.projectSourceId, environment.id);
         const read = (overrides: Partial<Parameters<typeof runHostedAnalyticsViewEffect>[0]> = {}) =>
             runHostedAnalyticsViewEffect({ view, source, partition, env: process.env,
                 signal: new AbortController().signal, leaseExpiresAt: new Date(Date.now() + 20_000),

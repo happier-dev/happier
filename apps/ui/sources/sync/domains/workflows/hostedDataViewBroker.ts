@@ -97,7 +97,7 @@ export function bindHostedDataViewBrokerSource(view: SavedAnalyticsViewV1, enrol
         const parsed = PrivateBrokerAnalyticsViewDefinitionV1Schema.safeParse({ ...query,
             input: { ...query.input, serverId: binding.homeId }, ...measure });
         if (!parsed.success) brokerRefusal('data_view_rearm_required');
-        return { kind: 'analytics_view', definition: parsed.data, ownerAccountId: target.ownerAccountId };
+        return { kind: 'analytics_view', definition: parsed.data };
     }
     if (!isDatabaseQueryAnalyticsViewV1(view) || target.kind !== 'database_query' || !exactMatch(view.source.savedQuery, target.savedQuery)) {
         brokerRefusal('broker_scope_mismatch');

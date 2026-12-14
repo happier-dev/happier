@@ -8,7 +8,7 @@ const provider = String(process.env.HAPPIER_DB_PROVIDER ?? process.env.HAPPY_DB_
 async function createStoredTemplateFixture() {
     const account = await db.account.create({ data: { encryptionMode: 'plain' } });
     const source = await db.projectSource.create({ data: { createdByAccountId: account.id,
-        name: 'Preview storage contract', audience: [], attachments: [] } });
+        owner: { kind: 'account', accountId: account.id }, name: 'Preview storage contract', audience: [], attachments: [] } });
     const machine = await db.machine.create({ data: { id: randomUUID(), accountId: account.id,
         metadata: '{}', installationId: randomUUID() } });
     const artifact = await db.artifact.create({ data: { id: randomUUID(), accountId: account.id,

@@ -57,7 +57,7 @@ export type ProjectSourcesState = Readonly<{
 /** Only the admitted management read exposes the complete recipient intent. */
 export function getProjectSourceSharingAudience(state: Pick<ProjectSourcesState, 'current' | 'canManage' | 'detailStatus'>): readonly PrincipalRefV1[] | undefined {
     const source = state.current;
-    return source?.owner && state.canManage && state.detailStatus === 'ready'
+    return source && state.canManage && state.detailStatus === 'ready'
         ? [source.owner, ...source.audience.map(grant => grant.principal)] : undefined;
 }
 type Execute = (actionId: ActionId, input: unknown, context?: UiActionExecutorContext) => Promise<ActionExecuteResult>;

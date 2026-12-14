@@ -64,13 +64,17 @@ describe('Source catalog real SQLite owner', () => {
     it('widens retained SQLite Sources without losing either FK child, data, indexes or integrity', async () => {
         const migrationName = '20261027122000_project_source_optional_repository';
         const tombstoneMigration = '20261103133000_project_source_tombstone';
+        const ownerLifetimeMigration = '20261212153000_project_source_owner_lifetime';
         const migrationsDir = fileURLToPath(new URL('../../../../prisma/sqlite/migrations/', import.meta.url));
         const directory = await mkdtemp(join(tmpdir(), 'happier-source-nullable-upgrade-'));
         const previousMigrations = join(directory, 'migrations');
         const databasePath = join(directory, 'upgrade.sqlite');
         await mkdir(previousMigrations);
         for (const entry of await readdir(migrationsDir, { withFileTypes: true })) {
-            if (entry.isDirectory() && entry.name !== migrationName && entry.name !== tombstoneMigration) await cp(join(migrationsDir, entry.name), join(previousMigrations, entry.name), { recursive: true });
+            if (entry.isDirectory() && entry.name < ownerLifetimeMigration
+                && entry.name !== migrationName && entry.name !== tombstoneMigration) {
+                await cp(join(migrationsDir, entry.name), join(previousMigrations, entry.name), { recursive: true });
+            }
         }
         const client = await createDbMaintenanceClient('sqlite', renderPrismaCompatibleSqliteDatabaseUrl({ dbPath: databasePath, platform: process.platform }));
         try {
@@ -87,19 +91,28 @@ describe('Source catalog real SQLite owner', () => {
                     owner: { kind: 'team', teamId: team.id }, audience: [], attachments: [] }, select: retainedSourceSelect }),
             ]);
             const machine = await client.machine.create({ data: { id: crypto.randomUUID(), accountId: creator.id, metadata: '{}' } });
-            const artifact = await client.artifact.create({ data: { id: crypto.randomUUID(), accountId: creator.id,
-                header: new Uint8Array([1]), body: new Uint8Array([2]), dataEncryptionKey: new Uint8Array([3]) } });
+            const artifactId = crypto.randomUUID();
+            // The predecessor Artifact table has no current Team owner columns to return.
+            await client.$executeRaw`
+                INSERT INTO "Artifact" ("id", "accountId", "header", "body", "dataEncryptionKey", "updatedAt")
+                VALUES (${artifactId}, ${creator.id}, ${new Uint8Array([1])}, ${new Uint8Array([2])}, ${new Uint8Array([3])}, ${new Date()})
+            `;
             const environment = await client.deploymentEnvironment.create({ data: { projectSourceId: sources[0].id,
                 createdByAccountId: creator.id, protection: 'nonProduction', purpose: 'standard', deployerMode: 'managers',
-                controllerMachineId: machine.id, contentArtifactId: artifact.id, contentHeaderVersion: 1, contentBodyVersion: 1 } });
+                controllerMachineId: machine.id, contentArtifactId: artifactId, contentHeaderVersion: 1, contentBodyVersion: 1 } });
             const defaults = await client.projectDeploymentDefaults.create({ data: { projectSourceId: sources[0].id } });
             const childFks = await Promise.all(['DeploymentEnvironment', 'ProjectDeploymentDefaults']
                 .map(table => client.$queryRawUnsafe(`PRAGMA foreign_key_list("${table}")`)));
             expect(await client.projectSource.count()).toBe(2);
             expect(await client.deploymentEnvironment.count()).toBe(1);
             expect(await client.projectDeploymentDefaults.count()).toBe(1);
-            expect(await applySqliteMigrations({ databasePath, migrationsDir })).toEqual({ applied: [migrationName, tombstoneMigration] });
-            expect(await applySqliteMigrations({ databasePath, migrationsDir })).toEqual({ applied: [] });
+            const upgrades = [migrationName, tombstoneMigration, ownerLifetimeMigration];
+            for (const migration of upgrades) {
+                await cp(join(migrationsDir, migration), join(previousMigrations, migration), { recursive: true });
+            }
+            expect(await applySqliteMigrations({ databasePath, migrationsDir: previousMigrations }))
+                .toEqual({ applied: upgrades });
+            expect(await applySqliteMigrations({ databasePath, migrationsDir: previousMigrations })).toEqual({ applied: [] });
             expect(await client.projectSource.findMany({ orderBy: { id: 'asc' } }))
                 .toEqual([...sources].sort((a, b) => a.id.localeCompare(b.id)).map(source => ({ ...source, deletedAt: null })));
             expect(await client.deploymentEnvironment.findMany()).toEqual([environment]);
@@ -132,12 +145,21 @@ describe('Source catalog real SQLite owner', () => {
             retained.prepare('INSERT INTO "ProjectSource" ("id","createdByAccountId","name","repository","audience","attachments","updatedAt") VALUES (?,?,?,?,?,?,?)')
                 .run('retained-source', 'retained-creator', 'Retained', JSON.stringify(repository), JSON.stringify(audience), '[]', '2026-10-26T00:00:00Z');
             retained.exec(await readFile(new URL('../../../../prisma/sqlite/migrations/20261027103000_add_project_source_owner/migration.sql', import.meta.url), 'utf8'));
-            const row = retained.prepare('SELECT "owner","repository","audience","revision" FROM "ProjectSource"').get();
+            retained.prepare('UPDATE "ProjectSource" SET "owner" = NULL').run();
+            retained.exec(await readFile(new URL('../../../../prisma/sqlite/migrations/20261103133000_project_source_tombstone/migration.sql', import.meta.url), 'utf8'));
+            retained.exec(await readFile(new URL('../../../../prisma/sqlite/migrations/20261212153000_project_source_owner_lifetime/migration.sql', import.meta.url), 'utf8'));
+            const row = retained.prepare('SELECT "createdByAccountId","owner","repository","audience","revision" FROM "ProjectSource"').get();
             expect(row).toBeDefined();
             expect(JSON.parse(String(row?.owner))).toEqual({ kind: 'account', accountId: 'retained-creator' });
             expect(JSON.parse(String(row?.repository))).toEqual(repository);
             expect(JSON.parse(String(row?.audience))).toEqual(audience);
             expect(row?.revision).toBe(1);
+            expect(retained.prepare('PRAGMA table_info("ProjectSource")').all()).toContainEqual(expect.objectContaining({ name: 'owner', notnull: 1 }));
+            expect(retained.prepare('PRAGMA foreign_key_list("ProjectSource")').all())
+                .toContainEqual(expect.objectContaining({ from: 'createdByAccountId', table: 'Account', on_delete: 'SET NULL' }));
+            retained.prepare('DELETE FROM "Account" WHERE "id" = ?').run('retained-creator');
+            expect(retained.prepare('SELECT "createdByAccountId","owner" FROM "ProjectSource"').get())
+                .toEqual({ createdByAccountId: null, owner: JSON.stringify({ kind: 'account', accountId: 'retained-creator' }) });
             expect(retained.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
         } finally { retained.close(); }
     });

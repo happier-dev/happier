@@ -42,7 +42,7 @@ import {
 import { projectSourceAccessCaptureSql, resolveProjectSourceAccessFromCapture, type ProjectSourceAccessCapture } from './projectSourceReadCapture';
 import { lockProjectSourceForDefaultsInTx } from './projectSourceWriteLock';
 import { readProjectSourceSessionDefaultsInTx, prepareProjectSourceSessionDefaultsInTx } from './projectSourceSessionDefaults';
-import { projectSourceListFiltersSql, resolveProjectSourceQueryScopeInTx } from './projectSourceQuery';
+import { projectSourceListFiltersSql, readProjectSourceAccountReferencesInTx, resolveProjectSourceQueryScopeInTx } from './projectSourceQuery';
 import { mayPublishProjectSourceSetupArtifact } from './projectSourceContentReferences';
 
 const storedAudience = createStoredReadSchema(z.array(ProjectSourceGrantV1Schema));
@@ -66,18 +66,18 @@ export function sourceFromRow(row: SourceRow) {
         ...(row.repository === null ? {} : { repository: row.repository }),
         ...(row.defaultRef === null ? {} : { defaultRef: row.defaultRef }),
         ...(row.subdir === null ? {} : { subdir: row.subdir }),
-        audience: row.audience, owner: row.owner ?? { kind: 'account', accountId: row.createdByAccountId },
+        audience: row.audience, owner: row.owner,
         createdByAccountId: row.createdByAccountId, createdAt: row.createdAt.getTime(),
         ...(stored?.success ? { attachments: stored.data.items, designBreakpoints: stored.data.designBreakpoints } : { attachments: row.attachments }),
     });
 }
 
-export function sourceOwner(source: Pick<ProjectSourceV1, 'owner' | 'createdByAccountId'>): ProjectSourceOwnerV1 {
-    return source.owner ?? { kind: 'account', accountId: source.createdByAccountId };
+export function sourceOwner(source: Pick<ProjectSourceV1, 'owner'>): ProjectSourceOwnerV1 {
+    return source.owner;
 }
 
 function ownerFromRow(row: SourceRow) {
-    return ProjectSourceOwnerV1Schema.safeParse(row.owner ?? { kind: 'account', accountId: row.createdByAccountId });
+    return ProjectSourceOwnerV1Schema.safeParse(row.owner);
 }
 
 /** Current membership and credential owners decide; Home governance never grants Source management. */
@@ -283,6 +283,35 @@ export async function resolveProjectSourceAudienceInTx(
 /** Content-free AccountChange invalidation reuses the existing commit-boundary publisher. */
 async function publishInTx(tx: Tx, sources: readonly ProjectSourceV1[]): Promise<void> {
     await markAccountsChanged(tx, { accountIds: await resolveProjectSourceAudienceInTx(tx, sources), entityId: PROJECT_SOURCES_ACCOUNT_CHANGE_ENTITY_ID_V1 });
+}
+
+/** Remove erased identity data while keeping surviving Source content and references. */
+export async function eraseProjectSourceAccountReferencesInTx(tx: Tx, accountId: string): Promise<void> {
+    const affected = await readProjectSourceAccountReferencesInTx(tx, accountId);
+    const changed: ProjectSourceV1[] = [];
+    for (const ids of portableQueryChunks({ values: affected.map(row => row.id), bindingsPerValue: 1 })) {
+        const rows = await tx.projectSource.findMany({ where: { id: { in: [...ids] } } });
+        for (const row of rows) {
+            const parsed = sourceFromRow(row);
+            if (!parsed.success) throw new Error('Invalid Project Source during Account erasure');
+            const source = parsed.data;
+            const audience = source.audience.filter(({ principal }) => principal.kind !== 'account' || principal.accountId !== accountId);
+            const attachments = (source.attachments ?? []).map(attachment => {
+                if (attachment.purpose !== 'setup' || attachment.publishedBy?.accountId !== accountId) return attachment;
+                const { publishedBy: _erased, ...rest } = attachment;
+                return rest;
+            });
+            if (isDeepStrictEqual(audience, source.audience) && isDeepStrictEqual(attachments, source.attachments ?? [])) continue;
+            const result = await tx.projectSource.updateMany({ where: { id: source.id, revision: source.revision }, data: {
+                audience: json(audience),
+                attachments: json(source.designBreakpoints ? { v: 1, items: attachments, designBreakpoints: source.designBreakpoints } : attachments),
+                revision: { increment: 1 },
+            } });
+            if (result.count !== 1) throw new Error('Project Source changed during Account erasure');
+            if (!row.deletedAt) changed.push({ ...source, audience, attachments, revision: source.revision + 1 });
+        }
+    }
+    if (changed.length) await publishInTx(tx, changed);
 }
 
 export interface ProjectSourceAccess {

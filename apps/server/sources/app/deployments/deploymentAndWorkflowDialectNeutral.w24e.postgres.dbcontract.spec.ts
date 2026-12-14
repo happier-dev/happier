@@ -125,11 +125,12 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')(
                 },
             });
             let sourceId: string;
-            if (options?.legacyNullOwner) {
+            if (options?.storedPersonalOwner) {
                 const created = await db.projectSource.create({
                     data: {
-                        name: 'PG Legacy Personal Source (owner IS NULL)',
+                        name: 'Stored Personal Source',
                         createdByAccountId: owner.id,
+                        owner: { kind: 'account', accountId: owner.id },
                         audience: options.deployerAccountId
                             ? [{ principal: { kind: 'account', accountId: options.deployerAccountId }, level: 'view' }]
                             : [],

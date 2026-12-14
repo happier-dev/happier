@@ -85,7 +85,7 @@ export async function prepareDeploymentCreationDefaultsForHost(request: Readonly
     const source = await sources.projectSourcesRead!({ serverId: host.serverId, sourceId: request.projectSourceId }, request.context);
     if (!source.ok) return refuse('errorCode' in source ? source : source.error);
     if (source.source.id !== request.projectSourceId || !source.canManage) return refuse('source_access_denied');
-    const projectOwner = source.source.owner ?? { kind: 'account' as const, accountId: source.source.createdByAccountId };
+    const projectOwner = source.source.owner;
     const inputs = await readDeploymentCreationDefaultInputsForHost({ ...request, projectOwner,
         sourceRevision: source.source.revision }, host);
     const resolved = resolveDeploymentCreationDefaultsV1({ ...request, projectOwner, ...inputs });

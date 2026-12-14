@@ -95,7 +95,8 @@ export function useProjectsSourcesComposition(openedSourceIds: ReadonlySet<strin
 
     const saved = React.useMemo((): Readonly<{ items: readonly ProjectsTreeSavedItem[]; onOpen: (key: string) => void }> | null => {
         if (!accountScope) return null;
-        const unopened = sources.state.rows.filter((source) => source.createdByAccountId === accountScope.accountId && !openedSourceIds.has(source.id));
+        const unopened = sources.state.rows.filter((source) => source.owner.kind === 'account'
+            && source.owner.accountId === accountScope.accountId && !openedSourceIds.has(source.id));
         return {
             items: unopened.map((source) => ({ key: source.id, title: source.name, subtitle: describeProjectSourceRow(source) })),
             onOpen: (key: string) => {

@@ -4448,12 +4448,12 @@ model ProjectSource {
     deploymentEnvironments DeploymentEnvironment[]
     previewEnvironments DeploymentEnvironment[] @relation("DeploymentPreviewRepository")
     id String @id @default(cuid())
-    createdByAccountId String
-    createdByAccount Account @relation(fields: [createdByAccountId], references: [id], onDelete: Cascade)
+    createdByAccountId String?
+    createdByAccount Account? @relation(fields: [createdByAccountId], references: [id], onDelete: SetNull)
     revision Int @default(1)
     name String @db.Text
     repository Json?
-    owner Json?
+    owner Json
     defaultRef String? @db.Text
     subdir String? @db.Text
     audience Json

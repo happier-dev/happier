@@ -1,3 +1,4 @@
+import { eraseProjectSourceAccountReferencesInTx } from '@/app/projects/sources/projectSourceService';
 import { refreshTeamCredentialUsageCountersInTx } from '@/app/teams/credentials/teamCredentialUsageCounters';
 import { recordHomeAdministrationEventInTx } from "@/app/home/audit/homeAdministrationEvents";
 import { AccountErasureRequestV1Schema } from '@happier-dev/protocol/auth/accountErasure';
@@ -846,7 +847,7 @@ export async function readAccountErasureBlockingPreconditionInTx(tx: Tx, account
         hasPendingAccountPrivateFileUploadInTx(tx, accountId),
     ]);
     return { status: "ok" as const, soleOwnerTeams: teamOwnership.soleOwnerTeams ?? [],
-        transitionActive: activeTransitionId !== null, uploadPending };
+        transitionActive: activeTransitionId !== null, uploadPending, retiringEnvironments: deploymentCleanup.retiringEnvironments };
 }
 
 async function eraseAccount(input: AccountErasureRequest, invocation: "request" | "resume"): Promise<DeleteAccountForErasureResult> {
@@ -991,6 +992,7 @@ async function eraseAccount(input: AccountErasureRequest, invocation: "request" 
         return {
             status: "captured" as const,
             dispositions,
+            retiringEnvironments: precondition.retiringEnvironments,
             soleOwnerTeamIds: new Set(precondition.soleOwnerTeams.map(team => team.id)),
             locators: await captureAccountErasureBlobLocatorsInTx(tx, input.accountId),
         };
@@ -1016,7 +1018,9 @@ async function eraseAccount(input: AccountErasureRequest, invocation: "request" 
     // The actor was admitted above; Phase C finishes this admitted invocation.
     const capturedLocators = preflight.locators;
 
-    if (!await finishHostedAccountErasure({ accountId: input.accountId, env: process.env })) {
+    if (!await finishHostedAccountErasure({ accountId: input.accountId,
+        retiringEnvironments: preflight.retiringEnvironments, env: process.env,
+    })) {
         return { status: "disabled_pending_completion" };
     }
 
@@ -1130,6 +1134,7 @@ async function eraseAccount(input: AccountErasureRequest, invocation: "request" 
             // erasure cleanup may have committed retirement already.
             return { status: "failed", code: deploymentCleanup.code, blocker: deploymentCleanup.blocker };
         }
+        await eraseProjectSourceAccountReferencesInTx(tx, input.accountId);
         await tx.artifact.deleteMany({ where: { accountId: input.accountId } });
         await tx.uploadedFile.deleteMany({ where: { accountId: input.accountId } });
         // Manual responsibility destroys Account custody, not the native resource.

@@ -2,7 +2,6 @@ import type { DataView } from '@prisma/client';
 import { z } from 'zod/mini';
 
 import { PrivateBrokerDataViewAnalyticsAddressV1Schema } from '@happier-dev/protocol/dataViews/privateBrokerDataViewV1';
-import { hostedAnalyticsPartitionAccountId } from '@/app/deployments/hostedAnalyticsPartitionReads';
 import { admitHostedAnalyticsReadInTx } from '@/app/deployments/hostedAnalyticsReadAdmission';
 import { decryptString } from '@/modules/encrypt';
 import { inReadSnapshot } from '@/storage/inTx';
@@ -39,10 +38,8 @@ export async function readScheduledHostedAnalyticsAdmission(
             tx, requesterAccountId, address, { authenticationAuthority: 'account_automation' }, env,
         ));
         if (!admission.ok) return { ok: false as const, code: admission.code };
-        const { owner, source } = admission.admission;
-        return { ok: true as const, address,
-            display: display?.success ? display.data : undefined,
-            partitionAccountId: hostedAnalyticsPartitionAccountId(owner, source.createdByAccountId) };
+        return { ok: true as const, address: { ...address, projectSourceId: admission.row.projectSourceId },
+            display: display?.success ? display.data : undefined };
     } catch {
         return { ok: false as const, code: 'analytics_store_unavailable' };
     }

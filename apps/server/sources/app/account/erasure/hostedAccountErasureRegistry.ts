@@ -3,11 +3,12 @@ import { cancelPolarAccountSubscriptionsForErasure } from '@/app/billing/account
 import { createPolarClient, readPolarConfig } from '@/app/billing/polarClient';
 import { eraseHostedMachinesForAccount } from '@/app/machines/managed/hostedMachineCleanup';
 import { withdrawPrivateRepairBrokerAccount } from '@/app/machines/privateRepairBrokerHome';
-import { eraseHostedAnalyticsForAccount } from '@/app/deployments/hostedAnalyticsService';
+import { eraseHostedAnalyticsForEnvironments, type HostedAnalyticsEnvironmentScope } from '@/app/deployments/hostedAnalyticsService';
 import { warn } from '@/utils/logging/log';
 
 type HostedAccountErasure = Readonly<{
     accountId: string;
+    retiringEnvironments: readonly HostedAnalyticsEnvironmentScope[];
     env: NodeJS.ProcessEnv;
 }>;
 
@@ -21,7 +22,7 @@ const hostedAccountErasureParticipants = {
     backupVault: ({ accountId, env }: HostedAccountErasure) => eraseBackupVaultForAccount(accountId, env),
     privateRepair: ({ accountId, env }: HostedAccountErasure) => withdrawPrivateRepairBrokerAccount(accountId, env),
     managedMachines: ({ accountId, env }: HostedAccountErasure) => eraseHostedMachinesForAccount(accountId, env),
-    hostedAnalytics: ({ accountId, env }: HostedAccountErasure) => eraseHostedAnalyticsForAccount(accountId, env),
+    hostedAnalytics: ({ retiringEnvironments, env }: HostedAccountErasure) => eraseHostedAnalyticsForEnvironments(retiringEnvironments, env),
 } satisfies Record<string, (erasure: HostedAccountErasure) => Promise<boolean>>;
 
 export async function finishHostedAccountErasure(input: HostedAccountErasure): Promise<boolean> {

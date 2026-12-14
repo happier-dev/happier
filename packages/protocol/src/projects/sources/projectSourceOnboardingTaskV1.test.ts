@@ -5,7 +5,7 @@ import type { ProjectSourceV1 } from './projectSourceV1.js';
 import { projectSourceOnboardingTaskReferenceV1, resolveProjectSourceOnboardingTaskV1 } from './projectSourceOnboardingTaskV1.js';
 
 const source = (id: string, task?: string): Readonly<{ serverId: string; source: ProjectSourceV1 }> => ({ serverId: 'home', source: {
-  id, name: id, revision: 1, audience: [], createdByAccountId: 'author',
+  id, name: id, revision: 1, owner: { kind: 'account', accountId: 'author' }, audience: [], createdByAccountId: 'author',
   attachments: task ? [{ purpose: 'onboarding_task', ref: { kind: 'doc', artifactId: task } }] : [],
 } });
 

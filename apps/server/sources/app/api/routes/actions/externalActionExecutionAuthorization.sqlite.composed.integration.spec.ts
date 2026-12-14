@@ -13482,7 +13482,7 @@ describe("external Action execution authorization", () => {
         const fixture = await createFixture({ qualifiedPat: false });
         const custodian = await db.account.create({ data: { publicKey: null, encryptionMode: 'plain' } });
         const source = await db.projectSource.create({ data: { id: crypto.randomUUID(), name: 'Requester Source', revision: 1,
-            createdByAccountId: fixture.account.id, audience: [], attachments: [], repository: {
+            createdByAccountId: fixture.account.id, owner: { kind: 'account', accountId: fixture.account.id }, audience: [], attachments: [], repository: {
                 provider: { id: 'github', kind: 'github', displayName: 'GitHub', baseUrl: 'https://github.com' },
                 repository: { nameWithOwner: 'requester/project', cloneUrl: 'https://github.com/requester/project.git', visibility: 'private' },
                 protocol: 'https' } } });

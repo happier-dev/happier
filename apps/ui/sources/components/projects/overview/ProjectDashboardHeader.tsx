@@ -202,8 +202,7 @@ export const ProjectDashboardHeader = React.memo(function ProjectDashboardHeader
       const next = at >= 0 && at < list.length - 1 ? list[at + 1] : null;
       const teamSources = sources.state.rows.filter(
         (source) =>
-          readSourceTeamId(source) !== null &&
-          source.createdByAccountId === scope.accountId,
+          readSourceTeamId(source) !== null,
       );
       return {
         share: async (anchor?: ShareSheetAnchor) => {

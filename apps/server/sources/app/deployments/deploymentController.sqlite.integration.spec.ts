@@ -9,6 +9,9 @@ import { makeShareEligibleForTest } from '@/testkit/shareEligibility.testkit';
 import { inTx } from '@/storage/inTx';
 import { createArtifact } from '@/app/artifacts/artifactWriteService';
 import { createProjectSourceInTx, deleteProjectSourceInTx } from '@/app/projects/sources/projectSourceService';
+import { readProjectDeploymentDefaultsInTx, setProjectDeploymentDefaultsInTx } from '@/app/projects/projectDeploymentDefaultsService';
+import { deleteAccountForErasure } from '@/app/plugins/data/accountDataErase';
+import { DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, PROJECT_DEPLOYMENT_DEFAULTS_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/deploymentArtifactKindsV1';
 import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { registerDeploymentRoutes } from '@/app/api/routes/deployments/deploymentRoutes';
 import { registerAutomationV3Routes } from '@/app/api/routes/automations/registerAutomationV3Routes';
@@ -228,6 +231,74 @@ describe('storage-only Environment controller assignment', () => {
         await expect.soft(inTx(tx => listAccountEnvironmentControllersInTx(tx, owner.id))).resolves.toContain(machine.id);
         await inTx(tx => removeMachineAccessGrantInTx(tx, { actorAccountId: custodian.id, machineId: machine.id, principal }));
         await expect(resident()).resolves.toBe(false);
+    });
+
+    it('erases the retired Team Source defaults while its surviving Environment keeps the installed controller', async () => {
+        const creator = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const successor = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const team = await db.team.create({ data: { name: 'Retained Environment Team', memberships: { create: [
+            { accountId: creator.id, role: 'owner' }, { accountId: successor.id, role: 'owner' },
+        ] } } });
+        const teamOwner = { kind: 'team', teamId: team.id } as const;
+        const createSource = (actorAccountId: string, name: string, owner?: typeof teamOwner) => inTx(tx => createProjectSourceInTx(tx, actorAccountId, {
+            name, serverId, requestKey: crypto.randomUUID(), audience: [], ...(owner ? { owner } : {}),
+        }));
+        const source = await createSource(creator.id, 'Retired Team Source', teamOwner);
+        const personal = await createSource(successor.id, 'Retained personal defaults');
+        if (!source.ok || !personal.ok) throw new Error('Expected Sources for both owners');
+        const machine = await db.machine.create({ data: { id: crypto.randomUUID(), accountId: successor.id,
+            ...publishedMachine, installationId: crypto.randomUUID(), active: false } });
+        expect(await inTx(tx => setEligibleMachineAccessGrantInTx(tx, { actorAccountId: successor.id,
+            machineId: machine.id, principal: teamOwner, level: 'view' }))).toMatchObject({ kind: 'saved' });
+        async function createReference(actorAccountId: string, kind: string, value: unknown, shareWithTeam: boolean) {
+            const artifact = await createArtifact({ actorUserId: actorAccountId, artifactId: crypto.randomUUID(),
+                header: privacyKit.decodeBase64(encodePlainArtifactStoredContent({ kind, title: kind })),
+                body: privacyKit.decodeBase64(encodePlainArtifactStoredContent({ body: JSON.stringify(value) })),
+                dataEncryptionKey: privacyKit.decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER) });
+            if (!artifact.ok) throw new Error(artifact.error);
+            if (shareWithTeam) {
+                expect(await inTx(tx => setArtifactAccessGrantInTx(tx, { actorAccountId, artifactId: artifact.artifact.id,
+                    principal: teamOwner, accessLevel: 'admin' }))).toMatchObject({ ok: true });
+            }
+            return { contentArtifactId: artifact.artifact.id, contentHeaderVersion: 1, contentBodyVersion: 1 };
+        }
+        async function saveDefaults(actorAccountId: string, project: { id: string; revision: number }, retainPreviousDeployments: number, shareWithTeam: boolean) {
+            const content = await createReference(actorAccountId, PROJECT_DEPLOYMENT_DEFAULTS_ARTIFACT_KIND_V1, {
+                projectSourceId: project.id, deploymentDefaults: { retainPreviousDeployments },
+            }, shareWithTeam);
+            const result = await inTx(tx => setProjectDeploymentDefaultsInTx(tx, actorAccountId, { serverId,
+                projectSourceId: project.id, expectedSourceRevision: project.revision, expectedRevision: 0, content }));
+            expect(result).toMatchObject({ ok: true, revision: 1, content });
+            return content;
+        }
+        await saveDefaults(creator.id, source.source, 1, true);
+        const retainedDefaults = await saveDefaults(successor.id, personal.source, 2, false);
+        const environmentContent = createDeploymentEnvironmentV1().content;
+        if (environmentContent.t !== 'plain') throw new Error('Expected plain deployment fixture');
+        const environment = await createReference(successor.id, DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, environmentContent.v, true);
+        const created = await inTx(tx => createDeploymentEnvironmentInTx(tx, successor.id, {
+            ...environment, serverId, projectSourceId: source.source.id, requestKey: crypto.randomUUID(),
+            protection: 'nonProduction', purpose: 'standard', deployerMode: 'managers', controllerMachineId: machine.id,
+        }));
+        if (!created.ok) throw new Error(created.error);
+        expect(await inTx(tx => deleteProjectSourceInTx(tx, creator.id, {
+            serverId, sourceId: source.source.id, expectedRevision: source.source.revision,
+        }))).toMatchObject({ ok: true });
+        const installedController = () => inTx(tx => hasActiveDeploymentControllerAssignment(tx, machine.id));
+        await expect(installedController()).resolves.toBe(true);
+
+        await expect(deleteAccountForErasure({ accountId: creator.id })).resolves.toEqual({ status: 'deleted' });
+        await expect(db.account.findUnique({ where: { id: creator.id } })).resolves.toBeNull();
+        await expect(db.projectSource.findUnique({ where: { id: source.source.id } })).resolves.toMatchObject({
+            owner: teamOwner, createdByAccountId: null, deletedAt: expect.any(Date),
+        });
+        await expect(db.projectDeploymentDefaults.findUnique({ where: { projectSourceId: source.source.id } })).resolves.toBeNull();
+        await expect(inTx(tx => readProjectDeploymentDefaultsInTx(tx, successor.id, { serverId, projectSourceId: personal.source.id })))
+            .resolves.toMatchObject({ ok: true, content: retainedDefaults });
+        await expect(db.deploymentEnvironment.findUnique({ where: { id: created.environmentId } })).resolves.toMatchObject({
+            ...environment, controllerMachineId: machine.id, createdByAccountId: successor.id, deletedAt: null,
+        });
+        await expect(installedController()).resolves.toBe(true);
     });
 
     it('requires the current Source Team grant rather than the manager personal Machine ownership', async () => {

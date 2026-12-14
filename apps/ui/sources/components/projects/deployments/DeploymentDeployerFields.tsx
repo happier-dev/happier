@@ -61,8 +61,7 @@ export function DeploymentDeployerFields(props: PeopleFields & Readonly<{
 function useEnvironmentPrincipalCandidates(props: PeopleFields) {
   // Source references provide the choices; the Action owns admission of a selected Account or Group.
   return React.useMemo(() => {
-    const owner = props.source?.owner ?? (props.source
-      ? { kind: 'account' as const, accountId: props.source.createdByAccountId } : props.owner);
+    const owner = props.source?.owner ?? props.owner;
     const refs = [...(owner ? [owner] : []), ...(props.source?.audience.map(grant => grant.principal) ?? [])];
     const teams = new Map<string, TeamAddress>();
     const direct = new Map<string, ReturnType<typeof presentSharePrincipal>>();

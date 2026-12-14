@@ -477,6 +477,7 @@ describe("W72-SERVER-P11 Single-Query inReadSnapshot, N+1 Batching, Storage Righ
         const projectSource = await db.projectSource.create({
             data: {
                 createdByAccountId: account.id,
+                owner: { kind: "account", accountId: account.id },
                 name: "W72 Project",
                 audience: { kind: "account", accountId: account.id },
                 attachments: [],

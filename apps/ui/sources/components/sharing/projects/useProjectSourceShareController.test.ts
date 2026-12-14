@@ -69,7 +69,7 @@ describe('Source audience ShareSheet controller', () => {
         homes.answer(serverId, 'POST /v1/teams/list', { body: { items: [], nextCursor: null } });
         const unknown = { kind: 'account', accountId: 'unresolved-account-id' } as const;
         const source: ProjectSourceV1 = { id: 'source-existing-group-grant', revision: 2, name: 'Repository',
-            createdByAccountId: scope.accountId, repository,
+            createdByAccountId: scope.accountId, owner: { kind: 'account', accountId: scope.accountId }, repository,
             audience: [group, principal, unknown].map(principal => ({ principal, level: 'view' })) };
         homes.answer(serverId, `GET /v1/projects/sources/${source.id}`, { body: { ok: true, canManage: true, source } });
         const executor = createActionExecutor(createActionExecutorBoundaryFixture({
@@ -170,7 +170,7 @@ describe('Source audience ShareSheet controller', () => {
     });
     it('offers view-only audience and serializes additions and removals against acknowledged Source revisions', async () => {
         let source: ProjectSourceV1 = { id: 'source-a', revision: 1, name: 'Repository', createdByAccountId: scope.accountId,
-            repository,
+            owner: { kind: 'account', accountId: scope.accountId }, repository,
             audience: [] };
         const writes: unknown[] = [];
         const executor = createActionExecutor(createActionExecutorBoundaryFixture({

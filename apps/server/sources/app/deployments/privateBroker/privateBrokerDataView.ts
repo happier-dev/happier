@@ -8,12 +8,13 @@ import {
     PRIVATE_BROKER_DATA_VIEW_PRIVATE_ARM_HTTP_PATH_V1, PRIVATE_BROKER_DATA_VIEW_PRIVATE_RUN_HTTP_PATH_V1,
     PRIVATE_BROKER_DATA_VIEW_PRIVATE_CANCEL_HTTP_PATH_V1, SignedPrivateBrokerDataViewCancelV1Schema,
     createPrivateBrokerDataViewCancelSigningInputV1,
-    PrivateBrokerDataViewRunV1Schema, SignedPrivateBrokerDataViewArmV1Schema, computePrivateBrokerDataViewSourceDigestV1,
+    PrivateBrokerDataViewArmV1Schema, PrivateBrokerDataViewPinV1Schema, PrivateBrokerDataViewRunV1Schema,
+    SignedPrivateBrokerDataViewArmV1Schema, computePrivateBrokerDataViewSourceDigestV1,
     createPrivateBrokerDataViewArmSigningInputV1, type PrivateBrokerDataViewArmV1, type PrivateBrokerDataViewPinV1,
 } from '@happier-dev/protocol/dataViews/privateBrokerDataViewV1';
 import { AutomationValidationError, assertHostedDataViewSchedule } from '@/app/automations/automationValidation';
 import { computeNextDueAtForAutomation } from '@/app/automations/automationSchedulingService';
-import { hostedAnalyticsPartitionForAccount } from '@/app/deployments/hostedAnalyticsPartitionReads';
+import { hostedAnalyticsPartition } from '@/app/deployments/hostedAnalyticsPartitionReads';
 import { HostedDatabaseViewDefinitionSchema } from '@/app/dataViews/hostedDatabaseViewDefinition';
 import { runHostedDatabaseViewEffect } from '@/app/dataViews/hostedDatabaseViewEffect';
 import { runHostedAnalyticsViewEffect } from '@/app/dataViews/hostedAnalyticsViewEffect';
@@ -27,7 +28,7 @@ import { brokerFailure, brokerUnavailable, brokerUncertain, runPrivateBrokerOper
 function matchesPin(arm: PrivateBrokerDataViewArmV1, pin: PrivateBrokerDataViewPinV1): boolean {
     const { source } = arm;
     if (source.kind === 'analytics_view' && pin.kind === 'analytics_view') {
-        return source.ownerAccountId === pin.ownerAccountId && source.definition.input.environmentId === pin.environmentId
+        return source.definition.input.environmentId === pin.environmentId
             && source.definition.input.serverId === arm.homeId;
     }
     return source.kind === 'database_query' && pin.kind === 'database_query' && source.engine === pin.engine
@@ -145,13 +146,20 @@ export function registerPrivateBrokerDataViewRoutes(app: FastifyInstance, store:
         const { queryTimeoutMs, ...limits } = HOSTED_DATA_VIEW_LIMITS;
         const deadlines = { leaseExpiresAt: new Date(run.leaseExpiresAt), queryExpiresAt: new Date(now + queryTimeoutMs) };
         const source = arm.source;
-        if (source.kind === 'analytics_view' && (run.analyticsAddress?.serverId !== source.definition.input.serverId
-            || run.analyticsAddress?.environmentId !== source.definition.input.environmentId
-            || run.analyticsPartitionAccountId !== source.ownerAccountId)) {
-            return reply.code(409).send(brokerFailure('data_view_rearm_required'));
-        }
         const pin = stored.binding?.target;
         if (!pin || !('kind' in pin)) return reply.code(403).send(brokerUnavailable());
+        if (source.kind === 'analytics_view') {
+            const address = run.analyticsAddress;
+            // Stored Analytics arms and pins must use the current Source address before the first query or a retained replay.
+            if (!address || pin.kind !== 'analytics_view'
+                || address.projectSourceId !== arm.projectId || address.serverId !== arm.homeId
+                || address.environmentId !== pin.environmentId
+                || !PrivateBrokerDataViewPinV1Schema.safeParse(pin).success
+                || !PrivateBrokerDataViewArmV1Schema.shape.source.safeParse(source).success
+                || !matchesPin(arm, pin)) {
+                return reply.code(409).send(brokerFailure('data_view_rearm_required'));
+            }
+        }
         const definition = source.kind === 'database_query' ? HostedDatabaseViewDefinitionSchema.safeParse(run.databaseDefinition) : undefined;
         if (source.kind === 'database_query' && (pin.kind !== 'database_query' || !definition?.success
             || definition.data.connectionRef.ownerAccountId !== arm.accountId
@@ -185,7 +193,7 @@ export function registerPrivateBrokerDataViewRoutes(app: FastifyInstance, store:
                             ? await runHostedAnalyticsViewEffect({ ...common,
                                 view: { ...limits, id: run.dataViewId, revision: run.dataViewRevision },
                                 source: source.definition, env: settings.analyticsEnv ?? {},
-                                partition: hostedAnalyticsPartitionForAccount(pin.ownerAccountId, pin.environmentId) })
+                                partition: hostedAnalyticsPartition(arm.projectId, pin.environmentId) })
                             : null;
                     if (!outcome) return brokerUnavailable();
                     const { ok, ...body } = outcome.body;

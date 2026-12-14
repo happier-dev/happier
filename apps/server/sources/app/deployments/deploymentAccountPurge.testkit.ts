@@ -5,7 +5,7 @@ import { inTx } from '@/storage/inTx';
 import { createSignedAccountContentBinding } from '@/testkit/accountEncryption';
 import { deleteDeploymentEnvironmentInTx, removeAdmittedDeploymentEnvironmentInTx } from './deploymentDispositionService';
 import { deleteAutomation } from '@/app/automations/automationCrudService';
-import { sourceFromRow } from '@/app/projects/sources/projectSourceService';
+import { deleteProjectSourceInTx, sourceFromRow } from '@/app/projects/sources/projectSourceService';
 import { readDeploymentTargetInTx } from './deploymentTargetLinkService';
 import * as blobFiles from '@/storage/blob/files';
 import { deleteAccountForErasure } from '@/app/plugins/data/accountDataErase';
@@ -31,7 +31,13 @@ async function fixture(retired: boolean, encryptionMode: 'plain' | 'e2ee' = 'pla
     const machine = await db.machine.create({ data: { id: randomUUID(), accountId: account.id, metadata: '{}', installationId: randomUUID() } });
     const source = sharedSourceId
         ? await db.projectSource.findUniqueOrThrow({ where: { id: sharedSourceId } })
-        : await db.projectSource.create({ data: { createdByAccountId: account.id, name: 'Purge', audience: [], attachments: [] } });
+        : await db.projectSource.create({ data: {
+            createdByAccountId: account.id,
+            owner: { kind: 'account', accountId: account.id },
+            name: 'Purge',
+            audience: [],
+            attachments: [],
+        } });
     const artifact = await db.artifact.create({ data: { id: randomUUID(), accountId: account.id,
         header: new Uint8Array(), body: new Uint8Array(), dataEncryptionKey: new Uint8Array() } });
     const content = { contentArtifactId: artifact.id, contentHeaderVersion: 1, contentBodyVersion: 1 };
@@ -70,6 +76,43 @@ async function sharedTeamFixture() {
 }
 
 export function deploymentAccountPurgeCases() {
+    it.each(['deleted', 'live'] as const)('names the live Team Source and allows erasure after Source deletion (%s)', async sourceState => {
+        const f = await fixture(true);
+        const maintainer = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const team = await db.team.create({ data: { name: 'Active Team', memberships: { create: [
+            { accountId: maintainer.id, role: 'owner' },
+            { accountId: f.account.id, role: 'admin' },
+        ] } } });
+        const owner = { kind: 'team' as const, teamId: team.id };
+        await db.projectSource.update({ where: { id: f.source.id }, data: { owner, createdByAccountId: maintainer.id } });
+        const source = () => db.projectSource.findUnique({ where: { id: f.source.id }, select: {
+            owner: true, createdByAccountId: true, deletedAt: true,
+        } });
+        if (sourceState === 'deleted') {
+            await expect(inTx(tx => deleteProjectSourceInTx(tx, maintainer.id, {
+                serverId: 'home', sourceId: f.source.id, expectedRevision: f.source.revision,
+            }))).resolves.toMatchObject({ ok: true, sourceId: f.source.id });
+            await expect(deleteAccountForErasure({ accountId: f.account.id })).resolves.toEqual({ status: 'deleted' });
+            await expect(db.account.findUnique({ where: { id: f.account.id } })).resolves.toBeNull();
+            await expect(db.deploymentEnvironment.findUnique({ where: { id: f.environment.id } })).resolves.toBeNull();
+            await expect(db.deployment.findUnique({ where: { id: f.receipt.id } })).resolves.toBeNull();
+            await expect(source()).resolves.toEqual({ owner, createdByAccountId: maintainer.id, deletedAt: expect.any(Date) });
+        } else {
+            await expect(deleteAccountForErasure({ accountId: f.account.id })).resolves.toEqual({
+                status: 'failed', code: 'account_erasure_deployment_cleanup_required',
+                blocker: { reason: 'source_sharing', projectSourceId: f.source.id },
+            });
+            await expect(db.account.findUnique({ where: { id: f.account.id }, select: { status: true } }))
+                .resolves.toEqual({ status: 'active' });
+            await expect(db.deploymentEnvironment.findUnique({ where: { id: f.environment.id } })).resolves.toEqual(f.environment);
+            await expect(source()).resolves.toEqual({ owner, createdByAccountId: maintainer.id, deletedAt: null });
+        }
+        await expect(db.team.findUnique({ where: { id: team.id }, select: { archivedAt: true } }))
+            .resolves.toEqual({ archivedAt: null });
+        await expect(db.teamMembership.findFirst({ where: { teamId: team.id, accountId: maintainer.id }, select: { role: true } }))
+            .resolves.toEqual({ role: 'owner' });
+    });
+
     it.each(['owner', 'admin'] as const)('erases both authors of a retired Team graph with the %s first', async first => {
         const graph = await sharedTeamFixture();
         const eraser = graph[first];
@@ -82,12 +125,23 @@ export function deploymentAccountPurgeCases() {
         expect(await db.machine.findUnique({ where: { id: other.machine.id } })).toEqual(other.machine);
         expect(await db.deploymentEnvironment.count({ where: { projectSourceId: graph.owner.source.id } })).toBe(0);
         expect(await db.deployment.count({ where: { id: { in: [eraser.receipt.id, other.receipt.id] } } })).toBe(0);
-        expect(await db.projectSource.findUnique({ where: { id: graph.owner.source.id }, select: { deletedAt: true } }))
-            .toEqual(first === 'owner' ? null : { deletedAt: expect.any(Date) });
+        expect(await db.projectSource.findUnique({ where: { id: graph.owner.source.id }, select: {
+            owner: true, createdByAccountId: true, deletedAt: true,
+        } })).toEqual({
+            owner: { kind: 'team', teamId: graph.team.id },
+            createdByAccountId: first === 'owner' ? null : other.account.id,
+            deletedAt: expect.any(Date),
+        });
 
+        if (first === 'admin') {
+            await expect(db.projectDeploymentDefaults.findUnique({ where: { projectSourceId: graph.owner.source.id } }))
+                .resolves.toMatchObject({ contentArtifactId: other.artifact.id });
+        }
         expect(await deleteAccountForErasure({ accountId: other.account.id })).toEqual({ status: 'deleted' });
         expect(await db.account.findUnique({ where: { id: other.account.id } })).toBeNull();
-        expect(await db.projectSource.findUnique({ where: { id: graph.owner.source.id } })).toBeNull();
+        expect(await db.projectSource.findUnique({ where: { id: graph.owner.source.id }, select: {
+            owner: true, createdByAccountId: true, deletedAt: true,
+        } })).toEqual({ owner: { kind: 'team', teamId: graph.team.id }, createdByAccountId: null, deletedAt: expect.any(Date) });
         expect(await db.team.findUnique({ where: { id: graph.team.id } })).toEqual(graph.team);
     });
 
@@ -114,13 +168,84 @@ export function deploymentAccountPurgeCases() {
         const eraser = blocker === 'live Environment' || blocker === 'live Source' ? owner : admin;
         expect(await deleteAccountForErasure({ accountId: eraser.account.id })).toEqual({
             status: 'failed', code: 'account_erasure_deployment_cleanup_required',
-            blocker: { reason: 'source_sharing', ...(eraser === owner ? { projectSourceId: owner.source.id } : {}) },
+            blocker: { reason: 'source_sharing', projectSourceId: owner.source.id },
         });
         expect(await db.account.findUnique({ where: { id: eraser.account.id }, select: { status: true } })).toEqual({ status: 'active' });
         expect(await db.deploymentEnvironment.count({ where: { projectSourceId: owner.source.id } })).toBe(2);
     });
 
-    it('erases an Account whose archived Team ProjectSource was never soft-deleted once all Environments are deleted', async () => {
+    it('names the live Team Source to the author of its deployment defaults without disclosing other content', async () => {
+        const sourceAuthor = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const defaultsAuthor = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const team = await db.team.create({ data: { name: 'Deployment defaults Team', memberships: { create: [
+            { accountId: sourceAuthor.id, role: 'owner' },
+            { accountId: defaultsAuthor.id, role: 'admin' },
+        ] } } });
+        const source = await db.projectSource.create({ data: {
+            createdByAccountId: sourceAuthor.id, owner: { kind: 'team', teamId: team.id },
+            name: 'Shared defaults', audience: [], attachments: [],
+        } });
+        const defaults = await db.artifact.create({ data: { id: randomUUID(), accountId: defaultsAuthor.id,
+            header: new Uint8Array(), body: new Uint8Array(), dataEncryptionKey: new Uint8Array() } });
+        await db.projectDeploymentDefaults.create({ data: { projectSourceId: source.id,
+            contentArtifactId: defaults.id, contentHeaderVersion: 1, contentBodyVersion: 1 } });
+
+        await expect(deleteAccountForErasure({ accountId: defaultsAuthor.id })).resolves.toEqual({
+            status: 'failed', code: 'account_erasure_deployment_cleanup_required',
+            blocker: { reason: 'source_sharing', projectSourceId: source.id },
+        });
+        await expect(db.account.findUnique({ where: { id: defaultsAuthor.id }, select: { status: true } }))
+            .resolves.toEqual({ status: 'active' });
+        await expect(db.projectDeploymentDefaults.findUnique({ where: { projectSourceId: source.id } }))
+            .resolves.toMatchObject({ contentArtifactId: defaults.id });
+    });
+
+    it.each(['deleted Source', 'archived Team', 'archived Team with direct reader'] as const)(
+        'isolates a defaults-only erasure from another author’s retired Environment (%s)', async (state) => {
+            const other = await fixture(true);
+            const eraser = await db.account.create({ data: { encryptionMode: 'plain' } });
+            const archived = state !== 'deleted Source';
+            const directReader = state === 'archived Team with direct reader';
+            const team = await db.team.create({ data: { name: 'Team with a foreign Environment',
+                archivedAt: archived ? new Date() : null, memberships: { create: [
+                    { accountId: other.account.id, role: 'owner' }, { accountId: eraser.id, role: 'admin' },
+                ] } } });
+            const source = await db.projectSource.update({ where: { id: other.source.id }, data: {
+                owner: { kind: 'team', teamId: team.id }, deletedAt: archived ? null : new Date(),
+                audience: directReader ? [{ principal: { kind: 'account', accountId: other.account.id }, level: 'view' }] : [],
+            } });
+            const defaultsContent = await db.artifact.create({ data: { id: randomUUID(), accountId: eraser.id,
+                header: new Uint8Array(), body: new Uint8Array(), dataEncryptionKey: new Uint8Array() } });
+            await db.projectDeploymentDefaults.update({ where: { projectSourceId: source.id }, data: { contentArtifactId: defaultsContent.id } });
+            const preview = await db.deploymentEnvironment.create({ data: {
+                projectSourceId: source.id, createdByAccountId: other.account.id,
+                controllerMachineId: other.machine.id, protection: 'nonProduction', deployerMode: 'managers',
+                contentArtifactId: other.artifact.id, contentHeaderVersion: 1, contentBodyVersion: 1,
+                purpose: 'preview', previewTemplateEnvironmentId: other.environment.id,
+                previewRepositoryId: source.id, previewPullRequestId: '4', previewTargetLinkId: other.link.id,
+                deletedAt: new Date(),
+            } });
+
+            const result = await deleteAccountForErasure({ accountId: eraser.id });
+            if (directReader) {
+                expect(result).toEqual({ status: 'failed', code: 'account_erasure_deployment_cleanup_required',
+                    blocker: { reason: 'source_sharing', projectSourceId: source.id } });
+                await expect(db.projectDeploymentDefaults.findUnique({ where: { projectSourceId: source.id } }))
+                    .resolves.toMatchObject({ contentArtifactId: defaultsContent.id });
+            } else {
+                expect(result).toEqual({ status: 'deleted' });
+                await expect(db.account.findUnique({ where: { id: eraser.id } })).resolves.toBeNull();
+                await expect(db.projectDeploymentDefaults.findUnique({ where: { projectSourceId: source.id } })).resolves.toBeNull();
+            }
+            await expect(db.projectSource.findUnique({ where: { id: source.id } })).resolves.toEqual(source);
+            await expect(db.deploymentEnvironment.findUnique({ where: { id: other.environment.id } })).resolves.toEqual(other.environment);
+            await expect(db.deploymentEnvironment.findUnique({ where: { id: preview.id } })).resolves.toEqual(preview);
+            await expect(db.deploymentTargetLink.findUnique({ where: { id: other.link.id } })).resolves.toEqual(other.link);
+            await expect(db.deployment.findUnique({ where: { id: other.receipt.id } })).resolves.toEqual(other.receipt);
+        },
+    );
+
+    it('retains a Team-owned Source after erasing its creator once all retiring Environments are deleted', async () => {
         const f = await fixture(true);
         const team = await db.team.create({ data: {
             name: 'Archived Team With Undeleted Source',
@@ -131,13 +256,34 @@ export function deploymentAccountPurgeCases() {
             owner: { kind: 'team', teamId: team.id },
             deletedAt: null,
         } });
+        await db.projectDeploymentDefaults.update({ where: { projectSourceId: f.source.id }, data: {
+            contentArtifactId: null, contentHeaderVersion: null, contentBodyVersion: null,
+        } });
+        await db.projectSourceSessionDefaults.create({ data: {
+            sourceId: f.source.id,
+            defaults: { engine: 'fixture' },
+        } });
 
         expect(await deleteAccountForErasure({ accountId: f.account.id })).toEqual({ status: 'deleted' });
         expect(await db.account.findUnique({ where: { id: f.account.id } })).toBeNull();
-        expect(await db.projectSource.findUnique({ where: { id: f.source.id } })).toBeNull();
-        expect(await db.projectDeploymentDefaults.count({ where: { projectSourceId: f.source.id } })).toBe(0);
+        expect(await db.projectSource.findUnique({ where: { id: f.source.id }, select: {
+            owner: true, createdByAccountId: true, deletedAt: true,
+        } })).toEqual({ owner: { kind: 'team', teamId: team.id }, createdByAccountId: null, deletedAt: null });
+        expect(await db.projectSourceSessionDefaults.count({ where: { sourceId: f.source.id } })).toBe(1);
+        expect(await db.projectDeploymentDefaults.findUnique({ where: { projectSourceId: f.source.id } }))
+            .toMatchObject({ projectSourceId: f.source.id, contentArtifactId: null });
         expect(await db.deploymentEnvironment.findUnique({ where: { id: f.environment.id } })).toBeNull();
         expect(await db.team.findUnique({ where: { id: team.id } })).toEqual(team);
+    });
+
+    it('erases a personal Source by persisted owner rather than creator attribution', async () => {
+        const f = await fixture(true);
+        const creator = await db.account.create({ data: { encryptionMode: 'plain' } });
+        await db.projectSource.update({ where: { id: f.source.id }, data: { createdByAccountId: creator.id } });
+
+        expect(await deleteAccountForErasure({ accountId: f.account.id })).toEqual({ status: 'deleted' });
+        expect(await db.projectSource.findUnique({ where: { id: f.source.id } })).toBeNull();
+        expect(await db.account.findUnique({ where: { id: creator.id } })).not.toBeNull();
     });
 
     it.each([
@@ -501,7 +647,7 @@ export function deploymentAccountPurgeCases() {
         } });
         const environment = await db.deploymentEnvironment.update({ where: { id: f.environment.id },
             data: { deletedAt: environmentDeleted ? f.environment.deletedAt : null } });
-        expect(await deleteAccountForErasure({ accountId: f.account.id })).toMatchObject({ status: 'failed', code: 'account_erasure_deployment_cleanup_required', blocker: { reason: 'source_sharing', projectSourceId: f.source.id } });
+        expect(await deleteAccountForErasure({ accountId: f.account.id })).toMatchObject({ status: 'failed', code: 'account_erasure_deployment_cleanup_required', blocker: { reason: 'source_sharing' } });
         expect(await db.deploymentEnvironment.findUnique({ where: { id: environment.id } })).toEqual(environment);
         expect(await db.deployment.findUnique({ where: { id: f.receipt.id } })).toEqual(f.receipt);
     });
@@ -515,20 +661,17 @@ export function deploymentAccountPurgeCases() {
             owner: { kind: 'team', teamId: team.id }, deletedAt: new Date(),
         } });
 
-        expect(await deleteAccountForErasure({ accountId: f.account.id })).toMatchObject({
-            status: 'failed', code: 'account_erasure_deployment_cleanup_required',
-            blocker: { reason: 'source_sharing', projectSourceId: f.source.id },
-        });
-        const archived = await db.team.update({ where: { id: team.id }, data: { archivedAt: new Date() } });
         expect(await deleteAccountForErasure({ accountId: f.account.id })).toEqual({ status: 'deleted' });
         expect(await db.account.findUnique({ where: { id: f.account.id } })).toBeNull();
-        expect(await db.projectSource.findUnique({ where: { id: f.source.id } })).toBeNull();
+        expect(await db.projectSource.findUnique({ where: { id: f.source.id }, select: {
+            owner: true, createdByAccountId: true, deletedAt: true,
+        } })).toEqual({ owner: { kind: 'team', teamId: team.id }, createdByAccountId: null, deletedAt: expect.any(Date) });
         expect(await db.projectDeploymentDefaults.count({ where: { projectSourceId: f.source.id } })).toBe(0);
         expect(await db.deploymentEnvironment.findUnique({ where: { id: f.environment.id } })).toBeNull();
         expect(await db.deploymentTargetLink.findUnique({ where: { id: f.link.id } })).toBeNull();
         expect(await db.deployment.count({ where: { environmentId: f.environment.id } })).toBe(0);
         expect(await db.deploymentDomain.count({ where: { environmentId: f.environment.id } })).toBe(0);
-        expect(await db.team.findUnique({ where: { id: team.id } })).toEqual(archived);
+        expect(await db.team.findUnique({ where: { id: team.id } })).toEqual(team);
         expect(await db.teamMembership.findUnique({ where: { id: membership.id } })).toEqual(membership);
     });
 
