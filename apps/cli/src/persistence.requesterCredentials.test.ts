@@ -11,6 +11,7 @@ import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/enc
 import { SessionRequesterBootstrapCredentialsV1Schema } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { openSessionDataEncryptionKey } from '@/api/client/openSessionDataEncryptionKey';
 import { encodeBase64 } from '@/api/encryption';
+import { encryptSessionPayload, openSessionEncryptionContextFromCredentials } from '@/session/transport/encryption/sessionEncryptionContext';
 import { configuration } from '@/configuration';
 import { decodeStoredCredentials, encodeRequesterCredentials, encodeStoredCredentials, hasStoredSessionCredentialProvenance,
   readStoredCredentials, readStoredCredentialsForServerId, type StoredCredentials } from '@/persistence';
@@ -94,6 +95,28 @@ describe('requester Session private credential custody', () => {
     const envelope = encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'session', suite: 'legacy', dataKey: sessionKey, recipientPublicKey: contentPublicKey,
       randomBytes: tweetnacl.randomBytes }));
     expect(openSessionDataEncryptionKey({ credential: child, encryptedDataEncryptionKeyBase64: envelope })).toEqual(sessionKey);
+    await expect(openSessionEncryptionContextFromCredentials(child, {
+      id: binding.sessionId, dataEncryptionKey: envelope,
+    })).resolves.toEqual({ encryptionVariant: 'dataKey', encryptionKey: sessionKey });
+    await expect(openSessionEncryptionContextFromCredentials(child, {
+      id: 'alice-session', dataEncryptionKey: envelope,
+    })).resolves.toBeNull();
+
+    const layoutOneRow = {
+      id: binding.sessionId, metadataLayoutVersion: 1,
+      metadata: encryptSessionPayload({
+        ctx: { encryptionVariant: 'dataKey', encryptionKey: sessionKey }, payload: { v: 1 },
+      }),
+      dataEncryptionKey: envelope,
+    };
+    expect((await openSessionEncryptionContextFromCredentials(child, layoutOneRow)) !== null).toBe(true);
+    const foreignEnvelope = encodeBase64(sealEncryptedDataKeyEnvelopeV1({
+      purpose: 'session', suite: 'legacy', dataKey: tweetnacl.randomBytes(32),
+      recipientPublicKey: contentPublicKey, randomBytes: tweetnacl.randomBytes,
+    }));
+    expect((await openSessionEncryptionContextFromCredentials(child, {
+      ...layoutOneRow, dataEncryptionKey: foreignEnvelope,
+    })) === null).toBe(true);
   });
 
   it('sends a content-key-only guest\'s credentials byte-identical to what it stores', () => {

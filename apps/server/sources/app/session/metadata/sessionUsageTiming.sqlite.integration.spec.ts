@@ -99,7 +99,17 @@ describe('Session timing grants the content CAS', () => {
             expectedOwnerMetadata: ownerMetadata, ownerMetadata, sharedMetadata: { ciphertext: shared(1), expectedVersion: 0 },
             agentState: { ciphertext: state(1), expectedVersion: 0 }, usageTimingV1: timing };
         expect(await updateSessionMetadataEnvelopeTuple(ownerPatch)).toMatchObject({ ok: true });
-        expect((await db.session.findUniqueOrThrow({ where: { id: session.id } })).usageTimingV1).toEqual(timing);
+        const ownerRow = await db.session.findUniqueOrThrow({ where: { id: session.id } });
+        expect(ownerRow.usageTimingV1).toEqual(timing);
+        const nextAgentTiming = { v: 1 as const, minMs: 200, maxMs: 200 };
+        expect(await updateSessionMetadataEnvelopeTuple({ ...ownerPatch,
+            sharedMetadata: { ciphertext: shared(1), expectedVersion: 1 },
+            agentState: { ciphertext: state(2), expectedVersion: 1 },
+            usageTimingV1: { v: 1, agentState: nextAgentTiming },
+        })).toMatchObject({ ok: true });
+        const afterAgentState = await db.session.findUniqueOrThrow({ where: { id: session.id } });
+        expect(afterAgentState.ownerMetadata).toBe(ownerRow.ownerMetadata);
+        expect(afterAgentState.usageTimingV1).toEqual({ ...timing, agentState: nextAgentTiming });
         expect((await db.accountChange.findUniqueOrThrow({ where: { accountId_kind_entityId: {
             accountId: owner.id, kind: 'session', entityId: session.id,
         } } })).hint).toMatchObject({ memoryLocalityChanged: false, transcriptSeq: 0 });
@@ -108,10 +118,10 @@ describe('Session timing grants the content CAS', () => {
         await db.accountSessionFollow.create({ data: { accountId: editor.id, sessionId: session.id } });
         const empty = { v: 1 as const, minMs: null, maxMs: null };
         expect(await updateSessionMetadataEnvelopeTuple({ actorUserId: editor.id, sessionId: session.id, mode: 'shared_editor',
-            metadataLayoutVersion: 1, authentication, sharedMetadata: { ciphertext: shared(2), expectedVersion: 1 },
+            metadataLayoutVersion: 1, authentication, sharedMetadata: { ciphertext: shared(2), expectedVersion: 2 },
             usageTimingV1: { v: 1, metadata: empty, agentState: empty } })).toMatchObject({ ok: true });
         const afterShared = await db.session.findUniqueOrThrow({ where: { id: session.id } });
-        expect(afterShared.usageTimingV1).toEqual({ ...timing, metadata: null });
+        expect(afterShared.usageTimingV1).toEqual({ ...timing, metadata: null, agentState: nextAgentTiming });
         expect(await updateSessionMetadataEnvelopeTuple({ ...ownerPatch, sharedMetadata: { ciphertext: shared(3), expectedVersion: 0 } }))
             .toMatchObject({ ok: false, error: 'version-mismatch' });
         expect(await db.session.findUniqueOrThrow({ where: { id: session.id } })).toEqual(afterShared);

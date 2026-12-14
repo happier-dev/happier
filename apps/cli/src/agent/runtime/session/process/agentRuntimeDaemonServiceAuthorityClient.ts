@@ -620,6 +620,7 @@ export async function attestCurrentRunnerAgentSessionOpen(
     providerSessionId: string | null;
     openedRuntimeDescriptor?: SessionOpenAttestationOperation['openedRuntimeDescriptor'];
     awaitProviderSessionIdPersistence?: SessionOpenAttestationOperation['awaitProviderSessionIdPersistence'];
+    ownerRuntimeFacts?: SessionOpenAttestationOperation['ownerRuntimeFacts'];
     timeoutMs?: number | null;
     signal?: AbortSignal;
   }>,
@@ -643,6 +644,7 @@ export async function attestCurrentRunnerAgentSessionOpen(
           providerSessionId: input.providerSessionId,
           ...(input.openedRuntimeDescriptor ? { openedRuntimeDescriptor: input.openedRuntimeDescriptor } : {}),
           ...(input.awaitProviderSessionIdPersistence ? { awaitProviderSessionIdPersistence: true as const } : {}),
+          ...(input.ownerRuntimeFacts ? { ownerRuntimeFacts: input.ownerRuntimeFacts } : {}),
         },
       }),
       ...(input.timeoutMs !== undefined

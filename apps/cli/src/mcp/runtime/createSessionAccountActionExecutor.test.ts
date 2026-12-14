@@ -119,6 +119,28 @@ describe('Session MCP Account routing', () => {
     }
   });
 
+  it('routes protected status writes through the witnessed Account Action owner', async () => {
+    const input = { sessionId: 'caller-session', reason: 'Waiting for native approval' };
+    const outcome = { ok: true as const, result: { ok: true, sessionId: input.sessionId, reason: input.reason, version: 4 } };
+    const daemon = await createSessionDaemonAuthorityFixture({ sessionId: input.sessionId, execute: async operation => {
+      expect(operation).toMatchObject({ actionId: 'session.status.set_reason', input, witness: {
+        turnId: 'host-turn', inputId: 'host-input', userMessageSeq: 1,
+      } });
+      return outcome;
+    } });
+    const executor = createSessionAccountActionExecutor({ hasAccountAuthority: false, base: createRestrictedExecutor(), client: {
+      sessionId: input.sessionId, getServerBinding: () => ({ serverId: 'home', serverUrl: 'https://home.test' }),
+      rpcHandlerManager: { invokeLocal: async () => null, registerHandler() {} }, updateMetadata() {
+        throw new Error('A protected status update must use the daemon');
+      },
+      getActiveTurnAdmissionWitness: () => ({ turnId: 'host-turn', inputId: 'host-input', userMessageSeq: 1, userMessageSeqs: [1],
+        agentStartCaller: { kind: 'session', sessionId: input.sessionId, starterDepth: 0, turnDepth: 0 } }),
+    } });
+    try {
+      expect(await executor.execute('session.status.set_reason', input, { surface: 'agent' })).toEqual(outcome);
+    } finally { await daemon.close(); }
+  });
+
   it('sends a native value-free secret request to the daemon that owns Session custody', async () => {
     const input = { purpose: 'Read an authorized test value', delivery: { kind: 'session_commands', variable: 'API_TOKEN' } };
     const pending = { ok: true as const, result: { kind: 'approval_request_created', artifactId: 'secret-approval', actionId: SECRET_REQUEST_ACTION_ID_V1 } };

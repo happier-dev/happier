@@ -90,8 +90,8 @@ type NativeAgentSessionOpenIntent =
 type NativeAgentSessionRuntimeCreation = Readonly<{
     operations: PluginRuntimeHookOperations;
     runtimeDescriptorV1?: HostSessionRuntimeFactoryResult<PluginRuntimeHookOperations>['runtimeDescriptorV1'];
-    openedRuntimeDescriptorPublication?: HostSessionRuntimeFactoryResult<PluginRuntimeHookOperations>['openedRuntimeDescriptorPublication'];
-    daemonOwnsProviderSessionId?: HostSessionRuntimeFactoryResult<PluginRuntimeHookOperations>['daemonOwnsProviderSessionId'];
+    daemonOpenIdentityPublication?: HostSessionRuntimeFactoryResult<PluginRuntimeHookOperations>['daemonOpenIdentityPublication'];
+    publishOwnerRuntimeFacts?: HostSessionRuntimeFactoryResult<PluginRuntimeHookOperations>['publishOwnerRuntimeFacts'];
     configuration?: AgentSessionConfigurationSnapshot | null;
     runtimeCapabilities?: HostSessionRuntimeFactoryResult<PluginRuntimeHookOperations>['runtimeCapabilities'];
     skillsDelivered?: boolean;
@@ -151,12 +151,14 @@ function bindReplaceableNativeAgentSessionOperations(params: Readonly<{
     ) => Promise<NativeAgentSessionRuntimeCreation>;
 }>): PluginRuntimeHookOperations & Readonly<{
     setRuntimeReplacementLifecycle?: (lifecycle: HostRuntimeReplacementLifecycle) => void;
+    publishOwnerRuntimeFacts?: NativeAgentSessionRuntimeCreation['publishOwnerRuntimeFacts'];
 }> {
     if (!params.recreateOperations) {
         return params.initialRuntime.operations;
     }
 
     let currentOperations = params.initialRuntime.operations;
+    let publishCurrentOwnerRuntimeFacts = params.initialRuntime.publishOwnerRuntimeFacts;
     const hasRollbackConversation = currentOperations.rollbackConversation !== undefined;
     const hasRefreshGoal = currentOperations.refreshGoal !== undefined;
     const hasSetGoal = currentOperations.setGoal !== undefined;
@@ -319,6 +321,7 @@ function bindReplaceableNativeAgentSessionOperations(params: Readonly<{
                 );
             }
             currentOperations = nextOperations;
+            publishCurrentOwnerRuntimeFacts = nextRuntime.publishOwnerRuntimeFacts;
             runtimeBindingEpoch += 1;
             reapplyRuntimeHandlers();
             await replacementLifecycle?.onSuccessorBound();
@@ -663,6 +666,12 @@ function bindReplaceableNativeAgentSessionOperations(params: Readonly<{
         readSessionIdentity() {
             return currentOperations.readSessionIdentity();
         },
+        ...(params.initialRuntime.publishOwnerRuntimeFacts ? {
+            async publishOwnerRuntimeFacts(facts: Parameters<NonNullable<NativeAgentSessionRuntimeCreation['publishOwnerRuntimeFacts']>>[0]) {
+                if (runtimeClosed || !publishCurrentOwnerRuntimeFacts) throw new Error('Owner runtime facts publisher is unavailable');
+                await publishCurrentOwnerRuntimeFacts(facts);
+            },
+        } : {}),
         readSessionStartupInstructions: () => currentOperations.readSessionStartupInstructions?.() ?? null,
         readSessionStartupInstructionsSupport: () => currentOperations.readSessionStartupInstructionsSupport?.(),
         ...(hasCloudTranscriptObservation ? {
@@ -1184,11 +1193,11 @@ export async function createNativeAgentHostSessionRuntimePlan(params: Readonly<{
                         ...(initialRuntime.runtimeDescriptorV1
                             ? { runtimeDescriptorV1: initialRuntime.runtimeDescriptorV1 }
                             : {}),
-                        ...(initialRuntime.openedRuntimeDescriptorPublication
-                            ? { openedRuntimeDescriptorPublication: initialRuntime.openedRuntimeDescriptorPublication }
+                        ...(initialRuntime.daemonOpenIdentityPublication
+                            ? { daemonOpenIdentityPublication: initialRuntime.daemonOpenIdentityPublication }
                             : {}),
-                        ...(initialRuntime.daemonOwnsProviderSessionId
-                            ? { daemonOwnsProviderSessionId: true }
+                        ...(operations.publishOwnerRuntimeFacts
+                            ? { publishOwnerRuntimeFacts: operations.publishOwnerRuntimeFacts }
                             : {}),
                         ...(initialRuntime.configuration
                             ? { configuration: initialRuntime.configuration }

@@ -1,7 +1,8 @@
 import type { StoredCredentials } from '@/persistence';
+import { readSessionMetadataLayoutVersion } from '@/session/metadata/sessionMetadataLayout';
 
 import { decodeEncryptedDataKeyEnvelopeV1Base64 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
-import { ENCRYPTED_DATA_KEY_OTHER_TAG, readEncryptedDataKeyEnvelopeV1Base64Tag } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
+import { ENCRYPTED_DATA_KEY_LEGACY_TAG, ENCRYPTED_DATA_KEY_OTHER_TAG, readEncryptedDataKeyEnvelopeV1Base64Tag } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
 import { PairingContentRelinkRequiredError } from '@happier-dev/protocol/crypto/pairingProvisioning';
 import { readSessionKeyBoundSharedMetadataV1, type SessionSharedMetadataV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { decodeBase64, decrypt } from '../encryption';
@@ -27,19 +28,52 @@ export function openSessionDataEncryptionKey(params: {
   }
 }
 
+type ServedSessionKeyRow = Readonly<{
+  id?: unknown;
+  dataEncryptionKey?: unknown;
+  metadata?: unknown;
+  metadataLayoutVersion?: unknown;
+}>;
+
+export type AdmittedSessionDataKey = Readonly<{ sessionId: string; dataKey: Uint8Array }>;
+
+export function readProtectedSessionDataKeyScope(credential: StoredCredentials | null | undefined) {
+  if (!credential) return null;
+  const { encryption, requesterSessionCredentialScope } = credential;
+  return encryption?.type === 'dataKey' && !encryption.contentRoot && requesterSessionCredentialScope?.requesterSession
+    ? requesterSessionCredentialScope
+    : null;
+}
+
 export async function openServedSessionDataEncryptionKey(params: Readonly<{
   credential: StoredCredentials;
-  encryptedDataEncryptionKeyBase64: unknown;
+  session?: ServedSessionKeyRow;
+  admittedSessionDataKey?: AdmittedSessionDataKey;
 }>): Promise<Uint8Array | null> {
-  const dataEncryptionKey = params.encryptedDataEncryptionKeyBase64;
+  const dataEncryptionKey = params.session?.dataEncryptionKey;
+  const protectedSessionId = readProtectedSessionDataKeyScope(params.credential)?.requesterSession?.sessionId;
+  if (protectedSessionId) {
+    const { admittedSessionDataKey, session } = params;
+    if (session?.id !== protectedSessionId || typeof dataEncryptionKey !== 'string') return null;
+    const tag = readEncryptedDataKeyEnvelopeV1Base64Tag(dataEncryptionKey);
+    if (!admittedSessionDataKey && tag === ENCRYPTED_DATA_KEY_LEGACY_TAG) {
+      const legacyDataKey = openSessionDataEncryptionKey({
+        credential: params.credential, encryptedDataEncryptionKeyBase64: dataEncryptionKey,
+      });
+      return readSessionMetadataLayoutVersion(session.metadataLayoutVersion) === 0
+        ? legacyDataKey
+        : proveServedSessionDataKey(session, legacyDataKey)?.dataKey ?? null;
+    }
+    if (admittedSessionDataKey?.sessionId !== protectedSessionId || tag === null) return null;
+    return proveServedSessionDataKey(session, admittedSessionDataKey.dataKey)?.dataKey ?? null;
+  }
   if (typeof dataEncryptionKey === 'string'
     && readEncryptedDataKeyEnvelopeV1Base64Tag(dataEncryptionKey) === ENCRYPTED_DATA_KEY_OTHER_TAG) {
     return openResourceDataKeyEnvelope({ credentials: params.credential, dataEncryptionKey, purpose: 'session' });
   }
-  return openSessionDataEncryptionKey(params);
+  return openSessionDataEncryptionKey({ credential: params.credential, encryptedDataEncryptionKeyBase64: dataEncryptionKey });
 }
 
-type ServedSessionKeyRow = Readonly<{ dataEncryptionKey?: unknown; metadata?: unknown; metadataLayoutVersion?: unknown }>;
 type ProvenSessionDataKey = Readonly<{ dataKey: Uint8Array; sharedMetadata: SessionSharedMetadataV1 }>;
 
 /**
@@ -51,13 +85,11 @@ export async function openSessionDataEncryptionKeyForReseal(params: Readonly<{
   credential: StoredCredentials;
   session: ServedSessionKeyRow;
 }>): Promise<ProvenSessionDataKey | null> {
-  const dataKey = await openServedSessionDataEncryptionKey({
-    credential: params.credential, encryptedDataEncryptionKeyBase64: params.session.dataEncryptionKey,
-  });
-  return proveSessionDataKeyForReseal(params.session, dataKey);
+  const dataKey = await openServedSessionDataEncryptionKey(params);
+  return proveServedSessionDataKey(params.session, dataKey);
 }
 
-function proveSessionDataKeyForReseal(session: ServedSessionKeyRow, dataKey: Uint8Array | null): ProvenSessionDataKey | null {
+function proveServedSessionDataKey(session: ServedSessionKeyRow, dataKey: Uint8Array | null): ProvenSessionDataKey | null {
   if (!dataKey || typeof session.metadata !== 'string') return null;
   let decryptedMetadata: unknown;
   try {

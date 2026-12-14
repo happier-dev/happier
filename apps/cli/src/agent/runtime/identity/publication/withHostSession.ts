@@ -197,8 +197,8 @@ export function withHostSessionRuntimeIdentityPublication(params: Readonly<{
           terminalRemoteModeLoop,
           configuration,
           runtimeDescriptorV1,
-          openedRuntimeDescriptorPublication,
-          daemonOwnsProviderSessionId,
+          daemonOpenIdentityPublication,
+          publishOwnerRuntimeFacts,
           runtimeCapabilities,
           skillsDelivered,
           admittedProviderBindingHandoff,
@@ -221,7 +221,7 @@ export function withHostSessionRuntimeIdentityPublication(params: Readonly<{
               }
             : {}),
         };
-        if (openedRuntimeDescriptor && openedRuntimeDescriptorPublication !== 'daemon-open-attestation') {
+        if (openedRuntimeDescriptor && !daemonOpenIdentityPublication) {
           await runtimeParams.session.updateMetadata((metadata) => (
             applyRuntimeDescriptorSessionMetadata(
               metadata,
@@ -242,10 +242,8 @@ export function withHostSessionRuntimeIdentityPublication(params: Readonly<{
           ...(configuration ? { configuration } : {}),
           ...(skillsDelivered !== undefined ? { skillsDelivered } : {}),
           ...(openedRuntimeDescriptor ? { runtimeDescriptorV1: openedRuntimeDescriptor } : {}),
-          ...(openedRuntimeDescriptor && openedRuntimeDescriptorPublication
-            ? { openedRuntimeDescriptorPublication }
-            : {}),
-          ...(daemonOwnsProviderSessionId ? { daemonOwnsProviderSessionId } : {}),
+          ...(daemonOpenIdentityPublication ? { daemonOpenIdentityPublication } : {}),
+          ...(publishOwnerRuntimeFacts ? { publishOwnerRuntimeFacts } : {}),
           ...(runtimeCapabilities ? { runtimeCapabilities } : {}),
           ...(admittedProviderBindingHandoff
             ? { admittedProviderBindingHandoff }

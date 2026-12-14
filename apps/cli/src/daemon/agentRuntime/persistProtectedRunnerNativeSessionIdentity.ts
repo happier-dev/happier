@@ -2,9 +2,11 @@ import { applyRuntimeDescriptorSessionMetadata } from '@happier-dev/agents/sessi
 import { projectRuntimeDescriptorForAgentSurface } from '@happier-dev/agents/runtime/identity/readAgentSurfaceRuntimeDescriptorV1';
 import type { RuntimeDescriptorV1 } from '@happier-dev/protocol/sessions/metadata/runtime-descriptor';
 import { getAgentResumeConfig } from '@happier-dev/agents/manifest';
+import { PluginError } from '@happier-dev/plugin-sdk';
 import { readProviderSessionIdSessionState, writeProviderSessionIdSessionState } from '@happier-dev/agents/session/state/bindings/providerSessionId';
 import { resolveAgentIdFromSessionMetadata } from '@happier-dev/agents/runtime/identity/resolveAgentIdFromSessionMetadata';
 
+import { applySessionOwnerRuntimeFacts, type SessionOwnerRuntimeFacts } from '@/agent/runtime/identity/metadata/ownerRuntimeFacts';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import type { RequesterSessionRuntimeContext } from '@/daemon/sessionEncryption/requesterSessionCredentials';
 import type { AgentSessionRunnerBindingV1 } from '@/plugins/runtime/runner/agentSessionRunnerFactoryBinding';
@@ -13,51 +15,66 @@ import { fetchSessionByIdCompat } from '@/session/transport/http/sessionsHttp';
 
 import { matchesRetainedSessionAgentId } from './runnerAgentSessionOpenAttestation';
 
-/** Publish the exact runner's native identity through the daemon's Account credentials. */
-export async function persistProtectedRunnerNativeSessionIdentity(input: Readonly<{
+type ProtectedRunnerOwnerPublication =
+  | Readonly<{ kind: 'identity'; providerSessionId: string | null; openedRuntimeDescriptor?: RuntimeDescriptorV1 }>
+  | Readonly<{ kind: 'runtimeFacts'; facts: SessionOwnerRuntimeFacts }>;
+
+/** Publish the exact runner's owner fields through the daemon's Account credentials. */
+export async function persistProtectedRunnerOwnerMetadata(input: Readonly<{
   runtime: RequesterSessionRuntimeContext;
   retainedAgent: AgentSessionRunnerBindingV1;
   sessionId: string;
-  providerSessionId: string | null;
-  openedRuntimeDescriptor?: RuntimeDescriptorV1;
-  isTrackedCurrent(): boolean;
+  publication: ProtectedRunnerOwnerPublication;
+  isTrackedCurrent(): boolean | Promise<boolean>;
   signal: AbortSignal;
 }>): Promise<boolean> {
+  const { publication } = input;
   const { runtime } = input;
   const { bootstrap } = runtime;
   const { credentials } = bootstrap;
-  if (!bootstrap.allowNativeAccountCredentials
+  if ((publication.kind === 'identity' && !bootstrap.allowNativeAccountCredentials)
     || bootstrap.accountEncryptionMode !== 'e2ee' || bootstrap.getBoundSessionId() !== input.sessionId
     || credentials.encryption?.type !== 'dataKey' || !credentials.encryption.contentRoot) return false;
 
-  const verifyCurrent = async () => input.isTrackedCurrent() && await runtime.isCurrent(input.signal) && input.isTrackedCurrent();
+  const verifyCurrent = async (): Promise<boolean> => {
+    if (!await input.isTrackedCurrent()) return false;
+    if (!await runtime.isCurrent(input.signal)) {
+      throw new PluginError({ code: 'requester_session_not_current', message: 'Requester Session is no longer current' });
+    }
+    return await input.isTrackedCurrent();
+  };
   if (!await verifyCurrent()) return false;
   return await runWithServerHttpBaseUrl(bootstrap.serverHttpBaseUrl, async () => {
     const rawSession = await fetchSessionByIdCompat({ reason: 'session-control', token: credentials.token,
       sessionId: input.sessionId, signal: input.signal });
-    if (!rawSession) throw new Error('protected_native_identity_session_unavailable');
+    if (!rawSession) throw new Error('protected_runner_owner_metadata_session_unavailable');
     const written = await updateSessionMetadataWithRetry({ credentials, token: credentials.token, sessionId: input.sessionId, rawSession,
       currentness: { signal: input.signal, verifyCurrent },
       updater: metadata => {
-        const needsProviderIdentity = input.providerSessionId !== null
+        const needsProviderIdentity = publication.kind === 'identity' && publication.providerSessionId !== null
           && readProviderSessionIdSessionState(metadata).value === null;
-        if (!input.openedRuntimeDescriptor && !needsProviderIdentity) return metadata;
+        if (publication.kind === 'identity' && !publication.openedRuntimeDescriptor && !needsProviderIdentity) return metadata;
         const agentId = resolveAgentIdFromSessionMetadata(metadata);
         if (!agentId || !matchesRetainedSessionAgentId(input.retainedAgent, agentId)) {
-          throw new Error('protected_native_identity_agent_mismatch');
+          throw new PluginError({
+            code: 'protected_runner_owner_metadata_agent_mismatch',
+            message: 'Session Agent does not match the retained runner Agent',
+          });
         }
-        const updated = input.openedRuntimeDescriptor
-          ? applyRuntimeDescriptorSessionMetadata(metadata, projectRuntimeDescriptorForAgentSurface(input.openedRuntimeDescriptor))
+        if (publication.kind === 'runtimeFacts') return applySessionOwnerRuntimeFacts(metadata, publication.facts);
+
+        const updated = publication.openedRuntimeDescriptor
+          ? applyRuntimeDescriptorSessionMetadata(metadata, projectRuntimeDescriptorForAgentSurface(publication.openedRuntimeDescriptor))
           : metadata;
         return needsProviderIdentity
           ? writeProviderSessionIdSessionState(updated, {
             metadataKey: getAgentResumeConfig(agentId)?.vendorResumeIdField ?? null,
-            value: input.providerSessionId,
+            value: publication.providerSessionId,
           })
           : updated;
       },
     });
-    return input.providerSessionId === null
-      || readProviderSessionIdSessionState(written.metadata).value === input.providerSessionId;
+    return publication.kind === 'runtimeFacts' || publication.providerSessionId === null
+      || readProviderSessionIdSessionState(written.metadata).value === publication.providerSessionId;
   });
 }

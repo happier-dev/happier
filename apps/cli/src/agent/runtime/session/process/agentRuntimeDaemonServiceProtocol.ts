@@ -2,6 +2,7 @@ import { WorkflowOriginDaemonDemandSchema, WorkflowOriginDaemonResultSchema } fr
 import { lazyZodSchema } from '@happier-dev/protocol/lazyZodSchema';
 import { SelectedMcpFactsSchema } from './selectedSessionMcpFacts';
 import { z } from 'zod/mini';
+import { SessionOwnerRuntimeFactsSchema } from '@/agent/runtime/identity/metadata/ownerRuntimeFacts';
 import { SessionSpawnLaunchErrorV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnLaunchErrorV1';
 import { AgentSessionConnectedAccountIdentityObservedEventV1Schema } from '@happier-dev/protocol/runtime/agentSessionV1';
 import { MachineReachV1Schema, SessionAgentSpawnPolicyV1StrictSchema } from '@happier-dev/protocol/account/settings/sessionAgentSpawnPolicyV1';
@@ -240,6 +241,7 @@ const SessionOpenAttestOperationSchema = z.strictObject({
   providerSessionId: z.nullable(OpaqueIdSchema),
   openedRuntimeDescriptor: z.optional(RuntimeDescriptorV1Schema),
   awaitProviderSessionIdPersistence: z.optional(z.literal(true)),
+  ownerRuntimeFacts: z.optional(SessionOwnerRuntimeFactsSchema),
 }).check(z.refine((operation) => !operation.openedRuntimeDescriptor || operation.phase === 'commit', {
   path: ['openedRuntimeDescriptor'],
   message: 'An opened runtime descriptor requires a committed Session open',
@@ -248,6 +250,13 @@ const SessionOpenAttestOperationSchema = z.strictObject({
 ), {
   path: ['awaitProviderSessionIdPersistence'],
   message: 'Provider Session identity persistence requires a committed create with a provider Session ID',
+}), z.refine((operation) => !operation.ownerRuntimeFacts || (
+  operation.phase === 'commit' && !operation.failure && !operation.openedRuntimeDescriptor
+    && !operation.awaitProviderSessionIdPersistence
+    && Object.keys(operation.ownerRuntimeFacts).length > 0
+), {
+  path: ['ownerRuntimeFacts'],
+  message: 'Owner runtime facts require a publication after Session open',
 }));
 
 const TurnAdmissionAuthorizeOperationSchema = z.strictObject({

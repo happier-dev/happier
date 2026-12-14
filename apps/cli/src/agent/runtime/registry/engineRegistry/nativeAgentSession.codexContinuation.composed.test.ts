@@ -144,8 +144,7 @@ describe('native Codex continuation startup settlement', () => {
                 const created = await opening;
                 expect(fixture.requests.some(request => request.method === 'thread/start')).toBe(true);
                 expect(created.runtimeDescriptorV1).toMatchObject({ agentId: 'codex', agent: { backendMode: 'appServer' } });
-                expect(created.openedRuntimeDescriptorPublication).toBe('daemon-open-attestation');
-                expect(created.daemonOwnsProviderSessionId).toBe(true);
+                expect(created.daemonOpenIdentityPublication).toBe('create');
                 expect(attestSessionOpen).toHaveBeenCalledWith(expect.objectContaining({
                     phase: 'commit',
                     request: expect.objectContaining({ sessionId, kind: 'create' }),

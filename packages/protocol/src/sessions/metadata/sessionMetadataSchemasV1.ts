@@ -2,7 +2,7 @@ import { SessionUsageLimitWaitStateV1Schema } from '../state/valueSchemas/usageL
 import { SessionForkV1Schema } from './sessionForkV1.js';
 import { SessionLifecycleStateReasonSchema } from './sessionDisplaySchemasV1.js';
 export { SessionLifecycleStateReasonSchema, type SessionLifecycleStateReason } from './sessionDisplaySchemasV1.js';
-import { UsageSessionTimingV1Schema } from '../../usage/usageTimingV1.js';
+import { UsageSessionTimingV1Schema, UsageTimingBoundsV1Schema } from '../../usage/usageTimingV1.js';
 import { SessionStatusProgressV1Schema } from '../work/state/sessionWorkStatePrimary.js';
 import {
   SessionWorkStateGoalCapabilitiesV1Schema,
@@ -293,10 +293,17 @@ export type SessionMetadataPublisherPreconditionV1 = z.infer<
   typeof SessionMetadataPublisherPreconditionV1Schema
 >;
 
+const SessionMetadataOwnerPatchUsageTimingV1Schema = lazyZodSchema(() => z.strictObject({
+  v: z.literal(1),
+  // An unchanged opaque owner leaf can retain its contribution to metadata timing.
+  metadata: z.optional(z.nullable(UsageTimingBoundsV1Schema)),
+  agentState: z.nullable(UsageTimingBoundsV1Schema),
+}));
+
 export const SessionMetadataOwnerPatchV1Schema: z.ZodMiniObject<{
     mode: z.ZodMiniLiteral<"owner">;
     usageLimitWaitV1: z.ZodMiniOptional<typeof SessionUsageLimitWaitStateV1Schema>;
-    usageTimingV1: z.ZodMiniOptional<typeof UsageSessionTimingV1Schema>;
+    usageTimingV1: z.ZodMiniOptional<typeof SessionMetadataOwnerPatchUsageTimingV1Schema>;
     displayProjectionV1: z.ZodMiniOptional<z.ZodMiniNullable<typeof SessionDisplayProjectionV1Schema>>;
     projectKey: z.ZodMiniOptional<z.ZodMiniNullable<typeof NonBlankOpaqueIdentifierSchema>>;
     workspaceId: z.ZodMiniOptional<z.ZodMiniNullable<typeof NonBlankOpaqueIdentifierSchema>>;
@@ -315,7 +322,7 @@ export const SessionMetadataOwnerPatchV1Schema: z.ZodMiniObject<{
 }, z.core.$strict> = lazyZodSchema(() => z.strictObject({
   mode: z.literal('owner'),
   usageLimitWaitV1: z.optional(SessionUsageLimitWaitStateV1Schema),
-  usageTimingV1: z.optional(UsageSessionTimingV1Schema),
+  usageTimingV1: z.optional(SessionMetadataOwnerPatchUsageTimingV1Schema),
   displayProjectionV1: z.optional(z.nullable(SessionDisplayProjectionV1Schema)),
   /** Accepted Project identity; `null` publishes that the owner classified this Session as in no Project. */
   projectKey: z.optional(z.nullable(NonBlankOpaqueIdentifierSchema)),

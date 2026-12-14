@@ -11,6 +11,7 @@ import { materializeDiscussionInputAttachments, DiscussionAttachmentPreparationE
 import { admitSessionStructuredInputV1 } from '@/session/services/admitSessionStructuredInputV1';
 import { readSessionAttachmentDescriptorsV1 } from '@happier-dev/protocol/messages/structured/sessionAttachmentsInputV1';
 import { resolveSessionTransportContext } from '@/session/services/resolveSessionTransportContext';
+import { readProtectedSessionDataKeyScope } from '../client/openSessionDataEncryptionKey';
 import { tryDecryptSessionOwnerMetadataView } from '@/session/transport/encryption/sessionEncryptionContext';
 import { resolveUsageLimitRecoveryEnabled } from '@/features/usageLimitRecoveryFeatureGate';
 import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
@@ -2969,15 +2970,13 @@ export class ApiSessionClient extends EventEmitter {
 
     private readSessionSnapshotMetadataAuthority(): SessionMetadataAuthority['kind'] {
         const credentials = this.ownerCredentials;
-        const scope = credentials?.requesterSessionCredentialScope;
+        const scope = readProtectedSessionDataKeyScope(credentials);
         // The admitted Session host can converge its shared snapshot with the
         // Session key even when its launch deliberately withheld the Account root.
         if (scope?.requesterSession?.sessionId === this.sessionId
             && scope.serverId === this.serverBinding.serverId
             && scope.serverHttpBaseUrl === this.serverBinding.serverUrl
-            && credentials?.token === this.token
-            && credentials.encryption?.type === 'dataKey'
-            && !credentials.encryption.contentRoot) {
+            && credentials?.token === this.token) {
             return 'shared_editor';
         }
         return this.metadataAuthorityKind;
@@ -4114,6 +4113,7 @@ export class ApiSessionClient extends EventEmitter {
         credentials: StoredCredentials,
         operation: 'metadata' | 'publisher_metadata' | 'agent_state',
     ) {
+        const { admittedSessionDataKey } = this.getMetadataTupleCryptoContext();
         // Reuse this writer's admitted tuple and encryption context. A changed
         // credential or applied version needs admission; CAS owns conflicts.
         const seed = this.committedOwnerTuple;
@@ -4141,7 +4141,9 @@ export class ApiSessionClient extends EventEmitter {
             const { accountEncryptionCurrentness, rawSession } = launchTuple;
             return {
                 credentials,
-                initialSnapshot: await readSessionMetadataTupleWriterSnapshot({ credentials, rawSession, accountEncryptionCurrentness }),
+                initialSnapshot: await readSessionMetadataTupleWriterSnapshot({
+                    credentials, rawSession, accountEncryptionCurrentness, admittedSessionDataKey,
+                }),
                 basis: readSessionOwnerTupleBasis(rawSession, credentials, accountEncryptionCurrentness),
                 accountEncryptionCurrentness,
                 acceptedTeamCredentialBinding: this.acceptedTeamCredentialBindingSnapshot,
@@ -4160,7 +4162,7 @@ export class ApiSessionClient extends EventEmitter {
             });
         }
         const initialSnapshot = await readSessionMetadataTupleWriterSnapshot({
-            credentials,
+            credentials, admittedSessionDataKey,
             rawSession,
             accountEncryptionCurrentness,
         });
@@ -4305,8 +4307,16 @@ export class ApiSessionClient extends EventEmitter {
         return this.runtimePrincipalAccountId ?? await this.recoveryRuntime.getAccountId();
     }
 
-    private getMetadataTupleCryptoContext(): SessionStoredContentCryptoContext {
-        return this.getStoredContentEncryptionContext();
+    private getMetadataTupleCryptoContext() {
+        const crypto = this.getStoredContentEncryptionContext();
+        return {
+            ...crypto,
+            admittedSessionDataKey: crypto.mode === 'e2ee' && crypto.ctx.encryptionVariant === 'dataKey'
+                && this.readSessionSnapshotMetadataAuthority() === 'shared_editor'
+                && this.hasOwnerMetadataAuthority()
+                ? { sessionId: this.sessionId, dataKey: crypto.ctx.encryptionKey }
+                : undefined,
+        };
     }
 
     private async updateRuntimeActivityProjectionExact(projection: RuntimeActivityProjectionWrite, mutationId = resolveRuntimeActivitySnapshotMutationId(

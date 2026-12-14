@@ -132,11 +132,11 @@ export function createCatalogHostSessionRuntimePlan<
             ...(createdNativeRuntime.runtimeDescriptorV1
               ? { runtimeDescriptorV1: createdNativeRuntime.runtimeDescriptorV1 }
               : {}),
-            ...(createdNativeRuntime.openedRuntimeDescriptorPublication
-              ? { openedRuntimeDescriptorPublication: createdNativeRuntime.openedRuntimeDescriptorPublication }
+            ...(createdNativeRuntime.daemonOpenIdentityPublication
+              ? { daemonOpenIdentityPublication: createdNativeRuntime.daemonOpenIdentityPublication }
               : {}),
-            ...(createdNativeRuntime.daemonOwnsProviderSessionId
-              ? { daemonOwnsProviderSessionId: true }
+            ...(createdNativeRuntime.publishOwnerRuntimeFacts
+              ? { publishOwnerRuntimeFacts: createdNativeRuntime.publishOwnerRuntimeFacts }
               : {}),
             ...(createdNativeRuntime.runtimeCapabilities
               ? { runtimeCapabilities: createdNativeRuntime.runtimeCapabilities }

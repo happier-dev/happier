@@ -16,7 +16,7 @@ import {
   type SessionMetadataTupleMutationV1,
   type SessionMetadataTupleMutationCryptoV1,
 } from '@happier-dev/cli-common/sessionMetadata';
-import { createPlainSessionOwnerMetadataEnvelopeV1, projectSessionMetadataAgentVocabularyWriteCompatibilityV1, projectSessionOwnerCompatibilityViewV1, SESSION_METADATA_LAYOUT_VERSION_V1, StoredSessionSharedMetadataV1Schema } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
+import { createPlainSessionOwnerMetadataEnvelopeV1, projectSessionMetadataAgentVocabularyWriteCompatibilityV1, projectSessionOwnerCompatibilityViewV1, SESSION_METADATA_LAYOUT_VERSION_V1, StoredSessionOwnerMetadataEnvelopeV1Schema, StoredSessionSharedMetadataV1Schema, validateAdmittedSessionOwnerMetadataEnvelopeForAccountModeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { openSessionOwnerMetadataEnvelopeV1, sealSessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
 import { SessionDisplayProjectionV1Schema, type SessionOwnerDisplayV1 } from '@happier-dev/protocol/sessions/metadata/sessionDisplaySchemasV1';
 import { sealSessionSharedDisplayEnvelopeV1Sync, sealSessionOwnerDisplayEnvelopeV1, openSessionSharedDisplayEnvelopeV1Sync, openSessionOwnerDisplayEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionDisplayEnvelopesV1';
@@ -36,6 +36,7 @@ import { deriveActivitySummaryFromAgentState } from '@/api/session/deriveActivit
 import { SessionActionConfirmationsV1Schema } from '@happier-dev/protocol/sessions/metadata/sessionActionConfirmationsV1';
 import type { StoredCredentials } from '@/persistence';
 import { requireAccountEncryptionCredentials } from '@/api/client/encryptionKey';
+import type { AdmittedSessionDataKey } from '@/api/client/openSessionDataEncryptionKey';
 import { fetchAccountEncryptionCurrentness } from '@/api/client/connectedServiceCredentialApi';
 import { classifyServerEndpointError } from '@/api/client/classifyServerEndpointError';
 import {
@@ -161,6 +162,7 @@ export type SessionMetadataEnvelopeTupleMutation =
     }>);
 
 type LayoutAwareRawSession = Readonly<{
+  id?: unknown;
   acceptedTeamCredentialBinding?: SessionTeamCredentialBindingIntentListV1[number] | null;
   metadata: string;
   metadataLayoutVersion?: unknown;
@@ -180,18 +182,20 @@ function readDisplayProjectionField(rawSession: LayoutAwareRawSession) {
 }
 
 async function resolveStoredSessionCryptoContext(params: Readonly<{
+  admittedSessionDataKey?: AdmittedSessionDataKey;
   credentials: StoredCredentials;
   rawSession: LayoutAwareRawSession;
   mode: SessionStoredContentEncryptionMode;
 }>): Promise<SessionStoredContentCryptoContext> {
-  if (params.mode === 'plain') return { mode: 'plain', ctx: null };
+  if (params.mode === 'plain' && !params.admittedSessionDataKey) return { mode: 'plain', ctx: null };
   const context = await openSessionEncryptionContextFromCredentials(
     params.credentials,
     params.rawSession,
+    params.admittedSessionDataKey,
   );
-  if (!context) {
+  if (!context || params.mode !== 'e2ee') {
     throw createMetadataUpdateError(
-      'Account encryption material is unavailable',
+      'Served Session encryption material is unavailable',
       'metadata_privacy_upgrade_required',
     );
   }
@@ -378,6 +382,7 @@ function readLayout0WriterSnapshot(params: Readonly<{
 }
 
 function readLayout1TupleSnapshot(params: Readonly<{
+  admittedSessionDataKey?: AdmittedSessionDataKey;
   credentials: StoredCredentials;
   accountEncryptionCurrentness: AccountEncryptionCurrentnessResponse;
   rawSession: LayoutAwareRawSession;
@@ -406,11 +411,19 @@ function readLayout1TupleSnapshot(params: Readonly<{
     value: String(params.rawSession.metadata ?? '').trim(),
   });
   const sharedMetadata = StoredSessionSharedMetadataV1Schema.safeParse(sharedPlaintext);
-  const owner = tryOpenSessionOwnerMetadata({
-    credentials: params.credentials,
-    accountEncryptionMode: params.accountEncryptionCurrentness.mode,
-    rawSession: params.rawSession,
-  });
+  const owner = params.admittedSessionDataKey
+    ? (() => {
+        const parsed = StoredSessionOwnerMetadataEnvelopeV1Schema.safeParse(params.rawSession.ownerMetadata);
+        const admission = parsed.success && validateAdmittedSessionOwnerMetadataEnvelopeForAccountModeV1({
+          accountMode: params.accountEncryptionCurrentness.mode, envelope: parsed.data,
+        });
+        return admission && admission.ok ? { ownerMetadata: null, ownerMetadataEnvelope: admission.envelope } : null;
+      })()
+    : tryOpenSessionOwnerMetadata({
+        credentials: params.credentials,
+        accountEncryptionMode: params.accountEncryptionCurrentness.mode,
+        rawSession: params.rawSession,
+      });
   if (
     !sharedMetadata.success
     || !owner
@@ -459,10 +472,10 @@ function readLayout1TupleSnapshot(params: Readonly<{
     agentStateVersion,
     agentStateCiphertext: rawAgentState || null,
     value: {
-      metadata: projectSessionOwnerCompatibilityViewV1({
+      metadata: ownerMetadata ? projectSessionOwnerCompatibilityViewV1({
         sharedMetadata: sharedMetadata.data,
         ownerMetadata,
-      }) as Metadata,
+      }) as Metadata : sharedMetadata.data as unknown as Metadata,
       sharedMetadata: sharedMetadata.data,
       ownerMetadata,
       agentState,
@@ -550,6 +563,7 @@ export function readSessionMetadataSharedEditorTupleSnapshot(
 }
 
 type SessionMetadataTupleRead = Readonly<{
+  admittedSessionDataKey?: AdmittedSessionDataKey;
   credentials: StoredCredentials;
   accountEncryptionCurrentness: AccountEncryptionCurrentnessResponse;
   rawSession: LayoutAwareRawSession;
@@ -578,6 +592,7 @@ function readOpenedSessionMetadataTupleWriterSnapshot(
   }
   if (layoutVersion === SESSION_METADATA_LAYOUT_VERSION_V1) {
     return readLayout1TupleSnapshot({
+      admittedSessionDataKey: params.admittedSessionDataKey,
       credentials: params.credentials,
       accountEncryptionCurrentness: params.accountEncryptionCurrentness,
       rawSession: params.rawSession,
@@ -705,6 +720,7 @@ export async function prepareSessionMetadataTuplePatchForTransaction(
 export async function updateSessionMetadataEnvelopeTupleWithRetry(
   params: Readonly<{
     token: string;
+    admittedSessionDataKey?: AdmittedSessionDataKey;
     resolveAuthorizationHeaders?: (request: Readonly<{
       method: 'GET' | 'POST' | 'PATCH'; path: string; body?: unknown;
     }>) => Readonly<Record<string, string>> | null;
@@ -1022,6 +1038,7 @@ export async function updateSessionMetadataEnvelopeTupleWithRetry(
         const authoritativeMode =
           resolveSessionStoredContentEncryptionMode(authoritativeRaw);
         const authoritativeContext = await resolveStoredSessionCryptoContext({
+          admittedSessionDataKey: params.admittedSessionDataKey,
           credentials: owner.credentials,
           rawSession: authoritativeRaw,
           mode: authoritativeMode,
@@ -1051,6 +1068,7 @@ export async function updateSessionMetadataEnvelopeTupleWithRetry(
             accountEncryptionCurrentness: refreshedAccountCurrentness });
         }
         const authoritativeSnapshot = readOpenedSessionMetadataTupleWriterSnapshot({
+            admittedSessionDataKey: params.admittedSessionDataKey,
             credentials: owner.credentials,
             accountEncryptionCurrentness: refreshedAccountCurrentness,
             rawSession: authoritativeRaw,

@@ -7,8 +7,12 @@ import type {
   AgentAuthoredSessionRuntimeCapabilities,
 } from '@happier-dev/plugin-sdk/agents/runtime';
 import type { RuntimeDescriptorV1 } from '@happier-dev/protocol';
+import type { SessionOwnerRuntimeFacts } from '@/agent/runtime/identity/metadata/ownerRuntimeFacts';
 import type { ProviderBindingLaunchHandoffV1 } from '@/plugins/runtime/providerBindings/handoff';
 import type { HostSessionTerminalRemoteModeLoop } from './terminalRemoteModeRuntime';
+
+/** Protected Create delegates both opening facts. Continuation attests its descriptor. */
+export type DaemonOpenIdentityPublication = 'create' | 'descriptor';
 
 export type HostSessionRuntimeFactoryResult<TNativeRuntime extends RuntimeTurnOperations> = Readonly<{
   operations: RuntimeTurnOperations;
@@ -23,8 +27,8 @@ export type HostSessionRuntimeFactoryResult<TNativeRuntime extends RuntimeTurnOp
   configuration?: AgentSessionConfigurationSnapshot | null;
   /** Bounded Agent-owned identity resolved during Session open. */
   runtimeDescriptorV1?: RuntimeDescriptorV1 | null;
-  openedRuntimeDescriptorPublication?: 'daemon-open-attestation';
-  daemonOwnsProviderSessionId?: boolean;
+  daemonOpenIdentityPublication?: DaemonOpenIdentityPublication;
+  publishOwnerRuntimeFacts?: (facts: SessionOwnerRuntimeFacts) => Promise<void>;
   /** Live capability facts supplied by the concrete Agent Session runtime. */
   runtimeCapabilities?: AgentAuthoredSessionRuntimeCapabilities | null;
   /** Per-open fact supplied by the Agent's concrete launch path. */
@@ -41,8 +45,8 @@ export function resolveHostSessionRuntimeFactoryResult<TNativeRuntime extends Ru
   terminalRemoteModeLoop: HostSessionTerminalRemoteModeLoop | null;
   configuration: AgentSessionConfigurationSnapshot | null;
   runtimeDescriptorV1: RuntimeDescriptorV1 | null;
-  openedRuntimeDescriptorPublication: 'daemon-open-attestation' | undefined;
-  daemonOwnsProviderSessionId: boolean | undefined;
+  daemonOpenIdentityPublication: DaemonOpenIdentityPublication | undefined;
+  publishOwnerRuntimeFacts: HostSessionRuntimeFactoryResult<TNativeRuntime>['publishOwnerRuntimeFacts'];
   runtimeCapabilities: AgentAuthoredSessionRuntimeCapabilities | null;
   skillsDelivered: boolean | undefined;
   admittedProviderBindingHandoff: ProviderBindingLaunchHandoffV1 | null;
@@ -59,8 +63,8 @@ export function resolveHostSessionRuntimeFactoryResult<TNativeRuntime extends Ru
     terminalRemoteModeLoop: createdRuntime.terminalRemoteModeLoop ?? null,
     configuration: createdRuntime.configuration ?? null,
     runtimeDescriptorV1: createdRuntime.runtimeDescriptorV1 ?? null,
-    openedRuntimeDescriptorPublication: createdRuntime.openedRuntimeDescriptorPublication,
-    daemonOwnsProviderSessionId: createdRuntime.daemonOwnsProviderSessionId,
+    daemonOpenIdentityPublication: createdRuntime.daemonOpenIdentityPublication,
+    publishOwnerRuntimeFacts: createdRuntime.publishOwnerRuntimeFacts,
     runtimeCapabilities: createdRuntime.runtimeCapabilities ?? null,
     skillsDelivered: createdRuntime.skillsDelivered,
     admittedProviderBindingHandoff:

@@ -43,7 +43,7 @@ function loadUsageWorkEvidence(): Promise<UsageWorkEvidenceModule> {
 export type SessionMetadataOwnerTupleMutationValueV1<M, A> = Readonly<{
   metadata: M;
   sharedMetadata: SessionSharedMetadataV1;
-  ownerMetadata: SessionOwnerMetadataV1;
+  ownerMetadata: SessionOwnerMetadataV1 | null;
   agentState: A | null;
 }>;
 
@@ -268,7 +268,8 @@ async function prepareDisplayProjection<M, A>(params: Readonly<{
     // CAS proves the unchanged full source; the sidecar has no independent writer.
     const previous = current && params.current ? projectSessionDisplayV1({
       sharedMetadata: params.current.value.sharedMetadata,
-      ...(params.current.mode === 'owner' ? { ownerMetadata: params.current.value.ownerMetadata } : {}),
+      ...(params.current.mode === 'owner' && params.current.value.ownerMetadata
+        ? { ownerMetadata: params.current.value.ownerMetadata } : {}),
     }) : null;
     const availability = params.current?.mode === 'owner' ? params.current.displayProjectionV1Availability : undefined;
     const shared = current && previous && (!params.requireAvailableProof || availability?.shared === true)
@@ -277,7 +278,9 @@ async function prepareDisplayProjection<M, A>(params: Readonly<{
       : params.crypto.encodeSharedDisplay
         ? SessionSharedDisplayEnvelopeV1Schema.parse(await params.crypto.encodeSharedDisplay(next.shared)) : null;
     if (!shared) return null;
-    const owner = next.owner
+    const owner = params.current?.mode === 'owner' && params.current.value.ownerMetadata === null
+      ? current?.owner
+      : next.owner
       ? current?.owner && previous?.owner && (!params.requireAvailableProof || availability?.owner === true)
         && tupleValuesEqual(previous.owner, next.owner)
         ? current.owner
@@ -287,7 +290,7 @@ async function prepareDisplayProjection<M, A>(params: Readonly<{
     return SessionDisplayProjectionV1Schema.parse({ v: 1, metadataLayoutVersion: 1,
       sourceMetadataVersion: params.sourceMetadataVersion, shared, ...(owner ? { owner } : {}) });
   } catch (error) {
-    if (params.requireAvailableProof) throw error;
+    if (params.requireAvailableProof || params.current?.mode === 'owner' && params.current.value.ownerMetadata === null) throw error;
     // Display is a derived leaf; a failed projection or seal withdraws it from
     // this CAS without preventing the authoritative full tuple mutation.
     console.warn('[SessionDisplay] Projection unavailable; withdrawing display from metadata tuple write');
@@ -590,7 +593,7 @@ async function prepareTupleMutation<M, A>(params: Readonly<{
   if (mutation.kind === 'ownerMigration') return null;
 
   if (mutation.kind === 'ensureDisplayProjection') {
-    if (current.mode !== 'owner') {
+    if (current.mode !== 'owner' || !current.value.ownerMetadata) {
       throw createTupleMutationError('Display backfill requires the full owner tuple', 'metadata_privacy_upgrade_required');
     }
     const { schemas: { SessionDisplayProjectionV1Schema } } = await loadSessionDisplayModules();
@@ -666,8 +669,30 @@ async function prepareTupleMutation<M, A>(params: Readonly<{
     createSessionOwnerMetadataV1,
     projectSessionOwnerCompatibilityViewV1,
     projectSessionSharedMetadataV1,
+    SessionSharedMetadataV1Schema,
   } = await loadSessionMetadataSchemas();
   let ownerMetadata = current.value.ownerMetadata;
+  if (!ownerMetadata) {
+    const { publicAgentState: previousPublicState, ...currentShared } = current.value.sharedMetadata;
+    const nextShared = SessionSharedMetadataV1Schema.safeParse(updatedMetadata);
+    if (!nextShared.success || !tupleValuesEqual(nextShared.data.publicAgentState, previousPublicState)) {
+      throw createTupleMutationError('Session-key writer cannot change Account or derived metadata', 'metadata_privacy_upgrade_required');
+    }
+    const { publicAgentState } = projectSessionSharedMetadataV1({ metadata: {}, agentState: updatedAgentState });
+    const sharedMetadata = mutation.kind === 'metadata' ? nextShared.data
+      : { ...currentShared, ...(publicAgentState ? { publicAgentState } : {}) };
+    const sharedChanged = !tupleValuesEqual(sharedMetadata, current.value.sharedMetadata);
+    if (mutation.kind === 'metadata' && !sharedChanged) return null;
+    return {
+      mode: 'owner',
+      value: { metadata: sharedMetadata as unknown as M, sharedMetadata, ownerMetadata: null, agentState: updatedAgentState },
+      displayProjectionV1: await prepareDisplayProjection({ current, sharedMetadata,
+        sourceMetadataVersion: current.metadataVersion + 1, crypto }),
+      sharedMetadataCiphertext: sharedChanged ? await crypto.encryptPayload(sharedMetadata) : current.sharedMetadataCiphertext,
+      ownerMetadataEnvelope: current.ownerMetadataEnvelope,
+      agentStateCiphertext: mutation.kind === 'metadata' ? current.agentStateCiphertext : await crypto.encryptPayload(updatedAgentState),
+    };
+  }
   let ownerMetadataChanged = false;
   if (mutation.kind === 'metadata') {
     const createdOwnerMetadata = createSessionOwnerMetadataV1({ metadata: updatedMetadata });
@@ -752,9 +777,14 @@ async function buildPreparedSessionMetadataTuplePatchV1<M, A>(
 ): Promise<SessionMetadataTuplePatchV1> {
   const { projectUsageSessionTimingV1 } = await loadUsageWorkEvidence();
   if (current.mode === 'owner' && prepared.mode === 'owner') {
+    const usageTiming = projectUsageSessionTimingV1(prepared.value);
+    const retainMetadataTiming = prepared.value.ownerMetadata === null && tupleValuesEqual(
+      current.value.sharedMetadata.actionConfirmationsV1, prepared.value.sharedMetadata.actionConfirmationsV1,
+    );
     return {
       mode: 'owner',
-      usageTimingV1: projectUsageSessionTimingV1(prepared.value),
+      usageTimingV1: retainMetadataTiming ? { v: 1, agentState: usageTiming.agentState }
+        : prepared.value.ownerMetadata === null ? { ...usageTiming, metadata: null } : usageTiming,
       metadataLayoutVersion: 1,
       displayProjectionV1: prepared.displayProjectionV1,
       expectedOwnerMetadata: current.ownerMetadataEnvelope,

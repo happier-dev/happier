@@ -16,7 +16,7 @@ import {
   encodeBase64,
   encrypt,
 } from '../../../api/encryption';
-import { openServedSessionDataEncryptionKey, openSessionDataEncryptionKey } from '../../../api/client/openSessionDataEncryptionKey';
+import { openServedSessionDataEncryptionKey, openSessionDataEncryptionKey, readProtectedSessionDataKeyScope, type AdmittedSessionDataKey } from '../../../api/client/openSessionDataEncryptionKey';
 import { tryParseJsonRecord } from '../../../utils/tryParseJsonRecord';
 import { resolveSessionOwnerContentReadScope, withSessionOwnerContentMaterial } from '../../metadata/sessionOwnerContentMaterial';
 import {
@@ -73,6 +73,8 @@ export type ResolveSessionTransportContextFromMaterialResult =
   | Readonly<{ ok: false; code: 'encryption_material_unavailable' }>;
 
 type SessionEncryptionContextSource = Readonly<{
+  id?: unknown;
+  metadata?: unknown;
   encryptionMode?: unknown;
   dataEncryptionKey?: unknown;
   effectiveAccess?: unknown;
@@ -211,10 +213,11 @@ export function resolveSessionEncryptionContextFromCredentials(
 export async function openSessionEncryptionContextFromCredentials(
   credentials: StoredCredentials,
   rawSession?: SessionEncryptionContextSource,
+  admittedSessionDataKey?: AdmittedSessionDataKey,
 ): Promise<SessionEncryptionContext | null> {
   const dataEncryptionKey = rawSession?.dataEncryptionKey;
-  if (dataEncryptionKey !== null && dataEncryptionKey !== undefined) {
-    const key = await openServedSessionDataEncryptionKey({ credential: credentials, encryptedDataEncryptionKeyBase64: dataEncryptionKey });
+  if (dataEncryptionKey != null || readProtectedSessionDataKeyScope(credentials)) {
+    const key = await openServedSessionDataEncryptionKey({ credential: credentials, session: rawSession, admittedSessionDataKey });
     return key ? createSessionDataKeyEncryptionContext(key) : null;
   }
   return resolveSessionEncryptionContextFromCredentials(credentials, rawSession);

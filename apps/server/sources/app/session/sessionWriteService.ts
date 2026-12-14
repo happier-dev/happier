@@ -5749,6 +5749,9 @@ async function updateSessionMetadataEnvelopeTupleAfterCursorFenceInTx(
             envelope: params.ownerMetadata,
             accountMode: accountCurrentness.currentness.encryptionMode,
         });
+    if (ownerMetadataChanged && params.usageTimingV1 && params.usageTimingV1.metadata === undefined) {
+        return { ok: false, error: "invalid-params" };
+    }
     const previousDisplay = admittedDisplay && (params.mode === 'shared_editor' || admittedDisplay.owner?.t === 'encrypted')
         ? projectSessionDisplayForRecipient({
             session: { ...current, accountId: access.sessionOwnerId },

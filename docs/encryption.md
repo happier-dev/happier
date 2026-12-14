@@ -1285,13 +1285,27 @@ unchanged MCP capability notices after a restart.
 When a protected Session opens its native runtime, the daemon can use the
 accepted open attestation from the exact Session runner and bound Agent to
 publish the Agent's opened runtime descriptor and native conversation identity.
-The daemon writes through the Account-owned metadata writer. The host skips
-publication of the descriptor admitted by that attestation. On a protected
-Create, the daemon also owns native conversation identity publication for the
-opening snapshot and later identity events. The Session marker records the
+The daemon writes through the Account-owned metadata writer. The native open
+selects daemon publication once. In protected mode, the daemon writes the
+opening descriptor and the host skips later descriptor events. On a protected
+Create, the daemon also owns native conversation identity from the opening
+snapshot and later identity events, including when the Agent has no opening
+descriptor.
+The Session marker records the
 open outcome without the private descriptor. Readiness does not depend on the
 metadata write. An immediate Stop observes the in-flight write before retiring
 the runner.
+
+In 0.3 development, a protected encrypted runner proves the served Session's
+layout-1 shared metadata with the Session key admitted at spawn. The writer
+requires the exact admitted Session and Home. Shared edits and Agent state,
+including native permission requests, carry the existing Account owner
+ciphertext through the tuple CAS byte for byte. The CAS also retains the stored
+metadata usage timing when the underlying timing inputs did not change.
+Runtime capability and facet updates use the native-open daemon channel after
+the exact runner records a successful open. Status Actions use the witnessed
+Account Action channel. The daemon seals those private updates with Account
+custody through the same metadata tuple writer.
 
 In 0.3 development, a follow-up create attestation carrying the provider
 Session ID can request persistence acknowledgement. The daemon acknowledges

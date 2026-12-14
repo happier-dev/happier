@@ -10,6 +10,7 @@ import { readSessionCapabilityAgentFactsV1 } from '@happier-dev/protocol/reach/c
 import { createCliRuntimeSessionStateBridge } from '@/agent/runtime/state/bridge';
 import { createAgentSessionRuntimeEventStream } from '@/agent/runtime/session/events/agentSessionRuntimeEventStream';
 
+import { applySessionOwnerRuntimeFacts, SessionOwnerRuntimeFactsSchema, type SessionOwnerRuntimeFacts } from './ownerRuntimeFacts';
 import { subscribeSessionRuntimePublicationToMetadata } from './subscription';
 
 type RuntimePublicationMetadata = Metadata & Readonly<{
@@ -278,6 +279,47 @@ describe('subscribeSessionRuntimePublicationToMetadata', () => {
     } finally { stop(); }
   });
 
+  it('publishes the protected startup capability and facet snapshots through daemon custody', async () => {
+    const harness = createHarness({ providerSessionId: 'native-open' });
+    const nativeCapabilities = { localControl: { supported: false } };
+    const facets = { v: 1, transcriptSource: { supported: true, followLeaseSupported: true } } as const;
+    const selection = { vendorResume: 'unsupported', skillsLiveReload: 'supported' } as const;
+    const subscribe = harness.runtime.subscribeRuntimeIdentityPublication.getMockImplementation()!;
+    harness.runtime.subscribeRuntimeIdentityPublication.mockImplementation(handler => {
+      const stop = subscribe(handler);
+      handler({ fact: 'runtimeCapabilities', value: nativeCapabilities });
+      handler({ fact: 'runtimeFacets', value: facets });
+      return stop;
+    });
+    const writes: Metadata[] = [];
+    let metadata: Metadata = createRuntimePublicationMetadata();
+    const publishOwnerRuntimeFacts = async (facts: SessionOwnerRuntimeFacts) => {
+      metadata = applySessionOwnerRuntimeFacts(metadata, SessionOwnerRuntimeFactsSchema.parse(facts));
+      writes.push(metadata);
+    };
+    const params = {
+      session: harness.session, sessionState: harness.sessionState, runtime: harness.runtime,
+      publishOwnerMetadata: false, daemonOpenIdentityPublication: 'create' as const,
+      capabilitySelection: selection, publishOwnerRuntimeFacts,
+    };
+    const stop = subscribeSessionRuntimePublicationToMetadata(params);
+    try {
+      await setImmediate();
+      expect(writes).toEqual([expect.objectContaining({
+        agentRuntimeCapabilitiesV1: { ...nativeCapabilities, capabilitySelection: selection },
+        agentRuntimeFacetsV1: facets,
+      })]);
+      harness.publish({ fact: 'runtimeCapabilities', value: { localControl: { supported: true } } });
+      await setImmediate();
+      expect(writes[1]).toMatchObject({
+        agentRuntimeCapabilitiesV1: { localControl: { supported: true }, capabilitySelection: selection },
+        agentRuntimeFacetsV1: facets,
+      });
+      expect(harness.session.updateMetadata).not.toHaveBeenCalled();
+      expect(harness.sessionState.writeHappierField).not.toHaveBeenCalled();
+    } finally { stop(); }
+  });
+
   it('keeps host-resolved capability apply facts through native capability publications and strict owner envelopes', async () => {
     const harness = createHarness();
     const updates: RuntimePublicationMetadata[] = [];
@@ -520,7 +562,7 @@ describe('subscribeSessionRuntimePublicationToMetadata', () => {
     expect(harness.session.updateMetadata).not.toHaveBeenCalled();
   });
 
-  it('does not attempt a second owner write for the opening descriptor admitted by the daemon', () => {
+  it('leaves protected Create descriptor publication with the daemon even when the Agent emits a different descriptor', () => {
     const harness = createHarness();
     const descriptor = { v: 1, agentId: 'codex', agent: { backendMode: 'appServer' } } as const;
     const update = vi.fn(async () => ({ ok: false as const, reason: 'forbidden' as const }));
@@ -533,12 +575,15 @@ describe('subscribeSessionRuntimePublicationToMetadata', () => {
       session: harness.session,
       sessionState: state.engine,
       runtime: harness.runtime as never,
-      publishOwnerMetadata: false,
-      admittedOpeningDescriptor: descriptor,
+      daemonOpenIdentityPublication: 'create' as const,
     };
     const unsubscribe = subscribeSessionRuntimePublicationToMetadata(params);
     try {
       harness.publish({ fact: 'runtimeDescriptor', value: descriptor });
+      harness.publish({
+        fact: 'runtimeDescriptor',
+        value: { ...descriptor, agent: { ...descriptor.agent, providerSessionId: 'native-upstream' } },
+      });
       harness.publish({ fact: 'runtimeCapabilities', value: { v: 1 } });
       expect(update).not.toHaveBeenCalled();
       expect(harness.session.updateMetadata).not.toHaveBeenCalled();
@@ -559,8 +604,7 @@ describe('subscribeSessionRuntimePublicationToMetadata', () => {
       session: harness.session,
       sessionState: state.engine,
       runtime: harness.runtime,
-      publishOwnerMetadata: false,
-      daemonOwnsProviderSessionId: true,
+      daemonOpenIdentityPublication: 'create' as const,
     };
     const publication = subscribeSessionRuntimePublicationToMetadata(params);
     try {

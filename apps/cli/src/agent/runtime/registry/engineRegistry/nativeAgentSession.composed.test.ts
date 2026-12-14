@@ -26,6 +26,7 @@ import { HOST_SESSION_RUNTIME_PLAN_KIND, type HostSessionRuntimePlan } from '@/a
 import { createRoleActionExecutor } from '@/session/actions/roleActions';
 import { createCliPersonalSavedSecretActionExecute } from '@/settings/secrets/personalSavedSecretActionHost';
 import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
+import { bindRequesterSessionCredentialScope } from '@/persistence';
 import { createEnvKeyScope } from '@/testkit/env/envScope';
 import { createFxConfigOptionsFixture } from '@/agent/acp/testkit/fxConfigOptionsFixture';
 import { applyRegisteredSessionStateFieldMutationToMetadata } from '@/api/session/client/transport/mutations/applyRegisteredSessionStateFieldMutation';
@@ -11040,6 +11041,18 @@ describe('native Agent session host adapter', () => {
         const refusedOpen: unknown[] = [];
         let durableChildIdentity: string | null = null;
         const committedOpenIdentities: Array<string | null> = [];
+        const runtimeFacts = { agentRuntimeCapabilitiesV1: { localControl: { supported: true } } };
+        const publishedRuntimeFacts: unknown[] = [];
+        const protectedCredentials = bindRequesterSessionCredentialScope({
+            token: credentials.token,
+            encryption: { type: 'dataKey', machineKey: new Uint8Array(32), publicKey: new Uint8Array(32) },
+        }, {
+            serverId: 'native-fork-home',
+            serverHttpBaseUrl: 'https://native-fork.example.test',
+            requesterSession: { sessionId: 'host-child', attribution: {
+                accountId: 'fork-account', serverId: 'native-fork-home', machineId: 'machine-1', installationId: 'fork-fixture',
+            } },
+        });
         const deferredOpen: { complete?: () => Promise<void> } = {};
         const verify = vi.fn<AgentSessionContinuationControl['verify']>(async () => ({
             status: 'reachable' as const,
@@ -11083,8 +11096,9 @@ describe('native Agent session host adapter', () => {
             backend: contributions.backend,
             agent: forkAgent,
             createSessionHostServiceOwners: () => createSessionHostServiceOwners(),
-            attestSessionOpen: async ({ phase, request, providerSessionId, failure }) => {
-                if (phase === 'commit') committedOpenIdentities.push(durableChildIdentity);
+            attestSessionOpen: async ({ phase, request, providerSessionId, failure, ownerRuntimeFacts }) => {
+                if (ownerRuntimeFacts) publishedRuntimeFacts.push(ownerRuntimeFacts);
+                else if (phase === 'commit') committedOpenIdentities.push(durableChildIdentity);
                 if (phase === 'refused') refusedOpen.push(
                     AgentRuntimeDaemonServiceSessionOpenAttestationV1Schema.parse(JSON.parse(
                         JSON.stringify({ request, providerSessionId, failure }),
@@ -11092,7 +11106,7 @@ describe('native Agent session host adapter', () => {
                 );
             },
             sessionInput: buildPluginSessionBindingInput({
-                credentials,
+                credentials: outcome === 'opened' ? protectedCredentials : credentials,
                 directory: '/tmp/acme-native-fork-agent',
                 nativeForkSource: {
                     sessionId: 'host-parent',
@@ -11162,9 +11176,15 @@ describe('native Agent session host adapter', () => {
             },
         });
         expect(committedOpenIdentities).toEqual([]);
+        expect(created.daemonOpenIdentityPublication).toBe('descriptor');
+        if (!created.publishOwnerRuntimeFacts) throw new Error('Expected protected runtime facts publisher');
+        const publication = created.publishOwnerRuntimeFacts(runtimeFacts);
+        expect(publishedRuntimeFacts).toEqual([]);
         durableChildIdentity = 'provider-child';
         await deferredOpen.complete?.();
+        await publication;
         expect(committedOpenIdentities).toEqual(['provider-child']);
+        expect(publishedRuntimeFacts).toEqual([runtimeFacts]);
         await created.operations.resetOrDisposeRuntime();
     });
 

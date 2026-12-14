@@ -536,7 +536,7 @@ import {
   awaitTrackedRunnerAgentSessionOpen,
   recordTrackedRunnerAgentSessionOpenAttestation,
 } from '../agentRuntime/runnerAgentSessionOpenAttestation';
-import { persistProtectedRunnerNativeSessionIdentity } from '../agentRuntime/persistProtectedRunnerNativeSessionIdentity';
+import { persistProtectedRunnerOwnerMetadata } from '../agentRuntime/persistProtectedRunnerNativeSessionIdentity';
 import { authorizeRunnerAgentNewTurn, authorizeRunnerAgentTurnAdmission, type RunnerSessionBrokeredTeamEndpoint } from '../agentRuntime/runnerAgentTurnAdmission';
 import { attestRetainedAgentForVoice, createRunnerAgentDaemonFacetService } from '../agentRuntime/runnerAgentDaemonFacetService';
 import { projectRunnerDaemonPluginServicesFailure, projectRunnerDaemonPluginServicesFailureDiagnostic } from '../agentRuntime/runnerDaemonPluginServicesHost';
@@ -8223,7 +8223,7 @@ export async function startDaemonSessionControlRuntime(
       );
     });
   };
-  const nativeIdentityPublications = new WeakMap<TrackedSession, Promise<boolean>>();
+  const protectedOwnerPublications = new WeakMap<TrackedSession, Promise<boolean | PluginError>>();
   const stopSession = async (
     sessionId: string,
     options?: StopSessionOptions,
@@ -8303,7 +8303,7 @@ export async function startDaemonSessionControlRuntime(
         // A Start acknowledgement does not await owner metadata. A Stop that
         // immediately follows it must not retire the attested writer first.
         const tracked = findTrackedSessionByHappySessionId(params.trackedSessionsByKey.values(), sessionId);
-        if (tracked) await nativeIdentityPublications.get(tracked);
+        if (tracked) await protectedOwnerPublications.get(tracked);
         const trackedStopResult = await stopSessionCore(sessionId, options?.expectedTrackedRunner ? {
           ...options,
           beforeSignalExactTrackedRunner: async (tracked) => {
@@ -14114,7 +14114,53 @@ export async function startDaemonSessionControlRuntime(
                 },
               };
             }
-            let identityPublication: Promise<boolean> | undefined;
+            const enqueueOwnerPublication = (facts: Parameters<typeof persistProtectedRunnerOwnerMetadata>[0]['publication']) => {
+              const daemonSignal = shutdownCancellationDomains.daemonWorkSignal;
+              const signal = facts.kind === 'runtimeFacts' && context.signal
+                ? AbortSignal.any([daemonSignal, context.signal]) : daemonSignal;
+              const attribution = tracked.requesterWorkAttributionV1 ?? tracked.spawnOptions?.requesterWorkAttributionV1;
+              const previous = protectedOwnerPublications.get(tracked) ?? Promise.resolve();
+              const publication = previous.then(() => withSessionAccountContext(sessionId, async runtime => {
+                if (!runtime) throw new Error('protected_runner_owner_metadata_account_context_unavailable');
+                return await persistProtectedRunnerOwnerMetadata({
+                  runtime, sessionId, retainedAgent, publication: facts, signal,
+                  isTrackedCurrent: async () => {
+                    const currentRunner = resolveTrackedSessionRunnerIdentity(tracked);
+                    return tracked.happySessionId === sessionId
+                      && isCurrentTrackedSession(params.trackedSessionsByKey, tracked)
+                      && currentRunner !== null && processIdentityMatches(currentRunner, runner)
+                      && (facts.kind === 'identity' || await context.isCurrent());
+                  },
+                });
+              }, attribution, signal)).catch((error: unknown) => {
+                logger.warn('[DAEMON RUN] Protected owner metadata publication failed', { sessionId, kind: facts.kind });
+                return isPluginError(error) ? error : false;
+              });
+              protectedOwnerPublications.set(tracked, publication);
+              void publication.then(() => {
+                if (protectedOwnerPublications.get(tracked) === publication) protectedOwnerPublications.delete(tracked);
+              });
+              return publication;
+            };
+            if (operation.ownerRuntimeFacts) {
+              const opened = tracked.agentRuntimeDaemonServiceSessionOpenAttestation;
+              const mayPublish = tracked.hostedSession && operation.request.sessionId === sessionId
+                && opened?.request.sessionId === sessionId && !opened.refusal && !opened.failure;
+              if (mayPublish) {
+                const publication = await enqueueOwnerPublication({ kind: 'runtimeFacts', facts: operation.ownerRuntimeFacts });
+                if (publication === true) {
+                  return { ok: true as const, result: { kind: 'session.open.attestation' as const, status: 'recorded' as const } };
+                }
+                if (isPluginError(publication)) {
+                  return { ok: false as const, error: { code: publication.code, message: publication.message } };
+                }
+              }
+              return { ok: false as const, error: {
+                code: 'agent_runtime_daemon_service_owner_runtime_publication_failed',
+                message: 'Owner runtime facts could not be persisted',
+              } };
+            }
+            let identityPublication: ReturnType<typeof enqueueOwnerPublication> | undefined;
             const attestation =
               await recordTrackedRunnerAgentSessionOpenAttestation({
                 tracked,
@@ -14129,35 +14175,15 @@ export async function startDaemonSessionControlRuntime(
                   const providerSessionId = recorded.request.kind === 'create' ? recorded.providerSessionId : null;
                   if (operation.phase === 'commit' && tracked.hostedSession
                     && (openedRuntimeDescriptor || providerSessionId !== null)) {
-                    const signal = shutdownCancellationDomains.daemonWorkSignal;
-                    const attribution = tracked.requesterWorkAttributionV1 ?? tracked.spawnOptions?.requesterWorkAttributionV1;
-                    const previous = nativeIdentityPublications.get(tracked) ?? Promise.resolve();
-                    const publication = previous.then(() => withSessionAccountContext(sessionId, async runtime => {
-                      if (!runtime) throw new Error('protected_native_identity_account_context_unavailable');
-                      return await persistProtectedRunnerNativeSessionIdentity({
-                        runtime, sessionId, retainedAgent, providerSessionId, signal,
-                        ...(openedRuntimeDescriptor ? { openedRuntimeDescriptor } : {}),
-                        isTrackedCurrent: () => {
-                          const currentRunner = resolveTrackedSessionRunnerIdentity(tracked);
-                          return tracked.happySessionId === sessionId
-                            && isCurrentTrackedSession(params.trackedSessionsByKey, tracked)
-                            && currentRunner !== null && processIdentityMatches(currentRunner, runner);
-                        },
-                      });
-                    }, attribution, signal)).catch(() => {
-                      logger.warn('[DAEMON RUN] Protected native identity publication failed', { sessionId });
-                      return false;
-                    });
-                    identityPublication = publication;
-                    nativeIdentityPublications.set(tracked, publication);
-                    void publication.then(() => {
-                      if (nativeIdentityPublications.get(tracked) === publication) nativeIdentityPublications.delete(tracked);
+                    identityPublication = enqueueOwnerPublication({
+                      kind: 'identity', providerSessionId,
+                      ...(openedRuntimeDescriptor ? { openedRuntimeDescriptor } : {}),
                     });
                   }
                   sessionLiveWorkProducer.notifySessionChanged(sessionId);
                 },
               });
-            if (attestation && operation.awaitProviderSessionIdPersistence && !await identityPublication) {
+            if (attestation && operation.awaitProviderSessionIdPersistence && await identityPublication !== true) {
               return {
                 ok: false as const,
                 error: {

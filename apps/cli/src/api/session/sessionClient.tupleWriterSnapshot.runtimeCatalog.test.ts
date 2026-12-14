@@ -11,9 +11,13 @@ import { createAccountEncryptionCurrentnessFixture, createPlainSessionFixture, c
 import { createApiSessionSocketStub, createSessionRuntimeActivityHomeStub, createSessionTranscriptHomeStub } from '@/testkit/backends/apiSessionSocketHarness';
 import { createInitialHostRuntimeActivityMutation } from '@/agent/runtime/session/activity/createHostRuntimeActivityProjection';
 import { buildSessionMetadataEnvelopeFields } from '@/session/metadata/buildSessionMetadataEnvelopeCreateFields';
-import type { StoredCredentials } from '@/persistence';
+import { bindRequesterSessionCredentialScope, type StoredCredentials } from '@/persistence';
+import type { AgentState } from '@/api/types';
 import { ApiSessionClient } from './sessionClient';
 import { createSessionScopedSocketConnection } from './sockets';
+import { AgentStateRequestStore } from '@/agent/permissions/agentStateRequestStore';
+import { createResourceDataKey } from '@/api/encryption/resourceDataKey';
+import { decryptStoredSessionPayload, tryOpenSessionOwnerMetadata } from '@/session/transport/encryption/sessionEncryptionContext';
 
 // Only the Home HTTP/Socket.IO boundaries are substituted. The tuple writer,
 // its CAS conflict refresh and the client's applied versions stay real.
@@ -139,6 +143,81 @@ describe('ApiSessionClient owner tuple writer snapshot', () => {
   afterEach(async () => {
     await Promise.all(clients.splice(0).map(client => client.close()));
     vi.unstubAllGlobals();
+  });
+
+  it.each(['admitted', 'foreign'] as const)('publishes native permission state only with the %s served Session key', async (servedKey) => {
+    const id = 'protected-native-permission';
+    const ownerCredentials: StoredCredentials = {
+      token: 'tok',
+      encryption: { type: 'rotatedContent', contentRoot: new Uint8Array(32).fill(29), recoveryLocator: new Uint8Array(32).fill(30) },
+    };
+    const credentials = bindRequesterSessionCredentialScope({
+      token: ownerCredentials.token,
+      encryption: { type: 'dataKey', machineKey: new Uint8Array(32).fill(31), publicKey: new Uint8Array(32).fill(32) },
+    }, {
+      serverId: 'tuple-writer-home',
+      serverHttpBaseUrl: serverUrl,
+      requesterSession: { sessionId: id, attribution: {
+        accountId: 'tuple-writer-account', serverId: 'tuple-writer-home', machineId: 'machine-1', installationId: 'protected-installation',
+      } },
+    });
+    const currentness = createAccountEncryptionCurrentnessFixture({ mode: 'e2ee', accountScopedWriteV2At: 12 });
+    const admitted = await createResourceDataKey({ credentials: ownerCredentials, mode: 'e2ee', suite: 'self', purpose: 'session' });
+    const served = servedKey === 'admitted' ? admitted
+      : await createResourceDataKey({ credentials: ownerCredentials, mode: 'e2ee', suite: 'self', purpose: 'session' });
+    if (admitted.mode !== 'e2ee' || served.mode !== 'e2ee') throw new Error('Expected encrypted Session keys');
+    const session = createPlainSessionFixture({ id });
+    const fields = buildSessionMetadataEnvelopeFields({
+      credentials: ownerCredentials, accountEncryptionMode: 'e2ee', storedContentMode: 'e2ee',
+      writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 12 }),
+      encryptionKey: served.dataKey, encryptionVariant: 'dataKey', metadata: session.metadata, agentState: null,
+    });
+    row = createSessionRecordFixture({
+      id, metadataLayoutVersion: 1, metadata: fields.sharedMetadata.ciphertext, metadataVersion: session.metadataVersion,
+      ownerMetadata: fields.ownerMetadata, agentState: null, agentStateVersion: session.agentStateVersion,
+      dataEncryptionKey: served.dataEncryptionKey, encryptionMode: 'e2ee', share: null,
+    });
+    serve(currentness);
+    const client = createClient({
+      ...session, encryptionMode: 'e2ee', encryptionKey: admitted.dataKey, encryptionVariant: 'dataKey',
+      metadataLayoutVersion: 1, ownerMetadata: fields.ownerMetadataValue, ownerMetadataEnvelope: fields.ownerMetadata,
+    }, credentials);
+    const store = new AgentStateRequestStore({ session: client, logPrefix: '[Protected native permission]' });
+    const publishPermission = () => store.publishRequestAndWait({
+      requestId: 'native-permission', toolName: 'bash', toolInput: { command: 'pwd' },
+      kind: 'permission', source: 'native_tool_approval', createdAt: 100,
+    });
+    try {
+      if (servedKey === 'foreign') {
+        await expect(publishPermission()).rejects.toMatchObject({ code: 'metadata_privacy_upgrade_required' });
+        expect(row.agentState).toBeNull();
+        return;
+      }
+      expect(decryptStoredSessionPayload({
+        mode: 'e2ee', ctx: { encryptionVariant: 'dataKey', encryptionKey: admitted.dataKey }, value: row.metadata,
+      })).toMatchObject({ v: 1 });
+      expect(tryOpenSessionOwnerMetadata({ credentials: ownerCredentials, accountEncryptionMode: 'e2ee', rawSession: row })).not.toBeNull();
+      expect(tryOpenSessionOwnerMetadata({ credentials, accountEncryptionMode: 'e2ee', rawSession: row })).toBeNull();
+      const ownerLeaf = JSON.stringify(row.ownerMetadata);
+      await client.updateMetadata(metadata => ({ ...metadata, summary: { text: 'Protected child summary', updatedAt: 97 } }));
+      expect(JSON.stringify(row.ownerMetadata)).toBe(ownerLeaf);
+      await client.updateAgentState(state => ({ ...state, controlledByUser: true }));
+      expect(JSON.stringify(row.ownerMetadata)).toBe(ownerLeaf);
+      await publishPermission();
+      expect(JSON.stringify(row.ownerMetadata)).toBe(ownerLeaf);
+      if (typeof row.agentState !== 'string') throw new Error('Expected published Agent state');
+      expect(decryptStoredSessionPayload({
+        mode: 'e2ee', ctx: { encryptionVariant: 'dataKey', encryptionKey: admitted.dataKey }, value: row.agentState,
+      })).toMatchObject({
+        controlledByUser: true,
+        requests: { 'native-permission': { tool: 'bash', kind: 'permission' } },
+      });
+      expect(decryptStoredSessionPayload({
+        mode: 'e2ee', ctx: { encryptionVariant: 'dataKey', encryptionKey: admitted.dataKey }, value: row.metadata,
+      })).toMatchObject({ summary: { text: 'Protected child summary' } });
+    } finally {
+      store.dispose();
+    }
   });
 
   it('retains the accepted Project through the existing Session snapshot without reading on access', async () => {

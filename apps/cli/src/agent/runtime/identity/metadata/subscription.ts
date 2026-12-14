@@ -4,11 +4,14 @@ import { readNonBlankOpaqueIdentifier } from '@happier-dev/protocol/strings/opaq
 
 import type { ApiSessionClient } from '@/api/session/sessionClient';
 import type { Metadata } from '@/api/types';
+import type { DaemonOpenIdentityPublication } from '@/agent/runtime/session/loop/factoryResult';
 import type { RuntimeTurnOperations, RuntimeTurnMessageHandler } from '@/agent/runtime/turns/runtimeTurnOperations';
 import type { SessionStateSyncEngine } from '@happier-dev/agents';
 import { SessionCapabilityAgentFactsV1Schema, type CapabilityApplyTimingInputV1 } from '@happier-dev/protocol/reach/capabilityApplyTimingV1';
 import type { RuntimeDescriptorV1, SessionRuntimeIssueV1 } from '@happier-dev/protocol';
 import { logger } from '@/ui/logger';
+
+import { applySessionOwnerRuntimeFacts, SessionOwnerRuntimeFactsSchema, type SessionOwnerRuntimeFacts } from './ownerRuntimeFacts';
 
 export function createNativeSessionIdentityPublicationError(message: string): Error {
   const failureCause = {
@@ -19,21 +22,6 @@ export function createNativeSessionIdentityPublicationError(message: string): Er
   return Object.assign(new Error(message), { code: failureCause.code, failureCause });
 }
 
-function updateRuntimePublicationMetadata(
-  metadata: Metadata,
-  key: 'agentRuntimeCapabilitiesV1' | 'agentRuntimeFacetsV1',
-  value: unknown,
-): Metadata {
-  if (value === null || value === undefined) {
-    const { [key]: _removed, ...rest } = metadata as Metadata & Record<string, unknown>;
-    return rest as Metadata;
-  }
-  return {
-    ...metadata,
-    [key]: value,
-  };
-}
-
 export function subscribeSessionRuntimePublicationToMetadata(params: Readonly<{
   session: Pick<ApiSessionClient, 'sessionId' | 'updateMetadata'>;
   sessionState: Pick<SessionStateSyncEngine, 'writeHappierField'>;
@@ -41,10 +29,8 @@ export function subscribeSessionRuntimePublicationToMetadata(params: Readonly<{
   providerSessionMetadataKey?: string | null;
   /** Whether the host can open and update the Account-owner tuple. */
   publishOwnerMetadata?: boolean;
-  /** The daemon owns publication of this descriptor from the accepted open. */
-  admittedOpeningDescriptor?: RuntimeDescriptorV1;
-  /** The protected Create attestation owns native identity publication. */
-  daemonOwnsProviderSessionId?: boolean;
+  daemonOpenIdentityPublication?: DaemonOpenIdentityPublication;
+  publishOwnerRuntimeFacts?: (facts: SessionOwnerRuntimeFacts) => Promise<void>;
   capabilitySelection?: CapabilityApplyTimingInputV1['agent'];
   resolveCapabilitySelectionForDescriptor?: (descriptor: RuntimeDescriptorV1) => Promise<CapabilityApplyTimingInputV1['agent']>;
 }>): (() => void) & Readonly<{
@@ -69,26 +55,30 @@ export function subscribeSessionRuntimePublicationToMetadata(params: Readonly<{
   let lastPublishedCapabilities: unknown = undefined;
   let lastPublishedFacets: unknown = undefined;
   let capabilitySelection = params.capabilitySelection;
+  const publishOwnerMetadata = params.publishOwnerMetadata !== false && !params.daemonOpenIdentityPublication;
   let disposed = false;
-  type PublicationUpdate = (metadata: Metadata) => Metadata;
-  const startupUpdates: PublicationUpdate[] = [];
+  const canPublishRuntimeFacts = publishOwnerMetadata || params.publishOwnerRuntimeFacts !== undefined;
+  let startupFacts: SessionOwnerRuntimeFacts = {};
   let replayingStartup = true;
-  const commitPublication = (updater: PublicationUpdate, fact: string): void => {
-    void params.session.updateMetadata(updater).catch(() => {
-      logger.infoFile('[RuntimePublication] Owner metadata publication unavailable', { fact });
-    });
+  let daemonPublication = Promise.resolve();
+  const commitPublication = (facts: SessionOwnerRuntimeFacts, fact: string): void => {
+    const unavailable = () => logger.warn('[RuntimePublication] Owner metadata publication unavailable', { fact });
+    const publishToDaemon = params.publishOwnerRuntimeFacts;
+    if (publishToDaemon) {
+      daemonPublication = daemonPublication.then(async () => {
+        if (!disposed) await publishToDaemon(facts);
+      }).catch(unavailable);
+    } else {
+      void params.session.updateMetadata(metadata => applySessionOwnerRuntimeFacts(metadata, facts)).catch(unavailable);
+    }
   };
-  const publishMetadata = (updater: PublicationUpdate, fact: string): void => {
-    if (replayingStartup) startupUpdates.push(updater);
-    else commitPublication(updater, fact);
+  const publishMetadata = (facts: SessionOwnerRuntimeFacts, fact: string): void => {
+    if (replayingStartup) startupFacts = { ...startupFacts, ...facts };
+    else commitPublication(facts, fact);
   };
   const publishCapabilitySelection = (): void => {
-    if (!capabilitySelection || params.publishOwnerMetadata === false || disposed) return;
-    const facts = SessionCapabilityAgentFactsV1Schema.parse(capabilitySelection);
-    publishMetadata(metadata => {
-      const capabilities = metadata.agentRuntimeCapabilitiesV1;
-      return { ...metadata, agentRuntimeCapabilitiesV1: { ...(capabilities ?? {}), capabilitySelection: facts } };
-    }, 'capabilitySelection');
+    if (!capabilitySelection || !canPublishRuntimeFacts || disposed) return;
+    publishMetadata({ capabilitySelection: SessionCapabilityAgentFactsV1Schema.parse(capabilitySelection) }, 'capabilitySelection');
   };
   publishCapabilitySelection();
 
@@ -96,7 +86,7 @@ export function subscribeSessionRuntimePublicationToMetadata(params: Readonly<{
     rawProviderSessionId: unknown,
     rawNativeSessionLogPath?: unknown,
   ): void => {
-    if (params.daemonOwnsProviderSessionId) return;
+    if (params.daemonOpenIdentityPublication === 'create') return;
     // An Agent with no catalog-declared flat `<vendor>SessionId` slot — every
     // external, manifest-contributed Agent — still publishes its native id
     // through the documented `provider-session-id` channel. Dropping the write
@@ -114,9 +104,9 @@ export function subscribeSessionRuntimePublicationToMetadata(params: Readonly<{
     }
     const nativeSessionLogPath = (typeof rawNativeSessionLogPath === 'string' && rawNativeSessionLogPath.trim()) || null;
     const previousNativeIdentity = lastPublishedNativeIdentity;
-    const observedSource = params.publishOwnerMetadata === false ? undefined
-      : params.runtime.describeExternalTranscriptSource?.({ providerSessionId, nativeSessionLogPath });
-    const retractsSource = params.publishOwnerMetadata !== false && nativeSessionLogPath === null
+    const observedSource = publishOwnerMetadata
+      ? params.runtime.describeExternalTranscriptSource?.({ providerSessionId, nativeSessionLogPath }) : undefined;
+    const retractsSource = publishOwnerMetadata && nativeSessionLogPath === null
       && previousNativeIdentity?.providerSessionId === providerSessionId
       && (previousNativeIdentity.nativeExternalTranscriptSource === null
         || (previousNativeIdentity.nativeSessionLogPath !== null && previousNativeIdentity.nativeExternalTranscriptSource !== undefined));
@@ -169,8 +159,8 @@ export function subscribeSessionRuntimePublicationToMetadata(params: Readonly<{
   const unsubscribeIdentityPublication = params.runtime.subscribeRuntimeIdentityPublication?.(
     (publication) => {
       if (publication.fact === 'runtimeDescriptor') {
+        if (params.daemonOpenIdentityPublication) return;
         const nextDescriptor = publication.value;
-        if (isDeepStrictEqual(params.admittedOpeningDescriptor, nextDescriptor)) return;
         if (isDeepStrictEqual(lastPublishedDescriptor, nextDescriptor)) {
           return;
         }
@@ -206,7 +196,7 @@ export function subscribeSessionRuntimePublicationToMetadata(params: Readonly<{
       }
 
       if (publication.fact === 'runtimeCapabilities') {
-        if (params.publishOwnerMetadata === false) return;
+        if (!canPublishRuntimeFacts) return;
         const nativeCapabilities = publication.value;
         const nextCapabilities = capabilitySelection ? {
           ...(nativeCapabilities !== null && typeof nativeCapabilities === 'object' && !Array.isArray(nativeCapabilities) ? nativeCapabilities : {}),
@@ -215,22 +205,22 @@ export function subscribeSessionRuntimePublicationToMetadata(params: Readonly<{
         if (isDeepStrictEqual(lastPublishedCapabilities, nextCapabilities)) {
           return;
         }
+        const facts = SessionOwnerRuntimeFactsSchema.shape.agentRuntimeCapabilitiesV1.safeParse(nextCapabilities);
+        if (!facts.success) return;
         lastPublishedCapabilities = nextCapabilities;
-        publishMetadata(metadata => updateRuntimePublicationMetadata(
-          metadata, 'agentRuntimeCapabilitiesV1', nextCapabilities,
-        ), 'runtimeCapabilities');
+        publishMetadata({ agentRuntimeCapabilitiesV1: facts.data }, 'runtimeCapabilities');
         return;
       }
 
       const nextFacets = publication.value;
-      if (params.publishOwnerMetadata === false) return;
+      if (!canPublishRuntimeFacts) return;
       if (isDeepStrictEqual(lastPublishedFacets, nextFacets)) {
         return;
       }
+      const facts = SessionOwnerRuntimeFactsSchema.shape.agentRuntimeFacetsV1.safeParse(nextFacets ?? null);
+      if (!facts.success) return;
       lastPublishedFacets = nextFacets;
-      publishMetadata(metadata => updateRuntimePublicationMetadata(
-        metadata, 'agentRuntimeFacetsV1', nextFacets,
-      ), 'runtimeFacets');
+      publishMetadata({ agentRuntimeFacetsV1: facts.data }, 'runtimeFacets');
     },
   );
 
@@ -243,8 +233,8 @@ export function subscribeSessionRuntimePublicationToMetadata(params: Readonly<{
   // The host hub replays its current capability and facet snapshots synchronously
   // on subscription. Commit those facts together before allowing live updates.
   replayingStartup = false;
-  if (startupUpdates.length > 0) {
-    commitPublication(metadata => startupUpdates.reduce((next, update) => update(next), metadata), 'startup');
+  if (Object.keys(startupFacts).length > 0) {
+    commitPublication(startupFacts, 'startup');
   }
 
   const unsubscribe = () => {
@@ -257,7 +247,7 @@ export function subscribeSessionRuntimePublicationToMetadata(params: Readonly<{
     async waitForProviderSessionIdPublication(providerSessionId: string | null, signal: AbortSignal): Promise<void> {
       signal.throwIfAborted();
       const unavailable = () => createNativeSessionIdentityPublicationError('Native Session identity publication is unavailable');
-      if (disposed || params.daemonOwnsProviderSessionId) throw unavailable();
+      if (disposed || params.daemonOpenIdentityPublication === 'create') throw unavailable();
       if (providerSessionId === null) {
         if (runtimeEnded) throw unavailable();
         openingPublicationLifetime ??= new AbortController();

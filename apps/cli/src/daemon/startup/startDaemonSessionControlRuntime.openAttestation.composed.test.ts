@@ -2,7 +2,15 @@ import { join } from 'node:path';
 import { ChildProcess } from 'node:child_process';
 import axios from 'axios';
 import { afterEach, expect, it, vi } from 'vitest';
-
+import nacl from 'tweetnacl';
+import { SessionMetadataTuplePatchV1Schema, SessionMetadataTuplePatchSuccessV1Schema } from '@happier-dev/protocol';
+import { admitAccountWritePolicy, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { computeAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
+import { createResourceDataKey } from '@/api/encryption/resourceDataKey';
+import { buildSessionMetadataEnvelopeFields } from '@/session/metadata/buildSessionMetadataEnvelopeCreateFields';
+import { decryptStoredSessionPayload, tryOpenSessionOwnerMetadata } from '@/session/transport/encryption/sessionEncryptionContext';
+import { createAccountEncryptionCurrentnessFixture, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
+import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
 import { reloadConfiguration } from '@/configuration';
 import type { startDaemonControlServer } from '@/daemon/controlServer';
 import { writeSessionMarker } from '@/daemon/sessionRegistry';
@@ -97,6 +105,17 @@ it('reports failed protected provider identity persistence to the explicit attes
   expect(await daemon.awaitAgentSessionOpen({ sessionId, timeoutMs: null, signal: fixture.signal }))
     .toEqual({ status: 'opened', request });
 
+  const publication = {
+    ...opening, requestId: 'native-capabilities', providerSessionId: null,
+    ownerRuntimeFacts: { agentRuntimeCapabilitiesV1: { localControl: { supported: true } } },
+  };
+  expect(await fixture.dispatch(publication)).toMatchObject({
+    ok: false,
+    error: { code: 'agent_runtime_daemon_service_owner_runtime_publication_failed' },
+  });
+  // This metadata publication did not touch the recorded opening attestation.
+  expect(tracked.agentRuntimeDaemonServiceSessionOpenAttestation?.providerSessionId).toBeNull();
+
   // The protected daemon writer lacks Account content-root custody in this fixture.
   const identity = {
     ...opening,
@@ -108,4 +127,116 @@ it('reports failed protected provider identity persistence to the explicit attes
     ok: false,
     error: { code: 'agent_runtime_daemon_service_provider_session_id_persistence_failed' },
   });
+});
+
+it('seals protected runtime facts only for the admitted guest Session and preserves typed refusals', async () => {
+  const sessionId = 'project-session';
+  const token = `e30.${Buffer.from(JSON.stringify({ sub: 'requester' })).toString('base64url')}.fixture`;
+  const machine = nacl.box.keyPair();
+  const contentRoot = nacl.randomBytes(32);
+  const credentials = { token, encryption: {
+    type: 'dataKey' as const, machineKey: machine.secretKey, publicKey: machine.publicKey, contentRoot,
+  } };
+  const writePolicy = admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 1 });
+  const currentness = createAccountEncryptionCurrentnessFixture({
+    mode: 'e2ee', accountScopedWriteV2At: 1, settingsVersion: 1,
+    contentKeyFingerprint: computeAccountEncryptionMigrateKeyFingerprintV1(machine.publicKey),
+  });
+  const settings = { t: 'encrypted' as const, c: sealAccountScopedBlobCiphertext({
+    writePolicy, kind: 'account_settings', material: { type: 'contentRoot', contentRoot },
+    payload: {}, randomBytes: nacl.randomBytes,
+  }) };
+  let row: ReturnType<typeof createSessionRecordFixture> | undefined;
+  let retireRequesterOnSessionRead: (() => Promise<void>) | undefined;
+  const fixture = await createInstalledProjectAgentDaemonFixture(
+    () => boundary.control as Parameters<typeof startDaemonControlServer>[0],
+    'codex', true, undefined, undefined, {
+      requesterCredentials: credentials,
+      machineAccess: { custodianAccountId: 'custodian', role: 'use' },
+      freshRequesterCustody: true,
+      readAdditionalHttpResponse: async (url, request) => {
+        if (request?.headers?.Authorization !== `Bearer ${token}`) return undefined;
+        const path = new URL(url).pathname;
+        if (path === '/v1/account/encryption') return { status: 200, data: { mode: 'e2ee', updatedAt: 1 } };
+        if (path === '/v1/account/encryption/currentness') return { status: 200, data: currentness };
+        if (path === '/v2/account/settings') return { status: 200, data: { content: settings, version: 1 } };
+        if (row && path === `/v2/sessions/${sessionId}`) {
+          await retireRequesterOnSessionRead?.();
+          return { status: 200, data: { session: { ...row } } };
+        }
+        return undefined;
+      },
+    });
+  const { tracked, runner, retainedAgent } = fixture;
+  expect(fixture.requester.bootstrap.allowNativeAccountCredentials).toBe(false);
+  const authorityPath = join(fixture.f.directory, 'owner-publication-authority.json');
+  tracked.agentRuntimeDaemonServiceAuthorityFilePath = authorityPath;
+  tracked.hostedSession = { end: async () => true, observed: Promise.resolve() };
+  await writeSessionMarker({ trackingKey: tracked.trackingKey, pid: tracked.pid, happySessionId: sessionId,
+    startedBy: 'daemon', processStartTimeMs: runner.processStartTimeMs, processCommandHash: runner.processCommandHash,
+    runnerAgentSourceCustodyV1: retainedAgent.sourceCustody, agentRuntimeDaemonServiceAuthorityFilePath: authorityPath });
+
+  const admission = await createResourceDataKey({ credentials, mode: 'e2ee', suite: 'self', purpose: 'session' });
+  if (admission.mode !== 'e2ee') throw new Error('Expected an encrypted Session key');
+  const sealMetadata = (metadata: ReturnType<typeof createTestMetadata>) => buildSessionMetadataEnvelopeFields({
+    credentials, writePolicy, accountEncryptionMode: 'e2ee', storedContentMode: 'e2ee',
+    encryptionKey: admission.dataKey, encryptionVariant: 'dataKey', metadata, agentState: null,
+  });
+  const fields = sealMetadata(createTestMetadata({ flavor: 'codex', codexSessionId: 'native-open' }));
+  row = createSessionRecordFixture({ id: sessionId, encryptionMode: 'e2ee', metadataLayoutVersion: 1,
+    metadata: fields.sharedMetadata.ciphertext, ownerMetadata: fields.ownerMetadata,
+    agentState: fields.agentState, dataEncryptionKey: admission.dataEncryptionKey, share: null });
+  vi.spyOn(axios, 'patch').mockImplementation(async (url, body, request) => {
+    expect(new URL(url).pathname).toBe(`/v2/sessions/${sessionId}`);
+    expect(request?.headers?.Authorization).toBe(`Bearer ${token}`);
+    const patch = SessionMetadataTuplePatchV1Schema.parse(body);
+    if (!row || patch.mode !== 'owner') throw new Error('Expected a layout-1 owner update');
+    expect(patch.sharedMetadata.expectedVersion).toBe(row.metadataVersion);
+    expect(patch.agentState.expectedVersion).toBe(row.agentStateVersion);
+    row.ownerMetadata = patch.ownerMetadata;
+    row.metadata = patch.sharedMetadata.ciphertext;
+    row.metadataVersion += 1;
+    row.agentState = patch.agentState.ciphertext;
+    return { status: 200, data: SessionMetadataTuplePatchSuccessV1Schema.parse({
+      success: true, metadataLayoutVersion: 1, sharedMetadata: { version: row.metadataVersion },
+      agentState: { version: row.agentStateVersion },
+    }) };
+  });
+
+  const opening = { kind: 'session.open.attest' as const, phase: 'commit' as const,
+    request: { kind: 'create' as const, sessionId, cwd: fixture.cwd }, providerSessionId: null };
+  expect(await fixture.dispatch({ ...opening, requestId: 'native-open' })).toMatchObject({ ok: true });
+  const publication = { ...opening, requestId: 'owner-runtime-facts',
+    ownerRuntimeFacts: { agentRuntimeCapabilitiesV1: { localControl: { supported: true } } } };
+  expect(await fixture.dispatch(publication)).toMatchObject({ ok: true, result: { status: 'recorded' } });
+  const openShared = (value: string) => decryptStoredSessionPayload({
+    mode: 'e2ee', ctx: { encryptionVariant: 'dataKey', encryptionKey: admission.dataKey }, value,
+  });
+  expect(typeof row.metadata).toBe('string');
+  if (typeof row.metadata !== 'string') throw new Error('Expected encrypted shared metadata');
+  expect(openShared(row.metadata)).toEqual(openShared(fields.sharedMetadata.ciphertext));
+  expect(row.agentState).toBe(fields.agentState);
+  expect(tryOpenSessionOwnerMetadata({ credentials, accountEncryptionMode: 'e2ee', rawSession: row })).toMatchObject({
+    ownerMetadata: { runtime: { agentRuntimeCapabilitiesV1: { localControl: { supported: true } } } },
+  });
+  const committedVersion = row.metadataVersion;
+  expect(await fixture.dispatch({
+    ...publication, requestId: 'foreign-session-facts',
+    request: { ...publication.request, sessionId: 'custodian-session' },
+  })).toMatchObject({ ok: false });
+  expect(row.metadataVersion).toBe(committedVersion);
+
+  const wrongAgent = sealMetadata(createTestMetadata({ flavor: 'opencode' }));
+  row.metadata = wrongAgent.sharedMetadata.ciphertext;
+  row.ownerMetadata = wrongAgent.ownerMetadata;
+  expect(await fixture.dispatch({ ...publication, requestId: 'wrong-agent-facts' })).toMatchObject({
+    ok: false, error: { code: 'protected_runner_owner_metadata_agent_mismatch' },
+  });
+  expect(row.metadataVersion).toBe(committedVersion);
+
+  retireRequesterOnSessionRead = fixture.requester.dispose;
+  expect(await fixture.dispatch({ ...publication, requestId: 'stale-requester-facts' })).toMatchObject({
+    ok: false, error: { code: 'requester_session_not_current' },
+  });
+  expect(row.metadataVersion).toBe(committedVersion);
 });

@@ -14,6 +14,7 @@ import { readRegistryCatalogHook } from '@/agent/catalog/runtimeEntry';
 import { projectNativeVendorPluginCatalog } from '@/session/catalogControls/nativeVendorPluginCatalog';
 import { projectNativeSkillCatalog } from '@/session/catalogControls/nativeSkillCatalog';
 import { createHmac, randomUUID } from 'node:crypto';
+import { addAbortListener } from 'node:events';
 import { nativeIdleCompactionOpenPreference, resolveSessionIdleCompactionSeed } from '@/settings/agents/idleCompactionSeed';
 import { resolveBackendTargetFromSessionMetadata } from '@/session/backendTargets/resolveBackendTargetFromSessionMetadata';
 import { AsyncLock } from '@/utils/lock';
@@ -28,6 +29,7 @@ import { isAbsolute, join, relative, sep } from 'node:path';
 
 import { AgentRuntimeJsonValueV1Schema, AgentSessionConfigurationSnapshotV1Schema } from '@happier-dev/protocol/runtime/agentSessionV1';
 import { resolveNativeAgentLaunchEnvironment } from '@/agent/runtime/launchEnvironment';
+import { readProtectedSessionDataKeyScope } from '@/api/client/openSessionDataEncryptionKey';
 import { readMachineAllowedPermissionIntents } from '@/agent/runtime/permissions/modeCanonical';
 import { sessionProcessEnvironment } from '@/agent/runtime/lifecycle/hostedSessionScope';
 import { readSessionTargetWorkspacePlacement } from '@/subprocess/supervision/sessionTargetRelay';
@@ -160,6 +162,7 @@ import type {
 } from '@/plugins/runtime/runtimeCore/plugin/sessionRuntimeHooks';
 import type { PluginSessionBindingInput } from '@/plugins/runtime/runtimeCore/plugin/sessionLaunch';
 import type { HostSessionRuntimePlan } from '@/agent/runtime/session/loop/plan';
+import type { DaemonOpenIdentityPublication } from '@/agent/runtime/session/loop/factoryResult';
 import { normalizeStartingMode } from '@/agent/runtime/session/loop/resolveStartingMode';
 import { isHostProviderCliAttachSurface, type HostProviderCliAttachRequest } from '@/session/attach/providerCliAttach';
 import { createNativeAgentProviderAttachModeBinding } from '@/agent/runtime/session/terminal/providerCliAttachMode';
@@ -6104,6 +6107,7 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
                     providerSessionId?: string;
                     openedRuntimeDescriptor?: NonNullable<AgentSessionOpenRequest['runtimeDescriptorV1']>;
                     awaitProviderSessionIdPersistence?: true;
+                    ownerRuntimeFacts?: import('@/agent/runtime/identity/metadata/ownerRuntimeFacts').SessionOwnerRuntimeFacts;
                 }>,
             ) => {
                 if (!openRequest) throw new Error('Native Session open request unavailable');
@@ -6297,13 +6301,12 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
                 const admission = startupModeAdmission;
                 if (admission) await cleanUpAfterOpen('mode_subscription', () => admission.dispose());
             }
-            const launchCredentials = params.sessionInput.credentials;
-            const protectedRunner = launchCredentials?.requesterSessionCredentialScope?.requesterSession?.sessionId === sessionId
-                && launchCredentials.encryption?.type === 'dataKey'
-                && !launchCredentials.encryption.contentRoot;
-            const protectedCreate = protectedRunner && openRequest.kind === 'create';
-            const daemonOwnsProviderSessionId = protectedCreate && Boolean(params.attestSessionOpen);
-            const admittedOpenedDescriptor = protectedRunner && params.attestSessionOpen
+            const protectedRunner = readProtectedSessionDataKeyScope(params.sessionInput.credentials)
+                ?.requesterSession?.sessionId === sessionId;
+            const daemonOpenIdentityPublication: DaemonOpenIdentityPublication | undefined = protectedRunner && params.attestSessionOpen
+                ? (openRequest.kind === 'create' ? 'create' : 'descriptor')
+                : undefined;
+            const admittedOpenedDescriptor = daemonOpenIdentityPublication
                 ? readRuntimeDescriptorV1ForAgent(session.runtimeDescriptorV1, identity.agentId)
                 : null;
             const openedRuntimeDescriptor = admittedOpenedDescriptor
@@ -6314,7 +6317,7 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
                 await attestOpenOutcome('commit', openedRuntimeDescriptor ? { openedRuntimeDescriptor } : undefined);
                 recordOpenPhase('open_attestation');
             };
-            if (daemonOwnsProviderSessionId) {
+            if (daemonOpenIdentityPublication === 'create') {
                 const observeExternalIdentity = observeProviderSessionId;
                 const attestProviderIdentity = async (providerSessionId: string) => {
                     assertGenerationCurrent();
@@ -6333,6 +6336,10 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
                     });
                 };
             }
+            const deferForkAttestation = openRequest.kind === 'fork' && params.attestSessionOpen
+                ? hostRuntimeParams.deferNativeForkOpenAttestation : undefined;
+            const deferredForkAttestation = deferForkAttestation && daemonOpenIdentityPublication
+                ? Promise.withResolvers<boolean>() : undefined;
             let cancellation: NativeAgentSessionCancellation;
             let configuration: NativeAgentSessionConfiguration;
             let compaction: NativeAgentSessionCompaction;
@@ -6341,8 +6348,19 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
                 assertGenerationCurrent();
                 assertNativeAgentSessionModeAvailable(openInputs.configuration, publications);
                 nativeGoals = resolveNativeAgentSessionGoals(session, sessionCapabilities, sessions.goals);
-                if (openRequest.kind === 'fork' && params.attestSessionOpen && hostRuntimeParams.deferNativeForkOpenAttestation) {
-                    hostRuntimeParams.deferNativeForkOpenAttestation(commitOpen);
+                if (deferForkAttestation) {
+                    deferForkAttestation(deferredForkAttestation ? async () => {
+                        try {
+                            await commitOpen();
+                            deferredForkAttestation.resolve(true);
+                        } finally {
+                            deferredForkAttestation.resolve(false);
+                        }
+                    } : commitOpen);
+                    if (deferredForkAttestation) {
+                        const abort = addAbortListener(signal, () => deferredForkAttestation.resolve(false));
+                        void deferredForkAttestation.promise.then(() => abort[Symbol.dispose]());
+                    }
                 } else {
                     await commitOpen();
                 }
@@ -6457,7 +6475,7 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
                 {
                     readAppliedTeamCredentialModel: () => appliedTeamCredentialModel,
                     ...(observeProviderSessionId ? { observeProviderSessionId } : {}),
-                    ...(protectedCreate ? { observeProviderSessionIdOnStartup: true } : {}),
+                    ...(daemonOpenIdentityPublication === 'create' ? { observeProviderSessionIdOnStartup: true } : {}),
                     scmCommandRunner: params.scmCommandRunner,
                     ...(params.scmCheckpointPhaseRunner ? { scmCheckpointPhaseRunner: params.scmCheckpointPhaseRunner } : {}),
                     ...(params.managedProviderRunServices ? { managedProviderRunServices: params.managedProviderRunServices } : {}),
@@ -6710,10 +6728,17 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
                 ...(session.runtimeDescriptorV1
                     ? { runtimeDescriptorV1: session.runtimeDescriptorV1 }
                     : {}),
-                ...(openedRuntimeDescriptor
-                    ? { openedRuntimeDescriptorPublication: 'daemon-open-attestation' as const }
-                    : {}),
-                ...(daemonOwnsProviderSessionId ? { daemonOwnsProviderSessionId } : {}),
+                ...(daemonOpenIdentityPublication ? {
+                    daemonOpenIdentityPublication,
+                    publishOwnerRuntimeFacts: async (ownerRuntimeFacts: import('@/agent/runtime/identity/metadata/ownerRuntimeFacts').SessionOwnerRuntimeFacts) => {
+                        if (deferredForkAttestation && !await deferredForkAttestation.promise) {
+                            throw new Error('Session Fork open was not attested');
+                        }
+                        assertGenerationCurrent();
+                        signal.throwIfAborted();
+                        await attestOpenOutcome('commit', { ownerRuntimeFacts });
+                    },
+                } : {}),
                 ...(session.runtimeCapabilities || rollbackControl || sessionCapabilities.conversationRollback === true
                     ? { runtimeCapabilities: {
                         ...session.runtimeCapabilities,
