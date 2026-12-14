@@ -46,6 +46,14 @@ const sparseInstallDirectories = [
   'scripts/workspaces',
   'packages/cli-common',
 ];
+// The exact runner and its Git transport load tooling across these workspaces.
+const exactTestingDirectories = [
+  'apps/cli/scripts',
+  'apps/server/scripts',
+  'apps/ui/scripts',
+  'packages/tests/src/testkit/process',
+  'scripts/board',
+];
 const broadCheckoutPatterns = [
   '/*',
   '!/.github/header-release.png',
@@ -550,8 +558,13 @@ export async function runLaneWorktreeCommand({ args, repo = process.cwd(), env =
     await publishRegistry(registry, [...current, record]);
     try {
       await git(['worktree', 'add', '--detach', '--no-checkout', '--', path, record.base]);
+      const includesExactTesting = sparse.some(directory => {
+        const selected = normalize(directory).replace(/[/\\]+$/u, '');
+        return selected === 'scripts' || selected === join('scripts', 'testing');
+      });
+      const testingTools = includesExactTesting ? exactTestingDirectories : [];
       const checkoutSelection = sparse.length
-        ? ['--cone', '--', ...new Set([...sparse, ...sparseInstallDirectories])]
+        ? ['--cone', '--', ...new Set([...sparse, ...sparseInstallDirectories, ...testingTools])]
         : ['--no-cone', '--', ...broadCheckoutPatterns];
       await git(['sparse-checkout', 'set', ...checkoutSelection], path);
       await git(['checkout', '--detach', record.base], path);

@@ -132,6 +132,33 @@ test('sparse lanes carry the tracked install inputs alongside selected source', 
   assert.equal(await readFile(join(arbitrary, 'source.txt'), 'utf8'), 'base\n');
 });
 
+test('a sparse exact-testing lane includes cross-app tools without expanding the selected app sources', async t => {
+  const repo = await fixture(t);
+  const tooling = [
+    'apps/server/scripts/prismaInstallLayout.mjs',
+    'apps/ui/scripts/sourceUiAssetPaths.mjs',
+    'apps/cli/scripts/buildPublication.mjs',
+    'packages/tests/src/testkit/process/providerSourcePreparation.mjs',
+    'scripts/board/postBoardEntry.mjs',
+  ];
+  const otherSource = 'apps/server/sources/server.ts';
+  const files = [...tooling, otherSource, 'scripts/testing/runExactTree.mjs', 'apps/stack/bin/hstack-exec'];
+  for (const file of files) {
+    await mkdir(dirname(join(repo.repo, file)), { recursive: true });
+    await writeFile(join(repo.repo, file), 'fixture\n');
+  }
+  repo.git('add', '--', ...files);
+  repo.git('-c', 'user.name=Lane Fixture', '-c', 'user.email=lane-fixture@example.invalid', 'commit', '-qm', 'exact tools');
+  for (const [index, testing] of ['scripts/testing', 'scripts', './scripts/testing/'].entries()) {
+    const args = ['create', `LANE-EXACT-${index}`, '--sparse=selected', `--sparse=${testing}`, '--sparse=apps/stack'];
+    const lane = await runLaneWorktreeCommand({ ...repo, args, write() {} });
+    for (const file of tooling) {
+      assert.equal(await readFile(join(lane.path, file), 'utf8'), 'fixture\n', file);
+    }
+    await assert.rejects(readFile(join(lane.path, otherSource)), { code: 'ENOENT' });
+  }
+});
+
 test('lane creator opts into an offline hard-link install in the registered checkout only', async t => {
   const repo = await fixture(t);
   const bin = join(dirname(repo.repo), 'bin');
