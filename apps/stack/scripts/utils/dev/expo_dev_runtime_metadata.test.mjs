@@ -1,7 +1,9 @@
+// @happier-test-preparation source
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
-import { mkdtemp, mkdir, rm, writeFile, chmod } from 'node:fs/promises';
+import { mkdtemp, mkdir, rm, writeFile, chmod, symlink } from 'node:fs/promises';
+import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -19,6 +21,60 @@ function listen(server) {
 function close(server) {
   return new Promise((resolve) => server.close(() => resolve()));
 }
+
+test('native Expo startup refuses a served bundle rejected by the pinned Hermes compiler', async (t) => {
+  const tmp = await mkdtemp(join(tmpdir(), 'hstack-expo-hermes-'));
+  const children = [];
+  t.after(async () => {
+    for (const child of children) {
+      if (child.exitCode == null && child.signalCode == null) killProcessTreeByPid(child.pid);
+      await child.completion;
+    }
+    await rm(tmp, { recursive: true, force: true });
+  });
+  const uiDir = join(tmp, 'ui');
+  await mkdir(join(uiDir, 'node_modules', '.bin'), { recursive: true });
+  await writeFile(join(uiDir, 'package.json'), '{}');
+  const uiRequire = createRequire(new URL('../../../../ui/package.json', import.meta.url));
+  const reactNative = uiRequire.resolve('react-native/package.json');
+  await symlink(join(reactNative, '..'), join(uiDir, 'node_modules', 'react-native'),
+    process.platform === 'win32' ? 'junction' : 'dir');
+  const source = 'async function load(codecURI) { return await import(/* webpackIgnore: true */ codecURI); }';
+  const serveMetro = (req, res) => {
+    const url = new URL(req.url, 'http://localhost');
+    const platform = url.searchParams.get('platform') || req.headers['expo-platform'];
+    if (url.pathname === '/status') return res.end('packager-status:running');
+    if (url.pathname === '/') {
+      res.setHeader('content-type', 'application/json');
+      return res.end(JSON.stringify({ launchAsset: { url: `http://${req.headers.host}/index.bundle?platform=${platform}` } }));
+    }
+    if (url.pathname === '/index.map') return res.end(JSON.stringify({
+      version: 3, sources: ['node_modules/@zip.js/zip.js/index-native.cjs'],
+      sourcesContent: [source], names: [], mappings: 'AAAA',
+    }));
+    if (url.pathname === '/index.bundle') return res.end(source);
+    res.statusCode = 404;
+    return res.end();
+  };
+  const expoBin = join(uiDir, 'node_modules', '.bin', 'expo');
+  await writeFile(expoBin, [
+    '#!/usr/bin/env node',
+    `const source = ${JSON.stringify(source)};`,
+    `require('node:http').createServer(${serveMetro}).listen(Number(process.argv[process.argv.indexOf('--port') + 1]), '127.0.0.1');`,
+  ].join('\n'), { mode: 0o755 });
+  await assert.rejects(() => ensureDevExpoServer({
+    startMobile: true, uiDir, autostart: { baseDir: tmp }, baseEnv: {
+      ...process.env, HAPPIER_STACK_SKIP_REFRESH_DEPS: '1', HAPPIER_STACK_EXPO_RESTART_MAX_ATTEMPTS: '0',
+      HAPPIER_STACK_EXPO_DEV_PORT: '', HAPPIER_STACK_EXPO_TAILSCALE: '0',
+    }, children, quiet: true, workspacePrepared: true,
+  }), error => {
+    assert.equal(error.code, 'EHERMESBUNDLE', error.stack);
+    assert.equal(error.line, 1);
+    assert.ok(error.column > 1);
+    assert.equal(error.modulePath, 'node_modules/@zip.js/zip.js/index-native.cjs');
+    return true;
+  });
+});
 
 function killProcessTreeByPid(pid) {
   const n = Number(pid);

@@ -13,6 +13,7 @@ import {
   writePidState,
 } from '../expo/expo.mjs';
 import { selectExpoDevMetroPort, wantsStablePortStrategy } from '../expo/metro_ports.mjs';
+import { preflightNativeHermes } from '../expo/nativeHermesPreflight.mjs';
 import { ensureEnvFileUpdated } from '../env/env_file.mjs';
 import {
   getStackRuntimeProcessInstanceFingerprint,
@@ -286,6 +287,14 @@ export async function prepareDevExpoRestartWorkspace({ uiDir, stackBaseDir, env:
   signal?.throwIfAborted();
 }
 
+function expoRestartFailure(error) {
+  if (error.code === 'EHERMESBUNDLE') {
+    const { code, platform, line, column, modulePath } = error;
+    return { code, reason: 'native_bundle_preflight_failed', platform, line, column, modulePath };
+  }
+  return { code: error.code ?? 'ESOURCERESTARTFAILED', reason: 'expo_startup_failed' };
+}
+
 export async function ensureDevExpoServer(options = {}) {
   const publishesRuntime = options.stackMode && options.runtimeStatePath && (options.startUi || options.startMobile);
   const publishStatus = async status => {
@@ -298,7 +307,7 @@ export async function ensureDevExpoServer(options = {}) {
     // Keep the startup result even when its diagnostic publication fails.
     await publishStatus('unavailable').catch(() => {});
     if (publishesRuntime) await publishSourceRestartFailure({ stackBaseDir: options.autostart.baseDir, runnerPid: process.pid,
-      failure: { code: error.code ?? 'ESOURCERESTARTFAILED', reason: 'expo_startup_failed' },
+      failure: expoRestartFailure(error),
     }).catch(() => {});
     throw error;
   }
@@ -544,6 +553,7 @@ async function startDevExpoServer({
         );
       }
 
+      if (wantDevClient) await preflightNativeHermes({ port, projectDir, stateDir: paths.stateDir });
       await publishRuntime({
         pid,
         port,
@@ -858,6 +868,13 @@ async function startDevExpoServer({
       if (stopping()) {
         return;
       }
+      if (error?.retryable === false) {
+        writeSupervisorLine(`Expo restart refused: ${error.message}`);
+        if (stackMode) void publishSourceRestartFailure({ stackBaseDir: autostart.baseDir, runnerPid: process.pid,
+          failure: expoRestartFailure(error),
+        }).catch(() => {});
+        return;
+      }
       const nextAttempt = failedAttempt + 1;
       const delayMs = computeExpoRestartDelayMs({ attempt: nextAttempt, policy: restartPolicy });
       writeSupervisorLine(
@@ -971,17 +988,29 @@ async function startDevExpoServer({
         throw error;
       });
       await requireSpawnedProcess(proc);
+      const retirementAbort = new AbortController();
+      void proc.completion.then(() => retirementAbort.abort(), () => retirementAbort.abort());
+      const readinessSignal = AbortSignal.any([restartAbort.signal, retirementAbort.signal]);
+      const readinessOperation = waitForExpoMetroRunning({ port: metroPort, env, signal: readinessSignal });
+      if (wantDevClient) {
+        try {
+          const readiness = await readinessOperation;
+          if (!readiness.ok) throw new Error(`Native Metro unavailable before Hermes preflight (${readiness.reason})`);
+          await preflightNativeHermes({ port: metroPort, projectDir, stateDir: paths.stateDir, signal: readinessSignal });
+        } catch (error) {
+          await killProcessTree(proc, 'SIGTERM').catch(cleanupError => writeSupervisorLine(`Metro cleanup failed: ${cleanupError.message}`));
+          await proc.completion;
+          await clearRuntimeIfCurrent(proc.pid);
+          throw error;
+        }
+      }
       attachSupervision(proc);
       // Retirement is maintenance, never a Metro startup prerequisite. The
       // existing readiness owner settles it; the reaper still pins live graphs.
       {
         // One Metro readiness operation owns both the pushed runtime result
         // and downstream Plugin UI retirement. Borrowers consume its result.
-        const retirementAbort = new AbortController();
-        void proc.completion.then(() => retirementAbort.abort(), () => retirementAbort.abort());
-        retirementOperation = waitForExpoMetroRunning({ port: metroPort, env,
-          signal: AbortSignal.any([restartAbort.signal, retirementAbort.signal]),
-        }).then(async readiness => {
+        retirementOperation = readinessOperation.then(async readiness => {
           if (readiness.reason === 'aborted') return;
           if (stackMode && runtimeStatePath) await recordStackRuntimeUpdate(runtimeStatePath, {
             expo: { status: readiness.ok ? 'ready' : 'unavailable' },
