@@ -999,10 +999,6 @@ export const english = {
             network: "download",
             window: "last 5 min",
         },
-        pressure: {
-            critical: "Critical",
-            elevated: "Low memory",
-        },
         unsupported: "Doesn't report resources on this system",
         olderHappier: "Runs an older Happier, so it doesn't report resources.",
         olderHappierShort: "No resource data yet",
