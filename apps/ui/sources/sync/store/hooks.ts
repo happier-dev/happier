@@ -214,7 +214,10 @@ import {
   registerSessionRealtimeScmConsumerScope,
   subscribeMountedSessionRealtimeScmConsumerScopeResets,
 } from '@/sync/runtime/sessionRealtimeScmConsumers';
-import { registerSessionTranscriptDerivedCacheClear } from '@/sync/runtime/sessionTranscriptDerivedCaches';
+import {
+  clearAllSessionTranscriptDerivedCaches,
+  registerSessionTranscriptDerivedCacheClear,
+} from '@/sync/runtime/sessionTranscriptDerivedCaches';
 import { formatShortRelativeTimeAt } from '@/utils/time/formatShortRelativeTime';
 import { isLiveSessionRuntime, SESSION_RUNTIME_STATUS_STALE_SIGNAL_MS } from '../domains/session/attention/runtimePresentation';
 import {
@@ -1824,6 +1827,7 @@ const sessionSubagentSourceMessagesCache = new Map<string, SessionSubagentSource
 export function clearSessionMessageDerivedCachesForServerScopeReset(): void {
   sessionMessagesArrayCache.clear();
   sessionSubagentSourceMessagesCache.clear();
+  clearAllSessionTranscriptDerivedCaches();
 }
 
 // Transcript memory release seam: these module caches root a session's materialized

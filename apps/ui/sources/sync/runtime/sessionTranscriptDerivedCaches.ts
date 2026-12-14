@@ -15,8 +15,10 @@
  */
 
 type SessionTranscriptDerivedCacheClear = (sessionId: string) => void;
+type SessionTranscriptDerivedCacheClearAll = () => void;
 
 const clearFns = new Set<SessionTranscriptDerivedCacheClear>();
+const clearAllFns = new Set<SessionTranscriptDerivedCacheClearAll>();
 
 export function registerSessionTranscriptDerivedCacheClear(clear: SessionTranscriptDerivedCacheClear): () => void {
     clearFns.add(clear);
@@ -25,8 +27,21 @@ export function registerSessionTranscriptDerivedCacheClear(clear: SessionTranscr
     };
 }
 
+export function registerSessionTranscriptDerivedCacheClearAll(clearAll: SessionTranscriptDerivedCacheClearAll): () => void {
+    clearAllFns.add(clearAll);
+    return () => {
+        clearAllFns.delete(clearAll);
+    };
+}
+
 export function clearSessionTranscriptDerivedCachesForSession(sessionId: string): void {
     for (const clear of clearFns) {
         clear(sessionId);
+    }
+}
+
+export function clearAllSessionTranscriptDerivedCaches(): void {
+    for (const clearAll of clearAllFns) {
+        clearAll();
     }
 }

@@ -30,7 +30,6 @@ import { mergeAbortSignals } from "@/utils/runtime/abortSignals";
 import { useOpenAttachedSessionTerminal } from "@/components/sessions/terminal/openAttachedSessionTerminal";
 import { ChatList, type TranscriptViewportChangeState } from "@/components/sessions/transcript/ChatList";
 import { applyTranscriptJumpHighlightForJumpResult } from "@/components/sessions/transcript/navigation/transcriptJumpHighlightStore";
-import { TranscriptMessageSelectionProvider } from "@/components/sessions/transcript/messageSelection/TranscriptMessageSelectionContext";
 import { TranscriptSelectionToolbarController } from "@/components/sessions/transcript/messageSelection/TranscriptSelectionToolbarController";
 import { SessionPhoneTrackWatchCapsule } from "@/components/sessions/files/track/SessionTrack";
 import { TranscriptCodeAskControls } from "@/components/sessions/transcript/messageSelection/TranscriptCodeAskControls";
@@ -40,7 +39,7 @@ import { openOrdinaryNewSessionSeed } from "@/components/sessions/new/newSession
 import { openTranscriptSendToSessionModal } from "@/components/sessions/transcript/messageSelection/openTranscriptSendToSessionModal";
 import { openBulkSessionComposer } from '@/components/sessions/bulkCompose/bulkSessionComposeRoute';
 import { sendTranscriptSelectionToSession } from "@/components/sessions/transcript/messageSelection/sendTranscriptSelectionToSession";
-import { useTranscriptSelectionEligibleMessageIds } from "@/components/sessions/transcript/messageSelection/useTranscriptSelectionEligibleMessageIds";
+import { SessionTranscriptSelectionBoundary } from "@/components/sessions/transcript/messageSelection/useTranscriptSelectionEligibleMessageIds";
 import { EmptyMessages } from "@/components/ui/empty/EmptyMessages";
 import type { DropdownMenuItem } from "@/components/ui/forms/dropdown/DropdownMenu";
 import { useSessionDraftHydrationAdmission } from "@/components/sessions/drafts/SessionDraftHydrationBoundary";
@@ -2155,24 +2154,6 @@ const SessionViewFocusedSurfaceContentBody = React.memo((props: SessionViewFocus
         </SessionWorkSourcesProvider>
     );
 });
-
-function SessionTranscriptSelectionBoundary(props: Readonly<{
-    sessionId: string;
-    metadata: ReturnType<typeof readSessionOwnerMetadataView>;
-    enabled: boolean;
-    locked: boolean;
-    children: React.ReactNode;
-}>) {
-    const eligibleMessageIds = useTranscriptSelectionEligibleMessageIds(props.sessionId, {
-        enabled: props.enabled,
-        metadata: props.metadata,
-    });
-    return <TranscriptMessageSelectionProvider
-        sessionId={props.sessionId}
-        eligibleMessageIdsInOrder={eligibleMessageIds}
-        enabled={props.enabled && !props.locked}
-    >{props.children}</TranscriptMessageSelectionProvider>;
-}
 
 function SessionViewLoaded(props: Omit<Parameters<typeof SessionViewLoadedContent>[0], 'ownsComposerSeat'>) {
     // The transcript, header and panes present at once; only the composer waits for this Session's

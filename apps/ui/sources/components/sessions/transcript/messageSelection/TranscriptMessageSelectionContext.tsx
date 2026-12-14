@@ -29,11 +29,19 @@ type TranscriptMessageSelectionStore = TranscriptMessageSelectionActions & Reado
     getRowSnapshot: (messageId: RowMessageIds) => string;
     subscribe: (listener: () => void) => () => void;
     updateEligibleIds: (eligibleMessageIdsInOrder: ReadonlyArray<string>) => void;
+    syncConfig: (config: Readonly<{
+        enabled: boolean;
+        resolveEligibleMessageIds: (() => ReadonlyArray<string>) | null;
+    }>) => void;
+    resetSessionIfChanged: (sessionId: string) => void;
     resetForSession: (sessionId: string, eligibleMessageIdsInOrder: ReadonlyArray<string>) => void;
 }>;
 
 type MutableSelectionState = {
     sessionId: string;
+    enabled: boolean;
+    resolveEligibleMessageIds: (() => ReadonlyArray<string>) | null;
+    lastEligibleIdsRef: ReadonlyArray<string> | null;
     eligibleIds: ReadonlySet<string>;
     isSelectionMode: boolean;
     selectedIds: ReadonlySet<string>;
@@ -41,6 +49,8 @@ type MutableSelectionState = {
     composerCollapsed: boolean;
     snapshot: TranscriptMessageSelectionSnapshot;
 };
+
+const EMPTY_ELIGIBLE_IDS: readonly string[] = Object.freeze([]);
 
 const TRANSCRIPT_MESSAGE_SELECTION_CONTEXT_GLOBAL_KEY = '__HAPPIER_TRANSCRIPT_MESSAGE_SELECTION_CONTEXT__';
 
@@ -109,10 +119,20 @@ function createSnapshot(state: Pick<MutableSelectionState, 'isSelectionMode' | '
     };
 }
 
-function createSelectionStore(sessionId: string, eligibleMessageIdsInOrder: ReadonlyArray<string>): TranscriptMessageSelectionStore {
+function createSelectionStore(
+    sessionId: string,
+    eligibleMessageIdsInOrder: ReadonlyArray<string>,
+    initialConfig: Readonly<{
+        enabled: boolean;
+        resolveEligibleMessageIds: (() => ReadonlyArray<string>) | null;
+    }>,
+): TranscriptMessageSelectionStore {
     const listeners = new Set<() => void>();
     const state: MutableSelectionState = {
         sessionId,
+        enabled: initialConfig.enabled,
+        resolveEligibleMessageIds: initialConfig.resolveEligibleMessageIds,
+        lastEligibleIdsRef: eligibleMessageIdsInOrder.length > 0 ? eligibleMessageIdsInOrder : null,
         eligibleIds: new Set(normalizeIds(eligibleMessageIdsInOrder)),
         isSelectionMode: false,
         selectedIds: new Set(),
@@ -142,9 +162,22 @@ function createSelectionStore(sessionId: string, eligibleMessageIdsInOrder: Read
         state.isSelectionMode = nextIsSelectionMode;
         state.selectedIds = next.selectedIds;
         state.selectionVersion += 1;
-        // Leaving selection gives the composer back.
-        if (!nextIsSelectionMode) state.composerCollapsed = false;
+        // Leaving selection gives the composer back and releases idle lazy-resolved eligible sets.
+        if (!nextIsSelectionMode) {
+            state.composerCollapsed = false;
+            if (state.resolveEligibleMessageIds !== null) {
+                state.eligibleIds = new Set();
+                state.lastEligibleIdsRef = null;
+            }
+        }
         emit();
+    };
+
+    const hydrateEligibleIdsForEntry = () => {
+        if (state.isSelectionMode || !state.enabled || !state.resolveEligibleMessageIds) return;
+        const resolved = state.resolveEligibleMessageIds();
+        state.eligibleIds = new Set(normalizeIds(resolved));
+        state.lastEligibleIdsRef = resolved;
     };
 
     const filterEligible = (ids: Iterable<string>) => {
@@ -179,6 +212,8 @@ function createSelectionStore(sessionId: string, eligibleMessageIdsInOrder: Read
             };
         },
         updateEligibleIds: (eligibleMessageIdsInOrder: ReadonlyArray<string>) => {
+            if (state.lastEligibleIdsRef === eligibleMessageIdsInOrder) return;
+            state.lastEligibleIdsRef = eligibleMessageIdsInOrder;
             const eligibleIds = new Set(normalizeIds(eligibleMessageIdsInOrder));
             if (!state.isSelectionMode) {
                 state.eligibleIds = eligibleIds;
@@ -195,6 +230,21 @@ function createSelectionStore(sessionId: string, eligibleMessageIdsInOrder: Read
                 });
             commit({ isSelectionMode: true, selectedIds: pruned }, rowEligibilityChanged);
         },
+        syncConfig: (config) => {
+            state.enabled = config.enabled;
+            state.resolveEligibleMessageIds = config.resolveEligibleMessageIds;
+            if (!config.enabled) {
+                state.eligibleIds = new Set();
+                state.lastEligibleIdsRef = null;
+            }
+        },
+        resetSessionIfChanged: (nextSessionId: string) => {
+            if (nextSessionId === state.sessionId) return;
+            state.sessionId = nextSessionId;
+            state.eligibleIds = new Set();
+            state.lastEligibleIdsRef = null;
+            commit({ isSelectionMode: false, selectedIds: new Set() });
+        },
         resetForSession: (nextSessionId: string, eligibleMessageIdsInOrder: ReadonlyArray<string>) => {
             if (nextSessionId === state.sessionId) {
                 store.updateEligibleIds(eligibleMessageIdsInOrder);
@@ -202,9 +252,11 @@ function createSelectionStore(sessionId: string, eligibleMessageIdsInOrder: Read
             }
             state.sessionId = nextSessionId;
             state.eligibleIds = new Set(normalizeIds(eligibleMessageIdsInOrder));
+            state.lastEligibleIdsRef = eligibleMessageIdsInOrder;
             commit({ isSelectionMode: false, selectedIds: new Set() });
         },
         enter: (preselectMessageId?: RowMessageIds | null) => {
+            hydrateEligibleIdsForEntry();
             const selectedIds = preselectMessageId ? filterEligible(asMessageIds(preselectMessageId)) : new Set<string>();
             commit({ isSelectionMode: true, selectedIds });
         },
@@ -212,6 +264,7 @@ function createSelectionStore(sessionId: string, eligibleMessageIdsInOrder: Read
             commit({ isSelectionMode: false, selectedIds: new Set() });
         },
         toggle: (messageId: RowMessageIds) => {
+            hydrateEligibleIdsForEntry();
             const eligibleIds = asMessageIds(messageId).filter((id) => state.eligibleIds.has(id));
             if (eligibleIds.length === 0) return;
             const selectedIds = new Set(state.selectedIds);
@@ -223,6 +276,7 @@ function createSelectionStore(sessionId: string, eligibleMessageIdsInOrder: Read
             commit({ isSelectionMode: true, selectedIds });
         },
         selectAll: (allEligibleIds: ReadonlyArray<string>) => {
+            hydrateEligibleIdsForEntry();
             commit({ isSelectionMode: true, selectedIds: filterEligible(allEligibleIds) });
         },
         deselectAll: () => {
@@ -243,32 +297,64 @@ function createSelectionStore(sessionId: string, eligibleMessageIdsInOrder: Read
 
 export type TranscriptMessageSelectionProviderProps = React.PropsWithChildren<{
     sessionId: string;
-    eligibleMessageIdsInOrder: ReadonlyArray<string>;
+    eligibleMessageIdsInOrder?: ReadonlyArray<string>;
+    /**
+     * Optional synchronous resolver invoked when entering selection from idle so closed
+     * transcripts keep zero live eligibility subscriptions.
+     */
+    resolveEligibleMessageIds?: () => ReadonlyArray<string>;
     enabled?: boolean;
 }>;
 
 export function TranscriptMessageSelectionProvider(props: TranscriptMessageSelectionProviderProps): React.ReactElement {
     const storeRef = React.useRef<TranscriptMessageSelectionStore | null>(null);
     if (!storeRef.current) {
+        const initialEligibleIds = props.enabled === false
+            ? EMPTY_ELIGIBLE_IDS
+            : (props.eligibleMessageIdsInOrder ?? EMPTY_ELIGIBLE_IDS);
         storeRef.current = createSelectionStore(
             props.sessionId,
-            props.enabled === false ? [] : props.eligibleMessageIdsInOrder,
+            initialEligibleIds,
+            {
+                enabled: props.enabled !== false,
+                resolveEligibleMessageIds: props.resolveEligibleMessageIds ?? null,
+            },
         );
     }
 
     React.useEffect(() => {
-        const eligibleIds = props.enabled === false ? [] : props.eligibleMessageIdsInOrder;
-        storeRef.current?.resetForSession(props.sessionId, eligibleIds);
-        if (props.enabled === false) {
-            storeRef.current?.exit();
+        const store = storeRef.current;
+        if (!store) return;
+        store.syncConfig({
+            enabled: props.enabled !== false,
+            resolveEligibleMessageIds: props.resolveEligibleMessageIds ?? null,
+        });
+        if (props.eligibleMessageIdsInOrder !== undefined) {
+            const eligibleIds = props.enabled === false ? EMPTY_ELIGIBLE_IDS : props.eligibleMessageIdsInOrder;
+            store.resetForSession(props.sessionId, eligibleIds);
+        } else {
+            store.resetSessionIfChanged(props.sessionId);
         }
-    }, [props.enabled, props.sessionId, props.eligibleMessageIdsInOrder]);
+        if (props.enabled === false) {
+            store.exit();
+        }
+    }, [props.enabled, props.sessionId, props.eligibleMessageIdsInOrder, props.resolveEligibleMessageIds]);
 
     return (
         <TranscriptMessageSelectionContext.Provider value={storeRef.current}>
             {props.children}
         </TranscriptMessageSelectionContext.Provider>
     );
+}
+
+/**
+ * Push live eligible ID updates from an active-only eligibility subscriber into the enclosing store.
+ */
+export function useSyncTranscriptSelectionEligibleIds(eligibleMessageIdsInOrder: ReadonlyArray<string>): void {
+    const store = useTranscriptSelectionStore();
+    React.useEffect(() => {
+        store.updateEligibleIds(eligibleMessageIdsInOrder);
+    }, [store, eligibleMessageIdsInOrder]);
 }
 
 export function TranscriptMessageSelectionBoundary(props: TranscriptMessageSelectionProviderProps): React.ReactElement {

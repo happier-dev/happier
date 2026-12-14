@@ -338,9 +338,17 @@ export function isTranscriptTextOnlyChange(previous: Message, next: Message): bo
     return previous !== next && !transcriptStructureChanged(previous, next);
 }
 
+function hasNonBlankAgentText(text: unknown): boolean {
+    if (typeof text !== 'string' || text.length === 0) return false;
+    const first = text.charCodeAt(0);
+    if (first > 32 && first < 127) return true;
+    return text.trim().length > 0;
+}
+
 function transcriptStructureChanged(previous: Message | undefined, next: Message): boolean {
     if (previous === next) return false;
     if (previous?.kind !== 'agent-text' || next.kind !== 'agent-text') return true;
+    if (hasNonBlankAgentText(previous.text) !== hasNonBlankAgentText(next.text)) return true;
     const project = (message: Extract<Message, { kind: 'agent-text' }>) => {
         const { text: _text, sourceUpdatedAt: _sourceUpdatedAt, meta, ...structure } = message;
         const segment = meta?.happierStreamSegmentV1;
