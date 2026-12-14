@@ -74,14 +74,16 @@ describe('Team label envelope repair for credential, external-key and Pool label
     return { account, content };
   }
 
-  it('stops offering a Team label once the current signed recipient has been repaired', async () => {
+  it('repairs a Team label for ready readers and repairs the pending reader when they enroll', async () => {
     const owner = await createRotatedE2eeAccount({ seed: 130 });
     const member = await createRotatedE2eeAccount({ seed: 131 });
     const { account: outsider } = await e2eeAccount();
+    const { account: pendingMember } = await e2eeAccount();
     const team = await db.team.create({ data: { name: 'Current label recipients' } });
     await db.teamMembership.createMany({ data: [
       { teamId: team.id, accountId: owner.accountId, role: 'owner' },
       { teamId: team.id, accountId: member.accountId, role: 'member' },
+      { teamId: team.id, accountId: pendingMember.id, role: 'member' },
     ] });
     const binding = { entity: 'team_group', field: 'name', id: crypto.randomUUID() } as const;
     const label = await prepareCurrentE2eePrivateLabelForAccount(owner.accountId, binding, 'Current binding');
@@ -93,32 +95,54 @@ describe('Team label envelope repair for credential, external-key and Pool label
       return TeamLabelEnvelopeWorkV1Schema.parse(result.json());
     };
     expect(await work(outsider.id)).toEqual({ teams: [] });
-    const pending = (await work(owner.accountId)).teams.flatMap(item => item.labels);
-    expect(pending.map(item => item.binding)).toEqual([binding]);
-    const [item] = pending;
-    if (!item?.label.recipientEnvelope) throw new Error('Expected the original owner envelope');
-    const dataKey = openEncryptedDataKeyEnvelopeV1({
-      envelope: decodeBase64(item.label.recipientEnvelope.encryptedDataKey),
-      recipient: owner.currentRecipient, purpose: 'private-label', kem: await loadXWingDraft11(),
+    const repair = async (readerIds: readonly string[], checkOutsider = false) => {
+      const [item] = (await work(owner.accountId)).teams.flatMap(item => item.labels);
+      expect(item?.binding).toEqual(binding);
+      if (!item?.label.recipientEnvelope) throw new Error('Expected the original owner envelope');
+      const dataKey = openEncryptedDataKeyEnvelopeV1({
+        envelope: decodeBase64(item.label.recipientEnvelope.encryptedDataKey),
+        recipient: owner.currentRecipient, purpose: 'private-label', kem: await loadXWingDraft11(),
+      });
+      if (!dataKey) throw new Error('Expected the owner to open the label key');
+      const repaired = await sealSavedSecretResourceRecipientEnvelopesV1({
+        recipients: item.recipients, resourceDataKey: dataKey, randomBytes: tweetnacl.randomBytes,
+        purpose: 'private-label', homeId: await getOrCreateServerIdentityId(),
+        actor: { accountId: owner.accountId, readXWingPublicKey: async () => owner.currentRecipient.publicKey },
+      });
+      expect(repaired.map(row => row.recipientAccountId).sort()).toEqual([...readerIds].sort());
+      const recipients = repaired.map(row => ({
+        accountId: row.recipientAccountId, envelope: { encryptedDataKey: row.encryptedDataKey,
+          recipientContentPublicKeyFingerprint: row.recipientContentPublicKeyFingerprint },
+      }));
+      const publish = (accountId: string) => app.inject({ method: 'PATCH', url: '/v2/teams/label-envelopes',
+        headers: { 'x-test-user-id': accountId },
+        payload: { teamId: team.id, labels: [{ binding, label: { content: item.label.content, recipients } }] },
+      });
+      if (checkOutsider) expect((await publish(outsider.id)).statusCode).toBe(403);
+      const response = await publish(owner.accountId);
+      expect(response.statusCode, response.body).toBe(200);
+      const row = await db.teamGroup.findUniqueOrThrow({ where: { id: binding.id } });
+      const stored = parsePrivateLabelStoredV1(row.name);
+      if (stored.kind !== 'current') throw new Error('Expected the repaired stored label');
+      expect(stored.stored.content).toEqual(label.content);
+      return stored.stored;
+    };
+    const opens = (stored: PrivateLabelStoredV1, account: typeof member) => openCliPrivateLabelForAccount({
+      binding, label: projectPrivateLabelForRecipientV1({ stored, recipientAccountId: account.accountId }),
+      readPolicy: { kind: 'team-resource' },
+      encryption: { type: 'rotatedContent', contentRoot: account.rotatedRoot, recoveryLocator: new Uint8Array(32) },
     });
-    if (!dataKey) throw new Error('Expected the owner to open the label key');
-    const repaired = await sealSavedSecretResourceRecipientEnvelopesV1({
-      recipients: item.recipients.filter(row => row.account.accountId === member.accountId),
-      resourceDataKey: dataKey, randomBytes: tweetnacl.randomBytes, purpose: 'private-label',
-      homeId: await getOrCreateServerIdentityId(), actor: null,
-    });
-    expect(repaired.map(row => row.recipientAccountId)).toEqual([member.accountId]);
-    const recipients = [...label.recipients, ...repaired.map(row => ({
-      accountId: row.recipientAccountId, envelope: { encryptedDataKey: row.encryptedDataKey,
-        recipientContentPublicKeyFingerprint: row.recipientContentPublicKeyFingerprint },
-    }))];
-    const publish = (accountId: string) => app.inject({ method: 'PATCH', url: '/v2/teams/label-envelopes',
-      headers: { 'x-test-user-id': accountId },
-      payload: { teamId: team.id, labels: [{ binding, label: { content: label.content, recipients } }] },
-    });
-    expect((await publish(outsider.id)).statusCode).toBe(403);
-    const response = await publish(owner.accountId);
-    expect(response.statusCode, response.body).toBe(200);
+    const first = await repair([owner.accountId, member.accountId], true);
+    expect(await opens(first, member)).toBe('Current binding');
+    expect(first.recipients.some(row => row.accountId === pendingMember.id)).toBe(false);
+    expect(await work(owner.accountId)).toEqual({ teams: [] });
+
+    const late = await createRotatedE2eeAccount({ existingAccountId: pendingMember.id, seed: 132 });
+    const second = await repair([owner.accountId, member.accountId, late.accountId]);
+    expect(await opens(second, late)).toBe('Current binding');
+    const alreadyPrepared = second.recipients.filter(row => row.accountId !== late.accountId);
+    expect(alreadyPrepared).toHaveLength(first.recipients.length);
+    expect(alreadyPrepared).toEqual(expect.arrayContaining(first.recipients));
     expect(await work(owner.accountId)).toEqual({ teams: [] });
     expect(await work(member.accountId)).toEqual({ teams: [] });
   });

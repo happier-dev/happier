@@ -11,11 +11,11 @@ import {
 } from '@happier-dev/protocol/crypto/privateLabelV1';
 import { markAccountsChanged } from '@/app/changes/markAccountChanged';
 import {
-  isPrivateLabelEnvelopeRecipient,
   projectStoredResourceRecipientEnvelopeCensusV1,
-  readRequiredPrivateLabelRecipientEnvelopeRejectionV1,
+  readRequiredResourceRecipientEnvelopeRejectionV1,
   readResourceRecipientEnvelopeBinding,
   readTeamResourceRecipientAccountsInTx,
+  type ResourceRecipientAccountRow,
 } from '@/app/encryption/savedSecretRecipientEnvelopeCensus';
 import { readTeamResourcePublicationAudienceInTx } from './resourcePublicationAudience';
 import type { Tx } from '@/storage/inTx';
@@ -282,6 +282,13 @@ function projectOwedTeamLabel(
   return projected.success ? projected.data : null;
 }
 
+function readTeamLabelRepairFingerprints(accountsById: ReadonlyMap<string, ResourceRecipientAccountRow>) {
+  return new Map([...accountsById].flatMap(([id, account]) => {
+    const binding = readResourceRecipientEnvelopeBinding(account);
+    return binding ? [[id, binding.fingerprint] as const] : [];
+  }));
+}
+
 /** Discover only encrypted labels this current member can open and whose current audience needs envelopes. */
 export async function readTeamLabelEnvelopeWorkInTx(
   tx: Tx,
@@ -295,10 +302,7 @@ export async function readTeamLabelEnvelopeWorkInTx(
   const { memberIdsByTeam, accountsById } = await readTeamResourceRecipientAccountsInTx(
     tx, teamIds, rows.flatMap(row => row.extraAudienceAccountId ?? []),
   );
-  const candidates = new Map([...accountsById].flatMap(([id, account]) => {
-    const binding = readResourceRecipientEnvelopeBinding(account);
-    return binding ? [[id, binding.fingerprint] as const] : [];
-  }));
+  const candidates = readTeamLabelRepairFingerprints(accountsById);
   const readyByTeam = new Map([...memberIdsByTeam].map(([teamId, ids]) => [
     teamId, new Map(ids.flatMap(id => {
       const fingerprint = candidates.get(id);
@@ -311,7 +315,7 @@ export async function readTeamLabelEnvelopeWorkInTx(
     const existing = projected.get(id);
     if (existing) return existing;
     const account = accountsById.get(id);
-    if (!account || !isPrivateLabelEnvelopeRecipient(account)) return undefined;
+    if (!account) return undefined;
     const recipient = projectStoredResourceRecipientEnvelopeCensusV1(account, null);
     projected.set(id, recipient);
     return recipient;
@@ -320,14 +324,13 @@ export async function readTeamLabelEnvelopeWorkInTx(
   const byTeam = new Map<string, TeamLabelEnvelopeWorkV1['teams'][number]['labels']>();
   for (const row of rows) {
     const ready = readyByTeam.get(row.teamId);
-    const members = memberIdsByTeam.get(row.teamId);
-    if (!ready || !members) continue;
+    if (!ready) continue;
     const extraId = row.extraAudienceAccountId && !memberSetsByTeam.get(row.teamId)?.has(row.extraAudienceAccountId)
       ? row.extraAudienceAccountId : undefined;
     const extraFingerprint = extraId === undefined ? undefined : candidates.get(extraId);
     const label = projectOwedTeamLabel(row.serialized, actorAccountId, ready, extraId, extraFingerprint);
     if (!label) continue;
-    const ids = extraId === undefined ? members : [extraId, ...members];
+    const ids = extraId !== undefined && extraFingerprint !== undefined ? [extraId, ...ready.keys()] : [...ready.keys()];
     const recipients: Census = ids.flatMap(id => projectRecipient(id) ?? []);
     const labels = byTeam.get(row.teamId) ?? [];
     labels.push({ binding: row.binding, label, recipients });
@@ -412,6 +415,7 @@ export async function repairTeamLabelEnvelopesInTx(
       [input.teamId],
       rows.flatMap(row => row.extraAudienceAccountId ?? []),
     );
+  const candidates = readTeamLabelRepairFingerprints(recipientsById);
   const teamAudience = memberIdsByTeam.get(input.teamId) ?? [];
   const teamAudienceSet = new Set(teamAudience);
   const rowsByBinding = new Map(rows.map((row) => [labelBindingKey(row.binding), row]));
@@ -441,8 +445,8 @@ export async function repairTeamLabelEnvelopesInTx(
     const envelopes = toEnvelopeRows(item.label);
     if (
       !envelopes ||
-      readRequiredPrivateLabelRecipientEnvelopeRejectionV1({
-        expectedRecipientAccountIds,
+      readRequiredResourceRecipientEnvelopeRejectionV1({
+        expectedRecipientAccountIds: expectedRecipientAccountIds.filter(id => candidates.has(id)),
         envelopes,
         recipientsById,
       })
@@ -463,6 +467,11 @@ export async function repairTeamLabelEnvelopesInTx(
         ? priorRecipient
         : recipient;
     });
+    // Keep an admitted E2EE member's existing wrap while their binding is unavailable.
+    for (const id of expectedRecipientAccountIds) {
+      const prior = priorRecipientsById.get(id);
+      if (prior && !candidates.has(id) && recipientsById.get(id)?.encryptionMode === 'e2ee') recipients.push(prior);
+    }
     // Another client may already have finished this repair. Identical wraps
     // are unchanged even if the submitted audience is in a different order.
     if (
