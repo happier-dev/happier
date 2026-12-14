@@ -453,6 +453,8 @@ export function SessionMachineField(props: Readonly<{
     & Readonly<{ value?: string; selected?: boolean }>;
   awayMachinesChoosable?: boolean;
   disabled?: boolean;
+  /** Flow presentation: the field shows the Machine at full ink and does not open (a saved draft's Setup under its ask). */
+  readOnly?: boolean;
   showDivider?: boolean;
   testID?: string;
   /** Absent: the Machine is fixed by the host, and the field only names it. */
@@ -473,7 +475,7 @@ export function SessionMachineField(props: Readonly<{
     setOwnOpen(next);
     onOpenChange?.(next);
   }, [onOpenChange]);
-  const choosable = props.onSelectMachine !== undefined && props.disabled !== true;
+  const choosable = props.onSelectMachine !== undefined && props.disabled !== true && props.readOnly !== true;
   const hostMachine = props.machines?.find((machine) => machine.id === props.machineId) ?? null;
   const homeMachine = useServerScopedMachine(props.serverId, props.machines === undefined ? props.machineId : null);
   const machine = hostMachine ?? homeMachine;
@@ -585,7 +587,8 @@ export function SessionMachineField(props: Readonly<{
       <HappierField
         testID={props.testID}
         label={props.title}
-        disabled={!choosable}
+        disabled={!choosable && props.readOnly !== true}
+        readOnly={props.readOnly}
         theme={pluginTheme}
       >
         <View ref={anchor} collapsable={false}>
@@ -594,7 +597,8 @@ export function SessionMachineField(props: Readonly<{
             accessibilityRole="button"
             accessibilityLabel={props.title}
             expanded={open}
-            disabled={!choosable}
+            disabled={!choosable && props.readOnly !== true}
+            readOnly={props.readOnly}
             onPress={openPicker}
           >
             <HappierFieldBoxTrigger

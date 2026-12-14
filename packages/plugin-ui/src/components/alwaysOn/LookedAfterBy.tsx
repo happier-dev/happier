@@ -8,6 +8,7 @@ import { PluginUiIconGlyph, type IconName } from '../Icon.js';
 import { HAPPIER_FIELD_BOX_GEOMETRY } from '../../presentation/form/fieldBoxMetrics.js';
 import { LeaderGlyph } from './LeaderGlyph.js';
 import { Dropdown, type MenuGroup } from '../Overlay.js';
+import { HappierFieldReadOnlyContext } from '../../presentation/form/fieldReadOnly.js';
 import { OverlayFieldTriggerContext } from '../overlayFieldTrigger.js';
 import {
   usePluginTheme,
@@ -167,6 +168,8 @@ export type LookedAfterByFieldProps = Readonly<{
   onChange: (choice: LookedAfterByChoice) => void;
   alreadyLookedAfterByHome?: boolean;
   disabled?: boolean;
+  /** The caretaker shows at full ink and does not open (a saved draft's Setup while its ask is open, R4-2). */
+  readOnly?: boolean;
   testID?: string;
   label?: string;
   purpose?: LookedAfterByPurpose;
@@ -258,31 +261,33 @@ export function LookedAfterByField(
   return (
     <Field label={label}>
       <OverlayFieldTriggerContext.Provider value={triggerContextValue}>
-        <Dropdown
-          open={open}
-          onOpenChange={setOpen}
-          trigger={reading ?? label}
-          triggerAppearance="control"
-          triggerAccessibilityLabel={
-            chosen
-              ? `${label}: ${chosen.fieldFact ? `${chosen.label} · ${chosen.fieldFact}` : chosen.label}`
-              : label
-          }
-          {...(props.disabled ? { disabled: true } : {})}
-          testID={props.testID ?? 'looked-after-by'}
-          groups={groups}
-          radioGroups={groups.map((group) => ({
-            id: group.id,
-            accessibilityLabel: group.accessibilityLabel,
-            selectedId: group.items.some((entry) => entry.id === selectedId)
-              ? selectedId
-              : null,
-          }))}
-          onSelect={(id) => {
-            const option = options.find((candidate) => candidate.id === id);
-            if (option) props.onChange(option.choice);
-          }}
-        />
+        <HappierFieldReadOnlyContext.Provider value={props.readOnly === true}>
+          <Dropdown
+            open={open}
+            onOpenChange={setOpen}
+            trigger={reading ?? label}
+            triggerAppearance="control"
+            triggerAccessibilityLabel={
+              chosen
+                ? `${label}: ${chosen.fieldFact ? `${chosen.label} · ${chosen.fieldFact}` : chosen.label}`
+                : label
+            }
+            {...(props.disabled ? { disabled: true } : {})}
+            testID={props.testID ?? 'looked-after-by'}
+            groups={groups}
+            radioGroups={groups.map((group) => ({
+              id: group.id,
+              accessibilityLabel: group.accessibilityLabel,
+              selectedId: group.items.some((entry) => entry.id === selectedId)
+                ? selectedId
+                : null,
+            }))}
+            onSelect={(id) => {
+              const option = options.find((candidate) => candidate.id === id);
+              if (option) props.onChange(option.choice);
+            }}
+          />
+        </HappierFieldReadOnlyContext.Provider>
       </OverlayFieldTriggerContext.Provider>
     </Field>
   );

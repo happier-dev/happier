@@ -152,6 +152,8 @@ export function useAlwaysOnLookAfter(params: Readonly<{
     /** Optional list of the person's own machines that can look after `machine` (defaults to `[machine]`). */
     caretakerMachines?: readonly LookedAfterByMachine[];
     disabled?: boolean;
+    /** The field shows its caretaker at full ink and does not open (a saved draft's Setup under its ask, R4-2). */
+    readOnly?: boolean;
     enabled?: boolean;
     testID: string;
     /** `rows` on a page about the Machine (lab f-f5); a field in a flow (Deploy's Setup, f-d1). */
@@ -398,7 +400,8 @@ export function useAlwaysOnLookAfter(params: Readonly<{
     ) : (
         <CorePluginUiPresentationScope>
             <LookedAfterByField testID={`${testID}.lookedAfterBy`} offer={offer} machines={machines} canControlPower={canControlPower}
-                alreadyLookedAfterByHome={enrolled} value={value} onChange={onChange} disabled={params.disabled === true} />
+                alreadyLookedAfterByHome={enrolled} value={value} onChange={onChange} disabled={params.disabled === true}
+                readOnly={params.readOnly === true} />
         </CorePluginUiPresentationScope>
     );
     // What a purchase this app cannot make needs, said plainly in place of a press (App Store 3.1.1(a)).

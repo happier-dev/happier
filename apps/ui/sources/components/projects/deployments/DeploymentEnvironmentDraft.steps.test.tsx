@@ -1157,11 +1157,14 @@ describe('Environment draft hosted as steps (Deploy an app: Where → Setup, who
       await act(async () => { void frame().press(); });
       await settle(() => expect(screen.findByTestId('project-deployments.draft.deployAsk')).not.toBeNull());
 
-      // Saved and asking: Setup reads back what was saved, so nothing on it can change what is about to run.
+      // Saved and asking: Setup reads back what was saved, so nothing on it can change what is about to run. The input
+      // a field draws is what takes edits: a read-only field (R4-2) stops it without a prop of the caller's own.
+      const shownEditable = (id: string) => field(screen, id).findAll(node => node.props.editable !== undefined).at(-1)?.props.editable;
       for (const id of ['project-deployments.draft.nameField', 'project-deployments.draft.composeDocument',
-        'project-deployments.draft.project.newName']) expect(field(screen, id).props.editable).toBe(false);
-      // "Looked after by" is part of Setup too: it reads back while the ask is open.
-      expect(lookedAfterBy()?.props.disabled).toBe(true);
+        'project-deployments.draft.project.newName']) expect(shownEditable(id)).toBe(false);
+      // "Looked after by" is part of Setup too: it reads back while the ask is open, read-only rather than disabled (R4-2).
+      expect(lookedAfterBy()?.props.disabled).not.toBe(true);
+      expect(lookedAfterBy()!.findAll(node => node.props.readOnly === true).length).toBeGreaterThan(0);
       // Beside Back (which only declines), the ask offers to discard the Environment the press saved.
       expect(frame().secondary).toMatchObject({ title: translate('newApp.deploy.askDiscard', { name: 'Production' }),
         testID: 'project-deployments.draft.deployAsk.discard' });

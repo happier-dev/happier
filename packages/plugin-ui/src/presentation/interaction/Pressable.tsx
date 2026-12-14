@@ -115,6 +115,11 @@ export type HappierPressableProps = Readonly<{
   onHoverChange?: (hovered: boolean) => void;
   disabled?: boolean;
   /**
+   * The control shows a value that cannot be changed right now (a field read under its ask, `HappierField readOnly`):
+   * it takes no press, key, hover or focus and is announced as read-only, but it is not disabled, so it never dims.
+   */
+  readOnly?: boolean;
+  /**
    * A disabled control that can say why. When given, the control stays reachable while disabled:
    * it keeps its tab stop, hover and press, still announces itself disabled, and a press (pointer,
    * touch or keyboard) calls this instead of `onPress`, with the press event. The caller shows its
@@ -277,6 +282,7 @@ export function HappierPressable({
   onFocusChange,
   onHoverChange,
   disabled,
+  readOnly,
   onDisabledPress,
   busy,
   invalid,
@@ -344,6 +350,8 @@ export function HappierPressable({
   const mountedRef = useRef(true);
   const isBusy = busy === true || pendingPress;
   const isDisabled = disabled === true || isBusy;
+  // Read-only refuses everything a disabled control refuses, and also the tab stop and hover it keeps no reason for.
+  const inert = isDisabled || readOnly === true;
   // Disabled but explaining itself: reachable (focus, hover, press) while every action stays refused.
   const explainsDisabled = disabled === true && !isBusy && onDisabledPress !== undefined;
   // Admission may open a dialog asynchronously. Keep its opener focused so the modal owner
@@ -374,9 +382,9 @@ export function HappierPressable({
 
   const registerControl = useCallback((node: HappierFocusable | null) => {
     controlNodeRef.current = node;
-    controlRef?.(isDisabled ? null : node);
-  }, [controlRef, isDisabled]);
-  const setControlRef = useHappierFocusableRef(registerControl, isDisabled);
+    controlRef?.(inert ? null : node);
+  }, [controlRef, inert]);
+  const setControlRef = useHappierFocusableRef(registerControl, inert);
 
   const handlePress = useCallback((event?: HappierGestureResponderEvent) => {
     if (contextPressRef.current) return;
@@ -392,7 +400,7 @@ export function HappierPressable({
     // A pointer or an unrelated press cannot be the paired keyboard default;
     // never let a lost keyup suppress a later real action.
     consumedKeyboardPressRef.current = null;
-    if (pendingRef.current || busy === true) return;
+    if (pendingRef.current || busy === true || readOnly === true) return;
     if (disabled === true) {
       onDisabledPress?.(event);
       return;
@@ -407,12 +415,12 @@ export function HappierPressable({
       pendingRef.current = false;
       if (mountedRef.current) setPendingPress(false);
     });
-  }, [busy, disabled, onDisabledPress, onPress, runPress]);
+  }, [busy, disabled, onDisabledPress, onPress, readOnly, runPress]);
 
   const handleKeyDown = useCallback((event: unknown) => {
     // RNW still forwards custom keys while disabled. Admit them through the
     // same pending/disabled guard as a press before a compound owner can edit.
-    if (pendingRef.current || disabled === true || busy === true) return;
+    if (pendingRef.current || disabled === true || busy === true || readOnly === true) return;
     const candidate = event as Readonly<{
       preventDefault?: () => void;
       stopPropagation?: () => void;
@@ -441,12 +449,12 @@ export function HappierPressable({
     if (Platform.OS === 'web' && key === 'Enter') consumedKeyboardPressRef.current = key;
     candidate.preventDefault?.();
     candidate.stopPropagation?.();
-  }, [accessibilityRole, busy, disabled, handlePress, onKeyDown]);
+  }, [accessibilityRole, busy, disabled, handlePress, onKeyDown, readOnly]);
 
   const state: HappierPressableState = {
-    pressed: pressed && !isDisabled,
-    hovered,
-    focused,
+    pressed: pressed && !inert,
+    hovered: hovered && readOnly !== true,
+    focused: focused && readOnly !== true,
     highlighted: highlighted === true,
     selected: selected === true,
     busy: isBusy,
@@ -462,7 +470,7 @@ export function HappierPressable({
     hitSlop,
   });
   const content = hitArea.frame === null ? renderedContent : <>{hitArea.frame}{renderedContent}</>;
-  const webContextMenuProps = Platform.OS === 'web' && onContextMenu && !isDisabled
+  const webContextMenuProps = Platform.OS === 'web' && onContextMenu && !inert
     ? { onContextMenu: (event: unknown) => {
       contextPressRef.current = true;
       onContextMenu(event);
@@ -512,11 +520,11 @@ export function HappierPressable({
       const web = pressState as WebPressState;
       const styleState: HappierPressableStyleState = {
         ...state,
-        hovered: web.hovered === true || hovered,
+        hovered: readOnly !== true && (web.hovered === true || hovered),
         // On web RNW reports any focus, including the focus a pointer press leaves behind; the
         // ring follows the browser's focus-visible decision instead (keyboard focus only).
-        focused: Platform.OS === 'web' ? focused : web.focused === true || focused,
-        pressed: pressState.pressed,
+        focused: readOnly !== true && (Platform.OS === 'web' ? focused : web.focused === true || focused),
+        pressed: readOnly !== true && pressState.pressed,
       };
       return style(styleState);
     }
@@ -542,7 +550,7 @@ export function HappierPressable({
       aria-valuenow={accessibilityValue?.now}
       aria-valuetext={accessibilityValue?.text}
       accessibilityActions={accessibilityActions}
-      onAccessibilityAction={isDisabled ? undefined : onAccessibilityAction}
+      onAccessibilityAction={inert ? undefined : onAccessibilityAction}
       // Emitted in BOTH prop shapes on purpose, from one computed fact.
       // `accessibilityState` is React Native's documented primary API and the
       // shape the app's existing renderer assertions read; React Native Web
@@ -555,6 +563,7 @@ export function HappierPressable({
         selected: Platform.OS === 'web' ? semanticSelected : selected }}
       aria-busy={isBusy || undefined}
       aria-disabled={isDisabled || undefined}
+      aria-readonly={readOnly === true && !isDisabled ? true : undefined}
       aria-selected={Platform.OS === 'web' && current !== undefined ? undefined : semanticSelected}
       aria-pressed={webAccessibilityRole === 'button' ? selected : undefined}
       aria-current={current}
@@ -575,7 +584,7 @@ export function HappierPressable({
       // Enter, Space and the D-pad centre fire. Native has no roving arrow keys (they are web key handlers), while
       // Android Tab still reaches the control through `accessible`; so a roving `-1` stays on the web and a native
       // control drops out of the keyboard only while it is disabled.
-      tabIndex={isDisabled && !keepsDisabledReachable ? -1 : Platform.OS === 'web' ? tabIndex : undefined}
+      tabIndex={(isDisabled && !keepsDisabledReachable) || readOnly === true ? -1 : Platform.OS === 'web' ? tabIndex : undefined}
       disabled={isDisabled && !keepsDisabledReachable}
       // A touch target is a hit area, never a drawn size: native reaches it with hitSlop, the web
       // (whose Pressable ignores hitSlop) with the invisible frame above, and the box keeps its size.
@@ -588,7 +597,7 @@ export function HappierPressable({
       } : undefined}
       onPressIn={(event) => { if (Platform.OS !== 'web') contextPressRef.current = false; setPressed(true); onPressIn?.(event); }}
       onPressOut={(event) => { setPressed(false); onPressOut?.(event); }}
-      onLongPress={isDisabled || !onLongPress ? undefined : (event) => {
+      onLongPress={inert || !onLongPress ? undefined : (event) => {
         contextPressRef.current = true;
         onLongPress(event);
       }}

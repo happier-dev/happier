@@ -41,8 +41,8 @@ export const DeploymentRetentionChoice = React.memo(
        * never an empty half beside it (UI-FIDELITY-R3 R3-2).
        */
       pairWith?: Readonly<{ field: React.ReactElement; testID: string }>;
-      /** Read-only in a flow: a saved draft's Setup while its deploy asks (UI-FIDELITY-R3 R3-6). */
-      disabled?: boolean;
+      /** Read-only in a flow: a saved draft's Setup while its deploy asks (UI-FIDELITY-R3 R3-6, R4-2). */
+      readOnly?: boolean;
     }>,
   ) {
     const { serverId, machineId } = props;
@@ -107,7 +107,7 @@ export const DeploymentRetentionChoice = React.memo(
           }))}
           selectedId={props.value}
           value={selectedOption.label}
-          disabled={props.disabled}
+          readOnly={props.readOnly}
           onSelect={(id) => { if (id === 'alwaysOn' || id === 'keep') props.onChange(id); }}
         />
       );

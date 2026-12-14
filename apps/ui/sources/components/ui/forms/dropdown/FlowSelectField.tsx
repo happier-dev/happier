@@ -30,8 +30,10 @@ export const FlowSelectField = React.memo(function FlowSelectField(
     /** The box shows `value` as a prompt (placeholder ink), not a chosen value. */
     prompt?: boolean;
     search?: boolean;
-    /** Read-only: the box shows the choice and does not open (a saved draft's Setup while its ask is open). */
+    /** The choice cannot be made right now: the field recedes. */
     disabled?: boolean;
+    /** Read-only: the box shows the choice at full ink and does not open (a saved draft's Setup while its ask is open). */
+    readOnly?: boolean;
     onSelect: (id: string) => void;
     /** The menu is about to open: the place to demand choices that are read only on demand. */
     onOpen?: () => void;
@@ -42,7 +44,7 @@ export const FlowSelectField = React.memo(function FlowSelectField(
   const [open, setOpen] = React.useState(false);
   const fieldColors = resolveFieldBoxColors(theme, open ? 'focused' : 'idle');
   return (
-    <HappierField testID={props.testID} label={props.label} disabled={props.disabled} theme={pluginTheme}>
+    <HappierField testID={props.testID} label={props.label} disabled={props.disabled} readOnly={props.readOnly} theme={pluginTheme}>
       <DropdownMenu
         testID={`${props.testID}.menu`}
         open={open}
@@ -65,6 +67,7 @@ export const FlowSelectField = React.memo(function FlowSelectField(
             accessibilityLabel={props.label}
             expanded={open}
             disabled={props.disabled}
+            readOnly={props.readOnly}
             onPress={toggle}
           >
             <HappierFieldBoxTrigger

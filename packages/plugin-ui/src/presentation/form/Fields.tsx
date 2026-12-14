@@ -61,6 +61,7 @@ import {
   type HappierFieldBoxColors,
 } from './FieldBox.js';
 import type { HappierFieldKeyboardType } from './fieldValueDraft.js';
+import { HappierFieldReadOnlyContext, useHappierFieldReadOnly } from './fieldReadOnly.js';
 
 function resolveMinimumTouchTarget(
   requested: number | undefined,
@@ -305,7 +306,13 @@ export type HappierFieldProps = Readonly<{
    */
   hint?: string;
   required?: boolean;
+  /** The field cannot be used right now: it recedes (label, value and control). */
   disabled?: boolean;
+  /**
+   * The value can be read but not changed right now (a saved draft's Setup while its ask is open): label and value
+   * stay at full ink, and the control it holds shows no caret and takes no press, focus or edit (R4-2).
+   */
+  readOnly?: boolean;
   issue?: string;
   /**
    * A required field keeps the one line its issue will take, so a form that says what is missing on a press does
@@ -412,6 +419,7 @@ export function HappierField(props: HappierFieldProps) {
   return (
     <HappierFieldIssueContext.Provider value={issueSemantics}>
       <HappierFieldScopeContext.Provider value>
+      <HappierFieldReadOnlyContext.Provider value={props.readOnly === true}>
       <View
         testID={props.testID}
         {...(rowLayout === null ? { onLayout: handleLayout } : {})}
@@ -452,6 +460,7 @@ export function HappierField(props: HappierFieldProps) {
           />
         ) : props.reserveIssue && props.required ? <HappierIssueSlot theme={props.theme} /> : null}
       </View>
+      </HappierFieldReadOnlyContext.Provider>
       </HappierFieldScopeContext.Provider>
     </HappierFieldIssueContext.Provider>
   );
@@ -634,6 +643,8 @@ export { resolveHappierFieldTextColors } from './fieldColors.js';
 const SEARCH_FIELD_END_STYLE = { flexDirection: 'row', alignItems: 'center', gap: 6 } as const;
 
 export function HappierTextField(props: HappierTextFieldProps) {
+  // In a read-only field the text is shown, not edited: full ink, no edit, no focus target.
+  const readOnly = useHappierFieldReadOnly();
   const surfaceState = resolveThemeSurfaceState('input', { disabled: props.disabled });
   const rootAddress = { surface: 'input', part: 'root', state: surfaceState } as const;
   const rootSurface = useThemeSurfaceBinding(rootAddress);
@@ -727,8 +738,8 @@ export function HappierTextField(props: HappierTextFieldProps) {
       ? instance as HappierFocusable
       : null;
     searchInputRef.current = focusTarget;
-    props.controlRef?.(props.disabled === true ? null : focusTarget);
-  }, [handleCompositionEnd, handleCompositionStart, props.controlRef, props.disabled]);
+    props.controlRef?.(props.disabled === true || readOnly ? null : focusTarget);
+  }, [handleCompositionEnd, handleCompositionStart, props.controlRef, props.disabled, readOnly]);
   // React Native and React Native Web both report the caret inside the native
   // event; the portable selection is lifted out here so no caller has to know
   // the host event shape to keep a caret.
@@ -760,6 +771,7 @@ export function HappierTextField(props: HappierTextFieldProps) {
       accessibilityState={props.disabled ? { disabled: true } : undefined}
       aria-required={props.required || undefined}
       aria-disabled={props.disabled || undefined}
+      aria-readonly={(readOnly && !props.disabled) || undefined}
       aria-invalid={fieldInvalid || undefined}
       aria-errormessage={fieldIssue.issueId}
       aria-describedby={fieldIssue.descriptionId}
@@ -779,7 +791,7 @@ export function HappierTextField(props: HappierTextFieldProps) {
       onKeyPress={handleKeyPress as never}
       placeholder={props.placeholder}
       placeholderTextColor={fieldAppearance?.placeholderColor ?? props.theme.colors.mutedText}
-      editable={!props.disabled}
+      editable={!props.disabled && !readOnly}
       secureTextEntry={props.secure && !props.multiline}
       // The derived values remain the default; an author's declaration is the
       // only thing that can replace them, so a field the author says nothing
@@ -930,12 +942,14 @@ export function HappierToggle(props: Readonly<{
   // Under a field's label the switch stands in the field's control row, so a hint under it lines up with the hint
   // under the field box beside it (deploy-flow-final f-d1 "Production").
   const withinField = useHappierIsWithinField();
+  const readOnly = useHappierFieldReadOnly();
   const control = (
     <SwitchHost
       size={props.size}
       value={props.value}
       onValueChange={props.onChange}
       disabled={props.disabled}
+      readOnly={readOnly}
       colors={{
         trackOn: palette.switchTrackOn,
         trackOff: palette.switchTrackOff,

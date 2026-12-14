@@ -38,6 +38,7 @@ import {
   resolveHappierFieldBoxLabel,
 } from '../presentation/form/FieldBox.js';
 import { HappierFieldBoxFact } from '../presentation/form/FieldBoxFact.js';
+import { useHappierFieldReadOnly } from '../presentation/form/fieldReadOnly.js';
 import { HappierTextField } from '../presentation/form/Fields.js';
 import { resolveHappierUiPalette, useOptionalHappierUiPalette, useOptionalHappierUiTypography } from '../environment/context.js';
 import { resolveHappierTextStepStyle } from '../presentation/layout/pageText.js';
@@ -270,6 +271,8 @@ function PopoverPresentation({
   const anchorRef = useRef<View | null>(null);
   // A field's choices hang from its drawn box, not from the wider row around it (as `HappierChoiceField`'s do).
   const fieldBoxRef = useRef<View | null>(null);
+  // A menu held by a read-only field (a saved draft's Setup under its ask) shows its choice and does not open (R4-2).
+  const fieldReadOnly = useHappierFieldReadOnly();
   const ownedFocusReturnRef = useRef<View | null>(null);
   const focusReturnRef = requestedFocusReturnRef ?? ownedFocusReturnRef;
   const toggle = useCallback(() => onOpenChange(triggerMode === 'context' ? true : !open), [onOpenChange, open, triggerMode]);
@@ -362,6 +365,7 @@ function PopoverPresentation({
         onLongPress={triggerMode === 'context' ? openContextMenu : undefined}
         onContextMenu={triggerMode === 'context' ? openContextMenu : undefined}
         disabled={disabled}
+        readOnly={fieldReadOnly}
         selected={open}
         expanded={open}
         hasPopup={isMenuPresentation ? 'menu' : hasContent ? 'dialog' : undefined}

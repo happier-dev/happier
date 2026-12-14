@@ -101,8 +101,8 @@ export function DeploymentProjectChoiceGroups(props: Readonly<{
    * (UI-FIDELITY-R3 R3-1). Project and a new Project's name pair; its owner follows.
    */
   presentation?: 'item' | 'flow';
-  /** Read-only in a flow: a saved draft's Setup while its deploy asks (UI-FIDELITY-R3 R3-6). */
-  disabled?: boolean;
+  /** Read-only in a flow: a saved draft's Setup while its deploy asks (UI-FIDELITY-R3 R3-6, R4-2). */
+  readOnly?: boolean;
 }>) {
   const { model, testIDPrefix } = props;
   const [projectMenuOpen, setProjectMenuOpen] = React.useState(false);
@@ -123,7 +123,7 @@ export function DeploymentProjectChoiceGroups(props: Readonly<{
   const selectedId = model.newProject ? DEPLOYMENT_NEW_PROJECT_CHOICE_ID : model.sourceId ?? '';
   if (props.presentation === 'flow') return <DeploymentProjectChoiceFields model={model} testIDPrefix={testIDPrefix}
     projectItems={projectItems} ownerItems={ownerItems} selectedId={selectedId} offerOwner={teamsFeatureEnabled || ownerItems.length > 1}
-    disabled={props.disabled === true} />;
+    readOnly={props.readOnly === true} />;
   if (model.fixed) return (
     <ItemGroup testID={`${testIDPrefix}.group`}>
       <Item testID={testIDPrefix} mode="info" title={t('capabilities.store.appPage.projectTitle')}
@@ -195,7 +195,7 @@ function DeploymentProjectChoiceFields(props: Readonly<{
   ownerItems: readonly DropdownMenuItem[];
   selectedId: string;
   offerOwner: boolean;
-  disabled: boolean;
+  readOnly: boolean;
 }>) {
   const { model, testIDPrefix } = props;
   const { theme } = useUnistyles();
@@ -209,7 +209,7 @@ function DeploymentProjectChoiceFields(props: Readonly<{
   const chosen = props.projectItems.find(item => item.id === props.selectedId) ?? null;
   const project = (
     <FlowSelectField key="project" testID={testIDPrefix} label={label} items={props.projectItems} selectedId={props.selectedId}
-      search={props.projectItems.length > SEARCH_FROM} disabled={props.disabled}
+      search={props.projectItems.length > SEARCH_FROM} readOnly={props.readOnly}
       value={chosen?.title ?? (model.sources.status === 'loading' && model.sources.rows.length === 0
         ? t('capabilities.store.appPage.projectsLoading') : t('capabilities.store.appPage.projectPlaceholder'))}
       prompt={chosen === null}
@@ -220,7 +220,7 @@ function DeploymentProjectChoiceFields(props: Readonly<{
   );
   const owner = model.newProject && props.offerOwner ? (
     <FlowSelectField testID={`${testIDPrefix}.owner`} label={t('capabilities.store.appPage.projectOwnerLabel')}
-      items={props.ownerItems} selectedId={model.ownerId} disabled={props.disabled}
+      items={props.ownerItems} selectedId={model.ownerId} readOnly={props.readOnly}
       value={props.ownerItems.find(item => item.id === model.ownerId)?.title ?? t('capabilities.store.appPage.projectOwnerYou')}
       onOpen={model.demandTeams} onSelect={model.setOwnerId} />
   ) : null;
@@ -229,9 +229,8 @@ function DeploymentProjectChoiceFields(props: Readonly<{
     <HappierFieldRow testID={`${testIDPrefix}.pair`} stack="narrow">
       {[project, (
         <HappierField key="name" testID={`${testIDPrefix}.newNameField`} label={t('capabilities.store.appPage.projectNameLabel')}
-          disabled={props.disabled} theme={pluginTheme}>
+          readOnly={props.readOnly} theme={pluginTheme}>
           <FieldTextInput testID={`${testIDPrefix}.newName`} value={model.newProjectName} onChangeText={model.setNewProjectName}
-            editable={!props.disabled}
             accessibilityLabel={t('capabilities.store.appPage.projectNameLabel')} />
         </HappierField>
       )]}

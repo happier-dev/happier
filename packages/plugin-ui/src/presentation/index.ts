@@ -9,6 +9,8 @@ export { resolveHappierThemeSurfaceStyle } from './themeSurface.js';
 export { beginThemeSurfaceInspection, createThemeSurfaceInspectionBinding } from './themeSurfaceInspection.js';
 // Host-only: panes and overlays can enter the first control without collecting every eligible target.
 export { findFirstWebFocusableElement } from './interaction/webFocusableElements.js';
+// Host-only: whether the enclosing field is read-only, for host controls drawn inside a HappierField (R4-2).
+export { useHappierFieldReadOnly } from './form/fieldReadOnly.js';
 export * from './index.public.js';
 export {
   WorkflowWaitCard, WorkflowWaitSummary, projectWorkflowWaitV1, type WorkflowWaitCardProps,

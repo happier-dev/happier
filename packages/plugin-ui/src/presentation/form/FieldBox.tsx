@@ -15,6 +15,7 @@ import type { HappierPortableStyle, HappierStyleProp } from '../portableTypes.js
 import { useHappierMaterialColorResolver } from '../layout/Surface.js';
 import { resolveHappierTypeScale } from '../text/typeScale.js';
 import { HAPPIER_FIELD_BOX_GEOMETRY } from './fieldBoxMetrics.js';
+import { useHappierFieldReadOnly } from './fieldReadOnly.js';
 
 const SEARCH_FIELD_HIT_REACH: HappierHitReach = Object.freeze({ left: 0, right: 0 });
 const SEARCH_FIELD_SURFACE_FRAME: HappierPortableStyle = Object.freeze({ maxWidth: '100%', minWidth: 0 });
@@ -268,6 +269,8 @@ export function HappierFieldBoxChevron({ open, color, size = 16 }: Readonly<{
   color: string;
   size?: number;
 }>) {
+  // A read-only field shows its value without the caret that says it opens (R4-2).
+  if (useHappierFieldReadOnly()) return null;
   return (
     <View
       aria-hidden

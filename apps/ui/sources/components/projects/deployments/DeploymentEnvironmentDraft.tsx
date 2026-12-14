@@ -718,7 +718,7 @@ export const DeploymentEnvironmentDraft = React.memo(
         : others;
     }, [allMachines, answers, lookedAfterMachineId, lookedAfterMachineName, lookedAfterMachineOnline]);
     const alwaysOn = useAlwaysOnLookAfter({ serverId: props.lifetime?.scope.serverId ?? null, machine: lookedAfterMachine,
-      scope: props.lifetime?.scope, caretakerMachines, enabled: machineLookAfterDemanded, disabled: setupReadOnly,
+      scope: props.lifetime?.scope, caretakerMachines, enabled: machineLookAfterDemanded, readOnly: setupReadOnly,
       testID: 'project-deployments.draft' });
     const setupProviderNotice = onPlatform && platformTarget ? platformProvider?.reviewNotice : null;
     const railpack = !onPlatform && repositoryBuild === 'railpack' && !storedDefinition && !props.copyFrom && !hasCatalogApp
@@ -1708,7 +1708,7 @@ export const DeploymentEnvironmentDraft = React.memo(
             testIDPrefix="project-deployments.draft.project"
             description={t('capabilities.store.appPage.projectDescription')}
             newProjectHint={t('capabilities.store.appPage.projectNewHint')}
-            presentation={stepped ? 'flow' : 'item'} disabled={setupReadOnly} /> : null;
+            presentation={stepped ? 'flow' : 'item'} readOnly={setupReadOnly} /> : null;
     // Stepped Setup pairs the choice with Production in its place section; the full draft gives it its own row.
     const retentionChoice = onPlatform || stepped ? null : (
               <DeploymentRetentionChoice
@@ -1764,7 +1764,7 @@ export const DeploymentEnvironmentDraft = React.memo(
         {...(onPlatform ? { subtitle: t('projects.deployments.platformLink.deploysFromBody') }
           : soleTarget?.subtitle ? { subtitle: soleTarget.subtitle } : {})}
         awayMachinesChoosable={!stepped}
-        disabled={setupReadOnly}
+        readOnly={setupReadOnly}
         presentation={stepped ? 'flow' : 'field'}
         onSelectMachine={(machine) => setMachineId(machine.id)}
       />
@@ -2424,7 +2424,7 @@ export const DeploymentEnvironmentDraft = React.memo(
                   key="env"
                   testID="project-deployments.draft.name"
                   label={t('projects.deployments.services.columnEnvironment')}
-                  disabled={setupReadOnly}
+                  readOnly={setupReadOnly}
                   theme={pluginTheme}
                 >
                   <FieldTextInput
@@ -2446,14 +2446,15 @@ export const DeploymentEnvironmentDraft = React.memo(
                   testID="project-deployments.draft.productionField"
                   label={t('projects.deployments.production')}
                   hint={t('newApp.deploy.productionHint')}
-                  disabled={props.createProduction || setupReadOnly}
+                  disabled={props.createProduction}
+                  readOnly={setupReadOnly}
                   theme={pluginTheme}
                 >
                   <HappierToggle
                     testID="project-deployments.draft.production"
                     label={t('projects.deployments.production')}
                     value={production}
-                    disabled={props.createProduction || setupReadOnly}
+                    disabled={props.createProduction}
                     onChange={setProductionChoice}
                     theme={pluginTheme}
                   />
@@ -2468,7 +2469,7 @@ export const DeploymentEnvironmentDraft = React.memo(
                   value={retention}
                   onChange={setRetention}
                   presentation="flow"
-                  disabled={setupReadOnly}
+                  readOnly={setupReadOnly}
                   pairWith={{ field: setupProductionField, testID: 'project-deployments.draft.pair.restarts' }}
                 />
               );

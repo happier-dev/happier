@@ -1,6 +1,6 @@
 import { resolveThemeSurfaceState } from '@happier-dev/plugin-ui/presentation';
 import { themeSurfaceDataSet } from '@happier-dev/plugin-ui';
-import { useHappierFieldBoxScopeHeight, useHappierThemeSurfaceOverridesEnabled } from '@happier-dev/plugin-ui/presentation';
+import { useHappierFieldBoxScopeHeight, useHappierFieldReadOnly, useHappierThemeSurfaceOverridesEnabled } from '@happier-dev/plugin-ui/presentation';
 import { themeSurfaceStyles } from '@/theme/css/themeSurfaceStyles';
 import * as React from 'react';
 import {
@@ -114,6 +114,9 @@ export type FieldTextInputProps = Readonly<{
  */
 export const FieldTextInput = React.memo(React.forwardRef<React.ElementRef<typeof TextInput>, FieldTextInputProps>(
     function FieldTextInput(props, ref) {
+        // A read-only field (`HappierField readOnly`) shows this value as an uneditable one, at full ink (R4-2).
+        const fieldReadOnly = useHappierFieldReadOnly();
+        const editable = fieldReadOnly ? false : props.editable;
         const host = React.useRef<React.ElementRef<typeof TextInput> | null>(null);
         const [dropFailure, setDropFailure] = React.useState<'file_read_failed' | null>(null);
         const [droppedDocument, setDroppedDocument] = React.useState<Readonly<{ value: string; name: string }> | null>(null);
@@ -138,7 +141,7 @@ export const FieldTextInput = React.memo(React.forwardRef<React.ElementRef<typeo
             const drag = (event: DragEvent) => { event.preventDefault(); };
             const drop = (event: DragEvent) => {
                 event.preventDefault();
-                if (props.editable === false) return;
+                if (editable === false) return;
                 const file = extractWebAttachmentFilesFromDataTransfer(event.dataTransfer)[0];
                 if (!file) return;
                 void Promise.resolve().then(() => file.text()).then(text => {
@@ -156,10 +159,10 @@ export const FieldTextInput = React.memo(React.forwardRef<React.ElementRef<typeo
                 input.removeEventListener('dragover', drag);
                 input.removeEventListener('drop', drop);
             };
-        }, [props.acceptTextFileDrop, props.editable, props.onChangeText, multiline]);
+        }, [props.acceptTextFileDrop, editable, props.onChangeText, multiline]);
         const { theme } = useUnistyles();
         const styles = stylesheet;
-        const surfaceState = resolveThemeSurfaceState('input', { disabled: props.editable === false });
+        const surfaceState = resolveThemeSurfaceState('input', { disabled: editable === false });
         const surfaceOverridesEnabled = useHappierThemeSurfaceOverridesEnabled();
         const textSurfaceStyle = themeSurfaceStyles.surface(surfaceOverridesEnabled ? { surface: 'input', part: 'text', state: surfaceState } : undefined);
         const error = dropFailure === 'file_read_failed' ? t('connectedServicesSettings.secretDocumentReadFailed') : props.error || null;
@@ -213,11 +216,11 @@ export const FieldTextInput = React.memo(React.forwardRef<React.ElementRef<typeo
                     <Text testID={props.testID ? `${props.testID}.mask` : undefined} variant="body" numberOfLines={1}
                         style={{ flexShrink: 0, color: colors.valueColor }}>· ••••</Text>
                     <TextLinkButton testID={props.testID ? `${props.testID}.replace` : undefined}
-                        label={t('secrets.actions.replace')} size="meta" disabled={props.editable === false}
+                        label={t('secrets.actions.replace')} size="meta" disabled={editable === false}
                         onPress={() => { focusReplacement.current = true; replaceDocument(); }} />
                     <IconButton testID={props.testID ? `${props.testID}.clear` : undefined} iconName="x" variant="plain"
                         size={FIELD_INLINE_ACTION_SIZE_PX} accessibilityLabel={t('common.remove')}
-                        disabled={props.editable === false} onPress={replaceDocument} />
+                        disabled={editable === false} onPress={replaceDocument} />
                 </View> : props.trailing}
                 // App callers pass React Native layout styles; the shared box keeps its anatomy under them.
                 style={props.style as HappierFieldTextBoxProps['style']}
@@ -245,6 +248,7 @@ export const FieldTextInput = React.memo(React.forwardRef<React.ElementRef<typeo
                     accessibilityLabelledBy={props.accessibilityLabelledBy}
                     aria-describedby={props.accessibilityDescribedBy}
                     aria-invalid={invalid}
+                    aria-readonly={fieldReadOnly || undefined}
                     autoCapitalize={props.autoCapitalize ?? 'none'}
                     autoCorrect={false}
                     autoFocus={props.autoFocus}
@@ -265,7 +269,7 @@ export const FieldTextInput = React.memo(React.forwardRef<React.ElementRef<typeo
                     // keeps focus. Only a single-line field leaves on Return unless it submits.
                     blurOnSubmit={multiline ? undefined : !props.onSubmitEditing}
                     multiline={multiline}
-                    editable={filledSecretDocument ? false : props.editable}
+                    editable={filledSecretDocument ? false : editable}
                     {...(Platform.OS === 'web' ? {} : { hitSlop: hitArea.hitSlop, onLayout: hitArea.onLayout })}
                     {...(grows ? { onContentSizeChange: handleContentSizeChange, scrollEnabled: false } : {})}
                     style={[

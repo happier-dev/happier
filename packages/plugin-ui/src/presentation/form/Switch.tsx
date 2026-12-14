@@ -43,6 +43,8 @@ export type HappierSwitchProps = Readonly<{
   value: boolean;
   onValueChange?: (value: boolean) => unknown;
   disabled?: boolean;
+  /** Shows its state at full ink and cannot be changed right now (`HappierField readOnly`); never dims. */
+  readOnly?: boolean;
   size?: HappierSwitchSize;
   colors: HappierSwitchColors;
   accessibilityLabel?: string;
@@ -113,7 +115,8 @@ export function HappierSwitchNative(props: HappierSwitchProps) {
       ref={props.controlRef as ((instance: ReactNativeSwitch | null) => void) | undefined}
       value={props.value}
       onValueChange={props.onValueChange ? (next) => { props.onValueChange?.(next); } : undefined}
-      disabled={props.disabled}
+      // The platform switch has no read-only state: it refuses the change as a disabled one does.
+      disabled={props.disabled || props.readOnly}
       nativeID={props.nativeID}
       testID={props.testID}
       accessibilityRole="switch"
@@ -134,7 +137,7 @@ export function HappierSwitchNative(props: HappierSwitchProps) {
       <ReactNativePressable
         accessible={false}
         importantForAccessibility="no"
-        disabled={props.disabled}
+        disabled={props.disabled || props.readOnly}
         hitSlop={hitArea.hitSlop}
         onPress={() => { toggle(!props.value); }}
       >
@@ -225,6 +228,7 @@ export function HappierSwitch(props: HappierSwitchProps) {
       errorMessageId={props.errorMessageId}
       checked={value}
       disabled={disabled}
+      readOnly={props.readOnly}
       nativeID={props.nativeID}
       testID={props.testID}
       controlRef={props.controlRef}
