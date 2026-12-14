@@ -134,6 +134,34 @@ async function workspace(t) {
   return { repo, commit };
 }
 
+test('rolling baseline queue priority travels with exact compiler worker requests', async t => {
+  const { repo } = await workspace(t);
+  const state = join(repo, '.rolling-state');
+  await mkdir(state);
+  const tree = execFileSync('git', ['rev-parse', 'HEAD^{tree}'], { cwd: repo, encoding: 'utf8' }).trim();
+  const priorities = [];
+  const worker = {
+    repo, state, workers: ['nl3'], log: () => {},
+    env: { ...process.env, HAPPIER_COMMIT_TYPECHECK_WORKERS: 'nl3' },
+    transport: {
+      ssh: name => ({ alias: name, config: '/dev/null' }),
+      listRefs: () => '',
+      push: () => ({ status: 0 }),
+      dispatch: (_host, argv) => {
+        assert.ok(argv.includes('--worker-rows'));
+        assert.ok(argv.includes('--tree=' + tree));
+        priorities.push(argv.includes('--queue-first'));
+        return { status: 0, stdout: 'HAPPIER_ROLLING_ROWS ' + JSON.stringify({ [tree]: { 'apps/ui': [] } }) };
+      },
+    },
+  };
+  for (const queueFirst of [true, false]) {
+    const rows = await workerTreeRows({ ...worker, scope: 'apps/ui', queueFirst })(tree, ['apps/ui'], 'head');
+    assert.deepEqual(rows.get('apps/ui'), []);
+  }
+  assert.deepEqual(priorities, [true, false]);
+});
+
 test('coherence queue priority reaches the worker that prepares the exact tree', async t => {
   const { COMMIT_COHERENCE_RESULT, workerCommitTypeCoherence } = await import('./commitPackageTypecheck.mjs');
   const { repo } = await workspace(t);

@@ -2588,7 +2588,7 @@ export function workerCommitTypeCoherence({ repo, state, env = process.env,
  * Unreachable or failed: every package is null (INCOMPLETE in verdicts.log); never a controller compile.
  */
 export function workerTreeRows({ repo, state, env = process.env, log = message => process.stderr.write(`${message}\n`), scope = 'packages',
-  workers, lane = '', entry = 'scripts/workspaces/commitPackageTypecheck.mjs', transport, signal, pinned = false, activeWorkers }) {
+  workers, lane = '', entry = 'scripts/workspaces/commitPackageTypecheck.mjs', transport, signal, pinned = false, activeWorkers, queueFirst = false }) {
   const dispatch = gitTreeWorker({ repo, state, env, log, workers, lane, entry, transport, pinned,
     resourceClass: lane === GATE_LANE ? GATE_PACKAGE_CHECK_CLASS : 'compilation',
     rankingScope: lane ? undefined : scope, activeWorkers,
@@ -2619,7 +2619,7 @@ export function workerTreeRows({ repo, state, env = process.env, log = message =
     };
     const run = await dispatch(treeIds, { label, unavailable: code => code, signal,
       retry: !lane || lane === ATTRIBUTION_LANE ? retry : undefined,
-      args: ['--worker-rows', ...(lane ? [`--lane=${lane}`] : []), `--scope=${scope}`,
+      args: ['--worker-rows', ...(lane ? [`--lane=${lane}`] : []), ...(queueFirst ? ['--queue-first'] : []), `--scope=${scope}`,
         `--tree=${treeIds.join(',')}`, `--packages=${dirs.join(',')}`, `--side=${sides.join(',')}`] });
     if (typeof run === 'string') return unavailable(run);
     if (run.failure?.code === WORKER_ROUND_SUPERSEDED) return unavailable(WORKER_ROUND_SUPERSEDED);
@@ -3207,6 +3207,7 @@ async function workerRows(argv, entry) {
   mkdirSync(state, { recursive: true });
   // A lane's compile identity names its packages, so the broker sizes each from its own recorded compile peak.
   const projects = lane ? request.packages.join('\n') : scope === 'packages' ? undefined : scope;
+  const admissionOptions = argv.includes('--queue-first') ? ['--queue-first'] : [];
   const worktreeRequestedAt = Date.now();
   reportWorkerRowsProgress(`waiting for the ${lane || 'rolling'} worktree (${request.packages.length} workspaces)`);
   const stopProgress = startWorkerRowsCpuProgress();
@@ -3226,7 +3227,7 @@ async function workerRows(argv, entry) {
         if (!dependenciesWarm) {
           reportWorkerRowsProgress(`preparing dependencies for ${job.sides[0]} ${tree.slice(0, 11)}`);
           const step = admittedCommand(state, [process.execPath, ...process.execArgv, workerEntry, '--prepare-dependencies'],
-            false, undefined, 'dependency-install');
+            false, undefined, 'dependency-install', undefined, undefined, admissionOptions);
           const prepared = spawn(step[0], step.slice(1), { env: workerEnv, stdio: 'inherit' });
           const [status] = await once(prepared, 'close');
           if (status !== 0) return status ?? 2;
@@ -3251,7 +3252,8 @@ async function workerRows(argv, entry) {
           `], { cwd: worktree, env: workerEnv, encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'] });
         }
         reportWorkerRowsProgress(`requesting ${className} admission for ${job.sides[0]} ${tree.slice(0, 11)}`);
-        const command = admittedCommand(state, payload, false, projects, className, { trees: [tree], files: request.packages });
+        const command = admittedCommand(state, payload, false, projects, className, { trees: [tree], files: request.packages },
+          undefined, admissionOptions);
         if (measureApp) workerEnv.HAPPIER_COMMIT_TYPECHECK_WORKER_REQUEST = JSON.stringify({ ...job, admissionRequestedAt: Date.now() });
         const child = spawn(command[0], command.slice(1), { env: workerEnv, stdio: ['inherit', 'pipe', 'inherit'] });
         let output = '';
@@ -4098,7 +4100,7 @@ async function judgeRollingBatch({ repo, state, env, revision, verified, baselin
   const activeWorkers = new Map();
   return Promise.all([...scopes].map(async ([scope, dirs]) => {
     if (!dirs.length) return { scope, red: [], failures: [] };
-    const remote = remoteForScope?.(scope) ?? workerTreeRows({ repo, state, env, log, scope, activeWorkers });
+    const remote = remoteForScope?.(scope) ?? workerTreeRows({ repo, state, env, log, scope, activeWorkers, queueFirst: true });
     const { rowsAt } = treeTypechecker({ repo, state, env, log, remote });
     let rows;
     try {
