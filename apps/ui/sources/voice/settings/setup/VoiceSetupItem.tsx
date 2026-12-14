@@ -14,6 +14,7 @@ import {
     type VoiceAttemptIdleTarget,
 } from '@/components/voice/attempt/useVoiceAttemptControl';
 import { VoiceMarkArt } from '@/components/voice/presence/VoiceMark';
+import { VoiceQuotaActions } from '@/components/voice/presence/VoiceQuotaActions';
 import { VoiceTransport } from '@/components/voice/presence/VoiceTransport';
 import { registerVoiceSetupPresentation } from '@/components/voice/presence/voiceCompanionSectionReveal';
 import { useVoiceSurfaceConversationState } from '@/components/voice/surface/useVoiceSurfaceConversationState';
@@ -35,6 +36,7 @@ import {
     type MicrophonePermissionState,
 } from '@/utils/platform/microphonePermissions';
 import { useVoiceHomeConversationAddress } from '@/voice/persistence/useVoiceHomeConversationAddress';
+import { useHappierVoiceMinutes } from '@/voice/minutes/happierVoiceMinutes';
 import { useVoiceConversationsReadinessModel } from '@/voice/settings/panels/VoiceProviderSection';
 import { resolveVoiceProviderReadinessPresentation, translateVoiceReadiness } from '@/voice/settings/panels/voiceProviderReadinessPresentation';
 import { useVoiceExecutionMachinePresentation } from '@/voice/credentials/useExecutionMachinePresentation';
@@ -212,7 +214,14 @@ function usePresentedVoiceSetupBlock(input: VoiceSetupBlockInput, presentation: 
         <VoiceSetupPanel testID="hub-setup.voice:setup" model={model} actions={actions}
             renderTry={tryFailure
                 // The step's title says why it stopped, so only the recovery and the dismissal remain.
-                ? <VoiceTransport voice={voice} size="island" />
+                ? (
+                    <>
+                        {voice.quotaAdmissionRefused ? <VoiceSetupQuotaActions
+                            onSwitched={voice.onDismissFailedAttempt}
+                        /> : null}
+                        <VoiceTransport voice={voice} size="island" />
+                    </>
+                )
                 : <VoiceSetupTryReadout voice={voice} />} />
     ), [actions, model, voice]);
     return React.useMemo(() => !voiceEnabled || setup.hidden || (setup.facts.complete && !panelOpen) ? null : {
@@ -223,6 +232,11 @@ function usePresentedVoiceSetupBlock(input: VoiceSetupBlockInput, presentation: 
         renderTile,
         renderPanel,
     }, [closePanel, input.span, panelOpen, registerPresentation, renderPanel, renderTile, setup.facts.complete, setup.hidden, voiceEnabled]);
+}
+
+function VoiceSetupQuotaActions(props: Readonly<{ onSwitched?: () => void }>) {
+    const minutes = useHappierVoiceMinutes(true);
+    return <VoiceQuotaActions minutes={minutes} stopped testID="voice-setup-quota" onSwitched={props.onSwitched} />;
 }
 
 export const VoiceSetupBlockProjection = React.memo(function VoiceSetupBlockProjection(props: Readonly<{

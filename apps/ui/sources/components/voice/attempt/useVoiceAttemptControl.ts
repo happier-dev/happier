@@ -11,7 +11,7 @@ import {
     resolveCurrentVoiceRuntimePlatform,
     resolveVoiceStartAdmission,
 } from '@/components/voice/surface/resolveVoiceStartAdmission';
-import { resolveVoiceSnapshotRecoveryAction, resolveVoiceSurfaceRecovery, type VoiceRecoveryIcon } from '@/components/voice/surface/resolveVoiceSurfaceRecovery';
+import { resolveVoiceQuotaAdmissionRefusal, resolveVoiceSnapshotRecoveryAction, resolveVoiceSurfaceRecovery, type VoiceRecoveryIcon } from '@/components/voice/surface/resolveVoiceSurfaceRecovery';
 import type { VoiceSurfaceState } from '@/components/voice/surface/resolveVoiceSurfaceState';
 import { resolveVoiceSurfaceStatusPresentation } from '@/components/voice/surface/resolveVoiceSurfaceStatusPresentation';
 import { useVoiceInputSourceActive } from '@/components/voice/light/VoiceEnergyAppProvider';
@@ -122,6 +122,7 @@ export const VOICE_ATTEMPT_IDLE_TARGET_GLOBAL: VoiceAttemptIdleTarget = Object.f
 export const VOICE_ATTEMPT_IDLE_TARGET_DEFAULT: VoiceAttemptIdleTarget = Object.freeze({ kind: 'default' });
 
 export type VoiceAttemptControlProjection = VoiceAttemptControl & Readonly<{
+    quotaAdmissionRefused?: boolean;
     /** Idle Start refusal and remedy, projected from the admission owner. */
     startRefusal?: Readonly<{ reason: string; actionLabel: string; onRecover: () => void }> | null;
     /** Sanitized read-only public seam, produced from this exact host model. */
@@ -691,6 +692,7 @@ export function useVoiceAttemptControl(idleTarget: VoiceAttemptIdleTarget): Voic
         capturing,
     ]);
     const surfaceState = control.surfaceState;
+    const quotaAdmissionRefused = resolveVoiceQuotaAdmissionRefusal(snap);
 
     const canStop = control.canStop;
     const canStart = control.canStart;
@@ -901,6 +903,7 @@ export function useVoiceAttemptControl(idleTarget: VoiceAttemptIdleTarget): Voic
         () => ({
             ...control,
             startRefusal,
+            quotaAdmissionRefused,
             publicPresentation,
             statusWord,
             statusLabel,
@@ -944,6 +947,7 @@ export function useVoiceAttemptControl(idleTarget: VoiceAttemptIdleTarget): Voic
         [
             control,
             startRefusal,
+            quotaAdmissionRefused,
             publicPresentation,
             statusWord,
             serviceTitle,

@@ -546,9 +546,27 @@ export async function createOpenAiVoiceRuntimeEnvironment(options: Readonly<{
       const voiceResponse = options.voiceRequest?.(new URL(url).pathname);
       if (voiceResponse) return voiceResponse;
       if (new URL(url).pathname === '/v1/account/profile') return Response.json(accountProfile);
-      if (new URL(url).pathname === '/v2/account/settings') return Response.json({ version: accountSettingsVersion, content: { t: 'plain',
-        v: normalizeAccountSettingsForServerStorage({ raw: persistedAccountSettings, mode: 'plain',
-          settingsSecretsKey, normalizeServerRaw: normalizeVoiceSettingsServerDelta }).value } });
+      if (new URL(url).pathname === '/v2/account/settings') {
+        const snapshot = { version: accountSettingsVersion, content: { t: 'plain' as const,
+          v: normalizeAccountSettingsForServerStorage({ raw: persistedAccountSettings, mode: 'plain',
+            settingsSecretsKey, normalizeServerRaw: normalizeVoiceSettingsServerDelta }).value } };
+        if (init?.method !== 'POST') return Response.json(snapshot);
+        const { createAccountSettingsHttpBoundary } = await import('./actionHomesHttpHarness');
+        const { AccountSettingsV2GetResponseSchema, AccountSettingsV2UpdateResponseSchema } =
+          await import('@happier-dev/protocol/account/settings/accountSettingsApiV2');
+        const settings = createAccountSettingsHttpBoundary({
+          serverUrl: server.serverUrl,
+          initialAccounts: [{ accountId: 'openai-composed-account', snapshot }],
+        });
+        const written = settings.handle(input, init);
+        if (!written?.ok || !AccountSettingsV2UpdateResponseSchema.parse(await written.clone().json()).success) return written;
+        const readback = settings.handle(input, { headers: init.headers, method: 'GET' });
+        const next = AccountSettingsV2GetResponseSchema.parse(await readback?.json());
+        if (next.content?.t !== 'plain') throw new Error('Expected the composed Home to store Plain Account Settings');
+        persistedAccountSettings = settingsParse(next.content.v);
+        accountSettingsVersion = next.version;
+        return written;
+      }
       if (new URL(url).pathname === '/v1/machines') return Response.json([createPlainMachineRowFixture({ id: OPENAI_CREDENTIAL_MACHINE_ID, accountId: 'openai-composed-account' })]);
       if (new URL(url).pathname === '/v1/machines/read-batch' && init?.method === 'POST') return createMachineReadBatchResponseFixture(init.body,
         id => id === OPENAI_CREDENTIAL_MACHINE_ID ? createPlainMachineRowFixture({ id, accountId: 'openai-composed-account' }) : null);

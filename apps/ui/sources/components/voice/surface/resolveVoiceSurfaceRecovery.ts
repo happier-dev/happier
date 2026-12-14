@@ -52,6 +52,10 @@ export function resolveVoiceQuotaStop(snapshot: Pick<VoiceSessionSnapshot, 'erro
   return snapshot.errorCode === 'voice_balance_depleted';
 }
 
+export function resolveVoiceQuotaAdmissionRefusal(snapshot: Pick<VoiceSessionSnapshot, 'errorCode'>): boolean {
+  return snapshot.errorCode === 'voice_no_allowance';
+}
+
 export function resolveVoiceSurfaceRecovery(
   action: VoiceMachineRecoveryAction | null | undefined,
 ): VoiceSurfaceRecovery | null {

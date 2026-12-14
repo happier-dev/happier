@@ -24,6 +24,7 @@ import {
   publishAppliedActiveServerSnapshot,
 } from '@/sync/runtime/orchestration/appliedActiveServerRuntime';
 import { createDefaultVoiceProviderRegistry } from '@/voice/registry/defaultRegistry';
+import { hostedVoiceProcessingNotice } from '@/voice/settings/confirmHostedVoiceDisclosure';
 import type { VoiceProviderLocalAvailability } from '@/voice/settings/voiceProviderLocalAvailability';
 
 // The server is the HTTP boundary (balance, plan); the Dictation owners below it run for real.
@@ -220,6 +221,24 @@ describe('Dictation: Happier Voice', () => {
     expect(screen.findByTestId('settings.voice.dictation.processing')).toBeTruthy();
     expect(addMinutes(screen)).toHaveLength(0);
   });
+
+  it.each(['hosted', 'same_as_local'] as const)(
+    'keeps funded %s compact and discloses the active Dictation processor beside the engine choices',
+    async id => {
+      const conversations = applyVoiceConversationsMode(voiceSettingsDefaults, registry, 'hosted');
+      if (!conversations) throw new Error('Hosted Conversations is unavailable to the test');
+      const screen = await render({
+        ...conversations,
+        dictation: { ...conversations.dictation, sttBinding: id },
+      }, balance({}), 'Plus');
+      expect(chosen(screen)).toBe(id);
+      expect(addMinutes(screen)).toHaveLength(0);
+      const engineGroup = screen.findByTestId('settings.voice.dictation.engines');
+      expect(engineGroup?.findAll(node => node.props.testID === 'settings.voice.dictation.processing')).toHaveLength(0);
+      expect(screen.findByTestId('settings.voice.dictation.processing')).not.toBeNull();
+      expect(screen.getTextContent()).not.toContain(hostedVoiceProcessingNotice());
+    },
+  );
 
   it.each([
     { source: 'prepaid pack', monthlyMinutes: 0, packMinutes: 18 },

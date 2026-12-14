@@ -111,6 +111,7 @@ export type VoiceSettingsPagesCopy = Readonly<{
       servicePolicy: string;
       hostedProcessingTitle: string;
       hostedProcessingNotice: string;
+      hostedDictationProcessingNotice: string;
       noMicrophoneAudio: string;
       yourEndpoint: string;
       endpointOperator: string;
@@ -454,6 +455,7 @@ export const en: VoiceSettingsPagesCopy = {
       servicePolicy: "Follows your service account settings and terms.",
       hostedProcessingTitle: 'Hosted voice processing',
       hostedProcessingNotice: 'Hosted speech and realtime services may process microphone audio, dictation and conversation content outside Happier’s end-to-end encryption. The selected service may also receive the Voice context and tool information you allow.',
+      hostedDictationProcessingNotice: 'The hosted speech service processes Dictation audio outside Happier’s end-to-end encryption.',
       noMicrophoneAudio: "No microphone audio; reply text only.",
       yourEndpoint: "Your configured endpoint",
       endpointOperator: "Your endpoint operator",

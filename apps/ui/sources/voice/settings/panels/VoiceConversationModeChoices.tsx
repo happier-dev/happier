@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { View } from 'react-native';
 import { useUnistyles } from 'react-native-unistyles';
-import { HappierRadioChoiceList } from '@happier-dev/plugin-ui/presentation';
+import { HappierField, HappierRadioChoiceList } from '@happier-dev/plugin-ui/presentation';
 import {
   happierVoicePersonas,
   type HappierVoicePersonaId,
@@ -19,6 +19,7 @@ import { SettingAnchor } from '@/components/settings/shell/SettingRow';
 import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { IconButton } from '@/components/ui/buttons/IconButton';
 import { Icon } from '@/components/ui/icons/Icon';
+import { FieldCardRowsContext } from '@/components/ui/lists/listPresentation';
 import { VoiceMarkArt } from '@/components/voice/presence/VoiceMark';
 import type { VoiceSettings } from '@/sync/domains/settings/voiceSettings';
 import { t } from '@/text';
@@ -187,6 +188,8 @@ export function HappierVoicePersonaField(
   const [open, setOpen] = React.useState(false);
   const selected = props.voice.personaId;
   const { theme } = useUnistyles();
+  const fieldTheme = usePluginUiTheme(theme);
+  const label = t('settingsVoice.pages.conversations.voiceTitle');
   const { previewingId, playPreview } = useRealtimeCatalogPreview(HAPPIER_HOSTED_VOICE_PROVIDER_ID);
   const previewButton = (id: HappierVoicePersonaId, controlId: string) => {
     const name = happierVoicePersonas[id].displayName;
@@ -210,44 +213,47 @@ export function HappierVoicePersonaField(
       VOICE_CONVERSATIONS_SETTINGS.settings.ttsPreview,
       VOICE_CONVERSATIONS_SETTINGS.settings.ttsPreviewStop,
     ]}>
-      <View style={{ flexDirection: 'row', alignItems: 'flex-end', columnGap: theme.space.s4 }}>
-        <View style={{ flex: 1, minWidth: 0 }}>
-          <DropdownMenu
-            testID="settings.voice.hosted.persona"
-            open={open}
-            onOpenChange={setOpen}
-            variant="selectable"
-            search={false}
-            selectedId={selected}
-            showCategoryTitles={false}
-            matchTriggerWidth={true}
-            connectToTrigger={true}
-            rowKind="item"
-            itemRowProps={{ rightElementOutsidePressable: true }}
-            popoverBoundaryRef={props.popoverBoundaryRef}
-            itemTrigger={{
-              title: t('settingsVoice.pages.conversations.voiceTitle'),
-              detailFormatter: () => happierVoicePersonas[selected].displayName,
-              showSelectedSubtitle: false,
-              field: { secondary: t(`settingsVoice.pages.conversations.personaDescriptions.${selected}`) },
-              itemProps: { accessoryLayout: 'stacked' },
-            }}
-            items={PERSONA_IDS.map((id) => ({
-              id,
-              title: happierVoicePersonas[id].displayName,
-              subtitle: t(`settingsVoice.pages.conversations.personaDescriptions.${id}`),
-              rightElement: previewButton(id, id),
-            }))}
-            onSelect={(id) => {
-              setOpen(false);
-              const personaId = PERSONA_IDS.find((candidate) => candidate === id);
-              if (personaId && personaId !== selected)
-                props.setVoice({ ...props.voice, personaId });
-            }}
-          />
+      <HappierField label={label} theme={fieldTheme}>
+        <View style={{ flexDirection: 'row', alignItems: 'center', columnGap: theme.space.s4 }}>
+          <FieldCardRowsContext.Provider value>
+            <DropdownMenu
+              testID="settings.voice.hosted.persona"
+              open={open}
+              onOpenChange={setOpen}
+              variant="selectable"
+              search={false}
+              selectedId={selected}
+              showCategoryTitles={false}
+              matchTriggerWidth={true}
+              connectToTrigger={true}
+              rowKind="item"
+              itemRowProps={{ rightElementOutsidePressable: true }}
+              popoverBoundaryRef={props.popoverBoundaryRef}
+              triggerWrapperStyle={{ flex: 1, minWidth: 0 }}
+              itemTrigger={{
+                title: '',
+                detailFormatter: () => happierVoicePersonas[selected].displayName,
+                showSelectedSubtitle: false,
+                field: { secondary: t(`settingsVoice.pages.conversations.personaDescriptions.${selected}`) },
+                itemProps: { accessoryLayout: 'stacked', accessibilityLabel: label },
+              }}
+              items={PERSONA_IDS.map((id) => ({
+                id,
+                title: happierVoicePersonas[id].displayName,
+                subtitle: t(`settingsVoice.pages.conversations.personaDescriptions.${id}`),
+                rightElement: previewButton(id, id),
+              }))}
+              onSelect={(id) => {
+                setOpen(false);
+                const personaId = PERSONA_IDS.find((candidate) => candidate === id);
+                if (personaId && personaId !== selected)
+                  props.setVoice({ ...props.voice, personaId });
+              }}
+            />
+          </FieldCardRowsContext.Provider>
+          {previewButton(selected, 'selected')}
         </View>
-        {previewButton(selected, 'selected')}
-      </View>
+      </HappierField>
     </SettingAnchor>
   );
 }

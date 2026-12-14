@@ -22,6 +22,38 @@ vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).
 
 installWebLayoutBridge();
 
+it('keeps speech execution locations readable in equal-width stage tabs', async () => {
+    const host = document.createElement('div');
+    document.body.append(host);
+    const root = createRoot(host);
+    const device = 'Your device’s speech service';
+    const machine = 'Living room voice workstation';
+    const tabs = [
+        { id: 'hear', label: 'Hear', summary: { value: 'This device’s speech', qualifier: device } },
+        { id: 'think', label: 'Think', summary: { value: 'The session' } },
+        { id: 'speak', label: 'Speak', summary: { value: 'Kokoro', qualifier: machine } },
+    ];
+    try {
+        for (const [width, stageWidth] of [[390, 310], [1440, 620]]) {
+            await act(async () => root.render(
+                <View style={{ width: stageWidth }}>
+                    <SegmentedTabBar tabs={tabs} activeTabId="hear" onSelectTab={() => {}} testIDPrefix="stages" />
+                </View>,
+            ));
+            const layout = await measureWebLayout(host, { viewport: { width, height: 300 }, texts: [device, machine] });
+            for (const [stage, location] of [['hear', device], ['speak', machine]]) {
+                const locations = layout.textRects(location);
+                expect(locations).toHaveLength(1);
+                expect(locations[0]!.clipped).toBe(false);
+                expect(locations[0]!.bottom).toBeLessThanOrEqual(layout.rect(`stages:${stage}`).bottom);
+            }
+        }
+    } finally {
+        await act(async () => root.unmount());
+        host.remove();
+    }
+});
+
 it('owns selected gradient paint on the addressed tab so authored background replaces it', async () => {
     const host = document.createElement('div');
     document.body.append(host);

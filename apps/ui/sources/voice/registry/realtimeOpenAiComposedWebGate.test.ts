@@ -862,6 +862,92 @@ describe('realtime_openai source-composed WebRTC gate', () => {
     }
   });
 
+  it.each([true, false])('keeps actionable Setup recovery after a Home quota refusal (Pack available: %s)', async canPurchaseTopUp => {
+    const { useVoiceSetupBlock } = await import('@/voice/settings/setup/VoiceSetupItem');
+    const { resolveVoiceConversationsMode } = await import('@happier-dev/protocol/voice/settings/providerSelection');
+    const { installRealActionExecutorModuleLoader } = await import('@/dev/testkit/harness/actionHomesHttpHarness');
+    const { createDefaultVoiceProviderRegistry } = await import('./defaultRegistry');
+    const { resetServerFeaturesClientForTests } = await import('@/sync/api/capabilities/serverFeaturesClient');
+    const { Modal } = await import('@/modal');
+    const { HappierVoiceMinutesSheet } = await import('@/voice/minutes/HappierVoiceMinutesSheet');
+    const { createModalModuleMock } = await import('@/dev/testkit/mocks/modal');
+    const { t } = await import('@/text');
+    const browser = installVoiceWebRtcBrowserBoundary();
+    const person = createModalModuleMock();
+    const show = vi.spyOn(Modal, 'show').mockImplementation(person.spies.show);
+    const alert = vi.spyOn(Modal, 'alert').mockImplementation(person.spies.alert);
+    const originalPermissions = Object.getOwnPropertyDescriptor(navigator, 'permissions');
+    Object.defineProperty(navigator, 'permissions', { configurable: true, value: {
+      query: async () => ({ state: 'granted' }),
+    } });
+    voiceRequest.mockImplementation(path => {
+      if (path === '/v1/features' || path === '/v1/features/authenticated') {
+        return Response.json({ features: { voice: { enabled: true, happierVoice: { enabled: true } },
+          plans: { enabled: true, paid: { enabled: true } } }, capabilities: { voice: { configured: true } } });
+      }
+      if (path === '/v1/voice/token') {
+        return Response.json({ allowed: false, reason: 'voice_no_allowance' }, { status: 403 });
+      }
+      if (path === '/v1/voice/balance') {
+        return Response.json({ remainingSeconds: 0, monthlyIncludedSeconds: 0, packRemainingSeconds: 0,
+          planId: null, resetsAt: '2027-01-01T00:00:00.000Z', status: 'no_minutes_on_plan', canPurchaseTopUp,
+          ...(canPurchaseTopUp ? { packOffers: [{ minutes: 60, amountMinor: 300, currency: 'USD' }] } : {}) });
+      }
+    });
+    resetServerFeaturesClientForTests();
+    const voice = voiceSettingsParse(environment.persistedAccountSettings.voiceSettingsV1);
+    await environment.configureVoice({ ...acceptHostedVoiceProcessing(voice), providerId: HAPPIER_HOSTED_VOICE_PROVIDER_ID });
+    function SetupScene() {
+      const setup = useVoiceSetupBlock({ layout: 'wide' });
+      return React.createElement(React.Fragment, null, React.createElement(VoiceSessionRuntime),
+        setup?.renderPanel?.({ close() {} }));
+    }
+    let screen: Awaited<ReturnType<typeof renderScreen>> | null = null;
+    const disposeActionLoader = await installRealActionExecutorModuleLoader();
+    try {
+      screen = await renderScreen(React.createElement(InjectedAuthProvider, {
+        credentials: environment.accountConnection.credentials,
+        children: React.createElement(SetupScene),
+      }));
+      const setup = screen;
+      const phraseId = 'voice-setup.step.first_turn.phrase';
+      await vi.waitFor(() => expect(setup.findByTestId(phraseId)).not.toBeNull());
+      await setup.pressByTestIdAsync(phraseId);
+      await vi.waitFor(() => expect(setup.getTextContent()).toContain(t('settingsVoice.pages.minutes.noMinutesYourPlan')));
+      expect(getVoiceSessionSnapshot()).toMatchObject({ errorCode: 'voice_no_allowance', errorRecoveryAction: 'none' });
+      expect(voiceRequest.mock.calls.filter(([path]) => path === '/v1/voice/token')).toHaveLength(1);
+      expect(browser.captures).toHaveLength(0);
+      expect(setup.findByTestId('voice-setup-quota-switch-own-stack')).not.toBeNull();
+      if (canPurchaseTopUp) {
+        await vi.waitFor(() => expect(setup.findByTestId('voice-setup-quota-add-minutes')).not.toBeNull());
+        await setup.pressByTestIdAsync('voice-setup-quota-add-minutes');
+        expect(show).toHaveBeenCalledWith(expect.objectContaining({ component: HappierVoiceMinutesSheet }));
+      } else {
+        expect(setup.findByTestId('voice-setup-quota-add-minutes')).toBeNull();
+      }
+      await setup.pressByTestIdAsync('voice-setup-quota-switch-own-stack');
+      await vi.waitFor(() => {
+        expect(alert).not.toHaveBeenCalled();
+        expect(resolveVoiceConversationsMode(
+          voiceSettingsParse(environment.persistedAccountSettings.voiceSettingsV1),
+          createDefaultVoiceProviderRegistry(),
+        )).toBe('local');
+      }, { timeout: 5_000 });
+      expect(voiceRequest.mock.calls.filter(([path]) => path === '/v1/voice/token')).toHaveLength(1);
+    } finally {
+      const lifecycle = getVoiceSessionLifecycleController();
+      await screen?.unmount();
+      await lifecycle?.dispose();
+      setVoiceSessionLifecycleController(null);
+      if (originalPermissions) Object.defineProperty(navigator, 'permissions', originalPermissions);
+      else Reflect.deleteProperty(navigator, 'permissions');
+      alert.mockRestore();
+      show.mockRestore();
+      disposeActionLoader();
+      browser.restore();
+    }
+  });
+
   it('resumes the same depleted Hosted Voice conversation after its Pack receipt settles', async () => {
     const { TestVoiceAudioContext } = await import('@/dev/testkit/harness/voiceWebRtcHarness');
     const { VoiceGlance } = await import('@/components/voice/presence/VoiceGlance');

@@ -69,7 +69,7 @@ import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { VoiceMarkArt } from '@/components/voice/presence/VoiceMark';
 import { useHappierVoiceMinutes, useHappierVoicePlanName } from '@/voice/minutes/happierVoiceMinutes';
-import { HostedVoiceProcessingLine } from '@/voice/settings/panels/VoiceProcessingLine';
+import { VoiceProcessingLine } from '@/voice/settings/panels/VoiceProcessingLine';
 import { showHappierVoiceMinutesSheet } from '@/voice/minutes/showHappierVoiceMinutesSheet';
 
 const voiceProviderRegistry = createDefaultVoiceProviderRegistry();
@@ -422,9 +422,7 @@ export function DictationSettingsSection(props: Parameters<typeof useVoiceDictat
       </View>
     ) : null;
     const settings = selected ? renderSelectedEngineSettings() : null;
-    // Happier Voice by its own row or through Same as voice conversations: the audio leaves end-to-end encryption.
-    const processing = selected && pipelineStt.providerId === 'hosted' ? <HostedVoiceProcessingLine testID="settings.voice.dictation.processing" /> : null;
-    const open = selected && (readinessOpen || addMinutes !== null || settings !== null || processing !== null);
+    const open = selected && (readinessOpen || addMinutes !== null || settings !== null);
     return {
       id: option.id,
       title: option.title,
@@ -451,7 +449,6 @@ export function DictationSettingsSection(props: Parameters<typeof useVoiceDictat
           ) : null}
           {addMinutes}
           {settings}
-          {processing}
         </>
       ) : undefined,
     };
@@ -478,6 +475,12 @@ export function DictationSettingsSection(props: Parameters<typeof useVoiceDictat
             />
           </CorePluginUiPresentationScope>
         </View>
+        {pipelineStt.providerId === 'hosted' ? (
+          <VoiceProcessingLine
+            detail={t('settingsVoice.pages.privacy.hostedDictationProcessingNotice')}
+            testID="settings.voice.dictation.processing"
+          />
+        ) : null}
         {providerSpecs.filter((spec) => spec.id !== providerSpec?.id).map((spec) => (
           searchPrerequisite({ settings: [...getVoiceContributedSettingRefs(declarations, spec.id),
               ...(spec.id === 'local_neural' ? getVoiceLocalNeuralSttSettingRefs(VOICE_DICTATION_SETTINGS.settings) : [])], reason: t('settingsVoice.pages.search.select', { choice: spec.title, control: t('settingsVoice.dictation.provider') }) })

@@ -1085,7 +1085,7 @@ function SegmentedTabBarInner<T extends string>(controlled: SegmentedTabBarProps
                                             <SummaryValueText value={tab.summary.value} style={styles.summaryValue} />
                                         ) : null}
                                         {tab.summary?.qualifier ? (
-                                            <Text variant="micro" numberOfLines={1} ellipsizeMode="tail" style={styles.summaryQualifier}>
+                                            <Text variant="micro" style={styles.summaryQualifier}>
                                                 {tab.summary.qualifier}
                                             </Text>
                                         ) : null}

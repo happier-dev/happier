@@ -39,20 +39,14 @@ import {
   VoiceStatusLine,
 } from './VoiceStatusLine';
 import { HappierPressable } from '@happier-dev/plugin-ui/presentation';
-import { applyVoiceConversationsMode } from '@happier-dev/protocol/voice/settings/providerSelection';
 import {
   formatHappierVoiceResetDate,
-  happierVoiceAddMinutesLabel,
   useHappierVoiceMinutes,
-  type HappierVoiceMinutes,
 } from '@/voice/minutes/happierVoiceMinutes';
-import { showHappierVoiceMinutesSheet } from '@/voice/minutes/showHappierVoiceMinutesSheet';
-import { createDefaultVoiceProviderRegistry } from '@/voice/registry/defaultRegistry';
-import { useVoiceSettingsMutable } from '@/voice/settings/useVoiceSettingsMutable';
+import { VoiceQuotaActions } from './VoiceQuotaActions';
 
 /** How many of the latest turns the glance reads back; the full history is the conversation itself. */
 const GLANCE_TURNS = 3;
-const voiceProviderRegistry = createDefaultVoiceProviderRegistry();
 
 export type VoiceGlancePresentation = 'companion' | 'popover' | 'sheet';
 
@@ -464,54 +458,6 @@ const VoiceGlanceEnded = React.memo(function VoiceGlanceEnded(
   );
 });
 
-function VoiceGlanceQuotaActions(props: Readonly<{
-  minutes: HappierVoiceMinutes | null;
-  sheet: boolean;
-  /** The conversation stopped, so buying leads; while it runs, both remedies stay quieter than the call's controls. */
-  stopped?: boolean;
-  testID: string;
-  onSwitched?: () => void;
-  onResume?: VoiceSurfaceViewModel['attemptControl']['onResumeAfterTopUp'];
-}>) {
-  const [settings, setSettings] = useVoiceSettingsMutable();
-  const ownStack = React.useMemo(
-    () => applyVoiceConversationsMode(settings, voiceProviderRegistry, 'local'),
-    [settings],
-  );
-  const switchToOwnStack = async () => {
-    if (!ownStack) return;
-    try {
-      await setSettings(ownStack);
-    } catch {
-      // The settings writer presents the failure. Keep the recovery choices available.
-      return;
-    }
-    props.onSwitched?.();
-  };
-  const size = props.sheet ? 'normal' : 'small';
-  return (
-    <View style={props.sheet && props.stopped ? stylesheet.stoppedControlsSheet : stylesheet.endedControls}>
-      {props.minutes?.canPurchaseTopUp ? (
-        <RoundButton
-          testID={`${props.testID}-add-minutes`}
-          display={props.stopped ? 'default' : 'secondary'}
-          size={size}
-          title={happierVoiceAddMinutesLabel(props.minutes)}
-          onPress={() => showHappierVoiceMinutesSheet(props.onResume ? { onResume: props.onResume } : undefined)}
-        />
-      ) : null}
-      {ownStack ? (
-        <RoundButton
-          testID={`${props.testID}-switch-own-stack`}
-          display={props.stopped ? 'secondary' : 'inverted'}
-          size={size}
-          title={t('settingsVoice.pages.minutes.switchToOwnStack')}
-          onPress={switchToOwnStack}
-        />
-      ) : null}
-    </View>
-  );
-}
 
 const VoiceGlanceQuotaLow = React.memo(function VoiceGlanceQuotaLow(
   props: Readonly<{ minutes: number; sheet: boolean; testID: string }>,
@@ -522,7 +468,7 @@ const VoiceGlanceQuotaLow = React.memo(function VoiceGlanceQuotaLow(
       <Text accessibilityLiveRegion="polite" style={[props.sheet ? stylesheet.captionSheet : stylesheet.caption, stylesheet.quotaLowText]}>
         {t('settingsVoice.pages.minutes.lowLeaseWarning', { minutes: props.minutes })}
       </Text>
-      <VoiceGlanceQuotaActions
+      <VoiceQuotaActions
         minutes={balance}
         sheet={props.sheet}
         testID={props.testID}
@@ -557,10 +503,11 @@ const VoiceGlanceQuotaStop = React.memo(function VoiceGlanceQuotaStop(
           <VoiceTransport voice={voice} size="pill" testID={`${props.testID}-transport`} />
         </View>
       </View>
-      <VoiceGlanceQuotaActions
+      <VoiceQuotaActions
         stopped
         minutes={minutes}
         sheet={sheet}
+        style={sheet ? stylesheet.stoppedControlsSheet : undefined}
         testID={props.testID}
         onSwitched={voice.onDismissFailedAttempt}
         onResume={voice.onResumeAfterTopUp}

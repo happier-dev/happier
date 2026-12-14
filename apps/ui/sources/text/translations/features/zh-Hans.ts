@@ -20576,6 +20576,7 @@ const zhHans: VoiceSettingsPagesCopy = {
       servicePolicy: "遵循服务账户的设置和条款。",
       hostedProcessingTitle: "托管语音处理",
       hostedProcessingNotice: "托管语音和实时服务可能在 Happier 端到端加密范围之外处理麦克风音频、听写和对话内容。所选服务也可能收到你允许共享的语音上下文和工具信息。",
+      hostedDictationProcessingNotice: "托管语音服务会在 Happier 端到端加密范围之外处理听写音频。",
       noMicrophoneAudio: "不发送麦克风音频；仅发送回复文本。",
       yourEndpoint: "你配置的端点",
       endpointOperator: "你的端点运营方",
