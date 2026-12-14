@@ -1041,7 +1041,10 @@ it('publishes a machine change for telemetryMachineId when unlinking a selected 
 });
 
 it('removes an empty Project through deleteEnvironment only when this Environment create minted it, preserving pre-existing, non-empty, and default deletes (R4-6, G1)', async () => {
-    const createMinted = async (isTeam: boolean, existingProjectRequestKey?: string) => {
+    const createMinted = async (
+        isTeam: boolean,
+        options?: { existingProjectRequestKey?: string; attachExistingProject?: boolean },
+    ) => {
         const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
         const reader = await db.account.create({ data: { encryptionMode: 'plain' } });
         const foreign = await db.account.create({ data: { encryptionMode: 'plain' } });
@@ -1069,22 +1072,24 @@ it('removes an empty Project through deleteEnvironment only when this Environmen
             }
             return { contentArtifactId: created.artifact.id, contentHeaderVersion: 1, contentBodyVersion: 1 };
         };
-        const projectRequestKey = existingProjectRequestKey ?? crypto.randomUUID();
+        const projectRequestKey = options?.existingProjectRequestKey ?? crypto.randomUUID();
         const newProject = {
             requestKey: projectRequestKey,
             name: 'Minted project',
             ...(team ? { owner: { kind: 'team' as const, teamId: team.id } } : { owner: { kind: 'account' as const, accountId: owner.id } }),
             audience: [{ principal: { kind: 'account' as const, accountId: reader.id }, level: 'view' as const }],
         };
-        if (existingProjectRequestKey) {
+        let existingProjectId: string | undefined;
+        if (options?.existingProjectRequestKey || options?.attachExistingProject) {
             const preExisting = await inTx(tx => createProjectSourceInTx(tx, owner.id, { ...newProject, serverId }));
             if (!preExisting.ok) throw new Error(preExisting.error);
+            if (options?.attachExistingProject) existingProjectId = preExisting.source.id;
         }
         const envContent = await content('deployment-environment.v1');
         const createdEnv = await inTx(tx => createDeploymentEnvironmentInTx(tx, owner.id, {
             serverId,
             requestKey: crypto.randomUUID(),
-            newProject,
+            ...(existingProjectId ? { projectSourceId: existingProjectId } : { newProject }),
             protection: 'nonProduction',
             purpose: 'standard',
             deployerMode: 'managers',
@@ -1120,19 +1125,20 @@ it('removes an empty Project through deleteEnvironment only when this Environmen
         } })).not.toBeNull();
     }
 
-    // 2. Pre-existing Project (personal and team, even with no other active Environment) is NEVER deleted by removeEmptyProject: true (G1).
+    // 2. Pre-existing Project (personal and team, created through real createDeploymentEnvironmentInTx({ projectSourceId }),
+    // even with no other active Environment) is NEVER deleted by removeEmptyProject: true (G1, H1).
     for (const isTeam of [false, true]) {
-        const preExisting = await fixture(isTeam);
+        const preExisting = await createMinted(isTeam, { attachExistingProject: true });
         const deleted = await inTx(tx => deleteDeploymentEnvironmentInTx(tx, preExisting.owner.id, {
             ...preExisting.base, removeEmptyProject: true,
         }));
-        expect(deleted).toMatchObject({ ok: true, environmentId: preExisting.environment.id, detached: false });
-        expect((await db.deploymentEnvironment.findUniqueOrThrow({ where: { id: preExisting.environment.id } })).deletedAt).toBeInstanceOf(Date);
-        expect((await db.projectSource.findUniqueOrThrow({ where: { id: preExisting.source.id } })).deletedAt).toBeNull();
+        expect(deleted).toMatchObject({ ok: true, environmentId: preExisting.environmentId, detached: false });
+        expect((await db.deploymentEnvironment.findUniqueOrThrow({ where: { id: preExisting.environmentId } })).deletedAt).toBeInstanceOf(Date);
+        expect((await db.projectSource.findUniqueOrThrow({ where: { id: preExisting.sourceId } })).deletedAt).toBeNull();
     }
 
     // 2b. Replayed newProject.requestKey belonging to an already-existing Project is NOT treated as minted by this Environment create.
-    const replayedProject = await createMinted(false, crypto.randomUUID());
+    const replayedProject = await createMinted(false, { existingProjectRequestKey: crypto.randomUUID() });
     const replayedDeleted = await inTx(tx => deleteDeploymentEnvironmentInTx(tx, replayedProject.owner.id, {
         ...replayedProject.base, removeEmptyProject: true,
     }));
