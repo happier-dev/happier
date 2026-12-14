@@ -109,6 +109,7 @@ export async function tryHandleAgentCliCommand(params: AgentCliOptions): Promise
   const capturedHomeUrl = normalizeServerHttpBaseUrl(captured.fixedServer?.serverApiUrl ?? resolveServerHttpBaseUrl());
   const createExecutor = deps?.createExecutorFn ?? (async input => (
     await import('@/session/actions/createCliActionExecutorFromCredentials')).createCliActionExecutorFromCredentials(input));
+  let scopedExecutor: ReturnType<typeof createExecutor> | undefined;
   const scopedDeps: Partial<ActionCliExecutionDeps> = { ...deps, createExecutorFn: input => {
     if (!sameStoredCredentials(capturedCredentials, input.credentials)
       || (input.serverId ?? configuration.activeServerId) !== capturedHomeId
@@ -116,7 +117,8 @@ export async function tryHandleAgentCliCommand(params: AgentCliOptions): Promise
       || input.serverIdentityId !== captured.serverIdentityId) {
       throw Object.assign(new Error('Agent Account or Home is no longer current.'), { code: 'client_refused' });
     }
-    return createExecutor(input);
+    scopedExecutor ??= createExecutor(input);
+    return scopedExecutor;
   } };
   const json = options.includes('--json');
   const transport = [...(requestedServerId ? ['--server-id', requestedServerId] : [])];

@@ -535,23 +535,26 @@ export function createUiArtifactAction(account: LazyActionAccountContext, option
                 }
                 case 'artifact.delete': {
                     const args = ArtifactActionInputSchemasV1[actionId].parse(input);
-                    const rawSettings = await account.readRawSettings();
-                    account.assertCurrent();
-                    signal?.throwIfAborted();
-                    let target: ReturnType<typeof account.workflowArtifacts.read> | undefined;
-                    const readTarget = () => target ??= account.workflowArtifacts.read(args.artifactId, { signal });
-                    await prepareAccountRoleArtifactDeletionV1({ artifactId: args.artifactId, accountId: account.accountId, rawSettings,
-                        expectedRevision: args.expectedRevision, signal,
-                        mutateRawAccountSettings: async (mutate, signal) => { await account.mutateRawSettings(mutate, { signal }); },
-                        readTargetArtifactRevision: async () => (await readTarget())?.revision,
-                        readTargetArtifactKind: async () => {
-                            const target = await readTarget();
+                    const admittedArtifactKind = 'admittedDeleteKind' in invocation ? invocation.admittedDeleteKind : undefined;
+                    let targetKind: Promise<string | undefined> | undefined;
+                    const readTargetArtifactKind = () => admittedArtifactKind ?? (targetKind ??= (async () => {
+                        const header = (await account.readArtifactHeader(args.artifactId, { signal }))?.rawHeader;
+                        return typeof header?.kind === 'string' ? header.kind : undefined;
+                    })());
+                    await prepareAccountRoleArtifactDeletionV1({ artifactId: args.artifactId, accountId: account.accountId,
+                        admittedArtifactKind, expectedRevision: args.expectedRevision, signal,
+                        rawSettings: async () => {
+                            const rawSettings = await account.readRawSettings();
                             account.assertCurrent();
                             signal?.throwIfAborted();
-                            return typeof target?.header.kind === 'string' ? target.header.kind : undefined;
-                        } });
+                            return rawSettings;
+                        },
+                        mutateRawAccountSettings: async (mutate, signal) => { await account.mutateRawSettings(mutate, { signal }); },
+                        readTargetArtifactRevision: async () => (await account.workflowArtifacts.read(args.artifactId, { signal }))?.revision,
+                        readTargetArtifactKind,
+                    });
                     if (context.surface === 'ui' && context.authority === 'present_user'
-                        && (await readTarget())?.header.kind === ANALYTICS_VIEW_ARTIFACT_KIND_V1) {
+                        && await readTargetArtifactKind() === ANALYTICS_VIEW_ARTIFACT_KIND_V1) {
                         const { disarmHostedDataViewBrokerForArtifact } = await import('@/sync/domains/workflows/hostedDataViewBroker');
                         await disarmHostedDataViewBrokerForArtifact(args.artifactId, { accountLifetime: account.accountLifetime, signal });
                     }

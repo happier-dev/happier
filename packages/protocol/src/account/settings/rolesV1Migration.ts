@@ -20,6 +20,11 @@ export type LegacyRoleInventoryV1 = Readonly<{
   sourceIdentitiesComplete: boolean;
 }>;
 
+/** The migration derives stable predecessor IDs in this UUIDv8 shape. */
+export function canBeLegacyRoleArtifactIdV1(artifactId: string): boolean {
+  return /^[\da-f]{8}-[\da-f]{4}-8[\da-f]{3}-8[\da-f]{3}-[\da-f]{12}$/.test(artifactId);
+}
+
 export class LegacyRolesInventoryIncompleteError extends Error {
   readonly code = 'legacy_roles_inventory_incomplete';
   constructor(readonly inventory: LegacyRoleInventoryV1) {

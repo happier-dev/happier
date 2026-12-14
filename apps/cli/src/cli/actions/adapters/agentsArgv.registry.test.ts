@@ -28,7 +28,7 @@ const roots: string[] = [];
 afterEach(async () => { vi.restoreAllMocks(); process.exitCode = 0; await Promise.all(roots.splice(0).map(removeTempDir)); });
 
 describe('registry Agent CLI through the real registry and Action owners', () => {
-  async function fixture(approval = false) {
+  async function fixture(approval = false, observeProgress = false) {
     let catalog = AcpCatalogSettingsV1Schema.parse({ v: 2, backends: [] });
     let registryPayload: unknown = ACP_REGISTRY_V1_FIXTURE;
     let freshMachine = false;
@@ -37,6 +37,7 @@ describe('registry Agent CLI through the real registry and Action owners', () =>
     const homes = new Map<string, string>();
     for (const id of ['linux', 'fresh', 'windows-arm']) { const home = await createTempDir('happier-cli-registry-machine-'); roots.push(home); homes.set(id, home); }
     const installs: unknown[] = [];
+    const installReads: unknown[] = [];
     const unused = async (): Promise<never> => { throw new Error('Unexpected transport'); };
     const registry = createRegistryHostV1({ host: 'node',
       http: { getJson: async () => ({ ok: true, value: registryPayload, fetchedAt: 10 }), getText: unused, getBytes: unused },
@@ -47,7 +48,11 @@ describe('registry Agent CLI through the real registry and Action owners', () =>
       metadata: createMachineContentCodec({ encryptionMode: 'plain' }).encodeStored({ host: id, platform, ...(arch ? { arch } : {}),
         happyCliVersion: 'test', homeDir: '/home/worker', happyHomeDir: '/home/worker/.happier' }) });
     vi.spyOn(axios, 'get').mockImplementation(async url => {
-      if (!String(url).endsWith('/v1/machines')) throw new Error('Unexpected Account HTTP read');
+      const path = new URL(String(url)).pathname;
+      if (path === '/v1/account/encryption/currentness') return { status: 200, data: {
+        mode: 'plain', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1,
+      } };
+      if (path !== '/v1/machines') throw new Error(`Unexpected Account HTTP read: ${path}`);
       return { data: [machine('linux', 'linux', 'x64'), ...(freshMachine ? [machine('fresh', 'linux', 'x64')] : []),
         machine('offline', 'linux', 'x64', now - 60_001), machine('unknown', 'linux', null), machine('windows-arm', 'win32', 'arm64')] };
     });
@@ -66,7 +71,11 @@ describe('registry Agent CLI through the real registry and Action owners', () =>
     }));
     const executor = createActionExecutor({ ...createUnavailableActionTransportDeps(),
       readActionsSettings: () => normalizeActionsSettingsV1({ v: 1,
-        approvalWaivedSurfaces: approval ? {} : { 'agents.acp.backends.installFromRegistry': ['cli'], 'machines.agents.uninstall': ['cli'] },
+        approvalWaivedSurfaces: approval ? {} : {
+          'agents.acp.backends.installFromRegistry': ['cli'],
+          'machines.agents.install': ['cli'],
+          'machines.agents.uninstall': ['cli'],
+        },
       }),
       registryActionExecute: ({ actionId, input }) => registry.execute(actionId, input),
       updateAccountAcpCatalogSettings: async ({ mutate }) => {
@@ -85,12 +94,17 @@ describe('registry Agent CLI through the real registry and Action owners', () =>
       },
       machinesList: machineDeps.get('linux')!.machinesList,
       machineAgentInstallStart: async request => { installs.push(request); return { ok: true, jobId: `job-${request.machineId}` }; },
-      machineAgentInstallRead: async () => ({ ok: true, events: [], steps: [], progress: [], nextCursor: 0,
-        done: true, outcome: { kind: 'succeeded', version: '3579.7.0' } }),
+      machineAgentInstallRead: async request => {
+        installReads.push(request);
+        const done = !observeProgress || installReads.length > 1;
+        return { ok: true, events: [], steps: [], progress: [], nextCursor: 0, done,
+          outcome: done ? { kind: 'succeeded', version: '3579.7.0' } : null };
+      },
     });
-    const deps: Partial<ActionCliExecutionDeps> = { readCredentialsFn: async () => credentials,
-      createExecutorFn: async () => ({ ...executor, async resolveSessionTarget() { throw new Error('Unexpected Session'); } }) };
-    return { catalog: () => catalog, installs, run: (argv: readonly string[]) => tryHandleAgentCliCommand({ argv, actionExecutionDeps: deps }),
+    const createExecutorFn = vi.fn(async () => ({ ...executor, async resolveSessionTarget() { throw new Error('Unexpected Session'); } }));
+    const deps: Partial<ActionCliExecutionDeps> = { readCredentialsFn: async () => credentials, createExecutorFn };
+    return { catalog: () => catalog, installs, installReads, run: (argv: readonly string[]) => tryHandleAgentCliCommand({ argv, actionExecutionDeps: deps }),
+      createExecutorFn,
       enableFreshMachine: () => { freshMachine = true; },
       advanceRegistryPin: () => { registryPayload = { ...ACP_REGISTRY_V1_FIXTURE,
         agents: ACP_REGISTRY_V1_FIXTURE.agents.map(agent => agent.id === 'junie' ? { ...agent, version: '3579.7.1' } : agent) }; },
@@ -116,6 +130,20 @@ describe('registry Agent CLI through the real registry and Action owners', () =>
     ] : []);
     expect(owner.installs).toEqual(timing === 'now' ? ['linux', 'windows-arm'].map(machineId =>
       expect.objectContaining({ machineId, agentId: 'custom-acp', definitionId: outcome.definition.id })) : []);
+  });
+
+  it('reuses one admitted executor through an Agent install and its observations', async () => {
+    const owner = await fixture(false, true);
+    const output = captureConsoleLogAndMuteStdout();
+    const input = { machineId: 'linux', agentId: 'codex', intent: 'install', consent: { vendorRecipe: false } };
+    expect(await owner.run(['agents', 'install', '--input-json', JSON.stringify(input), '--json'])).toBe(true);
+    const outputEnvelope = JSON.parse(String(output.logs.at(-1)));
+    expect(outputEnvelope, JSON.stringify(outputEnvelope)).toMatchObject({
+      ok: true, data: { agentId: 'codex', jobId: 'job-linux', version: '3579.7.0' },
+    });
+    expect(owner.installs).toEqual([expect.objectContaining({ machineId: 'linux', agentId: 'codex' })]);
+    expect(owner.installReads).toEqual(Array.from({ length: 2 }, () => expect.objectContaining({ machineId: 'linux', jobId: 'job-linux' })));
+    expect(owner.createExecutorFn).toHaveBeenCalledOnce();
   });
 
   it('keeps rejected CLI approval ahead of admission and machine acquisition', async () => {

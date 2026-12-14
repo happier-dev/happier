@@ -1835,7 +1835,6 @@ export function createAccountServerActionDeps(input: Readonly<{
           isCurrent: input.isCredentialCurrent, ...(signal ? { signal } : {}),
         });
         const request = async <TSchema extends z.ZodMiniType>(method: string, path: string, schema: TSchema, body?: unknown): Promise<z.output<TSchema> | ActionExecuteFailure> => {
-          await assertCurrent();
           const headers = resolveRequestHeaders({ context: actionContext, effectActionId: actionId, method, path,
             ...(body === undefined ? {} : { body }) });
           if (!headers.ok) return externalActionHeaderRefusalFailure(headers);
@@ -1852,9 +1851,11 @@ export function createAccountServerActionDeps(input: Readonly<{
             const error = z.strictObject({ error: z.string() }).safeParse(response.data);
             if (error.success) return { ok: false, errorCode: error.data.error, error: error.data.error };
             if (isAuthenticationStatus(response.status)) throw createAuthenticationHttpStatusError(response.status, 'Section authentication failed', response.data);
-            return { ok: false, errorCode: 'unsupported_action', error: `unsupported_action:${actionId}` };
+            if ([404, 405, 501].includes(response.status)) {
+              return { ok: false, errorCode: 'unsupported_action', error: `unsupported_action:${actionId}` };
+            }
+            throw createHttpStatusError(response.status, 'Section Action request failed', readServerRefusalCode(response.data) ?? undefined);
           }
-          if (method === 'GET') await assertCurrent();
           return settleAccountServerActionHttpOutput({ data: response.data, outputSchema: schema, sideEffectClass });
         };
         return executeSessionSectionActionV1(actionId, actionInput, {

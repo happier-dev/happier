@@ -20,7 +20,7 @@ export type ArtifactAccessActionTransportV1 = Readonly<{
 
 /** Mutations validate private content; the authenticated storage owner authorizes roster reads. */
 export function createArtifactAccessActionsV1(params: Readonly<{
-  read: (artifactId: string, options?: Readonly<{ signal?: AbortSignal }>) => Promise<ArtifactSharingResourceV1 | null>;
+  read: (artifactId: string, options: Readonly<{ signal?: AbortSignal; prepareRecipients: false }>) => Promise<ArtifactSharingResourceV1 | null>;
   transport: ArtifactAccessActionTransportV1;
   prepareSharing?: (resource: ArtifactSharingResourceV1, signal?: AbortSignal) => Promise<void>;
 }>) {
@@ -33,7 +33,7 @@ export function createArtifactAccessActionsV1(params: Readonly<{
         args.signal?.throwIfAborted();
         return ArtifactAccessActionOutputSchemasV1[args.actionId].parse(result);
       }
-      const resource = await params.read(input.artifactId, args.signal ? { signal: args.signal } : undefined);
+      const resource = await params.read(input.artifactId, { signal: args.signal, prepareRecipients: false });
       args.signal?.throwIfAborted();
       if (!resource) throw Object.assign(new Error('artifact_not_found'), { code: 'artifact_not_found' });
       // Kind admission prevents new grants, not inspection or revocation of retained access.

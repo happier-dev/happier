@@ -394,7 +394,7 @@ describe('ordinary Artifact Actions', () => {
     expect(await executor.execute('artifact.update', update, admitted)).toMatchObject({ ok: true });
     expect(boundary.read()?.header.status).toBe('dismissed');
   });
-  it('admits binary export as an approved machine write and refuses internal document egress', async () => {
+  it('admits workspace export as an approved machine write and refuses internal client downloads', async () => {
     expect(ActionIdSchema.safeParse('artifact.export').success).toBe(true);
     const spec = getActionSpec('artifact.export');
     expect(spec).toMatchObject({ safety: 'danger', sideEffectClass: 'write', executionPlacement: 'machine',
@@ -403,8 +403,8 @@ describe('ordinary Artifact Actions', () => {
       context: { surface: 'agent', authority: 'account_automation' } }).required).toBe(true);
     const artifact = usageNoticeArtifact();
     const executor = createActionExecutor({ artifactAction: openedArtifactBoundary(artifact).action });
-    expect(await executor.execute('artifact.export', { artifactId: artifact.artifactId, path: 'private.bin' },
-      { surface: 'agent', authority: 'account_automation', bypassApprovals: true }))
+    expect(await executor.execute('artifact.export', { artifactId: artifact.artifactId, destination: 'client' },
+      { surface: 'ui', authority: 'present_user', bypassApprovals: true }))
       .toMatchObject({ ok: false, errorCode: 'artifact_kind_internal' });
   });
   it('admits only the captured present-user Account usage notice read and dismiss through the existing Artifact revision writer', async () => {

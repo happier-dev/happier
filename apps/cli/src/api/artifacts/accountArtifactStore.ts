@@ -997,11 +997,13 @@ export function createAccountArtifactStore(params: Readonly<{
     /** A body-selection Action can open the retained body with a newer admitted header. */
     minimumHeaderVersion?: number;
     openBinary?: boolean;
+    admitBinary?: (artifact: AccountArtifact) => void;
   }>) => {
     const stored = await selectArtifactRevision(artifactId, options);
     if (!stored) return null;
     const codec = await openStored(stored, undefined, options);
     const artifact = await projectStoredArtifact(stored, { ...options, prepareRecipients: false, includeSharedAudience: false }, codec);
+    options.admitBinary?.(artifact);
     const bytes = options.openBinary === false || !isAddressedArtifactReadAllowedV1(artifact) || artifact.body === null || typeof artifact.body === 'string'
       ? undefined : await openArtifactBinary(artifactId, artifact.body, codec, options);
     return { artifact, bytes };

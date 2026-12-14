@@ -126,6 +126,16 @@ describe('Home family CLI adapter', () => {
     else await expect(result).rejects.toMatchObject({ code: 'not_authenticated', response: { status: 403 } });
   });
 
+  it('keeps an unavailable Folder transport status instead of calling it unsupported', async () => {
+    app.get('/v2/session-organization', async (_request, reply) =>
+      reply.code(503).type('text/plain').send('temporary outage'));
+    const deps = createAccountServerActionDeps({ token: 'bound', serverId: 'home', serverHttpBaseUrl: 'http://home.test' });
+
+    await expect(deps.homeDomainAction!({
+      actionId: 'session.folders.list', input: {}, context: { surface: 'cli', serverId: 'home' } as never,
+    })).rejects.toMatchObject({ response: { status: 503 } });
+  });
+
   it.each(['secrets.shared.promote', 'secrets.shared.grants.set'] as const)(
     'keeps %s MCP approval bound to its Home and settles without secret disclosure', async actionId => {
       const cipher = Buffer.alloc(40, 7).toString('base64');

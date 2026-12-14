@@ -1,6 +1,6 @@
 import { ArtifactCallerAccessV1Schema } from '../../artifacts/artifactAccessV1.js';
 import { artifactSavedByFromActionContextV1 } from '../../artifacts/artifactBinaryV1.js';
-import { LegacyRolesInventoryIncompleteError, readLegacyRoleInventoryV1, retainLegacyRolesV1 } from '../../account/settings/rolesV1Migration.js';
+import { canBeLegacyRoleArtifactIdV1, LegacyRolesInventoryIncompleteError, readLegacyRoleInventoryV1, retainLegacyRolesV1 } from '../../account/settings/rolesV1Migration.js';
 import type { ActionExecutorDeps } from '../../actions/actionExecutor.js';
 import type { ActionExecuteFailure } from '../../actions/actionExecutionResult.js';
 import type { ActionExecutorContext } from '../../actions/executor/types.js';
@@ -21,13 +21,8 @@ export type RoleArtifactStoreV1 = Omit<WorkflowDefinitionArtifactOperations, 'cr
 }>;
 
 /** Reuses the generic host store while obtaining the committed create receipt. */
-export function createRoleArtifactStoreV1(operations: WorkflowDefinitionArtifactOperations): RoleArtifactStoreV1 {
-  return { ...operations, create: async input => {
-    await operations.create(input);
-    const created = await operations.read(input.artifactId, { signal: input.signal });
-    if (!created) throw Object.assign(new Error('artifact_content_unavailable'), { code: 'artifact_content_unavailable' });
-    return { artifactId: created.artifactId, revision: created.revision };
-  } };
+export function createRoleArtifactStoreV1(operations: RoleArtifactStoreV1): RoleArtifactStoreV1 {
+  return operations;
 }
 export type RoleSourceInventoryV1 = Readonly<{
   status: 'ready' | 'partial';
@@ -74,14 +69,20 @@ export type RawRoleSettingsMutationV1 = (mutate: (
 export async function prepareAccountRoleArtifactDeletionV1(params: Readonly<{
   artifactId: string;
   readTargetArtifactKind: () => string | undefined | Promise<string | undefined>;
-  accountId: string;
-  rawSettings: Readonly<Record<string, unknown>>;
+  admittedArtifactKind?: string;
+  accountId: string | null;
+  rawSettings: Readonly<Record<string, unknown>> | (() => Promise<Readonly<Record<string, unknown>>>);
   mutateRawAccountSettings?: RawRoleSettingsMutationV1;
   expectedRevision?: WorkflowArtifactRevisionV1;
   readTargetArtifactRevision?: () => WorkflowArtifactRevisionV1 | undefined | Promise<WorkflowArtifactRevisionV1 | undefined>;
   signal?: AbortSignal;
 }>): Promise<void> {
-  const inventory = readLegacyRoleInventoryV1(params.rawSettings, params.accountId);
+  if (params.admittedArtifactKind !== undefined && params.admittedArtifactKind !== 'role.v1'
+    && !canBeLegacyRoleArtifactIdV1(params.artifactId)) return;
+  const { accountId } = params;
+  if (!accountId) refuse('account_settings_content_unavailable');
+  const rawSettings = typeof params.rawSettings === 'function' ? await params.rawSettings() : params.rawSettings;
+  const inventory = readLegacyRoleInventoryV1(rawSettings, accountId);
   if (inventory.sourceArtifactIds.includes(params.artifactId)) {
     if (!params.mutateRawAccountSettings) refuse('role_source_incomplete');
     if (params.expectedRevision) {
@@ -90,7 +91,7 @@ export async function prepareAccountRoleArtifactDeletionV1(params: Readonly<{
         || current.bodyVersion !== params.expectedRevision.bodyVersion) refuse('currentness_conflict');
     }
     await params.mutateRawAccountSettings(raw => {
-      const current = readLegacyRoleInventoryV1(raw, params.accountId);
+      const current = readLegacyRoleInventoryV1(raw, accountId);
       if (!current.sourceArtifactIds.includes(params.artifactId)) {
         if (!current.sourceIdentitiesComplete) refuse('role_source_incomplete');
         return raw;
@@ -100,13 +101,13 @@ export async function prepareAccountRoleArtifactDeletionV1(params: Readonly<{
       // payload became malformed after their Artifact was retained. Preserve all neighbors.
       const remaining = raw.executionRunsGuidanceEntries.filter(entry => !readLegacyRoleInventoryV1({
         executionRunsGuidanceEntries: [entry],
-      }, params.accountId).sourceArtifactIds.includes(params.artifactId));
+      }, accountId).sourceArtifactIds.includes(params.artifactId));
       return { ...raw, executionRunsGuidanceEntries: remaining };
     }, params.signal);
     return;
   }
   if (inventory.sourceIdentitiesComplete) return;
-  const targetArtifactKind = await params.readTargetArtifactKind();
+  const targetArtifactKind = params.admittedArtifactKind ?? await params.readTargetArtifactKind();
   if (targetArtifactKind === undefined || targetArtifactKind === 'role.v1') {
     refuse('role_source_incomplete');
   }

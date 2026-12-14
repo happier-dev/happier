@@ -21,7 +21,7 @@ afterEach(async () => {
 });
 
 describe('UI generic Artifact deletion and current guidance authority', () => {
-    it('deletes owned template drafts and releases through the confirmed Action without deleting independent records', async () => {
+    it('deletes owned template drafts and releases without reading Role Settings or reopening admitted content', async () => {
         fixture = await createPlainArtifactHomeFixture('https://template-delete.test', {
             handleRequest: async path => path === '/v2/account/settings'
                 ? Response.json({ content: { t: 'plain', v: {} }, version: 1 }) : null,
@@ -44,6 +44,7 @@ describe('UI generic Artifact deletion and current guidance authority', () => {
         const released = fixture.boundary.read(releaseId);
         account = await captureLazyActionAccountContext(fixture.home.id);
         const executor = createActionExecutor({ artifactAction: createUiArtifactAction(account) });
+        const beforeDeletion = fixture.requests.length;
         const remove = (artifactId: string) => executor.execute('artifact.delete', {
             artifactId, expectedRevision: { headerVersion: 1, bodyVersion: 1 },
         }, { surface: 'ui', authority: 'present_user', bypassApprovals: true, presentUserConfirmation: { actionId: 'artifact.delete' } });
@@ -53,6 +54,10 @@ describe('UI generic Artifact deletion and current guidance authority', () => {
         expect(await remove(releaseId)).toMatchObject({ ok: true, result: { artifactId: releaseId, deleted: true } });
         expect(fixture.boundary.read(releaseId)).toBeNull();
         expect(fixture.boundary.read(copyId)).toEqual(independent);
+        const reads = fixture.requests.slice(beforeDeletion).filter(request => request.method === 'GET');
+        expect.soft(reads.filter(request => request.path === '/v2/account/settings')).toHaveLength(0);
+        expect.soft(reads.filter(request => request.path === `/v1/artifacts/${draftId}`)).toHaveLength(1);
+        expect.soft(reads.filter(request => request.path === `/v1/artifacts/${releaseId}`)).toHaveLength(1);
     });
 
     it('deletes unrelated unreadable content without opening its body when current guidance identities are complete', async () => {

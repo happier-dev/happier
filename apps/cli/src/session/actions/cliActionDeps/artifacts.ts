@@ -88,21 +88,25 @@ export function createCliArtifactsActionDeps(
           if (!headers) throw Object.assign(new Error('execution_not_authorized'), { code: 'execution_not_authorized' });
           return { ...headers };
         },
-        beforeDelete: async ({ artifactId, expectedRevision, signal }) => {
+        beforeDelete: async ({ artifactId, expectedRevision, admittedArtifactKind, signal }) => {
           signal?.throwIfAborted();
           const assertCurrent = () => {
             if (!isActiveAccountSettingsSnapshotLifetimeCurrent({ scopeKey: roleAccountScopeKey, lifetimeToken: roleAccountLifetimeToken })) {
               throw Object.assign(new Error('scope-retired'), { code: 'scope-retired' });
             }
           };
-          if (!homeAccountId || !readRawRoleSettings) {
-            throw Object.assign(new Error('account_settings_content_unavailable'), { code: 'account_settings_content_unavailable' });
-          }
-          const rawSettings = await readRawRoleSettings({ requireCurrentNetwork: true, signal });
-          signal?.throwIfAborted();
           let targetRead: ReturnType<typeof store.read> | undefined;
           const readTarget = () => targetRead ??= store.read(artifactId, { signal, includeSharedAudience: false });
-          await prepareAccountRoleArtifactDeletionV1({ artifactId, expectedRevision, signal, accountId: homeAccountId, rawSettings,
+          await prepareAccountRoleArtifactDeletionV1({
+            artifactId, expectedRevision, admittedArtifactKind, signal, accountId: homeAccountId,
+            rawSettings: async () => {
+              if (!readRawRoleSettings) {
+                throw Object.assign(new Error('account_settings_content_unavailable'), { code: 'account_settings_content_unavailable' });
+              }
+              const rawSettings = await readRawRoleSettings({ requireCurrentNetwork: true, signal });
+              signal?.throwIfAborted();
+              return rawSettings;
+            },
             // The Role snapshot lifetime governs predecessor Settings cleanup;
             // ordinary Artifact reads/deletion use the captured Artifact credentials.
             mutateRawAccountSettings: mutateRawAccountSettings ? async (mutate, signal) => {

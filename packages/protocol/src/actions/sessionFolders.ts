@@ -221,20 +221,37 @@ export async function executeSessionSectionActionV1(actionId: SessionSectionActi
     const assignments = await port.readSnapshot({ ...definitionsRequest, includeFolders: false, folderIds: [...folderIds] });
     if ('ok' in assignments) return assignments;
     const archivedSessionIds: string[] = [], unknownSessionIds: string[] = [], failures: { sessionId: string; code: string }[] = [];
-    for (const sessionId of new Set(assignments.folderAssignments.filter(row => folderIds.has(row.folderId)).map(row => row.sessionId))) {
-      let execution: ActionExecuteResult;
-      let invoked = false;
+    const sessionIds = [...new Set(assignments.folderAssignments.filter(row => folderIds.has(row.folderId)).map(row => row.sessionId))];
+    if (!sessionIds.length) return { archivedSessionIds, failures, unknownSessionIds };
+    const archiveSession = port.archiveSession;
+    try {
+      // The captured subtree is one admission batch. Each child Action remains
+      // its own execution owner once that currentness check succeeds.
+      await port.assertCurrent();
+    } catch (error) {
+      const code = error && typeof error === 'object' && 'code' in error && typeof error.code === 'string'
+        ? error.code : projectUnexpectedActionFailureV1(false).errorCode;
+      if (isActionOutcomeUnknownErrorCodeV1(code)) unknownSessionIds.push(...sessionIds);
+      else failures.push(...sessionIds.map(sessionId => ({ sessionId, code })));
+      return { archivedSessionIds, failures, unknownSessionIds };
+    }
+    const outcomes = await Promise.all(sessionIds.map(async sessionId => {
       try {
-        await port.assertCurrent();
-        invoked = true;
-        execution = await port.archiveSession(sessionId);
+        return { sessionId, execution: await archiveSession(sessionId) } as const;
       } catch (error) {
-        const code = error && typeof error === 'object' && 'code' in error && typeof error.code === 'string'
-          ? error.code : projectUnexpectedActionFailureV1(invoked ? null : false).errorCode;
+        return { sessionId, error } as const;
+      }
+    }));
+    for (const outcome of outcomes) {
+      const { sessionId } = outcome;
+      if ('error' in outcome) {
+        const code = outcome.error && typeof outcome.error === 'object' && 'code' in outcome.error && typeof outcome.error.code === 'string'
+          ? outcome.error.code : projectUnexpectedActionFailureV1(null).errorCode;
         if (isActionOutcomeUnknownErrorCodeV1(code)) unknownSessionIds.push(sessionId);
         else failures.push({ sessionId, code });
         continue;
       }
+      const { execution } = outcome;
       const failure = readActionFailureEnvelope(execution);
       if (failure) {
         if (isActionOutcomeUnknownErrorCodeV1(failure.errorCode)) unknownSessionIds.push(sessionId);

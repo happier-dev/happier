@@ -273,6 +273,70 @@ describe('Session section Actions', () => {
     expect(await executeSessionSectionActionV1('session.folders.archive', { folderId: 'section' }, port))
       .toEqual({ archivedSessionIds: [], failures: [{ sessionId: 'member', code: 'action_not_admitted' }], unknownSessionIds: [] });
   });
+
+  it('admits an archive batch once before dispatching independent child Actions together', async () => {
+    const section: SessionSectionFolderV1 = { folderId: 'section', folderKey: 'section', parentFolderId: null,
+      parentFolderKey: null, sortKey: 'a0', display: null,
+      displayState: { status: 'available', value: { name: 'Launch', icon: null } },
+      archivedAt: null, createdAt: 1, updatedAt: 1 };
+    let currentnessChecks = 0;
+    let inFlight = 0;
+    let maximumConcurrentArchives = 0;
+    const gate = (() => {
+      let release: (() => void) | undefined;
+      const promise = new Promise<void>(resolve => { release = resolve; });
+      return { promise, release: () => release!() };
+    })();
+    const resultPromise = executeSessionSectionActionV1('session.folders.archive', { folderId: section.folderId }, {
+      assertCurrent: () => { currentnessChecks += 1; },
+      allocateFolderId: () => 'unused',
+      readSnapshot: async request => request.includeFolders
+        ? { folders: [section], folderAssignments: [] }
+        : { folders: [], folderAssignments: ['first', 'second', 'third'].map(sessionId => ({ sessionId, folderId: section.folderId })) },
+      upsertFolder: async () => { throw new Error('unexpected_write'); },
+      deleteFolder: async () => { throw new Error('unexpected_delete'); },
+      setAssignments: async () => { throw new Error('unexpected_assignment'); },
+      archiveSession: async sessionId => {
+        inFlight += 1;
+        maximumConcurrentArchives = Math.max(maximumConcurrentArchives, inFlight);
+        await gate.promise;
+        inFlight -= 1;
+        return { ok: true, result: { success: true, sessionId, archivedAt: 1 } };
+      },
+    });
+    try {
+      await vi.waitFor(() => expect(maximumConcurrentArchives).toBe(3));
+    } finally {
+      gate.release();
+    }
+
+    await expect(resultPromise).resolves.toEqual({
+      archivedSessionIds: ['first', 'second', 'third'], failures: [], unknownSessionIds: [],
+    });
+    expect(currentnessChecks).toBe(2);
+  });
+
+  it('does not recheck currentness after an empty archive snapshot', async () => {
+    const section: SessionSectionFolderV1 = { folderId: 'section', folderKey: 'section', parentFolderId: null,
+      parentFolderKey: null, sortKey: 'a0', display: null,
+      displayState: { status: 'available', value: { name: 'Launch', icon: null } },
+      archivedAt: null, createdAt: 1, updatedAt: 1 };
+    let currentnessChecks = 0;
+
+    await expect(executeSessionSectionActionV1('session.folders.archive', { folderId: section.folderId }, {
+      assertCurrent: () => { currentnessChecks += 1; },
+      allocateFolderId: () => 'unused',
+      readSnapshot: async request => request.includeFolders
+        ? { folders: [section], folderAssignments: [] }
+        : { folders: [], folderAssignments: [] },
+      upsertFolder: async () => { throw new Error('unexpected_write'); },
+      deleteFolder: async () => { throw new Error('unexpected_delete'); },
+      setAssignments: async () => { throw new Error('unexpected_assignment'); },
+      archiveSession: async () => { throw new Error('unexpected_archive'); },
+    })).resolves.toEqual({ archivedSessionIds: [], failures: [], unknownSessionIds: [] });
+
+    expect(currentnessChecks).toBe(1);
+  });
 });
 
 describe('session.folder.set signed HTTP purpose', () => {

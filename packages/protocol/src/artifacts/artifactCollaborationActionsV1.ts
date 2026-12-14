@@ -192,7 +192,13 @@ export const DOC_EDIT_PROPOSAL_HTTP_PATHS_V1 = {
 } as const;
 
 /** The incumbent Artifact host dispatch, with internal prepared decision intents rather than new public inputs. */
-export type ArtifactHostActionInvocationV1 = Readonly<{ actionId: ArtifactActionIdV1; input: unknown; readOnly?: true }>
+export type ArtifactHostActionInvocationV1 = Readonly<{
+  actionId: ArtifactActionIdV1;
+  input: unknown;
+  readOnly?: true;
+  /** Kind opened by the executor's Artifact deletion admission. */
+  admittedDeleteKind?: string;
+}>
   | Readonly<{ actionId: 'doc.edit.accept'; input: DocEditAcceptHostInputV1 }>
   | Readonly<{ actionId: 'doc.edit.decline'; input: DocEditDeclineInputV1 }>;
 

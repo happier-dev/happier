@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { ActionsSettingsV1Schema } from '../../actions/actionSettings.js';
 import { createActionExecutor, type ActionExecutorDeps } from '../../actions/actionExecutor.js';
-import { prepareAccountRoleArtifactDeletionV1, createAccountRoleActionExecutorV1, createRoleSourceReaderV1, projectAccountRoleActionRefusalV1, RoleActionRefusalV1, type RoleArtifactStoreV1 } from './accountRoleActions.js';
+import { prepareAccountRoleArtifactDeletionV1, createAccountRoleActionExecutorV1, createRoleArtifactStoreV1, createRoleSourceReaderV1, projectAccountRoleActionRefusalV1, RoleActionRefusalV1, type RoleArtifactStoreV1 } from './accountRoleActions.js';
 import { BUILT_IN_ROLES_V1 } from './builtInRolesV1.js';
 import type { ActionExecutorContext } from '../../actions/executor/types.js';
 import { applyRoleOverrideMutationV1, StoredRoleOverrideCatalogV1Schema, type RoleOverrideCatalogV1, type RoleOverrideMutationV1 } from './roleOverrideRecordV1.js';
@@ -11,6 +11,21 @@ it('preserves the context reason carried by a Role mutation refusal', () => {
   const details = { code: 'target_unavailable', reason: 'caller_depth_unavailable' };
   expect(projectAccountRoleActionRefusalV1(new RoleActionRefusalV1('target_unavailable', details)))
     .toEqual({ ok: false, errorCode: 'target_unavailable', error: 'target_unavailable', details });
+});
+
+it('uses the committed Role create receipt without rereading the new Artifact', async () => {
+  let reads = 0;
+  const store = createRoleArtifactStoreV1({
+    create: async input => ({ artifactId: input.artifactId, revision: { headerVersion: 4, bodyVersion: 5 } }),
+    read: async () => { reads++; throw new Error('unexpected_create_readback'); },
+    list: async () => ({ items: [] }),
+    update: async () => ({ ok: true, revision: { headerVersion: 1, bodyVersion: 1 } }),
+    delete: async () => ({ ok: true }),
+  });
+
+  await expect(store.create({ artifactId: 'created-role', header: { kind: 'role.v1' }, body: '{}' }))
+    .resolves.toEqual({ artifactId: 'created-role', revision: { headerVersion: 4, bodyVersion: 5 } });
+  expect(reads).toBe(0);
 });
 
 function createHarness(readError?: Error, guidanceSource?: Readonly<Record<string, unknown>> | Error | (() => Readonly<Record<string, unknown>>), storedArtifactId = 'user-role', retainedArtifactId?: string, settingsMutationError?: Error) {
@@ -250,15 +265,19 @@ describe('Account Role Action refusal projection', () => {
   });
 
   it('lists Role documents and revisions from the Artifact body page without serial rereads', async () => {
+    const listRequests: Parameters<RoleArtifactStoreV1['list']>[0][] = [];
     const read = createRoleSourceReaderV1({ artifactStore: {
-      list: async options => ({ items: [
-        { artifactId: 'first-role', header: { kind: 'role.v1' }, access: 'owner', ownerAccountId: 'account',
-          headerVersion: 2, updatedAt: 1,
-          ...(options.includeBody ? { body: JSON.stringify(BUILT_IN_ROLES_V1.builder), bodyVersion: 3 } : {}) },
-        { artifactId: 'second-role', header: { kind: 'role.v1' }, access: 'view', ownerAccountId: 'other',
-          headerVersion: 4, updatedAt: 1,
-          ...(options.includeBody ? { body: JSON.stringify(BUILT_IN_ROLES_V1.reviewer), bodyVersion: 5 } : {}) },
-      ] }),
+      list: async options => {
+        listRequests.push(options);
+        return { items: [
+          { artifactId: 'first-role', header: { kind: 'role.v1' }, access: 'owner', ownerAccountId: 'account',
+            headerVersion: 2, updatedAt: 1,
+            ...(options.includeBody ? { body: JSON.stringify(BUILT_IN_ROLES_V1.builder), bodyVersion: 3 } : {}) },
+          { artifactId: 'second-role', header: { kind: 'role.v1' }, access: 'view', ownerAccountId: 'other',
+            headerVersion: 4, updatedAt: 1,
+            ...(options.includeBody ? { body: JSON.stringify(BUILT_IN_ROLES_V1.reviewer), bodyVersion: 5 } : {}) },
+        ] };
+      },
       // The Artifact body-page transport is the boundary. A reread could pair a
       // later body with the earlier header/revision and reintroduces the N+1.
       read: async () => { throw new Error('Role catalog must consume its body page'); },
@@ -269,6 +288,7 @@ describe('Account Role Action refusal projection', () => {
       { roleId: 'second-role', role: BUILT_IN_ROLES_V1.reviewer, revision: { headerVersion: 4, bodyVersion: 5 },
         shared: true, viewOnly: true, migratedFromV0_2: false },
     ]) });
+    expect(listRequests).toEqual([{ kind: 'role.v1', coarseKind: 'other', limit: 500, includeBody: true }]);
   });
 
   it('keeps partial Artifact page coverage incomplete while serving known Roles', async () => {
@@ -316,7 +336,8 @@ describe('Account Role Action refusal projection', () => {
     if (!retained) throw new Error('Expected current source target');
     await expect(prepareAccountRoleArtifactDeletionV1({ accountId: 'account',
       artifactId: scenario === 'known-target-amid-unknown' ? retained.artifactId : 'unclassified',
-      readTargetArtifactKind: () => scenario === 'known-target-amid-unknown' ? 'document.v1' : undefined,
+      admittedArtifactKind: scenario === 'known-target-amid-unknown' ? 'document.v1' : undefined,
+      readTargetArtifactKind: () => undefined,
       rawSettings: { executionRunsGuidanceEntries: scenario === 'known-target-amid-unknown'
         ? [{ id: 'retained', description: null }, { description: 'Missing identity' }] : null },
     })).rejects.toThrow('role_source_incomplete');

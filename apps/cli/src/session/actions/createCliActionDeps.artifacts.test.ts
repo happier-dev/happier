@@ -46,7 +46,7 @@ import { AccountNoticeArtifactBodyV1Schema, AccountNoticeArtifactHeaderV1Schema 
 import { AppShellActionOutputSchemas } from '@happier-dev/protocol/actions/appShellActionFamily';
 import { ActionAutomationIndexV1Schema, AUTOMATION_ACTION_INDEX_HTTP_PATH_V1 } from '@happier-dev/protocol/automations/automationActionTriggerV1';
 import { ArtifactReadBatchInputV1Schema, ArtifactReadBatchResponseV1Schema } from '@happier-dev/protocol/artifacts/artifactAccessV1';
-import { artifactListResponse } from '@/testkit/http/artifactHome';
+import { artifactListResponse, artifactReadResponse } from '@/testkit/http/artifactHome';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { TargetedActionRpcRequestV1Schema } from '@happier-dev/protocol/actions/actionRpcTransport';
 import { ArtifactActionInputSchemasV1, ArtifactActionOutputSchemasV1 } from '@happier-dev/protocol/artifacts/artifactActionsV1';
@@ -980,6 +980,7 @@ describe('Account Artifact Actions through the real CLI host composition', () =>
     if (!retainedRole) throw new Error('Expected retained Role identity');
     const roleArtifactId = retainedRole.artifactId;
     const deleted: string[] = [];
+    let settingsReads = 0;
     let cancellation: AbortController | undefined;
     let settingsReadSignal: Pick<AbortSignal, 'aborted'> | undefined;
     let settingsHome: string | undefined;
@@ -988,6 +989,7 @@ describe('Account Artifact Actions through the real CLI host composition', () =>
       if (path === '/v1/account/encryption') return { status: 200, data: { mode: 'plain', updatedAt: 1 } };
       if (path === '/v1/account/profile') return { status: 200, data: { id: accountId } };
       if (path === '/v2/account/settings') {
+        settingsReads += 1;
         if (cancellation) {
           settingsHome = new URL(url).origin;
           settingsReadSignal = config?.signal;
@@ -1015,10 +1017,12 @@ describe('Account Artifact Actions through the real CLI host composition', () =>
     const expectedRevision = { headerVersion: 1, bodyVersion: 1 };
     expect(await executor.execute('artifact.delete', { artifactId, expectedRevision }, context))
       .toEqual({ ok: true, result: { artifactId, deleted: true } });
+    expect.soft(settingsReads).toBe(0);
     expect(await executor.execute('artifact.delete', { artifactId: roleArtifactId, expectedRevision }, context))
       .toMatchObject({ ok: false, errorCode: 'scope-retired' });
+    expect.soft(settingsReads).toBe(1);
     cancellation = new AbortController();
-    expect(await executor.execute('artifact.delete', { artifactId, expectedRevision }, { ...context, signal: cancellation.signal }))
+    expect(await executor.execute('artifact.delete', { artifactId: roleArtifactId, expectedRevision }, { ...context, signal: cancellation.signal }))
       .toMatchObject({ ok: false });
     expect(settingsReadSignal?.aborted).toBe(true);
     expect(settingsHome).toBe('https://ordinary-artifact-delete.test');
@@ -1091,6 +1095,9 @@ describe('Account Artifact Actions through the real CLI host composition', () =>
       if (url.endsWith('/v1/account/profile')) return { status: 200, data: { id: accountId } };
       if (url.endsWith('/v2/account/settings')) return { status: 200, data: { version: settingsVersion,
         content: { t: 'plain', v: rawSettings } } };
+      if (url.endsWith('/v1/account/encryption/currentness')) return { status: 200,
+        data: AccountEncryptionCurrentnessResponseSchema.parse({ mode: 'plain', version: 1, updatedAt: 1,
+          signingKeyFingerprint: null, contentKeyFingerprint: null }) };
       const id = new URL(url).pathname.split('/').at(-1);
       if (id === retainedRole.artifactId || id === unrelatedRoleId || id === artifactId || id === unclassifiedId || id === corruptedDocumentId) return { status: 200, data: wireRow(id) };
       throw new Error(`unexpected_get:${url}`);
@@ -1120,8 +1127,9 @@ describe('Account Artifact Actions through the real CLI host composition', () =>
     const executor = createActionExecutor(hostDeps);
     const context = { surface: 'cli', authority: 'present_user', bypassApprovals: true,
       presentUserConfirmation: { actionId: 'artifact.delete' } } as const;
-    expect(await executor.execute('artifact.delete', { artifactId: retainedRole.artifactId,
-      expectedRevision: { headerVersion: 1, bodyVersion: 1 } }, context))
+    const retainedDeletion = await executor.execute('artifact.delete', { artifactId: retainedRole.artifactId,
+      expectedRevision: { headerVersion: 1, bodyVersion: 1 } }, context);
+    expect(retainedDeletion, JSON.stringify(retainedDeletion))
       .toMatchObject({ ok: true, result: { artifactId: retainedRole.artifactId, deleted: true } });
     expect(rawSettings).toEqual({ executionRunsGuidanceEntries: [] });
     expect(await executor.execute('artifact.delete', { artifactId, expectedRevision: { headerVersion: 1, bodyVersion: 1 } }, context))
@@ -1615,67 +1623,167 @@ describe('Account Artifact Actions through the real CLI host composition', () =>
   });
 
   it('exports authenticated binary bytes to the caller workspace without overwriting or escaping it', async () => {
+    const accountId = 'export-account';
+    const token = `header.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature`;
+    const credentials = { token, encryption: null, credentialProvenance: 'stored_session' as const };
+    const sessionId = 'c000000000000000000000001';
+    const machineId = 'local-machine';
+    const serverId = configuration.activeServerId;
+    const serverIdentityId = 'srv_cli-export-home';
+    const serverHttpBaseUrl = 'https://cli-export.test';
+    const metadata = JSON.stringify({ machineId, path: join(root, 'workspace') });
+    const features = FeaturesResponseSchema.parse({ features: {}, capabilities: { serverIdentity: { serverIdentityId } } });
+    vi.stubGlobal('fetch', vi.fn(async (url: string | URL | Request) => {
+      const path = new URL(String(url)).pathname;
+      if (path === '/v1/features' || path === '/v1/features/authenticated') return Response.json(features);
+      throw new Error(`unexpected_fetch:${path}`);
+    }));
     const bytes = Buffer.from([0xff, 0, 42]);
     const body = { blobId: '22222222-2222-4222-8222-222222222222', mime: 'application/pdf', sizeBytes: bytes.length,
       sha256: createHash('sha256').update(bytes).digest('hex') };
-    http.get.mockImplementation(async (url: string) => ({ status: 200,
-      data: url.endsWith('/v1/account/encryption') ? { mode: 'plain', updatedAt: 1 }
-        : url.includes('/blobs/') ? { blobId: body.blobId, content: { t: 'plain', v: bytes.toString('base64') } }
-        : { id: artifactId, header: encodePlainArtifactStoredContent({ kind: 'file', title: 'Binary' }),
-          body: encodePlainArtifactStoredContent({ body }), dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER,
-          ownerAccountId: 'owner', access: 'view', encryptionMode: 'plain',
-          headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 } }));
-    const executor = createActionExecutor(deps());
-    const context = { surface: 'cli' as const, authority: 'present_user' as const,
-      serverId: configuration.activeServerId, defaultSessionMachineId: 'local-machine', actionRequestId: 'export-binary-request',
-      actionCaller: { kind: 'session' as const, sessionId: 'session', starterDepth: 0, turnDepth: 0 },
-      defaultSessionId: 'session', presentUserConfirmation: { actionId: 'artifact.export' as const } };
-    http.post.mockImplementation(async (url: string, wire: unknown) => {
-      // Short Session ids resolve through the indexed tag lookup first; the foreign id matches nothing.
-      if (url.endsWith('/v2/sessions/lookup-by-tags')) return { status: 200, data: { sessions: [] } };
-      const input = readCarrierMutation(wire);
-      return { status: 200, data: { id: input.id, headerVersion: 1, bodyVersion: 1 } };
+    const artifact = { id: artifactId, header: encodePlainArtifactStoredContent({ kind: 'file', title: 'Binary' }),
+      body: encodePlainArtifactStoredContent({ body }), dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER,
+      ownerAccountId: 'owner', access: 'view', encryptionMode: 'plain',
+      headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 };
+    const rows = new Map<string, { id: string } & Record<string, unknown>>([[artifactId, artifact]]);
+    http.get.mockImplementation(async (url: string) => {
+      const path = new URL(url).pathname;
+      if (path === '/v1/account/profile') return { status: 200, data: { id: accountId } };
+      if (path === '/v2/account/settings') return { status: 200, data: { version: 1, content: { t: 'plain', v: {} } } };
+      if (path === `/v2/sessions/${sessionId}`) return { status: 200, data: V2SessionByIdResponseSchema.parse({
+        session: createSessionRecordFixture({ id: sessionId, active: true, encryptionMode: 'plain', metadata }),
+      }) };
+      if (url.endsWith('/v1/account/encryption/currentness')) {
+        return { status: 200, data: createAccountEncryptionCurrentnessFixture({ mode: 'plain' }) };
+      }
+      if (url.endsWith('/v1/account/encryption')) return { status: 200, data: { mode: 'plain', updatedAt: 1 } };
+      if (url.includes('/blobs/')) return { status: 200, data: { blobId: body.blobId, content: { t: 'plain', v: bytes.toString('base64') } } };
+      const row = rows.get(url.split('/').at(-1)!);
+      return { status: row ? 200 : 404, data: row };
     });
+    http.post.mockImplementation(async (url: string, wire: unknown) => {
+      const path = new URL(url).pathname;
+      if (path === '/v1/artifacts/read') return artifactReadResponse(wire, id => rows.get(id) ?? null);
+      if (path === '/v1/auth/api-tokens/list') return { status: 200, data: { tokens: [] } };
+      if (path === '/v2/sessions/lookup-by-tags') return { status: 200, data: { sessions: [] } };
+      const mutation = readCarrierMutation(wire);
+      if (path === '/v1/artifacts') {
+        const id = String(mutation.id);
+        rows.set(id, { ...mutation, id, ownerAccountId: accountId, access: 'owner', encryptionMode: 'plain',
+          publicAudience: 'none', headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 });
+        return { status: 200, data: { id, headerVersion: 1, bodyVersion: 1 } };
+      }
+      if (path.startsWith('/v1/artifacts/')) {
+        const id = path.split('/').at(-1)!;
+        const current = rows.get(id);
+        if (!current) return { status: 404 };
+        if (mutation.expectedHeaderVersion !== current.headerVersion || mutation.expectedBodyVersion !== current.bodyVersion) {
+          return { status: 200, data: { success: false, error: 'version-mismatch' } };
+        }
+        const headerVersion = Number(current.headerVersion) + 1;
+        const bodyVersion = Number(current.bodyVersion) + 1;
+        rows.set(id, { ...current, ...mutation, id, headerVersion, bodyVersion });
+        return { status: 200, data: { success: true, headerVersion, bodyVersion } };
+      }
+      throw new Error(`unexpected_post:${path}`);
+    });
+    http.request.mockImplementation(async ({ method, url, data }: { method: string; url: string; data?: unknown }) => {
+      if (method === 'GET' && new URL(url).pathname === AUTOMATION_ACTION_INDEX_HTTP_PATH_V1) {
+        return { status: 200, data: ActionAutomationIndexV1Schema.parse({ v: 1, rows: [] }) };
+      }
+      if (method === 'GET') return http.get(url);
+      if (method === 'POST') return http.post(url, data);
+      throw new Error(`unexpected_request:${method}:${new URL(url).pathname}`);
+    });
+    const executor = createCliActionExecutor({ token, credentials, serverId, serverIdentityId, serverHttpBaseUrl,
+      sessionId, mode: 'plain', ctx: null, rawSession: { machineId, path: join(root, 'workspace'), metadata },
+      pluginActionExecutionOwner: 'current_process',
+      accountServerActionDeps: createAccountServerActionDeps({ token, credentials, serverId, serverHttpBaseUrl }),
+      isApprovalExecutionOriginCurrent: createDaemonApprovalExecutionOriginCurrentnessFromCredentials({
+        credentials, machineId, serverId, serverApiUrl: serverHttpBaseUrl,
+        // The fixture supplies the tracked process at the daemon lifecycle boundary.
+        isSessionCallerCurrent: ({ caller }) => caller.sessionId === sessionId,
+      }),
+    });
+    const context = { surface: 'cli' as const, authority: 'present_user' as const, serverId, serverIdentityId,
+      defaultSessionMachineId: machineId, actionRequestId: 'export-binary-request', defaultSessionId: sessionId,
+      actionCaller: { kind: 'session' as const, sessionId, starterDepth: 0, turnDepth: 0 },
+      presentUserConfirmation: { actionId: 'artifact.export' as const } };
     const input = { artifactId, path: 'downloads/binary.pdf' };
     expect(ArtifactActionInputSchemasV1['artifact.export'].safeParse(input).success).toBe(true);
     const admission = await executor.execute('artifact.export', input, context);
-    // Session callers retain Agent approval even with a CLI hint. This fixture has no human-decision transport.
-    expect(admission, JSON.stringify(admission)).toMatchObject({
-      ok: false, errorCode: 'approvals_not_supported',
+    // Durable Session input returns its pending Artifact even with a CLI confirmation hint.
+    expect(admission, JSON.stringify({ admission, reads: http.get.mock.calls.map(([url]) => new URL(url).pathname),
+      writes: http.post.mock.calls.map(([url]) => new URL(url).pathname) })).toMatchObject({
+      ok: true, result: { kind: 'approval_request_created', artifactId: expect.any(String), actionId: 'artifact.export' },
     });
     await expect(readFile(join(root, 'workspace/downloads/binary.pdf'))).rejects.toMatchObject({ code: 'ENOENT' });
-    const approval = readCarrierMutation(http.post.mock.calls[0]?.[1]);
-    const envelope = decodePlainArtifactStoredContent(approval.body as string);
-    if (!envelope || typeof envelope !== 'object' || !('body' in envelope) || typeof envelope.body !== 'string') {
-      throw new Error('invalid_approval_body');
+    if (!admission.ok || !admission.result || typeof admission.result !== 'object' || !('artifactId' in admission.result)) {
+      throw new Error('Expected durable export approval');
     }
-    expect(JSON.parse(envelope.body)).toMatchObject({
-      status: 'open', actionId: 'artifact.export', actionArgs: input,
-      executionOriginV1: { surface: 'agent', serverId: configuration.activeServerId, machineId: 'local-machine' },
+    const approvalId = String(admission.result.artifactId);
+    const readApproval = () => {
+      const body = decodePlainArtifactStoredContent(String(rows.get(approvalId)?.body));
+      if (!body || typeof body !== 'object' || !('body' in body)) throw new Error('Expected plain approval body');
+      return ApprovalRequestV2Schema.parse(JSON.parse(String(body.body)));
+    };
+    expect(readApproval()).toMatchObject({ status: 'open', actionId: 'artifact.export', actionArgs: input,
+      executionOriginV1: { surface: 'agent', accountId, serverId, machineId } });
+    const readsBeforeExport = http.get.mock.calls.length;
+    // The local person's CLI host derives the deciding Account from its real credentials.
+    // The approval envelope still determines which Session may perform the export.
+    const decision = await executor.execute('approval.request.decide', { artifactId: approvalId, decision: 'approve' }, {
+      surface: 'cli', authority: 'present_user', actionCaller: { kind: 'host' }, serverId, serverIdentityId,
+      defaultSessionMachineId: machineId, actionRequestId: 'approve-binary-export',
+      presentUserConfirmation: { actionId: 'artifact.export' },
     });
-    // The host's approved replay is a trusted invocation boundary, not an Action input or policy mock.
-    const approvedContext = { ...context, bypassApprovals: true };
-    const result = await executor.execute('artifact.export', input, approvedContext);
-    expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { artifactId, path: 'downloads/binary.pdf', sizeBytes: bytes.length } });
-    if (result.ok) expect(ArtifactActionOutputSchemasV1['artifact.export'].safeParse(result.result).success).toBe(true);
+    const receipt = readApproval();
+    const observed = { decision, status: receipt.status, execution: receipt.execution,
+      reads: http.get.mock.calls.slice(readsBeforeExport).map(([url]) => new URL(url).pathname) };
+    expect(decision, JSON.stringify(observed)).toMatchObject({ ok: true, result: { status: 'executed' } });
+    expect(receipt).toMatchObject({ status: 'executed', decision: { kind: 'approve' }, execution: {
+      ok: true, result: { artifactId, path: 'downloads/binary.pdf', sizeBytes: bytes.length },
+    } });
+    if (receipt.status === 'executed' && receipt.execution?.ok) {
+      expect(ArtifactActionOutputSchemasV1['artifact.export'].safeParse(receipt.execution.result).success).toBe(true);
+    }
     expect(await readFile(join(root, 'workspace/downloads/binary.pdf'))).toEqual(bytes);
+    const artifactPath = `/v1/artifacts/${artifactId}`;
+    const exportReads = http.get.mock.calls.slice(readsBeforeExport).map(([url]) => new URL(url).pathname);
+    expect(exportReads.filter(path => path === artifactPath)).toHaveLength(1);
+    expect(exportReads.filter(path => path === `${artifactPath}/blobs/${body.blobId}`)).toHaveLength(1);
+    // Separate effect-level refusal cases keep their original approved host context.
+    const effectExecutor = createActionExecutor(deps());
+    const approvedContext = { ...context, actionCaller: { ...context.actionCaller, sessionId: 'session' },
+      defaultSessionId: 'session', bypassApprovals: true };
+    rows.set(artifactId, { ...artifact, header: encodePlainArtifactStoredContent({ kind: HOME_HUB_ARTIFACT_KIND_V1 }) });
+    const readsBeforeInternal = http.get.mock.calls.length;
+    await expect(effectExecutor.execute('artifact.export', { artifactId, path: 'internal.pdf' }, approvedContext))
+      .resolves.toMatchObject({ ok: false, errorCode: 'artifact_kind_internal' });
+    expect(http.get.mock.calls.slice(readsBeforeInternal).some(([url]) => url.includes('/blobs/'))).toBe(false);
+    await expect(readFile(join(root, 'workspace/internal.pdf'))).rejects.toMatchObject({ code: 'ENOENT' });
+    rows.set(artifactId, artifact);
     await writeFile(join(root, 'workspace/downloads/binary.pdf'), 'keep');
-    expect(await executor.execute('artifact.export', { artifactId, path: 'downloads/binary.pdf' }, approvedContext)).toMatchObject({ ok: false });
+    expect(await effectExecutor.execute('artifact.export', { artifactId, path: 'downloads/binary.pdf' }, approvedContext)).toMatchObject({ ok: false });
     expect(await readFile(join(root, 'workspace/downloads/binary.pdf'), 'utf8')).toBe('keep');
-    expect(await executor.execute('artifact.export', { artifactId, path: '../private.pdf' }, approvedContext))
+    expect(await effectExecutor.execute('artifact.export', { artifactId, path: '../private.pdf' }, approvedContext))
       .toMatchObject({ ok: false, errorCode: 'artifact_destination_forbidden' });
     await symlink(root, join(root, 'workspace/escape'), process.platform === 'win32' ? 'junction' : 'dir');
-    expect(await executor.execute('artifact.export', { artifactId, path: 'escape/private.pdf' }, approvedContext))
+    expect(await effectExecutor.execute('artifact.export', { artifactId, path: 'escape/private.pdf' }, approvedContext))
       .toMatchObject({ ok: false, errorCode: 'artifact_destination_forbidden' });
-    const wrongHost = await executor.execute('artifact.export', { artifactId, path: 'foreign.pdf' },
+    const wrongHost = await effectExecutor.execute('artifact.export', { artifactId, path: 'foreign.pdf' },
       { ...approvedContext, actionCaller: { ...context.actionCaller, sessionId: 'foreign' } });
-    expect(wrongHost).toMatchObject({ ok: false, errorCode: 'account_encryption_currentness_unavailable' });
+    expect(wrongHost).toMatchObject({ ok: false, errorCode: 'approval_context_unavailable' });
     await expect(readFile(join(root, 'workspace/foreign.pdf'))).rejects.toMatchObject({ code: 'ENOENT' });
-    const remoteMachine = createActionExecutor(createCliActionDeps({ token: 'token', credentials: { token: 'token', encryption: null },
-      sessionId: 'session', mode: 'plain', ctx: null,
-      rawSession: { machineId: 'remote-machine', path: join(root, 'workspace') } }));
-    expect(await remoteMachine.execute('artifact.export', { artifactId, path: 'foreign.pdf' }, approvedContext))
-      .toMatchObject({ ok: false, errorCode: 'artifact_source_unavailable' });
+    const remoteMachineId = 'remote-machine';
+    const remoteMachine = createCliActionDeps({ token, credentials, serverId, serverIdentityId, serverHttpBaseUrl,
+      sessionId, mode: 'plain', ctx: null,
+      rawSession: { machineId: remoteMachineId, path: join(root, 'workspace'),
+        metadata: JSON.stringify({ machineId: remoteMachineId, path: join(root, 'workspace') }) } });
+    const readsBeforeRemote = http.get.mock.calls.length;
+    await expect(remoteMachine.artifactAction?.({ actionId: 'artifact.export', input: { artifactId, path: 'foreign.pdf' }, context }))
+      .resolves.toMatchObject({ ok: false, errorCode: 'artifact_source_unavailable' });
+    expect(http.get.mock.calls.slice(readsBeforeRemote).some(([url]) => new URL(url).pathname.startsWith(artifactPath))).toBe(false);
     await expect(readFile(join(root, 'workspace/foreign.pdf'))).rejects.toMatchObject({ code: 'ENOENT' });
   });
 

@@ -3957,4 +3957,56 @@ it.each(['plain', 'e2ee'] as const)('round trips binary content under the same A
     expect(openEncryptedDataKeyEnvelopeV1({ envelope: decodeBase64(revisionRecipient.encryptedDataKey), recipientSecretKeyOrSeed: recipientSecret }))
       .toEqual(new Uint8Array(dataKey));
   });
+
+  it('checks one recipient census after a successful encrypted grant Action', async () => {
+    const machineKey = randomBytes(32);
+    const publicKey = x25519.getPublicKey(machineKey);
+    const dataKey = randomBytes(32);
+    const envelope = encodeBase64(sealEncryptedDataKeyEnvelopeV1({
+      purpose: 'artifact', suite: 'legacy', dataKey, recipientPublicKey: publicKey, randomBytes,
+    }));
+    const store = createAccountArtifactStore({
+      credentials: { token: 'token', encryption: { type: 'dataKey', publicKey, machineKey } },
+      getAccountEncryptionMode: async () => 'e2ee',
+    });
+    const artifactId = '11111111-1111-4111-8111-111111111111';
+    const principal = { kind: 'account', accountId: 'viewer' } as const;
+    const grant = { principal, accessLevel: 'view', createdByAccountId: 'owner', createdAt: 1, display: { name: 'Viewer' } };
+    const receipt = { artifactId, ownerAccountId: 'owner', access: 'owner', grants: [grant], changed: true };
+    const bodyPath = `/v1/artifacts/${artifactId}`;
+    const censusPath = `${bodyPath}/access/recipients`;
+    const effects: string[] = [];
+    mockGet.mockImplementation(async (url: string) => {
+      const path = new URL(url).pathname;
+      effects.push(path);
+      if (path === censusPath) return { status: 200, data: {
+        artifactId, ownerAccountId: 'owner', access: 'owner', encryptionMode: 'e2ee',
+        dataEncryptionKey: envelope, callerDataEncryptionKey: envelope,
+        recipients: [{ recipientAccountId: 'viewer', contentKey: { status: 'unavailable', reason: 'encryption_setup_required' },
+          contentPublicKeyFingerprint: null, encryptedDataKey: null, recipientContentPublicKeyFingerprint: null }],
+      } };
+      if (path !== bodyPath) throw new Error(`Unexpected Artifact read: ${path}`);
+      return { status: 200, data: { id: artifactId, ownerAccountId: 'owner', access: 'owner', encryptionMode: 'e2ee',
+        publicAudience: 'none', dataEncryptionKey: envelope, headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1,
+        header: encodeBase64(encryptWithDataKey({ kind: 'workflow-definition.v1', definitionId: artifactId,
+          revision: { headerVersion: 1, bodyVersion: 1 }, metadata: { title: 'Workflow' } }, dataKey)),
+        body: encodeBase64(encryptWithDataKey({ body: 'definition' }, dataKey)),
+      } };
+    });
+    mockPut.mockImplementation(async (url: string) => {
+      effects.push(new URL(url).pathname);
+      return { status: 200, data: receipt };
+    });
+    const executor = createActionExecutor({ ...createUnavailableActionTransportDeps(),
+      artifactAccessAction: createArtifactAccessActionsV1({ read: store.read, transport: store.accessGrants }),
+    });
+    const result = await executor.execute('artifact.access.grants.set', { artifactId, principal, accessLevel: 'view' },
+      { surface: 'cli', serverId: 'home', authority: 'present_user',
+        presentUserConfirmation: { actionId: 'artifact.access.grants.set' },
+      });
+    if (!result.ok) throw new Error(`Grant refused: ${result.errorCode} (${effects.join(', ')})`);
+    expect(result.result).toMatchObject(receipt);
+    expect(effects.filter(path => path === censusPath)).toEqual([censusPath]);
+    expect(effects.indexOf(censusPath)).toBeGreaterThan(effects.indexOf(`${bodyPath}/access/grants`));
+  });
 });

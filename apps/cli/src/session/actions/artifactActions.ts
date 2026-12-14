@@ -21,7 +21,9 @@ type WorkspaceSource = NonNullable<ArtifactActionInputV1<'artifact.publish_from_
 /** Account content stays in the existing Artifact store; only the host resolves publication authority. */
 export function createCliArtifactActions(params: Readonly<{
   store: ReturnType<typeof createAccountArtifactStore>;
-  beforeDelete: (input: Readonly<{ artifactId: string; expectedRevision: WorkflowArtifactRevisionV1; signal?: AbortSignal }>) => Promise<void>;
+  beforeDelete: (input: Readonly<{
+    artifactId: string; expectedRevision: WorkflowArtifactRevisionV1; admittedArtifactKind?: string; signal?: AbortSignal;
+  }>) => Promise<void>;
   resolvePublishCaller: (context: ActionExecutorContext, workspace?: WorkspaceSource) => Promise<ArtifactWorkspaceCaller | null>;
   forwardWorkspacePublication?: (input: ArtifactActionInputV1<'artifact.publish_from_file'> & Readonly<{ workspace: WorkspaceSource }>,
     context: ActionExecutorContext, signal?: AbortSignal) => Promise<unknown>;
@@ -157,15 +159,18 @@ export function createCliArtifactActions(params: Readonly<{
           if ('portable' in input || 'destination' in input) return { ok: false, errorCode: 'unsupported_action', error: 'unsupported_action:artifact.export' };
           const caller = await params.resolvePublishCaller(args.context);
           if (!caller?.sessionId) throw Object.assign(new Error('artifact_source_unavailable'), { code: 'artifact_source_unavailable' });
-          const artifact = await params.store.read(input.artifactId, { signal, includeSharedAudience: false });
-          if (!artifact) throw Object.assign(new Error('not_found'), { code: 'not_found' });
-          if (!getArtifactKindPolicyV1(artifact.header.kind).browserListed) {
-            throw Object.assign(new Error('artifact_kind_internal'), { code: 'artifact_kind_internal' });
-          }
+          const opened = await params.store.readRevisionContent(input.artifactId, { signal,
+            admitBinary: artifact => {
+              if (!getArtifactKindPolicyV1(artifact.header.kind).browserListed) {
+                throw Object.assign(new Error('artifact_kind_internal'), { code: 'artifact_kind_internal' });
+              }
+            } });
+          if (!opened) throw Object.assign(new Error('not_found'), { code: 'not_found' });
+          const { artifact, bytes } = opened;
           if (!artifact.body || typeof artifact.body === 'string') {
             throw Object.assign(new Error('artifact_not_binary'), { code: 'artifact_not_binary' });
           }
-          const bytes = await params.store.readBinary({ artifactId: input.artifactId, body: artifact.body, signal });
+          if (!bytes) throw Object.assign(new Error('artifact_content_unavailable'), { code: 'artifact_content_unavailable' });
           return { artifactId: input.artifactId, ...await writeArtifactWorkspaceFile({ caller,
             path: input.path, overwrite: input.overwrite, bytes, sha256: artifact.body.sha256, signal }) };
         }
@@ -205,7 +210,8 @@ export function createCliArtifactActions(params: Readonly<{
         }
         case 'artifact.delete': {
           const input = ArtifactActionInputSchemasV1[args.actionId].parse(args.input);
-          await params.beforeDelete({ artifactId: input.artifactId, expectedRevision: input.expectedRevision, ...(signal ? { signal } : {}) });
+          await params.beforeDelete({ artifactId: input.artifactId, expectedRevision: input.expectedRevision,
+            admittedArtifactKind: 'admittedDeleteKind' in args ? args.admittedDeleteKind : undefined, ...(signal ? { signal } : {}) });
           const result = await params.store.delete(input.artifactId, { expectedRevision: input.expectedRevision, ...(signal ? { signal } : {}) });
           return result.ok ? { artifactId: input.artifactId, deleted: true } : result;
         }

@@ -1023,7 +1023,10 @@ async function createLazyActionAccountContext(serverIdRaw: string, signal: Abort
                 });
                 return bodyCoveragePartial ? { ...page, coverage: 'partial' as const } : page;
             },
-            create: async (input) => (await createArtifactDocument(input)).artifactId,
+            create: async input => {
+                const { artifactId, revision } = await createArtifactDocument(input);
+                return { artifactId, revision };
+            },
             update: updateArtifactDocument,
             delete: async (artifactId, options) => {
                 assertCurrent();

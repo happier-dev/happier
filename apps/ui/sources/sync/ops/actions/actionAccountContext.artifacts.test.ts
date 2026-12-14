@@ -1515,7 +1515,8 @@ describe('scoped Account workflow Artifact operations', () => {
                 .toEqual({ ok: true, result: { artifactId, revision: { headerVersion: 3, bodyVersion: 4 } } });
             expect(committed?.id).toBe(artifactId);
             expect(reads).toEqual([]);
-            expect(await account.workflowArtifacts.create({ artifactId, header: {}, body: 'workflow body' })).toBe(artifactId);
+            expect(await account.workflowArtifacts.create({ artifactId, header: {}, body: 'workflow body' }))
+                .toEqual({ artifactId, revision: { headerVersion: 3, bodyVersion: 4 } });
             const promptStore = createUiPromptLibraryArtifactStore(account.workflowArtifacts, account);
             const create = { creationSource: 'request-identity', header: { title: 'Attempted' }, body: 'attempted body' };
             const first = await promptStore.create!(create);
