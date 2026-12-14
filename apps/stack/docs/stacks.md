@@ -653,6 +653,8 @@ For an exported-UI-only change, use `node ./apps/stack/scripts/repo_local.mjs st
 
 Source startup with `--ui=borrowed` skips the web export and uses the configured `HAPPIER_STACK_EXPO_SOURCE_STACK`. Setting the producer reference alone does not select borrowed UI. UI-only changes need a deliberate browser reload.
 
+On a revision-tree source Stack, include `--managed-guest` on the reload when the daemon will install a source-built CLI into a managed guest. Ordinary daemon reloads skip the native guest payload. Source Homes configured to export guest CLI archives still prepare their advertised payloads.
+
 Native development reloads check the served iOS and Android Metro JavaScript with the React Native installation’s pinned Hermes compiler before publishing readiness. A rejected bundle reports `EHERMESBUNDLE`, the platform and bundle position, and the original module when Metro supplies a matching source map.
 
 ### Place QA browsers independently (0.3 development)

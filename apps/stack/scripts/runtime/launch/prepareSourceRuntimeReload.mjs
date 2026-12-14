@@ -67,7 +67,7 @@ export function resolveSourceRuntimeReloadArguments({ args }) {
   const revisionDescriptorPath = kv.get('--source-revision') || undefined;
   const rev = kv.get('--rev') || undefined;
   const overlayValue = kv.get('--overlay');
-  return { args, flags, kv, sourceCapturedAfter, revisionDescriptorPath, rev,
+  return { args, flags, kv, sourceCapturedAfter, revisionDescriptorPath, rev, requiresManagedGuest: flags.has('--managed-guest'),
     overlay: overlayValue == null ? undefined : parseSourceOverlayPaths(overlayValue) };
 }
 
@@ -237,8 +237,10 @@ export async function prepareSourceRuntimeReload({ stackName, stackBaseDir, repo
       const daemonRequested = !placement?.daemonTarget
         && resolveStackDaemonStartRequested({ env, noDaemon: flags.has('--no-daemon') });
       const localComponents = [
-        ...(connection.startServer && !placement?.target ? [{ component: 'server', serverComponent, dbProvider }] : []),
-        ...(daemonRequested ? [{ component: 'daemon' }] : []),
+        ...(connection.startServer && !placement?.target ? [{
+          component: 'server', serverComponent, dbProvider, requiresManagedGuest: env.HAPPIER_DEV_GUEST_CLI_EXPORT === '1',
+        }] : []),
+        ...(daemonRequested ? [{ component: 'daemon', requiresManagedGuest: request.requiresManagedGuest }] : []),
       ];
       if (request.rev && (placement?.target || placement?.daemonTarget)) {
         const { createRemoteStackControlPreparation } = await import('../../utils/dev_targets/source_stack_control.mjs');

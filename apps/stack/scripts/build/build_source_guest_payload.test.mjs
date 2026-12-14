@@ -90,11 +90,13 @@ async function createGuestPayloadFixture(t) {
   // SEA compilation is an OS/compiler boundary, just like the executable
   // compiler fixtures below. Keep the real CLI graph, staging and identity owner.
   await writeFile(join(common, 'src/componentArtifacts/nodeSingleExecutable.ts'), `
+    export { buildNodeSingleExecutableMain } from ${JSON.stringify(new URL('../../../../packages/cli-common/src/componentArtifacts/nodeSingleExecutable.ts', import.meta.url).href)};
     import { writeFile } from 'node:fs/promises';
     export async function compileNodeSingleExecutable({ outfile }) {
       await writeFile(outfile, 'fixture native executable');
     }
   `);
+  await copyFile(new URL('../../../../.node-version', import.meta.url), join(repoDir, '.node-version'));
   await symlink(join(sourceCommon, 'node_modules'), join(common, 'node_modules'), process.platform === 'win32' ? 'junction' : 'dir');
   const sourceModules = join(sourceCommon, '../../node_modules');
   const targetModules = join(repoDir, 'node_modules');
@@ -481,9 +483,19 @@ test('tree reload publishes a native guest payload from the selected revision in
   const revision = await resolveSourceTreeRevision({ repoDir, treesRoot: fixture.path('trees'),
     outputDir: fixture.path('descriptors') });
   await writeFile(join(cliDir, 'src/index.ts'), 'export const snapshot = "foreign dirty edit";');
+  await t.test('a daemon without guest demand performs no guest preparation', async () => {
+    const diagnostics = [];
+    const { daemon: nonGuest } = await prepareTree({
+      repoDir, stackBaseDir: fixture.path('stacks/tree-no-guest'), descriptorPath: revision.descriptorPath,
+      components: [{ component: 'daemon', requiresManagedGuest: false }], env,
+      logger: { error(message) { diagnostics.push(message); } },
+    });
+    assert.equal(nonGuest.guestPayload, undefined, 'an ordinary daemon reload does not produce a guest payload');
+    assert.equal(diagnostics.some(message => message.includes('phase=guest-')), false);
+  });
   const initialDiagnostics = [];
   const { daemon } = await prepareTree({ repoDir, stackBaseDir: fixture.path('stacks/tree-guest'),
-    descriptorPath: revision.descriptorPath, components: [{ component: 'daemon' }], env,
+    descriptorPath: revision.descriptorPath, components: [{ component: 'daemon', requiresManagedGuest: true }], env,
     logger: { error(message) { initialDiagnostics.push(message); } } });
   assert.ok(daemon.guestPayload, 'tree reload must produce a payload without an operator root');
   assert.equal(initialDiagnostics.filter(message => message.includes('phase=guest-input-capture')).length, 0,
@@ -505,7 +517,7 @@ test('tree reload publishes a native guest payload from the selected revision in
   const repeatStarted = performance.now();
   const { daemon: repeated } = await prepareTree({ repoDir,
     stackBaseDir: fixture.path('stacks/tree-guest-repeat'), descriptorPath: revision.descriptorPath,
-    components: [{ component: 'daemon' }], env, logger: { error(message) { repeatDiagnostics.push(message); } } });
+    components: [{ component: 'daemon', requiresManagedGuest: true }], env, logger: { error(message) { repeatDiagnostics.push(message); } } });
   t.diagnostic(`same-cut warm component preparation: ${Math.round(performance.now() - repeatStarted)} ms`);
   assert.equal(repeatDiagnostics.filter(message => message.includes('phase=guest-native-payload')).length, 0,
     'a second Stack on the same cut performs zero native payload builds');
@@ -514,26 +526,43 @@ test('tree reload publishes a native guest payload from the selected revision in
   assert.deepEqual(repeated.guestPayload.sourceCapture, repeated.sourceCapture);
   assert.equal((await import(pathToFileURL(join(repeated.guestPayload.root, 'package-dist/index.mjs')))).snapshot, 'captured');
 
-  await writeFile(join(repoDir, 'README.md'), '# A change outside the guest payload');
-  await git('add', 'README.md');
-  await git('commit', '--quiet', '-m', 'change documentation outside runtime inputs');
+  await writeFile(join(cliDir, 'src/guest-only.ts'), 'export const guest = "two";');
+  await git('add', 'apps/cli/src/guest-only.ts');
+  await git('commit', '--quiet', '-m', 'change CLI source outside the guest import closure');
   const nextRevision = await resolveSourceTreeRevision({ repoDir, treesRoot: fixture.path('trees'),
     outputDir: fixture.path('changed-descriptors') });
   assert.notEqual(nextRevision.base, revision.base, 'this commit starts from a separate revision base');
   const nextDiagnostics = [];
   const { daemon: next } = await prepareTree({ repoDir, stackBaseDir: fixture.path('stacks/tree-guest-next'),
-    descriptorPath: nextRevision.descriptorPath, components: [{ component: 'daemon' }], env,
+    descriptorPath: nextRevision.descriptorPath, components: [{ component: 'daemon', requiresManagedGuest: true }], env,
     logger: { error(message) { nextDiagnostics.push(message); } } });
   assert.equal(next.sourceCapture.revision, nextRevision.revision);
   assert.deepEqual(next.guestPayload.sourceCapture, next.sourceCapture);
-  assert.equal(nextDiagnostics.filter(message => message.includes('phase=guest-native-payload')).length, 0,
-    'unchanged guest inputs reuse the native payload across revision bases');
-  assert.equal(next.guestPayload.identity, daemon.guestPayload.identity);
+  await t.test('an unimported source change reuses the native payload across revision bases', () => {
+    assert.equal(nextDiagnostics.filter(message => message.includes('phase=guest-native-payload')).length, 0);
+    assert.equal(next.guestPayload.identity, daemon.guestPayload.identity);
+  });
+
+  await t.test('a source change in the CLI entry rebuilds the native payload', async () => {
+    await writeFile(join(cliDir, 'src/index.ts'), 'export const snapshot = "new captured CLI entry";');
+    await git('add', 'apps/cli/src/index.ts');
+    await git('commit', '--quiet', '-m', 'change the CLI entry used by the guest');
+    const changedRevision = await resolveSourceTreeRevision({ repoDir, treesRoot: fixture.path('trees'),
+      outputDir: fixture.path('descriptor-changed') });
+    const diagnostics = [];
+    const { daemon: changed } = await prepareTree({
+      repoDir, stackBaseDir: fixture.path('stacks/tree-guest-changed'), descriptorPath: changedRevision.descriptorPath,
+      components: [{ component: 'daemon', requiresManagedGuest: true }], env,
+      logger: { error(message) { diagnostics.push(message); } },
+    });
+    assert.equal(diagnostics.filter(message => message.includes('phase=guest-native-payload')).length, 1);
+    assert.notEqual(changed.guestPayload.identity, daemon.guestPayload.identity);
+  });
 
   const exportDiagnostics = [];
   const { daemon: exportingDaemon, server } = await prepareTree({
     repoDir, stackBaseDir: fixture.path('stacks/tree-home'), descriptorPath: revision.descriptorPath,
-    components: [{ component: 'daemon' }, { component: 'server' }],
+    components: [{ component: 'daemon', requiresManagedGuest: true }, { component: 'server', requiresManagedGuest: true }],
     env: { ...env, HAPPIER_DEV_GUEST_CLI_EXPORT: '1' },
     logger: { error(message) { exportDiagnostics.push(message); } },
   });

@@ -5,7 +5,7 @@ import { chmod, lstat, mkdir, readdir, readFile, realpath, rename, rm, stat, sym
 import { basename, dirname, join, relative, resolve, sep } from 'node:path';
 import { promisify } from 'node:util';
 import { pathToFileURL } from 'node:url';
-import { captureBuildInputFiles, readBuildInputDependencies, readBuildInputIdentity } from '../../../../scripts/workspaces/buildInputConvergence.mjs';
+import { captureBuildInputFiles, readBuildInputDependencies } from '../../../../scripts/workspaces/buildInputConvergence.mjs';
 import { readSourceComponentBuildInputs, readSourceUiVendoredPublicInputs } from '../utils/fs/workspaceBuildInputs.mjs';
 import { readCliPrivateSourceEntries, readWorkspacePackages } from '../../../../packages/cli-common/sourceRuntimeEntries.mjs';
 import { SOURCE_REVISION_TREE_MARKER as TREE_MARKER } from '../../../../packages/cli-common/sourceRuntimeDependencies.mjs';
@@ -25,7 +25,7 @@ import { readSourceSelectionPaths, readSourceSelectionRollbackPaths } from '../r
 import { pendingSourceSelectionAwaitsActivation } from '../runtime/shared/pending_source_start.mjs';
 import { isManagedQaSourceStack, readRetainedNamedQaCuts } from '../stack/qa_green.mjs';
 import { BUNDLED_PLUGIN_PUBLICATION_FAILURES_RELATIVE_PATH } from '../../../../packages/cli-common/bundledPluginPublicationPolicy.mjs';
-import { deriveRevisionGeneratedInputs, isRevisionGeneratorInput, isRevisionKeptUntrackedPath, readDeclaredShippedPaths, readSourceCaptureBuildInputs, readSourceRevisionDescriptor, readSourceRevisionOverlayBytes, resolveSourceRevisionIdentity, sourceRevisionKey, writeSourceRevisionDescriptor } from './source_revision.mjs';
+import { deriveRevisionGeneratedInputs, isRevisionGeneratorInput, isRevisionKeptUntrackedPath, readDeclaredShippedPaths, readSourceRevisionDescriptor, readSourceRevisionOverlayBytes, resolveSourceRevisionIdentity, sourceRevisionKey, writeSourceRevisionDescriptor } from './source_revision.mjs';
 
 /**
  * Stacks that opt into authored execution use a shared revision tree and apply
@@ -780,7 +780,7 @@ export async function prepareSourceTreeRuntimeComponents({ repoDir, stackBaseDir
   // A co-located daemon needs Plugin UI in the base. Prepare it first so the
   // server reuses that base and a server-only reload still skips Plugin UI.
   const preparationOrder = [...components].sort((left, right) => Number(right.component === 'daemon') - Number(left.component === 'daemon'));
-  for (const { component, serverComponent = 'happier-server-light', dbProvider } of preparationOrder) {
+  for (const { component, serverComponent = 'happier-server-light', dbProvider, requiresManagedGuest = false } of preparationOrder) {
     const started = performance.now();
     let phaseStarted = started;
     const finishPhase = phase => {
@@ -799,15 +799,12 @@ export async function prepareSourceTreeRuntimeComponents({ repoDir, stackBaseDir
     // The shared capture record shape: 64-hex input identity, full overlay digest.
     const sourceCapture = { revision: tree.revision, ...(tree.overlayDigest ? { overlayDigest: tree.overlayDigest } : {}),
       base: tree.base, capturedAt: new Date().toISOString(), inputIdentity: createHash('sha256').update(tree.key).digest('hex') };
-    const targets = component === 'daemon' || env.HAPPIER_DEV_GUEST_CLI_EXPORT === '1' ? readSourceGuestPayloadTargets(env) : null;
+    const targets = requiresManagedGuest ? readSourceGuestPayloadTargets(env) : null;
     let guestPayload;
     if (targets) {
       // The selected clone already owns these authored bytes and its pinned install.
       // Keep mutable build outputs in the payload and Rust intermediates in the host store.
       const selectedRepoDir = await realpath(t);
-      const { files } = await readSourceCaptureBuildInputs({ repoDir: selectedRepoDir, component: 'daemon' });
-      const inputIdentity = await readBuildInputIdentity({ sourceDir: selectedRepoDir, files });
-      finishPhase('guest-input-identity');
       const code = `const { buildSourceGuestPayload } = await import(${JSON.stringify(new URL('./source_guest_payload.mjs', import.meta.url).href)});
 const timings = [];
 const payload = await buildSourceGuestPayload({ ...JSON.parse(process.argv[1]), env: process.env, onTiming: timing => timings.push(timing) });
@@ -815,8 +812,7 @@ console.log('HSTACK_GUEST_PAYLOAD ' + JSON.stringify({ payload, timings }));`;
       const output = await runCapture(process.execPath, sourceBuildNodeArgs({ repoDir: selectedRepoDir, scriptPath: '--input-type=module',
         args: ['-e', code, JSON.stringify({ repoDir: selectedRepoDir, sourceRepoDir: repoDir,
           dependencyRootDir: dependencyInstallDir, outputDir: t, targets, sourceCapture,
-          retention: { baseDir: tree.baseDir, inputIdentity, installIdentity: tree.installIdentity,
-            supportFingerprint: tree.supportFingerprint } })] }),
+          retention: { baseDir: tree.baseDir, supportFingerprint: tree.supportFingerprint } })] }),
       { cwd: selectedRepoDir, env: { ...env, CARGO_TARGET_DIR: join(supportStoreDir(treesRoot), 'cargo-target') }, signal });
       const line = String(output).split(/\r?\n/u).find(line => line.startsWith('HSTACK_GUEST_PAYLOAD '));
       if (!line) throw new Error('[source-tree] guest payload preparation returned no artifact');

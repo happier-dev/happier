@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { createReadStream, existsSync, readFileSync, statSync } from 'node:fs';
-import { chmod, copyFile, mkdir, readdir, readFile, rename, rm, symlink, writeFile } from 'node:fs/promises';
+import { chmod, copyFile, mkdir, mkdtemp, readdir, readFile, rename, rm, symlink, writeFile } from 'node:fs/promises';
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { CLI_BINARY_TARGETS, resolveCliToolsPlatformDir, resolveCurrentBinaryTarget, resolveExecutableName } from '../../../../packages/cli-common/src/componentArtifacts/targets.ts';
@@ -135,7 +135,7 @@ async function retainLocalGuestPayload({ retention, outputDir, targets, exportAr
   const recipe = fileURLToPath(import.meta.url);
   const fingerprint = await readBuildInputIdentity({
     sourceDir: dirname(recipe), files: [basename(recipe)],
-    options: [retention.inputIdentity, retention.installIdentity, retention.supportFingerprint,
+    options: [retention.inputIdentity, retention.supportFingerprint,
       process.version, target.os, target.arch, relativeDir],
   });
   const { baseDir } = retention;
@@ -207,6 +207,7 @@ export async function buildSourceGuestPayload({ repoDir, sourceRepoDir, dependen
   // Vendor tool archives retain their installed-input lifecycle. Every authored
   // compiler/tool script and every first-party native source comes from repoDir.
   let loader;
+  let codeDir;
   try {
     Object.assign(process.env, captureContext);
     const archives = join(repoDir, 'apps/cli/tools/archives');
@@ -216,19 +217,32 @@ export async function buildSourceGuestPayload({ repoDir, sourceRepoDir, dependen
     }
     const { createCliSourceLoader } = await import(pathToFileURL(join(repoDir, 'packages/cli-common/cliSourceLoader.mjs')).href);
     loader = await createCliSourceLoader('source-runtime-guest-payload');
-    const { buildCliBinaryArtifactPayload } = await loader.import(
+    const { buildCliBinaryArtifactPayload, prepareCliBinaryArtifactCodePayload } = await loader.import(
       pathToFileURL(join(repoDir, 'packages/cli-common/src/componentArtifacts/buildCliBinaryArtifactPayload.ts')).href, import.meta.url);
     const { createScpReadyPayloadArchive } = await loader.import(
       pathToFileURL(join(repoDir, 'packages/cli-common/src/systemTasks/kinds/createScpReadyPayloadArchive.ts')).href, import.meta.url);
     const runCommand = (command, args, options) => run(command, args, {
       ...options, env: { ...captureEnv, ...options?.env }, signal, stdio: 'ignore', captureFailureDiagnostic: true,
     });
+    let preparedCode;
+    if (retention && targets.length === 1) {
+      const { target } = targets[0];
+      const started = performance.now();
+      codeDir = await mkdtemp(join(outputDir, '.guest-code-'));
+      const { code, inputIdentity } = await prepareCliBinaryArtifactCodePayload({
+        repoRoot: repoDir, payloadDir: codeDir, target, runCommand, identifyInputs: true,
+      });
+      signal?.throwIfAborted();
+      preparedCode = { payloadDir: codeDir, code };
+      retention = { ...retention, inputIdentity };
+      reportTiming('guest-input-identity', target, started);
+    }
     const buildTarget = async (directory, { target, relativeDir }) => {
       signal?.throwIfAborted();
       // The payload owner builds the Iroh addon and Session holders from repoDir's Rust sources.
       const started = performance.now();
       const payload = await buildCliBinaryArtifactPayload({
-        repoRoot: repoDir, payloadDir: join(directory, 'guest-payload', relativeDir), target, runCommand,
+        repoRoot: repoDir, payloadDir: join(directory, 'guest-payload', relativeDir), target, runCommand, preparedCode,
       });
       reportTiming('guest-native-payload', target, started);
       return payload.identity;
@@ -259,6 +273,7 @@ export async function buildSourceGuestPayload({ repoDir, sourceRepoDir, dependen
     return { root, identity, sourceCapture, ...(collection ? { targetIdentities } : {}),
       ...(exportedArchives.length ? { archives: exportedArchives } : {}) };
   } finally {
+    if (codeDir) removeOwnedDirectorySync(codeDir);
     await loader?.unregister();
     for (const [key, value] of Object.entries(previousContext)) {
       if (value === undefined) delete process.env[key];
