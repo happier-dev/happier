@@ -89,10 +89,11 @@ describe('emitPendingChanged SQL & transaction cost contract (SQLite)', () => {
                     pendingCount: 1,
                     pendingVersion: 2,
                     pendingExecutionRunIds: ['run_target_1'],
-                    hasPendingResetStartDemand: false,
                 },
             },
         });
+
+        expect(emitted[0]).not.toHaveProperty('payload.body.hasPendingResetStartDemand');
 
         // Must not open an interactive inReadSnapshot transaction or re-read Session / SessionPendingMessage separately.
         expect(summary?.txCount).toBe(0);
@@ -114,7 +115,9 @@ describe('emitPendingChanged SQL & transaction cost contract (SQLite)', () => {
             sessionId: session.id, changedByAccountId: owner.id, pendingCount: 1, pendingVersion: 2,
             recipientCursors: [{ accountId: owner.id, cursor: 43 }],
         });
-        expect(emitted[0]).toMatchObject({ payload: { body: { hasPendingResetStartDemand: true } } });
+        expect(emitted).toHaveLength(1);
+        expect(emitted[0]).toMatchObject({ userId: owner.id, payload: { body: { pendingVersion: 2 } } });
+        expect(emitted[0]).not.toHaveProperty('payload.body.hasPendingResetStartDemand');
 
         emitted.length = 0;
         await emitPendingChanged({

@@ -16,7 +16,6 @@ import { db } from '@/storage/db';
 import { inTx, type Tx } from '@/storage/inTx';
 import { readPendingManagedWakeTargetInTx } from '@/app/machines/managed/managedWake';
 import { PendingActivationRequestedEphemeralV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
-import { pendingResetStartActionWhere, queuedPrimaryPendingWhere } from './pendingResetCustody';
 
 export function buildPendingActivationRequestHint(
     activationTarget: PendingActivationTarget | undefined,
@@ -87,6 +86,8 @@ async function readPendingActivationPublicationsInTx(tx: Tx, sessionIds: readonl
     return { publications: result, targets: currentTargets };
 }
 
+export type PendingResetStartWakeTarget = Readonly<{ machineId: string; custodianAccountId: string }>;
+
 export async function emitPendingChanged(params: {
     sessionId: string;
     changedByAccountId: string;
@@ -97,8 +98,9 @@ export async function emitPendingChanged(params: {
     meaningfulActivityAt?: Date;
     recipientCursors: Array<{ accountId: string; cursor: number }>;
     activationTarget?: PendingActivationTarget;
+    resetStartWakeTarget?: PendingResetStartWakeTarget;
 }): Promise<void> {
-    if (params.recipientCursors.length === 0 && !params.activationTarget) return;
+    if (params.recipientCursors.length === 0 && !params.activationTarget && !params.resetStartWakeTarget) return;
     if (typeof params.sessionId !== 'string' || !params.sessionId) return;
     // Capture publication facts, activation state, and queued Execution Run targets in one
     // single-statement read without pinning a second interactive transaction on the common
@@ -114,10 +116,6 @@ export async function emitPendingChanged(params: {
             pendingActivationStatus: true,
             pendingActivationFailureCode: true,
             pendingActivationManagedTarget: true,
-            pendingVersion: true,
-            _count: { select: { pendingMessages: {
-                where: { ...queuedPrimaryPendingWhere, requestedAction: pendingResetStartActionWhere() },
-            } } },
             pendingMessages: {
                 where: { status: 'queued', targetExecutionRunId: { not: null } },
                 orderBy: [{ position: 'asc' }],
@@ -159,10 +157,7 @@ export async function emitPendingChanged(params: {
             userId: accountId,
             payload: buildPendingChangedUpdate(
                 { sessionId: params.sessionId, ...projection.value,
-                    ...(accountId === session.accountId && pendingExecutionRunIds.length > 0 ? { pendingExecutionRunIds } : {}),
-                    // The projection and reset demand must describe the same committed Pending version.
-                    ...(accountId === session.accountId && session.pendingVersion === params.pendingVersion
-                        ? { hasPendingResetStartDemand: session._count.pendingMessages > 0 } : {}) },
+                    ...(accountId === session.accountId && pendingExecutionRunIds.length > 0 ? { pendingExecutionRunIds } : {}) },
                 cursor,
                 randomKeyNaked(12),
             ),
@@ -182,6 +177,21 @@ export async function emitPendingChanged(params: {
             result.reason,
         );
     });
+    const resetTarget = params.resetStartWakeTarget;
+    if (resetTarget) {
+        try {
+            // Machine reconciliation reads the committed row in requester scope. This wake does not advance an Account feed.
+            await eventRouter.emitUpdate({
+                userId: resetTarget.custodianAccountId,
+                payload: buildPendingChangedUpdate({ sessionId: params.sessionId, pendingVersion: params.pendingVersion,
+                    pendingCount: params.pendingCount, hasPendingResetStartDemand: true }, 0, randomKeyNaked(12)),
+                recipientFilter: { type: 'machine-only', machineId: resetTarget.machineId },
+            });
+        } catch (error) {
+            log({ module: 'session-pending-publication', level: 'warn', sessionId: params.sessionId },
+                'failed to emit pending reset demand', error);
+        }
+    }
     if (params.activationTarget) {
         // The hint consumes this publication's own decision; it does not authorize the same target again.
         await publishPendingActivationHint({ ...params, activationTarget: params.activationTarget }, activationState);

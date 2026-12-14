@@ -18,6 +18,7 @@ import { getSocketHandler } from '@/app/api/testkit/socketHarness';
 import { machineUpdateHandler } from '@/app/api/socket/machineUpdateHandler';
 import { VERIFIED_MACHINE_INSTALLATION_ID_SOCKET_DATA_KEY } from '@/app/api/socket/machineSocketInstallationProof';
 import { auth } from '@/app/auth/auth';
+import { eventRouter } from '@/app/events/eventRouter';
 import { enableAuthentication } from '@/app/api/utils/enableAuthentication';
 import { sessionPendingRoutes } from '@/app/api/routes/session/pendingRoutes';
 import { observeSqliteRequests } from '@/testkit/observeSqliteRequests';
@@ -451,6 +452,54 @@ describe('Pending reset start custody (real SQLite)', () => {
             content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'do not send immediately' } } } })).toMatchObject({ ok: false });
         expect(await db.sessionPendingMessage.count({ where: { sessionId: unsupported.session.id, localId } })).toBe(0);
     });
+    it.each(['initial', 'existing'] as const)('wakes only the installed Machine when a reset hold is admitted on %s input', async (input) => {
+        const f = await fixture();
+        const custodian = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
+        await db.machine.update({ where: { id: f.machine.id }, data: { accountId: custodian.id } });
+        await db.machineGrant.create({ data: { principalKind: 'account', machineId: f.machine.id,
+            accountId: f.params.actorUserId, accessLevel: 'view', createdByAccountId: custodian.id } });
+        const token = await auth.createToken(f.params.actorUserId, undefined, { signIn: { none: 'readiness' },
+            kind: 'account', authority: 'present_user' });
+        const app = Fastify().withTypeProvider<ZodTypeProvider>();
+        app.setValidatorCompiler(validatorCompiler);
+        app.setSerializerCompiler(serializerCompiler);
+        enableAuthentication(app);
+        sessionPendingRoutes(app);
+
+        const siblings = [
+            { userId: custodian.id, machineId: f.machine.id },
+            { userId: custodian.id, machineId: randomUUID() },
+            { userId: f.params.actorUserId, machineId: f.machine.id },
+        ].map(({ userId, machineId }) => {
+            const wire = createFakeSocket({ id: randomUUID(), data: { userId, clientType: 'machine-scoped', machineId } });
+            const connection = { connectionType: 'machine-scoped' as const, userId, machineId, socket: wire as unknown as Socket };
+            return { connection, wire };
+        });
+        for (const { connection } of siblings) eventRouter.addConnection(connection.userId, connection);
+        try {
+            const localId = input === 'initial' ? randomUUID() : f.params.localId;
+            const path = `/v2/sessions/${f.session.id}/pending`;
+            const response = await app.inject({
+                method: input === 'initial' ? 'POST' : 'PATCH',
+                url: input === 'initial' ? path : `${path}/${localId}/action`,
+                headers: { authorization: `Bearer ${token}`, ...currentAccountStoredContentCompatibilityHeaders },
+                payload: input === 'initial' ? { localId, targetMachineId: f.machine.id, requestedAction: f.held,
+                    content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'send at reset' } } } }
+                    : { requestedAction: f.held },
+            });
+            expect(response.statusCode).toBe(200);
+            expect(response.json()).toMatchObject({ requestedAction: f.held });
+            expect(siblings[0]!.wire.emit).toHaveBeenCalledWith('update', expect.objectContaining({ body: expect.objectContaining({
+                t: 'pending-changed', sid: f.session.id, hasPendingResetStartDemand: true,
+            }) }));
+            for (const { wire } of siblings.slice(1)) expect(wire.emit).not.toHaveBeenCalledWith('update',
+                expect.objectContaining({ body: expect.objectContaining({ t: 'pending-changed', hasPendingResetStartDemand: true }) }));
+        } finally {
+            for (const { connection } of siblings) eventRouter.removeConnection(connection.userId, connection);
+            await app.close();
+        }
+    });
+
     it('refuses an invented initial reset witness before writing any Pending input', async () => {
         const f = await fixture();
         const localId = randomUUID();

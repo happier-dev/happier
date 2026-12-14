@@ -134,7 +134,7 @@ import {
     readPendingActivationHoldReasonsInTx,
     type PendingActivationTarget,
 } from "@/app/session/pending/pendingActivationAuthorization";
-import { emitPendingChanged } from "@/app/session/pending/publishPendingMutation";
+import { emitPendingChanged, type PendingResetStartWakeTarget } from "@/app/session/pending/publishPendingMutation";
 import { readSessionMachineBindingStateInTx } from '@/app/accessKeys/sessionMachineAccessKeyMutations';
 import { assertManagedWakeOriginCurrentInTx } from '@/app/machines/managed/managedWake';
 import { readManagedWakeForPendingReplayInTx } from '@/app/machines/managed/managedWakePlacement';
@@ -178,6 +178,7 @@ async function isForeignDiscussionCauseHeldInTx(tx: Tx, input: Readonly<{
 
 type PendingResetSession = Readonly<{ id: string; accountId: string; archivedAt: Date | null }>;
 type PendingResetInput = Parameters<typeof readPendingOwnerInputAdmission>[0]['pending'];
+type CurrentPendingResetStartTarget = SessionInputMachineTargetV1 & PendingResetStartWakeTarget;
 
 /** Reset eligibility consumes the exact owner receipt from the admitted Session. */
 function readPendingResetStartAdmission(sessionId: string, session: PendingResetSession | null, pending: PendingResetInput,
@@ -197,20 +198,28 @@ async function readCurrentPendingResetStartTargetInTx(tx: Tx, sessionId: string,
 
 /** Point mutations and snapshot lists consume the same exact reset-target decision. */
 async function readCurrentPendingResetStartTargetsInTx(tx: Tx, targets: readonly (SessionInputMachineTargetV1 | null)[]):
-    Promise<readonly (SessionInputMachineTargetV1 | null)[]> {
+    Promise<readonly (CurrentPendingResetStartTarget | null)[]> {
     const admittedTargets = targets.filter((target): target is SessionInputMachineTargetV1 => target !== null);
-    if (admittedTargets.length === 0) return targets;
+    if (admittedTargets.length === 0) return targets.map(() => null);
     const currentness = await areCurrentSessionInputMachineTargetsInTx(tx, admittedTargets);
     const machineIds = [...new Set(admittedTargets.map(target => target.machineId))];
-    const resetSupported = new Map<string, boolean>();
+    const resetCustodians = new Map<string, string>();
     for (let offset = 0; offset < machineIds.length; offset += SESSION_ACCESS_SESSION_BATCH_SIZE) {
         const capabilities = await tx.machine.findMany({ where: { id: { in: machineIds.slice(offset, offset + SESSION_ACCESS_SESSION_BATCH_SIZE) } },
-            select: { id: true, operationProtocolCapabilities: true, operationProtocolCapabilitiesRevision: true } });
-        for (const machine of capabilities) resetSupported.set(machine.id, Boolean(machine.operationProtocolCapabilitiesRevision)
-            && supportsMachineOperationProtocolCapabilityV1(machine.operationProtocolCapabilities, 'sessionPendingResetStart'));
+            select: { id: true, accountId: true, operationProtocolCapabilities: true, operationProtocolCapabilitiesRevision: true } });
+        for (const machine of capabilities) {
+            if (machine.operationProtocolCapabilitiesRevision
+                && supportsMachineOperationProtocolCapabilityV1(machine.operationProtocolCapabilities, 'sessionPendingResetStart')) {
+                resetCustodians.set(machine.id, machine.accountId);
+            }
+        }
     }
-    const current = new Map(admittedTargets.map((target, index) => [target, currentness[index] === true && resetSupported.get(target.machineId) === true]));
-    return targets.map(target => target && current.get(target) === true ? target : null);
+    const current = new Map(admittedTargets.map((target, index) => [target, currentness[index] === true]));
+    return targets.map(target => {
+        if (!target || current.get(target) !== true) return null;
+        const custodianAccountId = resetCustodians.get(target.machineId);
+        return custodianAccountId === undefined ? null : { ...target, custodianAccountId };
+    });
 }
 
 /** Session reconnect needs only IDs whose own Pending queue contains an unreleased reset. */
@@ -776,6 +785,7 @@ export type EnqueuePendingMessageResult =
         recipientCursors: RecipientCursor[];
         meaningfulActivityAt?: Date;
         activationTarget?: PendingActivationTarget;
+        resetStartWakeTarget?: PendingResetStartWakeTarget;
         managedActivationLocalId?: string;
         pendingActivationAuthorization?: PendingActivationAuthorizationV1;
       }
@@ -1506,9 +1516,10 @@ function preparePendingMessageAdmission(params: EnqueuePendingMessageInput, admi
                 },
             }).messageRole;
             if (directTokenInput && messageRole !== "user") return { ok: false, error: "invalid-params" } as const;
-            if (requestedAction.kind === 'reset_start' && !await readCurrentPendingResetStartTargetInTx(tx, sessionId, {
-                messageRole, authorAccountId: actorUserId, inputAdmissionReceipt,
-            }, actorUserId)) return { ok: false, error: 'invalid-params',
+            const resetStartWakeTarget = requestedAction.kind === 'reset_start'
+                ? await readCurrentPendingResetStartTargetInTx(tx, sessionId, { messageRole, authorAccountId: actorUserId, inputAdmissionReceipt }, actorUserId)
+                : null;
+            if (requestedAction.kind === 'reset_start' && !resetStartWakeTarget) return { ok: false, error: 'invalid-params',
                 admissionRejectionCode: 'session_input_target_update_required' } as const;
             if (requestedAction.kind === 'reset_start' && !retainedPending
                 && !await admitPendingResetWitness(actorUserId, requestedAction.reset, tx)) {
@@ -2074,6 +2085,7 @@ function preparePendingMessageAdmission(params: EnqueuePendingMessageInput, admi
                 recipientCursors,
                 meaningfulActivityAt,
                 ...(activationTarget ? { activationTarget } : {}),
+                ...(resetStartWakeTarget ? { resetStartWakeTarget } : {}),
                 ...(acknowledgesManagedActivation && activationTarget
                     ? { pendingActivationAuthorization: activationTarget.authorization } : {}),
                 ...(acknowledgesManagedActivation && activationTarget?.managedControllerPublication
@@ -2198,6 +2210,7 @@ async function publishPendingInputAdmissionResult(params: Readonly<{
                     ? { recipient: { kind: "execution_run" as const, runId: params.targetExecutionRunId } }
                     : {}),
                 ...(result.activationTarget ? { activationTarget: result.activationTarget } : {}),
+                ...(result.resetStartWakeTarget ? { resetStartWakeTarget: result.resetStartWakeTarget } : {}),
             });
         }
         return {
@@ -3292,6 +3305,7 @@ export type UpdatePendingRequestedActionResult =
         pendingBlockedCount: number;
         recipientCursors: RecipientCursor[];
         activationTarget?: PendingActivationTarget;
+        resetStartWakeTarget?: PendingResetStartWakeTarget;
       }
     | { ok: false; error: PendingSessionAccessError | "forbidden" | "invalid-params" | "not-found" | "already-sent" | "action-conflict" | "reset-start-unsupported" | "internal" }
     | { ok: false; error: "transaction-unavailable"; retryAfterMs: number };
@@ -3420,15 +3434,17 @@ export async function updatePendingRequestedAction(params: Readonly<{
                 tx, readStoredSessionInputAdmissionReceipt(existing.inputAdmissionReceipt)?.admittedTarget?.machineId,
             );
             await acquireSessionAccountCursorLocksInTx(tx, [sessionId], controllerAccountIds);
-            if (requestedActionResult.data.kind === "reset_start" || params.automaticResetReleaseTarget) {
-                const target = await readCurrentPendingResetStartTargetInTx(tx, sessionId, existing,
-                    params.automaticResetReleaseTarget ? undefined : actorUserId);
-                if (!target
-                    || params.automaticResetReleaseTarget && (target.machineId !== params.automaticResetReleaseTarget.machineId
-                        || target.installationId !== params.automaticResetReleaseTarget.installationId)) {
+            const requested = requestedActionResult.data;
+            const resetTarget = requested.kind === "reset_start" || params.automaticResetReleaseTarget
+                ? await readCurrentPendingResetStartTargetInTx(tx, sessionId, existing,
+                    params.automaticResetReleaseTarget ? undefined : actorUserId)
+                : null;
+            if (requested.kind === "reset_start" || params.automaticResetReleaseTarget) {
+                if (!resetTarget
+                    || params.automaticResetReleaseTarget && (resetTarget.machineId !== params.automaticResetReleaseTarget.machineId
+                        || resetTarget.installationId !== params.automaticResetReleaseTarget.installationId)) {
                     return { ok: false, error: "reset-start-unsupported" } as const;
                 }
-                const requested = requestedActionResult.data;
                 if (requested.kind === 'reset_start' && (currentAction.kind !== 'reset_start' || !isDeepStrictEqual(requested.reset, currentAction.reset))
                     && !await admitPendingResetWitness(actorUserId, requested.reset, tx)) {
                     return { ok: false, error: 'invalid-params' } as const;
@@ -3436,8 +3452,8 @@ export async function updatePendingRequestedAction(params: Readonly<{
                 if (params.automaticResetReleaseTarget) {
                     // The installed custodian releases an already admitted requester input;
                     // it does not gain requester Account or arbitrary Session authority.
-                    const custodian = await tx.machine.findFirst({ where: { id: target.machineId,
-                        accountId: actorUserId, installationId: target.installationId }, select: { id: true } });
+                    const custodian = await tx.machine.findFirst({ where: { id: resetTarget.machineId,
+                        accountId: actorUserId, installationId: resetTarget.installationId }, select: { id: true } });
                     if (!custodian) return { ok: false, error: "reset-start-unsupported" } as const;
                 }
             }
@@ -3545,6 +3561,7 @@ export async function updatePendingRequestedAction(params: Readonly<{
                 pendingVersion: session.pendingVersion,
                 recipientCursors,
                 ...(activationTarget ? { activationTarget } : {}),
+                ...(requested.kind === 'reset_start' && resetTarget ? { resetStartWakeTarget: resetTarget } : {}),
             } as const;
         }));
     } catch (error) {
