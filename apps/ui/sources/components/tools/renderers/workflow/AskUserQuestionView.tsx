@@ -53,7 +53,8 @@ import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { SaveMemoryDecisionSheet } from '@/components/memory/SaveMemoryDecisionSheet';
 import type { SaveMemoryDecisionSeed } from '@/components/memory/memoryDecisionSeed';
 import { readAnsweringClientCategory } from '@/sync/ops/sessions';
-import { resolveAskUserQuestionFooterHint, resolveAskUserQuestionLead, type AskUserQuestionFooterHint, type AskUserQuestionLead } from './askUserQuestionCardState';
+import { resolveAskUserQuestionFooterHint, resolveAskUserQuestionLead, resolveAskUserQuestionRecommendation, type AskUserQuestionFooterHint, type AskUserQuestionLead } from './askUserQuestionCardState';
+import { AskUserQuestionChoices } from './AskUserQuestionChoices';
 import { useAskUserQuestionAnsweredByLabel, useAskUserQuestionHandler } from './useAskUserQuestionHandler';
 
 
@@ -114,6 +115,8 @@ function resolveDeclaredAskUserQuestionSettingFieldId(
     return fieldId.trim().length > 0 ? fieldId : null;
 }
 
+
+const NO_SELECTION: ReadonlySet<number> = new Set();
 
 function isRecord(value: unknown): value is Record<string, unknown> {
     return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
@@ -535,56 +538,6 @@ const styles = StyleSheet.create((theme) => ({
         gap: theme.space.s10,
         // Lab `.q-opt`: a choice row is designed 44 tall (min-height), not a target-derived floor.
         minHeight: 44,
-    },
-    optionButtonSelected: {
-        backgroundColor: theme.colors.surface.inset,
-        borderColor: theme.colors.radio.active,
-    },
-    // On the tray's warm cap an unpicked choice draws no ring (the border stays, clear, so picking never shifts the
-    // row); the picked one lifts to the page fill inside its ink ring (lab session-orchestration R6, tray options).
-    optionButtonInTray: {
-        borderColor: 'transparent',
-    },
-    optionButtonSelectedInTray: {
-        backgroundColor: theme.colors.surface.base,
-        borderColor: theme.colors.radio.active,
-    },
-    optionButtonDisabled: {
-        opacity: 0.6,
-    },
-    radioOuter: {
-        width: 20,
-        height: 20,
-        borderRadius: 10,
-        borderWidth: 2,
-        borderColor: theme.colors.text.secondary,
-        alignItems: 'center',
-        justifyContent: 'center',
-        marginTop: theme.space.s2,
-    },
-    radioOuterSelected: {
-        borderColor: theme.colors.radio.active,
-        backgroundColor: theme.colors.radio.active,
-    },
-    radioInner: {
-        width: 10,
-        height: 10,
-        borderRadius: 5,
-        backgroundColor: theme.colors.radio.dot,
-    },
-    checkboxOuter: {
-        width: 20,
-        height: 20,
-        borderRadius: 4,
-        borderWidth: 2,
-        borderColor: theme.colors.text.secondary,
-        alignItems: 'center',
-        justifyContent: 'center',
-        marginTop: theme.space.s2,
-    },
-    checkboxOuterSelected: {
-        borderColor: theme.colors.radio.active,
-        backgroundColor: theme.colors.radio.active,
     },
     optionContent: {
         flex: 1,
@@ -1365,6 +1318,13 @@ export const AskUserQuestionView = React.memo<ToolViewProps>(({ tool, messageId,
         return freeform.value.length > 0 || Boolean(selections.get(qIndex)?.size);
     }).length;
     const footerHint = resolveAskUserQuestionFooterHint({ mode: questionV1?.mode, total: questions.length, answered: answeredCount });
+    const recommendation = resolveAskUserQuestionRecommendation({ recommendation: questionV1?.recommendation, questions });
+    // Enter on a chosen answer or in a one-line typed answer sends a complete form; in a group the group's one Send does.
+    const submitFromKeyboard = () => {
+        if (grouped || !canInteract || !allQuestionsAnswered) return false;
+        void handleSubmit();
+        return true;
+    };
 
     return (
         <ToolSectionView>
@@ -1403,6 +1363,12 @@ export const AskUserQuestionView = React.memo<ToolViewProps>(({ tool, messageId,
                     </Text>
                 ) : null}
                 {lead ? <AskUserQuestionLeadLine lead={lead} /> : null}
+                {recommendation?.kind === 'note' ? (
+                    <Text testID="ask-user-question.recommendation" style={styles.leadText}>
+                        <Text style={styles.leadEmphasis}>{t('tools.askUserQuestion.suggested')}</Text>
+                        {` · ${recommendation.text}`}
+                    </Text>
+                ) : null}
                 {canInteract && !previousDraft.outcome && (previousDraft.freeformAnswers.size + previousDraft.notes.size > 0) ? (
                     <View testID="ask-user-question.previous-draft">
                         <Text style={styles.stateTitle}>{t('sessionWork.questions.previousDraft')}</Text>
@@ -1415,7 +1381,7 @@ export const AskUserQuestionView = React.memo<ToolViewProps>(({ tool, messageId,
                     question={{ id: JSON.stringify([source.serverId, sessionId, request.id, request.turnId, request.createdAt]),
                         label: questions[0]?.question ?? '', send: handleSubmit }} /> : null}
                 {questions.map((question, qIndex) => {
-                    const selectedOptions = selections.get(qIndex) || new Set();
+                    const selectedOptions = selections.get(qIndex) ?? NO_SELECTION;
                     const options = Array.isArray(question.options) ? question.options : [];
                     const questionLabel = resolveQuestionAccessibilityLabel(question);
 
@@ -1424,7 +1390,7 @@ export const AskUserQuestionView = React.memo<ToolViewProps>(({ tool, messageId,
                             key={`${question.answerKey}:${qIndex}`}
                             testID={`ask-user-question.question:${qIndex}`}
                             style={styles.questionSection}
-                            role={options.length > 0 && !question.multiSelect ? 'radiogroup' : 'group'}
+                            role="group"
                             accessibilityLabel={questionLabel}
                         >
                             {question.header ? (
@@ -1434,57 +1400,22 @@ export const AskUserQuestionView = React.memo<ToolViewProps>(({ tool, messageId,
                             ) : null}
                             <ToolFindText messageId={messageId} blockId={`tool-question-${qIndex}-prompt`} text={question.question} style={styles.questionText} />
                             <View style={styles.optionsContainer}>
-                                {options.map((option, oIndex) => {
-                                    const isSelected = selectedOptions.has(oIndex);
-                                    const testID = `ask-user-question.option:${qIndex}:${oIndex}`;
-
-                                    return (
-                                        <TouchableOpacity
-                                            key={oIndex}
-                                            testID={testID}
-                                            ref={qIndex === 0 && oIndex === 0 && !question.freeform && canInteract ? primaryAnswerRef : undefined}
-                                            accessibilityRole={question.multiSelect ? 'checkbox' : 'radio'}
-                                            accessibilityLabel={option.label}
-                                            accessibilityState={{
-                                                checked: isSelected,
-                                                disabled: !canInteract,
-                                            }}
-                                            style={[
-                                                styles.optionButton,
-                                                inTray && styles.optionButtonInTray,
-                                                isSelected && (inTray ? styles.optionButtonSelectedInTray : styles.optionButtonSelected),
-                                                !canInteract && styles.optionButtonDisabled,
-                                            ]}
-                                            onPress={() => handleOptionToggle(qIndex, oIndex, question.multiSelect)}
-                                            disabled={!canInteract}
-                                            activeOpacity={0.7}
-                                        >
-                                            {question.multiSelect ? (
-                                                <View style={[
-                                                    styles.checkboxOuter,
-                                                    isSelected && styles.checkboxOuterSelected,
-                                                ]}>
-                                                    {isSelected && (
-                                                        <Icon name="check" size={14} color={theme.colors.surface.base} />
-                                                    )}
-                                                </View>
-                                            ) : (
-                                                <View style={[
-                                                    styles.radioOuter,
-                                                    isSelected && styles.radioOuterSelected,
-                                                ]}>
-                                                    {isSelected && <View style={styles.radioInner} />}
-                                                </View>
-                                            )}
-                                            <View style={styles.optionContent}>
-                                                <ToolFindText messageId={messageId} blockId={`tool-question-${qIndex}-option-${oIndex}-label`} text={option.label} style={styles.optionLabel} />
-                                                {option.description ? (
-                                                    <ToolFindText messageId={messageId} blockId={`tool-question-${qIndex}-option-${oIndex}-description`} text={option.description} style={styles.optionDescription} />
-                                                ) : null}
-                                            </View>
-                                        </TouchableOpacity>
-                                    );
-                                })}
+                                {options.length > 0 ? (
+                                    <AskUserQuestionChoices
+                                        questionIndex={qIndex}
+                                        questionLabel={questionLabel}
+                                        choices={options}
+                                        multiSelect={question.multiSelect}
+                                        selected={selectedOptions}
+                                        recommendedIndex={recommendation?.kind === 'choice' && recommendation.questionIndex === qIndex ? recommendation.optionIndex : null}
+                                        canInteract={canInteract}
+                                        inTray={inTray}
+                                        messageId={messageId}
+                                        onToggle={(oIndex) => handleOptionToggle(qIndex, oIndex, question.multiSelect)}
+                                        onSubmitKey={submitFromKeyboard}
+                                        firstChoiceRef={qIndex === 0 && !question.freeform && canInteract ? primaryAnswerRef : undefined}
+                                    />
+                                ) : null}
                                 {/* The typed answer is the last choice, below the ones it stands in for. */}
                                 {options.length === 0 || question.freeform ? (
                                     <View>
@@ -1508,6 +1439,7 @@ export const AskUserQuestionView = React.memo<ToolViewProps>(({ tool, messageId,
                                             placeholder={question.freeform?.placeholder ?? t('tools.askUserQuestion.otherPlaceholder')}
                                             placeholderTextColor={theme.colors.text.secondary}
                                             multiline={question.freeform?.inputMode === 'multiLine'}
+                                            onSubmitEditing={question.freeform?.inputMode === 'multiLine' ? undefined : () => { submitFromKeyboard(); }}
                                             editable={canInteract}
                                             accessibilityLabel={questionLabel}
                                             accessibilityHint={question.freeform?.description}

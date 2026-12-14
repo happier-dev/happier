@@ -13248,6 +13248,7 @@ const enTools = {
     replyInOwnWords: 'Or reply in your own words…',
     trayAsks: ({ name }: { name: string }) => `${name} asks · its turn waits on this`,
     trayWaits: 'Its turn waits on this',
+    suggested: 'Suggested',
   },
   exitPlanMode: {
     approve: 'Approve Plan',

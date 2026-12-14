@@ -1,0 +1,302 @@
+import * as React from 'react';
+import { Platform, View } from 'react-native';
+import { StyleSheet, useUnistyles } from 'react-native-unistyles';
+import {
+  HappierItemGroupBehavior,
+  HappierPressable,
+  useHappierItemGroupItemBehavior,
+} from '@happier-dev/plugin-ui/presentation';
+
+import { Typography } from '@/constants/Typography';
+import { Icon } from '@/components/ui/icons/Icon';
+import { Text } from '@/components/ui/text/Text';
+import { t } from '@/text';
+import { ToolFindText } from '../core/ToolFindText';
+
+export type AskUserQuestionChoice = Readonly<{
+  label: string;
+  description: string;
+}>;
+
+type ChoicesProps = Readonly<{
+  questionIndex: number;
+  questionLabel: string;
+  choices: readonly AskUserQuestionChoice[];
+  multiSelect: boolean;
+  selected: ReadonlySet<number>;
+  /** The choice the agent recommends, marked beside its label; never chosen for the person. */
+  recommendedIndex: number | null;
+  canInteract: boolean;
+  inTray: boolean;
+  messageId?: string;
+  onToggle(choiceIndex: number): void;
+  /** Enter on a chosen answer: sends it when the form is complete; false leaves the key to the choice. */
+  onSubmitKey(): boolean;
+  /** The first choice is the answer control a pending-prompt landing focuses. */
+  firstChoiceRef?: (node: unknown) => void;
+}>;
+
+type ChoiceProps = Readonly<{
+  questionIndex: number;
+  choiceIndex: number;
+  choice: AskUserQuestionChoice;
+  multiSelect: boolean;
+  selected: boolean;
+  recommended: boolean;
+  canInteract: boolean;
+  inTray: boolean;
+  messageId?: string;
+  onPress(): void;
+  onSubmitKey(): boolean;
+  focusRef?: (node: unknown) => void;
+  /** Read by the radio group owner, which projects each radio child. */
+  accessibilityRole: 'radio' | 'checkbox';
+  disabled: boolean;
+  itemGroupRadioIndex?: number;
+}>;
+
+/**
+ * One question's choices. A single answer is a radio group on the shared roving owner (arrows move and choose,
+ * Tab leaves the group); several answers are checkboxes on the page's Tab order. Enter on a chosen answer sends
+ * the form when every question has its answer, as a form's own radio or checkbox does. Keys act only while a
+ * choice has focus, so typing in the composer is never read here.
+ */
+export function AskUserQuestionChoices(props: ChoicesProps) {
+  const { choices, multiSelect } = props;
+  const rendered = choices.map((choice, choiceIndex) => (
+    <AskUserQuestionChoiceRow
+      key={choiceIndex}
+      accessibilityRole={multiSelect ? 'checkbox' : 'radio'}
+      disabled={!props.canInteract}
+      questionIndex={props.questionIndex}
+      choiceIndex={choiceIndex}
+      choice={choice}
+      multiSelect={multiSelect}
+      selected={props.selected.has(choiceIndex)}
+      recommended={props.recommendedIndex === choiceIndex}
+      canInteract={props.canInteract}
+      inTray={props.inTray}
+      messageId={props.messageId}
+      onPress={() => props.onToggle(choiceIndex)}
+      onSubmitKey={props.onSubmitKey}
+      focusRef={choiceIndex === 0 ? props.firstChoiceRef : undefined}
+    />
+  ));
+  if (multiSelect) return <>{rendered}</>;
+  return (
+    <HappierItemGroupBehavior
+      accessibilityRole="radiogroup"
+      accessibilityLabel={props.questionLabel}
+      selectableItemCount={choices.length}
+      renderContent={(projected) => (
+        <View
+          role="radiogroup"
+          accessibilityLabel={props.questionLabel}
+          style={styles.group}
+        >
+          {projected}
+        </View>
+      )}
+    >
+      {rendered}
+    </HappierItemGroupBehavior>
+  );
+}
+
+function AskUserQuestionChoiceRow(props: ChoiceProps) {
+  const { theme } = useUnistyles();
+  const groupItem = useHappierItemGroupItemBehavior({
+    role: props.multiSelect ? undefined : 'radio',
+    itemGroupRadioIndex: props.itemGroupRadioIndex,
+    disabled: props.disabled,
+  });
+  const { targetRef } = groupItem;
+  const { focusRef } = props;
+  const controlRef = React.useCallback(
+    (node: Parameters<typeof targetRef>[0]) => {
+      targetRef(node);
+      focusRef?.(node);
+    },
+    [focusRef, targetRef],
+  );
+  const onKeyDown = (key: string) => {
+    if (key === 'Enter' && props.selected && props.onSubmitKey()) return true;
+    return groupItem.onKeyDown(key);
+  };
+  const { selected, inTray } = props;
+  return (
+    <HappierPressable
+      testID={`ask-user-question.option:${props.questionIndex}:${props.choiceIndex}`}
+      controlRef={controlRef}
+      accessibilityRole={props.multiSelect ? 'checkbox' : 'radio'}
+      accessibilityLabel={
+        props.recommended
+          ? `${props.choice.label}, ${t('tools.askUserQuestion.suggested')}`
+          : props.choice.label
+      }
+      checked={selected}
+      disabled={props.disabled}
+      tabIndex={
+        Platform.OS === 'web' && groupItem.grouped
+          ? groupItem.tabStopIndex === props.itemGroupRadioIndex
+            ? 0
+            : -1
+          : undefined
+      }
+      onKeyDown={onKeyDown}
+      // The choice rows sit close: each hit area stays on its own row.
+      hitReach={{ top: 0, bottom: 0 }}
+      onPress={props.onPress}
+      style={({ pressed }) => [
+        styles.optionButton,
+        inTray && styles.optionButtonInTray,
+        selected &&
+          (inTray
+            ? styles.optionButtonSelectedInTray
+            : styles.optionButtonSelected),
+        !props.canInteract && styles.optionButtonDisabled,
+        pressed && props.canInteract && styles.optionButtonPressed,
+      ]}
+    >
+      {props.multiSelect ? (
+        <View
+          style={[
+            styles.checkboxOuter,
+            selected && styles.checkboxOuterSelected,
+          ]}
+        >
+          {selected ? (
+            <Icon name="check" size={14} color={theme.colors.surface.base} />
+          ) : null}
+        </View>
+      ) : (
+        <View
+          style={[styles.radioOuter, selected && styles.radioOuterSelected]}
+        >
+          {selected ? <View style={styles.radioInner} /> : null}
+        </View>
+      )}
+      <View style={styles.optionContent}>
+        <View style={styles.optionLabelRow}>
+          <ToolFindText
+            messageId={props.messageId}
+            blockId={`tool-question-${props.questionIndex}-option-${props.choiceIndex}-label`}
+            text={props.choice.label}
+            style={styles.optionLabel}
+          />
+          {props.recommended ? (
+            <Text
+              testID={`ask-user-question.recommended:${props.questionIndex}:${props.choiceIndex}`}
+              style={styles.recommendedTag}
+            >
+              {t('tools.askUserQuestion.suggested')}
+            </Text>
+          ) : null}
+        </View>
+        {props.choice.description ? (
+          <ToolFindText
+            messageId={props.messageId}
+            blockId={`tool-question-${props.questionIndex}-option-${props.choiceIndex}-description`}
+            text={props.choice.description}
+            style={styles.optionDescription}
+          />
+        ) : null}
+      </View>
+    </HappierPressable>
+  );
+}
+
+const styles = StyleSheet.create((theme) => ({
+  group: {
+    gap: theme.space.s4,
+  },
+  optionButton: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    paddingVertical: theme.space.s12,
+    paddingHorizontal: theme.space.s12,
+    borderRadius: 8,
+    backgroundColor: 'transparent',
+    borderWidth: 1,
+    borderColor: theme.colors.border.default,
+    gap: theme.space.s10,
+    // Lab `.q-opt`: a choice row is designed 44 tall (min-height), not a target-derived floor.
+    minHeight: 44,
+  },
+  optionButtonSelected: {
+    backgroundColor: theme.colors.surface.inset,
+    borderColor: theme.colors.radio.active,
+  },
+  // On the tray's warm cap an unpicked choice draws no ring (the border stays, clear, so picking never shifts the
+  // row); the picked one lifts to the page fill inside its ink ring (lab session-orchestration R6, tray options).
+  optionButtonInTray: {
+    borderColor: 'transparent',
+  },
+  optionButtonSelectedInTray: {
+    backgroundColor: theme.colors.surface.base,
+    borderColor: theme.colors.radio.active,
+  },
+  optionButtonDisabled: {
+    opacity: 0.6,
+  },
+  optionButtonPressed: {
+    opacity: 0.7,
+  },
+  radioOuter: {
+    width: 20,
+    height: 20,
+    borderRadius: 10,
+    borderWidth: 2,
+    borderColor: theme.colors.text.secondary,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginTop: theme.space.s2,
+  },
+  radioOuterSelected: {
+    borderColor: theme.colors.radio.active,
+    backgroundColor: theme.colors.radio.active,
+  },
+  radioInner: {
+    width: 10,
+    height: 10,
+    borderRadius: 5,
+    backgroundColor: theme.colors.radio.dot,
+  },
+  checkboxOuter: {
+    width: 20,
+    height: 20,
+    borderRadius: 4,
+    borderWidth: 2,
+    borderColor: theme.colors.text.secondary,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginTop: theme.space.s2,
+  },
+  checkboxOuterSelected: {
+    borderColor: theme.colors.radio.active,
+    backgroundColor: theme.colors.radio.active,
+  },
+  optionContent: {
+    flex: 1,
+  },
+  // The label and its quiet "Suggested" share one baseline (lab bots-next-1126 Questions, `.op .l em`).
+  optionLabelRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    alignItems: 'baseline',
+    columnGap: theme.space.s6,
+  },
+  optionLabel: {
+    ...Typography.variant('label'),
+    color: theme.colors.text.primary,
+  },
+  recommendedTag: {
+    ...Typography.variant('micro'),
+    color: theme.colors.text.tertiary,
+  },
+  optionDescription: {
+    ...Typography.variant('body'),
+    color: theme.colors.text.secondary,
+    marginTop: theme.space.s2,
+  },
+}));

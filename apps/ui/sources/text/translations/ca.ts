@@ -11450,6 +11450,7 @@ encryptedUnavailable: "Detalls xifrats no disponibles",
             replyInOwnWords: 'O respon amb les teves paraules…',
             trayAsks: ({ name }: { name: string }) => `${name} pregunta · el seu torn espera això`,
             trayWaits: 'El seu torn espera això',
+            suggested: 'Suggerit',
         },
         exitPlanMode: {
             approve: 'Aprovar el pla',

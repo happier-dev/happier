@@ -12344,6 +12344,7 @@ encryptedUnavailable: "Dettagli crittografati non disponibili",
       replyInOwnWords: 'Oppure rispondi con parole tue…',
       trayAsks: ({ name }: { name: string }) => `${name} chiede · il suo turno aspetta questo`,
       trayWaits: 'Il suo turno aspetta questo',
+      suggested: 'Suggerito',
     },
     exitPlanMode: {
       approve: "Approva piano",

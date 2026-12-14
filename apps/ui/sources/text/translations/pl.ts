@@ -12022,6 +12022,7 @@ encryptedUnavailable: "Zaszyfrowane dane niedostępne",
       replyInOwnWords: 'Albo odpowiedz własnymi słowami…',
       trayAsks: ({ name }: { name: string }) => `${name} pyta · jego tura czeka na to`,
       trayWaits: 'Jego tura czeka na to',
+      suggested: 'Sugerowane',
     },
     exitPlanMode: {
       approve: "Zatwierdź plan",

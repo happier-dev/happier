@@ -9,6 +9,7 @@ import {
   resolveAskUserQuestionFooterHint,
   resolveAskUserQuestionLead,
   resolveAskUserQuestionAnsweredByLabel,
+  resolveAskUserQuestionRecommendation,
 } from './askUserQuestionCardState';
 
 describe('resolveAskUserQuestionAnsweredByLabel', () => {
@@ -83,6 +84,26 @@ describe('resolveAskUserQuestionLead', () => {
     expect(
       resolveAskUserQuestionLead({ questionV1: undefined, handler: null }),
     ).toBeNull();
+  });
+});
+
+describe('resolveAskUserQuestionRecommendation', () => {
+  const install = { options: [{ label: 'Internal track', answerValue: 'internal' }, { label: 'Sideload the APK', answerValue: 'sideload' }] };
+  const device = { options: [] };
+  it('marks the one choice the agent recommends, by its label or its id', () => {
+    expect(resolveAskUserQuestionRecommendation({ recommendation: 'Internal track', questions: [device, install] }))
+      .toEqual({ kind: 'choice', questionIndex: 1, optionIndex: 0 });
+    expect(resolveAskUserQuestionRecommendation({ recommendation: ' sideload ', questions: [install] }))
+      .toEqual({ kind: 'choice', questionIndex: 0, optionIndex: 1 });
+  });
+  it('keeps a recommendation that names no single choice as its own words', () => {
+    expect(resolveAskUserQuestionRecommendation({ recommendation: 'Use the internal track; drafts can be re-seeded', questions: [install] }))
+      .toEqual({ kind: 'note', text: 'Use the internal track; drafts can be re-seeded' });
+    expect(resolveAskUserQuestionRecommendation({ recommendation: 'Internal track', questions: [install, install] }))
+      .toEqual({ kind: 'note', text: 'Internal track' });
+  });
+  it('shows nothing when the agent made no recommendation', () => {
+    expect(resolveAskUserQuestionRecommendation({ recommendation: undefined, questions: [install] })).toBeNull();
   });
 });
 

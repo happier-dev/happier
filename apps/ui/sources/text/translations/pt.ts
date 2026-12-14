@@ -12299,6 +12299,7 @@ encryptedUnavailable: "Detalhes encriptados indisponíveis",
       replyInOwnWords: 'Ou responda com suas palavras…',
       trayAsks: ({ name }: { name: string }) => `${name} pergunta · a vez dele espera por isto`,
       trayWaits: 'A vez dele espera por isto',
+      suggested: 'Sugerido',
     },
     exitPlanMode: {
       approve: "Aprovar plano",

@@ -12,6 +12,7 @@ import { isJsonObject } from '@happier-dev/protocol/json/strictJsonValue';
 import { useCurrentUiContextLocalCommands, type CurrentUiContextLocalCommand } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
 import { PermissionPromptCard } from '@/components/tools/shell/permissions/PermissionPromptCard';
 import { UserActionPromptCard } from '@/components/tools/shell/userActions/UserActionPromptCard';
+import { QuestionSendGroup } from '@/components/tools/renderers/workflow/QuestionSendGroup';
 const LazyApprovalPromptCard = React.lazy(() =>
     import('@/components/tools/shell/approvals/ApprovalPromptCard').then((module) => ({
         default: module.ApprovalPromptCard,
@@ -30,6 +31,8 @@ import { useSessionDisplayTitles } from '@/utils/sessions/sessionDisplayTitle';
 type AttentionRequest =
     | Readonly<{ kind: 'permission'; request: PendingPermissionRequest }>
     | Readonly<{ kind: 'question'; request: PendingPermissionRequest }>
+    // Several waiting questions are one set the person answers and sends with one Send.
+    | Readonly<{ kind: 'questions'; requests: readonly PendingPermissionRequest[] }>
     | Readonly<{ kind: 'approval'; request: OpenApprovalAttentionArtifactForSession }>;
 
 const NO_ATTENTION_REQUESTS: readonly AttentionRequest[] = Object.freeze([]);
@@ -49,6 +52,8 @@ function getAttentionRequestKey(request: AttentionRequest): string {
             return request.request.id;
         case 'question':
             return `question:${request.request.id}`;
+        case 'questions':
+            return 'questions';
         case 'approval':
             return `approval:${request.request.artifact.id}`;
     }
@@ -176,7 +181,9 @@ const AgentInputPermissionRequestsBody = React.memo(function AgentInputPermissio
 
     const { permissionRequests, questionRequests, approvalRequests } = props;
     const attentionRequests = React.useMemo<AttentionRequest[]>(() => [
-        ...questionRequests.map((request) => ({ kind: 'question' as const, request })),
+        ...(questionRequests.length > 1
+            ? [{ kind: 'questions' as const, requests: questionRequests }]
+            : questionRequests.map((request) => ({ kind: 'question' as const, request }))),
         ...permissionRequests.map((request) => ({ kind: 'permission' as const, request })),
         ...approvalRequests.map((request) => ({ kind: 'approval' as const, request })),
     ], [approvalRequests, permissionRequests, questionRequests]);
@@ -288,6 +295,20 @@ const AgentInputPermissionRequestsBody = React.memo(function AgentInputPermissio
     // One settled failure leads in full; each later one is its head line (Open keeps the rest), so a stack of failures
     // never takes the transcript's room above the composer.
     const leadingFailure = shownRequests.find((item) => !isPendingAttentionRequest(item));
+    const renderQuestion = (request: PendingPermissionRequest) => (
+        <UserActionPromptCard
+            chrome="inline"
+            questionPresentation="tray"
+            waitsLine={questionWaitsLine}
+            request={request}
+            location={props.permissionLocationsById.get(request.id) ?? null}
+            sessionId={props.sessionId}
+            serverId={props.serverId}
+            metadata={props.metadata}
+            canApprovePermissions={props.canApprovePermissions}
+            disabledReason={props.disabledReason}
+        />
+    );
     const renderRequest = (item: AttentionRequest, dividerAbove: boolean) => (
         <React.Fragment key={getAttentionRequestKey(item)}>
             {dividerAbove ? (
@@ -296,19 +317,16 @@ const AgentInputPermissionRequestsBody = React.memo(function AgentInputPermissio
                     style={styles.divider}
                 />
             ) : null}
-            {item.kind === 'question' ? (
-                <UserActionPromptCard
-                    chrome="inline"
-                    questionPresentation="tray"
-                    waitsLine={questionWaitsLine}
-                    request={item.request}
-                    location={props.permissionLocationsById.get(item.request.id) ?? null}
-                    sessionId={props.sessionId}
-                    serverId={props.serverId}
-                    metadata={props.metadata}
-                    canApprovePermissions={props.canApprovePermissions}
-                    disabledReason={props.disabledReason}
-                />
+            {item.kind === 'question' ? renderQuestion(item.request) : item.kind === 'questions' ? (
+                // One Send for the set, at its foot (lab bots-next-1126 Questions Q1); each answer still goes to its own request.
+                <QuestionSendGroup chrome="inline">
+                    {item.requests.map((request, index) => (
+                        <React.Fragment key={request.id}>
+                            {index > 0 ? <View style={styles.divider} /> : null}
+                            {renderQuestion(request)}
+                        </React.Fragment>
+                    ))}
+                </QuestionSendGroup>
             ) : item.kind === 'permission' ? (
                 <PermissionPromptCard
                     chrome="inline"

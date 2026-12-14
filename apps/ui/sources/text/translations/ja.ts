@@ -12426,6 +12426,7 @@ localTailscale: {
       replyInOwnWords: 'または自分の言葉で返信…',
       trayAsks: ({ name }: { name: string }) => `${name} が質問中 · このターンは回答待ち`,
       trayWaits: 'このターンは回答待ち',
+      suggested: '提案',
     },
     exitPlanMode: {
       approve: "プランを承認",

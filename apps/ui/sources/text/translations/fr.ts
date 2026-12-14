@@ -12020,6 +12020,7 @@ encryptedUnavailable: "Détails chiffrés indisponibles",
       replyInOwnWords: 'Ou répondez avec vos propres mots…',
       trayAsks: ({ name }: { name: string }) => `${name} demande · son tour attend ceci`,
       trayWaits: 'Son tour attend ceci',
+      suggested: 'Suggéré',
     },
     exitPlanMode: {
       approve: "Approuver le plan",

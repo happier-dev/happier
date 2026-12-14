@@ -12044,6 +12044,7 @@ encryptedUnavailable: "Зашифрованные данные недоступ�
       replyInOwnWords: 'Или ответьте своими словами…',
       trayAsks: ({ name }: { name: string }) => `${name} спрашивает · его ход ждёт ответа`,
       trayWaits: 'Его ход ждёт ответа',
+      suggested: 'Предложено',
     },
     exitPlanMode: {
       approve: "Одобрить план",

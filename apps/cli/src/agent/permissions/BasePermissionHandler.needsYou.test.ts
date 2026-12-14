@@ -101,6 +101,13 @@ describe('needs-you at the registered question owner', () => {
             .toMatchObject({ ok: true });
         expect(session.state.requests?.action).toMatchObject({ questionV1: { reason: 'The API versions disagree' } });
     });
+    it('keeps the agent recommendation with the durable question the person answers', async () => {
+        const session = new QuestionSession();
+        new QuestionHandler(session as never);
+        expect(await session.call({ ...form, mode: 'wait', recommendation: 'Revision 3' }, origin)).toMatchObject({ ok: true });
+        // The synced reader of this record (session-core AgentState) keeps it for the question card.
+        expect(AgentStateSchema.parse(session.state).requests?.action?.questionV1).toMatchObject({ recommendation: 'Revision 3' });
+    });
     it('replays an explicit Ask Action identity before and after settlement in the same turn', async () => {
         const session = new QuestionSession();
         new QuestionHandler(session as never);

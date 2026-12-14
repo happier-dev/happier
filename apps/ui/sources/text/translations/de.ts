@@ -12120,6 +12120,7 @@ encryptedUnavailable: "Verschlüsselte Details nicht verfügbar",
             replyInOwnWords: 'Oder antworte in eigenen Worten…',
             trayAsks: ({ name }: { name: string }) => `${name} fragt · sein Zug wartet darauf`,
             trayWaits: 'Sein Zug wartet darauf',
+            suggested: 'Vorgeschlagen',
         },
         exitPlanMode: {
             approve: 'Plan freigeben',

@@ -73,14 +73,29 @@ export function ReadyQuestionEntry({ question, ready }: Readonly<{ question: Rea
     return null;
 }
 
-export function QuestionSendGroup({ children }: React.PropsWithChildren) {
+/**
+ * `card` (Work › Needs you): the Send and its outcomes are cards on the worker cards' edges. `inline` (the composer
+ * tray): they are the set's foot inside the host's own chrome, one hairline above, like the tray's inline cards.
+ */
+export type QuestionSendGroupChrome = 'card' | 'inline';
+
+export function QuestionSendGroup({ children, chrome = 'card' }: React.PropsWithChildren<Readonly<{ chrome?: QuestionSendGroupChrome }>>) {
     const [group] = React.useState(createReadyQuestionGroup);
-    return <QuestionGroup.Provider value={group}>{children}<QuestionSendGroupControls group={group} /></QuestionGroup.Provider>;
+    return <QuestionGroup.Provider value={group}>{children}<QuestionSendGroupControls group={group} chrome={chrome} /></QuestionGroup.Provider>;
+}
+
+function QuestionSendFrame({ chrome, testID, children }: React.PropsWithChildren<Readonly<{ chrome: QuestionSendGroupChrome; testID?: string }>>) {
+    if (chrome === 'inline') return <View testID={testID} style={styles.inlineFrame}>{children}</View>;
+    return (
+        <View testID={testID} style={styles.frame}>
+            <SurfaceCard tone="muted" padding="none">{children}</SurfaceCard>
+        </View>
+    );
 }
 
 type QuestionOutcome = Readonly<{ id: string; label: string; asker: string | null; result: GroupedQuestionResult }>;
 
-function QuestionSendGroupControls({ group }: Readonly<{ group: ReturnType<typeof createReadyQuestionGroup> }>) {
+function QuestionSendGroupControls({ group, chrome }: Readonly<{ group: ReturnType<typeof createReadyQuestionGroup>; chrome: QuestionSendGroupChrome }>) {
     const { ready, total } = React.useSyncExternalStore(group.subscribe, group.readState, group.readState);
     const sending = React.useRef(false);
     const [sendingCount, setSendingCount] = React.useState(0);
@@ -102,13 +117,13 @@ function QuestionSendGroupControls({ group }: Readonly<{ group: ReturnType<typeo
         {/* One Send for every ready answer, a card at the foot of the asks it sends (lab session-orchestration W1/W3):
             how many of the group's questions are answered, then the one primary. */}
         {count > 0 ? (
-            <QuestionSendBar answered={count} total={Math.max(total, count)} sending={sendingCount > 0} onSend={() => { void send(); }} />
+            <QuestionSendBar chrome={chrome} answered={count} total={Math.max(total, count)} sending={sendingCount > 0} onSend={() => { void send(); }} />
         ) : null}
-        {results.length > 0 ? <QuestionSendResults results={results} /> : null}
+        {results.length > 0 ? <QuestionSendResults chrome={chrome} results={results} /> : null}
     </>;
 }
 
-function QuestionSendBar(props: Readonly<{ answered: number; total: number; sending: boolean; onSend: () => void }>) {
+function QuestionSendBar(props: Readonly<{ chrome: QuestionSendGroupChrome; answered: number; total: number; sending: boolean; onSend: () => void }>) {
     const { theme } = useUnistyles();
     const presentationTheme = usePluginUiTheme(theme);
     const { answered, total } = props;
@@ -119,27 +134,24 @@ function QuestionSendBar(props: Readonly<{ answered: number; total: number; send
         color: index < answered ? theme.colors.accent.blue : theme.colors.border.default,
     })), [answered, total, theme.colors.accent.blue, theme.colors.border.default]);
     return (
-        <View style={styles.frame}>
-            <SurfaceCard tone="muted" padding="none">
-                <View style={styles.sendBar}>
-                    <HappierProgress label={label} theme={presentationTheme} semantics="image" segments={segments}
-                        segmentGap={theme.space.s2} trackColor="transparent" height={theme.space.s4} style={styles.meter} />
-                    <Text testID="question-group-progress" numberOfLines={1} style={styles.progress}>{label}</Text>
-                    <RoundButton testID="question-group-send" size="small" display="default" loading={props.sending}
-                        title={t('sessionWork.questions.send', { count: answered })} disabled={props.sending} onPress={props.onSend} />
-                </View>
-            </SurfaceCard>
-        </View>
+        <QuestionSendFrame chrome={props.chrome}>
+            <View style={[styles.sendBar, props.chrome === 'inline' ? styles.sendBarInline : null]}>
+                <HappierProgress label={label} theme={presentationTheme} semantics="image" segments={segments}
+                    segmentGap={theme.space.s2} trackColor="transparent" height={theme.space.s4} style={styles.meter} />
+                <Text testID="question-group-progress" numberOfLines={1} style={styles.progress}>{label}</Text>
+                <RoundButton testID="question-group-send" size="small" display="default" loading={props.sending}
+                    title={t('sessionWork.questions.send', { count: answered })} disabled={props.sending} onPress={props.onSend} />
+            </View>
+        </QuestionSendFrame>
     );
 }
 
 /** What one Send did: a heading that says how many landed, then each answer's outcome (lab W3 sent/stale). */
-function QuestionSendResults({ results }: Readonly<{ results: readonly QuestionOutcome[] }>) {
+function QuestionSendResults({ chrome, results }: Readonly<{ chrome: QuestionSendGroupChrome; results: readonly QuestionOutcome[] }>) {
     const { theme } = useUnistyles();
     const sent = results.filter(({ result }) => result === 'sent').length;
     return (
-        <View testID="question-group-results" style={styles.frame}>
-            <SurfaceCard tone="muted" padding="none">
+        <QuestionSendFrame chrome={chrome} testID="question-group-results">
                 <View style={styles.resultsHead}>
                     <Icon name="paper-plane-tilt" size={14} color={theme.colors.text.secondary} />
                     <Text testID="question-group-summary" numberOfLines={1} style={styles.summary}>
@@ -149,8 +161,7 @@ function QuestionSendResults({ results }: Readonly<{ results: readonly QuestionO
                     </Text>
                 </View>
                 {results.map((outcome, index) => <QuestionSendResult key={outcome.id} outcome={outcome} first={index === 0} />)}
-            </SurfaceCard>
-        </View>
+        </QuestionSendFrame>
     );
 }
 
@@ -185,6 +196,11 @@ const styles = StyleSheet.create((theme) => ({
         marginBottom: theme.space.s16,
         marginHorizontal: HAPPIER_WORK_PANE_METRICS.rowInsetPx,
     },
+    // In the tray the set's foot shares the cards' inset and parts from the last card by one hairline.
+    inlineFrame: {
+        borderTopWidth: StyleSheet.hairlineWidth,
+        borderTopColor: theme.colors.border.subtle,
+    },
     sendBar: {
         flexDirection: 'row',
         alignItems: 'center',
@@ -192,6 +208,10 @@ const styles = StyleSheet.create((theme) => ({
         paddingVertical: theme.space.s8,
         paddingLeft: HAPPIER_PAGE_METRICS.cardPaddingPx,
         paddingRight: theme.space.s8,
+    },
+    sendBarInline: {
+        paddingLeft: theme.space.s12,
+        paddingRight: theme.space.s12,
     },
     meter: {
         width: theme.space.s40,

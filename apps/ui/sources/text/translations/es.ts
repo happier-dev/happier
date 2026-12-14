@@ -12182,6 +12182,7 @@ encryptedUnavailable: "Detalles cifrados no disponibles",
       replyInOwnWords: 'O responde con tus propias palabras…',
       trayAsks: ({ name }: { name: string }) => `${name} pregunta · su turno espera esto`,
       trayWaits: 'Su turno espera esto',
+      suggested: 'Sugerido',
     },
     exitPlanMode: {
       approve: "Aprobar plan",

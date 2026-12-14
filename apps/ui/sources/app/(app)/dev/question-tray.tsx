@@ -1,0 +1,21 @@
+import { useLocalSearchParams } from 'expo-router';
+import * as React from 'react';
+
+import {
+  QUESTION_TRAY_SCENES,
+  QuestionTraySpecimen,
+} from '@/components/dev/questionTray/QuestionTraySpecimen';
+
+/** Dev-only: the composer's question tray. `?scene=recommended|note|set&room=<px>`. */
+export default function QuestionTrayDevScreen() {
+  const params = useLocalSearchParams<{ scene?: string; room?: string }>();
+  const scene =
+    QUESTION_TRAY_SCENES.find((name) => name === params.scene) ?? 'recommended';
+  const room = Number(params.room);
+  return (
+    <QuestionTraySpecimen
+      scene={scene}
+      roomPx={Number.isFinite(room) && room > 0 ? room : 520}
+    />
+  );
+}

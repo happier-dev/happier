@@ -22,6 +22,8 @@ export type SessionQuestionHandlerV1 = z.infer<typeof SessionQuestionHandlerV1Sc
 export const SessionQuestionContextV1Schema = lazyZodSchema(() => z.strictObject({
     mode: z.enum(['wait', 'continue']),
     assumption: z.optional(NonemptyText),
+    /** The agent's own recommendation, shown with the question; it never answers it. */
+    recommendation: z.optional(NonemptyText),
     lasting: z.boolean(),
     type: z.optional(z.enum(['decision', 'blocked'])),
     reason: z.optional(NonemptyText),

@@ -11839,6 +11839,7 @@ export const zhHans: TranslationStructure = {
       replyInOwnWords: '或用你自己的话回复…',
       trayAsks: ({ name }: { name: string }) => `${name} 在提问 · 它的回合在等你`,
       trayWaits: '它的回合在等你',
+      suggested: '建议',
     },
     exitPlanMode: {
       approve: "批准计划",

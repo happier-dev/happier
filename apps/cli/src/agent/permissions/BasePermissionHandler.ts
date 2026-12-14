@@ -1803,6 +1803,7 @@ export abstract class BasePermissionHandler {
             }
             const questionV1: SessionQuestionContextV1 = { mode: data.mode, type: data.type,
                 lasting: data.lasting ?? false, ...(data.assumption === undefined ? {} : { assumption: data.assumption }),
+                ...(data.recommendation === undefined ? {} : { recommendation: data.recommendation }),
                 ...(data.reason === undefined ? {} : { reason: data.reason }) };
             return this.withPendingRequestPreparation({ requestId, toolName: 'AskUserQuestion', input: data,
                 signal: context?.signal }, async (assertCurrent) => {

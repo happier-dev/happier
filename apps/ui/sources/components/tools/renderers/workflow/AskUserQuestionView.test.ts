@@ -1,6 +1,6 @@
 import '@/agents/registry/registryUiBehavior';
 import React from 'react';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act } from 'react-test-renderer';
 import type { ToolCall } from "@happier-dev/session-core/messages";
 import { buildSessionTurnsProjectionV1 } from '@happier-dev/protocol/sessions/turns/sessionTurnV1';
@@ -30,6 +30,8 @@ import { RPC_ERROR_CODES, RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { HappyError } from '@/utils/errors/errors';
 import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
 import { QuestionSendGroup } from './QuestionSendGroup';
+import { isComposerTrayQuestion } from './askUserQuestionCardState';
+import { listPendingUserActionRequests } from '@/utils/sessions/sessionUtils';
 
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
@@ -430,7 +432,16 @@ describe('AskUserQuestionView', () => {
     }
 
     function findPressableByLabel(screen: Screen, label: string) {
-        return findTestInstanceByTypeContainingText(screen, 'TouchableOpacity', label);
+        return findTestInstanceByTypeContainingText(screen, 'TouchableOpacity', label)
+            ?? screen.findAll(node => typeof node.props.testID === 'string' && node.props.testID.startsWith('ask-user-question.option:')
+                && node.props.accessibilityLabel === label && typeof node.props.onPress === 'function')[0];
+    }
+
+    /** A choice's announced state, read where the control projects it for assistive tech. */
+    function choiceState(screen: Screen, testID: string) {
+        const node = screen.findAll(candidate => candidate.props.testID === testID && candidate.props.accessibilityState !== undefined)[0];
+        const state = node?.props.accessibilityState as { checked?: unknown; disabled?: unknown } | undefined;
+        return state ? { checked: state.checked, disabled: state.disabled } : undefined;
     }
 
     async function pressPressableByLabel(screen: Screen, label: string) {
@@ -456,6 +467,12 @@ describe('AskUserQuestionView', () => {
         expect(submit!.props.disabled).toBe(false);
         await pressTestInstanceAsync(submit, 'tools.askUserQuestion.submit');
     }
+
+    // The tray's prompt card demand-loads the tool body and its whole renderer registry. A cold worker measured 56 s
+    // for that first load (12-13, nl1), longer than a test waits; load it once here so tray tests start from a loaded body.
+    beforeAll(async () => {
+        await import('@/components/tools/shell/views/ToolInlineBody');
+    }, 300_000);
 
     beforeEach(async () => {
         await account.reset();
@@ -575,7 +592,7 @@ describe('AskUserQuestionView', () => {
             expectNoAlert(screen);
             expect(notices(screen)).toHaveLength(1);
             expect(submitDisabled(screen)).toBe(true);
-            expect(screen.findByProps({ testID: 'ask-user-question.option:0:1' }).props.accessibilityState.disabled).toBe(true);
+            expect(choiceState(screen, 'ask-user-question.option:0:1')?.disabled).toBe(true);
 
             await pressPressableByLabel(screen, 'tools.askUserQuestion.submit');
             expect(sessionAllowWithAnswers).toHaveBeenCalledTimes(1);
@@ -618,7 +635,7 @@ describe('AskUserQuestionView', () => {
         await pressTestInstanceAsync(screen.findByProps({ testID: 'ask-user-question.check-again' }), 'check again');
 
         expect(screen.findByProps({ testID: 'ask-user-question.submit' }).props.accessibilityState.disabled).toBe(true);
-        expect(screen.findByProps({ testID: 'ask-user-question.option:0:0' }).props.accessibilityState)
+        expect(choiceState(screen, 'ask-user-question.option:0:0'))
             .toEqual({ checked: true, disabled: true });
         await pressPressableByLabel(screen, 'tools.askUserQuestion.submit');
         expect(sessionAllowWithAnswers).toHaveBeenCalledTimes(1);
@@ -665,12 +682,12 @@ describe('AskUserQuestionView', () => {
         const submitBeforeSelection = screen.findByProps({ testID: 'ask-user-question.submit' });
 
         expect(option.props.accessibilityRole).toBe('radio');
-        expect(option.props.accessibilityState).toEqual({ checked: false, disabled: false });
+        expect(choiceState(screen, 'ask-user-question.option:0:0')).toEqual({ checked: false, disabled: false });
         expect(submitBeforeSelection.props.accessibilityState).toEqual({ disabled: true, busy: false });
 
         await pressTestInstanceAsync(option, 'A');
 
-        expect(screen.findByProps({ testID: 'ask-user-question.option:0:0' }).props.accessibilityState)
+        expect(choiceState(screen, 'ask-user-question.option:0:0'))
             .toEqual({ checked: true, disabled: false });
         const submit = screen.findByProps({ testID: 'ask-user-question.submit' });
         expect(submit.props.accessibilityState).toEqual({ disabled: false, busy: false });
@@ -681,7 +698,7 @@ describe('AskUserQuestionView', () => {
 
         expect(screen.findByProps({ testID: 'ask-user-question.submit' }).props.accessibilityState)
             .toEqual({ disabled: true, busy: true });
-        expect(screen.findByProps({ testID: 'ask-user-question.option:0:0' }).props.accessibilityState)
+        expect(choiceState(screen, 'ask-user-question.option:0:0'))
             .toEqual({ checked: true, disabled: true });
 
         approval.resolve();
@@ -739,7 +756,7 @@ describe('AskUserQuestionView', () => {
 
         const firstChoice = screen.findByProps({ testID: 'ask-user-question.option:0:0' });
         expect(firstChoice.props.accessibilityRole).toBe('checkbox');
-        expect(firstChoice.props.accessibilityState).toEqual({ checked: false, disabled: false });
+        expect(choiceState(screen, 'ask-user-question.option:0:0')).toEqual({ checked: false, disabled: false });
 
         await pressPressableByLabel(screen, 'API, gateway');
         await pressPressableByLabel(screen, 'UI');
@@ -1994,6 +2011,70 @@ describe('AskUserQuestionView', () => {
         expect(editable()).toHaveLength(1);
         expect(editable()[0]?.props.value).toBe('');
         expect(screen.getTextContent()).toContain('old answer');
+    });
+
+    function pendingQuestion(questionV1: Record<string, unknown>) {
+        return { tool: 'AskUserQuestion', kind: 'user_action', source: 'session.needs_you.raise', turnId: 'turn-1', createdAt: 1,
+            arguments: {}, questionV1: { mode: 'wait', type: 'decision', lasting: false, ...questionV1 } };
+    }
+
+    it('marks the choice the agent recommends without choosing it for the person', async () => {
+        askUserQuestionSessionState.current = { agentState: { requests: { toolu_1: pendingQuestion({ recommendation: 'B' }) } } };
+        const screen = await renderView(makeTool());
+        expect(screen.findByTestId('ask-user-question.recommended:0:1')).toBeTruthy();
+        expect(screen.findByTestId('ask-user-question.recommended:0:0')).toBeFalsy();
+        expect(screen.findByTestId('ask-user-question.recommendation')).toBeFalsy();
+        expect(choiceState(screen, 'ask-user-question.option:0:1')?.checked).toBe(false);
+        expect(findPressableByLabel(screen, 'tools.askUserQuestion.submit')!.props.disabled).toBe(true);
+    });
+
+    it('shows a recommendation that names no choice as one quiet line above the questions', async () => {
+        askUserQuestionSessionState.current = { agentState: { requests: { toolu_1: pendingQuestion({ recommendation: 'B, unless the release slips' }) } } };
+        const screen = await renderView(makeTool());
+        expect(screen.findByTestId('ask-user-question.recommendation')).toBeTruthy();
+        expect(screen.getTextContent()).toContain('B, unless the release slips');
+        expect(screen.findByTestId('ask-user-question.recommended:0:1')).toBeFalsy();
+    });
+
+    it('sends a complete answer with Enter on the chosen choice and leaves an incomplete one unsent', async () => {
+        askUserQuestionSessionState.current = { agentState: { requests: { toolu_1: pendingQuestion({}) } } };
+        const screen = await renderView(makeTool());
+        const keyDown = (key: string) => screen.findByProps({ testID: 'ask-user-question.option:0:1' }).props.onKeyDown(key, {});
+        // Enter on a choice that is not chosen yet is the choice's own key: nothing is sent.
+        await act(async () => { expect(keyDown('Enter')).toBe(false); });
+        expect(sessionAllowWithAnswers).not.toHaveBeenCalled();
+        await pressPressableByLabel(screen, 'B');
+        await act(async () => { expect(keyDown('Enter')).toBe(true); });
+        expect(sessionAllowWithAnswers).toHaveBeenCalledExactlyOnceWith({ id: 'toolu_1', turnId: 'turn-1', requestCreatedAt: 1,
+            answers: { 'Pick one': ['B'] } });
+    });
+
+    it('answers several waiting questions in the composer tray and sends them with its one Send', async () => {
+        const { AgentInputPermissionRequests } = await import('@/components/sessions/agentInput/components/AgentInputPermissionRequests');
+        // Two waiting needs-you questions, as the agent raises them; the tray's list comes from the composer's own producer.
+        const waiting = (turnId: string) => ({ ...pendingQuestion({}), turnId, arguments: makeFreeformTool().input });
+        askUserQuestionSessionState.current = { agentState: { requests: { toolu_1: waiting('turn-1'), toolu_2: waiting('turn-2') } } };
+        const questionRequests = listPendingUserActionRequests(readSessionFixture()).filter(isComposerTrayQuestion);
+        expect(questionRequests.map(({ id }) => id).sort()).toEqual(['toolu_1', 'toolu_2']);
+        const screen = await renderScreen(React.createElement(AgentInputPermissionRequests, {
+            sessionId: 's1', serverId: account.serverId, permissionRequests: [], questionRequests,
+            permissionLocationsById: new Map(), metadata: null, canApprovePermissions: true, maxHeightPx: 500,
+            onContentSizeChange: () => {}, onLayout: () => {}, onScroll: () => {},
+        }));
+        const fields = () => screen.findAll(node => node.props.testID === 'ask-user-question.freeform:0'
+            && node.props.editable === true && typeof node.type === 'string');
+        expect(fields()).toHaveLength(2);
+        // One Send for the set: no question carries its own.
+        expect(screen.findAllByProps({ testID: 'ask-user-question.submit' })).toHaveLength(0);
+        await act(async () => {
+            changeTextTestInstance(fields()[0], 'first answer', 'first tray question');
+            changeTextTestInstance(fields()[1], 'second answer', 'second tray question');
+        });
+        await screen.pressByTestIdAsync('question-group-send');
+        expect(sessionAllowWithAnswers.mock.calls.map(([response]) => response)).toEqual([
+            { id: 'toolu_1', turnId: 'turn-1', requestCreatedAt: 1, answers: { 'Which file should I inspect?': ['first answer'] } },
+            { id: 'toolu_2', turnId: 'turn-2', requestCreatedAt: 1, answers: { 'Which file should I inspect?': ['second answer'] } },
+        ]);
     });
 
     it('sends two held answers through their individual turn-qualified actions and reports each result', async () => {
