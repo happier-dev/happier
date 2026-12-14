@@ -151,6 +151,28 @@ async function settleUsageDetail(entry: PluginUiResourceEntry) {
 }
 
 describe('mounted native and hosted host reads', () => {
+    it('preserves a typed Home refusal when opening the Review finding window', async () => {
+        const reviewId = 'refused-findings';
+        const resource = { hostRead: 'reviews.comments.list', input: { reviewId } } satisfies PluginUiHostReadReferenceV1;
+        const artifact = createPlainArtifactHttpFixture({ id: reviewId, title: 'Review', isDecrypted: true,
+            rawHeader: { kind: 'review.v1', v: 1, reviewId, title: 'Review' },
+            body: JSON.stringify({ v: 1, rounds: [] }), headerVersion: 1, bodyVersion: 1, seq: 1,
+            createdAt: 1, updatedAt: 1 }, 'account-a');
+        const { native } = await mount(request => {
+            if (request.url.pathname === '/v1/artifacts/read') return createArtifactReadBatchHttpResponse(request.body,
+                id => ({ ok: true, artifactId: id, artifact, recipientCensus: null }));
+            if (request.url.pathname === '/v1/reviews/comments') return Response.json({
+                error: 'review_comment_invalid_filter', message: 'Review comment request is invalid',
+            }, { status: 400 });
+            return undefined;
+        });
+        try {
+            const result = await native.api.readResource(resource).catch((error: unknown) => error);
+            expect(home!.requests.filter(request => request.path.split('?')[0] === '/v1/reviews/comments')).toHaveLength(1);
+            expect(result).toMatchObject({ code: 'review_comment_invalid_filter' });
+        } finally { native.dispose(); }
+    });
+
     it('opens the admitted Review finding window and pushes the same persisted decision and history without draining pages', async () => {
         const resource = { hostRead: 'reviews.comments.list', input: { reviewId: 'embedded-review' } } satisfies PluginUiHostReadReferenceV1;
         let enabled = false;
@@ -308,14 +330,15 @@ describe('mounted native and hosted host reads', () => {
         let enabled = false;
         const resource = { hostRead: 'review.get', input: { reviewId: 'selected-review', roundOrdinal: 1 } } satisfies PluginUiHostReadReferenceV1;
         const { native } = await mount(request => request.url.pathname === '/v1/reviews/get'
-            ? Response.json({ error: 'forbidden' }, { status: 403 }) : undefined, () => enabled, resource);
+            ? Response.json({ error: 'review_not_found' }, { status: 404 }) : undefined, () => enabled, resource);
         const reads = () => home!.requests.filter(request => request.path.split('?')[0] === '/v1/reviews/get');
         try {
             await expect(native.api.readResource(resource)).rejects.toMatchObject({ code: 'action_disabled' });
             expect(reads()).toHaveLength(0);
             enabled = true;
-            await expect(native.api.readResource(resource)).rejects.toMatchObject({ code: 'permission_denied' });
+            const result = await native.api.readResource(resource).catch((error: unknown) => error);
             expect(reads()).toHaveLength(1);
+            expect(result).toMatchObject({ code: 'permission_denied' });
         } finally { native.dispose(); }
     });
     it('admits preview collection reads through the original deployment Action before opening its shared owner', async () => {

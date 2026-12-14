@@ -72,7 +72,7 @@ describe('demanded run comment continuation', () => {
             expect(requests.map(request => request.cursor)).toEqual([null]);
             const firstCursor = comments.readReviewRunComments(target).cursor;
             expect(firstCursor).toEqual(expect.any(String));
-            await expect(comments.loadMoreReviewRunComments({ ...target, execute })).rejects.toThrow('review_run_comments_unavailable');
+            await expect(comments.loadMoreReviewRunComments({ ...target, execute })).rejects.toMatchObject({ code: 'offline' });
             expect(comments.readReviewRunComments(target)).toMatchObject({ cursor: firstCursor, loadMoreFailed: true });
             expect(comments.readReviewRunComments(target).comments).toEqual([earlier]);
             expect(loadedMatches()).toEqual([]);
@@ -81,7 +81,7 @@ describe('demanded run comment continuation', () => {
             expect(requests.map(request => request.cursor)).toEqual([null, 'next', 'next']);
             const retainedCursor = comments.readReviewRunComments(target).cursor;
             refreshFails = true;
-            await expect(comments.loadReviewRunComments({ ...target, execute })).rejects.toThrow('review_run_comments_unavailable');
+            await expect(comments.loadReviewRunComments({ ...target, execute })).rejects.toMatchObject({ code: 'offline' });
             expect(loadedMatches()).toEqual([match]);
             expect(comments.readReviewRunComments(target)).toMatchObject({ status: 'failed', cursor: retainedCursor });
             const pending = comments.loadMoreReviewRunComments({ ...target, execute });

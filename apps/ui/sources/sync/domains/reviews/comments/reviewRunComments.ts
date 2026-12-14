@@ -4,7 +4,7 @@ import type { ReviewCommentScopeV1, ReviewCommentV1 } from '@happier-dev/protoco
 import { matchesReviewCommentListFilters } from '@happier-dev/protocol/reviews/comments/queries';
 import { readReviewFindingDecisionV1, type ReviewTriageStatus } from '@happier-dev/protocol/reviews/reviewTriageStatus';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
-import { createActionExecuteFailureError, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { createActionExecuteFailureError, parseActionExecuteFailure, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readActionFailureEnvelope } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
 
 import { randomUUID } from '@/platform/randomUUID';
@@ -295,6 +295,8 @@ function loadReviewRunCommentsPage(params: LoadParams, cursor?: string): Promise
             if (controller.signal.aborted) return;
             publish(entry, { ...entry.snapshot, status: cursor ? entry.snapshot.status : 'failed',
                 loadingMore: false, loadMoreFailed: Boolean(cursor) });
+            const failure = parseActionExecuteFailure(cause);
+            if (failure) throw createActionExecuteFailureError(failure);
             throw new Error('review_run_comments_unavailable', { cause });
         } finally {
             if (entry.controller === controller) {
