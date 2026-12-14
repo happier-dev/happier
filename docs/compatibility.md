@@ -15217,6 +15217,24 @@ The development daemon and installed root helper refresh together under the
 0.3 direct cut: an older root helper rejects the new `preserveSsh` kind before
 applying changes. There is no downgrade, new wire epoch, migration or server reload.
 
+The unreleased 0.3 Firewall recipe replaces its own declared opened ports,
+including closures, narrower "Allow from" ranges and repairs of live rule drift.
+Shared database declarations, Domain permits and the currently permitted live
+SSH scopes are carried by the native firewall renderer; omitting SSH from the
+recipe does not withdraw those management permits. Network and Domain writers
+carry the recipe's saved opened-port declaration rather than re-deriving it.
+Known obsolete Docker SSH rules, legacy recipe SSH rules and Caddy's public
+80/443 rules are recognized as Happier-owned; unknown permits still refuse
+incremental Network changes. A refusal means the effect cannot be established,
+never that nothing closes. The daemon and installed root helper refresh together
+under the 0.3 direct cut; this is not a 0.2 migration or a new wire epoch.
+Domain bindings now accompany workload and opened-port declarations as comments
+in the root-owned saved rules. Existing tables without the Domain declaration
+use the native Caddy observation when their remaining permits need it. If that
+observation cannot establish a private Domain's scope, recipe replacement refuses
+with `caddyFirewall` before writing; reconcile the Domain with the refreshed
+daemon first. No table is silently treated as a fresh firewall.
+
 The existing public SSH close choice now consumes that reviewed transition via
 reachability configure. Its unreleased review basis optionally carries the
 canonical firewall intent, setup revision and native Docker impact identities.

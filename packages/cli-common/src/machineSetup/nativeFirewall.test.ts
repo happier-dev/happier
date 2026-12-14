@@ -839,9 +839,145 @@ function boundedTransitionIntent(publicSsh: { kind: 'closed' } | { kind: 'open';
 }
 
 describe('native firewall bounded transition owner', () => {
-  it.each(['Private sharing', 'Domain'])('refuses %s after the Firewall recipe opened an uncarried 443 permit', async surface => {
+  it('preserves shared database, Domain and SSH permits through recipe → share → Domain → recipe narrowed', async () => {
     const f = await fixture();
-    const opened = { ...f.step, ...renderMachineFirewallOpenPortsV1({ tcp: ['443'] }) };
+    await f.listenSsh('LISTEN 0 128 0.0.0.0:2205 0.0.0.0:* users:(("sshd",pid=412,fd=3))\n');
+    const recipe = (open: Parameters<typeof renderMachineFirewallOpenPortsV1>[0]) => ({
+      ...f.step, id: 'owned-firewall', ...renderMachineFirewallOpenPortsV1(open),
+    });
+    await f.backend.apply(recipe({ tcp: ['2205', '443', '8443', '9443'], udp: ['5353'] }));
+    // Native JSON for the recipe's unscoped SSH permit, before the next
+    // writer converts it to the retained interface/source form.
+    f.setNativePolicy({ nftables: [
+      { chain: { family: 'inet', table: 'happier', name: 'input', type: 'filter', hook: 'input', policy: 'accept' } },
+      { rule: { family: 'inet', table: 'happier', chain: 'input', expr: [
+        { match: { op: '==', left: { payload: { protocol: 'tcp', field: 'dport' } }, right: 2205 } }, { accept: null },
+      ] } },
+      { rule: { family: 'inet', table: 'happier', chain: 'input', expr: [
+        { match: { op: '==', left: { ct: { key: 'state' } }, right: 'new' } }, { drop: null },
+      ] } },
+    ] });
+    const base = boundedTransitionIntent({ kind: 'closed' });
+    const share = MachineFirewallTransitionIntentV1Schema.parse({ ...base, kind: 'preserveSsh', caddy: {},
+      privateWorkloadBindings: { environmentId: 'data-environment', bindings: [{ ...base.caddy.privateBinding,
+        exposure: { ...base.caddy.privateBinding!.exposure, requirementId: 'database', hostPort: 25432, containerPort: 5432 } }] } });
+    const apply = async (intent: typeof base) => {
+      const native = readMachineFirewallTransitionFactsV1(await f.backend.observe(createMachineFirewallTransitionObservationStepV1(intent)));
+      const candidate = materializeMachineFirewallTransitionV1(intent, native);
+      if (candidate.status !== 'ready') throw new Error(`Unexpected refusal ${JSON.stringify(candidate)}`);
+      await f.backend.apply(candidate.steps[1]);
+    };
+    await apply(share);
+    f.setNativePolicy(undefined);
+    await apply(MachineFirewallTransitionIntentV1Schema.parse({ ...base, kind: 'preserveSsh' }));
+    expect(f.readEffectiveTable()).toContain('tcp dport 25432 accept');
+    expect(f.readEffectiveTable()).toContain('tcp dport 443 accept');
+    expect(f.readEffectiveTable()).toContain('tcp dport 2205 accept');
+    const narrowed = recipe({ tcp: ['9443'], from: ['198.51.100.0/24'] });
+    await f.backend.apply(narrowed);
+    const table = f.readEffectiveTable()!;
+    expect(table).toContain('tcp dport 25432 accept');
+    expect(table).toContain('ct original proto-dst 25432 accept');
+    expect(table).toContain('tcp dport 443 accept');
+    expect(table).toContain('tcp dport 18080 accept');
+    expect(table).toContain('tcp dport 2205 accept');
+    expect(table).not.toContain('dport 8443 accept');
+    expect(table).not.toContain('proto-dst 8443 accept');
+    expect(table).not.toContain('dport 5353 accept');
+    expect(table).toContain('ip saddr 198.51.100.0/24 tcp dport 9443 accept');
+    expect(table).not.toContain('meta nfproto ipv4 tcp dport 9443 accept');
+    expect(table).not.toContain('meta nfproto ipv6 tcp dport 9443 accept');
+    expect((await f.backend.observe(narrowed)).status).toBe('satisfied');
+    // A later share must consume the narrowed declaration, never resurrect 8443.
+    await apply(share);
+    expect(f.readEffectiveTable()).not.toContain('dport 8443 accept');
+    expect(f.readEffectiveTable()).toContain('tcp dport 25432 accept');
+  });
+  it.each([
+    { title: 'closes a port', before: { tcp: ['22', '443'] }, after: { tcp: ['22'] } },
+    { title: 'narrows Allow from', before: { tcp: ['22'] }, after: { tcp: ['22'], from: ['198.51.100.0/24'] } },
+    { title: 'repairs live drift', before: { tcp: ['22'] }, after: { tcp: ['22'] } },
+  ])('the Firewall recipe $title without transition refusal', async ({ title, before, after }) => {
+    const f = await fixture();
+    const recipe = { ...f.step, id: 'owned-firewall', ...renderMachineFirewallOpenPortsV1(before) };
+    await f.backend.apply(recipe);
+    if (title === 'repairs live drift') f.setEffectiveTable(recipe.rules.replace('    iifname "lo" accept',
+      '    iifname "lo" accept\n    tcp dport 8081 accept'));
+    const replacement = { ...recipe, ...renderMachineFirewallOpenPortsV1(after) };
+    const plan = await checkMachineSetupEffectPlan({ basis, steps: [replacement], backend: f.backend });
+    expect(await applyMachineSetupEffectPlans({ plans: [{ plan }], backend: f.backend })).toMatchObject({ status: 'applied' });
+    expect(f.readEffectiveTable()).toBe(replacement.rules);
+  });
+
+  it('replaces its SSH rule for a removed Docker bridge', async () => {
+    const f = await fixture();
+    await f.listenSsh('LISTEN 0 128 0.0.0.0:22 0.0.0.0:* users:(("sshd",pid=412,fd=3))\n');
+    f.setNetwork({ interfaces: { ...os.interfaces, 'br-removed': [nativeInterface('172.18.0.1')] } });
+    const intent = MachineFirewallTransitionIntentV1Schema.parse({ ...boundedTransitionIntent({ kind: 'closed' }), kind: 'preserveSsh', caddy: {} });
+    const initial = materializeMachineFirewallTransitionV1(intent, readMachineFirewallTransitionFactsV1(
+      await f.backend.observe(createMachineFirewallTransitionObservationStepV1(intent))));
+    if (initial.status !== 'ready') throw new Error('Expected initial SSH transition');
+    await f.backend.apply(initial.steps[1]);
+    expect(f.readEffectiveTable()).toContain('iifname "br-removed"');
+    f.setNetwork({ interfaces: { ens18: [nativeInterface('10.10.0.4')] } });
+    const next = materializeMachineFirewallTransitionV1(intent, readMachineFirewallTransitionFactsV1(
+      await f.backend.observe(createMachineFirewallTransitionObservationStepV1(intent))));
+    expect(next.status).toBe('ready');
+    if (next.status !== 'ready') throw new Error('Expected replacement SSH transition');
+    await f.backend.apply(next.steps[1]);
+    expect(f.readEffectiveTable()).not.toContain('br-removed');
+    expect(f.readEffectiveTable()).toContain('tcp dport 22 accept');
+  });
+
+  it.each([true, false])('carries the Firewall recipe port 22 through private sharing (declaration: %s)', async declared => {
+    const f = await fixture();
+    await f.listenSsh('LISTEN 0 128 0.0.0.0:22 0.0.0.0:* users:(("sshd",pid=412,fd=3))\n');
+    const recipe = { ...f.step, id: 'owned-firewall', ...renderMachineFirewallOpenPortsV1({ tcp: ['22'] }) };
+    if (!declared) recipe.rules = recipe.rules.split('\n').filter(line => !line.includes('# happier-opened-ports ')).join('\n');
+    await f.backend.apply(recipe);
+    // libnftables readback of the recipe's unscoped IPv4 SSH permit.
+    f.setNativePolicy({ nftables: [
+      { chain: { family: 'inet', table: 'happier', name: 'input', type: 'filter', hook: 'input', policy: 'accept' } },
+      { rule: { family: 'inet', table: 'happier', chain: 'input', expr: [
+        { match: { op: '==', left: { payload: { protocol: 'tcp', field: 'dport' } }, right: 22 } }, { accept: null },
+      ] } },
+      { rule: { family: 'inet', table: 'happier', chain: 'input', expr: [
+        { match: { op: '==', left: { ct: { key: 'state' } }, right: 'new' } }, { drop: null },
+      ] } },
+    ] });
+    const intent = MachineFirewallTransitionIntentV1Schema.parse({ ...boundedTransitionIntent({ kind: 'closed' }), kind: 'preserveSsh', caddy: {} });
+    const candidate = materializeMachineFirewallTransitionV1(intent, readMachineFirewallTransitionFactsV1(
+      await f.backend.observe(createMachineFirewallTransitionObservationStepV1(intent))));
+    expect(candidate.status).toBe('ready');
+    if (candidate.status !== 'ready') throw new Error('Expected retained recipe permit');
+    await f.backend.apply(candidate.steps[1]);
+    expect(f.readEffectiveTable()).toContain('tcp dport 22 accept');
+  });
+
+  it.each(['Private sharing', 'Domain'])('carries declared opened ports through %s replacement', async surface => {
+    const f = await fixture();
+    const open = { tcp: ['443'], udp: ['5353'], from: ['198.51.100.0/24', '2001:db8::/64'] };
+    await f.backend.apply({ ...f.step, ...renderMachineFirewallOpenPortsV1(open) });
+    const base = boundedTransitionIntent({ kind: 'closed' });
+    const intent = MachineFirewallTransitionIntentV1Schema.parse({ ...base, kind: 'preserveSsh',
+      ...(surface === 'Private sharing' ? { caddy: {}, privateWorkloadBindings: {
+        environmentId: 'data-environment', bindings: [base.caddy.privateBinding],
+      } } : {}) });
+    const facts = readMachineFirewallTransitionFactsV1(await f.backend.observe(createMachineFirewallTransitionObservationStepV1(intent)));
+    expect(facts).toMatchObject({ status: 'available', openedPorts: open });
+    const candidate = materializeMachineFirewallTransitionV1(intent, facts);
+    if (candidate.status !== 'ready') throw new Error('Missing managed write candidate');
+    for (const step of candidate.steps) await f.backend.apply(step);
+    expect(f.readEffectiveTable()).toContain('ip saddr 198.51.100.0/24 tcp dport 443 accept');
+    expect(f.readEffectiveTable()).toContain('ip6 saddr 2001:db8::/64 meta l4proto udp ct original proto-dst 5353 accept');
+    const again = readMachineFirewallTransitionFactsV1(await f.backend.observe(createMachineFirewallTransitionObservationStepV1(intent)));
+    expect(again).toMatchObject({ status: 'available', openedPorts: open });
+  });
+
+  it.each(['Private sharing', 'Domain'])('refuses %s with undeclared 443 permits', async surface => {
+    const f = await fixture();
+    const rendered = renderMachineFirewallOpenPortsV1({ tcp: ['443'] });
+    const opened = { ...f.step, ...rendered, rules: rendered.rules.split('\n').filter(line => !line.includes('# happier-opened-ports ')).join('\n') };
     const base = boundedTransitionIntent({ kind: 'closed' });
     const intent = MachineFirewallTransitionIntentV1Schema.parse(surface === 'Domain'
       ? { ...base, kind: 'preserveSsh' }
@@ -864,6 +1000,15 @@ describe('native firewall bounded transition owner', () => {
       failure: { requiredFact: 'unrepresentedFirewallPermits' } });
     expect(f.readEffectiveTable()).toBe(before);
     expect(await f.fs.readFile(f.disk(rulesPath), 'utf8')).toBe(saved);
+  });
+
+  it('does not let a retained opened-port declaration defeat a reviewed SSH closure', () => {
+    const intent = boundedTransitionIntent({ kind: 'closed' });
+    const candidate = materializeMachineFirewallTransitionV1(intent, { status: 'available', ownedTable: 'present',
+      externalInterfaces: ['ens18'], privateInterfaces: [{ providerId: 'selected-provider', networkIdentity: 'selected-network',
+        hostAddress: '100.96.0.4', interfaceName: 'tun42' }], openedPorts: { tcp: ['22'] },
+      retainedSshEndpoints: [{ interfaceName: 'ens18', hostAddress: '0.0.0.0', port: 22, sourceCidrs: ['0.0.0.0/0'] }] });
+    expect(candidate).toEqual({ status: 'review_required', reason: 'plan_changed' });
   });
 
   it('keeps reviewed private database publications alongside Caddy through a later Domain reconciliation', async () => {

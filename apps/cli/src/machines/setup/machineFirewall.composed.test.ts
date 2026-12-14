@@ -76,6 +76,27 @@ async function fixture(mode: 'ask' | 'preauthorized', delayProgress = false) {
     let routes4: unknown = [{ dst: 'default', dev: 'ens18', gateway: '10.10.0.1' }], routes6: unknown = [];
     let ssh4 = '', ssh6 = '';
     let nativePolicy: unknown;
+    // OS readback follows the SSH rules actually installed by the root writer.
+    // Explicit policy fixtures still exercise unsupported/native failure cases.
+    const installedSshPolicy = () => ({ nftables: [
+        { chain: { family: 'inet', table: 'happier', name: 'input', type: 'filter', hook: 'input', policy: 'accept' } },
+        ...(table ?? '').split('\n').flatMap(line => {
+            const ssh = /^\s*iifname "([^"]+)" (?:(ip6?) daddr ([\da-fA-F:.]+) )?(ip6?) saddr ([\da-fA-F:./]+) tcp dport (\d+) accept\s*$/.exec(line);
+            if (!ssh) return [];
+            const [, device, destinationProtocol, destination, protocol, source, port] = ssh;
+            const [addr, length] = source!.split('/');
+            return [{ rule: { family: 'inet', table: 'happier', chain: 'input', expr: [
+                { match: { op: '==', left: { meta: { key: 'iifname' } }, right: device } },
+                ...(destination ? [{ match: { op: '==', left: { payload: { protocol: destinationProtocol, field: 'daddr' } }, right: destination } }] : []),
+                { match: { op: '==', left: { payload: { protocol, field: 'saddr' } }, right: { prefix: { addr, len: Number(length ?? (protocol === 'ip' ? 32 : 128)) } } } },
+                { match: { op: '==', left: { payload: { protocol: 'tcp', field: 'dport' } }, right: Number(port) } },
+                { accept: null },
+            ] } }];
+        }),
+        { rule: { family: 'inet', table: 'happier', chain: 'input', expr: [
+            { match: { op: '==', left: { ct: { key: 'state' } }, right: 'new' } }, { drop: null },
+        ] } },
+    ] });
     const events: ('prompt' | 'native')[] = [];
     os.interfaces = {};
     const calls: MachineSetupNativeCommand[] = [];
@@ -100,8 +121,8 @@ async function fixture(mode: 'ask' | 'preauthorized', delayProgress = false) {
             if (args.includes('-c')) return { code: 0, stdout: '', stderr: '' };
             if (args.includes('tables')) return { code: 0, stdout: JSON.stringify({ nftables: table ? [{ table: { family: 'inet', name: 'happier' } }] : [] }), stderr: '' };
             if (args.includes('-j') && args.includes('table')) return {
-                code: table && nativePolicy !== undefined ? 0 : 1,
-                stdout: nativePolicy === undefined ? '' : JSON.stringify(nativePolicy), stderr: '',
+                code: table && nativePolicy !== null ? 0 : 1,
+                stdout: JSON.stringify(nativePolicy === undefined ? installedSshPolicy() : nativePolicy), stderr: '',
             };
             if (args.includes('list')) return { code: table ? 0 : 1, stdout: table ?? '', stderr: '' };
             if (args.includes('-f')) { table = await fs.readFile(disk(args[args.indexOf('-f') + 1]!), 'utf8'); return { code: 0, stdout: '', stderr: '' }; }
@@ -185,6 +206,43 @@ async function fixture(mode: 'ask' | 'preauthorized', delayProgress = false) {
 }
 
 describe('firewall through the same P10 installed root invocation', () => {
+    it('closes TCP 443 by reapplying the real Firewall recipe with narrower ports', async () => {
+        const f = await fixture('preauthorized');
+        await f.setFirewallFacts({ interfaces: {
+            ens18: [{ address: '10.0.2.4', netmask: '255.255.255.0', family: 'IPv4',
+                mac: '00:00:00:00:00:01', internal: false, cidr: '10.0.2.4/24' }],
+        } });
+        const definition = PLUGIN_MANIFEST.contributes?.machineRecipes?.find(recipe => recipe.id === 'firewall');
+        if (!definition) throw new Error('Expected the built-in Firewall recipe');
+        const pluginId = PLUGIN_MANIFEST.id;
+        const apply = async (tcp: string[], revision: number) => {
+            const prepared = await prepareMachineSetupPlanV1({
+                firewallObservation: { requestId: `narrow-${revision}`, elevation: () => f.deps },
+                runNative: async command => command.executable === '/usr/sbin/nft' && command.args.includes('--version')
+                    ? { code: 0, stdout: 'nftables v1.0.9', stderr: '' }
+                    : { code: 1, stdout: '', stderr: 'Operation not permitted' },
+                readRecipes: async () => [{ id: `${pluginId}/${definition.id}`, pluginId,
+                    pluginVersion: PLUGIN_MANIFEST.version, definition }],
+                input: { homeId: 'home', machineId: 'machine', mode: 'effects', sources: [{ kind: 'direct',
+                    setup: { items: [{ kind: 'softwareRecipe', selection: {
+                        ref: { pluginId, recipeId: definition.id, revision: definition.revision }, inputs: { open: { tcp } },
+                    } }] } }] },
+                current: { status: 'ready', policy: { ...createEmptyMachineSetupDesiredV1(), revision }, metadataVersion: revision },
+            });
+            if ('errorCode' in prepared || !prepared.recipePlans?.length) throw new Error('Expected a Firewall recipe plan');
+            expect(await runElevatedEffect({ machineId: 'machine', operationId: `narrow-${revision}`,
+                effect: { kind: 'setupOperation', plans: prepared.recipePlans.map(({ plan }) => ({ plan })) } }, f.deps))
+                .toMatchObject({ outcome: 'applied' });
+        };
+        await apply(['22', '443'], 0);
+        expect(f.readTable()).toContain('tcp dport 443 accept');
+        expect(f.readTable()).toContain('ct original proto-dst 443 accept');
+        await apply(['22'], 1);
+        expect(f.readTable()).toContain('tcp dport 22 accept');
+        expect(f.readTable()).not.toContain('tcp dport 443 accept');
+        expect(f.readTable()).not.toContain('ct original proto-dst 443 accept');
+        expect(f.readTable()).toContain('ct state new drop');
+    });
     it('records first absence, re-applies drifted rules, and removes the installed Firewall recipe', async () => {
         const f = await fixture('preauthorized');
         await f.setFirewallFacts({ interfaces: {
@@ -281,6 +339,43 @@ describe('firewall through the same P10 installed root invocation', () => {
         expect(staged).toEqual([expect.stringContaining(sshRule), expect.stringContaining(sshRule)]);
         expect(f.readTable()).toContain(sshRule);
         expect(f.readTable()).toContain('tcp dport 443 accept');
+    });
+
+    it('recognizes Caddy 80 and 443 during a protected Network review without writing rules', async () => {
+        const f = await fixture('preauthorized');
+        await f.setFirewallFacts({ interfaces: {
+            ens18: [{ address: '10.10.0.4', netmask: '255.255.255.0', family: 'IPv4',
+                mac: '00:00:00:00:00:01', internal: false, cidr: '10.10.0.4/24' }],
+        } });
+        await machineNativeEffectAdmission.run({ operation: { operationId: 'domain-before-review', kind: 'deployments.domains.add' },
+            keys: [{ kind: 'machineSetup' }] }, native => settleMachineCaddyFirewallForHost({
+            machineId: 'machine', installationId: 'installation', operationId: native.operation.operationId, native,
+            basis: { kind: 'setup', machineId: 'machine', desiredRevision: 0 }, elevation: f.deps,
+            readDaemonProof: async () => ({ status: 'ready' }),
+            caddy: { publicBindings: [80, 443].map(port => ({ requirementId: `domain-${port}`, exposure: 'public', hostAddress: '0.0.0.0',
+                hostPort: port, containerPort: port, protocol: 'tcp' })) },
+        }));
+        expect(f.readTable()).toContain('tcp dport 80 accept');
+        expect(f.readTable()).toContain('tcp dport 443 accept');
+        const container = { Id: 'owned-caddy', Name: '/happier-caddy',
+            Config: { Image: nativeCaddyImage, Cmd: ['caddy', 'run', '--resume', '--config', '/etc/caddy/happier.json'],
+                Labels: { 'dev.happier.machine-setup.recipe': 'caddy@1' } },
+            HostConfig: { RestartPolicy: { Name: 'unless-stopped' }, Mounts: [], Binds: null,
+                PortBindings: Object.fromEntries([80, 443].map(port => [`${port}/tcp`, [{ HostIp: '0.0.0.0', HostPort: String(port) }]])) },
+            State: { Running: false }, NetworkSettings: { Networks: {}, Ports: null } };
+        f.setDocker(async command => {
+            if (command.args[0] === 'container' && command.args[1] === 'ls')
+                return { code: 0, stdout: JSON.stringify(container.Id), stderr: '' };
+            if (command.args[0] === 'container' && command.args[1] === 'inspect')
+                return { code: 0, stdout: JSON.stringify([container]), stderr: '' };
+            throw new Error('Network review must not mutate Docker');
+        });
+        const beforeReview = f.readTable();
+        expect(await inspectMachineReachabilityNativeFirewall({ machineId: 'machine', requestId: 'review-domain-firewall',
+            caddyObservation: { privateNetworks: [] },
+            basis: { kind: 'setup', machineId: 'machine', desiredRevision: 0 } }, f.deps))
+            .toMatchObject({ ok: true, facts: { status: 'available', caddy: { status: 'ready' } } });
+        expect(f.readTable()).toBe(beforeReview);
     });
 
     it('retains a workload through the Domain host and its real root CHECK/APPLY reconciliation', async () => {
@@ -553,6 +648,7 @@ describe('firewall through the same P10 installed root invocation', () => {
         }, ssh4: 'LISTEN 0 4096 0.0.0.0:22 0.0.0.0:* users:(("sshd",pid=412,fd=3))\n' });
         // The OS command boundary cannot read the retained table's JSON policy.
         // Keep the real native observer, root CHECK and elevation settlement.
+        f.setNativePolicy(null);
         const firewallIntent = MachineFirewallTransitionIntentV1Schema.parse({
             v: 1, kind: 'retainSsh', publicSsh: { kind: 'open', port: 22, sourceCidrs: ['0.0.0.0/0'] }, caddy: {},
         });

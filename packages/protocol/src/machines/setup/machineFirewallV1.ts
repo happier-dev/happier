@@ -97,6 +97,7 @@ export const MachineFirewallTransitionFactsV1Schema = lazyZodSchema(() => {
     z.object({ status: z.literal('available'), ownedTable: z.enum(['absent', 'present']), externalInterfaces: z.array(name),
       privateInterfaces: z.array(z.object({ providerId: name, networkIdentity: name, hostAddress: address, interfaceName: name }).strict()),
       retainedSshEndpoints: z.array(endpoint),
+      openedPorts: MachineFirewallOpenPortsV1Schema.optional(),
       privateWorkloadBindings: z.array(MachineFirewallPrivateWorkloadBindingsV1Schema).optional(),
       caddy: MachineCaddyFirewallObservationV1Schema.optional(),
     }).strict(),
@@ -134,30 +135,52 @@ export function getMachineFirewallOpenPortsInputSchemaV1(): PluginJsonSchemaV2 {
  */
 export function renderMachineFirewallOpenPortsV1(value: unknown): Readonly<{ rules: string; exposures: MachineFirewallExposureV1[] }> {
   const open = MachineFirewallOpenPortsV1Schema.parse(value);
+  const { host: permits, forward: forwarded, opened } = renderMachineFirewallOpenPortPermitsV1(open);
+  const host = ['ct state established,related accept', 'iifname "lo" accept', ...permits];
+  const forward = ['ct state established,related accept', ...forwarded];
+  host.push('ct state new drop');
+  forward.push('ct state new ct direction original ct status dnat drop');
+  const chain = (name: string, rules: readonly string[]) => `  chain ${name} {\n    type filter hook ${name} priority filter - 10; policy accept;\n${rules.map(rule => `    ${rule}\n`).join('')}  }\n`;
+  return {
+    rules: `table inet happier\ndelete table inet happier\ntable inet happier {\n${renderNativeFirewallOpenedPortsV1(open)}${chain('input', host)}${chain('forward', forward)}}\n`,
+    exposures: opened.map(({ protocol, port }) => ({ requirementId: `open-${protocol}-${port}`, hostAddress: '0.0.0.0',
+      hostPort: port, protocol, exposure: 'public' as const })),
+  };
+}
+
+/** Both the recipe and transition render these exact permits. */
+export function renderMachineFirewallOpenPortPermitsV1(open: MachineFirewallOpenPortsV1) {
   const sorted = (ports: readonly string[] | undefined) => [...new Set((ports ?? []).map(Number))].sort((a, b) => a - b);
   const opened = [...sorted(open.tcp).map(port => ({ protocol: 'tcp' as const, port })),
     ...sorted(open.udp).map(port => ({ protocol: 'udp' as const, port }))];
   const sources = [...new Set(open.from ?? [])];
-  const host = ['ct state established,related accept', 'iifname "lo" accept'];
-  const forward = ['ct state established,related accept'];
+  const host: string[] = [];
+  const forward: string[] = [];
+  const tcpPermits: { hostAddress: string; port: number }[] = [];
   for (const { protocol, port } of opened) {
     if (sources.length === 0) for (const family of ['ipv4', 'ipv6']) {
+      if (protocol === 'tcp') tcpPermits.push({ hostAddress: family === 'ipv4' ? '0.0.0.0' : '::', port });
       host.push(`meta nfproto ${family} ${protocol} dport ${port} accept`);
       forward.push(`meta l4proto ${protocol} meta nfproto ${family} ct original proto-dst ${port} accept`);
     }
     // The source expression already selects the family; nft drops a redundant nfproto selector.
     for (const source of sources) {
       const ip = source.includes(':') ? 'ip6' : 'ip';
+      if (protocol === 'tcp') tcpPermits.push({ hostAddress: ip === 'ip' ? '0.0.0.0' : '::', port });
       host.push(`${ip} saddr ${source} ${protocol} dport ${port} accept`);
       forward.push(`${ip} saddr ${source} meta l4proto ${protocol} ct original proto-dst ${port} accept`);
     }
   }
-  host.push('ct state new drop');
-  forward.push('ct state new ct direction original ct status dnat drop');
-  const chain = (name: string, rules: readonly string[]) => `  chain ${name} {\n    type filter hook ${name} priority filter - 10; policy accept;\n${rules.map(rule => `    ${rule}\n`).join('')}  }\n`;
-  return {
-    rules: `table inet happier\ndelete table inet happier\ntable inet happier {\n${chain('input', host)}${chain('forward', forward)}}\n`,
-    exposures: opened.map(({ protocol, port }) => ({ requirementId: `open-${protocol}-${port}`, hostAddress: '0.0.0.0',
-      hostPort: port, protocol, exposure: 'public' as const })),
-  };
+  return { host, forward, opened, tcpPermits };
+}
+const openedPortsMarker = '  # happier-opened-ports ';
+export function renderNativeFirewallOpenedPortsV1(open: MachineFirewallOpenPortsV1 | undefined): string {
+  return open ? `${openedPortsMarker}${JSON.stringify(open)}\n` : '';
+}
+/** Read only from the native owner's protected, reconciled saved rules. */
+export function readMachineFirewallOpenedPortsV1(rules: string): MachineFirewallOpenPortsV1 | undefined {
+  const lines = rules.split('\n').filter(line => line.startsWith(openedPortsMarker));
+  if (!lines.length) return undefined;
+  if (lines.length !== 1) throw new Error('Invalid opened-port declarations');
+  return MachineFirewallOpenPortsV1Schema.parse(JSON.parse(lines[0]!.slice(openedPortsMarker.length)));
 }

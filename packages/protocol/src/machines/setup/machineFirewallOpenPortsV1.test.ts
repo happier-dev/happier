@@ -6,6 +6,7 @@ describe('renderMachineFirewallOpenPortsV1', () => {
     const { rules } = renderMachineFirewallOpenPortsV1({ tcp: ['22'] });
     expect(rules).toBe([
       'table inet happier', 'delete table inet happier', 'table inet happier {',
+      '  # happier-opened-ports {"tcp":["22"]}',
       '  chain input {', '    type filter hook input priority filter - 10; policy accept;',
       '    ct state established,related accept', '    iifname "lo" accept',
       '    meta nfproto ipv4 tcp dport 22 accept', '    meta nfproto ipv6 tcp dport 22 accept',

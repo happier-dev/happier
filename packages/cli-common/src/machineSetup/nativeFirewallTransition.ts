@@ -1,10 +1,11 @@
+import { renderMachineFirewallOpenPortPermitsV1, renderNativeFirewallOpenedPortsV1, type MachineFirewallOpenPortsV1 } from '@happier-dev/protocol/machines/setup/machineFirewallV1';
 import { isIP } from 'node:net';
 import { MachineFirewallTransitionFactsV1Schema, type MachineFirewallTransitionIntentV1,
   type MachineFirewallTransitionFactsV1 } from '@happier-dev/protocol/machines/setup/machineRecipeV1';
 export type { MachineFirewallTransitionFactsV1 } from '@happier-dev/protocol/machines/setup/machineRecipeV1';
 import type { MachineRecipeStepV1, MachineSetupStepObservationV1 } from './index.js';
 import { readCaddyContainerFirewallExposures } from './nativeCaddy.js';
-import { nativeFirewallTransitionObservationStepId, nativeFirewallTransitionStepId, renderNativeFirewallPrivateWorkloads, replaceNativeFirewallPrivateWorkloads } from './nativeFirewallWorkloads.js';
+import { nativeFirewallTransitionObservationStepId, nativeFirewallTransitionStepId, renderNativeFirewallCaddyBindings, renderNativeFirewallPrivateWorkloads, replaceNativeFirewallPrivateWorkloads } from './nativeFirewallWorkloads.js';
 import type { MachineFirewallPrivateWorkloadBindingsV1, MachineFirewallTransitionBindingsV1 } from '@happier-dev/protocol/machines/setup/machineFirewallV1';
 
 type Firewall = Extract<MachineRecipeStepV1, { kind: 'firewall' }>;
@@ -111,15 +112,19 @@ export function materializeMachineFirewallTransitionV1(intent: MachineFirewallTr
   const sshScopes = publicSsh.kind === 'open' ? final : retained;
   if (bindings.some(binding => binding.exposure.protocol === 'tcp' && sshScopes.some(endpoint =>
     binding.exposure.hostPort === endpoint.port && (!binding.interfaces || binding.interfaces.includes(endpoint.interfaceName))
-      && overlapsAddress(binding.exposure.hostAddress, endpoint.hostAddress))))
+      && overlapsAddress(binding.exposure.hostAddress, endpoint.hostAddress)))
+    || intent.kind === 'retainSsh' && native.openedPorts
+      && renderMachineFirewallOpenPortPermitsV1(native.openedPorts).tcpPermits.some(permit => sshScopes.some(endpoint =>
+        permit.port === endpoint.port && overlapsAddress(permit.hostAddress, endpoint.hostAddress))))
     return { status: 'review_required', reason: 'plan_changed' };
-  return { status: 'ready', steps: [renderNativeFirewallTransitionStep(intent.caddy, workloads, retained),
-    renderNativeFirewallTransitionStep(intent.caddy, workloads, final)] };
+  return { status: 'ready', steps: [renderNativeFirewallTransitionStep(intent.caddy, workloads, retained, native.openedPorts),
+    renderNativeFirewallTransitionStep(intent.caddy, workloads, final, native.openedPorts)] };
 }
 
 /** One renderer for effect candidates and native carryability evidence. */
 export function renderNativeFirewallTransitionStep(caddy: MachineFirewallTransitionBindingsV1,
-  workloads: readonly MachineFirewallPrivateWorkloadBindingsV1[], sshEndpoints: readonly SshEndpoint[]): Firewall {
+  workloads: readonly MachineFirewallPrivateWorkloadBindingsV1[], sshEndpoints: readonly SshEndpoint[],
+  openedPorts?: MachineFirewallOpenPortsV1): Firewall {
     const privateBindings = [...(caddy.privateBinding ? [caddy.privateBinding] : []), ...workloads.flatMap(item => item.bindings)];
     const exposures = [...readCaddyContainerFirewallExposures(caddy), ...workloads.flatMap(item => item.bindings.map(binding => binding.exposure))];
     const host = ['ct state established,related accept', 'iifname "lo" accept'];
@@ -150,6 +155,10 @@ export function renderNativeFirewallTransitionStep(caddy: MachineFirewallTransit
     }
     // Machine closure is not a list of interfaces believed to be public.
     // Established/loopback/declared permits precede this one INPUT deny.
+    if (openedPorts) {
+      const permits = renderMachineFirewallOpenPortPermitsV1(openedPorts);
+      host.push(...permits.host); forward.push(...permits.forward);
+    }
     host.push('ct state new drop');
     // Supported Docker published-host traffic uses DNAT. Kernel connection
     // state remains correct across address changes/reboot without a retained
@@ -158,5 +167,5 @@ export function renderNativeFirewallTransitionStep(caddy: MachineFirewallTransit
     forward.push('ct state new ct direction original ct status dnat drop');
     const chain = (name: string, rules: readonly string[]) => `  chain ${name} {\n    type filter hook ${name} priority filter - 10; policy accept;\n${rules.map(rule => `    ${rule}\n`).join('')}  }\n`;
     return { id: nativeFirewallTransitionStepId, kind: 'firewall', exposures,
-      rules: `table inet happier\ndelete table inet happier\ntable inet happier {\n${renderNativeFirewallPrivateWorkloads(workloads)}${chain('input', host)}${chain('forward', forward)}}\n` };
+      rules: `table inet happier\ndelete table inet happier\ntable inet happier {\n${renderNativeFirewallOpenedPortsV1(openedPorts)}${renderNativeFirewallPrivateWorkloads(workloads)}${renderNativeFirewallCaddyBindings(caddy)}${chain('input', host)}${chain('forward', forward)}}\n` };
 }

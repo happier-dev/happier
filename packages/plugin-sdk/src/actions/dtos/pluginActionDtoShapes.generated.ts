@@ -6820,6 +6820,22 @@ export type ActionDtoShape_1b75c48a279349a1 = [
 export type ActionDtoShape_1b7c83b243f58898 = [
     (ActionDtoShape_df3434ae2b23af81)[] | undefined
 ][0];
+export type ActionDtoShape_1b8b78c1fa903a92 = [
+    {
+        machineId: string;
+        installationId: string;
+        currentPostureRevision: null | number;
+        currentSelections: ActionDtoShape_750cf237ff38eaeb[];
+        change: ActionDtoShape_54299786fabf0ef5;
+        occurrences: ActionDtoShape_a969417d8b3960a4[];
+        recipePlans: ActionDtoShape_26ef42ab79d23a0c[];
+        homeRelay?: ActionDtoShape_1136278eab27b65a;
+        nativeFirewall?: ActionDtoShape_5e1607cfef1ad1be;
+        firewallTransition?: ActionDtoShape_7fb1a0c93e79d2cf;
+        nativeProfiles?: ActionDtoShape_5c7538ddda8ef585;
+        credentialFileReview?: ActionDtoShape_dafd66f7a2a79cd9;
+    }
+][0];
 export type ActionDtoShape_1b91f037e93dfab2 = [
     undefined | ActionDtoShape_6daa805cfd80056e | ActionDtoShape_2bb4e41ab3f6ae69 | ActionDtoShape_0525a3a41a1a7a37
 ][0];
@@ -10556,16 +10572,6 @@ export type ActionDtoShape_2b63bda965c0a93f = [
 export type ActionDtoShape_2b6511e527188aba = [
     PluginUiDatabaseConnectionReadReferenceV1 | ActionDtoShape_51b46e8bba19729c | ActionDtoShape_bd824b4613f53951 | ActionDtoShape_1a14c3c7ae86e778 | ActionDtoShape_76813bcc80872d23 | ActionDtoShape_ad85d535231e0580 | ActionDtoShape_a04039d83eacfc64
 ][0];
-export type ActionDtoShape_2b67bc49e646bbc9 = [
-    {
-        revision: number;
-        management: ActionDtoShape_3a3a8eb9ae1a40d5;
-        privateNetworks: ActionDtoShape_78c5a5013e9490f7[];
-        ingress: ActionDtoShape_619911a47c7af733[];
-        nativeFirewall?: ActionDtoShape_39d2e66266b540c1;
-        recovery?: ActionDtoShape_bfeeb24c1de9871f;
-    }
-][0];
 export type ActionDtoShape_2b91420e01952756 = [
     undefined | ActionDtoShape_86c93792d1d54f26
 ][0];
@@ -12850,6 +12856,18 @@ export type ActionDtoShape_351ce3ab5a77f6ea = [
         input: ActionDtoShape_1cd782eb72bb7696;
     }
 ][0];
+export type ActionDtoShape_3522d26521dde07a = [
+    {
+        status: 'available';
+        ownedTable: 'absent' | 'present';
+        externalInterfaces: string[];
+        privateInterfaces: ActionDtoShape_0459e56764fbdcfc[];
+        retainedSshEndpoints: ActionDtoShape_20e32044125418d3[];
+        openedPorts?: ActionDtoShape_8de248ec7262bfb2;
+        privateWorkloadBindings?: ActionDtoShape_65e511078ee96579;
+        caddy?: ActionDtoShape_9be5ae78546fe4f3;
+    }
+][0];
 export type ActionDtoShape_352fdb662af48132 = [
     ActionDtoShape_ddaf479886766200 | ActionDtoShape_aaf25a0e0607c1e9
 ][0];
@@ -14047,9 +14065,6 @@ export type ActionDtoShape_39cf14822bc132da = [
         kind: 'afterField';
         fieldId: string;
     }
-][0];
-export type ActionDtoShape_39d2e66266b540c1 = [
-    undefined | ActionDtoShape_bdb87ba9a6c33a25 | ActionDtoShape_eb3a5e1b110dbb32
 ][0];
 export type ActionDtoShape_39d49a4d54887b72 = [
     undefined | ActionDtoShape_ee1ffd8117123d44
@@ -22230,6 +22245,9 @@ export type ActionDtoShape_5e0171ae7986a884 = [
         diskHash: string;
     }
 ][0];
+export type ActionDtoShape_5e1607cfef1ad1be = [
+    undefined | ActionDtoShape_3522d26521dde07a | ActionDtoShape_eb3a5e1b110dbb32
+][0];
 export type ActionDtoShape_5e1891df11ba07b0 = [
     null | ActionDtoShape_963e8b7513cc321a
 ][0];
@@ -24033,6 +24051,16 @@ export type ActionDtoShape_65d3b258f05c0471 = [
     {
         rootDisk: boolean;
         attachedVolumes: boolean;
+    }
+][0];
+export type ActionDtoShape_65d712f821505309 = [
+    {
+        revision: number;
+        management: ActionDtoShape_3a3a8eb9ae1a40d5;
+        privateNetworks: ActionDtoShape_78c5a5013e9490f7[];
+        ingress: ActionDtoShape_619911a47c7af733[];
+        nativeFirewall?: ActionDtoShape_5e1607cfef1ad1be;
+        recovery?: ActionDtoShape_bfeeb24c1de9871f;
     }
 ][0];
 export type ActionDtoShape_65e511078ee96579 = [
@@ -29718,22 +29746,6 @@ export type ActionDtoShape_7d8aaa887dfed951 = [
         name: string;
     }
 ][0];
-export type ActionDtoShape_7d9163fc7709ebe0 = [
-    {
-        machineId: string;
-        installationId: string;
-        currentPostureRevision: null | number;
-        currentSelections: ActionDtoShape_750cf237ff38eaeb[];
-        change: ActionDtoShape_54299786fabf0ef5;
-        occurrences: ActionDtoShape_a969417d8b3960a4[];
-        recipePlans: ActionDtoShape_26ef42ab79d23a0c[];
-        homeRelay?: ActionDtoShape_1136278eab27b65a;
-        nativeFirewall?: ActionDtoShape_39d2e66266b540c1;
-        firewallTransition?: ActionDtoShape_7fb1a0c93e79d2cf;
-        nativeProfiles?: ActionDtoShape_5c7538ddda8ef585;
-        credentialFileReview?: ActionDtoShape_dafd66f7a2a79cd9;
-    }
-][0];
 export type ActionDtoShape_7d917989e67547d1 = [
     undefined | ActionDtoShape_488608d84174ac13
 ][0];
@@ -33461,6 +33473,9 @@ export type ActionDtoShape_8ddd32b3c748ec59 = [
         bundleSchemaId: 'skills.skill_md_v1';
         entries: ActionDtoShape_eb2d1e1484969538[];
     }
+][0];
+export type ActionDtoShape_8de248ec7262bfb2 = [
+    undefined | ActionDtoShape_e6d4e6a46fc80e8e
 ][0];
 export type ActionDtoShape_8de56685c7e342cf = [
     {
@@ -44473,17 +44488,6 @@ export type ActionDtoShape_bdb39c1acc416b9e = [
         displayName: string;
     }
 ][0];
-export type ActionDtoShape_bdb87ba9a6c33a25 = [
-    {
-        status: 'available';
-        ownedTable: 'absent' | 'present';
-        externalInterfaces: string[];
-        privateInterfaces: ActionDtoShape_0459e56764fbdcfc[];
-        retainedSshEndpoints: ActionDtoShape_20e32044125418d3[];
-        privateWorkloadBindings?: ActionDtoShape_65e511078ee96579;
-        caddy?: ActionDtoShape_9be5ae78546fe4f3;
-    }
-][0];
 export type ActionDtoShape_bdbab624e7ea2637 = [
     {
         kind: 'current-session';
@@ -53650,6 +53654,13 @@ export type ActionDtoShape_e6bfb1e0d8289160 = [
 ][0];
 export type ActionDtoShape_e6ca57a0fa3257a1 = [
     ActionDtoShape_3c1b3d29ab59a2c8 | ActionDtoShape_289bed48b9265fbc
+][0];
+export type ActionDtoShape_e6d4e6a46fc80e8e = [
+    {
+        tcp: string[];
+        udp?: string[] | undefined;
+        from?: string[] | undefined;
+    }
 ][0];
 export type ActionDtoShape_e6d9492d03fd3dd7 = [
     ActionDtoShape_6239e20c62659797 & Readonly<ActionDtoShape_e3ab50eae7c51dd6> & Readonly<ActionDtoShape_68e2e903536c43ee> & Readonly<ActionDtoShape_734fc9ce3996bdfc>
