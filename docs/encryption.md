@@ -5190,7 +5190,25 @@ Account content keys. An existing encrypted Artifact read returns the typed
 HTTP dispatch and the MCP presenter: the content is end-to-end encrypted and
 cannot be read by a remote assistant through Home. Missing Artifacts still return
 null, and plain Account content remains readable through the same signed path.
-Installed Machine keys are not used to turn this request into a plaintext relay.
+Installed Machine keys are not used to turn this request into a plaintext relay:
+the daemon runs the call with its installed sign-in without that sign-in's keys
+(`projectInstalledCredentialsForCall`), so Session content, Account documents,
+memory, detached Runs, external Sessions and sealed sends return the same
+`e2ee_machine_required`. The person's open app holds its own keys, so the daemon's
+client port refuses such a call before it reaches the app
+(`requireAccountKeysForClientActions`); only command and file Actions
+(`isClientCommandOrFileActionId`), which act on a computer and answer without
+Account content, still go there. A plugin is code with readers of its own, so such a
+call never starts a plugin Action or a plugin's options
+(`refusePluginCallWithoutAccountKeys`), nor does a built-in Action that would start
+one itself, such as `wait` (`createCliActionExecutor`); finding the Action still works. On another
+person's Machine the daemon's packet handler refuses the call first with
+`target_not_local`.
+Approval rules still apply: a held Action is sealed for its person with the
+installed sign-in, and a deferred replay runs under that person's own decision. An
+Action that waits inside the call can read and settle only the Ask it created. The
+call itself still has no keys after approval, so an effect that reads or writes
+encrypted content then refuses with the same cause.
 Signed SDK and remote MCP metadata Actions still receive the requester's Account
 identity and persisted mode, without opening token content access. This includes
 Local History status with `includeTotals:false`; Project admission consumes that

@@ -1,0 +1,473 @@
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import { once } from 'node:events';
+import fastify from 'fastify';
+import { serializerCompiler, validatorCompiler, type ZodTypeProvider } from 'fastify-type-provider-zod';
+import { Server } from 'socket.io';
+import { io as connectSocket } from 'socket.io-client';
+import tweetnacl from 'tweetnacl';
+import { expect, it, vi } from 'vitest';
+import { API_TOKEN_FULL_GRANT_V1, signAccountContentKeyBindingV1 } from '@happier-dev/protocol';
+import { deriveAccountMlDsa65PublicKey, signAccountMlDsa65 } from '@happier-dev/protocol/crypto/accountMlDsa65';
+import { createAccountPqEnrollmentSigningInput, createAccountPqPossessionSigningInput } from '@happier-dev/protocol/crypto/accountPqEnrollment';
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
+import { deriveAccountContentRootV2, deriveAccountSigningSeedV2 } from '@happier-dev/protocol/crypto/keyDerivation';
+import { deriveAccountXWingDraft11PublicKey } from '@happier-dev/protocol/crypto/xWingDraft11';
+import { createSessionOwnerMetadataV1, encodeSessionOwnerMetadataEnvelopeV1, projectSessionSharedMetadataV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
+import { sealSessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
+import { FeaturesResponseSchema } from '@happier-dev/protocol/features/payload/featuresResponseSchema';
+import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { SOCKET_RPC_EVENTS, type SocketRpcRequestPayload } from '@happier-dev/protocol/socketRpc';
+import { UiActionDispatchRequestV1Schema } from '@happier-dev/protocol/actions/clientDispatchV1';
+import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
+import type { ActionExecuteResult } from '@happier-dev/protocol';
+import type { Fastify as AppFastify } from '../../../../server/sources/app/api/types';
+import { createLightSqliteHarness } from '../../../../server/sources/testkit/lightSqliteHarness';
+import { db } from '../../../../server/sources/storage/db';
+import { inTx } from '../../../../server/sources/storage/inTx';
+import { admitAccountPqEnrollmentInTx } from '../../../../server/sources/app/encryption/accountContentKeyAdmission';
+import { auth } from '../../../../server/sources/app/auth/auth';
+import { getOrCreateServerIdentityId } from '../../../../server/sources/app/serverIdentity/serverIdentity';
+import { enableAuthentication } from '../../../../server/sources/app/api/utils/enableAuthentication';
+import { sessionRoutes } from '../../../../server/sources/app/api/routes/session/sessionRoutes';
+import { artifactsRoutes } from '../../../../server/sources/app/api/routes/artifacts/artifactsRoutes';
+import { registerAccountEncryptionRoutes } from '../../../../server/sources/app/api/routes/account/registerAccountEncryptionRoutes';
+import { registerAccountProfileRoute } from '../../../../server/sources/app/api/routes/account/registerAccountProfileRoute';
+import { registerAccountApiTokenManagementRoutes } from '../../../../server/sources/app/api/routes/auth/registerAccountApiTokenManagementRoutes';
+import { machinesRoutes } from '../../../../server/sources/app/api/routes/machines/machinesRoutes';
+import { registerAccountSettingsRoutes } from '../../../../server/sources/app/api/routes/account/registerAccountSettingsRoutes';
+import { registerAutomationActionIndexRoutes } from '../../../../server/sources/app/api/routes/automations/registerAutomationActionIndexRoutes';
+import { registerRemoteMcpRoutes } from '../../../../server/sources/app/api/routes/mcp/registerRemoteMcpRoutes';
+import { remoteMcpTestRequest } from '../../../../server/sources/app/api/routes/mcp/remoteMcpTestWire';
+import { registerExternalActionRoutes } from '../../../../server/sources/app/api/routes/actions/registerExternalActionRoutes';
+import { createExternalActionDaemonDispatcher, EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1 } from '../../../../server/sources/app/api/socket/externalActionDispatcher';
+import { buildRpcMethodRoom } from '../../../../server/sources/app/api/socket/rpc/rpcMethodRoom';
+import { qualifyCurrentAccountStoredContentSocket } from '../../../../server/sources/app/api/testkit/accountStoredContentCompatibility';
+import { encrypt } from '@/api/encryption';
+import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import type { RpcHandler } from '@/api/rpc/types';
+import { createAccountArtifactStore } from '@/api/artifacts/accountArtifactStore';
+import { ApiMachineClient } from '@/api/apiMachine';
+import { verifyExternalActionExecutionAuthorizationCurrent } from '@/api/externalActionExecutionAuthorization';
+import * as installationIdentity from '@/daemon/identity/store';
+import { createDaemonShutdownCancellationDomains } from '@/daemon/startup/shutdownCancellationDomains';
+import { writeStoredCredentialsForServerId } from '@/persistence';
+import { registerExternalActionRpcHandler } from '@/rpc/handlers/externalAction';
+import { sealSessionMessageContent } from '@/session/transport/encryption/sessionStoredContentCodec';
+import { getActiveAccountSettingsSnapshot, resetActiveAccountSettingsSnapshotForTests } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
+import { bootstrapAccountSettingsContext } from '@/settings/accountSettings/bootstrapAccountSettingsContext';
+import { updateAccountSettingsV2WithRetry } from '@/settings/accountSettings/updateAccountSettingsV2WithRetry';
+import { installAxiosFastifyAdapter } from '@/testkit/http/axiosAdapter';
+import { createDaemonApprovalExecutionOriginCurrentnessFromCredentials } from './daemonExternalActionTargetResolver';
+import { createDaemonExternalActionContributedApprovalReplay, createDaemonExternalActionContributedDefinitionLister, createDaemonExternalActionContributedInvoker } from './createDaemonExternalActionContributedInvoker';
+import { createDaemonExternalActionExecution } from './execution';
+import { createExternalActionRuntime } from './externalActionRuntime.testkit';
+import { createCliActionExecutorFromCredentials } from '@/session/actions/createCliActionExecutorFromCredentials';
+
+const MESSAGE_CANARY = 'canary-session-message-7c2e';
+const TITLE_CANARY = 'canary-session-title-91fa';
+const ARTIFACT_CANARY = 'canary-artifact-40bd';
+const APP_CANARY = 'canary-open-app-hit-2d6e';
+const canaries = [MESSAGE_CANARY, TITLE_CANARY, ARTIFACT_CANARY, APP_CANARY] as const;
+const sessionReaders = ['session.transcript.get', 'session.messages.recent.get', 'session.history.get', 'session.events.get'] as const;
+
+const unmounted = <T>(name: string): T => {
+  const unavailable = () => { throw new Error(`Unexpected daemon capability: ${name}`); };
+  return new Proxy(unavailable, { get: unavailable }) as T;
+};
+
+async function createEncryptedAccount(seed: number) {
+  const machineKey = new Uint8Array(32).fill(seed);
+  const publicKey = tweetnacl.box.keyPair.fromSecretKey(machineKey).publicKey;
+  const recoverySecret = new Uint8Array(32).fill(seed + 1);
+  const signing = tweetnacl.sign.keyPair.fromSeed(recoverySecret);
+  const { id } = await db.account.create({ data: { encryptionMode: 'e2ee',
+    publicKey: Buffer.from(signing.publicKey).toString('hex'), contentPublicKey: publicKey,
+    contentPublicKeySig: signAccountContentKeyBindingV1({ accountSigningSecretKey: signing.secretKey, contentPublicKey: publicKey }) } });
+  // Signed-in apps enroll the Account's current keys; connecting an assistant needs them.
+  const contentRoot = deriveAccountContentRootV2(recoverySecret);
+  const signingSeed = deriveAccountSigningSeedV2(recoverySecret);
+  const prepared = await inTx(tx => admitAccountPqEnrollmentInTx(tx, id, { operation: 'prepare_pq_enrollment' }));
+  if (prepared.status !== 'ready') throw new Error('Account key enrollment was not prepared');
+  const encode = (value: Uint8Array) => encodeBase64(value, 'base64url');
+  const binding = { v: 1 as const, homeId: await getOrCreateServerIdentityId(), accountId: id, ed25519Pk: prepared.ed25519Pk,
+    predecessorInstallations: prepared.predecessorInstallations,
+    mlDsa65Pk: encode(await deriveAccountMlDsa65PublicKey(signingSeed)),
+    xWingDraft11Pk: encode(await deriveAccountXWingDraft11PublicKey(contentRoot)) };
+  const possessionSignature = encode(await signAccountMlDsa65(createAccountPqPossessionSigningInput(binding), signingSeed, randomBytes));
+  const enrolled = await inTx(tx => admitAccountPqEnrollmentInTx(tx, id, { operation: 'enroll_pq',
+    mlDsa65Pk: binding.mlDsa65Pk, xWingDraft11Pk: binding.xWingDraft11Pk, possessionSignature,
+    incumbentSignature: encode(tweetnacl.sign.detached(createAccountPqEnrollmentSigningInput(binding), signing.secretKey)) }));
+  if (enrolled.status !== 'enrolled') throw new Error('Account keys were not enrolled');
+  const token = await auth.createToken(id, undefined, { kind: 'account', authority: 'present_user', signIn: 'new' });
+  return { id, token, encryption: { type: 'dataKey' as const, machineKey, publicKey, contentRoot } };
+}
+
+// Real OAuth, Home admission and routes, the daemon's own packet handler, Action
+// factory and key opening. The installed sign-in holds this computer's keys, as the
+// running daemon's does, and no test code writes an answer of the Home or daemon.
+async function withRemoteAssistantHome(run: (home: Readonly<{
+  accountId: string; token: string; machineId: string; sessionId: string; artifactId: string;
+  connect: (token: string) => Promise<(actionId: string, input: object, target?: object) => Promise<string>>;
+  own: (actionId: string, input: object) => Promise<ActionExecuteResult>;
+  requireApproval: (actionId: string) => Promise<void>;
+  pluginRuns: () => number;
+  /** Opens the person's app, which answers Actions with its own keys. Returns the Actions that reach it. */
+  openApp: (answers: Readonly<Record<string, object>>) => string[];
+  executed: string[];
+}>) => Promise<void>) {
+  const serverIdentityId = 'srv_mcp_session';
+  const sqlite = await createLightSqliteHarness({ tempDirPrefix: 'mcp-session-', initAuth: true, initEncrypt: true,
+    env: { HAPPIER_SERVER_IDENTITY_ID: serverIdentityId, HAPPIER_PUBLIC_SERVER_URL: 'https://home.happier.example',
+      AUTH_REQUIRED_LOGIN_PROVIDERS: '', AUTH_LOGIN_ELIGIBILITY_CACHE_TTL_MS: '0',
+      HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional' } });
+  const app = fastify();
+  app.setValidatorCompiler(validatorCompiler);
+  app.setSerializerCompiler(serializerCompiler);
+  const typed = app.withTypeProvider<ZodTypeProvider>() as unknown as AppFastify;
+  enableAuthentication(typed);
+  const io = new Server({ transports: ['websocket'] });
+  io.attach(app.server);
+  let daemon: ReturnType<typeof connectSocket> | undefined;
+  let restoreHttp: (() => void) | undefined;
+  try {
+    const account = await createEncryptedAccount(17);
+    // The computer holds a terminal sign-in; the person connects from an app sign-in.
+    const installed = { encryption: account.encryption, token: await auth.createToken(account.id, undefined, {
+      kind: 'terminal', authority: 'account_automation', signIn: 'new' }) };
+    const machineId = randomUUID();
+    const installationId = randomUUID();
+    const installation = tweetnacl.sign.keyPair();
+    const installationRecord = { version: 1 as const, installationId, createdAt: 1,
+      publicKey: encodeBase64(installation.publicKey, 'base64url'), privateKey: encodeBase64(installation.secretKey, 'base64url') };
+    await db.machine.create({ data: { id: machineId, accountId: account.id, installationId,
+      installationPublicKey: Buffer.from(installation.publicKey), metadata: 'opaque', active: true,
+      operationProtocolCapabilitiesRevision: 1,
+      operationProtocolCapabilities: { externalActionExecutionAuthorization: { protocolVersions: [1] } } } });
+    const metadata = { machineId, path: '/workspace', host: 'own', homeDir: '/home/own', permissionMode: 'default',
+      summary: { text: TITLE_CANARY, updatedAt: 1 } };
+    const owner = createSessionOwnerMetadataV1({ metadata });
+    if (!owner.ok) throw new Error('Canonical owner metadata fixture refused');
+    const sessionKey = new Uint8Array(32).fill(24);
+    const session = await db.session.create({ data: { accountId: account.id, tag: randomUUID(), encryptionMode: 'e2ee', metadataLayoutVersion: 1,
+      metadata: encodeBase64(encrypt(sessionKey, 'dataKey', projectSessionSharedMetadataV1({ metadata }))),
+      ownerMetadata: encodeSessionOwnerMetadataEnvelopeV1(sealSessionOwnerMetadataEnvelopeV1({
+        writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
+        material: { type: 'dataKey', machineKey: account.encryption.machineKey },
+        ownerMetadata: owner.ownerMetadata, randomBytes: tweetnacl.randomBytes })),
+      seq: 1, active: true, lastActiveAt: new Date() } });
+    await db.sessionDataKeyEnvelope.create({ data: { sessionId: session.id, recipientAccountId: account.id,
+      encryptedDataKey: sealEncryptedDataKeyEnvelopeV1({ purpose: 'session', suite: 'legacy', dataKey: sessionKey,
+        recipientPublicKey: account.encryption.publicKey, randomBytes: tweetnacl.randomBytes }) } });
+    await db.accessKey.create({ data: { accountId: account.id, machineId, sessionId: session.id, data: 'opaque' } });
+    await db.sessionMessage.create({ data: { sessionId: session.id, seq: 1, messageRole: 'agent',
+      content: sealSessionMessageContent({ mode: 'e2ee', ctx: { encryptionKey: sessionKey, encryptionVariant: 'dataKey' },
+        payload: { role: 'agent', content: { type: 'text', text: MESSAGE_CANARY } } }) } });
+    vi.spyOn(installationIdentity, 'readInstallationIdentityIfExistsSync').mockReturnValue(installationRecord);
+
+    const dispatch = createExternalActionDaemonDispatcher({ io });
+    const clientId = 'https://claude.ai/oauth/mcp/client-metadata.json';
+    const redirectUri = 'https://claude.ai/api/mcp/auth_callback';
+    const resource = 'https://home.happier.example/mcp';
+    registerRemoteMcpRoutes(typed, { dispatch, oauth: { fetchClientMetadata: async () => ({
+      client_id: clientId, client_name: 'Claude.ai', redirect_uris: [redirectUri],
+      grant_types: ['authorization_code'], response_types: ['code'], token_endpoint_auth_method: 'none',
+    }) } });
+    registerExternalActionRoutes(typed, { dispatch });
+    for (const register of [sessionRoutes, artifactsRoutes, registerAccountEncryptionRoutes, registerAccountProfileRoute,
+      registerAccountSettingsRoutes, registerAutomationActionIndexRoutes, registerAccountApiTokenManagementRoutes, machinesRoutes]) register(typed);
+    const address = await app.listen({ host: '127.0.0.1', port: 0 });
+    restoreHttp = installAxiosFastifyAdapter({ app, origin: address });
+    const features = FeaturesResponseSchema.parse({ features: { sessions: { enabled: true } },
+      capabilities: { serverIdentity: { serverIdentityId } } });
+    vi.stubGlobal('fetch', async () => Response.json(features));
+    await writeStoredCredentialsForServerId(serverIdentityId, installed);
+
+    const isSessionCallerCurrent = async () => true;
+    const machineClient = new ApiMachineClient(installed.token, { id: machineId, encryptionMode: 'e2ee', encryptionVariant: 'dataKey',
+      encryptionKey: account.encryption.machineKey, metadataVersion: 0, daemonState: null, daemonStateVersion: 0,
+      metadata: { host: 'own', platform: 'linux', happyCliVersion: 'dev', homeDir: '/home/own', happyHomeDir: '/home/own/.happier' } });
+    // One installed plugin, whose Action runs without asking.
+    let pluginRuns = 0;
+    const pluginLease = { registry: createExternalActionRuntime('global', 'acme.external',
+      async () => { pluginRuns += 1; },
+      pluginId => ({ serverIdentityId, materializationRef: { pluginId, machineId, materializationId: 'fixture-materialization' } }),
+      () => ({ serverId: serverIdentityId, machineId }), undefined, undefined, 'safe', undefined, { surfaces: ['mcp'] }),
+    source: 'active' as const, durableRevision: 0, release: async () => {} };
+    const approvalExecutionOriginCurrentness = createDaemonApprovalExecutionOriginCurrentnessFromCredentials({
+      credentials: installed, serverId: serverIdentityId, serverApiUrl: address, machineId, isSessionCallerCurrent });
+    const createExecutor = createDaemonExternalActionExecution({
+      params: { machineId, serverId: serverIdentityId, serverBaseUrl: address, credentials: installed,
+        getApiMachineForSessions: () => machineClient, resolveServerFeaturesSnapshot: () => ({ status: 'ready', provenance: 'authenticated', features }),
+        resolveCurrentMachineExecutionOriginContext: async () => ({ machineId, serverIdentityId }) },
+      requiresPortableSessionSpawnServerIdentity: () => false,
+      requesterAccountOperationContext: unmounted('requesterAccountOperationContext'),
+      acquireDaemonPluginRuntimeRegistryLease: unmounted('pluginRegistry'),
+      shutdownCancellationDomains: createDaemonShutdownCancellationDomains(),
+      isSessionCallerCurrent,
+      externalActionApprovalExecutionOriginCurrentness: approvalExecutionOriginCurrentness,
+      externalActionIngressOwner: undefined,
+      externalActionContributedApprovalReplay: createDaemonExternalActionContributedApprovalReplay({ credentials: installed,
+        isApprovalExecutionOriginCurrent: approvalExecutionOriginCurrentness, acquireRuntimeRegistryLease: async () => pluginLease,
+        readInstallationIdentity: () => installationRecord }),
+      observeContributedPluginExecution: request => machineClient.observePluginActionExecution(request), relayDiscussionAgentPublication: unmounted('discussion'),
+      externalActionInstallationIdentity: installationRecord, ownerRemainder: unmounted('processRemainder'),
+      isRuntimePublicationQuiescing: () => false, pluginRuntimeController: unmounted('plugins'),
+      connectedAccountRequestAuthRegistry: unmounted('connectedAccounts'),
+      requireConnectedAccountRequestAuthHttpPort: unmounted('connectedAccountHttp'),
+      localServicesActionFeatureGate: unmounted('localServicesGate'), localServicesRuntimeActionRoutes: unmounted('localServicesRoutes'),
+      localServicesRuntime: unmounted('localServices'),
+      externalActionContributedInvoker: createDaemonExternalActionContributedInvoker({ acquireRuntimeRegistryLease: async () => pluginLease,
+        observePluginExecution: request => machineClient.observePluginActionExecution(request) }),
+      externalActionContributedDefinitionLister: createDaemonExternalActionContributedDefinitionLister({ tryAcquireRuntimeRegistryLease: () => pluginLease }),
+      externalActionTranscriptFollowLeaseRegistry: null,
+    });
+    const executed: string[] = [];
+    let receive: RpcHandler | undefined;
+    registerExternalActionRpcHandler({ registerHandler: (_method, handler) => { receive = handler; } }, {
+      machineId, currentServerId: serverIdentityId, currentServerHttpBaseUrl: address,
+      resolveAccountId: async () => account.id, resolveInstallationId: () => installationId,
+      externalActionMachineRequestPrivateKey: installation.secretKey,
+      verifyExecutionAuthorization: args => verifyExternalActionExecutionAuthorizationCurrent({ ...args,
+        privateKey: installation.secretKey, installationId, serverHttpBaseUrl: address }),
+      resolveEncryption: async () => ({ serverIdentityId, material: { type: 'dataKey', machineKey: account.encryption.machineKey },
+        resolveAuthenticatedOwnAccountId: async () => account.id }),
+      resolveTarget: async () => ({ kind: 'machine', machineId }),
+      executor: { execute: (...args) => { executed.push(args[0]); return createExecutor(installed).execute(...args); } },
+    });
+    const joined = new Promise<void>(resolve => io.once('connection', socket => {
+      socket.data.clientType = 'machine-scoped'; socket.data.userId = account.id;
+      socket.data.machineId = machineId; socket.data.verifiedMachineInstallationId = installationId;
+      qualifyCurrentAccountStoredContentSocket(socket);
+      void Promise.resolve(socket.join(buildRpcMethodRoom({ userId: account.id,
+        method: `${machineId}:${EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1}` }))).then(resolve);
+    }));
+    daemon = connectSocket(address, { transports: ['websocket'], reconnection: false, autoConnect: false });
+    daemon.on(SOCKET_RPC_EVENTS.REQUEST, async (packet: SocketRpcRequestPayload, acknowledge: (response: unknown) => void) => {
+      acknowledge(await runWithServerHttpBaseUrl(address, async () => await receive!(packet.params, {
+        ...(packet.authorization ? { authorization: packet.authorization } : {}),
+        ...(packet.machineAdmission ? { machineAdmission: packet.machineAdmission } : {}),
+      })));
+    });
+    const connected = once(daemon, 'connect'); daemon.connect(); await Promise.all([connected, joined]);
+
+    const own = (actionId: string, input: object) => runWithServerHttpBaseUrl(address, async () =>
+      await createExecutor(installed).execute(actionId, input, { surface: 'ui', authority: 'present_user',
+        actionCaller: { kind: 'host' }, serverId: serverIdentityId, serverIdentityId, runtimeAccountId: account.id }));
+    const { artifactId } = await runWithServerHttpBaseUrl(address, () => createAccountArtifactStore({ credentials: installed,
+      serverIdentityId, getAccountEncryptionMode: async () => 'e2ee' }).create({ header: { title: ARTIFACT_CANARY }, body: ARTIFACT_CANARY }));
+
+    // This computer opens all of it for its own person, so a refusal below is not a broken fixture.
+    expect(JSON.stringify(await own('session.transcript.get', { sessionId: session.id }))).toContain(MESSAGE_CANARY);
+    expect(JSON.stringify(await own('session.list', {}))).toContain(TITLE_CANARY);
+    expect(JSON.stringify(await own('artifact.get', { artifactId }))).toContain(ARTIFACT_CANARY);
+
+    const connect = async (token: string) => {
+      const verifier = `mcp-session-pkce-verifier-${randomUUID()}-${randomUUID()}`;
+      const approved = await app.inject({ method: 'POST', url: '/oauth/mcp/authorize', headers: { authorization: `Bearer ${token}` },
+        payload: { decision: 'approve', response_type: 'code', client_id: clientId, redirect_uri: redirectUri,
+          code_challenge: createHash('sha256').update(verifier).digest('base64url'), code_challenge_method: 'S256',
+          scope: 'mcp:tools', resource, grant: API_TOKEN_FULL_GRANT_V1 } });
+      expect(approved.statusCode, approved.body).toBe(200);
+      const issued = await app.inject({ method: 'POST', url: '/oauth/mcp/token', headers: { 'content-type': 'application/x-www-form-urlencoded' },
+        payload: new URLSearchParams({ grant_type: 'authorization_code', code: approved.json().code, redirect_uri: redirectUri,
+          client_id: clientId, code_verifier: verifier, resource }).toString() });
+      expect(issued.statusCode, issued.body).toBe(200);
+      return async (actionId: string, input: object, target: object = { machineId }) => {
+        const response = await app.inject(remoteMcpTestRequest({ method: 'POST', url: '/mcp',
+          headers: { authorization: `Bearer ${issued.json().access_token}` }, payload: { jsonrpc: '2.0', id: 1, method: 'tools/call',
+            params: { name: 'action_execute', arguments: { actionId, ...target, input } } } }));
+        expect(response.statusCode, response.body).toBe(200);
+        return response.body;
+      };
+    };
+    // The person saves a rule, encrypted, on Home; the daemon opens it with its own sign-in, as at startup.
+    const requireApproval = (actionId: string) => runWithServerHttpBaseUrl(address, async () => {
+      expect(await updateAccountSettingsV2WithRetry({ credentials: installed, mutation: { operations: [{ op: 'set', key: 'actionsSettingsV1',
+        value: { v: 1, actions: { [actionId]: { approvalRequiredSurfaces: ['mcp'] } } } }] } })).toMatchObject({ status: 'applied' });
+      await bootstrapAccountSettingsContext({ credentials: installed, mode: 'blocking', refresh: 'force' });
+    });
+    await requireApproval('artifact.create');
+    await run({ accountId: account.id, token: account.token, machineId, sessionId: session.id, artifactId, connect, own, executed,
+      openApp: answers => {
+        const reached: string[] = [];
+        vi.spyOn(machineClient, 'hasConnectedClientRpcHandler').mockReturnValue(true);
+        vi.spyOn(machineClient, 'callConnectedClientRpc').mockImplementation(async (_method, raw, options) => {
+          const { actionId } = UiActionDispatchRequestV1Schema.parse(raw);
+          reached.push(actionId); options.onIssued?.();
+          const result = answers[actionId];
+          return result ? { ok: true, answeringClientId: 'app', result: { v: 1, execution: { ok: true, result } } as never }
+            : { ok: false, errorCode: RPC_ERROR_CODES.CLIENT_NOT_AVAILABLE };
+        });
+        return reached;
+      },
+      pluginRuns: () => pluginRuns,
+      requireApproval });
+  } finally {
+    daemon?.disconnect(); await io.close(); await app.close();
+    resetActiveAccountSettingsSnapshotForTests();
+    restoreHttp?.(); vi.unstubAllGlobals(); vi.restoreAllMocks(); await sqlite.close();
+  }
+}
+
+const search = { query: { v: 1, query: 'canary', scope: { type: 'global' }, mode: 'deep' }, mode: 'auto' };
+const appAnswers = {
+  'search.conversations': { hits: [], machines: [{ machineId: APP_CANARY, status: 'partial' }] },
+  'workspace.tabs.open': { ok: true },
+  'files.save': { status: 'saved' },
+};
+const readApprovals = async (accountId: string) => (await db.artifact.findMany({ where: { accountId } })).map(row => row.id);
+
+/** Calls an Action that asks its person first, and returns once its Ask is saved. */
+async function hold(accountId: string, call: (actionId: string, input: object) => Promise<string>, actionId: string, input: object) {
+  const before = await readApprovals(accountId);
+  let settled: string | undefined;
+  const result = call(actionId, input).then(body => { settled = body; return body; });
+  let ask: string | undefined;
+  await vi.waitFor(async () => {
+    ask = (await readApprovals(accountId)).find(id => !before.includes(id));
+    expect(settled ?? ask, 'neither held nor answered').toBeDefined();
+  }, { timeout: 20_000, interval: 25 });
+  if (!ask) throw new Error(`${actionId} was answered without an Ask: ${settled}`);
+  const row = await db.artifact.findUniqueOrThrow({ where: { id: ask } });
+  expect(Buffer.from(row.body).toString('latin1')).not.toContain(actionId);
+  return { ask, result, stillWaiting: async () => {
+    // Long enough for the call to fail on reading its Ask back.
+    await new Promise(resolve => setTimeout(resolve, 500));
+    return settled === undefined;
+  } };
+}
+
+it('refuses a remote assistant the encrypted content its own Machine can open', async () => {
+  await withRemoteAssistantHome(async ({ accountId, token, machineId, sessionId, artifactId, connect, own }) => {
+    const call = await connect(token);
+    const refused: ReadonlyArray<readonly [string, object]> = [
+      ...sessionReaders.map(actionId => [actionId, { sessionId }] as const),
+      ['artifact.get', { artifactId }],
+      ['memory.search', { machineId, query: { v: 1, query: 'canary', scope: { type: 'global' }, mode: 'deep' } }],
+      ['execution.run.get', { sessionId: null, runId: 'detached-run', includeStructured: true }],
+      ['session.status.get', { sessionId }],
+    ];
+    const before = await readApprovals(accountId);
+    for (const [actionId, input] of refused) {
+      const body = await call(actionId, input);
+      for (const canary of canaries) expect.soft(body, actionId).not.toContain(canary);
+      expect.soft(body, actionId).toContain('e2ee_machine_required');
+    }
+    expect(await readApprovals(accountId)).toEqual(before);
+
+    // Metadata still works.
+    expect.soft(await call('machines.list', {})).toContain(machineId);
+
+    // A held Action is still saved for its person, as ciphertext, and they can decide it.
+    const held = await call('artifact.create', { header: { title: 'held' }, body: 'canary-held-write-5b1d' });
+    const [ask, ...others] = (await readApprovals(accountId)).filter(id => !before.includes(id));
+    expect(others, held).toEqual([]);
+    expect(held).toContain(ask);
+    const row = await db.artifact.findUniqueOrThrow({ where: { id: ask } });
+    expect(Buffer.from(row.body).toString('latin1')).not.toContain('canary-held-write-5b1d');
+    expect(await call('approval.request.get', { artifactId: ask })).not.toContain('canary-held-write-5b1d');
+    expect(await own('approval.request.decide', { artifactId: ask, decision: 'approve' })).toMatchObject({ ok: true });
+  });
+});
+
+it("never asks the person's open app for a remote assistant", async () => {
+  await withRemoteAssistantHome(async ({ token, connect, openApp, own }) => {
+    const call = await connect(token);
+    // App closed: refused for the same reason, not for the missing app.
+    expect.soft(await call('search.conversations', search)).toContain('e2ee_machine_required');
+
+    const reached = openApp(appAnswers);
+    expect(JSON.stringify(await own('search.conversations', search))).toContain(APP_CANARY);
+    expect(reached.splice(0)).toEqual(['search.conversations']);
+    for (const [actionId, input] of [['search.conversations', search], ['workspace.tabs.open', { href: '/settings' }]] as const) {
+      const body = await call(actionId, input);
+      expect.soft(body, actionId).not.toContain(APP_CANARY);
+      expect.soft(body, actionId).toContain('e2ee_machine_required');
+    }
+    expect.soft(reached).toEqual([]);
+
+    // A file Action in the app works as before.
+    expect.soft(await call('files.save', { fileName: 'notes.txt', source: { kind: 'text', text: 'from the assistant' } })).toContain('saved');
+    expect.soft(reached).toEqual(['files.save']);
+  });
+});
+
+it('keeps a held call waiting on its own Ask and settles it', async () => {
+  await withRemoteAssistantHome(async ({ accountId, token, connect, own, requireApproval, openApp }) => {
+    const call = await connect(token);
+    const reached = openApp(appAnswers);
+    await requireApproval('files.save');
+    const save = await hold(accountId, call, 'files.save', { fileName: 'held.txt', source: { kind: 'text', text: 'held' } });
+    expect(await save.stillWaiting()).toBe(true);
+    expect(reached).toEqual([]);
+    expect(await own('approval.request.decide', { artifactId: save.ask, decision: 'approve' })).toMatchObject({ ok: true });
+    expect(await save.result).toContain('saved');
+    expect(reached).toEqual(['files.save']);
+
+    // Importing asks by default.
+    const imported = { source: { kind: 'paste', text: JSON.stringify({ mcpServers: { held: { command: 'echo' } } }) }, dryRun: false };
+    const rejected = await hold(accountId, call, 'mcp.servers.import', imported);
+    expect(await rejected.stillWaiting()).toBe(true);
+    await own('approval.request.decide', { artifactId: rejected.ask, decision: 'reject' });
+    expect(await rejected.result).toContain('approval_rejected');
+
+    // It writes encrypted Settings, which this call may not open even once approved.
+    const approved = await hold(accountId, call, 'mcp.servers.import', imported);
+    expect(await approved.stillWaiting()).toBe(true);
+    await own('approval.request.decide', { artifactId: approved.ask, decision: 'approve' });
+    expect(await approved.result).toContain('e2ee_machine_required');
+    expect(JSON.stringify(await own('approval.request.get', { artifactId: approved.ask }))).toContain('"status":"failed"');
+  });
+});
+
+it('refuses every plugin Action before it runs or asks, and still finds it', async () => {
+  await withRemoteAssistantHome(async ({ accountId, token, connect, pluginRuns }) => {
+    const call = await connect(token);
+    const before = await readApprovals(accountId);
+    const pluginAction = 'acme.external/actions/inspect';
+    // The second one isn't installed here: the refusal doesn't depend on where a plugin runs.
+    for (const [actionId, input] of [[pluginAction, {}], ['acme.elsewhere/actions/inspect', {}],
+      ['action.options.resolve', { actionId: pluginAction, fieldPath: 'choice' }],
+      // Built-in Actions that start a plugin themselves.
+      ['wait', { target: { kind: 'plugin_source', serverId: 'srv_mcp_session', pluginId: 'acme.external', sourceId: 'x' },
+        condition: { kind: 'plugin', actionLocalId: 'inspect', condition: 'x' } }],
+      ['workflow.anomaly.backtest', { viewRef: 'fixture-view', previewTo: 1_700_000_000_000, granularity: 'day',
+        kind: 'threshold', direction: 'above', threshold: 1, seasonality: 'none' }]] as const) {
+      expect.soft(await call(actionId, input), actionId).toContain('e2ee_machine_required');
+    }
+    expect.soft(pluginRuns()).toBe(0);
+    expect.soft(await readApprovals(accountId)).toEqual(before);
+
+    for (const [actionId, input] of [['action.spec.search', { query: 'acme.external' }],
+      ['action.spec.get', { id: pluginAction }]] as const) {
+      const found = await call(actionId, input);
+      expect.soft(found, actionId).toContain(pluginAction);
+      expect.soft(found, actionId).not.toContain('"isError":true');
+    }
+    // None of these calls replaced the daemon's opened Settings.
+    expect(getActiveAccountSettingsSnapshot()?.settings.actionsSettingsV1?.actions).toHaveProperty(['artifact.create']);
+  });
+});
+
+it("gives a guest's remote assistant none of the Machine owner's content", async () => {
+  await withRemoteAssistantHome(async ({ accountId, machineId, sessionId, artifactId, connect, openApp, executed }) => {
+    const guest = await createEncryptedAccount(31);
+    await db.machineGrant.create({ data: { principalKind: 'account', machineId, accountId: guest.id,
+      accessLevel: 'admin', createdByAccountId: accountId } });
+    const call = await connect(guest.token);
+    const reached = openApp(appAnswers);
+    const reads: ReadonlyArray<readonly [string, object]> = [
+      ...sessionReaders.map(actionId => [actionId, { sessionId }] as const),
+      ['artifact.get', { artifactId }], ['artifact.list', {}], ['session.list', {}], ['search.conversations', search],
+    ];
+    for (const [actionId, input] of reads) {
+      const body = await call(actionId, input);
+      for (const canary of canaries) expect.soft(body, actionId).not.toContain(canary);
+      expect.soft(body, actionId).toContain('target_not_local');
+    }
+    // The refusal comes before any reader runs with the owner's sign-in.
+    expect(executed).toEqual([]);
+    expect(reached).toEqual([]);
+  });
+});

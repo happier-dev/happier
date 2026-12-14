@@ -51,7 +51,7 @@ import { configuration } from "@/configuration";
 import { runWithServerHttpBaseUrl } from "@/api/client/serverHttpBaseUrl";
 import { fetchChangesAccountId } from "@/api/changes";
 import type { RequesterSessionRuntimeContext } from "@/daemon/sessionEncryption/requesterSessionCredentials";
-import { readRequesterDeploymentArtifactStore } from "@/daemon/sessionEncryption/requesterAccountActionProjection";
+import { projectInstalledCredentialsForCall, readRequesterDeploymentArtifactStore } from "@/daemon/sessionEncryption/requesterAccountActionProjection";
 import { readRequesterAccountActionContext, rebindRequesterAccountActionContext, type RequesterAccountActionContext } from "@/daemon/sessionEncryption/requesterAccountActionContext";
 import { withAgentPreflightCatalog } from '@/capabilities/probes/withAgentPreflightCatalog';
 import { modelCatalogUnavailable, readNativeExecutionRunOfferedModel } from '@/agent/runtime/bridges/executionRun/structuredOutputAdmission';
@@ -236,7 +236,7 @@ resolveServerFeaturesSnapshot?: () =>
       return await usageHistory(...request);
     };
   const createExternalActionExecutor: DaemonExternalActionExecutorFactory = (
-    credentials: typeof params.credentials,
+    custodyCredentials: typeof params.credentials,
     getCurrentTurnWorkDepth?: Parameters<
       typeof createCliActionExecutorFromCredentials
     >[0]['getCurrentTurnWorkDepth'],
@@ -261,7 +261,7 @@ resolveServerFeaturesSnapshot?: () =>
       if (requesterAccountContext) return true;
       const authorization = context?.externalActionExecutionAuthorization;
       if (authorization && !readRequesterAccountActionContext(authorization)
-        && authorization.binding.accountId !== readPreviewAccountIdFromToken(credentials.token)) return false;
+        && authorization.binding.accountId !== readPreviewAccountIdFromToken(custodyCredentials.token)) return false;
       return offersAccountPluginRealm(actionId, knownExecutionPlacement);
     };
     const invoke = async (
@@ -276,7 +276,9 @@ resolveServerFeaturesSnapshot?: () =>
         settle: (prepared: ActionPrepareResult) => void;
       }>,
     ): Promise<ActionExecuteResult> => withApprovalActionTrace(actionId, () => timeApprovalPhase<ActionExecuteResult>('approval.daemon.invoke', async () => {
-
+      // Every reader below takes the keys this call was admitted with. An approved
+      // replay carries its person's own decision, not the connection's root.
+      const credentials = projectInstalledCredentialsForCall(custodyCredentials, context?.externalActionExecutionAuthorization);
       context?.recordActionStartDiagnostic?.({ phase: 'credentialed_factory', requesterRuntimeBound: Boolean(requesterRuntime) });
       const trace = <T>(stage: string, operation: () => T | Promise<T>) => runTracedExternalActionStage(
         actionId, context?.actionRequestId, stage, operation);
@@ -792,7 +794,7 @@ resolveServerFeaturesSnapshot?: () =>
       const isInstalledManagedAccountCurrent = async (context: ActionExecutorContext, machine: import('@happier-dev/protocol').ManagedMachineV1) => {
         const runtime = await resolveInstalledObservationRuntime(context);
         return Boolean(runtime && runtime.accountId === machine.custodianAccountId
-          && sameStoredCredentials(credentials, runtime.credentials) && await runtime.isCurrent?.());
+          && sameStoredCredentials(custodyCredentials, runtime.credentials) && await runtime.isCurrent?.());
       };
       const observeRecordedApprovalExecution = (args: RecordedApprovalExecutionObservationArgs): Promise<ActionExecuteResult> => executor.observeRecordedApprovalExecution(args);
       const invocationApprovalCurrentness = requesterAccountContext
@@ -1321,7 +1323,8 @@ resolveServerFeaturesSnapshot?: () =>
           return postAgentDiscussionMessage ? await postAgentDiscussionMessage(request, options)
             : { v: 1, ok: false, error: 'discussion_post_denied' };
         },
-        credentials,
+        // The factory projects this sign-in for each call, nested ones included.
+        credentials: custodyCredentials,
         ...(readOwnedMachine ? { readOwnedMachine } : {}),
         clientActionExecute: createClientActionReverseDispatcher(() => params.getApiMachineForSessions()),
         executeInvokingUiAction: createClientActionMachineRpcExecutor(params.getApiMachineForSessions),
@@ -1829,7 +1832,8 @@ resolveServerFeaturesSnapshot?: () =>
       observeSessionBirth: async (actionInput, context) => {
         const { observeExternalSessionBirth } = await import('@/session/creation/observeExternalSessionBirth');
         return runWithServerHttpBaseUrl(requesterAccountContext?.serverHttpBaseUrl ?? params.serverBaseUrl,
-          () => observeExternalSessionBirth({ credentials, actionInput, context }));
+          () => observeExternalSessionBirth({ credentials: projectInstalledCredentialsForCall(custodyCredentials,
+            context?.externalActionExecutionAuthorization), actionInput, context }));
       },
       // Keep the private operand on its existing continuation owner, with the same
       // captured Home, native dependencies and requester lifetime as ordinary admission.

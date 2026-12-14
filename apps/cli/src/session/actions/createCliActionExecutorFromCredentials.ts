@@ -146,7 +146,7 @@ import { resolveFilesystemTransferCustodyFailure } from './filesystemTransferCus
 import { ensureCliActionPolicySettings } from './ensureCliActionPolicySettings';
 import { reconcileExternalActionTarget, requiresManagedMachineDaemonIngress, resolveManagedControlControllerTarget, resolveExternalActionMachineTarget, resolveSelectedExternalActionMachineTarget } from '@/daemon/externalActions/reconcileExternalActionTarget';
 import { dispatchLocalManagedMachineSetup, dispatchLocalManagedMachineSetupPlan, dispatchOriginalAccountAction, keepsOriginalWorkspaceSyncApprovalOnRequester, prepareOriginalAccountPresetAcquire, readExactProviderRestartMachineId, readExternalActionRequesterInvocation, requiresOriginalAccountMachineActionProof, resolveExternalActionServerRequestHeaders, resolveOriginalAccountActionPlacement, withScopedExternalActionAuthorizationVerification, type ExternalActionMachineRequestSigningKey } from '@/api/externalActionExecutionAuthorization';
-import { projectRequesterAccountActionAuthorization } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
+import { projectInstalledCredentialsForCall, projectRequesterAccountActionAuthorization, refusePluginCallWithoutAccountKeys, requireAccountKeysForClientActions } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
 import { observeManagedChildApprovalExecution } from '@/api/managedChildApproval';
 import { ManagedResourceTargetV1Schema, MachineSetupApplyInputV1Schema, MachineSetupPlanInputV1Schema } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { readManagedMachineRead } from '@/machines/managed/readManagedMachine';
@@ -796,7 +796,11 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
     // material readers must use the factory's credentials, not ambient disk.
     // Explicit daemon custody and the admitted Session bootstrap retain their
     // own holder; an ambient Account snapshot cannot replace either one.
-    const savedSecretOperationContext = params.savedSecretOperationContext
+    // A call without the Account's keys cannot read its opened Settings either.
+    const savedSecretOperationContext = credentials.encryptionUnavailable
+      ? createInvocationSavedSecretOperationContextV1({ credentials, snapshot: null, serverHttpBaseUrl: approvalServerApiUrl,
+          isCurrent: async () => !invocationSignal?.aborted })
+      : params.savedSecretOperationContext
       ?? params.requesterSessionBootstrap?.savedSecretOperationContext
       ?? (snapshot?.scopeKey === resolveAccountSettingsScopeKeyForToken(credentials.token)
         ? createInvocationSavedSecretOperationContextV1({ credentials, snapshot, serverHttpBaseUrl: approvalServerApiUrl,
@@ -908,6 +912,7 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
     return createCliActionExecutor({
       ...cryptoContext,
       ...(onApprovalRequested ? { onApprovalRequested } : {}),
+      ...(credentials.encryptionUnavailable ? { approvalCustodyCredentials: params.credentials } : {}),
       ...(requesterManagedExec ? { reviewManagedExecForRemoteDispatch: true } : {}),
       ...(params.happyHomeDir ? { happyHomeDir: params.happyHomeDir } : {}),
       ...(personalSavedSecretActionExecute ? { personalSavedSecretActionExecute } : {}),
@@ -928,7 +933,8 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
           })(input, context);
         }) satisfies NonNullable<ActionExecutorDeps['machineManagedInstallationRespond']>,
       } : {}),
-      clientActionExecute: params.clientActionExecute ?? getDaemonClientActionExecutor(approvalServerId),
+      clientActionExecute: requireAccountKeysForClientActions(credentials,
+        params.clientActionExecute ?? getDaemonClientActionExecutor(approvalServerId)),
       ...(terminalAccountLifecycle && hasStoredSessionCredentialProvenance(credentials) ? {
         accountLifecycleAction: (async args => (await import('./cliActionDeps/accountLifecycle')).createCliAccountLifecycleAction({
           credentials, serverId: approvalServerId, serverHttpBaseUrl: resolveActionServerApiUrl,
@@ -1009,7 +1015,10 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
       credentials,
       ...(params.readOwnedMachine && sameStoredCredentials(credentials, params.credentials)
         ? { readOwnedMachine: params.readOwnedMachine } : {}),
-      ...(params.readCredentials ? { isCredentialCurrent: async () => sameStoredCredentials(credentials, await readCurrentCredentials()) } : {}),
+      ...(params.readCredentials ? { isCredentialCurrent: async () => {
+        const current = await readCurrentCredentials();
+        return credentials.encryptionUnavailable ? current?.token === credentials.token : sameStoredCredentials(credentials, current);
+      } } : {}),
       ...(params.managedAcquireSignInCustody ? { managedAcquireSignInCustody: params.managedAcquireSignInCustody } : {}),
       ...(prepareApprovalExecutionOriginContext ? { prepareApprovalExecutionOriginContext } : {}),
       ...(params.requesterSessionBootstrap ? { requesterSessionBootstrap: params.requesterSessionBootstrap } : {}),
@@ -1425,7 +1434,9 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
     let fixedExecutorServerIdentityId = params.serverIdentityId;
     const resolveExecutor = async (credentials: StoredCredentials, sessionMemoryEnabled?: boolean,
       routing?: Pick<ActionExecutorContext, 'serverIdentityId'> & Pick<ActionExecutorDeps, 'prepareApprovalExecutionOriginContext'>,
-      usesFixedCredentials = !params.readCredentials) => {
+      installedCredentials = !params.readCredentials) => {
+      // A call without the Account's keys never shares an executor with one that has them.
+      const usesFixedCredentials = installedCredentials && !credentials.encryptionUnavailable;
       // Resolve at the invocation boundary, not during synchronous composition.
       // Caller context never supplies dependency Home authority.
       const serverIdentityId = routing ? routing.serverIdentityId : params.serverIdentityId
@@ -2304,8 +2315,9 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
     return bindExecutorToActionServer({
       admitContributedSessionReadSet: async (declaration, input, rawContext) => {
         const requester = readRequesterAccountActionContext(rawContext.externalActionExecutionAuthorization);
-        const credentials = requester?.credentials ?? await readCurrentCredentials();
-        if (!credentials) return actionFailure('not_authenticated');
+        const selected = requester?.credentials ?? await readCurrentCredentials();
+        if (!selected) return actionFailure('not_authenticated');
+        const credentials = projectInstalledCredentialsForCall(selected, rawContext.externalActionExecutionAuthorization);
         const routing = await resolveInvocationRoutingContext(rawContext, credentials);
         const signal = combineInvocationSignals(invocationSignal, routing.context?.signal);
         const executor = requester
@@ -2341,14 +2353,17 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
         const selection = args[0] === 'approval.request.decide'
           ? await readApprovalReplayCredentials(args[2]?.runtimeAccountId) : null;
         if (selection && !selection.ok) return { kind: 'settled' as const, result: selection };
-        const credentials = selection?.ok ? selection.credentials : await readCurrentCredentials();
-        if (!credentials) {
+        const selected = selection?.ok ? selection.credentials : await readCurrentCredentials();
+        if (!selected) {
           return {
             kind: 'settled' as const,
             result: { ok: false as const, errorCode: 'not_authenticated', error: 'not_authenticated' },
           };
         }
         const [actionId, input, rawContext, options] = args;
+        const credentials = projectInstalledCredentialsForCall(selected, rawContext?.externalActionExecutionAuthorization);
+        const pluginRefusal = refusePluginCallWithoutAccountKeys(credentials, actionId, input);
+        if (pluginRefusal) return { kind: 'settled' as const, result: pluginRefusal };
         if (rawContext?.signal?.aborted || invocationSignal?.aborted) {
           return { kind: 'settled' as const, result: actionFailure('cancelled') };
         }
@@ -2425,10 +2440,14 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
         if (current?.accountChanged) {
           return { ok: false, errorCode: 'provider_authorization_changed', error: 'requester_not_current' };
         }
-        const credentials = usesInstalledAccount ? params.credentials : selection?.ok ? selection.credentials : current?.credentials;
-        if (!credentials) {
+        const selected = usesInstalledAccount ? params.credentials : selection?.ok ? selection.credentials : current?.credentials;
+        if (!selected) {
           return { ok: false, errorCode: 'not_authenticated', error: 'not_authenticated' };
         }
+        // Every reader below takes the keys this call was admitted with.
+        const credentials = projectInstalledCredentialsForCall(selected, rawContext?.externalActionExecutionAuthorization);
+        const pluginRefusal = refusePluginCallWithoutAccountKeys(credentials, actionId, input);
+        if (pluginRefusal) return pluginRefusal;
         // A contributed child of another Account's Session root cannot run as this
         // executor's Account. Its requester's Session executor re-admits it under
         // that requester's own runtime and policy.

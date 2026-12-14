@@ -36,6 +36,7 @@ import { SessionSpawnNewResultV1Schema, SessionSpawnNewActionResultV1Schema, rea
 import { fetchAccountProfile } from '@/api/accountProfile';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import type { ActionExecuteResult } from '@happier-dev/protocol/actions';
+import { assertAccountContentKeysAvailable } from '@/api/encryption/resourceDataKey';
 import { ActionApprovalRequestCreatedResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions';
 import { readHostReviewedChildOperationV1, readHostAdmittedReviewedChildV1, readRestrictedSpawnBeforeActionSelectionV1 } from '@happier-dev/protocol/actions/actionExecutor';
@@ -467,6 +468,7 @@ async function resolveMachineRpcContentCodec(params: Readonly<{
     ) });
     if (mode.kind === 'resolved') expectedAccountMode = mode.mode;
   }
+  if (expectedAccountMode !== 'plain') assertAccountContentKeysAvailable(contentCredentials);
   const codec = await resolvePublishedMachineContentCodec({
     credentials: contentCredentials,
     machineId: params.machineId,

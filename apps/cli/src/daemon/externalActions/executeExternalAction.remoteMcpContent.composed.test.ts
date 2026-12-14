@@ -123,6 +123,7 @@ it.each(['plain', 'dataKey', 'contentRoot'] as const)('keeps remote MCP content 
     artifactRequests.length = 0;
     let selectedArtifactId = artifactId;
     let metadataOnly = false;
+    let pluginRuns = 0;
     let openedArtifact: unknown;
     const executor = createCliActionExecutorFromCredentials({ credentials: installed, readCredentials: async () => installed,
       serverId: serverIdentityId, serverIdentityId, serverApiUrl: address, machineId,
@@ -131,6 +132,7 @@ it.each(['plain', 'dataKey', 'contentRoot'] as const)('keeps remote MCP content 
     const services = createProductionPluginInvocationServiceOwners({ actionExecutor: executor,
       invokeContributedAction: request => invoke(request) });
     const runtime = createExternalActionRuntime('global', 'happier.design', async context => {
+      pluginRuns += 1;
       // The installed plugin's metadata branch requires no encrypted content.
       openedArtifact = metadataOnly ? { items: [{ artifactId }] }
         : await context.services.actions.execute('artifact.get', { artifactId: selectedArtifactId });
@@ -217,27 +219,31 @@ it.each(['plain', 'dataKey', 'contentRoot'] as const)('keeps remote MCP content 
       return { isError: result.isError === true, value: JSON.parse(result.content[0].text) };
     };
     const metadataResult = await call(token, artifactId, true);
-    expect(metadataResult, JSON.stringify(metadataResult)).toMatchObject({ isError: false });
-    expect(openedArtifact).toEqual({ items: [{ artifactId }] });
-    expect(await call(token, randomUUID())).toMatchObject({ isError: false });
-    expect(openedArtifact).toEqual({ artifact: null });
+    const metadataOpened = openedArtifact;
+    const missingArtifact = { result: await call(token, randomUUID()), opened: openedArtifact };
     const result = await call(token);
     if (mode === 'plain') {
+      expect(metadataResult, JSON.stringify(metadataResult)).toMatchObject({ isError: false });
+      expect(metadataOpened).toEqual({ items: [{ artifactId }] });
+      expect(missingArtifact).toMatchObject({ result: { isError: false }, opened: { artifact: null } });
       expect(result).toMatchObject({ isError: false });
       expect(openedArtifact).toMatchObject({ artifact: { header, body: JSON.stringify(work), revision: { headerVersion: 1, bodyVersion: 1 } } });
     } else {
-      expect(result).toMatchObject({ isError: true, value: { errorCode: 'e2ee_machine_required', error: 'e2ee_machine_required' } });
+      // A plugin reads for itself, so none starts here, not even one that would open nothing.
+      for (const refused of [metadataResult, missingArtifact.result, result]) {
+        expect(refused).toMatchObject({ isError: true, value: { errorCode: 'e2ee_machine_required', error: 'e2ee_machine_required' } });
+      }
+      expect(pluginRuns).toBe(0);
       expect(daemonResult).toMatchObject({ kind: 'response', response: {
         execution: { ok: false, errorCode: 'e2ee_machine_required', error: 'e2ee_machine_required' },
       } });
-      expect(openedArtifact).toBeUndefined();
       expect(JSON.stringify(result)).not.toContain('Social kit');
     }
     const foreign = await createRotatedE2eeAccount({ seed: 55 });
     const beforeForeignCall = dispatchCount;
     expect(await call(await oauthToken(foreign.accountId))).toMatchObject({ isError: true, value: { errorCode: 'target_not_local' } });
     expect(dispatchCount).toBe(beforeForeignCall);
-    expect(artifactRequests.length).toBeGreaterThan(0);
+    expect(artifactRequests.length > 0).toBe(mode === 'plain');
     expect(artifactRequests.filter(request => request.hasBearer || !request.hasExecutionProof)).toEqual([]);
     expect(account.rotatedRoot).toEqual(retainedRoot);
     const history = await app.inject(remoteMcpTestRequest({ method: 'POST', url: '/mcp',

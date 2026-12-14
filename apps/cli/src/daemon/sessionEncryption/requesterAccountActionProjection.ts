@@ -14,7 +14,8 @@ import { createAccountArtifactStore } from '@/api/artifacts/accountArtifactStore
 import { fetchServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
 import { isProjectWorkspaceSyncPreparationActionV1 } from '@happier-dev/protocol/actions/projectActionFamily';
 import { isExternalActionInvocationTransportFrameV2, usesRecipientSealedExternalActionTransportV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
-import { ACTION_INVOKE_ACTION_ID_V1, SESSION_OPEN_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { ACTION_INVOKE_ACTION_ID_V1, ACTION_OPTIONS_RESOLVE_ACTION_ID_V1, ActionIdSchema, isClientCommandOrFileActionId, SESSION_OPEN_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import type { ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
 import { TELEMETRY_FUNNEL_READ_ACTION_ID_V1, TELEMETRY_FUNNEL_SET_ACTION_ID_V1, TELEMETRY_REGRESSIONS_COMPARE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
 import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { requesterAccountEncryptionMode, requesterActionContext, rebindRequesterAccountActionContext, createAdmittedRequesterAccountActionContext, createRequesterAccountContextRetiredError, createRequesterEncryptionResolver, type RequesterAccountActionTransportContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
@@ -151,6 +152,44 @@ type TokenProjection = ExternalActionRequesterAccountProjectionV1 & {
   [requesterTokenStorage]?: StoredCredentials;
 };
 
+/** Remote assistants through Home receive metadata custody, never E2EE content keys.
+ * The daemon's packet handler refuses another person's computer first (`target_not_local`);
+ * this projection still gives such a call none of the custodian's keys. */
+function readRemoteAssistantContentRefusal(root: ExternalActionExecutionAuthorizationBindingV1) {
+  return 'homeMcp' in root && root.homeMcp
+    && (root.accountEncryptionMode !== 'plain' || root.accountId !== root.custodianAccountId)
+    ? { ok: false, errorCode: 'e2ee_machine_required', error: 'e2ee_machine_required' } as const
+    : undefined;
+}
+
+/** The installed sign-in as one admitted call may use it. A refused call keeps the
+ * Account's identity without its keys, so readers written later refuse as well. */
+export function projectInstalledCredentialsForCall(credentials: StoredCredentials,
+  authorization?: ExternalActionExecutionAuthorizationV1): StoredCredentials {
+  const encryptionUnavailable = authorization && readRemoteAssistantContentRefusal(authorization.binding);
+  if (!encryptionUnavailable) return credentials;
+  const { accountE2eeCustody: _custody, ...signIn } = credentials;
+  return { ...signIn, encryption: null, encryptionUnavailable };
+}
+
+/** The person's open app answers with its own keys. A call refused the Account's keys
+ * never reaches it, except for Actions that only act on a computer's commands or files. */
+export function requireAccountKeysForClientActions({ encryptionUnavailable }: StoredCredentials,
+  execute: ActionExecutorDeps['clientActionExecute']): ActionExecutorDeps['clientActionExecute'] {
+  return encryptionUnavailable && execute
+    ? async request => isClientCommandOrFileActionId(request.actionId) ? await execute(request) : encryptionUnavailable
+    : execute;
+}
+
+/** A plugin is code with readers of its own, so a call refused the Account's keys never
+ * starts one: neither its Action nor the options it supplies. Finding the Action still works. */
+export function refusePluginCallWithoutAccountKeys({ encryptionUnavailable }: StoredCredentials, actionId: string, input: unknown) {
+  if (!encryptionUnavailable) return undefined;
+  const options: { actionId?: unknown; consumer?: unknown } = actionId === ACTION_OPTIONS_RESOLVE_ACTION_ID_V1 && input ? input : {};
+  return actionId === ACTION_INVOKE_ACTION_ID_V1 || options.consumer !== undefined
+    || !ActionIdSchema.safeParse(options.actionId ?? actionId).success ? encryptionUnavailable : undefined;
+}
+
 /** Exact token content custody uses the incumbent signed HTTP and Artifact codecs.
  * No Account credential, Session bootstrap or general delegation is invented. */
 export async function prepareApiTokenDeploymentAccountProjection(authorization: ExternalActionExecutionAuthorizationV1,
@@ -161,10 +200,7 @@ export async function prepareApiTokenDeploymentAccountProjection(authorization: 
     || !http || http.accountId !== root.accountId
     || http.serverIdentityId !== root.serverIdentityId || !root.accountEncryptionMode) return null;
   const mode = root.accountEncryptionMode;
-  // Remote assistants through Home receive metadata custody, never E2EE content keys.
-  const contentRefusal = root.homeMcp && mode === 'e2ee'
-    ? { ok: false, errorCode: 'e2ee_machine_required', error: 'e2ee_machine_required' } as const
-    : undefined;
+  const contentRefusal = mode === 'e2ee' ? readRemoteAssistantContentRefusal(root) : undefined;
   if (root.sessionActionOrigin || root.workflowActionOrigin) {
     if (contentRefusal && !options?.metadataOnly) throw createActionExecuteFailureError(contentRefusal);
     return null;

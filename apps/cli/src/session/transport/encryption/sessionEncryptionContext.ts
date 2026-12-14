@@ -18,6 +18,7 @@ import {
   encrypt,
 } from '../../../api/encryption';
 import { openServedSessionDataEncryptionKey, openSessionDataEncryptionKey, readProtectedSessionDataKeyScope, type AdmittedSessionDataKey } from '../../../api/client/openSessionDataEncryptionKey';
+import { assertAccountContentKeysAvailable } from '../../../api/encryption/resourceDataKey';
 import { tryParseJsonRecord } from '../../../utils/tryParseJsonRecord';
 import { resolveSessionOwnerContentReadScope, withSessionOwnerContentMaterial } from '../../metadata/sessionOwnerContentMaterial';
 import {
@@ -216,6 +217,7 @@ export async function openSessionEncryptionContextFromCredentials(
   rawSession?: SessionEncryptionContextSource,
   admittedSessionDataKey?: AdmittedSessionDataKey,
 ): Promise<SessionEncryptionContext | null> {
+  assertAccountContentKeysAvailable(credentials);
   const dataEncryptionKey = rawSession?.dataEncryptionKey;
   if (dataEncryptionKey != null || readProtectedSessionDataKeyScope(credentials)) {
     const key = await openServedSessionDataEncryptionKey({ credential: credentials, session: rawSession, admittedSessionDataKey });
@@ -228,7 +230,7 @@ export type SessionMetadataCryptoContext = SessionStoredContentCryptoContext | R
 
 /** A host may have Account E2EE custody without a key for any unbound Session. */
 export function resolveSessionMetadataCryptoFromCredentials(credentials: StoredCredentials | null): SessionMetadataCryptoContext {
-  return credentials?.encryption
+  return credentials?.encryption || credentials?.encryptionUnavailable
     ? { mode: 'e2ee', ctx: resolveSessionEncryptionContextFromCredentials(credentials) }
     : { mode: 'plain', ctx: null };
 }

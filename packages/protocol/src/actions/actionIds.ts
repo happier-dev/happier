@@ -569,6 +569,17 @@ const otherReviewCommentMutationActionIds = REVIEW_COMMENT_MUTATION_ACTION_IDS_V
 export const CURRENT_UI_CONTEXT_READ_ACTION_ID = 'ui.current_context.read' as const;
 export const CURRENT_UI_CONTEXT_COMMAND_INVOKE_ACTION_ID = 'ui.current_context.command.invoke' as const;
 
+const CLIENT_COMMAND_AND_FILE_ACTION_IDS: readonly string[] = [
+  ...SESSION_TERMINAL_ACTION_IDS,
+  'files.save', 'file.editor.save', 'file.editor.resolve',
+  'projects.execution.output.open',
+];
+
+/** Command and file Actions the open app performs: they act on a computer and never answer with Account content. */
+export function isClientCommandOrFileActionId(actionId: string): boolean {
+  return CLIENT_COMMAND_AND_FILE_ACTION_IDS.includes(actionId);
+}
+
 export function isCurrentUiContextActionId(actionId: string): actionId is
   typeof CURRENT_UI_CONTEXT_READ_ACTION_ID | typeof CURRENT_UI_CONTEXT_COMMAND_INVOKE_ACTION_ID {
   return actionId === CURRENT_UI_CONTEXT_READ_ACTION_ID || actionId === CURRENT_UI_CONTEXT_COMMAND_INVOKE_ACTION_ID;

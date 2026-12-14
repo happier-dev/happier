@@ -8,6 +8,7 @@ import type { CliServerFeaturesSnapshot } from '@/features/serverFeaturesClient'
 import type { ActionSessionAddressV1 } from '@happier-dev/protocol/actions/sessionTargetV1';
 import { projectActionFailureCauseV1, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { fetchAccountEncryptionCurrentness } from '@/api/client/connectedServiceCredentialApi';
+import { assertAccountContentKeysAvailable } from '@/api/encryption/resourceDataKey';
 import { readAccountEncryptionCurrentnessForRead } from '@/api/client/accountEncryptionCurrentnessObservation';
 import { classifyServerEndpointError } from '@/api/client/classifyServerEndpointError';
 import { SignedHomeAuthorizationHttpError } from '@/api/client/homeAuthorizationHttpFailure';
@@ -347,6 +348,8 @@ export function deferSessionRpcEncryption(params: Parameters<typeof resolveSessi
     unavailable?: (result: Extract<ResolveSessionTransportContextResult, { ok: false }> | null) => Error;
 }>): import('@/session/transport/rpc/sessionRpc').DeferredSessionRpcEncryption {
     const { unavailable = result => new SessionRpcTransportUnavailableError(result?.code ?? 'session_mismatch'), ...request } = params;
+    // The local channel answers in the clear without this Session's key, so the refusal comes first.
+    assertAccountContentKeysAvailable(request.credentials);
     let pending: Promise<Readonly<{ mode: 'plain' } | { mode: 'e2ee'; ctx: SessionEncryptionContext }>> | null = null;
     return {
         mode: 'deferred',

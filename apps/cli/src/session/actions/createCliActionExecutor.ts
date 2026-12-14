@@ -54,6 +54,7 @@ import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
 import { isManagedControllerCodecRootV1, openManagedControllerActionCodecV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { readRetainedVerifiedExternalActionRequester, retainVerifiedExternalActionRequester } from '@/daemon/agentIsolation/agentIsolationLaunchPolicy';
+import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { ReviewRecordPortV1 } from '@happier-dev/protocol/reviews/reviewArtifactV1';
 import { ACTION_ID_FAMILIES_V1, isReviewNewRoundRunActionV1, isReviewRecordWriteActionIdV1, isReviewTriageRunActionV1 } from '@happier-dev/protocol/actions/actionIds';
 import { canUseLocalRuntimeReviewAccount } from '@/daemon/lifecycle/requesterWorkAttribution';
@@ -252,7 +253,11 @@ export function createCliActionHost(params: CliActionExecutorParams):
   const invokeHostContributedAction: ActionExecutorDeps['invokeContributedAction'] = params.invokeContributedAction
     ?? (params.pluginActionExecutionOwner === 'current_process' ? undefined
       : async (request) => pluginExecutor.invokeContributedAction(request));
-  const invokeContributedAction: ActionExecutorDeps['invokeContributedAction'] = params.accountPluginActions
+  // No Action of a call refused the Account's keys starts a plugin, not even from inside another Action.
+  const encryptionUnavailable = params.credentials?.encryptionUnavailable;
+  const invokeContributedAction: ActionExecutorDeps['invokeContributedAction'] = encryptionUnavailable
+    ? async () => { throw createActionExecuteFailureError(encryptionUnavailable); }
+    : params.accountPluginActions
     ? async request => {
         if (request.context.approvedActionReplay && !hasBoundMachineAction(request.action)) {
           const { replayAccountPluginAction, readRoutedAccountPluginActionResult } = await import('./executeAccountPluginAction');
@@ -420,6 +425,7 @@ export function createCliActionHost(params: CliActionExecutorParams):
       ...(params.projectReadinessRead ? { projectReadinessRead: params.projectReadinessRead } : {}),
       routeHostChildAction: async request => {
         if (request.actionId === 'action.invoke') {
+          if (encryptionUnavailable) return encryptionUnavailable;
           const { executeAccountPluginAction, readRoutedAccountPluginActionResult } = await import('./executeAccountPluginAction');
           const account = await executeAccountPluginAction({ host: params, deps: harness.deps,
             resolveContext: harness.resolveContext,

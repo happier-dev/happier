@@ -1,5 +1,5 @@
 import { isPendingDeliveryProviderEffectPossibleV1, projectPendingDeliveryFailureCauseV1 } from '@happier-dev/protocol/sessions/messages/pendingDeliveryStatusV1';
-import { ActionFailureCauseV1Schema, projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { ActionFailureCauseV1Schema, parseActionExecuteFailure, projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { randomUUID } from 'node:crypto';
 import { isModelRefGrantedByConstraintsV1, type CallerInputConstraintsV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { projectUsageSessionMessageTimingV1 } from '@happier-dev/protocol/usage/usageWorkEvidence';
@@ -1426,9 +1426,10 @@ export async function waitForSessionInputResult(params: WaitForSessionInputResul
         : resultFromAssistantTurnOutcome(outcome.kind === 'pending_send_tool' ? { kind: 'missing' } : outcome,
           { serverId, sessionId: sessionTarget.sessionId }),
     };
-  } catch {
+  } catch (error) {
     if (removed.signal.aborted) return { ok: false, code: 'session_not_found' };
     if (params.signal?.aborted) return { ok: false, code: 'cancelled' };
+    if (parseActionExecuteFailure(error)) throw error;
     return { ok: false, code: 'result_read_failed' };
   } finally {
     dispose();

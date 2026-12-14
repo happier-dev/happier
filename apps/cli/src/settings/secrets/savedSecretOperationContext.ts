@@ -195,7 +195,10 @@ export function createInvocationSavedSecretOperationContextV1(input: Readonly<{
     ...(input.secretSources ? { secretSources: input.secretSources } : {}),
     credentials: input.credentials,
     serverHttpBaseUrl: input.serverHttpBaseUrl,
-    readSnapshot: input.snapshot ? readSnapshot : () => { throw createRequesterSettingsUnavailableError('requester_account_settings'); },
+    readSnapshot: input.snapshot ? readSnapshot : () => {
+      throw input.credentials.encryptionUnavailable ? createActionExecuteFailureError(input.credentials.encryptionUnavailable)
+        : createRequesterSettingsUnavailableError('requester_account_settings');
+    },
     ...(input.captureLaunchCatalogRead ? { captureLaunchCatalogRead: input.captureLaunchCatalogRead, readLaunchCatalogRevisions } : {}),
     subscribeAccountSettings,
     isCurrent,

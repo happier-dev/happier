@@ -708,6 +708,7 @@ export type Credentials = CredentialProvenanceMarker & {
   token: string,
   refreshCredential?: string,
   encryption: AccountEncryptionCredentials,
+  encryptionUnavailable?: undefined,
   /**
    * Only this computer's explicit custody write bound to the expected
    * credential writes `historical`; a Home's reported mode or a keyless
@@ -720,6 +721,8 @@ export type TokenOnlyCredentials = CredentialProvenanceMarker & {
   token: string;
   refreshCredential?: string;
   encryption: null;
+  /** Keys withheld from one admitted invocation: every opener answers with this cause. Never encoded. */
+  encryptionUnavailable?: import('@happier-dev/protocol/actions/actionExecutionResult').ActionExecuteFailure;
 }
 
 export type StoredCredentials = Credentials | TokenOnlyCredentials;

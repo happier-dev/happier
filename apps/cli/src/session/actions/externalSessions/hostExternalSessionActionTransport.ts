@@ -1,3 +1,4 @@
+import { assertAccountContentKeysAvailable } from '@/api/encryption/resourceDataKey';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { EXTERNAL_SESSION_BACKGROUND_FOLLOW_SET_ACTION_ID, EXTERNAL_SESSION_STATUS_GET_ACTION_ID, EXTERNAL_SESSION_TAKEOVER_START_ACTION_ID, EXTERNAL_SESSION_TRANSCRIPT_READ_AFTER_ACTION_ID } from '@happier-dev/protocol/actions/actionIds';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
@@ -30,6 +31,7 @@ export function createHostExternalSessionActionAdapter(params: Readonly<{
   execute: (input: PreparedHostExternalSessionAction) => ReturnType<HostExternalSessionAction>;
 }>): HostExternalSessionAction {
   return async ({ actionId, input, context, signal }) => {
+    assertAccountContentKeysAvailable(params.credentials);
     const spec = getActionSpec(actionId);
     const readAfter = actionId === EXTERNAL_SESSION_TRANSCRIPT_READ_AFTER_ACTION_ID
       ? ExternalSessionTranscriptReadAfterRequestSchema.parse(input) : null;

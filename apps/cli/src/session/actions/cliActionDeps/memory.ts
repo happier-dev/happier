@@ -5,6 +5,7 @@ import { isMemorySessionSearchHitV1, negotiateMemorySearchV1 } from '@happier-de
 import { MemoryStatusV1Schema, type MemoryStatusV1 } from '@happier-dev/protocol/memory/memoryStatus';
 import { MemorySettingsV1Schema } from '@happier-dev/protocol/memory/memorySettings';
 import { MemoryWindowV1Schema } from '@happier-dev/protocol/memory/memoryWindow';
+import { assertAccountContentKeysAvailable } from '@/api/encryption/resourceDataKey';
 import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import type { fetchSessionById } from '@/session/transport/http/sessionsHttp';
 import type { callExactMachineRpc, callMachineRpc } from '@/session/transport/rpc/machineRpc';
@@ -50,6 +51,7 @@ export function createCliMemoryActionDeps(
     daemonMemorySearch: async ({ machineId, query, serverId, signal }) => {
       const credentials = params.credentials;
       if (!credentials) return notSupported();
+      assertAccountContentKeysAvailable(credentials);
       const documentsRequested = query.corpora?.includes('documents') === true;
       const exactScopeRequired = documentsRequested || query.scope.type === 'project';
       if (exactScopeRequired && !await isMachineActionServerScopeCurrent({ serverId, machineId, signal })) {
@@ -118,6 +120,7 @@ export function createCliMemoryActionDeps(
     },
     daemonMemoryGetWindow: async ({ machineId, serverId, signal, ...request }) => {
       if (!params.credentials) return notSupported();
+      assertAccountContentKeysAvailable(params.credentials);
       if (request.source !== undefined) {
         if (!await isMachineActionServerScopeCurrent({ serverId, machineId, signal })) throw Object.assign(
           new Error('Exact Home scope is unavailable.'), { code: 'not_authenticated' as const });

@@ -25,6 +25,7 @@ import { DEPLOYMENT_BACKUP_RESTORE_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_MOVE_TO_
 import { DeploymentTemplateInstantiateInputV1Schema, projectDeploymentTemplateInstantiationResultV1 } from '@happier-dev/protocol/deployments/deploymentTemplateInstantiationV1';
 import type { RpcActionExecutorContext } from '@/rpc/handlers/_actionDispatchAdapter';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
+import type { StoredCredentials } from '@/persistence';
 
 import { createActionSettingsProvider, type RuntimeActionSettingsProvider } from '@/settings/actionsSettingsProvider';
 import { resolveServerHttpBaseUrl, runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
@@ -95,6 +96,8 @@ export function createCliActionExecutorHarness(
     sessionMemoryEnabled?: boolean;
     /** Host prompt/notification for an actual wait; decisions still use approval.request.decide. */
     onApprovalRequested?: CliApprovalRequestedHandler;
+    /** The installed sign-in that seals a held API-token Action for its person. The call itself may hold no keys. */
+    approvalCustodyCredentials?: StoredCredentials;
   }>,
   overrides?: Partial<ActionExecutorDeps>,
 ): Readonly<{
@@ -308,11 +311,21 @@ export function createCliActionExecutorHarness(
       return await installedRuntime(args);
     };
   }
+  // A call without the Account's keys still waits on and settles the Ask it created.
+  // Every other Ask stays sealed to it.
+  const createdApprovalIds = new Set<string>();
+  const createdApprovals = params.approvalCustodyCredentials ? createCliApprovalsArtifactStore({
+    credentials: params.approvalCustodyCredentials, serverId: params.serverId, serverIdentityId: params.serverIdentityId,
+    serverHttpBaseUrl: params.serverHttpBaseUrl, resolveServerFeaturesSnapshot: params.resolveServerFeaturesSnapshot,
+  }) : null;
   const originalApprovalsGet = rawDeps.approvalsGet;
   if (originalApprovalsGet) {
-    rawDeps.approvalsGet = async args => liveOrigin.validateRead(args.artifactId, await originalApprovalsGet(args));
+    rawDeps.approvalsGet = async args => liveOrigin.validateRead(args.artifactId,
+      await (createdApprovals && createdApprovalIds.has(args.artifactId) ? createdApprovals.approvalsGet(args) : originalApprovalsGet(args)));
   }
-  const originalApprovalsUpdate = rawDeps.approvalsUpdate;
+  const accountApprovalsUpdate = rawDeps.approvalsUpdate;
+  const originalApprovalsUpdate: typeof accountApprovalsUpdate = accountApprovalsUpdate && (args =>
+    createdApprovals && createdApprovalIds.has(args.artifactId) ? createdApprovals.approvalsUpdate(args) : accountApprovalsUpdate(args));
   const originalApprovalsCreate = rawDeps.approvalsCreate;
   const runOnCapturedHome = <T>(run: () => T): T => params.serverHttpBaseUrl
     ? runWithServerHttpBaseUrl(params.serverHttpBaseUrl, run)
@@ -385,7 +398,7 @@ export function createCliActionExecutorHarness(
     }
     return patBinding && params.credentials && authorization
       ? createCliApprovalsArtifactStore({
-        credentials: params.credentials, serverId: params.serverId,
+        credentials: params.approvalCustodyCredentials ?? params.credentials, serverId: params.serverId,
         serverIdentityId: params.serverIdentityId,
         serverHttpBaseUrl: params.serverHttpBaseUrl,
         resolveServerFeaturesSnapshot: params.resolveServerFeaturesSnapshot,
@@ -412,6 +425,7 @@ export function createCliActionExecutorHarness(
       const signedApprovalStore = signedApprovalStoreForRequest(args);
       const result = await liveOrigin.publish(args, () => signedApprovalStore
         ? signedApprovalStore.approvalsCreate(args) : originalApprovalsCreate(args));
+      createdApprovalIds.add(result.artifactId);
       coordinator.notifyApprovalUpdated({ artifactId: result.artifactId, request: result.request ?? args.request });
       return result;
     };

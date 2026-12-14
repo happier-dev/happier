@@ -186,6 +186,9 @@ export function createCliExecutionRunActionDeps(params: CliActionDepsParams, hos
     if (!params.credentials) {
       return failure('not_authenticated', 'noRunCreated');
     }
+    // This Machine keeps the Run's conversation in the clear, so no key would refuse it.
+    const { encryptionUnavailable } = params.credentials;
+    if (encryptionUnavailable) return failure(encryptionUnavailable.errorCode, 'noRunCreated');
     const target = await resolveExecutionRunMachineTarget(sessionId, opts);
     if (!target.ok) return failure(target.errorCode, 'noRunCreated');
     let result: unknown;

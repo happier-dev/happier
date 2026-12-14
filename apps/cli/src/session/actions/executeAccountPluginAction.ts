@@ -188,7 +188,8 @@ async function withAccountPluginActionRuntime<T extends CurrentProcessPluginActi
   return await runWithServerHttpBaseUrl(serverHttpBaseUrl, async () => {
     // A received invocation retains its admitted Account holder. Ordinary
     // local ingress establishes its own explicit credential's policy first.
-    if (!capturedOperation) await ensureCliActionPolicySettings(credentials, serverHttpBaseUrl);
+    // A call without the Account's keys keeps the daemon's: it cannot open the Settings it would load.
+    if (!capturedOperation && !credentials.encryptionUnavailable) await ensureCliActionPolicySettings(credentials, serverHttpBaseUrl);
     params.context?.signal?.throwIfAborted();
     const lifetime = getActiveAccountSettingsSnapshotLifetimeToken();
     const isCurrent = () => !params.context?.signal?.aborted && (capturedOperation

@@ -1,3 +1,4 @@
+import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { requireOwnAccountSealRecipientV1, sealAccountRecipientDataKey, type AdmittedAccountSealRecipient } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import { createHash, createHmac } from 'node:crypto';
 import tweetnacl from 'tweetnacl';
@@ -10,7 +11,7 @@ import type { XWingBoxDigest } from '@happier-dev/protocol/crypto/xWingBoxV1';
 import { xWingDraft11Kem } from '@happier-dev/protocol/crypto/xWingDraft11Kem';
 import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
 
-import type { Credentials, StoredCredentials } from '@/persistence';
+import type { Credentials, StoredCredentials, TokenOnlyCredentials } from '@/persistence';
 import { decodeBase64, encodeBase64, getRandomBytes } from '@/api/encryption';
 
 export type ResourceDataKey =
@@ -25,9 +26,16 @@ export class ResourceDataKeyUnavailableError extends Error {
   }
 }
 
-type ContentEncryption = Pick<StoredCredentials, 'encryption'>;
+type ContentEncryption = Pick<StoredCredentials, 'encryption'> & Pick<TokenOnlyCredentials, 'encryptionUnavailable'>;
 type ResourceSelfPurpose = Exclude<EncryptedDataKeyPurpose, 'transfer-key'>;
+
+/** Keys withheld from this call answer with their own cause, never as missing material. */
+export function assertAccountContentKeysAvailable(credentials: Pick<TokenOnlyCredentials, 'encryptionUnavailable'> | undefined): void {
+  if (credentials?.encryptionUnavailable) throw createActionExecuteFailureError(credentials.encryptionUnavailable);
+}
+
 function requireEncryption(credentials: ContentEncryption): Pick<Credentials, 'encryption'> {
+  assertAccountContentKeysAvailable(credentials);
   if (!credentials.encryption) throw new ResourceDataKeyUnavailableError();
   return { encryption: credentials.encryption };
 }
@@ -186,6 +194,7 @@ export async function openResourceDataKey(params: Readonly<{
     if (params.dataEncryptionKey !== null) throw new ResourceDataKeyUnavailableError();
     return { mode: 'plain', dataKey: null, dataEncryptionKey: null };
   }
+  assertAccountContentKeysAvailable(params.credentials);
   if (!params.dataEncryptionKey) throw new ResourceDataKeyUnavailableError();
   const dataKey = await openResourceDataKeyEnvelope({
     credentials: params.credentials, dataEncryptionKey: params.dataEncryptionKey, purpose: params.purpose,

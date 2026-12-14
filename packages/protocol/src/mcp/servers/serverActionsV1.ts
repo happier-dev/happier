@@ -97,7 +97,7 @@ const catalogFailureCodes = new Set<string>([
   ...McpServerCatalogSnapshotV1Schema._zod.def.options[1].shape.reason.options,
   ...SavedSecretOperationAdmissionFailureReasonV1Schema.options,
   'invalid-mutation', 'reference-conflict', 'outcome_unknown', 'server_scope_mismatch',
-  'not_authenticated', 'permission_denied', 'admission_unavailable', 'invalid_action_output',
+  'not_authenticated', 'permission_denied', 'admission_unavailable', 'invalid_action_output', 'e2ee_machine_required',
   'machine_unreachable', 'mcp_catalog_unavailable', 'database_transaction_conflict_exhausted',
   'no_machine_online', 'mcp_server_not_found', 'mcp_sign_in_not_supported', 'client_refused', 'invalid_client', 'mcp_oauth_resource_requires_https', 'mcp_oauth_endpoints_require_https',
   'connected_account_configuration_target_unavailable',
