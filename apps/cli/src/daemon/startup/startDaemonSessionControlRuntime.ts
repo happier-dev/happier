@@ -226,8 +226,7 @@ import {
   ConnectedServiceIdSchema,
   readBuiltInLegacyConnectedAccountServiceKeyIngress,
 } from '@happier-dev/protocol/connect/connected-service-bindings';
-import { projectExternalActionAccountMaterialV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
-import { resolveCliAccountScopedCryptoMaterial } from '@/auth/accountScopedCryptoMaterial';
+import { projectInstalledAccountEncryption } from '@/daemon/externalActions/installedAccountEncryption';
 import { parseBooleanEnv } from '@happier-dev/protocol/env/parseBooleanEnv';
 import { projectProviderAccountUsageSnapshotToConnectedServiceQuotaSnapshotV1 } from '@happier-dev/protocol/connect/accountUsage';
 
@@ -12480,9 +12479,8 @@ export async function startDaemonSessionControlRuntime(
               ...(executeManagedFiniteWake ? { executeManagedFiniteWake } : {}) } : null;
           },
           resolveEncryption: async (signal) => {
-            const credentials = resolveCliAccountScopedCryptoMaterial(params.credentials, 'read');
-            if (!credentials) return null;
-            const material = projectExternalActionAccountMaterialV2(credentials);
+            const own = projectInstalledAccountEncryption(params.credentials);
+            if (!own) return null;
             const origin =
               await params.resolveCurrentMachineExecutionOriginContext?.(
                 signal,
@@ -12491,7 +12489,7 @@ export async function startDaemonSessionControlRuntime(
             const serverHttpBaseUrl = params.serverBaseUrl;
             return {
               serverIdentityId: origin.serverIdentityId,
-              material,
+              ...own,
               resolveAuthenticatedOwnAccountId: async (accountSignal?: AbortSignal) => {
                 if (controlRuntimeResourcesDisposed || isRuntimePublicationQuiescing()
                   || params.serverBaseUrl !== serverHttpBaseUrl) return null;

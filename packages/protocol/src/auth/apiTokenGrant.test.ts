@@ -490,6 +490,17 @@ describe('monotonic child attenuation', () => {
     }
   });
 
+  it('never lets a narrower grant gain the encrypted-content consent', () => {
+    const binding = { resource: 'https://home.example/mcp', scope: 'mcp:tools' };
+    const connected = grant({ oauth: binding });
+    const consented = grant({ oauth: { ...binding, encryptedContent: 'via_home' } });
+    expect(within(consented, full)).toBe(false);
+    expect(within(consented, connected)).toBe(false);
+    expect(within(connected, consented)).toBe(true);
+    expect(within(consented, consented)).toBe(true);
+    expect(ApiTokenGrantV1Schema.safeParse({ ...full, oauth: { ...binding, encryptedContent: true } }).success).toBe(false);
+  });
+
   it('every accepted nullable transition admits only parent outcomes', () => {
     const variants = [full, grant({ actions: { families: ['messaging'], ids: [] } }), grant({ actions: { families: [], ids: ['session.user_action.answer'] } }), grant({ actions: { families: [], ids: ['session.message.send'] } }), grant({ actions: { families: [], ids: ['example/action'] } }), grant({ targets: { sessions: ['s1'], machines: ['m1'] } }), grant({ models: [modelA] }), grant({ permissionModes: ['default'] }), grant({ create: { ...create, placement: { folderId: 'leads', tagIds: ['inbound'] } } })];
     const requests = [

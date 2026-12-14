@@ -926,7 +926,11 @@ The direct Account-server routes behind Settings and daemon verification are:
 - `POST /v1/auth/api-tokens/update` — `account.apiTokens.update`, present-user;
   accepts `{tokenId, label?, grant?, embedConfig?}` with at least one changed
   field. Changing the grant revokes children and disconnects their sockets;
-  label/configuration-only edits retain them.
+  label/configuration-only edits retain them. A grant update keeps an OAuth
+  connection's stored `oauth` binding; a different one returns
+  `403 credential_scope_denied`. The HTTP route also accepts
+  `oauthEncryptedContent: 'via_home' | null`, which gives or withdraws a remote
+  assistant's encrypted-content consent. The Action input has no such field.
 - `POST /v1/auth/api-tokens/children/create` — parent API-token bearer; strict
   `{tokenId, label, expiresAt, grant, requireCreatedByChildTokenId?}`. The expiry
   is required, future and no later than the parent's, with no additional TTL

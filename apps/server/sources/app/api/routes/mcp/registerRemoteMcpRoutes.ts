@@ -39,7 +39,7 @@ import {
     isManagedRetainedControlInvocation,
     ManagedMachineActionInputSchemasV1,
 } from "@happier-dev/protocol/machines/managed/actionsV1";
-import { evaluateApiTokenGrantV1 } from "@happier-dev/protocol/auth/apiTokenGrant";
+import { evaluateApiTokenGrantV1, hasApiTokenEncryptedContentConsentV1 } from "@happier-dev/protocol/auth/apiTokenGrant";
 import { SUPPORTED_MCP_PROTOCOL_VERSIONS } from "@happier-dev/protocol/mcp/protocol2026V1";
 import { SERVER_HTTP_REQUEST_MAX_BODY_UTF8_BYTES_V1 } from "@happier-dev/protocol/server/http/requestBodyBoundsV1";
 
@@ -48,6 +48,8 @@ import type { Fastify } from "@/app/api/types";
 import { resolveApiHotEndpointRateLimit } from "@/app/api/utils/apiRateLimitCatalog";
 import { executeAdmittedHomeDomainAction } from "@/app/api/routes/actions/executeAdmittedHomeDomainAction";
 import { createArtifact } from "@/app/artifacts/artifactWriteService";
+import { resolveEffectiveAccountEncryptionModeFromAccountRow } from "@/app/encryption/accountEncryptionMode";
+import { findOwnOnlineExternalActionMachineId } from "@/app/machines/machineStateGuards";
 import { getOrCreateServerIdentityId } from "@/app/serverIdentity/serverIdentity";
 import { db } from "@/storage/db";
 
@@ -278,6 +280,11 @@ function formatMcpToolSuccess(result: unknown) {
     };
 }
 
+/** What an assistant tells a person who allowed encrypted content while none of their own Machines could open it. */
+const OWN_MACHINE_REQUIRED = {
+    message: "This content is end-to-end encrypted. Only one of your own Machines can open it, and it must be online. A Machine someone shared with you can’t.",
+} as const;
+
 function formatMcpToolError(
     errorCode: string,
     extra?: Readonly<Record<string, unknown>>,
@@ -322,6 +329,12 @@ function tryParseJson(raw: string): unknown {
     }
 }
 
+async function isEncryptedAccount(accountId: string): Promise<boolean> {
+    const account = await db.account.findUnique({ where: { id: accountId }, select: { encryptionMode: true } });
+    const mode = account ? resolveEffectiveAccountEncryptionModeFromAccountRow(account) : null;
+    return mode?.status === "ready" && mode.mode === "e2ee";
+}
+
 async function executeRemoteMcpToolCall(params: Readonly<{
     app: Fastify;
     request: FastifyRequest;
@@ -332,7 +345,7 @@ async function executeRemoteMcpToolCall(params: Readonly<{
     dispatch: ExternalActionDaemonDispatcher | undefined;
     signal: AbortSignal;
 }>) {
-    const { app, request, actionId, args, machineId, generic, dispatch, signal } = params;
+    const { app, request, actionId, args, machineId: requestedMachineId, generic, dispatch, signal } = params;
 
     const principal = readExternalActionRequestPrincipal(request, actionId);
     if (principal === "present_user_required") {
@@ -348,12 +361,27 @@ async function executeRemoteMcpToolCall(params: Readonly<{
     if (!parsedInput.success) {
         return formatMcpActionFailure(actionInputValidationFailure(parsedInput.error));
     }
-    const tryHome = machineId === undefined
+    const accountPlaced = requestedMachineId === undefined
         && resolveActionExecutionPlacementForInput(spec, parsedInput.data, undefined, "mcp") === "account";
-    const homeAccountRead = tryHome ? resolveHomeAccountRead(actionId) : undefined;
-    const homeDomain = tryHome && !homeAccountRead && spec.serverTransport !== undefined && isHomeDomainActionIdV1(actionId);
-    const target = machineId !== undefined ? { kind: "machine" as const, machineId }
-        : homeAccountRead ? undefined : await resolveRemoteMcpActionTarget(actionId, parsedInput.data, principal.accountId);
+    const accountRead = accountPlaced ? resolveHomeAccountRead(actionId) : undefined;
+    const homeDomain = accountPlaced && !accountRead && spec.serverTransport !== undefined && isHomeDomainActionIdV1(actionId);
+    const inputTarget = requestedMachineId !== undefined ? { kind: "machine" as const, machineId: requestedMachineId }
+        : accountRead ? undefined : await resolveRemoteMcpActionTarget(actionId, parsedInput.data, principal.accountId);
+    const grant = request.apiTokenPrincipal?.grant;
+    const consented = grant !== undefined && hasApiTokenEncryptedContentConsentV1(grant);
+    // Home refuses an encrypted Account's content. With the person's consent, one of their own Machines answers instead.
+    let ownMachineId: string | undefined;
+    if (consented && accountPlaced && !homeDomain && !inputTarget && accountRead?.content !== "catalog"
+        && await isEncryptedAccount(principal.accountId)) {
+        const granted = grant.targets?.machines;
+        const selected = await findOwnOnlineExternalActionMachineId({ accountId: principal.accountId,
+            ...(granted ? { withinMachineIds: granted } : {}) });
+        if (!selected) return formatMcpToolError("e2ee_machine_required", OWN_MACHINE_REQUIRED);
+        ownMachineId = selected;
+    }
+    const tryHome = accountPlaced && ownMachineId === undefined;
+    const homeAccountRead = tryHome ? accountRead : undefined;
+    const target = ownMachineId !== undefined ? { kind: "machine" as const, machineId: ownMachineId } : inputTarget;
     // Machine calls share HTTP dispatcher admission; the receiver opens MCP policy.
     const receiverOwned = actionId === ACTION_INVOKE_ACTION_ID_V1 || !tryHome
         || (generic && !homeAccountRead && !homeDomain);
@@ -466,8 +494,10 @@ async function executeRemoteMcpToolCall(params: Readonly<{
     })) {
         return formatMcpToolError("e2ee_machine_required");
     }
+    const ownMachineRequired = consented ? OWN_MACHINE_REQUIRED : undefined;
     if (!dispatch) {
-        return formatMcpToolError(admission.encryptionMode === "e2ee" ? "e2ee_machine_required" : "target_unavailable");
+        return formatMcpToolError(admission.encryptionMode === "e2ee" ? "e2ee_machine_required" : "target_unavailable",
+            ownMachineRequired);
     }
 
     const envelope: ExternalActionRequestEnvelope = {
@@ -498,6 +528,7 @@ async function executeRemoteMcpToolCall(params: Readonly<{
                 ? "e2ee_machine_required"
                 : result.code;
         return formatMcpToolError(mappedCode, {
+            ...(mappedCode === "e2ee_machine_required" ? ownMachineRequired : {}),
             ...(result.credentialScopeDiagnostic
                 ? { credentialScopeDiagnostic: result.credentialScopeDiagnostic }
                 : {}),
@@ -543,6 +574,7 @@ async function executeRemoteMcpToolCall(params: Readonly<{
                     ? execution.error
                     : "action_failed";
         return formatMcpToolError(errorCode, {
+            ...(errorCode === "e2ee_machine_required" ? ownMachineRequired : {}),
             ...(typeof execution.error === "string" && execution.error !== errorCode
                 ? { message: execution.error }
                 : {}),

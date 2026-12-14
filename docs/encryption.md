@@ -5199,17 +5199,19 @@ reader, which checks the Run/caller, storage access and recipient census before
 opening its accepted snapshot. The Action grant and ordinary Machine setup approval
 still decide authority.
 
-Remote MCP OAuth delegates no E2EE Account content custody. Its signed `homeMcp`
-root can perform metadata operations, but the requester projection carries no
-Account content keys. An existing encrypted Artifact read returns the typed
-`e2ee_machine_required` refusal, unchanged through nested plugin Actions, daemon
-HTTP dispatch and the MCP presenter: the content is end-to-end encrypted and
-cannot be read by a remote assistant through Home. Missing Artifacts still return
-null, and plain Account content remains readable through the same signed path.
-Installed Machine keys are not used to turn this request into a plaintext relay:
+A remote MCP connection gets no E2EE Account content unless the person allows it.
+Without that consent its signed `homeMcp` root can perform metadata operations,
+but the requester projection carries no Account content keys. An existing
+encrypted Artifact read returns the typed `e2ee_machine_required` refusal,
+unchanged through nested plugin Actions, daemon HTTP dispatch and the MCP
+presenter. Missing Artifacts still return null, and plain Account content remains
+readable through the same signed path.
+
+Installed Machine keys are not used to turn such a request into a plaintext relay.
+One rule decides it from the signed root (`readRemoteAssistantContentRefusal`), and
 the daemon runs the call with its installed sign-in without that sign-in's keys
-(`projectInstalledCredentialsForCall`), so Session content, Account documents,
-memory, detached Runs, external Sessions and sealed sends return the same
+(`projectInstalledCredentialsForCall`). Session content, Account documents,
+memory, detached Runs, external Sessions and sealed sends then return the same
 `e2ee_machine_required`. The person's open app holds its own keys, so the daemon's
 client port refuses such a call before it reaches the app
 (`requireAccountKeysForClientActions`); only command and file Actions
@@ -5217,14 +5219,61 @@ client port refuses such a call before it reaches the app
 Account content, still go there. A plugin is code with readers of its own, so such a
 call never starts a plugin Action or a plugin's options
 (`refusePluginCallWithoutAccountKeys`), nor does a built-in Action that would start
-one itself, such as `wait` (`createCliActionExecutor`); finding the Action still works. On another
-person's Machine the daemon's packet handler refuses the call first with
-`target_not_local`.
+one itself, such as `wait` (`createCliActionExecutor`); finding the Action still
+works. On another person's Machine the daemon's packet handler refuses the call
+first with `target_not_local`, with or without the consent.
+
+**Encrypted-content consent.** The connection's grant records the person's choice
+as `oauth.encryptedContent: 'via_home'`. Two present-person controls write it:
+Connect (`encrypted_content` on `POST /oauth/mcp/authorize`) and Manage
+(`oauthEncryptedContent` on the API-token update route). A caller-supplied grant
+that carries it is refused at creation, for child tokens and on update. A grant
+update keeps the stored OAuth binding and consent. `isApiTokenGrantWithinV1`
+treats the consent as added authority, so a child can't gain it. A signed root
+minted before withdrawal stops being current when the consent is withdrawn.
+
+Home can't grant the consent itself. With it, the person's app sends
+`oauth.encryptedContentProof` (`encrypted_content_proof` and the `token_id` it chose on
+Connect, `oauthEncryptedContentProof` on Manage): a MAC over the server identity,
+Account, token id and `'via_home'`, keyed from the Account content root under its own
+label (`deriveRemoteAssistantConsentKeyV1`, `remoteAssistantConsentProof.ts`). Home stores
+and forwards it without being able to check it, and accepts the consent only with
+both the proof and the token id. The daemon recomputes it with its own copy of the
+root before it copies any key (`hasRemoteAssistantContentConsent`); a missing or
+wrong proof, including one written for another token, gets `e2ee_machine_required`.
+Residuals: a content-root rotation retires every proof, so the person allows the
+connection again; and a dishonest Home can keep presenting an old proof after the
+person turns the consent off, until the token is revoked.
+
+With the consent, on an encrypted Account, the same rule lifts the refusal only
+when all three hold: the signed grant carries the consent, the root's Account owns
+the Machine, and the call holds token content custody. A consented call gets that
+custody only after the daemon proves its own sign-in is that Account
+(`openOwnAccountEncryptionForConsentedMcp`): Home confirms the daemon's sign-in and
+the server identity matches. The daemon then uses a copy of its installed Account
+keys, wiped after the call; every HTTP effect still uses the connection's own
+signed authorization, never the daemon's bearer. Without that proof, content and
+plugin calls stay `e2ee_machine_required` and other calls still answer. A call
+that names no target and that Home would otherwise refuse runs on one of the
+person's own online, unrestricted Machines within the grant's Machine list; if none
+is online, it returns `e2ee_machine_required`. Work that a Session or Workflow
+started for the connection gets no Account content keys through it.
+
+What Home can read: the assistant's request already reaches Home readable, as it
+does for every remote MCP call. With the consent, the answer passes through Home
+readable too, and so does Redis when a Home runs several servers, because they
+pass the call between them by publish/subscribe. Home doesn't write either to its
+database, its logs, its caches or the retained Redis stream, and the response is
+`no-store`. Other Accounts on the Home and Machine owners see nothing new.
+
 Approval rules still apply: a held Action is sealed for its person with the
 installed sign-in, and a deferred replay runs under that person's own decision. An
-Action that waits inside the call can read and settle only the Ask it created. The
-call itself still has no keys after approval, so an effect that reads or writes
-encrypted content then refuses with the same cause.
+Action that waits inside the call can read and settle only the Ask it created.
+Without the consent the call still has no keys after approval, so an effect that
+reads or writes encrypted content then refuses with the same cause. Home still
+refuses to store a readable approval for an encrypted Account. Replay opens
+content through the same projection, so approving a request after the consent was
+withdrawn opens nothing.
 Signed SDK and remote MCP metadata Actions still receive the requester's Account
 identity and persisted mode, without opening token content access. This includes
 Local History status with `includeTotals:false`; Project admission consumes that

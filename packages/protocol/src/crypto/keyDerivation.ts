@@ -98,6 +98,11 @@ export function deriveAccountXWingSeedV1(contentRoot: Uint8Array): Uint8Array {
   return deriveContentRootChild(contentRoot, 'happier:xwing:account:v1');
 }
 
+/** The key the person's app proves a remote assistant consent with; see `remoteAssistantConsentProof`. */
+export function deriveRemoteAssistantConsentKeyV1(contentRoot: Uint8Array): Uint8Array {
+  return deriveContentRootChild(contentRoot, 'happier:remote_assistant_consent:v1');
+}
+
 export function deriveAccountScopedCipherKeyV2(
   contentRoot: Uint8Array,
   kind: AccountScopedCipherKindV2,

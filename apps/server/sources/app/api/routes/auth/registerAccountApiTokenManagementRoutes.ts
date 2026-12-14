@@ -277,6 +277,10 @@ export function registerAccountApiTokenManagementRoutes(app: Fastify): void {
             if (request.body.authorizeUnattendedTeamAccess === true && !request.authTokenAuthenticationEvidence?.length) {
                 return reply.code(409).send({ error: "credential_authentication_evidence_unavailable" });
             }
+            // The consent is the person's own choice in Manage, never an Action's signed call.
+            if (request.body.oauthEncryptedContent !== undefined && request.externalActionExecutionAuthorized) {
+                return reply.code(403).send({ error: "credential_scope_denied" });
+            }
             const { authorizeUnattendedTeamAccess, ...update } = request.body;
             const result = await auth.updateApiToken({ accountId: request.userId, ...update,
                 ...(authorizeUnattendedTeamAccess === true && request.authTokenAuthenticationEvidence
@@ -289,7 +293,9 @@ export function registerAccountApiTokenManagementRoutes(app: Fastify): void {
             if (error instanceof ApiTokenOperationError && error.code === "invalid_token") return reply.code(401).send({ error: error.code });
             if (error instanceof ApiTokenOperationError && error.code === 'credential_scope_denied') return reply.code(403).send({ error: error.code });
             if (error instanceof ApiTokenOperationError && (error.code === "credential_authentication_evidence_unavailable"
-                || error.code === "credential_authentication_evidence_limit")) return reply.code(409).send({ error: error.code });
+                || error.code === "credential_authentication_evidence_limit" || error.code === "api_token_encryption_unavailable")) {
+                return reply.code(409).send({ error: error.code });
+            }
             throw error;
         }
     });

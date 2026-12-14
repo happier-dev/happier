@@ -8,6 +8,7 @@ import { projectExternalActionWorkflowSessionLeafContextV1 } from '@happier-dev/
 import { randomBytes, randomUUID } from 'node:crypto';
 import { DEPLOYMENT_DEPLOY_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { apiTokenEncryptionAccessRequired, retainApiTokenDeploymentContentAccess } from '@/auth/apiTokenDeploymentCustody';
+import type { StoredCredentials } from '@/persistence';
 import { prepareApiTokenDeploymentAccountProjection, projectRequesterTelemetryArtifact } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
 import { isProjectWorkspaceSyncPreparationActionV1 } from '@happier-dev/protocol/actions/projectActionFamily';
 import { ACTION_INVOKE_ACTION_ID_V1, isExecutionRunStartActionIdV1, isWorkspaceSyncRelationshipWriteActionId, SESSION_MESSAGE_SEND_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
@@ -140,6 +141,8 @@ export type ResolveExternalActionTarget = (input: Readonly<{
 export type ResolveExternalActionEncryption = (signal?: AbortSignal, authorization?: ExternalActionExecutionAuthorizationV1) => Promise<Readonly<{
   serverIdentityId: string;
   material: ExternalActionEncryptionMaterialV2;
+  /** This Machine's own Account keys. Only its Account's consented remote assistant opens content with them. */
+  accountContentEncryption?: StoredCredentials['encryption'];
   resolveAuthenticatedOwnAccountId?: (signal?: AbortSignal) => Promise<string | null | undefined>;
 }> | null>;
 
@@ -1141,7 +1144,7 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
     let homeRefusal: ActionExecuteFailure | null = null;
     try {
       projected = await prepareApiTokenDeploymentAccountProjection(admittedAuthorization, input.signal,
-        tokenAccountProjection === 'metadata' ? { metadataOnly: true } : undefined);
+        { ...(tokenAccountProjection === 'metadata' ? { metadataOnly: true as const } : {}), resolveEncryption: input.resolveEncryption });
     } catch (error) {
       homeRefusal = parseActionExecuteFailure(error);
       if (!homeRefusal) throw error;

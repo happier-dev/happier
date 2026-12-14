@@ -83,6 +83,10 @@ interface PendingMcpOAuthAuthorizationCode {
     readonly scope: string;
     readonly resource: string;
     readonly grant: ApiTokenGrantV1;
+    readonly encryptedContent?: "via_home";
+    /** The person's proof for that consent, bound to `tokenId`, which the exchange then uses. */
+    readonly encryptedContentProof?: string;
+    readonly tokenId?: string;
     readonly label?: PrivateLabelStoredV1;
     readonly expiresAtMs: number;
 }
@@ -111,6 +115,11 @@ const AuthorizeConsentBodySchema = z.object({
     scope: z.optional(z.string()),
     resource: z.optional(z.string()),
     grant: z.optional(ApiTokenGrantV1Schema),
+    /** The person's separate approval to relay their encrypted content; `grant` never carries it. */
+    encrypted_content: z.optional(z.literal("via_home")),
+    /** The app proves the consent for the connection id it chose; both come with `encrypted_content`. */
+    encrypted_content_proof: z.optional(z.string().check(z.minLength(1), z.maxLength(128))),
+    token_id: z.optional(z.string().check(z.uuid())),
     label: z.optional(PrivateLabelStoredV1Schema),
 });
 
@@ -631,6 +640,12 @@ export function registerRemoteMcpOAuthRoutes(
                     return sendOAuthError(reply, 400, "invalid_request", "Malformed authorization consent payload");
                 }
                 const body = parsedBody.data;
+                // The consent, its proof and the connection id it proves come together or not at all.
+                const consentParts = [body.encrypted_content, body.encrypted_content_proof, body.token_id]
+                    .filter(part => part !== undefined).length;
+                if (consentParts !== 0 && consentParts !== 3) {
+                    return sendOAuthError(reply, 400, "invalid_request", "encrypted_content needs encrypted_content_proof and token_id");
+                }
                 const isFormRedirect =
                     (typeof request.headers["content-type"] === "string"
                         && request.headers["content-type"].toLowerCase().includes("application/x-www-form-urlencoded"))
@@ -707,6 +722,8 @@ export function registerRemoteMcpOAuthRoutes(
                     scope: effectiveScope,
                     resource: effectiveResource,
                     grant: body.grant ?? API_TOKEN_FULL_GRANT_V1,
+                    ...(body.encrypted_content !== undefined ? { encryptedContent: body.encrypted_content,
+                        encryptedContentProof: body.encrypted_content_proof, tokenId: body.token_id } : {}),
                     ...(body.label !== undefined ? { label: body.label } : {}),
                     expiresAtMs: nowMs + MCP_OAUTH_AUTH_CODE_TTL_MS,
                 });
@@ -803,7 +820,7 @@ export function registerRemoteMcpOAuthRoutes(
 
                 const now = new Date(nowMs);
                 const expiresAt = new Date(nowMs + MCP_OAUTH_TOKEN_TTL_SECONDS * 1000);
-                const tokenId = randomUUID();
+                const tokenId = pending.tokenId ?? randomUUID();
                 let effectiveLabel = pending.label;
                 if (!effectiveLabel) {
                     const defaultLabelValue = `MCP OAuth: ${pending.clientName}`.slice(0, 120);
@@ -888,6 +905,8 @@ export function registerRemoteMcpOAuthRoutes(
                                     scope: pending.scope,
                                 },
                             },
+                            ...(pending.encryptedContent ? { oauthEncryptedContent: pending.encryptedContent,
+                                oauthEncryptedContentProof: pending.encryptedContentProof } : {}),
                         },
                         now,
                     );

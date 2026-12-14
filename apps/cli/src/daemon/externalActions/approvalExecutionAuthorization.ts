@@ -82,7 +82,7 @@ export function createDaemonApprovalExecutionAuthorizationPreparer(input: Readon
       const releaseAccess = access ? retainApiTokenDeploymentContentAccess(projected, access, accessSource) : undefined;
       try {
         const content = await prepareApiTokenDeploymentAccountProjection(projected, signal,
-          consumesContent ? undefined : { metadataOnly: true });
+          { ...(consumesContent ? {} : { metadataOnly: true as const }), resolveEncryption: input.resolveEncryption });
         if (!content) {
           releaseAccess?.();
           return !plain && !access ? { authorization: projected } : null;

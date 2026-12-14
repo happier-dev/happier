@@ -95,8 +95,10 @@ export const AccountApiTokensCreateActionInputV1Schema = lazyZodSchema(() => z.s
 export type AccountApiTokensCreateHttpInputV1 = z.infer<typeof AccountApiTokensCreateHttpInputV1Schema>;
 export type AccountApiTokensCreateActionInputV1 = z.infer<typeof AccountApiTokensCreateActionInputV1Schema>;
 
-function accountApiTokenUpdateInputSchema<T extends z.ZodMiniType>(label: T) {
-  return z.strictObject({
+const ACCOUNT_API_TOKEN_UPDATE_CHANGE_REQUIRED = 'An update must contain at least one change.';
+
+function accountApiTokenUpdateInputShape<T extends z.ZodMiniType>(label: T) {
+  return {
     tokenId: AccountApiTokenIdV1Schema,
     /** Refreshes this token's evidence from the authenticated present person, never input evidence. */
     authorizeUnattendedTeamAccess: z.optional(z.literal(true)),
@@ -104,14 +106,31 @@ function accountApiTokenUpdateInputSchema<T extends z.ZodMiniType>(label: T) {
     grant: z.optional(ApiTokenGrantV1Schema),
     embedConfig: z.optional(z.nullable(EmbedConfigV1Schema)),
     deployment: z.optional(z.nullable(AccountApiTokenDeploymentInputV1Schema)),
-  }).check(z.refine((value) => value.label !== undefined || value.grant !== undefined || value.embedConfig !== undefined
-    || value.deployment !== undefined || value.authorizeUnattendedTeamAccess === true, 'An update must contain at least one change.'));
+  };
 }
-export const AccountApiTokensUpdateHttpInputV1Schema = lazyZodSchema(() =>
-  accountApiTokenUpdateInputSchema(PrivateLabelStoredV1Schema));
+
+function hasAccountApiTokenUpdateChange(value: Readonly<{ label?: unknown; grant?: unknown; embedConfig?: unknown;
+  deployment?: unknown; authorizeUnattendedTeamAccess?: true }>): boolean {
+  return value.label !== undefined || value.grant !== undefined || value.embedConfig !== undefined
+    || value.deployment !== undefined || value.authorizeUnattendedTeamAccess === true;
+}
+
+export const AccountApiTokensUpdateHttpInputV1Schema = lazyZodSchema(() => z.strictObject({
+  ...accountApiTokenUpdateInputShape(PrivateLabelStoredV1Schema),
+  /**
+   * Gives or withdraws an OAuth connection's encrypted-content consent. Only the person's Manage
+   * control sends it, so the Action input has no such field; a `grant` never changes the consent.
+   */
+  oauthEncryptedContent: z.optional(z.nullable(z.literal('via_home'))),
+  /** The person's proof for turning the consent on (`createRemoteAssistantConsentProofV1`). */
+  oauthEncryptedContentProof: z.optional(z.string().check(z.minLength(1), z.maxLength(128))),
+}).check(z.refine((value) => hasAccountApiTokenUpdateChange(value) || value.oauthEncryptedContent !== undefined,
+  ACCOUNT_API_TOKEN_UPDATE_CHANGE_REQUIRED), z.refine((value) => (value.oauthEncryptedContent === 'via_home')
+  === (value.oauthEncryptedContentProof !== undefined), 'Turning the consent on needs its proof, and only then.')));
 export type AccountApiTokensUpdateHttpInputV1 = z.infer<typeof AccountApiTokensUpdateHttpInputV1Schema>;
 export const AccountApiTokensUpdateActionInputV1Schema = lazyZodSchema(() =>
-  accountApiTokenUpdateInputSchema(ApiTokenAuthoredOrPreparedLabelV1Schema));
+  z.strictObject(accountApiTokenUpdateInputShape(ApiTokenAuthoredOrPreparedLabelV1Schema))
+    .check(z.refine(hasAccountApiTokenUpdateChange, ACCOUNT_API_TOKEN_UPDATE_CHANGE_REQUIRED)));
 export type AccountApiTokensUpdateActionInputV1 = z.infer<typeof AccountApiTokensUpdateActionInputV1Schema>;
 
 export const AccountApiTokensUpdateActionOutputV1Schema = lazyZodSchema(() => z.strictObject({ apiToken: AccountApiTokenSummaryV1Schema }));

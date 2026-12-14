@@ -103,7 +103,7 @@ describe('Session Action placement and reconnect with a silent unrelated Redis p
             envelope: { v: 1, requestId: 'c133-action', target: { kind: 'session', sessionId: session.id }, input: {} },
             principal: { accountId: account.id, authentication: { kind: 'account', tokenEpoch: account.tokenEpoch },
                 authority: 'present_user' } });
-        return { account, machine, session, binding, presence, publisher, stale, daemon, open, run, effects: () => effects };
+        return { account, machine, session, binding, presence, publisher, stale, daemon, open, run, dispatch, effects: () => effects };
     }
 
     it('dispatches only through the current remote publisher despite a stale local publisher and a silent peer', async () => {
@@ -146,6 +146,63 @@ describe('Session Action placement and reconnect with a silent unrelated Redis p
             expect(test.effects()).toBe(0);
         },
     );
+
+    it('leaves no readable assistant request or answer in Redis, including a reply that arrives after the caller left', async () => {
+        const test = await setup();
+        const redis = cluster!.nodes[0]!.redis;
+        const readRetained = async () => {
+            let retained = '';
+            for (const key of await redis.keys('*')) {
+                retained += `${key}\n`;
+                const type = await redis.type(key);
+                if (type === 'stream') retained += JSON.stringify(await redis.xrange(key, '-', '+'));
+                else if (type === 'string') retained += await redis.get(key);
+                else if (type === 'hash') retained += JSON.stringify(await redis.hgetall(key));
+            }
+            return retained;
+        };
+        const requestCanary = 'canary-request-7f21';
+        const answerCanary = 'canary-answer-93ac';
+        let answer!: () => void;
+        let arrived!: () => void;
+        let request: unknown;
+        test.daemon.client.removeAllListeners(SOCKET_RPC_EVENTS.REQUEST);
+        test.daemon.client.on(SOCKET_RPC_EVENTS.REQUEST, (packet: { params?: { envelope?: { requestId?: string } } }, ack: (value: unknown) => void) => {
+            request = packet;
+            answer = () => ack(createExternalActionDaemonDispatchResponseV1(prepareExternalActionResponseEnvelopeV1({
+                v: 1, actionId: 'machines.provisioners.check', requestId: packet.params!.envelope!.requestId!,
+                execution: { ok: true, result: { text: answerCanary } } })));
+            arrived();
+        });
+        const call = (signal?: AbortSignal) => {
+            const received = new Promise<void>(resolve => { arrived = resolve; });
+            return { received, result: test.dispatch({ actionId: 'machines.provisioners.check', homeMcp: true,
+                envelope: { v: 1, requestId: randomUUID(), target: { kind: 'machine', machineId: test.machine.id },
+                    input: { homeId: `srv_${'c'.repeat(32)}`, controller: { machineId: test.machine.id, installationId: test.machine.installationId },
+                        contribution: { pluginId: 'acme.compute', localId: requestCanary } } },
+                principal: { accountId: test.account.id, authentication: { kind: 'account', tokenEpoch: test.account.tokenEpoch },
+                    authority: 'present_user' } }, signal ? { signal } : undefined) };
+        };
+        const answered = call();
+        await answered.received;
+        expect(JSON.stringify(request)).toContain(requestCanary);
+        answer();
+        expect(JSON.stringify(await answered.result)).toContain(answerCanary);
+
+        const left = new AbortController();
+        const abandoned = call(left.signal);
+        await abandoned.received;
+        left.abort();
+        await abandoned.result;
+        answer();
+
+        // An ordinary broadcast is retained, so the search below can find what Redis keeps.
+        cluster!.nodes[1]!.io.to('control-room').emit('control', 'canary-control-55e0');
+        await vi.waitFor(async () => expect(await readRetained()).toContain('canary-control-55e0'), { timeout: 10_000 });
+        const retained = await readRetained();
+        expect(retained).not.toContain(requestCanary);
+        expect(retained).not.toContain(answerCanary);
+    });
 
     it('hydrates positive REGISTERED hints on reconnect without claiming UNREGISTERED from a failed census', async () => {
         const test = await setup();

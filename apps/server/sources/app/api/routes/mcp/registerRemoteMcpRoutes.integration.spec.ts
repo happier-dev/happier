@@ -866,7 +866,8 @@ describe("registerRemoteMcpRoutes (integration)", () => {
             daemon.connect();
             await Promise.all([connected, joined]);
             const oauthToken = async (personId: string,
-                grant: ReturnType<typeof ApiTokenGrantV1Schema.parse> = API_TOKEN_FULL_GRANT_V1) => {
+                grant: ReturnType<typeof ApiTokenGrantV1Schema.parse> = API_TOKEN_FULL_GRANT_V1,
+                encryptedContent?: "via_home") => {
                 const bearer = await auth.createToken(personId, undefined, { kind: "account", authority: "present_user", signIn: "new" });
                 const verifier = "mcp-e2ee-dispatch-pkce-verifier-1213-abcdefghijklmnopqrstuvwxyz";
                 const authorization = await app.inject({ method: "POST", url: "/oauth/mcp/authorize",
@@ -874,6 +875,9 @@ describe("registerRemoteMcpRoutes (integration)", () => {
                         decision: "approve", response_type: "code", client_id: clientId, redirect_uri: redirectUri,
                         code_challenge: createHash("sha256").update(verifier).digest("base64url"), code_challenge_method: "S256",
                         scope: "mcp:tools", resource: "https://home.happier.example/mcp", grant,
+                        // Home forwards the person's proof unchecked; the daemon checks it.
+                        ...(encryptedContent ? { encrypted_content: encryptedContent, encrypted_content_proof: "p".repeat(43),
+                            token_id: crypto.randomUUID() } : {}),
                     } });
                 expect(authorization.statusCode, authorization.body).toBe(200);
                 const token = await app.inject({ method: "POST", url: "/oauth/mcp/token",
@@ -883,6 +887,14 @@ describe("registerRemoteMcpRoutes (integration)", () => {
                     }).toString() });
                 expect(token.statusCode).toBe(200);
                 return token.json().access_token as string;
+            };
+            const listArtifacts = async (bearer: string) => {
+                const response = await app.inject(remoteMcpTestRequest({ method: "POST", url: "/mcp",
+                    headers: { authorization: `Bearer ${bearer}` }, payload: { jsonrpc: "2.0", id: 1, method: "tools/call",
+                        params: { name: "action_execute", arguments: { actionId: "artifact.list", input: {} } } } }));
+                expect(response.statusCode, response.body).toBe(200);
+                const { result } = response.json();
+                return { isError: result.isError, payload: JSON.parse(result.content[0].text) };
             };
             const token = await oauthToken(accountId, { ...API_TOKEN_FULL_GRANT_V1,
                 targets: { machines: [machine.id], sessions: [] } });
@@ -938,11 +950,39 @@ describe("registerRemoteMcpRoutes (integration)", () => {
                 }
             }
             expect(received).toHaveLength(5);
+
+            // Without the person's consent, Home still refuses their encrypted list and no Machine is asked.
+            // (`token` is limited to one Machine, so its grant refuses an Account-wide list before this.)
+            expect(await listArtifacts(token)).toMatchObject({ isError: true, payload: { errorCode: "credential_scope_denied" } });
+            expect(await listArtifacts(await oauthToken(accountId))).toMatchObject({ isError: true,
+                payload: { errorCode: "e2ee_machine_required" } });
+            expect(await listArtifacts(pat.token)).toMatchObject({ isError: true, payload: { errorCode: "e2ee_machine_required" } });
+            expect(received).toHaveLength(5);
+            // With it, one of their own online Machines answers a call that names none, once.
+            const consented = await oauthToken(accountId, API_TOKEN_FULL_GRANT_V1, "via_home");
+            expect(await listArtifacts(consented)).toEqual({ isError: undefined, payload: { admittedTargetConfirmed: true } });
+            expect(received).toHaveLength(6);
+            expect(received.at(-1)).toMatchObject({ actionId: "artifact.list", executionAuthorization: { binding: {
+                accountId, custodianAccountId: accountId, machineId: machine.id, homeMcp: true,
+                grant: { oauth: { encryptedContent: "via_home", encryptedContentProof: "p".repeat(43) } },
+            } } });
+            // A connection limited to another Machine doesn't widen to this one.
+            const elsewhere = await oauthToken(accountId, ApiTokenGrantV1Schema.parse({ ...API_TOKEN_FULL_GRANT_V1,
+                targets: { machines: [crypto.randomUUID()], sessions: [] } }), "via_home");
+            expect(await listArtifacts(elsewhere)).toMatchObject({ isError: true, payload: { errorCode: "e2ee_machine_required" } });
+            // The consent of someone this Machine is shared with never picks it for a call that names no Machine.
+            const guest = await createRotatedE2eeAccount({ seed: 42 });
+            await db.machineGrant.create({ data: { principalKind: "account", machineId: machine.id, accountId: guest.accountId,
+                accessLevel: "admin", createdByAccountId: accountId } });
+            const guestConsented = await oauthToken(guest.accountId, API_TOKEN_FULL_GRANT_V1, "via_home");
+            expect(await listArtifacts(guestConsented)).toMatchObject({ isError: true, payload: { errorCode: "e2ee_machine_required" } });
+            expect(received).toHaveLength(6);
             daemon.disconnect();
             await disconnected;
             await db.machine.update({ where: { id: machine.id }, data: { active: false } });
             expect(await call(token)).toMatchObject({ isError: true, payload: { errorCode: "e2ee_machine_required" } });
-            expect(received).toHaveLength(5);
+            expect(await listArtifacts(consented)).toMatchObject({ isError: true, payload: { errorCode: "e2ee_machine_required" } });
+            expect(received).toHaveLength(6);
         } finally {
             daemon?.disconnect();
             await new Promise<void>(resolve => io.close(() => resolve()));

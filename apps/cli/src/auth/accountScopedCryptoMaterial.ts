@@ -9,10 +9,10 @@ export function resolveCliAccountScopedCryptoMaterial(
     credentials: Credentials, predecessor?: 'read' | 'exclude',
 ): AccountScopedContentCryptoMaterial;
 export function resolveCliAccountScopedCryptoMaterial(
-    credentials: StoredCredentials, predecessor?: 'read' | 'exclude',
+    credentials: Pick<StoredCredentials, 'encryption'>, predecessor?: 'read' | 'exclude',
 ): AccountScopedContentCryptoMaterial | null;
 export function resolveCliAccountScopedCryptoMaterial(
-    credentials: StoredCredentials,
+    credentials: Pick<StoredCredentials, 'encryption'>,
     predecessor: 'read' | 'exclude' = 'read',
 ): AccountScopedContentCryptoMaterial | null {
     const { encryption } = credentials;

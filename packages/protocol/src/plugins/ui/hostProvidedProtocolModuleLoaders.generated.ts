@@ -1154,6 +1154,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_MODULE_LOADERS: Readonly<Record<st
     '@happier-dev/protocol/crypto/publicShareCapabilityUrl': () => require('@happier-dev/protocol/crypto/publicShareCapabilityUrl'),
     '@happier-dev/protocol/crypto/publicShareEncryptedDataKeyEnvelopeV0': () => require('@happier-dev/protocol/crypto/publicShareEncryptedDataKeyEnvelopeV0'),
     '@happier-dev/protocol/crypto/qrProvisioningV2': () => require('@happier-dev/protocol/crypto/qrProvisioningV2'),
+    '@happier-dev/protocol/crypto/remoteAssistantConsentProof': () => require('@happier-dev/protocol/crypto/remoteAssistantConsentProof'),
     '@happier-dev/protocol/crypto/serializedJsonValue': () => require('@happier-dev/protocol/crypto/serializedJsonValue'),
     '@happier-dev/protocol/crypto/sessionDataKeyBundleV0': () => require('@happier-dev/protocol/crypto/sessionDataKeyBundleV0'),
     '@happier-dev/protocol/crypto/sessionDataKeyBundleWebCrypto': () => require('@happier-dev/protocol/crypto/sessionDataKeyBundleWebCrypto'),

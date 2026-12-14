@@ -6,6 +6,11 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest
 import { serializerCompiler, validatorCompiler, ZodTypeProvider } from "fastify-type-provider-zod";
 
 import { API_TOKEN_FULL_GRANT_V1 } from "@happier-dev/protocol";
+import {
+    ACCOUNT_API_TOKEN_CHILDREN_CREATE_HTTP_PATH_V1,
+    ACCOUNT_API_TOKENS_CREATE_HTTP_PATH_V1,
+    ACCOUNT_API_TOKENS_UPDATE_HTTP_PATH_V1,
+} from "@happier-dev/protocol/auth/accountApiTokens";
 import { ApiTokenGrantV1Schema } from "@happier-dev/protocol/auth/apiTokenGrant";
 import { ACCOUNT_PLAN_GET_ACTION_ID } from "@happier-dev/protocol/actions/actionIds";
 import { listActionSpecMcpToolBindings } from "@happier-dev/protocol/actions/actionSpecs";
@@ -13,13 +18,14 @@ import { prepareExternalActionResponseEnvelopeV1 } from "@happier-dev/protocol/a
 import { MCP_PROTOCOL_VERSION_2026_07_28 } from "@happier-dev/protocol/mcp/protocol2026V1";
 
 import { auth } from "@/app/auth/auth";
+import { registerAccountApiTokenManagementRoutes } from "@/app/api/routes/auth/registerAccountApiTokenManagementRoutes";
 import { registerAccountPlanRoute } from "@/app/plans/registerAccountPlanRoute";
 import type { Fastify as AppFastify } from "@/app/api/types";
 import { enableAuthentication } from "@/app/api/utils/enableAuthentication";
 import type { ExternalActionDaemonDispatcher } from "@/app/api/socket/externalActionDispatcher";
 import { db } from "@/storage/db";
 import { createDatabaseIntegrationHarness } from "@/testkit/databaseIntegrationHarness";
-import { preparePlainAccountApiTokenLabel } from "@/testkit/privateLabelFixture";
+import { prepareCurrentE2eeAccountApiTokenLabel, preparePlainAccountApiTokenLabel } from "@/testkit/privateLabelFixture";
 
 import {
     registerRemoteMcpRoutes,
@@ -383,6 +389,131 @@ describe("Remote Home MCP OAuth 2.1 + PKCE + CIMD (integration)", () => {
             expect(mcpAfterRevoke.headers["www-authenticate"]).toBe(
                 'Bearer resource_metadata="https://home.happier.example/.well-known/oauth-protected-resource"',
             );
+        } finally {
+            await app.close();
+        }
+    });
+
+    it("lets only Connect and Manage give an assistant the encrypted-content consent", async () => {
+        const { createRotatedE2eeAccount } = await import("@/testkit/rotatedAccount");
+        const account = { id: (await createRotatedE2eeAccount({ seed: 91 })).accountId };
+        const signIn = (accountId: string) => auth.createToken(accountId, undefined, { signIn: "new", kind: "account", authority: "present_user" });
+        const person = await signIn(account.id);
+        const app = createTestApp({ oauth: { fetchClientMetadata: async () => VALID_CIMD_DOCUMENT } });
+        registerAccountApiTokenManagementRoutes(app);
+        const resource = "https://home.happier.example/mcp";
+        const binding = { resource, scope: "mcp:tools" };
+        // Home stores the person's proof without being able to check it; the daemon checks it (CLI composed tests).
+        const proof = "p".repeat(43);
+        const consent = { ...binding, encryptedContent: "via_home", encryptedContentProof: proof };
+        const give = { oauthEncryptedContent: "via_home", oauthEncryptedContentProof: proof };
+        const exchange = async (extra: object, bearer = person) => {
+            const { codeVerifier, codeChallenge } = createPkcePair();
+            const approved = await app.inject({ method: "POST", url: "/oauth/mcp/authorize",
+                headers: { authorization: `Bearer ${bearer}` }, payload: { decision: "approve", response_type: "code",
+                    client_id: VALID_CLIENT_ID, redirect_uri: VALID_REDIRECT_URI, code_challenge: codeChallenge,
+                    code_challenge_method: "S256", scope: "mcp:tools", resource, ...extra } });
+            expect(approved.statusCode, approved.body).toBe(200);
+            return app.inject({ method: "POST", url: "/oauth/mcp/token",
+                headers: { "content-type": "application/x-www-form-urlencoded" }, payload: new URLSearchParams({
+                    grant_type: "authorization_code", code: approved.json().code, redirect_uri: VALID_REDIRECT_URI,
+                    client_id: VALID_CLIENT_ID, code_verifier: codeVerifier, resource }).toString() });
+        };
+        const connect = async (extra: object) => {
+            const issued = await exchange(extra);
+            expect(issued.statusCode, issued.body).toBe(200);
+            return { token: issued.json().access_token as string, tokenId: issued.json().token_id as string };
+        };
+        const readGrant = async (tokenId: string) => ApiTokenGrantV1Schema.parse(
+            (await db.accountApiToken.findUniqueOrThrow({ where: { id: tokenId }, select: { accessGrant: true } })).accessGrant);
+        const post = (url: string, bearer: string, payload: object) => app.inject({ method: "POST", url,
+            headers: { authorization: `Bearer ${bearer}` }, payload });
+        const update = (tokenId: string, change: object, bearer = person) =>
+            post(ACCOUNT_API_TOKENS_UPDATE_HTTP_PATH_V1, bearer, { tokenId, ...change });
+        const child = async (bearer: string, grant: object, tokenId: string = crypto.randomUUID()) =>
+            post(ACCOUNT_API_TOKEN_CHILDREN_CREATE_HTTP_PATH_V1, bearer, { tokenId, grant,
+                label: await prepareCurrentE2eeAccountApiTokenLabel(account.id, tokenId, "Child"),
+                expiresAt: new Date(Date.now() + 3_600_000).toISOString() });
+        try {
+            // Connect: the separate approval field gives it, and a grant alone can't smuggle it in.
+            const connectedId = crypto.randomUUID();
+            const connected = await connect({ encrypted_content: "via_home", encrypted_content_proof: proof, token_id: connectedId });
+            expect(connected.tokenId).toBe(connectedId);
+            expect((await readGrant(connected.tokenId)).oauth).toEqual(consent);
+            // The consent comes with its proof and the token id the proof names, or not at all.
+            for (const partial of [{ encrypted_content: "via_home" }, { encrypted_content: "via_home", token_id: crypto.randomUUID() },
+                { encrypted_content_proof: proof, token_id: crypto.randomUUID() }]) {
+                const { codeChallenge } = createPkcePair();
+                const refusedConnect = await app.inject({ method: "POST", url: "/oauth/mcp/authorize",
+                    headers: { authorization: `Bearer ${person}` }, payload: { decision: "approve", response_type: "code",
+                        client_id: VALID_CLIENT_ID, redirect_uri: VALID_REDIRECT_URI, code_challenge: codeChallenge,
+                        code_challenge_method: "S256", scope: "mcp:tools", resource, ...partial } });
+                expect(refusedConnect.statusCode, JSON.stringify(partial)).toBe(400);
+            }
+            const withoutConsent = await connect({ grant: { ...API_TOKEN_FULL_GRANT_V1, oauth: consent } });
+            expect((await readGrant(withoutConsent.tokenId)).oauth).toEqual(binding);
+
+            // Manage: only the separate operand changes it, and only on a connected assistant.
+            for (const grant of [{ ...API_TOKEN_FULL_GRANT_V1, oauth: consent },
+                { ...API_TOKEN_FULL_GRANT_V1, oauth: { ...binding, resource: "https://elsewhere.example/mcp" } }]) {
+                expect((await update(withoutConsent.tokenId, { grant })).statusCode).toBe(403);
+            }
+            expect((await update(withoutConsent.tokenId, give, connected.token)).statusCode).toBe(403);
+            expect((await update(withoutConsent.tokenId, { oauthEncryptedContent: "via_home" })).statusCode).toBe(400);
+            expect((await readGrant(withoutConsent.tokenId)).oauth).toEqual(binding);
+            expect((await update(withoutConsent.tokenId, give)).statusCode).toBe(200);
+            expect((await readGrant(withoutConsent.tokenId)).oauth).toEqual(consent);
+
+            // A permissions edit keeps the connection's limit and consent; withdrawing keeps the edited permissions.
+            const actions = { families: [], ids: ["projects.list"] };
+            expect((await update(connected.tokenId, { grant: { ...API_TOKEN_FULL_GRANT_V1, actions } })).statusCode).toBe(200);
+            expect(await readGrant(connected.tokenId)).toMatchObject({ actions, oauth: consent });
+
+            // A connection is refused outside MCP, so it can't make a child (embed) key that could hold
+            // the consent; giving and withdrawing it on the connection itself works repeatedly.
+            const embed = await child(connected.token, await readGrant(connected.tokenId).then(grant => ({ ...grant, oauth: binding })));
+            expect(embed.statusCode, embed.body).toBe(403);
+            for (const change of [{ oauthEncryptedContent: null }, give, { oauthEncryptedContent: null }]) {
+                const changed = await update(connected.tokenId, change);
+                expect(changed.statusCode, `${JSON.stringify(change)} ${changed.body}`).toBe(200);
+            }
+            const withdrawn = await readGrant(connected.tokenId);
+            expect(withdrawn).toMatchObject({ actions });
+            expect(withdrawn.oauth).toEqual(binding);
+
+            // Ordinary tokens, embed parents and children never gain it, whatever their parent holds.
+            const createOrdinary = async (grant: object) => {
+                const tokenId = crypto.randomUUID();
+                const created = await post(ACCOUNT_API_TOKENS_CREATE_HTTP_PATH_V1, person, { tokenId, grant,
+                    label: await prepareCurrentE2eeAccountApiTokenLabel(account.id, tokenId, "Ordinary") });
+                return { created, tokenId };
+            };
+            const refused = await createOrdinary({ ...API_TOKEN_FULL_GRANT_V1, oauth: consent });
+            expect(refused.created.statusCode, refused.created.body).toBe(403);
+            const ordinary = await createOrdinary(API_TOKEN_FULL_GRANT_V1);
+            expect(ordinary.created.statusCode, ordinary.created.body).toBe(200);
+            expect((await update(ordinary.tokenId, give)).statusCode).toBe(403);
+            expect((await child(ordinary.created.json().token, API_TOKEN_FULL_GRANT_V1)).statusCode).toBe(200);
+            for (const parent of [ordinary.created.json().token as string, withoutConsent.token]) {
+                const attempted = await child(parent, { ...API_TOKEN_FULL_GRANT_V1, oauth: consent });
+                expect(attempted.statusCode, attempted.body).toBe(403);
+            }
+            const stored = await db.accountApiToken.findMany({ where: { accountId: account.id }, select: { id: true, accessGrant: true } });
+            expect(stored.filter(row => JSON.stringify(row.accessGrant).includes("via_home")).map(row => row.id)).toEqual([withoutConsent.tokenId]);
+
+            // An Account that isn't encrypted has nothing to allow: Connect and Manage refuse the consent, typed.
+            const plainAccount = await db.account.create({ data: { encryptionMode: "plain" } });
+            const plainPerson = await signIn(plainAccount.id);
+            const plainConnect = await exchange({ encrypted_content: "via_home", encrypted_content_proof: proof,
+                token_id: crypto.randomUUID() }, plainPerson);
+            expect(plainConnect.statusCode).toBe(400);
+            expect(plainConnect.json()).toMatchObject({ error: "invalid_grant", error_description: "api_token_encryption_unavailable" });
+            const plainIssued = await exchange({}, plainPerson);
+            expect(plainIssued.statusCode, plainIssued.body).toBe(200);
+            const plainManage = await update(plainIssued.json().token_id, give, plainPerson);
+            expect(plainManage.statusCode).toBe(409);
+            expect(plainManage.json()).toEqual({ error: "api_token_encryption_unavailable" });
+            expect((await update(plainIssued.json().token_id, { oauthEncryptedContent: null }, plainPerson)).statusCode).toBe(200);
         } finally {
             await app.close();
         }

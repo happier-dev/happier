@@ -7,7 +7,7 @@ import type { RequesterAccountActionContext } from '@/daemon/sessionEncryption/r
 import axios from '@/api/client/credentialAxios';
 import { AccountApiTokenEncryptionAccessResponseV1Schema, AccountApiTokensServerErrorV1Schema,
   ACCOUNT_API_TOKEN_ENCRYPTION_ACCESS_HTTP_PATH_V1 } from '@happier-dev/protocol/auth/accountApiTokens';
-import { isApiTokenGrantRestrictedV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
+import { hasApiTokenEncryptedContentConsentV1, isApiTokenGrantRestrictedV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { openApiTokenEncryptionAccessV1, openApiTokenEncryptionAccessV2 } from '@happier-dev/protocol/crypto/apiTokenEncryptionAccess';
 import { apiTokenEncryptionAccessRequired, readApiTokenDeploymentContentAccess } from '@/auth/apiTokenDeploymentCustody';
 import { isAcceptedWorkflowRunAuthorization } from './acceptedWorkflowRunAuthorization';
@@ -43,7 +43,7 @@ import { assertAccountEncryptionModeAllowedByEffectiveClientRequirement } from '
 import { deriveSettingsSecretsReadKeysForCredentials } from '@/settings/secrets/settingsSecretsKey';
 import { bootstrapAccountSettingsContext, type AccountSettingsContext } from "@/settings/accountSettings/bootstrapAccountSettingsContext";
 import { MachineContentKeyUnavailableError, resolvePublishedMachineEncryptionContext } from '@/api/machine/machineDataEncryptionKey';
-import { admitAccountWritePolicy, createAccountScopedCryptoMaterialSnapshotV1, type AccountScopedCryptoMaterial,
+import { admitAccountWritePolicy, type AccountScopedCryptoMaterial,
   type AccountScopedCryptoMaterialSnapshotV1 } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { readReviewedMachineRpcChildFamilyV1 } from '@happier-dev/protocol/machines/peer/mediation/rpc/reviewedChildFamilyV1';
@@ -52,10 +52,11 @@ import { isReviewedMachineSetupCodecV1, openExternalActionRequesterAccountContex
   type ExternalActionRequesterAccountContextPurposeV1,
   type ExternalActionRequesterInvocationV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { resolveAccountContentSecretKey } from '@happier-dev/protocol/crypto/accountScopedCipher';
-import { createCliAccountScopedCryptoMaterialSnapshot, resolveCliAccountScopedPredecessorMaterial } from '@/auth/accountScopedCryptoMaterial';
+import { verifyRemoteAssistantConsentProofV1 } from '@happier-dev/protocol/crypto/remoteAssistantConsentProof';
+import { createCliAccountScopedCryptoMaterialSnapshot, resolveCliAccountScopedCryptoMaterial, resolveCliAccountScopedPredecessorMaterial } from '@/auth/accountScopedCryptoMaterial';
 import { resolveCliAccountContentStorageContext, resolveCliAccountContentStorageForIdentity } from '@/api/client/accountKvJsonTransport';
 import { computeAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
-import type { PrepareExternalActionRequesterAccountContext } from '../externalActions/executeExternalAction';
+import type { PrepareExternalActionRequesterAccountContext, ResolveExternalActionEncryption } from '../externalActions/executeExternalAction';
 import { createRequesterSettingsUnavailableError, createInvocationSavedSecretOperationContextV1, type SavedSecretOperationContextV1 } from "@/settings/secrets/savedSecretOperationContext";
 import { createRequesterAccountSettingsPublication } from '@/settings/accountSettings/requesterAccountSettingsPublication';
 import { projectExternalActionRequesterHttpAuthorization, readExternalActionInstalledMachine, readOwnInstalledExecutorKeyPin, requiresDeploymentChildSourceProof } from '@/api/externalActionExecutionAuthorization';
@@ -156,14 +157,46 @@ type TokenProjection = ExternalActionRequesterAccountProjectionV1 & {
   [requesterTokenContentAdmitted]?: boolean;
 };
 
-/** Remote assistants through Home receive metadata custody, never E2EE content keys.
+const E2EE_MACHINE_REQUIRED = { ok: false, errorCode: 'e2ee_machine_required', error: 'e2ee_machine_required' } as const;
+
+/** Whether the signed grant records the person's consent for this remote assistant, on their own Machine.
+ * Home can't forge the consent: with this Machine's Account key, `hasRemoteAssistantContentConsent` also
+ * recomputes the proof only the person's app could write for this token. */
+function hasRecordedRemoteAssistantContentConsent(root: ExternalActionExecutionAuthorizationBindingV1) {
+  return 'grant' in root && root.accountId === root.custodianAccountId && hasApiTokenEncryptedContentConsentV1(root.grant);
+}
+
+function hasRemoteAssistantContentConsent(root: ExternalActionExecutionAuthorizationBindingV1,
+  encryption: NonNullable<StoredCredentials['encryption']>) {
+  if (!hasRecordedRemoteAssistantContentConsent(root) || !('credentialId' in root) || !('grant' in root)) return false;
+  const accountContentRoot = resolveCliAccountScopedCryptoMaterial({ encryption })?.contentRoot;
+  return accountContentRoot !== undefined && verifyRemoteAssistantConsentProofV1({ accountContentRoot,
+    serverIdentityId: root.serverIdentityId, accountId: root.accountId, tokenId: root.credentialId,
+    proof: root.grant.oauth?.encryptedContentProof });
+}
+
+/** Remote assistants through Home receive metadata custody, never E2EE content keys, unless the person
+ * consented and this call proved this Machine holds that person's own keys (its token custody).
  * The daemon's packet handler refuses another person's computer first (`target_not_local`);
  * this projection still gives such a call none of the custodian's keys. */
-function readRemoteAssistantContentRefusal(root: ExternalActionExecutionAuthorizationBindingV1) {
-  return 'homeMcp' in root && root.homeMcp
-    && (root.accountEncryptionMode !== 'plain' || root.accountId !== root.custodianAccountId)
-    ? { ok: false, errorCode: 'e2ee_machine_required', error: 'e2ee_machine_required' } as const
-    : undefined;
+function readRemoteAssistantContentRefusal(authorization: ExternalActionExecutionAuthorizationV1) {
+  const root = authorization.binding;
+  if (!('homeMcp' in root && root.homeMcp)
+    || root.accountEncryptionMode === 'plain' && root.accountId === root.custodianAccountId) return undefined;
+  return hasRecordedRemoteAssistantContentConsent(root) && hasAdmittedRequesterApiTokenContentCustody(authorization)
+    ? undefined : E2EE_MACHINE_REQUIRED;
+}
+
+/** A copy of this Machine's own Account keys, for a remote assistant the same person connected and allowed.
+ * The daemon must prove it is signed in as that person; nothing here lends its sign-in. */
+async function openOwnAccountEncryptionForConsentedMcp(authorization: ExternalActionExecutionAuthorizationV1,
+  resolveEncryption: ResolveExternalActionEncryption | undefined, signal?: AbortSignal): Promise<StoredCredentials['encryption']> {
+  const root = authorization.binding;
+  const own = await resolveEncryption?.(signal, authorization);
+  if (!own?.accountContentEncryption || own.serverIdentityId !== root.serverIdentityId
+    || await own.resolveAuthenticatedOwnAccountId?.(signal) !== root.accountId
+    || !hasRemoteAssistantContentConsent(root, own.accountContentEncryption)) return null;
+  return structuredClone(own.accountContentEncryption);
 }
 
 /** An API token opens an encrypted Account's content only with its own key, which a sealed
@@ -182,7 +215,7 @@ function readApiTokenContentRefusal(authorization: ExternalActionExecutionAuthor
 export function projectInstalledCredentialsForCall(credentials: StoredCredentials,
   authorization?: ExternalActionExecutionAuthorizationV1): StoredCredentials {
   const encryptionUnavailable = authorization
-    && (readRemoteAssistantContentRefusal(authorization.binding) ?? readApiTokenContentRefusal(authorization));
+    && (readRemoteAssistantContentRefusal(authorization) ?? readApiTokenContentRefusal(authorization));
   if (!encryptionUnavailable) return credentials;
   const { accountE2eeCustody: _custody, ...signIn } = credentials;
   return { ...signIn, encryption: null, encryptionUnavailable };
@@ -209,21 +242,38 @@ export function refusePluginCallWithoutAccountKeys({ encryptionUnavailable }: St
 /** Exact token content custody uses the incumbent signed HTTP and Artifact codecs.
  * No Account credential, Session bootstrap or general delegation is invented. */
 export async function prepareApiTokenDeploymentAccountProjection(authorization: ExternalActionExecutionAuthorizationV1,
-  signal?: AbortSignal, options?: Readonly<{ metadataOnly: true }>): Promise<Readonly<{ dispose(): void }> | null> {
+  signal?: AbortSignal, options?: Readonly<{ metadataOnly?: true; resolveEncryption?: ResolveExternalActionEncryption }>,
+): Promise<Readonly<{ dispose(): void }> | null> {
   const root = authorization.binding;
   const http = authorization.requesterHttpProjection;
   if (!('credentialId' in root)
     || !http || http.accountId !== root.accountId
     || http.serverIdentityId !== root.serverIdentityId || !root.accountEncryptionMode) return null;
   const mode = root.accountEncryptionMode;
-  const contentRefusal = mode === 'e2ee' ? readRemoteAssistantContentRefusal(root) : undefined;
+  // A remote assistant through Home gets metadata custody only, unless the person allowed this
+  // connection their encrypted content; then this Machine proves and copies its own keys.
+  const encryptedMcp = root.homeMcp === true && mode === 'e2ee';
+  const consentedMcp = encryptedMcp && hasRecordedRemoteAssistantContentConsent(root);
   if (root.sessionActionOrigin || root.workflowActionOrigin) {
-    if (contentRefusal && !options?.metadataOnly) throw createActionExecuteFailureError(contentRefusal);
+    if (encryptedMcp && !consentedMcp && !options?.metadataOnly) throw createActionExecuteFailureError(E2EE_MACHINE_REQUIRED);
     return null;
   }
   let live = true;
   let key: Uint8Array | null = null;
   let contentRoot: Uint8Array | undefined;
+  let encryption: StoredCredentials['encryption'] = null;
+  let material: ReturnType<typeof resolveCliAccountScopedCryptoMaterial> | null = null;
+  let snapshot: AccountScopedCryptoMaterialSnapshotV1 | undefined;
+  let retained = false;
+  // Every key here is this invocation's own copy.
+  const dispose = () => {
+    live = false;
+    key?.fill(0);
+    contentRoot?.fill(0);
+    for (const owned of [encryption, material, snapshot?.material]) {
+      for (const value of Object.values(owned ?? {})) if (value instanceof Uint8Array) value.fill(0);
+    }
+  };
   const isCurrent = async () => live && !signal?.aborted && await http.isCurrent();
   const request = async (method: 'GET' | 'POST', path: string, body?: unknown) => {
     if (!await isCurrent()) throw new Error('action_forbidden');
@@ -241,7 +291,11 @@ export async function prepareApiTokenDeploymentAccountProjection(authorization: 
     return response.data;
   };
   try {
-    if (mode === 'e2ee' && !contentRefusal && !options?.metadataOnly) {
+    if (consentedMcp) {
+      // Content reads declare no content demand of their own, so the consent opens custody for every call.
+      // A failed proof counts as none: content stays refused below and other calls still answer.
+      encryption = await openOwnAccountEncryptionForConsentedMcp(authorization, options?.resolveEncryption, signal).catch(() => null);
+    } else if (mode === 'e2ee' && !encryptedMcp && !options?.metadataOnly) {
       const access = readApiTokenDeploymentContentAccess(authorization);
       if (!access) return null;
       const wrapped = AccountApiTokenEncryptionAccessResponseV1Schema.parse(await request('POST', ACCOUNT_API_TOKEN_ENCRYPTION_ACCESS_HTTP_PATH_V1, {}));
@@ -266,9 +320,12 @@ export async function prepareApiTokenDeploymentAccountProjection(authorization: 
         if (!key) return null;
       }
     }
-    const material = key ? { type: 'dataKey' as const, machineKey: key, ...(contentRoot ? { contentRoot } : {}) } : null;
-    const encryption: StoredCredentials['encryption'] = material
-      ? { ...material, publicKey: tweetnacl.box.keyPair.fromSecretKey(material.machineKey).publicKey } : null;
+    if (key) encryption = { type: 'dataKey', machineKey: key, ...(contentRoot ? { contentRoot } : {}),
+      publicKey: tweetnacl.box.keyPair.fromSecretKey(key).publicKey };
+    // Refused where content is opened, so a call that needs none still answers.
+    const contentRefusal = encryptedMcp && !encryption ? E2EE_MACHINE_REQUIRED : undefined;
+    const storage = { token: authorization.token, encryption } satisfies StoredCredentials;
+    material = resolveCliAccountScopedCryptoMaterial(storage);
     const { createAccountArtifactStore } = await import('@/api/artifacts/accountArtifactStore');
     const artifacts = createAccountArtifactStore({ serverIdentityId: root.serverIdentityId,
       accountContent: { accountId: root.accountId, encryption,
@@ -332,38 +389,23 @@ export async function prepareApiTokenDeploymentAccountProjection(authorization: 
           document: { artifactId: artifact.artifactId, header: artifact.header, body: artifact.body, revision: artifact.revision } } : null;
       },
     };
-    const snapshot = material && encryption?.type === 'dataKey'
-      ? createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee', material,
-          dataKeyPublicKey: encryption.publicKey }) : undefined;
+    snapshot = createCliAccountScopedCryptoMaterialSnapshot(storage, true) ?? undefined;
     Object.defineProperty(projection, requesterAccountMaterial, { get: () => live ? snapshot : undefined, enumerable: false });
     // The execution token keys the storage identity read. The KV transport must
     // authorize every request with the bound signature instead of a bearer.
-    const storage = { token: authorization.token, encryption } satisfies StoredCredentials;
     Object.defineProperty(projection, requesterTokenStorage, {
       get: () => live && (mode === 'plain' || encryption) ? storage : undefined, enumerable: false,
     });
     Object.defineProperty(projection, requesterTokenContentAdmitted, { value: mode === 'plain' || encryption !== null, enumerable: false });
     Object.defineProperty(projection, requesterDeploymentArtifacts, { get: () => live ? artifacts : undefined, enumerable: false });
     Object.defineProperty(authorization, 'requesterAccountProjection', { value: Object.freeze(projection), enumerable: false });
-    const retainedKey = key;
-    const retainedRoot = contentRoot;
-    key = null;
-    contentRoot = undefined;
-    return { dispose: () => {
-      live = false;
-      retainedKey?.fill(0);
-      retainedRoot?.fill(0);
-      if (snapshot?.material.type === 'dataKey') {
-        snapshot.material.machineKey.fill(0);
-        snapshot.material.contentRoot?.fill(0);
-      }
-    } };
+    retained = true;
+    return { dispose };
   } catch (error) {
     if (parseActionExecuteFailure(error)) throw error;
     return null;
   } finally {
-    key?.fill(0);
-    contentRoot?.fill(0);
+    if (!retained) dispose();
   }
 }
 

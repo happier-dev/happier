@@ -2,7 +2,7 @@ import { db } from "@/storage/db";
 import type { Tx } from "@/storage/inTx";
 import { portableQueryChunks } from "@/storage/portableQueryChunks";
 import type { MachineAvailabilityDiagnosticV1 } from '@happier-dev/protocol/machines/machineAccessV1';
-import { readMachineIrohEndpointAuthorityV1, type MachineOperationProtocolCapabilityNameV1, type MachineIrohEndpointAuthorityV1 } from '@happier-dev/protocol/machines/operationProtocolCapabilitiesV1';
+import { readMachineIrohEndpointAuthorityV1, supportsMachineOperationProtocolCapabilityV1, type MachineOperationProtocolCapabilityNameV1, type MachineIrohEndpointAuthorityV1 } from '@happier-dev/protocol/machines/operationProtocolCapabilitiesV1';
 
 export type MachineAvailabilityState = "available" | "revoked" | "replaced" | "missing";
 
@@ -58,6 +58,25 @@ export async function readMachineAvailabilityStates(params: Readonly<{
     }
     const byId = new Map(machines.map(machine => [machine.id, machine]));
     return new Map(uniqueIds.map(id => [id, classifyMachineAvailabilityState(byId.get(id) ?? null)]));
+}
+
+/**
+ * One of this Account's own online Machines that holds its keys and can run a Home-signed Action,
+ * most recently seen first. `withinMachineIds` narrows the choice to a credential's granted Machines.
+ */
+export async function findOwnOnlineExternalActionMachineId(params: Readonly<{
+    accountId: string;
+    withinMachineIds?: readonly string[];
+}>): Promise<string | null> {
+    const machines = await db.machine.findMany({
+        // A restricted Machine never holds the Account's content keys.
+        where: { accountId: params.accountId, kind: "persistent", accessClass: "full", active: true,
+            revokedAt: null, replacedByMachineId: null },
+        select: { id: true, operationProtocolCapabilities: true },
+        orderBy: [{ lastActiveAt: "desc" }, { id: "asc" }],
+    });
+    return machines.find(machine => (params.withinMachineIds?.includes(machine.id) ?? true)
+        && supportsMachineOperationProtocolCapabilityV1(machine.operationProtocolCapabilities, "externalActionExecutionAuthorization"))?.id ?? null;
 }
 
 /**

@@ -1155,6 +1155,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_MODULE_IMPORTERS: Readonly<Record<
     '@happier-dev/protocol/crypto/publicShareCapabilityUrl': () => import('../../crypto/publicShareCapabilityUrl.js'),
     '@happier-dev/protocol/crypto/publicShareEncryptedDataKeyEnvelopeV0': () => import('../../crypto/publicShareEncryptedDataKeyEnvelopeV0.js'),
     '@happier-dev/protocol/crypto/qrProvisioningV2': () => import('../../crypto/qrProvisioningV2.js'),
+    '@happier-dev/protocol/crypto/remoteAssistantConsentProof': () => import('../../crypto/remoteAssistantConsentProof.js'),
     '@happier-dev/protocol/crypto/serializedJsonValue': () => import('../../crypto/serializedJsonValue.js'),
     '@happier-dev/protocol/crypto/sessionDataKeyBundleV0': () => import('../../crypto/sessionDataKeyBundleV0.js'),
     '@happier-dev/protocol/crypto/sessionDataKeyBundleWebCrypto': () => import('../../crypto/sessionDataKeyBundleWebCrypto.js'),

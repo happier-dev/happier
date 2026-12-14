@@ -114,6 +114,16 @@ export const ApiTokenGrantV1Schema = lazyZodSchema(() => z.strictObject({
   oauth: z.optional(z.strictObject({
     resource: GrantIdSchema,
     scope: GrantIdSchema,
+    /**
+     * The person lets this connection read and change their encrypted content through their Home,
+     * opened by their own Machine. Written only by Connect and Manage; absent means no consent.
+     */
+    encryptedContent: z.optional(z.literal('via_home')),
+    /**
+     * The person's app proves the consent with its Account content key
+     * (`createRemoteAssistantConsentProofV1`). Home stores and forwards it; the daemon checks it.
+     */
+    encryptedContentProof: z.optional(z.string().check(z.minLength(1), z.maxLength(128))),
   })),
   approve: z.boolean(),
   /** Absent means Ask. Only an exact single-Environment deployment grant may save Automatic. */
@@ -357,12 +367,19 @@ export function evaluateApiTokenGrantV1(input: Readonly<{
   return isApiTokenGrantTargetMemberV1(grant, target, input.targetMachineId) ? { ok: true } : { ok: false, reason: 'target_not_granted' };
 }
 
+/** Whether the grant records the consent to relay encrypted content through Home. The daemon lends
+ * keys only after it also verifies the person's proof (`verifyRemoteAssistantConsentProofV1`). */
+export function hasApiTokenEncryptedContentConsentV1(grant: ApiTokenGrantV1): boolean {
+  return grant.oauth?.encryptedContent === 'via_home' || grant.oauth?.encryptedContentProof !== undefined;
+}
+
 export function isApiTokenGrantWithinV1(child: ApiTokenGrantV1, parent: ApiTokenGrantV1): boolean {
   const subset = (c: readonly string[] | null, p: readonly string[] | null) => p === null || (c !== null && c.every((item) => p.includes(item)));
   if (child.deployApproval === 'automatic' && parent.deployApproval !== 'automatic'
     || child.approve && !parent.approve || !subset(child.origins, parent.origins)
     || !subset(child.automationIds ?? null, parent.automationIds ?? null)
     || (parent.oauth !== undefined && (child.oauth?.resource !== parent.oauth.resource || child.oauth?.scope !== parent.oauth.scope))
+    || hasApiTokenEncryptedContentConsentV1(child) && !hasApiTokenEncryptedContentConsentV1(parent)
     || !subset(child.models?.map(modelKey) ?? null, parent.models?.map(modelKey) ?? null)
     || !subset(child.permissionModes?.map((mode) => parseAgentPermissionIntentV1Alias(mode)!) ?? null,
       parent.permissionModes?.map((mode) => parseAgentPermissionIntentV1Alias(mode)!) ?? null)) return false;
