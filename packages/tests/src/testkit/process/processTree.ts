@@ -25,16 +25,6 @@ function tryKillPid(pid: number, signal: NodeJS.Signals): boolean {
   }
 }
 
-function tryKillGroup(pid: number, signal: NodeJS.Signals): boolean {
-  try {
-    process.kill(-pid, signal);
-    return true;
-  } catch (error: any) {
-    if (error?.code === 'ESRCH') return true;
-    return false;
-  }
-}
-
 function taskkillTree(pid: number): boolean {
   const command = process.env.COMSPEC || 'cmd.exe';
   const result = spawnSync(command, ['/d', '/s', '/c', `taskkill /PID ${pid} /T /F`], {
@@ -164,17 +154,20 @@ export function collectDescendantPids(
 }
 
 function signalProcessGroup(groupId: number, signal: NodeJS.Signals): boolean {
-  if (!Number.isInteger(groupId) || groupId <= 0) return true;
   try {
     process.kill(-groupId, signal);
     return true;
-  } catch (error: any) {
-    if (error?.code === 'ESRCH') return true;
+  } catch {
     return false;
   }
 }
 
-function collectTreeTargets(rootPid: number, additionalPids: number[]): { pids: number[]; groupIds: number[] } {
+type UnixProcessTreeTargets = Readonly<{
+  groupByPid: ReadonlyMap<number, number | undefined>;
+  groupIds: readonly number[];
+}>;
+
+function collectTreeTargets(rootPid: number, additionalPids: number[]): UnixProcessTreeTargets {
   const snapshot = listUnixProcesses();
   const byPid = new Map(snapshot.map((entry) => [entry.pid, entry] as const));
   const childrenByParent = new Map<number, number[]>();
@@ -230,22 +223,25 @@ function collectTreeTargets(rootPid: number, additionalPids: number[]): { pids: 
     }
   }
 
-  return { pids: [...pids], groupIds: [...groupIds] };
+  return {
+    groupByPid: new Map([...pids].map(pid => [pid, byPid.get(pid)?.pgid])),
+    groupIds: [...groupIds],
+  };
 }
 
-function signalTargets(targets: { pids: number[]; groupIds: number[] }, signal: NodeJS.Signals): void {
-  for (const groupId of targets.groupIds) {
-    signalProcessGroup(groupId, signal);
-  }
-
-  const orderedPids = [...targets.pids].sort((left, right) => right - left);
+function signalTargets(targets: UnixProcessTreeTargets, signal: NodeJS.Signals): void {
+  const signaledGroups = new Set(targets.groupIds.filter(groupId => signalProcessGroup(groupId, signal)));
+  const orderedPids = [...targets.groupByPid.keys()].sort((left, right) => right - left);
   for (const pid of orderedPids) {
-    tryKillPid(pid, signal);
+    const groupId = targets.groupByPid.get(pid);
+    if (groupId === undefined || !signaledGroups.has(groupId)) {
+      tryKillPid(pid, signal);
+    }
   }
 }
 
-function allTargetsStopped(targets: { pids: number[]; groupIds: number[] }): boolean {
-  return targets.pids.every((pid) => !isProcessAlive(pid));
+function allTargetsStopped(targets: UnixProcessTreeTargets): boolean {
+  return [...targets.groupByPid.keys()].every(pid => !isProcessAlive(pid));
 }
 
 export async function terminateProcessTreeByPid(
@@ -282,7 +278,7 @@ export async function terminateProcessTreeByPid(
   const startedAt = Date.now();
   while (Date.now() - startedAt < graceMs) {
     const targets = collectTreeTargets(pid, additionalPids);
-    if (targets.pids.length === 0 || allTargetsStopped(targets)) return;
+    if (allTargetsStopped(targets)) return;
     await sleep(pollMs);
   }
 
@@ -291,7 +287,7 @@ export async function terminateProcessTreeByPid(
   const killDeadline = Date.now() + Math.max(250, pollMs * 4);
   while (Date.now() < killDeadline) {
     const targets = collectTreeTargets(pid, additionalPids);
-    if (targets.pids.length === 0 || allTargetsStopped(targets)) return;
+    if (allTargetsStopped(targets)) return;
     await sleep(pollMs);
   }
 }

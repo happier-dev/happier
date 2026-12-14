@@ -1,6 +1,6 @@
 import { once } from 'node:events';
 
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import { isProcessAlive, terminateProcessTreeByPid } from './processTree';
 import { spawnDetachedInlineNodeTestProcess, spawnDetachedTestProcess, spawnTestProcess } from './testSpawn';
@@ -33,6 +33,29 @@ describe('testSpawn', () => {
 
     await terminateProcessTreeByPid(pid!, { graceMs: 0, pollMs: 25 }).catch(() => {});
     expect(isProcessAlive(pid!)).toBe(false);
+  });
+
+  it.skipIf(process.platform === 'win32')('requests graceful shutdown once for a detached process group', async () => {
+    const child = spawnDetachedInlineNodeTestProcess(
+      "process.once('SIGTERM', () => process.exit(0)); process.send('ready'); setInterval(() => {}, 1000);",
+      { stdio: ['ignore', 'ignore', 'ignore', 'ipc'] },
+    );
+    const exited = once(child, 'exit');
+    const kill = vi.spyOn(process, 'kill');
+
+    try {
+      await once(child, 'message');
+      const pid = child.pid!;
+      await terminateProcessTreeByPid(pid);
+      expect(await exited).toEqual([0, null]);
+      // A detached group includes its leader. A second signal can interrupt the first drain.
+      const gracefulRequests = kill.mock.calls.filter(([target, signal]) =>
+        (target === pid || target === -pid) && signal === 'SIGTERM');
+      expect(gracefulRequests).toEqual([[-pid, 'SIGTERM']]);
+    } finally {
+      kill.mockRestore();
+      if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
+    }
   });
 
   it('terminateProcessTreeByPid does not SIGTERM the caller when the target shares its process group', async () => {
