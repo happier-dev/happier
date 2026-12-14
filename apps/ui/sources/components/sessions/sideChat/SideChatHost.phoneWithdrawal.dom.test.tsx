@@ -7,9 +7,9 @@ import { describe, expect, it, vi } from 'vitest';
 const observedPaneProps: Array<{ sessionId: string; active: boolean; focused?: boolean; visible?: boolean }> = [];
 
 vi.mock('react-native', async () => {
-    const rnw = await vi.importActual<typeof import('react-native-web')>('react-native-web');
+    const { createReactNativeWebLayoutMock } = await import('@/dev/testkit/render/measureWebLayout');
     return {
-        ...rnw,
+        ...(await createReactNativeWebLayoutMock()),
         useWindowDimensions: () => ({ width: 390, height: 844, scale: 1, fontScale: 1 }),
     };
 });

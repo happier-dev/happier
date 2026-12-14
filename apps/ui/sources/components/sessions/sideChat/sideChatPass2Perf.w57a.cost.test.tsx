@@ -22,10 +22,10 @@ function triggerSocketStatus(nextSocketId: string | null) {
     for (const listener of [...socketStatusListeners]) listener();
 }
 
-vi.mock("react-native", async () => {
-    const rnw = await vi.importActual<Record<string, unknown>>("react-native-web");
+vi.mock('react-native', async () => {
+    const { createReactNativeWebLayoutMock } = await import('@/dev/testkit/render/measureWebLayout');
     return {
-        ...rnw,
+        ...(await createReactNativeWebLayoutMock()),
         useWindowDimensions: () => ({ width: 1400, height: 900, scale: 1, fontScale: 1 }),
     };
 });

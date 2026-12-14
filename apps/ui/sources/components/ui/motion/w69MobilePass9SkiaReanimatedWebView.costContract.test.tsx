@@ -256,9 +256,14 @@ vi.mock('@/components/ui/icons/Icon', () => ({
     ICON_SIZE: { xs: 12, sm: 14, md: 16, lg: 20, xl: 24 },
 }));
 
-vi.mock('@/modal', () => ({
-    Modal: { show: () => {} },
-}));
+vi.mock('@/modal', async () => {
+    const { createModalModuleMock } = await import('@/dev/testkit/mocks/modal');
+    return createModalModuleMock({
+        spies: {
+            show: () => {},
+        },
+    }).module;
+});
 
 vi.mock('@/components/ui/glass/GlassSurface', () => ({
     GlassSurface: (props: { children?: React.ReactNode }) => React.createElement('View', null, props.children),

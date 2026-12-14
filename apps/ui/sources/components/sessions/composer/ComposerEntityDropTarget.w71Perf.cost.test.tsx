@@ -20,9 +20,9 @@ vi.mock('@/sync/domains/scope/activeServerAccountScope', async (importOriginal) 
 });
 
 vi.mock('@/sync/domains/state/storage', async (importOriginal) => {
+    const { createPartialStorageModuleMock } = await import('@/dev/testkit/mocks/storage');
     const actual = await importOriginal<typeof import('@/sync/domains/state/storage')>();
-    return {
-        ...actual,
+    return createPartialStorageModuleMock(importOriginal, {
         storage: {
             ...actual.storage,
             getState: () => ({
@@ -31,7 +31,7 @@ vi.mock('@/sync/domains/state/storage', async (importOriginal) => {
                 projectsById: {},
             }),
         },
-    };
+    });
 });
 
 vi.mock('@/components/sessions/composer/composerEntityDrop', async (importOriginal) => {

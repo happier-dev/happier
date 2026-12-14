@@ -7,11 +7,11 @@ import { describe, expect, it, vi } from 'vitest';
 const renderCounts = new Map<string, number>();
 
 vi.mock('react-native', async () => {
-  const rnw = await vi.importActual<typeof import('react-native-web')>('react-native-web');
-  return {
-    ...rnw,
-    useWindowDimensions: () => ({ width: 1400, height: 900, scale: 1, fontScale: 1 }),
-  };
+    const { createReactNativeWebLayoutMock } = await import('@/dev/testkit/render/measureWebLayout');
+    return {
+        ...(await createReactNativeWebLayoutMock()),
+        useWindowDimensions: () => ({ width: 1400, height: 900, scale: 1, fontScale: 1 }),
+    };
 });
 vi.mock('react-native-unistyles', async () =>
   (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock(),

@@ -19,10 +19,10 @@ function triggerWindowResize(width: number, height: number) {
     for (const listener of [...resizeListeners]) listener();
 }
 
-vi.mock("react-native", async () => {
-    const rnw = await vi.importActual<Record<string, unknown>>("react-native-web");
+vi.mock('react-native', async () => {
+    const { createReactNativeWebLayoutMock } = await import('@/dev/testkit/render/measureWebLayout');
     return {
-        ...rnw,
+        ...(await createReactNativeWebLayoutMock()),
         useWindowDimensions: () => {
             const [, setTick] = React.useState(0);
             React.useEffect(() => {
