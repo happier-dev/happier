@@ -23,7 +23,6 @@ import type { DiscussionAccessGrantSetRequestV1, DiscussionAccessGrantRemoveRequ
     DiscussionRecipientKeyEnvelopeCommitResponseV1 } from "@happier-dev/protocol/discussions/access";
 import { resolveAccountDisplayLabelV1 } from "@/app/account/profile/accountDisplayProfile";
 import { resolveEffectiveAccountEncryptionModeFromAccountRow } from "@/app/encryption/accountEncryptionMode";
-import { deriveAccountRecipientEnvelopeReadinessFromRow } from "@/app/encryption/accountRecipientEnvelopeReadiness";
 import { readAccountResourceRecipientAdmissionsInTx } from "@/app/encryption/accountContentKeyAdmission";
 import { readExplicitResourceRecipientAccountsInTx,
     readResourceRecipientEnvelopeRejectionV1 } from "@/app/encryption/savedSecretRecipientEnvelopeCensus";
@@ -31,7 +30,7 @@ import { backgroundDeliveryAuthentication, type SessionAccessAuthentication } fr
 import { mayInjectResourceContextInTx } from "@/app/session/access/sessionContextInjection";
 import { RECIPIENT_READINESS_SELECT } from "@/app/session/encryption/sessionDataKeyRecipientProjection";
 import { applyResourceRecipientKeyEnvelopesInTx, mayManageResourceGrants, projectResourceCensusAccount, projectResourceRecipientCensus,
-    projectResourceRecipientEnvelope, validateResourceGrantAccountPrincipalsInTx, validateResourceGrantPrincipalInTx,
+    validateResourceGrantAccountPrincipalsInTx, validateResourceGrantPrincipalInTx,
     validateResourceRecipientEnvelopeCommit, type ResourceRecipientEnvelopeStorageAdapter } from "@/app/teams/resourceGrantAccess";
 import { inTx, TransactionReplayRequiredError, type Tx } from "@/storage/inTx";
 import { captureReadSnapshot } from "@/storage/captureReadSnapshot";
@@ -552,7 +551,7 @@ export async function leaveDiscussionInTx(tx: Tx, input: DiscussionActorInput): 
     return discussionSuccess({ discussionId: input.discussionId, access: context?.access.level ?? null, changed });
 }
 
-/** Transfer reuses an already entitled recipient's current envelope, without changing the content key. */
+/** Promote the exact current successor wrap and retain the outgoing owner’s own ordinary recipient wrap. */
 export async function transferDiscussionOwnerInTx(tx: Tx, input: DiscussionActorInput & Readonly<{ request: DiscussionOwnerTransferRequestV1 }>): Promise<DiscussionResult<DiscussionAccessGrantMutationResponseV1>> {
     await acquireDiscussionMutationAccountsInTx(tx, { ...input, additionalAccountIds: [input.request.accountId] });
     if (input.authentication.authority !== "present_user" || input.authentication.sessionRuntimePrincipal) return discussionFailure("discussion_access_forbidden");
@@ -573,15 +572,32 @@ export async function transferDiscussionOwnerInTx(tx: Tx, input: DiscussionActor
     let nextKey = new Uint8Array(row.dataEncryptionKey);
     let oldOwnerEnvelope: ResourceRecipientKeyEnvelopeInputV1 | null = null;
     if (context.storageMode === "e2ee") {
-        const envelope = await tx.discussionKeyEnvelope.findUnique({ where: { discussionId_recipientAccountId: {
+        const transfer = input.request.e2ee;
+        if (!context.keyReadiness || !transfer || transfer.outgoingOwnerEnvelope.recipientAccountId !== input.actorAccountId) {
+            return discussionFailure("recipient_key_unavailable");
+        }
+        const { expectedDataEncryptionKey, outgoingOwnerEnvelope } = transfer;
+        const keyError = validateResourceRecipientEnvelopeCommit({ ownerDataEncryptionKey: row.dataEncryptionKey,
+            expectedDataEncryptionKey, recipientKeyEnvelopes: [outgoingOwnerEnvelope] });
+        if (keyError) return discussionFailure(`discussion_${keyError}`);
+        const successor = await tx.discussionKeyEnvelope.findUnique({ where: { discussionId_recipientAccountId: {
             discussionId: input.discussionId, recipientAccountId: recipient.id } } });
-        const key = envelope ? projectResourceRecipientEnvelope(recipient, envelope) : null;
-        const owner = await tx.account.findUniqueOrThrow({ where: { id: input.actorAccountId }, select: RECIPIENT_READINESS_SELECT });
-        const readiness = deriveAccountRecipientEnvelopeReadinessFromRow(owner);
-        if (!key || !context.keyReadiness || readiness.status !== "available") return discussionFailure("recipient_key_unavailable");
-        nextKey = key;
-        oldOwnerEnvelope = { recipientAccountId: input.actorAccountId, encryptedDataKey: privacyKit.encodeBase64(new Uint8Array(row.dataEncryptionKey)),
-            recipientContentPublicKeyFingerprint: readiness.binding.contentPublicKeyFingerprint };
+        if (!successor) {
+            return discussionFailure("recipient_key_unavailable");
+        }
+        const accounts = await readExplicitResourceRecipientAccountsInTx(tx, [input.actorAccountId, recipient.id]);
+        const rejection = readResourceRecipientEnvelopeRejectionV1({ recipientsById: new Map(accounts.map(account => [account.id, account])),
+            envelopes: [
+                { accountId: recipient.id, encryptedDataKey: successor.encryptedDataKey,
+                    recipientContentPublicKeyFingerprint: successor.recipientContentPublicKeyFingerprint },
+                { accountId: input.actorAccountId, encryptedDataKey: privacyKit.decodeBase64(outgoingOwnerEnvelope.encryptedDataKey),
+                    recipientContentPublicKeyFingerprint: outgoingOwnerEnvelope.recipientContentPublicKeyFingerprint },
+            ] });
+        if (rejection) return discussionFailure("recipient_key_unavailable");
+        nextKey = new Uint8Array(successor.encryptedDataKey);
+        oldOwnerEnvelope = outgoingOwnerEnvelope;
+    } else if (input.request.e2ee !== null) {
+        return discussionFailure("discussion_encryption_mode_mismatch");
     }
     await tx.discussionGrant.upsert({ where: { principalKind: 'account', discussionId_accountId: { discussionId: input.discussionId, accountId: input.actorAccountId } },
         create: { principalKind: 'account', discussionId: input.discussionId, accountId: input.actorAccountId, accessLevel: "admin", createdByAccountId: input.actorAccountId },

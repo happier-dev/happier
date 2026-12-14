@@ -25,7 +25,7 @@ import { DiscussionSummaryV1Schema, type DiscussionMessageV1 } from '@happier-de
 import { DiscussionRecipientKeyEnvelopeCommitInputV1Schema, type DiscussionRecipientKeyEnvelopeCommitInputV1 } from '@happier-dev/protocol/discussions/access';
 import { DiscussionSecondOpinionPreviewV1Schema } from '@happier-dev/protocol/discussions/secondOpinion';
 import { CoordinationMessageRefV1Schema } from '@happier-dev/protocol/discussions/messageRefs';
-import { resolveVerifiedResourceRecipientV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
+import { resolveVerifiedResourceRecipientV1, sealAccountRecipientDataKey } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
 import { computeAccountEncryptionMigrateKeyFingerprintV1, convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
 import type { Credentials } from '@/persistence';
@@ -68,7 +68,7 @@ import { createWorkflowDiscussionResultPublisher } from '@/daemon/workflows/work
 import { resolveSessionTransportContext } from '@/session/services/resolveSessionTransportContext';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { logger } from '@/ui/logger';
-import { DiscussionParticipantsListResponseV1Schema } from '@happier-dev/protocol/discussions/participants';
+import { DiscussionOwnerTransferRequestV1Schema, DiscussionParticipantsListResponseV1Schema } from '@happier-dev/protocol/discussions/participants';
 import { deriveWorkflowSessionInputLocalIdV2 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import * as sessionRpc from '@/session/transport/rpc/sessionRpc';
 import { DiscussionMachinePublicationV2Schema, type DiscussionAgentPostPublicationV1,
@@ -1771,6 +1771,50 @@ describe('Home Discussion resource transport', () => {
     expect(granted).toBe(true);
     expect(result).toMatchObject({ changed: true, grants: [{ principal: { kind: 'account', accountId: 'invited' } }] });
     expect(result).not.toHaveProperty('cursor');
+  });
+
+  it('sends an ordinary outgoing-owner envelope when transferring an encrypted Discussion', async () => {
+    const owner = await discussionCreateFixture('e2ee');
+    const successor = await enrolledDiscussionReader(owner.homeId, 'successor',
+      deriveAccountContentRootV2(new Uint8Array(32).fill(8)));
+    const key = await createResourceDataKey({ suite: 'legacy', purpose: 'discussion', credentials: owner.caller, mode: 'e2ee' });
+    if (key.mode !== 'e2ee') throw new Error('Expected an encrypted Discussion');
+    const crypto = { mode: 'e2ee' as const, ctx: { encryptionKey: key.dataKey, encryptionVariant: 'dataKey' as const } };
+    const censusRow = async (projection: typeof successor.projection, accountId: string) => {
+      const verified = await resolveVerifiedResourceRecipientV1({ ...projection, accountId, homeId: owner.homeId });
+      if (!verified) throw new Error('Expected the signed recipient');
+      const envelope = await sealAccountRecipientDataKey({ recipient: { kind: 'other', recipient: verified },
+        purpose: 'discussion', dataKey: key.dataKey, randomBytes: tweetnacl.randomBytes });
+      return { ...envelope, ...projection, contentPublicKeyFingerprint: verified.bindingFingerprint,
+        contentKey: { status: 'unavailable', reason: 'encryption_setup_required' } };
+    };
+    const { signedXWingRecipient, recipientEd25519Pk } = owner.currentnessResponse;
+    if (!signedXWingRecipient || !recipientEd25519Pk) throw new Error('Expected the signed owner');
+    const recipients = await Promise.all([
+      censusRow({ signedXWingRecipient, recipientEd25519Pk }, 'account-1'),
+      censusRow(successor.projection, 'successor'),
+    ]);
+    axiosRequest.mockImplementation(async (request: { url: string; method: string; data?: string }) => {
+      if (request.url.endsWith('/data-key/recipients')) return { status: 200, data: {
+        discussionId: 'discussion-1', ownerAccountId: 'account-1', encryptionMode: 'e2ee', access: 'owner',
+        dataEncryptionKey: key.dataEncryptionKey, callerDataEncryptionKey: key.dataEncryptionKey, recipients,
+      } };
+      if (request.method === 'GET') return { status: 200, data: { discussion: wireSummary(crypto, key.dataEncryptionKey) } };
+      expect(new URL(request.url).pathname).toBe('/v1/discussions/discussion-1/owner');
+      const sent = DiscussionOwnerTransferRequestV1Schema.parse(JSON.parse(request.data ?? 'null'));
+      expect(sent.accountId).toBe('successor');
+      const outgoing = sent.e2ee?.outgoingOwnerEnvelope;
+      expect(outgoing).toMatchObject({ recipientAccountId: 'account-1' });
+      if (!outgoing) throw new Error('Expected a new outgoing-owner envelope');
+      expect(outgoing.encryptedDataKey).not.toBe(key.dataEncryptionKey);
+      expect(readEncryptedDataKeyEnvelopeV1Base64Tag(outgoing.encryptedDataKey)).toBe(ENCRYPTED_DATA_KEY_OTHER_TAG);
+      expect(await openResourceDataKeyEnvelope({ credentials: owner.caller, dataEncryptionKey: outgoing.encryptedDataKey,
+        purpose: 'discussion' })).toEqual(key.dataKey);
+      return { status: 200, data: { discussionId: 'discussion-1', ownerAccountId: 'successor', access: 'admin', changed: true, grants: [] } };
+    });
+    expect(await action({ credentials: owner.caller, serverIdentityId: owner.homeId })({
+      actionId: 'discussion.owner.transfer', input: { discussionId: 'discussion-1', accountId: 'successor' }, context,
+    })).toMatchObject({ ownerAccountId: 'successor', changed: true });
   });
 
   it('does not require a removed caller to reopen content for an idempotent leave', async () => {

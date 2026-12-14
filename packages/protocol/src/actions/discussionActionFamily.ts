@@ -15,7 +15,10 @@ import { sameStrictJsonValue } from '../json/strictJsonValue.js';
 import { computeCanonicalDomainSeparatedDigest } from '../crypto/canonicalDigest.js';
 import { DiscussionIdSchema } from '../discussions/content.js';
 import { DiscussionReplyTargetV1Schema } from '../discussions/replyTargets.js';
-import { DiscussionInviteRequestV1Schema, DiscussionParticipantPolicySetRequestV1Schema } from '../discussions/participants.js';
+import { DiscussionInviteRequestV1Schema, DiscussionParticipantPolicySetRequestV1Schema, DiscussionOwnerTransferRequestV1Schema, type DiscussionOwnerTransferRequestV1 } from '../discussions/participants.js';
+import type { DiscussionAccessRecipientCensusResponseV1 } from '../discussions/access.js';
+import { AccountRecipientKeyUnavailableError, requireOwnAccountSealRecipientV1,
+  sealAccountRecipientDataKey } from '../teams/resourceRecipientKeyPreparationV1.js';
 
 import {
   isDiscussionActionIdV1,
@@ -74,6 +77,10 @@ const DiscussionParticipantPolicySetHttpWireInputV1Schema = lazyZodSchema(() => 
   DiscussionParticipantPolicySetRequestV1Schema, { discussionId: DiscussionIdSchema },
 ));
 
+const DiscussionOwnerTransferHttpWireInputV1Schema = lazyZodSchema(() => z.safeExtend(
+  DiscussionOwnerTransferRequestV1Schema, { discussionId: DiscussionIdSchema },
+));
+
 function discussionResolvedParticipantHttpInputSchemaV1(actionId: DiscussionActionIdV1): z.ZodMiniType | null {
   switch (actionId) {
     case 'discussion.invite': return DiscussionInviteHttpWireInputV1Schema;
@@ -91,6 +98,7 @@ export function discussionActionHttpWireInputSchemaV1(
     case 'discussion.post': return DiscussionPostHttpWireInputV1Schema;
     case 'discussion.reply': return DiscussionReplyHttpWireInputV1Schema;
     case 'discussion.rename': return DiscussionRenameHttpWireInputV1Schema;
+    case 'discussion.owner.transfer': return DiscussionOwnerTransferHttpWireInputV1Schema;
     default: return discussionResolvedParticipantHttpInputSchemaV1(actionId) ?? discussionActionInputSchemaV1(actionId);
   }
 }
@@ -131,6 +139,41 @@ export function bindDiscussionActionHttpRequestV1(
     inputSchema: discussionResolvedParticipantHttpInputSchemaV1(actionId) ?? spec.inputSchema,
     input,
   });
+}
+
+/** The executing device seals the outgoing owner's ordinary recipient envelope. */
+export async function prepareDiscussionOwnerTransferRequestV1(input: Readonly<{
+  discussionId: string;
+  ownerAccountId: string;
+  accountId: string;
+  homeId: string | null | undefined;
+  openedKey: Readonly<{ dataKey: Uint8Array; dataEncryptionKey: string }>;
+  census: DiscussionAccessRecipientCensusResponseV1;
+  readOwnAccountXWingPublicKey: () => Promise<Uint8Array | null | undefined>;
+  randomBytes: (length: number) => Uint8Array;
+}>): Promise<DiscussionOwnerTransferRequestV1> {
+  const { census, discussionId, ownerAccountId, accountId, homeId, openedKey } = input;
+  if (!homeId || census.discussionId !== discussionId || census.ownerAccountId !== ownerAccountId
+    || census.access !== 'owner' || census.encryptionMode !== 'e2ee'
+    || census.dataEncryptionKey !== openedKey.dataEncryptionKey) {
+    throw new AccountRecipientKeyUnavailableError('encryption_inconsistent');
+  }
+  const successor = census.recipients.find(row => row.recipientAccountId === accountId);
+  const outgoingOwner = census.recipients.find(row => row.recipientAccountId === ownerAccountId);
+  if (!successor?.encryptedDataKey) {
+    const reason = successor?.contentKey.status === 'unavailable' ? successor.contentKey.reason : 'encryption_inconsistent';
+    throw new AccountRecipientKeyUnavailableError(reason);
+  }
+  const publicKey = await input.readOwnAccountXWingPublicKey();
+  const owner = await requireOwnAccountSealRecipientV1({ homeId, signedXWingRecipient: outgoingOwner?.signedXWingRecipient,
+    own: publicKey ? { accountId: ownerAccountId, xWingPublicKey: publicKey } : null });
+  const outgoingOwnerEnvelope = await sealAccountRecipientDataKey({
+    recipient: owner, dataKey: openedKey.dataKey, purpose: 'discussion', randomBytes: input.randomBytes,
+  });
+  return { accountId, e2ee: {
+    expectedDataEncryptionKey: openedKey.dataEncryptionKey,
+    outgoingOwnerEnvelope,
+  } };
 }
 
 export function matchesDiscussionTaskAnchorV1(anchor: DiscussionSummaryV1['anchor'], ref: TriageEntryRefV1, accountId: string): boolean {

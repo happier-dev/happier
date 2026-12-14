@@ -251,7 +251,7 @@ export type DiscussionLeaveInputV1 = z.infer<typeof DiscussionLeaveInputV1Schema
 
 export const DiscussionOwnerTransferInputV1Schema = lazyZodSchema(() => z.strictObject({
   ...DiscussionGetInputV1Schema.shape,
-  ...DiscussionOwnerTransferRequestV1Schema.shape,
+  accountId: DiscussionOwnerTransferRequestV1Schema.shape.accountId,
 }));
 export type DiscussionOwnerTransferInputV1 = z.infer<typeof DiscussionOwnerTransferInputV1Schema>;
 

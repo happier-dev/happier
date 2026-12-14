@@ -408,11 +408,11 @@ describe("Discussion grant service (SQLite)", () => {
 
     it("transfers ownership only to an already entitled eligible person", async () => {
         const { owner, invitee, outsider, discussionId } = await fixture();
-        expect(await transferDiscussionOwner({ actorAccountId: owner.id, discussionId, authentication, request: { accountId: outsider.id } })).toMatchObject({ ok: false });
+        expect(await transferDiscussionOwner({ actorAccountId: owner.id, discussionId, authentication, request: { accountId: outsider.id, e2ee: null } })).toMatchObject({ ok: false });
         await inviteDiscussionParticipant({ actorAccountId: owner.id, discussionId, authentication,
             request: { participant: { kind: "account", accountId: invitee.id } } });
-        expect(await transferDiscussionOwner({ actorAccountId: owner.id, discussionId, authentication, request: { accountId: invitee.id } })).toMatchObject({ ok: true });
-        expect(await transferDiscussionOwner({ actorAccountId: owner.id, discussionId, authentication, request: { accountId: invitee.id } })).toMatchObject({ ok: true, value: { changed: false } });
+        expect(await transferDiscussionOwner({ actorAccountId: owner.id, discussionId, authentication, request: { accountId: invitee.id, e2ee: null } })).toMatchObject({ ok: true });
+        expect(await transferDiscussionOwner({ actorAccountId: owner.id, discussionId, authentication, request: { accountId: invitee.id, e2ee: null } })).toMatchObject({ ok: true, value: { changed: false } });
         expect(await leaveDiscussion({ actorAccountId: owner.id, discussionId, authentication })).toMatchObject({ ok: true, value: { access: null } });
         expect(await getDiscussion({ actorAccountId: invitee.id, discussionId, authentication })).toMatchObject({ ok: true, value: { discussion: { ownerAccountId: invitee.id, access: "owner" } } });
     });
@@ -422,7 +422,7 @@ describe("Discussion grant service (SQLite)", () => {
         await inviteDiscussionParticipant({ actorAccountId: owner.id, discussionId, authentication,
             request: { participant: { kind: "account", accountId: invitee.id } } });
         expect(await transferDiscussionOwner({ actorAccountId: owner.id, discussionId,
-            authentication: { ...authentication, authority: "account_automation" }, request: { accountId: invitee.id } })).toEqual({ ok: false, error: "discussion_access_forbidden" });
+            authentication: { ...authentication, authority: "account_automation" }, request: { accountId: invitee.id, e2ee: null } })).toEqual({ ok: false, error: "discussion_access_forbidden" });
         expect(await db.discussion.findUnique({ where: { id: discussionId } })).toMatchObject({ ownerAccountId: owner.id });
     });
 

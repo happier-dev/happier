@@ -6,7 +6,7 @@ import type { DiscussionCreateResultV1, DiscussionReadResultV1 } from '@happier-
 import { DocCollaborationActionOutputSchemasV1, deriveDocCommentDiscussionCreationLocalIdV1,
     type DocCommentReplyInputV1, type DocEditProposeInputV1 } from '@happier-dev/protocol/artifacts/artifactCollaborationActionsV1';
 import { ActionApprovalRequestCreatedResultSchema, projectActionFailureCauseV1, type ActionExecuteFailure, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { bindDiscussionActionHttpRequestV1, discussionActionOutputSchemaV1, hasProtectedDiscussionActionContextV1, readDiscussionCandidatesV1, projectDiscussionCandidateSessionQueryV1, projectDiscussionTaskFirstPostV1, readDiscussionTaskAnchorV1 } from '@happier-dev/protocol/actions/discussionActionFamily';
+import { bindDiscussionActionHttpRequestV1, prepareDiscussionOwnerTransferRequestV1, discussionActionOutputSchemaV1, hasProtectedDiscussionActionContextV1, readDiscussionCandidatesV1, projectDiscussionCandidateSessionQueryV1, projectDiscussionTaskFirstPostV1, readDiscussionTaskAnchorV1 } from '@happier-dev/protocol/actions/discussionActionFamily';
 import { buildDiscussionAttachmentBindingsV1, buildDiscussionMutationRequestBodyV1, DISCUSSION_HTTP_PATHS_V1, DiscussionCreateResponseV1Schema, DiscussionDetailsResponseV1Schema, DiscussionErrorResponseV1Schema, DiscussionReactionErrorResponseV1Schema, DiscussionListResponseV1Schema, DiscussionMessagesResponseV1Schema, DiscussionPostResponseV1Schema, DiscussionReadResponseV1Schema, type DiscussionCreateRequestV1 } from '@happier-dev/protocol/discussions/api';
 import { isInternalTaskReferenceV1 } from '@happier-dev/protocol/tasks/entryRefV1';
 import { openDiscussionTaskWrappedKeyV1, prepareTaskDiscussionKeyV1 } from '@happier-dev/protocol/discussions/taskKeys';
@@ -92,6 +92,8 @@ const CLIENT_ACTION_OUTPUT_SCHEMAS: ClientActionOutputSchemas = { ...DISCUSSION_
     'doc.edit.propose': DocCollaborationActionOutputSchemasV1['doc.edit.propose'] };
 type ClientActionInputs = DiscussionActionInputV1ById & { 'doc.comment.reply': DocCommentReplyInputV1; 'doc.edit.propose': DocEditProposeInputV1 };
 type ClientActionResult<T extends keyof ClientActionInputs> = z.infer<(typeof CLIENT_ACTION_OUTPUT_SCHEMAS)[T]>;
+type DiscussionAccountEncryption = Pick<Encryption, 'encryptEncryptionKey' | 'decryptEncryptionKey'>
+    & Partial<Pick<Encryption, 'readOwnAccountXWingPublicKey'>>;
 type CreationCrypto = Pick<AdapterOptions, 'accountMode' | 'encryption' | 'ownerContentPublicKeyFingerprint'>;
 export type DiscussionMutationKeyContext = Readonly<Pick<DiscussionSummaryV1, 'id' | 'encryptionMode' | 'keyReadiness' | 'dataEncryptionKey' | 'taskKey'>>;
 
@@ -100,8 +102,8 @@ type AdapterOptions = Readonly<{
     serverIdentityId?: string;
     request: (path: string, init?: RequestInit) => Promise<Response>;
     accountMode?: 'plain' | 'e2ee';
-    encryption: Pick<Encryption, 'encryptEncryptionKey' | 'decryptEncryptionKey'> | null;
-    resolveEncryption?: () => Promise<Pick<Encryption, 'encryptEncryptionKey' | 'decryptEncryptionKey'> | null>;
+    encryption: DiscussionAccountEncryption | null;
+    resolveEncryption?: () => Promise<DiscussionAccountEncryption | null>;
     ownerContentPublicKeyFingerprint?: string;
     resolveCreationCrypto?: () => Promise<CreationCrypto>;
     createTaskOptions?: () => TaskResourceClientOptionsV1;
@@ -475,7 +477,7 @@ export function createDiscussionActionAdapter(options: AdapterOptions): Discussi
                 } else if (account?.accountMode === 'e2ee') {
                     const recipient = await readAccountResourceSealRecipient({ request: options.request,
                         homeId: options.serverIdentityId, accountId: options.scope.accountId, signal, assertCurrent,
-                        readLocalXWingPublicKey: async () => await account.encryption?.readOwnAccountXWingPublicKey() });
+                        readLocalXWingPublicKey: async () => await account.encryption?.readOwnAccountXWingPublicKey?.() });
                     key = await createResourceDataKey({ mode: 'e2ee', sealToAccount: { recipient, purpose: 'discussion' } });
                 } else key = await createResourceDataKey({ mode: account!.accountMode!,
                     ...(account?.encryption ? { encryptDataEncryptionKey: value => account.encryption!.encryptEncryptionKey(value, { suite: 'legacy', purpose: 'discussion' }) } : {}) });
@@ -536,6 +538,23 @@ export function createDiscussionActionAdapter(options: AdapterOptions): Discussi
                 if (references.length > 0 && !committedFiles) byteUpload = prepareDiscussionAttachmentUpload({ operation: actionId === 'discussion.reply' ? 'reply' : 'post',
                     body, discussionId: args.discussionId, references, sources: options.attachmentSources ?? [], mode: key.mode,
                     encryption: key.mode === 'e2ee' ? createBinaryContentEncryption(key.dataKey) : null, assertCurrent });
+            } else if (actionId === 'discussion.owner.transfer') {
+                const args = DISCUSSION_ACTION_INPUT_SCHEMAS_V1[actionId].parse(input);
+                const row = await getRawDiscussion(options, args.discussionId, signal);
+                body = { accountId: args.accountId, e2ee: null };
+                if (row.encryptionMode === 'e2ee' && row.access === 'owner' && row.ownerAccountId !== args.accountId) {
+                    const key = await resourceKey(options, row);
+                    if (key?.mode !== 'e2ee') return failure('recipient_key_unavailable');
+                    const path = DISCUSSION_HTTP_PATHS_V1.recipientCensus.replace(':discussionId', encodeURIComponent(row.id));
+                    const census = DiscussionAccessRecipientCensusResponseV1Schema.parse(await readTransportJson(options, path, 'GET', undefined, signal));
+                    body = await prepareDiscussionOwnerTransferRequestV1({ discussionId: row.id, ownerAccountId: options.scope.accountId,
+                        accountId: args.accountId, homeId: options.serverIdentityId, openedKey: key, census, randomBytes: getRandomBytes,
+                        readOwnAccountXWingPublicKey: async () => {
+                            const encryption = await options.resolveEncryption?.() ?? options.encryption;
+                            return await encryption?.readOwnAccountXWingPublicKey?.();
+                        } });
+                    assertCurrent();
+                }
             } else if (actionId === 'discussion.rename') {
                 const args = DiscussionRenameInputV1Schema.parse(input);
                 const key = await readMutationKey(options, args.discussionId, signal);
@@ -651,7 +670,7 @@ export async function readHomeCollaborationAvailability(serverId: string): Promi
     })?.state === 'enabled');
 }
 
-async function resolveAccountContextEncryption(account: LazyActionAccountContext): Promise<Pick<Encryption, 'encryptEncryptionKey' | 'decryptEncryptionKey'> | null> {
+async function resolveAccountContextEncryption(account: LazyActionAccountContext): Promise<DiscussionAccountEncryption | null> {
     account.assertCurrent();
     const scopedIdentity = readScopedAccountEncryptionIdentity(account.serverId, account.credentials);
     const scopedEncryption = scopedIdentity?.mode === 'e2ee' ? readScopedAccountEncryption(account.serverId) : null;

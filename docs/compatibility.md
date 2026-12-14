@@ -14709,6 +14709,12 @@ format, authority, identity or wire epoch changes. Embedded targeted input keeps
 strict JSON and role validation; the 8 KiB `openSurface` navigation bound remains
 on navigation and no longer constrains embedded typed presentation.
 
+Unreleased 0.3 Discussion ownership transfer requires the `e2ee` member on
+the existing Discussion owner HTTP request. Plaintext transfers supply `null`.
+Encrypted transfers supply an outgoing-owner recipient envelope and the opened
+owner slot. The Home and its clients change together. The public Action keeps its Discussion and successor
+operands, and the executing client prepares the encrypted HTTP request.
+
 Unreleased 0.3 `doc.comment.reply` accepts optional initial `participants` through
 the existing `DiscussionInitialParticipantsV1` schema, only when starting a new
 passage Discussion. The Action input, participant identities and nested passage

@@ -6,7 +6,7 @@ import { createAccountTokenForTests } from '@/dev/testkit/fixtures/accountToken'
 import { createArtifactReadBatchHttpResponse } from '@/dev/testkit/harness/artifactStoreBoundary';
 import { installSessionOpsNetworkBoundary } from '@/dev/testkit/harness/sessionOpsNetworkBoundary';
 import { DISCUSSION_MESSAGE_REACTIONS_ACCEPT_V1, DiscussionAttentionQueryV1Schema, DiscussionCreateRequestV1Schema, DiscussionCreateResponseV1Schema, DiscussionListResponseV1Schema, DiscussionPostRequestV1Schema, type DiscussionCreateRequestV1, type DiscussionCreateResponseV1, type DiscussionPostRequestV1 } from '@happier-dev/protocol/discussions/api';
-import { DiscussionInviteRequestV1Schema } from '@happier-dev/protocol/discussions/participants';
+import { DiscussionInviteRequestV1Schema, DiscussionOwnerTransferRequestV1Schema } from '@happier-dev/protocol/discussions/participants';
 import { DiscussionCreateResultV1Schema, DiscussionListResultV1Schema, DiscussionPostResultV1Schema } from '@happier-dev/protocol/discussions/actions';
 import { CanvasEditProposeInputV1Schema, prepareCanvasDiscussionMutationV1 } from '@happier-dev/protocol/artifacts/artifactCollaborationActionsV1';
 import { CoordinationMessageRefV1Schema } from '@happier-dev/protocol/discussions/messageRefs';
@@ -21,6 +21,8 @@ import { ENCRYPTED_DATA_KEY_LEGACY_TAG, ENCRYPTED_DATA_KEY_OTHER_TAG, readEncryp
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1, ACCOUNT_ENCRYPTION_SEAL_CURRENTNESS_PATH_V1 } from '@happier-dev/protocol/account/encryptionMode';
 import { createPlainAccountEncryptionCurrentnessFixture, createSealingLegacyAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
+import { sealAccountRecipientDataKey } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
+import { getRandomBytes } from '@/platform/cryptoRandom';
 import { makeSignedAccountResourceRecipient } from '@/dev/testkit/harness/accountResourceRecipient';
 import { readDiscussionMentionedParticipantIdsV1 } from '@happier-dev/protocol/discussions/content';
 import { deriveDiscussionMutationEqualityTagV1, serializeDiscussionMutationEqualityIntentV1 } from '@happier-dev/protocol/discussions/equality';
@@ -1102,6 +1104,56 @@ describe('Discussion UI Action adapter', () => {
         expect(await execute({ actionId: 'discussion.invite', input: { discussionId: 'discussion-a',
             participant: { kind: 'account', accountId: 'account-e' } }, context })).toMatchObject({ errorCode: 'outcome_unknown' });
         expect(admitted).toEqual(new Set(['account-b', 'account-c', 'account-d', 'account-e']));
+    });
+
+    it('sends an ordinary outgoing-owner envelope when transferring an encrypted Discussion', async () => {
+        const transport = http('e2ee');
+        const owner = await adapter('e2ee', transport);
+        const created = DiscussionCreateResultV1Schema.parse(await owner({ actionId: 'discussion.create', input, context }));
+        const summary = created.discussion;
+        const encryption = await Encryption.create(ownerSecret);
+        if (!summary.dataEncryptionKey) throw new Error('Expected the original owner slot');
+        const dataKey = await encryption.decryptEncryptionKey(summary.dataEncryptionKey, { ...scope, dataKeyPurpose: 'discussion' });
+        if (!dataKey) throw new Error('Expected the current owner to open the Discussion key');
+        const ownerCurrentness = await sealingCurrentnessByHome.get(recipientHome);
+        if (!ownerCurrentness?.signedXWingRecipient || !ownerCurrentness.recipientEd25519Pk) {
+            throw new Error('Expected the signed owner currentness fixture');
+        }
+        const { signedXWingRecipient, recipientEd25519Pk } = ownerCurrentness;
+        const successor = await makeSignedAccountResourceRecipient({ homeId: recipientHome, accountId: 'account-b',
+            recoverySecret: new Uint8Array(32).fill(8) });
+        const successorEnvelope = await sealAccountRecipientDataKey({ recipient: { kind: 'other', recipient: successor.verified },
+            purpose: 'discussion', dataKey, randomBytes: getRandomBytes });
+        const execute = createDiscussionActionAdapter({ scope, encryption, serverIdentityId: recipientHome, availability: 'available',
+            request: async (path, init) => {
+                if (path.endsWith('/data-key/recipients')) return json({
+                    discussionId: summary.id, ownerAccountId: scope.accountId, encryptionMode: 'e2ee', access: 'owner',
+                    dataEncryptionKey: summary.dataEncryptionKey, callerDataEncryptionKey: summary.dataEncryptionKey,
+                    recipients: [
+                        { recipientAccountId: scope.accountId, signedXWingRecipient, recipientEd25519Pk,
+                            contentKey: { status: 'unavailable', reason: 'encryption_setup_required' },
+                            contentPublicKeyFingerprint: null, encryptedDataKey: summary.dataEncryptionKey,
+                            recipientContentPublicKeyFingerprint: null },
+                        { ...successorEnvelope, ...successor.projection,
+                            contentKey: { status: 'unavailable', reason: 'encryption_setup_required' },
+                            contentPublicKeyFingerprint: successor.verified.bindingFingerprint },
+                    ],
+                });
+                if (path.endsWith('/owner')) {
+                    const sent = DiscussionOwnerTransferRequestV1Schema.parse(JSON.parse(String(init?.body)));
+                    expect(sent.accountId).toBe('account-b');
+                    const outgoing = sent.e2ee?.outgoingOwnerEnvelope;
+                    expect(outgoing).toMatchObject({ recipientAccountId: scope.accountId });
+                    if (!outgoing) throw new Error('Expected a new outgoing-owner envelope');
+                    expect(outgoing.encryptedDataKey).not.toBe(summary.dataEncryptionKey);
+                    expect(readEncryptedDataKeyEnvelopeV1Base64Tag(outgoing.encryptedDataKey)).toBe(ENCRYPTED_DATA_KEY_OTHER_TAG);
+                    expect(await encryption.decryptEncryptionKey(outgoing.encryptedDataKey, { ...scope, dataKeyPurpose: 'discussion' })).toEqual(dataKey);
+                    return json({ discussionId: summary.id, ownerAccountId: 'account-b', access: 'admin', changed: true, grants: [] });
+                }
+                return transport.request(path, init);
+            } });
+        expect(await execute({ actionId: 'discussion.owner.transfer', input: { discussionId: summary.id, accountId: 'account-b' }, context }))
+            .toMatchObject({ ownerAccountId: 'account-b', changed: true });
     });
 
     it('creates in the captured Home without Session input or hydration', async () => {

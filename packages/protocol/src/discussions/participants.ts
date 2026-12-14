@@ -1,5 +1,7 @@
 import { z } from '../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
+import { SessionDataKeyEnvelopeBytesV1Schema } from '../sessions/encryption/sessionDataKeyEnvelopes.js';
+import { ResourceRecipientKeyEnvelopeInputV1Schema } from '../teams/resourceGrantAccessV1.js';
 import { DiscussionAccountIdSchema, DiscussionIdSchema, DiscussionAccountParticipantRefV1Schema,
   DiscussionSessionParticipantRefV1Schema, DiscussionParticipantRefV1Schema } from './references.js';
 export { DiscussionAccountParticipantRefV1Schema, DiscussionSessionParticipantRefV1Schema, DiscussionParticipantRefV1Schema,
@@ -102,6 +104,10 @@ export type DiscussionParticipantPolicySetRequestV1 = z.infer<typeof DiscussionP
 
 export const DiscussionOwnerTransferRequestV1Schema = lazyZodSchema(() => z.strictObject({
   accountId: DiscussionAccountIdSchema,
+  e2ee: z.nullable(z.strictObject({
+    expectedDataEncryptionKey: SessionDataKeyEnvelopeBytesV1Schema,
+    outgoingOwnerEnvelope: ResourceRecipientKeyEnvelopeInputV1Schema,
+  })),
 }));
 export type DiscussionOwnerTransferRequestV1 = z.infer<typeof DiscussionOwnerTransferRequestV1Schema>;
 

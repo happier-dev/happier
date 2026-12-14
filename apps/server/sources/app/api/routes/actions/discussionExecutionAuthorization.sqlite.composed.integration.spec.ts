@@ -1064,6 +1064,7 @@ describe('signed Account Discussion HTTP admission', () => {
             { actionId: 'discussion.reply', input: { discussionId, content,
                 replyTarget: { kind: 'message', messageId: 'committed-message' } } },
             { actionId: 'discussion.rename', input: { discussionId, title: 'Title' } },
+            { actionId: 'discussion.owner.transfer', input: { discussionId, accountId: 'eligible-successor' } },
         ] as const;
         const detail = DISCUSSION_HTTP_PATHS_V1.discussion.replace(':discussionId', discussionId);
         const census = DISCUSSION_HTTP_PATHS_V1.recipientCensus.replace(':discussionId', discussionId);
@@ -1072,7 +1073,7 @@ describe('signed Account Discussion HTTP admission', () => {
         try {
             for (const c of inputs) {
                 const authorization = await f.mint(c.actionId, c.input,
-                    c.actionId === 'discussion.create' || c.actionId === 'discussion.rename');
+                    c.actionId === 'discussion.create' || c.actionId === 'discussion.rename' || c.actionId === 'discussion.owner.transfer');
                 if (c.actionId === 'discussion.create') {
                     expect(await f.verify(authorization, { method: 'GET', path: '/v1/account/encryption/currentness' })).not.toBeNull();
                     for (const state of ['active', 'archived']) {
@@ -1096,8 +1097,20 @@ describe('signed Account Discussion HTTP admission', () => {
                     expect(await f.verify(authorization, { method: 'PUT', path: envelopes, body: commit })).not.toBeNull();
                     expect(await f.verify(authorization, { method: 'PUT', path: envelopes, body: { ...commit, extra: true } })).toBeNull();
                 } else {
-                    expect(await f.verify(authorization, { method: 'GET', path: census })).toBeNull();
+                    const censusAdmission = await f.verify(authorization, { method: 'GET', path: census });
+                    if (c.actionId === 'discussion.owner.transfer') expect(censusAdmission).not.toBeNull();
+                    else expect(censusAdmission).toBeNull();
                     expect(await f.verify(authorization, { method: 'PUT', path: envelopes, body: commit })).toBeNull();
+                }
+                if (c.actionId === 'discussion.owner.transfer') {
+                    const other = 'unselected-discussion';
+                    for (const route of [DISCUSSION_HTTP_PATHS_V1.discussion, DISCUSSION_HTTP_PATHS_V1.recipientCensus]) {
+                        expect(await f.verify(authorization, { method: 'GET', path: route.replace(':discussionId', other) })).toBeNull();
+                    }
+                    const owner = DISCUSSION_HTTP_PATHS_V1.ownerTransfer.replace(':discussionId', discussionId);
+                    const body = { accountId: c.input.accountId, e2ee: null };
+                    expect(await f.verify(authorization, { method: 'PUT', path: owner, body,
+                        routeInput: { discussionId, ...body } })).not.toBeNull();
                 }
                 expect(await f.verify(authorization, { method: 'GET', path: '/v2/account/settings' })).toBeNull();
                 expect(await f.verify(authorization, { method: 'GET', path: '/v2/sessions/anchor' })).toBeNull();

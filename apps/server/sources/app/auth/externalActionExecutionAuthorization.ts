@@ -4074,6 +4074,11 @@ function isDiscussionActionHttpPreparation(verified: VerifiedSignedChildRequest,
     if (verified.binding.actionId === actionId && (actionId === 'discussion.post' || actionId === 'discussion.reply')
         && method === 'GET' && proof.body === undefined
         && url.pathname === atDiscussion(DISCUSSION_HTTP_PATHS_V1.participants)) return matchesInput();
+    if (actionId === 'discussion.owner.transfer') {
+        return verified.binding.actionId === actionId && method === 'GET' && proof.body === undefined
+            && (url.pathname === atDiscussion(DISCUSSION_HTTP_PATHS_V1.discussion)
+                || url.pathname === atDiscussion(DISCUSSION_HTTP_PATHS_V1.recipientCensus)) && matchesInput();
+    }
     const preparesContent = actionId === 'discussion.read' || actionId === 'discussion.attachment.read' || actionId === 'discussion.post'
         || actionId === 'discussion.reply' || actionId === 'discussion.rename'
         || actionId === 'discussion.invite' || actionId === 'discussion.access.grants.set';

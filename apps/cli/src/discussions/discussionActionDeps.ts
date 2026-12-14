@@ -11,7 +11,7 @@ import { ApprovalRequestOriginV1Schema } from '@happier-dev/protocol/approvals/a
 import { buildDiscussionAttachmentBindingsV1, type DiscussionCreateRequestV1 } from '@happier-dev/protocol/discussions/api';
 import { createAccountScopedCryptoMaterialSnapshotV1 } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
-import { bindDiscussionActionHttpRequestV1, discussionActionOutputSchemaV1, hasProtectedDiscussionActionContextV1, projectDiscussionTaskFirstPostV1, readDiscussionCandidatesV1, readDiscussionTaskAnchorV1 } from '@happier-dev/protocol/actions/discussionActionFamily';
+import { bindDiscussionActionHttpRequestV1, discussionActionOutputSchemaV1, hasProtectedDiscussionActionContextV1, prepareDiscussionOwnerTransferRequestV1, projectDiscussionTaskFirstPostV1, readDiscussionCandidatesV1, readDiscussionTaskAnchorV1 } from '@happier-dev/protocol/actions/discussionActionFamily';
 import { isInternalTaskReferenceV1 } from '@happier-dev/protocol/tasks/entryRefV1';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER } from '@happier-dev/protocol/actions/externalActionApi';
@@ -35,7 +35,7 @@ import { configuration } from '@/configuration';
 import { logger } from '@/ui/logger';
 import { classifyServerEndpointError } from '@/api/client/classifyServerEndpointError';
 import { getRandomBytes } from '@/api/encryption';
-import { createResourceDataKey, requireOwnAccountSealRecipient, ResourceDataKeyUnavailableError, type ResourceDataKey } from '@/api/encryption/resourceDataKey';
+import { createResourceDataKey, readOwnAccountXWingPublicKey, requireOwnAccountSealRecipient, ResourceDataKeyUnavailableError, type ResourceDataKey } from '@/api/encryption/resourceDataKey';
 import { fetchAccountEncryptionCurrentness } from '@/api/client/accountEncryptionCurrentness';
 import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/clientCompatibility/cliClientCompatibility';
@@ -662,6 +662,25 @@ export function createDiscussionActionDeps(options: Readonly<{
         } else value = DiscussionPostResponseV1Schema.parse(await writeMutation(bound,
           actionId === 'discussion.reply' ? 'reply' : 'post', postRequest, args.content, key, args.discussionId, args.attachmentSources));
         return DiscussionPostResultV1Schema.parse({ ...envelope, message: projectMessage(key, args.discussionId, value.message), messageSeq: value.messageSeq });
+      }
+      if (actionId === 'discussion.owner.transfer') {
+        const args = DISCUSSION_ACTION_INPUT_SCHEMAS_V1[actionId].parse(parsed.data);
+        const row = await getSummary(args.discussionId);
+        if (row.encryptionMode !== 'e2ee' || row.access !== 'owner' || row.ownerAccountId === args.accountId) {
+          return discussionActionOutputSchemaV1(actionId).parse(await request(bound, { accountId: args.accountId, e2ee: null }));
+        }
+        const ownerAccountId = context.externalActionExecutionAuthorization?.binding.accountId
+          ?? readAccountIdFromToken(options.credentials.token);
+        if (!ownerAccountId) return failure('recipient_key_unavailable');
+        const key = await openKey(row);
+        if (key.mode !== 'e2ee') return failure('recipient_key_unavailable');
+        const path = DISCUSSION_HTTP_PATHS_V1.recipientCensus.replace(':discussionId', encodeURIComponent(row.id));
+        const census = DiscussionAccessRecipientCensusResponseV1Schema.parse(await request({ method: 'GET', path, body: undefined }));
+        const body = await prepareDiscussionOwnerTransferRequestV1({ discussionId: row.id, ownerAccountId,
+          accountId: args.accountId, homeId: options.serverIdentityId ?? await resolveServerProfileHomeIdentityId(serverId),
+          openedKey: key, census, randomBytes: getRandomBytes,
+          readOwnAccountXWingPublicKey: () => readOwnAccountXWingPublicKey(options.credentials) });
+        return discussionActionOutputSchemaV1(actionId).parse(await request(bound, body));
       }
       if (actionId === 'discussion.rename') {
         const args = DiscussionRenameInputV1Schema.parse(parsed.data);

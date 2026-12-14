@@ -6188,6 +6188,14 @@ into resource grants without broadening access, so they remain on the source
 Session only; Discussion owners keep access and can re-invite people. Neither
 condition aborts conversion or deletes Discussion content.
 
+An encrypted Discussion ownership transfer promotes only the successor’s
+existing envelope for their exact current signed binding. The outgoing owner’s
+device opens the Discussion key and seals a new ordinary recipient envelope
+for its own current Account binding. The Home checks both bindings and the
+opened owner slot in the transfer transaction, then writes the outgoing
+envelope alongside the new owner and grant changes. An unavailable or stale
+recipient binding refuses the transfer without changing ownership or grants.
+
 The server can see discussion and message identifiers, sequence and archive state,
 Account authorship, mention Account ids, timestamps, and Agent producer/run
 provenance. It cannot read E2EE title or body content. Agent posts are admitted only
