@@ -1,7 +1,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, lstatSync, readFileSync, realpathSync } from 'node:fs';
-import { lstat, readFile, readdir, readlink, realpath, rm, unlink } from 'node:fs/promises';
+import { appendFile, lstat, readFile, readdir, readlink, realpath, rm, unlink } from 'node:fs/promises';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
@@ -696,6 +696,37 @@ export async function removeInstalledDependencyQuarantine(installDir) {
   }
 }
 
+// The marker keeps the inputs it was installed from, so the next
+// regeneration can name exactly what changed.
+export function installInputFingerprints(inputSnapshot) {
+  return Object.fromEntries(inputSnapshot.map(entry => [entry.path,
+    entry.installDigest ?? entry.digest ?? entry.targetDigest ?? entry.kind]));
+}
+
+/** One line per regeneration in `<lock>.history`: why it ran and which
+ * install inputs or toolchain identity fields changed since the installed
+ * publication. Diagnostic only; a failed write never blocks the install. */
+async function recordDependencyRegeneration({ lockPath, before, force }) {
+  try {
+    const marker = await readJsonIfExists(before.markerPath);
+    const previous = marker?.inputs && typeof marker.inputs === 'object' ? marker.inputs : null;
+    const current = installInputFingerprints(before.inputSnapshot);
+    const changedInputs = previous
+      ? [...new Set([...Object.keys(previous), ...Object.keys(current)])].filter(path => previous[path] !== current[path]).sort()
+      : null;
+    const changedIdentity = Object.fromEntries(Object.entries(before.dependencyIdentity)
+      .filter(([key, value]) => marker?.dependencyIdentity && marker.dependencyIdentity[key] !== value)
+      .map(([key, value]) => [key, { from: marker.dependencyIdentity[key] ?? null, to: value }]));
+    const reason = force ? 'forced' : !before.admitted
+      ? before.installedIdentity === null ? 'no-admitted-publication' : 'unfinished-mutation-or-missing-tree'
+      : 'inputs-changed';
+    await appendFile(`${lockPath}.history`, `${JSON.stringify({ at: new Date().toISOString(), pid: process.pid, reason,
+      from: before.installedIdentity, to: before.installIdentity, changedInputs, changedIdentity })}\n`);
+  } catch (error) {
+    console.error(`[local] could not record dependency regeneration: ${error.message}`);
+  }
+}
+
 export async function withDependencyRefresh({
   installDir, componentDir = installDir, env = process.env, onDependenciesReady = null,
   runtimeIdentity, refreshExisting = true, force = false, signal, generationInstall = false,
@@ -750,6 +781,7 @@ export async function withDependencyRefresh({
     const willInstall = canInstall && (force || before.required);
     const willRepairLink = before.selfReferentialNodeModulesLinkPath !== null;
     if (!willInstall && !willRepairLink) return { refreshed: false, reason: before.required ? 'refresh-disabled' : 'up-to-date' };
+    if (willInstall) await recordDependencyRegeneration({ lockPath: context.lockPath, before, force });
     const { stacksNeedingRestart } = willInstall
       ? await prepareDependencyConsumersForRefresh({ installDir, env }) : { stacksNeedingRestart: [] };
     // Cold installation/link repair retains its publication boundary. Warm
@@ -869,7 +901,8 @@ export async function withDependencyRefresh({
     // Only successful installation publishes. The captured identity deliberately
     // precedes installation; a concurrent source edit is the next caller's work.
     await writeJsonAtomic(before.markerPath, { version: REFRESH_STATE_VERSION,
-      identity: before.installIdentity, stacksNeedingRestart });
+      identity: before.installIdentity, stacksNeedingRestart,
+      dependencyIdentity: before.dependencyIdentity, inputs: installInputFingerprints(before.inputSnapshot) });
     dependencyWriters.getStore().get(resolveDependencyRefreshLockPath(installDir, env)).installationPublished = true;
     if (stacksNeedingRestart.length) console.log(`[local] Stacks running on pre-refresh dependencies; restart at the next owner boundary: ${stacksNeedingRestart.join(', ')}`);
     return { refreshed: true, reason: force ? 'forced-refresh' : 'stale-inputs', stacksNeedingRestart };

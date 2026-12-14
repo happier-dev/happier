@@ -403,3 +403,25 @@ test('malformed readers do not retain all generations and dead holders release t
   await exited;
   assert.deepEqual(await pruneDependencyGenerations(installDir, { readersDir }), [pinned.name]);
 });
+
+test('each regeneration records why it ran: the install inputs and toolchain identity that changed', async t => {
+  // 2026-12-14 mac-host regenerated four times with no visible manifest change and left no cause.
+  const { env, installDir } = await setup(t);
+  await moveInPlaceInstallationIntoGeneration(installDir);
+  const install = runtimeIdentity => dependencies.withDependencyRefresh({ installDir, env, generationInstall: true, runtimeIdentity },
+    async ({ installCwd, publishInstallation }) => { await fakeInstall(installCwd, 'next'); await publishInstallation(); });
+  await writeFile(join(installDir, 'packages', 'a', 'package.json'), JSON.stringify({ name: 'a', version: '1.0.0', dependencies: { dep: '2' } }));
+  await install();
+  const toolchain = { packageManager: 'pnpm@12.14.0', nodeAbi: '999', platform: process.platform, architecture: process.arch };
+  await install(toolchain);
+  const history = readFileSync(`${dependencies.resolveDependencyRefreshLockPath(installDir, env)}.history`, 'utf8')
+    .trim().split('\n').map(line => JSON.parse(line));
+  assert.equal(history.length, 3, 'one line per regeneration, including the fixture\'s first install');
+  assert.equal(history[0].reason, 'no-admitted-publication');
+  assert.equal(history[0].changedInputs, null, 'nothing recorded before the first install');
+  assert.equal(history[1].reason, 'inputs-changed');
+  assert.deepEqual(history[1].changedInputs, ['install:packages/a/package.json']);
+  assert.deepEqual(history[1].changedIdentity, {});
+  assert.deepEqual(history[2].changedInputs, []);
+  assert.deepEqual(history[2].changedIdentity, { nodeAbi: { from: process.versions.modules, to: '999' } });
+});
