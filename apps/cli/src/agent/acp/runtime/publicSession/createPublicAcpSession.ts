@@ -682,7 +682,7 @@ async function createPublicAcpConversationFromAwaitableAdapter(
       logger.warn('[ACP] Session startup cleanup failed', { stage });
     }
   };
-  let describeExternalTranscriptSource: AgentSessionRuntime['describeExternalTranscriptSource'];
+  let describeExternalTranscriptSource: ReturnType<NonNullable<AgentAcpRuntimeOptions['prepareExternalTranscriptSource']>>;
   let launch: PublicAcpResolvedTransport & Readonly<{ cwd?: string; launcherCwd?: string; hostFinalizedLaunch?: true;
     windowsVerbatimArguments?: boolean; stdinPreamble?: HostAuthorizedPluginExecLaunch['stdinPreamble'] }> = resolvedLaunch;
   try {
@@ -1844,6 +1844,10 @@ async function createPublicAcpConversationFromAwaitableAdapter(
     }) : undefined;
   const holderLaunch = readAgentNativeHolderLaunchForHost(dependencies.nativeLaunch);
   const providerTurnSource = options.providerTurnSource;
+  let observedJournal: Readonly<{
+    providerSessionId: string;
+    source: ReturnType<NonNullable<AgentSessionRuntime['describeExternalTranscriptSource']>>;
+  }> | undefined;
   const providerJournalParams = providerTurnSource && providerTurns ? {
     pluginId: dependencies.pluginId,
     runtimeId: `acp-observer:${randomUUID()}`,
@@ -1872,13 +1876,15 @@ async function createPublicAcpConversationFromAwaitableAdapter(
       providerTurnSource: async host => {
         // The Run's exact native target is available once the child is launched.
         const { member } = await readProviderJournal(providerJournalParams);
-        return await providerTurnSource(member ? {
+        const source = await providerTurnSource(member ? {
           ...host,
           memberJournal: {
             home: member.home,
             read: input => member.read({ providerSessionId: host.sessionId, signal: host.signal }, input),
           },
         } : host);
+        observedJournal = { providerSessionId: host.sessionId, source: source.nativeExternalTranscriptSource };
+        return source;
       },
       providerTurnLifecycle: providerTurns.lifecycle,
       providerJournalFollower: async (owner, input) =>
@@ -2599,7 +2605,13 @@ async function createPublicAcpConversationFromAwaitableAdapter(
     return { status: 'applied', changed: Object.freeze(changed) };
   };
   const session: PublicAcpSessionRuntime = Object.freeze({
-    ...(describeExternalTranscriptSource ? { describeExternalTranscriptSource } : {}),
+    ...(describeExternalTranscriptSource || providerTurnSource ? {
+      describeExternalTranscriptSource(identity: Parameters<NonNullable<AgentSessionRuntime['describeExternalTranscriptSource']>>[0]) {
+        const journal = observedJournal;
+        const recordedSource = journal && journal.providerSessionId === identity.providerSessionId ? journal.source : undefined;
+        return recordedSource ?? describeExternalTranscriptSource?.(identity, backend.getNegotiatedAgentVersion());
+      },
+    } : {}),
     get inFlightSteerSupported() {
       return inFlightSteerSupported;
     },

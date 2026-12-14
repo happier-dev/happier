@@ -8,7 +8,7 @@ import type { AgentExternalSessionsContribution, AgentExternalSessionsInvocation
 
 import { listFxCandidates } from './candidates.js';
 import { FX_JOURNAL_INDEX, FX_LEGACY_METADATA } from './layout.js';
-import { FX_IO_CONCURRENCY, fxFailureCode, fxFile, fxSidecarDirectories, fxSidecarFiles, fxSessionsRoot, FxSourceError,
+import { FX_IO_CONCURRENCY, fxFailureCode, fxFile, fxSidecarDirectories, fxSidecarFiles, resolveFxTranscriptLocation, FxSourceError,
   isFxRecord as isRecord, listFxSessionIds, readFxMetadata, resolveFxSessionStore } from './source.js';
 import { fxPrefix, readFxTranscript, readFxTranscriptIncremental } from './transcript.js';
 
@@ -70,16 +70,17 @@ async function guarded<T>(request: AgentExternalSessionsInvocation, operation: (
 
 export function createFxExternalSessionsContribution(env: () => NodeJS.ProcessEnv = () => process.env): AgentExternalSessionsContribution {
   const identity = (request: Parameters<AgentExternalSessionsContribution['resolveLinkIdentity']>[0], includeResolvedRoot: boolean) => guarded(request, async () => {
-    const root = fxSessionsRoot(request.source, env());
-    await readFxMetadata(await resolveFxSessionStore(root, request.remoteSessionId), request.remoteSessionId, request.signal);
+    const { root, transcriptPath } = resolveFxTranscriptLocation(request.source, env(), request.recordedNativeSource);
+    const store = await resolveFxSessionStore(root, request.remoteSessionId, undefined, transcriptPath);
+    await readFxMetadata(store, request.remoteSessionId, request.signal);
     return { source: includeResolvedRoot ? { ...request.source, storageRoot: root } : request.source,
       remoteSessionId: request.remoteSessionId, linkData: {} };
   });
   return {
     resolveSource: request => guarded(request, async () => {
-      const root = fxSessionsRoot(request.source, env());
+      const { root, transcriptPath } = resolveFxTranscriptLocation(request.source, env(), request.recordedNativeSource);
       const source = request.source;
-      if (request.includeAccountingSource === false) return { source };
+      if (transcriptPath !== undefined || request.includeAccountingSource === false) return { source };
       const canonicalRoot = await realpath(root).catch((error: unknown) => {
         if (isRecord(error) && error.code === 'ENOENT') throw new FxSourceError('source_unreachable');
         throw error;
@@ -121,14 +122,14 @@ export function createFxExternalSessionsContribution(env: () => NodeJS.ProcessEn
     }),
     listCandidates: request => guarded(request, async () => {
       if (!Number.isSafeInteger(request.maxItems) || request.maxItems < 1) throw new FxSourceError('invalid_request');
-      return listFxCandidates(fxSessionsRoot(request.source, env()), request);
+      return listFxCandidates(resolveFxTranscriptLocation(request.source, env()).root, request);
     }),
     resolveLinkIdentity: request => identity(request, false),
     resolveLinkedIdentity: request => identity(request, true),
     pageTranscript: request => guarded(request, async () => {
       if (!Number.isSafeInteger(request.maxItems) || request.maxItems < 1) throw new FxSourceError('invalid_request');
-      const root = fxSessionsRoot(request.source, env());
-      const projection = await readFxTranscript(root, request.remoteSessionId, request.signal);
+      const { root, transcriptPath } = resolveFxTranscriptLocation(request.source, env(), request.recordedNativeSource);
+      const projection = await readFxTranscript(root, request.remoteSessionId, request.signal, { transcriptPath });
       const prior = request.cursor ? decode(request.cursor) : null;
       if (prior && (prior.root !== root || prior.id !== request.remoteSessionId || prior.identity !== projection.identity
         || prior.count > projection.items.length || prior.prefix !== fxPrefix(projection.items, prior.count, projection.sidecarWitness))) throw new FxSourceError('source_invalid');
@@ -207,7 +208,7 @@ export function createFxExternalSessionsContribution(env: () => NodeJS.ProcessEn
       return page;
     }),
     readAfterTranscript: request => guarded(request, async () => {
-      const root = fxSessionsRoot(request.source, env());
+      const { root, transcriptPath } = resolveFxTranscriptLocation(request.source, env(), request.recordedNativeSource);
       const prior = decode(request.cursor);
       if (prior.root !== root || prior.id !== request.remoteSessionId) throw new FxSourceError('invalid_request');
 
@@ -227,7 +228,7 @@ export function createFxExternalSessionsContribution(env: () => NodeJS.ProcessEn
             tailWitness: prior.tailWitness,
             sidecarWitness: prior.sidecarWitness,
             partial: prior.partial === true,
-          });
+          }, transcriptPath);
         } catch (error) {
           if (fxFailureCode(error) === 'candidate_not_found') return { outcome: 'source_unavailable' as const };
           throw error;
@@ -286,7 +287,7 @@ export function createFxExternalSessionsContribution(env: () => NodeJS.ProcessEn
       }
 
       let projection: Awaited<ReturnType<typeof readFxTranscript>>;
-      try { projection = await readFxTranscript(root, request.remoteSessionId, request.signal); }
+      try { projection = await readFxTranscript(root, request.remoteSessionId, request.signal, { transcriptPath }); }
       catch (error) {
         if (fxFailureCode(error) === 'candidate_not_found') return { outcome: 'source_unavailable' as const };
         throw error;
@@ -368,8 +369,8 @@ export const fxExternalSessionsContribution: AgentExternalSessionsContribution =
 export const fxExternalSessionObservation = createExternalSessionFileObservation({
   resourceIdentity: ({ source, remoteSessionId }) => [String(source.storageRoot), remoteSessionId],
   async resolveFiles({ source, remoteSessionId }, signal) {
-    const root = fxSessionsRoot(source, process.env);
-    const store = await resolveFxSessionStore(root, remoteSessionId);
+    const { root, transcriptPath } = resolveFxTranscriptLocation(source, process.env, true);
+    const store = await resolveFxSessionStore(root, remoteSessionId, undefined, transcriptPath);
     signal.throwIfAborted();
     return {
       files: [await fxFile(store.dir, store.transcript)],

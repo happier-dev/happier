@@ -1,16 +1,66 @@
 import { describe, expect, it, vi } from 'vitest';
-import { appendFile, mkdir, symlink, writeFile } from 'node:fs/promises';
+import { appendFile, mkdir, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { dirname, join, relative } from 'node:path';
 import { createAntigravityBackgroundContinuation } from '../../../../../../../packages/plugins/antigravity/src/agent/runtime/backgroundContinuation';
 import { createKimiWireSource } from '../../../../../../../packages/plugins/kimi/src/agent/acp/wireSource';
+import { kimiExternalSessionsContribution } from '../../../../../../../packages/plugins/kimi/src/agent/externalSessions/contribution';
+import { writeKimiFixture } from '../../../../../../../packages/plugins/kimi/src/agent/externalSessions/__fixtures__/kimiCode.test-support';
 import { projectKimiChildTasks, resolveKimiAgentToolName } from '../../../../../../../packages/plugins/kimi/src/agent/acp/childTasks';
 import type { AgentAcpProviderTurnSourceFactory, AgentAcpProviderTurnSourceHost, AgentSessionRuntimeEvent } from '@happier-dev/plugin-sdk/agents/runtime';
 import { TestInteractions, type TestInteractionRequester } from '@/agent/acp/testkit/interactionsFixture';
 import { writeProviderTurnAgent } from '../../testkit/providerTurnAgent';
+import { createExternalSessionsInvocationFixture } from '@/testkit/backends/externalSessionFixtures';
 import { withTempDir } from '@/testkit/fs/tempDir';
 import { createMemberTranscriptFilesystemEffect } from '@/rpc/handlers/fileSystem/filesystemEffectOperation';
 import type { MemberTranscriptFilesystemWithNativeHome } from '@/plugins/runtime/context/transcripts/fileFollowGrants';
 import { createPublicAcpSession, createPublicAcpSessionFromAwaitableAdapter, type PublicAcpAwaitableAdapter, type PublicAcpSessionRuntime, type PublicAcpComposerDependencies } from './createPublicAcpSession';
+
+it('reopens the exact local Kimi journal reported at native ACP open', async () => {
+  await withTempDir('kimi-retained-acp-', async directory => {
+    const home = join(await realpath(directory), 'isolated-home');
+    const nativeSessionId = 'owned';
+    const journal = await writeKimiFixture(home, nativeSessionId);
+    const decoy = await writeKimiFixture(join(directory, 'elsewhere'), nativeSessionId);
+    const retainedFixture = new URL('../../../../../../../packages/plugins/kimi/src/agent/externalSessions/__fixtures__/kimi-2.9.1-initial.jsonl', import.meta.url);
+    await writeFile(journal.wirePath, await readFile(retainedFixture));
+    await writeFile(join(home, 'session_index.jsonl'), JSON.stringify({
+      sessionId: nativeSessionId, sessionDir: journal.sessionDir, workDir: directory,
+    }) + '\n');
+    const signal = new AbortController().signal;
+    const executable = writeProviderTurnAgent(directory);
+    const runtime = await createPublicAcpSession({ kind: 'create', sessionId: 'retained-kimi', cwd: directory }, {
+      transport: { kind: 'stdio', executable: { kind: 'systemTool', id: 'fixture' }, env: { KIMI_CODE_HOME: home } },
+      providerTurnSource: createKimiWireSource(), definition: { mcp: { policy: 'pass_through' } },
+    }, {
+      pluginId: 'happier.agent.kimi', agentId: 'kimi', signal, isCurrent: () => true,
+      systemTools: { resolve: async () => ({ toolId: 'fixture', launch: {
+        kind: 'binary', executablePath: process.execPath, args: [executable],
+      } }) },
+      interactions: new TestInteractions(async () => { throw new Error('Unexpected interaction'); }),
+      media: { async registerSourceRoot() { throw new Error('Unexpected media'); } },
+      models: { bind: () => ({ dispose() {} }) }, modes: { bind: () => ({ dispose() {} }) },
+    });
+    try {
+      const currentId = runtime.getProviderSessionId?.();
+      expect(currentId).toBe(nativeSessionId);
+      const source = runtime.describeExternalTranscriptSource?.({ providerSessionId: nativeSessionId, nativeSessionLogPath: null });
+      expect(source).toEqual({ kind: 'kimiCodeHome', homeDir: home, sessionDirectory: journal.sessionDir });
+      if (!source) throw new Error('Native Kimi journal was not reported');
+      const request = { ...createExternalSessionsInvocationFixture(signal), source,
+        remoteSessionId: nativeSessionId, direction: 'older' as const, maxItems: 10,
+        maxSerializedBytes: 100_000, recordedNativeSource: true as const };
+      await expect(kimiExternalSessionsContribution.pageTranscript(request)).resolves.toMatchObject({ ok: true, value: { items: [
+        { raw: { role: 'user', content: { text: 'Remember the orchard label orchard-rainier. Reply stored.' } } },
+        { raw: { role: 'agent', content: { data: { type: 'message', message: 'stored' } } } },
+      ] } });
+      await rm(journal.wirePath);
+      expect(await readFile(decoy.wirePath, 'utf8')).toContain('A short question');
+      await expect(kimiExternalSessionsContribution.resolveLinkIdentity(request)).resolves.toMatchObject({
+        ok: false, code: 'candidate_not_found',
+      });
+    } finally { await runtime.dispose(); }
+  });
+});
 
 it.skipIf(process.platform === 'win32').each([
   'owned', 'foreign', 'missing', 'owned-child', 'unmatched-child', 'foreign-child',

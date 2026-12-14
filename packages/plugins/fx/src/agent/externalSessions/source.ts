@@ -1,8 +1,9 @@
 import { mapWithConcurrency } from '@happier-dev/plugin-sdk/async';
 import { createHash } from 'node:crypto';
 import { lstat, readdir, readFile, realpath, stat } from 'node:fs/promises';
-import { join } from 'node:path';
-import { isCanonicalAbsolutePathInsideRoot, resolveConfiguredNativeHomePath } from '@happier-dev/plugin-sdk/fs';
+import { isAbsolute, join } from 'node:path';
+import { canonicalizePathSync, isCanonicalAbsolutePathInsideRoot, resolveConfiguredNativeHomePath } from '@happier-dev/plugin-sdk/fs';
+import { compareVersions, type AgentAcpRuntimeOptions } from '@happier-dev/plugin-sdk/agents/runtime';
 import type { AgentExternalSessionSource, AgentExternalSessionsFailureCode } from '@happier-dev/plugin-sdk/sessions/external';
 import { readJsonlFileForwardLines } from '@happier-dev/plugin-sdk/sessions/file-stores';
 
@@ -18,6 +19,10 @@ export class FxSourceError extends Error {
   constructor(readonly code: AgentExternalSessionsFailureCode) { super(`FX native history: ${code}`); }
 }
 
+function fxJournalPath(root: string, id: string): string {
+  return join(root, FX_CURRENT_SESSION_NAMESPACE, id, FX_CURRENT_TRANSCRIPT);
+}
+
 function resolveFxConfiguredHome(env: NodeJS.ProcessEnv): string | null {
   try {
     return resolveConfiguredNativeHomePath({ environmentKey: 'FX_HOME', defaultRelativePath: FX_PROFILE_DIRECTORY }, env);
@@ -26,13 +31,34 @@ function resolveFxConfiguredHome(env: NodeJS.ProcessEnv): string | null {
   }
 }
 
-export function fxSessionsRoot(source: AgentExternalSessionSource, env: NodeJS.ProcessEnv): string {
+export function prepareOpenedFxTranscriptSource(env: NodeJS.ProcessEnv): ReturnType<NonNullable<AgentAcpRuntimeOptions['prepareExternalTranscriptSource']>> {
+  const home = resolveFxConfiguredHome(env);
+  if (!home) return undefined;
+  const storageRoot = canonicalizePathSync(join(canonicalizePathSync(home), FX_SESSIONS_DIRECTORY));
+  return ({ providerSessionId }, version) => {
+    // ACP 0.0.19 creates its v2 journal on the first turn. Its address is
+    // already fixed by the process home and Session ID at native open.
+    const stableVersion = version?.match(/^v?(\d+\.\d+\.\d+)$/u)?.[1];
+    if (!stableVersion || !stableVersion.split('.').every(part => Number.isSafeInteger(Number(part)))) return undefined;
+    if (compareVersions(stableVersion, '0.0.19') < 0 || !isFxJournalSessionId(providerSessionId)) return undefined;
+    return { kind: 'fxHome', storageRoot, transcriptPath: fxJournalPath(storageRoot, providerSessionId) };
+  };
+}
+
+export function resolveFxTranscriptLocation(source: AgentExternalSessionSource, env: NodeJS.ProcessEnv, recorded?: true) {
+  if (source.kind !== 'fxHome' || Object.keys(source).some(key => key !== 'kind' && key !== 'storageRoot' && key !== 'transcriptPath')) {
+    throw new FxSourceError('source_invalid');
+  }
+  if (source.transcriptPath != null) {
+    if (!recorded || typeof source.storageRoot !== 'string' || !isAbsolute(source.storageRoot)
+      || typeof source.transcriptPath !== 'string' || !isAbsolute(source.transcriptPath)) throw new FxSourceError('source_invalid');
+    return { root: source.storageRoot, transcriptPath: source.transcriptPath };
+  }
   const home = resolveFxConfiguredHome(env);
   if (!home) throw new FxSourceError('source_invalid');
   const root = join(home, FX_SESSIONS_DIRECTORY);
-  if (source.kind !== 'fxHome' || Object.keys(source).some(key => key !== 'kind' && key !== 'storageRoot')
-    || (source.storageRoot != null && source.storageRoot !== root)) throw new FxSourceError('source_invalid');
-  return root;
+  if (source.storageRoot != null && source.storageRoot !== root) throw new FxSourceError('source_invalid');
+  return { root };
 }
 
 async function fxDirectory(root: string, name: string): Promise<string> {
@@ -45,9 +71,14 @@ async function fxDirectory(root: string, name: string): Promise<string> {
   return physical;
 }
 
-export async function resolveFxSessionStore(root: string, id: string, preResolvedRoot?: string) {
+export async function resolveFxSessionStore(root: string, id: string, preResolvedRoot?: string, transcriptPath?: string) {
   if (!isFxSessionId(id)) throw new FxSourceError('invalid_request');
   const canonicalRoot = preResolvedRoot ?? await realpath(root);
+  if (transcriptPath !== undefined) {
+    if (!isFxJournalSessionId(id) || transcriptPath !== fxJournalPath(canonicalRoot, id)) throw new FxSourceError('source_invalid');
+    const journalRoot = await fxDirectory(canonicalRoot, FX_CURRENT_SESSION_NAMESPACE);
+    return { dir: await fxDirectory(journalRoot, id), transcript: FX_CURRENT_TRANSCRIPT, kind: 'journal' as const };
+  }
   if (isFxJournalSessionId(id)) {
     try {
       const journalRoot = await fxDirectory(canonicalRoot, FX_CURRENT_SESSION_NAMESPACE);

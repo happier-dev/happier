@@ -10,6 +10,7 @@ import { FX_AUTH_STATUS_COMMAND, parseFxStatusCommand } from '../auth/status.js'
 import { FX_ACP_COMMAND } from '../preflight.js';
 import { FX_TERMINAL_CONTRIBUTION } from '../terminal/contribution.js';
 import { prepareFxConnectedAccount, hasFxConnectedAccount } from '../auth/connectedAccount.js';
+import { prepareOpenedFxTranscriptSource } from '../externalSessions/source.js';
 export { fxExternalSessionsContribution } from '../externalSessions/contribution.js';
 
 const options = {
@@ -82,7 +83,10 @@ export const createFxAgentRuntime: AgentRuntimeFactory = () => ({ surfaces: { te
   async open(request, context) {
     await verifyProviderBinding(request, context);
     const launchEnvironment = await prepareFxConnectedAccount(request.launchEnvironment, context.signal, request.configuration?.model.value);
-    return context.protocols.acp.open({ ...request, ...(launchEnvironment ? { launchEnvironment } : {}) }, createFxAcpOptions(request));
+    return context.protocols.acp.open({ ...request, ...(launchEnvironment ? { launchEnvironment } : {}) }, {
+      ...createFxAcpOptions(request),
+      prepareExternalTranscriptSource: ({ environment }) => prepareOpenedFxTranscriptSource(environment),
+    });
   },
   executionRunContextV1: {
     async openConversation(request, context) {

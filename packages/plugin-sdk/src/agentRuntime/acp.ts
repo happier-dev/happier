@@ -126,7 +126,10 @@ export type AgentAcpRuntimeOptions = Readonly<{
   prepareExternalTranscriptSource?: (launch: Readonly<{
     cwd: string;
     environment: Readonly<Record<string, string | undefined>>;
-  }>) => AgentSessionRuntime['describeExternalTranscriptSource'];
+  }>) => ((
+    identity: Parameters<NonNullable<AgentSessionRuntime['describeExternalTranscriptSource']>>[0],
+    negotiatedAgentVersion: string | undefined,
+  ) => ReturnType<NonNullable<AgentSessionRuntime['describeExternalTranscriptSource']>>) | undefined;
   /** Files required by this native launch; checked by the exec materialization owner. */
   requiredFiles?: readonly string[];
   definition?: AgentAcpRuntimeDefinition;

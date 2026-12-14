@@ -320,8 +320,8 @@ function createFxFrameParser(options: FrameParserOptions) {
  * The SDK scanner owns JSONL framing/UTF-8 and releases each source record immediately.
  */
 export async function readFxTranscript(root: string, id: string, signal: AbortSignal,
-  scanBounds: Readonly<{ deadlineAtMs?: number; resumeAfterSeq?: number; includeToolResultText?: boolean; canonicalRoot?: string }> = {}) {
-  const store = await resolveFxSessionStore(root, id, scanBounds.canonicalRoot);
+  scanBounds: Readonly<{ deadlineAtMs?: number; resumeAfterSeq?: number; includeToolResultText?: boolean; canonicalRoot?: string; transcriptPath?: string }> = {}) {
+  const store = await resolveFxSessionStore(root, id, scanBounds.canonicalRoot, scanBounds.transcriptPath);
   if (store.kind === 'legacy') await readFxMetadata(store, id, signal);
   const path = await fxFile(store.dir, store.transcript);
   const before = await stat(path, { bigint: true });
@@ -450,8 +450,9 @@ export async function readFxTranscriptIncremental(
     sidecarWitness: string;
     partial: boolean;
   }>,
+  transcriptPath?: string,
 ): Promise<FxIncrementalReadResult> {
-  const store = await resolveFxSessionStore(root, id);
+  const store = await resolveFxSessionStore(root, id, undefined, transcriptPath);
   if (store.kind === 'legacy') await readFxMetadata(store, id, signal);
   const path = await fxFile(store.dir, store.transcript);
   const before = await stat(path, { bigint: true });

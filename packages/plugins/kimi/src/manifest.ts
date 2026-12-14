@@ -159,6 +159,7 @@ export const KIMI_PLUGIN = definePlugin({
               schema: { fields: [
                 { kind: 'literal', name: 'kind', value: 'kimiCodeHome' },
                 { kind: 'string', name: 'homeDir', nullish: true },
+                { kind: 'string', name: 'sessionDirectory', nullish: true },
               ] },
               key: { segments: [{ kind: 'literal', value: 'kimiCodeHome' }] },
               instances: [{ kind: 'default', constants: {} }],

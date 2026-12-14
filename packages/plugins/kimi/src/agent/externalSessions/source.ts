@@ -1,10 +1,13 @@
+import { parseTimestampMs } from '@happier-dev/plugin-sdk';
+import { mapWithConcurrency } from '@happier-dev/plugin-sdk/async';
 import { createHash } from 'node:crypto';
 import { readdir, readFile, realpath, stat } from 'node:fs/promises';
 import { basename, isAbsolute, join, relative } from 'node:path';
-import { parseTimestampMs } from '@happier-dev/plugin-sdk';
 import type { AgentExternalSessionSource, AgentExternalSessionsFailureCode } from '@happier-dev/plugin-sdk/sessions/external';
 import { resolveKimiConfiguredHome } from '../connectedAccount.js';
 import { resolveKimiSessionDirectory } from '../sessionDirectory.js';
+
+export const KIMI_IO_CONCURRENCY = 16;
 
 export class KimiStoreError extends Error {
   constructor(readonly code: AgentExternalSessionsFailureCode) { super(`Kimi Code history: ${code}.`); }
@@ -30,16 +33,23 @@ export async function admittedPath(root: string, path: string): Promise<string> 
   return physical;
 }
 export type KimiStore = Readonly<{ root: string; source: AgentExternalSessionSource }>;
-export async function resolveKimiStore(source: AgentExternalSessionSource): Promise<KimiStore> {
+export async function resolveKimiStore(source: AgentExternalSessionSource, recordedNativeSource?: true): Promise<KimiStore> {
   if (source.kind !== 'kimiCodeHome') throw new KimiStoreError('source_invalid');
-  const configured = resolveKimiConfiguredHome(process.env);
+  if (recordedNativeSource && (typeof source.homeDir !== 'string' || !isAbsolute(source.homeDir)
+    || typeof source.sessionDirectory !== 'string' || !isAbsolute(source.sessionDirectory))) {
+    throw new KimiStoreError('source_invalid');
+  }
+  const configured = recordedNativeSource && typeof source.homeDir === 'string'
+    ? source.homeDir : resolveKimiConfiguredHome(process.env);
   const root = await realpath(configured).catch((error: unknown) => {
     if (record(error) && error.code === 'ENOENT') return configured;
     throw new KimiStoreError('unavailable');
   });
   // The resolved carrier is not permission to select another native home.
   if (source.homeDir !== undefined && source.homeDir !== configured && source.homeDir !== root) throw new KimiStoreError('source_invalid');
-  return { root, source: { kind: 'kimiCodeHome', homeDir: root } };
+  if (recordedNativeSource && root !== configured) throw new KimiStoreError('source_invalid');
+  return { root, source: { kind: 'kimiCodeHome', homeDir: root,
+    ...(recordedNativeSource ? { sessionDirectory: source.sessionDirectory } : {}) } };
 }
 export type KimiSession = Readonly<{
   id: string; directory: string; statePath: string; wirePath: string;
@@ -51,18 +61,18 @@ async function directories(path: string, signal: AbortSignal): Promise<string[]>
   catch (error) { if (record(error) && error.code === 'ENOENT') return []; throw new KimiStoreError('unavailable'); }
 }
 
-/** State/index joins are invocation-local. Neither embedded homedir nor index paths grant reads. */
-export async function listKimiSessions(store: KimiStore, signal: AbortSignal): Promise<Readonly<{
-  sessions: KimiSession[]; files: string[]; partial: boolean;
+type IndexEntry = Readonly<{ directory: string; cwd: string }>;
+
+async function readSessionIndex(store: KimiStore, signal: AbortSignal): Promise<Readonly<{
+  index: Map<string, IndexEntry>; file?: string; partial: boolean;
 }>> {
-  const sessions: KimiSession[] = [];
-  const files = new Set<string>();
-  const index = new Map<string, { directory: string; cwd: string }>();
+  const index = new Map<string, IndexEntry>();
   let partial = false;
+  let file: string | undefined;
   const indexPath = join(store.root, 'session_index.jsonl');
   try {
     const path = await admittedPath(store.root, indexPath);
-    files.add(path);
+    file = path;
     const lines = (await readFile(path, { encoding: 'utf8', signal })).split(/\r?\n/);
     for (const line of lines) {
       if (!line.trim()) continue;
@@ -74,45 +84,125 @@ export async function listKimiSessions(store: KimiStore, signal: AbortSignal): P
       } catch { partial = true; }
     }
   } catch (error) { if (!record(error) || error.code !== 'ENOENT') throw error; }
-  for (const workDir of await directories(join(store.root, 'sessions'), signal)) {
-    for (const directory of await directories(workDir, signal)) {
-      signal.throwIfAborted();
-      const id = basename(directory);
-      try {
-        const sessionDir = await admittedPath(store.root, directory);
-        const statePath = await admittedPath(sessionDir, join(sessionDir, 'state.json'));
-        files.add(statePath);
-        const state: unknown = JSON.parse(await readFile(statePath, { encoding: 'utf8', signal }));
-        if (!record(state) || !record(state.agents)) { partial = true; continue; }
-        const mains = Object.entries(state.agents).filter(([, agent]) => record(agent) && agent.type === 'main');
-        if (mains.length !== 1) { partial = true; continue; }
-        const agentId = mains[0]![0];
-        if (!agentId || /[\\/]/.test(agentId) || agentId === '.' || agentId === '..') { partial = true; continue; }
-        const wirePath = await admittedPath(sessionDir, join(sessionDir, 'agents', agentId, 'wire.jsonl'));
-        files.add(wirePath);
-        const info = await stat(wirePath);
-        if (!info.isFile()) { partial = true; continue; }
-        const indexed = index.get(id);
-        const createdAtMs = parseTimestampMs(state.createdAt);
-        sessions.push({ id, directory: sessionDir, statePath, wirePath,
-          ...(typeof state.title === 'string' ? { title: state.title } : {}),
-          ...(indexed?.directory === directory ? { cwd: indexed.cwd } : {}),
-          ...(createdAtMs !== null ? { createdAtMs } : {}),
-          updatedAtMs: Math.trunc(Math.max(parseTimestampMs(state.updatedAt) ?? 0, info.mtimeMs)),
-          ...(typeof state.archived === 'boolean' ? { archived: state.archived } : {}),
-        });
-      } catch (error) {
-        signal.throwIfAborted();
-        if (error instanceof KimiStoreError && error.code === 'source_invalid') throw error;
-        partial = true;
-      }
-    }
+  return { index, ...(file ? { file } : {}), partial };
+}
+
+async function inspectSessionDirectory(
+  store: KimiStore,
+  directory: string,
+  index: ReadonlyMap<string, IndexEntry>,
+  signal: AbortSignal,
+): Promise<Readonly<{ session: KimiSession | null; files: string[]; partial: boolean }>> {
+  signal.throwIfAborted();
+  const id = basename(directory);
+  const files: string[] = [];
+  try {
+    const sessionDir = await admittedPath(store.root, directory);
+    const statePath = await admittedPath(sessionDir, join(sessionDir, 'state.json'));
+    files.push(statePath);
+    const state: unknown = JSON.parse(await readFile(statePath, { encoding: 'utf8', signal }));
+    if (!record(state) || !record(state.agents)) return { session: null, files, partial: true };
+    const mains = Object.entries(state.agents).filter(([, agent]) => record(agent) && agent.type === 'main');
+    if (mains.length !== 1) return { session: null, files, partial: true };
+    const agentId = mains[0]![0];
+    if (!agentId || /[\\/]/.test(agentId) || agentId === '.' || agentId === '..') return { session: null, files, partial: true };
+    const wirePath = await admittedPath(sessionDir, join(sessionDir, 'agents', agentId, 'wire.jsonl'));
+    files.push(wirePath);
+    const info = await stat(wirePath);
+    if (!info.isFile()) return { session: null, files, partial: true };
+    const indexed = index.get(id);
+    const createdAtMs = parseTimestampMs(state.createdAt);
+    return {
+      session: {
+        id, directory: sessionDir, statePath, wirePath,
+        ...(typeof state.title === 'string' ? { title: state.title } : {}),
+        ...(indexed?.directory === directory ? { cwd: indexed.cwd } : {}),
+        ...(createdAtMs !== null ? { createdAtMs } : {}),
+        updatedAtMs: Math.trunc(Math.max(parseTimestampMs(state.updatedAt) ?? 0, info.mtimeMs)),
+        ...(typeof state.archived === 'boolean' ? { archived: state.archived } : {}),
+      },
+      files,
+      partial: false,
+    };
+  } catch (error) {
+    signal.throwIfAborted();
+    if (error instanceof KimiStoreError && error.code === 'source_invalid') throw error;
+    return { session: null, files, partial: true };
+  }
+}
+
+/** State/index joins are invocation-local. Neither embedded homedir nor index paths grant reads. */
+export async function listKimiSessions(store: KimiStore, signal: AbortSignal): Promise<Readonly<{
+  sessions: KimiSession[]; files: string[]; partial: boolean;
+}>> {
+  const files = new Set<string>();
+  const { index, file: indexFile, partial: indexPartial } = await readSessionIndex(store, signal);
+  if (indexFile) files.add(indexFile);
+  let partial = indexPartial;
+  const workDirs = await directories(join(store.root, 'sessions'), signal);
+  const perWorkDir = await mapWithConcurrency(workDirs, KIMI_IO_CONCURRENCY, workDir => directories(workDir, signal), { signal: signal });
+  const sessionDirs = perWorkDir.flat();
+  const inspected = await mapWithConcurrency(sessionDirs, KIMI_IO_CONCURRENCY, directory =>
+    inspectSessionDirectory(store, directory, index, signal), { signal: signal });
+  const sessions: KimiSession[] = [];
+  for (const item of inspected) {
+    for (const file of item.files) files.add(file);
+    if (item.partial) partial = true;
+    if (item.session) sessions.push(item.session);
   }
   return { sessions: sessions.sort((a, b) => a.id.localeCompare(b.id)), files: [...files], partial };
 }
+
 export async function findKimiSession(store: KimiStore, id: string, signal: AbortSignal): Promise<KimiSession> {
-  const inventory = await listKimiSessions(store, signal);
-  const session = inventory.sessions.find(candidate => candidate.id === id);
-  if (!session) throw new KimiStoreError(inventory.partial ? 'unavailable' : 'candidate_not_found');
-  return session;
+  signal.throwIfAborted();
+  if (!id || /[\\/]/.test(id) || id === '.' || id === '..') throw new KimiStoreError('candidate_not_found');
+  const recorded = store.source.sessionDirectory;
+  if (typeof recorded === 'string') {
+    if (!inside(store.root, recorded) || resolveKimiSessionDirectory(store.root, recorded, id) !== recorded) {
+      throw new KimiStoreError('source_invalid');
+    }
+    const expectedWire = join(recorded, 'agents', 'main', 'wire.jsonl');
+    try {
+      if (await admittedPath(store.root, recorded) !== recorded || await admittedPath(recorded, expectedWire) !== expectedWire) {
+        throw new KimiStoreError('source_invalid');
+      }
+    } catch (error) {
+      if (record(error) && (error.code === 'ENOENT' || error.code === 'ENOTDIR')) throw new KimiStoreError('candidate_not_found');
+      throw error;
+    }
+    const { session } = await inspectSessionDirectory(store, recorded, new Map(), signal);
+    if (session?.wirePath !== expectedWire) throw new KimiStoreError('source_invalid');
+    return session;
+  }
+  const { index, partial: indexPartial } = await readSessionIndex(store, signal);
+  let partial = indexPartial;
+  const indexed = index.get(id);
+  if (indexed && inside(store.root, indexed.directory)) {
+    const exists = await stat(indexed.directory).catch((error: unknown) => {
+      if (record(error) && error.code === 'ENOENT') return null;
+      throw error;
+    });
+    if (exists?.isDirectory()) {
+      const inspected = await inspectSessionDirectory(store, indexed.directory, index, signal);
+      if (inspected.session) return inspected.session;
+      partial ||= inspected.partial;
+    }
+  }
+  const workDirs = await directories(join(store.root, 'sessions'), signal);
+  const probed = await mapWithConcurrency(workDirs, KIMI_IO_CONCURRENCY, async (workDir) => {
+    const candidateDir = join(workDir, id);
+    if (indexed && candidateDir === indexed.directory) return null;
+    const info = await stat(candidateDir).catch((error: unknown) => {
+      if (record(error) && error.code === 'ENOENT') return null;
+      throw error;
+    });
+    if (!info?.isDirectory()) return null;
+    return inspectSessionDirectory(store, candidateDir, index, signal);
+  }, { signal: signal });
+  for (const item of probed) {
+    if (!item) continue;
+    if (item.session) return item.session;
+    if (item.partial) partial = true;
+  }
+  throw new KimiStoreError(partial ? 'unavailable' : 'candidate_not_found');
 }

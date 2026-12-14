@@ -44,7 +44,7 @@ function readSessionIndexEntry(line: string, sessionId: string): Readonly<{ sess
 }
 
 /** Resolve only a usable active-session entry; corrupt unrelated index rows cannot own this session. */
-async function sessionWirePath(home: string, cwd: string, sessionId: string): Promise<string> {
+async function openSessionWirePath(home: string, cwd: string, sessionId: string) {
     let directory: string | undefined;
     let canonicalCwd: string | undefined;
     const input = createReadStream(join(home, 'session_index.jsonl'), { encoding: 'utf8' });
@@ -69,7 +69,7 @@ async function sessionWirePath(home: string, cwd: string, sessionId: string): Pr
         || basename(actual) !== sessionId) {
         throw new Error('Kimi session journal is outside its session storage');
     }
-    return join(actual, 'agents', 'main', 'wire.jsonl');
+    return { path: join(actual, 'agents', 'main', 'wire.jsonl'), homeDir: dirname(root), sessionDirectory: actual };
 }
 
 function readJournalVersion(line: string): string {
@@ -119,8 +119,8 @@ async function openMemberJournal(host: AgentAcpProviderTurnSourceHost, journal: 
 
 async function openLocalJournal(host: AgentAcpProviderTurnSourceHost) {
     const home = resolveKimiConfiguredHome(host.env, host.cwd);
-    const path = await sessionWirePath(home, host.cwd, host.sessionId);
-    return { path, version: await journalVersion(path) };
+    const { path, homeDir, sessionDirectory } = await openSessionWirePath(home, host.cwd, host.sessionId);
+    return { path, version: await journalVersion(path), nativeExternalTranscriptSource: { kind: 'kimiCodeHome', homeDir, sessionDirectory } };
 }
 
 type ReadMemberJournal = NonNullable<AgentAcpProviderTurnSourceHost['memberJournal']>['read'];
@@ -382,6 +382,7 @@ export function createKimiWireSource(): AcpProviderTurnSourceFactory {
         if (failure) { await follower.close({ finalDrain: false }); throw failure; }
         host.signal.addEventListener('abort', wake, { once: true });
         return {
+            ...('nativeExternalTranscriptSource' in opened ? { nativeExternalTranscriptSource: opened.nativeExternalTranscriptSource } : {}),
             // From 2.9 the peer streams autonomous turn output on ACP as well as recording it.
             foregroundUpdatesEndAtPromptResponse: isKimiAcpReleaseAtLeast(host.agentVersion, '2.9.0'),
             async readRetainedChildUpdates({ launchToolCallId, childId }, emit) {

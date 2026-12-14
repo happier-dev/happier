@@ -469,6 +469,11 @@ export const GENERATED_EXTERNAL_SESSIONS_SOURCE_DECLARATIONS = [
           "kind": "string",
           "name": "homeDir",
           "nullish": true
+        },
+        {
+          "kind": "string",
+          "name": "sessionDirectory",
+          "nullish": true
         }
       ]
     },
@@ -692,6 +697,18 @@ export const GENERATED_EXTERNAL_SESSIONS_SOURCE_DECLARATIONS = [
           "kind": "literal",
           "name": "kind",
           "value": "fxHome"
+        },
+        {
+          "kind": "string",
+          "min": 1,
+          "name": "storageRoot",
+          "nullish": true
+        },
+        {
+          "kind": "string",
+          "min": 1,
+          "name": "transcriptPath",
+          "nullish": true
         }
       ]
     },

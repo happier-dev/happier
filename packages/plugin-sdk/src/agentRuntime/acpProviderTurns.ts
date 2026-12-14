@@ -1,3 +1,4 @@
+import type { AgentExternalSessionSource } from '../externalSessions.js';
 import type { AgentAcpCompletionEvidenceOutcome } from './acp.js';
 import type { AgentTranscriptFileFollowInput, AgentTranscriptFileFollowHandle } from './context.js';
 
@@ -34,6 +35,8 @@ export type AgentAcpProviderTurnSourceHost = Readonly<{
 }>;
 
 export type AgentAcpProviderTurnSource = Readonly<{
+  /** The exact local journal that the opened peer exposes to this Agent's reader. */
+  nativeExternalTranscriptSource?: AgentExternalSessionSource;
   /** Read retained updates for a terminal child on the supplied foreground launch. The adapter verifies its native witness. */
   readRetainedChildUpdates?(child: Readonly<{ launchToolCallId: string; childId: string }>,
     update: (value: Readonly<Record<string, unknown>>) => void): Promise<void>;

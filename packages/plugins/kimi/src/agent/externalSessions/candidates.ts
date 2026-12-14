@@ -2,7 +2,7 @@ import { createExternalSessionCandidateMetadataMatcher } from '@happier-dev/plug
 import type { AgentExternalSessionCandidate, AgentExternalSessionsListCandidatesRequest,
   AgentExternalSessionsListCandidatesResult } from '@happier-dev/plugin-sdk/sessions/external';
 import { createExternalSessionContentSearchControl, ExternalSessionContentSearchYield,
-  searchExternalSessionContent } from '@happier-dev/plugin-sdk/sessions/file-stores';
+  prefilterExternalSessionContentPaths, searchExternalSessionContent } from '@happier-dev/plugin-sdk/sessions/file-stores';
 import { decode, encode, fingerprint, KimiStoreError, listKimiSessions, record, type KimiStore } from './source.js';
 import { readKimiTranscript } from './wireTranscript.js';
 
@@ -23,6 +23,7 @@ export async function listKimiCandidates(store: KimiStore, request: AgentExterna
   let readable = Number(previous?.readable ?? 0);
   let unsupported = Number(previous?.unsupported ?? 0);
   const candidates: AgentExternalSessionCandidate[] = [];
+  let candidatesBytes = 0;
   const control = createExternalSessionContentSearchControl({ signal: request.signal,
     deadlineAtMs: request.scanDeadlineAtMs ?? request.deadlineAtMs });
   let index = previous ? inventory.sessions.findIndex(session => session.id === previous.after) + 1 : 0;
@@ -32,7 +33,30 @@ export async function listKimiCandidates(store: KimiStore, request: AgentExterna
   const result = (more: boolean): AgentExternalSessionsListCandidatesResult => ({ candidates, nextCursor: more ? cursor() : null,
     ...(partial || unsupported > 0 ? { searchIncomplete: true } : {}),
     ...(content ? { contentCoverage: more || partial || unsupported > 0 && readable > 0 ? 'partial' : unsupported ? 'unsupported' : 'complete' } : {}) });
-  const fits = (more: boolean) => Buffer.byteLength(JSON.stringify({ ok: true, value: result(more) })) <= request.maxSerializedBytes;
+  const envelopeBaseBytes = (more: boolean) => Buffer.byteLength(JSON.stringify({
+    ok: true,
+    value: {
+      candidates: [],
+      nextCursor: more ? cursor() : null,
+      ...(partial || unsupported > 0 ? { searchIncomplete: true } : {}),
+      ...(content ? { contentCoverage: more || partial || unsupported > 0 && readable > 0 ? 'partial' : unsupported ? 'unsupported' : 'complete' } : {}),
+    },
+  }));
+  let prefilteredPaths: ReadonlySet<string> | null = null;
+  if (content && query && request.ripgrep && index < inventory.sessions.length) {
+    try {
+      prefilteredPaths = await prefilterExternalSessionContentPaths({
+        query,
+        paths: inventory.sessions.slice(index).map(session => session.wirePath),
+        ripgrep: request.ripgrep,
+        signal: request.signal,
+        logger: request.logger,
+      });
+    } catch {
+      request.signal.throwIfAborted();
+      prefilteredPaths = null;
+    }
+  }
   const matchesMetadata = createExternalSessionCandidateMetadataMatcher(query);
   while (index < inventory.sessions.length) {
     request.signal.throwIfAborted();
@@ -44,41 +68,49 @@ export async function listKimiCandidates(store: KimiStore, request: AgentExterna
       updatedAtMs: session.updatedAtMs, ...(session.archived === undefined ? {} : { archived: session.archived }),
     };
     if (content) {
-      try {
-        // A later undo/compaction can invalidate an early hit. An interrupted
-        // replay publishes nothing and retries this Session from native bytes.
-        const projection = await readKimiTranscript(session, request.signal, control);
-        const searched = await searchExternalSessionContent({ query, control, isScanComplete: () => true,
-          decode: async matchText => ({ partial: projection.partial, records: projection.items.map(item => {
-            const data = item.raw.role === 'agent' && record(item.raw.content) && record(item.raw.content.data) ? item.raw.content.data : null;
-            const text = item.raw.role === 'user' ? item.raw.content.text
-              : data?.type === 'message' && typeof data.message === 'string' ? data.message
-              : data?.type === 'tool-result' && typeof data.output === 'string' ? data.output : null;
-            const snippet = text === null || projection.partial && text === 'Agent emitted an unsupported content block.' ? null : matchText(text);
-            return { id: item.id, ...(snippet === null ? {} : { snippet }) };
-          }) }),
-        });
-        partial ||= searched.partial;
+      if (prefilteredPaths !== null && !prefilteredPaths.has(session.wirePath)) {
         readable++;
-        candidate = searched.match ? { ...candidate, match: searched.match,
-          ...(!projection.partial ? { messageCount: projection.items.length } : {}) } : null;
-      } catch (error) {
-        request.signal.throwIfAborted();
-        if (error instanceof KimiStoreError && error.code === 'unsupported') unsupported++;
-        else if (error instanceof ExternalSessionContentSearchYield) break;
-        else partial = true;
         candidate = null;
+      } else {
+        try {
+          // A later undo/compaction can invalidate an early hit. An interrupted
+          // replay publishes nothing and retries this Session from native bytes.
+          const projection = await readKimiTranscript(session, request.signal, control);
+          const searched = await searchExternalSessionContent({ query, control, isScanComplete: () => true,
+            decode: async matchText => ({ partial: projection.partial, records: projection.items.map(item => {
+              const data = item.raw.role === 'agent' && record(item.raw.content) && record(item.raw.content.data) ? item.raw.content.data : null;
+              const text = item.raw.role === 'user' ? item.raw.content.text
+                : data?.type === 'message' && typeof data.message === 'string' ? data.message
+                : data?.type === 'tool-result' && typeof data.output === 'string' ? data.output : null;
+              const snippet = text === null || projection.partial && text === 'Agent emitted an unsupported content block.' ? null : matchText(text);
+              return { id: item.id, ...(snippet === null ? {} : { snippet }) };
+            }) }),
+          });
+          partial ||= searched.partial;
+          readable++;
+          candidate = searched.match ? { ...candidate, match: searched.match,
+            ...(!projection.partial ? { messageCount: projection.items.length } : {}) } : null;
+        } catch (error) {
+          request.signal.throwIfAborted();
+          if (error instanceof KimiStoreError && error.code === 'unsupported') unsupported++;
+          else if (error instanceof ExternalSessionContentSearchYield) break;
+          else partial = true;
+          candidate = null;
+        }
       }
     } else if (!matchesMetadata(session.id, session.title, session.cwd)) candidate = null;
     if (candidate) {
-      candidates.push(candidate);
+      const candidateBytes = Buffer.byteLength(JSON.stringify(candidate));
+      const addedBytes = (candidates.length > 0 ? 1 : 0) + candidateBytes;
       const savedAfter = after;
       after = session.id;
-      if (!fits(index + 1 < inventory.sessions.length)) {
-        candidates.pop(); after = savedAfter;
+      if (envelopeBaseBytes(index + 1 < inventory.sessions.length) + candidatesBytes + addedBytes > request.maxSerializedBytes) {
+        after = savedAfter;
         if (!candidates.length) throw new KimiStoreError('agent_error');
         break;
       }
+      candidates.push(candidate);
+      candidatesBytes += addedBytes;
     }
     after = session.id;
     index++;
@@ -88,7 +120,7 @@ export async function listKimiCandidates(store: KimiStore, request: AgentExterna
       catch (error) { if (error instanceof ExternalSessionContentSearchYield) break; throw error; }
     }
   }
-  const value = result(index < inventory.sessions.length);
-  if (!fits(index < inventory.sessions.length)) throw new KimiStoreError('agent_error');
-  return value;
+  const more = index < inventory.sessions.length;
+  if (envelopeBaseBytes(more) + candidatesBytes > request.maxSerializedBytes) throw new KimiStoreError('agent_error');
+  return result(more);
 }
