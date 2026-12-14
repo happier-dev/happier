@@ -581,7 +581,9 @@ export class RpcHandlerManager {
             const contentVersion = source === 'authenticated_home_socket' && request.responseContentVersion === 1
                 && supportsSocketRpcResponseContentV1(privateMethod) && diagnostic.outcomeCode === 'ok'
                 ? 1 : undefined;
-            return this.encodeTransportResponse(request, result, acknowledgement, callId, rpcContent, contentVersion);
+            const encode = () => this.encodeTransportResponse(request, result, acknowledgement, callId, rpcContent, contentVersion);
+            return privateMethod === RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE
+                ? timeWebLatencyPhase('pluginProjection.encodeResponse', encode) : encode();
         };
         const deny = (predicate: string, result: unknown = { error: RPC_ERROR_MESSAGES.FORBIDDEN, errorCode: RPC_ERROR_CODES.FORBIDDEN }) => {
             if (diagnostic.callerClass === 'unattributed') diagnostic.callerClass = 'unadmitted';

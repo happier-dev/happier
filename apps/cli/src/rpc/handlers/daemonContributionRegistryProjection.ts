@@ -70,7 +70,7 @@ import type { PluginUiArtifactDigestV1, PluginUiArtifactsManifestEntryV2, Plugin
 import { DaemonPluginSettingsWatchRequestSchema, DaemonPluginSettingsWatchResponseSchema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import type { DaemonPluginSettingsWatchResponse } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
-import type { DaemonContributionRegistryProjectionDescribeUnchangedResponse } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
+import type { DaemonContributionRegistryProjectionAutomationEligibleEventsV1, DaemonContributionRegistryProjectionDescribeUnchangedResponse } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import { buildDeferredDaemonProjectionSections, DAEMON_PROJECTION_SECTION_STALE_CODE,
     type DaemonProjectionSectionSha256 } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import type { DaemonPluginTargetedSourceDeclarationV1 } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
@@ -121,12 +121,13 @@ import {
 import { resolveDeclarativeProjectionModels } from '@/plugins/projection/registry/ui/declarativeModels';
 import { projectPluginFailureText } from '@/plugins/runtime/lifecycle/utils';
 import { logger } from '@/ui/logger';
+import { readWebLatencyTracePoint, timeWebLatencyPhase } from '@/daemon/externalActions/webLatencyTrace';
 import type {
     ReactNativeHostRuntimeReadinessIdentity,
 } from '@/plugins/projection/registry/ui/hostRuntime';
 import type { ResolvedExecutablePluginRuntimeRegistry } from '@/plugins/runtime/resolveExecutablePluginRuntimeRegistry';
 import type { PluginFinalPolicyCurrentRuntime } from '@/plugins/runtime/policy/facts';
-import { acquireAuthoritativePluginRuntimeRegistryLease } from '@/plugins/runtime/reload/runtimeLease';
+import { acquireAuthoritativePluginRuntimeRegistryLease, tryAcquireAuthoritativePluginRuntimeRegistryLease } from '@/plugins/runtime/reload/runtimeLease';
 import { resolveContainedPluginResourcePath } from '@/plugins/projection/resources/package/resolve';
 import { GENERATED_PLUGIN_UI_ARTIFACTS_ROOT_RELATIVE_PATH } from '@/plugins/install/ui/generatedArtifacts';
 import { PluginContextServiceError } from '@/plugins/runtime/context/errors';
@@ -1487,22 +1488,24 @@ async function withProjectionBuild<T>(
     consume: (build: ProjectionBuild, lease: ProjectionLease) => T | Promise<T>,
     signal?: AbortSignal,
 ): Promise<T> {
-    const lease = await acquireProjectionContributionRegistryLease(opts, requireRuntimeRegistry);
+    const lease = await timeWebLatencyPhase('pluginProjection.registry', () =>
+        acquireProjectionContributionRegistryLease(opts, requireRuntimeRegistry));
     try {
         // Lease acquisition can publish a recovered Account census.
-        const generation = await (opts?.resolveGeneration ?? defaultResolveGeneration)();
+        const generation = await timeWebLatencyPhase('pluginProjection.generation', () =>
+            (opts?.resolveGeneration ?? defaultResolveGeneration)());
         signal?.throwIfAborted();
         const full = context.selection === undefined;
         const admission = context.selection === 'connectedAccountAdmission';
         const execution = full || admission || context.selection === 'workflowMaterialization';
-        const resolvedPluginUiHostRuntime = full ? await resolveProjectionHostRuntime(opts, {
+        const resolvedPluginUiHostRuntime = full ? await timeWebLatencyPhase('pluginProjection.hostRuntime', () => resolveProjectionHostRuntime(opts, {
             ...(context.reactNativeHostRuntimeIdentity
                 ? { reactNativeHostRuntimeIdentity: context.reactNativeHostRuntimeIdentity }
                 : {}),
             ...(context.hostedWebFrameCapability
                 ? { hostedWebFrameCapability: context.hostedWebFrameCapability }
                 : {}),
-        }) : undefined;
+        })) : undefined;
         const cacheScope = opts ?? defaultProjectionBuildScope;
         let scopedBuilds = projectionBuildsByScope.get(cacheScope);
         if (!scopedBuilds) {
@@ -1522,11 +1525,11 @@ async function withProjectionBuild<T>(
         // than being read and serialized again for every body page.
         const complete = lease.runtimeRegistry ? projectionBuildsByKey.get(contextKey) : undefined;
         if (context.sectionRead && complete) return await consume(complete, lease);
-        const pluginExecutionOriginsByPluginId = execution ? await resolvePluginExecutionOriginsForProjection(
+        const pluginExecutionOriginsByPluginId = execution ? await timeWebLatencyPhase('pluginProjection.executionOrigins', () => resolvePluginExecutionOriginsForProjection(
             opts,
             lease.registry,
             lease.runtimeRegistry,
-        ) : {};
+        )) : {};
         const baseInputs: ProjectionBuildInputs = {
             generation,
             eventObservationBindings: full && context.eventObservationBindings === true,
@@ -1580,25 +1583,40 @@ async function withProjectionBuild<T>(
         const changedKeyParts = changedProjectionBuildKeyParts(initial.parts);
         const startedAtMs = Date.now();
         const started = (async () => {
-            const projectionBuilders = await import('@/plugins/projection/registry/projection/v2');
+            const projectionBuilders = await timeWebLatencyPhase('pluginProjection.importBuilders', () =>
+                import('@/plugins/projection/registry/projection/v2'));
             const installedPackages = full || admission
-                ? await resolveInstalledPackagesForProjection(opts, lease.runtimeRegistry) : [];
+                ? await timeWebLatencyPhase('pluginProjection.manifestCatalog', () =>
+                    resolveInstalledPackagesForProjection(opts, lease.runtimeRegistry)) : [];
             const prepared = capture({ ...baseInputs, installedPackages,
                 pluginExecutionOriginsByPluginId: execution
-                    ? await resolvePluginExecutionOriginsForProjection(opts, lease.registry, lease.runtimeRegistry) : {},
+                    ? await timeWebLatencyPhase('pluginProjection.refreshExecutionOrigins', () =>
+                        resolvePluginExecutionOriginsForProjection(opts, lease.registry, lease.runtimeRegistry)) : {},
             });
             const cachedAfterPreparation = readCached(prepared.inputKey);
             if (cachedAfterPreparation) return cachedAfterPreparation;
             // Initial-key callers already share preparation. From this exact
             // snapshot, build/store is synchronous; joining another build's
             // initial witness here can form a cycle after authority recovery.
+            const trace = readWebLatencyTracePoint();
+            const projectionStarted = trace ? performance.now() : 0;
             const content = buildSelectedProjection(prepared.lease, prepared.inputs, projectionBuilders);
+            const projectionFinished = trace ? performance.now() : 0;
             // Hash the complete full output once, alongside its existing
             // immutable build. Generation alone omits live authority/context
             // changes, and the projection omits the response's catalog siblings.
             const response = full ? Object.freeze({ ...content,
                 projectionDigest: createHash('sha256').update(JSON.stringify(content)).digest('hex'),
             }) : content;
+            if (trace) {
+                try {
+                    logger.debugLocalFile('[web-latency]', {
+                        phase: 'pluginProjection.buildAndDigest', ...trace,
+                        describeMs: projectionFinished - projectionStarted,
+                        serializeAndDigestMs: performance.now() - projectionFinished,
+                    });
+                } catch { /* Diagnostic only. */ }
+            }
             const previous = lease.runtimeRegistry ? projectionBuildsByKey.get(contextKey) : undefined;
             if (full && previous && previous.response.projectionDigest === response.projectionDigest) {
                 const build = Object.freeze({ ...previous, inputKey: prepared.inputKey });
@@ -1631,7 +1649,7 @@ async function withProjectionBuild<T>(
         });
         return await consume(await started, lease);
     } finally {
-        await lease.release();
+        await timeWebLatencyPhase('pluginProjection.registryRelease', lease.release);
     }
 }
 
@@ -1863,11 +1881,37 @@ function buildProjection(
             }),
         })
         : undefined;
-    const observerSources = new Map((lease.runtimeRegistry?.readReleaseLessMaterializations?.() ?? [])
+    // Built from typed producers and validated by the owner tests; the
+    // client parses the response once at its boundary. The small Event
+    // automation sibling is validated here because its producer carries
+    // manifest-typed payload schemas that are looser than the wire type.
+    const response: DaemonContributionRegistryProjectionDescribeResponse = {
+        protocolVersion: 1,
+        projection,
+        automationEligibleEvents: projectAutomationEligibleEvents(
+            lease.registry, lease.runtimeRegistry, pluginExecutionOriginsByPluginId, eventObservationBindings, projectEmbeddedSurface,
+        ),
+        ...(composerSurfaceCatalog ? { composerSurfaceCatalog: [...composerSurfaceCatalog] } : {}),
+    };
+    return response;
+}
+
+function projectAutomationEligibleEvents(
+    registry: ResolvedContributionRegistry,
+    runtimeRegistry: ResolvedExecutablePluginRuntimeRegistry | null,
+    pluginExecutionOriginsByPluginId: Readonly<Record<string, PluginMachineExecutionOriginV1>>,
+    eventObservationBindings: boolean | undefined,
+    projectEmbeddedSurface?: (
+        contribution: Readonly<{ pluginId: string; localId: string }>,
+        occurrenceId: string,
+        renderer: Parameters<typeof projectDaemonEmbeddedPluginUiRenderer>[0]['renderer'],
+    ) => DaemonContributionRegistryProjectionAutomationEligibleEventsV1[number]['setupSurface'],
+): DaemonContributionRegistryProjectionAutomationEligibleEventsV1 {
+    const observerSources = new Map((runtimeRegistry?.readReleaseLessMaterializations?.() ?? [])
         .map(materialization => [materialization.pluginId, materialization] as const));
-    const automationEligibleEvents = (lease.registry.automationEligibleEvents ?? []).map((entry) => {
+    const automationEligibleEvents = (registry.automationEligibleEvents ?? []).map((entry) => {
         const pluginId = entry.event.identity.pluginId;
-        const sourceCustody = lease.runtimeRegistry?.readPluginSourceCustody?.(
+        const sourceCustody = runtimeRegistry?.readPluginSourceCustody?.(
             pluginId,
         );
         const executionOrigin = pluginExecutionOriginsByPluginId[pluginId];
@@ -1882,7 +1926,7 @@ function buildProjection(
                     machineId: executionOrigin.sourceRef.machineId, pluginId, materializationId: reportedSource.materializationId,
                 } : null;
         const observationBinding = eventObservationBindings && executionOrigin && materializationRef
-            && lease.runtimeRegistry?.readPluginOccurrenceId?.(pluginId) === entry.event.occurrenceId
+            && runtimeRegistry?.readPluginOccurrenceId?.(pluginId) === entry.event.occurrenceId
             ? { executionOrigin, materializationRef } : null;
         const currentEntry = sourceCustody
             ? Object.freeze({
@@ -1893,22 +1937,44 @@ function buildProjection(
             : null;
         if (!currentEntry) return null;
         const renderer = entry.event.automation.source.setupSurface;
-        if (!renderer) return currentEntry;
+        if (!renderer || !projectEmbeddedSurface) return currentEntry;
         return Object.freeze({ ...currentEntry,
             setupSurface: projectEmbeddedSurface(entry.event.identity, entry.event.occurrenceId, renderer) });
     }).filter((entry): entry is NonNullable<typeof entry> => entry !== null);
-    // Built from typed producers and validated by the owner tests; the
-    // client parses the response once at its boundary. The small Event
-    // automation sibling is validated here because its producer carries
-    // manifest-typed payload schemas that are looser than the wire type.
-    const response: DaemonContributionRegistryProjectionDescribeResponse = {
-        protocolVersion: 1,
-        projection,
-        automationEligibleEvents: DaemonContributionRegistryProjectionAutomationEligibleEventsV1Schema
-            .parse(automationEligibleEvents),
-        ...(composerSurfaceCatalog ? { composerSurfaceCatalog: [...composerSurfaceCatalog] } : {}),
-    };
-    return response;
+    return DaemonContributionRegistryProjectionAutomationEligibleEventsV1Schema.parse(automationEligibleEvents);
+}
+
+async function describeAutomationEvents(
+    opts: DaemonContributionRegistryProjectionRegistrationOptions | undefined,
+    eventObservationBindings: boolean,
+    signal?: AbortSignal,
+): Promise<DaemonContributionRegistryProjectionDescribeResponse> {
+    const lease = await timeWebLatencyPhase('pluginProjection.registry', async () => opts?.resolveRuntimeRegistry
+        ? acquireProjectionRuntimeRegistryLease(opts)
+        : tryAcquireAuthoritativePluginRuntimeRegistryLease({ happyHomeDir: configuration.happyHomeDir }));
+    try {
+        const generation = await timeWebLatencyPhase('pluginProjection.generation', () =>
+            (opts?.resolveGeneration ?? defaultResolveGeneration)());
+        signal?.throwIfAborted();
+        const runtime = lease?.registry;
+        const registry = runtime?.contributes;
+        const pluginIds = new Set((registry?.automationEligibleEvents ?? []).map(entry => entry.event.identity.pluginId));
+        const origins = registry && runtime && eventObservationBindings && pluginIds.size > 0
+            ? await timeWebLatencyPhase('pluginProjection.executionOrigins', () =>
+                resolvePluginExecutionOriginsForProjection(opts, registry, runtime, pluginIds))
+            : {};
+        signal?.throwIfAborted();
+        const automationEligibleEvents = registry && runtime
+            ? await timeWebLatencyPhase('pluginProjection.describeEvents', () =>
+                projectAutomationEligibleEvents(registry, runtime, origins, eventObservationBindings))
+            : [];
+        return { protocolVersion: 1, projection: {
+            v: 2, generation, familiesById: {}, installedPackagesById: {}, agentsById: {},
+            actionsById: {}, resourcesById: {}, settingsById: {}, diagnostics: [],
+        }, automationEligibleEvents };
+    } finally {
+        if (lease) await timeWebLatencyPhase('pluginProjection.registryRelease', lease.release);
+    }
 }
 
 async function describeProjection(
@@ -1919,6 +1985,9 @@ async function describeProjection(
 ): Promise<DaemonContributionRegistryProjectionDescribeResponse | DaemonContributionRegistryProjectionDescribeUnchangedResponse
     | ReturnType<typeof buildDeferredDaemonProjectionSections>['manifest']
     | NonNullable<ReturnType<ReturnType<typeof buildDeferredDaemonProjectionSections>['read']>>> {
+    if (request.selection === undefined && request.automationEventsOnly === true) {
+        return await describeAutomationEvents(opts, request.supportedEventObservationBindingVersions?.includes(1) === true, signal);
+    }
     if (request.selection === 'mountedActions') {
         const { buildPluginMountedActionsProjectionV2 } = await import('@/plugins/projection/registry/projection/v2');
         const lease = await acquireProjectionContributionRegistryLease(opts, true);
@@ -2591,7 +2660,8 @@ export function registerDaemonContributionRegistryProjectionHandler(
     rpc.registerHandler(RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE, async (raw: unknown, context?: RpcHandlerContext) => {
         // Parse input for forward compatibility and to avoid accepting accidental session-scoped payloads.
         const request = DaemonContributionRegistryProjectionDescribeRequestSchema.parse(raw);
-        return await describeProjection(opts, request, context?.signal, context);
+        return await timeWebLatencyPhase('pluginProjection.describe', () =>
+            describeProjection(opts, request, context?.signal, context));
     });
     rpc.registerHandler(RPC_METHODS.DAEMON_PLUGIN_UI_TARGETED_CONTRIBUTIONS_READ, async (raw: unknown) => {
         const request = DaemonPluginUiTargetedContributionsReadRequestSchema.parse(raw);

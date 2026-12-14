@@ -55,7 +55,7 @@ describe('workflow eligible Event catalog through Actions', () => {
       ok: true, result: { machineId: 'machine-1', events: [event] },
     });
     expect(requests).toEqual([{ method: 'daemon.extensions.contributionRegistryProjection.describe', signal,
-      request: { machineId: 'machine-1', supportedEventObservationBindingVersions: [1] } }]);
+      request: { machineId: 'machine-1', supportedEventObservationBindingVersions: [1], automationEventsOnly: true } }]);
   });
 
   it('distinguishes an empty supported catalog from missing eligibility support and invalid occurrence facts', async () => {

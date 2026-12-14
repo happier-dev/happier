@@ -369,6 +369,8 @@ export const DaemonContributionRegistryProjectionDescribeRequestSchema = lazyZod
     ...DaemonContributionRegistryProjectionClientContextV1Shape,
     /** Explicit offer: old Event readers must never receive an unknown authority-bearing binding. */
     supportedEventObservationBindingVersions: z.optional(z.array(z.literal(1))),
+    /** Older daemons ignore this hint and return the full projection with the same Event bindings. */
+    automationEventsOnly: z.optional(z.literal(true)),
     /** Safely ignorable by older daemons: an unmatched witness returns the full response. */
     knownProjectionDigest: z.optional(z.string()),
     /** Opt-in digest-only manifest; older daemons safely return the full reply. */
@@ -391,6 +393,10 @@ export const DaemonContributionRegistryProjectionDescribeRequestSchema = lazyZod
       context.addIssue({ code: 'custom', path: ['recipeRefs'], message: 'Recipe refs require the machineRecipes selection' });
     }
     if ('skillIds' in value) context.addIssue({ code: 'custom', path: ['skillIds'], message: 'Skill ids require the skills selection' });
+    if (value.automationEventsOnly && (value.selection !== undefined || value.knownProjectionDigest !== undefined
+      || value.deferredSections !== undefined)) {
+      context.addIssue({ code: 'custom', path: ['automationEventsOnly'], message: 'Event catalog reads have no other projection demand' });
+    }
     if (value.selection !== undefined && value.knownProjectionDigest !== undefined) {
       context.addIssue({ code: 'custom', path: ['knownProjectionDigest'], message: 'A projection digest requires full discovery' });
     }

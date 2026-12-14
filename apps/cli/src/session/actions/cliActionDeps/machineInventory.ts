@@ -204,7 +204,7 @@ export function createCliMachineInventoryActionDeps(
           const response = DaemonContributionRegistryProjectionDescribeResponseSchema.safeParse(await callMachineAction({
             machineId: args.machineId, serverId: args.serverId,
             method: RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE,
-            request: { machineId: args.machineId, supportedEventObservationBindingVersions: [1] },
+            request: { machineId: args.machineId, supportedEventObservationBindingVersions: [1], automationEventsOnly: true },
             ...(context.signal ? { signal: context.signal } : {}),
           }));
           // One code, two causes: name which step refused so a receipt says what to repair.

@@ -788,6 +788,13 @@ The scoped clean `../0.2` frontier at `73c533b470ac33a7605b50689b6cd93089a3ae6f`
 has neither the eligible-Event catalog nor the endpoint setup owner, so it supplies
 no predecessor producer or reader for this unreleased authoring contract.
 
+Workflow Event listing sends the optional `automationEventsOnly` hint in the
+open Describe request. It reads the admitted Event rows and negotiated observer
+bindings without projecting UI setup surfaces or other plugin catalogs. Older
+0.3 daemons ignore the hint and return the full V1 response, which the same
+Workflow reader reduces to Event rows. The observer binding and setup Action
+retain their existing authority checks.
+
 ## Private Inbox notice reminders (unreleased 0.3)
 
 The recipient-private `account_notice.v1` header accepts optional `remindAt`.
