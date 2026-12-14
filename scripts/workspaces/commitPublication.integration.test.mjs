@@ -734,8 +734,14 @@ for (const alreadySupportsWrite of [true, false]) {
   });
 }
 
-for (const remote of [true, false]) {
-  test(`publication handles a parent move three-queued-writers (${remote ? 'retained worker' : 'local generation'})`, async t => {
+for (const scenario of ['retained worker', 'local generation', 'SSH disconnected', 'worker disk floor']) {
+  const remote = scenario !== 'local generation';
+  const infrastructureLoss = scenario === 'SSH disconnected'
+    ? { status: 255, diagnostic: 'client_loop: send disconnect: Broken pipe' }
+    : scenario === 'worker disk floor'
+      ? { status: 75, refusal: { code: 'COMMIT_GATE_DISK_LOW' }, diagnostic: 'publication generator unavailable: COMMIT_GATE_DISK_LOW: fixture' }
+      : undefined;
+  test(`publication handles a parent move three-queued-writers (${scenario})`, async t => {
     allowFixtureCapture(t);
     const first = 'packages/plugin-sdk/scripts/publicationSpecFirst.mjs';
     const second = 'packages/plugin-sdk/scripts/publicationSpecSecond.mjs';
@@ -773,13 +779,15 @@ for (const remote of [true, false]) {
     }
     const generationInputs = [];
     const { renderCommitPublicationOnWorker } = await import('./commitPackageTypecheck.mjs');
-    let acquisitions = 0;
-    let released = false;
+    let locked = false;
+    let releases = 0;
+    const admittedWorkers = [];
+    const arrivals = [];
     let waitingPacket;
     let publishedWhileRenderPending;
     const renderFrame = async (tree, { generatedPaths: paths, afterManifests }) => {
       generationInputs.push(git('show', `${tree}:${second}`));
-      if (generationInputs.length === 2) {
+      if (!infrastructureLoss && generationInputs.length === 2) {
         waitingPacket = finalizeFrozenCommit({ repo, candidate: secondPacket, ref: secondRef });
         let timer;
         try {
@@ -795,18 +803,32 @@ for (const remote of [true, false]) {
       return { status: 0, stdout: `HAPPIER_BUNDLED_MANIFEST_PUBLICATION ${JSON.stringify({ generated })}` };
     };
     const transport = {
-      ssh: () => ({ alias: 'fixture', config: '/dev/null' }),
+      ssh: worker => ({ alias: worker, config: '/dev/null' }),
       listRefs: () => '',
       push: () => ({ status: 0 }),
-      async dispatch(_worker, args, _ssh, _toolingTree, _signal, { request }) {
-        acquisitions++;
+      async dispatch(worker, args, _ssh, _toolingTree, _signal, { request }) {
+        assert.equal(locked, false, 'admission stays outside the publication lock');
+        assert.equal(releases, admittedWorkers.length, 'old admission must settle before replacement');
+        admittedWorkers.push(worker);
+        const closed = new AbortController();
         const tree = args.find(arg => arg.startsWith('--tree=')).slice('--tree='.length);
         return {
           ...await renderFrame(tree, request),
           continuation: {
-            signal: new AbortController().signal,
-            render: ({ tree, request }) => renderFrame(tree, request),
-            async close() { released = true; },
+            signal: closed.signal,
+            render: ({ tree, request }) => {
+              if (infrastructureLoss && admittedWorkers.length === 1
+                && generationInputs.length === (scenario === 'SSH disconnected' ? 2 : 1)) {
+                assert.equal(locked, scenario === 'SSH disconnected');
+                closed.abort();
+                return infrastructureLoss;
+              }
+              return renderFrame(tree, request);
+            },
+            async close() {
+              assert.equal(locked, false, 'the renderer settles after unlocking');
+              releases++;
+            },
           },
         };
       },
@@ -821,24 +843,35 @@ for (const remote of [true, false]) {
         await withCommitLock({ repo, lane: 'COMPETING' }, () =>
           git('update-ref', ref, competing.next, competing.parent));
       }
-      return await withCommitLock(options, run);
+      return await withCommitLock(options, async () => {
+        locked = true;
+        try { return await run(); }
+        finally { locked = false; }
+      });
     };
     const result = await withCommittedCommitGate({ repo, ref }, (gate, verifyTooling, publication) =>
       gate.finalizeFrozenCommit({ repo, candidate, ref, verifyTooling, publication }, undefined, lock,
-        request => renderCommitPublicationOnWorker({ ...request, transport, env: {
-          ...request.env, HAPPIER_COMMIT_TYPECHECK_WORKERS: 'nl3',
-        } })));
-    if (remote) {
+        request => {
+          arrivals.push(request.env.HAPPIER_COMMIT_GATE_ARRIVED_AT);
+          return renderCommitPublicationOnWorker({ ...request, transport, env: {
+            ...request.env, HAPPIER_COMMIT_TYPECHECK_WORKERS: infrastructureLoss ? 'nl3 linux1' : 'nl3',
+          } });
+        }));
+    if (remote && !infrastructureLoss) {
       assert.equal((await waitingPacket).commit, secondPacket);
       assert.equal(publishedWhileRenderPending, true, 'the second packet publishes while replay rendering is pending');
     }
     assert.ok(result.commit, JSON.stringify(result));
     assert.equal(git('rev-parse', `${ref}^`), winner);
     assert.equal(git('show', `${ref}:${output}`), '// first changed // second three');
-    assert.equal(writerTurns, remote ? 3 : 4);
+    assert.equal(writerTurns, remote && scenario !== 'SSH disconnected' ? 3 : 4);
     assert.deepEqual(generationInputs, remote ? ['// second zero', '// second one', '// second three'] : []);
-    assert.equal(acquisitions, remote ? 1 : 0);
-    assert.equal(released, remote);
+    assert.deepEqual(admittedWorkers, infrastructureLoss ? ['nl3', 'linux1'] : remote ? ['nl3'] : []);
+    assert.equal(releases, admittedWorkers.length);
+    if (infrastructureLoss) {
+      assert.match(arrivals[0] ?? '', /^\d+$/u);
+      assert.deepEqual([...new Set(arrivals)], [arrivals[0]], 'publication keeps its original arrival');
+    }
   });
 }
 

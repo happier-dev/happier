@@ -2991,7 +2991,7 @@ test('an exact worker request reaches SSH stdin while overlap evidence can arriv
   }
 });
 
-for (const ending of ['close', 'disconnect', 'abort', 'cancel']) {
+for (const ending of ['close', 'disconnect', 'disk refusal', 'abort', 'cancel']) {
   test(`retained publication SSH custody reuses the process and settles on ${ending}`, async () => {
     const child = Object.assign(new EventEmitter(), {
       stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough(),
@@ -3016,7 +3016,13 @@ for (const ending of ['close', 'disconnect', 'abort', 'cancel']) {
       } else if (row === null) {
         finish(0);
       } else if (ending === 'disconnect') {
-        finish(255);
+        // SSH can close stdout in the middle of a result before reporting its exit.
+        child.stdout.once('end', () => child.emit('close', 255, null));
+        child.stdout.end(frame(row).slice(0, -6));
+        child.stderr.end();
+      } else if (ending === 'disk refusal') {
+        child.stderr.write('publication generator unavailable: COMMIT_GATE_DISK_LOW: fixture\n');
+        finish(75);
       } else if (ending === 'close') {
         child.stdout.write(frame(row));
       }
@@ -3048,7 +3054,8 @@ for (const ending of ['close', 'disconnect', 'abort', 'cancel']) {
       assert.equal(child.stdin.writableEnded, true);
       assert.deepEqual(writes, [{ paths: ['initial'] }, next, null]);
     } else {
-      assert.equal(result.status, 255);
+      assert.equal(result.status, ending === 'disk refusal' ? 75 : 255);
+      if (ending === 'disk refusal') assert.equal(result.refusal?.code, 'COMMIT_GATE_DISK_LOW');
       assert.deepEqual(writes, [{ paths: ['initial'] }, next]);
     }
     assert.equal(spawns, 1);

@@ -940,8 +940,10 @@ under the lock. That turn uses its existing admission and releases the lock on
 worker loss or when preparation takes twice the packet's last completed
 preparation time. The gate logs elapsed time, closes a timed-out renderer after
 unlocking, and retries outside the lock. Another packet must advance the parent
-before the same packet can take a second progress turn. An unavailable or
-incompatible renderer is replaced outside the lock.
+before the same packet can take a second progress turn. When SSH disconnects
+or the worker refuses its disk floor, the gate releases the lock and renderer,
+then prepares the same publication on another eligible worker. A worker
+installation that cannot run the current tooling is replaced outside the lock.
 
 Action type map outputs, the SDK census and bundled manifests come from the
 resulting candidate tree. The gate drops submitted copies of outputs owned by a

@@ -250,6 +250,13 @@ export async function finalizeFrozenCommit({
     delete publication.renderer;
     await renderer?.close(options);
   };
+  const retryPublicationWorker = async retry => {
+    if (!retry) return false;
+    await releaseRenderer();
+    (publication.failedRenderWorkers ??= new Set()).add(retry.worker);
+    reportCommitPublicationSegment('worker-retry', { candidate, ...retry });
+    return true;
+  };
   const publicationEnv = { ...process.env, HAPPIER_COMMIT_GATE_ARRIVED_AT: String(publication.arrivedAt ??= Date.now()) };
   const readHead = () => git(['rev-parse', '--verify', targetRef]).trim();
   const workerRender = async (head, request, retainedOnly) => {
@@ -443,6 +450,7 @@ export async function finalizeFrozenCommit({
       });
     };
     do {
+      await retryPublicationWorker(publication.renderer?.infrastructureFailure);
       const needsProgress = !dry && mayGenerate && publication.lostWriterTurns >= 2;
       const retained = publication.renderer?.signal;
       const budgetMs = Math.ceil(2 * publication.lastPreparationMs);
@@ -468,18 +476,18 @@ export async function finalizeFrozenCommit({
           retained.addEventListener('abort', onLoss, { once: true });
           const timer = setTimeout(expire, budgetMs);
           try {
-            progressPreparation = prepare(head, true);
-            const prepared = await Promise.race([
-              progressPreparation.then(value => ({ value }), error => ({ error })),
-              interrupted.promise,
-            ]);
+            progressPreparation = prepare(head, true).then(value => ({ value }), error => ({ error }));
+            const prepared = await Promise.race([progressPreparation, interrupted.promise]);
             if (timedOut || elapsed() >= budgetMs) {
               timedOut = true;
               return { retryOrigin: true };
             }
             if (retained.aborted) return workerLost;
             if (readHead() !== head) return { retryOrigin: true };
-            if ('error' in prepared) throw prepared.error;
+            if ('error' in prepared) {
+              if (prepared.error.publicationWorkerRetry) return { retryOrigin: true };
+              throw prepared.error;
+            }
             if (prepared.value.commit) publication.lastPreparationMs = elapsed();
             return publish(prepared.value);
           } finally {
@@ -496,18 +504,22 @@ export async function finalizeFrozenCommit({
           try {
             await releaseRenderer({ cancel: true });
           } finally {
-            await progressPreparation?.catch(() => {});
+            await progressPreparation;
           }
-        } else if (retained.aborted) {
-          await progressPreparation?.catch(error => {
-            if (error.publicationWorkerPrerequisite) throw error;
-          });
+        } else if (retained.aborted || result.retryOrigin) {
+          const error = (await progressPreparation)?.error;
+          if (await retryPublicationWorker(error?.publicationWorkerRetry ?? publication.renderer?.infrastructureFailure)) result = { retryOrigin: true };
+          else if (retained.aborted && error?.publicationWorkerPrerequisite) throw error;
         }
         continue;
       }
       const head = readHead();
       const started = performance.now();
       const prepared = await prepare(head).then(value => ({ value }), error => ({ error }));
+      if (await retryPublicationWorker(prepared.error?.publicationWorkerRetry)) {
+        result = { retryOrigin: true };
+        continue;
+      }
       if (prepared.value?.commit) publication.lastPreparationMs = performance.now() - started;
       result = await finalize(() => {
         const currentHead = readHead();

@@ -2214,7 +2214,8 @@ export async function runGitTypecheckWorker({ ssh, remoteRepo, controllerTree, e
       child.stderr.on('data', chunk => process.stderr.write(chunk));
       createInterface({ input: child.stderr, crlfDelay: Infinity }).on('line', line => {
         const detail = line.trim().replace(/^Error: /u, '');
-        const code = detail.startsWith(`${COMMIT_GATE_DISK_LOW}:`) ? COMMIT_GATE_DISK_LOW
+        const code = detail.startsWith(`${COMMIT_GATE_DISK_LOW}:`)
+          || detail.startsWith(`publication generator unavailable: ${COMMIT_GATE_DISK_LOW}:`) ? COMMIT_GATE_DISK_LOW
           : /^\[preferred-execution\] heavyweight admission refused \((HSTACK_[A-Z0-9_]+)(?=[:)])/u.exec(detail)?.[1]
             ?? (/^ssh: (?:connect to host |Could not resolve hostname )/u.test(detail) ? 'worker-unreachable' : undefined);
         if (code) refusal ??= { code, detail: redactFailureDiagnostic(detail, env) };
@@ -2250,14 +2251,30 @@ export async function runGitTypecheckWorker({ ssh, remoteRepo, controllerTree, e
         child.stdin.end();
       },
     } : undefined;
-    if (onStdoutLine || retainedPublication) {
-      createInterface({ input: child.stdout, crlfDelay: Infinity }).on('line', line => {
-        onStdoutLine?.(line);
-        if (!retainedPublication || !line.startsWith(BUNDLED_MANIFEST_PUBLICATION_RESULT) || !pending) return;
-        const rendering = pending;
-        pending = undefined;
-        rendering.resolve({ status: 0, stdout: line, continuation });
+    if (retainedPublication) {
+      // readline emits its trailing fragment at EOF. A result frame is complete
+      // only at a newline, even if SSH closes stdout before reporting failure.
+      let fragments = [];
+      child.stdout.on('data', chunk => {
+        const lines = chunk.split('\n');
+        const tail = lines.pop();
+        if (!lines.length) {
+          fragments.push(tail);
+          return;
+        }
+        lines[0] = fragments.join('') + lines[0];
+        fragments = tail ? [tail] : [];
+        for (const raw of lines) {
+          const line = raw.replace(/\r$/u, '');
+          onStdoutLine?.(line);
+          if (!line.startsWith(BUNDLED_MANIFEST_PUBLICATION_RESULT) || !pending) continue;
+          const rendering = pending;
+          pending = undefined;
+          rendering.resolve({ status: 0, stdout: line, continuation });
+        }
       });
+    } else if (onStdoutLine) {
+      createInterface({ input: child.stdout, crlfDelay: Infinity }).on('line', onStdoutLine);
     }
     child.stdin.on('error', () => {});
     if (request !== undefined) child.stdin.write(JSON.stringify(request) + '\n');
@@ -2268,7 +2285,7 @@ export async function runGitTypecheckWorker({ ssh, remoteRepo, controllerTree, e
       const stalled = finishProgress?.();
       terminal = { status, signal: exitSignal, stdout: output.join(''), failure: stalled ?? failure, diagnostic,
         ...(refusal ? { refusal } : {}) };
-      retainedController?.abort();
+      retainedController?.abort(terminal);
       pending?.resolve(terminal);
       resolveResult(terminal);
     });
@@ -2446,7 +2463,12 @@ function gitTreeWorker({ repo, state, env, log, workers, lane = '', entry, trans
         if (publication && result.continuation) {
           const continuation = result.continuation;
           publication.renderer = {
+            worker,
             signal: continuation.signal,
+            get infrastructureFailure() {
+              const reason = publicationWorkerFailureReason(continuation.signal?.reason);
+              return reason && { worker, reason };
+            },
             async render(next) {
               const nextTrees = next.toolingTree === next.tree
                 ? [next.tree] : [next.toolingTree, next.tree];
@@ -2858,21 +2880,28 @@ export async function workerCommitEntryLoads({ repo, base, tree, selected, phase
   return await runtimeEntryLoadWorker({ repo, state, env, log: console.error, phase, workers: ['nl3'], signal })(base, tree, selected);
 }
 
+function publicationWorkerFailureReason(outcome) {
+  const refusal = outcome?.refusal?.code;
+  if (refusal === COMMIT_GATE_DISK_LOW || refusal === 'HSTACK_DISK_UNAVAILABLE') return refusal;
+  if (outcome?.status === 255) return 'ssh-disconnected';
+}
+
 export async function renderCommitPublicationOnWorker({ repo, env, toolingTree, tree, paths, generatedPaths, afterManifests,
   publication, transport, retainedOnly }) {
+  if (!publication) throw new Error('Publication rendering requires a publication lifetime');
+  const renderer = publication.renderer;
   const state = commitPackageTypecheckStateDir(repo, env);
   mkdirSync(state, { recursive: true });
   const workers = (env.HAPPIER_COMMIT_TYPECHECK_WORKERS?.split(/\s+/u) ?? LINUX_ENTRY_LOAD_WORKERS)
-    .filter(worker => LINUX_ENTRY_LOAD_WORKERS.includes(worker));
+    .filter(worker => LINUX_ENTRY_LOAD_WORKERS.includes(worker) && !publication.failedRenderWorkers?.has(worker));
   const dispatch = gitTreeWorker({ repo, state, env, log: console.error, workers, lane: RUNTIME_ENTRY_LANE,
     entry: 'scripts/workspaces/commitPackageTypecheck.mjs', resourceClass: 'gate-entry-loads', rankingScope: 'packages', transport });
-  if (!publication) throw new Error('Publication rendering requires a publication lifetime');
-  if (retainedOnly && (!publication.renderer?.signal || publication.renderer.signal.aborted)) {
+  if (retainedOnly && (!renderer?.signal || renderer.signal.aborted)) {
     throw Object.assign(new Error('Publication worker lost its admitted turn'), { exitCode: COMMIT_GATE_EXIT.unavailable });
   }
   const request = { paths, generatedPaths, afterManifests };
-  const outcome = publication?.renderer
-    ? await publication.renderer.render({ tree, toolingTree, request, retainedOnly })
+  const outcome = renderer
+    ? await renderer.render({ tree, toolingTree, request, retainedOnly })
     : await dispatch([tree], {
     label: `commit publication render ${tree}`, toolingTree,
     request, publication,
@@ -2886,6 +2915,8 @@ export async function renderCommitPublicationOnWorker({ repo, env, toolingTree, 
     const detail = outcome?.diagnostic ?? outcome?.status ?? outcome;
     const message = `Publication worker unavailable for tree ${tree} (${detail})`;
     const error = Object.assign(new Error(message), { exitCode: COMMIT_GATE_EXIT.unavailable });
+    const reason = publicationWorkerFailureReason(outcome);
+    if (renderer?.worker && reason) error.publicationWorkerRetry = { worker: renderer.worker, reason };
     if (typeof detail === 'string' && detail.startsWith('HSTACK_PUBLICATION_WORKER_PREREQUISITE:')) {
       error.publicationWorkerPrerequisite = { code: 'publication_worker_prerequisite', message, tree, toolingTree };
     }
