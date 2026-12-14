@@ -583,7 +583,7 @@ function mount(
     /** The page edge the host's column already draws around the surface (a plugin page's gutter). */
     columnEdgePx?: number;
     /** The collection sits in a page section's sheet, after these rows (a notice above the table). */
-    enclosingSheet?: Readonly<{ before?: React.ReactNode }>;
+    enclosingSheet?: Readonly<{ before?: React.ReactNode; surface?: 'sheet' | 'flat' }>;
   }> &
     HarnessOptions = {},
 ) {
@@ -627,7 +627,8 @@ function mount(
           {options.enclosingSheet === undefined ? (
             <Harness {...harness} openKey={openKey} onOpenChange={(key) => { openChanges.push(key); }} />
           ) : (
-            <HappierPageSheet colors={{ sheet: '#ffffff', sheetBorder: '#d0d0d0', rowDivider: '#e0e0e0', groupDivider: '#eeeeee' }}>
+            <HappierPageSheet colors={{ sheet: '#ffffff', sheetBorder: '#d0d0d0', rowDivider: '#e0e0e0', groupDivider: '#eeeeee' }}
+              testID="enclosing-sheet" {...(options.enclosingSheet.surface === undefined ? {} : { surface: options.enclosingSheet.surface })}>
               {options.enclosingSheet.before}
               <Harness {...harness} openKey={openKey} onOpenChange={(key) => { openChanges.push(key); }} />
             </HappierPageSheet>
@@ -4986,6 +4987,51 @@ describe('the table sheet', () => {
       expect(collection!.contains(view.query('row:c'))).toBe(true);
       expect(collection!.contains(total)).toBe(false);
       expect(sheetAround(view, 'a')!.contains(total)).toBe(true);
+    } finally {
+      view.unmount();
+    }
+  });
+
+  // R4-8 (UISYS-R4-SHARED-PARTS-1213, Using the most at 1440): a table laid in a flat section drew its header, row and
+  // totals rules 408-1344 across the bleed its row fills reach into, while the section's own rules ran 424-1328. In a
+  // flat section every table rule stands between the section's text edges; on a card it keeps the card's rules.
+  it.each([
+    { surface: 'flat' as const, insetPx: () => HAPPIER_PAGE_METRICS.rowPaddingHorizontalPx },
+    { surface: 'sheet' as const, insetPx: () => 0 },
+  ])("runs a table's rules on a $surface section between the edges its section's rows use", ({ surface, insetPx }) => {
+    const view = mount({
+      presentation: 'table', detail: 'none', grouped: false,
+      anatomy: { ...anatomy, peek: undefined },
+      summaryRows: [{ key: 'total', title: 'Total', cells: {}, testID: 'total' }],
+      enclosingSheet: { surface },
+    });
+    try {
+      view.measure(1440);
+      const sheet = view.query('enclosing-sheet')!;
+      const px = (value: string) => Number.parseFloat(value || '0') || 0;
+      // Where a drawn rule starts and ends, measured from the sheet's content box: each flow box adds its margin and the
+      // padding of the box that holds it; an absolute rule adds its own offset from that box's padding edge.
+      const edges = (node: HTMLElement) => {
+        let start = 0;
+        let end = 0;
+        for (let box: HTMLElement = node; box !== sheet; box = box.parentElement!) {
+          const style = getComputedStyle(box);
+          const holder = getComputedStyle(box.parentElement!);
+          if (style.position === 'absolute') {
+            start += px(box.style.insetInlineStart || box.style.left);
+            end += px(box.style.insetInlineEnd || box.style.right);
+          } else {
+            start += px(style.marginLeft) + px(holder.paddingLeft);
+            end += px(style.marginRight) + px(holder.paddingRight);
+          }
+        }
+        return { start, end };
+      };
+      const stage = view.query('collection:stage')!;
+      const header = [...stage.querySelectorAll<HTMLElement>('*')].find((node) => node.style.borderBottomWidth === '1px')!;
+      const totals = view.query('total')!;
+      expect(edges(header)).toEqual({ start: insetPx(), end: insetPx() });
+      expect(edges(totals)).toEqual({ start: insetPx(), end: insetPx() });
     } finally {
       view.unmount();
     }

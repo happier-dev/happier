@@ -2898,6 +2898,11 @@ export function HostCollection<Item>(props: HostCollectionProps<Item>): ReactEle
   // rows share its content edge with the section's own rows and actions (MACH-UI-GAPS-1120).
   const stageOnSheetEdge = enclosingPageSheet === null
     && (pageSections || sheetTable || (pageScroll && presentation === 'table' && palette !== null));
+  // A table laid in a flat section (open rows, no card) stands on the section's text edges: its glyphs and figures
+  // there, and its header and totals rules between them, never across the bleed its row fills reach into (DESIGN.md
+  // "One list-row rule", R4-8: Using the most ran 408-1344 under a section ruled 424-1328). A card keeps its own edges.
+  const flatSectionTable = enclosingPageSheet !== null && enclosingPageSheet.framed === false && rowGeometry === 'table';
+  const flatSectionTableInsetPx = flatSectionTable ? Math.max(0, (enclosingPageSheet?.rowInsetPx ?? 0) - TABLE.insetStart) : 0;
   // A page table with no sheet of its own lies on the page like any table: its row fills on the column's row gutter and
   // its text on the page text edge with the title (lab polish-1130 D12/D16: fill 8, text 20), not a sheet inset further
   // in. A sheet the collection draws (page sections, a totals table) keeps the sheet edge.
@@ -3679,12 +3684,14 @@ export function HostCollection<Item>(props: HostCollectionProps<Item>): ReactEle
       {headerGlyph}
     </View>
   ) : (
-    <driver.AnimatedView value={progress} tracks={transitionTracks} style={{ height: headerHeight, borderBottomWidth: 1, borderBottomColor: theme.colors.divider }}>
+    <driver.AnimatedView value={progress} tracks={transitionTracks} style={[{ height: headerHeight, borderBottomWidth: 1, borderBottomColor: theme.colors.divider },
+      flatSectionTable ? flatSectionTableRuleStyle : null]}>
       <View
         // Titles are read from the rows' own names; only sort buttons are controls a reader reaches here.
         {...(sortableHeader || tableColumnSizing?.renderHandle !== undefined ? {} : { 'aria-hidden': true, accessibilityElementsHidden: true, importantForAccessibility: 'no-hide-descendants' as const })}
         // No press border here: the full inset puts the first label on the rows' glyph edge.
-        style={[tableRowContentStyle, { height: headerHeight - 1, paddingLeft: TABLE.insetStart, paddingRight: TABLE.insetEnd + rowAccessoryWidth + 1 }]}
+        style={[tableRowContentStyle, { height: headerHeight - 1, paddingLeft: flatSectionTable ? 0 : TABLE.insetStart,
+          paddingRight: (flatSectionTable ? 0 : TABLE.insetEnd) + rowAccessoryWidth + 1 }]}
       >
         {treeStage === null ? null : <View style={{ width: TABLE.treeIndent }} />}
         {headerColumns.map((column) => (
@@ -3828,6 +3835,7 @@ export function HostCollection<Item>(props: HostCollectionProps<Item>): ReactEle
       columns={columns as readonly ResolvedColumn<unknown>[]}
       leadingWidth={treeStage === null ? 0 : TABLE.treeIndent}
       paddingEnd={TABLE.insetEnd + rowAccessoryWidth + 1}
+      onSectionTextEdges={flatSectionTable}
       height={metrics.tableRow}
       fields={anatomy.fields ?? NO_FIELDS}
       pageRowInsetPx={pageSections && rowGeometry === 'list' ? pageRowInsetPx : null}
@@ -4021,6 +4029,7 @@ export function HostCollection<Item>(props: HostCollectionProps<Item>): ReactEle
         <View ref={stageRef} testID={props.testID === undefined ? undefined : `${props.testID}:stage`} onLayout={onLayout}
           style={[pageScroll ? pageStageStyle : rootStyle,
             stageOnSheetEdge ? { marginHorizontal: stageEdgeInsetPx } : null,
+            flatSectionTableInsetPx > 0 ? { marginHorizontal: flatSectionTableInsetPx } : null,
             stageLeadPx > 0 ? { paddingTop: stageLeadPx } : null]}>
         <driver.AnimatedView value={progress} tracks={fadeTracks} style={pageScroll ? pageStageRowStyle : stageStyle}>
             <View
@@ -4409,6 +4418,8 @@ function listColumnCellStyle<Item>(field: CollectionField<Item>, textScale: numb
   return { width: field.minWidth * textScale, flexShrink: 0, alignSelf: 'center', alignItems: field.align === 'end' ? 'flex-end' : 'flex-start' };
 }
 const sheetSortCellStyle: HappierPortableStyle = { flexShrink: 0, alignItems: 'flex-end' };
+/** A flat section's table rule: from the rows' glyph edge to their figures' end, the section's text edges. */
+const flatSectionTableRuleStyle: HappierPortableStyle = { marginLeft: TABLE.insetStart, marginRight: TABLE.insetEnd };
 
 /**
  * The totals after the last group: in the table, the title under the title column and each cell under its
@@ -4426,6 +4437,8 @@ function CollectionSummaryRows(props: Readonly<{
   fields: readonly Readonly<{ key: string; priority: number }>[];
   /** A page list's row inset: the title then stands where the rows' titles do, after their leading column. */
   pageRowInsetPx: number | null;
+  /** A table in a flat section: the rules run between the section's text edges, not across the rows' bleed. */
+  onSectionTextEdges?: boolean;
 }>): ReactElement {
   const theme = useHappierUiTheme();
   const palette = useOptionalHappierUiPalette() ?? resolveHappierUiPalette(theme);
@@ -4439,6 +4452,8 @@ function CollectionSummaryRows(props: Readonly<{
           {...(row.testID === undefined ? {} : { testID: row.testID })}
           style={[tableRowContentStyle, { minHeight: props.height - 2, borderTopWidth: 1, borderTopColor: palette.rowDivider },
             props.geometry === 'table' ? { paddingRight: props.paddingEnd } : { paddingRight: TABLE.insetTrailing },
+            props.geometry === 'table' && props.onSectionTextEdges === true
+              ? [flatSectionTableRuleStyle, { paddingLeft: 0, paddingRight: props.paddingEnd - TABLE.insetEnd }] : null,
             // A page list's totals start their hairline where its rows' hairlines do, at the title edge after the
             // leading column, not across the glyph column (one rule edge down the sheet).
             props.geometry === 'list' && props.pageRowInsetPx !== null
