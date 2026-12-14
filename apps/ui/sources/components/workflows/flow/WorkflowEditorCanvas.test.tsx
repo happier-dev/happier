@@ -119,6 +119,14 @@ describe('workflow canvas authoring', () => {
     expect(screen.findHostByTestId('workflow-agent-change:post')).toBeNull();
   });
 
+  it('reads a step\'s number inline in its title, with no chip beside the mark (LAB-PARITY D3)', async () => {
+    const { screen } = await renderCanvas(null);
+    const label = screen.findHostByTestId('canvas-node-fetch-label');
+    expect(label?.findAll((node) => node.props.testID === 'canvas-node-fetch-label-ordinal'
+      && String(node.props.children).trim() === '1').length).toBeGreaterThan(0);
+    expect(screen.root.findAll((node) => node.props.testID === 'canvas-node-fetch-ordinal')).toHaveLength(0);
+  });
+
   it('says under an Agent step\'s name what runs it, as its List card does (LAB-PARITY D3)', async () => {
     const { screen } = await renderCanvas(null);
     const engine = screen.findHostByTestId('canvas-node-fetch-engine');

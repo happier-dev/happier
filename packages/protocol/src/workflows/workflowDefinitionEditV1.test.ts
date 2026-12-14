@@ -4,7 +4,7 @@ import Ajv from 'ajv';
 
 import {
   applyWorkflowDefinitionEditsV1, copyWorkflowBlocks, createWorkflowBlock, createWorkflowLeafBlock, duplicateWorkflowBlock, insertWorkflowBlock, moveWorkflowBlock,
-  removeWorkflowBlock, setWorkflowDefaultField, setWorkflowFinalOutput, setWorkflowInputs,
+  removeWorkflowBlock, restoreWorkflowBlock, setWorkflowDefaultField, setWorkflowFinalOutput, setWorkflowInputs,
   setWorkflowStepExecutionField, setWorkflowStepText, setWorkflowStepTimeout, updateWorkflowBlock,
   setWorkflowBlockOnlyWhen, setWorkflowLeafPauseForReview, setWorkflowStepExecutionTarget, setWorkflowParallelBranchName,
   WorkflowDefinitionEditOpV1Schema, WorkflowInsertBlockV1Schema,
@@ -72,6 +72,22 @@ describe('typed workflow definition edits', () => {
       alwaysAtEnd: [close],
     } });
   });
+  it('leaves no empty failure list once a step loses its last failure step, and Undo puts it back', () => {
+    const base = fixture();
+    const [first, second] = base.blocks;
+    if (first?.kind !== 'step' || second === undefined) throw new Error('Expected the editable fixture to contain two steps');
+    const fallback = { ...second, id: 'fallback' };
+    const stopping: WorkflowDefinitionDraftV1 = { ...base, blocks: [{ ...first, onFailure: { then: 'stop', steps: [fallback] } }, second] };
+    const removal = removeWorkflowBlock(stopping, 'fallback');
+    expect(removal.draft.blocks[0]).not.toHaveProperty('onFailure');
+    expect(restoreWorkflowBlock(removal.draft, removal.removal!).blocks[0])
+      .toMatchObject({ onFailure: { then: 'stop', steps: [fallback] } });
+
+    const continuing: WorkflowDefinitionDraftV1 = { ...base, blocks: [{ ...first, onFailure: { then: 'continue', steps: [fallback] } }, second] };
+    expect(removeWorkflowBlock(continuing, 'fallback').draft.blocks[0]).toMatchObject({ onFailure: { then: 'continue' } });
+    expect(removeWorkflowBlock(continuing, 'fallback').draft.blocks[0]).not.toHaveProperty('onFailure.steps');
+  });
+
   it('keeps a legacy cleanup attached to its original sibling when list edits are attempted', () => {
     const base = fixture();
     const cleanup = { ...base.blocks[1]!, runWhen: 'always' as const };

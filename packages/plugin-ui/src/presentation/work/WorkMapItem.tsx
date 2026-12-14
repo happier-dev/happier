@@ -180,6 +180,11 @@ function WorkMapItemView<TNode extends HappierWorkMapNode>(props: Omit<WorkMapIt
           // `overflow-wrap: break-word`), rather than being clipped (QA-LAYOUT V1).
           style={{ color: props.labelColor ?? (appearance === 'lane' ? theme.colors.secondaryText : theme.colors.text), overflow: 'hidden' }}
         >
+          {presentation.ordinal === undefined ? null : (
+            <Text testID={`${testIDPrefix}-node-${node.nodeId}-label-ordinal`} role={role}
+              style={{ color: theme.colors.secondaryText }}>{presentation.ordinal}</Text>
+          )}
+          {presentation.ordinal === undefined ? null : ' '}
           {node.label}
           {node.labelDetail === undefined || props.detailBelow ? null : (
             <Text role={detailRole(compact)} style={{ color: theme.colors.secondaryText }}>{` \u00b7 ${node.labelDetail}`}</Text>

@@ -229,7 +229,9 @@ function createNodeSlots(props: FlowNodeInputs) {
                 // hand belongs in the editor; beside a completion check it contradicts it.
                 const glyph = node.kind === 'wait' && props.hasRunStates
                     ? undefined : FLOW_KIND_GLYPH[node.kind];
-                const ordinal = quiet || node.observed || node.stepOrdinal === undefined ? null : (
+                // On the editable Canvas the number reads inline in the title (lab `canvas-authoring`), so the
+                // name keeps its width beside the mark.
+                const ordinal = quiet || node.observed || node.stepOrdinal === undefined || props.hasSlots !== undefined ? null : (
                     <View testID={`${testIDPrefix}-node-${node.nodeId}-ordinal`} style={styles.ordinal}>
                         <Text style={styles.ordinalText}>{node.stepOrdinal}</Text>
                     </View>
@@ -281,7 +283,9 @@ function createNodeSlots(props: FlowNodeInputs) {
                 const tone = tones.includes('attention') ? 'attention' : tones.includes('danger') ? 'danger' : undefined;
                 presentation = tone === undefined ? layout : { ...layout, tone };
             }
-            return props.hasSlots === true ? { ...presentation, slots: true } : presentation;
+            const numbered = props.hasSlots !== undefined && !quiet && !node.observed && node.stepOrdinal !== undefined
+                && FLOW_MARKED_KINDS.has(node.kind) ? { ...presentation, ordinal: node.stepOrdinal } : presentation;
+            return props.hasSlots === true ? { ...numbered, slots: true } : numbered;
         })(),
         renderStatus: (() => {
             const elapsed = formatWorkflowInvocationElapsedLabel(runState?.timing);

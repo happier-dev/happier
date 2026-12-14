@@ -47,6 +47,8 @@ export type HappierWorkMapNodePresentation = Readonly<{
   tone?: HappierWorkStatusTone;
   /** A quieter card for something that does not happen (a refused hand-off): same anatomy, softer ink. */
   muted?: boolean;
+  /** The node's number, read inline before its name in secondary ink ("1 Fetch release board"). */
+  ordinal?: string;
   /**
    * The children are alternatives, and only one of them runs (an If's Yes and Otherwise): this word
    * ("or") sits between them on a dashed rule, and nothing joins them underneath.

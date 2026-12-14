@@ -211,6 +211,11 @@ function mapBlockList(
         const inner = isTarget ? rewrite(prior) : mapBlockList(prior, target, rewrite);
         if (inner === prior) return block;
         changed = true;
+        if (inner.length === 0) {
+          // An emptied failure list leaves no empty "If it fails" lane; a chosen "then continue" stays.
+          const { onFailure, ...rest } = block;
+          return onFailure?.then === 'continue' ? { ...rest, onFailure: { then: 'continue' } } : rest;
+        }
         return { ...block, onFailure: { then: block.onFailure?.then ?? 'stop', steps: [...inner] } };
       }
       case 'finish':
