@@ -90,7 +90,6 @@ send buffer budget.
 | `VOICE_BRIDGE_MAX_AUDIO_BYTES_PER_SECOND` | 98304 | Decoded PCM ingress |
 | `VOICE_BRIDGE_MAX_BUFFERED_AUDIO_BYTES` | 5760000 | Decoded PCM per input turn |
 | `VOICE_BRIDGE_MAX_MESSAGES_PER_SECOND` | 60 | Inbound data messages |
-| `VOICE_BRIDGE_MAX_TURNS_PER_SESSION` | 120 | LLM requests, including tool follow-ups |
 | `VOICE_BRIDGE_MAX_LLM_OUTPUT_TOKENS` | 1024 | OpenAI-compatible `max_tokens` |
 | `VOICE_BRIDGE_MAX_TTS_CHARS_PER_TURN` | Unset | Optional UTF-16 code unit budget for each turn. Reaching it ends the reply as incomplete. |
 | `VOICE_BRIDGE_MAX_CONCURRENT_SESSIONS` | 200 | Connections and pending admissions per replica |
@@ -113,12 +112,12 @@ Oversized user content or tool output stops with `voice_user_message_limit` or
 
 ## Provider budgets and endpoints
 
-`VOICE_BRIDGE_MAX_PROVIDER_TOKENS_PER_LEASE` bounds cumulative input and output
-tokens. The default allows each permitted turn one token per byte of its
-context limit plus its full output token allowance. The bridge requests streaming usage and
-deducts cumulative usage and estimated prompt tokens before authorizing output.
-It stops with `voice_provider_token_limit` on exhaustion. Cached input tokens
-are included once, in the input total.
+The signed lease bounds conversation time. Set
+`VOICE_BRIDGE_MAX_PROVIDER_TOKENS_PER_LEASE` to also bound cumulative input and
+output tokens. The bridge requests streaming usage and deducts cumulative usage
+and estimated prompt tokens from the configured budget before authorizing
+output. It stops with `voice_provider_token_limit` on exhaustion. Cached input
+tokens are included once, in the input total.
 
 Set `VOICE_BRIDGE_MAX_PROVIDER_DOLLARS_PER_LEASE` to enable a dollar ceiling.
 There are no price defaults. All five nonnegative rates are required:

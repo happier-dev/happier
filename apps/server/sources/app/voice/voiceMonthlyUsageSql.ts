@@ -102,21 +102,22 @@ export function voiceMonthlyUsedSql(accountId: Prisma.Sql, period: string, now: 
 }
 
 /** Settled rows use persisted billed units; legacy rows use their recorded duration. */
-export async function readVoiceMonthlyConversationTotalsInTx(tx: Tx, accountId: string, period: string) {
+export async function readVoiceMonthlyConversationTotalsInTx(tx: Tx, accountId: string, period: string, countedGrants: readonly string[]) {
     const { sql, identifier: id } = storageSql();
     const account = sql.sql`${accountId}`;
+    const grants = sql.join([...countedGrants]);
     const [row] = await tx.$queryRaw<Array<{
         used: Numeric; free: Numeric; legacyUnknown: Numeric; linkedFree: Numeric;
     }>>(sql.sql`
         SELECT COALESCE(SUM(${conversationChargeSql()}), 0) AS ${id('used')},
-            COALESCE(SUM(CASE WHEN conversation.${id('grantedBy')} = 'free' THEN 1 ELSE 0 END), 0) AS ${id('free')},
+            COALESCE(SUM(CASE WHEN conversation.${id('grantedBy')} IN (${grants}) THEN 1 ELSE 0 END), 0) AS ${id('free')},
             COALESCE(SUM(CASE WHEN conversation.${id('grantedBy')} IS NULL
                 AND NOT (conversation.${id('providerId')} = ${hostedRealtimeBridgeProviderId}
                     AND conversation.${id('billedUnits')} IS NOT NULL)
                 THEN 1 ELSE 0 END), 0) AS ${id('legacyUnknown')},
             COALESCE(SUM(CASE WHEN conversation.${id('grantedBy')} IS NULL
                 AND conversation.${id('grantPeriodKey')} IS NULL
-                AND linkedLease.${id('grantedBy')} = 'free' THEN 1 ELSE 0 END), 0) AS ${id('linkedFree')}
+                AND linkedLease.${id('grantedBy')} IN (${grants}) THEN 1 ELSE 0 END), 0) AS ${id('linkedFree')}
         ${conversationScopeSql(account, period)}
     `);
     return { used: Number(row?.used ?? 0), free: Number(row?.free ?? 0),

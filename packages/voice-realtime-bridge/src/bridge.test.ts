@@ -502,8 +502,13 @@ it('keeps both tool results together when the user speaks before the tools finis
   ]);
 });
 
-it.each(['speech onset', 'response.cancel'])('aborts both upstream transports on %s and keeps only heard audio', async trigger => {
-  const f = await fixture(10_000, false, {}, false, { maxTokens: 4096 });
+it.each([
+  { trigger: 'speech onset', budget: { maxTokens: 4096 } },
+  { trigger: 'response.cancel', budget: { maxTokens: 4096 } },
+  { trigger: 'response.cancel', budget: undefined },
+])('aborts both upstream transports on $trigger with budget $budget and keeps only heard audio', async ({ trigger, budget }) => {
+  const maxLlmOutputTokens = 1024;
+  const f = await fixture(10_000, false, { maxLlmOutputTokens }, false, budget);
   f.mode('interrupt');
   const client = f.connect();
   await client.event('session.created');
@@ -535,8 +540,9 @@ it.each(['speech onset', 'response.cancel'])('aborts both upstream transports on
   client.ws.close();
   await vi.waitFor(() => expect(f.closedLeases[0]?.providerUsage).toMatchObject({
     inputTokens: 10, outputTokens: 5, llmUsageIncomplete: false,
-    interruptedInputTokens: expect.any(Number), interruptedOutputTokens: expect.any(Number),
+    interruptedOutputTokens: maxLlmOutputTokens,
   }));
+  expect(f.closedLeases[0]?.providerUsage?.interruptedInputTokens).toBeGreaterThan(0);
 });
 
 it.each([undefined, 'voice_session_cap_reached', 'voice_daily_cap_reached', 'voice_balance_depleted'] as const)(
@@ -697,20 +703,25 @@ it('synthesizes the whole reply across bounded provider requests after 4,000 cod
   expect(done.response).toMatchObject({ status: 'completed', output: [{ content: [{ transcript: text }] }] });
 });
 
-it('ends with the typed turn limit refusal without sending another provider request', async () => {
-  const f = await fixture(10_000, false, { maxTurnsPerSession: 1 });
+it('serves the 121st model request inside the signed lease and provider output bound', async () => {
+  const f = await fixture(30_000, false, { maxMessagesPerSecond: 1000, maxLlmOutputTokens: 7 });
   const client = f.connect();
   await client.event('session.created');
-  client.send(user);
-  client.send(create);
-  await client.event('response.output_audio.delta');
-  f.release();
-  await client.event('response.done', event => event.response.status === 'completed');
-  client.send(user);
-  client.send(create);
-  expect((await client.event('error')).error.code).toBe('voice_turn_limit');
-  expect(await client.closed).toBe(1008);
-  expect(f.requests).toHaveLength(1);
+  for (let turn = 1; turn <= 121; turn++) {
+    const start = client.events.length;
+    client.send(user);
+    client.send(create);
+    await vi.waitFor(() => {
+      expect(client.events.slice(start).filter(event => event.type === 'error')).toEqual([]);
+      expect(f.requests).toHaveLength(turn);
+    }, { interval: 5 });
+    f.release();
+    await vi.waitFor(() => {
+      expect(client.events.slice(start).filter(event => event.type === 'response.done')).toHaveLength(1);
+    }, { interval: 5 });
+  }
+  expect(f.requests).toHaveLength(121);
+  expect(f.requests.every(request => request.max_tokens === 7)).toBe(true);
 });
 
 it('creates exactly one response for each user turn and complete tool-result batch', async () => {
@@ -844,6 +855,36 @@ it.each([false, true])('enforces cumulative provider token budgets and fails clo
   expect((await reconnected.event('error')).error.code).toBe(cause);
   expect(await reconnectedClose).toEqual([1008, Buffer.from(cause)]);
   expect(f.requests).toHaveLength(1);
+});
+
+it('completes a reply without provider usage when no budget is set and attests incomplete usage', async () => {
+  const maxLlmOutputTokens = 1024;
+  const f = await fixture(10_000, false, { maxLlmOutputTokens }, false, undefined, undefined, true, { allowReconnect: true });
+  const client = f.connect();
+  await client.event('session.created');
+  client.send(user);
+  client.send(create);
+  await client.event('response.output_audio.delta');
+  f.release();
+  expect((await client.event('response.done')).response.status).toBe('completed');
+  expect(client.events.filter(event => event.type === 'error')).toEqual([]);
+  client.ws.close();
+  await vi.waitFor(() => expect(f.closedLeases[0]?.providerUsage).toMatchObject({
+    inputTokens: 0, outputTokens: 0, llmUsageIncomplete: true,
+  }));
+
+  const reconnected = f.connect();
+  await reconnected.event('session.created');
+  reconnected.send(user);
+  reconnected.send(create);
+  await reconnected.event('response.output_audio.delta');
+  expect(f.requests).toHaveLength(2);
+  reconnected.ws.close();
+  await vi.waitFor(() => expect(f.closedLeases[1]?.providerUsage).toMatchObject({
+    inputTokens: 0, outputTokens: 0, llmUsageIncomplete: true,
+    interruptedOutputTokens: maxLlmOutputTokens,
+  }));
+  expect(f.closedLeases[1]?.providerUsage?.interruptedInputTokens).toBeGreaterThan(0);
 });
 
 it('refuses exhausted or incomplete usage after reconnect without another provider request', async () => {

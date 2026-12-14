@@ -103,7 +103,11 @@ describe("voiceRoutes (free-session quota is cleanup-independent, sqlite)", () =
         await expect(pruneExpiredVoiceSessionLeases({ cutoff: new Date("2026-10-31T00:00:00.000Z") })).resolves.toBe(2);
     });
 
-    it("counts a completed free session toward the monthly quota even after its lease is pruned", async () => {
+    it.each([
+        { allowance: "minutes and sessions", minutes: "1" },
+        { allowance: "sessions only", minutes: undefined },
+    ])("counts a completed free session after pruning with $allowance", async ({ minutes }) => {
+        harness.resetEnv({ HAPPIER_PLANS__CONFIG: undefined, VOICE_FREE_MINUTES_PER_MONTH: minutes });
         const user = await db.account.create({ data: { publicKey: "pk-voice-freequota" }, select: { id: true } });
         const providerConversationId = "conv_freequota_1";
 
@@ -164,6 +168,7 @@ describe("voiceRoutes (free-session quota is cleanup-independent, sqlite)", () =
         });
         expect(secondMint.statusCode).toBe(403);
         expect(secondMint.json()).toMatchObject({ allowed: false, reason: "quota_exceeded" });
+        expect(await db.voiceSessionLease.count({ where: { accountId: user.id } })).toBe(0);
     });
 
     it("charges completed subscription seconds to the monthly balance and excludes them from the free session count", async () => {

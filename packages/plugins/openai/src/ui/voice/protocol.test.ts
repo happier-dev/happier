@@ -91,6 +91,8 @@ describe('OpenAI Realtime protocol adapter', () => {
 
   it.each([
     ['session_expired', 'voice_session_expired', true],
+    ['voice_context_limit', 'voice_context_limit', true],
+    ['voice_turn_limit', 'provider_response_invalid', false],
     ['rate_limit_exceeded', 'rate_limited', false],
     ['invalid_request_error', 'provider_response_invalid', false],
     ['private-secret-as-code', 'provider_response_invalid', false],

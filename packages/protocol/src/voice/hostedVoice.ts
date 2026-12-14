@@ -67,7 +67,6 @@ const hostedVoiceConversationLimitSchema = z.enum([
     "voice_provider_usage_unavailable",
     "voice_provider_token_limit",
     "voice_provider_dollar_limit",
-    "voice_turn_limit",
     "voice_tool_result_limit",
     "voice_user_message_limit",
     "voice_message_rate_limit",

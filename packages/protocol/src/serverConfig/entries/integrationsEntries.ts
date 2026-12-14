@@ -379,7 +379,7 @@ export const INTEGRATIONS_SERVER_CONFIG = defineServerConfigRegistry({
         editable: 'home',
         section: 'server',
         group: 'voice',
-        description: 'Monthly session limit for metered free hosted Voice. Zero or negative values leave the session count uncapped.',
+        description: 'Monthly limit for free Voice sessions, including renewable sessions when VOICE_FREE_MINUTES_PER_MONTH is unset on a self-hosted Home. Zero or negative values leave the session count uncapped.',
         docs: 'self-hosting/env#voice',
     },
     VOICE_FREE_MINUTES_PER_MONTH: {

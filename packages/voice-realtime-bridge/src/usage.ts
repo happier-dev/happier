@@ -44,7 +44,9 @@ export function usedProviderTokens(usage: VoiceProviderUsage): number {
 export function providerBudgetRefusal(
   usage: VoiceProviderUsage, budget: VoiceProviderBudget, extraTtsCharacters = 0,
 ): HostedVoiceConversationStopCause | undefined {
-  if (usage.llmUsageIncomplete) return 'voice_provider_usage_unavailable';
+  if (usage.llmUsageIncomplete && (budget.maxTokens !== undefined || budget.maxDollars !== undefined)) {
+    return 'voice_provider_usage_unavailable';
+  }
   if (budget.maxTokens !== undefined && usedProviderTokens(usage) >= budget.maxTokens) {
     return 'voice_provider_token_limit';
   }

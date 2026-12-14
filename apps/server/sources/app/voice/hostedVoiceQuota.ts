@@ -60,10 +60,11 @@ export async function readHostedVoiceQuota(tx: Tx, accountId: string, env: NodeJ
             ? included + monthlyGrantSeconds : 0;
     const grantedBy = selfHostedDefault ? unmeteredVoiceGrant
         : entitlement.plan && !entitlement.inGrace && !entitlement.voiceBillingBlocked ? "subscription" : "free";
-    const freeSessionsPerMonth = grantedBy === "free" ? Math.max(0, parseIntEnv(env.VOICE_FREE_SESSIONS_PER_MONTH, 0)) : 0;
+    const freeSessionsPerMonth = grantedBy === "subscription" ? 0 : Math.max(0, parseIntEnv(env.VOICE_FREE_SESSIONS_PER_MONTH, 0));
+    const countedGrants: readonly string[] = entitlement.selfHosted ? ["free", unmeteredVoiceGrant] : ["free"];
     const [conversation, unsettled] = await Promise.all([
-        monthlyIncludedSeconds > 0
-            ? readVoiceMonthlyConversationTotalsInTx(tx, accountId, periodKey)
+        monthlyIncludedSeconds > 0 || freeSessionsPerMonth > 0
+            ? readVoiceMonthlyConversationTotalsInTx(tx, accountId, periodKey, countedGrants)
             : { used: 0, free: 0, legacyUnknown: 0, linkedFree: 0 },
         // Include pack exposure from prior months and active leases straddling a UTC boundary.
         readVoiceUnsettledRowsInTx(tx, accountId, periodKey, now),
@@ -77,7 +78,7 @@ export async function readHostedVoiceQuota(tx: Tx, accountId: string, env: NodeJ
         if (active) activeSessions++;
         if (lease.periodKey === periodKey) {
             monthlyUsedSeconds += lease.monthlySeconds;
-            if (lease.grantedBy === "free") freeSessions++;
+            if (countedGrants.includes(lease.grantedBy)) freeSessions++;
         }
     }
     if (freeSessionsPerMonth > 0 && conversation.legacyUnknown > 0) {
@@ -94,7 +95,8 @@ export async function readHostedVoiceQuota(tx: Tx, accountId: string, env: NodeJ
     );
     // Preserve unspent pack credit while billing blocks new sessions.
     const remainingSeconds = entitlement.voiceBillingBlocked ? 0 : monthlyRemainingSeconds + packRemainingSeconds;
-    const admissionSeconds = entitlement.voiceBillingBlocked ? 0 : selfHostedDefault ? maxSessionSeconds : remainingSeconds;
+    const admissionSeconds = entitlement.voiceBillingBlocked || (selfHostedDefault && monthlySessionLimitReached)
+        ? 0 : selfHostedDefault ? maxSessionSeconds : remainingSeconds;
     const packConfig = readVoicePacksConfig(env);
     const packCheckoutReady = packConfig.ok && Boolean(packConfig.config?.packs.length) && isVoicePackCheckoutReady(env);
     const packOffers = !selfHostedDefault && !entitlement.voiceBillingBlocked && packCheckoutReady

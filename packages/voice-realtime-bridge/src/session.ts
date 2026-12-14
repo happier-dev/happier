@@ -87,7 +87,6 @@ export function openVoiceSession(socket: WebSocket, sessionId: string, purpose: 
   let responseReady = false;
   let responseRequested = false;
   const requireUsage = budget.maxTokens !== undefined || budget.maxDollars !== undefined;
-  let turns = 0;
   let inputAudioBytes = 0;
   let pendingContextBytes = 0;
   const admitMessage = createIngressBudget(limits.maxMessagesPerSecond);
@@ -188,11 +187,6 @@ export function openVoiceSession(socket: WebSocket, sessionId: string, purpose: 
     responseRequested = false;
     pendingContextBytes = 0;
 
-    if (turns >= limits.maxTurnsPerSession) {
-      stop('voice_turn_limit');
-      return;
-    }
-    turns++;
     const id = randomUUID();
     const item_id = randomUUID();
     const abort = new AbortController();
@@ -203,9 +197,9 @@ export function openVoiceSession(socket: WebSocket, sessionId: string, purpose: 
     const turn = {
       id, abort, awaitingUsage: true,
       reserveInterruptedUsage() {
-        if (!requireUsage || !streaming || usage.llmUsageIncomplete) return false;
+        if (!streaming) return false;
         // Providers may omit the final usage frame when an active stream is aborted.
-        // Budget the prompt and the authorized output without changing reported counters.
+        // Account for the prompt and authorized output separately from reported usage.
         usage.interruptedInputTokens = (usage.interruptedInputTokens ?? 0) + Math.max(0, inputTokens - turnUsage.input);
         usage.interruptedOutputTokens = (usage.interruptedOutputTokens ?? 0) + Math.max(0, outputTokens - turnUsage.output);
         return true;
@@ -271,7 +265,11 @@ export function openVoiceSession(socket: WebSocket, sessionId: string, purpose: 
           if (Object.values(value).some(count => !Number.isSafeInteger(count) || count < 0) || value.cached > value.input ||
               value.input < turnUsage.input || value.output < turnUsage.output || value.cached < turnUsage.cached) {
             usage.llmUsageIncomplete = true;
-            return stop('voice_provider_usage_unavailable');
+            if (requireUsage) {
+              streaming = false;
+              return stop('voice_provider_usage_unavailable');
+            }
+            continue;
           }
           usage.inputTokens += value.input - turnUsage.input;
           usage.outputTokens += value.output - turnUsage.output;
@@ -292,9 +290,9 @@ export function openVoiceSession(socket: WebSocket, sessionId: string, purpose: 
         if ('incomplete' in event) incomplete = event.incomplete;
       }
       streaming = false;
-      if (turn.awaitingUsage && requireUsage && !signal.aborted) {
+      if (turn.awaitingUsage && !signal.aborted) {
         usage.llmUsageIncomplete = true;
-        return stop('voice_provider_usage_unavailable');
+        if (requireUsage) return stop('voice_provider_usage_unavailable');
       }
       if (!signal.aborted) chunker.flush().forEach(queueSpeech);
       await audio;
@@ -329,9 +327,10 @@ export function openVoiceSession(socket: WebSocket, sessionId: string, purpose: 
         ...(bytes ? [{ ...output, content: [{ type: 'output_audio', transcript: message.content }] }] : []), ...toolItems,
       ] } });
     } catch {
-      if (active === turn && turn.awaitingUsage && requireUsage) {
+      streaming = false;
+      if (active === turn && turn.awaitingUsage) {
         usage.llmUsageIncomplete = true;
-        stop('voice_provider_usage_unavailable');
+        if (requireUsage) stop('voice_provider_usage_unavailable');
       }
       if (active?.id === id) {
         abort.abort();
@@ -534,7 +533,7 @@ export function openVoiceSession(socket: WebSocket, sessionId: string, purpose: 
   function dispose() {
     if (closed) return;
     closed = true;
-    if (active?.awaitingUsage && requireUsage && !active.reserveInterruptedUsage()) {
+    if (active?.awaitingUsage && !active.reserveInterruptedUsage()) {
       usage.llmUsageIncomplete = true;
     }
     active?.abort.abort();

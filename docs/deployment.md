@@ -6265,7 +6265,7 @@ and restart the Home.
   - Optional controls:
     - `HAPPIER_FEATURE_VOICE__ENABLED` (`true`/`false`, default `true`)
     - `HAPPIER_FEATURE_VOICE__REQUIRE_SUBSCRIPTION` (`true`/`false`, defaults to `true` when `NODE_ENV=production`)
-    - `VOICE_FREE_SESSIONS_PER_MONTH` caps metered free Voice sessions per month. `0` disables the count cap.
+    - `VOICE_FREE_SESSIONS_PER_MONTH` caps free Voice sessions per month. It also caps renewable sessions when `VOICE_FREE_MINUTES_PER_MONTH` is unset on a self-hosted Home. `0` disables the count cap.
     - `VOICE_FREE_MINUTES_PER_MONTH` sets the base monthly Voice allowance. An explicit `0` includes no base minutes. A self-hosted Home with this setting unset renews its allowance per session.
     - `VOICE_MAX_CONCURRENT_SESSIONS` (default `1`)
     - `VOICE_MAX_SESSION_SECONDS` (default `1200`, min `30`)

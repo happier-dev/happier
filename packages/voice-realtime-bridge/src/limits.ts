@@ -4,7 +4,6 @@ export const defaultVoiceBridgeLimits = {
   maxAudioBytesPerSecond: 96 * 1024,
   maxBufferedAudioBytes: 48_000 * 120,
   maxMessagesPerSecond: 60,
-  maxTurnsPerSession: 120,
   maxLlmOutputTokens: 1024,
   maxTtsCharsPerTurn: undefined as number | undefined,
   maxConcurrentSessions: 200,
