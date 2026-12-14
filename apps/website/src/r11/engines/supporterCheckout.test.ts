@@ -28,6 +28,7 @@ afterEach(() => {
     vi.restoreAllMocks();
     vi.unstubAllEnvs();
     localStorage.clear();
+    sessionStorage.clear();
     document.body.replaceChildren();
 });
 
@@ -38,7 +39,8 @@ describe('website anonymous Supporter checkout', () => {
         navigate.mockImplementation((destination) => {
             const code = new URL(destination).searchParams.get('reference_id');
             expect(code).toMatch(/^[a-f0-9]{32}$/);
-            expect(code).toBe(localStorage.getItem(SUPPORTER_CODE_STORAGE_KEY));
+            expect(code).toBe(sessionStorage.getItem(SUPPORTER_CODE_STORAGE_KEY));
+            expect(localStorage.getItem(SUPPORTER_CODE_STORAGE_KEY)).toBeNull();
             observed.push(code!);
         });
 

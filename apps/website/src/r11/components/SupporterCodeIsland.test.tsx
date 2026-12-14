@@ -12,11 +12,13 @@ import {
 } from './SupporterCodeIsland';
 
 const VALID = '0123456789abcdef0123456789abcdef';
+const CHECKOUT_ID = 'c6260ca3-e2f4-4d02-9d09-66e36196db10';
 
-async function mountWith(stored: string | null) {
+async function mountWith(stored: string | null, search = `?checkout_id=${CHECKOUT_ID}`) {
+  window.history.replaceState(null, '', `/thanks${search}`);
   if (stored === null)
-    window.localStorage.removeItem(SUPPORTER_CODE_STORAGE_KEY);
-  else window.localStorage.setItem(SUPPORTER_CODE_STORAGE_KEY, stored);
+    window.sessionStorage.removeItem(SUPPORTER_CODE_STORAGE_KEY);
+  else window.sessionStorage.setItem(SUPPORTER_CODE_STORAGE_KEY, stored);
   const container = document.createElement('div');
   document.body.append(container);
   const root = createRoot(container);
@@ -26,6 +28,7 @@ async function mountWith(stored: string | null) {
 
 afterEach(() => {
   window.localStorage.clear();
+  window.sessionStorage.clear();
   document.body.innerHTML = '';
 });
 
@@ -52,6 +55,24 @@ describe('/thanks supporter code', () => {
       (a) => a.getAttribute('href') ?? '',
     );
     expect(links).toEqual([`happier://settings/plan?supporterCode=${VALID}`]);
+    await unmount();
+  });
+
+  it.each(['', '?checkout_id=cancelled', `?checkout_id=${CHECKOUT_ID}&checkout_id=${CHECKOUT_ID}`])(
+    'does not hand off a code without one valid checkout identifier (%s)',
+    async (search) => {
+      const { container, unmount } = await mountWith(VALID, search);
+      expect(container.querySelector('code')).toBeNull();
+      expect(container.querySelector('a')).toBeNull();
+      await unmount();
+    },
+  );
+
+  it('ignores a legacy code shared across tabs even on a Polar return', async () => {
+    window.localStorage.setItem(SUPPORTER_CODE_STORAGE_KEY, VALID);
+    const { container, unmount } = await mountWith(null);
+    expect(container.querySelector('code')).toBeNull();
+    expect(container.querySelector('a')).toBeNull();
     await unmount();
   });
 

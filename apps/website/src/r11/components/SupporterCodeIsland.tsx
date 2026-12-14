@@ -2,24 +2,22 @@ import { useEffect, useState } from 'react';
 import { SUPPORTER_CODE_STORAGE_KEY } from '../engines/supporterCheckout';
 
 /**
- * /thanks: the supporter code a website checkout carries to Polar as `reference_id`. The Supporter CTA mints it and
- * keeps it in local storage; /thanks, Polar's success URL, reads it back and hands it to the app. Ported from the 0.2
- * site's components/SupporterCode.tsx with its words (THANKS_PAGE), in the R11 page's own controls.
- *
- * The key and the app link are the contract with the app's Plans & Supporter sheet:
- * `happier://settings/plan?supporterCode=<code>` opens it with the code prefilled. The local code is only sent to Polar
- * as its checkout reference. The return URL carries Polar's checkout ID. Keep the Happier link on this private page.
+ * Polar's success URL carries a checkout ID. Hand off only the code stored by the checkout in this tab.
+ * The app verifies the code against the settled purchase when the buyer explicitly applies it.
  */
 // SupporterCodeV1Schema (packages/protocol/src/plans/supporterV1.ts). The test checks the two agree.
 export const SUPPORTER_CODE_PATTERN = /^[0-9a-f]{32}$/;
+const POLAR_CHECKOUT_ID_PATTERN = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 
 export function supporterAppLink(code: string): string {
   return `happier://settings/plan?supporterCode=${encodeURIComponent(code)}`;
 }
 
 function readCode(): string | null {
+  const checkoutIds = new URLSearchParams(window.location.search).getAll('checkout_id');
+  if (checkoutIds.length !== 1 || !POLAR_CHECKOUT_ID_PATTERN.test(checkoutIds[0] ?? '')) return null;
   try {
-    const raw = window.localStorage.getItem(SUPPORTER_CODE_STORAGE_KEY);
+    const raw = window.sessionStorage.getItem(SUPPORTER_CODE_STORAGE_KEY);
     return raw && SUPPORTER_CODE_PATTERN.test(raw) ? raw : null;
   } catch {
     // Private windows and blocked storage throw; the page still thanks them.

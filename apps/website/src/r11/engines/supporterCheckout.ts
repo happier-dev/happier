@@ -35,7 +35,7 @@ export function mountSupporterCheckout(
         try {
             const bytes = window.crypto.getRandomValues(new Uint8Array(16));
             const code = Array.from(bytes, (byte) => byte.toString(16).padStart(2, '0')).join('');
-            window.localStorage.setItem(SUPPORTER_CODE_STORAGE_KEY, code);
+            window.sessionStorage.setItem(SUPPORTER_CODE_STORAGE_KEY, code);
             destination.searchParams.set('reference_id', code);
         } catch {
             if (status) status.textContent = form.dataset.checkoutError ?? '';
