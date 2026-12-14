@@ -23,6 +23,7 @@ import {
   type WorkflowMaterializedLeafV1,
   type WorkflowProgressEnvelopeV1,
   type WorkflowStepExecutionSelection,
+  type WorkflowValueReference,
 } from '@happier-dev/protocol/workflows';
 import { abortAutomationRunForAuthoritativeCancellation } from '@/daemon/automation/automationRunCancellation';
 import {
@@ -1346,7 +1347,7 @@ describe('workflow coordinator', () => {
   it('omits optional Results whose producer was never reached in On Failure and Always', async () => {
     const store = createInMemoryWorkflowCoordinatorStore();
     const executed: string[] = [];
-    const optionalInput = [{ kind: 'result' as const,
+    const optionalInput: WorkflowValueReference[] = [{ kind: 'result' as const,
       producer: { blockId: 'source', scope: { kind: 'current' as const } }, path: [], optional: true }];
     const workflow: WorkflowDefinitionV1 = {
       ...definition([
