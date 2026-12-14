@@ -711,6 +711,7 @@ describe('Home atmosphere picture and Project mutations', () => {
         let conflict = false;
         const requests: ReturnType<typeof ProjectAccountRowMutationRequestV1Schema.parse>[] = [];
         const owner = ownerWithServices(services(async (path, init) => {
+            if (path === '/v1/account/encryption/currentness') return Response.json(createPlainAccountEncryptionCurrentnessFixture());
             if (path.endsWith('/list')) return new Response(JSON.stringify({ status: 'listed', coverage: 'complete', rows: [row] }));
             if (path.endsWith('/read')) return new Response(JSON.stringify({ status: 'present', row }));
             const request = ProjectAccountRowMutationRequestV1Schema.parse(JSON.parse(String(init?.body)));
@@ -1802,7 +1803,9 @@ describe('navigation placement Settings Actions', () => {
     });
     it('discovers and edits the Actions page nested policy without replacing other restrictions', async () => {
         const owner = createOwner();
-        await owner.action({ actionId: 'settings.set', input: { anchor: 'actions.createSession.machineReach', value: { kind: 'own_machine' } } });
+        const reach = owner.account().sessionAgentSpawnPolicyV1.machineReach;
+        expect(await owner.action({ actionId: 'settings.set', input: { anchor: 'actions.createSession.machineReach', value: { kind: 'own_machine' } } }))
+            .toMatchObject({ ok: false });
         expect(await owner.action({ actionId: 'settings.list', input: { pageId: 'actions' } }))
             .toMatchObject({ items: expect.arrayContaining([expect.objectContaining({
                 anchor: 'actions.createSession.allowEnvironmentVariables', readable: true, writable: true, storageScope: 'account',
@@ -1811,7 +1814,7 @@ describe('navigation placement Settings Actions', () => {
             .toMatchObject({ value: false });
         expect(await owner.action({ actionId: 'settings.get', input: { anchor: 'actions.createSession.allowEnvironmentVariables' } }))
             .toMatchObject({ value: false });
-        expect(owner.account().sessionAgentSpawnPolicyV1).toMatchObject({ machineReach: { kind: 'own_machine' }, allowEnvironmentVariables: false });
+        expect(owner.account().sessionAgentSpawnPolicyV1).toMatchObject({ machineReach: reach, allowEnvironmentVariables: false });
     });
     it('reads and changes machine creation through the canonical Account setting', async () => {
         const owner = createOwner();
