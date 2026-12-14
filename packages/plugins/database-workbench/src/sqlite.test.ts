@@ -267,6 +267,10 @@ describe('SQLite selected-file operations', () => {
     });
     it('reads binary and UTF-8 cell ranges and provides a single SQLite query plan', async () => {
         const { execute, path } = await fixture();
+        expect(await execute({ operation: 'statement.run', target, mode: 'read',
+            statement: { sql: 'SELECT count(*) FROM records', parameters: [] } })).toMatchObject({
+            ok: true, results: [{ durationMs: expect.any(Number), rows: [{ cells: [{ value: '4' }] }] }],
+        });
         const key = [{ column: 'id', value: { type: 'integer' as const, value: '1' } }];
         expect(await execute({ operation: 'cell.read', target, relation, key, column: 'bytes', range: { unit: 'bytes', offset: 0, length: 1 } })).toMatchObject({ ok: true, value: { type: 'partial', valueType: 'binary', value: 'AA==', range: { total: 2, length: 1 } }, completeness: { complete: false, continuation: { kind: 'cell', range: { offset: 1 } } } });
         expect(await execute({ operation: 'statement.explain', target, statement: { sql: 'SELECT * FROM records WHERE id=?', parameters: [{ type: 'integer', value: '1' }] }, mode: 'plan', accessMode: 'read' })).toMatchObject({ ok: true, format: 'text', plan: expect.stringContaining('SEARCH') });

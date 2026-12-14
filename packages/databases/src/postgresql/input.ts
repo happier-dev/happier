@@ -31,6 +31,7 @@ export function psqlInputScanner(mode: 'query' | 'dump' | 'statements', observe?
     const dollarPrefix = /\$[a-zA-Z0-9_\u0080-\uFFFF]*$/y;
     const positionalParameter = /\$[0-9]+/y;
     const numeric = /(?:0[xX][0-9a-fA-F_]+|0[oO][0-7_]+|0[bB][01_]+|(?:[0-9][0-9_]*(?:\.[0-9_]*)?|\.[0-9][0-9_]*)(?:[eE][+-]?[0-9][0-9_]*)?)/y;
+    const operator = /::|:=|[+\-*\/<>=~!@#%^&|`?]+/y;
     const numericTail = /(?:[eE][+-]?|[xXoObB])$/y;
     let quote: "'" | '"' | undefined;
     let escapeString = false;
@@ -239,7 +240,20 @@ export function psqlInputScanner(mode: 'query' | 'dump' | 'statements', observe?
                 } else if (identifier(char)) { word = char; wordStart = position; advance(); }
                 else {
                     if (char === '(') depth++; else if (char === ')') depth--;
-                    const start = position; advance(); emit('symbol', start, position);
+                    let width = 1;
+                    if (mode === 'statements') {
+                        operator.lastIndex = index;
+                        const matched = operator.exec(pending)?.[0];
+                        if (matched) {
+                            // Operators stop at a comment opener. PostgreSQL also splits trailing +/- unless
+                            // a non-standard operator character allows that suffix.
+                            const commentStart = matched.search(/--|\/\*/);
+                            const spelling = commentStart < 0 ? matched : matched.slice(0, commentStart);
+                            if (!final && commentStart < 0 && operator.lastIndex === pending.length) break;
+                            width = /[~!@#%^&|`?]/.test(spelling) ? spelling.length : Math.max(1, spelling.replace(/[+-]+$/, '').length);
+                        }
+                    }
+                    const start = position; advance(width); emit('symbol', start, position);
                 }
             }
             pending = index === pending.length ? '' : pending.slice(index);

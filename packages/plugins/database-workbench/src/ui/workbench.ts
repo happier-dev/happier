@@ -473,6 +473,12 @@ export function createWorkbenchInstance(options: WorkbenchOptions) {
             if (!held) {
                 held = createApplyControl({ drafts, readChanges: () => drafts.changesIn(controlKey), draftKey, target, isClosed: () => closed,
                     hasConflict: () => conflictAt(scope) !== undefined,
+                    holdPageForWrite: () => {
+                        const location = local.get('location');
+                        if (location.mode === 'data' && location.targetKey === targetKey && sameRelation(location.relation, relation)) {
+                            return instance.page(location).holdForWrite();
+                        }
+                    },
                     onOutcome: outcome => {
                         applyOutcomes.set(controlKey, outcome?.kind === 'conflict' && !conflictHasDraft(scope, outcome) ? undefined : outcome);
                     } }, targetKey, relation);

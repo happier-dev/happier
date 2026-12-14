@@ -56,6 +56,38 @@ export function createResource<T>(load: (signal: AbortSignal) => Promise<T>, equ
             return () => { listeners.delete(listener); };
         },
         demand,
+        holdForWrite() {
+            if (state.data === undefined) return;
+            const previousRequest = request;
+            // Review replaces the Browse pane while Apply is running. Keep its existing push demand open.
+            const reader = () => {};
+            readers.add(reader);
+            return (committed: boolean) => {
+                if (!committed) {
+                    readers.delete(reader);
+                    return;
+                }
+                return Promise.resolve().then(async () => {
+                    let replacement = previousRequest;
+                    try {
+                        while (request && request !== replacement) {
+                            replacement = request;
+                            await replacement;
+                        }
+                        if (replacement === previousRequest) {
+                            // Browse must be able to demand the committed rows if it returns before the push.
+                            cancel();
+                            request = undefined;
+                            publish({ status: 'loading' });
+                        } else if (state.status === 'failed' && state.data !== undefined) {
+                            publish({ status: 'failed', error: state.error });
+                        }
+                    } finally {
+                        readers.delete(reader);
+                    }
+                });
+            };
+        },
         accept(data: T) {
             if (disposed) return;
             request = Promise.resolve();

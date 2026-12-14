@@ -2,6 +2,10 @@ import { fingerprintDatabaseStatement, normalizeDatabaseTokens, type NormalizedD
 import { PostgresqlInputError, psqlInputScanner, type PostgresqlLexicalToken, type PostgresqlStatementRange } from './input.js';
 import { postgresqlStatementWords } from './identifiers.js';
 
+export const POSTGRESQL_TRANSACTION_CONTROL_COMMANDS: readonly string[] = [
+    'begin', 'start', 'commit', 'end', 'rollback', 'abort', 'savepoint', 'release',
+];
+
 type StatementObserver = Readonly<{
     token?(token: PostgresqlLexicalToken): void;
     blockComment?(range: PostgresqlStatementRange): void;

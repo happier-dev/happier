@@ -322,7 +322,8 @@ export function fitDatabaseOperationResult(input: DatabaseOperationInputV1, resu
     if (result.operation === 'statement.run') {
         const summaries = result.results.map(value => ({ columns: [], rows: [], completeness: incomplete(),
             ...(value.command !== undefined ? { command: value.command } : {}),
-            ...(value.affectedRows !== undefined ? { affectedRows: value.affectedRows } : {}) }));
+            ...(value.affectedRows !== undefined ? { affectedRows: value.affectedRows } : {}),
+            ...(value.durationMs !== undefined ? { durationMs: value.durationMs } : {}) }));
         // Admit acknowledgements first. If even their ordered list must be
         // shortened, do not traverse all original row/column metadata again.
         const summaryPrefix = fitList(summaries, (entries, completeness) => ({ ...result, results: entries, completeness }));

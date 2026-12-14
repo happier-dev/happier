@@ -2,7 +2,7 @@ import { isBaseCredentialDiagnosticKey, isUnsafeTelemetryDataKey } from '@happie
 import { computeHttpHmacSha256 } from '@happier-dev/plugin-sdk/http';
 import { maskDatabaseConnectionUrl, parseDatabaseConnectionUrl } from '../connection.js';
 import { PostgresqlInputError, type PostgresqlLexicalToken } from './input.js';
-import { normalizePostgresqlStatement } from './statement.js';
+import { normalizePostgresqlStatement, POSTGRESQL_TRANSACTION_CONTROL_COMMANDS } from './statement.js';
 import { postgresqlStatementWords } from './identifiers.js';
 
 export type PostgresqlObservationValue = null | boolean | number | string | PostgresqlObservationValue[] | { [key: string]: PostgresqlObservationValue };
@@ -66,7 +66,7 @@ export function createPostgresqlObservationNormalizer() {
    if (command === undefined) { command = value; if (command !== 'with') break; }
    else if (['select','insert','update','delete','merge'].includes(value)) { command = value; break; }
   }
-  const statementKind = command === 'select' ? 'select' : command && ['begin','start','commit','end','rollback','abort','savepoint','release'].includes(command) ? 'control' : command ? 'other' : 'unknown';
+  const statementKind = command === 'select' ? 'select' : command && POSTGRESQL_TRANSACTION_CONTROL_COMMANDS.includes(command) ? 'control' : command ? 'other' : 'unknown';
   const literalValues = tokens.filter(token => token.kind === 'literal').map(token => sql.slice(token.start,token.end));
   const equality = { parameters: { ...parameters }, literals: literalValues } satisfies PostgresqlObservationValue;
   const parameterIdentity = Object.keys(parameters).length || literalValues.length

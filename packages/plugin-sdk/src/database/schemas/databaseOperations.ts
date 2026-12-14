@@ -213,7 +213,7 @@ export const DatabaseRowsResultV1Schema = z.strictObject({
 { message: 'Rows must align with columns and partial cells require incomplete results.' }));
 export type DatabaseRowsResultV1 = z.infer<typeof DatabaseRowsResultV1Schema>;
 export const DatabaseStatementResultV1Schema = z.safeExtend(DatabaseRowsResultV1Schema, {
-    command: z.optional(z.string()), affectedRows: z.optional(count),
+    command: z.optional(z.string()), affectedRows: z.optional(count), durationMs: z.optional(z.number().check(z.nonnegative())),
 });
 export type DatabaseStatementResultV1 = z.infer<typeof DatabaseStatementResultV1Schema>;
 export const DatabaseCellResultV1Schema = z.strictObject({

@@ -78,8 +78,11 @@ export const supabaseDatabaseRuntime: DeploymentTargetDatabaseRuntimeV1 = {
           if (input.operation !== 'statement.run' || input.mode !== 'read') return unavailable;
           const sql = admitPostgresqlWorkbenchStatement(input.statement.sql);
           const parameters = input.statement.parameters.map(value => encodeParameter(postgresqlParameter(value)));
+          const startedAt = performance.now();
           const rows = await transport.execute({ sql, parameters }, operationSignal);
-          return fitDatabaseOperationResult(input, { ok: true, operation: 'statement.run', results: [decodePostgresqlObjectRowsV1(rows)] });
+          const durationMs = performance.now() - startedAt;
+          return fitDatabaseOperationResult(input, { ok: true, operation: 'statement.run',
+            results: [{ ...decodePostgresqlObjectRowsV1(rows), durationMs }] });
         } catch (error) {
           if (operationSignal.aborted) return { ok: false, status: 'cancelled', code: 'database_cancelled' };
           if (error instanceof PostgresqlOperationError) return error.failure;

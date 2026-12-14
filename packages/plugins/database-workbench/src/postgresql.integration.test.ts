@@ -4,7 +4,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { DatabaseOperationInputV1Schema, DatabaseReadStatementInputV1Schema, type DatabaseRowsContinuationV1 } from '@happier-dev/plugin-sdk/database';
+import { DatabaseOperationInputV1Schema, DatabaseOperationResultV1Schema, DatabaseReadStatementInputV1Schema, type DatabaseRowsContinuationV1 } from '@happier-dev/plugin-sdk/database';
+import { displayDatabaseStatementShape } from '@happier-dev/plugin-ui/components';
 import { openPostgresqlConnection } from './postgresql.js';
 
 const run = promisify(execFile);
@@ -105,6 +106,54 @@ $guard$`;
             expect(statementCount(statements)).toBe(4);
             expect(statements).toContain('pg_extension');
         } finally { await refreshed.close(); }
+    });
+
+    it('preserves PostgreSQL operators from statement statistics in the displayed shape', async () => {
+        const sql = `SELECT doc->>'a', doc->'a', doc#>>'{a,b}', id::text || "select"
+            FROM (SELECT items.*, note AS "select" FROM items) sample
+            WHERE id <> 0 AND id != 3 AND id >= 1 AND doc @> '{}'::jsonb`;
+        await run(join(binaries, 'psql'), ['-X', '-v', 'ON_ERROR_STOP=1', databaseUrl, '-c',
+            `CREATE EXTENSION IF NOT EXISTS pg_stat_statements; ${sql}`]);
+        const demand = await openPostgresqlConnection(databaseUrl);
+        try {
+            const result = await demand.execute({ operation: 'stats.read', target, request: {
+                kind: 'stats.read', group: 'statements', selection: { page: { rows: 100 }, order: 'calls' },
+            } });
+            if (!result.ok || result.operation !== 'stats.read' || result.observation.status !== 'available'
+                || result.observation.group !== 'statements') throw new Error('Statement statistics unavailable');
+            const shape = result.observation.data.find(row => row.shape?.includes('sample'))?.shape;
+            expect(shape).toBeDefined();
+            expect(displayDatabaseStatementShape(shape!)).toBe(
+                'SELECT doc ->> ?, doc -> ?, doc #>> ?, id::text || "select" FROM (SELECT items.*, note AS "select" FROM items) sample WHERE id <> ? AND id != ? AND id >= ? AND doc @> ?::jsonb',
+            );
+        } finally { await demand.close(); }
+    });
+
+    it('reports the duration of a native statement after result validation', async () => {
+        const result = DatabaseOperationResultV1Schema.parse(await connection.execute({ operation: 'statement.run', target, mode: 'read',
+            statement: { sql: 'SELECT 1 FROM pg_sleep(0.03)', parameters: [] } }));
+        expect(result).toMatchObject({ ok: true, operation: 'statement.run', results: [{ durationMs: expect.any(Number) }] });
+        if (!result.ok || result.operation !== 'statement.run') throw new Error('Expected the timed statement result');
+        const [statement] = result.results;
+        if (!statement || !('durationMs' in statement)) throw new Error('Expected a statement duration');
+        expect(statement.durationMs).toBeGreaterThanOrEqual(30);
+    });
+
+    it('keeps the workload copy of a Browse query without counting the Workbench read', async () => {
+        await run(join(binaries, 'psql'), ['-X', '-v', 'ON_ERROR_STOP=1', databaseUrl, '-c',
+            'CREATE EXTENSION IF NOT EXISTS pg_stat_statements; SELECT "id" FROM "public"."items" ORDER BY "id" ASC NULLS LAST LIMIT 3']);
+        const demand = await openPostgresqlConnection(databaseUrl);
+        try {
+            expect(await demand.execute({ operation: 'rows.read', target, relation: { schema: 'public', name: 'items' },
+                columns: ['id'], order: [], page: { rows: 2 } })).toMatchObject({ ok: true, operation: 'rows.read' });
+            const result = await demand.execute({ operation: 'stats.read', target, request: {
+                kind: 'stats.read', group: 'statements', selection: { page: { rows: 100 }, order: 'calls' },
+            } });
+            if (!result.ok || result.operation !== 'stats.read' || result.observation.status !== 'available'
+                || result.observation.group !== 'statements') throw new Error('Statement statistics unavailable');
+            expect(result.observation.data.filter(row => row.shape?.startsWith('select "id" from "public"')))
+                .toMatchObject([{ calls: '1' }]);
+        } finally { await demand.close(); }
     });
 
     it('reads lossless ordered typed rows and zero-row metadata over the same demand connection', async () => {

@@ -206,8 +206,8 @@ export function formatCaptureShare(value: number | null, locale?: string): strin
   return `${formatter ? formatter.format(pct) : pct.toFixed(maxFractionDigits)}%`;
 }
 
-const TIGHT_BEFORE = new Set(['.', ',', ')', ']', ';', ':']);
-const TIGHT_AFTER = new Set(['.', '(', '[', ':']);
+const TIGHT_BEFORE = new Set(['.', ',', ')', ']', ';', ':', '::']);
+const TIGHT_AFTER = new Set(['.', '(', '[', ':', '::']);
 const COMPOUND_COMPARISONS = new Set(['>=', '<=', '<>', '!=']);
 /** Words a parenthesis keeps its space after ("in (?, ?)"); any other name before one is a call ("count(*)"). */
 const SPACED_BEFORE_PAREN = new Set(['and', 'as', 'by', 'exists', 'from', 'in', 'into', 'join', 'not', 'on', 'or', 'over',
@@ -218,7 +218,7 @@ const SPACED_BEFORE_PAREN = new Set(['and', 'as', 'by', 'exists', 'from', 'in', 
  * fingerprint key; this reads it as SQL: no space around `.`, `::` and inside brackets, none before `,`, and a call's
  * parenthesis against its name. Comparison operators stay together and quoted names keep their own spaces.
  */
-const SQL_SHAPE_TOKEN_RE = /"(?:[^"]|"")*"|`(?:[^`]|``)*`|\S+/g;
+const SQL_SHAPE_TOKEN_RE = /"(?:[^"]|"")*"|`(?:[^`]|``)*`|'(?:[^']|'')*'|\S+/g;
 /**
  * The words read in capitals (lab dbInsights: "SELECT * FROM invoice_lines WHERE …"). A shape is lowercased for its
  * key; names stay as the shape has them, and a quoted name is never a keyword.

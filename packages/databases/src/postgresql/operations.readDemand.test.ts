@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { executePostgresqlOperation, type PostgresqlQuery } from './operations.js';
 import { createDatabaseDescriptorV1Fixture } from '@happier-dev/database-protocol/testing/v1';
+import { POSTGRESQL_WORKBENCH_READ_PREFIX } from './workbenchIdentity.js';
 
 describe('PostgreSQL page and cell demand', () => {
     it('resolves repeated enum columns in one catalogue read and skips it for built-in results', async () => {
@@ -49,7 +50,8 @@ describe('PostgreSQL page and cell demand', () => {
         const queries: string[] = [];
         const query: PostgresqlQuery = async ({ text }) => {
             queries.push(text);
-            const fields = text.startsWith('SELECT "id"') ? [{ name: 'id', dataTypeID: 20 }] : [];
+            const sql = text.startsWith(POSTGRESQL_WORKBENCH_READ_PREFIX) ? text.slice(POSTGRESQL_WORKBENCH_READ_PREFIX.length) : text;
+            const fields = sql.startsWith('SELECT "id"') ? [{ name: 'id', dataTypeID: 20 }] : [];
             let rows: (string | null)[][];
             if (text.includes('SELECT selected.relkind')) rows = [['r',
                 JSON.stringify([['id', '20', 'bigint', 'true', null, 'false'], ['body', '25', 'text', 'false', null, 'false']]),
@@ -57,8 +59,8 @@ describe('PostgreSQL page and cell demand', () => {
                     JSON.stringify([['items_pkey', 'true', 'true', '["id"]', null, '["id"]', '["asc"]']]),
                     JSON.stringify([['items_parent', 'public', 'parent', '["id"]', '["id"]', 'true']]), null,
                 ] : [])]];
-            else if (text.startsWith('SELECT "id"')) rows = [['7'], ['8']];
-            else if (text.startsWith('SELECT substring')) rows = [['\\xefbbbf68', '5']];
+            else if (sql.startsWith('SELECT "id"')) rows = [['7'], ['8']];
+            else if (sql.startsWith('SELECT substring')) rows = [['\\xefbbbf68', '5']];
             else throw new Error('Unexpected PostgreSQL statement');
             return { fields, rows, command: 'SELECT', rowCount: rows.length };
         };

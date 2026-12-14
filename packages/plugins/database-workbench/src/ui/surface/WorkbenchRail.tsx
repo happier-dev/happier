@@ -30,7 +30,7 @@ import {
   useDatabaseRelationSearch,
   useDatabaseSchemaRelations,
   useWorkbenchInstance,
-  useWorkbenchLocation,
+  useWorkbenchPlace,
 } from '../hooks.js';
 import { sameRelation } from '../location.js';
 import { workbenchTargetKey } from '../workbench.js';
@@ -607,13 +607,13 @@ export function WorkbenchRail(props: Readonly<{
   pushes?: boolean;
 }>) {
   const instance = useWorkbenchInstance();
-  const location = useWorkbenchLocation();
+  const selected = useWorkbenchPlace();
   const descriptor = instance.target(props.targetKey);
   const chromeShowsTitle = useHappierPageChrome()?.showsTitle === true;
   const nameInChrome = props.pushes === true && chromeShowsTitle;
   const open = React.useCallback(
     (intent: RailIntent) => {
-      void location.navigate(
+      void instance.navigate(
         intent.mode === 'overview'
           ? { mode: 'overview', relation: undefined }
           : intent.mode === 'console' || intent.mode === 'insights'
@@ -621,16 +621,9 @@ export function WorkbenchRail(props: Readonly<{
             : { mode: intent.mode, relation: intent.relation },
       );
     },
-    [location],
+    [instance],
   );
   const openConsole = React.useCallback(() => open({ mode: 'console' }), [open]);
-  const selected = React.useMemo(
-    () => ({
-      mode: location.mode,
-      ...(location.relation ? { relation: location.relation } : {}),
-    }),
-    [location.mode, location.relation],
-  );
   const rail = {
     targetKey: props.targetKey,
     header: <DatabaseIdentity descriptor={descriptor} nameInChrome={nameInChrome} />,
@@ -638,7 +631,7 @@ export function WorkbenchRail(props: Readonly<{
   } as const;
   // Queries are saved against a saved connection; a Dev servers database has none and reads nothing for them.
   return descriptor.target.kind === 'connection'
-    ? <SavedQueryRail {...rail} onOpenedSaved={openConsole} consoleOpen={location.mode === 'console'} />
+    ? <SavedQueryRail {...rail} onOpenedSaved={openConsole} consoleOpen={selected.mode === 'console'} />
     : <WorkbenchRailList {...rail} />;
 }
 

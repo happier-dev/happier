@@ -27,7 +27,8 @@ import {
   useDatabaseMachineDisplayName,
   useDatabaseTargets,
   useWorkbenchInstance,
-  useWorkbenchLocation,
+  useWorkbenchMode,
+  useWorkbenchPlace,
 } from '../hooks.js';
 import type { WorkbenchClient, WorkbenchLocation } from '../models.js';
 import { DatabaseConsole } from './DatabaseConsole.js';
@@ -104,7 +105,7 @@ export function WorkbenchMain(props: Readonly<{
   /** The page's own Overview offers Forget database; a rail's details never do. */
   onForgot?: () => void;
 }>) {
-  const location = useWorkbenchLocation();
+  const { mode, relation } = useWorkbenchPlace();
   const layout = useHappierCollectionLayout();
   const [reviewing, setReviewing] = React.useState(false);
   const receiptFocus = usePluginUiFocusTarget();
@@ -124,12 +125,11 @@ export function WorkbenchMain(props: Readonly<{
   // the wide split still own the Size tile and its stats read. The page still names the
   // database: the navigation bar shows its header's title, and the rail leaves the name to it.
   if (props.root && layout?.mode !== 'split') return <PageHeader title={label} />;
-  const relation = location.relation;
-  if (location.mode === 'console')
+  if (mode === 'console')
     return <DatabaseConsole targetKey={props.targetKey} />;
-  if (location.mode === 'insights')
+  if (mode === 'insights')
     return <InsightsPane targetKey={props.targetKey} />;
-  if (!relation || location.mode === 'overview')
+  if (!relation || mode === 'overview')
     return <OverviewPane targetKey={props.targetKey} scope={props.scope} {...(props.onForgot ? { onForgot: props.onForgot } : {})} />;
   if (reviewing)
     return (
@@ -141,7 +141,7 @@ export function WorkbenchMain(props: Readonly<{
     );
   return (
     <Stack gap="medium" grow>
-      {location.mode === 'structure' ? (
+      {mode === 'structure' ? (
         <>
           <RelationHeader targetKey={props.targetKey} />
           <Stack grow>
@@ -413,7 +413,7 @@ function UnreachedWorkbenchLayout({ context, target, display, place, state }: Re
 type WorkbenchLayoutScope = Readonly<{ targetKey: string; scope: WorkbenchLaunchInput['scope'] }>;
 
 function FileWorkbenchLayout(props: WorkbenchLayoutScope) {
-  const { mode } = useWorkbenchLocation();
+  const mode = useWorkbenchMode();
   return <WorkbenchLayout {...props} root={mode === 'overview'} filePreview />;
 }
 

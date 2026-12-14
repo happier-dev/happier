@@ -107,7 +107,7 @@ const ResultRows = React.memo(function ResultRows(
         <ContentInset><Text
           tone="secondary"
           variant="meta"
-          value={props.result.completeness.complete
+          value={statementSummary(props.result.completeness.complete
             ? rows.length === 1
               ? props.translate('plugins.database.console.oneRow', '1 row')
               : props.translate('plugins.database.console.rowCount', '{count} rows', { count: String(rows.length) })
@@ -115,12 +115,20 @@ const ResultRows = React.memo(function ResultRows(
               'plugins.database.console.partial',
               'Showing the first {count} rows',
               { count: String(rows.length) },
-            )}
+            ), props.result.durationMs, props.translate)}
         /></ContentInset>
       }
     />
   );
 });
+
+const statementMilliseconds = new Intl.NumberFormat(undefined, { maximumFractionDigits: 2 });
+
+function statementSummary(label: string, durationMs: number | undefined, translate: PluginTranslate) {
+  return durationMs === undefined ? label : translate('plugins.database.console.timedResult', '{label} · {duration} ms', {
+    label, duration: statementMilliseconds.format(durationMs),
+  });
+}
 
 function ConsoleResult(
   props: Readonly<{
@@ -156,7 +164,7 @@ function ConsoleResult(
       <ContentInset>
         <Text
           tone="secondary"
-          value={
+          value={statementSummary(
             last.affectedRows === '1'
               ? props.translate('plugins.database.console.affectedOne', '1 row changed')
               : last.affectedRows !== undefined
@@ -165,8 +173,10 @@ function ConsoleResult(
                   '{count} rows changed',
                   { count: last.affectedRows },
                 )
-              : props.translate('plugins.database.console.done', 'Done')
-          }
+              : props.translate('plugins.database.console.done', 'Done'),
+            last.durationMs,
+            props.translate,
+          )}
         />
       </ContentInset>
     );

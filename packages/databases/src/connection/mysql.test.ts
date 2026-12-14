@@ -113,6 +113,7 @@ it('uses one native prepared stream for a demanded SQL page and retains a rerun'
         expect(await connection.execute({ operation: 'statement.run', target, mode: 'read',
             statement: { sql, parameters: [{ type: 'text', value: '0' }] },
             demand: { rows: 2, window: { kind: 'rows', offset: 6 } } })).toMatchObject({ ok: true, results: [{
+                durationMs: expect.any(Number),
                 rows: [{ cells: [{ value: '7' }] }, { cells: [{ value: '8' }] }],
                 completeness: { complete: false, reason: 'page', continuation: { kind: 'rerun', snapshot: false,
                     demand: { window: { kind: 'rows', offset: 8 } } } },

@@ -87,6 +87,7 @@ describe('Supabase managed database runtime', () => {
         expect.objectContaining({ operation: 'edits.apply', available: false, code: 'database_operation_unavailable' }),
       ]) }], completeness: { complete: true } });
       expect(result).toMatchObject({ ok: true, operation: 'statement.run', results: [{
+        durationMs: expect.any(Number),
         columns: ['value', 'empty', 'absent', 'payload'].map(name => ({ name, nativeType: 'unknown', semanticType: 'unknown' })),
         rows: [{ cells: [{ type: 'text', value: '9007199254740993' }, { type: 'text', value: '' }, { type: 'null' }, { type: 'json', value: '{"nested":true}' }] }],
         completeness: { complete: false, reason: 'transport_unproven' },

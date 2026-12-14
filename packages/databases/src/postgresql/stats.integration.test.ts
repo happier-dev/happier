@@ -92,6 +92,17 @@ describe.skipIf(!binaries)('PostgreSQL stats against a real engine', () => {
             if (result.ok && result.operation === 'stats.read') expect(result.observation.observedAtMs).toBeGreaterThan(0);
         }
     });
+    it('excludes transaction control before ranking and preserves ordinary user statements', () => {
+        psql('BEGIN READ ONLY; SELECT id FROM selected.items WHERE id > 0; COMMIT');
+        const request = { kind: 'stats.read', group: 'statements', selection: { page: { rows: 100 }, order: 'calls' } } as const;
+        const version = psql("SELECT extversion FROM pg_extension WHERE extname='pg_stat_statements'").trim();
+        const result = execute(compilePostgresqlStatsV1(request, { pgStatStatements: { schema: 'custom stats', version } }));
+        if (result.status !== 'available' || result.group !== 'statements') throw new Error('Statement statistics unavailable');
+        const shapes = result.data.map(row => row.shape);
+        expect(shapes).toEqual(expect.arrayContaining([expect.stringMatching(/^select id from selected \. items where/)]));
+        expect(shapes.filter(shape => /^(begin|commit)\b/u.test(shape ?? ''))).toEqual([]);
+    });
+
     it('pages by total estimated bytes with stable names for ties using only the returned offset', () => {
         psql(`CREATE SCHEMA paged; CREATE TABLE paged.alpha(id integer); CREATE TABLE paged.beta(id integer);
             CREATE TABLE paged.gamma(id integer); INSERT INTO paged.gamma SELECT generate_series(1,10000);

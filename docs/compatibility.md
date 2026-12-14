@@ -12713,6 +12713,13 @@ types. Existing positional requests keep their behavior. The Analytics Views
 series Action and Workbench must use matching 0.3 builds because earlier strict
 statement input schemas reject the field.
 
+The unreleased 0.3 `database.statement.run` result includes optional
+`durationMs` for each statement. The executor measures the statement call
+before projecting its rows. Console can still display results that omit the
+measurement. Use matching 0.3 executor, SDK, and UI builds because earlier strict
+result readers reject the field. The released 0.2 client has no Workbench
+statement result contract.
+
 The unreleased 0.3 Database Workbench `targets/list` Action accepts a
 `connection` scope with the existing closed owner Account and connection IDs.
 It returns the admitted connection descriptor or the connection owner's typed

@@ -66,7 +66,9 @@ import type { SavedSecretChoiceListProps } from '@happier-dev/plugin-ui/componen
 import { PluginUiHostPresentationScope, type PluginUiPresentationHost } from '@happier-dev/plugin-ui/advanced';
 import { HappierUiEnvironmentProvider, projectHappierUiEnvironment } from '@happier-dev/plugin-ui/environment';
 import { RelationStructure } from './RelationStructure.js';
+import * as relationDataComponents from './RelationData.js';
 import { renderSurface as renderPanel } from './DatabasesPanel.js';
+import * as workbenchPageComponents from './WorkbenchPage.js';
 import { activate, openWorkbenchPage, renderSurface as renderPage } from './WorkbenchPage.js';
 import type { PluginUiHostApi, RenderContext } from '@happier-dev/plugin-sdk/ui';
 import { useDatabaseConsoleEditor, useDatabasePaneState, useWorkbenchDraft, WorkbenchProvider } from '../hooks.js';
@@ -76,8 +78,10 @@ import { DatabaseConsole } from './DatabaseConsole.js';
 import { StagedReview } from './StagedChanges.js';
 import { databaseTargetKey, WORKBENCH_DISPLAY_PAGE_ROWS, useMountedWorkbenchAddress, useWorkbenchMount } from './mount.js';
 import { WorkbenchRailList } from './WorkbenchRail.js';
+import * as workbenchRailComponents from './WorkbenchRail.js';
 import { TableDirectory } from './TableDirectory.js';
 import { InsightsPane } from './insights/InsightsPane.js';
+import * as insightsComponents from './insights/InsightsPane.js';
 import { RelationHeader } from './RelationHeader.js';
 import { RowFilters } from './RowFilters.js';
 import { NewRow } from './NewRow.js';
@@ -1305,6 +1309,74 @@ describe('Database workbench surfaces', () => {
       await settle();
       expect([directoryCommits.mock.calls.length, insightsCommits.mock.calls.length]).toEqual([0, 0]);
     } finally { await fixture.dispose(); }
+  });
+
+  it('renders the next row page without redrawing Workbench navigation or Insights', async () => {
+    const targetKey = databaseTargetKey(descriptor);
+    const renderRail = vi.spyOn(workbenchRailComponents, 'WorkbenchRail');
+    const renderMain = vi.spyOn(workbenchPageComponents, 'WorkbenchMain');
+    const renderGrid = vi.spyOn(relationDataComponents, 'RelationData');
+    const renderInsights = vi.spyOn(insightsComponents, 'InsightsPane');
+    const daemon = daemonAnswers([descriptor]);
+    const executeAction = vi.fn<NonNullable<PluginUiTestkitHostHandlers['executeAction']>>(async request => {
+      const answer = await daemon(request);
+      if (request.action !== databaseActionLocalIdV1(DATABASE_ROWS_READ_ACTION_ID_V1)) return answer;
+      const result = DatabaseOperationResultV1Schema.parse(answer);
+      if (!result.ok || result.operation !== 'rows.read') throw new Error('Expected rows');
+      const input = request.input as Record<string, JsonValue>;
+      const { target, relation, columns, order } = input;
+      const page = input.page as { continuation?: { offset: number } };
+      if (page.continuation) return projectNativeJsonValueForTransport({ ...result, result: { ...result.result, rows: [{
+        cells: [{ type: 'integer', value: '48213' }, { type: 'text', value: 'INV-2026-04813' }, { type: 'text', value: 'paid' }],
+      }] } });
+      return projectNativeJsonValueForTransport({ ...result, result: { ...result.result,
+        completeness: { complete: false, reason: 'page', continuation: {
+          kind: 'offset', offset: 1, binding: { target, relation, columns, order },
+        } },
+      } });
+    });
+    function MountedWorkbench(context: RenderContext) {
+      const instance = useWorkbenchMount(context, { scope, descriptor }, {
+        targetKey, mode: 'data', relation: invoices, sort: [], columns: [], page: { rows: 50, offset: 0 }, fkTrail: [],
+      }, { pageLocation: false });
+      if (!instance) return null;
+      return <WorkbenchProvider instance={instance}>
+        <workbenchRailComponents.WorkbenchRail targetKey={targetKey} />
+        <workbenchPageComponents.WorkbenchMain targetKey={targetKey} scope={scope} />
+        <insightsComponents.InsightsPane targetKey={targetKey} />
+      </WorkbenchProvider>;
+    }
+    const fixture = await createPluginUiTestkit({
+      identity: { instanceId: 'relation-paging-renders', mountNonce: 'relation-paging-renders' },
+      authorPlugin: { id: 'happier.database', version: '0.0.0' }, surface: defineUiSurface(MountedWorkbench),
+      surfaceContext: createSurfaceContextFixture(), adapter: createPluginUiRnwSemanticSurfaceAdapter(),
+      handlers: { ...connectionResourceHandlers(), executeAction },
+    });
+    try {
+      await settle(20);
+      expect(await fixture.getByText('48212')).toBeTruthy();
+      const renders = { rail: renderRail, main: renderMain, grid: renderGrid, insights: renderInsights };
+      const counts = () => Object.fromEntries(Object.entries(renders).map(([name, render]) => [name, render.mock.calls.length]));
+      const initial = counts();
+      for (const render of Object.values(renders)) render.mockClear();
+      executeAction.mockClear();
+      await fixture.press(await fixture.getByRole('button', { name: 'Next rows' }));
+      await settle();
+      expect(await fixture.getByText('48213')).toBeTruthy();
+      const paging = counts();
+      console.info('Workbench component renders', { initial, paging });
+      expect(executeAction.mock.calls.map(([request]) => request.action)).toEqual([
+        databaseActionLocalIdV1(DATABASE_ROWS_READ_ACTION_ID_V1),
+      ]);
+      expect(paging).toMatchObject({ rail: 0, main: 0, insights: 0 });
+      expect(paging.grid).toBeGreaterThan(0);
+    } finally {
+      await fixture.dispose();
+      renderRail.mockRestore();
+      renderMain.mockRestore();
+      renderGrid.mockRestore();
+      renderInsights.mockRestore();
+    }
   });
 
   it('searches all schemas in one paged catalog request on the first keystroke', async () => {
@@ -3961,6 +4033,7 @@ describe('Database workbench surfaces', () => {
             columns: ['id', 'customer_id', 'invoice_key', 'total'].map(name => ({ name, nativeType: 'int8', semanticType: 'integer' })),
             rows: [{ cells: ['1001', '2002', '3003', '4004'].map(value => ({ type: 'integer', value })) }],
             command: 'SELECT',
+            durationMs: 42,
             completeness: { complete: true },
           }] } };
         },
@@ -3977,6 +4050,7 @@ describe('Database workbench surfaces', () => {
       await settle(20);
       expect(await fixture.getByText('1001')).toBeTruthy();
       expect(await fixture.getByText('2002 · 3003 · 4,004')).toBeTruthy();
+      expect(await fixture.getByText('1 row · 42 ms')).toBeTruthy();
       expect(renderResult).toHaveBeenCalled();
       // The perf journey dbw-console-run waits on a result row.
       expect(document.querySelector('[data-testid^="database-result-row:"]')).not.toBeNull();

@@ -1,10 +1,12 @@
 import type { DatabaseStatsReadV1 } from '@happier-dev/plugin-sdk/database';
 import type { DatabaseStatsSqlPlanV1 } from '../stats.js';
 import { statsSqlPlan, statsText, statsCounter, statsNumber, statsBoolean, statsOptional, statsShape, statsRelation, statsSize, statsJsonArray, statsJsonObject } from '../stats.js';
-import { normalizePostgresqlStatement } from './statement.js';
+import { normalizePostgresqlStatement, POSTGRESQL_TRANSACTION_CONTROL_COMMANDS } from './statement.js';
 import { quotePostgresqlIdentifier } from './identifiers.js';
 import { postgresqlEstimatedBytes, postgresqlRelationSizeColumns, postgresqlRelationSizeJoin, postgresqlRelationTotalPages } from './relationSize.js';
 import { POSTGRESQL_WORKBENCH_APPLICATION_NAME, POSTGRESQL_WORKBENCH_READ_PREFIX, postgresqlWorkbenchReadSql } from './workbenchIdentity.js';
+
+const transactionControl = String.raw`^[[:space:]]*(${POSTGRESQL_TRANSACTION_CONTROL_COMMANDS.join('|')})\M`;
 
 function diagnosticShape(sql: string | undefined): string | undefined {
     const safe = statsShape(sql, normalizePostgresqlStatement);
@@ -69,6 +71,7 @@ export function compilePostgresqlStatsV1(
         const extensionMetadata = `${bind(extension.version)}::text AS extension_version, ${metadata},
             ${minor >= 9 ? 'info.stats_reset::text AS extension_stats_reset, info.dealloc::text AS deallocated' : 'NULL::text AS extension_stats_reset, NULL::text AS deallocated'}`;
         const workbenchPrefix = bind(POSTGRESQL_WORKBENCH_READ_PREFIX);
+        const transactionControlPattern = bind(transactionControl);
         return statsSqlPlan('postgresql', operation, { sql: postgresqlWorkbenchReadSql(`SELECT r.*, ${extensionMetadata}
             FROM (SELECT 1) available ${info}
             LEFT JOIN LATERAL (SELECT ${key} AS key, current_database() AS database, s.userid::text AS user_id,
@@ -79,6 +82,7 @@ export function compilePostgresqlStatsV1(
                 ${minor >= 11 ? ', s.stats_since::text AS stats_started_at' : ''}
                 FROM ${namespace}."pg_stat_statements" s WHERE s.dbid = (SELECT oid FROM pg_catalog.pg_database WHERE datname = current_database())
                 AND pg_catalog.left(s.query, ${POSTGRESQL_WORKBENCH_READ_PREFIX.length}) IS DISTINCT FROM ${workbenchPrefix}
+                AND (s.query ~* ${transactionControlPattern}) IS NOT TRUE
                 ${predicate} ORDER BY ${preferExact}${order} DESC, s.dbid, s.userid, s.queryid${minor >= 9 ? ', s.toplevel' : ''}${pagination}) r ON TRUE
             `), parameters }, rows => rows.filter(row => row.key !== undefined).map(row => ({
             key: statsText(row, 'key'), database: statsText(row, 'database'), ...statsOptional('user', statsText(row, 'user_id')),

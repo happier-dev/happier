@@ -380,8 +380,12 @@ export async function executeMysqlOperation(input: DatabaseOperationInputV1, que
             }));
             const results: DatabaseStatementResultV1[] = [];
             for (const [statementIndex, statement] of statements.entries()) {
-                try { results.push(decodeMysqlResult(await query(statement))); }
-                catch (error) {
+                try {
+                    const startedAt = performance.now();
+                    const native = await query(statement);
+                    const durationMs = performance.now() - startedAt;
+                    results.push({ ...decodeMysqlResult(native), durationMs });
+                } catch (error) {
                     const cause = { ...mysqlFailureCause(error), statementIndex };
                     throw new MysqlOperationError({ ok: false, status: 'failed',
                         code: cause.source === 'engine' ? 'database_engine_error' : 'database_transport_error', cause });

@@ -368,7 +368,7 @@ async function readRows(query: PostgresqlQuery, input: DatabaseRowsReadInputV1):
     if (order.length) statement.text += ` ORDER BY ${order.map(item => `${quotePostgresqlIdentifier(item.column)} ${(item.direction === 'asc') !== backward ? 'ASC' : 'DESC'} NULLS ${(item.nulls === 'first' || (!item.nulls && item.direction === 'desc')) !== backward ? 'FIRST' : 'LAST'}`).join(',')}`;
     statement.values.push(String(input.page.rows + 1)); statement.text += ` LIMIT $${statement.values.length}`;
     if (continuation?.kind === 'offset') { statement.values.push(String(continuation.offset)); statement.text += ` OFFSET $${statement.values.length}`; }
-    const native = await query(statement);
+    const native = await query({ ...statement, text: postgresqlWorkbenchReadSql(statement.text) });
     const decoded = decodePostgresqlResult(native);
     return fitDatabaseRowsRead(input, decoded.rows, { output, primaryKey: metadata.primaryKey, order: order.map(item => item.column), backward,
         columns: selected.map(column => columnByName.get(column)!),
@@ -392,7 +392,7 @@ async function readCell(query: PostgresqlQuery, input: DatabaseCellReadInputV1):
     // Clamp to substring's int32 range. OFFSET 0 keeps the byte expression from being inlined at each use.
     statement.text = `SELECT substring(bytes FROM LEAST(${offset}::numeric,pg_catalog.octet_length(bytes)::numeric+1)::integer FOR LEAST(${length}::numeric,pg_catalog.octet_length(bytes))::integer),pg_catalog.octet_length(bytes)::text
         FROM (SELECT ${bytes} AS bytes FROM ${qualified(input.relation)} WHERE ${key.join(' AND ')} OFFSET 0) cell`;
-    const result = await query(statement);
+    const result = await query({ ...statement, text: postgresqlWorkbenchReadSql(statement.text) });
     if (!result.rows[0]) unavailable('row_missing');
     const raw = result.rows[0][0];
     if (raw === null) return { ok: true, operation: 'cell.read', value: { type: 'null' }, completeness: { complete: true } };
@@ -516,8 +516,11 @@ async function executeDialectOperation(input: DatabaseOperationInputV1, query: P
             for (const [statementIndex, statement] of statements.entries()) {
                 const text = admitPostgresqlWorkbenchStatement(statement.sql);
                 try {
-                    const native = await query({ text, values: statement.parameters.map(postgresqlParameter) });
-                    results.push(decodePostgresqlResult(native, await readResultTypeNames(query, native.fields)));
+                    const values = statement.parameters.map(postgresqlParameter);
+                    const startedAt = performance.now();
+                    const native = await query({ text, values });
+                    const durationMs = performance.now() - startedAt;
+                    results.push({ ...decodePostgresqlResult(native, await readResultTypeNames(query, native.fields)), durationMs });
                 } catch (error) {
                     if (error instanceof PostgresqlOperationError) throw error;
                     const cause = { ...postgresqlFailureCause(error), statementIndex };
@@ -543,7 +546,7 @@ async function executeDialectOperation(input: DatabaseOperationInputV1, query: P
                         const keyStatement: PostgresqlCompiledStatement = { text: '', values: [] };
                         const key = change.key.map(item => matchKey(keyStatement, item));
                         keyStatement.text = `SELECT 1 FROM ${qualified(input.relation)} WHERE ${key.join(' AND ')} LIMIT 1`;
-                        const keyResult = await query(keyStatement);
+                        const keyResult = await query({ ...keyStatement, text: postgresqlWorkbenchReadSql(keyStatement.text) });
                         throw new PostgresqlOperationError({ ok: false, status: 'conflict', code: 'database_edit_conflict', changeIndex,
                             reason: keyResult.rows.length === 0 ? 'row_missing' : 'row_changed' });
                     }

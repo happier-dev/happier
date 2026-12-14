@@ -416,8 +416,13 @@ export function executeSqliteOperation(input: DatabaseOperationInputV1, query: S
             const statements = input.mode === 'read' ? [input.statement] : input.statements;
             const results: DatabaseStatementResultV1[] = [];
             for (const [statementIndex, statement] of statements.entries()) {
-                try { results.push(decodeSqliteResult(query(compileStatement(statement)))); }
-                catch (error) { if (error instanceof Error) Object.assign(error, { statementIndex }); throw error; }
+                try {
+                    const compiled = compileStatement(statement);
+                    const startedAt = performance.now();
+                    const native = query(compiled);
+                    const durationMs = performance.now() - startedAt;
+                    results.push({ ...decodeSqliteResult(native), durationMs });
+                } catch (error) { if (error instanceof Error) Object.assign(error, { statementIndex }); throw error; }
             }
             return { ok: true, operation: input.operation, results };
         }

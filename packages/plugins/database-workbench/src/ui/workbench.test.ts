@@ -21,6 +21,7 @@ it('retains opened pages across switches and only reads on new demand, Refresh o
         target: descriptor.target, relation, columns: ['id'], order: [],
     } };
     let firstId = '9007199254740993';
+    let committedRead: Promise<void> | undefined;
     let markFirstStructureStarted!: () => void;
     let releaseFirstStructure!: () => void;
     const firstStructureStarted = new Promise<void>(resolve => { markFirstStructureStarted = resolve; });
@@ -51,6 +52,7 @@ it('retains opened pages across switches and only reads on new demand, Refresh o
             if (input.operation === 'rows.read') {
                 const later = input.page.continuation?.kind === 'offset' && input.page.continuation.offset === 1;
                 const cell = { type: 'integer', value: later ? '9007199254740995' : firstId } as const;
+                if (committedRead) await committedRead;
                 return { ok: true, operation: input.operation, result: { columns: structure.columns,
                     rows: [{ cells: [cell], identity: { key: [{ column: 'id', value: cell }] } }],
                     completeness: later || input.relation.name !== relation.name ? { complete: true } : {
@@ -120,30 +122,48 @@ it('retains opened pages across switches and only reads on new demand, Refresh o
         await vi.waitFor(() => expect(page.get().data?.rows[0]?.cells).toEqual([{ type: 'integer', value: firstId }]));
         expect(calls.slice(beforeReveal).sort()).toEqual(['relation.structure', 'rows.read']);
         expect(otherPage.get().data).toBe(untouched);
-        off.push(page.subscribe(() => {}));
-        const refreshed = page.get().data;
         const before = [...calls];
         const change = { targetKey, relation, rowKey: 'row', label: 'Row', change: {
-            kind: 'delete' as const, key: [{ column: 'id', value: { type: 'integer' as const, value: '1' } }],
+            kind: 'delete' as const, key: [{ column: 'id', value: { type: 'integer' as const, value: firstId } }],
         } };
         instance.drafts.stage(instance.draftKey(change), change);
         const apply = instance.apply(relation);
         expect(apply.action).toBe(databaseActionLocalIdV1(DATABASE_EDITS_APPLY_ACTION_ID_V1));
         await apply.controller.prepare({ signal: new AbortController().signal });
+        firstId = '9007199254740996';
+        let releaseCommittedRead!: () => void;
+        committedRead = new Promise<void>(resolve => { releaseCommittedRead = resolve; });
         apply.controller.onSettled({ ok: true, result: { ok: true, operation: 'edits.apply',
             status: 'committed', inserted: '0', updated: '0', deleted: '1' } });
-        await page.demand();
-        expect(calls, 'Apply settlement waits for the same own-write push as every other workbench').toEqual(before);
-        expect(page.get().data).toBe(refreshed);
-        firstId = '9007199254740996';
-        ownWrite?.({ target: descriptor.target, relation });
-        await page.demand();
+        const scopeKey = instance.reviewKey(change);
+        try {
+            expect(instance.applyOutcomes.get(scopeKey)).toBeUndefined();
+            ownWrite?.({ target: descriptor.target, relation });
+            await vi.waitFor(() => expect(calls.slice(before.length)).toEqual(['rows.read']));
+            expect(instance.applyOutcomes.get(scopeKey)).toBeUndefined();
+            expect(instance.drafts.get(instance.draftKey(change))).toBe(change);
+        } finally { releaseCommittedRead(); }
+        await vi.waitFor(() => expect(instance.applyOutcomes.get(scopeKey)).toMatchObject({ kind: 'applied', count: '1' }));
         expect(page.get().data?.rows[0]?.cells).toEqual([{ type: 'integer', value: firstId }]);
         expect(calls.slice(before.length)).toEqual(['rows.read']);
         expect(otherPage.get().data).toBe(untouched);
         const afterOwnWrite = calls.length;
         await laterPage.demand();
         expect(calls.slice(afterOwnWrite)).toEqual(['rows.read']);
+
+        // The Browse page can return before the write notification arrives.
+        const nextChange = { ...change, change: { ...change.change, key: [{ column: 'id', value: { type: 'integer' as const, value: firstId } }] } };
+        instance.drafts.stage(instance.draftKey(nextChange), nextChange);
+        await apply.controller.prepare({ signal: new AbortController().signal });
+        firstId = '9007199254740997';
+        apply.controller.onSettled({ ok: true, result: { ok: true, operation: 'edits.apply',
+            status: 'committed', inserted: '0', updated: '0', deleted: '1' } });
+        await vi.waitFor(() => expect(instance.applyOutcomes.get(scopeKey)).toMatchObject({ kind: 'applied', count: '1' }));
+        expect(page.get().data).toBeUndefined();
+        const beforeReturning = calls.length;
+        await page.demand();
+        expect(page.get().data?.rows[0]?.cells).toEqual([{ type: 'integer', value: firstId }]);
+        expect(calls.slice(beforeReturning)).toEqual(['rows.read']);
 
         const access = instance.access(targetKey);
         off.push(access.subscribe(() => {}));

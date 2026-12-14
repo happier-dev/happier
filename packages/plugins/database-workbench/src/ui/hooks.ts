@@ -110,6 +110,7 @@ function useLocationValue<T>(instance: WorkbenchInstance, select: (location: Wor
     return useSyncExternalStore(subscribe, get, get);
 }
 const selectLocation = (location: WorkbenchLocation) => location;
+const selectMode = (location: WorkbenchLocation) => location.mode;
 const selectRelation = (location: WorkbenchLocation) => location.relation;
 const selectTargetKey = (location: WorkbenchLocation) => location.targetKey;
 const emptySchemas = Object.freeze([]);
@@ -226,6 +227,15 @@ export function useWorkbenchLocation() {
     const instance = useWorkbenchInstance();
     const location = useLocationValue(instance, selectLocation);
     return useMemo(() => ({ ...location, navigate: instance.navigate, back: instance.back }), [instance, location]);
+}
+export function useWorkbenchMode() {
+    return useLocationValue(useWorkbenchInstance(), selectMode);
+}
+export function useWorkbenchPlace() {
+    const instance = useWorkbenchInstance();
+    const mode = useLocationValue(instance, selectMode);
+    const relation = useLocationValue(instance, selectRelation);
+    return useMemo(() => ({ mode, ...(relation ? { relation } : {}) }), [mode, relation]);
 }
 /** Call from the resize-end intent; pointer movement stays inside Collection. */
 export function useWorkbenchColumnWidths(relation: DatabaseRelationV1) {

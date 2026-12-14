@@ -50,7 +50,7 @@ for (const fixture of workbenchFixtures) {
                     .toMatchObject({ ok: true, schemas: expect.arrayContaining([{ name: database }]) });
                 expect(await connection.execute({ operation: 'relations.list', target, schema: database, page: { rows: 10 } }))
                     .toMatchObject({ ok: true, relations: [{ relation }] });
-                expect(await read()).toMatchObject({ ok: true, results: [{ rows: [{ cells: [{ value: 'original' }] }] }] });
+                expect(await read()).toMatchObject({ ok: true, results: [{ durationMs: expect.any(Number), rows: [{ cells: [{ value: 'original' }] }] }] });
                 expect(await connection.execute({ operation: 'relation.structure', target, relation }))
                     .toMatchObject({ ok: true, structure: { primaryKey: ['id'] } });
                 expect(await connection.execute({ operation: 'statement.run', target, mode: 'read', statement: {

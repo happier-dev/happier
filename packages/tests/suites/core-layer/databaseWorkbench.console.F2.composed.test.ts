@@ -55,7 +55,7 @@ describe('F2 composed Console cases', { concurrent: false }, () => {
 
   it('preserves exact selected SQL cells through the real executor', async () => {
     expect(await read("SELECT 9007199254740993::bigint, NULL::text, ''::text"))
-      .toMatchObject({ ok: true, operation: 'statement.run', results: [{ rows: [{ cells: [
+      .toMatchObject({ ok: true, operation: 'statement.run', results: [{ durationMs: expect.any(Number), rows: [{ cells: [
         { type: 'integer', value: '9007199254740993' }, { type: 'null' }, { type: 'text', value: '' },
       ] }] }] });
   }, 0);

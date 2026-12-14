@@ -14,6 +14,7 @@ type ApplyHost = Readonly<{
     target(targetKey: string): DatabaseDescriptorV1;
     isClosed(): boolean;
     hasConflict(): boolean;
+    holdPageForWrite(): ((committed: boolean) => Promise<void> | undefined) | undefined;
     onOutcome(value: WorkbenchApplyOutcome | undefined): void;
 }>;
 
@@ -24,23 +25,37 @@ export function projectStagedApplyInput(target: DatabaseDescriptorV1['target'], 
 
 export function createApplyControl(host: ApplyHost, targetKey: string, relation: DatabaseRelationV1): WorkbenchControlBinding {
     let submitted: readonly WorkbenchChange[] = [];
+    let releasePage: ReturnType<ApplyHost['holdPageForWrite']>;
     const controller: PluginUiActionControlController = {
         prepare({ signal }) {
             if (host.isClosed() || signal.aborted || submitted.length || host.hasConflict()) return null;
             submitted = host.readChanges();
             if (!submitted.length) return null;
+            const input = projectStagedApplyInput(host.target(targetKey).target, relation, submitted);
+            releasePage = host.holdPageForWrite();
             host.onOutcome(undefined);
-            return { input: projectStagedApplyInput(host.target(targetKey).target, relation, submitted) };
+            return { input };
         },
         onSettled(execution) {
             if (host.isClosed()) return;
             const settled = databaseActionSettlement(execution, 'edits.apply');
+            const finishPage = releasePage;
+            releasePage = undefined;
             if (settled.status === 'success') {
                 const result = settled.result;
                 if (result.ok && result.operation === 'edits.apply') {
-                    host.drafts.takeBackMany(submitted.filter(item => host.drafts.get(host.draftKey(item)) === item).map(host.draftKey));
-                    host.onOutcome({ kind: 'applied', count: String(BigInt(result.inserted) + BigInt(result.updated) + BigInt(result.deleted)), at: new Date().toISOString() });
-                } else if (!result.ok && result.status === 'conflict') {
+                    const publish = () => {
+                        if (host.isClosed()) return;
+                        host.drafts.takeBackMany(submitted.filter(item => host.drafts.get(host.draftKey(item)) === item).map(host.draftKey));
+                        submitted = [];
+                        host.onOutcome({ kind: 'applied', count: String(BigInt(result.inserted) + BigInt(result.updated) + BigInt(result.deleted)), at: new Date().toISOString() });
+                    };
+                    const replacement = finishPage?.(true);
+                    if (replacement) void replacement.then(publish);
+                    else publish();
+                    return;
+                }
+                if (!result.ok && result.status === 'conflict') {
                     host.onOutcome({ kind: 'conflict', rowKey: submitted[result.changeIndex]!.rowKey, why: result.reason });
                 } else if (!result.ok && result.status === 'outcome_unknown') {
                     host.onOutcome({ kind: 'unknown', failure: result });
@@ -50,6 +65,7 @@ export function createApplyControl(host: ApplyHost, targetKey: string, relation:
             } else if (settled.status === 'error') {
                 host.onOutcome({ kind: 'refused', execution: settled });
             }
+            finishPage?.(false);
             submitted = [];
         },
     };
