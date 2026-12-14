@@ -564,6 +564,8 @@ function buildRevisionView(repo, git, rev, trackedOnly, changedOnDisk, observe, 
     };
     collect(source);
     if (!probes.size) return;
+    // Read the probe's closed source set before the compiler requests individual files.
+    prefetch([...files]);
 
     const options = { ...optionsFor(source.fileName), noResolve: true, noLib: true, types: [], strict: true };
     const roots = new Map([...files].map(file => [resolve(repo, file), file]));
@@ -616,6 +618,10 @@ function buildRevisionView(repo, git, rev, trackedOnly, changedOnDisk, observe, 
   // Check bare calls only when the packet also changes an imported local producer.
   // A one-file binder distinguishes an omitted import from a local or parameter shadow.
   const findMissingBindings = (source, imports, changed, found, checkUncommitted) => {
+    if (checkUncommitted) {
+      prefetch(imports.filter(({ target }) => target.kind === 'file' && changedOnDisk(target.path))
+        .map(({ target }) => target.path));
+    }
     const producers = imports.filter(({ target }) => target.kind === 'file' && (changed.has(target.path) || checkUncommitted && dirtyText(target.path) !== undefined));
     const liveTables = new Map();
     if (!producers.length) return;
