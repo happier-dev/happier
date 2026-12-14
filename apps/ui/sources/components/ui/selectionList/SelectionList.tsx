@@ -1377,12 +1377,24 @@ export function SelectionList(props: SelectionListProps): React.ReactElement {
         })
         : undefined;
 
+    // A step can take the focused row away with it. Read that before the commit removes the row, so the effect
+    // below seats focus on the new step's active row instead of leaving it on the page.
+    const focusedStepIdRef = React.useRef(currentStep.id);
+    const stepReplacesFocusRef = React.useRef(false);
+    if (focusedStepIdRef.current !== currentStep.id) {
+        focusedStepIdRef.current = currentStep.id;
+        stepReplacesFocusRef.current = IS_WEB && typeof document !== 'undefined'
+            && document.getElementById(listboxId)?.contains(document.activeElement) === true;
+    }
     React.useLayoutEffect(() => {
-        if (!IS_WEB || typeof document === 'undefined' || showSearchHeader || !activeDescendantId || pointerFocusedOptionIdRef.current !== null) return;
+        if (!IS_WEB || typeof document === 'undefined') return;
+        const focusLeftWithStep = stepReplacesFocusRef.current && document.activeElement === document.body;
+        stepReplacesFocusRef.current = false;
+        if (showSearchHeader || !activeDescendantId || (pointerFocusedOptionIdRef.current !== null && !focusLeftWithStep)) return;
         const listbox = document.getElementById(listboxId);
         // Input-owned lists announce their active descendant from the combobox. A
         // headerless list instead moves its existing DOM focus with the roving row.
-        if (!listbox?.contains(document.activeElement)) return;
+        if (!focusLeftWithStep && !listbox?.contains(document.activeElement)) return;
         const row = document.getElementById(activeDescendantId);
         const target = row && (row.tabIndex >= 0 ? row : row.querySelector<HTMLElement>('[tabindex="0"]'));
         target?.focus({ preventScroll: true });

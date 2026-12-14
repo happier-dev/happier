@@ -10,6 +10,7 @@ import {
   type SelectionListStep,
 } from '@/components/ui/selectionList';
 import { t } from '@/text';
+import { useDeviceType } from '@/utils/platform/responsive';
 
 import { ReviewLabel } from '../ReviewLabel';
 
@@ -53,15 +54,24 @@ export type ReviewStartSubjectProps = Readonly<{
 }>;
 
 /**
- * "What to review", first in the start sheet: one row per change area, the chosen one ticked. Presentation
- * only; the host owns the draft field it writes.
+ * "What to review", first in the start sheet: one row per change area, the chosen one ticked. On a phone it
+ * folds to the chosen area's one row, which opens the areas (lab start-* phone). Presentation only; the host
+ * owns the draft field it writes.
  */
 export function ReviewStartSubject(props: ReviewStartSubjectProps) {
   const { onChange, disabled } = props;
   const offersBranch = props.branch != null;
   const branchHead = props.branch?.head ?? null;
+  const phone = useDeviceType() === 'phone';
+  // Every choice folds the phone's list, the current area included: its new root replaces the opened areas.
+  const [folds, setFolds] = React.useState(0);
+  const choose = React.useCallback((value: ReviewStartSubjectValue) => {
+    setFolds(count => count + 1);
+    onChange(value);
+  }, [onChange]);
   const rootStep = React.useMemo<SelectionListStep>(
-    () => ({
+    () => {
+      const areas: SelectionListStep = ({
       id: 'review-start-subject',
       sections: [
         {
@@ -77,7 +87,7 @@ export function ReviewStartSubject(props: ReviewStartSubjectProps) {
                 : t(SUBJECT_COPY[value].line),
             icon: <Icon name={SUBJECT_COPY[value].icon} size={ICON_SIZE.sm} />,
             ...(disabled ? { disabled: true } : {}),
-            onSelect: () => onChange(value),
+            onSelect: () => choose(value),
           })),
           ...(offersBranch ? [{
             id: 'branch',
@@ -86,13 +96,22 @@ export function ReviewStartSubject(props: ReviewStartSubjectProps) {
             subtitle: props.value === 'branch' && branchHead ? branchHead : t('reviewWalkthrough.start.subjectBranchLine'),
             icon: <Icon name="git-branch" size={ICON_SIZE.sm} />,
             ...(disabled ? { disabled: true } : {}),
-            onSelect: () => onChange('branch'),
+            onSelect: () => choose('branch'),
           }] : []),
           ],
         },
       ],
-    }),
-    [branchHead, disabled, offersBranch, onChange, props.detail, props.options, props.value],
+      });
+      if (!phone) return areas;
+      const chosen = areas.sections.flatMap(section => section.kind === 'static' ? section.options : [])
+        .find(option => option.id === props.value);
+      if (!chosen) return areas;
+      return { id: `review-start-subject:folded:${folds}`, sections: [{ kind: 'static', id: 'chosen', options: [{
+        ...chosen, id: 'chosen', testID: 'review-start-subject:chosen', onSelect: undefined,
+        openStep: { ...areas, title: t('agentStart.chips.scope') },
+      }] }] };
+    },
+    [branchHead, choose, disabled, folds, offersBranch, phone, props.detail, props.options, props.value],
   );
   return (
     <View testID="review-start-subject" style={styles.root}>
