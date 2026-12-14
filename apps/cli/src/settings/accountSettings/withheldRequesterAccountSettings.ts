@@ -1,8 +1,7 @@
 import { listActionSpecs } from '@happier-dev/protocol/actions/actionSpecs';
 import { memoizeActionSpecValue } from '@happier-dev/protocol/actions/lazyActionSpecValue';
 import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
-import { READ_ONLY_APPROVAL_PROFILE_ID, getBuiltInApprovalProfileV1,
-  resolveApprovalProfileActionDefaultV1 } from '@happier-dev/protocol/actions/approvalProfiles';
+import { requiresPresentUserExecutionAuthorityForActionInputV1 } from '@happier-dev/protocol/actions/decisionAuthority';
 import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
 import type { StoredCredentials } from '@/persistence';
 import { resolveAccountSettingsScopeKeyForToken } from './accountSettingsScopeKey';
@@ -13,14 +12,16 @@ const AGENT_SURFACES = ['agent', 'mcp', 'plugin', 'voice'] as const;
 
 /**
  * Policy for a requester whose Settings this installation never receives the key to read. Their Off
- * and Ask choices are unknown here, so an Agent keeps only the Actions of the built-in read-only
- * profile. These are ordinary rows because a Session process receives its policy through the Account
- * settings schema, which drops runtime-only profile overlays. That schema also clears Agent Off from
+ * and Ask choices are unknown here, so an Agent keeps only the safe Actions that only read. These are
+ * ordinary rows because a Session process receives its policy through the Account settings schema, which drops runtime-only profile overlays. That schema also clears Agent Off from
  * a few old Action ids; Ask stays on those.
  */
 const withheldSettings = memoizeActionSpecValue(() => {
-  const allowed = resolveApprovalProfileActionDefaultV1(getBuiltInApprovalProfileV1(READ_ONLY_APPROVAL_PROFILE_ID)!).readOnlyBuiltInActions;
-  const actions = Object.fromEntries(listActionSpecs().filter(spec => !allowed?.has(spec.id))
+  // A safe Action that only reads, and that a present person need not authorize.
+  const readsOnly = (spec: ReturnType<typeof listActionSpecs>[number]) => spec.safety === 'safe'
+    && (spec.sideEffectClass === 'none' || spec.sideEffectClass === 'read')
+    && !requiresPresentUserExecutionAuthorityForActionInputV1(spec);
+  const actions = Object.fromEntries(listActionSpecs().filter(spec => !readsOnly(spec))
     .map(spec => [spec.id, { disabledSurfaces: AGENT_SURFACES, approvalRequiredSurfaces: AGENT_SURFACES }]));
   return { ...accountSettingsParse({}), actionsSettingsV1: normalizeActionsSettingsV1({ v: 1, actions }) };
 });

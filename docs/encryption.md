@@ -3586,8 +3586,8 @@ its own defaults, including the approval profile it chose for that Machine, and
 sends them with the request. The Session's birth and recovery then decide once
 that this installation withholds those Settings. The Session reports
 `settingsWithheld`, reads no Account Settings from the Home, and its Agent can
-use only the Actions of the built-in read-only approval profile, because the
-person's own Off and Ask choices are unknown there.
+use only safe Actions that only read, because the person's own Off and Ask
+choices are unknown there.
 Same-Account Actions continue to use the Account's current frame. The SDK reads currentness
 with its API token when it seals using Account custody. Machine, Runner and independent invocation keys keep their existing
 frame. The receiver opens historical Account requests when it holds the
