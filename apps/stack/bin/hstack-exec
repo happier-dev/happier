@@ -2728,6 +2728,9 @@ fi
 project_inherited_command_environment "$command_preparation_environment_names"
 remote_script="$remote_script$projected_command_environment"
 remote_script="$remote_script$explicit_remote_dependency_environment"
+if [ -n "$queue_first_option" ]; then
+  remote_script="$remote_script export HAPPIER_ADMISSION_PREPARATION_QUEUE_FIRST=1;"
+fi
 if [ "$rust_toolchain_required" = 1 ]; then
   remote_script="$remote_script $(remote_rust_environment "$remote_executor_repo")"
 fi

@@ -109,7 +109,9 @@ export async function prepareSourceRuntimeReload({ stackName, stackBaseDir, repo
   if (!onHost) await publishCommittedMigrationSelection({ repoDir, env });
   const request = resolveSourceRuntimeReloadArguments({ args });
   const { flags, kv, sourceCapturedAfter } = request;
-  if (flags.has('--queue-first')) env = { ...env, HAPPIER_SOURCE_RELOAD_QUEUE_FIRST: '1' };
+  if (flags.has('--queue-first')) {
+    env = { ...env, HAPPIER_SOURCE_RELOAD_QUEUE_FIRST: '1', HAPPIER_ADMISSION_PREPARATION_QUEUE_FIRST: '1' };
+  }
   let revisionDir;
   args = request.args;
   const uiMode = resolveSourceQaUiMode({ uiMode: kv.get('--ui') ?? (flags.has('--ui') ? '' : undefined),

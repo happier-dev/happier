@@ -134,6 +134,31 @@ async function workspace(t) {
   return { repo, commit };
 }
 
+test('coherence queue priority reaches the worker that prepares the exact tree', async t => {
+  const { COMMIT_COHERENCE_RESULT, workerCommitTypeCoherence } = await import('./commitPackageTypecheck.mjs');
+  const { repo } = await workspace(t);
+  const tree = execFileSync('git', ['rev-parse', 'HEAD^{tree}'], { cwd: repo, encoding: 'utf8' }).trim();
+  const verdict = { base: tree, tree, fresh: [], resolved: [], unowned: [], changed: 0, roots: 0, ms: 0 };
+  const priorities = [];
+  const compare = workerCommitTypeCoherence({
+    repo, state: join(repo, '.gate-state'), workers: ['nl3'], log: () => {},
+    env: { ...process.env, HAPPIER_COMMIT_TYPECHECK_WORKERS: 'nl3' },
+    transport: {
+      ssh: worker => ({ alias: worker, config: '/dev/null' }),
+      listRefs: () => '',
+      push: () => ({ status: 0 }),
+      dispatch: (_worker, argv) => {
+        assert.ok(argv.includes('--worker-coherence'));
+        priorities.push(argv.includes('--queue-first'));
+        return { status: 0, stdout: COMMIT_COHERENCE_RESULT + JSON.stringify(verdict) };
+      },
+    },
+  });
+  assert.deepEqual(await compare({ base: tree, tree, queueFirst: true }), verdict);
+  assert.deepEqual(await compare({ base: tree, tree }), verdict);
+  assert.deepEqual(priorities, [true, false]);
+});
+
 test('a producer change selects transitive typed workspaces including plugins and non-app-lane consumers', async t => {
   const { repo, commit } = await workspace(t);
   const sha = await commit('packages/protocol/src/index.ts', 'export const value = 2;\n');

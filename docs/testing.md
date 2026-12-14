@@ -1563,11 +1563,14 @@ Selection excludes machines whose total RAM is below the selected class's requir
 In current 0.3 development source, only a request exceeding total physical memory is permanently infeasible and emits `HSTACK_ADMISSION_CAPACITY:<executionId>` before payload execution. AUTO excludes that worker for this invocation and re-evaluates the pool; an explicit pin returns the refusal. A physically fitting request with insufficient current unreserved memory is busy or waits. Achievable memory determines the current reserving head and remote placement eligibility (AUTO and explicit pins), never permanent capacity. An explicit remote request above achievable memory but within the ceiling queues like any other waiter. A waiting request above achievable memory keeps waiting without reserving a head floor until memory recovers. The broker samples the first arrival without existing memory demand, slot releases, disk reclamation and shared recovery ticks; later queued arrivals and cached placement/status reads reuse that observation.
 
 For a run named by P03 on the board, pass `--queue-first` to
-`scripts/testing/runExactTree.mjs` or to `hstack-exec` before the command delimiter
-(after `--target` when pinned). On a Linux worker, these submissions take the
-next grant ahead of ordinary and overdue waiters. Multiple queue-first submissions
-keep their arrival order. The broker retains existing grants and applies its
-workspace, memory, CPU and disk checks. Its head and queue snapshot show
+`scripts/testing/runExactTree.mjs`, `scripts/workspaces/checkCommitTypeCoherence.mjs`,
+or to `hstack-exec` before the command delimiter (after `--target` when pinned).
+On a Linux worker, the run's separately admitted dependency installs, package
+distributions, native custody and source assets inherit this priority. These
+submissions take the next grant ahead of ordinary and overdue waiters. Multiple
+queue-first submissions keep their arrival order. The broker retains existing
+grants and applies its workspace, memory, CPU and disk checks. Its head and
+queue snapshot show
 `queueFirst: true`. To prioritize an existing wait, its owner cancels it, confirms
 it ended and resubmits with the flag.
 

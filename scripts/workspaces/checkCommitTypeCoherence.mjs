@@ -901,6 +901,7 @@ async function main(argv) {
   const rootPaths = diagnosticRoots ? JSON.parse(diagnosticRoots) : undefined;
   const onWorker = process.env.HAPPIER_DEV_TARGET_EXECUTION === '1';
   const compilerAdmitted = argv.includes('--compiler-admitted');
+  const queueFirst = argv.includes('--queue-first');
   const remoteResult = argv.includes('--worker-coherence-result');
   for (const target of targets) {
     const request = prepareCoherence({ repo, ...target, rootPaths, bundledPluginSources });
@@ -912,15 +913,17 @@ async function main(argv) {
       const admissionClass = request.scope === 'tooling' ? 'compilation' : COMMIT_TYPE_COHERENCE_ADMISSION_CLASS;
       const admission = [`--class=${admissionClass}`, `--projects=${admissionProjects.join('\n')}`];
       const controller = process.platform === 'linux' && !onWorker && existsSync(join(repo, 'apps/stack/bin/hstack-exec'));
-      const measuredScope = controller && request.scope === 'scoped' && hasScopedCoherenceFloor(launcher, admission, checker);
+      const measuredScope = !queueFirst && controller && request.scope === 'scoped' && hasScopedCoherenceFloor(launcher, admission, checker);
       if (controller && request.scope !== 'tooling' && !measuredScope) {
         const compare = workerCommitTypeCoherence({ repo, state: commitPackageTypecheckStateDir(repo) });
-        result = await compare({ base: request.result.base, tree: request.result.tree, rootPaths, bundledPluginSources, projects: request.projects });
+        result = await compare({ base: request.result.base, tree: request.result.tree, rootPaths, bundledPluginSources, projects: request.projects, queueFirst });
       } else {
+        if (queueFirst && !onWorker) throw new Error('--queue-first requires a Linux worker');
         // Release discovery's heap while the local broker queues, then keep
         // the compiler child in the same reservation.
         process.execve(launcher, [launcher, '--heavyweight-admission', ...admission,
-          `--machine=${onWorker ? 'worker' : 'local'}`, '--exec-admitted', '--', process.execPath,
+          `--machine=${onWorker ? 'worker' : 'local'}`, ...(queueFirst ? ['--queue-first'] : []),
+          '--exec-admitted', '--', process.execPath,
           ...process.execArgv, checker, '--compiler-admitted', ...argv], process.env);
       }
     }

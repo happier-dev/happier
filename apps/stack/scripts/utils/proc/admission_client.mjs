@@ -11,7 +11,7 @@ import { basename, isAbsolute, relative, resolve } from 'node:path';
 import { createFileChangeObserver, DEFAULT_FILE_CHANGE_CATCH_UP_MS } from '../../../../../packages/cli-common/fileChangeObserver.mjs';
 import { isInAdmissionJobsSlice, readLinuxHostAvailableMemoryKiB, readOwnJobScopeMemoryMax, readProcessJobScopeCpuUsageUsec, readProcessJobScopeOomCount, readProcessJobScopeWorkingSetKiB } from './admission_memory.mjs';
 import { brokerAddress } from './admission_socket.mjs';
-import { ADMISSION_CPU_WORKER_FLAGS, COMMIT_TYPE_COHERENCE_ADMISSION_CLASS, COMMIT_TYPE_COHERENCE_WORKTREE_SLOTS, FOCUSED_TEST_ADMISSION_CLASSES, HEAVYWEIGHT_COMMAND_RESOURCES, SOURCE_WEB_EXPORT_ADMISSION_CLASS, isTypeScriptCompilationClass, resolveAdmissionCpuCost, resolveAdmissionDiskClass, resolveNodeOldSpaceMiB } from '../dev_targets/command_resources.mjs';
+import { ADMISSION_CPU_WORKER_FLAGS, COMMIT_TYPE_COHERENCE_ADMISSION_CLASS, COMMIT_TYPE_COHERENCE_WORKTREE_SLOTS, FOCUSED_TEST_ADMISSION_CLASSES, HEAVYWEIGHT_COMMAND_RESOURCES, PREPARATION_ADMISSION_CLASSES, SOURCE_WEB_EXPORT_ADMISSION_CLASS, isTypeScriptCompilationClass, resolveAdmissionCpuCost, resolveAdmissionDiskClass, resolveNodeOldSpaceMiB } from '../dev_targets/command_resources.mjs';
 
 const execFileAsync = promisify(execFile);
 const brokerPath = fileURLToPath(new URL('./admission_broker.mjs', import.meta.url));
@@ -226,6 +226,14 @@ export async function runAdmittedTask({ root, className, floorKiB, machine,
   treeIds = [], selectedFiles = [], commandArgs = process.argv,
   cacheBaseDir = process.env.HAPPIER_STACK_PM_CACHE_BASE_DIR, env = process.env, signal, settleStalledPayload = false } = {}, action) {
   if (typeof action !== 'function') throw new TypeError('Admission requires a task callback');
+  // The explicitly prioritized run carries its priority through its own
+  // finite preparation. A nested command of another class queues normally.
+  if (env.HAPPIER_DEV_TARGET_EXECUTION === '1') {
+    if (queueFirst) env = { ...env, HAPPIER_ADMISSION_PREPARATION_QUEUE_FIRST: '1' };
+    else if (PREPARATION_ADMISSION_CLASSES.has(className)) {
+      queueFirst = env.HAPPIER_ADMISSION_PREPARATION_QUEUE_FIRST === '1';
+    }
+  }
   // Acquire the selected host-global coherence slot jointly with memory. A queued
   // checkout holds neither resource. A nested API must inherit the same lease.
   const coherence = className === COMMIT_TYPE_COHERENCE_ADMISSION_CLASS
@@ -824,7 +832,11 @@ export async function runAdmissionCommand({ command, args = [], authoredArgs, va
     const nativeOptions = nativeCustody?.resolveCliNativeCustodyOptions(validationPreparation);
     const nativeRepoDir = validationPreparation?.repoDir ?? options.repoDir ?? process.cwd();
     const stale = Symbol('stale native custody');
+    let priorityPreparation = {};
     let status = await runAdmittedTask(admission, nativeOptions ? async (env, signal, onProgress) => {
+      if (env.HAPPIER_ADMISSION_PREPARATION_QUEUE_FIRST === '1') {
+        priorityPreparation = { HAPPIER_ADMISSION_PREPARATION_QUEUE_FIRST: '1' };
+      }
       const current = await nativeCustody.isCliSourceNativeCustodyCurrent(nativeRepoDir, env, { ...nativeOptions, signal });
       return current ? await launch(env, signal, onProgress) : stale;
     } : launch);
@@ -834,6 +846,7 @@ export async function runAdmissionCommand({ command, args = [], authoredArgs, va
       console.error('[native-custody] preparation became stale during validation admission; preparing current sources');
       await nativeCustody.prepareCliSourceNativeCustody(nativeRepoDir, {
         ...(options.env ?? process.env),
+        ...priorityPreparation,
         HAPPIER_ADMISSION_PREPARES_CLASS: options.className,
       }, { ...nativeOptions, signal: options.signal });
       console.error('[native-custody] readmitting validation after native preparation');

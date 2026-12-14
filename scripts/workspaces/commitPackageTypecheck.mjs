@@ -2514,7 +2514,7 @@ export function workerCommitTypeCoherence({ repo, state, env = process.env,
     rankingScope: 'packages',
     toolPaths: [...GIT_WORKER_TOOL_PATHS, ...COHERENCE_TOOL_PATHS] });
   const git = gitAt(repo);
-  return async ({ base, tree, rootPaths, bundledPluginSources, projects = [], toolingTree, signal }) => {
+  return async ({ base, tree, rootPaths, bundledPluginSources, projects = [], toolingTree, signal, queueFirst }) => {
     const baseTree = git(['rev-parse', '--verify', base + '^{tree}']).trim();
     mkdirSync(state, { recursive: true });
     const readVerdict = run => {
@@ -2533,6 +2533,7 @@ export function workerCommitTypeCoherence({ repo, state, env = process.env,
     const compare = turn => dispatch([baseTree, tree], { label: 'commit coherence ' + tree, toolingTree, signal: turn,
       unavailable: (code, worker) => ({ failure: { code }, worker }),
       args: ['--worker-coherence', `--base=${baseTree}`, `--tree=${tree}`, `--projects=${projects.join('\n')}`,
+        ...(queueFirst ? ['--queue-first'] : []),
         ...(rootPaths === undefined ? [] : [`--diagnostic-roots=${JSON.stringify(rootPaths)}`]),
         ...(bundledPluginSources ? ['--bundled-plugin-sources'] : [])],
       retry: attempt => {
@@ -2905,7 +2906,7 @@ export async function withExactGateWorktree(state, run, { reportWaiting = false,
   }
 }
 
-export async function prepareExactGateWorktree({ repo, state, ref, tree, entry, signal, scratchCheckout = false }) {
+export async function prepareExactGateWorktree({ repo, state, ref, tree, entry, signal, scratchCheckout = false, env = process.env }) {
   if (scratchCheckout) {
     // The existing worker store supplies the objects. The command scratch
     // owner can remove the entire checkout without a linked registration.
@@ -2925,11 +2926,11 @@ export async function prepareExactGateWorktree({ repo, state, ref, tree, entry, 
   const prepare = treeDependencyPreparer({ repo, state, worktreeRev: ref });
   if (!prepare.prepared(tree)) {
     const request = { repo, trees: [tree], ref };
-    const env = { ...process.env, HAPPIER_COMMIT_TYPECHECK_DIR: state,
+    const preparationEnv = { ...env, HAPPIER_COMMIT_TYPECHECK_DIR: state,
       HAPPIER_COMMIT_TYPECHECK_WORKER_REQUEST: JSON.stringify(request) };
     const command = admittedCommand(state, [process.execPath, entry, '--prepare-dependencies'],
       false, undefined, 'dependency-install');
-    const child = spawn(command[0], command.slice(1), { env, stdio: 'inherit' });
+    const child = spawn(command[0], command.slice(1), { env: preparationEnv, stdio: 'inherit' });
     const [status] = await once(child, 'close');
     if (status !== 0) throw new Error(`exact gate dependencies not ready (exit ${status})`);
   }
@@ -3078,6 +3079,7 @@ async function workerCoherence(argv, entry) {
   const tree = option('tree');
   const roots = option('diagnostic-roots');
   const bundledPluginSources = argv.includes('--bundled-plugin-sources');
+  const queueFirst = argv.includes('--queue-first');
   const projects = option('projects') ?? '';
   if (!slug || !/^[A-Za-z0-9._-]+$/u.test(slug) || slug === '.' || slug === '..' || !acceptsExactWorkerRef(ref, COHERENCE_LANE)
     || ![base, tree].every(value => /^[a-f0-9]{40,64}$/u.test(value ?? ''))) return 75;
@@ -3094,7 +3096,8 @@ async function workerCoherence(argv, entry) {
     if (git(['cat-file', '-t', id]).trim() !== 'tree') throw new Error(`Missing requested coherence tree ${id}`);
   }
   return await withExactGateWorktree(pool, async (state, coherenceSlot) => {
-    const worktree = await prepareExactGateWorktree({ repo, state, ref, tree, entry });
+    const env = queueFirst ? { ...process.env, HAPPIER_ADMISSION_PREPARATION_QUEUE_FIRST: '1' } : process.env;
+    const worktree = await prepareExactGateWorktree({ repo, state, ref, tree, entry, env });
     if (readFileSync(join(state, 'worktree-tree'), 'utf8') !== tree) {
       moveWorktree({ repo, state, worktreeRev: ref, log: console.error }, tree);
     }
@@ -3105,6 +3108,7 @@ async function workerCoherence(argv, entry) {
     const launcher = join(runner, 'apps/stack/bin/hstack-exec');
     const child = spawn(launcher, ['--heavyweight-admission', `--class=${COMMIT_TYPE_COHERENCE_ADMISSION_CLASS}`,
       '--machine=worker', `--projects=${projects}`, `--repo-dir=${worktree}`,
+      ...(queueFirst ? ['--queue-first'] : []),
       `--identity-arg=${process.execPath}`, `--identity-arg=${COHERENCE_CHECKER}`,
       '--exec-admitted', '--', process.execPath, join(runner, COHERENCE_CHECKER), '--compiler-admitted', '--worker-coherence-result',
       `--base=${base}`, `--tree=${tree}`, ...(roots === undefined ? [] : [`--diagnostic-roots=${roots}`]),

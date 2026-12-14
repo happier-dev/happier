@@ -5,7 +5,7 @@ import { createConnection, createServer } from 'node:net';
 import { dirname, isAbsolute, join, posix, relative } from 'node:path';
 import { availableParallelism, hostname } from 'node:os';
 import { promisify } from 'node:util';
-import { COLD_ADMISSION_CPU_CORES, COMMIT_TYPE_COHERENCE_ADMISSION_CLASS, COMMIT_TYPE_COHERENCE_SCOPED_PROJECT, FOCUSED_TEST_ADMISSION_CLASSES, HEAVYWEIGHT_COMMAND_RESOURCES, LEGACY_VALIDATION_ADMISSION_CLASSES, SOURCE_RELOAD_ADMISSION_CLASS, SOURCE_WEB_EXPORT_ADMISSION_CLASS, SOURCE_WEB_EXPORT_MEMORY, resolveSourceWebExportMemoryFloorKiB, resolveColdAdmissionCpuCost, isTypeScriptCompilationClass, usesElasticAdmissionWorkers } from '../dev_targets/command_resources.mjs';
+import { COLD_ADMISSION_CPU_CORES, COMMIT_TYPE_COHERENCE_ADMISSION_CLASS, COMMIT_TYPE_COHERENCE_SCOPED_PROJECT, FOCUSED_TEST_ADMISSION_CLASSES, HEAVYWEIGHT_COMMAND_RESOURCES, LEGACY_VALIDATION_ADMISSION_CLASSES, PREPARATION_ADMISSION_CLASSES, SOURCE_RELOAD_ADMISSION_CLASS, SOURCE_WEB_EXPORT_ADMISSION_CLASS, SOURCE_WEB_EXPORT_MEMORY, resolveSourceWebExportMemoryFloorKiB, resolveColdAdmissionCpuCost, isTypeScriptCompilationClass, usesElasticAdmissionWorkers } from '../dev_targets/command_resources.mjs';
 import { createInterface } from 'node:readline';
 import { appendExecutionProvenance, DURATION_WINDOW, nearestRankP99 } from '../dev_targets/execution_provenance.mjs';
 import { pathToFileURL } from 'node:url';
@@ -74,10 +74,9 @@ const PRODUCER_RANK = 2;
 // on its output, so it takes the highest class rank among the runs currently
 // waiting on it (`preparesClass`; never a script rank), or its own rank when that
 // is higher. Only these classes share preparation ranks.
-const PREPARATION_CLASSES = new Set(['native-custody', 'package-dist', 'source-asset', 'dependency-install']);
 function preparedRank(request) {
-  return PREPARATION_CLASSES.has(request.resourceClass ?? request.className) && typeof request.preparesClass === 'string'
-    && !PREPARATION_CLASSES.has(request.preparesClass) ? headPriorityRank({ className: request.preparesClass }) : 0;
+  return PREPARATION_ADMISSION_CLASSES.has(request.resourceClass ?? request.className) && typeof request.preparesClass === 'string'
+    && !PREPARATION_ADMISSION_CLASSES.has(request.preparesClass) ? headPriorityRank({ className: request.preparesClass }) : 0;
 }
 // Requests for the same step share its output: the same class and publication
 // locks, or (without locks) the same command identity.
@@ -599,12 +598,12 @@ export function createAdmissionBroker({ root,
   const orderWaiting = () => {
     const stepRanks = new Map();
     for (const item of waiting) {
-      if (item.slot || !PREPARATION_CLASSES.has(item.resourceClass ?? item.className)) continue;
+      if (item.slot || !PREPARATION_ADMISSION_CLASSES.has(item.resourceClass ?? item.className)) continue;
       const key = preparationStepKey(item);
       stepRanks.set(key, Math.max(stepRanks.get(key) ?? 0, item.preparedPriority));
     }
     for (const item of waiting) {
-      if (PREPARATION_CLASSES.has(item.resourceClass ?? item.className)) {
+      if (PREPARATION_ADMISSION_CLASSES.has(item.resourceClass ?? item.className)) {
         item.headPriority = Math.max(item.ownPriority, stepRanks.get(preparationStepKey(item)) ?? 0);
       }
     }

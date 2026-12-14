@@ -159,14 +159,21 @@ test('finite source preparation uses the native memory queue and releases it on 
     await assertIdle();
   });
 
-test('source reload priority reaches the native broker', { skip: process.platform !== 'linux', timeout: 10000 }, async t => {
+for (const [admissionClass, priorityEnvironment, queueFirst] of [
+  ['source-reload', 'HAPPIER_SOURCE_RELOAD_QUEUE_FIRST', true],
+  ['dependency-install', 'HAPPIER_ADMISSION_PREPARATION_QUEUE_FIRST', true],
+  ['package-dist', 'HAPPIER_ADMISSION_PREPARATION_QUEUE_FIRST', true],
+  ['native-custody', 'HAPPIER_ADMISSION_PREPARATION_QUEUE_FIRST', true],
+  ['source-asset', 'HAPPIER_ADMISSION_PREPARATION_QUEUE_FIRST', true],
+  ['validation', 'HAPPIER_ADMISSION_PREPARATION_QUEUE_FIRST', false],
+]) test(`queue priority for ${admissionClass} reaches only the relevant native broker request`, { skip: process.platform !== 'linux', timeout: 10000 }, async t => {
   const fixture = await createTempFixture(t, { prefix: 'happier-source-reload-priority-' });
   const native = await installNativeAdmissionFixture({ root: fixture.root });
   await native.setMemoryObservation({ totalMemoryKiB: 32 * 1024 * 1024, availableMemoryKiB: 1 });
   const controller = new AbortController();
   const child = spawn(native.launcher, ['--heavyweight-admission', `--admission-root=${native.admissionRoot}`,
-    '--class=source-reload', '--machine=worker', '--', process.execPath, '-e', 'process.exit(0)'], {
-    env: { ...buildNativeAdmissionFixtureEnv(), HAPPIER_DEV_TARGET_EXECUTION: '1', HAPPIER_SOURCE_RELOAD_QUEUE_FIRST: '1' },
+    `--class=${admissionClass}`, '--machine=worker', '--', process.execPath, '-e', 'process.exit(0)'], {
+    env: { ...buildNativeAdmissionFixtureEnv(), HAPPIER_DEV_TARGET_EXECUTION: '1', [priorityEnvironment]: '1' },
     signal: AbortSignal.any([controller.signal, t.signal]), stdio: ['ignore', 'ignore', 'pipe'],
   });
   const exited = new Promise(resolve => child.once('close', resolve));
@@ -180,7 +187,7 @@ test('source reload priority reaches the native broker', { skip: process.platfor
       await delay(10, undefined, { signal: t.signal });
       snapshot = await native.brokerStatus();
     } while (snapshot.waitingCount === 0);
-    assert.equal(snapshot.head?.queueFirst, true);
+    assert.equal(snapshot.head?.queueFirst === true, queueFirst);
   } finally {
     controller.abort();
     await exited;

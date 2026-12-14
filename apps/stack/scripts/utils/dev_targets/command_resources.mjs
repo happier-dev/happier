@@ -1,4 +1,5 @@
 // Admission resource metadata shared by command policy and pre-bootstrap disk checks.
+export const PREPARATION_ADMISSION_CLASSES = new Set(['native-custody', 'package-dist', 'source-asset', 'dependency-install']);
 export const LEGACY_VALIDATION_ADMISSION_CLASSES = Object.freeze(['targeted-validation', 'full-validation']);
 export const SOURCE_WEB_EXPORT_ADMISSION_CLASS = 'source-web-export';
 export const COMMIT_TYPE_COHERENCE_ADMISSION_CLASS = 'gate-type-coherence';
