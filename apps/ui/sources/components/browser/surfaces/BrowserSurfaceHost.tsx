@@ -927,7 +927,7 @@ function BrowserSurfaceRuntime(props: BrowserSurfaceHostProps): React.ReactEleme
     // launchpad/new-tab URL entry uses; it NEVER spawns a sibling workspace tab. Only EXTERNAL
     // surfaces (Services rows, session-header button) create a new tab via `props.onOpenTarget`.
     const [targetChoice, setTargetChoice] = React.useState<BrowserTargetChoice>();
-    const navigateCurrentTabInPlace = React.useCallback((target: BrowserViewTargetV1, options?: BrowserLaunchpadOpenTargetOptions) => {
+    const navigateCurrentTabInPlace = React.useCallback((target: BrowserViewTargetV1, options?: Partial<BrowserLaunchpadOpenTargetOptions>) => {
         const engineOverride = options?.engineOverride ?? (target.kind === 'externalUrl' ? targetChoice : undefined);
         // Changing the engine keeps the tab: the same view, in the Browser session that owns it.
         const identity = resolveBrowserViewIdentityForTarget(target, options?.engineOverride && focusedView
