@@ -247,6 +247,17 @@ test('AppShellColumn secondary rail destinations and fuse.js stay off cold-boot 
     );
 });
 
+test('the Local Models shelf and its non-English copy stay off the cold web entry', () => {
+    const { formatChain } = collectProdColdBootStaticGraph();
+    for (const target of [
+        'components/settings/localModels/LocalModelsSettingsView.tsx',
+        'components/settings/localModels/buildLocalModelRows.ts',
+        'text/translations/localModelsTranslations.ts',
+    ]) {
+        assert.equal(formatChain(join(srcRoot, target)), null, target);
+    }
+});
+
 test('useApprovalReview.tsx stays off cold-boot entry via lazy ApprovalReviewModal', () => {
     const { formatChain } = collectProdColdBootStaticGraph();
     const target = join(srcRoot, 'components/approvals/useApprovalReview.tsx');

@@ -1,3 +1,5 @@
+import type { TranslationStructure } from './en';
+
 /**
  * Settings → Local models: every model pack a Machine runs on its own (image cutouts, speech, Memory search),
  * grouped into what is installed and what can be downloaded. Sizes and Machine names are passed in.
@@ -6,46 +8,9 @@ type Size = { size: string };
 type Progress = { done: string; total: string };
 type Name = { name: string };
 
-const en = {
-  title: 'Local models',
-  subtitle: 'Image, speech and search models on your machines',
-  pagePurpose: 'Models that run on your own machines and devices. Your images, audio and notes stay on them.',
-  targetOwnerNote: 'Speech models can run on a supported phone. Background removal and Memory search run on a Machine.',
-  searchKeywords: 'local models offline download background removal cutout speech dictation embeddings memory search',
-  installedTitle: 'Installed',
-  installedUsed: ({ size }: Size) => `${size} used`,
-  installedEmptyTitle: 'Nothing installed yet',
-  installedEmptyBody: 'Download a model below. It runs on this machine and keeps working offline.',
-  availableTitle: 'Available',
-  availableFooter: 'Each downloads once, then works offline.',
-  taskBackgroundRemoval: 'Remove background',
-  taskSpeechRecognition: 'Dictation and voice conversations',
-  taskSpeech: 'Spoken replies',
-  taskSearch: 'Memory search',
-  download: 'Download',
-  downloadProgress: ({ done, total }: Progress) => `${done} of ${total}`,
-  more: ({ name }: Name) => `More for ${name}`,
-  chooseMachine: 'Choose a machine to see and manage its models.',
-  offline: 'This machine is offline. Downloads and removals wait until it is back.',
-  showModelsOn: 'Show models on',
-  chooseAnotherMachine: 'Choose another machine',
-  readOff: 'Local models are turned off in Features.',
-  readUnsupported: 'This machine can’t run local models.',
-  readFailed: 'Couldn’t read this machine’s models.',
-  thisDevice: 'This device',
-  useThisDevice: 'Manage models on this device',
-  deviceInstalledEmptyBody: 'Download a speech model below. It runs on this device and works offline.',
-  filterSpeechBanner: 'Showing speech models',
-  showAllModels: 'Show all',
-  removeConfirmTitle: ({ name }: Name) => `Remove ${name}?`,
-  removeConfirmBody: 'You can download it again later from Local models.',
-  speechModelsLinkSubtitle: 'Manage downloaded speech models on your machines and this device.',
-};
-
-type Copy = { [K in keyof typeof en]: (typeof en)[K] };
+type Copy = TranslationStructure['localModels'];
 
 export const localModelsTranslations = {
-  en,
   ca: {
     title: 'Models locals',
     subtitle: 'Models d’imatge, veu i cerca a les teves màquines',
@@ -395,5 +360,40 @@ export const localModelsTranslations = {
     removeConfirmTitle: ({ name }: Name) => `要移除 ${name} 吗？`,
     removeConfirmBody: '你可以稍后在“本地模型”中重新下载。',
     speechModelsLinkSubtitle: '管理你的机器和此设备上已下载的语音模型。',
+  },
+  'zh-Hant': {
+    title: '本機模型',
+    subtitle: '你機器上的影像、語音和搜尋模型',
+    pagePurpose: '在你自己的機器和裝置上執行的模型。你的影像、音訊和筆記都留在那裡。',
+    targetOwnerNote: '語音模型可在支援的手機上執行。背景移除和記憶搜尋在機器上執行。',
+    searchKeywords: '本機模型 離線 下載 去除背景 去背 語音 聽寫 嵌入 記憶 搜尋',
+    installedTitle: '已安裝',
+    installedUsed: ({ size }: Size) => `已使用 ${size}`,
+    installedEmptyTitle: '尚未安裝任何模型',
+    installedEmptyBody: '在下方下載一個模型。它在這台機器上執行，離線也能使用。',
+    availableTitle: '可下載',
+    availableFooter: '每個只需下載一次，之後可離線使用。',
+    taskBackgroundRemoval: '去除背景',
+    taskSpeechRecognition: '聽寫和語音對話',
+    taskSpeech: '語音回覆',
+    taskSearch: '記憶搜尋',
+    download: '下載',
+    downloadProgress: ({ done, total }: Progress) => `${done} / ${total}`,
+    more: ({ name }: Name) => `${name} 的更多操作`,
+    chooseMachine: '選擇一台機器以查看和管理它的模型。',
+    offline: '這台機器已離線。下載和移除會等它恢復連線後進行。',
+    showModelsOn: '顯示模型的機器',
+    chooseAnotherMachine: '選擇其他機器',
+    readOff: '本機模型已在「功能」中關閉。',
+    readUnsupported: '這台機器無法執行本機模型。',
+    readFailed: '無法讀取這台機器的模型。',
+    thisDevice: '此裝置',
+    useThisDevice: '管理此裝置上的模型',
+    deviceInstalledEmptyBody: '在下方下載語音模型。它在此裝置上執行，離線也能使用。',
+    filterSpeechBanner: '正在顯示語音模型',
+    showAllModels: '顯示全部',
+    removeConfirmTitle: ({ name }: Name) => `要移除 ${name} 嗎？`,
+    removeConfirmBody: '你可以稍後在「本機模型」中重新下載。',
+    speechModelsLinkSubtitle: '管理你的機器和此裝置上已下載的語音模型。',
   },
 } satisfies Record<string, Copy>;

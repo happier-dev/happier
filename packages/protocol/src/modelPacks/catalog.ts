@@ -5,6 +5,7 @@ import type {
 } from './artifactRolesV1.js';
 import { BUILTIN_BACKGROUND_REMOVAL_PACKS } from './backgroundRemovalPacks.js';
 import { BUILTIN_MEMORY_EMBEDDING_PACKS } from './embeddingPacks.js';
+import type { ModelPackLicenseV1 } from './contributionV1.js';
 import type { ModelPackKind, ModelPackTask } from './manifest.js';
 import type { createTransformersModelPackCatalogEntry } from './transformersCatalogEntry.js';
 
@@ -42,6 +43,8 @@ type ModelPackCatalogEntryBase = Readonly<{
   streamingCapable: boolean;
   /** Download size in bytes, or null until sourced. */
   sizeBytes: number | null;
+  /** Verified upstream terms for the artifacts this pack redistributes; omitted while unknown. */
+  license?: ModelPackLicenseV1;
   /** Upstream language codes; omitted when no verified model-card fact is available. */
   languages?: readonly string[];
   /** Compressed upstream archive size, distinct from installed files, transfer bytes and RAM. */
@@ -69,6 +72,13 @@ export type ModelPackCatalogEntry = ModelPackCatalogEntryBase & (
 /** Canonical daemon TTS identity; availability is decided separately below. */
 export const KOKORO_DEFAULT_TTS_PACK_ID = 'kokoro-82m-v1.0-onnx-q8-wasm';
 
+const APACHE_2_LICENSE = {
+  id: 'Apache-2.0',
+  title: 'Apache License 2.0',
+  url: 'https://www.apache.org/licenses/LICENSE-2.0',
+  requiresAcceptance: false,
+} as const satisfies ModelPackLicenseV1;
+
 export const MODEL_PACK_CATALOG = [
   {
     packId: KOKORO_DEFAULT_TTS_PACK_ID,
@@ -92,7 +102,14 @@ export const MODEL_PACK_CATALOG = [
     ],
     archiveUrl: null,
     streamingCapable: false,
-    sizeBytes: null,
+    // Published Happier manifest 2026-02-15T18:03:58.021Z: 362 unique files, including espeak data.
+    sizeBytes: 186_129_644,
+    license: {
+      id: 'Apache-2.0 AND GPL-3.0-or-later',
+      title: 'Apache License 2.0 and GNU GPL v3 or later',
+      url: 'https://github.com/happier-dev/happier-assets/releases/download/model-packs/kokoro-82m-v1.0-onnx-q8-wasm__LICENSES__README.txt?v=2026-02-15T18%3A03%3A58.021Z',
+      requiresAcceptance: false,
+    },
     publicationStatus: 'published',
   },
   {
@@ -100,7 +117,7 @@ export const MODEL_PACK_CATALOG = [
     kind: 'stt_sherpa',
     task: 'automatic-speech-recognition',
     model: 'sherpa-onnx-streaming-zipformer-en-2023-06-26',
-    displayName: 'Zipformer English (2023-06-26, smaller)',
+    displayName: 'Zipformer English',
     languages: ['en'],
     runtimeFamily: 'sherpa_zipformer_streaming',
     defaultFor: 'stt_sherpa',
@@ -119,6 +136,7 @@ export const MODEL_PACK_CATALOG = [
     archiveUrl: null,
     streamingCapable: true,
     sizeBytes: 72_703_581,
+    license: APACHE_2_LICENSE,
     publicationStatus: 'published',
   },
   {
@@ -126,7 +144,7 @@ export const MODEL_PACK_CATALOG = [
     kind: 'stt_sherpa',
     task: 'automatic-speech-recognition',
     model: 'sherpa-onnx-streaming-zipformer-en-20M-2023-02-17',
-    displayName: 'Zipformer English (20M)',
+    displayName: 'Zipformer English Compact',
     languages: ['en'],
     runtimeFamily: 'sherpa_zipformer_streaming',
     runtimeArtifacts: {
@@ -143,7 +161,9 @@ export const MODEL_PACK_CATALOG = [
     ],
     archiveUrl: null,
     streamingCapable: true,
-    sizeBytes: null,
+    // Published Happier manifest 2026-02-15T18:03:58.021Z: eight unique files.
+    sizeBytes: 43_696_431,
+    license: APACHE_2_LICENSE,
     publicationStatus: 'published',
   },
   // ---------------------------------------------------------------------------
@@ -158,7 +178,7 @@ export const MODEL_PACK_CATALOG = [
     kind: 'stt_sherpa',
     task: 'automatic-speech-recognition',
     model: 'sherpa-onnx-nemo-parakeet-tdt-0.6b-v2-int8',
-    displayName: 'Parakeet v2 (0.6B, int8)',
+    displayName: 'Parakeet v2',
     languages: ['en'],
     // k2-fsa/sherpa-onnx asr-models asset 283097678 (verified 2026-10-30).
     archiveSizeBytes: 482_468_385,
@@ -182,7 +202,7 @@ export const MODEL_PACK_CATALOG = [
     kind: 'stt_sherpa',
     task: 'automatic-speech-recognition',
     model: 'sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8',
-    displayName: 'Parakeet v3 (0.6B, int8)',
+    displayName: 'Parakeet v3',
     batchDefaultFor: 'stt_sherpa',
     // NVIDIA model card, revision 541d1f99c6b0c3cd0b11a95167540bb8edefd82b.
     languages: ['bg', 'hr', 'cs', 'da', 'nl', 'en', 'et', 'fi', 'fr', 'de', 'el', 'hu', 'it', 'lv', 'lt', 'mt', 'pl', 'pt', 'ro', 'sk', 'sl', 'es', 'sv', 'ru', 'uk'],
@@ -204,6 +224,12 @@ export const MODEL_PACK_CATALOG = [
       { type: 'file', kind: 'notice', path: 'THIRD_PARTY_NOTICES.txt' },
     ],
     sizeBytes: 670_498_712,
+    license: {
+      id: 'CC-BY-4.0',
+      title: 'Creative Commons Attribution 4.0 International',
+      url: 'https://creativecommons.org/licenses/by/4.0/',
+      requiresAcceptance: false,
+    },
     publicationStatus: 'published',
   },
   {

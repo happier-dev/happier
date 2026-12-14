@@ -73,7 +73,7 @@ export function buildLocalModelRows(params: Readonly<{
             const task = readTask(row, status);
             if (!task) continue;
             const entry = getModelPackCatalogEntry(row.packId);
-            const license = entry && 'license' in entry ? entry.license : null;
+            const license = entry?.license;
             const model: LocalModelRow = {
                 row, task,
                 sizeBytes: entry?.sizeBytes ?? null,

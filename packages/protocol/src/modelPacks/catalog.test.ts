@@ -31,7 +31,7 @@ describe('MODEL_PACK_CATALOG', () => {
     }
     expect(new Set(entries.map(entry => entry.displayName)).size).toBe(entries.length);
     expect(getModelPackCatalogEntry('sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8'))
-      .toHaveProperty('displayName', 'Parakeet v3 (0.6B, int8)');
+      .toHaveProperty('displayName', 'Parakeet v3');
   });
 
   it('offers the published multilingual Parakeet v3 pack for batch speech without changing streaming defaults', () => {

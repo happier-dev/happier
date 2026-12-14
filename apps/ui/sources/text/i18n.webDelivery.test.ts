@@ -1,6 +1,6 @@
 import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, realpath, rm } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -11,7 +11,7 @@ import { expect, it } from 'vitest';
 import { DEFAULT_LANGUAGE, SUPPORTED_LANGUAGE_CODES } from './_all';
 
 it('loads selected web copy before activation and keeps explicit voice demand independent', async () => {
-    const directory = await mkdtemp(join(tmpdir(), 'happier-i18n-web-'));
+    const directory = await realpath(await mkdtemp(join(tmpdir(), 'happier-i18n-web-')));
     try {
         const result = await build({
             entryPoints: [resolve('sources/text/i18n.ts')],

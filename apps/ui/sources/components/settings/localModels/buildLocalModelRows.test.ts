@@ -23,6 +23,23 @@ function status(packId: string, overrides: Partial<DaemonVoiceInferenceModelStat
 }
 
 describe('buildLocalModelRows', () => {
+    it('shows verified published speech bytes and licence terms while omitting unknown metadata', () => {
+        const facts = [
+            ['kokoro-82m-v1.0-onnx-q8-wasm', 186_129_644, 'Apache-2.0 AND GPL-3.0-or-later'],
+            ['sherpa-onnx-streaming-zipformer-en-2023-06-26', 72_703_581, 'Apache-2.0'],
+            ['sherpa-onnx-streaming-zipformer-en-20M-2023-02-17', 43_696_431, 'Apache-2.0'],
+            ['sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8', 670_498_712, 'CC-BY-4.0'],
+        ] as const;
+        const groups = buildLocalModelRows({ statuses: facts.map(([packId]) => status(packId)) });
+        for (const [packId, sizeBytes, licenseId] of facts) {
+            expect(groups.available.find(model => model.row.packId === packId), packId)
+                .toMatchObject({ sizeBytes, licenseId });
+        }
+        const unknown = buildLocalModelRows({ statuses: [status('kokoro-en-v0_19', { installState: 'installed' })] });
+        expect(unknown.installed[0]).toMatchObject({ sizeBytes: null, licenseId: null });
+        expect(unknown.installedBytes).toBeNull();
+    });
+
     it('splits every task into installed and available with catalog sizes and the installed footprint', () => {
         const groups = buildLocalModelRows({ statuses: [
             status(BIREFNET_LITE_MODEL_PACK_ID, { installState: 'installed' }),

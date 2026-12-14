@@ -1,4 +1,5 @@
 import { planIntervalTranslations } from './planIntervalTranslations';
+import { localModelsTranslations } from './localModelsTranslations';
 import { backgroundTasksTranslations } from './backgroundTasksTranslations';
 import { keyboardEngineTranslations } from './keyboardEngineTranslations';
 import { promptLinkBannerTranslations } from './promptLinkBannerTranslations';
@@ -1428,6 +1429,7 @@ function plural({ count, singular, plural }: { count: number; singular: string; 
 
 
 const zhHantOverrides: DeepPartial<TranslationStructure> = {
+    localModels: localModelsTranslations['zh-Hant'],
     sessionRowLayout: {
         title: "自訂列",
         description: "選擇每個工作階段列顯示什麼、顯示在哪裡。適用於所有裝置。",

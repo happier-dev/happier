@@ -3,7 +3,6 @@ import { sessionRewindTranslations } from './sessionRewindTranslations';
 import { alwaysOnLookAfterTranslations } from './alwaysOnLookAfterTranslations';
 import { planIntervalTranslations } from './planIntervalTranslations';
 import { machineMaintenanceTranslations } from './machineMaintenanceTranslations';
-import { localModelsTranslations } from './localModelsTranslations';
 import { backgroundTasksTranslations } from './backgroundTasksTranslations';
 import { keyboardEngineTranslations } from './keyboardEngineTranslations';
 import { promptLinkBannerTranslations } from './promptLinkBannerTranslations';
@@ -26607,11 +26606,47 @@ const enSessionRowLayout = {
     sampleFinishedMessage: "The release notes are ready to publish",
 };
 
+const enLocalModels = {
+  title: 'Local models',
+  subtitle: 'Image, speech and search models on your machines',
+  pagePurpose: 'Models that run on your own machines and devices. Your images, audio and notes stay on them.',
+  targetOwnerNote: 'Speech models can run on a supported phone. Background removal and Memory search run on a Machine.',
+  searchKeywords: 'local models offline download background removal cutout speech dictation embeddings memory search',
+  installedTitle: 'Installed',
+  installedUsed: ({ size }: { size: string }) => `${size} used`,
+  installedEmptyTitle: 'Nothing installed yet',
+  installedEmptyBody: 'Download a model below. It runs on this machine and keeps working offline.',
+  availableTitle: 'Available',
+  availableFooter: 'Each downloads once, then works offline.',
+  taskBackgroundRemoval: 'Remove background',
+  taskSpeechRecognition: 'Dictation and voice conversations',
+  taskSpeech: 'Spoken replies',
+  taskSearch: 'Memory search',
+  download: 'Download',
+  downloadProgress: ({ done, total }: { done: string; total: string }) => `${done} of ${total}`,
+  more: ({ name }: { name: string }) => `More for ${name}`,
+  chooseMachine: 'Choose a machine to see and manage its models.',
+  offline: 'This machine is offline. Downloads and removals wait until it is back.',
+  showModelsOn: 'Show models on',
+  chooseAnotherMachine: 'Choose another machine',
+  readOff: 'Local models are turned off in Features.',
+  readUnsupported: 'This machine can’t run local models.',
+  readFailed: 'Couldn’t read this machine’s models.',
+  thisDevice: 'This device',
+  useThisDevice: 'Manage models on this device',
+  deviceInstalledEmptyBody: 'Download a speech model below. It runs on this device and works offline.',
+  filterSpeechBanner: 'Showing speech models',
+  showAllModels: 'Show all',
+  removeConfirmTitle: ({ name }: { name: string }) => `Remove ${name}?`,
+  removeConfirmBody: 'You can download it again later from Local models.',
+  speechModelsLinkSubtitle: 'Manage downloaded speech models on your machines and this device.',
+};
+
 export const en: TranslationStructure = {
     alwaysOnLookAfter: alwaysOnLookAfterTranslations['en'],
     planInterval: planIntervalTranslations['en'],
     machineMaintenance: machineMaintenanceTranslations['en'],
-    localModels: localModelsTranslations['en'],
+    localModels: enLocalModels,
     sessionRowLayout: enSessionRowLayout,
     keepOrLetGo: enKeepOrLetGo,
     transcriptExport: enTranscriptExport,
@@ -27902,7 +27937,7 @@ export type TranslationsEn = EnglishNamespaces32 & Readonly<{
   alwaysOnLookAfter: typeof alwaysOnLookAfterTranslations.en;
   planInterval: typeof planIntervalTranslations.en;
   machineMaintenance: typeof machineMaintenanceTranslations.en;
-  localModels: typeof localModelsTranslations.en;
+  localModels: typeof enLocalModels;
 }> & Readonly<{ settingsBackgroundTasks: typeof backgroundTasksTranslations.en; transcriptExport: typeof enTranscriptExport; supporterAsk: typeof enSupporterAsk; planSurface: typeof enPlanSurface; botTemplates: typeof botTemplateTranslations.en; botTemplateRecipient: typeof botTemplateRecipientTranslations.en; petShare: typeof petShareTranslations.en; projectStarters: { staticWebsite: { title: string; summary: string } }; fileReviewNote: typeof fileReviewNoteTranslations.en; hunkReview: typeof hunkReviewTranslations.en; storeInstalled: typeof storeInstalledTranslations.en; newApp: typeof newAppTranslations.en; deploymentTelemetry: typeof deploymentTelemetryTranslations.en; composerReferences: typeof composerReferenceTranslations.en; screenCapture: typeof screenCaptureCopy.en }> & Readonly<{ keepOrLetGo: typeof enKeepOrLetGo }>;
 
 // Shape contract for all locales: enforce identical key structure without requiring English literal

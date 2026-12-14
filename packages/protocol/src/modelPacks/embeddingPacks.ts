@@ -47,7 +47,7 @@ export const BUILTIN_MEMORY_EMBEDDING_PACKS = {
   balanced: createMemoryEmbeddingPack({
     presetId: 'balanced',
     packId: 'memory-embeddings-minilm-v1',
-    displayName: 'All-MiniLM-L6-v2',
+    displayName: 'MiniLM',
     revision: '751bff37182d3f1213fa05d7196b954e230abad9',
     files: {
       model: [90_387_606, '759c3cd2b7fe7e93933ad23c4c9181b7396442a2ed746ec7c1d46192c469c46e'],
