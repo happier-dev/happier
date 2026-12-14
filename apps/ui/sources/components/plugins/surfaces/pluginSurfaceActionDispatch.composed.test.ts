@@ -7966,23 +7966,36 @@ describe('plugin-surface action branch selection', () => {
             expect(effects).toHaveLength(2);
         } finally { binding.dispose(); retireSource(); api.dispose?.(); }
     });
-    it('stops the exact running daemon Action and delivers its terminal result to the mounted author', async () => {
+    it.each(['worktree', 'Environment'] as const)('stops the exact running daemon Action from a mounted %s control', async mount => {
         const { ACTION_OPERATION_RPC_METHODS_V1, ACTION_OPERATION_RPC_METHODS_V2 } = await import('@happier-dev/protocol/actions/operations/v1');
         const { actionOperationStore } = await import('@/sync/domains/actionOperations/actionOperationStore');
         const { createPluginSurfaceActionControls } = await import('./pluginSurfaceActionControls');
+        const { DATABASE_STATEMENT_RUN_ACTION_ID_V1 } = await import('@happier-dev/protocol/actions/actionIdsDatabaseV1');
+        const { databaseActionMetadata } = await import('@happier-dev/protocol/actions/databaseActionMetadata');
+        const { DatabaseReadStatementInputV1Schema } = await import('@happier-dev/plugin-sdk/database');
         const account = clientAccountLifetime(resolveServerProfileScopeIdForIdentifier(rpcHomes.get('server-client-action')!.id));
         const scope = { accountId: account.scope.accountId, machineId: 'machine-1' };
-        const identity = { pluginId: CALLER_PLUGIN_ID, localId: 'run-cancellable' };
+        const environment = mount === 'Environment' ? { serverId: account.scope.serverId, projectSourceId: 'harbor',
+            environmentId: 'review' } : undefined;
+        const identity = environment
+            ? { pluginId: DATABASE_PLUGIN_ID_V1, localId: databaseActionLocalIdV1(DATABASE_STATEMENT_RUN_ACTION_ID_V1) }
+            : { pluginId: CALLER_PLUGIN_ID, localId: 'run-cancellable' };
+        const statement = environment ? DatabaseReadStatementInputV1Schema.parse({
+            operation: 'statement.run', mode: 'read', statement: { sql: 'SELECT 1', parameters: [] },
+            target: { kind: 'deployment_service', environment, deploymentId: 'release',
+                targetLinkId: 'link', serviceId: 'database', database: 'app' },
+        }) : {};
         const actionId = buildQualifiedPluginContributionKey(identity);
         const projection = PluginProjectedActionV2Schema.parse({ ...resolveDaemonTargetAction(identity),
             operation: { version: 1, cancellation: 'supported', visibility: 'activity', progress: 'indeterminate',
                 presentation: { onStart: 'activity' } } });
         const store = createActionOperationStore();
-        const runner = createActionOperationRunner({ store, resolveAction: id => ({ actionId: id, title: 'Run', operation: projection.operation }) });
+        const runner = createActionOperationRunner({ store, resolveAction: id => ({ actionId: id, title: 'Run', operation: environment ? databaseActionMetadata[DATABASE_STATEMENT_RUN_ACTION_ID_V1].operation : projection.operation }) });
         const stop = new AbortController();
         const fixtureLifetime = new AbortController();
         const onSettled = vi.fn();
         const execute: NonNullable<DispatchPluginSurfaceActionInput['hostAction']>['execute'] = async (_id, input, context) => {
+            expect(context?.externalActionTarget).toEqual({ kind: 'machine', machineId: scope.machineId });
             const dispatchSignal = context?.signal;
             const operation = runner.observe({ actionId, requestId: context?.actionRequestId, input, scope, cancellation: 'supported',
                 execute: async ({ signal }) => {
@@ -8017,7 +8030,9 @@ describe('plugin-surface action branch selection', () => {
         });
         const controls = createPluginSurfaceActionControls({ pluginId: identity.pluginId, surfaceId: surfaceContext().surfaceId,
             hostAction: { execute, context: { serverId: account.scope.serverId, runtimeAccountId: scope.accountId } },
-            resolveContributedAction: resolveExactClientAction(projection), readMountedActionMachineId: () => scope.machineId,
+            ...(environment
+                ? { environmentDatabaseTarget: { kind: 'deploymentEnvironment', controllerMachineId: scope.machineId, ...environment } }
+                : { resolveContributedAction: resolveExactClientAction(projection), readMountedActionMachineId: () => scope.machineId }),
             projectionScope: account.scope, signal: fixtureLifetime.signal, isCurrent: account.isCurrent,
             captureCurrentBinding: () => account.isCurrent });
         const requestSurface = surfaceContext();
@@ -8026,18 +8041,20 @@ describe('plugin-surface action branch selection', () => {
         let pressed: Promise<void> | undefined;
         try {
             await carrier.api.actionControl({ action: identity, presentation: { title: 'Run' } },
-                { prepare: () => ({ input: {} }), onSettled }, { signal: stop.signal });
+                { prepare: () => ({ input: PluginUiJsonValueV1Schema.parse(statement) }), onSettled }, { signal: stop.signal });
             pressed = controls.press(controls.getSnapshot()[0]!.id);
-            await vi.waitFor(() => expect(store.list(scope).items[0]?.state).toBe('running'));
+            await vi.waitFor(() => expect(store.list(scope).items[0]?.state,
+                'The mounted Run must reach the operation owner before Stop').toBe('running'), { timeout: 2_000 });
             stop.abort();
             await vi.waitFor(() => expect(store.list(scope).items[0]?.state,
-                `Machine requests: ${network.requests.map(request => request.method).join(', ')}`).toBe('cancelled'));
+                `Machine requests: ${network.requests.map(request => request.method).join(', ')}`).toBe('cancelled'), { timeout: 2_000 });
             await pressed;
             expect(onSettled).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ ok: false, errorCode: 'cancelled' }));
         } finally {
             fixtureLifetime.abort();
+            controls.dispose(); host.dispose?.();
             await pressed;
-            controls.dispose(); host.dispose?.(); await carrier.dispose(); account.retire(); actionOperationStore.reset();
+            await carrier.dispose(); account.retire(); actionOperationStore.reset();
         }
     });
 

@@ -279,7 +279,10 @@ export function createPluginSurfaceActionControls(input: Readonly<{
                 machineId = input.readMountedActionMachineId?.(occurrenceId);
             }
             if (signal.aborted) return { ok: false, errorCode: 'aborted', error: 'aborted', effectAttempted: false };
-            const cancellationTarget = scope && machineId && contributed && declaration?.operation?.cancellation === 'supported'
+            // The bound Database Workbench can reach the Environment controller before its Action catalog arrives.
+            const qualifiedId = carrierTarget && contributed ? formatQualifiedPluginActionId(contributed) : undefined;
+            const behavior = declaration ?? (qualifiedId && isDatabaseActionIdV1(qualifiedId) ? databaseActionMetadata[qualifiedId] : undefined);
+            const cancellationTarget = scope && machineId && contributed && behavior?.operation?.cancellation === 'supported'
                 ? { ...scope, machineId, actionId: buildQualifiedPluginContributionKey(contributed) }
                 : null;
             let operationRequestId = requestId;
@@ -294,11 +297,7 @@ export function createPluginSurfaceActionControls(input: Readonly<{
                 bypassApprovals: false,
                 ...(foreignContribution ? { executionRunTargetMachineId: machineId, externalActionTarget: undefined } : {}),
                 ...(machineId ? { externalActionTarget: { kind: 'machine' as const, machineId } } : {}) };
-            // The bound Database Workbench can reach the Environment controller before its Action catalog arrives.
-            const qualifiedId = carrierTarget && contributed ? formatQualifiedPluginActionId(contributed) : undefined;
-            const confirmation = declaration ? declaration.confirmation
-                : qualifiedId && isDatabaseActionIdV1(qualifiedId) ? databaseActionMetadata[qualifiedId].confirmation : undefined;
-            const isReview = !foreignContribution && reviewedInput !== undefined && confirmation?.mountedReview === 'exact_input';
+            const isReview = !foreignContribution && reviewedInput !== undefined && behavior?.confirmation?.mountedReview === 'exact_input';
             if (isReview && !sameStrictJsonValue(reviewedInput, preparation.input)) {
                 return { ok: false, errorCode: 'approval_stale', error: 'approval_stale', effectAttempted: false };
             }
