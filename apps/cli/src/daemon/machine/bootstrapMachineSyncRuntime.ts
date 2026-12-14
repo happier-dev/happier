@@ -18,6 +18,7 @@ import { setImmediate } from 'node:timers/promises';
 import { createHappierTempDir, removeHappierTempDirAsync } from '@happier-dev/cli-common/tempDirs';
 import { readLocalHostIdentity } from '@happier-dev/cli-common/process';
 import { serializeAxiosErrorForLog } from '@/api/client/serializeAxiosErrorForLog';
+import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import type { CurrentMachineExecutionOriginContext } from '@/api/machine/resolveCurrentMachineExecutionOriginContext';
 
 import { readOwnedPendingResetStartReceivers } from '@/api/session/pendingQueueV2Transport';
@@ -1959,6 +1960,11 @@ export async function bootstrapMachineSyncRuntime(
               ...(sourceSessionId ? { sourceSessionId } : {}) });
           });
       };
+      const reportPendingManagerNotice = (sessionId: string, error: unknown): void => {
+        logger.warn('[DAEMON RUN] Manager notice remains pending', {
+          sessionId, error: serializeAxiosErrorForLog(error),
+        });
+      };
       const withFollowReceiverContext = async (
         sessionId: string,
         reconcile: (context?: RequesterSessionRuntimeContext) => Promise<void>,
@@ -1980,7 +1986,8 @@ export async function bootstrapMachineSyncRuntime(
         }
         try {
           if (await context.isCurrent()) await reconcile(context);
-          else if (requireCurrent) throw new Error('manager_notice_requester_context_retired');
+          else if (requireCurrent) throw new PluginError({ code: 'manager_notice_requester_context_retired',
+            message: 'manager_notice_requester_context_retired', retryable: false });
         } finally {
           await params.releaseRequesterSessionRuntimeContext(context);
         }
@@ -2025,9 +2032,7 @@ export async function bootstrapMachineSyncRuntime(
               }, true);
             } catch (error) {
               signal.throwIfAborted();
-              logger.warn('[DAEMON RUN] Manager notice remains pending', {
-                sessionId: notice.sessionId, error: serializeAxiosErrorForLog(error),
-              });
+              reportPendingManagerNotice(notice.sessionId, error);
             }
           }
           if (!page.nextCursor) return;
@@ -2156,7 +2161,13 @@ export async function bootstrapMachineSyncRuntime(
           await Promise.all([recoverManagerNotices(), recoverFollowReceivers(), recoverUsageLimitWaits(), recoverPendingResetStarts()]);
         }
         for (const sessionId of new Set(change.receiverSessionIds ?? [])) {
-          await withFollowReceiverContext(sessionId, context => reconcileManagerNoticeAtHome(sessionId, context), true);
+          try {
+            await withFollowReceiverContext(sessionId, context => reconcileManagerNoticeAtHome(sessionId, context), true);
+          } catch (error) {
+            followLifetime.signal.throwIfAborted();
+            // Its Home retains the unacknowledged notice for the next receiver hint or recovery.
+            reportPendingManagerNotice(sessionId, error);
+          }
           if (!change.replayedReceivers) await reconcileFollowReceiver(sessionId);
         }
         if (change.full || change.workflowRunIds.length || change.discussionIds?.length) {

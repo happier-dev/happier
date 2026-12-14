@@ -1,5 +1,6 @@
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import fastify from 'fastify';
+import { logger } from '@/ui/logger';
 import {
     PEER_TCP_TUNNEL_BINARY_FRAME_ENCODING_V2,
     IrohMachineHandshakeV1Schema,
@@ -91,7 +92,11 @@ import { createDirectTransferServerLifecycle } from '@/machines/transfer/directT
 import { reserveEphemeralPort } from '@/testkit/http/portUtils';
 import { withConfiguredDaemonTestHome } from '../testkit/fakeDaemonLifecycle.testkit';
 import { readSessionMarker, writeSessionMarker } from '../sessionRegistry';
-import { createRequesterSessionCredentialCustody } from '../sessionEncryption/requesterSessionCredentials';
+import { createRequesterSessionCredentialCustody, type RequesterSessionRuntimeContext } from '../sessionEncryption/requesterSessionCredentials';
+import { readAccountChangesCursor } from '@/persistence';
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { buildSessionMetadataEnvelopeFields } from '@/session/metadata/buildSessionMetadataEnvelopeCreateFields';
+import { SESSION_MANAGER_NOTICE_HTTP_PATH_V1, sessionManagerNoticeAcknowledgementPathV1 } from '@happier-dev/protocol/sessions/follow/sessionManagerV1';
 import { access, mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -482,9 +487,33 @@ describe('bootstrapMachineSyncRuntime', () => {
             const sourceSessionId = 'c123456789012345678901235';
             const installationId = readOrCreateInstallationIdentitySync().installationId;
             const credentials = { token: `e30.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature`, encryption: null };
-            const target = { homeId: 'follow-home', accountId, sessionId: destinationSessionId, machineId, installationId };
+            const target = { homeId: 'srv_follow_home', accountId, sessionId: destinationSessionId, machineId, installationId };
+            const requesterAccountId = 'manager-notice-requester';
+            const requesterSessionId = 'c123456789012345678901237';
+            const requesterCredentials = { token: `e30.${Buffer.from(JSON.stringify({ sub: requesterAccountId })).toString('base64url')}.signature`,
+                encryption: null };
+            const requesterAttribution = { serverId: target.homeId, accountId: requesterAccountId, machineId, installationId };
+            const requesterAuthorization = `Bearer ${requesterCredentials.token}`;
+            const noticeRevision = 1;
+            const noticeDeliveries: string[] = [];
+            const noticeReads: (string | undefined)[] = [];
+            const noticeAcks: number[] = [];
+            let noticePending = true;
+            let requesterSessionReadMode: 'ready' | 'unconfirmed' | 'forbidden' = 'ready';
+            let requesterSessionReads = 0;
+            const requesterFollowReads: (string | undefined)[] = [];
+            let noticeSettingsVersion = 42;
+            let noticeHint: 'with-other-work' | 'alone' | undefined;
             const metadata = { machineId, path: homeDir, flavor: 'claude', claudeSessionId: 'follow-native-session',
                 runtimeDescriptorV1: { v: 1, agentId: 'claude', agent: {} } };
+            const requesterMetadata = buildSessionMetadataEnvelopeFields({
+                writePolicy: admitAccountWritePolicy({ mode: 'plain', accountScopedWriteV2At: null }),
+                credentials: requesterCredentials, accountEncryptionMode: 'plain', storedContentMode: 'plain',
+                metadata: { ...metadata, host: 'host.local' }, agentState: null,
+            });
+            const requesterSession = createSessionRecordFixture({ id: requesterSessionId, ownerAccountId: requesterAccountId,
+                encryptionMode: 'plain', metadataLayoutVersion: 1, metadata: requesterMetadata.sharedMetadata.ciphertext,
+                ownerMetadata: requesterMetadata.ownerMetadata, share: null, active: true, manager: { sessionId: sourceSessionId } });
             let destination = createSessionRecordFixture({ id: destinationSessionId, encryptionMode: 'plain',
                 metadata: JSON.stringify(metadata), metadataLayoutVersion: 0, active: false, pendingCount: 0 });
             // #52 replayed receiver-demand hints for 1,981 distinct Sessions;
@@ -526,6 +555,15 @@ describe('bootstrapMachineSyncRuntime', () => {
             app.get('/v1/account/profile', async () => ({ id: accountId }));
             app.get('/v2/changes', async request => {
                 const after = Number((request.query as { after?: string }).after ?? 0);
+                if (noticeHint && liveReceiverHintOnly) {
+                    const receiverIds = noticeHint === 'alone' ? [requesterSessionId] : [requesterSessionId, destinationSessionId];
+                    const rows = receiverIds.map((id, index) => ({ cursor: receiverHintBase + index + 1, kind: 'account',
+                        entityId: buildSessionFollowReceiverChangeEntityIdV1(id), changedAt: 1, hint: null as { settingsVersion: number } | null }));
+                    if (noticeHint === 'with-other-work') rows.push({ cursor: receiverHintBase + 3, kind: 'account',
+                        entityId: 'self', changedAt: 1, hint: { settingsVersion: noticeSettingsVersion } });
+                    const changes = rows.filter(change => change.cursor > after);
+                    return { changes, nextCursor: changes.at(-1)?.cursor ?? after };
+                }
                 const changes = [destinationSessionId, ...(liveReceiverHintOnly ? [] : otherSessions.map(session => session.id))]
                     .map((sessionId, index) => ({ cursor: receiverHintBase + index + 1, kind: 'account',
                         entityId: buildSessionFollowReceiverChangeEntityIdV1(sessionId), changedAt: 1, hint: null }))
@@ -554,6 +592,38 @@ describe('bootstrapMachineSyncRuntime', () => {
             app.post('/v2/sessions/read-batch', async request => createSessionReadBatchResponseFixture({
                 request: request.body, sessions: [destination, ...otherSessions],
             }));
+            app.get(SESSION_MANAGER_NOTICE_HTTP_PATH_V1, async request => {
+                if ((request.query as { sessionId?: string }).sessionId !== requesterSessionId) return { notices: [], nextCursor: null };
+                noticeReads.push(request.headers.authorization);
+                if (request.headers.authorization !== requesterAuthorization) return { notices: [], nextCursor: null };
+                return { notices: noticePending ? [{ sessionId: requesterSessionId, revision: noticeRevision, state: 'pending' }] : [], nextCursor: null };
+            });
+            app.get(`/v2/sessions/${requesterSessionId}`, async (request, reply) => {
+                expect(request.headers.authorization).toBe(requesterAuthorization);
+                requesterSessionReads += 1;
+                if (requesterSessionReadMode === 'forbidden') return reply.code(403).send({ error: 'session_access_forbidden' });
+                return V2SessionByIdResponseSchema.parse({
+                    session: requesterSessionReadMode === 'unconfirmed' ? { ...requesterSession, metadata: '{}' } : requesterSession,
+                });
+            });
+            app.post(`/v2/sessions/${requesterSessionId}/pending`, async request => {
+                expect(request.headers.authorization).toBe(requesterAuthorization);
+                const body = z.object({ localId: z.string() }).parse(request.body);
+                noticeDeliveries.push(body.localId);
+                return { didWrite: true, message: { localId: body.localId } };
+            });
+            app.patch(`/v2/sessions/${requesterSessionId}`, async request => {
+                expect(request.headers.authorization).toBe(requesterAuthorization);
+                expect(SessionMetadataTuplePatchV1Schema.parse(request.body)).toMatchObject({ mode: 'owner' });
+                return { success: true, metadataLayoutVersion: 1, sharedMetadata: { version: 2 }, agentState: { version: 0 } };
+            });
+            app.post(sessionManagerNoticeAcknowledgementPathV1(requesterSessionId), async (request, reply) => {
+                expect(request.headers.authorization).toBe(requesterAuthorization);
+                const { revision } = z.object({ revision: z.number() }).parse(request.body);
+                noticeAcks.push(revision);
+                noticePending = false;
+                return reply.code(204).send();
+            });
             app.post('/v2/follows/pending-receivers', async () => {
                 pendingReceiverReads += 1;
                 return { ok: true, v: 1, sessionIds: pendingReceiverIds };
@@ -601,14 +671,31 @@ describe('bootstrapMachineSyncRuntime', () => {
                 acknowledged.push(request.body);
                 return { ok: true, v: 1 };
             });
-            const restoreHttp = installAxiosFastifyAdapter({ app, origin: new URL(resolveServerHttpBaseUrl()).origin });
+            app.post(`/v2/sessions/${requesterSessionId}/follows/inactive-observations`, async request => {
+                requesterFollowReads.push(request.headers.authorization);
+                return SessionFollowObserveInactiveResponseV1Schema.parse({
+                    ok: true, v: 1, sessionId: requesterSessionId,
+                    target: { ...target, accountId: requesterAccountId, sessionId: requesterSessionId },
+                    currentSourceSessionIds: [], observations: [],
+                });
+            });
+            const homeOrigin = new URL(resolveServerHttpBaseUrl()).origin;
+            const restoreHttp = installAxiosFastifyAdapter({ app, origin: homeOrigin });
+            const fetch = globalThis.fetch;
+            const features = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+                const url = input instanceof Request ? input.url : String(input);
+                return url === `${homeOrigin}/v1/features`
+                    ? Response.json({ features: {}, capabilities: { serverIdentity: { serverIdentityId: target.homeId } } })
+                    : fetch(input, init);
+            });
             const launches: string[] = [];
             try {
                 // Recreate only the daemon composition; durable Home observations stay unchanged.
                 for (let daemonAttempt = 0; daemonAttempt < 2; daemonAttempt += 1) {
                     destination = { ...destination, active: false };
                     let running = false;
-                    let requesterUnavailable = false;
+                    let requesterState: 'unavailable' | 'ready' | 'retired' | undefined;
+                    const accountSettingsVersions: (number | null)[] = [];
                     let changedSession: Parameters<ConnectedApiMachineForBootstrap['onSessionChanged']>[0] | undefined;
                     let followChanged: Parameters<ConnectedApiMachineForBootstrap['onSessionFollowRulesChanged']>[0] | undefined;
                     let connectOptions: { onConnect?: () => Promise<void> | void } | undefined;
@@ -617,6 +704,7 @@ describe('bootstrapMachineSyncRuntime', () => {
                         metadata: null, metadataVersion: 0, daemonState: null, daemonStateVersion: 0 }, undefined,
                     { resolveCurrentServerIdentityId: () => target.homeId });
                     feed.onConnectedServicesProjection(async () => {});
+                    feed.onAccountSettingsVersionHint(hint => { accountSettingsVersions.push(hint.settingsVersion); });
                     const transport = { ...createApiMachineTransportFixture(),
                         setRPCHandlers: vi.fn(emptyMachineRpcLifecycleRegistration), registerLiveStreamRelayRoutes: vi.fn(),
                         connect: vi.fn((options: { onConnect?: () => Promise<void> | void }) => { connectOptions = options; }),
@@ -649,7 +737,7 @@ describe('bootstrapMachineSyncRuntime', () => {
                     };
                     const dispatcher = createSessionFollowOccurrenceDispatcher({ accountId, credentials, serverId: target.homeId,
                         serverHttpBaseUrl: new URL(resolveServerHttpBaseUrl()).origin, machineId, installationId,
-                        signal: new AbortController().signal, isCurrent: async () => !requesterUnavailable,
+                        signal: new AbortController().signal, isCurrent: async () => true,
                         subscribeInvalidation: listener => { invalidateRules = listener; return () => { invalidateRules = undefined; }; },
                         spawnSession: spawn, isSessionAlreadyRunning: async () => running,
                         resolveSourceKeyContext: async () => ({ serverIdentityId: target.homeId, authority: 'account_automation', surface: 'api' }),
@@ -675,10 +763,19 @@ describe('bootstrapMachineSyncRuntime', () => {
                             if ('accountFollowSourcesChanged' in request) return dispatcher.dispatchAccountSourceRange(request.accountFollowSourcesChanged);
                             throw new Error('Unexpected Follow request in receiver recovery');
                         },
-                        readRequesterSessionCredentialBindings: async () => ({ status: 'ready', bindings: requesterUnavailable ? [{
-                            sessionId: destinationSessionId, attribution: { serverId: 'requester-home', accountId: 'requester-account', machineId, installationId },
+                        readRequesterSessionCredentialBindings: async () => ({ status: 'ready', bindings: requesterState ? [{
+                            sessionId: requesterSessionId, attribution: requesterAttribution,
                         }] : [] }),
-                        resolveRequesterSessionRuntimeContext: async () => null,
+                        // Stand in for the admitted requester Home with the ports this feed uses.
+                        resolveRequesterSessionRuntimeContext: async () => requesterState === 'unavailable' ? null : ({
+                            bootstrap: { attribution: requesterAttribution, credentials: requesterCredentials,
+                                serverHttpBaseUrl: new URL(resolveServerHttpBaseUrl()).origin },
+                            isCurrent: async () => requesterState === 'ready',
+                            bindSessionFollowSourceReconciliation: () => {},
+                        } satisfies Pick<RequesterSessionRuntimeContext, 'isCurrent' | 'bindSessionFollowSourceReconciliation'> & {
+                            bootstrap: Pick<RequesterSessionRuntimeContext['bootstrap'],
+                                'attribution' | 'credentials' | 'serverHttpBaseUrl'>;
+                        }) as unknown as RequesterSessionRuntimeContext,
                         releaseRequesterSessionRuntimeContext: async () => {},
                         loadLocalSessionMetadataForHandoff: async () => null, beforeShutdown: async () => {}, requestShutdown: () => {},
                         directPeerServerLifecycle: null, directTransferRegistryHost: createCliRegistryHostV1(),
@@ -798,11 +895,82 @@ describe('bootstrapMachineSyncRuntime', () => {
                             }
                             return;
                         }
-                        requesterUnavailable = true;
-                        const readsBeforeUnavailableRequester = observationReads.length;
-                        await pushFollowChange();
-                        expect(observationReads).toHaveLength(readsBeforeUnavailableRequester);
-                        requesterUnavailable = false;
+                        if (daemonAttempt === 0) {
+                            requesterState = 'unavailable';
+                            noticeHint = 'with-other-work';
+                            const observationsBeforeNotice = observationReads.length;
+                            const settingsBeforeNotice = accountSettingsVersions.length;
+                            await expect(pushFollowChange(), 'a pending requester notice does not refuse the Account page').resolves.toBeUndefined();
+                            expect(observationReads).toHaveLength(observationsBeforeNotice + 1);
+                            expect(accountSettingsVersions.slice(settingsBeforeNotice)).toEqual([42]);
+                            expect(await readAccountChangesCursor(accountId)).toBe(receiverHintBase + 3);
+                            expect(noticeReads).toEqual([]);
+                            expect(noticeDeliveries).toEqual([]);
+                            expect(noticePending).toBe(true);
+                            expect(noticeAcks).toEqual([]);
+
+                            const warn = vi.spyOn(logger, 'warn');
+                            try {
+                                requesterState = 'ready';
+                                for (const mode of ['unconfirmed', 'forbidden'] as const) {
+                                    requesterSessionReadMode = mode;
+                                    noticeSettingsVersion += 1;
+                                    const observationsBeforeRefusal = observationReads.length;
+                                    const requesterFollowBeforeRefusal = requesterFollowReads.length;
+                                    await expect(pushFollowChange(), `a ${mode} manager notice does not refuse the Account page`)
+                                        .resolves.toBeUndefined();
+                                    expect(observationReads).toHaveLength(observationsBeforeRefusal + 1);
+                                    expect(requesterFollowReads.slice(requesterFollowBeforeRefusal), 'the same requester still reconciles Follow')
+                                        .toEqual([requesterAuthorization]);
+                                    expect(accountSettingsVersions.at(-1)).toBe(noticeSettingsVersion);
+                                    expect(await readAccountChangesCursor(accountId)).toBe(receiverHintBase + 3);
+                                    expect(noticeReads.at(-1)).toBe(requesterAuthorization);
+                                    expect(noticeDeliveries).toEqual([]);
+                                    expect(noticeAcks).toEqual([]);
+                                    expect(noticePending).toBe(true);
+                                    expect(warn).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({
+                                        sessionId: requesterSessionId,
+                                        error: expect.objectContaining(mode === 'unconfirmed'
+                                            ? { message: 'manager_notice_unconfirmed' }
+                                            : { code: 'session_access_forbidden' }),
+                                    }));
+                                }
+                                expect(accountSettingsVersions.slice(settingsBeforeNotice)).toEqual([42, 43, 44]);
+                                expect(noticeReads).toEqual([requesterAuthorization, requesterAuthorization]);
+
+                                // ORCH-RUNTIME, 2026-12-14 17:08 UTC: preserve definite retirement
+                                // while letting the Account feed page advance.
+                                noticeHint = 'alone';
+                                requesterState = 'retired';
+                                const readsBeforeRetirement = requesterSessionReads;
+                                const followReadsBeforeRetirement = requesterFollowReads.length;
+                                await expect(pushFollowChange()).resolves.toBeUndefined();
+                                expect(await readAccountChangesCursor(accountId)).toBe(receiverHintBase + 1);
+                                expect(requesterSessionReads).toBe(readsBeforeRetirement);
+                                expect(requesterFollowReads).toHaveLength(followReadsBeforeRetirement);
+                                expect(noticeReads).toEqual([requesterAuthorization, requesterAuthorization]);
+                                expect(noticeDeliveries).toEqual([]);
+                                expect(noticeAcks).toEqual([]);
+                                expect(noticePending).toBe(true);
+                                expect(warn).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({
+                                    sessionId: requesterSessionId,
+                                    error: expect.objectContaining({ code: 'manager_notice_requester_context_retired' }),
+                                }));
+                            } finally {
+                                warn.mockRestore();
+                            }
+                            requesterState = 'ready';
+                            requesterSessionReadMode = 'ready';
+                            await pushFollowChange();
+                            expect(noticeDeliveries).toEqual([`manager-notice:${requesterSessionId}:relation-${noticeRevision}:${sourceSessionId}`]);
+                            expect(noticeAcks).toEqual([noticeRevision]);
+                            expect(noticePending).toBe(false);
+                            await pushFollowChange();
+                            expect(noticeDeliveries).toHaveLength(1);
+                            expect(noticeReads.every(authorization => authorization === requesterAuthorization)).toBe(true);
+                            noticeHint = undefined;
+                            requesterState = undefined;
+                        }
                         const scansBeforeUnrelatedChange = listReads;
                         await changedSession({ sessionId: 'c123456789012345678901236', cursor: 1 });
                         expect(listReads).toBe(scansBeforeUnrelatedChange);
@@ -850,7 +1018,7 @@ describe('bootstrapMachineSyncRuntime', () => {
                 // A launch is not accepted native input. The resumed host retains hydration,
                 // dispatch/currentness and source-progress ACK responsibility.
                 expect(acknowledged).toEqual([]);
-            } finally { restoreHttp(); await app.close(); }
+            } finally { features.mockRestore(); restoreHttp(); await app.close(); }
         });
     });
 
