@@ -161,6 +161,7 @@ import {
 import {
   authorizeProviderAccountUsageObservation,
   canRecordProviderAccountUsageSourceLinks,
+  type ProviderAccountUsageRecordIdPublisher,
 } from '../accountUsage/record';
 import { computeProviderAccountUsageSnapshotFingerprint } from '../accountUsage/fingerprint';
 import { recordFetchedQuotaSnapshotAsAccountUsage } from './accountUsage/recordFetchedQuotaSnapshotAsAccountUsage';
@@ -282,6 +283,13 @@ type RecoveryCreditConsumeInFlight = Readonly<{
   automaticProviderLimitIds: ReadonlyArray<string> | undefined;
 }>;
 
+/** A Session this daemon tracks, with the environment it was launched with when known. */
+export type NativeUsageSession = Readonly<{
+  sessionId: string;
+  agentId: string;
+  environmentVariables?: Readonly<Record<string, string>>;
+}>;
+
 export class ConnectedServiceQuotasCoordinator {
   private readonly onAutomaticQuotaResetConsumed: ((event: AutomaticQuotaResetConsumedEvent) => Promise<void>) | null;
   private static readonly MAX_STARTUP_CURRENT_SOURCE_REFRESHES = 256;
@@ -306,6 +314,11 @@ export class ConnectedServiceQuotasCoordinator {
     recordId?: string;
     refreshRequested?: boolean;
   }>>();
+  /** Saved native records a Session can reference, and the references already published. */
+  private readonly nativeUsageLinkByServiceId = new Map<ConnectedServiceId, Readonly<{ recordId: string; providerId: string }>>();
+  private readonly linkedNativeUsageRecordIdBySessionId = new Map<string, string>();
+  private readonly listNativeUsageSessions: (() => ReadonlyArray<NativeUsageSession>) | null;
+  private readonly publishAccountUsageRecordId: ProviderAccountUsageRecordIdPublisher | null;
   private readonly runtimeQuotaSnapshots: ConnectedServiceAuthGroupRuntimeQuotaSnapshotStore | null;
   private readonly accountUsageStore: AccountUsageStoreForQuotaPolicy | null;
   private readonly accountUsagePersistence: Pick<ProviderAccountUsagePersistenceScheduler, 'recordInBandSnapshot'> | null;
@@ -382,6 +395,8 @@ export class ConnectedServiceQuotasCoordinator {
     readAccountUsageReadSettings?: () => ConnectedServiceAccountUsageReadSettings | null;
     runtimeQuotaSnapshots?: ConnectedServiceAuthGroupRuntimeQuotaSnapshotStore | null;
     accountUsageStore?: AccountUsageStoreForQuotaPolicy | null;
+    listNativeUsageSessions?: () => ReadonlyArray<NativeUsageSession>;
+    publishAccountUsageRecordId?: ProviderAccountUsageRecordIdPublisher;
     accountUsagePersistence?: Pick<ProviderAccountUsagePersistenceScheduler, 'recordInBandSnapshot'> | null;
     refreshConnectedServiceCredentialForQuota?: RefreshConnectedServiceCredentialForQuota;
     credentialRefreshWindowMs?: number;
@@ -457,6 +472,8 @@ export class ConnectedServiceQuotasCoordinator {
     this.runtimeQuotaSnapshots = params.runtimeQuotaSnapshots ?? null;
     this.accountUsageStore = params.accountUsageStore ?? null;
     this.accountUsagePersistence = params.accountUsagePersistence ?? null;
+    this.listNativeUsageSessions = params.listNativeUsageSessions ?? null;
+    this.publishAccountUsageRecordId = params.publishAccountUsageRecordId ?? null;
     this.machineIdProvider = typeof params.machineIdProvider === 'function' ? params.machineIdProvider : null;
     this.ownerIdProvider = typeof params.ownerIdProvider === 'function' ? params.ownerIdProvider : null;
     this.quotaFetchLeaseMs =
@@ -4367,6 +4384,21 @@ export class ConnectedServiceQuotasCoordinator {
     this.nativeUsageRefreshRequested = true;
   }
 
+  private linkNativeUsageToSessions(fetcher: ConnectedServiceQuotaFetcher): void {
+    const link = this.nativeUsageLinkByServiceId.get(fetcher.serviceId);
+    const publish = this.publishAccountUsageRecordId;
+    if (!link || !publish || !fetcher.sessionUsesNativeCredential) return;
+    for (const { sessionId, agentId, environmentVariables } of this.listNativeUsageSessions?.() ?? []) {
+      if (agentId !== link.providerId || !fetcher.sessionUsesNativeCredential(environmentVariables ?? {})) continue;
+      if (this.linkedNativeUsageRecordIdBySessionId.get(sessionId) === link.recordId) continue;
+      this.linkedNativeUsageRecordIdBySessionId.set(sessionId, link.recordId);
+      void publish({ sessionId, recordId: link.recordId }).catch(() => {
+        // The next tick tries again.
+        this.linkedNativeUsageRecordIdBySessionId.delete(sessionId);
+      });
+    }
+  }
+
   private async refreshNativeAccountUsage(now: number): Promise<void> {
     const persistence = this.accountUsagePersistence;
     if (!persistence) return;
@@ -4375,7 +4407,10 @@ export class ConnectedServiceQuotasCoordinator {
     const readers = [...this.quotaFetchersByServiceId.values()].filter((fetcher) => fetcher.readNativeCredentialForUsage);
     const admitted = readers.filter(({ serviceId }) => {
       const allowed = isConnectedServiceAccountReadConsented({ serviceId, poolMember: false, settings });
-      if (!allowed) this.nativeQuotaByServiceId.delete(serviceId);
+      if (!allowed) {
+        this.nativeQuotaByServiceId.delete(serviceId);
+        this.nativeUsageLinkByServiceId.delete(serviceId);
+      }
       return allowed;
     });
     if (admitted.length === 0) return;
@@ -4397,6 +4432,8 @@ export class ConnectedServiceQuotasCoordinator {
 
     for (const fetcher of admitted) {
       const { serviceId, readNativeCredentialForUsage } = fetcher;
+      // Sessions started since the last read still need their reference.
+      this.linkNativeUsageToSessions(fetcher);
       const previous = this.nativeQuotaByServiceId.get(serviceId);
       const requestedNow = previous?.recordId ? pending.has(previous.recordId) : false;
       const forced = requestedNow || previous?.refreshRequested === true;
@@ -4441,6 +4478,12 @@ export class ConnectedServiceQuotasCoordinator {
         this.accountUsageStore?.recordSnapshot(usage);
         await persistence.recordInBandSnapshot(usage, {
           forceFreshness: pending.has(usage.recordId) || (forced && usage.recordId === previous?.recordId),
+          confirmationSessionId: failureKey,
+          // A Session can only reference a record the relay has.
+          onPersisted: () => {
+            this.nativeUsageLinkByServiceId.set(serviceId, { recordId: usage.recordId, providerId: usage.providerId });
+            this.linkNativeUsageToSessions(fetcher);
+          },
         });
         this.nativeQuotaByServiceId.set(serviceId, {
           recordId: usage.recordId,

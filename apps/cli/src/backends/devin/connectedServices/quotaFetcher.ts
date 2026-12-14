@@ -182,6 +182,11 @@ function readCredentialApiServerUrl(record: ConnectedServiceCredentialRecordV1):
 export function createDevinQuotaFetcher(host: ConnectedServiceQuotaFetcherHostParams): ConnectedServiceQuotaFetcher {
   return {
     serviceId: 'devin',
+    sessionUsesNativeCredential: (sessionEnvironment) => {
+      const env = { ...host.env, ...sessionEnvironment };
+      return !env.WINDSURF_API_KEY?.trim()
+        && resolveDevinCredentialsPath(env) === resolveDevinCredentialsPath(host.env);
+    },
     readNativeCredentialForUsage: async (now) => {
       const credentials = await readDevinLocalCredentials(host.env);
       if (!credentials) return null;

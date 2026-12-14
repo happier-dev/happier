@@ -140,4 +140,89 @@ describe('native account usage collection', () => {
       await rm(home, { recursive: true, force: true });
     }
   });
+
+  it('links the saved Devin record to Sessions that use the same native login', async () => {
+    const home = await mkdtemp(join(tmpdir(), 'happier-devin-usage-link-'));
+    const data = join(home, '.local', 'share', 'devin');
+    await mkdir(data, { recursive: true });
+    await writeFile(join(data, 'credentials.toml'), 'windsurf_api_key = "devin-session-token$fixture"');
+    vi.stubGlobal('fetch', async () => Response.json({
+      userStatus: { userId: 'devin-user', planStatus: { dailyQuotaRemainingPercent: 80 } },
+    }));
+    let now = Date.now();
+    let allowed = true;
+    let rejectSave = true;
+    let rejectLink = false;
+    const saved: string[] = [];
+    const links: Array<Readonly<{ sessionId: string; recordId: string }>> = [];
+    const sessions: Array<{ sessionId: string; agentId: string; environmentVariables?: Record<string, string> }> = [
+      { sessionId: 'same-login', agentId: 'devin' },
+      { sessionId: 'other-agent', agentId: 'claude' },
+      { sessionId: 'own-key', agentId: 'devin', environmentVariables: { WINDSURF_API_KEY: 'other' } },
+      { sessionId: 'other-home', agentId: 'devin', environmentVariables: { HOME: join(home, 'elsewhere') } },
+    ];
+    const credentials = { token: 'test', encryption: { type: 'legacy' as const, secret: new Uint8Array(32).fill(9) } };
+    const api = {
+      getAccountEncryptionMode: async () => 'plain' as const,
+      getConnectedServiceCredentialSealed: async () => null,
+      getConnectedServiceQuotaSnapshotSealed: async () => null,
+      registerProviderAccountUsageSnapshotPlain: async (input: { recordId: string }) => {
+        if (rejectSave) throw new Error('Temporary service outage');
+        saved.push(input.recordId);
+      },
+    };
+    const persistence = createProviderAccountUsagePersistenceScheduler({ api, credentials, randomBytes, now: () => now });
+    const coordinator = new ConnectedServiceQuotasCoordinator({
+      api, credentials, randomBytes, accountUsageStore: createProviderAccountUsageStore(), accountUsagePersistence: persistence,
+      quotaFetchers: [createDevinQuotaFetcher({ env: { HOME: home }, staleAfterMs: 300_000 })],
+      readAccountUsageReadSettings: () => allowed ? { byServiceId: { devin: true } } : null,
+      listNativeUsageSessions: () => sessions,
+      publishAccountUsageRecordId: async (link) => {
+        if (rejectLink) throw new Error('Temporary service outage');
+        links.push(link);
+      },
+      now: () => now,
+    });
+    const tick = async () => {
+      await coordinator.tickOnce();
+      await persistence.flush(1000);
+      await new Promise((resolve) => setImmediate(resolve));
+    };
+    try {
+      await coordinator.tickOnce();
+      await persistence.flush(100);
+      expect(links).toEqual([]);
+
+      rejectSave = false;
+      now += 600_000;
+      await tick();
+      expect(saved).not.toHaveLength(0);
+      expect(links).toEqual([{ sessionId: 'same-login', recordId: saved[0] }]);
+
+      rejectLink = true;
+      sessions.push({ sessionId: 'started-later', agentId: 'devin' });
+      now += 60_000;
+      await tick();
+      rejectLink = false;
+      now += 60_000;
+      await tick();
+      now += 60_000;
+      await tick();
+      expect(links).toEqual([
+        { sessionId: 'same-login', recordId: saved[0] },
+        { sessionId: 'started-later', recordId: saved[0] },
+      ]);
+
+      allowed = false;
+      sessions.push({ sessionId: 'after-consent-withdrawn', agentId: 'devin' });
+      now += 60_000;
+      await tick();
+      expect(links).toHaveLength(2);
+    } finally {
+      coordinator.dispose();
+      persistence.dispose();
+      vi.unstubAllGlobals();
+      await rm(home, { recursive: true, force: true });
+    }
+  });
 });

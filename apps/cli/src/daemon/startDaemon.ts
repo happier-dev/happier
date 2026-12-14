@@ -8158,6 +8158,13 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
               runtimeQuotaSnapshots: connectedServiceRuntimeQuotaSnapshots,
               accountUsageStore: providerAccountUsageStore,
               accountUsagePersistence: providerAccountUsagePersistence,
+              listNativeUsageSessions: () => getCurrentChildren().flatMap((tracked) => tracked.happySessionId ? [{
+                sessionId: tracked.happySessionId,
+                agentId: resolveTrackedSessionCatalogAgentId(tracked),
+                environmentVariables: tracked.spawnOptions?.environmentVariables,
+              }] : []),
+              publishAccountUsageRecordId: async ({ sessionId, recordId }) =>
+                await publishProviderAccountUsageRecordIdToSessionMetadata({ credentials, sessionId, recordId }),
               credentialRefreshWindowMs: quotaCredentialRefreshWindowMs,
               machineIdProvider: () => machineId,
               ownerIdProvider: () => `${machineId}:${runtimeId}`,

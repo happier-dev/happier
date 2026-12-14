@@ -15,7 +15,9 @@ function resolveDefaultServiceIdForProvider(providerId: string | null | undefine
     const parsed = ConnectedServiceIdSchema.safeParse(providerId);
     return parsed.success ? parsed.data : null;
   }
-  return getAgentCore(agentId).connectedServices?.supportedServiceIds[0] ?? null;
+  const services = getAgentCore(agentId).connectedServices;
+  // An agent can report its own login's usage without accepting a connected account.
+  return services?.supportedServiceIds[0] ?? services?.accountUsageReads?.[0]?.serviceId ?? null;
 }
 
 function selectDisplayableProviderAccountUsageSnapshot(
