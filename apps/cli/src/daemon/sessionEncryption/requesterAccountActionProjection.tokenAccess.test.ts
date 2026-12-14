@@ -7,9 +7,13 @@ import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { admitAccountWritePolicy, sealExternalActionTransportCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { wrapApiTokenEncryptionAccessV2 } from '@happier-dev/protocol/crypto/apiTokenEncryptionAccess';
 import { deriveAccountXWingDraft11PublicKey } from '@happier-dev/protocol/crypto/xWingDraft11';
+import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { readCarrierMutation } from '@/api/artifacts/accountArtifactStore.testkit';
+import * as serverProfiles from '@/server/serverProfiles';
+import { createAccountSealCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
 import { retainApiTokenDeploymentContentAccess } from '@/auth/apiTokenDeploymentCustody';
 import { parseActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { hasAdmittedRequesterApiTokenContentCustody, prepareApiTokenDeploymentAccountProjection, readRequesterTokenAccountKvCredentials } from './requesterAccountActionProjection';
+import { hasAdmittedRequesterApiTokenContentCustody, prepareApiTokenDeploymentAccountProjection, readRequesterDeploymentArtifactStore, readRequesterTokenAccountKvCredentials } from './requesterAccountActionProjection';
 
 afterEach(() => {
   vi.restoreAllMocks();
@@ -171,4 +175,104 @@ it.each([
   expect(parseActionExecuteFailure(failure)).toMatchObject({ ok: false, errorCode: 'e2ee_machine_required' });
   expect(authorization.requesterAccountProjection).toBeUndefined();
   expect(readRequesterTokenAccountKvCredentials(authorization)).toBeUndefined();
+});
+
+describe('requester Artifact Home custody', () => {
+  const requesterHome = 'srv_home';
+  const receiverHome = 'srv_receiver';
+
+  it.each([
+    { activeHome: receiverHome, proofHome: requesterHome, accepted: true },
+    { activeHome: null, proofHome: requesterHome, accepted: true },
+    { activeHome: receiverHome, proofHome: receiverHome, accepted: false },
+  ])('uses the admitted Home with active Home $activeHome and seal proof from $proofHome',
+    async ({ activeHome, proofHome, accepted }) => {
+      vi.spyOn(serverProfiles, 'resolveServerProfileHomeIdentityId').mockResolvedValue(activeHome);
+      const contentRoot = new Uint8Array(32).fill(51);
+      const accountXWingPublicKey = encodeBase64(await deriveAccountXWingDraft11PublicKey(contentRoot), 'base64url');
+      const encryptionAccess = await wrapApiTokenEncryptionAccessV2({
+        context: { serverIdentityId: requesterHome, accountId, tokenId, contentPublicKey, accountXWingPublicKey },
+        wrappingSecret, contentPrivateKey, contentRoot, randomBytes: tweetnacl.randomBytes,
+      });
+      const { authorization, release } = createTokenRoot({
+        source: {
+          resolveAccountId: () => accountId, contentRoot,
+          requestCiphertext: sealExternalActionTransportCiphertext({
+            material: { type: 'contentRoot', contentRoot },
+            framing: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 1 }),
+            payload: {}, randomBytes: tweetnacl.randomBytes,
+          }),
+        },
+      });
+      const http = authorization.requesterHttpProjection!;
+      const currentness = await createAccountSealCurrentnessFixture({
+        token: `header.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature`,
+        encryption: { type: 'dataKey', publicKey: tweetnacl.box.keyPair.fromSecretKey(contentPrivateKey).publicKey,
+          machineKey: contentPrivateKey, contentRoot },
+      }, proofHome);
+      vi.spyOn(axios, 'request').mockImplementation(async request => {
+        expect(request.url).toBe(`${http.serverHttpBaseUrl}/v1/auth/api-tokens/encryption-access`);
+        return { status: 200, data: { v: 1, accountId, tokenId, encryptionAccess } };
+      });
+      const artifactId = 'private-requester-artifact';
+      const input = { artifactId, header: { title: 'Private Artifact' }, body: 'Private content',
+        authorizationHeaders: async () => ({ 'x-test-root': 'signed' }) };
+      let stored: Record<string, unknown> | undefined;
+      const reads = vi.spyOn(axios, 'get').mockImplementation(async (url, config) => {
+        expect(config?.headers?.['x-test-root']).toBe('signed');
+        if (url === `${http.serverHttpBaseUrl}/v1/account/encryption/currentness?recipient=seal`) {
+          return { status: 200, data: currentness };
+        }
+        expect(url).toBe(`${http.serverHttpBaseUrl}/v1/artifacts/${artifactId}`);
+        return { status: stored ? 200 : 404, data: stored };
+      });
+      const writes = vi.spyOn(axios, 'post').mockImplementation(async (url, body, config) => {
+        expect(url).toBe(`${http.serverHttpBaseUrl}/v1/artifacts`);
+        expect(config?.headers?.['x-test-root']).toBe('signed');
+        const mutation = readCarrierMutation(body);
+        expect(mutation).toMatchObject({ id: artifactId, header: expect.any(String), body: expect.any(String) });
+        expect(mutation.header).not.toContain(input.header.title);
+        expect(mutation.body).not.toContain(input.body);
+        stored = { ...mutation, ownerAccountId: accountId, access: 'owner', encryptionMode: 'e2ee',
+          publicAudience: 'none', headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 };
+        return { status: 200, data: stored };
+      });
+      try {
+        const foreign = { ...authorization, requesterHttpProjection: { ...http, accountId: 'foreign-account' } };
+        await expect(prepareApiTokenDeploymentAccountProjection(foreign)).resolves.toBeNull();
+        expect(readRequesterDeploymentArtifactStore(foreign)).toBeNull();
+
+        const custody = await prepareApiTokenDeploymentAccountProjection(authorization);
+        if (!custody) throw new Error('Expected the requester’s Artifact custody');
+        try {
+          const store = readRequesterDeploymentArtifactStore(authorization);
+          if (!store) throw new Error('Expected the requester’s Artifact store');
+          await runWithServerHttpBaseUrl(http.serverHttpBaseUrl, async () => {
+            if (!accepted) {
+              await expect(store.create(input)).rejects.toMatchObject({ code: 'recipient_key_unavailable' });
+              expect(writes).not.toHaveBeenCalled();
+              expect(reads).toHaveBeenCalledWith(
+                `${http.serverHttpBaseUrl}/v1/account/encryption/currentness?recipient=seal`,
+                expect.anything(),
+              );
+              return;
+            }
+            await expect(store.create(input)).resolves.toMatchObject({ artifactId });
+            const read = authorization.requesterAccountProjection?.readArtifact;
+            if (!read) throw new Error('Expected the requester’s Artifact reader');
+            const ref = { kind: 'doc' as const, artifactId, serverId: requesterHome };
+            await expect(read(ref, { authorization: { ...authorization, binding: {
+              ...authorization.binding, accountId: 'foreign-account',
+            } } })).resolves.toBeNull();
+            await expect(read(ref, { authorization })).resolves.toMatchObject({
+              artifactId, document: { header: input.header, body: input.body },
+            });
+          });
+        } finally {
+          custody.dispose();
+        }
+      } finally {
+        release();
+      }
+    });
 });

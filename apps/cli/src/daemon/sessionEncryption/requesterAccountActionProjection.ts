@@ -217,7 +217,8 @@ export async function prepareApiTokenDeploymentAccountProjection(authorization: 
     const encryption: StoredCredentials['encryption'] = material
       ? { ...material, publicKey: tweetnacl.box.keyPair.fromSecretKey(material.machineKey).publicKey } : null;
     const { createAccountArtifactStore } = await import('@/api/artifacts/accountArtifactStore');
-    const artifacts = createAccountArtifactStore({ accountContent: { accountId: root.accountId, encryption,
+    const artifacts = createAccountArtifactStore({ serverIdentityId: root.serverIdentityId,
+      accountContent: { accountId: root.accountId, encryption,
       ...(contentRefusal ? { encryptionUnavailable: contentRefusal } : {}) },
       resolveServerFeaturesSnapshot: async () => {
         const path = '/v1/features/authenticated';
