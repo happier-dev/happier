@@ -9,12 +9,12 @@ import { commitLockfile, DEPENDENCY_INPUT } from './commitLockfile.mjs';
 import { BUNDLED_MANIFEST_ASSET, changedBundledManifestFindings, commitPluginManifests,
   selectBundledManifestChecks } from './commitPluginManifests.mjs';
 import { COMMIT_SOURCE_PATH, commitChangedPaths, commitLocalImportClosure,
-  commitProducerClosure, createRevisionViewReader, gitIn, recordedCommitImportFindings,
+  canReuseCommitImportCheck, commitProducerClosure, createRevisionViewReader, gitIn,
   recordedCommitImportInputsUnchanged } from './commitProducerClosure.mjs';
 import { commitSourceSyntax } from './commitSourceSyntax.mjs';
 import { commitMissingNames } from './commitMissingNames.mjs';
 import { syncPublishedIndex } from './commitSharedIndex.mjs';
-import { acquireCommitPreparation, withCommitLock, withCommitPreparation } from './commitWriterLock.mjs';
+import { acquireCommitPreparation, PUBLICATION_LOCK_WAIT_NOTICE_MS, withCommitLock, withCommitPreparation } from './commitWriterLock.mjs';
 import { COMMIT_GATE_EXIT, reportCommitPublicationSegment } from './commitGateStatus.mjs';
 import { installCommitIndexExitSignals, registerCommitIndexScratch } from './commitGateScratch.mjs';
 
@@ -116,9 +116,8 @@ async function postCommitChecks({ repo, base, tree, paths, env, cacheDir, onChec
 }
 
 export async function runCommitGate({ repo, base, tree, env = process.env, phase = 'commit',
-  cacheDir = env.P03_GATE_CACHE, onCheck, replay, intervening, importFindings }) {
-  const git = gitIn(repo);
-  const paths = commitChangedPaths({ repo, base, tree });
+  cacheDir = env.P03_GATE_CACHE, onCheck, replay, intervening, importFindings, git = gitIn(repo) }) {
+  const paths = commitChangedPaths({ repo, base, tree, git });
   if (replay) delete replay.failedImports;
   if (phase === 'post-commit') return await postCommitChecks({ repo, base, tree, paths, env, cacheDir, onCheck });
   const previous = !intervening && replay?.checked;
@@ -140,12 +139,7 @@ export async function runCommitGate({ repo, base, tree, env = process.env, phase
     const sources = paths.filter(({ path }) => COMMIT_SOURCE_PATH.test(path));
     const prior = replay?.passed;
     if (intervening) {
-      const findings = recordedCommitImportFindings({ repo, base, tree, prior, intervening });
-      if (findings.length && !importFindings) return refusal('local import closure', findings);
-      if (importFindings && recordedCommitImportInputsUnchanged({ repo, observe: prior.observe, intervening })) {
-        importFindings.push(...prior.importFindings);
-      }
-      importFindings?.push(...findings);
+      importFindings?.push(...prior.importFindings);
     } else {
       const sourcePaths = new Set(sources.map(({ path }) => path));
       const sameSourceSlice = sameSlice(path => COMMIT_SOURCE_PATH.test(path));
@@ -280,7 +274,14 @@ async function finalizeAdmittedCommit({
   repo, candidate, label = 'commit-partial', ref = 'HEAD', dry = false, sign = false, verifyTooling,
   rollingGeneratedOutputs = false, rollingGeneratedInputs,
 }, beforePublish, withPublicationLock = withCommitLock) {
-  const git = gitIn(repo);
+  const runGit = gitIn(repo);
+  let replayDeadline;
+  const git = (args, options) => {
+    if (replayDeadline === undefined) return runGit(args, options);
+    const remaining = Math.ceil(replayDeadline - performance.now());
+    if (remaining <= 0) throw Object.assign(new Error('Publication replay exceeded its budget'), { code: 'ETIMEDOUT' });
+    return runGit(args, { ...options, timeout: remaining, killSignal: 'SIGKILL' });
+  };
   const [, base, ...mergeParents] = git(['rev-list', '--parents', '-1', candidate]).trim().split(' ');
   if (!base) throw new Error('a candidate must have a parent');
   const targetRef = git(['rev-parse', '--symbolic-full-name', ref]).trim();
@@ -475,7 +476,7 @@ async function finalizeAdmittedCommit({
     }
     const checksStarted = performance.now();
     const importFindings = rollingGeneratedOutputs ? [] : undefined;
-    const replayGate = await runCommitGate({ repo, base: head, tree, env: process.env, replay, intervening, importFindings,
+    const replayGate = await runCommitGate({ repo, base: head, tree, env: process.env, replay, intervening, importFindings, git,
       onCheck: (check, elapsedMs) => reportCommitPublicationSegment('replay-check', {
         candidate, head, tree, check, elapsedMs,
       }) });
@@ -511,7 +512,7 @@ async function finalizeAdmittedCommit({
       : changedPaths.every(path => !BUNDLED_MANIFEST_ASSET.test(path) || excludedOutputs.includes(path)));
   const packetPaths = new Set(changedPaths);
   const rebaseWithoutWorker = async (head, currentHead, { retainedOutputs, runtime }) => {
-    const intervening = commitChangedPaths({ repo, base: head, tree: currentHead });
+    const intervening = commitChangedPaths({ repo, base: head, tree: currentHead, git });
     if (intervening.some(({ path }) => packetPaths.has(path) || DEPENDENCY_INPUT.test(path) || compilerConfig.test(path))) return;
     if (intervening.some(({ path }) => replay.passed?.observe.compilerInputs?.has(path))) return;
     // The frozen lockfile check materializes dependency inputs with git archive.
@@ -519,18 +520,24 @@ async function finalizeAdmittedCommit({
       && intervening.some(({ path }) => /(?:^|\/)\.gitattributes$/u.test(path))) return;
     const movedPaths = intervening.map(({ path }) => path);
     if (rollingGeneratedOutputs && await rollingGeneratedInputsChanged({
-      repo, tree: currentHead, paths: movedPaths, inputs: rollingGeneratedInputs,
+      repo, tree: currentHead, paths: movedPaths, inputs: rollingGeneratedInputs, git,
     })) return;
     if (replay.protocolInputs && recordedGeneratedInputsChanged(replay.protocolInputs, movedPaths)) return;
     if (runtime?.inputs.length && runtimeGeneratedInputsChanged({
-      repo, base: head, tree: currentHead, paths: movedPaths, inputs: runtime.inputs,
+      repo, base: head, tree: currentHead, paths: movedPaths, inputs: runtime.inputs, git, conservative: true,
     })) return;
+    if (replay.passed) {
+      reportCommitPublicationSegment('lock-step-start', { candidate, head: currentHead, step: 'import inputs' });
+      if (!canReuseCommitImportCheck({ git, base: currentHead, prior: replay.passed, intervening })) return;
+    }
+    reportCommitPublicationSegment('lock-step-start', { candidate, head: currentHead, step: 'apply checked packet' });
     return await prepare(currentHead, retainedOutputs, intervening, runtime);
   };
   const publish = prepared => {
     if (prepared.gate) return prepared;
     const { commit, head, tree, importFindings } = prepared;
     if (!dry) {
+      reportCommitPublicationSegment('lock-step-start', { candidate, head, step: 'publish' });
       const changedTooling = currentTooling('publish');
       if (changedTooling) return changedTooling;
       beforePublish?.({ commit, head, tree });
@@ -587,12 +594,27 @@ async function finalizeAdmittedCommit({
       }
       const prepared = await prepare(head, [], undefined, runtime).then(value => ({ value }), error => ({ error }));
       if (prepared.value?.commit) previous = prepared.value;
+      let indexInterrupted = false;
       result = await finalize(async () => {
+        reportCommitPublicationSegment('lock-step-start', { candidate, head, step: 'read current ref' });
         const currentHead = readHead();
         if (currentHead !== head) {
           if (workerFree && prepared.value?.commit) {
             const started = performance.now();
-            const rebased = await rebaseWithoutWorker(head, currentHead, prepared.value);
+            let rebased;
+            replayDeadline = started + PUBLICATION_LOCK_WAIT_NOTICE_MS;
+            reportCommitPublicationSegment('lock-step-start', { candidate, head: currentHead, step: 'validate parent delta' });
+            try {
+              rebased = await rebaseWithoutWorker(head, currentHead, prepared.value);
+            } catch (error) {
+              if (error.code !== 'ETIMEDOUT') throw error;
+              indexInterrupted = true;
+              reportCommitPublicationSegment('lock-yield', {
+                candidate, head, currentHead, reason: 'preparation-budget-exceeded',
+              });
+            } finally {
+              replayDeadline = undefined;
+            }
             if (rebased && rebased.gate?.check !== 'stale_base') {
               const published = publish(rebased);
               reportCommitPublicationSegment('lock-replayed', {
@@ -609,6 +631,7 @@ async function finalizeAdmittedCommit({
         if ('error' in prepared) throw prepared.error;
         return publish(prepared.value);
       });
+      if (indexInterrupted) rmSync(join(scratch, 'index.lock'), { force: true });
     } while (result.retryOrigin);
   } catch (error) {
     if (published) throw error;

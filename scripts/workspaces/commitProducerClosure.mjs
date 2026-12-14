@@ -83,7 +83,7 @@ export function createRevisionViewReader(repo, { trackedOnly = false, observe } 
   };
 }
 
-function buildRevisionView(repo, git, rev, trackedOnly, changedOnDisk, observe, prior) {
+function buildRevisionView(repo, git, rev, trackedOnly, changedOnDisk, observe) {
   ts ??= require('typescript');
   const entries = new Map();
   const collectEntries = (args, consume) => {
@@ -94,29 +94,23 @@ function buildRevisionView(repo, git, rev, trackedOnly, changedOnDisk, observe, 
     }
   };
   const directories = new Set(['.']);
-  if (!prior) {
-    collectEntries(['-r', rev], (path, entry) => {
-      if (entry.type === 'blob') entries.set(path, entry);
-    });
-    for (const name of entries.keys())
-      for (let dir = posix.dirname(name); !directories.has(dir); dir = posix.dirname(dir)) directories.add(dir);
-  }
-  const loadEntries = files => {
-    const missing = prior ? [...new Set(files.filter(file => !entries.has(file)))] : [];
-    if (!missing.length) return;
-    for (const path of missing) entries.set(path, null);
-    collectEntries([rev, '--', ...missing], (path, entry) => entries.set(path, entry));
-  };
-  const entryOf = file => {
-    if (!file || file === '.' || file.startsWith('../') || file.startsWith('/')) return;
-    loadEntries([file]);
-    return entries.get(file);
-  };
+  collectEntries(['-r', rev], (path, entry) => {
+    if (entry.type === 'blob') entries.set(path, entry);
+  });
+  for (const name of entries.keys())
+    for (let dir = posix.dirname(name); !directories.has(dir); dir = posix.dirname(dir)) directories.add(dir);
+  const entryOf = file => entries.get(file);
   const blobOf = file => {
     const entry = entryOf(file);
     return entry?.type === 'blob' ? entry.oid : undefined;
   };
-  const blobs = { get: blobOf, has: file => blobOf(file) !== undefined };
+  const blobs = {
+    get: blobOf,
+    has: file => blobOf(file) !== undefined,
+    *[Symbol.iterator]() {
+      for (const [file, { oid }] of entries) yield [file, oid];
+    },
+  };
   const contents = new Map();
   const hasFile = file => {
     observe?.files.add(file);
@@ -130,28 +124,25 @@ function buildRevisionView(repo, git, rev, trackedOnly, changedOnDisk, observe, 
     return contents.get(oid);
   };
   const prefetch = files => {
-    loadEntries(files);
     for (const [oid, text] of readBlobs(git, [...new Set(files.map(blobOf).filter(oid => oid && !contents.has(oid)))]))
       contents.set(oid, text);
   };
-  const workspaces = prior?.workspaces ?? new Map();
-  const sourceExports = prior?.sourceExports ?? new Map();
-  const configPaths = prior?.configPaths ?? [...entries.keys()].filter(name => posix.basename(name) === 'tsconfig.json');
+  const workspaces = new Map();
+  const sourceExports = new Map();
+  const configPaths = [...entries.keys()].filter(name => posix.basename(name) === 'tsconfig.json');
   const hasSource = declaration => declaration && typeof declaration === 'object'
     && typeof declaration[SOURCE_CONDITION] === 'string';
-  if (!prior) {
-    const manifests = [...entries.keys()].filter(name => posix.basename(name) === 'package.json');
-    prefetch(manifests);
-    prefetch([...entries.keys()].filter(name => /(?:^|\/)tsconfig[^/]*\.json$/u.test(name)));
-    for (const name of manifests) {
-      const manifest = ts.parseConfigFileTextToJson(name, read(name)).config;
-      if (manifest?.name) {
-        workspaces.set(manifest.name, posix.dirname(name));
-        if (hasSource(manifest.exports) || Object.values(manifest.exports ?? {}).some(hasSource)) {
-          sourceExports.set(manifest.name, manifest.exports);
-        } else {
-          sourceExports.delete(manifest.name);
-        }
+  const manifests = [...entries.keys()].filter(name => posix.basename(name) === 'package.json');
+  prefetch(manifests);
+  prefetch([...entries.keys()].filter(name => /(?:^|\/)tsconfig[^/]*\.json$/u.test(name)));
+  for (const name of manifests) {
+    const manifest = ts.parseConfigFileTextToJson(name, read(name)).config;
+    if (manifest?.name) {
+      workspaces.set(manifest.name, posix.dirname(name));
+      if (hasSource(manifest.exports) || Object.values(manifest.exports ?? {}).some(hasSource)) {
+        sourceExports.set(manifest.name, manifest.exports);
+      } else {
+        sourceExports.delete(manifest.name);
       }
     }
   }
@@ -171,8 +162,7 @@ function buildRevisionView(repo, git, rev, trackedOnly, changedOnDisk, observe, 
     readFile: value => read(repoPath(value)),
     directoryExists: value => {
       const name = repoPath(value);
-      const exists = directories.has(name) || name.endsWith('node_modules') || /node_modules\/@[^/]+$/u.test(name)
-        || (prior && entryOf(name)?.type === 'tree');
+      const exists = directories.has(name) || name.endsWith('node_modules') || /node_modules\/@[^/]+$/u.test(name);
       if (!exists) observe?.missingDirectories.add(name);
       return exists;
     },
@@ -833,8 +823,7 @@ function buildRevisionView(repo, git, rev, trackedOnly, changedOnDisk, observe, 
   return { tree: rev, blobs, read, prefetch, resolveImport, optionsFor, workspaces, exportsOf, exportsName, moduleSearchTerms, findings, importsOf, sourceExports, configPaths };
 }
 
-export function commitChangedPaths({ repo, base, tree }) {
-  const git = gitIn(repo);
+export function commitChangedPaths({ repo, base, tree, git = gitIn(repo) }) {
   const records = nul(git(['diff-tree', '-r', '-z', '--no-renames', '--name-status', base, tree]));
   const paths = [];
   for (let index = 0; index < records.length; index += 2) paths.push({ status: records[index], path: records[index + 1] });
@@ -890,7 +879,6 @@ export function commitLocalImportClosure({ repo, base, tree, observe, roots, che
   readView = createRevisionViewReader(repo, { trackedOnly: true, observe }) }) {
   const paths = commitChangedPaths({ repo, base, tree });
   const faults = localImportFaults({ repo, base, tree, readView, paths, roots, checkUncommitted });
-  if (observe) observe.readView = readView;
   const sources = paths.filter(({ status, path }) => status !== 'A' && COMMIT_SOURCE_PATH.test(path));
   if (sources.length) {
     const warned = new Set();
@@ -903,7 +891,6 @@ export function commitLocalImportClosure({ repo, base, tree, observe, roots, che
     const after = readView(tree);
     const reverse = removedImportTargets({ sources, before, after, warn, observe });
     const roots = reverseImportCandidates({ repo, after, terms: reverse.terms, observe });
-    if (observe) observe.removedImportTargets = { ...reverse, candidates: roots };
     for (const [key, finding] of after.findings(roots, { reverse: { ...reverse, before, warn } }))
       faults.keys.set(key, finding);
   }
@@ -948,64 +935,12 @@ export function recordedCommitImportInputsUnchanged({ repo, observe, prior, base
     (dirty.has(file) ? sourceDigest(readWorkingSource(repo, checkoutRoot, file)) : null) === digest);
 }
 
-export function recordedCommitImportFindings({ repo, base, tree, prior, intervening }) {
+export function canReuseCommitImportCheck({ git, base, prior, intervening }) {
   const { observe } = prior;
-  const reuse = recordedCommitImportInputsUnchanged({ repo, observe, intervening });
-  const previousReverse = observe.removedImportTargets;
-  let reverse = previousReverse;
-  if (reuse && !reverse?.terms.size) return [];
-  const git = gitIn(repo);
-  // The writer has already ruled out changes to configuration and manifests.
-  const updatedView = (rev, prior) => buildRevisionView(repo, git, rev, true, undefined, undefined, prior);
-  const previousAfter = observe.readView(prior.tree);
-  const after = updatedView(tree, previousAfter);
-  let before;
-  const parentView = () => before ??= updatedView(base, observe.readView(prior.base));
-  const findings = new Map();
-  let reverseExpanded = false;
-  if (!reuse) {
-    const paths = commitChangedPaths({ repo, base, tree });
-    const inputs = intervening.filter(row => observedRevisionInput(observe, row));
-    let roots;
-    // An added path can shadow an import that resolved elsewhere. Restrict
-    // traversal only for content edits to proven tracked source dependencies.
-    if (!observe.unstable && inputs.every(({ path, status }) => status === 'M' && COMMIT_SOURCE_PATH.test(path))) {
-      const packetRoots = paths.filter(({ path, status }) => status !== 'D' && COMMIT_SOURCE_PATH.test(path)).map(({ path }) => path);
-      const changed = inputs.map(({ path }) => path);
-      const matched = new Set();
-      const affected = rootsDependingOnSources({
-        roots: packetRoots, changed, view: previousAfter, follow: path => observe.files.has(path), matched,
-      });
-      if (matched.size === changed.length) roots = affected;
-    }
-    const readView = rev => rev === tree ? after : parentView();
-    for (const [key, finding] of localImportFaults({ repo, base, tree, readView, paths, roots }).keys) findings.set(key, finding);
-    const sources = paths.filter(({ path, status }) => status !== 'A' && COMMIT_SOURCE_PATH.test(path));
-    if (sources.length) {
-      const current = removedImportTargets({ sources, before: parentView(), after });
-      reverseExpanded = [...current.names].some(name => !reverse?.names.has(name))
-        || [...current.deleted].some(path => !reverse?.deleted.has(path))
-        || [...current.terms].some(term => !reverse?.terms.has(term));
-      reverse = current;
-    }
-  }
-  if (!reverse?.terms.size) return [...findings.values()].sort();
-  const changedPaths = intervening
-    .filter(({ path, status }) => status !== 'D' && SOURCE_GLOBS.some(glob => path.endsWith(glob.slice(1))))
-    .map(({ path }) => path);
-  // An unchanged importer can lose a second path to an export already removed
-  // by the packet. Reuse its recorded candidates when their inputs moved.
-  const paths = reverseExpanded ? reverseImportCandidates({ repo, after, terms: reverse.terms })
-    : reuse ? changedPaths : [...new Set([...(previousReverse?.candidates ?? []), ...changedPaths])];
-  after.prefetch(paths);
-  const terms = [...reverse.terms];
-  const roots = paths.filter(path => {
-    const source = after.read(path);
-    return source !== undefined && !source.includes('\0') && terms.some(term => source.includes(term));
-  });
-  if (roots.length) for (const [key, finding] of after.findings(roots, { reverse: { ...reverse, before: parentView() } }))
-    findings.set(key, finding);
-  return [...findings.values()].sort();
+  // A possible new reverse importer invalidates the proof. Parse it during
+  // ordinary preparation after releasing the publication lock.
+  return recordedCommitImportInputsUnchanged({ observe, intervening })
+    && !changedSourcesMayImportRemovedExports(git, base, observe.reverseTerms, intervening);
 }
 
 function localImportFaults({ repo, base, tree, readView, paths = commitChangedPaths({ repo, base, tree }), roots, checkUncommitted = false }) {

@@ -1156,7 +1156,7 @@ const PLUGIN_TRANSLATION_DIR = 'apps/ui/sources/text/bundledPluginTranslations';
 const PLUGIN_TRANSLATION_KEYS = 'apps/ui/sources/text/bundledPluginTranslationKeys.generated.ts';
 const PLUGIN_TRANSLATION_INPUT = /^packages\/plugins\/[^/]+\/(?:package\.json$|src\/manifest\.ts$|.*(?:\/|^)(?:i18n|locales?|translations?)(?:\/|\.)|.*\.json$)/u;
 
-function pluginTranslationSourcesTouched(repo, base, tree, paths) {
+function pluginTranslationSourcesTouched(repo, base, tree, paths, conservative) {
   const sources = paths.filter(path => !TEST_OR_DOC.test(path));
   if (sources.some(path => PLUGIN_TRANSLATION_INPUT.test(path) || path.startsWith('apps/cli/scripts/build-owned/'))) return true;
   const roots = [...new Set(sources.flatMap(path => {
@@ -1164,6 +1164,7 @@ function pluginTranslationSourcesTouched(repo, base, tree, paths) {
     return packageRoot ? [packageRoot + 'src/manifest.ts'] : [];
   }))];
   if (!roots.length) return false;
+  if (conservative) return true;
   const readView = createRevisionViewReader(repo, { trackedOnly: true });
   const depends = revision => rootsDependingOnSources({ roots, changed: sources, view: readView(revision),
     follow: path => path.startsWith('packages/plugins/'),
@@ -1212,13 +1213,13 @@ function selectStandaloneProductProjections(git, tree, paths) {
       && git(['ls-tree', '--name-only', tree, '--', entry]).length > 0);
 }
 
-function runtimeGeneratedSelection(repo, git, base, tree, paths) {
+function runtimeGeneratedSelection(repo, git, base, tree, paths, conservative) {
   const contains = path => [tree, base].some(revision =>
     git(['ls-tree', '--name-only', revision, '--', path]).length > 0);
   const archivesDiffer = paths.some(path => /(?:^|\/)\.gitattributes$/u.test(path));
   const actionCatalogChanged = archivesDiffer || actionDtoPathsTouched(paths);
   return {
-    translations: (archivesDiffer || paths.some(isPluginTranslationOutput) || pluginTranslationSourcesTouched(repo, base, tree, paths))
+    translations: (archivesDiffer || paths.some(isPluginTranslationOutput) || pluginTranslationSourcesTouched(repo, base, tree, paths, conservative))
       && contains(PLUGIN_TRANSLATION_KEYS) && contains(BUNDLED_MANIFEST_GRAPH.entry),
     routes: (actionCatalogChanged || paths.includes(ACTION_ROUTING_ENTRY)) && contains(ACTION_ROUTING_ENTRY),
     toolchain: (archivesDiffer || sdkToolchainPathsTouched(paths)) && contains(SDK_TOOLCHAIN_ENTRY),
@@ -1227,10 +1228,10 @@ function runtimeGeneratedSelection(repo, git, base, tree, paths) {
   };
 }
 
-export function runtimeGeneratedInputsChanged({ repo, base, tree, paths, inputs }) {
-  const selected = runtimeGeneratedSelection(repo, gitAt(repo), base, tree, paths);
+export function runtimeGeneratedInputsChanged({ repo, base, tree, paths, inputs, git = gitAt(repo), conservative }) {
+  const selected = runtimeGeneratedSelection(repo, git, base, tree, paths, conservative);
   return Object.values(selected).some(Boolean) || recordedGeneratedInputsChanged(inputs, paths)
-    || selectStandaloneProductProjections(gitAt(repo), tree, paths).length > 0;
+    || selectStandaloneProductProjections(git, tree, paths).length > 0;
 }
 
 export async function renderRuntimeGeneratedOutputs({ repo, base, tree, paths, env, translations = true }) {
@@ -1322,9 +1323,9 @@ export function recordedGeneratedInputsChanged(inputs, paths) {
     || inputs.some(input => path === input || path.startsWith(input + '/')));
 }
 
-export async function rollingGeneratedInputsChanged({ repo, tree, paths, inputs }) {
+export async function rollingGeneratedInputsChanged({ repo, tree, paths, inputs, git = gitAt(repo) }) {
   if (recordedGeneratedInputsChanged(inputs, paths) || paths.some(isRollingGeneratedOutput)) return true;
-  const { website, workflowStarters, api } = registeredGeneratedOutputChecks(gitAt(repo), tree, paths);
+  const { website, workflowStarters, api } = registeredGeneratedOutputChecks(git, tree, paths);
   return website || workflowStarters || api;
 }
 

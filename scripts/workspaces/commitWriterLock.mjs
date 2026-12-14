@@ -9,6 +9,8 @@ import { withJsonOwnerFileLock } from '../../apps/stack/scripts/utils/proc/jsonO
 import { observePidLiveness } from '../../apps/stack/scripts/utils/proc/pids.mjs';
 import { gitIn } from './commitProducerClosure.mjs';
 
+export const PUBLICATION_LOCK_WAIT_NOTICE_MS = 3000;
+
 const MAX_COMMIT_PREPARATIONS = 4;
 const preparationOwner = /^active-(\d+)-[a-f0-9-]+$/u;
 
@@ -95,7 +97,7 @@ async function withRefLock({ repo, lane }, flag, run) {
       if (error.code !== 'ENOENT') owner = ` (holder unavailable: ${error.message})`;
     }
     console.error(`Waiting for commit publication lock${owner}`);
-  }, 3000);
+  }, PUBLICATION_LOCK_WAIT_NOTICE_MS);
   waiting?.unref?.();
   try {
     try {

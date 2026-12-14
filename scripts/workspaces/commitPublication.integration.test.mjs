@@ -1238,7 +1238,7 @@ for (const alreadySupportsWrite of [true, false]) {
 }
 
 for (const inputChanged of [false, true]) {
-  const scenario = inputChanged ? 'refuses a changed import input on the first turn' : 'publishes on the first turn after unrelated HEAD movement';
+  const scenario = inputChanged ? 'refuses a changed import input after yielding the first turn' : 'publishes on the first turn after unrelated HEAD movement';
   test('rolling source publication ' + scenario, async t => {
     const consumer = 'packages/plugin-sdk/scripts/publicationSpecConsumer.mjs';
     const producer = 'packages/plugin-sdk/scripts/producer.mjs';
@@ -1263,7 +1263,7 @@ for (const inputChanged of [false, true]) {
     if (inputChanged) {
       assert.equal(result.gate?.check, 'local import closure', JSON.stringify(result));
       assert.match(result.gate.findings.join('\n'), /originalName/u);
-      assert.equal(turns, 1);
+      assert.equal(turns, 2);
       assert.equal(git('rev-parse', ref), parent);
     } else {
       assert.ok(result.commit, JSON.stringify(result));
@@ -1273,9 +1273,45 @@ for (const inputChanged of [false, true]) {
     const checks = log.mock.calls.map(({ arguments: [line] }) => String(line))
       .filter(line => line.includes('"segment":"replay-check"') && line.includes('"check":"local import closure"'))
       .map(line => JSON.parse(line.slice(line.indexOf('\t') + 1)).head);
-    assert.deepEqual(checks, [base]);
+    assert.deepEqual(checks, inputChanged ? [base, parent] : [base]);
   });
 }
+
+test('a timed-out publication replay releases the lock and retries outside it', async t => {
+  const { repo, base, git, commit } = fixture(t, { 'before.txt': 'before' });
+  const candidate = commit('candidate.txt', 'candidate');
+  git('read-tree', base);
+  const parent = commit('next.txt', 'next');
+  const ref = 'refs/heads/timed-out-replay';
+  git('update-ref', ref, base);
+  const log = t.mock.method(console, 'error');
+  const nativeExec = childProcess.execFileSync;
+  let locked = false;
+  let bounded = false;
+  let turns = 0;
+  const injected = t.mock.method(childProcess, 'execFileSync', (command, args, options) => {
+    if (locked && turns === 1 && command === 'git' && args[0] === 'diff-tree' && options.timeout > 0) {
+      bounded = options.killSignal === 'SIGKILL';
+      throw Object.assign(new Error('simulated Git timeout'), { code: 'ETIMEDOUT' });
+    }
+    return nativeExec(command, args, options);
+  });
+  syncBuiltinESMExports();
+  t.after(() => { injected.mock.restore(); syncBuiltinESMExports(); });
+  const result = await finalizeFrozenCommit({ repo, candidate, ref }, undefined, async (_, run) => {
+    if (turns++ === 0) git('update-ref', ref, parent, base);
+    locked = true;
+    try {
+      return await run();
+    } finally {
+      locked = false;
+    }
+  });
+  assert.equal(bounded, true);
+  assert.equal(turns, 2);
+  assert.ok(log.mock.calls.some(({ arguments: [line] }) => String(line).includes('"segment":"lock-yield"')));
+  assert.equal(git('rev-parse', result.commit + '^'), parent);
+});
 
 for (const scenario of ['unrelated commit', 'new importer', 'conflicting edit']) {
   test(`a worker-free writer handles a moved HEAD (${scenario})`, async t => {
@@ -1317,7 +1353,7 @@ for (const scenario of ['unrelated commit', 'new importer', 'conflicting edit'])
       assert.equal(git('rev-parse', `${result.commit}^`), parent);
       t.diagnostic(`first writer turn held for ${heldMs.toFixed(1)} ms`);
     } else if (scenario === 'new importer') {
-      assert.equal(turns, 1);
+      assert.equal(turns, 2);
       assert.equal(result.gate?.check, 'local import closure');
       assert.match(result.gate.findings.join('\n'), /importer\.mjs.*original/u);
       assert.equal(headAtFirstRelease, parent);
@@ -1331,7 +1367,7 @@ for (const scenario of ['unrelated commit', 'new importer', 'conflicting edit'])
 }
 
 for (const scenario of ['dirty producer edit', 'committed producer edit', 'committed export removal']) {
-  test(`a worker-free writer rechecks a moving shared import in its first turn (${scenario})`, async t => {
+  test(`a worker-free writer rechecks a moving shared import outside the lock (${scenario})`, async t => {
     const producer = 'apps/example/shared.mjs';
     const consumer = 'apps/example/journey.mjs';
     const { repo, base, git, commit } = fixture(t, {
@@ -1355,7 +1391,7 @@ for (const scenario of ['dirty producer edit', 'committed producer edit', 'commi
       }
       return await run();
     }, () => assert.fail('an app-only packet must never request a publication worker'));
-    assert.equal(turns, 1, JSON.stringify(result));
+    assert.equal(turns, scenario === 'dirty producer edit' ? 1 : 2, JSON.stringify(result));
     if (scenario === 'committed export removal') {
       assert.equal(result.gate?.check, 'local import closure');
       assert.match(result.gate.findings.join('\n'), /journey\.mjs.*shared/u);
@@ -1387,7 +1423,7 @@ test('a worker-free writer rechecks unchanged reverse importers when a shared ex
     if (turns++ === 0) git('update-ref', ref, parent, base);
     return await run();
   }, () => assert.fail('an app-only packet must never request a publication worker'));
-  assert.equal(turns, 1);
+  assert.equal(turns, 2);
   assert.equal(result.gate?.check, 'local import closure', JSON.stringify(result));
   assert.match(result.gate.findings.join('\n'), /journey\.mjs.*shared/u);
   assert.equal(git('rev-parse', ref), parent);
