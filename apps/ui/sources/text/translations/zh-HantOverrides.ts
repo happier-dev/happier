@@ -1475,6 +1475,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
         batchTitle: ({ count, date, sameDay }: { count: number; date: string; sameDay: boolean }) => `${count} 個工作階段將${sameDay ? '於' : '最遲於'} ${date} 離開 Happier Cloud`,
         sheetSubtitle: "這些工作階段即將離開 Happier Cloud，並保留在清單的「外部」中。釘選你想繼續同步的工作階段。",
         cardLastActive: ({ date }: { date: string }) => `最後活動於 ${date}`,
+        archivedKeepHint: '保留後，工作階段會回到你的列表。',
         keep: '保留',
         letGo: '放手',
         keepHint: '釘選此工作階段，讓它留在 Happier Cloud。',

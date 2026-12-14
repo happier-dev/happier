@@ -2,6 +2,7 @@ import 'fake-indexeddb/auto';
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { V2SessionRecordSchema } from '@happier-dev/protocol/sessions/control/contract';
 
 import { createMachineFixture, createPlainAccountEncryptionCurrentnessFixture, createRootLayoutFeaturesResponse, createSessionFixture, renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
 import { resetServerFeaturesClientForTests } from '@/sync/api/capabilities/serverFeaturesClient';
@@ -40,7 +41,7 @@ let homeNumber = 0;
 const NOW = Date.now();
 const RULE = { retentionDays: 60, noticeDays: 7, floorAt: NOW - DAY_MS };
 
-type Request = Readonly<{ method: string; url: string; body?: { sessionIds: string[]; op: { kind: string } } }>;
+type Request = Readonly<{ method: string; url: string }>;
 
 function sessionIds(count: number): string[] {
     return Array.from({ length: count }, (_, index) => `leaving-${String(index).padStart(2, '0')}`);
@@ -97,7 +98,7 @@ describe('KeepOrLetGoSheet', () => {
     let leavingPayload: unknown;
     let leavingContinuation: (() => Response) | undefined;
     let plansEnabled: boolean;
-    let pinResponse: (id: string) => Record<string, unknown>;
+    let keepResponse: (id: string) => Response;
     let planUsage: number;
     let connection: Awaited<ReturnType<typeof restoreServerAccountForTest>> | undefined;
     let restoreActionLoader: (() => void) | undefined;
@@ -109,7 +110,7 @@ describe('KeepOrLetGoSheet', () => {
         leavingContinuation = undefined;
         plansEnabled = false;
         planUsage = 3;
-        pinResponse = (sessionId) => ({ sessionId, ok: true, result: { pin: { sessionId, sortKey: null, pinnedAt: 1, listPinned: true, railPinned: false } } });
+        keepResponse = (sessionId) => Response.json({ pin: { sessionId, sortKey: null, pinnedAt: 1, listPinned: true, railPinned: false } });
         restoreActionLoader = await installRealActionExecutorModuleLoader();
         connection = await restoreServerAccountForTest({
             serverUrl: `https://keep-${++homeNumber}.example.test`, accountId: 'account-a',
@@ -129,10 +130,14 @@ describe('KeepOrLetGoSheet', () => {
                         supporterRing: false,
                     });
                 }
-                if (!['/v1/features', '/v2/sessions/leaving'].includes(path) && path !== '/v2/session-organization/batch') return null;
+                const keep = /^\/v2\/sessions\/([^/]+)\/retention\/keep$/.exec(path);
+                if (keep?.[1]) {
+                    requests.push({ method: String(init?.method ?? 'GET').toUpperCase(), url });
+                    return keepResponse(decodeURIComponent(keep[1]));
+                }
+                if (!['/v1/features', '/v2/sessions/leaving'].includes(path)) return null;
                 const method = String(init?.method ?? 'GET').toUpperCase();
-                const body = path === '/v2/session-organization/batch' ? JSON.parse(String(init?.body)) as NonNullable<Request['body']> : undefined;
-                requests.push({ method, url, ...(body ? { body } : {}) });
+                requests.push({ method, url });
                 if (url.includes('/v1/features')) {
                     return new Response(JSON.stringify(createRootLayoutFeaturesResponse({
                         features: { plans: { enabled: plansEnabled } },
@@ -144,7 +149,6 @@ describe('KeepOrLetGoSheet', () => {
                     }
                     return Response.json(leavingPayload);
                 }
-                if (body) return Response.json({ results: body.sessionIds.map((sessionId) => pinResponse(sessionId)) });
                 return null;
             },
         });
@@ -210,6 +214,23 @@ describe('KeepOrLetGoSheet', () => {
         expect(cards.size).toBe(3);
     });
 
+    it('sends one atomic Keep from an archived due card and settles the deck', async () => {
+        const ids = sessionIds(1);
+        const id = ids[0]!;
+        const payload = seedSessions(ids);
+        const archivedAt = V2SessionRecordSchema.shape.archivedAt.parse(NOW - DAY_MS);
+        leavingPayload = { ...payload, sessions: [{ ...payload.sessions[0], archivedAt }] };
+        const screen = await renderSheet(<KeepOrLetGoSheet onClose={vi.fn()} />);
+
+        await vi.waitFor(() => expect(screen.findByTestId(`keep-stack-card-${id}`)).not.toBeNull());
+        expect(screen.getTextContent()).toContain('Keep moves it back to your list.');
+        await screen.pressByTestIdAsync('keep-stack-keep');
+        await vi.waitFor(() => expect(screen.findByTestId('keep-or-let-go-all-set')).not.toBeNull());
+        expect(serverWrites().map(({ method, url }) => ({ method, path: new URL(url).pathname }))).toEqual([
+            { method: 'POST', path: `/v2/sessions/${id}/retention/keep` },
+        ]);
+    });
+
     it('retries a failed continuation before reviewing every row on the same leaving date', async () => {
         const ids = sessionIds(SESSION_LEAVING_PAGE_LIMIT + 1);
         const lastId = ids.at(-1)!;
@@ -266,7 +287,7 @@ describe('KeepOrLetGoSheet', () => {
         });
         await flush();
         expect(serverWrites().map((request) => request.method)).toEqual(['POST']);
-        expect(serverWrites()[0]!.body).toMatchObject({ sessionIds: [ids[1]], op: { kind: 'pin' } });
+        expect(new URL(serverWrites()[0]!.url).pathname).toBe(`/v2/sessions/${ids[1]}/retention/keep`);
 
         const summary = screen.getTextContent();
         expect(summary).toContain('All set.');
@@ -290,7 +311,7 @@ describe('KeepOrLetGoSheet', () => {
     it('returns the card with the limit when the pin is refused, offering Plus only where plans show', async () => {
         const ids = sessionIds(3);
         leavingPayload = seedSessions(ids);
-        pinResponse = (sessionId) => ({ sessionId, ok: false, error: 'session-pin-limit-exceeded', limit: 37 });
+        keepResponse = () => Response.json({ error: 'session-pin-limit-exceeded', details: { limit: 37 } }, { status: 409 });
 
         for (const plans of [false, true]) {
             plansEnabled = plans;
@@ -417,7 +438,7 @@ describe('KeepOrLetGoSheet', () => {
             screen.pressByTestId(`keep-stack-row-keep-${ids[2]}`);
         });
         await flush();
-        expect(serverWrites().map((request) => request.body)).toEqual([expect.objectContaining({ sessionIds: [ids[2]], op: expect.objectContaining({ kind: 'pin' }) })]);
+        expect(serverWrites().map(({ url }) => new URL(url).pathname)).toEqual([`/v2/sessions/${ids[2]}/retention/keep`]);
 
         await act(async () => {
             screen.pressByTestId('keep-stack-finish');

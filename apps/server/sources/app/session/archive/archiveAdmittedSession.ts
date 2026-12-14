@@ -9,7 +9,7 @@ import { readRetainedCommittedSessionInputMachineTarget } from "@/app/session/me
 import { transitionSessionArchiveStateInTx } from "@/app/session/archive/transitionSessionArchiveStateInTx";
 import { prepareSessionLifecyclePoolSelections, type SessionLifecyclePoolTransport } from '@/app/automations/automationSessionLifecycleAdmission';
 import { isAutomationOriginRunPublisherTx } from "@/app/automations/automationTriggerCauseChain";
-import { inTx } from "@/storage/inTx";
+import { inTx, type Tx } from "@/storage/inTx";
 import { db } from "@/storage/db";
 import { didSessionActivityBadgeSignalChange } from "@/app/activity/accountActivityBadge";
 import { SESSION_TRANSCRIPT_PUBLICATION_SELECT } from "@/app/session/sessionTranscriptPublicationPolicy";
@@ -20,12 +20,13 @@ import { log } from "@/utils/logging/log";
 
 export async function resolveSessionArchiveAccessRefusal(
     input: Omit<SessionAccessOperationInput, "capability">,
+    reader: Tx = db,
 ) {
-    const admission = await resolveSessionAccessForOperation(db, { ...input, capability: "archiveSession" });
+    const admission = await resolveSessionAccessForOperation(reader, { ...input, capability: "archiveSession" });
     if (admission.status === "authentication_required") return "team_authentication_required";
     if (admission.status === "team_seat_required") return admission.status;
     if (admission.status === "authentication_unavailable") return "team_authentication_unavailable";
-    if (admission.status !== "allowed" || !admission.access.capabilities.archiveSession) return "forbidden";
+    if (admission.status !== "allowed") return "forbidden";
     return null;
 }
 

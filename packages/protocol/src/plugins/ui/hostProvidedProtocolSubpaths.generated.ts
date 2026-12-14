@@ -2521,6 +2521,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_SPECIFIERS: readonly string[] = Ob
     '@happier-dev/protocol/reports/reportSnapshotV1',
     '@happier-dev/protocol/retention/computeSessionLeavesAt',
     '@happier-dev/protocol/retention/serverRetentionPolicyV2',
+    '@happier-dev/protocol/retention/sessionLeavingV1',
     '@happier-dev/protocol/retention/sessionRetentionSummaryV1',
     '@happier-dev/protocol/reviews/ReviewAssumption',
     '@happier-dev/protocol/reviews/ReviewFinding',

@@ -1494,6 +1494,7 @@ export const zhHans: TranslationStructure = {
         batchTitle: ({ count, date, sameDay }: { count: number; date: string; sameDay: boolean }) => `${count} 个会话将${sameDay ? '于' : '最迟于'} ${date} 离开 Happier Cloud`,
         sheetSubtitle: "这些会话即将离开 Happier Cloud，并保留在列表的「外部」中。固定你想继续同步的会话。",
         cardLastActive: ({ date }: { date: string }) => `最后活动于 ${date}`,
+        archivedKeepHint: '保留后，会话将回到你的列表。',
         keep: '保留',
         letGo: '放手',
         keepHint: '置顶此会话，让它留在 Happier Cloud。',

@@ -6,11 +6,12 @@ import {
     fetchAllSessionLeavingPages,
     fetchSessionLeavingPage,
     type SessionLeavingPage,
+    type SessionLeavingRow,
     type SessionLeavingRule,
 } from '@/sync/api/session/apiSessionLeaving';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { getActiveServerSnapshot, subscribeActiveServer } from '@/sync/domains/server/serverRuntime';
-import { captureActiveServerAccountScopeCurrentness } from '@/sync/domains/scope/activeServerAccountScope';
+import { captureActiveServerAccountScopeCurrentness, getActiveServerAccountScope } from '@/sync/domains/scope/activeServerAccountScope';
 import { isRuntimeActive, subscribeToRuntimeActiveChange } from '@/utils/runtime/isRuntimeActive';
 
 /**
@@ -25,7 +26,7 @@ import { isRuntimeActive, subscribeToRuntimeActiveChange } from '@/utils/runtime
  * The Home publishes each deadline after applying the shared retention rule.
  */
 
-export type LeavingSession = Readonly<{ id: string; leavesAt: number }>;
+export type LeavingSession = Readonly<SessionLeavingRow>;
 
 export type LeavingSessionsData = Readonly<{
     rule: SessionLeavingRule;
@@ -96,6 +97,7 @@ function sameData(left: LeavingSessionsData | null, right: LeavingSessionsData):
     if (left.sessions.length !== right.sessions.length) return false;
     return left.sessions.every((session, index) => (
         session.id === right.sessions[index]!.id && session.leavesAt === right.sessions[index]!.leavesAt
+        && session.archivedAt === right.sessions[index]!.archivedAt
     ));
 }
 
@@ -180,9 +182,12 @@ export function refreshLeavingSessions(): Promise<void> {
 
 export async function readLeavingSessionsForReview(controller: AbortController): Promise<Readonly<{
     serverId: string;
+    accountId: string;
     data: LeavingSessionsData | null;
 }>> {
     const serverId = activeServerId();
+    const scope = getActiveServerAccountScope();
+    if (!scope) throw new Error('Leaving Session review requires a connected Account');
     const account = captureActiveServerAccountScopeCurrentness();
     const retirement = account.onRetire(() => controller.abort());
     try {
@@ -193,7 +198,7 @@ export async function readLeavingSessionsForReview(controller: AbortController):
                 controller.signal.throwIfAborted();
             },
         });
-        return { serverId, data: result.kind === 'page' ? toData(result.page) : null };
+        return { serverId, accountId: scope.accountId, data: result.kind === 'page' ? toData(result.page) : null };
     } finally {
         retirement.dispose();
     }

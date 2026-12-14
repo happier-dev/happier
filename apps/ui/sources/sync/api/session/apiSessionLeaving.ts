@@ -1,23 +1,19 @@
 import { z } from 'zod/mini';
 
 import { SessionRetentionNoticeRuleV1Schema } from '@happier-dev/protocol/retention/sessionRetentionSummaryV1';
-import { V2SessionRecordSchema } from '@happier-dev/protocol/sessions/control/contract';
+import { SessionLeavingCompactRowV1Schema } from '@happier-dev/protocol/retention/sessionLeavingV1';
 import { serverFetch, type ServerFetch } from '@/sync/http/client';
 
-const SessionLeavingRowSchema = z.object({
-    id: V2SessionRecordSchema.shape.id,
-    leavesAt: z.int(),
-});
 const SessionLeavingPageSchema = z.object({
     rule: SessionRetentionNoticeRuleV1Schema,
     count: z.int(),
     newestLeavesAt: z.nullable(z.int()),
-    sessions: z.array(SessionLeavingRowSchema),
+    sessions: z.array(SessionLeavingCompactRowV1Schema),
     nextCursor: z.nullable(z.string()),
 });
 
 export type SessionLeavingRule = z.infer<typeof SessionRetentionNoticeRuleV1Schema>;
-export type SessionLeavingRow = z.infer<typeof SessionLeavingRowSchema>;
+export type SessionLeavingRow = z.infer<typeof SessionLeavingCompactRowV1Schema>;
 export type SessionLeavingPage = z.infer<typeof SessionLeavingPageSchema>;
 export type SessionLeavingReadResult = { kind: 'off' } | { kind: 'page'; page: SessionLeavingPage };
 
@@ -94,6 +90,6 @@ export async function listLeavingSessions(params: Readonly<{
     if (result.kind === 'off') return { count: 0, sessions: [] };
     return {
         count: result.page.count,
-        sessions: result.page.sessions.sort(compareLeavingSessions).map(row => ({ ...row, title: titles.get(row.id) ?? null })),
+        sessions: result.page.sessions.sort(compareLeavingSessions).map(({ id, leavesAt }) => ({ id, leavesAt, title: titles.get(id) ?? null })),
     };
 }

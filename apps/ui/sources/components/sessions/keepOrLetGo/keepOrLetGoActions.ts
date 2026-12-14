@@ -1,8 +1,9 @@
-import { SESSION_RETENTION_LEAVING_DISMISS_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
-import { SESSION_PIN_LIMIT_EXCEEDED_ERROR_CODE_V1 } from '@happier-dev/protocol/sessions/organization/batch';
+import { SESSION_RETENTION_LEAVING_DISMISS_ACTION_ID_V1, SESSION_RETENTION_LEAVING_KEEP_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
+import { SessionLeavingKeepPinRefusalV1Schema } from '@happier-dev/protocol/retention/sessionLeavingV1';
 
 import { createFrontDoorActionExecute, requireActionSuccess } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
-import { sessionOrganizationActions } from '@/sync/ops/sessionOrganization/sessionOrganizationActions';
+import { sessionOrganizationBatchRefusalError } from '@/sync/ops/sessionOrganization/sessionOrganizationBatch';
 import { t } from '@/text';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 
@@ -18,23 +19,31 @@ export function dismissLeavingNotice(serverId: string, input: { through: number 
 }
 
 /**
- * Keep = pin, through the one pin Action an agent reaches too. At the limit the owner's own message
- * names the limit; the card returns with it, plus a way to a plan only where the server shows plans.
+ * The Home keeps a Session in one write, including returning an archived Session to the list.
  */
 export async function keepLeavingSession(
   input: Readonly<{
     serverId: string;
+    expectedAccountId: string;
     sessionId: string;
     plansAction: Readonly<{ label: string; onPress: () => void }> | null;
   }>,
 ): Promise<KeepStackKeepResult> {
   try {
-    const outcome = await sessionOrganizationActions.setPin(input.sessionId, true, { serverId: input.serverId });
-    if (outcome.ok) return { ok: true };
-    const message = outcome.error || t('errors.unknownError');
-    return outcome.errorCode === SESSION_PIN_LIMIT_EXCEEDED_ERROR_CODE_V1 && input.plansAction
-      ? { ok: false, message, action: input.plansAction }
-      : { ok: false, message };
+    const outcome = await execute(SESSION_RETENTION_LEAVING_KEEP_ACTION_ID_V1, { sessionId: input.sessionId }, {
+      surface: 'ui', serverId: input.serverId, expectedAccountId: input.expectedAccountId,
+    });
+    if (!outcome.ok) {
+      const refusal = SessionLeavingKeepPinRefusalV1Schema.safeParse({
+        error: outcome.errorCode, details: readRecord(outcome.details).details,
+      });
+      if (refusal.success) {
+        const message = sessionOrganizationBatchRefusalError({ error: refusal.data.error, limit: refusal.data.details.limit }).message;
+        return { ok: false, message, ...(input.plansAction ? { action: input.plansAction } : {}) };
+      }
+    }
+    requireActionSuccess(outcome, SESSION_RETENTION_LEAVING_KEEP_ACTION_ID_V1);
+    return { ok: true };
   } catch (error) {
     return {
       ok: false,

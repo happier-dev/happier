@@ -7,6 +7,8 @@ This guide describes retention and pins in 0.3 development builds. Your Home's r
 
 Open the Session menu and choose **Pin** to keep it in cloud history. Pinning uses one place in the Home's pin allowance. If you have reached the limit, unpin a Session you no longer need to protect and pin the one you want to keep. See [Plans and limits](/accounts/plans-and-limits) to check your allowance.
 
-When a group of Sessions is due to leave, open **Keep or let go** from the notice. **Keep** pins the Session. **Let go** advances the review and the normal retention schedule removes its cloud copy when due.
+When a group of Sessions is due to leave, open **Keep or let go** from the notice. **Keep** pins the Session and returns an archived Session to your list. If you have reached the pin limit, the Session stays in its current place so you can free a pin and try again. **Let go** advances the review and the normal retention schedule removes its cloud copy when due.
+
+To keep an owned Session from the terminal, run `happier session retention leaving keep <sessionId>`.
 
 After that copy leaves, its cloud sharing ends. Look under **External** for older Sessions still available in agent history. Open one from its original Machine while that Machine is online and the provider still has the log. See [Export sessions and manage local copies](/sessions/export-and-local-copies) for how to save a separate file.

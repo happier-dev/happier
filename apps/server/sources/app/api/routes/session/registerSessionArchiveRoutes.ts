@@ -1,20 +1,19 @@
-import { decodeSessionStoredContent, withSessionContentSelect } from '@/storage/sessionMachineStoredContent';
 import { z } from "zod/mini";
 import { SessionArchiveHttpBodyV1Schema, SessionStopOutcomeSchema } from '@happier-dev/protocol/sessions/control/contract';
 
 import { readSessionAccessAuthenticationFromRequest } from "@/app/session/access/sessionAccessAuthentication";
-import { markSessionProjectionRecipientsChanged } from "@/app/session/changeTracking/markSessionProjectionRecipientsChanged";
 import { prepareSessionAccountCursorLocks } from "@/app/session/changeTracking/acquireSessionAccountCursorLocksInTx";
 import { archiveAdmittedSession, resolveSessionArchiveAccessRefusal } from "@/app/session/archive/archiveAdmittedSession";
-import { transitionSessionArchiveStateInTx } from "@/app/session/archive/transitionSessionArchiveStateInTx";
 import { PluginInstallationPublisherProofError, verifyPluginInstallationPublisherHeader } from "@/app/plugins/installations/publisherProof";
+import { publishCommittedUnarchive, unarchiveSessionInTx } from "@/app/session/archive/unarchiveSessionInTx";
 import { inTx } from "@/storage/inTx";
-import { didSessionActivityBadgeSignalChange } from "@/app/activity/accountActivityBadge";
-import { SESSION_TRANSCRIPT_PUBLICATION_SELECT } from "@/app/session/sessionTranscriptPublicationPolicy";
-import { publishSessionArchiveTransition } from "@/app/session/archive/publishSessionArchiveTransition";
-import { resolveSessionAccountChangePublications } from "@/app/session/changeTracking/markAccountChangesForSessionAccounts";
-import { log } from "@/utils/logging/log";
+import { AccountRouteAuthenticationForbiddenResponseSchema } from "@/app/api/utils/enableAuthentication";
 import { type Fastify } from "../../types";
+
+const ArchiveForbiddenResponseSchema = z.union([
+    AccountRouteAuthenticationForbiddenResponseSchema,
+    z.object({ error: z.enum(["Forbidden", "team_authentication_required", "team_seat_required"]) }),
+]);
 
 export function registerSessionArchiveRoutes(app: Fastify) {
     app.post("/v2/sessions/:sessionId/archive", {
@@ -28,7 +27,7 @@ export function registerSessionArchiveRoutes(app: Fastify) {
             body: SessionArchiveHttpBodyV1Schema,
             response: {
                 200: z.object({ success: z.literal(true), archivedAt: z.number(), stopOutcome: z.optional(SessionStopOutcomeSchema) }),
-                403: z.object({ error: z.enum(["Forbidden", "team_authentication_required", "team_seat_required"]) }),
+                403: ArchiveForbiddenResponseSchema,
                 404: z.object({ error: z.literal("Session not found") }),
                 409: z.object({ error: z.literal("session-active") }),
                 503: z.object({ error: z.literal("team_authentication_unavailable") }),
@@ -88,7 +87,7 @@ export function registerSessionArchiveRoutes(app: Fastify) {
             params: z.object({ sessionId: z.string() }),
             response: {
                 200: z.object({ success: z.literal(true), archivedAt: z.null() }),
-                403: z.object({ error: z.enum(["Forbidden", "team_authentication_required", "team_seat_required"]) }),
+                403: ArchiveForbiddenResponseSchema,
                 404: z.object({ error: z.literal("Session not found") }),
                 503: z.object({ error: z.literal("team_authentication_unavailable") }),
             },
@@ -105,47 +104,7 @@ export function registerSessionArchiveRoutes(app: Fastify) {
                 .send({ error: refusal === "forbidden" ? "Forbidden" : refusal });
         }
 
-        const res = await inTx(async (tx) => {
-            const session = await tx.session.findUnique({
-                where: { id: sessionId },
-                select: withSessionContentSelect({
-                    id: true,
-                    ...SESSION_TRANSCRIPT_PUBLICATION_SELECT,
-                    pendingCount: true,
-                    pendingBlockedCount: true,
-                    pendingPermissionRequestCount: true,
-                    pendingUserActionRequestCount: true,
-                    active: true,
-                    archivedAt: true,
-                }),
-            }).then(decodeSessionStoredContent);
-            if (!session) {
-                return { ok: false as const, error: "not-found" as const };
-            }
-
-            const updated = await transitionSessionArchiveStateInTx({
-                tx,
-                sessionId,
-                wasArchived: session.archivedAt !== null,
-                archivedAt: null,
-            });
-            if (!updated.didWrite) return { ok: true as const, didWrite: false as const };
-
-            const recipientCursors = await markSessionProjectionRecipientsChanged({
-                tx,
-                sessionId,
-                hint: { archivedAt: null },
-            });
-            return {
-                ok: true as const,
-                didWrite: true as const,
-                recipientCursors,
-                badgeAttentionChanged: didSessionActivityBadgeSignalChange(session, {
-                    ...session,
-                    archivedAt: null,
-                }),
-            };
-        }, {
+        const res = await inTx(tx => unarchiveSessionInTx(tx, { sessionId }), {
             transactionClass: "session-unarchive",
             prepare: () => prepareSessionAccountCursorLocks([sessionId], [userId]),
         });
@@ -155,19 +114,7 @@ export function registerSessionArchiveRoutes(app: Fastify) {
         }
 
         reply.send({ success: true, archivedAt: null });
-        if (!res.didWrite) return reply;
-        log({ module: "session-archive", sessionId, operation: "unarchive", phase: "committed" }, "Session archive transition committed");
-        log({ module: "session-archive", sessionId, operation: "unarchive", phase: "publication_started" }, "Publishing Session archive transition");
-        await publishSessionArchiveTransition({
-            sessionId,
-            projection: { archivedAt: null },
-            recipientCursors: resolveSessionAccountChangePublications(res.recipientCursors),
-            badgeAttentionChanged: res.badgeAttentionChanged,
-        }).then(() => {
-            log({ module: "session-archive", sessionId, operation: "unarchive", phase: "publication_completed" }, "Published Session archive transition");
-        }, () => {
-            log({ module: "session-archive", level: "warn", sessionId, operation: "unarchive", phase: "publication_failed" }, "Failed to publish committed Session unarchive transition");
-        });
+        await publishCommittedUnarchive(sessionId, res);
         return reply;
     });
 }

@@ -929,6 +929,7 @@ export const MUTATING_PUBLIC_ACTION_IDS: ReadonlySet<PublicActionId> = new Set([
   "session.read_state.set",
   "session.responsibility.set",
   "session.restore",
+  "session.retention.leaving.keep",
   "session.role.set",
   "session.roles.add",
   "session.roles.apply_to_reports",
@@ -3896,6 +3897,9 @@ export type GeneratedActions = Readonly<{
     }> ;
     readonly restore: (input: PublicActionInputById["session.restore"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"session.restore">>;
     readonly retention: Readonly<{
+      readonly leaving: Readonly<{
+        readonly keep: (input: PublicActionInputById["session.retention.leaving.keep"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"session.retention.leaving.keep">>;
+      }> ;
       readonly summary: Readonly<{
         readonly get: (input: PublicActionInputById["session.retention.summary.get"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"session.retention.summary.get">>;
       }> ;
@@ -7584,6 +7588,9 @@ export function createGeneratedActions(execute: RawActionExecute): GeneratedActi
         },
         restore: (input: PublicActionInputById["session.restore"], options?: ActionExecutionOptions) => execute("session.restore", input, options),
         retention: {
+          leaving: {
+            keep: (input: PublicActionInputById["session.retention.leaving.keep"], options?: ActionExecutionOptions) => execute("session.retention.leaving.keep", input, options),
+          },
           summary: {
             get: (input: PublicActionInputById["session.retention.summary.get"], options?: ActionExecutionOptions) => execute("session.retention.summary.get", input, options),
           },

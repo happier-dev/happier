@@ -1443,6 +1443,7 @@ export const fr: TranslationStructure = {
         batchTitle: ({ count, date, sameDay }: { count: number; date: string; sameDay: boolean }) => `${count} ${count === 1 ? 'session quitte' : 'sessions quittent'} Happier Cloud ${sameDay ? 'le' : 'avant le'} ${date}`,
         sheetSubtitle: "Ces sessions quitteront bientôt Happier Cloud et resteront dans votre liste sous Externes. Épinglez celles que vous voulez garder synchronisées.",
         cardLastActive: ({ date }: { date: string }) => `dernière activité le ${date}`,
+        archivedKeepHint: 'Conserver replace la session dans votre liste.',
         keep: 'Garder',
         letGo: 'Laisser partir',
         keepHint: "Épingle cette session pour qu'elle reste sur Happier Cloud.",

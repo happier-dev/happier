@@ -1478,6 +1478,7 @@ export const ja: TranslationStructure = {
         batchTitle: ({ count, date, sameDay }: { count: number; date: string; sameDay: boolean }) => `${date}${sameDay ? ' に' : ' までに'} ${count} 件のセッションが Happier Cloud を離れます`,
         sheetSubtitle: "これらのセッションはまもなく Happier Cloud から離れ、一覧の「外部」に残ります。同期を続けたいセッションはピン留めしてください。",
         cardLastActive: ({ date }: { date: string }) => `最終アクティビティ ${date}`,
+        archivedKeepHint: '保持すると、セッションがリストに戻ります。',
         keep: '保持',
         letGo: '手放す',
         keepHint: 'このセッションをピン留めして Happier Cloud に残します。',

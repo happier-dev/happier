@@ -52,15 +52,15 @@ import {
 /**
  * Keep or let go, for the sessions leaving Happier Cloud (plan 04 F9).
  *
- * Opening reads the complete leaving batch and freezes it for the walk: Keep pins (one pin
- * write), Let go writes nothing because the server moves the session on its date, and the summary
+ * Opening reads the complete leaving batch and freezes it for the walk. Keep pins and brings an
+ * archived Session back to the list. Let go leaves the scheduled departure in place. The summary
  * says what happens next. Finishing records the batch on this device so the foot stops asking.
  */
 
 type SheetState =
     | Readonly<{ kind: 'loading' }>
     | Readonly<{ kind: 'error' }>
-    | Readonly<{ kind: 'ready'; view: LeavingSessionsView | null }>;
+    | Readonly<{ kind: 'ready'; view: LeavingSessionsView | null; accountId: string | null }>;
 
 const stylesheet = StyleSheet.create((theme) => ({
     // The card and its buttons stand on the flow sheet's own edge (`useFlowSheetGutterPx`).
@@ -322,7 +322,9 @@ function useLeavingItems(view: LeavingSessionsView | null): readonly KeepStackIt
                 const host = session.metadata?.host ?? '';
                 subtitle = host ? `${host} · ${lastActiveLine}` : lastActiveLine;
             }
-            const line = formatLeavingCardLine(leaving.leavesAt, nowMs, resolveLeavingLocalCopy(full, row, machine));
+            const departure = formatLeavingCardLine(leaving.leavesAt, nowMs, resolveLeavingLocalCopy(full, row, machine));
+            const archivedAt = leaving.archivedAt === undefined ? session?.archivedAt : leaving.archivedAt;
+            const line = archivedAt == null ? departure : `${departure} · ${t('keepOrLetGo.archivedKeepHint')}`;
             return {
                 id: leaving.id,
                 title: session ? getSessionName(session) || t('status.unknown') : t('status.unknown'),
@@ -385,7 +387,7 @@ export function KeepOrLetGoSheet(props: KeepOrLetGoSheetProps) {
     const plansEnabled = useFeatureEnabled('plans');
     const { preview } = props;
     const [state, setState] = React.useState<SheetState>(() => (
-        preview ? { kind: 'ready', view: previewView(preview) } : { kind: 'loading' }
+        preview ? { kind: 'ready', view: previewView(preview), accountId: null } : { kind: 'loading' }
     ));
     const [outcome, setOutcome] = React.useState<KeepStackOutcome | null>(null);
     const [decided, setDecided] = React.useState(0);
@@ -400,10 +402,10 @@ export function KeepOrLetGoSheet(props: KeepOrLetGoSheetProps) {
         setState({ kind: 'loading' });
         fireAndForget((async () => {
             try {
-                const { serverId, data } = await readLeavingSessionsForReview(controller);
+                const { serverId, accountId, data } = await readLeavingSessionsForReview(controller);
                 if (controller.signal.aborted) return;
                 const pinnedKey = selectPinnedLeavingKey(storage.getState(), serverId, data?.sessions ?? []);
-                setState({ kind: 'ready', view: projectLeavingSessionsView(serverId, data, pinnedKey) });
+                setState({ kind: 'ready', view: projectLeavingSessionsView(serverId, data, pinnedKey), accountId });
             } catch {
                 if (!controller.signal.aborted) setState({ kind: 'error' });
             }
@@ -415,6 +417,7 @@ export function KeepOrLetGoSheet(props: KeepOrLetGoSheetProps) {
     }, [load]);
 
     const view = state.kind === 'ready' ? state.view : null;
+    const accountId = state.kind === 'ready' ? state.accountId : null;
     const previewServerId = preview ? null : view?.serverId ?? null;
     const renderLeavingPreview = React.useCallback((item: KeepStackItem) => {
         if (preview) return <KeepOrLetGoPreviewLine text={preview.sessions.find((session) => session.id === item.id)?.quote ?? null} />;
@@ -432,12 +435,12 @@ export function KeepOrLetGoSheet(props: KeepOrLetGoSheetProps) {
     } : null), [onClose, plansEnabled, router]);
 
     const handleKeep = React.useCallback(async (item: KeepStackItem) => {
-        if (!view) return { ok: false as const, message: t('errors.unknownError') };
-        const result = await keepLeavingSession({ serverId: view.serverId, sessionId: item.id, plansAction });
+        if (!view || !accountId) return { ok: false as const, message: t('errors.unknownError') };
+        const result = await keepLeavingSession({ serverId: view.serverId, expectedAccountId: accountId, sessionId: item.id, plansAction });
         // A pin spends one of the plan's; the foot reads the count back rather than guessing it.
         if (result.ok && plansEnabled) fireAndForget(refreshAccountPlan(), { tag: 'KeepOrLetGoSheet.refreshPins' });
         return result;
-    }, [plansAction, plansEnabled, view]);
+    }, [accountId, plansAction, plansEnabled, view]);
 
     // Looking at a session closes the sheet: decisions already made are written, and the leaving
     // foot asks again about the rest.

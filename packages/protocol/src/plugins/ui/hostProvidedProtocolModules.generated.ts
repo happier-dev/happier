@@ -2523,6 +2523,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_MODULE_IMPORTERS: Readonly<Record<
     '@happier-dev/protocol/reports/reportSnapshotV1': () => import('../../reports/reportSnapshotV1.js'),
     '@happier-dev/protocol/retention/computeSessionLeavesAt': () => import('../../retention/computeSessionLeavesAt.js'),
     '@happier-dev/protocol/retention/serverRetentionPolicyV2': () => import('../../retention/serverRetentionPolicyV2.js'),
+    '@happier-dev/protocol/retention/sessionLeavingV1': () => import('../../retention/sessionLeavingV1.js'),
     '@happier-dev/protocol/retention/sessionRetentionSummaryV1': () => import('../../retention/sessionRetentionSummaryV1.js'),
     '@happier-dev/protocol/reviews/ReviewAssumption': () => import('../../reviews/ReviewAssumption.js'),
     '@happier-dev/protocol/reviews/ReviewFinding': () => import('../../reviews/ReviewFinding.js'),

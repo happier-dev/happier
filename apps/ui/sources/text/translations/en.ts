@@ -26055,6 +26055,7 @@ const enKeepOrLetGo = {
         batchTitle: ({ count, date, sameDay }: { count: number; date: string; sameDay: boolean }) => `${count} ${count === 1 ? 'session leaves' : 'sessions leave'} Happier Cloud ${sameDay ? 'on' : 'by'} ${date}`,
         sheetSubtitle: "These sessions leave Happier Cloud soon and stay in your list under External. Pin any you want to keep synced across devices.",
         cardLastActive: ({ date }: { date: string }) => `last active ${date}`,
+        archivedKeepHint: 'Keep moves it back to your list.',
         keep: 'Keep',
         letGo: 'Let go',
         keepHint: 'Pins this session so it stays on Happier Cloud.',

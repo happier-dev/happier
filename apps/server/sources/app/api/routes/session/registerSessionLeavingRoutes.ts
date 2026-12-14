@@ -5,8 +5,17 @@ import {
     encodeV2SessionListCursorV1,
     V2SessionRecordSchema,
 } from '@happier-dev/protocol';
-import { SESSION_RETENTION_SUMMARY_GET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { SESSION_RETENTION_LEAVING_KEEP_ACTION_ID_V1, SESSION_RETENTION_SUMMARY_GET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { isApiTokenGrantTargetMemberV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { SESSION_RETENTION_SUMMARY_PATH_V1 } from '@happier-dev/protocol/retention/sessionRetentionSummaryV1';
+import {
+    SESSION_RETENTION_LEAVING_KEEP_PATH_V1,
+    SessionLeavingCompactRowV1Schema,
+    SessionLeavingKeepInputV1Schema,
+    SessionLeavingKeepPinRefusalV1Schema,
+    SessionLeavingKeepResultV1Schema,
+} from '@happier-dev/protocol/retention/sessionLeavingV1';
+import { SESSION_PIN_LIMIT_EXCEEDED_ERROR_CODE_V1 } from '@happier-dev/protocol/sessions/organization/batch';
 
 import { resolveLimitTable } from '@/app/plans/accountLimits';
 import { readAccountPlanEntitlementInTx } from '@/app/plans/accountPlanEntitlement';
@@ -17,6 +26,9 @@ import { retentionEligibleSessionWhere, retentionSessionStorageWhere } from '@/a
 import { resolveRetentionNoticeRule, RETENTION_DAY_MS } from '@/app/retention/retentionNotice';
 import { resolveApiHotEndpointRateLimit } from '@/app/api/utils/apiRateLimitCatalog';
 import { db } from '@/storage/db';
+import { readSessionAccessAuthenticationFromRequest } from '@/app/session/access/sessionAccessAuthentication';
+import { AccountRouteAuthenticationForbiddenResponseSchema } from '@/app/api/utils/enableAuthentication';
+import { keepLeavingSession } from '@/app/session/retention/keepLeavingSession';
 import {
     readSessionRetentionNoticeDeadline,
     recordDeliveredSessionRetentionNotice,
@@ -37,10 +49,6 @@ const PAGE_QUERY = z.optional(z.object({
     limit: z._default(z.coerce.number().check(z.int(), z.minimum(1), z.maximum(200)), 50),
     projection: z.optional(z.enum(["full", "ids"])),
 }));
-const LEAVING_ID_ROW_SCHEMA = z.strictObject({
-    id: z.string(),
-    leavesAt: z.int(),
-});
 
 async function readNoticeRule(accountId: string, now: Date, env: NodeJS.ProcessEnv) {
     const policy = readRetentionPolicyFromEnv(env);
@@ -85,7 +93,7 @@ export function registerSessionLeavingRoutes(app: Fastify) {
                     newestLeavesAt: z.nullable(z.int()),
                     sessions: z.union([
                         z.array(z.intersection(V2SessionRecordSchema, z.object({ leavesAt: z.int() }))),
-                        z.array(LEAVING_ID_ROW_SCHEMA),
+                        z.array(SessionLeavingCompactRowV1Schema),
                     ]),
                     nextCursor: z.nullable(z.string()),
                 }),
@@ -112,7 +120,7 @@ export function registerSessionLeavingRoutes(app: Fastify) {
                 db.session.aggregate({ where, _count: true, _max: { updatedAt: true, lastActiveAt: true } }),
                 db.session.findMany({
                     where: pageWhere,
-                    select: { id: true, updatedAt: true, lastActiveAt: true },
+                    select: { id: true, updatedAt: true, lastActiveAt: true, archivedAt: true },
                     orderBy: { id: 'asc' },
                     take: limit + 1,
                 }),
@@ -132,6 +140,7 @@ export function registerSessionLeavingRoutes(app: Fastify) {
                 sessions: page.map(row => ({
                     id: row.id,
                     leavesAt: computeSessionLeavesAt(latestActivityMs(row.updatedAt, row.lastActiveAt), rule),
+                    archivedAt: row.archivedAt?.getTime() ?? null,
                 })),
                 nextCursor: rows.length > limit ? encodeV2SessionListCursorV1(page[page.length - 1]!.id) : null,
             });
@@ -163,6 +172,47 @@ export function registerSessionLeavingRoutes(app: Fastify) {
             })),
             nextCursor: rows.length > limit ? encodeV2SessionListCursorV1(page[page.length - 1]!.id) : null,
         });
+    });
+
+    app.post(SESSION_RETENTION_LEAVING_KEEP_PATH_V1, {
+        preHandler: app.authenticate,
+        config: {
+            apiTokenSessionAction: SESSION_RETENTION_LEAVING_KEEP_ACTION_ID_V1,
+            allowAdmittedRemoteMcpAction: SESSION_RETENTION_LEAVING_KEEP_ACTION_ID_V1,
+            restrictedCredentialBinding: { scope: 'session', session: 'params.sessionId' },
+        },
+        schema: {
+            params: SessionLeavingKeepInputV1Schema,
+            response: {
+                200: SessionLeavingKeepResultV1Schema,
+                403: z.union([AccountRouteAuthenticationForbiddenResponseSchema, ERROR_SCHEMA]),
+                404: ERROR_SCHEMA,
+                409: SessionLeavingKeepPinRefusalV1Schema,
+                503: ERROR_SCHEMA,
+            },
+        },
+    }, async (request, reply) => {
+        const { sessionId } = request.params;
+        const grant = request.apiTokenPrincipal?.grant;
+        const targetMachineId = grant?.targets?.machines.length
+            && !isApiTokenGrantTargetMemberV1(grant, { kind: 'session', sessionId })
+            ? await app.resolveCurrentSessionMachine?.({ accountId: request.userId, sessionId })
+            : undefined;
+        const kept = await keepLeavingSession({
+            accountId: request.userId, sessionId,
+            authentication: readSessionAccessAuthenticationFromRequest(request),
+            ...(targetMachineId !== undefined ? { targetMachineId } : {}),
+        });
+        if (kept.ok) {
+            reply.send({ pin: kept.pin });
+            await kept.publication;
+            return reply;
+        }
+        if (kept.error === SESSION_PIN_LIMIT_EXCEEDED_ERROR_CODE_V1) {
+            return reply.code(409).send({ error: kept.error, details: { limit: kept.limit } });
+        }
+        if (kept.error === 'session-not-found') return reply.code(404).send({ error: kept.error });
+        return reply.code(kept.error === 'team_authentication_unavailable' ? 503 : 403).send({ error: kept.error });
     });
 
     app.get(SESSION_RETENTION_SUMMARY_PATH_V1, {

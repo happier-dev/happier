@@ -1507,6 +1507,7 @@ export const pl: TranslationStructure = {
         batchTitle: ({ count, date, sameDay }: { count: number; date: string; sameDay: boolean }) => `${count} ${plural({ count, one: 'sesja opuszcza', few: 'sesje opuszczają', many: 'sesji opuszcza' })} Happier Cloud ${sameDay ? 'dnia' : 'do'} ${date}`,
         sheetSubtitle: "Te sesje wkrótce opuszczą Happier Cloud i pozostaną na liście w sekcji Zewnętrzne. Przypnij te, które chcesz nadal synchronizować.",
         cardLastActive: ({ date }: { date: string }) => `ostatnia aktywność ${date}`,
+        archivedKeepHint: 'Zachowanie sesji przywróci ją na twoją listę.',
         keep: 'Zachowaj',
         letGo: 'Odpuść',
         keepHint: 'Przypina tę sesję, żeby została w Happier Cloud.',

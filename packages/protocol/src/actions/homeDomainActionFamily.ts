@@ -68,7 +68,8 @@ import { PLUGIN_WEBHOOK_STATUS_READ_ACTION_ID_V1 } from '../plugins/webhooks/end
 import { HOSTED_DATA_VIEW_ACTION_IDS_V1 } from '../dataViews/hostedDataViewActionIdsV1.js';
 import { HostedDataViewActionFailureV1Schema } from '../dataViews/hostedDataViewActionsV1.js';
 import { USAGE_NATIVE_IMPORT_COVERAGE_ACTION_ID_V1 } from '../usage/usageActionIdsV1.js';
-import { ACCOUNT_PLAN_GET_ACTION_ID, CUSTOMER_REFERRAL_CLAIM_ACTION_ID, CUSTOMER_REFERRAL_LINK_ACTION_ID, PLANS_RESET_REDEEM_ACTION_ID, SESSION_RETENTION_SUMMARY_GET_ACTION_ID_V1 } from './actionIds.js';
+import { ACCOUNT_PLAN_GET_ACTION_ID, CUSTOMER_REFERRAL_CLAIM_ACTION_ID, CUSTOMER_REFERRAL_LINK_ACTION_ID, PLANS_RESET_REDEEM_ACTION_ID, SESSION_RETENTION_LEAVING_KEEP_ACTION_ID_V1, SESSION_RETENTION_SUMMARY_GET_ACTION_ID_V1 } from './actionIds.js';
+import { SessionLeavingKeepPinRefusalV1Schema } from '../retention/sessionLeavingV1.js';
 import { CommunityIndexActionErrorV1Schema, CommunityIndexNotFoundV1Schema, CommunityIndexRestrictedV1Schema } from '../registries/communityIndexV1.js';
 import { ArtifactQuotaExceededV1Schema } from '../artifacts/artifactActionsV1.js';
 import { PLUGIN_AVAILABILITY_INTENT_READ_ACTION_ID } from './pluginAccountAdministrationActionIds.js';
@@ -101,6 +102,7 @@ export const HOME_DOMAIN_ACTION_IDS_V1 = [
   USAGE_NATIVE_IMPORT_COVERAGE_ACTION_ID_V1,
   ...DEPLOYMENT_ENVIRONMENT_ANALYTICS_ACTION_IDS_V1,
   ACCOUNT_PLAN_GET_ACTION_ID,
+  SESSION_RETENTION_LEAVING_KEEP_ACTION_ID_V1,
   SESSION_RETENTION_SUMMARY_GET_ACTION_ID_V1,
   PLANS_RESET_REDEEM_ACTION_ID,
   CUSTOMER_REFERRAL_LINK_ACTION_ID,
@@ -148,6 +150,7 @@ export type HomeDomainActionIdV1 =
   | typeof USAGE_NATIVE_IMPORT_COVERAGE_ACTION_ID_V1
   | typeof DEPLOYMENT_ENVIRONMENT_ANALYTICS_ACTION_IDS_V1[number]
   | typeof ACCOUNT_PLAN_GET_ACTION_ID
+  | typeof SESSION_RETENTION_LEAVING_KEEP_ACTION_ID_V1
   | typeof SESSION_RETENTION_SUMMARY_GET_ACTION_ID_V1
   | typeof PLANS_RESET_REDEEM_ACTION_ID
   | typeof CUSTOMER_REFERRAL_LINK_ACTION_ID
@@ -211,6 +214,7 @@ const HOME_DOMAIN_ERROR_SCHEMAS_V1 = [
   MachineDriveReachFailureV1Schema,
   HomeMonitorPlacementSetFailureV1Schema,
   PlanResetRedeemFailureV1Schema,
+  SessionLeavingKeepPinRefusalV1Schema,
   CustomerReferralFailureV1Schema,
   ReviewHumanErrorV1Schema,
   ReviewCommentReadErrorV1Schema,

@@ -4,11 +4,12 @@ import {
     CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION,
     projectSessionSharedMetadataV1,
 } from '@happier-dev/protocol';
-import { ACCOUNT_PLAN_GET_ACTION_ID, SESSION_RETENTION_SUMMARY_GET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { ACCOUNT_PLAN_GET_ACTION_ID, SESSION_ORGANIZATION_PIN_SET_ACTION_ID_V1, SESSION_RETENTION_LEAVING_KEEP_ACTION_ID_V1, SESSION_RETENTION_SUMMARY_GET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { getActionSpec } from '@happier-dev/protocol/actions';
 import { API_TOKEN_FULL_GRANT_V1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { SESSION_RETENTION_SUMMARY_PATH_V1, SessionRetentionSummaryV1Schema } from '@happier-dev/protocol/retention/sessionRetentionSummaryV1';
 import { makeExternalSessionHistoricalImportBatchIdV1 } from '@happier-dev/protocol/sessions/external/operationActionsV1';
+import { SESSION_ORGANIZATION_BATCH_HTTP_PATH_V1, SESSION_PIN_LIMIT_EXCEEDED_ERROR_CODE_V1 } from '@happier-dev/protocol/sessions/organization/batch';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 
 import { registerExternalActionRoutes } from '@/app/api/routes/actions/registerExternalActionRoutes';
@@ -25,8 +26,10 @@ import { readSessionRetentionNoticeDeadline, recordDeliveredSessionRetentionNoti
 import { runRetentionSweep } from '@/app/retention/runtime/runRetentionSweep';
 import { executeExternalSessionHistoricalImportCommand } from '@/app/session/externalSessionHistoricalImportCommand';
 
+import { registerSessionArchiveRoutes } from './registerSessionArchiveRoutes';
 import { registerSessionLeavingRoutes } from './registerSessionLeavingRoutes';
 import { registerSessionListingRoutes } from './registerSessionListingRoutes';
+import { registerSessionOrganizationRoutes } from './registerSessionOrganizationRoutes';
 
 describe('session retention routes', () => {
     let harness: LightSqliteHarness;
@@ -299,5 +302,129 @@ describe('session retention routes', () => {
         } finally {
             vi.useRealTimers();
         }
+    });
+
+    it('keeps an archived leaving Session atomically and leaves a quota-refused Session archived and due', async () => {
+        const now = new Date();
+        vi.stubEnv('HAPPIER_SERVER_RETENTION__ENABLED', 'true');
+        vi.stubEnv('HAPPIER_SERVER_RETENTION__DRY_RUN', 'true');
+        vi.stubEnv('HAPPIER_SERVER_RETENTION__STARTS_AT', now.toISOString());
+        vi.stubEnv('HAPPIER_SERVER_RETENTION__SESSIONS__MODE', 'remove_cloud_copy');
+        vi.stubEnv('HAPPIER_SERVER_RETENTION__SESSIONS__INACTIVITY_DAYS', '1');
+        vi.stubEnv('HAPPIER_SERVER_RETENTION__NOTICE_DAYS', '1');
+        vi.stubEnv('HAPPIER_PLANS__CONFIG', undefined);
+        vi.stubEnv('HAPPIER_SESSION_PINS__MAX', '1');
+        vi.stubEnv('HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY', 'optional');
+
+        const [owner, outsider] = await Promise.all([0, 1].map(() => db.account.create({ data: { encryptionMode: 'plain' } })));
+        const [first, second] = await Promise.all([0, 1].map(() => db.session.create({ data: {
+            accountId: owner.id, tag: crypto.randomUUID(), encryptionMode: 'plain', metadata: '{}',
+            active: false, currentStorageState: 'hosted',
+        } })));
+        const sign = (accountId: string) => auth.createToken(accountId, undefined,
+            { signIn: { none: 'readiness' }, kind: 'account', authority: 'present_user' });
+        const [sessionToken, foreignToken, pinOnly, keepOnly] = await Promise.all([
+            sign(owner.id), sign(outsider.id), auth.createApiToken({
+                accountId: owner.id, tokenId: crypto.randomUUID(),
+                label: await preparePlainAccountApiTokenLabel(owner.id, 'Pin only, no archive authority'),
+                grant: { ...API_TOKEN_FULL_GRANT_V1, approve: false, actions: { families: [], ids: [SESSION_ORGANIZATION_PIN_SET_ACTION_ID_V1] },
+                    targets: { sessions: [first.id], machines: [] } },
+            }),
+            auth.createApiToken({
+                accountId: owner.id, tokenId: crypto.randomUUID(),
+                label: await preparePlainAccountApiTokenLabel(owner.id, 'Keep one owned Session'),
+                grant: { ...API_TOKEN_FULL_GRANT_V1, approve: false, actions: { families: [], ids: [SESSION_RETENTION_LEAVING_KEEP_ACTION_ID_V1] },
+                    targets: { sessions: [first.id], machines: [] } },
+            }),
+        ]);
+        const compatibilityHeaders = buildAccountStoredContentCompatibilityHttpHeadersV1(
+            CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION,
+        );
+        const bearer = (token = sessionToken) => ({ ...compatibilityHeaders, authorization: `Bearer ${token}` });
+
+        await withAuthenticatedTestApp(app => {
+            registerSessionArchiveRoutes(app);
+            registerSessionLeavingRoutes(app);
+            registerSessionListingRoutes(app);
+            registerSessionOrganizationRoutes(app);
+            registerExternalActionRoutes(app);
+            registerRemoteMcpRoutes(app);
+        }, async app => {
+            const read = async (url: string) => {
+                const response = await app.inject({ url, headers: bearer() });
+                expect(response.statusCode, response.body).toBe(200);
+                return response.json();
+            };
+            const archive = async (id: string) => {
+                const response = await app.inject({ method: 'POST', url: `/v2/sessions/${id}/archive`, headers: bearer(), payload: {} });
+                expect(response.statusCode, response.body).toBe(200);
+                return response.json().archivedAt;
+            };
+            const keep = (id: string, token?: string) => app.inject({
+                method: 'POST', url: `/v2/sessions/${id}/retention/keep`, headers: bearer(token),
+            });
+            const leaving = () => read('/v2/sessions/leaving');
+            const detail = (id: string) => read(`/v2/sessions/${id}`);
+            const pins = async () => (await read('/v2/session-organization')).snapshot.pins;
+
+            const firstArchivedAt = await archive(first.id);
+            expect((await leaving()).sessions).toEqual(expect.arrayContaining([
+                expect.objectContaining({ id: first.id, archivedAt: firstArchivedAt }),
+            ]));
+            expect((await read('/v2/sessions/leaving?projection=ids')).sessions).toEqual(expect.arrayContaining([
+                expect.objectContaining({ id: first.id, archivedAt: firstArchivedAt }),
+            ]));
+
+            const accepted = await keep(first.id);
+            expect(accepted.statusCode, accepted.body).toBe(200);
+            expect(accepted.json()).toMatchObject({ pin: { sessionId: first.id, listPinned: true } });
+            expect((await detail(first.id)).session.archivedAt ?? null).toBeNull();
+            expect(await pins()).toEqual([expect.objectContaining({ sessionId: first.id, listPinned: true })]);
+            expect((await leaving()).sessions).not.toEqual(expect.arrayContaining([expect.objectContaining({ id: first.id })]));
+
+            const secondArchivedAt = await archive(second.id);
+            const pin = await app.inject({ method: 'POST', url: SESSION_ORGANIZATION_BATCH_HTTP_PATH_V1, headers: bearer(),
+                payload: { sessionIds: [second.id], op: { kind: 'pin', request: { pinned: true } } } });
+            expect(pin.statusCode, pin.body).toBe(200);
+            expect(pin.json()).toMatchObject({ results: [{ sessionId: second.id, ok: false, error: 'session-not-found' }] });
+
+            const refused = await keep(second.id);
+            expect(refused.statusCode, refused.body).toBe(409);
+            expect(refused.json()).toEqual({ error: SESSION_PIN_LIMIT_EXCEEDED_ERROR_CODE_V1, details: { limit: 1 } });
+            expect((await detail(second.id)).session.archivedAt).toBe(secondArchivedAt);
+            expect((await leaving()).sessions).toEqual(expect.arrayContaining([expect.objectContaining({ id: second.id, archivedAt: secondArchivedAt })]));
+
+            const rearchivedAt = await archive(first.id);
+            const scoped = await keep(first.id, pinOnly.token);
+            expect(scoped.statusCode, scoped.body).toBe(403);
+            expect(scoped.json()).toEqual({ error: 'credential_scope_denied' });
+            expect((await keep(first.id, foreignToken)).statusCode).toBe(404);
+            expect((await detail(first.id)).session.archivedAt).toBe(rearchivedAt);
+
+            for (const operation of ['archive', 'unarchive']) {
+                const ordinaryArchiveAction = await app.inject({
+                    method: 'POST', url: `/v2/sessions/${first.id}/${operation}`, headers: bearer(keepOnly.token),
+                });
+                expect(ordinaryArchiveAction.statusCode, ordinaryArchiveAction.body).toBe(403);
+                expect(ordinaryArchiveAction.json()).toEqual({ error: 'credential_scope_denied' });
+            }
+            expect((await keep(second.id, keepOnly.token)).statusCode).toBe(403);
+            const invoked = await keep(first.id, keepOnly.token);
+            expect(invoked.statusCode, invoked.body).toBe(200);
+            expect(invoked.json()).toMatchObject({ pin: { sessionId: first.id, listPinned: true } });
+            expect((await detail(first.id)).session.archivedAt ?? null).toBeNull();
+
+            await archive(first.id);
+            const tool = await app.inject(remoteMcpTestRequest({
+                method: 'POST', url: '/mcp', headers: bearer(keepOnly.token),
+                payload: { jsonrpc: '2.0', id: 1, method: 'tools/call', params: {
+                    name: getActionSpec(SESSION_RETENTION_LEAVING_KEEP_ACTION_ID_V1).bindings?.mcpToolName,
+                    arguments: { sessionId: first.id },
+                } },
+            }));
+            expect(tool.statusCode, tool.body).toBe(200);
+            expect(tool.json().result.isError, tool.body).toBeUndefined();
+            expect((await detail(first.id)).session.archivedAt ?? null).toBeNull();
+        }, { authentication: 'real' });
     });
 });
