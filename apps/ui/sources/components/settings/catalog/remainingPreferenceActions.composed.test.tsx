@@ -124,6 +124,30 @@ describe('remaining preference Action ingress', () => {
         } finally { standardCleanup(); await account.dispose(); }
     });
 
+    it('lets an Account opt out of the suggestions offered by its Home', async () => {
+        // The Account control also ships in production builds, without the Dev diagnostics panel.
+        vi.stubGlobal('__DEV__', false);
+        const account = await createSecretSettingsTestHarness({
+            settings: settingsParse({ actionsSettingsV1: { v: 1, approvalWaivedSurfaces: { 'settings.set': ['ui'] } } }),
+            features: createRootLayoutFeaturesResponse({
+                features: { happierCloud: { suggest: { enabled: true }, publishToCommunity: { enabled: true } } },
+            }),
+        });
+        try {
+            const screen = await renderScreen(<InjectedAuthProvider credentials={account.credentials}>
+                <FeaturesSettingsScreen />
+            </InjectedAuthProvider>);
+            const suggestionSwitch = () => screen.tree.findAll(node =>
+                node.props.testID === 'settings-feature-toggle-happierCloud.suggest'
+                && typeof node.props.onValueChange === 'function')[0];
+            await vi.waitFor(() => expect(suggestionSwitch()?.props.value).toBe(true));
+            await act(async () => { await suggestionSwitch()!.props.onValueChange(false); });
+            await vi.waitFor(() => expect(account.persistedSettings.featureToggles['happierCloud.suggest']).toBe(false));
+            expect(suggestionSwitch()?.props.value).toBe(false);
+            expect(screen.tree.findAll(node => node.props.testID === 'settings-feature-toggle-happierCloud.publishToCommunity')).toHaveLength(0);
+        } finally { standardCleanup(); await account.dispose(); }
+    });
+
     it.each(['language', 'experiments', 'feature'] as const)('mounted %s control retains state until admission and applies the real preference', async control => {
         const baseline = settingsParse({ preferredLanguage: 'en', experiments: false, featureToggles: { voice: false },
             actionsSettingsV1: { v: 1, actions: { 'settings.set': { disabledSurfaces: ['ui'] } } },
