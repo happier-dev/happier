@@ -20,6 +20,7 @@ export const SESSION_COMPOSER_SETTINGS = defineSettingsPage({
             settings: {
                 enterToSend: {},
                 keepFocus: {},
+                typeToFocus: { host: settingsHosts.web },
                 historyScope: { host: settingsHosts.web },
             },
         },

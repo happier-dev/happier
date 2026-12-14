@@ -175,3 +175,21 @@ it.each(['ios', 'android'] as const)('persists the native New backdrop strength 
         Object.defineProperty(Platform, 'OS', { configurable: true, value: previous });
     }
 });
+
+it.each([['web', 1], ['ios', 0], ['android', 0]] as const)('offers type-to-focus on %s only where the keyboard handler exists', async (platform, rows) => {
+    const previous = Platform.OS;
+    Object.defineProperty(Platform, 'OS', { configurable: true, value: platform });
+    try {
+        await account.restore({ settings: {} });
+        const { SessionComposerSettingsView } = await import('./SessionComposerSettingsView');
+        const screen = await renderSettingsView(<SessionComposerSettingsView />);
+        expect(screen.findAllHostsByTestId('settings-composer-type-to-focus')).toHaveLength(rows);
+        if (rows === 0) return;
+        expect(storage.getState().localSettings.composerTypeToFocusEnabled).toBe(true);
+        act(() => { screen.findRow('settings-composer-type-to-focus')?.props.onPress(); });
+        await vi.waitFor(() => expect(storage.getState().localSettings.composerTypeToFocusEnabled).toBe(false));
+    } finally {
+        standardCleanup(); await account.reset();
+        Object.defineProperty(Platform, 'OS', { configurable: true, value: previous });
+    }
+});

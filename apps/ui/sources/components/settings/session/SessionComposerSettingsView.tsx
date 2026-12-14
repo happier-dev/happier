@@ -64,6 +64,7 @@ export const SessionComposerSettingsView = React.memo(function SessionComposerSe
     const [newSessionAfterSend, setNewSessionAfterSend] = useSettingMutable('newSessionAfterSendV1');
     const [, setKeepFocusAfterSend] = useLocalSettingMutable('composerKeepFocusAfterSend');
     const keepFocusAfterSend = useComposerKeepsFocusAfterSend();
+    const [typeToFocusEnabled, setTypeToFocusEnabled] = useLocalSettingMutable('composerTypeToFocusEnabled');
     const [composerSurfaceStyle, setComposerSurfaceStyle] = useSettingMutable('composerSurfaceStyle');
     const [rememberBannerVisibility, setRememberBannerVisibility] = useSettingMutable('sessionComposerRememberBannerVisibility');
     const collapsedBannerKinds = useComposerBannerCollapseRecord();
@@ -180,6 +181,16 @@ export const SessionComposerSettingsView = React.memo(function SessionComposerSe
                     showChevron={false}
                     onPress={() => setKeepFocusAfterSend(!keepFocusAfterSend)}
                 />
+                {settingRendersOnHost(settings.typeToFocus) ? (
+                    <SettingRow
+                        setting={settings.typeToFocus}
+                        testID="settings-composer-type-to-focus"
+                        subtitle={t('settingsSession.inputBehavior.typeToFocusSubtitle')}
+                        rightElement={<Switch value={typeToFocusEnabled} onValueChange={setTypeToFocusEnabled} />}
+                        showChevron={false}
+                        onPress={() => setTypeToFocusEnabled(!typeToFocusEnabled)}
+                    />
+                ) : null}
                 {settingRendersOnHost(settings.historyScope) ? (
                     <SettingAnchor setting={settings.historyScope}>
                         <SegmentedChoiceItem<AgentInputHistoryScope>
