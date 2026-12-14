@@ -41,34 +41,59 @@ export function compareLeavingSessions(left: { id: string; leavesAt: number }, r
     return left.leavesAt - right.leavesAt || left.id.localeCompare(right.id);
 }
 
-/** Explicit Action reads may request the full list and resolve titles via the Session read owner. */
+/** Reviews and explicit Actions consume the entire cursor chain. Passive reads use one page. */
+export async function fetchAllSessionLeavingPages(params: Readonly<{
+    request?: ServerFetch;
+    signal?: AbortSignal;
+    assertScope: () => void;
+    onRows?: (rows: readonly SessionLeavingRow[]) => Promise<void>;
+}>): Promise<SessionLeavingReadResult> {
+    const sessions = new Map<string, SessionLeavingRow>();
+    const seenCursors = new Set<string>();
+    let cursor: string | undefined;
+    let page: SessionLeavingPage;
+    do {
+        params.assertScope();
+        const result = await fetchSessionLeavingPage(params.signal, cursor, params.request);
+        params.assertScope();
+        if (result.kind === 'off') {
+            if (cursor) throw new Error('Leaving session continuation became unavailable');
+            return result;
+        }
+        page = result.page;
+        const rows = page.sessions.filter(row => !sessions.has(row.id));
+        if (rows.length && params.onRows) {
+            await params.onRows(rows);
+            params.assertScope();
+        }
+        for (const row of rows) sessions.set(row.id, row);
+        cursor = page.nextCursor ?? undefined;
+        if (cursor) {
+            if (seenCursors.has(cursor)) throw new Error('Leaving session paging did not advance');
+            seenCursors.add(cursor);
+        }
+    } while (cursor);
+    return { kind: 'page', page: { ...page, sessions: [...sessions.values()] } };
+}
+
+/** The Action resolves titles for each page via the Session read owner. */
 export async function listLeavingSessions(params: Readonly<{
     request: ServerFetch;
     signal?: AbortSignal;
     assertScope: () => void;
     readTitles: (ids: readonly string[]) => Promise<ReadonlyMap<string, string>>;
 }>) {
-    const sessions = new Map<string, { id: string; leavesAt: number; title: string | null }>();
-    const seenCursors = new Set<string>();
-    let cursor: string | undefined;
-    let count = 0;
-    do {
-        params.assertScope();
-        const result = await fetchSessionLeavingPage(params.signal, cursor, params.request);
-        params.assertScope();
-        if (result.kind === 'off') return { count: 0, sessions: [] };
-        count = result.page.count;
-        const rows = result.page.sessions.filter(row => !sessions.has(row.id));
-        const titles = rows.length ? await params.readTitles(rows.map(row => row.id)) : undefined;
-        params.assertScope();
-        for (const row of rows) {
-            sessions.set(row.id, { ...row, title: titles?.get(row.id) ?? null });
-        }
-        cursor = result.page.nextCursor ?? undefined;
-        if (cursor) {
-            if (seenCursors.has(cursor)) throw new Error('Leaving session paging did not advance');
-            seenCursors.add(cursor);
-        }
-    } while (cursor);
-    return { count, sessions: [...sessions.values()].sort(compareLeavingSessions) };
+    const titles = new Map<string, string>();
+    const result = await fetchAllSessionLeavingPages({
+        ...params,
+        onRows: async rows => {
+            const pageTitles = await params.readTitles(rows.map(row => row.id));
+            for (const [id, title] of pageTitles) titles.set(id, title);
+        },
+    });
+    if (result.kind === 'off') return { count: 0, sessions: [] };
+    return {
+        count: result.page.count,
+        sessions: result.page.sessions.sort(compareLeavingSessions).map(row => ({ ...row, title: titles.get(row.id) ?? null })),
+    };
 }

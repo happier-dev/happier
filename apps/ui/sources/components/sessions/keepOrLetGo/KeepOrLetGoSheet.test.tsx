@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createMachineFixture, createPlainAccountEncryptionCurrentnessFixture, createRootLayoutFeaturesResponse, createSessionFixture, renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
 import { resetServerFeaturesClientForTests } from '@/sync/api/capabilities/serverFeaturesClient';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
+import { SESSION_LEAVING_PAGE_LIMIT } from '@/sync/api/session/apiSessionLeaving';
 import { buildSessionListRenderableFromSession } from '@/sync/domains/session/listing/sessionListRenderable';
 import { resetLeavingSessionsResourceForTests } from '@/sync/domains/session/retention/leavingSessionsResource';
 import { useLeavingFootDismissal } from '@/sync/domains/session/retention/leavingFootDismissal';
@@ -15,10 +16,13 @@ import { ModalChromeHost } from '@/dev/testkit/harness/modalChromeHost';
 import { installRealActionExecutorModuleLoader } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { buildSessionOrganizationSessionKey } from '@/sync/domains/session/organization';
 import { resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
+import { ModalProvider } from '@/modal/ModalProvider';
 
 import { InjectedAuthProvider } from '@/auth/context/AuthContext';
 
 import { KeepOrLetGoSheet } from './KeepOrLetGoSheet';
+import { LeavingFoot } from './LeavingFoot';
+import { LeavingSessionsProvider } from './leavingSessionsView';
 
 vi.mock('socket.io-client', async (importOriginal) =>
     (await import('@/dev/testkit/harness/serverAccountConnectionHarness')).createSocketIoClientBoundary(importOriginal));
@@ -91,6 +95,7 @@ async function showList(screen: Awaited<ReturnType<typeof renderSheet>>) {
 describe('KeepOrLetGoSheet', () => {
     let requests: Request[];
     let leavingPayload: unknown;
+    let leavingContinuation: (() => Response) | undefined;
     let plansEnabled: boolean;
     let pinResponse: (id: string) => Record<string, unknown>;
     let planUsage: number;
@@ -101,6 +106,7 @@ describe('KeepOrLetGoSheet', () => {
         resetLeavingSessionsResourceForTests();
         resetServerFeaturesClientForTests();
         requests = [];
+        leavingContinuation = undefined;
         plansEnabled = false;
         planUsage = 3;
         pinResponse = (sessionId) => ({ sessionId, ok: true, result: { pin: { sessionId, sortKey: null, pinnedAt: 1, listPinned: true, railPinned: false } } });
@@ -132,7 +138,12 @@ describe('KeepOrLetGoSheet', () => {
                         features: { plans: { enabled: plansEnabled } },
                     })), { status: 200, headers: { 'content-type': 'application/json' } });
                 }
-                if (url.includes('/v2/sessions/leaving')) return new Response(JSON.stringify(leavingPayload), { status: 200 });
+                if (path === '/v2/sessions/leaving') {
+                    if (new URL(url).searchParams.get('cursor') === 'next-leaving-page' && leavingContinuation) {
+                        return leavingContinuation();
+                    }
+                    return Response.json(leavingPayload);
+                }
                 if (body) return Response.json({ results: body.sessionIds.map((sessionId) => pinResponse(sessionId)) });
                 return null;
             },
@@ -197,6 +208,38 @@ describe('KeepOrLetGoSheet', () => {
             typeof node.props.testID === 'string' && node.props.testID.startsWith('keep-stack-card-')
         )).map((node) => node.props.testID));
         expect(cards.size).toBe(3);
+    });
+
+    it('retries a failed continuation before reviewing every row on the same leaving date', async () => {
+        const ids = sessionIds(SESSION_LEAVING_PAGE_LIMIT + 1);
+        const lastId = ids.at(-1)!;
+        const payload = seedSessions(ids);
+        leavingPayload = { ...payload, sessions: payload.sessions.slice(0, -1), nextCursor: 'next-leaving-page' };
+        leavingContinuation = () => Response.json({ error: 'unavailable' }, { status: 503 });
+        const screen = await renderScreen(
+            <ModalProvider><LeavingSessionsProvider enabled><LeavingFoot /></LeavingSessionsProvider></ModalProvider>,
+            { wrapper: ({ children }) => <InjectedAuthProvider credentials={null}>{children}</InjectedAuthProvider> },
+        );
+        const continuationReads = () => requests.filter(({ url }) => new URL(url).searchParams.get('cursor') === 'next-leaving-page').length;
+        await vi.waitFor(() => expect(screen.findByTestId('leaving-foot')).not.toBeNull());
+        expect(leavingReads()).toBe(1);
+
+        await screen.pressByTestIdAsync('leaving-foot-review');
+        await vi.waitFor(() => expect(screen.findByTestId('keep-or-let-go-retry') ?? screen.findByTestId('keep-stack-view:list')).not.toBeNull());
+        expect(continuationReads()).toBe(1);
+        expect(screen.findByTestId('keep-or-let-go-retry')).not.toBeNull();
+        expect(screen.findByTestId('keep-or-let-go-all-set')).toBeNull();
+        const dismissal = await renderHook(() => useLeavingFootDismissal(getActiveServerSnapshot().serverId));
+        expect(dismissal.getCurrent()).toBeUndefined();
+        await dismissal.unmount();
+        expect(serverWrites()).toEqual([]);
+
+        leavingContinuation = () => Response.json({ ...payload, sessions: payload.sessions.slice(-1) });
+        await screen.pressByTestIdAsync('keep-or-let-go-retry');
+        await vi.waitFor(() => expect(screen.findByTestId('keep-stack-view:list')).not.toBeNull());
+        await showList(screen);
+        expect(screen.findByTestId(`keep-stack-row-${lastId}`)).not.toBeNull();
+        expect(continuationReads()).toBe(2);
     });
 
     it('lets go with no server write, keeps with one pin, and sums up without a machine claim', async () => {

@@ -25,10 +25,7 @@ import { Modal } from '@/modal';
 import { useFlowSheetGutterPx } from '@/modal/components/card/ModalCardFrame';
 import { useModalCardChrome } from '@/modal/components/card/useModalCardChrome';
 import type { CustomModalChromeCardConfig, CustomModalInjectedProps } from '@/modal/types';
-import {
-    getLeavingSessionsEntry,
-    refreshLeavingSessions,
-} from '@/sync/domains/session/retention/leavingSessionsResource';
+import { readLeavingSessionsForReview } from '@/sync/domains/session/retention/leavingSessionsResource';
 import { resolveServerScopedMachine } from '@/sync/domains/machines/resolveServerScopedMachine';
 import { isMachineReplaced } from '@/sync/domains/machines/identity/machineIdentityTypes';
 import { isMachineRevoked } from '@/sync/domains/machines/identity/resolveReplacementAwareMachineRpcTarget';
@@ -55,7 +52,7 @@ import {
 /**
  * Keep or let go, for the sessions leaving Happier Cloud (plan 04 F9).
  *
- * Opening reads the leaving list once and freezes that batch for the walk: Keep pins (one pin
+ * Opening reads the complete leaving batch and freezes it for the walk: Keep pins (one pin
  * write), Let go writes nothing because the server moves the session on its date, and the summary
  * says what happens next. Finishing records the batch on this device so the foot stops asking.
  */
@@ -250,14 +247,6 @@ function KeepPinsFoot() {
     );
 }
 
-function readLeavingSheetState(): SheetState {
-    const entry = getLeavingSessionsEntry();
-    if (entry.status === 'error' || entry.status === 'idle' || entry.status === 'loading') return { kind: 'error' };
-    const data = entry.status === 'off' ? null : entry.data;
-    const pinnedKey = selectPinnedLeavingKey(storage.getState(), entry.serverId, data?.sessions ?? []);
-    return { kind: 'ready', view: projectLeavingSessionsView(entry.serverId, data, pinnedKey) };
-}
-
 type LeavingFull = ReturnType<typeof selectHomeQualifiedSession>;
 type LeavingRow = NonNullable<ReturnType<typeof readSessionListRowsForServerId>>[string];
 type LeavingMachine = ReturnType<typeof resolveServerScopedMachine>;
@@ -400,16 +389,30 @@ export function KeepOrLetGoSheet(props: KeepOrLetGoSheetProps) {
     ));
     const [outcome, setOutcome] = React.useState<KeepStackOutcome | null>(null);
     const [decided, setDecided] = React.useState(0);
+    const activeLoad = React.useRef<AbortController | null>(null);
     const { onClose } = props;
 
     const load = React.useCallback(() => {
         if (preview) return;
+        activeLoad.current?.abort();
+        const controller = new AbortController();
+        activeLoad.current = controller;
         setState({ kind: 'loading' });
-        fireAndForget(refreshLeavingSessions().then(() => setState(readLeavingSheetState())), {
-            tag: 'KeepOrLetGoSheet.load',
-        });
+        fireAndForget((async () => {
+            try {
+                const { serverId, data } = await readLeavingSessionsForReview(controller);
+                if (controller.signal.aborted) return;
+                const pinnedKey = selectPinnedLeavingKey(storage.getState(), serverId, data?.sessions ?? []);
+                setState({ kind: 'ready', view: projectLeavingSessionsView(serverId, data, pinnedKey) });
+            } catch {
+                if (!controller.signal.aborted) setState({ kind: 'error' });
+            }
+        })(), { tag: 'KeepOrLetGoSheet.load' });
     }, [preview]);
-    React.useEffect(load, [load]);
+    React.useEffect(() => {
+        load();
+        return () => activeLoad.current?.abort();
+    }, [load]);
 
     const view = state.kind === 'ready' ? state.view : null;
     const previewServerId = preview ? null : view?.serverId ?? null;

@@ -3,6 +3,7 @@ import * as React from 'react';
 import { log } from '@/log';
 import {
     compareLeavingSessions,
+    fetchAllSessionLeavingPages,
     fetchSessionLeavingPage,
     type SessionLeavingPage,
     type SessionLeavingRule,
@@ -17,7 +18,7 @@ import { isRuntimeActive, subscribeToRuntimeActiveChange } from '@/utils/runtime
  *
  * Demand-driven like the plan resource: the session list mounting is the demand. It reads once when
  * the first consumer mounts, once when the app comes back to the foreground while one is mounted,
- * and once when the Keep stack opens. No timer, no polling. A pin made after the read does not
+ * with no timer or polling. The Keep stack reads the complete batch separately. A pin made after the read does not
  * re-read: consumers drop pinned sessions locally (see `useLeavingSessionsView`), so a Keep is one
  * pin write and nothing else. A session crossing into the window is seen at the next foreground.
  *
@@ -172,9 +173,30 @@ export function retainLeavingSessions(): () => void {
     };
 }
 
-/** Opening the Keep stack, or its Retry: one read. */
+/** Re-read the passive page without changing its demand. */
 export function refreshLeavingSessions(): Promise<void> {
     return load(activeServerId());
+}
+
+export async function readLeavingSessionsForReview(controller: AbortController): Promise<Readonly<{
+    serverId: string;
+    data: LeavingSessionsData | null;
+}>> {
+    const serverId = activeServerId();
+    const account = captureActiveServerAccountScopeCurrentness();
+    const retirement = account.onRetire(() => controller.abort());
+    try {
+        const result = await fetchAllSessionLeavingPages({
+            signal: controller.signal,
+            assertScope: () => {
+                if (activeServerId() !== serverId || !account.isCurrent()) controller.abort();
+                controller.signal.throwIfAborted();
+            },
+        });
+        return { serverId, data: result.kind === 'page' ? toData(result.page) : null };
+    } finally {
+        retirement.dispose();
+    }
 }
 
 export function getLeavingSessionsEntry(): LeavingSessionsEntry {
