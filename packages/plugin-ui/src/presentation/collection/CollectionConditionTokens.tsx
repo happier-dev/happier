@@ -19,6 +19,8 @@ export type HappierCollectionConditionTokensProps = Readonly<{
   host: HappierCollectionConditionTokensHost;
   testIDPrefix: string;
   tokens: readonly CollectionConditionToken[];
+  /** Use inside a bounded horizontal scroll viewport. */
+  singleLine?: boolean;
   /** Absent while the filters equal the applied view (or the list has no views). */
   onSave?: () => void;
   labels: Readonly<{ saveAsView: string }>;
@@ -26,8 +28,7 @@ export type HappierCollectionConditionTokensProps = Readonly<{
 
 /**
  * What is on, said once (DESIGN.md "One filter pattern"): one quiet line under the toolbar, drawn only while
- * something is on. Tokens wrap rather than scroll, so every condition stays visible and reachable on a phone; the +
- * follows the last one, and "Save as view" ends the line.
+ * something is on. Tokens wrap by default so every condition stays visible and reachable on a phone.
  */
 export const HappierCollectionConditionTokens = memo(function HappierCollectionConditionTokens(props: HappierCollectionConditionTokensProps) {
   const { host, testIDPrefix, tokens } = props;
@@ -36,7 +37,7 @@ export const HappierCollectionConditionTokens = memo(function HappierCollectionC
   // One wrapping line: a token keeps its words and takes a line of its own before it shortens them; the + follows the
   // last token, and "Save as view" ends whichever line the + ends on.
   return <View testID={`${testIDPrefix}-chips`} style={{
-    flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: appearance.gap,
+    flexDirection: 'row', flexWrap: props.singleLine ? 'nowrap' : 'wrap', alignItems: 'center', gap: appearance.gap,
     paddingTop: appearance.paddingTop, paddingBottom: appearance.paddingBottom,
   }}>
     {tokens.map((token) => <host.Token key={token.rowId} token={token} testID={`${testIDPrefix}-token:${token.fieldId}`} />)}

@@ -8,7 +8,9 @@ import {
   measureWebLayout,
 } from '@/dev/testkit/render/measureWebLayout';
 
-vi.mock('react-native', async () => vi.importActual('react-native-web'));
+vi.mock('react-native', async () =>
+    (await import('@/dev/testkit/render/measureWebLayout')).createReactNativeWebLayoutMock(),
+);
 // Animated hosts are the same react-native-web hosts the page draws, so a style list reaches them already resolved.
 vi.mock('react-native-reanimated', async () => {
   const { createReanimatedModuleMock } = await import('@/dev/testkit/mocks/reanimated');
@@ -147,27 +149,45 @@ it('puts only the code on a card while the tab waits for its first event', async
   }
 });
 
-it('wraps the active filter chips and Clear all inside a 390 px phone line', async () => {
+it('keeps the active filters on a fixed-height scrolling rail with Clear all visible on a 390 px phone', async () => {
   const host = document.createElement('div');
   document.body.append(host);
   const root = createRoot(host);
   const id = 'project-deployments.telemetry.product';
   try {
     await act(async () =>
-      root.render(<AppPresentationPlatformProvider><ModalProvider><ProductAnalyticsSpecimen state="filter" phone /></ModalProvider></AppPresentationPlatformProvider>),
+      root.render(<AppPresentationPlatformProvider><ModalProvider><ProductAnalyticsSpecimen key="unfiltered" state="overview" phone /></ModalProvider></AppPresentationPlatformProvider>),
     );
-    const phone = await measureWebLayout(host, {
-      viewport: { width: 390, height: 3000 },
+    const unfiltered = await measureWebLayout(host, { viewport: { width: 390, height: 3000 }, settle: act });
+    await act(async () =>
+      root.render(<AppPresentationPlatformProvider><ModalProvider><ProductAnalyticsSpecimen key="filtered" state="filter" phone={false} /></ModalProvider></AppPresentationPlatformProvider>),
+    );
+    const measure = (width: 390 | 1440, name: string) => measureWebLayout(host, {
+      viewport: { width, height: 3000 },
       settle: (replay) => act(replay),
-      ...shot('filter-phone'),
+      ...shot(name),
     });
-    const line = phone.rect(`${id}.filter-line`);
-    const clearAll = phone.rect(`${id}.clear-all`);
-    expect(line.right).toBeLessThanOrEqual(phone.rect(id).right);
-    expect(line.clipped ?? false).toBe(false);
-    expect(clearAll.width).toBeGreaterThan(0);
-    expect(clearAll.left).toBeGreaterThanOrEqual(line.left);
-    expect(clearAll.right).toBeLessThanOrEqual(line.right);
+    const assertPhoneRail = (phone: Awaited<ReturnType<typeof measure>>) => {
+      const line = phone.rect(`${id}.filter-line`);
+      const clearAll = phone.rect(`${id}.clear-all`);
+      const rail = phone.rect(`${id}.filter-rail`);
+      expect(line.height).toBe(unfiltered.rect(`${id}.filter-line`).height);
+      expect(rail.scrollWidth).toBeGreaterThan(rail.clientWidth ?? 0);
+      expect(line.right).toBeLessThanOrEqual(phone.rect(id).right);
+      expect(line.clipped ?? false).toBe(false);
+      expect(phone.rect(`${id}.live`).top).toBeGreaterThanOrEqual(line.bottom);
+      expect(clearAll.width).toBeGreaterThan(0);
+      expect(clearAll.left).toBeGreaterThanOrEqual(rail.right);
+      expect(clearAll.right).toBeLessThanOrEqual(line.right);
+    };
+    assertPhoneRail(await measure(390, 'filter-phone'));
+    const selector = `[data-testid="${id}.filter-rail"]`;
+    const mountedRail = host.querySelector(selector);
+    expect(mountedRail).not.toBeNull();
+    const desktop = await measure(1440, 'filter-desk');
+    expect(desktop.rect(`${id}.filter-line`).width).toBeGreaterThan(390);
+    assertPhoneRail(await measure(390, 'filter-desk-to-phone'));
+    expect(host.querySelector(selector)).toBe(mountedRail);
 
     // The named-funnel strip wraps inside the funnel card on the same phone column.
     await act(async () =>

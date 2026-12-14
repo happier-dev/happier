@@ -15,6 +15,7 @@ import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import { DropdownMenu, type DropdownMenuItem } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { Icon } from '@/components/ui/icons/Icon';
 import { SelectionListFilterChip } from '@/components/ui/selectionList/SelectionListFilterChips';
+import { HorizontalScrollableRow } from '@/components/ui/scroll/HorizontalScrollableRow';
 import { PAGE_LIST_METRICS } from '@/components/ui/lists/pageListMetrics';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { Text } from '@/components/ui/text/Text';
@@ -489,7 +490,7 @@ export function ProductAnalyticsView(props: ProductAnalyticsViewProps) {
       </View>
     </View>
   ) : (
-    <View style={[styles.filterLine, styles.filterLineWrap]} testID={`${testID}.filter-line`}>
+    <View style={styles.filterLine} testID={`${testID}.filter-line`}>
       <CollectionFilterMenu
         filter={filter}
         trigger="well"
@@ -526,12 +527,16 @@ export function ProductAnalyticsView(props: ProductAnalyticsViewProps) {
           }}
         />
       ) : null}
-      <View style={styles.tokens}>
-        <CollectionConditionTokens
-          filter={filter}
-          testIDPrefix={`${testID}.token`}
-        />
-      </View>
+      {filters.length > 0 ? (
+        <HorizontalScrollableRow
+          testID={`${testID}.filter-rail`}
+          containerStyle={styles.tokens}
+          fadeColor={theme.colors.surface.base}
+          indicatorColor={theme.colors.text.secondary}
+        >
+          <CollectionConditionTokens filter={filter} testIDPrefix={`${testID}.token`} singleLine />
+        </HorizontalScrollableRow>
+      ) : null}
       {filters.length > 0 ? (
         <TextLinkButton
           testID={`${testID}.clear-all`}
@@ -550,6 +555,7 @@ export function ProductAnalyticsView(props: ProductAnalyticsViewProps) {
       onLayout={(event) => setWidth(Math.round(event.nativeEvent.layout.width))}
     >
       <View style={[styles.topLine, phone ? styles.topLinePhone : null]}>
+        {filterLine}
         {phone && (ready.live || props.onLiveOpenChange || moreMenu) ? (
           <View style={styles.topActions}>
             {ready.live || props.onLiveOpenChange ? (
@@ -569,7 +575,6 @@ export function ProductAnalyticsView(props: ProductAnalyticsViewProps) {
             {moreMenu}
           </View>
         ) : null}
-        {filterLine}
         {!phone && (ready.live || props.onLiveOpenChange || ready.lastEventAt !== null || moreMenu) ? (
           <View style={styles.topActions}>
             {ready.live || props.onLiveOpenChange ? (
@@ -796,7 +801,7 @@ const styles = StyleSheet.create((theme) => ({
     gap: theme.space.s12,
     paddingHorizontal: theme.space.s16,
   },
-  topLinePhone: { flexDirection: 'column', alignItems: 'flex-start' },
+  topLinePhone: { flexDirection: 'column', alignItems: 'stretch' },
   topActions: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -812,9 +817,7 @@ const styles = StyleSheet.create((theme) => ({
     flexShrink: 1,
     minWidth: 0,
   },
-  // Active chips and Clear all wrap onto a second line on a phone instead of running past the column (390 px).
-  filterLineWrap: { flexWrap: 'wrap', rowGap: theme.space.s6, maxWidth: '100%' },
-  tokens: { flexShrink: 1, minWidth: 0, overflow: 'hidden' },
+  tokens: { flex: 1, minWidth: 0 },
   keep: { flexShrink: 0 },
   give: { flexShrink: 1, minWidth: 0 },
   quiet: { color: theme.colors.text.secondary },

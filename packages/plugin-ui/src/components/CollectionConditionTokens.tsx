@@ -26,7 +26,7 @@ const HOST: HappierCollectionConditionTokensHost = Object.freeze({
   Token: CollectionConditionTokenView, Add: CollectionConditionTokenAdd, Save: TokenSave, useAppearance,
 });
 
-export type CollectionConditionTokensProps = Readonly<{ testIDPrefix: string } & (
+export type CollectionConditionTokensProps = Readonly<{ testIDPrefix: string; singleLine?: boolean } & (
   | { filter: CollectionFilter; tokens?: never; onRemove?: never; removeLabel?: never }
   /**
    * Conditions the shared model cannot hold yet (a database's typed comparisons): the same tokens, said in place and
@@ -47,7 +47,7 @@ export function CollectionConditionTokens(props: CollectionConditionTokensProps)
     return (
       <CollectionConditionTokenRemoveProvider onRemove={props.onRemove} removeLabel={props.removeLabel}>
         <HappierCollectionConditionTokens host={STATIC_HOST} testIDPrefix={props.testIDPrefix} tokens={props.tokens}
-          labels={NO_SAVE_LABELS} />
+          labels={NO_SAVE_LABELS} singleLine={props.singleLine} />
       </CollectionConditionTokenRemoveProvider>
     );
   }
@@ -55,7 +55,7 @@ export function CollectionConditionTokens(props: CollectionConditionTokensProps)
   return (
     <CollectionConditionTokenFilterProvider filter={filter}>
       <HappierCollectionConditionTokens host={HOST} testIDPrefix={props.testIDPrefix} tokens={built ?? []}
-        labels={filter.labels} {...(save === undefined ? {} : { onSave: save })} />
+        labels={filter.labels} singleLine={props.singleLine} {...(save === undefined ? {} : { onSave: save })} />
     </CollectionConditionTokenFilterProvider>
   );
 }
