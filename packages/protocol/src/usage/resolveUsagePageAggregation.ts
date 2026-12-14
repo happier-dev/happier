@@ -919,7 +919,10 @@ export function resolveUsagePageAggregation(input: UsagePageAggregationInput, fa
     // relabelled as a different bounded query or filled forward to this clock.
     const startMs = period.startMs ?? 0;
     const endMs = period.endMs ?? detailSnapshot?.asOfMs;
-    const calendar = projectAdmittedUsageInputs(admitted?.calendar, {
+    const previousCalendar = admitted?.calendar;
+    // The calendar reduction witnesses the exact accounting object. Retaining
+    // an equal reduction across a new admission detaches it from that witness.
+    const calendar = projectAdmittedUsageInputs(previousCalendar?.inputs.accounting === snapshot?.value ? previousCalendar : undefined, {
       accounting: snapshot?.value, startMs, endMs, authorized: canRetainUsageReadFailure(snapshot?.errorCode),
     }, () => snapshot && endMs !== undefined && endMs >= startMs
       ? projectUsageAccountingSnapshotCalendar(snapshot, accounting.values(), { startMs, endMs }).agentCalendarAccounting : undefined);

@@ -201,6 +201,32 @@ it.each([false, true])('keeps earlier private days and weekly accounting when co
   }
 });
 
+it('keeps admitted compact daily tokens when private detail settles with an equivalent fresh accounting response', () => {
+  const endMs = Date.parse('2026-12-14T12:00:00Z');
+  const observedAtMs = endMs - 3_600_000;
+  const query = normalizeUsageQuery({ period: { relative: '7days' }, includeActivity: true,
+    includeComparison: false, includeWorkEvidence: false, includeSessionEvidence: true, includeCoach: false });
+  const request = usageQueryToAnalyticsRequest(query, endMs);
+  const contributions = [{ id: 'measured', observedAtMs, sessionId: 'session', turnId: 'turn', agentId: 'codex',
+    modelId: null, machineId: null, projectKey: null, workspaceId: null, source: null, tokens, cost: accounting.totals.cost }];
+  const readAccounting = () => projectUsageAnalyticsSummary(UsageAnalyticsQueryResponseSchema.parse({ ...accounting, contributions,
+    coverage: { status: 'partial', reasons: [], missingDimensions: [], ranked: [], sources: [],
+      range: { ...request.dateRange, complete: false } },
+  }), request);
+  const first = resolveUsagePageAggregation({ queries: [query], nowMs: endMs,
+    accounting: [{ query, value: readAccounting(), status: 'available' }],
+    howYouWorkProgress: new Map([[getUsageQueryKey(query), { pending: true }]]),
+  }, bundledUsageModelPriceCatalog);
+  const replacement = readAccounting();
+  expect(replacement.contributions).toBeUndefined();
+  const settled = resolveUsagePageAggregation({ queries: [query], nowMs: endMs, previous: first,
+    accounting: [{ query, value: replacement, status: 'available' }],
+    howYouWork: [{ query, detail: { status: 'partial', facts: [{ workId: 'work', evidenceId: 'turn', agentId: 'codex',
+      machineId: null, kind: 'busy', startMs: observedAtMs - 1_000, endMs: observedAtMs }] } }],
+  }, bundledUsageModelPriceCatalog).results[0]!;
+  expect(settled.howYouWork?.agentCalendar?.periodSummary.totals).toMatchObject({ tokens: 16, busyMs: 1_000 });
+});
+
 it('retains equal public projections when a source wrapper carries a different private projection identity', () => {
   const query = normalizeUsageQuery({ period: { startMs: 0, endMs: 1_000 }, includeComparison: false,
     includeActivity: false, includeTranscriptEvidence: false, includeWorkEvidence: false });
