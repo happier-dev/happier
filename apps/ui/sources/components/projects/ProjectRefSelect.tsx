@@ -6,6 +6,7 @@ import {
   HappierFieldBoxChevron,
   HappierFieldBoxTrigger,
   HappierPressable,
+  resolveHappierFieldBoxLabel,
 } from '@happier-dev/plugin-ui/presentation';
 
 import { projectPluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemeProjection';
@@ -134,11 +135,9 @@ export const ProjectRefSelect = React.memo(function ProjectRefSelect(
                 }
                 span="row"
               >
-                <Text
-                  variant="body"
-                  numberOfLines={1}
-                  style={{ flex: 1, minWidth: 0, color: value === null && props.defaultIsPrompt ? theme.colors.text.tertiary : theme.colors.text.primary }}
-                >
+                <Text numberOfLines={1} style={[resolveHappierFieldBoxLabel({
+                  value: value === null && props.defaultIsPrompt ? null : displayValue, placeholder: displayValue, colors: fieldColors,
+                }).style, { minWidth: 0 }]}>
                   {displayValue}
                 </Text>
               </HappierFieldBoxTrigger>

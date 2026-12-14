@@ -5,6 +5,7 @@ import {
   HappierFieldBoxChevron,
   HappierFieldBoxTrigger,
   HappierPressable,
+  resolveHappierFieldBoxLabel,
 } from '@happier-dev/plugin-ui/presentation';
 
 import { projectPluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemeProjection';
@@ -43,6 +44,8 @@ export const FlowSelectField = React.memo(function FlowSelectField(
   const pluginTheme = React.useMemo(() => projectPluginUiTheme(theme), [theme]);
   const [open, setOpen] = React.useState(false);
   const fieldColors = resolveFieldBoxColors(theme, open ? 'focused' : 'idle');
+  // The shared field value: the same text a typed field beside it draws.
+  const valueLabel = resolveHappierFieldBoxLabel({ value: props.prompt ? null : props.value, placeholder: props.value, colors: fieldColors });
   return (
     <HappierField testID={props.testID} label={props.label} disabled={props.disabled} readOnly={props.readOnly} theme={pluginTheme}>
       <DropdownMenu
@@ -80,18 +83,8 @@ export const FlowSelectField = React.memo(function FlowSelectField(
               }
               span="row"
             >
-              <Text
-                variant="body"
-                numberOfLines={1}
-                style={{
-                  flex: 1,
-                  minWidth: 0,
-                  color: props.prompt
-                    ? theme.colors.input.placeholder
-                    : theme.colors.text.primary,
-                }}
-              >
-                {props.value}
+              <Text numberOfLines={1} style={[valueLabel.style, { minWidth: 0 }]}>
+                {valueLabel.text}
               </Text>
             </HappierFieldBoxTrigger>
           </HappierPressable>

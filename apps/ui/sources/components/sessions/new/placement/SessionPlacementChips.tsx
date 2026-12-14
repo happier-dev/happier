@@ -21,7 +21,7 @@ import { useMachineListForServerSelection, useServerScopedMachine } from '@/sync
 import { useMachinePresenceSummary } from '@/sync/domains/machines/reachability/useMachinePresenceSummary';
 import { useMachineManagedPresence } from '@/components/machines/useMachineManagedPresence';
 import type { Machine } from '@/sync/domains/state/storageTypes';
-import { HappierField, HappierFieldBoxChevron, HappierFieldBoxTrigger, HappierPressable } from '@happier-dev/plugin-ui/presentation';
+import { HappierField, HappierFieldBoxChevron, HappierFieldBoxTrigger, HappierPressable, resolveHappierFieldBoxLabel } from '@happier-dev/plugin-ui/presentation';
 import { projectPluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemeProjection';
 import { useBundledPluginBrandPresentation } from '@/components/plugins/shared/installedPluginBrandPresentation';
 import { useManagedEnrolledMachine } from '@/components/settings/machines/managed/useManagedEnrolledMachine';
@@ -569,6 +569,7 @@ export function SessionMachineField(props: Readonly<{
   );
   if (props.presentation === 'flow') {
     const fieldColors = resolveFieldBoxColors(theme, open ? 'focused' : 'idle');
+    const valueLabel = resolveHappierFieldBoxLabel({ value, placeholder: props.placeholder ?? t('agentInput.runOn'), colors: fieldColors });
     const online = presence.reachability === 'reachable';
     const leadingMark = value === null
       ? undefined
@@ -625,12 +626,8 @@ export function SessionMachineField(props: Readonly<{
               }
               span="row"
             >
-              <Text
-                variant="body"
-                numberOfLines={1}
-                style={{ flex: 1, minWidth: 0, color: value === null ? theme.colors.input.placeholder : theme.colors.text.primary }}
-              >
-                {value ?? props.placeholder ?? t('agentInput.runOn')}
+              <Text numberOfLines={1} style={[valueLabel.style, { minWidth: 0 }]}>
+                {valueLabel.text}
               </Text>
             </HappierFieldBoxTrigger>
           </HappierPressable>

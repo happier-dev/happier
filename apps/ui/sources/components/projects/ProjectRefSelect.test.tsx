@@ -57,7 +57,7 @@ async function renderRefSelect(compact: boolean, needsBranch = false) {
 }
 
 const { ProjectRefSelect } = await import('./ProjectRefSelect');
-const { HappierFieldBoxChevron, HappierFieldBoxTrigger } = await import('@happier-dev/plugin-ui/presentation');
+const { HappierFieldBoxChevron, HappierFieldBoxTrigger, HAPPIER_FIELD_BOX_METRICS } = await import('@happier-dev/plugin-ui/presentation');
 const { DropdownMenu } = await import('@/components/ui/forms/dropdown/DropdownMenu');
 const { lightTheme } = await import('@/theme');
 
@@ -67,6 +67,9 @@ describe('ProjectRefSelect', () => {
     const screen = await renderScreen(<ProjectRefSelect testID="flow-ref" title="Branch" value={null}
       defaultLabel="main" presentation="flow" onChange={() => {}} />);
     expect(screen.findAllByType(HappierFieldBoxChevron)[0]!.props.color).toBe(lightTheme.colors.text.secondary);
+    // The branch reads at a typed field's size beside it.
+    const branch = screen.findAll((node) => typeof node.type === 'string' && node.props.children === 'main').at(-1)!;
+    expect(flattenTestStyle(branch.props.style).fontSize).toBe(HAPPIER_FIELD_BOX_METRICS.fontSizePx);
     await act(async () => screen.findAllByType(DropdownMenu)[0]!.props.onOpenChange(true));
     expect(screen.findAllByType(HappierFieldBoxTrigger)[0]!.props.colors.focusRing).toBe(lightTheme.colors.border.focus);
     await screen.unmount();

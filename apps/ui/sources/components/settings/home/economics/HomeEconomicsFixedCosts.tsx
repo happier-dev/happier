@@ -8,6 +8,7 @@ import {
   HappierFieldRow,
   HappierPressable,
   HappierTextField,
+  resolveHappierFieldBoxLabel,
 } from '@happier-dev/plugin-ui/presentation';
 import { isActionApprovalDeclinedErrorCode } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { HomeEconomicsFixedCostsApplyInputV1 } from '@happier-dev/protocol/home/economics';
@@ -388,6 +389,7 @@ function FixedCostCurrencyField(props: Readonly<{ value: string; disabled: boole
     ? FIXED_COST_CURRENCIES : [props.value, ...FIXED_COST_CURRENCIES];
   const items: DropdownMenuItem[] = codes.map((code) => ({ id: code, title: code.toUpperCase(), checked: code === props.value }));
   const colors = resolveFieldBoxColors(theme, open ? 'focused' : 'idle');
+  const valueLabel = resolveHappierFieldBoxLabel({ value: props.value.toUpperCase(), placeholder: '', colors });
   return (
     <HappierField label={label} theme={pluginTheme} testID="home-economics-fixed-cost-currency">
       <DropdownMenu
@@ -412,9 +414,7 @@ function FixedCostCurrencyField(props: Readonly<{ value: string; disabled: boole
           >
             <HappierFieldBoxTrigger colors={colors} span="row"
               trailing={<HappierFieldBoxChevron open={open} color={theme.colors.text.secondary} />}>
-              <Text variant="body" numberOfLines={1} style={{ flex: 1, minWidth: 0, color: theme.colors.text.primary }}>
-                {props.value.toUpperCase()}
-              </Text>
+              <Text numberOfLines={1} style={[valueLabel.style, { minWidth: 0 }]}>{valueLabel.text}</Text>
             </HappierFieldBoxTrigger>
           </HappierPressable>
         )}

@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { describe, expect, it, vi } from 'vitest';
-import { act, renderScreen } from '@/dev/testkit';
+import { act, flattenTestStyle, renderScreen } from '@/dev/testkit';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 
 vi.mock('react-native-unistyles', async () =>
@@ -10,7 +10,7 @@ const homes = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(homes);
 const { DeploymentRetentionChoice } = await import('./DeploymentRetentionChoice');
 const { DropdownMenu } = await import('@/components/ui/forms/dropdown/DropdownMenu');
-const { HappierFieldBoxChevron, HappierFieldBoxTrigger } = await import('@happier-dev/plugin-ui/presentation');
+const { HappierFieldBoxChevron, HappierFieldBoxTrigger, HAPPIER_FIELD_BOX_METRICS } = await import('@happier-dev/plugin-ui/presentation');
 const { ManagedMachineV1Schema } = await import('@happier-dev/protocol/machines/managed/managedMachineV1');
 const { lightTheme } = await import('@/theme');
 
@@ -31,6 +31,10 @@ describe('DeploymentRetentionChoice flow field', () => {
       value="alwaysOn" onChange={onChange} testID="retention" presentation="flow" />);
     await waitForHomeGovernance(() => expect(screen.findAllByType(HappierFieldBoxTrigger)).toHaveLength(1));
     expect(screen.findAllByType(HappierFieldBoxChevron)[0]!.props.color).toBe(lightTheme.colors.text.secondary);
+    // The choice reads at a typed field's size beside it (DEPLOY R5 D9).
+    const trigger = screen.findAllByType(HappierFieldBoxTrigger)[0]!;
+    const value = trigger.findAll((node) => typeof node.type === 'string' && typeof node.props.children === 'string').at(-1)!;
+    expect(flattenTestStyle(value.props.style).fontSize).toBe(HAPPIER_FIELD_BOX_METRICS.fontSizePx);
     const items = screen.findAllByType(DropdownMenu)[0]!.props.items as Array<{ id: string; subtitle?: string }>;
     expect(items.find((item) => item.id === 'alwaysOn')?.subtitle).toContain('never stops on its own');
     expect(items.find((item) => item.id === 'keep')?.subtitle).toContain('down while the machine is stopped');

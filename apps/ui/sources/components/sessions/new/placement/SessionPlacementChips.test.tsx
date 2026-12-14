@@ -2,7 +2,7 @@ import { afterAll, describe, expect, it, vi } from 'vitest';
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 
-import { createMachineFixture, renderScreen } from '@/dev/testkit';
+import { createMachineFixture, flattenTestStyle, renderScreen } from '@/dev/testkit';
 import type { Machine } from '@/sync/domains/state/storageTypes';
 import { installSessionOpsNetworkBoundary } from '@/dev/testkit/harness/sessionOpsNetworkBoundary';
 
@@ -63,13 +63,15 @@ describe('SessionPlacementChips', () => {
     } finally { await screen.unmount(); storage.setState(saved, true); }
   });
 
-  it('keeps a fixed flow Machine disabled with a themed chevron', async () => {
-    const { HappierFieldBoxChevron } = await import('@happier-dev/plugin-ui/presentation');
+  it('keeps a fixed flow Machine disabled with a themed chevron, its name at a typed field\'s size', async () => {
+    const { HappierFieldBoxChevron, HAPPIER_FIELD_BOX_METRICS } = await import('@happier-dev/plugin-ui/presentation');
     const screen = await renderScreen(<SessionMachineField presentation="flow" testID="flow-machine"
       serverId="server-a" title="Machine" machineId="machine-1" machines={[machine('machine-1', 'Machine 1')]} />);
     expect(screen.getTextContent()).toContain('Machine 1');
     expect(screen.findHostByTestId('flow-machine.trigger')?.props.accessibilityState).toMatchObject({ disabled: true });
     expect(screen.findAllByType(HappierFieldBoxChevron)[0]!.props.color).toEqual(expect.any(String));
+    const name = screen.findAll((node) => typeof node.type === 'string' && node.props.children === 'Machine 1').at(-1)!;
+    expect(flattenTestStyle(name.props.style).fontSize).toBe(HAPPIER_FIELD_BOX_METRICS.fontSizePx);
     await screen.unmount();
   });
 
