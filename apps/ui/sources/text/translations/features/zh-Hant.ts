@@ -10371,7 +10371,7 @@ const zhHant: typeof en = {
         notSetUpAction: '開啟動作',
         placementTitle: '選擇工作位置',
         placementReason: {
-            controller_required: '控制器未知。請選擇要工作的機器。',
+            controller_required: '請選擇執行調查的機器。',
             machine_unreachable: '機器已離線。請選擇其他機器，或在恢復後重試。',
             ambiguous_workspace: '有多個資料夾符合。請選擇工作的資料夾。',
             agent_required: '未設定預設代理。請選擇要使用的代理。',

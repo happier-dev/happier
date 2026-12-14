@@ -10491,7 +10491,7 @@ const pl: typeof en = {
         notSetUpAction: 'Otwórz akcje',
         placementTitle: 'Wybierz, gdzie pracować',
         placementReason: {
-            controller_required: 'Kontroler nie jest znany. Wybierz maszynę do pracy.',
+            controller_required: 'Wybierz maszynę, na której ma się odbyć badanie.',
             machine_unreachable: 'Maszyna jest offline. Wybierz inną lub spróbuj ponownie, gdy wróci.',
             ambiguous_workspace: 'Pasuje więcej niż jeden folder. Wybierz, w którym pracować.',
             agent_required: 'Nie ustawiono domyślnego agenta. Wybierz agenta.',

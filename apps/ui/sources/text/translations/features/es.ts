@@ -10352,7 +10352,7 @@ const es: typeof en = {
         notSetUpAction: 'Abrir acciones',
         placementTitle: 'Elige dónde trabajar',
         placementReason: {
-            controller_required: 'No se conoce su controlador. Elige la máquina en la que trabajar.',
+            controller_required: 'Elige la máquina en la que se ejecutará la investigación.',
             machine_unreachable: 'Su máquina está sin conexión. Elige otra o vuelve a intentarlo cuando vuelva.',
             ambiguous_workspace: 'Hay más de una carpeta posible. Elige en cuál trabajar.',
             agent_required: 'No hay un agente predeterminado. Elige el agente.',

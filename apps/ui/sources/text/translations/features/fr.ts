@@ -10492,7 +10492,7 @@ const fr: typeof en = {
         notSetUpAction: 'Ouvrir les actions',
         placementTitle: 'Choisir où travailler',
         placementReason: {
-            controller_required: 'Son contrôleur est inconnu. Choisis la machine sur laquelle travailler.',
+            controller_required: 'Choisis la machine sur laquelle lancer l’enquête.',
             machine_unreachable: 'Sa machine est hors ligne. Choisis-en une autre, ou réessaie quand elle sera revenue.',
             ambiguous_workspace: 'Plusieurs dossiers conviennent. Choisis celui où travailler.',
             agent_required: 'Aucun agent par défaut n’est défini. Choisis l’agent à utiliser.',

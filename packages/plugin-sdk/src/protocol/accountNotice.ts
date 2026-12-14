@@ -1,6 +1,6 @@
 import { readOwnedNoticeArtifactV1 as canonicalReadOwnedNoticeArtifactV1 } from '@happier-dev/protocol/activity/usageNoticeArtifactV1';
 import { ServiceHealthNoticeSourceV1ProtocolSchema, ServiceHealthNoticePageV1ProtocolSchema,
-    ServiceHealthNoticeMachineV1ProtocolSchema, type ServiceHealthNoticeMachineV1,
+    ServiceHealthNoticeMachineV1ProtocolSchema, type AccountNoticeArtifactHeaderV1, type ServiceHealthNoticeMachineV1,
     type ServiceHealthNoticeSourceV1, type ServiceHealthNoticePageV1 } from '@happier-dev/protocol/activity/usageNoticeArtifactV1';
 import { DeploymentEnvironmentGetResultV1ProtocolSchema,
     type DeploymentEnvironmentGetResultV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
@@ -23,7 +23,7 @@ export type ProtocolNoticeArtifactV1 = Readonly<{
 }>;
 
 /** Source and page need their domain's strict admission before use as operands. */
-export type ProtocolOwnedNoticeV1 = Readonly<{
+export type ProtocolOwnedNoticeV1 = Readonly<Pick<AccountNoticeArtifactHeaderV1, 'environmentHealth' | 'platformTransition'> & {
     v: 1;
     kind: 'account_notice.v1' | 'usage_notice.v1';
     title: string;

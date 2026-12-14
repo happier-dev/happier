@@ -7,6 +7,8 @@ import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLo
 import { installRealActionExecutorModuleLoader } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { createMachineFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { renderScreen, standardCleanup, waitForTestEvent } from '@/dev/testkit';
+import { ACTION_INVOKE_ACTION_ID_V1, MACHINE_LIST_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { createHostReviewedChildPortV1 } from '@happier-dev/protocol/actions/actionExecutor';
 
 const home = createHomeGovernanceHarness();
 vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock().module);
@@ -53,9 +55,42 @@ it('refreshes through the real UI Action, fetch/apply owner and inventory store 
     expect(storage.getState().machines['cached-machine']).toBeDefined();
     answerMachineRead('new-machine');
     const result = await executor.execute('machines.list', { serverId, refresh: true }, { surface: 'ui', serverId });
-    expect(result).toMatchObject({ ok: true, result: { items: [{ machineId: 'new-machine' }] } });
+    expect(result).toMatchObject({ ok: true, result: { items: [{ machineId: 'new-machine', presence: 'online' }] } });
     expect(storage.getState().machines['cached-machine']).toBeUndefined();
     expect(storage.getState().machines['new-machine']).toBeDefined();
+});
+
+async function dispatchReviewedMachineList(originSurface: 'ui' | 'voice') {
+    const { dispatchPluginSurfaceAction } = await import('@/components/plugins/surfaces/pluginSurfaceActionDispatch');
+    const executor = createDefaultActionExecutor();
+    const context = { surface: originSurface, authority: 'present_user', actionCaller: { kind: 'host' },
+        serverId, expectedAccountId: 'alice' } as const;
+    const pluginId = 'happier.triage';
+    const localId = 'investigate';
+    const reviewed = createHostReviewedChildPortV1({ actionId: ACTION_INVOKE_ACTION_ID_V1,
+        input: { action: { pluginId, localId }, input: { kind: 'launch' } }, context, reviewAdmitted: true });
+    return dispatchPluginSurfaceAction({
+        action: MACHINE_LIST_ACTION_ID_V1, input: { serverId, refresh: true }, callerPluginId: pluginId,
+        invocationSurface: 'plugin', originSurface,
+        invocation: { kind: 'clientPluginAction', clientActionBinding: {
+            pluginId, contributionLocalId: localId, occurrenceId: 'test-occurrence',
+        } },
+        hostAction: { execute: executor.execute, context: { ...context, hostReviewedChild: reviewed } },
+    });
+}
+
+it('projects Machine presence for a reviewed UI Action through the nested plugin dispatch', async () => {
+    answerMachineRead('machine-without-a-checkout');
+    expect(await dispatchReviewedMachineList('ui')).toMatchObject({ ok: true, result: { items: [
+        { machineId: 'machine-without-a-checkout', presence: 'online' },
+    ] } });
+});
+
+it('does not disclose inventory for a Voice-originated nested Action when sharing is off', async () => {
+    answerMachineRead('machine-without-a-checkout');
+    expect(await dispatchReviewedMachineList('voice')).toMatchObject({ ok: false, code: 'privacy_disabled' });
+    expect(storage.getState().machines['cached-machine']).toBeDefined();
+    expect(storage.getState().machines['machine-without-a-checkout']).toBeUndefined();
 });
 
 it('the collection Retry invokes that same Action and publishes the freshly loaded machine', async () => {

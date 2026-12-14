@@ -101,6 +101,67 @@ describe('owned historical health evidence with current read admission', () => {
     });
 });
 
+describe('Environment health investigation placement', () => {
+    it.each(['aggregate', 'platform', 'bareMachine', 'bareAppMachine', 'explicit'] as const)('requires an explicit Machine for an Environment notice (%s)', async kind => {
+        const environmentId = 'environment';
+        const targetLinkId = 'link';
+        const platform = kind === 'platform' || kind === 'bareMachine' || kind === 'bareAppMachine';
+        const bare = kind === 'bareMachine' || kind === 'bareAppMachine';
+        const source = { kind: 'host', topic: 'service_health', subject: platform
+            ? { kind: 'platformTarget', environmentId, targetLinkId }
+            : { kind: 'environment', environmentId, targetLinkId, condition: 'health' } } as const;
+        const page = { kind: 'host', page: 'environment', targetLinkId,
+            environment: { serverId: 'server-a', projectSourceId: 'project', environmentId } } as const;
+        const content = { v: 1, source, page, type: 'blocked', healthPhase: 'open', resolved: false,
+            ...(platform ? { platformTransition: { transitionId: 'outage', observedAtMs: 200 } } : {
+                environmentHealth: { v: 1, environmentId, targetLinkId, protection: 'production',
+                    status: 'degraded', n: 2, down: 1, degraded: 0, unknown: 0,
+                    members: [
+                        { machineId: 'healthy', roles: ['runtime'], status: 'up', evidence: [{ role: 'runtime', status: 'up', source: 'native' }] },
+                        { machineId: 'affected', roles: ['runtime'], status: 'down', evidence: [{ role: 'runtime', status: 'down', source: 'native' }] },
+                    ], affectedMachineIds: ['affected'], edgeUnreachable: false, authoritativeRecovery: false },
+            }),
+        };
+        const artifact = { artifactId: 'notice', ownerAccountId: 'account-a', access: 'owner', publicAudience: 'none',
+            header: { ...content, kind: 'account_notice.v1', title: 'Environment needs attention', status: 'open' },
+            body: JSON.stringify(content), revision: { headerVersion: 1, bodyVersion: 1 }, seq: 1, createdAt: 1, updatedAt: 1 };
+        expect(readOwnedNoticeArtifactV1(artifact, 'account-a')).toMatchObject({ source, page });
+        const host = {
+            context: async () => ({ accountScope: { serverId: 'server-a', accountId: 'account-a' } }),
+            executeAction: async (id: string) => {
+                if (id === 'artifact.get') return { artifact };
+                if (id === 'deployments.environments.get') return { ok: true, environment: { id: environmentId,
+                    projectSourceId: 'project', controllerMachineId: 'observer' } };
+                if (id === 'projects.list') return { truncated: false, items: (bare ? [] : ['observer', 'affected']).map(machineId => ({
+                    serverId: 'server-a', machineId, rootPath: `/${machineId}`, sourceId: 'project', reachable: true,
+                    projectKey: { id: `workspace-${machineId}` },
+                })) };
+                if (id === 'machines.list') return { items: bare ? [
+                    { serverId: 'server-a', machineId: 'with-no-checkout', label: 'Scratch Machine',
+                        ...(kind === 'bareAppMachine' ? { presence: 'online' } : { active: true }) },
+                    { serverId: 'server-a', machineId: 'offline', presence: 'offline', active: true },
+                    { serverId: 'server-other', machineId: 'foreign', presence: 'online', label: 'Foreign Machine' },
+                ] : [] };
+                throw new Error(`Unexpected read ${id}`);
+            },
+        };
+        const notice = { kind: 'host', artifactId: 'notice', source };
+        const handoff = TriageSessionHandoffInputV1Schema.parse({ task: 'investigate', configuredActionId: 'investigate',
+            context: { kind: 'healthAlert', notice, target: page,
+                ...(kind === 'explicit' ? { machine: { serverId: 'server-a', machineId: 'affected' } } : {}) },
+            evidence: [{ kind: 'alert', notice }], sessionChoice: { kind: 'new' }, agentChoice: { kind: 'configured' }, delivery: 'configured' });
+        const result = await readTriageHealthAlertHandoffV1(host, handoff, new AbortController().signal);
+        if (kind === 'explicit') expect(result).toMatchObject({ kind: 'ready', machine: { serverId: 'server-a', machineId: 'affected' } });
+        else if (bare) expect(result).toMatchObject({ kind: 'placement_choice_required', reason: 'controller_required',
+            candidates: [{ machine: { serverId: 'server-a', machineId: 'with-no-checkout' }, reachable: true },
+                { machine: { serverId: 'server-a', machineId: 'offline' }, reachable: false }] });
+        else expect(result).toMatchObject({ kind: 'placement_choice_required', reason: 'controller_required',
+            candidates: (platform ? ['observer', 'affected'] : ['affected', 'observer']).map(machineId =>
+                expect.objectContaining({ machine: { serverId: 'server-a', machineId }, reachable: true })) });
+        if (!platform) expect(JSON.parse(result!.evidence.text)).toMatchObject({ notice, affectedMachineIds: ['affected'] });
+    });
+});
+
 
 describe('typed failure subjects through the existing investigation owner', () => {
     const operation = { serverId: 'server-a', machineId: 'machine-a', operationId: 'operation-a' };

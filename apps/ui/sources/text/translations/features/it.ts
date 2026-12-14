@@ -10464,7 +10464,7 @@ const it: typeof en = {
         notSetUpAction: 'Apri azioni',
         placementTitle: 'Scegli dove lavorare',
         placementReason: {
-            controller_required: 'Il suo controller non è noto. Scegli la macchina su cui lavorare.',
+            controller_required: 'Scegli su quale macchina eseguire l’indagine.',
             machine_unreachable: 'La sua macchina è offline. Scegline un’altra o riprova quando torna disponibile.',
             ambiguous_workspace: 'Più di una cartella è adatta. Scegli quella in cui lavorare.',
             agent_required: 'Nessun agente predefinito. Scegli l’agente da usare.',

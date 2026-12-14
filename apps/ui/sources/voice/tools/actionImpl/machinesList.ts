@@ -10,9 +10,10 @@ import { resolveServerCredentialAccountScope } from '@/sync/domains/scope/server
 import { readTeamSharedMachineRows } from '@/sync/api/machines/machineRowsApi';
 import { homeDomainActionFailureFromDomainFailure } from '@/sync/api/home/homeDomainActions';
 
-export async function listMachinesForVoiceTool(params: Readonly<{ serverId?: string; limit?: number; refresh?: boolean; purpose?: 'input'; sharedWithTeamId?: string }>): Promise<unknown> {
+export async function listMachinesForVoiceTool(params: Readonly<{ serverId?: string; limit?: number; refresh?: boolean; purpose?: 'input' | 'placement'; sharedWithTeamId?: string }>): Promise<unknown> {
   let state = storage.getState();
-  if (params.purpose !== 'input' && !readVoicePrivacySettings(state?.settings).shareDeviceInventory) {
+  const includePresence = params.purpose === 'input' || params.purpose === 'placement';
+  if (!includePresence && !readVoicePrivacySettings(state?.settings).shareDeviceInventory) {
     return { ok: false, errorCode: 'privacy_disabled', errorMessage: 'privacy_disabled' };
   }
   const activeServerId = getActiveServerSnapshot().serverId;
@@ -27,7 +28,7 @@ export async function listMachinesForVoiceTool(params: Readonly<{ serverId?: str
     machineListByServerId: state.machineListByServerId,
     machineListStatusByServerId: state.machineListStatusByServerId,
   }) ?? [];
-  const scopeResolution = params.purpose === 'input' || params.sharedWithTeamId !== undefined
+  const scopeResolution = includePresence || params.sharedWithTeamId !== undefined
     ? await resolveServerCredentialAccountScope(serverId) : null;
   const scope = scopeResolution?.kind === 'bound' ? scopeResolution.scope : null;
   if (params.sharedWithTeamId !== undefined && !scope) {
@@ -53,16 +54,17 @@ export async function listMachinesForVoiceTool(params: Readonly<{ serverId?: str
       machineId: normalizeNonEmptyString(row.id),
       installationId: normalizeNonEmptyString(row.installationId),
       label: m ? names?.get(m.id) ?? resolveVoiceMachineLabel(m) : getMachineDisplayName({ absence: 'unlisted' }),
-      ...(params.purpose === 'input' ? { named: !!m && names?.has(m.id) === true,
+      ...(includePresence ? {
         presence: (() => {
           if (!m) return 'unknown';
           const verdict = resolveMachineReachability(scope, m);
           return verdict === 'reachable' ? 'online' : verdict === 'unreachable' ? 'offline' : 'unknown';
         })(),
+        revokedAt: row.revokedAt, replacedByMachineId: row.replacedByMachineId } : {}),
+      ...(params.purpose === 'input' ? { named: !!m && names?.has(m.id) === true,
         deploymentApp: row.deploymentApp ?? null,
         platform: normalizeNonEmptyString(m?.metadata?.platform), arch: normalizeNonEmptyString(m?.metadata?.arch),
-        ...(normalizeNonEmptyString(m?.metadata?.homeDir) ? { homeDir: normalizeNonEmptyString(m?.metadata?.homeDir) } : {}),
-        revokedAt: row.revokedAt, replacedByMachineId: row.replacedByMachineId } : {}),
+        ...(normalizeNonEmptyString(m?.metadata?.homeDir) ? { homeDir: normalizeNonEmptyString(m?.metadata?.homeDir) } : {}) } : {}),
       ...(normalizeNonEmptyString(m?.metadata?.host) ? { host: normalizeNonEmptyString(m?.metadata?.host) } : {}),
       ...(row.access ? { access: row.access } : {}),
       ...('sharedWithTeamScope' in row && row.sharedWithTeamScope ? { sharedWithTeamScope: row.sharedWithTeamScope } : {}),

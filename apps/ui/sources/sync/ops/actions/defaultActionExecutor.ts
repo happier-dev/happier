@@ -4341,9 +4341,11 @@ function deferActionPort<T>(create: () => T): () => T {
       if (selected.availability?.kind === 'locked') return { ok: false, errorCode: 'machine_content_key_unavailable', error: 'machine_content_key_unavailable' };
       return projectMachineDetail(selected);
     },
-    machinesList: async args => {
+    machinesList: async (args, context) => {
       accountContext?.assertCurrent();
-      const result = await listMachinesForVoiceTool(args);
+      const placement = args.refresh === true && context?.surface === 'plugin'
+        && context.actionCaller?.kind === 'plugin' && context.actionCaller.originSurface === 'ui';
+      const result = await listMachinesForVoiceTool(placement ? { ...args, purpose: 'placement' } : args);
       accountContext?.assertCurrent();
       return result;
     },

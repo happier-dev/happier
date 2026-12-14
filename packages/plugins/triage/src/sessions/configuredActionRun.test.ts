@@ -529,7 +529,14 @@ describe('configured action execution through the shared Session owner', () => {
         { composer: true, preference: 'unresolved' }, { composer: false, preference: 'unresolved' },
         { composer: true, preference: 'ask' }, { composer: true, preference: 'fixed' },
         { composer: true, preference: 'project' },
-    ] as const)('admits builtin reference-only investigation placement before invoking ($preference, composer=$composer)', async ({ composer, preference }) => {
+        { composer: true, preference: 'project', health: 'aggregate' },
+        { composer: false, preference: 'fixed', health: 'platform' },
+        { composer: true, preference: 'fixed', health: 'aggregate', chooseAffected: 'workspace' },
+        { composer: true, preference: 'fixed', health: 'platform', chooseAffected: 'scratch' },
+    ] as const)('admits builtin reference-only investigation placement before invoking ($preference, composer=$composer)', async scenario => {
+        const { composer, preference } = scenario;
+        const health = 'health' in scenario ? scenario.health : undefined;
+        const chooseAffected = 'chooseAffected' in scenario ? scenario.chooseAffected : undefined;
         const kv = createTestkitAccountKv();
         const builtinCatalog = await readTriageActionsForSurface({ v: 1 }, { catalog: kv.catalog(TRIAGE_ACTIONS_ACCOUNT_KV_KEY_V1) });
         const controllerMachineId = 'eadc2422-b42b-478d-97b1-af9b530d5f08';
@@ -542,17 +549,24 @@ describe('configured action execution through the shared Session owner', () => {
             owner: { kind: 'account', accountId: 'account-a' }, controllerMachineId, runtimeTargetLinkId: 'runtime',
             createdByAccountId: 'account-a',
         }), targetLinks: [] });
-        const source = { kind: 'host', topic: 'service_health', subject: {
-            kind: 'environment', environmentId: 'environment', targetLinkId: 'runtime', condition: 'deployment_failed',
-        } } as const;
+        const address = { environmentId: 'environment', targetLinkId: 'runtime' };
+        const source = { kind: 'host', topic: 'service_health', subject: health === 'platform'
+            ? { kind: 'platformTarget', ...address }
+            : { kind: 'environment', ...address, condition: health === 'aggregate' ? 'health' : 'deployment_failed' } } as const;
         const page = { kind: 'host', page: 'environment', targetLinkId: 'runtime', environment: {
             serverId: 'server-a', projectSourceId: 'project', environmentId: 'environment',
         } } as const;
         const notice = { kind: 'host', artifactId: 'failed-deployment-notice', source } as const;
-        const content = { v: 1, source, page, type: 'blocked', healthPhase: 'open', resolved: false };
+        const content = { v: 1, source, page, type: 'blocked', healthPhase: 'open', resolved: false,
+            ...(health === 'aggregate' ? { environmentHealth: { v: 1, ...address, protection: 'production',
+                status: 'down', n: 1, down: 1, degraded: 0, unknown: 0, members: [{ machineId: 'affected-runtime',
+                    roles: ['runtime'], status: 'down', evidence: [{ role: 'runtime', status: 'down', source: 'native' }] }],
+                affectedMachineIds: ['affected-runtime'], edgeUnreachable: false, authoritativeRecovery: false } } : {}) };
         const invoker = createTestkitActionInvoker({ spawn: [spawnSuccess({ sessionId: 'admitted-investigation' })],
             send: [{ status: 'accepted', localId: 'investigation-input' }] });
-        const starts = preference === 'fixed' || preference === 'project';
+        const starts = chooseAffected !== undefined || health === undefined && (preference === 'fixed' || preference === 'project');
+        const workspace = { serverId: 'server-a', machineId: chooseAffected ? 'affected-runtime' : controllerMachineId,
+            workspaceId: 'workspace-a', rootPath: '/accepted/non-scm-project' };
         const spawnAttempts: JsonValue[] = [];
         const seeds: OpenNewSessionRequest[] = [];
         // Only host Action RPC and UI navigation are substituted. The builtin catalog,
@@ -576,9 +590,9 @@ describe('configured action execution through the shared Session owner', () => {
                 if (id === 'deployments.environments.get') return environment;
                 // This Account has no chosen execution placement. The deployment controller
                 // is evidence identity, not a saved Profile preference or admitted Project.
-                if (id === 'projects.list') return { items: preference === 'project' ? [{
-                    projectKey: { id: 'workspace-a' }, serverId: 'server-a', machineId: controllerMachineId,
-                    rootPath: '/accepted/non-scm-project', sourceId: 'project', reachable: true, worktrees: [],
+                if (id === 'projects.list') return { items: preference === 'project' || chooseAffected === 'workspace' ? [{
+                    projectKey: { id: workspace.workspaceId }, serverId: workspace.serverId, machineId: workspace.machineId,
+                    rootPath: workspace.rootPath, sourceId: 'project', reachable: true, worktrees: [],
                 }] : [], truncated: false };
                 if (id === 'agents.backends.list') return agents;
                 if (id === 'session.spawn_new') {
@@ -591,22 +605,30 @@ describe('configured action execution through the shared Session owner', () => {
             },
         };
         const input = parseHandoffInput({ v: 1, handoff: { task: 'investigate', configuredActionId: 'investigate',
-            context: { kind: 'healthAlert', notice, target: page }, evidence: [{ kind: 'alert', notice }],
+            context: { kind: 'healthAlert', notice, target: page,
+                ...(chooseAffected === 'workspace' ? { workspace } : {}),
+                ...(chooseAffected === 'scratch' ? { machine: { serverId: workspace.serverId, machineId: workspace.machineId } } : {}) },
+            evidence: [{ kind: 'alert', notice }],
             sessionChoice: { kind: 'new' }, agentChoice: { kind: 'configured' }, delivery: 'configured' } });
         const result = await runTriageConfiguredHandoffV1(host as unknown as Parameters<typeof runTriageConfiguredHandoffV1>[0],
             input.handoff, { entries: [], signal: new AbortController().signal });
         if (starts) {
+            const usesProfilePlacement = preference === 'fixed' && !chooseAffected;
             expect(result.handoff).toMatchObject({ kind: 'sendResult', session: { sessionId: 'admitted-investigation' } });
             expect(spawnAttempts).toEqual([expect.objectContaining({ executionTarget: { serverId: 'server-a',
-                machineId: preference === 'fixed' ? 'chosen-by-profile' : controllerMachineId },
-                directory: preference === 'fixed' ? { kind: 'managed' } : { kind: 'path', path: '/accepted/non-scm-project' } })]);
+                machineId: usesProfilePlacement ? 'chosen-by-profile' : workspace.machineId },
+                directory: usesProfilePlacement || chooseAffected === 'scratch' ? { kind: 'managed' }
+                    : { kind: 'path', path: workspace.rootPath } })]);
             expect(invoker.callsFor('session.message.send')).toHaveLength(1);
             expect(seeds).toEqual([]);
             return;
         }
         expect(spawnAttempts).toEqual([]);
         expect(invoker.callsFor('session.message.send')).toHaveLength(0);
-        if (composer) {
+        if (health) {
+            expect(result.handoff).toMatchObject({ kind: 'placement_choice_required', reason: 'controller_required' });
+            expect(seeds).toEqual([]);
+        } else if (composer) {
             expect(result.handoff).toEqual({ kind: 'composed', destination: { kind: 'newSessionDraft' } });
             expect(result).not.toHaveProperty('recovery');
             expect(seeds).toEqual([expect.objectContaining({ prompt: expect.any(String),

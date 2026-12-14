@@ -99,7 +99,7 @@ export const en = {
         notSetUpAction: 'Open actions',
         placementTitle: 'Choose where to work',
         placementReason: {
-            controller_required: 'Its controller isn’t known. Pick the Machine to work on.',
+            controller_required: 'Choose which Machine will run the investigation.',
             machine_unreachable: 'Its Machine is offline. Pick another, or try again once it’s back.',
             ambiguous_workspace: 'More than one folder fits. Pick the one to work in.',
             agent_required: 'No default agent is set. Pick the agent to use.',

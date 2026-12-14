@@ -10500,7 +10500,7 @@ const ru: typeof en = {
         notSetUpAction: 'Открыть действия',
         placementTitle: 'Выберите, где работать',
         placementReason: {
-            controller_required: 'Контроллер неизвестен. Выберите машину для работы.',
+            controller_required: 'Выберите машину, на которой будет запущена диагностика.',
             machine_unreachable: 'Машина не в сети. Выберите другую или повторите, когда она вернётся.',
             ambiguous_workspace: 'Подходит несколько папок. Выберите, где работать.',
             agent_required: 'Агент по умолчанию не задан. Выберите агента.',

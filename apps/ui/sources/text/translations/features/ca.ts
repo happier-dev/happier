@@ -10457,7 +10457,7 @@ const ca: typeof en = {
         notSetUpAction: 'Obre les accions',
         placementTitle: 'Tria on treballar',
         placementReason: {
-            controller_required: 'No se’n coneix el controlador. Tria la màquina on treballar.',
+            controller_required: 'Tria la màquina que executarà la investigació.',
             machine_unreachable: 'La seva màquina està fora de línia. Tria’n una altra o torna-ho a provar quan torni.',
             ambiguous_workspace: 'Hi ha més d’una carpeta possible. Tria on treballar.',
             agent_required: 'No hi ha cap agent per defecte. Tria l’agent.',

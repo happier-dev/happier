@@ -2,11 +2,12 @@ import type { TriageSessionHandoffInputV1, TriageSessionHandoffResultV1 } from '
 import { readTriageProjectRegistryV1, type TriageProjectRegistryReadV1 } from './projectCandidates.js';
 import type { TriageProjectCandidateV1 } from './launchPlacement.js';
 import type { PluginActionInputById, PluginActionResultById, PluginClientActionUi } from '@happier-dev/plugin-sdk/actions';
+import { isRecord } from '@happier-dev/plugin-sdk';
 import type { TriageActionResolutionHostV1 } from './actionResolution.js';
 import type { SessionInputForgeEvidenceV1 } from '@happier-dev/plugin-sdk/sessions';
 import { deploymentReceiptTitleV1, deploymentRevisionShortLabelV1, readDeploymentFailureRecoveryV1 } from '@happier-dev/deployment-protocol/v1';
 import {
-    ProtocolArtifactGetOutputV1Schema,
+    ProtocolArtifactGetOutputV1Schema, ProtocolServiceHealthNoticeMachineV1Schema,
     ProtocolServiceHealthNoticeSourceV1Schema, ProtocolServiceHealthNoticePageV1Schema,
     readOwnedNoticeArtifactV1, pluginJsonValuesEqual,
 } from '@happier-dev/plugin-sdk/protocol';
@@ -15,9 +16,11 @@ type Machine = { serverId: string; machineId: string };
 type Workspace = NonNullable<Extract<TriageSessionHandoffInputV1['context'], { kind: 'failure' }>['workspace']>;
 type PlacementChoice = Extract<TriageSessionHandoffResultV1, { kind: 'placement_choice_required' }>;
 type UnresolvedPlacement = PlacementChoice & { machine?: Machine; registry?: TriageProjectRegistryReadV1 };
-type InvestigationRead = null | (UnresolvedPlacement & { evidence: SessionInputForgeEvidenceV1['items'][number] }) | {
+type InvestigationRead = null | (UnresolvedPlacement | {
     kind: 'ready'; machine: Machine; workspace?: Workspace; registry?: TriageProjectRegistryReadV1;
+}) & {
     evidence: SessionInputForgeEvidenceV1['items'][number];
+    explicitMachineChoice?: true;
 };
 
 /** Re-read the exact private Artifact and derive placement from its owner.
@@ -50,7 +53,8 @@ export async function readTriageHealthAlertHandoffV1(
         source: { kind: 'alert', label: 'Health notice reference' }, author: { kind: 'process' },
         text: JSON.stringify({ notice: context.notice, recordedAt: read.data.artifact.createdAt,
             artifactRevision: read.data.artifact.revision,
-            ...('platformTransition' in notice && notice.platformTransition ? { platformTransition: notice.platformTransition } : {}),
+            ...(notice.platformTransition ? { platformTransition: notice.platformTransition } : {}),
+            ...(notice.environmentHealth ? { affectedMachineIds: notice.environmentHealth.affectedMachineIds } : {}),
             read: { actionId: 'artifact.get', input: { artifactId: context.notice.artifactId } } }),
     };
     const selected = context.machine ?? (context.workspace ? {
@@ -75,6 +79,10 @@ export async function readTriageHealthAlertHandoffV1(
         || !pluginJsonValuesEqual(page.data, context.target)) return null;
     let machine = selected;
     let placement: Awaited<ReturnType<typeof resolveInvestigationPlacement>> | undefined;
+    const subject = source.data.subject;
+    const explicitMachineChoice = page.data.page === 'environment' && (subject.kind === 'platformTarget'
+        || (subject.kind === 'environment' && subject.condition === 'health'));
+    const choice = explicitMachineChoice ? { explicitMachineChoice: true as const } : {};
     if (page.data.page === 'environment') {
         let sourceId: string | undefined;
         if (!selected) {
@@ -84,20 +92,20 @@ export async function readTriageHealthAlertHandoffV1(
             if (!environment.ok || environment.environment.id !== page.data.environment.environmentId
                 || environment.environment.projectSourceId !== page.data.environment.projectSourceId) return null;
             sourceId = environment.environment.projectSourceId;
-            machine = environment.environment.controllerMachineId
+            machine = !explicitMachineChoice && environment.environment.controllerMachineId
                 ? { serverId: scope.serverId, machineId: environment.environment.controllerMachineId } : undefined;
         }
         placement = await resolveInvestigationPlacement(host, scope.serverId, machine, context.workspace,
-            sourceId, signal);
+            sourceId, signal, explicitMachineChoice, notice.environmentHealth?.affectedMachineIds);
         if (!placement) return null;
-        if (placement.kind !== 'ready') return { ...placement, evidence };
+        if (placement.kind !== 'ready') return { ...placement, ...choice, evidence };
         machine = placement.machine;
     } else {
         machine ??= page.data.machine;
     }
     if (signal.aborted) return null;
     return { kind: 'ready' as const, machine: machine!, workspace: placement?.kind === 'ready' ? placement.workspace : context.workspace,
-        ...(placement?.kind === 'ready' ? { registry: placement.registry } : {}), evidence };
+        ...(placement?.kind === 'ready' ? { registry: placement.registry } : {}), ...choice, evidence };
 }
 
 /** The configured handoff owns placement for notices and native failure records alike. */
@@ -231,12 +239,35 @@ async function readFailureSubject(
  * No folder is guessed from a label, a log, or a repository URL. */
 async function resolveInvestigationPlacement(host: TriageActionResolutionHostV1, serverId: string,
     machine: Machine | undefined, workspace: Workspace | undefined, sourceId: string | undefined, signal: AbortSignal,
+    offerMachinesWithoutProjects = false,
+    affectedMachineIds: readonly string[] = [],
 ): Promise<null | UnresolvedPlacement | { kind: 'ready'; machine: Machine; workspace?: Workspace; registry?: TriageProjectRegistryReadV1 }> {
-    const registry = !machine || sourceId ? await readTriageProjectRegistryV1(host, { signal }) : undefined;
+    const [registry, inventory] = await Promise.all([
+        !machine || sourceId ? readTriageProjectRegistryV1(host, { signal }) : undefined,
+        !machine && offerMachinesWithoutProjects
+            ? host.executeAction('machines.list', { serverId, refresh: true }, { signal }).catch(() => null)
+            : null,
+    ]);
     const projects = registry?.status === 'read' ? registry.projects.filter(project => project.serverId === serverId) : [];
     const candidate = projectInvestigationPlacementCandidate;
-    if (!machine) return { kind: 'placement_choice_required', reason: 'controller_required', agents: [],
-        candidates: projects.map(candidate), registry };
+    if (!machine) {
+        const candidates = projects.map(candidate);
+        // A managed scratch Session needs an enrolled Machine, not a Project checkout.
+        if (isRecord(inventory) && Array.isArray(inventory.items)) {
+            const listed = new Set(projects.map(project => project.machineId));
+            for (const item of inventory.items) {
+                if (!isRecord(item) || item.revokedAt != null || item.serverId !== serverId) continue;
+                const address = ProtocolServiceHealthNoticeMachineV1Schema.safeParse({ serverId, machineId: item.machineId });
+                if (!address.success || listed.has(address.data.machineId)) continue;
+                listed.add(address.data.machineId);
+                candidates.push({ machine: address.data,
+                    reachable: item.presence === 'online' || (item.presence === undefined && item.active === true) });
+            }
+        }
+        const affected = new Set(affectedMachineIds);
+        candidates.sort((a, b) => Number(affected.has(b.machine.machineId)) - Number(affected.has(a.machine.machineId)));
+        return { kind: 'placement_choice_required', reason: 'controller_required', agents: [], candidates, registry };
+    }
     if (!workspace && sourceId) {
         const matches = projects.filter(project => project.sourceId === sourceId && project.machineId === machine.machineId);
         if (matches.length > 1 || registry?.status !== 'read' || !registry.complete) return {

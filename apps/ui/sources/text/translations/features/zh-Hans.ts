@@ -10351,7 +10351,7 @@ const zhHans: typeof en = {
         notSetUpAction: '打开操作',
         placementTitle: '选择工作位置',
         placementReason: {
-            controller_required: '控制器未知。请选择要工作的机器。',
+            controller_required: '请选择运行调查的机器。',
             machine_unreachable: '机器已离线。请选择其他机器，或在恢复后重试。',
             ambiguous_workspace: '有多个文件夹符合。请选择工作的文件夹。',
             agent_required: '未设置默认代理。请选择要使用的代理。',

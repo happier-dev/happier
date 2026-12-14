@@ -29,7 +29,7 @@ import { resolveAccountMessageActionReference } from '@/sync/api/session/session
 import { projectMarkdownFindText } from '@/components/markdown/rendering/markdownFindProjection';
 import { bindActionSessionTargetOperands, readActionSessionReadSetOperand, readActionSessionTargetField, readActionSessionTargetOperands, registerHostSelectedActionSessionAddressV1, validateActionSessionAddressV1, validateContributedActionSessionAddressV1 } from '@happier-dev/protocol/actions/executor/sessionTargets';
 import { isActionSessionReadSetV1, normalizeSessionTargetV1, type ActionSessionAddressV1, type ActionResolvedSessionTargetsV1 } from '@happier-dev/protocol/actions/sessionTargetV1';
-import { ACTION_INVOKE_ACTION_ID_V1, SESSION_INPUT_HANDOFF_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, isSessionListActionId, type ActionId } from '@happier-dev/protocol/actions/actionIds';
+import { ACTION_INVOKE_ACTION_ID_V1, MACHINE_LIST_ACTION_ID_V1, SESSION_INPUT_HANDOFF_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, isSessionListActionId, type ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { CONNECTED_SERVICES_QUOTA_GET_ACTION_ID_V1 } from '@happier-dev/protocol/connect/configurationActionIdsV1';
 import { createConfirmedSessionSendClaimV1, isPresentUserHostInvocation, resolveInvocationAuthority } from '@happier-dev/protocol/actions/invocationAuthority';
 import { isActionEnabledByActionsSettings } from '@happier-dev/protocol/actions/actionSettings';
@@ -2557,9 +2557,13 @@ async function executeHostAction(
     const opensNativeMedia = actionId === SESSION_INPUT_HANDOFF_ACTION_ID_V1
         && isPluginActionInputRecord(input.input) && isPluginActionInputRecord(input.input.input)
         && input.input.input.mediaSource !== undefined;
+    const origin = readActionOriginSurface(input);
+    const reviewedUiMachineList = actionId === MACHINE_LIST_ACTION_ID_V1 && origin === 'ui'
+        && binding.context?.surface === 'ui' && isPresentUserHostInvocation(binding.context)
+        && readHostAdmittedReviewedParentV1(binding.context.hostReviewedChild)?.actionId === ACTION_INVOKE_ACTION_ID_V1;
     const originSurface = opensNativeMedia && !isDirectActiveMountedUi(input, binding.context) ? null
-        : actionId === ACTION_INVOKE_ACTION_ID_V1 || actionId === SESSION_INPUT_HANDOFF_ACTION_ID_V1
-        ? readActionOriginSurface(input) : null;
+        : actionId === ACTION_INVOKE_ACTION_ID_V1 || actionId === SESSION_INPUT_HANDOFF_ACTION_ID_V1 || reviewedUiMachineList
+        ? origin : null;
     let context = mountedHostActionContext(input, caller, clientCaller, actionId, originSurface);
     if (caller && input.activeHostedWebUi && input.actionAccountLifetime?.isCurrent()
         && isDirectActiveMountedUi(input, binding.context) && getActionSpec(actionId).approvalPolicy?.mountedHostedUiDirect) {

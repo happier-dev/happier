@@ -294,10 +294,15 @@ export async function runTriageConfiguredHandoffV1(
     const agent = investigationAgent?.selection ?? (preferredKey === undefined ? undefined : await readTriageAgentExecutionTargetV1(host, preferredKey, cancellation));
     if (options.signal.aborted) return finish({ kind: 'cancelled' }, options.resumeStart);
     if (!investigationAgent && preferredKey !== undefined && agent?.status !== 'resolved') return finish({ kind: 'selectionRequired', fields: ['agentChoice'] }, options.resumeStart);
+    if (healthRead?.kind === 'placement_choice_required' && healthRead.explicitMachineChoice) {
+        return finish({ kind: healthRead.kind, reason: healthRead.reason, candidates: healthRead.candidates,
+            agents: investigationAgent?.candidates ?? [] }, options.resumeStart);
+    }
     // Evidence identifies the failure, not an execution preference. The same Profile/Project
     // owner admits health starts and entry starts; a controller alone is never a fixed choice.
     const healthPlacement = healthRead ? resolveTriageActionPlacementV1({ workspaceMode: action.workspaceMode,
-        profile: references.profile?.preferences, forge: repository,
+        profile: healthRead.explicitMachineChoice ? undefined : references.profile?.preferences, forge: repository,
+        ...(health?.explicitMachineChoice ? { selectedMachine: health.machine } : {}),
         ...(health?.workspace ? { workspace: health.workspace } : {}),
         projects: registry?.status === 'read' ? registry.projects : [],
         registryComplete: registry?.status === 'read' && registry.complete }) : undefined;

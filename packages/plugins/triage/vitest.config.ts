@@ -21,6 +21,7 @@ const repoRoot = resolve(packageRoot, '../../..');
  */
 const workspacePackages: readonly WorkspacePackageSpec[] = [
   { packageName: '@happier-dev/deployment-protocol', packageSourceRoot: resolve(repoRoot, 'packages/deployment-protocol/src') },
+  { packageName: '@happier-dev/deployments', packageSourceRoot: resolve(repoRoot, 'packages/deployments/src') },
   {
     packageName: '@happier-dev/forge-ci',
     packageSourceRoot: resolve(repoRoot, 'packages/forge-ci/src'),

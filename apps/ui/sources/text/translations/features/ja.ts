@@ -10411,7 +10411,7 @@ const ja: typeof en = {
         notSetUpAction: 'アクションを開く',
         placementTitle: '作業する場所を選択',
         placementReason: {
-            controller_required: 'コントローラーが不明です。作業するマシンを選んでください。',
+            controller_required: '調査を実行するマシンを選んでください。',
             machine_unreachable: 'マシンがオフラインです。別のマシンを選ぶか、復帰後にもう一度お試しください。',
             ambiguous_workspace: '該当するフォルダーが複数あります。作業するフォルダーを選んでください。',
             agent_required: 'デフォルトのエージェントが未設定です。エージェントを選んでください。',

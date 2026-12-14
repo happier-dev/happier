@@ -97,7 +97,7 @@ export function resolveTriageActionCheckoutV1(
 }
 
 export type TriageActionPlacementV1 =
-    /** One place to run, stated by the profile rather than inferred. */
+    /** One place stated by the person or a Launch Profile. */
     | Readonly<{
         kind: 'pinned';
         target: Readonly<{ serverId: string; machineId: string }>;
@@ -133,6 +133,8 @@ export function resolveTriageActionPlacementV1(input: Readonly<{
     profile?: TriageActionProfilePreferencesV1;
     /** The entry's own repository, when its source declared one. */
     forge?: TriageForgeIdentityV1;
+    /** Machine explicitly chosen in the current request. */
+    selectedMachine?: Extract<TriageActionPlacementV1, { kind: 'pinned' }>['target'];
     /** Exact accepted Source workspace; its Project owns reachability. */
     workspace?: TriageSelectedWorkspaceScopeV1;
     projects: readonly TriageProjectCandidateV1[];
@@ -144,6 +146,10 @@ export function resolveTriageActionPlacementV1(input: Readonly<{
      */
     registryComplete?: boolean;
 }>): TriageActionPlacementV1 {
+    if (input.selectedMachine && !input.workspace) {
+        return { kind: 'pinned', target: input.selectedMachine, candidates: [],
+            ...(input.workspaceMode === 'reference_only' ? { directoryIntent: { kind: 'managed' } } : {}) };
+    }
     const preference = input.profile?.placement;
 
     // A pinned machine is a stated choice; its directory intent must still
