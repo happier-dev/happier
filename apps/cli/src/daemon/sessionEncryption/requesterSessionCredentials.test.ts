@@ -125,6 +125,9 @@ import { withWebLatencyTrace } from '../externalActions/webLatencyTrace';
 import { observeConnectedServiceMaterializationPhase } from '../connectedServices/materialize/materializationPhase';
 import { legacyPidSessionTrackingKey, type SessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
 import { CustodySchema } from './requesterSessionCustody';
+import type { AdmittedRequesterSessionBootstrap } from './requesterSessionCredentials';
+import { ProtectedSessionRunSettingsSchema, projectProtectedSessionRunSettings } from '@/agent/runtime/lifecycle/sessionHostRequesterSettings';
+import { isActionEnabledByActionsSettings } from '@happier-dev/protocol/actions/actionSettings';
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
 import { ManagedWorkspaceRefV2WriteSchema } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import { resolveConnectedServicesMaterializationBaseDir } from '../connectedServices/materialize/resolveConnectedServicesMaterializationBaseDir';
@@ -1622,6 +1625,54 @@ describe('requester Session lifecycle custody', () => {
       expect(await admitted?.admitted.isCurrent()).toBe(true);
       expect(host.requests.some(request => request.path === '/v2/account/settings')).toBe(true);
     } finally { await admitted?.cleanupOnFailure(); }
+  });
+
+  it("opens and reopens a guest's Session without their withheld Settings, with read-only Actions", async () => {
+    const secret = new Uint8Array(32).fill(23);
+    const keyPair = tweetnacl.box.keyPair.fromSecretKey(secret);
+    const host = await home({ encryptionSecret: secret, custodianAccountId: 'owner', accountSettingsCiphertext: sealAccountScopedBlobCiphertext({
+      writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 1 }),
+      kind: 'account_settings', material: { type: 'contentRoot', contentRoot: new Uint8Array(32).fill(24) },
+      payload: { actionsSettingsV1: { v: 1, actions: { 'session.message.send': { enabled: false } } } }, randomBytes: tweetnacl.randomBytes,
+    }) });
+    const guest = encodeRequesterCredentials({ ...credentials, encryption: {
+      type: 'dataKey', publicKey: keyPair.publicKey, machineKey: keyPair.secretKey } });
+    const expectWithheld = async (session: AdmittedRequesterSessionBootstrap | null | undefined) => {
+      if (!session) throw new Error('The guest Session was refused');
+      expect(session.settingsWithheld).toBe(true);
+      const snapshot = session.savedSecretOperationContext.readSnapshot()!;
+      // A Session process receives its policy through the Account settings schema.
+      const received = ProtectedSessionRunSettingsSchema.parse(projectProtectedSessionRunSettings(snapshot)).actionsSettingsV1;
+      expect(isActionEnabledByActionsSettings('session.message.send', snapshot.settings.actionsSettingsV1, { surface: 'agent' })).toBe(false);
+      expect(received.actions['session.message.send']?.approvalRequiredSurfaces).toContain('agent');
+      for (const policy of [snapshot.settings.actionsSettingsV1, received]) {
+        expect(isActionEnabledByActionsSettings('session.spawn_new', policy, { surface: 'agent' })).toBe(false);
+        expect(isActionEnabledByActionsSettings('session.list', policy, { surface: 'agent' })).toBe(true);
+        expect(isActionEnabledByActionsSettings('session.message.send', policy, { surface: 'ui' })).toBe(true);
+      }
+      expect(await session.ensureAccountSettingsCurrent()).toBe(true);
+      expect(await session.refreshAccountSettings(9)).toBe(true);
+      expect(await session.isCurrent()).toBe(true);
+    };
+    const machineAdmission = { actorAccountId: attribution.accountId, custodianAccountId: 'owner',
+      machineId: attribution.machineId, installationId: attribution.installationId,
+      role: 'use' as const, encryptionMode: 'e2ee' as const };
+    const born = await admitRequesterSessionBootstrap({ bootstrap: { v: 1, disposition: 'ordinary_requester', credentials: guest },
+      boundary: { serverId: attribution.serverId, serverHttpBaseUrl: origin, happyHomeDir: directory!,
+        getObservedServerIdentityId: () => 'srv_original_home' }, existingSessionId: 'session',
+      context: { signal: new AbortController().signal, machineAdmission, verifyMachineAdmissionCurrent: async () => true } });
+    try {
+      await expectWithheld(born?.admitted);
+      expect(await born?.admitted.bindExistingSession('session')).not.toBeNull();
+    } finally { await born?.admitted.dispose(); }
+    const reopen = () => requesterCredentialOwner.resolveRequesterSessionBootstrapFromCustody({
+      happyHomeDir: directory!, sessionId: 'session', serverId: attribution.serverId, expectedAttribution: attribution,
+      serverHttpBaseUrl: origin, machineAdmissionBoundary: { ...host.boundary, getObservedServerIdentityId: () => 'srv_original_home' } });
+    const reopened = await reopen();
+    try { await expectWithheld(reopened); } finally { await reopened?.dispose(); }
+    expect(host.requests.some(request => request.path.startsWith('/v2/account/settings'))).toBe(false);
+    host.setAccess(false);
+    expect(await reopen()).toBeNull();
   });
 
   it('recovers current Settings on the admitted owner installation while retaining rootless Session custody', async () => {

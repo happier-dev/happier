@@ -227,7 +227,8 @@ export async function resolveSessionSpawnManagedDefaults(input: SpawnDefaultSele
   const accountSettings = params.accountSettings;
   const settings = accountSettings && typeof accountSettings === 'object' && !Array.isArray(accountSettings)
     ? accountSettings as Readonly<Record<string, unknown>> : {};
-  const memberDefaults = readSessionSpawnMemberDefaults(input.agentTarget, {
+  // Without readable Settings the member defaults captured by the requester's own client stand.
+  const memberDefaults = accountSettings === null ? undefined : readSessionSpawnMemberDefaults(input.agentTarget, {
     agentId: params.agentId, accountSettings: settings, purposeCatalog,
   });
   const creationMachineApprovalProfileId = tryNormalizeActionsSettingsV1(settings.actionsSettingsV1)

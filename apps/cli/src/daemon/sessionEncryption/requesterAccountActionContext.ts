@@ -134,6 +134,23 @@ export function resolveRequesterSavedSecretActionCustody(input: Readonly<{
   return { credentials: operation?.credentials ?? input.credentials, operation };
 }
 
+/**
+ * Custody for resolving a Session's unset defaults. Another person's Machine holds the requester's
+ * sealed decision, never their Settings: every step then uses only the defaults that travelled with
+ * the request, and the operation that would read Settings is withheld. A bound private source still
+ * refuses through resolveRequesterSavedSecretActionCustody.
+ */
+export function resolveRequesterSessionDefaultsCustody(input: Parameters<typeof resolveRequesterSavedSecretActionCustody>[0]):
+  ReturnType<typeof resolveRequesterSavedSecretActionCustody> & Readonly<{ settingsWithheld: boolean; serverHttpBaseUrl?: string }> {
+  const requester = readRequesterAccountActionContext(input.authorization);
+  if (requester && !requester.accountSettingsContext) {
+    return { credentials: requester.credentials, operation: undefined, settingsWithheld: true,
+      serverHttpBaseUrl: requester.serverHttpBaseUrl };
+  }
+  const custody = resolveRequesterSavedSecretActionCustody(input);
+  return { ...custody, settingsWithheld: false, serverHttpBaseUrl: custody.operation?.serverHttpBaseUrl };
+}
+
 /** Keep admitted custody when its owner enriches the same signed root. */
 export function rebindRequesterAccountActionContext(
   authorization: ExternalActionExecutionAuthorizationV1,

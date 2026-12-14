@@ -26,6 +26,15 @@ import { ConnectedServiceRuntimeRegistry } from '../connectedServices/runtimeReg
 import { createMachineSessionDirectTargetTransport } from '@/rpc/handlers/sessionServerStartLifecycleAdapter';
 import { createSpawnNewSessionLifecycleActionHandler } from '@/session/actions/lifecycle/createSpawnNewSessionLifecycleActionHandler';
 import { createPrepareSessionSpawnInput } from '@/session/creation/prepareSessionSpawnInput';
+import { registerSessionCreationDirectoryPreflightRpc } from '@/session/creation/registerSessionCreationTargetPreparationRpc';
+import * as machineRpc from '@/session/transport/rpc/machineRpc';
+import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
+import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
+import type { AdmittedRequesterSessionBootstrap } from '../sessionEncryption/requesterSessionCredentials';
+import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
+import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
+import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
+import type { SpawnSessionOptions } from '@/session/shared/spawnSessionContract';
 import { logger } from '@/ui/logger';
 import { createAvailableSessionSpawnMachineSnapshot } from '@/testkit/backends/apiSessionSocketHarness';
 import { createRequesterCurrentnessSocketHarness } from '@/testkit/backends/requesterCurrentnessSocketHarness';
@@ -50,9 +59,11 @@ type Scenario = Readonly<{
   name: string;
   settingsVersion?: number;
   tamper?: 'digest' | 'profile' | 'key';
-  /** The CLI authors no Session defaults; the receiver resolves them without the guest's Settings. */
+  /** No Session defaults travel with the request; the receiver resolves them without the guest's Settings. */
   emptyDefaults?: true;
-  expectRefusal?: Readonly<{ errorCode: string; reason: string | RegExp }>;
+  /** The guest's CLI authors the request from the guest's own saved Settings. */
+  cliDefaults?: true;
+  expectRefusal?: Readonly<{ errorCode: string; reason: string | RegExp; phase?: string }>;
 }>;
 
 // Each refusal family carries its closed reason beside the public code, so a refused
@@ -64,8 +75,12 @@ const scenarios: readonly Scenario[] = [
     settingsVersion: 1, emptyDefaults: true,
   },
   {
+    name: "applies the defaults the guest's CLI captured, including the approval profile for this Machine",
+    settingsVersion: 1, cliDefaults: true,
+  },
+  {
     name: 'names the requester Settings refusal for a client older than the receiver, never an envelope refusal',
-    expectRefusal: { errorCode: 'requester_account_material_unavailable', reason: /^$/u },
+    expectRefusal: { errorCode: 'requester_account_material_unavailable', reason: 'requester_actions_policy', phase: 'requester.settings' },
   },
   {
     name: 'names the authorization phase when the signed root does not bind this envelope',
@@ -86,7 +101,7 @@ const scenarios: readonly Scenario[] = [
 
 it.each(scenarios)(
   "an e2ee guest Session start on the owner's Machine through the real daemon ingress $name",
-  async ({ settingsVersion, tamper, emptyDefaults, expectRefusal }) => {
+  async ({ settingsVersion, tamper, emptyDefaults, cliDefaults, expectRefusal }) => {
     const directory = await mkdtemp(join(tmpdir(), 'happier-row4-guest-start-'));
     const homeId = 'srv_row4_guest_start';
     const endpoint = 'https://row4-guest-start.test';
@@ -130,12 +145,44 @@ it.each(scenarios)(
       if (url.endsWith('/v2/sessions/lookup-by-tags')) return { status: 200, data: { sessions: [] } };
       throw new Error(`Unexpected Home write: ${new URL(url).pathname}`);
     });
-    // The launch is the physical boundary; this test decides admission, not the launch.
+    vi.spyOn(axios, 'request').mockImplementation(async ({ url }) => {
+      if (new URL(String(url)).pathname === '/v1/home/governance/get') return { status: 200, data: { homeDefaults: null } };
+      throw new Error(`Unexpected Home request: ${new URL(String(url)).pathname}`);
+    });
+    // The launch is the physical boundary: the child it starts creates the Session on the Home
+    // with the bootstrap received here, so this records whose custody that bootstrap holds.
+    const launches: Array<Readonly<{ bootstrap: AdmittedRequesterSessionBootstrap; options: SpawnSessionOptions }>> = [];
     const lifecycle = createSpawnNewSessionLifecycleActionHandler({
       serverId: homeId,
-      spawnSession: async () => ({ type: 'error', errorCode: 'SPAWN_FAILED', errorMessage: 'Physical child intentionally unavailable' }),
+      spawnSession: async options => {
+        if (!options.requesterSessionBootstrap) throw new Error('Guest launch without the guest bootstrap');
+        expect(await options.requesterSessionBootstrap.isCurrent()).toBe(true);
+        launches.push({ bootstrap: options.requesterSessionBootstrap, options });
+        return { type: 'error', errorCode: 'SPAWN_FAILED', errorMessage: 'Physical child intentionally unavailable' };
+      },
     });
-    const transport = createMachineSessionDirectTargetTransport({ machineId: 'machine', spawnLifecycleHandler: lifecycle });
+    // The Home socket is routed back to the real folder receiver on this Machine.
+    const rpcHandlerManager = new RpcHandlerManager({ scopePrefix: 'machine', encryptionMode: 'plain' });
+    registerSessionCreationDirectoryPreflightRpc({ rpcHandlerManager });
+    // What is installed on this Machine is its own fact, answered at the transport boundary.
+    const invokeNative = async (request: Parameters<typeof machineRpc.callExactMachineRpc>[0]) => {
+      if (request.method === RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE) {
+        return { protocolVersion: 1, projection: { v: 2, generation: 1, familiesById: {}, agentsById: {
+          claude: { id: 'claude', title: 'Claude', capabilities: { sessions: { open: ['create'], delivery: ['newTurn'], cancel: true } } } } } };
+      }
+      if (request.method === RPC_METHODS.CAPABILITIES_DETECT) {
+        return { protocolVersion: 1, results: { 'cli.claude': { ok: true, checkedAt: 1, data: {
+          installed: true, version: null, latestVersion: null, update: { supported: false, command: null },
+          signIn: { status: 'signedIn', loginSupport: 'unsupported' }, platform: { supported: true },
+          install: { available: false, mode: 'none', sizeBytes: null, guideUrl: null }, dependencies: [] } } } };
+      }
+      return await rpcHandlerManager.invokeLocal(request.method, request.prepareRequest ? request.prepareRequest() : request.request,
+        { signal: request.signal });
+    };
+    vi.spyOn(machineRpc, 'callExactMachineRpc').mockImplementation(invokeNative);
+    vi.spyOn(machineRpc, 'callMachineRpc').mockImplementation(invokeNative);
+    const transport = createMachineSessionDirectTargetTransport({ machineId: 'machine', spawnLifecycleHandler: lifecycle,
+      readMachineMetadataSnapshot: () => ({ status: 'ready', metadataVersion: 1, metadata: {} }) });
     const fixture = await createRequesterSessionControlRuntimeFixture({
       happyHomeDir: join(directory, 'daemon'),
       activeServerDir: join(directory, 'daemon', 'servers', homeId),
@@ -157,13 +204,30 @@ it.each(scenarios)(
       if (!installation || !ingress?.prepareRequesterAccountContext) throw new Error('Missing actual daemon ingress');
       const requestId = 'row4-guest-start';
       const target = { kind: 'machine' as const, machineId: 'machine' };
-      const input = SessionSpawnNewInputV2Schema.parse({
+      const authored = SessionSpawnNewInputV2Schema.parse({
         executionTarget: { serverId: homeId, machineId: 'machine' },
         directory: { kind: 'path', path: directory },
         creationKey: SessionCreationKeyV1Schema.parse('manual:row4-guest-start'),
         connectedServices: { v: 1, bindingsByServiceId: {} },
         agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } },
       });
+      // The guest's own CLI prepares the request on the guest's device, from the guest's Settings.
+      const guestSettings = accountSettingsParse({
+        sessionDefaultPermissionModeByTargetKey: { 'agent:happier.agent.claude/claude': 'read-only' },
+        actionsSettingsV1: { v: 1, actions: {}, machineApprovalProfiles: { machine: 'guest-strict' } },
+      });
+      const guestLogin = { ...bobCredentials, credentialProvenance: 'stored_session' as const };
+      const guestOperation = createInvocationSavedSecretOperationContextV1({
+        credentials: guestLogin, serverHttpBaseUrl: endpoint, isCurrent: async () => true,
+        snapshot: { settings: guestSettings, settingsVersion: 1, loadedAtMs: 1, settingsSecretsReadKeys: [], source: 'network',
+          scopeKey: resolveAccountSettingsScopeKeyForToken(bobToken) },
+      });
+      const guestCli = cliDefaults ? await createPrepareSessionSpawnInput({ token: bobToken, mode: 'plain', sessionId: '', ctx: null,
+        serverId: homeId, serverHttpBaseUrl: endpoint, savedSecretOperationContext: guestOperation,
+        credentials: guestLogin }, { serverId: homeId, serverHttpBaseUrl: endpoint },
+      { spawnConnectedServicesList: async () => { throw new Error('no connected-services intent'); } })(authored, {
+        surface: 'cli', authority: 'present_user', actionCaller: { kind: 'host' } }) : null;
+      const input = guestCli?.input ?? authored;
       const authentication = ExternalActionSignedAuthenticationV1Schema.parse({ kind: 'account', tokenEpoch: 0 });
       const transportMaterial = { type: 'dataKey' as const, machineKey: nacl.randomBytes(32) };
       const sealedWith = tamper === 'key' ? { type: 'dataKey' as const, machineKey: nacl.randomBytes(32) } : transportMaterial;
@@ -186,7 +250,8 @@ it.each(scenarios)(
       });
       const invocation = projectExternalActionRequesterInvocationV1({
         actionId: 'session.spawn_new', account: { accountId: 'bob', serverId: homeId }, target, authentication,
-        context: emptyDefaults ? { surface: 'cli', actionCaller: { kind: 'host' }, authority: 'present_user' } : {
+        context: emptyDefaults || guestCli ? { surface: 'cli', actionCaller: { kind: 'host' }, authority: 'present_user',
+          ...(guestCli ? { sessionCreationDefaults: guestCli.defaults } : {}) } : {
           surface: 'ui', actionCaller: { kind: 'host' }, authority: 'present_user',
           // The app captures the Account's Session defaults on its own device and carries them.
           sessionCreationDefaults: {
@@ -219,19 +284,21 @@ it.each(scenarios)(
       if (!expectRefusal) {
         // Admission passed and the executor answered with a sealed result.
         expect(outcome, JSON.stringify({ outcome, refusedPhases })).toMatchObject({ kind: 'response' });
-        expect(refusedPhases).toEqual([]);
         const answered = outcome.kind === 'response'
           ? openExternalActionResponseV2({ envelope: outcome.response, binding, request: envelope, material: transportMaterial }) : null;
-        // Authoring is complete for both origins: the Start reached the target step, read the
-        // Machine under the guest's signed authorization, and opened nobody's Settings. This fixture connects no Machine socket.
-        expect(answered).toMatchObject({ ok: false, errorCode: 'spawn_failed', effectAttempted: false,
-          failureCause: { phase: 'session.target_preparation' } });
-        expect(machineReads.length).toBeGreaterThan(0);
+        // Both origins reach the launch once, as the guest, and open nobody's Settings.
+        expect(launches.length, JSON.stringify({ answered })).toBe(1);
+        expect(launches[0]?.bootstrap.attribution).toEqual({
+          serverId: homeId, accountId: 'bob', machineId: 'machine', installationId: installation.installationId });
+        expect(launches[0]?.bootstrap.credentials.token).toBe(bobToken);
         for (const read of machineReads) {
           expect(read).toContain('"x-happier-action-execution-authorization":"home-root"');
           expect(read).not.toContain(aliceToken);
         }
         expect(settingsReads).toEqual([]);
+        if (cliDefaults) {
+          expect(launches[0]?.options).toMatchObject({ approvalProfileId: 'guest-strict', permissionMode: 'read-only' });
+        }
         if (!emptyDefaults) return;
         const requester = await ingress.prepareRequesterAccountContext({ authorization: boxed });
         if (!requester) throw new Error('Missing admitted guest context');
@@ -253,7 +320,7 @@ it.each(scenarios)(
       const reason = cause && !('kind' in cause) ? cause.nativeErrorReason ?? '' : '';
       if (typeof expectRefusal.reason === 'string') {
         expect(reason).toBe(expectRefusal.reason);
-        expect(cause).toMatchObject({ phase: 'external_action.envelope_admission', errorCode: expectRefusal.errorCode });
+        expect(cause).toMatchObject({ phase: expectRefusal.phase ?? 'external_action.envelope_admission', errorCode: expectRefusal.errorCode });
       } else expect(reason).toMatch(expectRefusal.reason);
       // The reason is a closed name: no key, token or digest travels with it.
       const text = JSON.stringify(outcome);

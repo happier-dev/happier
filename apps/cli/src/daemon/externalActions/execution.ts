@@ -62,6 +62,7 @@ import { decodeBase64 } from "@happier-dev/protocol/crypto/base64";
 import { readAccountIdFromToken as readPreviewAccountIdFromToken } from "@/cloud/decodeJwtPayload";
 import { createSnapshotActionSettingsProvider } from "@/settings/actionsSettingsProvider";
 import { bootstrapAccountSettingsContext } from '@/settings/accountSettings/bootstrapAccountSettingsContext';
+import { createWithheldRequesterAccountSettings } from '@/settings/accountSettings/withheldRequesterAccountSettings';
 import { createCommittedInputTypeDeps } from "@/plugins/runtime/invocation/actions/createCommittedContributedActionDeps";
 import { prepareRequesterSessionBootstrap } from "@/daemon/sessionEncryption/requesterSessionCredentials";
 import { readRequesterHomeWithinActionLifetime } from "@/daemon/sessionEncryption/requesterCurrentness";
@@ -293,6 +294,11 @@ resolveServerFeaturesSnapshot?: () =>
         return { ok: false, errorCode: code, error: code };
       }
       const readRequesterAccountSnapshot = () => {
+        // The requester's device decided this Action; its host-selected children have no readable Settings here.
+        if (requesterAccountContext && !requesterAccountContext.accountSettingsContext) {
+          return createWithheldRequesterAccountSettings(requesterAccountContext.credentials,
+            requesterAccountContext.accountEncryptionCurrentness.settingsVersion ?? 0);
+        }
         const snapshot = requesterAccountContext?.savedSecretOperationContext.readSnapshot();
         if (!snapshot) throw new Error('requester_account_context_retired');
         return snapshot;

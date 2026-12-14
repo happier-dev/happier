@@ -42,6 +42,9 @@ import type { ActiveAccountSettingsSnapshot } from '@/settings/accountSettings/a
 import { createInvocationSavedSecretOperationContextV1, type SavedSecretOperationContextV1, type RequesterLaunchCatalogRevisions } from "@/settings/secrets/savedSecretOperationContext";
 import { createRequesterApprovalProfilePublication } from '@/settings/profiles/hydrateProfileCatalog';
 import { createRequesterAccountSettingsPublication } from '@/settings/accountSettings/requesterAccountSettingsPublication';
+import { createWithheldRequesterAccountSettings } from '@/settings/accountSettings/withheldRequesterAccountSettings';
+import { usesRecipientSealedExternalActionTransportV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import type { ConnectedServiceQualifiedAuthGroupApi } from '../connectedServices/resolveConnectedServiceAuthForSpawn';
 import type { QualifiedConnectedAccountEstablishedRuntimeOwner } from '../connectedServices/qualifiedConnectedAccountEstablishedRuntimeOwner';
 import type { RequesterAccountActionAuthorizationInput } from './requesterAccountActionProjection';
@@ -396,6 +399,8 @@ type RequesterSessionBirth = Readonly<{
 }>;
 
 export type AdmittedRequesterSessionBootstrap = Readonly<{
+  /** This installation holds no key to the requester's Settings; `accountSettingsContext` carries only the withheld policy. */
+  settingsWithheld?: true;
   credentials: StoredCredentials;
   /** Host-verified Machine custodian identity; caller origin never grants native credentials. */
   allowNativeAccountCredentials: boolean;
@@ -541,7 +546,7 @@ async function prepareRequesterSessionBootstrapForAccount(
     const account = input.admittedAccount;
     const binding = account?.authorization.binding;
     let admittedSettings: AccountSettingsContext | undefined;
-    if (account && binding && !input.boundSessionId && account.credentials === input.credentials
+    if (account?.accountSettingsContext && binding && !input.boundSessionId && account.credentials === input.credentials
       && binding.accountId === attribution.accountId && binding.machineId === attribution.machineId
       && binding.installationId === attribution.installationId && binding.serverIdentityId === homeServerIdentityId
       && input.boundary.serverId === attribution.serverId
@@ -592,7 +597,14 @@ async function prepareRequesterSessionBootstrapForAccount(
     };
     const readPreparationCurrentness = () => isCurrent(input.signal);
     if (!await readPreparationCurrentness()) return null;
-    const accountSettingsContext = admittedSettings ?? await runWithServerHttpBaseUrl(input.boundary.serverHttpBaseUrl,
+    // Birth and recovery share this decision: another person's installation holds no key to these Settings.
+    const settingsWithheld = !!machineAdmission && !isCustodianMachineAdmission(machineAdmission)
+      && usesRecipientSealedExternalActionTransportV2({ foreignCustodian: true, writePolicy: admitAccountWritePolicy({
+        mode: currentness.mode, accountScopedWriteV2At: currentness.accountScopedWriteV2At ?? null }) });
+    const accountSettingsContext = settingsWithheld
+      ? runWithServerHttpBaseUrl(input.boundary.serverHttpBaseUrl, () =>
+        createWithheldRequesterAccountSettings(credentials, initializationSettingsWitness.settingsVersion ?? 0))
+      : admittedSettings ?? await runWithServerHttpBaseUrl(input.boundary.serverHttpBaseUrl,
       () => bootstrapAccountSettingsContext({ credentials, mode: 'blocking', refresh: 'force', publication: 'invocation',
         caller: 'requester_session_admission',
         signal: launchSignal, allowCacheFallback: false,
@@ -616,7 +628,12 @@ async function prepareRequesterSessionBootstrapForAccount(
         skillRules: snapshot.promptLibraryCatalog ? current?.skillRules : borrowed?.skillRules,
       };
     };
-    const settingsPublication = createRequesterAccountSettingsPublication({ observation: accountObservation, currentness, operationContext: savedSecretOperationContext });
+    const isWithheldCurrent = async (signal?: AbortSignal) => !signal?.aborted && await isCurrent(signal);
+    const settingsPublication: ReturnType<typeof createRequesterAccountSettingsPublication> = settingsWithheld
+      // A newer version is just as unreadable here, so only the Account and Home identity can change.
+      ? { ensureCurrent: isWithheldCurrent, refresh: async (_minSettingsVersion, signal) => await isWithheldCurrent(signal),
+        subscribe: () => () => undefined, dispose: () => undefined }
+      : createRequesterAccountSettingsPublication({ observation: accountObservation, currentness, operationContext: savedSecretOperationContext });
     const approvalProfilePublication = createRequesterApprovalProfilePublication({ observation: accountObservation,
       operationContext: savedSecretOperationContext, signal: lifetime.signal });
     const dispose = async () => {
@@ -683,6 +700,7 @@ async function prepareRequesterSessionBootstrapForAccount(
         && isCustodianMachineAdmission(machineAdmission),
       attribution, ...(homeServerIdentityId ? { homeServerIdentityId } : {}),
       serverHttpBaseUrl: input.boundary.serverHttpBaseUrl, accountEncryptionMode: currentness.mode, accountSettingsContext,
+      ...(settingsWithheld ? { settingsWithheld: true as const } : {}),
       savedSecretOperationContext, readLaunchCatalogRevisions, isCurrent, dispose, getBoundSessionId: () => bound?.sessionId ?? null, bindSession, bindExistingSession,
       ensureAccountSettingsCurrent: async signal => await settingsPublication.ensureCurrent(signal)
         && await approvalProfilePublication.ensureCurrent(signal), subscribeAccountSettings: settingsPublication.subscribe,

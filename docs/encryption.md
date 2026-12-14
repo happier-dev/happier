@@ -3581,6 +3581,13 @@ current Settings. Otherwise it uses the admitted decision and verifies its own
 execution requirements. A detached Run can keep that admitted authority for its
 own lifetime. Actions that need the requester's C2 Settings or saved secrets
 return a typed refusal when that material is unavailable.
+Starting a Session needs no readable Settings. The requester's client captures
+its own defaults, including the approval profile it chose for that Machine, and
+sends them with the request. The Session's birth and recovery then decide once
+that this installation withholds those Settings. The Session reports
+`settingsWithheld`, reads no Account Settings from the Home, and its Agent can
+use only the Actions of the built-in read-only approval profile, because the
+person's own Off and Ask choices are unknown there.
 Same-Account Actions continue to use the Account's current frame. The SDK reads currentness
 with its API token when it seals using Account custody. Machine, Runner and independent invocation keys keep their existing
 frame. The receiver opens historical Account requests when it holds the

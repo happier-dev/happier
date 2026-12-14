@@ -19,7 +19,7 @@ import { resolveConnectedServicesLaunchAuthWithInventory } from '@happier-dev/pr
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { configuration } from '@/configuration';
 import { readActiveMachineId, readRegisteredMachineId } from '@/daemon/machineIdentity/machineRegistrationStore';
-import { readRequesterAccountActionContext, resolveRequesterSavedSecretActionCustody } from '@/daemon/sessionEncryption/requesterAccountActionContext';
+import { readRequesterAccountActionContext, resolveRequesterSavedSecretActionCustody, resolveRequesterSessionDefaultsCustody } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import type { CliActionDepsParams } from '@/session/actions/cliActionDeps/types';
 import { canReadPrivateSessionDefaults, createCliManagedSessionDefaultsContextLoader, sessionCreationAccountSettingsContext, sessionCreationPoolAuthoring, type CliSessionCreationDefaults } from './cliManagedSessionDefaultsContext';
 import { bootstrapAccountSettingsContext } from '@/settings/accountSettings/bootstrapAccountSettingsContext';
@@ -80,21 +80,17 @@ export function createPrepareSessionSpawnInput(params: CliActionDepsParams, home
     }
     if (!params.credentials) return unavailable('requester_account_unavailable');
     const requester = readRequesterAccountActionContext(context.externalActionExecutionAuthorization);
-    // Another person's Machine holds the requester's sealed decision, never their Settings.
-    // Author from the admitted facts; a bound private source still refuses at its own owner.
-    const settingsWithheld = requester !== null && requester.accountSettingsContext === null;
-    const custody = settingsWithheld
-      ? { credentials: requester.credentials, operation: requester.savedSecretOperationContext }
-      : !context.externalActionExecutionAuthorization && !context.externalActionCredential || requester
-      ? resolveRequesterSavedSecretActionCustody({ credentials: params.credentials,
+    const custody = !context.externalActionExecutionAuthorization && !context.externalActionCredential || requester
+      ? resolveRequesterSessionDefaultsCustody({ credentials: params.credentials,
         authorization: context.externalActionExecutionAuthorization, operationContext: params.savedSecretOperationContext })
-      : { credentials: params.credentials, operation: undefined };
-    const requesterServerHttpBaseUrl = custody.operation?.serverHttpBaseUrl ?? home.serverHttpBaseUrl;
+      : { credentials: params.credentials, operation: undefined, settingsWithheld: false, serverHttpBaseUrl: undefined };
+    const { settingsWithheld } = custody;
+    const requesterServerHttpBaseUrl = custody.serverHttpBaseUrl ?? home.serverHttpBaseUrl;
     const retained = readSessionSpawnConfigurationSource(input,
       isAgentCaller(context) ? context.defaultSessionId : undefined) !== 'defaults';
     const couldUsePool = couldUseMultiProviderPoolOnSessionSpawnV2(input);
     const needsPrivateMemberSnapshot = !(retained && !couldUsePool) && canReadPrivateSessionDefaults(custody.credentials, context);
-    const memberSnapshotPromise = needsPrivateMemberSnapshot && !custody.operation
+    const memberSnapshotPromise = needsPrivateMemberSnapshot && !custody.operation && !settingsWithheld
       ? runWithServerHttpBaseUrl(requesterServerHttpBaseUrl, () => bootstrapAccountSettingsContext({
         credentials: custody.credentials, mode: 'blocking', publication: 'invocation',
         deps: { applySideEffects: () => undefined }, ...(context.signal ? { signal: context.signal } : {}),
@@ -178,14 +174,14 @@ export function createPrepareSessionSpawnInput(params: CliActionDepsParams, home
     void prefetchedConnectedServicesPromise?.catch(() => undefined);
     const memberDefaultsUnavailable = settingsWithheld && needsPrivateMemberSnapshot
       ? parseActionExecuteFailure(createRequesterSettingsUnavailableError('requester_account_settings')) : null;
-    let memberSnapshot = !needsPrivateMemberSnapshot || settingsWithheld ? null
+    let memberSnapshot = !needsPrivateMemberSnapshot ? null
       : custody.operation ? custody.operation.readSnapshot() : null;
     if (memberSnapshotPromise) {
       const settled = await memberSnapshotPromise;
       if (!settled.ok) throw settled.error;
       memberSnapshot = settled.value;
     }
-    if ((!retained || couldUsePool) && custody.operation && !memberSnapshot && !settingsWithheld) {
+    if ((!retained || couldUsePool) && custody.operation && !memberSnapshot) {
       throw createActionExecuteFailureError({ ok: false, errorCode: 'permission_denied', error: 'permission_denied', effectAttempted: false });
     }
     // The effect admits the actual mapped Agent when authoring can use a pool.
@@ -202,6 +198,7 @@ export function createPrepareSessionSpawnInput(params: CliActionDepsParams, home
           });
     if (!mayUsePool && !resolvedAgent) return unavailable('agent_contribution_unavailable');
     const completeContext = buildManagedSessionDefaultsContext({ context: captured.context,
+      creationMachineApprovalProfileId: memberSnapshot?.settings.actionsSettingsV1.machineApprovalProfiles?.[executionTarget.machineId],
       ...(memberSnapshot && resolvedAgent ? { memberDefaults: readSessionSpawnMemberDefaults(agentTarget, {
         agentId: resolvedAgent.agentId, accountSettings: memberSnapshot.settings,
         purposeCatalog: memberSnapshot.connectedPurposeCatalog,

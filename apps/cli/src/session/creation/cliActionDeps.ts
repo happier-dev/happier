@@ -59,7 +59,7 @@ import type { buildReplaySeededSpawnRecipe } from '@/session/replay/buildReplayS
 import type { resolveReplaySourceContextAuthority } from '@/session/replay/resolveReplaySourceContextAuthority';
 import { fetchAccountEncryptionCurrentness } from '@/api/client/accountEncryptionCurrentness';
 import { measureSessionLaunchPhase } from './sessionLaunchTiming';
-import { readRequesterAccountActionContext, resolveRequesterSavedSecretActionCustody } from '@/daemon/sessionEncryption/requesterAccountActionContext';
+import { readRequesterAccountActionContext, resolveRequesterSessionDefaultsCustody } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { resolveRolesSnapshotV1 } from '@happier-dev/protocol/prompts/roles/resolveRoleSelectionV1';
 import type { buildPluginSessionInputAttachmentDraftsV1 } from '@/session/composer/admitPluginSessionInputAttachmentsV1';
 import type { buildSessionSpawnInitialInputAdmissionForLocalIdV1, requiresMachineAdmissionForSessionInput } from '@/session/services/sessionInputAdmissionIdentity';
@@ -747,7 +747,7 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
       // Account reader. Never borrow the installed custodian's preferences.
       const retainedDefaults = sourceContext !== undefined || retainedProviderId !== undefined;
       const defaultsCustody = !retainedDefaults && canReadPrivateSessionDefaults(params.credentials, context)
-        ? resolveRequesterSavedSecretActionCustody({
+        ? resolveRequesterSessionDefaultsCustody({
           authorization: context?.externalActionExecutionAuthorization, credentials: params.credentials,
           operationContext: params.savedSecretOperationContext,
         }) : null;
@@ -870,7 +870,7 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
       if (defaultsOperation && !retainedSettings) {
         return { type: 'error', code: 'permission_denied', retryable: false };
       }
-      const defaultsContext = defaultsCustody ? retainedSettings ?? readSessionCreationAccountSettingsContext(context?.sessionCreationDefaults)
+      const defaultsContext = defaultsCustody && !defaultsCustody.settingsWithheld ? retainedSettings ?? readSessionCreationAccountSettingsContext(context?.sessionCreationDefaults)
         ?? await runWithServerHttpBaseUrl(machineReferenceServerUrl,
         () => bootstrapAccountSettingsContext({ credentials: defaultsCredentials, mode: 'blocking', publication: 'invocation',
           deps: { applySideEffects: () => undefined }, ...(signal ? { signal } : {}) })) : null;
@@ -1032,7 +1032,8 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
           connectedServices: poolBindings ?? (birthContext?.connectedServices === null ? null : requestedConnectedServices),
           identity, attestedContext, isolationOverride, sourceContext,
           ...(input.sessionPlacement ? { sessionPlacement: input.sessionPlacement } : {}) }, {
-          agentId: resolvedAgentTarget.agentId, get accountSettings() { return defaultsSettings; },
+          agentId: resolvedAgentTarget.agentId,
+          get accountSettings() { return defaultsCustody?.settingsWithheld ? null : defaultsSettings; },
           openedMachineMetadata, startContext: context, admittedInput: input.admittedInput,
           ...(context?.sessionCreationDefaults ? { capturedContext: context.sessionCreationDefaults.context,
             authoredChoices: context.sessionCreationDefaults.authoredChoices,
