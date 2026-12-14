@@ -4,6 +4,7 @@ import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSet
 import { createActionAutomationHttpPortV1 } from '@happier-dev/protocol/actions/executor/actionAutomationAdmission';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import tweetnacl from 'tweetnacl';
+import { join } from 'node:path';
 import { API_TOKEN_FULL_GRANT_V1, getActionSpec, ProjectWorkerActionInputSchemasV1,
   ARTIFACT_PLAIN_DATA_KEY_MARKER, buildApprovalRequestArtifactHeaderV1,
   encodePlainArtifactStoredContent, decodePlainArtifactStoredContent, FeaturesResponseSchema } from '@happier-dev/protocol';
@@ -98,6 +99,7 @@ import {
   signRunnerMachineContentKeyBindingV1,
 } from '@happier-dev/protocol';
 import { RPC_ERROR_CODES, RPC_ERROR_MESSAGES, RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { MACHINE_ACCESS_CLASS_HTTP_HEADER_V1 } from '@happier-dev/protocol/machines/machineAccessV1';
 import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
 
 import { callExactMachineRpc, callMachineRpc, readMachineRpcRequestDisposition } from './machineRpc';
@@ -105,6 +107,13 @@ import { prepareSessionFollowSourceKey } from '@/agent/runtime/session/follow/pr
 import { createSpawnedSession } from '@/session/services/createSpawnedSession';
 import { SPAWN_SESSION_ERROR_CODES } from '@/session/shared/spawnSessionContract';
 import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
+import { registerMachineSessionHandoffRpcHandlers } from '@/api/machine/sessionHandoff/handlers';
+import { withTempDir } from '@/testkit/fs/tempDir';
+import { createTrackedSessionHandoffCoordinator } from '@/daemon/actionOperations/createTrackedSessionHandoffCoordinator';
+import { WorkspaceSyncController } from '@/workspaces/sync/workspaceSyncController';
+import { createWorkspaceSyncMutagenAdapter } from '@/workspaces/sync/workspaceSyncMutagenAdapter';
+import { createWorkspaceRootOwnershipManager } from '@/workspaces/sync/workspaceSyncRootOwnership';
+import { createWorkspaceSyncHandoffAdapter } from '@/workspaces/sync/workspaceSyncHandoffAdapter';
 import { io } from 'socket.io-client';
 import { socketRpcCodec, type SocketRpcContent } from '@happier-dev/sync-client';
 import { readRpcErrorCode } from '@happier-dev/protocol/rpcErrors';
@@ -779,6 +788,7 @@ describe('callMachineRpc', () => {
 
   it('seals requester Account material to the current installation on a Plain Machine before socket emission', async () => {
     const installation = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(3));
+    const callerToken = `header.${Buffer.from(JSON.stringify({ sub: 'bob' })).toString('base64url')}.signature`;
     const request = { kind: 'requester_session_bootstrap_v1',
       input: { executionTarget: { serverId: 'home', machineId: 'machine-session' },
         directory: { kind: 'path', path: '/workspace' },
@@ -789,7 +799,9 @@ describe('callMachineRpc', () => {
         } } },
     } as const;
     axiosGet.mockResolvedValue({ data: { machine: { storageMode: 'plain', id: 'machine-session',
-      installationId: 'installed-current', installationPublicKey: encodeBase64(installation.publicKey),
+      installationId: 'installed-current', installationPublicKey: encodeBase64(installation.publicKey), accessClass: 'full',
+      access: { custodian: { accountId: 'alice', displayName: 'Alice' }, role: 'manage', resourceMode: 'plain',
+        accessState: 'ready' },
       dataEncryptionKey: encodeBase64(new TextEncoder().encode(JSON.stringify({ t: 'plain', v: null }))),
     } } });
     socket.emit.mockImplementation((_event, payload, ack) => {
@@ -801,9 +813,56 @@ describe('callMachineRpc', () => {
         installationPrivateKey: installation.secretKey })).toEqual(request);
       ack({ ok: true, result: { sessionId: 'bob-session' } });
     });
-    await expect(callExactMachineRpc({ credentials: { token: 'bob-token', encryption: null },
+    await expect(callExactMachineRpc({ credentials: { token: callerToken, encryption: null },
       machineId: 'machine-session', method: RPC_METHODS.SESSION_SPAWN_NEW, request,
       requireCurrentMachine: true })).resolves.toEqual({ sessionId: 'bob-session' });
+    for (const kind of ['persistent', 'ephemeral_session_runner'] as const) {
+      axiosGet.mockImplementation(async (_url, options) => ({ data: { machine: { storageMode: 'plain', id: 'machine-session', kind,
+        installationId: 'installed-current', installationPublicKey: encodeBase64(installation.publicKey),
+        dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER,
+        ...(options?.headers?.[MACHINE_ACCESS_CLASS_HTTP_HEADER_V1] === '1'
+          ? { accessClass: kind === 'persistent' ? 'restricted' : 'full' } : {}),
+        access: { custodian: { accountId: 'bob', displayName: 'Bob' }, role: 'manage', resourceMode: 'plain',
+          accessState: 'ready' },
+      } } }));
+      const sealed = sealSessionRequesterBootstrapRpcRequestV1({ request,
+        installationId: 'installed-current', installationPublicKey: installation.publicKey, randomBytes: tweetnacl.randomBytes });
+      for (const bootstrap of [request, sealed]) {
+        await expect(callExactMachineRpc({ credentials: { token: callerToken, encryption: null },
+          machineId: 'machine-session', method: RPC_METHODS.SESSION_SPAWN_NEW, request: bootstrap,
+          requireCurrentMachine: true })).rejects.toMatchObject({ code: 'access_denied' });
+      }
+    }
+    expect(socket.emit).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    { name: 'absent', accessClass: undefined },
+    { name: 'unknown', accessClass: 'future-class' },
+    { name: 'malformed', accessClass: { class: 'full' } },
+  ])('refuses $name requester custody class with the canonical cause on its own Machine', async ({ accessClass }) => {
+    const installation = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(3));
+    const callerToken = `header.${Buffer.from(JSON.stringify({ sub: 'bob' })).toString('base64url')}.signature`;
+    const request = { kind: 'requester_session_bootstrap_v1', input: {
+      executionTarget: { serverId: 'home', machineId: 'machine-session' }, directory: { kind: 'path', path: '/workspace' },
+      agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
+    }, requesterBootstrap: { v: 1, disposition: 'ordinary_requester', credentials: { token: callerToken } } } as const;
+    axiosGet.mockResolvedValue({ data: { machine: { id: 'machine-session', kind: 'persistent', storageMode: 'plain', accessClass,
+      installationId: 'installed-current', installationPublicKey: encodeBase64(installation.publicKey),
+      dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER,
+      access: { custodian: { accountId: 'bob', displayName: 'Bob' }, role: 'manage', resourceMode: 'plain', accessState: 'ready' },
+    } } });
+    socket.emit.mockImplementation((_event, _payload, ack) => ack({ ok: true, result: { sessionId: 'bob-session' } }));
+    const sealed = sealSessionRequesterBootstrapRpcRequestV1({ request, installationId: 'installed-current',
+      installationPublicKey: installation.publicKey, randomBytes: tweetnacl.randomBytes });
+    for (const payload of [request, sealed]) {
+      const error: unknown = await callExactMachineRpc({ credentials: { token: callerToken, encryption: null },
+        machineId: 'machine-session', method: RPC_METHODS.SESSION_SPAWN_NEW, request: payload,
+        requireCurrentMachine: true }).catch((failure: unknown) => failure);
+      expect(error).toMatchObject({ code: 'access_denied' });
+      expect(readMachineRpcRequestDisposition(error)).toBe('notSent');
+    }
+    expect(socket.emit).not.toHaveBeenCalled();
   });
 
   it('delivers only the named installation’s sealed Workflow Trigger custody through the Machine Use method', async () => {
@@ -817,7 +876,7 @@ describe('callMachineRpc', () => {
     const seal = (id: string) => sealSessionRequesterBootstrapRpcRequestV1({ installationId: id,
       installationPublicKey: installation.publicKey, randomBytes: tweetnacl.randomBytes, request: bootstrap });
     axiosGet.mockResolvedValue({ data: { machine: { storageMode: 'plain', id: machineId,
-      installationId, installationPublicKey: encodeBase64(installation.publicKey),
+      installationId, installationPublicKey: encodeBase64(installation.publicKey), accessClass: 'full',
       dataEncryptionKey: encodeBase64(new TextEncoder().encode(JSON.stringify({ t: 'plain', v: null }))),
     } } });
     socket.emit.mockImplementation((_event, payload, ack) => {
@@ -852,7 +911,7 @@ describe('callMachineRpc', () => {
       targetPath: '/workspace',
     }, requesterBootstrap: { v: 1, disposition: 'ordinary_requester', credentials: { token: 'private-bob-token', encryption } } } as const;
     axiosGet.mockResolvedValue({ data: { machine: { storageMode: 'plain', id: 'machine-session',
-      installationId: 'installed-current', installationPublicKey: encodeBase64(installation.publicKey),
+      installationId: 'installed-current', installationPublicKey: encodeBase64(installation.publicKey), accessClass: 'full',
       dataEncryptionKey: encodeBase64(new TextEncoder().encode(JSON.stringify({ t: 'plain', v: null }))),
     } } });
     let emitted: unknown;
@@ -870,9 +929,117 @@ describe('callMachineRpc', () => {
     expect(JSON.stringify(emitted)).not.toContain(encryption.machineKey);
   });
 
+  it.each(['full', 'restricted', 'future-class'] as const)('preserves %s custody admission through the existing-state handoff Action result', async accessClass => {
+    await withTempDir('handoff-custody-class-', async activeServerDir => {
+      const sessionId = `c${'d'.repeat(24)}`;
+      const installation = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(3));
+      const credentials = { token: `header.${Buffer.from(JSON.stringify({ sub: 'bob' })).toString('base64url')}.signature`, encryption: null };
+      axiosGet.mockImplementation(async url => {
+        if (String(url).endsWith('/v1/machines')) return { status: 200, data: ['source', 'target'].map(id => ({
+          id, kind: 'persistent', active: true, revokedAt: null, replacedByMachineId: null,
+          access: { custodian: { accountId: 'bob', displayName: 'Bob' }, role: 'manage', resourceMode: 'plain', accessState: 'ready' },
+        })) };
+        if (String(url).endsWith('/v1/account/encryption')) return { status: 200, data: { mode: 'plain', updatedAt: 1 } };
+        if (String(url).endsWith('/v1/account/encryption/currentness')) return { status: 200, data: createAccountEncryptionCurrentnessFixture() };
+        if (String(url).endsWith(`/v2/sessions/${sessionId}`)) return { status: 200, data: { session: createSessionRecordFixture({
+          id: sessionId, active: true, encryptionMode: 'plain', share: null,
+          metadata: JSON.stringify({ machineId: 'source', path: '/source', codexSessionId: 'native-session' }),
+        }) } };
+        const machineId = new URL(String(url)).pathname.split('/').at(-1);
+        return { status: 200, data: { machine: { id: machineId, kind: 'persistent', storageMode: 'plain', active: true,
+          revokedAt: null, replacedByMachineId: null,
+          accessClass: machineId === 'target' ? accessClass : 'full',
+          installationId: `${machineId}-installation`, installationPublicKey: encodeBase64(installation.publicKey),
+          dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER,
+          access: { custodian: { accountId: 'bob', displayName: 'Bob' }, role: 'manage', resourceMode: 'plain', accessState: 'ready' },
+        } } };
+      });
+      const targetCustody: unknown[] = [];
+      const originalIo = vi.mocked(io).getMockImplementation()!;
+      // Separate real Socket.IO creations must not share a disconnect signal in this boundary fixture.
+      vi.mocked(io).mockImplementation(() => createApiSessionSocketStub({ emitWithAck: async (event, payload) => {
+        expect(event).toBe(SOCKET_RPC_EVENTS.CALL);
+        const packet = payload as { method: string; params: unknown };
+        if (packet.method === `source:${RPC_METHODS.DAEMON_SESSION_HANDOFF_START_V3}`
+          || packet.method === `source:${RPC_METHODS.DAEMON_SESSION_HANDOFF_COMMIT_V3}`) {
+          return { ok: true, result: await source.handleRequest(packet) };
+        }
+        if (packet.method === `target:${RPC_METHODS.DAEMON_SESSION_HANDOFF_EXISTING_STATE_CHECK_V3}`) {
+          targetCustody.push(packet.params);
+          return { ok: true, result: { ok: true } };
+        }
+        if (packet.method === `target:${RPC_METHODS.DAEMON_SESSION_HANDOFF_PREPARE_TARGET_V3}`) {
+          const handoffId = Reflect.get(packet.params as object, 'handoffId');
+          return { ok: true, result: { handoffId, status: { handoffId, status: 'ready_for_cutover', phase: 'staging_target',
+            transportStrategy: 'direct_peer', recoveryActions: [] }, remoteSessionId: 'native-session',
+            directSource: { kind: 'claudeConfig', configDir: null, projectId: null },
+            resume: { directory: '/target', agent: 'claude', resume: 'native-session', transcriptStorage: 'persisted',
+              approvedNewDirectoryCreation: true,
+              agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } } } } };
+        }
+        if (packet.method === `target:${RPC_METHODS.SPAWN_HAPPY_SESSION}`) {
+          return { ok: true, result: { type: 'success', sessionId } };
+        }
+        if (packet.method === `target:${RPC_METHODS.DAEMON_SESSION_HANDOFF_COMMIT_V3}`) {
+          const handoffId = Reflect.get(packet.params as object, 'handoffId');
+          return { ok: true, result: { handoffId, status: { handoffId, status: 'completed', phase: 'finalizing',
+            transportStrategy: 'direct_peer', recoveryActions: [] } } };
+        }
+        expect(packet.method).toBe(`source:${RPC_METHODS.DAEMON_SESSION_HANDOFF_CAPABILITY_V3_GET}`);
+        return { ok: true, result: { protocolVersion: 3, atomicTargetResume: true, targetCleanup: true, existingState: true } };
+      } }) as unknown as ReturnType<typeof io>);
+      const stopSession = vi.fn(async () => 'stopped' as const);
+      const preflight = createSessionHandoffPreflightMachineRpc({});
+      const source = new RpcHandlerManager({ scopePrefix: 'source', localMachineId: 'source', encryptionMode: 'plain',
+        authorizeRequest: async () => ({ ok: true }), logger: () => undefined });
+      const sync = new WorkspaceSyncController({ adapter: createWorkspaceSyncMutagenAdapter({ resolveWorkspaceRef: () => null,
+        send: async () => { throw new Error('No native sync for a handoff without workspace transfer'); } }),
+        lifecycle: { start: async () => { throw new Error('No native sync start'); }, stop: async () => undefined },
+        localServerId: 'home', localMachineId: 'source', resolveWorkspaceRef: () => null,
+        rootOwnershipManager: createWorkspaceRootOwnershipManager({ lockDirectory: join(activeServerDir, 'workspace-locks') }) });
+      const coordinate = createTrackedSessionHandoffCoordinator({ expectedAccountServerId: 'home', readCredentials: async () => credentials,
+        workspaceSyncAdapter: createWorkspaceSyncHandoffAdapter({ sync,
+          bootstrap: async () => { throw new Error('No workspace bootstrap for a handoff without workspace transfer'); } }) });
+      registerMachineSessionHandoffRpcHandlers({ rpcHandlerManager: source, localMachineId: 'source',
+        runtimeConfig: { activeServerDir },
+        coordinateSessionHandoff: coordinate,
+        loadSessionMetadata: async () => ({ machineId: 'source', path: '/source', codexSessionId: 'native-session' }),
+        resolveServerFeaturesSnapshot: () => ({ status: 'ready', features: FeaturesResponseSchema.parse({
+          features: { sessions: { enabled: true, handoff: { enabled: true } },
+            machines: { enabled: true, transfer: { enabled: true, directPeer: { enabled: true } } } }, capabilities: {},
+        }) }),
+        // This is the source daemon's live existing-state adapter: real admission and Machine RPC beneath it.
+        admitExistingSessionState: async (_peer, _context, request) => {
+          if (!request) throw new Error('Missing existing-state request');
+          return await admitSessionHandoffExistingState({ credentials, request, rpc: preflight });
+        },
+        stopSessionForHandoff: stopSession,
+      });
+      const executor = createActionExecutor(createCliActionDeps({ token: credentials.token, credentials,
+        sessionId: 'cli-global', serverId: 'home', serverHttpBaseUrl: 'https://api.example.test', mode: 'plain', ctx: null }));
+      try {
+        const result = await executor.execute('session.handoff', {
+          sessionId, targetMachineId: 'target', targetPath: '/target', stateTransfer: 'existing', workspaceAction: { kind: 'none' },
+        }, { surface: 'cli', authority: 'present_user', serverId: 'home', actionRequestId: 'handoff-custody',
+          actionsSettings: ActionsSettingsV1Schema.parse({ v: 1, approvalWaivedSurfaces: { 'session.handoff': ['cli'] } }) });
+        if (accessClass === 'full') {
+          expect(result, JSON.stringify(result)).toMatchObject({ ok: true,
+            result: { handoffId: expect.any(String), status: { status: 'completed' } } });
+          expect(result).not.toHaveProperty('result.warning');
+          expect(stopSession).toHaveBeenCalledWith(sessionId);
+          expect(targetCustody).toHaveLength(1);
+        } else {
+          expect(result, JSON.stringify(result)).toMatchObject({ errorCode: 'access_denied' });
+          expect(stopSession).not.toHaveBeenCalled();
+          expect(targetCustody).toHaveLength(0);
+        }
+      } finally { vi.mocked(io).mockImplementation(originalIo); }
+    });
+  });
+
   it('refuses requester Account material before socket emission when a Plain target has no usable installed key', async () => {
     axiosGet.mockResolvedValue({ data: { machine: { storageMode: 'plain', id: 'machine-session',
-      installationId: 'installed-current', installationPublicKey: encodeBase64(new Uint8Array(32)),
+      installationId: 'installed-current', installationPublicKey: encodeBase64(new Uint8Array(32)), accessClass: 'full',
       dataEncryptionKey: encodeBase64(new TextEncoder().encode(JSON.stringify({ t: 'plain', v: null }))),
     } } });
     const request = { kind: 'requester_session_bootstrap_v1',

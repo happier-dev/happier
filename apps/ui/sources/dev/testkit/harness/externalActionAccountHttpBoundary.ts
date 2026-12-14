@@ -3,7 +3,7 @@ import { selectDeploymentReviewedChildPlanV1 } from '@happier-dev/protocol/actio
 import sodium from '@/encryption/libsodium.lib';
 import { getRandomBytes } from '@/platform/cryptoRandom';
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
-import type { MachineAccessRoleV1 } from '@happier-dev/protocol/machines/machineAccessV1';
+import { MACHINE_ACCESS_CLASS_HTTP_HEADER_V1, type MachineAccessRoleV1 } from '@happier-dev/protocol/machines/machineAccessV1';
 import {
     bindExternalActionExecutionAuthorizationHttpPathV1,
     bindExternalActionExecutionAuthorizationVerifyHttpPathV1,
@@ -82,9 +82,9 @@ export async function answerExternalActionAccountForHome(homes: Pick<HomeGoverna
                 return { status: response.status, body: await response.json() };
             } });
         }
-        homes.answer(serverId, 'POST /v1/machines/read-batch', { select: async body => ({
+        homes.answer(serverId, 'POST /v1/machines/read-batch', { select: async (body, request) => ({
             body: await createMachineReadBatchResponseFixture(body,
-                id => boundaries.find(boundary => boundary.machine.id === id)?.machine ?? null).json(),
+                id => boundaries.find(boundary => boundary.machine.id === id)?.projectMachineRow(request.init) ?? null).json(),
         }) });
         for (const path of [`POST ${bindExternalActionExecutionAuthorizationHttpPathV1(params.actionId)}`,
             `POST ${bindExternalActionExecutionAuthorizationVerifyHttpPathV1(params.actionId)}`, `POST /v1/actions/${params.actionId}`]) {
@@ -212,20 +212,26 @@ export async function createExternalActionAccountHttpBoundary(params: Readonly<{
             resourceMode: codec ? 'e2ee' as const : 'plain' as const, accessState: 'ready' as const } } : {}),
     };
     const roots = new Map<string, ReturnType<typeof ExternalActionExecutionAuthorizationV1Schema.parse>>();
+    const projectMachineRow = (init?: RequestInit) =>
+        !params.custodian && params.accessClass === undefined
+        && new Headers(init?.headers).get(MACHINE_ACCESS_CLASS_HTTP_HEADER_V1) === '1'
+            ? { ...machine, accessClass: 'full' as const }
+            : machine;
     return {
         machine,
+        projectMachineRow,
         machineProjection: projection,
         installationPrivateKey: installation.privateKey,
         signApprovalInput: (input: Omit<Parameters<typeof signExternalActionApprovalInputV1>[0], 'privateKey'>) =>
             signExternalActionApprovalInputV1({ ...input, privateKey: installation.privateKey }),
         async handle(url: URL, init?: RequestInit): Promise<Response | null> {
             if (url.origin !== new URL(params.serverUrl).origin) return null;
-            if (url.pathname === '/v1/machines') return Response.json([machine]);
+            if (url.pathname === '/v1/machines') return Response.json([projectMachineRow(init)]);
             if (url.pathname === `/v1/machines/${encodeURIComponent(machine.id)}` && (init?.method ?? 'GET') === 'GET') {
-                return Response.json({ machine });
+                return Response.json({ machine: projectMachineRow(init) });
             }
             if (url.pathname === '/v1/machines/read-batch' && init?.method === 'POST') return createMachineReadBatchResponseFixture(init.body,
-                id => id === machine.id ? machine : null);
+                id => id === machine.id ? projectMachineRow(init) : null);
             const verifyPath = bindExternalActionExecutionAuthorizationVerifyHttpPathV1(params.actionId);
             if (url.pathname === verifyPath && init?.method === 'POST') {
                 const body: unknown = JSON.parse(String(init.body));

@@ -83,12 +83,26 @@ describe('requester custody admission', () => {
     expect(() => requireMachineRequesterCustodyAccessV1({ requesterAccountId: 'requester', machine: {} }))
       .toThrow(expect.objectContaining({ code: 'access_denied' }));
   });
-  it.each(['full', 'restricted', undefined] as const)('qualifies foreign and own custody for class %s', effectiveAccessClass => {
+  it.each(['full', 'restricted', undefined, 'unknown', null, 42, {}])('qualifies foreign and own custody for class %s', effectiveAccessClass => {
     const access = AccessibleMachineAccessV1Schema.parse({ custodian: { accountId: 'custodian', displayName: 'Owner' },
-      role: 'use', resourceMode: 'plain', accessState: 'ready', effectiveAccessClass });
-    const decide = (requesterAccountId: string) => requireMachineRequesterCustodyAccessV1({ requesterAccountId, machine: { access } });
-    expect(decide('custodian')).toBe('local');
-    if (effectiveAccessClass === 'full') expect(decide('requester')).toBe('deliver');
-    else expect(() => decide('requester')).toThrow(expect.objectContaining({ code: 'access_denied' }));
+      role: 'use', resourceMode: 'plain', accessState: 'ready' });
+    const decide = (requesterAccountId: string) => requireMachineRequesterCustodyAccessV1({ requesterAccountId,
+      machine: { access, accessClass: effectiveAccessClass } });
+    if (effectiveAccessClass === 'full') {
+      expect(decide('custodian')).toBe('local');
+      expect(decide('requester')).toBe('deliver');
+    } else {
+      expect(() => decide('custodian')).toThrow(expect.objectContaining({ code: 'access_denied' }));
+      expect(() => decide('requester')).toThrow(expect.objectContaining({ code: 'access_denied' }));
+    }
+  });
+  it('refuses ephemeral requester custody even with Full access and matching custodian', () => {
+    const access = AccessibleMachineAccessV1Schema.parse({ custodian: { accountId: 'custodian', displayName: 'Owner' },
+      role: 'use', resourceMode: 'plain', accessState: 'ready' });
+    for (const requesterAccountId of ['custodian', 'requester']) {
+      expect(() => requireMachineRequesterCustodyAccessV1({ requesterAccountId,
+        machine: { access, accessClass: 'full', kind: 'ephemeral_session_runner' } }))
+        .toThrow(expect.objectContaining({ code: 'access_denied' }));
+    }
   });
 });

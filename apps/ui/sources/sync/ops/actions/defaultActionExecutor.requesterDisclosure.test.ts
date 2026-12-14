@@ -256,7 +256,7 @@ describe('requester credential disclosure at the human Action front door', () =>
             access: { custodian, role: 'use', resourceMode: 'plain', accessState: 'ready' } as const };
         answerMachineAccessClass(serverId, machine);
         harness.answer(serverId, '/v1/machines/alice-machine/access', { body: {
-            machineId: 'alice-machine', custodian, access: machine.access,
+            machineId: 'alice-machine', custodian, access: { ...machine.access, effectiveAccessClass: 'full' as const },
             canManage: false, grants: [], ownDirectGrant: true, ownAccessSources: [],
         } });
         harness.answer(serverId, '/v3/automations/workflow-trigger', { body: {
@@ -404,7 +404,7 @@ describe('requester credential disclosure at the human Action front door', () =>
             access: { custodian, role: 'use', resourceMode: 'plain', accessState: 'ready' } as const };
         answerMachineAccessClass(serverId, machine);
         harness.answer(serverId, '/v1/machines/alice-machine/access', { body: {
-            machineId: 'alice-machine', custodian, access: machine.access,
+            machineId: 'alice-machine', custodian, access: { ...machine.access, effectiveAccessClass: 'full' as const },
             canManage: false, grants: [], ownDirectGrant: true, ownAccessSources: [],
         } });
         harness.answer(serverId, '/v1/actions/workflow.run.start/execution-authorization', { status: 409, body: { error: 'invalid_request', code } });

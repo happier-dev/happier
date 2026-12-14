@@ -19,6 +19,7 @@ import type { HomeCarrier } from '@/sync/runtime/homeCarrier';
 import { createServerRequestForExplicitServerScope } from '@/sync/runtime/orchestration/serverScopedRpc/createServerRequestWithServerScope';
 import { createRpcCallError } from '@/sync/runtime/rpcErrors';
 import { mergeAbortSignals } from '@/utils/runtime/abortSignals';
+import { readMachineIdentityFields } from '@/sync/domains/machines/normalizePlainMachineRow';
 import {
     buildHttpConditionalCacheKey,
     deleteConditionalHttpCacheEntry,
@@ -33,6 +34,18 @@ const selectedReads = createScopedBatchResolutionSingleFlight<MachinePublishedRo
 type MachineCensus = Readonly<{ rows: readonly FetchedMachineRow[] | null; validator: string | null }>;
 const censusReads = createScopedResolutionSingleFlight<MachineCensus>();
 const explicitReads = createScopedResolutionSingleFlight<unknown>();
+
+/** Unknown classes stay absent through row decoding; custody requires explicit Full. */
+function normalizeMachineBatchAccessClasses(value: unknown): unknown {
+    if (!value || typeof value !== 'object' || !('results' in value) || !Array.isArray(value.results)) return value;
+    return { ...value, results: value.results.map((result: unknown) => {
+        if (!result || typeof result !== 'object' || !('machine' in result)
+            || !result.machine || typeof result.machine !== 'object') return result;
+        return { ...result, machine: { ...result.machine,
+            accessClass: readMachineIdentityFields({ accessClass: Reflect.get(result.machine, 'accessClass') }).accessClass,
+        } };
+    }) };
+}
 
 /**
  * Machine reads opt into the access class only for a Home that advertises `machines.accessClassRead` (its CORS
@@ -58,11 +71,12 @@ export async function readExplicitMachineTransportRow(params: Readonly<{
     homeCarrier?: HomeCarrier;
     token: string;
     machineId: string;
+    includeAccessClass?: boolean;
     timeoutMs: number;
     signal: AbortSignal;
 }>): Promise<unknown> {
     const deadlineAt = Date.now() + params.timeoutMs;
-    const key = JSON.stringify([params.authorityKey, params.serverUrl, params.runtimeOrigin ?? null]);
+    const key = JSON.stringify([params.authorityKey, params.serverUrl, params.runtimeOrigin ?? null, params.includeAccessClass === true]);
     const read = async (): Promise<unknown> => {
         const remainingMs = deadlineAt - Date.now();
         if (remainingMs <= 0) throw machineRowTimeoutError();
@@ -74,7 +88,8 @@ export async function readExplicitMachineTransportRow(params: Readonly<{
                 try {
                     const request = createServerRequestForExplicitServerScope({ ...params, timeoutMs: remainingMs });
                     const response = await request(`/v1/machines/${encodeURIComponent(params.machineId)}`, {
-                        method: 'GET', headers: { 'Content-Type': 'application/json' }, signal: merged.signal,
+                        method: 'GET', headers: { 'Content-Type': 'application/json',
+                            ...(params.includeAccessClass ? { [MACHINE_ACCESS_CLASS_HTTP_HEADER_V1]: '1' } : {}) }, signal: merged.signal,
                     });
                     if (response.status === 404) return null;
                     assertMachineReadResponse(response);
@@ -182,7 +197,7 @@ async function readMachineRowsBatch(source: MachineRowsSource, ids: readonly str
         };
         const consume = async (response: Response) => {
             assertMachineReadResponse(response);
-            return MachineReadBatchResponseV1Schema.parse(await response.json());
+            return MachineReadBatchResponseV1Schema.parse(normalizeMachineBatchAccessClasses(await response.json()));
         };
         const body = source.readTransport
             ? await source.readTransport.read('/v1/machines/read-batch', init, { requestOrigin: REQUEST_ORIGIN }, consume)

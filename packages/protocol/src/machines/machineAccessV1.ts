@@ -13,6 +13,7 @@ import { MachineInstallationPublicIdentityV1Schema } from './identity/installati
 import { SESSION_DATA_KEY_ENVELOPE_PAGE_MAX_ENTRIES_V1, SessionDataKeyEnvelopeBytesV1Schema, DataKeyEnvelopePageQueryV1Schema } from '../sessions/encryption/sessionDataKeyEnvelopes.js';
 import { ResourceRecipientCensusRowV1Schema } from '../teams/resourceGrantAccessV1.js';
 import { DAEMON_PLUGIN_STRUCTURED_MESSAGE_ACTION_INVOCATION_KINDS_V1 } from '../plugins/actions/daemonInvocationKindsV1.js';
+import { RpcError } from '../rpc/errorIdentity.js';
 
 /** Machine access wire epoch V1: every authority/mutation object is closed. */
 export const MACHINE_ACCESS_CLASS_READ_HEADER_V1 = 'x-happier-machine-access-class';
@@ -67,18 +68,22 @@ export const AccessibleMachineAccessStoredReadV1Schema = createStoredReadSchema(
 export type AccessibleMachineAccessV1 = z.infer<typeof AccessibleMachineAccessV1Schema>;
 
 /** Decide before preparing or sealing Account sign-in material for a Machine.
- * Own-Machine work needs no delivery. Only an explicitly Full foreign target
- * may receive requester custody; absent/newer access classes fail closed.
+ * Only explicitly Full persistent targets may hold requester custody, including
+ * the requester's own Machine. Runners receive scoped Session material instead.
+ * Missing/newer/malformed access classes fail closed before the own-Machine shortcut.
  * The existing Action error projection preserves this Machine access refusal.
  */
 export function requireMachineRequesterCustodyAccessV1(input: Readonly<{
   requesterAccountId: string;
-  machine: Readonly<{ access?: AccessibleMachineAccessV1 | null }> | null | undefined;
+  machine: Readonly<{ access?: AccessibleMachineAccessV1 | null; accessClass?: unknown;
+    kind?: 'persistent' | 'ephemeral_session_runner' }> | null | undefined;
 }>): 'unavailable' | 'local' | 'deliver' {
   if (!input.machine) return 'unavailable';
+  if (input.machine.kind === 'ephemeral_session_runner' || input.machine.accessClass !== 'full') {
+    throw Object.assign(new RpcError('access_denied', 'access_denied'), { code: 'access_denied' as const });
+  }
   if (input.machine.access?.custodian.accountId === input.requesterAccountId) return 'local';
-  if (input.machine.access?.effectiveAccessClass === 'full') return 'deliver';
-  throw Object.assign(new Error('access_denied'), { code: 'access_denied' as const });
+  return 'deliver';
 }
 
 export const MachineAccessGrantV1Schema = lazyZodSchema(() => z.strictObject({

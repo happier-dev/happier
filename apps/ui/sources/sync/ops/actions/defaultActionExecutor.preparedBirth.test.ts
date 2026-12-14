@@ -37,6 +37,7 @@ function answerBirthMachineRead(serverId: string, isolationV1?: { environment: '
                 machine: createMachineFixture({ id, metadata: createMachineMetadataFixture({ isolationV1 }) }),
             } : {}) }),
             installationPublicKey: encodeBase64(birthInstallation.publicKey, 'base64'),
+            accessClass: 'full',
         }));
         return { body: await response.json() };
     } });
@@ -129,9 +130,11 @@ it.each([
     { mode: 'e2ee', outcome: 'accepted' }, { mode: 'e2ee', outcome: 'team' },
     { mode: 'e2ee', outcome: 'own_root' }, { mode: 'e2ee', outcome: 'own_root_team' },
     { mode: 'e2ee', outcome: 'own_root_current' },
+    { mode: 'e2ee', outcome: 'restricted' }, { mode: 'e2ee', outcome: 'ephemeral' },
 ] as const)('commits prepared browser birth before content and host onboarding without Machine RPC ($mode/$outcome)', async ({ mode, outcome }) => {
     const ordinarySetupBirth = mode === 'plain' && outcome === 'accepted';
-    const encryptedGuest = mode === 'e2ee' && outcome === 'accepted';
+    const forbiddenDelivery = outcome === 'restricted' || outcome === 'ephemeral';
+    const encryptedGuest = mode === 'e2ee' && (outcome === 'accepted' || forbiddenDelivery);
     const teamAudience = outcome === 'team' || outcome === 'own_root_team';
     const currentOwner = outcome === 'own_root_current';
     const ownRoot = outcome === 'own_root' || outcome === 'own_root_team' || currentOwner;
@@ -156,6 +159,8 @@ it.each([
             const response = createMachineReadBatchResponseFixture(raw, id => {
                 const row = createPlainMachineRowFixture({ id, accountId: targetAccount });
                 return { ...row, metadata: encodeBase64(metadata!, 'base64'), dataEncryptionKey,
+                    accessClass: outcome === 'restricted' ? 'restricted' as const : 'full' as const,
+                    ...(outcome === 'ephemeral' ? { kind: 'ephemeral_session_runner' as const } : {}),
                     access: { ...row.access, resourceMode: 'e2ee' },
                     installationPublicKey: encodeBase64(birthInstallation.publicKey, 'base64') };
             });
@@ -244,7 +249,7 @@ it.each([
                 owner: { t: 'encrypted', c: expect.stringMatching(/^pqc2:/) },
             });
         }
-        if (encryptedGuest) {
+        if (encryptedGuest && !forbiddenDelivery) {
             const opened = openSessionOwnerMetadataEnvelopeV1({ accountMode: mode, envelope: Reflect.get(raw, 'ownerMetadata'),
                 material: resolveAccountScopedCryptoMaterialFromCredentials(credentials) });
             expect(opened).toMatchObject({ ok: true, ownerMetadata: { runtime: { nativeSandbox: 'off', sideChatUiRouteV1 } } });
@@ -322,6 +327,12 @@ it.each([
             });
         } finally { account.dispose(); }
     };
+    if (forbiddenDelivery) {
+        await expect(run()).rejects.toMatchObject({ code: 'access_denied' });
+        expect(events).toEqual([]);
+        expect(postedBootstraps).toEqual([]);
+        return;
+    }
     if (outcome === 'retired') {
         await expect(run()).rejects.toMatchObject({ code: 'action_account_scope_changed' });
         expect(events).toEqual(['birth', 'machine-binding', 'content']);
@@ -435,6 +446,7 @@ it.each([{ mode: 'plain', requireApproval: false }, { mode: 'plain', requireAppr
     const installationKeys = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(23));
     homes.answer(serverId, '/v1/machines/offline-template-machine', { body: { machine: {
         ...createPlainMachineRowFixture({ id: 'offline-template-machine', accountId: 'recipient' }),
+        accessClass: 'full',
         installationId: 'asleep-installation', installationPublicKey: encodeBase64(installationKeys.publicKey, 'base64'),
     } } });
     const expectBearer = (init: RequestInit | undefined) => {

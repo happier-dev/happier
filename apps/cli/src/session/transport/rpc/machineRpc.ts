@@ -6,7 +6,8 @@ import { fetchAccountMachineReplacements } from '@/api/machine/fetchAccountMachi
 import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { logger } from '@/ui/logger';
 import { readAccountEncryptionModeOnce } from '@/api/client/accountEncryptionMode';
-import { AccessibleMachineAccessV1Schema } from '@happier-dev/protocol/machines/machineAccessV1';
+import { AccessibleMachineAccessV1Schema, MachineAccessClassV1Schema, MACHINE_ACCESS_CLASS_HTTP_HEADER_V1, requireMachineRequesterCustodyAccessV1 } from '@happier-dev/protocol/machines/machineAccessV1';
+import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { assertMachineNotReportedOfflineV1 } from '@happier-dev/protocol/machines/machineReachabilityV1';
 import {
   resolvePublishedMachineContentCodec,
@@ -306,6 +307,7 @@ function isHandoffRootTargetBootstrap(
 async function resolveMachineRpcContentCodec(params: Readonly<{
   credentials: StoredCredentials;
   method: string;
+  includeAccessClass?: boolean;
   machineId: string;
   serverUrl?: string;
   timeoutMs: number;
@@ -371,6 +373,7 @@ async function resolveMachineRpcContentCodec(params: Readonly<{
   }
   const headers = {
         ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(),
+        ...(params.includeAccessClass ? { [MACHINE_ACCESS_CLASS_HTTP_HEADER_V1]: '1' } : {}),
         ...(referenceHeaders || (requesterHeaders?.ok ? requesterHeaders.headers
           : !handoffRootTargetBootstrap && params.externalAction && externalAuthorization && externalTarget && (!moveChildRead || params.deploymentArchiveExecution || params.deploymentSetupExecution)
           ? createExternalActionAuthorizedRequestHeaders({
@@ -408,6 +411,7 @@ async function resolveMachineRpcContentCodec(params: Readonly<{
         dataEncryptionKey?: unknown;
         storageMode?: 'plain' | 'e2ee';
         access?: unknown;
+        accessClass?: unknown;
         active?: unknown;
         presenceProtocolVersion?: unknown;
         runnerContentKeyBinding?: unknown;
@@ -433,6 +437,8 @@ async function resolveMachineRpcContentCodec(params: Readonly<{
     throw new MachineRpcMachineKindMismatchError(params.machineId, params.requiredMachineKind);
   }
   const access = raw?.access === undefined ? undefined : AccessibleMachineAccessV1Schema.parse(raw.access);
+  const parsedAccessClass = MachineAccessClassV1Schema.safeParse(raw.accessClass);
+  const accessClass = parsedAccessClass.success ? parsedAccessClass.data : undefined;
   // Setup on a Machine is Manage work, for each Setup family the owner names.
   if ((childFamily === 'setup_plan' || childFamily === 'backup_receiver_setup') && access?.role !== 'manage') {
     throw new MachineRpcTargetNotCurrentError(params.machineId, 'setup_manage_required');
@@ -468,7 +474,7 @@ async function resolveMachineRpcContentCodec(params: Readonly<{
       ? { expectedRunnerMachineContentKeyBinding: params.expectedRunnerMachineContentKeyBinding }
       : {}),
   });
-  return { codec, access, installationId: raw?.installationId,
+  return { codec, access, accessClass, kind: actualMachineKind, installationId: raw?.installationId,
     installationPublicKey: raw?.installationPublicKey,
     machineRpcAuthorization: requesterHeaders?.ok ? requesterHeaders.machineRpcAuthorization : undefined,
     endpoint: readMachineIrohEndpointAuthorityV1({ capabilities: raw?.operationProtocolCapabilities,
@@ -558,6 +564,10 @@ export async function callExactMachineRpc(params: Readonly<{
     signal.throwIfAborted();
     const machineId = params.machineId.trim();
     if (!machineId) throw new Error('Machine id is required');
+    // Deferred private inputs are prepared only after target admission. Ask for
+    // the same class fact during that existing read, before preparation can run.
+    const includeAccessClass = params.prepareRequest !== undefined || Boolean(params.request
+      && typeof params.request === 'object' && 'requesterBootstrap' in params.request);
     const moveAuthorization = params.externalAction?.context.externalActionExecutionAuthorization;
     const reviewedChild = readHostAdmittedReviewedChildV1(params.externalAction?.context) ?? undefined;
     // The one owner decides whether this reviewed child may reach another Machine.
@@ -684,6 +694,7 @@ export async function callExactMachineRpc(params: Readonly<{
           effectiveServerUrl,
           machineId,
           params.requireCurrentMachine === true,
+          includeAccessClass,
         ])
       : null;
     const runWithSocket = <R>(
@@ -708,6 +719,7 @@ export async function callExactMachineRpc(params: Readonly<{
             const target = resolveMachineRpcContentCodec({
               credentials: params.credentials,
               method: params.method,
+              includeAccessClass,
               machineId,
               serverUrl: effectiveServerUrl,
               timeoutMs: remainingTimeoutMs() ?? setupTimeoutMs,
@@ -743,6 +755,7 @@ export async function callExactMachineRpc(params: Readonly<{
       const machineTarget = reusedTarget ? await reusedTarget : await resolveMachineRpcContentCodec({
         credentials: params.credentials,
         method: params.method,
+        includeAccessClass,
         machineId,
         serverUrl: params.serverUrl,
         timeoutMs: remainingTimeoutMs() ?? setupTimeoutMs,
@@ -812,6 +825,11 @@ export async function callExactMachineRpc(params: Readonly<{
           ? privateRequest.input.executionTarget.machineId : privateRequest.input.targetMachineId;
         if (params.method !== expectedMethod || targetMachineId !== machineId) throw new MachineRpcTargetNotCurrentError(machineId, 'private_target_mismatch');
         const bootstrap = privateRequest.requesterBootstrap;
+        requireMachineRequesterCustodyAccessV1({
+          requesterAccountId: params.externalAction?.context.externalActionExecutionAuthorization?.binding.accountId
+            ?? readAccountIdFromToken(params.credentials.token) ?? '',
+          machine: machineTarget,
+        });
         if (expectedMethod === RPC_METHODS.DAEMON_WORKFLOW_REQUESTER_CUSTODY && !('kind' in bootstrap)) {
           throw new MachineRpcTargetNotCurrentError(machineId, 'private_target_mismatch');
         }

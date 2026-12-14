@@ -150,8 +150,9 @@ describe('CLI workflow trigger Account codec', () => {
     network.currentness.mockResolvedValue({ mode: 'plain', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 });
     const installation = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(17));
     network.publishedMachine.mockResolvedValue({ row: { id: 'shared-machine', installationId: 'installation',
+      accessClass: effectiveAccessClass,
       installationPublicKey: Buffer.from(installation.publicKey).toString('base64'), access: {
-        custodian: { accountId: 'machine-owner', displayName: 'Owner' }, effectiveAccessClass,
+        custodian: { accountId: 'machine-owner', displayName: 'Owner' },
       } }, legacyOwnerOnly: false });
     const { createCliWorkflowTriggerActions } = await import('./workflowTriggers');
     const token = 'fixture.' + Buffer.from(JSON.stringify({ sub: 'requester' })).toString('base64url') + '.fixture';
@@ -168,8 +169,9 @@ describe('CLI workflow trigger Account codec', () => {
     network.currentness.mockResolvedValue({ mode: 'plain', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 });
     const installation = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(17));
     network.publishedMachine.mockResolvedValue({ row: { id: 'shared-machine', installationId: 'installation',
+      accessClass: effectiveAccessClass,
       installationPublicKey: Buffer.from(installation.publicKey).toString('base64'), access: {
-        custodian: { accountId: 'machine-owner', displayName: 'Owner' }, effectiveAccessClass,
+        custodian: { accountId: 'machine-owner', displayName: 'Owner' },
       } }, legacyOwnerOnly: false });
     const { createCliWorkflowTriggerActions } = await import('./workflowTriggers');
     const token = 'fixture.' + Buffer.from(JSON.stringify({ sub: 'session-requester' })).toString('base64url') + '.fixture';
@@ -217,8 +219,9 @@ describe('CLI workflow trigger Account codec', () => {
     network.currentness.mockResolvedValue({ mode: 'plain', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 });
     const installation = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(17));
     network.publishedMachine.mockResolvedValue({ row: { id: 'shared-machine', installationId: 'installation',
+      accessClass: 'full',
       installationPublicKey: Buffer.from(installation.publicKey).toString('base64'), access: {
-      custodian: { accountId: 'machine-owner', displayName: 'Owner' }, effectiveAccessClass: 'full',
+      custodian: { accountId: 'machine-owner', displayName: 'Owner' },
     } }, legacyOwnerOnly: false });
     const { createCliWorkflowTriggerActions } = await import('./workflowTriggers');
     const token = 'fixture.' + Buffer.from(JSON.stringify({ sub: 'requester' })).toString('base64url') + '.fixture';
@@ -303,8 +306,9 @@ describe('CLI workflow trigger Account codec', () => {
       machineAdmission: { actorAccountId: 'requester', custodianAccountId: 'machine-owner', machineId: 'shared-machine',
         installationId: 'installation', role: 'use', encryptionMode: 'plain' } } }));
     network.publishedMachine.mockResolvedValue({ row: { id: 'shared-machine', installationId: 'installation',
+      accessClass: 'full',
       installationPublicKey: Buffer.from(installation.publicKey).toString('base64'),
-      access: { custodian: { accountId: 'machine-owner', displayName: 'Owner' }, role: 'use', resourceMode: 'plain', accessState: 'ready', effectiveAccessClass: 'full' } },
+      access: { custodian: { accountId: 'machine-owner', displayName: 'Owner' }, role: 'use', resourceMode: 'plain', accessState: 'ready' } },
       legacyOwnerOnly: false });
     const token = `e30.${Buffer.from(JSON.stringify({ sub: 'requester', tokenEpoch: 1,
       provenance: { v: 1, kind: 'terminal', authority: 'account_automation' } })).toString('base64url')}.fixture`;

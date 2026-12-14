@@ -491,8 +491,8 @@ async function createHarness(mode: 'plain' | 'e2ee' = 'plain', options: Readonly
         if (target.pathname === '/v1/machines/read-batch') return createMachineReadBatchResponseFixture(init?.body, id => options.missingMachine ? null : ({
             ...createPlainMachineRowFixture({ id, accountId: options.sharedMachine ? 'custodian' : accountId }),
             installationPublicKey: encodeBase64(tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(9)).publicKey),
-            access: { ...createPlainMachineRowFixture({ id, accountId: options.sharedMachine ? 'custodian' : accountId }).access,
-                ...(options.custodyAccessClass === 'unknown' || new Headers(init?.headers).get(MACHINE_ACCESS_CLASS_HTTP_HEADER_V1) !== '1' ? {} : { effectiveAccessClass: options.custodyAccessClass ?? 'full' }) },
+            ...(options.custodyAccessClass === 'unknown' || new Headers(init?.headers).get(MACHINE_ACCESS_CLASS_HTTP_HEADER_V1) !== '1'
+                ? {} : { accessClass: options.custodyAccessClass ?? 'full' }),
         }));
         if (target.pathname === '/v1/push-tokens') return json({ success: true });
         if (target.pathname === '/v2/account/settings') return json({ content: options.automationsEnabled === undefined ? null : { t: 'plain', v: {

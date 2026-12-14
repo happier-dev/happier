@@ -89,7 +89,8 @@ export function readMachineIdentityFields(source: MachineIdentityFieldSource): M
         replacementReason: source.replacementReason ?? null,
         replacementSource: source.replacementSource ?? null,
         replacementActorUserId: source.replacementActorUserId ?? null,
-        ...(accessClass.success ? { accessClass: accessClass.data } : {}),
+        // Identity overlays must withdraw a previously Full class on malformed reads.
+        accessClass: accessClass.success ? accessClass.data : undefined,
         installationId: source.installationId ?? null,
         installationPublicKey: installationPublicKey ? encodeBase64(installationPublicKey, 'base64') : null,
         contentPublicKeyFingerprint: source.contentPublicKeyFingerprint ?? null,

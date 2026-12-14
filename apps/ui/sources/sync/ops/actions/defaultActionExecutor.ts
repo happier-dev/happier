@@ -280,7 +280,7 @@ import { createUiPendingEditAction } from './pendingEdit';
 import { createUiPendingSendNowAction } from './pendingSendNow';
 import { readRequesterSessionSpawnDisposition, resolveRequesterSessionSpawnDisposition } from './requesterSessionSpawnPreparation';
 import { askBeforeFirstFullUse } from '@/sync/ops/account/requesterMachineNotice';
-import { MachineAccessMutationResultV1Schema } from '@happier-dev/protocol/machines/machineAccessV1';
+import { MachineAccessMutationResultV1Schema, requireMachineRequesterCustodyAccessV1 } from '@happier-dev/protocol/machines/machineAccessV1';
 import { createUiArtifactAction, type ArtifactSignedInLinkOpenSink, type ArtifactViewCapture } from './artifactActionDeps';
 import { createReviewLinkMaterialRegistry, type ReviewLinkMaterialRegistryV1, type ReviewLinkMaterialResolverV1 } from '@happier-dev/protocol/actions/executor/reviewLinkMaterialStore';
 import { createUiCloudSocialPostAction } from './cloudSocialPostActionDeps';
@@ -2025,8 +2025,12 @@ function deferActionPort<T>(create: () => T): () => T {
             accountContext.assertCurrent();
             const disposition = resolveRequesterSessionSpawnDisposition({ accountId: accountContext.accountId, machineId, access });
             // The class the person reviews is the one their confirmation carries to the Home.
-            if (disposition.kind === 'requester') disclosures.push({ ...disposition.disclosure,
-              ...(disposition.accessClass ? { effectiveAccessClass: disposition.accessClass.effective } : {}) });
+            if (disposition.kind === 'requester') {
+              requireMachineRequesterCustodyAccessV1({ requesterAccountId: accountContext.accountId,
+                machine: { access: null, accessClass: disposition.accessClass?.effective } });
+              disclosures.push({ ...disposition.disclosure,
+                ...(disposition.accessClass ? { effectiveAccessClass: disposition.accessClass.effective } : {}) });
+            }
           }
           const disclosure = disclosures[0];
           if (!disclosure) return defaultPreview;

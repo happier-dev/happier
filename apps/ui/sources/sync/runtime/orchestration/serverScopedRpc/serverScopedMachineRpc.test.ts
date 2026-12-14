@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpc';
+import { MACHINE_ACCESS_CLASS_HTTP_HEADER_V1, type AccessibleMachineAccessV1 } from '@happier-dev/protocol/machines/machineAccessV1';
 import { ACTION_OPERATION_RPC_METHODS_V2 } from '@happier-dev/protocol/actions/operations/v1';
 import type { FilesystemUploadInput, FilesystemDownloadInput, FilesystemUploadOutput, FilesystemDownloadOutput } from '@happier-dev/protocol/actions/filesystemActionFamily';
 import {
@@ -21,6 +22,7 @@ import type { AuthCredentials, HomeCredentialMutationEvent } from '@/auth/storag
 import { createDeferred, createRootLayoutFeaturesResponse } from '@/dev/testkit';
 import { FeatureGatesSchema } from '@happier-dev/protocol/features/payload/featureGatesSchema';
 import { createMachineReadBatchResponseFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { MachineReadBatchResponseV1Schema } from '@happier-dev/protocol/machines/machineReadBatchV1';
 import { createAccountEncryptionCurrentnessFixtureForCredentials, createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { resetRuntimeFetch, setRuntimeFetch } from '@/utils/system/runtimeFetch';
 import {
@@ -155,16 +157,30 @@ function mockScopedMachineFetch(machine: Readonly<{
     dataEncryptionKey: string | null;
     installationId?: string;
     installationPublicKey?: string;
+    access?: AccessibleMachineAccessV1;
+    accessClass?: unknown;
 }>, accountMode: 'e2ee' | 'plain' = 'e2ee'): void {
-    runtimeFetchWithServerReachabilitySpy.mockImplementation(async ({ url, init }: { url: string; init?: RequestInit }) => ({
+    runtimeFetchWithServerReachabilitySpy.mockImplementation(async ({ url, init }: { url: string; init?: RequestInit }) => {
+        // Home projects access class only when its explicit projection header is requested.
+        const projectedMachine = new Headers(init?.headers).get(MACHINE_ACCESS_CLASS_HTTP_HEADER_V1) !== '1'
+            ? { ...machine, accessClass: undefined } : machine;
+        const batchResponse = async () => {
+            // The testkit validates genuine rows. Inject malformed Server input
+            // only after that boundary fixture is serialized, so client parsing stays real.
+            const body = MachineReadBatchResponseV1Schema.parse(await createMachineReadBatchResponseFixture(init?.body,
+                id => id === machine.id ? { managedMachineRef: null, metadata: null, metadataVersion: 0,
+                    daemonState: null, daemonStateVersion: 0, ...projectedMachine, accessClass: undefined } : null).json());
+            return { ...body, results: body.results.map(result => result.status === 'found'
+                ? { ...result, machine: { ...result.machine, accessClass: projectedMachine.accessClass } } : result) };
+        };
+        return ({
         ok: true,
         status: 200,
         json: async () => url.includes('/v1/account/encryption') ? { mode: accountMode, updatedAt: 1 }
-            : url.includes('/v1/machines/read-batch') ? await createMachineReadBatchResponseFixture(init?.body,
-                id => id === machine.id ? { managedMachineRef: null, metadata: null, metadataVersion: 0,
-                daemonState: null, daemonStateVersion: 0, ...machine } : null).json()
-            : { machine },
-    }));
+            : url.includes('/v1/machines/read-batch') ? await batchResponse()
+            : { machine: projectedMachine },
+        });
+    });
 }
 
 async function useRealScopedMachineEncryption() {
@@ -234,6 +250,7 @@ getActiveServerSnapshotSpy.mockReturnValue({
 await import('@/sync/encryption/encryption');
 await import('./serverScopedMachineRpc');
 getActiveServerSnapshotSpy.mockReset();
+const { callFilesystemTransferAction } = await import('@/sync/domains/transfers/runtime/transferRuntime/plumbing/filesystemTransferActionClient');
 
 describe('machineRpcWithServerScope', () => {
     it('preserves a scoped daemon refusal through the public handoff status reader', async () => {
@@ -1188,7 +1205,9 @@ describe('machineRpcWithServerScope', () => {
         const privateHex = '9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a';
         const installationPrivateKey = Uint8Array.from(privateHex.match(/../gu)!, byte => Number.parseInt(byte, 16));
         mockScopedMachineFetch({ id: 'machine-plain', dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER,
-            installationId: 'installation', installationPublicKey }, 'plain');
+            installationId: 'installation', installationPublicKey, accessClass: 'full',
+            access: { custodian: { accountId: 'account-a', displayName: 'Alice' }, role: 'manage', resourceMode: 'plain',
+                accessState: 'ready' } }, 'plain');
         let emitted: unknown;
         const emitWithAck = vi.fn(async (_event: string, payload: { params: unknown }) => {
             emitted = payload.params;
@@ -1200,7 +1219,7 @@ describe('machineRpcWithServerScope', () => {
             directory: { kind: 'path', path: '/workspace' },
             agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
         }, requesterBootstrap: { v: 1, disposition: 'ordinary_requester', credentials: {
-            token: TOKEN_B, ...(accountMode === 'e2ee' ? { secret: SECRET_B } : {}),
+            token: TOKEN_B, ...(accountMode === 'e2ee' ? { encryption: { publicKey: SECRET_A, machineKey: SECRET_B } } : {}),
         } } } as const;
         const { machineRpcWithServerScope } = await import('./serverScopedMachineRpc');
         if (accountMode === 'plain') {
@@ -1219,14 +1238,57 @@ describe('machineRpcWithServerScope', () => {
         const { openSessionRequesterBootstrapRpcRequestV1 } = await import('@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1');
         expect(openSessionRequesterBootstrapRpcRequestV1({ request: emitted, machineId: 'machine-plain',
             installationId: 'installation', installationPrivateKey })).toEqual(request);
+        const workflowRequest = { ...request, scope: 'workflow_trigger', input: {
+            executionTarget: request.input.executionTarget, scopeId: 'trigger', operation: 'retain',
+        } } as const;
+        await expect(machineRpcWithServerScope({ machineId: 'machine-plain', method: RPC_METHODS.DAEMON_WORKFLOW_REQUESTER_CUSTODY,
+            payload: workflowRequest, serverId: 'server-b', requireEncryptedPayload: true }))
+            .resolves.toEqual({ decoded: true });
+        mockScopedMachineFetch({ id: 'machine-plain', dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER,
+            installationId: 'installation', installationPublicKey, accessClass: 'restricted',
+            access: { custodian: { accountId: 'account-b', displayName: 'Bob' }, role: 'manage', resourceMode: 'plain',
+                accessState: 'ready' } }, 'plain');
+        for (const payload of [request, emitted, workflowRequest]) {
+            await expect(machineRpcWithServerScope({ machineId: 'machine-plain',
+                method: payload === request ? RPC_METHODS.SESSION_SPAWN_NEW : RPC_METHODS.DAEMON_WORKFLOW_REQUESTER_CUSTODY,
+                payload, serverId: 'server-b', requireEncryptedPayload: true }))
+                .rejects.toMatchObject({ code: 'access_denied' });
+        }
         for (const unavailableKey of [undefined, 'AAAA', 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=']) {
             mockScopedMachineFetch({ id: 'machine-plain', dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER,
-                installationId: 'installation', ...(unavailableKey ? { installationPublicKey: unavailableKey } : {}) }, 'plain');
+                installationId: 'installation', accessClass: 'full', ...(unavailableKey ? { installationPublicKey: unavailableKey } : {}) }, 'plain');
             await expect(machineRpcWithServerScope({ machineId: 'machine-plain', method: RPC_METHODS.SESSION_SPAWN_NEW,
                 payload: request, serverId: 'server-b', requireEncryptedPayload: true }))
                 .rejects.toMatchObject({ rpcErrorCode: 'MACHINE_ENCRYPTION_UNAVAILABLE' });
         }
-        expect(emitWithAck).toHaveBeenCalledTimes(1);
+        expect(emitWithAck).toHaveBeenCalledTimes(2);
+    });
+
+    it.each(['restricted', undefined, 'unknown', null, 42, {}].flatMap(accessClass => [
+        { accessClass, malformed: false }, { accessClass, malformed: true },
+    ]))('fails closed on malformed E2EE private bootstrap and unknown recipient custody class before emission ($accessClass/$malformed)', async ({ accessClass, malformed }) => {
+        getActiveServerSnapshotSpy.mockReturnValue({ serverId: 'server-a', serverUrl: 'https://server-a.example.test', kind: 'custom', generation: 1 });
+        listServerProfilesSpy.mockReturnValue([{ id: 'server-b', serverUrl: 'https://server-b.example.test', name: 'Server B' }]);
+        getCredentialsSpy.mockResolvedValue({ token: TOKEN_B, secret: SECRET_B });
+        const encryption = await useRealScopedMachineEncryption();
+        const dataEncryptionKey = Buffer.from(await encryption.encryptEncryptionKey(machineDataKey, { suite: 'legacy', purpose: 'machine' })).toString('base64');
+        const emitWithAck = vi.fn(async (_event: string, payload: { method: string; params: unknown }) => ({ ok: true, result: await boundResponse(payload, { delivered: true }) }));
+        createEphemeralSocketSpy.mockResolvedValue({ timeout: () => ({ emitWithAck }), emitWithAck, emit() {}, disconnect() {} });
+        const { machineRpcWithServerScope } = await import('./serverScopedMachineRpc');
+        const request = { kind: 'requester_session_bootstrap_v1', input: {
+            executionTarget: { serverId: 'server-b', machineId: 'machine-1' },
+            directory: { kind: 'path', path: '/workspace' },
+            agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
+        }, requesterBootstrap: { v: 1, disposition: 'ordinary_requester', credentials: { token: TOKEN_B } } } as const;
+        const send = (payload: unknown) => machineRpcWithServerScope({ machineId: 'machine-1',
+            method: RPC_METHODS.SESSION_SPAWN_NEW, payload, serverId: 'server-b' });
+        mockScopedMachineFetch({ id: 'machine-1', dataEncryptionKey, accessClass: 'full' });
+        await expect(send(request)).resolves.toEqual({ delivered: true });
+        emitWithAck.mockClear();
+        mockScopedMachineFetch({ id: 'machine-1', dataEncryptionKey, accessClass });
+        const payload = malformed ? { kind: 'requester_session_bootstrap_v1', requesterBootstrap: {} } : request;
+        await expect(send(payload)).rejects.toMatchObject({ code: 'access_denied' });
+        expect(emitWithAck).not.toHaveBeenCalled();
     });
 
     it('preserves issued cancellation disposition when mapping the scoped machine abort error', async () => {

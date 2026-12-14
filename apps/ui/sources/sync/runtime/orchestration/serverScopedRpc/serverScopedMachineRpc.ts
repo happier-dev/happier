@@ -19,6 +19,7 @@ import { createScopedSocketConnectParams } from '@/sync/runtime/orchestration/se
 import { resolveServerScopedContext } from '@/sync/runtime/orchestration/serverScopedRpc/resolveServerScopedContext';
 import { requireMachineTransportRow, resolveScopedMachineTransport } from '@/sync/runtime/orchestration/serverScopedRpc/serverScopedRpcPool';
 import type { MachinePublishedRowV1 } from '@happier-dev/protocol/machines/machineContentKeyTransitionV1';
+import { requireMachineRequesterCustodyAccessV1, type MachineAccessClassV1 } from '@happier-dev/protocol/machines/machineAccessV1';
 import { assertMachineNotReportedOfflineV1 } from '@happier-dev/protocol/machines/machineReachabilityV1';
 import { ScopedRpcSocketConnectionTimeoutError } from '@/sync/runtime/orchestration/serverScopedRpc/serverScopedRpcSocketPool';
 import { fetchAccountEncryptionMode } from '@/sync/api/account/apiAccountEncryptionMode';
@@ -88,21 +89,34 @@ type ScopedMachineTransportSelection = Readonly<{
     mode: 'plain' | 'e2ee';
     installationId?: string | null;
     installationPublicKey?: string | null;
+    accessClass?: MachineAccessClassV1;
+    machineKind?: 'persistent' | 'ephemeral_session_runner';
 }>;
+
+function isSessionRequesterBootstrapPayload(payload: unknown): boolean {
+    return Boolean(payload && typeof payload === 'object' && 'kind' in payload
+        && payload.kind === 'requester_session_bootstrap_v1');
+}
 
 /** Private Account key material never travels plain: seal it to the selected installation or refuse. */
 async function prepareScopedMachineRequestPayload<A>(
     params: Pick<ServerScopedMachineRpcParams<A>, 'method' | 'payload' | 'requireEncryptedPayload'>,
-    target: Readonly<{ machineId: string; targetServerId: string }>,
+    target: Readonly<{ machineId: string; targetServerId: string; targetAccountId?: string }>,
     transport: ScopedMachineTransportSelection,
 ): Promise<unknown> {
-    if (!params.requireEncryptedPayload || transport.mode !== 'plain') return params.payload;
+    const privateBootstrap = isSessionRequesterBootstrapPayload(params.payload);
+    if (!privateBootstrap && (!params.requireEncryptedPayload || transport.mode !== 'plain')) return params.payload;
     const { SessionRequesterBootstrapRpcRequestV1Schema, sealSessionRequesterBootstrapRpcRequestV1 } =
         await import('@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1');
     const request = SessionRequesterBootstrapRpcRequestV1Schema.safeParse(params.payload);
+    if (privateBootstrap) requireMachineRequesterCustodyAccessV1({ requesterAccountId: target.targetAccountId ?? '',
+        machine: { accessClass: transport.accessClass, kind: transport.machineKind } });
+    if (transport.mode !== 'plain') return params.payload;
     const installationId = transport.installationId;
     const publicKey = readMachineInstallationPublicKey(transport.installationPublicKey);
-    if (params.method !== RPC_METHODS.SESSION_SPAWN_NEW || !request.success || !installationId || !publicKey
+    const expectedMethod = request.success && request.data.scope === 'workflow_trigger'
+        ? RPC_METHODS.DAEMON_WORKFLOW_REQUESTER_CUSTODY : RPC_METHODS.SESSION_SPAWN_NEW;
+    if (params.method !== expectedMethod || !request.success || !installationId || !publicKey
         || request.data.input.executionTarget.machineId !== target.machineId
         || request.data.input.executionTarget.serverId !== target.targetServerId) {
         throw createRpcCallError({ error: 'Private Machine payload requires an encrypted transport', errorCode: 'MACHINE_ENCRYPTION_UNAVAILABLE' });
@@ -306,13 +320,14 @@ async function machineRpcWithServerTransport<R, A>(
     observedMachine?: MachinePublishedRowV1,
 ): Promise<R> {
     const configuredTimeoutMs = resolveMachineRpcTimeoutMs(params.timeoutMs);
+    const privateBootstrap = isSessionRequesterBootstrapPayload(params.payload);
     const guarded = isGuardedMachineRpcMethod(params.method);
     const allowDirect = guarded
         ? await timeoutBudget.runWithinTimeout('scoped', async (timeoutMs) =>
             await resolveTransferPolicyAllowsMachineRpcDirect({ serverId: params.serverId ?? undefined, timeoutMs, signal: params.signal }))
         : true;
     const policyPreferScoped = guarded && !allowDirect;
-    const initialPreferScoped = params.preferScoped === true || params.requireEncryptedPayload === true || policyPreferScoped;
+    const initialPreferScoped = params.preferScoped === true || params.requireEncryptedPayload === true || policyPreferScoped || privateBootstrap;
     const requestedServerId = normalizeId(params.serverId);
     const requestedAccountId = normalizeId(params.accountId);
     const activeServerId = normalizeId(getActiveServerSnapshot().serverId);
@@ -448,28 +463,33 @@ async function machineRpcWithServerTransport<R, A>(
         try {
             const credentials = context.credentials;
             // A row obtained with an older bearer cannot open transport for its replacement.
-            const machineForTransport = observedMachine && requireMachineTransportRow(
+            const admittedMachine = observedMachine && requireMachineTransportRow(
                 params.exactHomeMachineAdmission && resolveAuthCredentialsScopeKey(params.exactHomeMachineAdmission.credentials)
                     === resolveAuthCredentialsScopeKey(credentials ?? { token: context.token })
                     ? observedMachine : null,
             );
+            const machineForTransport = privateBootstrap && !admittedMachine?.accessClass ? undefined : admittedMachine;
             // On Sync's own applied Home, Account and credential, its push-maintained
             // Machine projection is the authority the same Home would serve: no row read.
-            const projected = await timeoutBudget.runWithinTimeout('scoped', async () =>
+            const capturedProjection = await timeoutBudget.runWithinTimeout('scoped', async () =>
                 await apiSocket.captureBoundMachineRpcContent({
                     serverId: context.targetServerId, accountId: context.targetAccountId,
                     credentials: credentials ?? { token: context.token },
                 }, context.machineId, setupCancellation.signal));
-            if (projected?.kind === 'locked') {
+            if (capturedProjection?.kind === 'locked') {
                 // Sync refused this Machine (lock, downgrade pin, non-ready access). Re-reading
                 // the row from the same Home would re-admit exactly what Sync refused.
                 throw createRpcCallError({ error: `Machine encryption not found for ${context.machineId}`,
                     errorCode: 'MACHINE_ENCRYPTION_UNAVAILABLE' });
             }
+            // Older projections omit this optional fact. Sensitive delivery selects
+            // the existing row read with its class projection before any work is sent.
+            const projected = privateBootstrap && !capturedProjection?.accessClass ? null : capturedProjection;
             // The exact captured transport is known now; register before the
             // independent runner-trust preparation can yield to ready peers.
             machineRowsPreparation = !machineForTransport && !projected && context.readTransport
-                ? prepareMachineRows({ readTransport: context.readTransport, signal: setupCancellation.signal }) : undefined;
+                ? prepareMachineRows({ readTransport: context.readTransport, signal: setupCancellation.signal,
+                    includeAccessClass: privateBootstrap }) : undefined;
             // Authentication/socket readiness does not depend on opening Machine content.
             // Both preparations consume the same caller deadline; no RPC is emitted until
             // the fresh key/access checks below have admitted its exact content context.
@@ -528,6 +548,7 @@ async function machineRpcWithServerTransport<R, A>(
                         readTransport: context.readTransport,
                         preparedMachineRows: machineRowsPreparation,
                         observedMachine: machineForTransport,
+                        includeAccessClass: privateBootstrap,
                         readAccountMode: async () => {
                             const request = createServerRequestForExplicitServerScope({
                                 serverUrl: context.targetServerUrl, token: context.token,

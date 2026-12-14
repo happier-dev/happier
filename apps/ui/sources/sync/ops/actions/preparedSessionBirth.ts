@@ -15,6 +15,7 @@ import { serializeSessionInputRequestEqualityIntentV1, SESSION_INPUT_REQUEST_MET
     SESSION_MESSAGE_PROVENANCE_META_KEY } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
 import type { MachinePublishedRowV1 } from '@happier-dev/protocol/machines/machineContentKeyTransitionV1';
+import { requireMachineRequesterCustodyAccessV1 } from '@happier-dev/protocol/machines/machineAccessV1';
 import { readMachineIsolationV1 } from '@happier-dev/protocol/machines/machineIsolationV1';
 import { readMachineIsolationSnapshotFromMetadataV1 } from '@happier-dev/protocol/machines/machineIsolationPolicyV1';
 import { decodePlainMachineStoredContent } from '@happier-dev/protocol/machines/machineStoredContent';
@@ -118,7 +119,7 @@ export async function createUiPreparedSessionBirthV1(
     account.assertCurrent();
     const readTransport = account.readTransport;
     if (!readTransport) return { type: 'error', code: 'target_unavailable', retryable: true };
-    const machine = (await readMachineRows({ readTransport, projection: MACHINE_PREPARED_BIRTH_PROJECTION_V1,
+    const machine = (await readMachineRows({ readTransport, projection: MACHINE_PREPARED_BIRTH_PROJECTION_V1, includeAccessClass: true,
         machineIds: [input.executionTarget.machineId], signal: args.signal })).get(input.executionTarget.machineId);
     account.assertCurrent();
     const installationId = machine?.installationId;
@@ -128,6 +129,7 @@ export async function createUiPreparedSessionBirthV1(
         && machine.access.resourceMode === 'e2ee' && machine.kind === 'persistent' && !machine.managedMachineRef && !machine.deploymentApp;
     const writesSessionSelf = accountMode === 'e2ee'
         && accountEncryption.pqEnrollmentAvailable === true && ownContentRootTarget;
+    if (!writesSessionSelf) requireMachineRequesterCustodyAccessV1({ requesterAccountId: account.accountId, machine });
     const nativeSandbox = await resolvePreparedBirthNativeSandbox(account, input, machine, accountEncryption, args.signal);
     const modelSelection = readAuthoredSessionModelSelection(input) ?? undefined;
     const modelBinding = modelSelection?.v === 2 && modelSelection.ref.source === 'team_resource'
@@ -286,11 +288,14 @@ export async function createUiPreparedSessionBirthV1(
                 })) } : undefined;
             const requesterBootstrap = usesOwnRoot
                 ? { v: 1 as const, kind: 'own_content_root_v1' as const, installationId }
-                : sealSessionRequesterBootstrapRpcRequestV1({ request: {
-                    kind: 'requester_session_bootstrap_v1', input: { ...input, teamCredentialBindings },
-                    requesterBootstrap: { ...buildRequesterSessionCreationContext(accountMode, account.credentials),
-                        sessionId: birth.sessionId, sessionCreationDisposition: birth.disposition },
-                }, installationId, installationPublicKey, randomBytes }).requesterBootstrap;
+                : (() => {
+                    requireMachineRequesterCustodyAccessV1({ requesterAccountId: account.accountId, machine });
+                    return sealSessionRequesterBootstrapRpcRequestV1({ request: {
+                        kind: 'requester_session_bootstrap_v1', input: { ...input, teamCredentialBindings },
+                        requesterBootstrap: { ...buildRequesterSessionCreationContext(accountMode, account.credentials),
+                            sessionId: birth.sessionId, sessionCreationDisposition: birth.disposition },
+                    }, installationId, installationPublicKey, randomBytes }).requesterBootstrap;
+                })();
             const body = SessionPendingTemplateOnboardingRequestV1Schema.parse({
                 request: { v: 1, sessionId: birth.sessionId,
                     targetMachineId: input.executionTarget.machineId, localId, content: content.content, usageTimingV1,

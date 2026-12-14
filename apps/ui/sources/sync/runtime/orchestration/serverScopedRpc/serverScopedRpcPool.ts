@@ -2,6 +2,8 @@ import type { HomeCarrier } from '@/sync/runtime/homeCarrier';
 import type { Encryption, MachineEncryptionContext, MachineEncryptionContextInput } from '@/sync/encryption/encryption';
 import { areMachineEncryptionContextInputsEqual, readMachineEncryptionContextInput } from '@/sync/encryption/machineEncryption';
 import { MachineKeyBasisStoredReadV1Schema, type MachinePublishedRowV1 } from '@happier-dev/protocol/machines/machineContentKeyTransitionV1';
+import type { MachineAccessClassV1 } from '@happier-dev/protocol/machines/machineAccessV1';
+import { readMachineIdentityFields } from '@/sync/domains/machines/normalizePlainMachineRow';
 import {
     isTerminalAuthError,
 } from '@/sync/runtime/connectivity/authErrors';
@@ -36,6 +38,8 @@ function machineRowTimeoutError() {
 type MachineInstallationTransportIdentity = Readonly<{
     installationId?: string | null;
     installationPublicKey?: string | null;
+    accessClass?: MachineAccessClassV1;
+    machineKind?: 'persistent' | 'ephemeral_session_runner';
     /** Existing retained key/access selection, not a new lifetime or an allow verdict. */
     readScope?: object;
 }>;
@@ -49,7 +53,8 @@ function normalizeId(raw: unknown): string {
 }
 
 type MachineTransportSelection = Readonly<{
-    machine: Parameters<typeof resolvePublishedMachineDataEncryptionKeyV1>[0]['machine'] & MachineInstallationTransportIdentity;
+    machine: Parameters<typeof resolvePublishedMachineDataEncryptionKeyV1>[0]['machine']
+        & Pick<MachineInstallationTransportIdentity, 'installationId' | 'installationPublicKey' | 'accessClass'>;
     identity: MachineEncryptionContextInput;
     selectedContext?: MachineEncryptionContext;
     metadataVersion?: number;
@@ -163,6 +168,7 @@ async function fetchMachineTransport(params: Readonly<{
     readTransport?: CapturedServerReadTransport;
     preparedMachineRows?: PreparedMachineRows;
     observedMachine?: MachinePublishedRowV1;
+    includeAccessClass?: boolean;
     signal?: AbortSignal;
 }>): Promise<MachineTransportEvidence | null> {
     const incumbentContext = params.encryption?.getMachineEncryptionContext(params.machineId);
@@ -177,6 +183,7 @@ async function fetchMachineTransport(params: Readonly<{
             ? { machine: (await (params.preparedMachineRows
                 ? params.preparedMachineRows.read([params.machineId], cancellation.signal)
                 : readMachineRows({ readTransport: params.readTransport, machineIds: [params.machineId],
+                    includeAccessClass: params.includeAccessClass,
                     signal: cancellation.signal }))).get(params.machineId) }
             : await readExplicitMachineTransportRow({ ...params, authorityKey: params.cacheKey,
                 signal: cancellation.signal ?? new AbortController().signal });
@@ -190,6 +197,7 @@ async function fetchMachineTransport(params: Readonly<{
                 dataEncryptionKey?: unknown;
                 runnerContentKeyBinding?: unknown;
                 access?: unknown;
+                accessClass?: unknown;
                 keyBasis?: unknown;
                 metadataVersion?: number;
                 daemonStateVersion?: number;
@@ -221,7 +229,7 @@ async function fetchMachineTransport(params: Readonly<{
                 id: params.machineId, kind: machine?.kind, installationId: machine?.installationId,
                 installationPublicKey: machine?.installationPublicKey,
                 dataEncryptionKey: published, runnerContentKeyBinding: machine?.runnerContentKeyBinding,
-                access: machine?.access,
+                access: machine?.access, accessClass: readMachineIdentityFields({ accessClass: machine.accessClass }).accessClass,
             },
             identity, metadataVersion, daemonStateVersion,
             selectedContext: context ?? undefined,
@@ -275,6 +283,7 @@ export async function resolveScopedMachineTransport(params: Readonly<{
     preparedMachineRows?: PreparedMachineRows;
     /** Exact row already read by this invocation under its captured Account. */
     observedMachine?: MachinePublishedRowV1;
+    includeAccessClass?: boolean;
     signal?: AbortSignal;
 }>): Promise<ScopedMachineTransport | null> {
     const machineId = normalizeId(params.machineId);
@@ -301,6 +310,7 @@ export async function resolveScopedMachineTransport(params: Readonly<{
             readTransport: params.readTransport,
             preparedMachineRows: params.preparedMachineRows,
             observedMachine: params.observedMachine,
+            includeAccessClass: params.includeAccessClass,
             signal: params.signal,
         });
     if (!evidence) return null;
@@ -340,7 +350,9 @@ export async function resolveScopedMachineTransport(params: Readonly<{
         isCurrent: () => isEvidenceCurrent() && localContext?.isCurrent() !== false,
     };
     const installation = { readScope: evidence.identity, installationId: evidence.machine.installationId ?? null,
-        installationPublicKey: evidence.machine.installationPublicKey ?? null };
+        installationPublicKey: evidence.machine.installationPublicKey ?? null,
+        accessClass: evidence.machine.accessClass,
+        machineKind: evidence.machine.kind };
     if (resolution.status === 'legacy') return { mode: 'e2ee', dataKey: null, context, ...installation };
     return resolution.status === 'plain'
         ? { mode: 'plain', context, ...installation }
