@@ -19,14 +19,14 @@ public class HappierActivityNotificationsModule: Module {
     }
 
     Function("removeContext") { (serverId: String, accountId: String?, registrationId: String?) -> Bool in
-      guard let root = self.preparedRoot else { return false }
+      guard let root = ActivityNotificationStorageLocation.appGroupRoot(bundle: .main, fileManager: .default) else { return false }
       return try ActivityPreparedContext.remove(
         root: root, serverId: serverId, accountId: accountId, registrationId: registrationId
       )
     }
 
     Function("clearContext") { () in
-      guard let root = self.preparedRoot else { return }
+      guard let root = ActivityNotificationStorageLocation.appGroupRoot(bundle: .main, fileManager: .default) else { return }
       try ActivityPreparedContext.remove(root: root)
     }
 
