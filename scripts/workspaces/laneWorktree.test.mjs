@@ -34,14 +34,23 @@ async function fixture(t) {
   return { repo, env, git, availableBytes: 2 * CONTROLLER_DISK_FLOOR_BYTES - 1 };
 }
 
-test('lane creator records its detached worktree and reports pressure before starting another', async (t) => {
+test('create checks free space without measuring other lanes and sweep reports their allocations', async (t) => {
   const repo = await fixture(t);
   const before = repo.git('rev-parse', 'HEAD');
   const log = [];
+  const measured = [];
+  let observations = 0;
+  let availableBytes = 2 * CONTROLLER_DISK_FLOOR_BYTES;
   const run = (...args) => runLaneWorktreeCommand({
     ...repo, args, write: message => log.push(message),
-    observe: () => ({ availableBytes: repo.availableBytes }),
-    measure: async () => 4096,
+    observe: () => {
+      observations++;
+      return { availableBytes };
+    },
+    measure: async path => {
+      measured.push(path);
+      return 4096;
+    },
   });
   const first = await run('create', 'LANE-ONE');
   assert.equal(first.base, before);
@@ -50,9 +59,20 @@ test('lane creator records its detached worktree and reports pressure before sta
 
   assert.deepEqual((await run('list')).map(({ lane }) => lane), ['LANE-ONE']);
   await assert.rejects(run('create', 'lane-one'), /already exists/u);
-  await run('create', 'LANE-TWO');
-  assert.ok(log.some(message => /1 registered lane worktree.*4096 bytes/u.test(message)), log.join('\n'));
-  assert.ok(log.some(message => message.includes(`${2 * CONTROLLER_DISK_FLOOR_BYTES} bytes`)), log.join('\n'));
+  const second = await run('create', 'LANE-TWO', '--sparse=selected');
+  assert.ok(!log.some(message => message.includes('WARNING')), log.join('\n'));
+  availableBytes = repo.availableBytes;
+  await run('create', 'LANE-THREE', '--sparse=selected');
+  assert.equal(observations, 4);
+  assert.deepEqual(measured, []);
+  assert.ok(log.some(message => /2 registered lane worktree/u.test(message)), log.join('\n'));
+  assert.ok(log.some(message => message.includes('WARNING') && message.includes(`${availableBytes} bytes`)
+    && message.includes(`${2 * CONTROLLER_DISK_FLOOR_BYTES} bytes`)), log.join('\n'));
+  const { inventory } = await run('sweep');
+  assert.equal(measured.length, 3);
+  assert.deepEqual(inventory.map(({ lane, bytes }) => [lane, bytes]),
+    [[first.lane, 4096], [second.lane, 4096], ['LANE-THREE', 4096]]);
+  assert.ok(log.some(message => /3 registered lane worktree.*12288 bytes/u.test(message)), log.join('\n'));
   assert.equal(repo.git('rev-parse', 'HEAD'), before);
 });
 

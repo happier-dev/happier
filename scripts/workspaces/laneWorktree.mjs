@@ -134,7 +134,7 @@ async function publishRegistry(path, records) {
   }
 }
 
-async function reportPressure({ existing, root, observe, measure, write, now }) {
+async function reportInventory({ existing, measure, write, now }) {
   const measured = await Promise.all(existing.map(async (record) => {
     try {
       return { record, bytes: await measure(record.path), error: null };
@@ -152,10 +152,6 @@ async function reportPressure({ existing, root, observe, measure, write, now }) 
   const bytes = inventory.reduce((sum, record) => sum + (record.bytes ?? 0), 0);
   const missing = inventory.filter(record => record.bytes === null).length;
   write(`${existing.length} registered lane worktree(s), ${bytes} bytes measured${missing ? `, ${missing} unmeasured` : ''}`);
-  const { availableBytes } = observe(root);
-  if (availableBytes < advisoryBytes) {
-    write(`WARNING: ${availableBytes} bytes are free for new lane worktrees, below the ${advisoryBytes} bytes advisory threshold.`);
-  }
   return inventory;
 }
 
@@ -487,8 +483,17 @@ export async function runLaneWorktreeCommand({ args, repo = process.cwd(), env =
   const listed = registeredPaths(listings);
   const existing = records.filter(record => listed.has(record.path));
   if (operation === 'list') return existing;
-  const inventory = operation === 'create' || (operation === 'sweep' && includeInventory)
-    ? await reportPressure({ existing, root, observe, measure, write, now }) : [];
+  const inventoryRequested = operation === 'sweep' && includeInventory;
+  const inventory = inventoryRequested ? await reportInventory({ existing, measure, write, now }) : [];
+  if (operation === 'create' || inventoryRequested) {
+    const { availableBytes } = observe(root);
+    if (operation === 'create') {
+      write(`${existing.length} registered lane worktree(s), ${availableBytes} bytes free`);
+    }
+    if (availableBytes < advisoryBytes) {
+      write(`WARNING: ${availableBytes} bytes are free for new lane worktrees, below the ${advisoryBytes} bytes advisory threshold.`);
+    }
+  }
   const finish = async result => {
     if (operation !== 'sweep' || !postUnregistered) return result;
     const paths = registeredPaths(await git(['worktree', 'list', '--porcelain', '-z'], main));
