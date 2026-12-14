@@ -114,6 +114,23 @@ describe("app/monitoring/sentryLogRedaction", () => {
         expect((redacted.request as { url: string }).url).toBe("https://server.example.test/v1/auth/external/github/callback");
     });
 
+    it("removes thrown input from a tagged HTTP failure without SDK request metadata", () => {
+        const input = "SENTINEL_THROWN_INPUT";
+        const originalException = Object.assign(new TypeError(`invalid request: ${input}`), { code: "EINVAL" });
+        const stacktrace = { frames: [{ filename: "route.ts", lineno: 12 }] };
+        const event = {
+            tags: { "http.method": "POST" },
+            exception: { values: [{ type: "TypeError", value: originalException.message, stacktrace }] },
+            extra: { __serialized__: { input }, correlation: "safe-id" },
+        } satisfies Event;
+
+        const redacted = redactSentryEvent(event, { originalException });
+
+        expect(JSON.stringify(redacted)).not.toContain(input);
+        expect(redacted.exception.values).toEqual([{ type: "TypeError", value: "TypeError (EINVAL)", stacktrace }]);
+        expect(redacted.extra).toEqual({ correlation: "safe-id" });
+    });
+
     it("redacts the public-share messages grant header from Sentry request events", () => {
         const grant = "SENTINEL_PUBLIC_SHARE_MESSAGES_GRANT";
         const event = {

@@ -55,14 +55,15 @@ describe("app/api/utils/enableErrorHandlers (sentry)", () => {
         const secret = "SENTINEL_PUBLIC_SHARE_CAPABILITY";
         const app = Fastify({ logger: false }) as any;
         enableErrorHandlers(app);
+        const failure = new Error(`boom at /v1/public-share/${secret}`);
         app.get("/v1/public-share/:token", async () => {
-            throw new Error(`boom at /v1/public-share/${secret}`);
+            throw failure;
         });
 
         const response = await app.inject({ method: "GET", url: `/v1/public-share/${secret}` });
 
         expect(response.statusCode).toBe(500);
         expect(sentryTags.get("http.path")).toBe("/v1/public-share/:token");
-        expect(String(captureExceptionSpy.mock.calls.at(-1)?.[0])).not.toContain(secret);
+        expect(captureExceptionSpy.mock.calls.at(-1)?.[0]).toBe(failure);
     });
 });
