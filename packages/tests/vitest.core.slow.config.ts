@@ -1,13 +1,14 @@
 import { defineConfig, mergeConfig } from 'vitest/config';
 
 import { resolveVitestFeatureTestExcludeGlobs } from '../../scripts/testing/featureTestGating';
+import { CORE_E2E_SLOW_TEST_SUFFIX } from '../../scripts/testing/lib/testFileNames.mjs';
 import { createUiProductionHooksVitestConfig } from './vitest.uiProductionHooks';
 
 export default mergeConfig(createUiProductionHooksVitestConfig(), defineConfig({
   test: {
     environment: 'node',
     tags: [{ name: 'decisive' }],
-    include: ['suites/core-e2e/**/*.slow.e2e.test.ts'],
+    include: [`suites/core-e2e/**/*${CORE_E2E_SLOW_TEST_SUFFIX}`],
     globalSetup: ['src/testkit/vitest/globalSetup.coreSlow.ts'],
     testTimeout: 180_000,
     hookTimeout: 180_000,

@@ -2,6 +2,8 @@ import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+
+import { CORE_E2E_SLOW_TEST_SUFFIX } from '../../../scripts/testing/lib/testFileNames.mjs';
 import { shouldUseCliSourceEntrypoint } from '../src/testkit/process/providerSourcePreparation.mjs';
 
 const SCRIPT_DIR = dirname(fileURLToPath(import.meta.url));
@@ -159,10 +161,7 @@ export function buildExtendedDbCommandPlan({ db, mode, databaseUrl, contractFile
   const e2eStep = {
     kind: 'e2e',
     command: 'pnpm',
-    args: e2eFile === undefined ? ['run', 'test:e2e'] : [
-      '--filter', '@happier-dev/tests', 'exec', 'node', 'scripts/run-vitest-with-heartbeat.mjs',
-      '--config', 'vitest.core.slow.config.ts', ...e2eFiles,
-    ],
+    args: ['run', 'test:e2e'],
     env: {
       // Core fixtures launch the server with the workspace source loader too.
       // Apply their skip before global setup, which runs before fixture creation.
@@ -290,9 +289,17 @@ export function buildExtendedDbCommandPlan({ db, mode, databaseUrl, contractFile
   }
 
   if (mode === 'e2e' || mode === 'ui') {
-    const selectedStep = mode === 'ui' ? uiStep : e2eStep;
-    if ((mode === 'ui' || e2eFile !== undefined) && usesSourceEntrypoint) return [selectedStep];
-    return [prebuildCliSharedStep, prebuildCliStep, selectedStep];
+    const selectedE2eSteps = e2eFile === undefined ? [e2eStep] : [false, true].flatMap(slow => {
+      const files = e2eFiles.filter(file => file.endsWith(CORE_E2E_SLOW_TEST_SUFFIX) === slow);
+      if (files.length === 0) return [];
+      return [{ ...e2eStep, args: [
+        '--filter', '@happier-dev/tests', 'exec', 'node', 'scripts/run-vitest-with-heartbeat.mjs',
+        '--config', slow ? 'vitest.core.slow.config.ts' : 'vitest.core.fast.config.ts', ...files,
+      ] }];
+    });
+    const selectedSteps = mode === 'ui' ? [uiStep] : selectedE2eSteps;
+    if ((mode === 'ui' || e2eFile !== undefined) && usesSourceEntrypoint) return selectedSteps;
+    return [prebuildCliSharedStep, prebuildCliStep, ...selectedSteps];
   }
   if (mode === 'contract') {
     return db === 'mysql'

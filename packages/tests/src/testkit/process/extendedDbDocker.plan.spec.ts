@@ -121,6 +121,25 @@ describe('extended db docker plan', () => {
     }
   });
 
+  it('routes exact fast and slow e2e files through their own runner on one disposable database', () => {
+    const databaseUrl = 'postgresql://localhost/disposable';
+    const voice = 'suites/core-e2e/voice.leaseMint.accountScoped.feat.voice.test.ts';
+    const anotherFast = 'suites/core-e2e/voice.agentTranscriptPersistence.e2e.test.ts';
+    const slow = 'suites/core-e2e/teamSetup.A.slow.e2e.test.ts';
+    const e2eFile = [voice, slow, anotherFast];
+    const parsed = parseArgs(['node', 'run-extended-db-docker.mjs', '--db', 'postgres', '--mode', 'e2e',
+      ...e2eFile.flatMap(file => ['--e2e-file', file])]);
+    expect(parsed['e2e-file']).toEqual(e2eFile);
+
+    const plan = buildExtendedDbCommandPlan({ db: 'postgres', mode: 'e2e', databaseUrl, e2eFile,
+      env: { HAPPIER_E2E_PROVIDER_USE_CLI_SOURCE_ENTRYPOINT: '1' } });
+    expect(plan.map(step => step.kind)).toEqual(['e2e', 'e2e']);
+    expect(plan.map(step => step.args.slice(5))).toEqual([
+      ['--config', 'vitest.core.fast.config.ts', voice, anotherFast],
+      ['--config', 'vitest.core.slow.config.ts', slow],
+    ]);
+    expect(plan.map(step => step.env.HAPPIER_TEST_POSTGRES_DATABASE_URL)).toEqual([databaseUrl, databaseUrl]);
+  });
   it('isolates every provider contract step while leaving its migrated template untouched', () => {
     const containerId = 'a'.repeat(64);
     for (const db of ['postgres', 'mysql'] as const) {

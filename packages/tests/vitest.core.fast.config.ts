@@ -2,6 +2,7 @@ import { resolveVitestWorkers } from '../../scripts/testing/vitestWorkers';
 import { defineConfig, mergeConfig } from 'vitest/config';
 
 import { resolveVitestFeatureTestExcludeGlobs } from '../../scripts/testing/featureTestGating';
+import { CORE_E2E_SLOW_TEST_SUFFIX } from '../../scripts/testing/lib/testFileNames.mjs';
 import { createUiProductionHooksVitestConfig } from './vitest.uiProductionHooks';
 
 export default mergeConfig(createUiProductionHooksVitestConfig(), defineConfig({
@@ -19,7 +20,7 @@ export default mergeConfig(createUiProductionHooksVitestConfig(), defineConfig({
       'src/testkit/**/*.{test,spec}.ts',
     ],
     globalSetup: ['src/testkit/vitest/globalSetup.coreFast.ts'],
-    exclude: ['suites/core-e2e/**/*.slow.e2e.test.ts', ...resolveVitestFeatureTestExcludeGlobs()],
+    exclude: [`suites/core-e2e/**/*${CORE_E2E_SLOW_TEST_SUFFIX}`, ...resolveVitestFeatureTestExcludeGlobs()],
     testTimeout: 180_000,
     hookTimeout: 180_000,
     globals: false,

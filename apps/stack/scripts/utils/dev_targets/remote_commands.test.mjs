@@ -276,12 +276,19 @@ test('extended DB harness admits its composed demand once before Docker and nest
   const { launcher, admissionRoot } = await installNativeAdmissionFixture({ root: fixture.root });
   await chmod(launcher, 0o755);
   const checkout = fixture.path('native-owner');
-  const scripts = join(checkout, 'packages/tests/scripts');
   const server = join(checkout, 'apps/server');
-  await Promise.all([mkdir(scripts, { recursive: true }), mkdir(server, { recursive: true }),
+  await Promise.all([mkdir(server, { recursive: true }),
     mkdir(join(checkout, 'scripts/workspaces'), { recursive: true })]);
-  for (const name of ['run-extended-db-docker.mjs', 'extended-db-docker.plan.mjs']) {
-    copyFileSync(new URL(`../../../../../packages/tests/scripts/${name}`, import.meta.url), join(scripts, name));
+  for (const entry of [
+    'packages/tests/scripts/run-extended-db-docker.mjs',
+    'packages/tests/scripts/extended-db-docker.plan.mjs',
+    'packages/tests/scripts/extended-db-docker.ownership.mjs',
+    'packages/tests/src/testkit/process/providerSourcePreparation.mjs',
+    'scripts/testing/lib/testFileNames.mjs',
+  ]) {
+    const destination = join(checkout, entry);
+    await mkdir(dirname(destination), { recursive: true });
+    copyFileSync(new URL(`../../../../../${entry}`, import.meta.url), destination);
   }
   const pnpmOwner = new URL('../../../../../scripts/workspaces/execPnpmCommand.mjs', import.meta.url);
   await writeFile(join(checkout, 'scripts/workspaces/execPnpmCommand.mjs'), `export * from ${JSON.stringify(pnpmOwner.href)};\n`);
@@ -322,6 +329,7 @@ process.exitCode = result.status ?? 1;
   writeFakeBin({ root: fixture.root, name: 'docker', content: `#!/bin/sh
 case "$1" in
   info) exec '${process.execPath}' '${probe}' docker ;;
+  ps) exit 0 ;;
   run) printf '%064d\\n' 0 ;;
   inspect) printf 'healthy\\n' ;;
   port) printf '127.0.0.1:54321\\n' ;;

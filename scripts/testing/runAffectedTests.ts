@@ -9,6 +9,7 @@ import { STUB_PROVIDER_PRESET_IDS, resolveProviderRunPreset } from '../../packag
 import { AFFECTED_TEST_USAGE, allowsEmptyAffectedFileSelection, readAffectedFileSelection, readOption } from './affectedFileSelection.mjs';
 import { runCommandSuite, type CommandSuiteEntry } from './lib/runCommandSuite.ts';
 import { runPnpmCommand } from './lib/runPnpmCommand.ts';
+import { CORE_E2E_SLOW_TEST_SUFFIX } from './lib/testFileNames.mjs';
 import { discoverWorkspaceManifests, resolveOwningWorkspaceDirectory } from './lib/workspaceManifests.ts';
 import { resolveRootUnitCommandOwners, runRootTests } from './runRootTests.ts';
 
@@ -40,7 +41,6 @@ const AGENT_PREFIX = `${TESTS_DIR}/suites/agents/`;
 const MATRIX_FILE = `${AGENT_PREFIX}provider.matrix.test.ts`;
 type ProviderMatrixEntry = { preset: string; tier: 'smoke' | 'extended'; scenarios: string[] };
 
-const SLOW_SUFFIX = '.slow.e2e.test.ts';
 const VITEST_CONFIG_NAMES = ['vitest.config.ts', 'vitest.config.mts', 'vitest.config.mjs', 'vitest.config.js'];
 
 type AffectedCommand = CommandSuiteEntry & { env?: Record<string, string>; rootUnitFiles?: readonly string[] };
@@ -58,7 +58,7 @@ export function planAffectedTestCommands(selection: Readonly<{
 }>): AffectedCommand[] {
   const journey = [...new Set(selection.journeyFiles)].sort();
   const ui = journey.filter(file => file.startsWith(UI_E2E_PREFIX));
-  const slow = journey.filter(file => !file.startsWith(UI_E2E_PREFIX) && file.endsWith(SLOW_SUFFIX));
+  const slow = journey.filter(file => !file.startsWith(UI_E2E_PREFIX) && file.endsWith(CORE_E2E_SLOW_TEST_SUFFIX));
   const fast = journey.filter(file => !ui.includes(file) && !slow.includes(file) && file !== DBW_NATIVE_DEPLOYMENT);
   const commands: AffectedCommand[] = [];
   if (fast.length) commands.push({ id: 'core-e2e fast',
@@ -452,8 +452,8 @@ export async function runAffectedTests(args: readonly string[], rootDir = proces
     process.stdout.write(`${JSON.stringify({
       agentFiles: selection.agentFiles,
       providerMatrix: selection.providerMatrix,
-      coreFast: core.filter(file => !file.endsWith(SLOW_SUFFIX)),
-      coreSlow: core.filter(file => file.endsWith(SLOW_SUFFIX)),
+      coreFast: core.filter(file => !file.endsWith(CORE_E2E_SLOW_TEST_SUFFIX)),
+      coreSlow: core.filter(file => file.endsWith(CORE_E2E_SLOW_TEST_SUFFIX)),
       dbwNativeDeployment: selection.journeyFiles.includes(DBW_NATIVE_DEPLOYMENT),
       uiShards: planSelectedUiE2eShards({ selected: ui, all: listUiE2eSpecs(rootDir) }),
     })}\n`);

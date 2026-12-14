@@ -1,5 +1,5 @@
 import { FEATURE_IDS } from './protocolFeatureIds.ts';
-import { TEST_FILE_RE as UNIT_TEST_RE } from './testFileNames.mjs';
+import { CORE_E2E_SLOW_TEST_SUFFIX, TEST_FILE_RE as UNIT_TEST_RE } from './testFileNames.mjs';
 import {
   matchesWorkspaceScriptTarget,
   resolveRootScriptWorkspaceTargets,
@@ -446,7 +446,7 @@ export function classifyTestFile(context: TestLaneContext, relativePath: string)
     if (relativePath.includes('/suites/agents/')) return /\.test\.ts$/.test(relativePath) ? 'test:agents' : null;
     if (relativePath.includes('/suites/stress/')) return /\.test\.ts$/.test(relativePath) ? 'test:stress' : null;
     if (relativePath.includes('/suites/core-e2e/')) {
-      if (/\.slow\.e2e\.test\.ts$/.test(relativePath)) return 'test:e2e:core:slow';
+      if (relativePath.endsWith(CORE_E2E_SLOW_TEST_SUFFIX)) return 'test:e2e:core:slow';
       return /\.test\.ts$/.test(relativePath) ? 'test:e2e:core:fast' : null;
     }
     if (relativePath.includes('/suites/contracts/')) return /\.test\.ts$/.test(relativePath) ? 'test:e2e:core:fast' : null;
