@@ -16,9 +16,11 @@ import { PLUGIN_MANIFEST } from './manifest.js';
 describe('activate', () => {
   it('reexports the activation compiled by its canonical public plugin definition', async () => {
     expect(Object.keys(PLUGIN_MANIFEST.contributes).sort()).toEqual([
+      'actions',
       'agents',
       'connectedAccountDescriptors',
       'hooks',
+      'inputTypes',
       'managedDependencies',
       'mcp',
       'resources',
@@ -246,6 +248,8 @@ describe('activate', () => {
         registerExternalSessionTakeover: noop,
       },
       connectedAccounts: { register: noop },
+      actions: { register: noop },
+      resources: { registerDynamicResource: noop },
       hooks: { register: noop },
       mcp: { registerDiscoverySource: noop, registerServer: noop },
       voiceProviders: { register: noop },

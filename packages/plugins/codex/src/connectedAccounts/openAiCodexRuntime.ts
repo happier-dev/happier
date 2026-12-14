@@ -1,3 +1,4 @@
+import { PluginError } from '@happier-dev/plugin-sdk';
 import {
   parseConnectedAccountTokenEndpointFailure,
   type ConnectedAccountAuthenticationContext as PluginConnectedAccountAuthenticationContext,
@@ -5,6 +6,7 @@ import {
   type ConnectedAccountRuntime as PluginConnectedAccountRuntime,
 } from '@happier-dev/plugin-sdk/connected-accounts';
 import { OPENAI_CODEX_OAUTH_PROFILE } from './openAiCodexProfile.js';
+import { CODEX_CLOUD_ORIGIN } from './service.js';
 
 import { buildCodexCloudAuthFile } from '../agent/auth/services/openai/cloud/authFile.js';
 import {
@@ -525,8 +527,9 @@ const openAiCodexRuntimeDefinition: PluginConnectedAccountRuntime = {
       return { kind: 'environment', env };
     }
     if (request.kind === 'httpHeaders') {
+      const cloud = isExactOrigin(request.origin, CODEX_CLOUD_ORIGIN);
       if (
-        !isExactOrigin(request.origin, OPENAI_API_ORIGIN)
+        !cloud && !isExactOrigin(request.origin, OPENAI_API_ORIGIN)
         && !isExactOrigin(request.origin, CHATGPT_API_ORIGIN)
       ) {
         throw new Error('OpenAI Codex connected accounts cannot materialize credentials for this origin');
@@ -538,6 +541,7 @@ const openAiCodexRuntimeDefinition: PluginConnectedAccountRuntime = {
       if (
         requestedNames.size !== request.headerNames.length
         || !requestedNames.has('authorization')
+        || (cloud && !requestedNames.has('chatgpt-account-id'))
         || [...requestedNames].some((name) =>
           name !== 'authorization' && name !== 'chatgpt-account-id')
       ) {
@@ -555,6 +559,9 @@ const openAiCodexRuntimeDefinition: PluginConnectedAccountRuntime = {
         );
         if (providerAccountId) {
           headers['ChatGPT-Account-Id'] = providerAccountId;
+        } else if (cloud) {
+          throw new PluginError({ code: 'provider_endpoint_auth_required',
+            message: 'Reconnect the selected ChatGPT account to list Codex Cloud environments.', effectAttempted: false });
         }
       }
       return { kind: 'httpHeaders', headers, ...(expiresAt === null ? {} : { expiresAt }) };

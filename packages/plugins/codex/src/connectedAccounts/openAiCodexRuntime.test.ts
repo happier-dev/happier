@@ -19,6 +19,8 @@ function credentialStore(values = new Map<string, string>()) {
 function activateConnectedAccountRuntime(): PluginConnectedAccountRuntime {
   const registrations: Array<Readonly<{ id: string; runtime: PluginConnectedAccountRuntime }>> = [];
   activate({
+    actions: { register() {} },
+    resources: { registerDynamicResource() {} },
     agents: {
       register() {},
       registerExternalSessions() {},
@@ -67,6 +69,24 @@ function materializationContext(
 }
 
 describe('OpenAI Codex Connected Account', () => {
+  it('materializes the selected ChatGPT account headers for the Codex Cloud origin', async () => {
+    const runtime = activateConnectedAccountRuntime();
+    const { store } = credentialStore(new Map([
+      ['accessToken', 'fixture-access-token'],
+      ['providerAccountId', 'selected-chatgpt-account'],
+    ]));
+    const request = { kind: 'httpHeaders', origin: 'https://codex-cloud-backend.chatgpt.com',
+      headerNames: ['authorization', 'chatgpt-account-id'] } as const;
+    await expect(runtime.materialize(request, materializationContext(store))).resolves.toMatchObject({
+      kind: 'httpHeaders',
+      headers: { Authorization: 'Bearer fixture-access-token', 'ChatGPT-Account-Id': 'selected-chatgpt-account' },
+    });
+    await store.delete('providerAccountId');
+    await expect(runtime.materialize(request, materializationContext(store))).rejects.toMatchObject({
+      code: 'provider_endpoint_auth_required',
+    });
+  });
+
   it.each([
     { expiresIn: undefined, lifetimeMs: 900_000 },
     { expiresIn: 72.5, lifetimeMs: 72_500 },

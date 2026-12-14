@@ -1,6 +1,6 @@
 import { projectAgentCapabilitiesV2FromDefinition } from '@happier-dev/plugin-sdk/agents';
 import { HAPPIER_PROFILE_IMPORT_FIELD } from '@happier-dev/plugin-sdk/connected-accounts';
-import { OPENAI_CODEX_CONNECTED_ACCOUNT_SERVICE } from './connectedAccounts/service.js';
+import { CODEX_CLOUD_ORIGIN, OPENAI_CODEX_CONNECTED_ACCOUNT_SERVICE } from './connectedAccounts/service.js';
 import { buildQualifiedPluginContributionKey, definePlugin } from '@happier-dev/plugin-sdk';
 import { OPENAI_CODEX_OAUTH_PROFILE } from './connectedAccounts/openAiCodexProfile.js';
 import { CODEX_ACCOUNT_USAGE_PROVIDER_ID } from './agent/auth/services/usage/identity.js';
@@ -25,6 +25,10 @@ import { shouldUseCodexDeferredBootstrap } from './agent/lifecycle/deferredStart
 import { readCodexMcpConfigServers } from './agent/mcp/configServers.js';
 import { CODEX_PROVIDER_BINDING_ADAPTER_V1 } from './agent/providerBinding/adapter.js';
 import { createCodexAgentRuntime } from './agent/runtime/factory.js';
+import {
+  CODEX_CLOUD_ENVIRONMENT_PURPOSE, codexCloudEnvironmentActions, codexCloudEnvironmentInputTypes,
+  codexCloudEnvironmentResources,
+} from './agent/runtime/cloudEnvironments.js';
 import { prepareCodexConnectedAccountLaunchEnvironment, CODEX_MODEL_SOURCE_ACCOUNTS, CODEX_KEY_ENVIRONMENT_USES } from './agent/runtime/connectedAccountKeys.js';
 import { CODEX_PROVIDER_OWNED_ENV_KEYS } from './agent/providerBinding/adapter.js';
 import { CODEX_NATIVE_UPSTREAM_CONFIG_ENV } from './agent/providerBinding/runtimeConfig.js';
@@ -127,6 +131,15 @@ export const CODEX_PLUGIN = definePlugin({
         ],
         methods: ['GET', 'POST'],
       },
+    }, {
+      id: 'codex-cloud-environment-network', capability: 'network',
+      reason: 'Read the saved environments for the selected Codex Cloud account.',
+      scope: { targets: [{ kind: 'fixedOrigin', origin: CODEX_CLOUD_ORIGIN }], methods: ['GET'] },
+    }, {
+      id: CODEX_CLOUD_ENVIRONMENT_PURPOSE, capability: 'connectedAccounts',
+      reason: 'List Codex Cloud environments with the requester’s selected ChatGPT account.',
+      scope: { serviceRefs: [OPENAI_CODEX_CONNECTED_ACCOUNT_SERVICE.localId],
+        operations: ['select', 'use'], materializationKinds: ['httpHeaders'] },
     }],
     optional: [],
   },
@@ -589,7 +602,10 @@ export const CODEX_PLUGIN = definePlugin({
       { locale: "ja", resourceId: "i18n-ja" },
     ],
   },
+  actions: codexCloudEnvironmentActions,
+  inputTypes: codexCloudEnvironmentInputTypes,
   resources: {
+    ...codexCloudEnvironmentResources,
     'agent-mark': { kind: 'asset', path: 'assets/agent-mark.svg', contentType: 'image/svg+xml' },
     "i18n-en": { kind: 'asset', path: "assets/i18n/en.json", contentType: 'application/json' },
     "i18n-de": { kind: 'asset', path: "assets/i18n/de.json", contentType: 'application/json' },

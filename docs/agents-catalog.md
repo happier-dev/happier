@@ -3416,6 +3416,12 @@ Explicit Stop uses the run ID from the accepted turn's Cursor receipt, and the
 run stream reports the cancellation outcome. Cursor steering can queue a later
 run, so Happier keeps in-turn steering unavailable for Cursor Cloud.
 
+Codex Cloud's environment options use the same Action and the selected ChatGPT
+Connected Account. The Codex plugin reads the vendor's personal and workspace
+catalogs and returns the runnable saved environments. It marks workspace
+entries as shared and prefers the personal entry when the same ID appears in
+both catalogs. A typed refusal lets the picker offer manual ID entry.
+
 The host requires an auxiliary registration to offer External Sessions for an
 Agent. Its generic resume and ACP capabilities are independent.
 
