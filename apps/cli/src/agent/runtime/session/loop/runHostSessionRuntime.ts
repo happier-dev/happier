@@ -2351,6 +2351,7 @@ async function runHostedSessionRuntime(
   };
   let modelTransitionMetadataSession: Pick<
     ApiSessionClient,
+    | 'canWriteOwnerMetadata'
     | 'checkCurrentPublisherAuthority'
     | 'getMetadataSnapshot'
     | 'updateMetadataAsCurrentPublisher'
@@ -3733,6 +3734,22 @@ async function runHostedSessionRuntime(
     accountId: modelMutationAccountId,
     sessionId: session.sessionId,
   } : undefined;
+  const writeActiveModelFacts = async (
+    target: AuthorizedSessionModelTransitionTarget,
+    activeSelectionV1: SessionActiveModelSelection | null,
+  ): Promise<void> => {
+    // A protected runner cannot open owner metadata; its daemon seals the same facts.
+    if (publishOwnerRuntimeFacts && !modelTransitionMetadataSession.canWriteOwnerMetadata()) {
+      await publishOwnerRuntimeFacts({ activeModel: {
+        modelId: target.selection.modelId,
+        activeSelectionV1,
+        sessionBindingMetadata: target.sessionBindingMetadata,
+      } });
+      return;
+    }
+    await modelTransitionMetadataSession.updateMetadataAsCurrentPublisher((current) =>
+      applyActiveModelFacts(current, target, policyAgentId, activeSelectionV1));
+  };
   modelTransitionCoordinator = createSessionModelTransitionCoordinator({
     runId: sessionTag,
     agentTargetKey: modelTargetKey,
@@ -3808,16 +3825,7 @@ async function runHostedSessionRuntime(
     publishActive: async (target, evidence = 'runtime_apply') => {
       const activeSelectionV1 = evidence === null
         ? null : createActiveSelectionFact(target, evidence);
-      const publishActive = async (): Promise<void> => {
-        await modelTransitionMetadataSession
-          .updateMetadataAsCurrentPublisher((current) =>
-            applyActiveModelFacts(
-              current,
-              target,
-              policyAgentId,
-              activeSelectionV1,
-            ));
-      };
+      const publishActive = () => writeActiveModelFacts(target, activeSelectionV1);
       try {
         if (runtimeModelsPublisher) {
           await runtimeModelsPublisher.publishActiveSelection({
@@ -3887,14 +3895,7 @@ async function runHostedSessionRuntime(
       ) {
         return;
       }
-      await modelTransitionMetadataSession
-        .updateMetadataAsCurrentPublisher((current) =>
-          applyActiveModelFacts(
-            current,
-            activeTarget,
-            policyAgentId,
-            null,
-          ));
+      await writeActiveModelFacts(activeTarget, null);
     },
     fencePromptAdmission: async (epochId) => {
       modelTransitionAdmissionFenced = true;

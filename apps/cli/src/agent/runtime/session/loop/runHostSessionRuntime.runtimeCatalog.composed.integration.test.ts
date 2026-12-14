@@ -10772,6 +10772,70 @@ describe('runHostSessionRuntime', () => {
   });
 
 
+  it.each(['runtime_apply', 'runtime_readback'] as const)('hands a protected Session active model to its daemon and keeps input open (%s)', async evidence => {
+    const harness = createHarness(`protected-model-${evidence}`);
+    const opened = { agentTargetKey: 'agent:happier.agent.qwen/qwen', providerConnectionId: null, modelId: 'opened-model' } as const;
+    const selection = evidence === 'runtime_apply' ? { ...opened, modelId: 'chosen-model' } : opened;
+    harness.opts.modelSelection = { v: 1, updatedAt: 1, ref: opened };
+    const metadata = createTestMetadata({ ...harness.session.getMetadataSnapshot(), path: '/tmp/workspace', flavor: 'qwen', permissionMode: 'default',
+      modelSelectionIntentV1: { v: 1, updatedAt: 2, selection } });
+    harness.session.getMetadataSnapshot = () => metadata;
+    // The Home refuses owner metadata from this runner; only its daemon can seal the tuple.
+    harness.session.canWriteOwnerMetadata.mockReturnValue(false);
+    harness.session.updateMetadataAsCurrentPublisher.mockImplementation(async () => {
+      throw Object.assign(new Error('metadata_privacy_upgrade_required'), { code: 'metadata_privacy_upgrade_required' });
+    });
+    let currentModelId: string | null = null;
+    const readModels = () => ({ currentModelId, models: [
+      { id: 'opened-model', name: 'Opened model' }, { id: 'chosen-model', name: 'Chosen model' },
+    ] });
+    const listeners = new Set<(snapshot: ReturnType<typeof readModels>) => void>();
+    harness.runtime.models = { read: readModels, subscribe: (listener: (snapshot: ReturnType<typeof readModels>) => void) => {
+      listeners.add(listener);
+      listener(readModels());
+      return { dispose: () => { listeners.delete(listener); } };
+    } };
+    harness.runtime.updateSessionRuntimeConfig.mockImplementation(async (config: RuntimeTurnConfigUpdate) => {
+      currentModelId = config.modelId!;
+      return { status: 'applied', timing: 'current_window' };
+    });
+    const publishOwnerRuntimeFacts = vi.fn(async (_facts: unknown) => {});
+    harness.config.createSessionRuntime = () => ({ operations: harness.runtime, nativeRuntime: harness.runtime,
+      publishOwnerRuntimeFacts });
+
+    harness.deps.runPermissionModePromptLoopFn = async ({ inputConsumer }: Parameters<typeof runPermissionModePromptLoop>[0]) => {
+      const inputLifetime = new AbortController();
+      const dispatch = (text: string) => inputConsumer.runProviderInputDispatch({
+        abortSignal: inputLifetime.signal,
+        dispatch: () => harness.runtime.sendTurnPrompt(text),
+      });
+      try {
+        if (evidence === 'runtime_readback') {
+          expect(inputConsumer.readProviderInputAdmission()).toEqual({ kind: 'admitted' });
+          await expect(dispatch('first input')).resolves.toMatchObject({ status: 'dispatched' });
+          currentModelId = selection.modelId;
+          for (const listener of listeners) listener(readModels());
+        }
+        await vi.waitFor(() => {
+          expect(inputConsumer.readProviderInputAdmission()).toEqual({ kind: 'admitted' });
+          expect(publishOwnerRuntimeFacts).toHaveBeenCalledWith({ activeModel: {
+            modelId: selection.modelId,
+            activeSelectionV1: expect.objectContaining({ source: evidence, selection }),
+            sessionBindingMetadata: null,
+          } });
+        });
+        await expect(dispatch('later input')).resolves.toMatchObject({ status: 'dispatched' });
+        expect(harness.runtime.sendTurnPrompt.mock.calls).toEqual(
+          evidence === 'runtime_readback' ? [['first input'], ['later input']] : [['later input']],
+        );
+      } finally {
+        inputLifetime.abort();
+      }
+    };
+    await runHostSessionRuntime(harness.opts, harness.config, harness.deps);
+    expect(publishOwnerRuntimeFacts).toHaveBeenCalled();
+  });
+
   it.each(['runtime_apply', 'runtime_readback'] as const)('keeps the real model and typed failure when active publication is unavailable (%s)', async evidence => {
     const harness = createHarness();
     const failureCause = { phase: 'turn_start', failureReason: 'rate_limit' } as const;

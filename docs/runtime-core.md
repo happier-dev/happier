@@ -958,6 +958,13 @@ uses the final inventory and accepted current mode; a mode-specific failed open
 uses the latest observed availability evidence from that attempt, retained across
 producer cleanup. Later valid current-mode facts clear earlier refusal evidence.
 A public error code without matching evidence retains ordinary cleanup.
+
+A runner that cannot write its Session's owner metadata sends its active model
+and Provider binding through the owner runtime facts channel. The daemon seals
+them with the admitted Account material, through the same model-facts owner an
+ordinary runner uses. The model transition waits for that publication and keeps
+its typed reconciliation outcome if it fails.
+
 In 0.3 development, an Agent can declare `sessions.forkWorkspace: 'source'`
 when its native fork retains the source workspace. Auto selects Replay for
 that Agent when a managed child needs its own workspace. Native-only requests

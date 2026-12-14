@@ -10,6 +10,7 @@ import { applySessionOwnerRuntimeFacts, type SessionOwnerRuntimeFacts } from '@/
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import type { RequesterSessionRuntimeContext } from '@/daemon/sessionEncryption/requesterSessionCredentials';
 import type { AgentSessionRunnerBindingV1 } from '@/plugins/runtime/runner/agentSessionRunnerFactoryBinding';
+import { applyActiveModelFacts } from '@/providers/sessions/applyActiveModelFacts';
 import { updateSessionMetadataWithRetry } from '@/session/metadata/updateSessionMetadataWithRetry';
 import { fetchSessionByIdCompat } from '@/session/transport/http/sessionsHttp';
 
@@ -61,7 +62,16 @@ export async function persistProtectedRunnerOwnerMetadata(input: Readonly<{
             message: 'Session Agent does not match the retained runner Agent',
           });
         }
-        if (publication.kind === 'runtimeFacts') return applySessionOwnerRuntimeFacts(metadata, publication.facts);
+        if (publication.kind === 'runtimeFacts') {
+          const { activeModel } = publication.facts;
+          const model = activeModel?.sessionBindingMetadata?.model;
+          const withModel = activeModel ? applyActiveModelFacts(metadata, {
+            selection: { modelId: activeModel.modelId },
+            sessionBindingMetadata: activeModel.sessionBindingMetadata,
+            providerBinding: model ? { model } : null,
+          }, agentId, activeModel.activeSelectionV1) : metadata;
+          return applySessionOwnerRuntimeFacts(withModel, publication.facts);
+        }
 
         const updated = publication.openedRuntimeDescriptor
           ? applyRuntimeDescriptorSessionMetadata(metadata, projectRuntimeDescriptorForAgentSurface(publication.openedRuntimeDescriptor))

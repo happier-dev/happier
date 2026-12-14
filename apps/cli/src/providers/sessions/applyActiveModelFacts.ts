@@ -4,9 +4,15 @@ import type { SessionActiveModelSelection } from '@happier-dev/protocol/provider
 import type { Metadata } from '@/api/types';
 import type { AuthorizedSessionModelTransitionTarget } from '@/providers/sessions/sessionModelTransitionCoordinator';
 
+type ActiveModelFactsTarget = Readonly<{
+  selection: Pick<AuthorizedSessionModelTransitionTarget['selection'], 'modelId'>;
+  sessionBindingMetadata: AuthorizedSessionModelTransitionTarget['sessionBindingMetadata'];
+  providerBinding: Pick<NonNullable<AuthorizedSessionModelTransitionTarget['providerBinding']>, 'model'> | null;
+}>;
+
 export function applyActiveModelFacts(
   metadata: Metadata,
-  target: AuthorizedSessionModelTransitionTarget,
+  target: ActiveModelFactsTarget,
   agentId: string,
   activeSelectionV1: SessionActiveModelSelection | null,
 ): Metadata {

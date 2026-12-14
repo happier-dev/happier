@@ -206,8 +206,18 @@ it('seals protected runtime facts only for the admitted guest Session and preser
   const opening = { kind: 'session.open.attest' as const, phase: 'commit' as const,
     request: { kind: 'create' as const, sessionId, cwd: fixture.cwd }, providerSessionId: null };
   expect(await fixture.dispatch({ ...opening, requestId: 'native-open' })).toMatchObject({ ok: true });
+  const activeSelectionV1 = { v: 1 as const, source: 'runtime_apply' as const,
+    runner: { pid: runner.pid, processStartTimeMs: runner.processStartTimeMs },
+    selection: { agentTargetKey: 'agent:happier.agent.codex/codex', providerConnectionId: 'review-connection', modelId: 'applied-model' } };
+  const sessionBindingMetadata = { v: 1 as const, connectionId: 'review-connection', contributionKey: null, connectionRevision: 2,
+    model: { id: 'applied-model', name: 'Applied model' }, protocol: 'openai-responses' as const, materialization: 'spawnEnv' as const,
+    compatibilityFingerprint: 'compatible', bindingSecurityFingerprint: 'changed-endpoint',
+    displaySnapshot: { providerName: 'Provider', connectionName: 'Review', connectionRole: 'named' as const, connectionDisplayNameMode: 'custom' as const } };
   const publication = { ...opening, requestId: 'owner-runtime-facts',
-    ownerRuntimeFacts: { agentRuntimeCapabilitiesV1: { localControl: { supported: true } } } };
+    ownerRuntimeFacts: {
+      activeModel: { modelId: 'applied-model', activeSelectionV1, sessionBindingMetadata },
+      agentRuntimeCapabilitiesV1: { localControl: { supported: true } },
+    } };
   expect(await fixture.dispatch(publication)).toMatchObject({ ok: true, result: { status: 'recorded' } });
   const openShared = (value: string) => decryptStoredSessionPayload({
     mode: 'e2ee', ctx: { encryptionVariant: 'dataKey', encryptionKey: admission.dataKey }, value,
@@ -217,8 +227,15 @@ it('seals protected runtime facts only for the admitted guest Session and preser
   expect(openShared(row.metadata)).toEqual(openShared(fields.sharedMetadata.ciphertext));
   expect(row.agentState).toBe(fields.agentState);
   expect(tryOpenSessionOwnerMetadata({ credentials, accountEncryptionMode: 'e2ee', rawSession: row })).toMatchObject({
-    ownerMetadata: { runtime: { agentRuntimeCapabilitiesV1: { localControl: { supported: true } } } },
+    ownerMetadata: { runtime: {
+      agentRuntimeCapabilitiesV1: { localControl: { supported: true } },
+      sessionModelsV1: { currentModelId: 'applied-model', activeSelectionV1,
+        availableModels: expect.arrayContaining([expect.objectContaining({ id: 'applied-model', name: 'Applied model' })]) },
+    } },
   });
+  const sealed = tryOpenSessionOwnerMetadata({ credentials, accountEncryptionMode: 'e2ee', rawSession: row });
+  expect(JSON.stringify(sealed)).toContain('changed-endpoint');
+  expect(JSON.stringify(openShared(row.metadata))).not.toContain('changed-endpoint');
   const committedVersion = row.metadataVersion;
   expect(await fixture.dispatch({
     ...publication, requestId: 'foreign-session-facts',
