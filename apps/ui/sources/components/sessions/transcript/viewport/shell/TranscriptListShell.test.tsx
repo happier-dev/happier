@@ -1,8 +1,13 @@
 import * as React from 'react';
+import { View } from 'react-native';
+import { useSharedValue } from 'react-native-reanimated';
 import { act } from 'react-test-renderer';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { renderScreen } from '@/dev/testkit';
+import { flattenTestStyle } from '@/dev/testkit/harness/popoverHarness';
+import { ComposerKeyboardProvider } from '@/components/sessions/keyboardAvoidance/ComposerKeyboardContext';
+import { StarAskCorner } from '@/components/sessions/shell/view/StarAskCorner';
 import { createWebDomScrollObservation } from '@/components/sessions/transcript/viewport/driver/webDomObservation';
 import { TranscriptListShell } from './TranscriptListShell';
 import { resolveConversationTranscriptListShellFrame, resolveMainTranscriptListShellFrame } from './transcriptListShellCapabilities';
@@ -120,6 +125,57 @@ describe('TranscriptListShell', () => {
         expect(screen.findByTestId('transcript-jump-to-bottom')).not.toBeNull();
         await screen.pressByTestIdAsync('transcript-jump-to-bottom');
         expect(assignedLegendRef.scrollToEnd).toHaveBeenCalled();
+    });
+
+    it('keeps the main transcript jump reachable above the measured Star card and restores it when the card closes', async () => {
+        const jump = vi.fn();
+        function SessionTranscript({ showStar }: Readonly<{ showStar: boolean }>) {
+            const zero = useSharedValue(0);
+            const listBottomInset = useSharedValue(144);
+            const liftSuppressed = useSharedValue(false);
+            return (
+                <ComposerKeyboardProvider layout={{
+                    availablePanelHeight: zero,
+                    bottomInset: zero,
+                    composerHeight: zero,
+                    isKeyboardLiftSuppressed: liftSuppressed,
+                    keyboardHeightForInset: zero,
+                    keyboardHeightLive: zero,
+                    keyboardProgress: zero,
+                    listBottomInset,
+                    setComposerMeasuredHeight: () => {},
+                }}>
+                    <TranscriptListShell<{ id: string }>
+                        data={[{ id: 'existing-turn' }]}
+                        dataKey="session-with-star"
+                        webDomObservation={createWebDomScrollObservation()}
+                        keyExtractor={item => item.id}
+                        renderItem={() => null}
+                        frame={resolveMainTranscriptListShellFrame({ platformOS: 'ios' })}
+                        jumpToBottom={{ count: 1, onPress: jump }}
+                    />
+                    {showStar ? <StarAskCorner><View /></StarAskCorner> : null}
+                </ComposerKeyboardProvider>
+            );
+        }
+
+        const screen = await renderScreen(<SessionTranscript showStar={false} />);
+        const jumpBottom = () => Number(flattenTestStyle(screen.findHostByTestId('transcript-jump-to-bottom-keyboard-offset')?.props.style).bottom);
+        const restBottom = jumpBottom();
+        await screen.update(<SessionTranscript showStar />);
+        const card = screen.findHostByTestId('star-ask-corner');
+        expect(card).not.toBeNull();
+        const cardBottom = Number(flattenTestStyle(card?.props.style).bottom);
+        const cardHeight = 86;
+        await act(async () => {
+            card?.props.onLayout?.({ nativeEvent: { layout: { x: 0, y: 0, width: 366, height: cardHeight } } });
+        });
+        expect(jumpBottom()).toBeGreaterThan(cardBottom + cardHeight);
+        await screen.pressByTestIdAsync('transcript-jump-to-bottom');
+        expect(jump).toHaveBeenCalledTimes(1);
+
+        await screen.update(<SessionTranscript showStar={false} />);
+        expect(jumpBottom()).toBe(restBottom);
     });
 
     it('renders the Legend renderer with frame facts, slots, and overlays', async () => {

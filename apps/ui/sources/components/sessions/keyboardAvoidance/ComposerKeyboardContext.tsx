@@ -30,17 +30,24 @@ export const ReportComposerBottomSheetHeightContext = React.createContext<((heig
  */
 const ComposerOverlayOpenContext = React.createContext(false);
 const ComposerOverlayReportContext = React.createContext<((open: boolean) => void) | null>(null);
+const TranscriptCornerClearanceContext = React.createContext(0);
+export const ReportTranscriptCornerClearanceContext = React.createContext<((height: number) => void) | null>(null);
 
 export function ComposerKeyboardProvider(props: Readonly<{
     children: React.ReactNode;
     layout: ComposerKeyboardLayout;
 }>): React.ReactElement {
     const [overlayOpen, setOverlayOpen] = React.useState(false);
+    const [transcriptCornerClearance, setTranscriptCornerClearance] = React.useState(0);
     return (
         <ComposerKeyboardContext.Provider value={props.layout}>
             <ComposerOverlayReportContext.Provider value={setOverlayOpen}>
                 <ComposerOverlayOpenContext.Provider value={overlayOpen}>
-                    {props.children}
+                    <ReportTranscriptCornerClearanceContext.Provider value={setTranscriptCornerClearance}>
+                        <TranscriptCornerClearanceContext.Provider value={transcriptCornerClearance}>
+                            {props.children}
+                        </TranscriptCornerClearanceContext.Provider>
+                    </ReportTranscriptCornerClearanceContext.Provider>
                 </ComposerOverlayOpenContext.Provider>
             </ComposerOverlayReportContext.Provider>
         </ComposerKeyboardContext.Provider>
@@ -53,6 +60,10 @@ export function useComposerKeyboardLayout(): ComposerKeyboardLayout | null {
 
 export function useComposerOverlayOpen(): boolean {
     return React.useContext(ComposerOverlayOpenContext);
+}
+
+export function useTranscriptCornerClearance(): number {
+    return React.useContext(TranscriptCornerClearanceContext);
 }
 
 /** The composer reports its overlay while it is open; unmounting closes it. */

@@ -1,8 +1,9 @@
 import * as React from 'react';
-import { View } from 'react-native';
+import { View, type LayoutChangeEvent } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 
 import { ComposerKeyboardFloatingInset, useComposerKeyboardLayoutContext } from '@/components/sessions/keyboardAvoidance';
+import { ReportTranscriptCornerClearanceContext } from '@/components/sessions/keyboardAvoidance/ComposerKeyboardContext';
 import { useChromeSafeAreaInsets } from '@/components/ui/layout/useChromeSafeAreaInsets';
 import { useDeviceType } from '@/utils/platform/responsive';
 
@@ -24,12 +25,23 @@ export function StarAskCorner(
 ): React.ReactElement {
   const insets = useChromeSafeAreaInsets();
   const composerLayout = useComposerKeyboardLayoutContext();
+  const reportClearance = React.useContext(ReportTranscriptCornerClearanceContext);
   const phone = useDeviceType() === 'phone';
   const inset = phone ? PHONE_INSET_PX : CORNER_INSET_PX;
+  const bottom = inset + (composerLayout ? 0 : insets.bottom);
+  const [height, setHeight] = React.useState(0);
+  const onLayout = React.useCallback((event: LayoutChangeEvent) => setHeight(event.nativeEvent.layout.height), []);
+  React.useLayoutEffect(() => {
+    if (!reportClearance || height === 0) return undefined;
+    reportClearance(bottom + height);
+    return () => reportClearance(0);
+  }, [bottom, height, reportClearance]);
+
   return (
     <ComposerKeyboardFloatingInset
-      baseBottom={inset + (composerLayout ? 0 : insets.bottom)}
+      baseBottom={bottom}
       testID="star-ask-corner"
+      onLayout={reportClearance ? onLayout : undefined}
       style={[
         styles.lane,
         {

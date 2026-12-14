@@ -4,6 +4,7 @@ import { measureWindowBounds, type WindowBounds } from '@/components/ui/treeDrag
 import { RetainedPresentationGeometryRefreshContext, RetainedPresentationViewportContext } from '@/components/ui/presentation/retainedPresentationSlots';
 
 import { MarkdownCodeBlockWrapStateProvider } from '@/components/markdown/MarkdownCodeBlockWrapState';
+import { useTranscriptCornerClearance } from '@/components/sessions/keyboardAvoidance/ComposerKeyboardContext';
 import { ComposerKeyboardFloatingInset } from '@/components/sessions/keyboardAvoidance/ComposerKeyboardFloatingInset';
 import { JumpToBottomButton } from '@/components/sessions/transcript/scroll/JumpToBottomButton';
 
@@ -22,6 +23,28 @@ export type {
 } from './renderer/types';
 
 const TRANSCRIPT_LIST_SHELL_STYLE = { flex: 1, minHeight: 0 } as const;
+
+function TranscriptJumpToBottom(props: Readonly<{
+    avoidTranscriptCorner: boolean;
+    button: NonNullable<TranscriptListShellProps<unknown>['jumpToBottom']>;
+}>): React.ReactElement {
+    const cornerClearance = useTranscriptCornerClearance();
+    return (
+        <ComposerKeyboardFloatingInset
+            testID="transcript-jump-to-bottom-keyboard-offset"
+            baseBottom={12 + (props.avoidTranscriptCorner ? cornerClearance : 0)}
+            hideUnderComposerOverlay
+            style={{ position: 'absolute', right: 12 }}
+        >
+            <JumpToBottomButton
+                testID="transcript-jump-to-bottom"
+                count={props.button.count}
+                onPress={props.button.onPress}
+                presentation={props.button.presentation}
+            />
+        </ComposerKeyboardFloatingInset>
+    );
+}
 
 function TranscriptListShellInner<TItem>(
     props: TranscriptListShellProps<TItem>,
@@ -93,21 +116,8 @@ function TranscriptListShellInner<TItem>(
                 />
                 {props.olderLoadOverlay ?? null}
                 {props.catchUpOverlay ?? null}
-                {jumpToBottom ? (
-                    <ComposerKeyboardFloatingInset
-                        testID="transcript-jump-to-bottom-keyboard-offset"
-                        baseBottom={12}
-                        hideUnderComposerOverlay
-                        style={{ position: 'absolute', right: 12 }}
-                    >
-                        <JumpToBottomButton
-                            testID="transcript-jump-to-bottom"
-                            count={jumpToBottom.count}
-                            onPress={jumpToBottom.onPress}
-                            presentation={jumpToBottom.presentation}
-                        />
-                    </ComposerKeyboardFloatingInset>
-                ) : null}
+                {jumpToBottom ? <TranscriptJumpToBottom button={jumpToBottom}
+                    avoidTranscriptCorner={props.frame.capability.kind === 'main'} /> : null}
             </View>
             </RetainedPresentationViewportContext.Provider>
         </MarkdownCodeBlockWrapStateProvider>
