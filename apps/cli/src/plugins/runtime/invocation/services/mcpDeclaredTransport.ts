@@ -28,6 +28,8 @@ import type {
     McpTool as PluginMcpTool,
 } from '@happier-dev/plugin-sdk/mcp';
 import { PluginError } from '@happier-dev/plugin-sdk';
+import { raceWithAbort } from '@happier-dev/cli-common/plugins/http';
+import { logger } from '@/ui/logger';
 import {
     createInteractionTransientRequesterForInvocation,
     createPluginInteractionsService,
@@ -44,7 +46,6 @@ type ResolvedMcpExecutable = Readonly<{
 }>;
 
 type McpResourceSubscriptionRecord = {
-    readonly uri: string;
     readonly listener: (event: Readonly<{ uri: string }>) => void | Promise<void>;
     chain: Promise<void>;
     disposed: boolean;
@@ -303,17 +304,22 @@ export function createStableDeclaredMcpTransportConnector(params?: Readonly<{
                 finally { release(); }
             }
         };
-        const subscriptions = new Set<McpResourceSubscriptionRecord>();
+        const subscriptions = new Map<string, {
+            ready: Promise<void>;
+            listeners: Set<McpResourceSubscriptionRecord>;
+        }>();
         client.onclose = () => {
-            for (const subscription of subscriptions) {
-                subscription.disposed = true;
-                subscription.disposePromise ??= Promise.resolve();
+            for (const watch of subscriptions.values()) {
+                for (const subscription of watch.listeners) {
+                    subscription.disposed = true;
+                    subscription.disposePromise ??= Promise.resolve();
+                }
             }
             subscriptions.clear();
         };
         const dispatchSubscriptionUpdate = async (uri: string) => {
-            await Promise.all([...subscriptions].flatMap((subscription) => {
-                if (subscription.disposed || subscription.uri !== uri) return [];
+            await Promise.all([...(subscriptions.get(uri)?.listeners ?? [])].flatMap((subscription) => {
+                if (subscription.disposed) return [];
                 subscription.chain = subscription.chain.then(async () => {
                     if (!subscription.disposed) {
                         await subscription.listener(Object.freeze({ uri }));
@@ -450,12 +456,16 @@ export function createStableDeclaredMcpTransportConnector(params?: Readonly<{
                 listener: (event: Readonly<{ uri: string }>) => void | Promise<void>,
                 options: Readonly<{ signal?: AbortSignal }> = {},
             ) {
-                await client.subscribeResource(
-                    { uri },
-                    options.signal ? { signal: options.signal } : undefined,
-                );
+                let watch = subscriptions.get(uri);
+                if (!watch) {
+                    watch = {
+                        ready: client.subscribeResource({ uri }).then(() => {}),
+                        listeners: new Set(),
+                    };
+                    subscriptions.set(uri, watch);
+                }
+                const currentWatch = watch;
                 const subscription: McpResourceSubscriptionRecord = {
-                    uri,
                     listener,
                     chain: Promise.resolve(),
                     disposed: false,
@@ -463,12 +473,31 @@ export function createStableDeclaredMcpTransportConnector(params?: Readonly<{
                     dispose() {
                         if (subscription.disposePromise !== null) return subscription.disposePromise;
                         subscription.disposed = true;
-                        subscriptions.delete(subscription);
-                        subscription.disposePromise = client.unsubscribeResource({ uri }).then(() => {});
+                        options.signal?.removeEventListener('abort', onAbort);
+                        currentWatch.listeners.delete(subscription);
+                        if (currentWatch.listeners.size === 0) {
+                            subscriptions.delete(uri);
+                            subscription.disposePromise = client.unsubscribeResource({ uri }).then(() => {});
+                        } else {
+                            subscription.disposePromise = Promise.resolve();
+                        }
                         return subscription.disposePromise;
                     },
                 };
-                subscriptions.add(subscription);
+                const onAbort = () => {
+                    void subscription.dispose().catch((error: unknown) => {
+                        logger.debug('[MCP] Failed to release resource listener', error);
+                    });
+                };
+                currentWatch.listeners.add(subscription);
+                options.signal?.addEventListener('abort', onAbort, { once: true });
+                try {
+                    await raceWithAbort(currentWatch.ready, options.signal);
+                } catch (error) {
+                    // Report cleanup separately; a peer acknowledgement cannot hold the caller's abort open.
+                    if (!subscription.disposed) onAbort();
+                    throw error;
+                }
                 return Object.freeze({ dispose: subscription.dispose });
             },
             async listPrompts(options: Readonly<{ cursor?: string; signal?: AbortSignal }> = {}) {
@@ -491,7 +520,8 @@ export function createStableDeclaredMcpTransportConnector(params?: Readonly<{
                 if (connectionDisposePromise !== null) return connectionDisposePromise;
                 connectionDisposePromise = (async () => {
                     try {
-                        await Promise.allSettled([...subscriptions].map((subscription) => subscription.dispose()));
+                        await Promise.allSettled([...subscriptions.values()].flatMap((watch) =>
+                            [...watch.listeners].map((subscription) => subscription.dispose())));
                     } finally {
                         await close();
                     }

@@ -867,14 +867,13 @@ export function createSep3415EventObserverManager(
       // never advances past an unsettled occurrence.
       if (
         !processOptions?.haltCursorAdvance
+        && !processOptions?.deferCursorSave
         && event.cursor !== undefined
         && event.cursor !== null
         && event.cursor !== lastCursor
       ) {
+        await options.checkpointStore.saveCursor(spec.subscriptionId, event.cursor);
         lastCursor = event.cursor;
-        if (!processOptions?.deferCursorSave) {
-          await options.checkpointStore.saveCursor(spec.subscriptionId, lastCursor);
-        }
       }
       return { kind: 'checkpointSafe' };
     }
@@ -976,8 +975,8 @@ export function createSep3415EventObserverManager(
             ) {
               return;
             }
+            await options.checkpointStore.saveCursor(spec.subscriptionId, cursor);
             lastCursor = cursor;
-            await options.checkpointStore.saveCursor(spec.subscriptionId, lastCursor);
           };
 
           try {
@@ -1103,7 +1102,7 @@ export function createSep3415EventObserverManager(
                 : reportStatus({ state: 'observing', cursor: result.cursor ?? lastCursor });
               if (gapReport) await gapReport;
 
-              const persistedCursor = lastCursor;
+              let batchCursor = lastCursor;
               let batchCheckpointSafe = true;
               try {
                 for (const event of result.events) {
@@ -1116,6 +1115,9 @@ export function createSep3415EventObserverManager(
                     batchCheckpointSafe = false;
                     break;
                   }
+                  if (event.cursor !== undefined && event.cursor !== null) {
+                    batchCursor = event.cursor;
+                  }
                 }
 
                 if (
@@ -1123,13 +1125,14 @@ export function createSep3415EventObserverManager(
                   && !signal.aborted
                   && result.cursor !== undefined
                   && result.cursor !== null
-                  && result.cursor !== lastCursor
+                  && result.cursor !== batchCursor
                 ) {
-                  lastCursor = result.cursor;
+                  batchCursor = result.cursor;
                 }
               } finally {
-                if (lastCursor !== null && lastCursor !== persistedCursor) {
-                  await options.checkpointStore.saveCursor(spec.subscriptionId, lastCursor);
+                if (batchCursor !== null && batchCursor !== lastCursor) {
+                  await options.checkpointStore.saveCursor(spec.subscriptionId, batchCursor);
+                  lastCursor = batchCursor;
                 }
               }
 

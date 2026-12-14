@@ -149,6 +149,72 @@ async function createStubSep3415McpPair(handlers: Readonly<{
 }
 
 describe('SEP-3415 MCP Events daemon adapter (U2)', () => {
+  it.each(['poll-event', 'poll-watermark', 'stream-event', 'stream-heartbeat', 'stream-active'] as const)(
+    'retains the persisted %s cursor after a failed save and checkpoints its replay without readmission', async (delivery) => {
+      const attempts: Array<string | null | undefined> = [];
+      const admitted: string[] = [];
+      let handlers: Parameters<NonNullable<Sep3415ClientTransport['openEventStream']>>[1] | undefined;
+      const event: McpEventEnvelopeV1 = {
+        name: 'alert.fired', eventId: 'alert-1', cursor: 'cur-next',
+        timestamp: '2026-12-13T15:00:00.000Z', data: {},
+      };
+      let persisted = 'cur-before';
+      let failSave = true;
+      const transport: Sep3415ClientTransport = {
+        async listEvents() { return { events: [{ name: 'alert.fired', delivery: ['push', 'poll'] }] }; },
+        async pollEvents(params) {
+          attempts.push(params.cursor);
+          return { events: delivery === 'poll-event' ? [event] : [], cursor: 'cur-next', nextPollMs: 1 };
+        },
+        async openEventStream(params, callbacks) {
+          attempts.push(params.cursor);
+          handlers = callbacks;
+          return { close() {} };
+        },
+      };
+      const manager = createSep3415EventObserverManager({
+        resolveTransport: () => transport,
+        checkpointStore: {
+          async loadCursor() { return persisted; },
+          async saveCursor(_id, cursor) {
+            if (failSave) { failSave = false; throw new Error('checkpoint_write_failed'); }
+            persisted = cursor!;
+          },
+        },
+        async admitOccurrence(input) { admitted.push(input.occurrenceId); return { kind: 'checkpointSafe' }; },
+      });
+      try {
+        await manager.reconcileSubscriptions([{
+          subscriptionId: 'checkpoint-failure', serverId: 'alerts', eventName: 'alert.fired',
+          mode: delivery.startsWith('poll') ? 'poll' : 'stream', initialBackoffMs: 1, maxBackoffMs: 1,
+        }]);
+        if (delivery.startsWith('stream')) {
+          const current = handlers!;
+          const save = delivery === 'stream-event' ? current.onEvent(event)
+            : delivery === 'stream-heartbeat' ? current.onHeartbeat!({ cursor: 'cur-next' })
+              : current.onActive!({ cursor: 'cur-next', truncated: false });
+          await expect(Promise.resolve(save)).rejects.toThrow('checkpoint_write_failed');
+          expect(persisted).toBe('cur-before');
+          // Choose a reconnect to inspect the resume cursor; save failure alone does not close the stream.
+          current.onError?.(new Error('stream disconnected'));
+        }
+        await vi.waitFor(() => expect(attempts.length).toBeGreaterThanOrEqual(2));
+        expect(attempts.slice(0, 2)).toEqual(['cur-before', 'cur-before']);
+        if (delivery.startsWith('stream')) {
+          if (delivery === 'stream-event') await handlers!.onEvent(event);
+          else if (delivery === 'stream-heartbeat') await handlers!.onHeartbeat!({ cursor: 'cur-next' });
+          else await handlers!.onActive!({ cursor: 'cur-next', truncated: false });
+        }
+        await vi.waitFor(() => expect(persisted).toBe('cur-next'));
+        if (delivery === 'poll-event' || delivery === 'stream-event') {
+          expect(admitted).toEqual([buildMcpEventDedupeKey(buildMcpEventSourceIdentity({ serverId: 'alerts', eventName: 'alert.fired' }), event.eventId)]);
+        } else expect(admitted).toEqual([]);
+      } finally {
+        await manager.dispose();
+      }
+    },
+  );
+
   it('projects remote MCP events/list descriptors into canonical AutomationEligibleEventsCatalogV1', async () => {
     const pair = await createStubSep3415McpPair({
       listEvents: () => [

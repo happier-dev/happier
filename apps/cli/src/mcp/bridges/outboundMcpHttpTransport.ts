@@ -1,7 +1,7 @@
 import { StreamableHTTPClientTransport, StreamableHTTPError } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { fetchWithinOrigin, type FetchLike, type Transport } from '@modelcontextprotocol/sdk/shared/transport.js';
 import {
-  ErrorCode, JSONRPCMessageSchema, McpError, isJSONRPCErrorResponse, isJSONRPCNotification, isJSONRPCRequest,
+  ErrorCode, JSONRPCMessageSchema, McpError, isJSONRPCErrorResponse, isJSONRPCNotification, isJSONRPCRequest, isJSONRPCResultResponse,
   type JSONRPCMessage, type JSONRPCRequest, type RequestId,
 } from '@modelcontextprotocol/sdk/types.js';
 import {
@@ -11,19 +11,79 @@ import {
 } from '@happier-dev/protocol/mcp/protocol2026V1';
 
 import { createOutboundMcpTransport, type OutboundMcpPeer, type OutboundMcpTransport } from './outboundMcpTransport';
+import { logger } from '@/ui/logger';
 
 type McpHttpHeaders = Parameters<typeof createMcp2026HttpRequestHeadersV1>[1];
 type HttpOptions = Readonly<{ headers?: McpHttpHeaders; fetch?: FetchLike }>;
+type ToolHeader = Readonly<{ name: string; path: readonly string[]; type: 'string' | 'boolean' | 'integer' }>;
 
-function requestHeaders(message: JSONRPCRequest, configured?: McpHttpHeaders): Headers {
+function record(value: unknown): Record<string, unknown> | undefined {
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
+    ? value as Record<string, unknown> : undefined;
+}
+
+/** MCP 2026 permits annotations only along a static chain of properties. */
+function toolHeaders(inputSchema: unknown): readonly ToolHeader[] | undefined {
+  const headers: ToolHeader[] = [];
+  const names = new Set<string>();
+  const nonStaticSchemas = new Set([
+    'items', 'prefixItems', 'contains', 'additionalProperties', 'unevaluatedProperties',
+    'unevaluatedItems', 'propertyNames', 'patternProperties', 'dependentSchemas',
+    'oneOf', 'anyOf', 'allOf', 'not', 'if', 'then', 'else', '$defs', 'definitions',
+  ]);
+  const schemaMaps = new Set(['patternProperties', 'dependentSchemas', '$defs', 'definitions']);
+  const visit = (value: unknown, path: readonly string[], reachable: boolean): boolean => {
+    const schema = record(value);
+    if (!schema) return true;
+    if ('x-mcp-header' in schema) {
+      const name = schema['x-mcp-header'];
+      const type = schema.type;
+      if (!reachable || path.length === 0 || typeof name !== 'string'
+        || !/^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/u.test(name)
+        || (type !== 'string' && type !== 'boolean' && type !== 'integer')
+        || names.has(name.toLowerCase())) return false;
+      names.add(name.toLowerCase());
+      headers.push({ name, path, type });
+    }
+    for (const [name, child] of Object.entries(record(schema.properties) ?? {})) {
+      if (!visit(child, [...path, name], reachable)) return false;
+    }
+    for (const keyword of nonStaticSchemas) {
+      const child = schema[keyword];
+      const children = Array.isArray(child) ? child
+        : schemaMaps.has(keyword) ? Object.values(record(child) ?? {}) : [child];
+      if (children.some((item) => !visit(item, path, false))) return false;
+    }
+    return true;
+  };
+  return visit(inputSchema, [], true) ? headers : undefined;
+}
+
+function encodeHeader(value: string): string {
+  const unsafe = !/^[\x09\x20-\x7e]*$/u.test(value) || value.trim() !== value
+    || (value.startsWith('=?base64?') && value.endsWith('?='));
+  return unsafe ? `=?base64?${Buffer.from(value, 'utf8').toString('base64')}?=` : value;
+}
+
+function requestHeaders(message: JSONRPCRequest, configured: McpHttpHeaders | undefined, parameters: readonly ToolHeader[]): Headers {
   const headers = createMcp2026HttpRequestHeadersV1(message.method, configured);
   const name = message.method === 'resources/read' ? message.params?.uri
     : message.method === 'tools/call' || message.method === 'prompts/get' ? message.params?.name
       : undefined;
   if (typeof name === 'string') {
-    const unsafe = !/^[\x09\x20-\x7e]*$/u.test(name) || name.trim() !== name
-      || (name.startsWith('=?base64?') && name.endsWith('?='));
-    headers.set('mcp-name', unsafe ? `=?base64?${Buffer.from(name, 'utf8').toString('base64')}?=` : name);
+    headers.set('mcp-name', encodeHeader(name));
+  }
+  for (const parameter of parameters) {
+    let value: unknown = message.params?.arguments;
+    for (const key of parameter.path) {
+      const parent = record(value);
+      value = parent && Object.hasOwn(parent, key) ? parent[key] : undefined;
+    }
+    if ((parameter.type === 'string' && typeof value === 'string')
+      || (parameter.type === 'boolean' && typeof value === 'boolean')
+      || (parameter.type === 'integer' && typeof value === 'number' && Number.isSafeInteger(value))) {
+      headers.set(`Mcp-Param-${parameter.name}`, encodeHeader(String(value)));
+    }
   }
   return headers;
 }
@@ -31,6 +91,7 @@ function requestHeaders(message: JSONRPCRequest, configured?: McpHttpHeaders): H
 function createModernHttpTransport(url: URL, options: HttpOptions): Transport {
   const fetchRequest = fetchWithinOrigin(options.fetch ?? fetch);
   const inFlight = new Map<RequestId, AbortController>();
+  const toolParameters = new Map<string, readonly ToolHeader[]>();
   const onResponse = (request: JSONRPCRequest, response: JSONRPCMessage) => {
     if (isJSONRPCNotification(response)) {
       transport.onmessage?.(response);
@@ -38,6 +99,22 @@ function createModernHttpTransport(url: URL, options: HttpOptions): Transport {
     }
     if (!('id' in response) || response.id !== request.id || isJSONRPCRequest(response)) {
       throw new McpError(ErrorCode.InvalidRequest, 'Invalid MCP response correlation');
+    }
+    if (request.method === 'tools/list' && isJSONRPCResultResponse(response) && Array.isArray(response.result.tools)) {
+      if (request.params?.cursor === undefined) toolParameters.clear();
+      const tools = response.result.tools.filter((tool: unknown) => {
+        const definition = record(tool);
+        if (!definition || typeof definition.name !== 'string') return true;
+        toolParameters.delete(definition.name);
+        const parameters = toolHeaders(definition.inputSchema);
+        if (parameters === undefined) {
+          logger.debug('[MCP] Excluding tool with invalid x-mcp-header annotations', { tool: definition.name });
+          return false;
+        }
+        toolParameters.set(definition.name, parameters);
+        return true;
+      });
+      response = { ...response, result: { ...response.result, tools } };
     }
     transport.onmessage?.(response);
     return true;
@@ -56,7 +133,9 @@ function createModernHttpTransport(url: URL, options: HttpOptions): Transport {
       try {
         const response = await fetchRequest(url, {
           method: 'POST',
-          headers: requestHeaders(message, options.headers),
+          headers: requestHeaders(message, options.headers,
+            message.method === 'tools/call' && typeof message.params?.name === 'string'
+              ? toolParameters.get(message.params.name) ?? [] : []),
           body: JSON.stringify(message),
           signal: controller.signal,
         });
