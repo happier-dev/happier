@@ -95,6 +95,7 @@ import {
     invalidateAccountEncryptionModeCacheForChanges,
 } from '@/sync/api/account/apiAccountEncryptionMode';
 import { getPendingQueueWakeResumeOptions } from '@/sync/domains/pending/pendingQueueWake';
+import { hasUncommittedLocalOutboundProjection } from '@/sync/store/domains/pending';
 import { normalizeNonEmptyString } from '@/utils/strings/normalizeNonEmptyString';
 import {
     clearSessionMessageDerivedCachesForServerScopeReset,

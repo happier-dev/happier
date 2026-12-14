@@ -37,6 +37,10 @@ type PendingDomainDependencies = {
     } | undefined>;
 };
 
+type PendingDomainState = PendingDomainDependencies & {
+    sessionPending?: Record<string, SessionPending | undefined>;
+};
+
 function collectCommittedUserLocalIds<S extends PendingDomainDependencies>(
     state: S,
     sessionId: string,
@@ -167,6 +171,19 @@ function isLocallyOwnedUncommittedOutboundProjection<S extends PendingDomainDepe
     const localId = message.localId ?? message.id;
     if (!localId) return false;
     return collectCommittedUserLocalIds(state, sessionId, new Set([localId])).size === 0;
+}
+
+/**
+ * Returns whether the UI still owns an outbound projection whose committed transcript twin has
+ * not reached this store. The server pending count cannot settle this row because direct and
+ * first-turn provider handoffs never enter that queue.
+ */
+export function hasUncommittedLocalOutboundProjection(
+    state: PendingDomainState,
+    sessionId: string,
+): boolean {
+    return (state.sessionPending?.[sessionId]?.messages ?? []).some((message) =>
+        isLocallyOwnedUncommittedOutboundProjection(state, sessionId, message));
 }
 
 function reconcilePendingMessages<T extends { id: string }>(previous: T[], incoming: T[]): T[] {
