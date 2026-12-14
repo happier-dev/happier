@@ -17,13 +17,7 @@ test('root performs ref, control SHA, dispatch, source and actor admission befor
   }
   assert.ok(admission.steps.some(step => step.id === 'source'), 'exact release source remains bound');
   for (const [id, job] of Object.entries(jobs).filter(([, job]) => job.uses)) {
-    if (id === 'release_priority') {
-      assert.equal(job.uses, './.github/workflows/nightly-release-priority.yml');
-      assert.deepEqual(job.permissions, { actions: 'read' });
-      assert.equal(job.secrets, undefined, 'read-only priority inspection precedes admission without release secrets');
-      continue;
-    }
-    assert.ok(job.needs.includes('release_preflight') || job.needs.some(id => ['schedule_admission', 'prepare_release_candidate'].includes(id) || jobs[id]?.uses === './.github/workflows/release-channel.yml'));
+    assert.ok(job.needs.includes('release_preflight') || job.needs.some(id => ['prepare_release_candidate'].includes(id) || jobs[id]?.uses === './.github/workflows/release-channel.yml'));
   }
 });
 test('channel has one preparation runner and preserves source, notes, risk admission, resume and deploy decisions', () => {
@@ -120,11 +114,11 @@ test('Runner preparation preserves fresh source transport and verified resume wi
   const prepare = w.jobs.prepare;
   assert.equal(prepare.outputs.resume_version, '${{ steps.resume.outputs.version }}');
   assert.match(w.on.workflow_call.outputs.version.value, /jobs\.prepare\.outputs\.resume_version/);
-  assert.deepEqual(w.jobs.promote_existing.needs, ['prepare']);
-  const validation = prepare.steps.find(step => step.name === 'Validate Runner publisher channel');
+  assert.deepEqual(w.jobs.promote_existing.needs, ['trusted_ref_guard']);
+  const validation = prepare.steps.find(step => step.name === 'Validate publisher phase inputs');
   assert.ok(validation, 'channel validation must survive inherited ref admission');
-  for (const [CHANNEL, expected] of [['stable', 0], ['dev', 0], ['alpha', 0], ['forged', 1]]) assert.equal(spawnSync('bash', ['-c', validation.run], { env: { ...process.env, CHANNEL } }).status, expected);
-  const recovery = prepare.steps.find(step => step.name === 'Reject conflicting recovery modes');
+  for (const [CHANNEL, expected] of [['stable', 0], ['dev', 0], ['alpha', 0], ['forged', 1]]) assert.equal(spawnSync('bash', ['-c', validation.run], { env: { ...process.env, CHANNEL, PREPARATION_ONLY: 'false' } }).status, expected);
+  const recovery = validation;
   const verify = prepare.steps.find(step => step.id === 'resume');
   const source = prepare.steps.find(step => step.name === 'Package exact candidate source as inert transport data');
   for (const [retry_version, resume_version, fresh, resumed, valid] of [
@@ -134,7 +128,7 @@ test('Runner preparation preserves fresh source transport and verified resume wi
     const inputs = { retry_version, resume_version, prepared_version: '', preparation_only: false };
     assert.equal(evaluate(source.if, inputs, {}), fresh);
     assert.equal(evaluate(verify.if, inputs, {}), resumed);
-    assert.equal(spawnSync('bash', ['-c', recovery.run], { env: { ...process.env, RETRY_VERSION: retry_version, RESUME_VERSION: resume_version } }).status === 0, valid);
+    assert.equal(spawnSync('bash', ['-c', recovery.run], { env: { ...process.env, CHANNEL: 'dev', AUTHORIZED_SHA: 'a'.repeat(40), RETRY_VERSION: retry_version, RESUME_VERSION: resume_version } }).status === 0, valid);
   }
   assert.match(verify.run, /--candidate-product runner/);
   assert.match(verify.run, /--candidate-source-sha "\$AUTHORIZED_SHA"/);
@@ -144,7 +138,8 @@ test('publisher preparation keeps the pinned Node toolchain for both fresh and r
   for (const product of ['cli-binaries', 'hstack-binaries', 'ui-web', 'server-runtime', 'runner-binaries']) {
     const prepare = workflow(`publish-${product}.yml`).jobs.prepare;
     for (const [retry_version, resume_version, expected] of [['', '', 1], ['', '1.2.3', 1], ['1.2.3', '', 0]]) {
-      const setup = prepare.steps.filter(step => step.uses?.startsWith('actions/setup-node@') && evaluate(step.if ?? '${{ true }}', { retry_version, resume_version, prepared_version: '', preparation_only: false }, {}));
+      const admitted = evaluate(prepare.if, { retry_version, resume_version }, {trusted_ref_guard: {result:'success'}});
+      const setup = (admitted ? prepare.steps : []).filter(step => step.uses?.startsWith('actions/setup-node@') && evaluate(step.if ?? '${{ true }}', { retry_version, resume_version, prepared_version: '', preparation_only: false }, {}));
       assert.equal(setup.length, expected, `${product}: retry=${retry_version} resume=${resume_version}`);
       if (setup.length) assert.equal(setup[0].with['node-version-file'], '.node-version');
     }

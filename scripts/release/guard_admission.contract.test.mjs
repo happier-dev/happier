@@ -33,7 +33,7 @@ function admitted(file, id, seen = new Set(), inheritedContext = true) {
 }
 test('nightly roots admit actors before reusable release work', () => {
   for (const file of ['release.yml', 'nightly-alpha.yml']) {
-    const admissionId = file === 'release.yml' ? 'schedule_admission' : 'resolve_resume';
+    const admissionId = file === 'release.yml' ? 'prepare_release_candidate' : 'resolve_resume';
     assert.equal(admitted(file, admissionId, new Set(), false), true, file);
     const steps = workflows[file].jobs[admissionId].steps;
     const control = steps.find(step => step.name === 'Reject cross-repository or untrusted nightly control');

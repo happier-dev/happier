@@ -52,8 +52,8 @@ test('server notarization overlaps both architectures and waits for failures bef
   }
 });
 
-test('server and CLI publication use the isolated signing dependency owner', async () => {
-  for (const name of ['publish-server-runtime.yml', 'publish-cli-binaries.yml']) {
+test('server, CLI and HStack publication use the isolated signing dependency owner', async () => {
+  for (const name of ['publish-server-runtime.yml', 'publish-cli-binaries.yml', 'publish-hstack-binaries.yml']) {
     const jobs = (await workflow(name)).jobs;
     for (const job of jobs.finalize_publish ? [jobs.finalize_publish] : [jobs.finalize_candidate, jobs.publish]) {
       assert.ok(job.steps.some(step => step.uses === './.github/actions/install-signing-dependencies'));

@@ -6,7 +6,7 @@ const workflow = file => YAML.parse(readFileSync(new URL(`../../.github/workflow
 const dependencies = job => Array.isArray(job.needs) ? job.needs : [job.needs];
 test('dev and standard enter release.yml and consume a single admitted plan before shared source proof', () => {
   const entry = workflow('release.yml');
-  assert.deepEqual(entry.on.schedule, [{ cron: '17 2 * * *' }]);
+  assert.deepEqual(entry.on.schedule, [{ cron: '17 0 * * *' }]);
   assert.equal(existsSync(new URL('../../.github/workflows/nightly-dev.yml', import.meta.url)), false);
   for (const name of ['plan_dev', 'plan_production']) assert.equal(entry.jobs[name].uses, './.github/workflows/release-channel-plan.yml');
   assert.equal(entry.jobs.release_channels.uses, './.github/workflows/release-channel.yml');
@@ -217,14 +217,14 @@ test('manual dev reuses environment and pins the dispatched dev commit behind ac
   const defaults = Object.fromEntries(Object.entries(inputs).map(([key, spec]) => [key, spec.default ?? '']));
   assert.doesNotThrow(() => validateReleaseEntryInputs({ ...defaults, environment: 'dev' }));
   const event = { event_name: 'workflow_dispatch', sha: 'a'.repeat(40), ref: 'refs/heads/dev' };
-  assert.equal(evaluate(entry.jobs.release_priority.if, { environment: 'dev' }, {}, event), true);
-  assert.equal(evaluate(entry.jobs.release_priority.if, { environment: 'production' }, {}, event), false);
+  assert.equal(evaluate(entry.jobs.prepare_release_candidate.if, { environment: 'dev' }, {}, event), true);
+  assert.equal(evaluate(entry.jobs.prepare_release_candidate.if, { environment: 'production' }, {}, event), false);
   assert.equal(evaluate(entry.jobs.release_preflight.if, { environment: 'dev' }, {}, event), false);
-  const source = entry.jobs.prepare_release_candidate.steps.find(step => step.uses?.startsWith('actions/checkout@'));
-  assert.equal(evaluate(source.with.ref, { environment: 'dev' }, { schedule_admission: { outputs: { source_sha: '' } } }, event), event.sha);
-  const resume = entry.jobs.schedule_admission.steps.find(step => step.id === 'resolve');
+  const source = entry.jobs.prepare_release_candidate.steps.find(step => step.id === 'identity');
+  assert.equal(evaluate(source.env.SOURCE, { environment: 'dev' }, {}, event, {resolve: {outputs: {source_sha: ''}}}), event.sha);
+  const resume = entry.jobs.prepare_release_candidate.steps.find(step => step.id === 'resolve');
   assert.equal(evaluate(resume.with.expected_source_sha, { environment: 'dev' }, {}, event), event.sha);
-  const admission = entry.jobs.schedule_admission;
+  const admission = entry.jobs.prepare_release_candidate;
   assert.ok(admission.steps.some(step => step.uses === './.github/actions/release-actor-guard'));
   const guard = admission.steps.find(step => step.name === 'Reject cross-repository or untrusted nightly control');
   for (const ref of ['dev', 'v0.3', 'preview', 'main', 'topic']) {

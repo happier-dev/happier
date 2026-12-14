@@ -174,7 +174,7 @@ jobs:
     if: ${{ !(github.repository == 'happier-dev/happier' && ((((github.event_name == 'workflow_dispatch' && contains(fromJSON('["refs/heads/v0.3","refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)) || (github.event_name == 'schedule' && github.ref == 'refs/heads/dev')) && github.triggering_actor == github.actor && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref)) || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/v0.3' && github.triggering_actor == github.actor && github.workflow_ref == format('{0}/.github/workflows/nightly-alpha.yml@{1}', github.repository, github.ref)))) }}
 
   prepare:
-    if: ${{ !cancelled() && true && (needs.trusted_ref_guard.result == 'success' || (needs.trusted_ref_guard.result == 'skipped' && (github.repository == 'happier-dev/happier' && ((((github.event_name == 'workflow_dispatch' && contains(fromJSON('["refs/heads/v0.3","refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)) || (github.event_name == 'schedule' && github.ref == 'refs/heads/dev')) && github.triggering_actor == github.actor && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref)) || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/v0.3' && github.triggering_actor == github.actor && github.workflow_ref == format('{0}/.github/workflows/nightly-alpha.yml@{1}', github.repository, github.ref)))))) }}
+    if: ${{ !cancelled() && !(inputs.retry_version != '' && inputs.resume_version == '') && (needs.trusted_ref_guard.result == 'success' || (needs.trusted_ref_guard.result == 'skipped' && (github.repository == 'happier-dev/happier' && ((((github.event_name == 'workflow_dispatch' && contains(fromJSON('["refs/heads/v0.3","refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)) || (github.event_name == 'schedule' && github.ref == 'refs/heads/dev')) && github.triggering_actor == github.actor && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref)) || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/v0.3' && github.triggering_actor == github.actor && github.workflow_ref == format('{0}/.github/workflows/nightly-alpha.yml@{1}', github.repository, github.ref)))))) }}
     name: Prepare authorized publisher source and version
     needs:
       - trusted_ref_guard
@@ -192,6 +192,26 @@ jobs:
       resume_version: ${{ steps.resume.outputs.version }}
       cliproxyapi_sdk_version: ${{ steps.cliproxyapi_sdk.outputs.version }}
     steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          fetch-depth: 1
+          persist-credentials: false
+      - name: Setup Node for phase input validation
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version-file: .node-version
+      - name: Validate publisher phase inputs
+        env:
+          CHANNEL: ${{ inputs.channel }}
+          PREPARATION_ONLY: ${{ inputs.preparation_only }}
+          PREPARED_VERSION: ${{ inputs.prepared_version }}
+          AUTHORIZED_SHA: ${{ inputs.authorized_sha }}
+          RETRY_VERSION: ${{ inputs.retry_version }}
+          RESUME_VERSION: ${{ inputs.resume_version }}
+        run: node scripts/pipeline/release/lib/release-arguments.mjs
       - name: Validate publisher inputs
         env:
           CHANNEL: ${{ inputs.channel }}
@@ -205,79 +225,7 @@ jobs:
           TOP_LEVEL_WORKFLOW_REF: ${{ github.workflow_ref }}
           WORKFLOW_REPOSITORY: ${{ job.workflow_repository }}
           WORKFLOW_REF: ${{ job.workflow_ref }}
-        run: |
-          set -euo pipefail
-          candidate_identity_count=0
-          [ -n "$CANDIDATE_RUN_ID" ] && candidate_identity_count=$((candidate_identity_count + 1))
-          [ -n "$CANDIDATE_VERSION" ] && candidate_identity_count=$((candidate_identity_count + 1))
-          [ -n "$CANDIDATE_SOURCE_SHA" ] && candidate_identity_count=$((candidate_identity_count + 1))
-          if [ -n "$RESUME_VERSION" ] && { [ -n "$RETRY_VERSION" ] || [ "$CANDIDATE_ONLY" = "true" ] || [ "$candidate_identity_count" -ne 0 ]; }; then
-            echo "Resume mode cannot combine with retry, candidate-only, or candidate-run promotion." >&2
-            exit 1
-          fi
-          if [ "$candidate_identity_count" -ne 0 ] && [ "$candidate_identity_count" -ne 3 ]; then
-            echo "Candidate promotion requires run ID, version, and source SHA together." >&2
-            exit 1
-          fi
-          if [ "$candidate_identity_count" -eq 3 ]; then
-            if [ "$CANDIDATE_ONLY" = "true" ]; then
-              echo "Candidate-only mode cannot also promote a prior candidate." >&2
-              exit 1
-            fi
-            if [ -n "$RETRY_VERSION" ]; then
-              echo "Candidate promotion cannot re-project an existing release." >&2
-              exit 1
-            fi
-            if ! [[ "$CANDIDATE_RUN_ID" =~ ^[0-9]+$ ]]; then
-              echo "Candidate run ID must contain only decimal digits." >&2
-              exit 1
-            fi
-            if ! [[ "$CANDIDATE_SOURCE_SHA" =~ ^[0-9a-f]{40}$ ]]; then
-              echo "Candidate source SHA must be exactly 40 lowercase hexadecimal characters." >&2
-              exit 1
-            fi
-            if ! [[ "$CANDIDATE_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z]+)*$ ]]; then
-              echo "Candidate version must be a canonical release version." >&2
-              exit 1
-            fi
-          fi
-          if [ "$CANDIDATE_ONLY" = "true" ] && [ -n "$RETRY_VERSION" ]; then
-            echo "Candidate-only mode cannot promote an existing release." >&2
-            exit 1
-          fi
-          if [ "$CANDIDATE_ONLY" = "true" ] && [ "$EVENT_NAME" != "workflow_dispatch" ]; then
-            echo "Candidate-only mode requires a direct workflow dispatch." >&2
-            exit 1
-          fi
-          if [ "$CANDIDATE_ONLY" = "true" ] && [ "$TOP_LEVEL_WORKFLOW_REF" != "$WORKFLOW_REF" ]; then
-            echo "Candidate-only mode cannot run through a reusable workflow caller." >&2
-            exit 1
-          fi
-          if [ "$CANDIDATE_ONLY" = "true" ]; then
-            case "$CHANNEL:$WORKFLOW_REF" in
-              "alpha:$WORKFLOW_REPOSITORY/.github/workflows/publish-cli-binaries.yml@refs/heads/v0.3"|\
-              "dev:$WORKFLOW_REPOSITORY/.github/workflows/publish-cli-binaries.yml@refs/heads/dev"|\
-              "preview:$WORKFLOW_REPOSITORY/.github/workflows/publish-cli-binaries.yml@refs/heads/preview"|\
-              "stable:$WORKFLOW_REPOSITORY/.github/workflows/publish-cli-binaries.yml@refs/heads/main") ;;
-              *) echo "Candidate-only channel must match the workflow branch." >&2; exit 1 ;;
-            esac
-          fi
-          case "$CHANNEL" in
-            stable|preview|dev|alpha) ;;
-            *) echo "Noncanonical CLI publisher channel: $CHANNEL" >&2; exit 1 ;;
-          esac
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          repository: ${{ job.workflow_repository }}
-          ref: ${{ job.workflow_sha }}
-          fetch-depth: 1
-          persist-credentials: false
-      - name: Setup Node for immutable candidate verification
-        if: ${{ inputs.resume_version != '' }}
-        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
-        with:
-          node-version-file: .node-version
+        run: bash scripts/pipeline/release/validate-cli-publisher-inputs.sh
       - name: Install isolated signing dependencies
         if: ${{ inputs.resume_version != '' }}
         uses: ./.github/actions/install-signing-dependencies
@@ -305,11 +253,6 @@ jobs:
           team_slug: release-admins
           app_id: ${{ secrets.RELEASE_BOT_APP_ID }}
           private_key: ${{ secrets.RELEASE_BOT_PRIVATE_KEY }}
-      - name: Setup Node
-        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
-        with:
-          node-version-file: .node-version
-        if: ${{ inputs.retry_version == '' && inputs.resume_version == '' }}
       - name: Enforce stable publishing gate
         if: ${{ inputs.retry_version == '' && inputs.resume_version == '' && (inputs.channel == 'stable' && inputs.allow_stable != true) }}
         run: |
@@ -1455,9 +1398,9 @@ jobs:
 
   promote_existing:
     name: Recover rolling CLI projection
-    if: ${{ inputs.preparation_only != true && !cancelled() && needs.prepare.result == 'success' && (inputs.retry_version != '' && inputs.resume_version == '' && inputs.candidate_only != true) }}
+    if: ${{ inputs.preparation_only != true && !cancelled() && (needs.trusted_ref_guard.result == 'success' || (needs.trusted_ref_guard.result == 'skipped' && (github.repository == 'happier-dev/happier' && ((((github.event_name == 'workflow_dispatch' && contains(fromJSON('["refs/heads/v0.3","refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)) || (github.event_name == 'schedule' && github.ref == 'refs/heads/dev')) && github.triggering_actor == github.actor && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref)) || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/v0.3' && github.triggering_actor == github.actor && github.workflow_ref == format('{0}/.github/workflows/nightly-alpha.yml@{1}', github.repository, github.ref)))))) && (inputs.retry_version != '' && inputs.resume_version == '' && inputs.candidate_only != true) }}
     needs:
-      - prepare
+      - trusted_ref_guard
     timeout-minutes: 60
     runs-on: ubuntu-24.04
     environment: release-shared
@@ -1475,6 +1418,36 @@ jobs:
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
           node-version-file: .node-version
+      - name: Validate publisher phase inputs
+        env:
+          CHANNEL: ${{ inputs.channel }}
+          PREPARATION_ONLY: ${{ inputs.preparation_only }}
+          PREPARED_VERSION: ${{ inputs.prepared_version }}
+          AUTHORIZED_SHA: ${{ inputs.authorized_sha }}
+          RETRY_VERSION: ${{ inputs.retry_version }}
+          RESUME_VERSION: ${{ inputs.resume_version }}
+        run: node scripts/pipeline/release/lib/release-arguments.mjs
+      - name: Validate publisher inputs
+        env:
+          CHANNEL: ${{ inputs.channel }}
+          CANDIDATE_ONLY: ${{ inputs.candidate_only }}
+          RETRY_VERSION: ${{ inputs.retry_version }}
+          RESUME_VERSION: ${{ inputs.resume_version }}
+          CANDIDATE_RUN_ID: ${{ inputs.candidate_run_id }}
+          CANDIDATE_VERSION: ${{ inputs.candidate_version }}
+          CANDIDATE_SOURCE_SHA: ${{ inputs.candidate_source_sha }}
+          EVENT_NAME: ${{ github.event_name }}
+          TOP_LEVEL_WORKFLOW_REF: ${{ github.workflow_ref }}
+          WORKFLOW_REPOSITORY: ${{ job.workflow_repository }}
+          WORKFLOW_REF: ${{ job.workflow_ref }}
+        run: bash scripts/pipeline/release/validate-cli-publisher-inputs.sh
+      - name: Authorize release actor
+        if: ${{ !(github.repository == 'happier-dev/happier' && ((((github.event_name == 'workflow_dispatch' && contains(fromJSON('["refs/heads/v0.3","refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)) || (github.event_name == 'schedule' && github.ref == 'refs/heads/dev')) && github.triggering_actor == github.actor && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref)) || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/v0.3' && github.triggering_actor == github.actor && github.workflow_ref == format('{0}/.github/workflows/nightly-alpha.yml@{1}', github.repository, github.ref)))) }}
+        uses: ./.github/actions/release-actor-guard
+        with:
+          team_slug: release-admins
+          app_id: ${{ secrets.RELEASE_BOT_APP_ID }}
+          private_key: ${{ secrets.RELEASE_BOT_PRIVATE_KEY }}
       - name: Install minisign
         uses: ./.github/actions/bootstrap-minisign
       - name: Install isolated signing dependencies
@@ -1488,18 +1461,9 @@ jobs:
           owner: ${{ github.repository_owner }}
           repositories: ${{ github.event.repository.name }}
           permission-contents: write
-      - name: Bind exact immutable tag SHA
-        id: source
-        env:
-          RETRY_VERSION: ${{ inputs.retry_version }}
-        run: |
-          node scripts/pipeline/github/resolve-authorized-release-source.mjs \
-            --source-ref "refs/tags/cli-v${RETRY_VERSION}" \
-            --remote origin \
-            --github-output "$GITHUB_OUTPUT"
       - name: Admit Qualified V4 immutable CLI payload publication
         env:
-          AUTHORIZED_SHA: ${{ steps.source.outputs.authorized_sha }}
+          AUTHORIZED_SHA: ${{ inputs.authorized_sha }}
           RELEASE_CHANNEL: ${{ inputs.channel }}
         run: |
           set -euo pipefail
@@ -1532,7 +1496,7 @@ jobs:
           GH_TOKEN: ${{ steps.app_token.outputs.token }}
           GH_REPO: ${{ github.repository }}
           RETRY_VERSION: ${{ inputs.retry_version }}
-          AUTHORIZED_SHA: ${{ steps.source.outputs.authorized_sha }}
+          AUTHORIZED_SHA: ${{ inputs.authorized_sha }}
           RELEASE_CHANNEL: ${{ inputs.channel }}
           ALLOW_STABLE: ${{ inputs.allow_stable }}
           RELEASE_MESSAGE: ${{ inputs.release_message }}

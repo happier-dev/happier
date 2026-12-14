@@ -718,3 +718,72 @@ test('CLI candidate builders have no OIDC or attestation authority', () => {
     /Checkout exact source|install-pnpm-dependencies|release-build-cli-binaries|managed-runtime:build/,
   );
 });
+
+
+test('rolling promotion validates and authorizes on one runner for all signed publishers', () => {
+  for (const [name] of signedPublishers) {
+    const { prepare, promote_existing: promote } = workflow(name).jobs;
+    assert.match(prepare.if, /!\(inputs\.retry_version != '' && inputs\.resume_version == ''\)/, name);
+    assert.deepEqual(promote.needs, ['trusted_ref_guard'], name);
+    assert.doesNotMatch(promote.if, /needs\.prepare/);
+    const validation = promote.steps.findIndex(step => String(step.run).includes('release-arguments.mjs'));
+    const actor = promote.steps.findIndex(step => step.uses === './.github/actions/release-actor-guard');
+    const token = promote.steps.findIndex(step => step.id === 'app_token');
+    assert.ok(validation >= 0 && actor > validation && token > actor, name);
+    assert.equal(promote.steps.some(step => step.name === 'Bind exact immutable tag SHA'), false);
+    const publication = promote.steps.find(step => step.name === 'Recover rolling projection from immutable bytes');
+    assert.equal(publication.env.AUTHORIZED_SHA, '${{ inputs.authorized_sha }}');
+  }
+});
+
+test('publisher phase owner preserves alpha and rejects channel aliases and conflicting recovery', async () => {
+  const { validatePublisherPhaseInputs: validate } = await import('../pipeline/release/lib/release-arguments.mjs');
+  const authorizedSha = 'a'.repeat(40);
+  for (const channel of ['stable', 'preview', 'dev', 'alpha']) assert.doesNotThrow(() => validate({channel, retryVersion:'1.2.3', authorizedSha}));
+  for (const channel of ['', 'production', 'nightly', ' dev']) assert.throws(() => validate({channel}), /channel/);
+  assert.throws(() => validate({channel:'dev', retryVersion:'1.2.3', resumeVersion:'1.2.3', authorizedSha}));
+  assert.throws(() => validate({channel:'dev', retryVersion:'1.2.3'}), /authorized_sha/);
+});
+
+test('dev admission runs actor guard before decisions and yielding emits no downstream decision', () => {
+  const jobs = workflow('release.yml').jobs;
+  assert.equal(jobs.release_priority, undefined);
+  assert.equal(jobs.schedule_admission, undefined);
+  const steps = jobs.prepare_release_candidate.steps;
+  const actor = steps.findIndex(step => step.uses === './.github/actions/release-actor-guard');
+  for (const id of ['resolve', 'identity', 'ci_evidence', 'release', 'release_need']) assert.ok(steps.findIndex(step => step.id === id) > actor, id);
+  assert.equal(steps.some(step => step.name === 'Checkout requested nightly source'), false);
+  const decision = steps.find(step => step.id === 'release_need');
+  assert.equal(decision.env.ADMITTED, '${{ steps.release.outputs.admitted }}');
+  assert.match(decision.run, /if \[ "\$\{ADMITTED:-\}" = "false" \]; then exit 0; fi/);
+});
+
+test('release cron leads heavy nightly CI by at least three hours without changing nightly suites', () => {
+  const minutes = name => { const [m,h] = workflow(name).on.schedule[0].cron.split(' ').map(Number); return h*60+m; };
+  for (const name of ['tests.yml', 'extended-db-tests.yml', 'stress-tests.yml']) assert.ok((minutes(name)-minutes('release.yml')+1440)%1440 >= 180, name);
+  assert.equal(workflow('extended-db-tests.yml').jobs['ui-e2e-nightly'], undefined);
+  assert.ok(workflow('tests.yml').jobs['ui-e2e']);
+});
+
+test('actor guard uses the publisher token action pin', () => {
+  const guard = YAML.parse(readFileSync(new URL('../../.github/actions/release-actor-guard/action.yml', import.meta.url), 'utf8'));
+  const action = guard.runs.steps.find(step => step.uses?.startsWith('actions/create-github-app-token@'));
+  const publisher = workflow('publish-cli-binaries.yml').jobs.promote_existing.steps.find(step => step.id === 'app_token');
+  assert.equal(action.uses, publisher.uses);
+});
+
+test('HStack finalizer installs signing closure and Android CI only restores the native release cache', () => {
+  const finalize = workflow('publish-hstack-binaries.yml').jobs.finalize_publish;
+  assert.ok(finalize.steps.some(step => step.uses === './.github/actions/install-signing-dependencies'));
+  assert.equal(finalize.steps.some(step => step.uses === './.github/actions/install-pnpm-dependencies'), false);
+  assert.match(finalize.steps.find(step => step.name === 'Finalize immutable Release then rolling projection').run, /node --conditions=happier-source --import/);
+  const release = workflow('build-ui-mobile-local.yml').jobs;
+  const native = Object.values(release).flatMap(job => job.steps ?? []).find(step => step.id === 'android_native_cache');
+  const steps = workflow('tests.yml').jobs['pre-release-mobile-native'].steps;
+  const cache = steps.find(step => step.name === 'Restore Android native build inputs');
+  assert.ok(cache);
+  assert.match(cache.uses, /^actions\/cache\/restore@/);
+  assert.deepEqual(cache.with, native.with);
+  assert.ok(steps.indexOf(cache) < steps.findIndex(step => step.name === 'Compile Android Debug'));
+  assert.equal(steps.some(step => /cache\/save@/.test(step.uses ?? '') && step.with?.key === native.with.key), false);
+});

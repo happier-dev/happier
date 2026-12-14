@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { evaluate } from './releaseConditionsTestkit.mjs';
 import { spawnSync } from 'node:child_process';
 import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -662,10 +663,11 @@ test('CLI candidate-only mode finalizes one signed native matrix without a GitHu
     jobs.publish.if,
     "${{ inputs.preparation_only != true && always() && inputs.retry_version == '' && inputs.resume_version == '' && inputs.candidate_only != true && needs.admit_publication.result == 'success' }}",
   );
-  assert.equal(
-    jobs.promote_existing.if,
-    "${{ inputs.preparation_only != true && !cancelled() && needs.prepare.result == 'success' && (inputs.retry_version != '' && inputs.resume_version == '' && inputs.candidate_only != true) }}",
-  );
+  for (const [candidate_only, trusted, expected] of [[false, 'success', true], [true, 'success', false], [false, 'failure', false]]) {
+    assert.equal(evaluate(jobs.promote_existing.if,
+      { preparation_only: false, retry_version: '1.2.3', resume_version: '', candidate_only },
+      { trusted_ref_guard: {result: trusted} }), expected);
+  }
   assert.equal(candidate.permissions?.contents, 'read');
   assert.equal(candidate.permissions?.['id-token'], undefined);
   assert.equal(candidate.permissions?.attestations, undefined);
@@ -731,7 +733,7 @@ test('CLI candidate-only mode finalizes one signed native matrix without a GitHu
     'candidate-only mode must not contain a GitHub Release writer',
   );
 
-  const guardSource = JSON.stringify(jobs.prepare);
+  const guardSource = JSON.stringify(jobs.prepare) + await readFile(new URL('../pipeline/release/validate-cli-publisher-inputs.sh', import.meta.url), 'utf8');
   assert.match(guardSource, /CANDIDATE_ONLY/);
   assert.match(guardSource, /RETRY_VERSION/);
   assert.match(
@@ -776,7 +778,7 @@ test('CLI publishing can promote one exact signed candidate run without rebuildi
   }
   const guardRuns = workflow.jobs.prepare.steps
     .map((step) => String(step.run ?? ''))
-    .join('\n');
+    .join('\n') + await readFile(new URL('../pipeline/release/validate-cli-publisher-inputs.sh', import.meta.url), 'utf8');
   assert.match(
     guardRuns,
     /Candidate promotion requires run ID, version, and source SHA together/,

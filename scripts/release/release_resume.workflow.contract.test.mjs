@@ -189,13 +189,13 @@ test('shared dev resume pins the prior source, reuses candidates, and records fu
   const channel = workflow('release-channel.yml');
   const planner = workflow('release-channel-plan.yml').jobs.plan;
   assert.ok(root.on.workflow_dispatch.inputs.resume_run_id);
-  const admission = root.jobs.schedule_admission.steps.find(step => step.id === 'resolve');
+  const admission = root.jobs.prepare_release_candidate.steps.find(step => step.id === 'resolve');
   assert.equal(admission.uses, './.github/actions/resolve-release-resume');
   assert.equal(admission.with.expected_workflow, '.github/workflows/release.yml');
   assert.equal(admission.with.expected_channel, 'dev');
-  assert.ok(needs(root.jobs.prepare_release_candidate).includes('schedule_admission'));
-  const checkout = root.jobs.prepare_release_candidate.steps.find(step => step.name === 'Checkout requested nightly source');
-  assert.match(checkout.with.ref, /needs\.schedule_admission\.outputs\.source_sha/);
+  const identity = root.jobs.prepare_release_candidate.steps.find(step => step.id === 'identity');
+  assert.match(identity.env.SOURCE, /steps\.resolve\.outputs\.source_sha/);
+  assert.match(identity.run, /gh api/);
   assert.equal(root.jobs.plan_dev.with.admission_json, '${{ toJSON(needs.prepare_release_candidate.outputs) }}');
   assert.equal(root.jobs.release_channels.with.shared_plan_json, "${{ needs[format('plan_{0}', matrix.channel)].outputs.plan_json }}");
   for (const [jobName, output] of [
@@ -350,4 +350,39 @@ test('failed aggregate verification independently certifies successful immutable
       'a failed sibling cannot suppress an independently verified promotion');
   }
   assert.ok(needs(channel.jobs.release_status).includes('verify_candidates'));
+});
+
+test('a resumed dev release rebuilds only the candidates its origin run did not finish', async () => {
+  // The publishers reject a resumed version together with a prepared one, so rebuilding a resumed
+  // product makes every dev resume fail.
+  const { validatePublisherPhaseInputs } = await import('../pipeline/release/lib/release-arguments.mjs');
+  const { jobs } = workflow('release.yml');
+  const channelJobs = workflow('release-channel.yml').jobs;
+  const products = {
+    cli: 'publish_cli_binaries_needed', stack: 'publish_stack', server: 'publish_server_runtime_needed',
+    runner: 'publish_runner_binaries_needed', ui_web: 'publish_ui_web_needed',
+  };
+  const evaluate = (expression, { inputs = {}, needs: jobNeeds = {}, github = {} }) => Function(
+    'inputs', 'needs', 'github', 'fromJSON', 'cancelled',
+    `return ${expression.replace(/^\$\{\{\s*|\s*\}\}$/g, '')};`,
+  )(inputs, jobNeeds, github, JSON.parse, () => false);
+  const github = { event_name: 'workflow_dispatch' };
+  const inputs = { environment: 'dev', resume_run_id: '123', dry_run: false };
+  for (const resumed of Object.keys(products)) {
+    const plan = { reuse_ui_web_version: '' };
+    for (const [product, selected] of Object.entries(products)) {
+      plan[selected] = 'true';
+      plan[`resume_${product}_version`] = product === resumed ? '0.3.0-dev.1' : '';
+    }
+    const jobNeeds = { plan_dev: { result: 'success', outputs: { plan_json: JSON.stringify(plan) } } };
+    for (const product of Object.keys(products)) {
+      const prepared = evaluate(jobs[`prepare_${product}_production`].if, { inputs, github, needs: jobNeeds });
+      assert.equal(Boolean(prepared), product !== resumed, `${product} while ${resumed} is resumed`);
+      const publisher = Object.values(channelJobs).find(job => job.with?.prepared_version === `\${{ inputs.shared_prepared_${product}_version }}`);
+      const resumeVersion = evaluate(publisher.with.resume_version, { needs: { plan: { outputs: plan } } });
+      assert.doesNotThrow(() => validatePublisherPhaseInputs({
+        preparedVersion: prepared ? '0.3.0-dev.2' : '', resumeVersion, authorizedSha: 'a'.repeat(40), channel: 'dev',
+      }));
+    }
+  }
 });

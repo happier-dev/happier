@@ -10,7 +10,7 @@ on:
       - v0.3
       - hotfix/**
   schedule:
-    - cron: "43 1 * * *"
+    - cron: "43 3 * * *"
   workflow_call:
     inputs:
       artifact_namespace:
@@ -4184,6 +4184,19 @@ jobs:
       - name: Apply canonical native patches
         working-directory: apps/ui
         run: pnpm run eas-build-post-install
+
+      # Release owns and saves this cache; CI only restores it.
+      - name: Restore Android native build inputs
+        if: ${{ matrix.platform == 'android' }}
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+            ~/.ccache
+          key: android-native-v1-${{ runner.os }}-${{ hashFiles('apps/ui/eas.json', 'apps/ui/app.config.js', 'apps/ui/plugins/**', 'apps/ui/scripts/patch*', 'apps/ui/modules/**/android/**', 'apps/ui/modules/*/package.json', 'packages/*-native/package.json', 'packages/*/android/**', 'patches/react-native*.patch', 'patches/expo*.patch') }}
+          restore-keys: |
+            android-native-v1-${{ runner.os }}-
 
       - name: Compile Android Debug
         if: ${{ matrix.platform == 'android' }}

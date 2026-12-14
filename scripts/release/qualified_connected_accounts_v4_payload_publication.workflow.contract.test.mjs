@@ -103,7 +103,7 @@ test('CLI binary publication uses secret-free source admission and immutable ret
   );
   assert.ok(
     promoteExisting.steps.indexOf(retryAdmission)
-      > promoteExisting.steps.findIndex((step) => step.name === 'Bind exact immutable tag SHA'),
+      > promoteExisting.steps.findIndex((step) => step.name === 'Authorize release actor'),
   );
   assert.ok(
     promoteExisting.steps.indexOf(retryAdmission)

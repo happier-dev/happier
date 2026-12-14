@@ -4,6 +4,12 @@ This document records the repository-level test lane map and placement conventio
 
 ## Top-level lanes
 
+The development release admission runs at 00:17 UTC; full scheduled CI starts at
+03:43 UTC, extended database tests at 04:00 UTC, and stress tests at 04:30 UTC.
+The scheduled CI workflow remains the sole full UI E2E nightly owner; this timing
+change does not change the selected nightly suites. Explicit release validation
+uses the existing all-lane CI summary; 0.3 has no separate `unit-summary` jobs.
+
 Canonical lanes:
 
 - `pnpm run test` — fast unit lane across apps.

@@ -154,7 +154,7 @@ on:
         default: ""
         type: string
   schedule:
-    - cron: 17 2 * * *
+    - cron: 17 0 * * *
 permissions:
   actions: write
   contents: write
@@ -396,31 +396,22 @@ jobs:
       request_json: ${{ toJSON(inputs) }}
       admission_json: ${{ toJSON(needs.release_preflight.outputs) }}
       environment: production
-  release_priority:
+  prepare_release_candidate:
+    name: Admit dev release and bind its exact candidate
     if: ${{ (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.environment == 'dev')) }}
-    permissions:
-      actions: read
-    uses: ./.github/workflows/nightly-release-priority.yml
-    with:
-      dev_entry: true
-  schedule_admission:
-    needs:
-      - release_priority
-    if: ${{ needs.release_priority.outputs.admitted == 'true' }}
-    name: Admit nightly and resolve resumable candidates
-    timeout-minutes: 15
     runs-on: ubuntu-24.04
+    timeout-minutes: 15
     permissions:
-      contents: read
       actions: read
+      contents: read
     outputs:
-      channels: '["dev"]'
-      source_sha: ${{ steps.resolve.outputs.source_sha }}
-      cli_version: ${{ steps.resolve.outputs.cli_version }}
-      stack_version: ${{ steps.resolve.outputs.stack_version }}
-      server_version: ${{ steps.resolve.outputs.server_version }}
-      ui_web_version: ${{ steps.resolve.outputs.ui_web_version }}
-      verification_risks_json: ${{ steps.resolve.outputs.verification_risks_json }}
+      source_sha: ${{ steps.ci_evidence.outputs.source_sha }}
+      head_sha: ${{ steps.identity.outputs.head_sha }}
+      release_message: ${{ steps.identity.outputs.release_message }}
+      release_needed: ${{ steps.release_need.outputs.release_needed }}
+      ci_run_id: ${{ steps.ci_evidence.outputs.ci_run_id }}
+      waiting_for_ci: ${{ steps.release_need.outputs.waiting_for_ci }}
+      decision: ${{ steps.release_need.outputs.decision }}
     steps:
       - name: Reject cross-repository or untrusted nightly control
         env:
@@ -460,6 +451,16 @@ jobs:
             import { validateReleaseEntryInputs } from "./scripts/pipeline/release/validate-release-dispatch.mjs";
             validateReleaseEntryInputs(JSON.parse(process.env.REQUEST_JSON));
           '
+      - name: Check release activity once before nightly admission
+        id: release
+        if: ${{ github.event_name == 'schedule' }}
+        env:
+          DEV_ENTRY: 'true'
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3
+        with:
+          script: |
+            const { checkNightlyReleasePriority } = await import(`${process.env.GITHUB_WORKSPACE}/scripts/pipeline/release/nightly-release-priority.mjs`);
+            await checkNightlyReleasePriority({github, context, core, devEntry: process.env.DEV_ENTRY === 'true'});
       - name: Resolve resumable nightly candidates
         id: resolve
         uses: ./.github/actions/resolve-release-resume
@@ -468,35 +469,14 @@ jobs:
           expected_workflow: .github/workflows/release.yml
           expected_channel: dev
           expected_source_sha: ${{ github.event_name == 'workflow_dispatch' && github.sha || '' }}
-  prepare_release_candidate:
-    name: Prepare exact nightly candidate
-    needs:
-      - schedule_admission
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
-    permissions:
-      actions: read
-      contents: read
-    outputs:
-      source_sha: ${{ steps.ci_evidence.outputs.source_sha }}
-      head_sha: ${{ steps.identity.outputs.head_sha }}
-      release_message: ${{ steps.identity.outputs.release_message }}
-      release_needed: ${{ steps.release_need.outputs.release_needed }}
-      ci_run_id: ${{ steps.ci_evidence.outputs.ci_run_id }}
-      waiting_for_ci: ${{ steps.release_need.outputs.waiting_for_ci }}
-      decision: ${{ steps.release_need.outputs.decision }}
-    steps:
-      - name: Checkout requested nightly source
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          ref: ${{ github.event_name == 'workflow_dispatch' && github.sha || needs.schedule_admission.outputs.source_sha || 'dev' }}
-          fetch-depth: 1
-          persist-credentials: false
       - name: Bind exact nightly source SHA
         id: identity
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE: ${{ steps.resolve.outputs.source_sha || (github.event_name == 'workflow_dispatch' && github.sha || 'heads/dev') }}
         run: |
           set -euo pipefail
-          head_sha="$(git rev-parse HEAD)"
+          head_sha="$(gh api "repos/${GITHUB_REPOSITORY}/commits/${SOURCE}" --jq .sha)"
           test "$(printf '%s' "$head_sha" | wc -c | tr -d ' ')" = "40"
           echo "head_sha=$head_sha" >> "$GITHUB_OUTPUT"
           echo "release_message=Automated nightly dev release." >> "$GITHUB_OUTPUT"
@@ -548,6 +528,7 @@ jobs:
       - name: Determine whether scheduled publication is needed
         id: release_need
         env:
+          ADMITTED: ${{ steps.release.outputs.admitted }}
           GH_TOKEN: ${{ github.token }}
           EVENT_NAME: ${{ github.event_name }}
           HEAD_SHA: ${{ steps.identity.outputs.head_sha }}
@@ -555,6 +536,7 @@ jobs:
           CI_AVAILABLE: ${{ steps.ci_evidence.outputs.ci_available }}
         run: |
           set -euo pipefail
+          if [ "${ADMITTED:-}" = "false" ]; then exit 0; fi
           if [ "$CI_AVAILABLE" != "true" ]; then
             echo "release_needed=false" >> "$GITHUB_OUTPUT"
             echo "waiting_for_ci=true" >> "$GITHUB_OUTPUT"
@@ -724,12 +706,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        channel: ${{ fromJSON(needs.schedule_admission.outputs.channels || needs.release_preflight.outputs.channels) }}
+        channel: ${{ fromJSON(needs.release_preflight.outputs.channels || '["dev"]') }}
     needs:
       - source_validation
       - release_preflight
       - plan_production
-      - schedule_admission
       - prepare_release_candidate
       - plan_dev
       - prepare_ui_mobile
@@ -793,7 +774,7 @@ jobs:
     if: ${{ always() && needs.source_validation.result == 'success' && (needs.release_preflight.result == 'success' || needs.plan_dev.result == 'success') }}
   prepare_cli_production:
     name: Prepare unsigned cli for production
-    if: ${{ !cancelled() && (((github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.environment == 'dev')) && needs.plan_dev.result == 'success' && fromJSON(needs.plan_dev.outputs.plan_json).publish_cli_binaries_needed == 'true') || (!(github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.environment == 'dev')) && needs.release_preflight.result == 'success' && needs.plan_production.result == 'success' && inputs.dry_run != true && inputs.resume_run_id == '' && fromJSON(needs.plan_production.outputs.plan_json).publish_cli_binaries_needed == 'true')) }}
+    if: ${{ !cancelled() && (((github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.environment == 'dev')) && needs.plan_dev.result == 'success' && fromJSON(needs.plan_dev.outputs.plan_json).publish_cli_binaries_needed == 'true' && fromJSON(needs.plan_dev.outputs.plan_json).resume_cli_version == '') || (!(github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.environment == 'dev')) && needs.release_preflight.result == 'success' && needs.plan_production.result == 'success' && inputs.dry_run != true && inputs.resume_run_id == '' && fromJSON(needs.plan_production.outputs.plan_json).publish_cli_binaries_needed == 'true')) }}
     needs:
       - release_preflight
       - plan_production
@@ -819,7 +800,7 @@ jobs:
       publish_rolling: false
   prepare_stack_production:
     name: Prepare unsigned stack for production
-    if: ${{ !cancelled() && (((github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.environment == 'dev')) && needs.plan_dev.result == 'success' && fromJSON(needs.plan_dev.outputs.plan_json).publish_stack == 'true') || (!(github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.environment == 'dev')) && needs.release_preflight.result == 'success' && needs.plan_production.result == 'success' && inputs.dry_run != true && inputs.resume_run_id == '' && fromJSON(needs.plan_production.outputs.plan_json).publish_stack == 'true')) }}
+    if: ${{ !cancelled() && (((github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.environment == 'dev')) && needs.plan_dev.result == 'success' && fromJSON(needs.plan_dev.outputs.plan_json).publish_stack == 'true' && fromJSON(needs.plan_dev.outputs.plan_json).resume_stack_version == '') || (!(github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.environment == 'dev')) && needs.release_preflight.result == 'success' && needs.plan_production.result == 'success' && inputs.dry_run != true && inputs.resume_run_id == '' && fromJSON(needs.plan_production.outputs.plan_json).publish_stack == 'true')) }}
     needs:
       - release_preflight
       - plan_production
@@ -838,7 +819,7 @@ jobs:
       publish_rolling: false
   prepare_server_production:
     name: Prepare unsigned server for production
-    if: ${{ !cancelled() && (((github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.environment == 'dev')) && needs.plan_dev.result == 'success' && fromJSON(needs.plan_dev.outputs.plan_json).publish_server_runtime_needed == 'true') || (!(github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.environment == 'dev')) && needs.release_preflight.result == 'success' && needs.plan_production.result == 'success' && inputs.dry_run != true && inputs.resume_run_id == '' && fromJSON(needs.plan_production.outputs.plan_json).publish_server_runtime_needed == 'true')) }}
+    if: ${{ !cancelled() && (((github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.environment == 'dev')) && needs.plan_dev.result == 'success' && fromJSON(needs.plan_dev.outputs.plan_json).publish_server_runtime_needed == 'true' && fromJSON(needs.plan_dev.outputs.plan_json).resume_server_version == '') || (!(github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.environment == 'dev')) && needs.release_preflight.result == 'success' && needs.plan_production.result == 'success' && inputs.dry_run != true && inputs.resume_run_id == '' && fromJSON(needs.plan_production.outputs.plan_json).publish_server_runtime_needed == 'true')) }}
     needs:
       - release_preflight
       - plan_production
@@ -857,7 +838,7 @@ jobs:
       publish_rolling: false
   prepare_runner_production:
     name: Prepare unsigned runner for production
-    if: ${{ !cancelled() && (((github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.environment == 'dev')) && needs.plan_dev.result == 'success' && fromJSON(needs.plan_dev.outputs.plan_json).publish_runner_binaries_needed == 'true') || (!(github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.environment == 'dev')) && needs.release_preflight.result == 'success' && needs.plan_production.result == 'success' && inputs.dry_run != true && inputs.resume_run_id == '' && fromJSON(needs.plan_production.outputs.plan_json).publish_runner_binaries_needed == 'true')) }}
+    if: ${{ !cancelled() && (((github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.environment == 'dev')) && needs.plan_dev.result == 'success' && fromJSON(needs.plan_dev.outputs.plan_json).publish_runner_binaries_needed == 'true' && fromJSON(needs.plan_dev.outputs.plan_json).resume_runner_version == '') || (!(github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.environment == 'dev')) && needs.release_preflight.result == 'success' && needs.plan_production.result == 'success' && inputs.dry_run != true && inputs.resume_run_id == '' && fromJSON(needs.plan_production.outputs.plan_json).publish_runner_binaries_needed == 'true')) }}
     needs:
       - release_preflight
       - plan_production
@@ -876,7 +857,7 @@ jobs:
       publish_rolling: false
   prepare_ui_web_production:
     name: Prepare unsigned ui_web for production
-    if: ${{ !cancelled() && (((github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.environment == 'dev')) && needs.plan_dev.result == 'success' && fromJSON(needs.plan_dev.outputs.plan_json).publish_ui_web_needed == 'true' && fromJSON(needs.plan_dev.outputs.plan_json).reuse_ui_web_version == '') || (!(github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.environment == 'dev')) && needs.release_preflight.result == 'success' && needs.plan_production.result == 'success' && inputs.dry_run != true && inputs.resume_run_id == '' && fromJSON(needs.plan_production.outputs.plan_json).publish_ui_web_needed == 'true' && fromJSON(needs.plan_production.outputs.plan_json).reuse_ui_web_version == '')) }}
+    if: ${{ !cancelled() && (((github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.environment == 'dev')) && needs.plan_dev.result == 'success' && fromJSON(needs.plan_dev.outputs.plan_json).publish_ui_web_needed == 'true' && fromJSON(needs.plan_dev.outputs.plan_json).resume_ui_web_version == '' && fromJSON(needs.plan_dev.outputs.plan_json).reuse_ui_web_version == '') || (!(github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.environment == 'dev')) && needs.release_preflight.result == 'success' && needs.plan_production.result == 'success' && inputs.dry_run != true && inputs.resume_run_id == '' && fromJSON(needs.plan_production.outputs.plan_json).publish_ui_web_needed == 'true' && fromJSON(needs.plan_production.outputs.plan_json).reuse_ui_web_version == '')) }}
     needs:
       - release_preflight
       - plan_production
