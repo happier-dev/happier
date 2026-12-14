@@ -2,6 +2,7 @@ import { once } from 'node:events';
 import { createConnection, createServer } from 'node:net';
 import { describe, expect, it } from 'vitest';
 import type { PluginServiceLaunchEnvironmentInputV1 } from '@happier-dev/plugin-sdk';
+import { WorktreePortsUnavailableV1Schema } from '@happier-dev/protocol/workspaces/projectSetup/worktreePortsV1';
 import { createPostgresqlObservationNormalizer } from '@happier-dev/databases/postgresql';
 import { createLocalCaptureContribution } from './contribution.js';
 import { bindLocalCapture } from './launch.js';
@@ -192,7 +193,8 @@ describe('local capture SDK launch contribution', () => {
    expect(result.diagnostic?.message).not.toBe(generic);
    expect(JSON.stringify(result.diagnostic)).not.toContain('private detail');
   });
-  it.each(['project_worktree_ports_unavailable', 'state_corrupt', 'state_read_failed', 'state_write_failed', 'root_unavailable', 'port_selection_failed', 'activity_unavailable', 'active', 'cancelled'] as const)(
+  // The port owner's own closed reason list, so an added reason without a named cause fails here as well as in the compiler.
+  it.each(WorktreePortsUnavailableV1Schema.shape.reason.options)(
    'carries the port owner reason %s', async reason => {
     const result = await acquireThrowing(new Error('unused')).prepare({ ...input(environment),
      async requestListenerPorts() { return { kind: 'unavailable', code: 'project_worktree_ports_unavailable', reason }; } });

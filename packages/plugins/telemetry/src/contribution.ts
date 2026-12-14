@@ -1,7 +1,7 @@
-import { createCanonicalJsonSigningInput, type PluginServiceLaunchEnvironmentRuntimeV1 } from '@happier-dev/plugin-sdk';
+import { createCanonicalJsonSigningInput, type PluginServiceLaunchEnvironmentInputV1, type PluginServiceLaunchEnvironmentRuntimeV1 } from '@happier-dev/plugin-sdk';
 import { projectAutomationDatabaseFindingSubjectV1 } from '@happier-dev/plugin-sdk/events';
 import type { DatabaseCaptureSourceV1 } from '@happier-dev/database-protocol';
-import { postgresqlCaptureUrl } from '@happier-dev/databases/postgresql';
+import { postgresqlCaptureUrl, type PostgresqlCaptureUrl } from '@happier-dev/databases/postgresql';
 import type { bindLocalCapture, CaptureUrlOffer } from './launch.js';
 import { readCapturePreference } from './configuration.js';
 import type { LocalCaptureInput } from './background.js';
@@ -15,12 +15,21 @@ export type LocalCaptureContributionOptions = Readonly<{
  signal?: AbortSignal;
 }>;
 
+/** The closed reason sets of the two owners whose refusals Capture names; the table below must cover every member. */
+type CaptureUrlReason = Extract<PostgresqlCaptureUrl, { eligible: false }>['reason'];
+type ListenerPortsReason = Extract<Awaited<ReturnType<NonNullable<PluginServiceLaunchEnvironmentInputV1['requestListenerPorts']>>>,
+ { kind: 'unavailable' }>['reason'];
+/** Open strings with no closed owner export: socket errnos, this contribution's own reasons and thrown plugin-service codes. */
+type CaptureOwnCause = 'EADDRINUSE' | 'EACCES' | 'unsupported_execution_placement' | 'unsupported_otlp_transport'
+ | 'project_worktree_ports_unavailable' | 'plugin_service_unavailable' | 'daemon_database_quota_exceeded';
+
 /**
- * The closed causes Capture names to the person, each with its own public text. The same code becomes the diagnostic
- * code, so a cause is never a generic sentence. Any other reason (a codeless throw, an unexpected error code, text that
- * may carry a launch input) keeps the one generic code and sentence and is never echoed.
+ * The causes Capture names to the person, each with its own public text. The same code becomes the diagnostic code,
+ * so a cause is never a generic sentence. `satisfies` makes the compiler name any reason an owner adds without an
+ * entry here. Any other reason (a codeless throw, an unexpected error code, text that may carry a launch input) keeps
+ * the one generic code and sentence and is never echoed.
  */
-const CAPTURE_UNAVAILABLE_CAUSES: Readonly<Record<string, string>> = {
+const CAPTURE_UNAVAILABLE_CAUSES = {
  EADDRINUSE: "Capture isn't available: the listener port is already in use.",
  EACCES: "Capture isn't available: the listener port could not be opened.",
  unsupported_execution_placement: "Capture isn't available in this service's execution environment.",
@@ -40,10 +49,10 @@ const CAPTURE_UNAVAILABLE_CAUSES: Readonly<Record<string, string>> = {
  cancelled: "Capture isn't available: setup was cancelled before it finished.",
  plugin_service_unavailable: "Capture isn't available: the capture service isn't running on this Machine.",
  daemon_database_quota_exceeded: "Capture isn't available: this Machine has no room left for capture data.",
-};
+} as const satisfies Record<CaptureUrlReason | ListenerPortsReason | CaptureOwnCause, string>;
 const GENERIC_CAPTURE_UNAVAILABLE = { code: 'telemetry_capture_unavailable', message: "Capture isn't available: capture setup could not be completed." };
 const captureUnavailableDiagnostic = (reason: string) => Object.hasOwn(CAPTURE_UNAVAILABLE_CAUSES, reason)
- ? { code: reason, message: CAPTURE_UNAVAILABLE_CAUSES[reason]! } : GENERIC_CAPTURE_UNAVAILABLE;
+ ? { code: reason, message: CAPTURE_UNAVAILABLE_CAUSES[reason as keyof typeof CAPTURE_UNAVAILABLE_CAUSES] } : GENERIC_CAPTURE_UNAVAILABLE;
 
 /** B assigns sockets; A alone applies these selected transformations and defaults. */
 export function createLocalCaptureContribution(options: LocalCaptureContributionOptions): PluginServiceLaunchEnvironmentRuntimeV1 {
