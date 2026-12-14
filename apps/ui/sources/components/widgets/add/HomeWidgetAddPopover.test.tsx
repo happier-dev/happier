@@ -5,6 +5,7 @@ import { describeAuthoredWidgetDefinitionV1, selectBuiltinWidgetCandidates, type
 
 import { buildHomeWidgetAddSections } from './HomeWidgetAddPopover';
 import { buildAccountWidgetAddSections } from './accountWidgetAddSections';
+import { requireLocalWidgetSetup } from '@/dev/testkit/fixtures/widgetSetupFixtures';
 
 vi.mock('react-native', async () => {
     const { createReactNativeWebMock } = await import('@/dev/testkit/mocks/reactNative');
@@ -97,7 +98,7 @@ describe('Add to Home', () => {
         expect(summary.count).toBe('widgetAdd.countOnHome(count=2)');
 
         // Home has no Session of its own: the step is needed, nothing is borrowed.
-        const setup = summary.setup!();
+        const setup = requireLocalWidgetSetup(summary.setup!());
         expect(setup.submitLabel).toBe('widgetAdd.addToHome');
         expect(setup.initial.bindings).toEqual({});
         expect(setup.resolve(setup.initial).status).toBe('selection_required');
@@ -140,7 +141,7 @@ describe('Add to Home', () => {
             ...[...SESSION_COMPANION_BUILTIN_ITEM_IDS, ...PROJECT_BUILTIN_WIDGET_IDS_V1.filter(id => !isProjectSurfaceBuiltinWidgetIdV1(id)), ...USAGE_BUILTIN_WIDGET_IDS_V1, ...MACHINE_BUILTIN_WIDGET_IDS_V1, ...HOME_BUILTIN_WIDGET_IDS_V1, ...HEALTH_BUILTIN_WIDGET_IDS_V1].map(id => `plugin-builtin:${id}`),
         ].sort());
         expect(sections.find(section => section.id === 'plugin:happier.triage')!.entries.map((entry) => entry.id)).toEqual(['plugin-happier.triage/latest']);
-        const setup = companion[0]!.setup!();
+        const setup = requireLocalWidgetSetup(companion[0]!.setup!());
         expect(setup.provenance).toBe('widgetAdd.builtIn · widgetAdd.readsChosenSession');
         expect(setup.fields[0]!.field.optionsSourceId).toBe('sessions');
         expect(setup.resolve(setup.initial).status).toBe('selection_required');

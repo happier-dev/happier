@@ -22,6 +22,7 @@ import { decodePlainArtifactStoredContent} from '@happier-dev/protocol/storage/a
 import { buildHomeHubArtifactIdV1 } from '@happier-dev/protocol/home/homeHubArtifactV1';
 import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
 import { readBuiltinWidgetDescriptorV1, resolveConfiguredWidgetInputs, WidgetInstanceActionOutputSchemasV1, type WidgetInputBindingsV1, type WidgetInstanceV1 } from '@happier-dev/protocol/widgets';
+import { requireLocalWidgetSetup } from '@/dev/testkit/fixtures/widgetSetupFixtures';
 
 const harness = createHomeGovernanceHarness();
 const readBatchRequest = createSessionReadBatchFetchBoundary(harness.request);
@@ -592,7 +593,7 @@ describe('Session widget placement through the destination setup', () => {
                 // Every value is known, so Save places it in the same step: no second inputs step (FA21 SB7).
                 await home.saveTo(destination);
             } else {
-                const setup = await home.placeAt(via, destination);
+                const setup = requireLocalWidgetSetup(await home.placeAt(via, destination));
                 // Home supplies no Session: the copy carries the Session it was copied from as a value, never the Session-only promise.
                 expect(setup.resolve(setup.initial).status).toBe('ready');
                 await act(async () => { result = await setup.submit(setup.initial); });
@@ -617,7 +618,7 @@ describe('Session widget placement through the destination setup', () => {
             if (via === 'save') {
                 await home.saveTo(destination);
             } else {
-                const setup = await home.placeAt(via, destination);
+                const setup = requireLocalWidgetSetup(await home.placeAt(via, destination));
                 expect(setup.resolve(setup.initial)).toMatchObject({ status: 'ready' });
                 await act(async () => { result = await setup.submit(setup.initial); });
             }

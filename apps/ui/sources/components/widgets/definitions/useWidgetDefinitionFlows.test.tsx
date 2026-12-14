@@ -9,6 +9,7 @@ import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLo
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import type { WidgetAddSection } from '../add/widgetAddModel';
+import { requireLocalWidgetSetup } from '@/dev/testkit/fixtures/widgetSetupFixtures';
 
 /**
  * About this widget and Duplicate run the canonical `widgets.definition.*` Actions over the Home's
@@ -136,7 +137,7 @@ describe('widget definition flows', () => {
             const onPress = action.onPress;
             await act(async () => { onPress(); });
             await screen.pressByTestIdAsync(`copy.addTo.destination.${destinationKind === 'home' ? 'home' : 'project:destination-project'}`);
-            const setup = screen.tree.root.findByType(WidgetSetupStep).props.setup;
+            const setup = requireLocalWidgetSetup(screen.tree.root.findByType(WidgetSetupStep).props.setup);
             expect(setup.initial.size).toBe(destinationKind === 'home' ? 'tall' : undefined);
             expect(setup.initial.bindings.period).toEqual({ kind: 'value', value: { relative: '7days' } });
             const { breakdown: _unused, ...consumedPageInput } = pageInput;

@@ -9,6 +9,7 @@ import { projectSessionBoard } from '@/sync/domains/session/board';
 
 import { buildBoardWidgetAddContent, buildCompanionWidgetAddSections } from './widgetAddSections';
 import { buildAccountWidgetAddSections } from './accountWidgetAddSections';
+import { requireLocalWidgetSetup } from '@/dev/testkit/fixtures/widgetSetupFixtures';
 
 vi.mock('@/text', async () => {
     const { createTextModuleMock } = await import('@/dev/testkit/mocks/text');
@@ -62,7 +63,7 @@ describe('buildBoardWidgetAddContent', () => {
             inputs: { fields: [{ path: 'session', title: 'Session', widget: 'json', required: true }] },
         }], snapshot: BOARD, run, context: SESSION_A,
             scope: { serverId: 'home', accountId: 'me', owner: { kind: 'sessionBoard', sessionId: 'A' } }, openPlugins: vi.fn() });
-        const setup = content.sections.find(section => section.id === 'plugin:happier.channels')!.entries[0]!.setup!();
+        const setup = requireLocalWidgetSetup(content.sections.find(section => section.id === 'plugin:happier.channels')!.entries[0]!.setup!());
         expect(setup.resolve(setup.initial).status).toBe('ready');
         expect(run).not.toHaveBeenCalled();
         await setup.submit({ ...setup.initial, size: 'large' });
@@ -271,7 +272,7 @@ describe('configurable widgets in the Add popovers', () => {
         const entry = content.sections.find((section) => section.id === 'plugin:happier.channels')!.entries[0]!;
         expect(entry.added).toBeUndefined();
         expect(entry.count).toBe('widgetAdd.countOnBoard(count=2)');
-        const setup = entry.setup!();
+        const setup = requireLocalWidgetSetup(entry.setup!());
         // The Board's Session follows "This session"; Period still needs a choice, so the step shows.
         expect(setup.initial.bindings).toEqual({ session: { kind: 'context', slot: 'session' } });
         expect(setup.resolve(setup.initial).status).toBe('selection_required');
