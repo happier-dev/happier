@@ -4,6 +4,11 @@ import { expect, it, vi } from 'vitest';
 
 import { LocalServicePreviewResourceV1Schema } from '@happier-dev/protocol/local/services/preview/v1';
 import { LocalServiceInventorySnapshotV1Schema } from '@happier-dev/protocol/local/services/inventory/v1';
+import { createEndOwnerRemainder } from '@/daemon/processes/endOwnerRemainder';
+import { createProcessOwnershipRuntime } from '@/daemon/processes/ownership/processOwnershipRuntime';
+import type { HappierProcessRoot } from '@/daemon/processes/ownership/types';
+import { listHappierProcessRoots } from '@/daemon/processes/roots/listHappierProcessRoots';
+import { resolveProcessOwnerScopeKey } from '@/processes/ownerTag';
 import { createTerminalPtySessionManager } from '@/terminal/pty/sessions';
 import { createPythonPtyRelayProvider } from '@/terminal/pty/pythonRelay';
 import { readDaemonTerminalPtyConfig } from '@/terminal/pty/config';
@@ -115,6 +120,94 @@ it.skipIf(process.platform !== 'linux' && process.platform !== 'darwin')('discov
             manager.dispose();
             await runtime.stop();
             foreign.kill('SIGKILL');
+            vi.unstubAllEnvs();
+        }
+    });
+});
+
+it.skipIf(process.platform !== 'linux' && process.platform !== 'darwin')('keeps exact Stop custody of a real detached worker after the Session terminal exits', async () => {
+    await withTempDir('pine-programs-retained-', async cwd => {
+        if (process.platform === 'darwin') {
+            await symlink('/usr/sbin/lsof', join(cwd, 'lsof'));
+            vi.stubEnv('PATH', `${cwd}${delimiter}${process.env.PATH ?? ''}`);
+        }
+        const machineId = 'machine-retained-pty';
+        const sessionId = 'session-retained-pty';
+        const terminalRegistry = createTerminalProcessRegistry();
+        const daemonScopeKey = resolveProcessOwnerScopeKey(cwd);
+        let endedRoots: readonly HappierProcessRoot[] = [];
+        const processOwnershipRuntime = createProcessOwnershipRuntime({
+            platform: process.platform, daemonScopeKey,
+            listRoots: snapshot => listHappierProcessRoots({ snapshot, terminalRegistry, endedRoots, daemonScopeKey }),
+        });
+        const ownerRemainder = createEndOwnerRemainder({
+            processOwnershipRuntime, daemonScopeKey, firstPass() {},
+            retainEndedRoots(roots) { endedRoots = roots; },
+        });
+        const ptyProvider = createPythonPtyRelayProvider({ pythonExecutable: '/usr/bin/python3' });
+        if (!ptyProvider) throw new Error('POSIX PTY relay is unavailable');
+        const manager = createTerminalPtySessionManager({
+            config: readDaemonTerminalPtyConfig({}).sessionManager, ptyProvider, terminalRegistry, ownerRemainder,
+            env: { ...process.env, HAPPIER_HOME_DIR: cwd },
+        });
+        const runtime = createLocalServicesDaemonRuntime({
+            machineId, terminalRegistry, inventoryEnabled: () => true, startLoop: false,
+            processOwnershipRuntime, readEndedProcessRoots: () => endedRoots,
+        });
+        const stopObservation = new AbortController();
+        const releaseSummary = runtime.subscribeSummary(() => {});
+        const shell = `
+            const { spawn } = require('node:child_process');
+            const { writeFileSync } = require('node:fs');
+            const worker = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1_000)'],
+                { detached: true, stdio: 'ignore' });
+            worker.unref();
+            writeFileSync('worker.pid', String(worker.pid));
+            process.stdin.once('data', () => process.exit(0));
+        `;
+        let workerPid: number | undefined;
+        try {
+            const terminal = await manager.ensure({
+                sessionId, terminalKey: 'pine-retained', cwd,
+                launchProcess: { file: process.execPath, args: ['-e', shell], env: process.env },
+            });
+            if (!terminal.ok) throw new Error(terminal.errorCode);
+            const { terminalId } = terminal;
+            const pid = await vi.waitFor(async () => {
+                const observed = Number(await readFile(join(cwd, 'worker.pid'), 'utf8'));
+                expect(observed).toBeGreaterThan(1);
+                return observed;
+            });
+            workerPid = pid;
+            const active = await runtime.refreshInventoryNow();
+            const program = active.backgroundPrograms?.find(row => row.pid === pid);
+            expect(program).toMatchObject({ sessionId, terminalId, ports: [] });
+            const ended = manager.waitForExit({ terminalId });
+            await manager.input({ terminalId, data: 'exit\n' });
+            await expect(ended).resolves.toMatchObject({ kind: 'exited', exit: { exitCode: 0 } });
+            await vi.waitFor(() => {
+                expect(terminalRegistry.listSessionTerminals()).toEqual([]);
+                expect(endedRoots).toEqual([expect.objectContaining({ live: false })]);
+            });
+            const retained = await runtime.refreshInventoryNow();
+            expect(retained.backgroundPrograms).toContainEqual(expect.objectContaining({ id: program!.id, pid, sessionId, terminalId }));
+            expect(isPidAlive(pid)).toBe(true);
+            const changed = runtime.inventoryRoutes.watchSessionProgramSummary({
+                sessionId, held: { runningCount: 1, ports: [] }, signal: stopObservation.signal,
+            });
+            await expect(runtime.actionRoutes.execute({
+                action: 'terminate_detected', requestId: 'stop-retained-pty-worker',
+                target: { kind: 'inventory_entry', inventoryEntryId: program!.id, machineId, sessionId },
+            })).resolves.toMatchObject({ status: 'succeeded' });
+            workerPid = undefined;
+            await expect(changed).resolves.toEqual({ changed: true, snapshot: { runningCount: 0, ports: [] } });
+            expect(runtime.inventoryRegistry.getSnapshot().backgroundPrograms ?? []).toEqual([]);
+        } finally {
+            stopObservation.abort();
+            releaseSummary();
+            manager.dispose();
+            await runtime.stop();
+            if (workerPid && isPidAlive(workerPid)) process.kill(workerPid, 'SIGKILL');
             vi.unstubAllEnvs();
         }
     });
