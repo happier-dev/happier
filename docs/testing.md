@@ -1592,6 +1592,8 @@ barrier and runs through the existing heavyweight admission. The native compiler
 remains authoritative for incremental currentness. There is no input-equality
 scan, shared in-flight result or completed-check cache.
 
+If a worker broker disconnects an already queued client, the client retains the original arrival. If a replacement startup fails, the queued client waits for the broker socket to change or the existing catch-up before retrying. An initial startup failure still returns an admission error.
+
 Native dispatch can reap retired executions before launching a new payload. Its cleanup SSH uses no caller stdin, so `--control-stdin` input sent during placement remains available to the payload.
 
 Only AUTO candidate placement uses the derived seven-second SSH connect allowance:

@@ -29,6 +29,10 @@ function connect(root) {
   });
 }
 
+class BrokerStartupUnavailable extends Error {
+  code = 'HSTACK_ADMISSION_BROKER_STARTUP';
+}
+
 async function startBroker(root) {
   // A node:test runner's child context would keep the detached broker attached to
   // that test run (it never exits, even when its root is removed).
@@ -43,9 +47,9 @@ async function startBroker(root) {
     });
     const lines = createInterface({ input: child.stdout });
     child.once('error', reject);
-    child.once('exit', status => { if (status !== 0) reject(new Error('host admission broker startup failed')); });
+    child.once('exit', status => { if (status !== 0) reject(new BrokerStartupUnavailable('host admission broker startup failed')); });
     lines.once('line', line => {
-      if (line !== 'ready') { reject(new Error('host admission broker readiness unavailable')); return; }
+      if (line !== 'ready') { reject(new BrokerStartupUnavailable('host admission broker readiness unavailable')); return; }
       lines.close();
       child.stdout.destroy();
       child.unref();
@@ -61,15 +65,38 @@ async function assertPrivateAdmissionRoot(root) {
   }
 }
 
-export async function connectAdmissionBroker(root) {
+function readBrokerSocketIdentity(address) {
+  const state = lstatSync(address, { bigint: true, throwIfNoEntry: false });
+  return state?.isSocket() ? `${state.dev}:${state.ino}:${state.ctimeNs}` : null;
+}
+
+async function waitForBrokerEndpointChange(root, address, snapshot, signal) {
+  const observer = createFileChangeObserver([root], {
+    isRelevant: (_directory, name) => name == null || String(name) === basename(address),
+  });
+  try {
+    await observer.wait({ snapshot, readSnapshot: () => readBrokerSocketIdentity(address),
+      maxWaitMs: DEFAULT_FILE_CHANGE_CATCH_UP_MS, signal });
+  } finally { observer.close(); }
+}
+
+export async function connectAdmissionBroker(root, { queuedSignal } = {}) {
   await assertPrivateAdmissionRoot(root);
+  const address = brokerAddress(root);
   while (true) {
+    queuedSignal?.throwIfAborted();
     try { return await connect(root); }
     catch (error) {
       if (!brokerDisconnected(error)) throw error;
-      // A refused/missing listener enters the existing startup-only lock.
-      // A reset connection simply reconnects; startup failures stay terminal.
-      if (['ECONNREFUSED', 'ENOENT'].includes(error.code)) await startBroker(root);
+      if (!['ECONNREFUSED', 'ENOENT'].includes(error.code)) continue;
+    }
+    // Cold starts retain their startup verdict. A client already queued keeps
+    // its original request while the host's successor becomes reachable.
+    const endpoint = queuedSignal ? readBrokerSocketIdentity(address) : null;
+    try { await startBroker(root); }
+    catch (error) {
+      if (!queuedSignal || !(error instanceof BrokerStartupUnavailable)) throw error;
+      await waitForBrokerEndpointChange(root, address, endpoint, queuedSignal);
     }
   }
 }
@@ -388,16 +415,13 @@ export async function runAdmittedTask({ root, className, floorKiB, machine,
     let releaseAddress;
     let diskSlotAddress;
     const address = brokerAddress(root);
-    const readSocketIdentity = () => {
-      const state = lstatSync(address, { bigint: true, throwIfNoEntry: false });
-      return state?.isSocket() ? `${state.dev}:${state.ino}:${state.ctimeNs}` : null;
-    };
     let unansweredEndpoint;
     let lastQueuePosition;
+    let wasQueued = false;
     while (!cancellation.signal.aborted) {
-      const socketIdentity = readSocketIdentity();
+      const socketIdentity = readBrokerSocketIdentity(address);
       let answered = false;
-      control = await connectAdmissionBroker(root);
+      control = await connectAdmissionBroker(root, { queuedSignal: wasQueued ? cancellation.signal : undefined });
       cancellation.signal.throwIfAborted();
       const onAbort = () => control.destroy();
       cancellation.signal.addEventListener('abort', onAbort, { once: true });
@@ -405,6 +429,7 @@ export async function runAdmittedTask({ root, className, floorKiB, machine,
         for await (const response of brokerResponses(control, request, cancellation.signal)) {
           answered = true;
           if (response.kind === 'refused') throw new AdmissionRefusal(response.reason, response.cause);
+          if (response.kind === 'queued') wasQueued = true;
           if (response.kind === 'queued' && (response.queuePosition ?? null) !== lastQueuePosition) {
             lastQueuePosition = response.queuePosition ?? null;
             const position = lastQueuePosition === null ? ''
@@ -598,13 +623,7 @@ export async function runAdmittedTask({ root, className, floorKiB, machine,
       // that repeatedly disconnects before it answers waits for replacement
       // or the existing catch-up (a crashed broker can leave its inode behind).
       if (!answered && socketIdentity && socketIdentity === unansweredEndpoint) {
-        const observer = createFileChangeObserver([root], {
-          isRelevant: (_directory, name) => name == null || String(name) === basename(address),
-        });
-        try {
-          await observer.wait({ snapshot: socketIdentity, readSnapshot: readSocketIdentity,
-            maxWaitMs: DEFAULT_FILE_CHANGE_CATCH_UP_MS, signal: cancellation.signal });
-        } finally { observer.close(); }
+        await waitForBrokerEndpointChange(root, address, socketIdentity, cancellation.signal);
       }
       unansweredEndpoint = answered ? undefined : socketIdentity;
     }

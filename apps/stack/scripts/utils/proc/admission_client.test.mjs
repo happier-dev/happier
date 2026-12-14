@@ -722,6 +722,35 @@ test('intentional cancellation of a queued admission settles instead of reconnec
     assert.match(client.stderr(), /interrupted by SIGTERM while queued for admission; the command was not run/);
   });
 
+test('a queued client survives a failed successor startup and launches only once',
+  { skip: process.platform !== 'linux', timeout: 15_000 }, async t => {
+    const fixture = await restartFixture(t);
+    const root = fixture.native.admissionRoot;
+    const broker = createAdmissionBroker({ root, sampleResources: async () => ({ availableMemoryKiB: 0, totalMemoryKiB: 100 }) });
+    await broker.start();
+    t.after(() => broker.close());
+    const localBroker = join(dirname(fixture.native.admissionClientPath), 'admission_broker.mjs');
+    const failedStart = join(fixture.root, 'failed-succession');
+    // The restarted process writes a receipt and exits before signalling readiness.
+    // Later startup attempts run the original fixture broker and its real socket protocol.
+    const source = await readFile(localBroker, 'utf8');
+    await writeFile(localBroker, `import { existsSync as didStartupFail, writeFileSync } from 'node:fs';
+if (!didStartupFail(${JSON.stringify(failedStart)})) {
+  writeFileSync(${JSON.stringify(failedStart)}, 'started');
+  process.exit(76);
+}
+${source}`);
+    const client = fixture.start('process.stdout.write("entered");');
+    while (broker.status().waitingCount !== 1 && client.child.exitCode === null) {
+      await new Promise(resolve => setImmediate(resolve));
+    }
+    assert.equal(broker.status().waitingCount, 1, client.stderr());
+    await broker.close();
+    assert.deepEqual(await client.closed, [0, null], client.stderr());
+    assert.equal(await readFile(failedStart, 'utf8'), 'started');
+    assert.equal(client.stdout(), 'entered');
+  });
+
 test('a genuine broker startup failure remains a typed terminal refusal',
   { skip: process.platform !== 'linux' }, async t => {
     const fixture = await restartFixture(t);
