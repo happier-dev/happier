@@ -312,8 +312,8 @@ type StartExecutionRunArgs = Readonly<{
   streamedTranscriptSession: StreamedTranscriptWriterSession | null;
   /** Current daemon admission, evaluated in the Run's actual host process. */
   admitStart?: () => Promise<ExternalActionExecutionAuthorizationV1 | void>;
-  /** Restore request-bound identities before their existing-Run lookup. */
-  recoverRetainedRuns?: () => Promise<void>;
+  /** Restore a request-bound identity before its existing-Run lookup. */
+  recoverRetainedRun?: (runId: string) => Promise<void>;
   createRuntime: (opts: {
     runId?: string;
     controllerOccurrenceId?: string;
@@ -408,7 +408,7 @@ async function startExecutionRunInAccountScope(args: StartExecutionRunArgs): Pro
     ? deriveExecutionRunIdFromActionRequestId(actionRequestId)
     : null;
   if (requestBoundRunId) {
-    await args.recoverRetainedRuns?.();
+    await args.recoverRetainedRun?.(requestBoundRunId);
     const existing = args.runs.get(requestBoundRunId);
     if (existing) return projectExistingExecutionRunStartResult(existing);
   }

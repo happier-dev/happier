@@ -49,6 +49,10 @@ export type PromptStackSystemAppendInputV1 = Readonly<{
   disabledInheritedEntryIds?: readonly string[];
   readArtifact: (ref: PromptArtifactRefV1) => Promise<PromptLibraryStoredArtifact | null>;
   readArtifactHeader?: (ref: PromptArtifactRefV1) => Promise<Readonly<{ header: Readonly<Record<string, unknown>> | null }> | null>;
+  /** Optional selected-header batch reader; the caller retains Home grouping and custody. */
+  readArtifactHeaders?: (refs: readonly PromptArtifactRefV1[]) => Promise<readonly PromiseSettledResult<Readonly<{ header: Readonly<Record<string, unknown>> | null }> | null>[]>;
+  /** Optional selected-content batch reader; ordered by the supplied references. */
+  readArtifacts?: (refs: readonly PromptArtifactRefV1[]) => Promise<readonly PromiseSettledResult<PromptLibraryStoredArtifact | null>[]>;
   signal?: AbortSignal;
   nowMs?: () => number;
 }>;
@@ -110,8 +114,6 @@ export async function resolvePromptStackSystemAppendBlocksV1(args: PromptStackSy
   }
   args.signal?.throwIfAborted();
   const scope = resolvedScope ? { ...resolvedScope } : null;
-  const reads = new Map<string, Promise<PromptLibraryStoredArtifact | null>>();
-  const headers = new Map<string, Promise<Readonly<{ header: Readonly<Record<string, unknown>> | null }> | null>>();
   const read = async <T>(ref: PromptArtifactRefV1, load: () => Promise<T>): Promise<T> => {
     args.signal?.throwIfAborted();
     try {
@@ -129,26 +131,57 @@ export async function resolvePromptStackSystemAppendBlocksV1(args: PromptStackSy
       throw new PromptStackPreparationError(locked ? 'locked' : 'unavailable', ref);
     }
   };
-  // Each selected address has independent read authority. Overlap its IO,
-  // preserving Memory-off header admission before any body read and sharing
-  // duplicate addresses only within this preparation. Settle every read before
-  // returning or refusing; interpretation and failure inventory stay authored.
-  const preparedReads = await Promise.allSettled(entries.map(async ({ entry, layer }) => {
-    const ref = { ...entry.ref, ...(entry.ref.serverId === undefined && scope ? { serverId: scope.serverId } : {}) };
-    const key = JSON.stringify([ref.serverId ?? null, ref.artifactId]);
-    if (args.memoryEnabled === false) {
-      if (!args.readArtifactHeader) throw new PromptStackPreparationError('unavailable', ref);
-      let pending = headers.get(key);
-      if (!pending) { pending = read(ref, () => args.readArtifactHeader!(ref)); headers.set(key, pending); }
-      const header = await pending;
-      if (!header) return { omitted: false as const, artifact: null };
-      if (omittedByMemoryPolicy(ref, header.header, { layer, entryId: entry.id, memoryEnabled: false })) {
-        return { omitted: true as const };
+  const qualified = entries.map(({ entry, layer }) => ({ entry, layer,
+    ref: { ...entry.ref, ...(entry.ref.serverId === undefined && scope ? { serverId: scope.serverId } : {}) },
+  }));
+  const refKey = (ref: PromptArtifactRefV1) => JSON.stringify([ref.serverId ?? null, ref.artifactId]);
+  const unique = [...new Map(qualified.map(({ ref }) => [refKey(ref), ref])).values()];
+  const batched = <T>(refs: readonly PromptArtifactRefV1[],
+    readBatch: ((selected: readonly PromptArtifactRefV1[]) => Promise<readonly PromiseSettledResult<T>[]>) | undefined,
+    readOne: ((ref: PromptArtifactRefV1) => Promise<T>) | undefined,
+  ) => {
+    const all = readBatch && refs.length > 0 ? Promise.resolve().then(() => readBatch(refs)) : null;
+    return new Map(refs.map((ref, index) => [refKey(ref), read(ref, async () => {
+      if (all) {
+        const values = await all;
+        const result = values[index];
+        if (values.length !== refs.length || !result) {
+          throw Object.assign(new Error('artifact_read_invalid'), { code: 'artifact_read_invalid' });
+        }
+        if (result.status === 'rejected') throw result.reason;
+        return result.value;
       }
-    }
-    let pending = reads.get(key);
-    if (!pending) { pending = read(ref, () => args.readArtifact(ref)); reads.set(key, pending); }
-    return { omitted: false as const, artifact: await pending };
+      if (!readOne) throw new PromptStackPreparationError('unavailable', ref);
+      return readOne(ref);
+    })] as const));
+  };
+  // Header admission precedes all body content reads when memory is disabled.
+  // The optional batch ports retain independent per-address error translation,
+  // duplicate sharing, and Account → Profile → Project → Session rendering order.
+  const headerReads = args.memoryEnabled === false
+    ? batched(unique, args.readArtifactHeaders, args.readArtifactHeader)
+    : null;
+  const headerPreparation = await Promise.allSettled(qualified.map(async ({ entry, layer, ref }) => {
+    if (!headerReads) return { omitted: false as const, readBody: true as const };
+    const header = await headerReads.get(refKey(ref))!;
+    if (!header) return { omitted: false as const, readBody: false as const };
+    return omittedByMemoryPolicy(ref, header.header, { layer, entryId: entry.id, memoryEnabled: false })
+      ? { omitted: true as const, readBody: false as const }
+      : { omitted: false as const, readBody: true as const };
+  }));
+  const bodyRefs = new Map<string, PromptArtifactRefV1>();
+  for (const [index, { ref }] of qualified.entries()) {
+    const header = headerPreparation[index];
+    if (header?.status === 'fulfilled' && header.value.readBody) bodyRefs.set(refKey(ref), ref);
+  }
+  const bodyReads = batched([...bodyRefs.values()], args.readArtifacts, args.readArtifact);
+  // Settle every selected content read before rendering/refusing, as before.
+  const preparedReads = await Promise.allSettled(qualified.map(async ({ ref }, index) => {
+    const preparedHeader = headerPreparation[index]!;
+    if (preparedHeader.status === 'rejected') throw preparedHeader.reason;
+    if (preparedHeader.value.omitted) return { omitted: true as const };
+    if (!preparedHeader.value.readBody) return { omitted: false as const, artifact: null };
+    return { omitted: false as const, artifact: await bodyReads.get(refKey(ref))! };
   }));
   for (const [index, { entry, layer }] of entries.entries()) {
     const ref = { ...entry.ref, ...(entry.ref.serverId === undefined && scope ? { serverId: scope.serverId } : {}) };

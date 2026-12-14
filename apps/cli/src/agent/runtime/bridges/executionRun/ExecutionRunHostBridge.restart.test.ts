@@ -148,6 +148,18 @@ describe('execution lifecycle restart recovery', () => {
     expect({ scans: retainedIo.scans, opens: retainedIo.opens.length }).toEqual({ scans: 0, opens: 1 });
   });
 
+  it('does not scan retained Runs when reading the worker-update inbox', async () => {
+    const run = { ...state('parent-session', 'resumable'), status: 'succeeded', finishedAtMs: 3 } as const;
+    for (let i = 0; i < 8; i++) await retainExecutionRunState({ ...run, runId: `unrelated-${i}` });
+    const restarted = bridge();
+
+    retainedIo.scans = 0;
+    retainedIo.opens.length = 0;
+    await expect(restarted.takeWorkerUpdate('parent-session', new AbortController().signal)).resolves.toBeNull();
+
+    expect(retainedIo.opens).toHaveLength(0);
+  });
+
   it('redelivers one loss but distinguishes a later resumed host lifetime', () => {
     const retained = projectRetainedExecutionRunState(state('parent-session', 'resumable'));
     const first = projectExecutionRunHostLoss({ ownerPid: 123, ownerProcessStartTimeMs: 10, state: retained }, 30);

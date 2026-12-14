@@ -46,7 +46,7 @@ import { finishExecutionRun } from './finishExecutionRun';
 import axios from 'axios';
 import { artifactReadResponse, artifactKindListResponse } from '@/testkit/http/artifactHome';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
-import { ArtifactReadHeadersBatchInputV1Schema, ArtifactReadHeadersBatchResponseV1Schema } from '@happier-dev/protocol/artifacts/artifactAccessV1';
+import { ArtifactReadBatchHttpInputV1Schema, ArtifactReadBatchResponseV1Schema, ArtifactReadHeadersBatchResponseV1Schema } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 import { registerExecutionRunRpcHandlers } from '@/rpc/handlers/executionRuns/registerExecutionRunRpcHandlers';
 import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { ExecutionRunErrorSchema, ExecutionRunStartResponseSchema } from '@happier-dev/protocol/execution/runs/responseSchemas';
@@ -483,23 +483,27 @@ describe('startExecutionRun', () => {
     const voiceAgentManager = new VoiceAgentManager({ createRuntime });
     const selection = roleId ? resolveRoleSelectionV1({ roleId, defaultEngine: { agentTargetKey: 'agent:happier.agent.codex/codex' } }) : null;
     if (selection && !selection.ok) throw new Error('Fixture role must resolve');
+    const header = { id: 'lead-memory', ownerAccountId: 'context-owner', access: 'owner',
+      encryptionMode: 'plain', header: encodePlainArtifactStoredContent({ v: 1, kind: 'memory_doc.v1', title: 'Memory' }),
+      publicAudience: 'none', dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER,
+      headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 };
     const readHeader = vi.spyOn(axios, 'post').mockImplementation(async (url, body) => {
       expect(new URL(String(url)).pathname).toBe('/v1/artifacts/read');
-      expect(ArtifactReadHeadersBatchInputV1Schema.parse(body)).toEqual({ artifactIds: ['lead-memory'], projection: 'headers' });
-      return { status: 200, data: ArtifactReadHeadersBatchResponseV1Schema.parse({ projection: 'headers', items: [{
-        artifactId: 'lead-memory', ok: true, artifact: { id: 'lead-memory', ownerAccountId: 'context-owner', access: 'owner',
-          encryptionMode: 'plain', header: encodePlainArtifactStoredContent({ v: 1, kind: 'memory_doc.v1', title: 'Memory' }),
-          publicAudience: 'none', dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER,
-          headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 },
-      }] }) };
+      const input = ArtifactReadBatchHttpInputV1Schema.parse(body);
+      expect(input.artifactIds).toEqual(['lead-memory']);
+      const item = { artifactId: 'lead-memory', ok: true, artifact: header };
+      if ('projection' in input) {
+        return { status: 200, data: ArtifactReadHeadersBatchResponseV1Schema.parse({ projection: 'headers', items: [item] }) };
+      }
+      const content = encodePlainArtifactStoredContent({ body: JSON.stringify({ v: 1, index: [
+        { id: 'fact', text: 'Use the canonical Context owner.', createdAtMs: 1, sourceSessionRef: null },
+      ], topics: [] }) });
+      return { status: 200, data: ArtifactReadBatchResponseV1Schema.parse({
+        items: [{ ...item, artifact: { ...header, body: content }, recipientCensus: null }],
+      }) };
     });
     const read = vi.spyOn(axios, 'get').mockImplementation(async url => {
       if (String(url).endsWith('/v1/account/encryption')) return { status: 200, data: { mode: 'plain', updatedAt: 1 } };
-      if (String(url).endsWith('/v1/artifacts/lead-memory')) return { status: 200, data: {
-        id: 'lead-memory', ownerAccountId: 'context-owner', access: 'owner', encryptionMode: 'plain', header: encodePlainArtifactStoredContent({ v: 1, kind: 'memory_doc.v1', title: 'Memory' }),
-        body: encodePlainArtifactStoredContent({ body: JSON.stringify({ v: 1, index: [{ id: 'fact', text: 'Use the canonical Context owner.', createdAtMs: 1, sourceSessionRef: null }], topics: [] }) }),
-        dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER, headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1,
-      } };
       throw new Error(`Unexpected delegate Context read: ${url}`);
     });
     try {
@@ -567,7 +571,17 @@ describe('startExecutionRun', () => {
         expect(address.origin).toBe(new URL(ownerUrl).origin);
         expect(address.pathname).toBe('/v1/artifacts/read');
         expect(options?.headers?.Authorization).toBe(`Bearer ${ownerToken}`);
-        expect(ArtifactReadHeadersBatchInputV1Schema.parse(body)).toEqual({ artifactIds: ['lead-memory'], projection: 'headers' });
+        const input = ArtifactReadBatchHttpInputV1Schema.parse(body);
+        expect(input.artifactIds).toEqual(['lead-memory']);
+        if (!('projection' in input)) {
+          const content = encodePlainArtifactStoredContent({ body: JSON.stringify({ v: 1, index: [
+            { id: 'fact', text: 'Use the canonical Context owner.', createdAtMs: 1, sourceSessionRef: null },
+          ], topics: [] }) });
+          const artifact = document('lead-memory', 'memory_doc.v1', content);
+          return { status: 200, data: ArtifactReadBatchResponseV1Schema.parse({
+            items: [{ artifactId: artifact.id, ok: true, artifact, recipientCensus: null }],
+          }) };
+        }
         const { body: _body, ...header } = document('lead-memory', 'memory_doc.v1', null);
         return { status: 200, data: ArtifactReadHeadersBatchResponseV1Schema.parse({
           projection: 'headers', items: [{ artifactId: header.id, ok: true, artifact: header }],
@@ -578,10 +592,6 @@ describe('startExecutionRun', () => {
         expect(address.origin).toBe(new URL(ownerUrl).origin);
         expect(options?.headers?.Authorization).toBe(`Bearer ${ownerToken}`);
         if (address.pathname === '/v1/account/encryption') return { status: 200, data: { mode: 'plain', updatedAt: 1 } };
-        if (address.pathname === '/v1/artifacts/lead-memory') return { status: 200, data: document('lead-memory', 'memory_doc.v1',
-          encodePlainArtifactStoredContent({ body: JSON.stringify({ v: 1, index: [
-            { id: 'fact', text: 'Use the canonical Context owner.', createdAtMs: 1, sourceSessionRef: null },
-          ], topics: [] }) })) };
         throw new Error(`Unexpected delegate Context read: ${address.pathname}`);
       });
       try {
@@ -619,7 +629,9 @@ describe('startExecutionRun', () => {
           const run = captured.manager.get(result.runId);
           expect(run?.instructions).toContain('Use the canonical Context owner.');
           expect(run?.instructions).not.toContain('lead-instructions');
-          expect(read.mock.calls.some(([url]) => new URL(String(url)).pathname === '/v1/artifacts/lead-memory')).toBe(true);
+          expect(readHeader.mock.calls.map(([, body]) => ArtifactReadBatchHttpInputV1Schema.parse(body))).toEqual([
+            { artifactIds: ['lead-memory'], projection: 'headers' }, { artifactIds: ['lead-memory'] },
+          ]);
         }
         // Birth preparation still returns references only; owner material is
         // unnecessary when there are no candidate inherited documents.
@@ -1136,6 +1148,8 @@ describe('startExecutionRun', () => {
     const enqueueMarkerWrite = vi.fn(async () => {});
     const sendAcp = vi.fn(async () => {});
     const send = vi.fn(async () => ({ ok: true as const }));
+    const recoverRetainedRun = vi.fn(async () => {});
+    const recoverRetainedRuns = vi.fn(async () => {});
     const occurrences: ExecutionRunController[] = [];
     let admissionCalls = 0;
     let releaseFinalAdmission!: () => void;
@@ -1145,7 +1159,9 @@ describe('startExecutionRun', () => {
         throw new Error('voice runtime should not be used by agent runs');
       },
     });
-    const args = {
+    const args: StartExecutionRunArgs & {
+      recoverRetainedRun: (runId: string) => Promise<void>;
+    } = {
       params: {
         sessionId: null,
         actionRequestId: 'workflow-input-v2:stable:execution-run-start',
@@ -1173,6 +1189,8 @@ describe('startExecutionRun', () => {
       executeBoundedRun: async () => {},
       send,
       voiceAgentManager,
+      recoverRetainedRun,
+      recoverRetainedRuns,
       registerRunOccurrence: ({ controller }) => { occurrences.push(controller); return () => {}; },
       admitStart: async () => {
         if (timing !== 'overlapping') return;
@@ -1204,6 +1222,10 @@ describe('startExecutionRun', () => {
       expect(enqueueMarkerWrite).toHaveBeenCalledTimes(1);
       expect(sendAcp).not.toHaveBeenCalled();
       expect(send).toHaveBeenCalledTimes(1);
+      expect(recoverRetainedRun).toHaveBeenCalledTimes(2);
+      expect(recoverRetainedRun).toHaveBeenNthCalledWith(1, first.runId);
+      expect(recoverRetainedRun).toHaveBeenNthCalledWith(2, first.runId);
+      expect(recoverRetainedRuns).not.toHaveBeenCalled();
     } finally {
       releaseFinalAdmission();
       await runtime.dispose();

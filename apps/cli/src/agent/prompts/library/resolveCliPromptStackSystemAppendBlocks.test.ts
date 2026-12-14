@@ -8,7 +8,11 @@ import {
 } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { createTempDir, removeTempDir } from '@/testkit/fs/tempDir';
 import type { PromptStackEntryV1 } from '@happier-dev/protocol/prompts/library/promptStacksV1';
-import { ArtifactReadHeadersBatchInputV1Schema, ArtifactReadHeadersBatchResponseV1Schema } from '@happier-dev/protocol/artifacts/artifactAccessV1';
+import {
+  ArtifactReadBatchHttpInputV1Schema,
+  ArtifactReadBatchResponseV1Schema,
+  ArtifactReadHeadersBatchResponseV1Schema,
+} from '@happier-dev/protocol/artifacts/artifactAccessV1';
 import { HomeSessionDefaultsProjectionV1Schema } from '@happier-dev/protocol/home/governance/projection';
 import { MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/machines/machineStoredContent';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
@@ -100,6 +104,7 @@ async function home(id: string, token: string, accountMarkdownByToken?: Readonly
   const rows = new Map<string, ReturnType<typeof row>>();
   const requests: string[] = [];
   const authenticatedRequests: string[] = [];
+  const artifactBatches: Array<Readonly<{ projection: string; artifactIds: readonly string[] }>> = [];
   let responseBytes = 0;
   let status = 200;
   let headerEndpointStatus: number | null = null;
@@ -133,14 +138,25 @@ async function home(id: string, token: string, accountMarkdownByToken?: Readonly
     else if (url.pathname === '/v1/artifacts/read' && request.method === 'POST') {
       let body = '';
       for await (const chunk of request) body += String(chunk);
-      const input = ArtifactReadHeadersBatchInputV1Schema.parse(JSON.parse(body));
-      code = headerEndpointStatus ?? (status === 404 ? 200 : status);
-      data = code === 200 ? ArtifactReadHeadersBatchResponseV1Schema.parse({ projection: 'headers', items: input.artifactIds.map(artifactId => {
+      const input = ArtifactReadBatchHttpInputV1Schema.parse(JSON.parse(body));
+      const headers = 'projection' in input;
+      artifactBatches.push({ projection: headers ? 'headers' : 'body', artifactIds: input.artifactIds });
+      code = (headers ? headerEndpointStatus : null) ?? (status === 404 ? 200 : status);
+      const items = input.artifactIds.map(artifactId => {
         const found = status === 404 ? undefined : rows.get(artifactId);
         if (!found) return { artifactId, ok: false, error: 'artifact_not_found', status: 404, retryable: false };
-        const { body: _body, ...artifact } = accountMarkdown === undefined ? found : row(found.id, accountMarkdown);
+        const artifact = accountMarkdown === undefined ? found : { ...found, body: row(found.id, accountMarkdown).body };
         return { artifactId, ok: true, artifact };
-      }) }) : { error: 'unavailable' };
+      });
+      data = code !== 200 ? { error: 'unavailable' }
+        : headers ? ArtifactReadHeadersBatchResponseV1Schema.parse({ projection: 'headers', items: items.map(item => {
+          if (!item.ok) return item;
+          const { body: _body, ...artifact } = item.artifact!;
+          return { ...item, artifact };
+        }) })
+          : ArtifactReadBatchResponseV1Schema.parse({ items: items.map(item => item.ok
+            ? { ...item, recipientCensus: null }
+            : item) });
     }
     else if (url.pathname === '/v1/artifacts') {
       code = status === 404 ? 200 : status;
@@ -189,6 +205,7 @@ async function home(id: string, token: string, accountMarkdownByToken?: Readonly
     url,
     requests,
     authenticatedRequests,
+    artifactBatches,
     get responseBytes() { return responseBytes; },
     rows,
     set: (artifactId: string, markdown: string, kind?: string) => {
@@ -319,7 +336,7 @@ describe('CLI qualified current Artifact prompt preparation', () => {
     a.rejectHeaderEndpoint(null);
     expect(await resolve(args)).toMatchObject({ blocks: ['Optional instructions'], admittedEntries: [{ outcome: 'ready' }] });
     expect(a.requests.filter(path => path.startsWith('/v1/artifacts'))).toEqual([
-      '/v1/artifacts/read', '/v1/artifacts/read', '/v1/artifacts/doc',
+      '/v1/artifacts/read', '/v1/artifacts/read', '/v1/artifacts/read',
     ]);
   });
 
@@ -549,8 +566,10 @@ describe('CLI qualified current Artifact prompt preparation', () => {
       expect(await resolve({ surface: 'coding', memoryEnabled: false, accountEntries: [entry('doc', a.id)] }))
         .toMatchObject({ blocks: ['Admitted route instructions'], admittedEntries: [{ outcome: 'ready' }] });
       expect(a.requests.filter(path => path === '/v1/artifacts')).toEqual([]);
-      expect(a.requests.filter(path => path === '/v1/artifacts/doc')).toHaveLength(1);
-      expect(a.requests.filter(path => path === '/v1/artifacts/read')).toHaveLength(1);
+      expect(a.artifactBatches).toEqual([
+        { projection: 'headers', artifactIds: ['doc'] },
+        { projection: 'body', artifactIds: ['doc'] },
+      ]);
     } finally { release(); }
   });
   it('ignores the retired settings-root stack while composing explicit canonical entries', async () => {
@@ -651,7 +670,7 @@ describe('CLI qualified current Artifact prompt preparation', () => {
       errorCode: state === 'unavailable' ? 'preparation_pending' : 'attachment_unavailable' });
     expect(spawn).not.toHaveBeenCalled();
     // Birth resolves the selected qualified document, not the optional catalog listing.
-    expect(a.requests, JSON.stringify(a.requests)).toContain('/v1/artifacts/instructions');
+    expect(a.artifactBatches).toEqual([{ projection: 'body', artifactIds: ['instructions'] }]);
     });
   });
 
@@ -781,7 +800,9 @@ describe('CLI qualified current Artifact prompt preparation', () => {
       a.set('doc', 'second');
       expect(await resolve(args)).toEqual({ blocks: ['second'], admittedEntries: [admitted('doc', 2, 'ready'), admitted('empty', 1, 'valid-empty')] });
       expect(await resolve(args)).toEqual({ blocks: ['second'], admittedEntries: [admitted('doc', 2, 'ready'), admitted('empty', 1, 'valid-empty')] });
-      expect(a.requests.filter(path => path === '/v1/artifacts/doc')).toHaveLength(3);
+      expect(a.artifactBatches.filter(batch => batch.projection === 'body')).toEqual(
+        Array.from({ length: 3 }, () => ({ projection: 'body', artifactIds: ['doc', 'empty'] })),
+      );
       expect(a.requests.filter(path => path === '/v1/artifacts/read')).toHaveLength(6);
       expect(a.requests.filter(path => path === '/v1/artifacts')).toEqual([]);
     });
@@ -801,7 +822,9 @@ describe('CLI qualified current Artifact prompt preparation', () => {
     const editedPrepared = performance.now();
     expect((await resolve(args)).blocks).toEqual(['second', 'second']);
     const unchangedPrepared = performance.now();
-    expect(a.requests.filter(path => path === '/v1/artifacts/doc')).toHaveLength(3);
+    expect(a.artifactBatches).toEqual(Array.from({ length: 3 }, () => ({
+      projection: 'body', artifactIds: ['doc'],
+    })));
     console.info('D11 loopback plaintext preparation', {
       firstMs: firstPrepared - started,
       editedMs: editedPrepared - firstPrepared,
@@ -809,6 +832,24 @@ describe('CLI qualified current Artifact prompt preparation', () => {
       detailReads: a.requests.filter(path => path.startsWith('/v1/artifacts/')).length,
       responseBytes: a.responseBytes,
     });
+  });
+  it('batches selected non-memory Prompt Stack headers and bodies through the artifact read transport', async () => {
+    const a = await home('alpha', 'active-token');
+    await profiles([a]);
+    for (const artifactId of ['first', 'second', 'third']) a.set(artifactId, artifactId);
+    const { resolveCliPromptStackSystemAppendBlocks: resolve } =
+      await import('./resolveCliPromptStackSystemAppendBlocks');
+
+    await expect(resolve({
+      surface: 'coding', memoryEnabled: false,
+      accountEntries: ['first', 'second', 'third'].map(artifactId => entry(artifactId)),
+    })).resolves.toMatchObject({ blocks: ['first', 'second', 'third'] });
+
+    expect(a.requests.filter(path => path === '/v1/artifacts/read')).toHaveLength(2);
+    expect(a.requests.filter(path => path.startsWith('/v1/artifacts/'))).toEqual([
+      '/v1/artifacts/read',
+      '/v1/artifacts/read',
+    ]);
   });
   it('prepares the current unsaved environment Home without admitting an unknown foreign Home', async () => {
     const current = await home('unsaved', 'bound-token');
@@ -964,7 +1005,8 @@ describe('CLI qualified current Artifact prompt preparation', () => {
       .toEqual(['Current instructions']);
     expect(a.requests.slice(priorRequests).filter(path => path === '/v1/artifacts')).toEqual([]);
     expect(a.requests.slice(priorRequests).filter(path => path.startsWith('/v1/artifacts/')))
-      .toEqual(['/v1/artifacts/read', '/v1/artifacts/memory']);
+      .toEqual(['/v1/artifacts/read', '/v1/artifacts/read']);
+    expect(a.artifactBatches.at(-1)).toEqual({ projection: 'body', artifactIds: ['memory'] });
   });
   it('skips disabled inherited selections before Account HTTP', async () => {
     const a = await home('alpha', 'active-token');

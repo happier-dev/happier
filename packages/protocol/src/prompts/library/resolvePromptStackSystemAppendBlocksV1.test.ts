@@ -389,6 +389,35 @@ describe('resolvePromptStackSystemAppendBlocksV1', () => {
     expect(result.admittedEntries.map(entry => entry.entryId)).toEqual(['instructions']);
     expect(bodies).toEqual(['instructions']);
   });
+
+  it('batches selected non-memory Prompt Stack headers and bodies while preserving stack order', async () => {
+    const headerBatches: string[][] = [];
+    const bodyBatches: string[][] = [];
+    const args = {
+      surface: 'coding' as const,
+      memoryEnabled: false,
+      accountEntries: [entry('account')],
+      profileEntries: [entry('profile')],
+      projectEntries: [entry('project')],
+      sessionEntries: [entry('session')],
+      readArtifactHeader: async () => { throw new Error('singular header read must not be called'); },
+      readArtifact: async () => { throw new Error('singular body read must not be called'); },
+      readArtifactHeaders: async (refs: readonly { artifactId: string }[]) => {
+        headerBatches.push(refs.map(ref => ref.artifactId));
+        return refs.map(ref => ({ status: 'fulfilled' as const, value: { header: artifact(ref.artifactId).header } }));
+      },
+      readArtifacts: async (refs: readonly { artifactId: string }[]) => {
+        bodyBatches.push(refs.map(ref => ref.artifactId));
+        return refs.map(ref => ({ status: 'fulfilled' as const, value: artifact(ref.artifactId) }));
+      },
+    };
+
+    await expect(resolvePromptStackSystemAppendBlocksV1(args)).resolves.toMatchObject({
+      blocks: ['account', 'profile', 'project', 'session'],
+    });
+    expect(headerBatches).toEqual([['account', 'profile', 'project', 'session']]);
+    expect(bodyBatches).toEqual([['account', 'profile', 'project', 'session']]);
+  });
   it('reports malformed content without treating it as definitive absence', async () => {
     await expect(resolvePromptStackSystemAppendBlocksV1({
       surface: 'coding',

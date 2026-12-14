@@ -7,6 +7,7 @@ const filesystemReads = vi.hoisted(() => ({
   inventories: 0,
   retainedPaths: new Set<string>(),
   retainedOpens: 0,
+  missingRetainedPaths: [] as string[],
 }));
 
 vi.mock('node:fs', async (importOriginal) => {
@@ -26,15 +27,24 @@ vi.mock('node:fs/promises', async (importOriginal) => {
       return actual.readdir(...args);
     },
     open: (...args: Parameters<typeof actual.open>) => {
-      if (filesystemReads.retainedPaths.has(String(args[0]))) filesystemReads.retainedOpens++;
+      const path = String(args[0]);
+      if (filesystemReads.retainedPaths.has(path)) filesystemReads.retainedOpens++;
       return actual.open(...args);
     },
+    lstat: ((...args: Parameters<typeof actual.lstat>) => {
+      const path = String(args[0]);
+      return actual.lstat(...args).catch(error => {
+        if (filesystemReads.directory && path.startsWith(join(filesystemReads.directory, 'state-'))
+          && error?.code === 'ENOENT') filesystemReads.missingRetainedPaths.push(path);
+        throw error;
+      });
+    }) as typeof actual.lstat,
   };
 });
 
 import { configuration } from '@/configuration';
 import { FeaturesResponseSchema } from '@happier-dev/protocol';
-import { retainExecutionRunState } from '@/daemon/executionRunRegistry';
+import * as executionRunRegistry from '@/daemon/executionRunRegistry';
 import { resolveExecutionRunPolicy } from '@/agent/executionRuns/policy/executionRunPolicy';
 import { createExecutionRunRpcActionExecutor } from '@/rpc/handlers/executionRuns/dispatchExecutionRunRpcAction';
 import { indexAgentRoutingIdsByContributionIdentity, readAgentRoutingIdForContributionIdentity } from '@/plugins/projection/registry/agentRoutingIdentity';
@@ -45,7 +55,7 @@ async function retainCompletedRun(fixture: AdmittedSessionRunFixture, runId: str
   const agentId = readAgentRoutingIdForContributionIdentity(indexAgentRoutingIdsByContributionIdentity(
     fixture.admittedRuntime.registry.contributes.agents), fixture.agentIdentity);
   if (!agentId) throw new Error('The admitted Agent must have a routing identity');
-  await retainExecutionRunState({ runId, callId: `call-${runId}`, sidechainId: `sidechain-${runId}`,
+  await executionRunRegistry.retainExecutionRunState({ runId, callId: `call-${runId}`, sidechainId: `sidechain-${runId}`,
     sessionId: fixture.session.sessionId, depth: 0, intent: 'delegate',
     backendTarget: { kind: 'builtInAgent', agentId }, backendId: agentId,
     instructions: 'Previously completed work.', permissionMode: 'read_only', retentionPolicy: 'resumable',
@@ -121,6 +131,34 @@ describe('ExecutionRunHostBridge new Run demand', () => {
       expect(started.runId).toBe(runId);
       expect(fixture.bridge!.get(runId)).toMatchObject({ status: 'succeeded' });
       expect(fixture.nativeOpen).not.toHaveBeenCalled();
+    } });
+  });
+
+  it('does not repeat retained Run recovery while starting an action-bound background task', async () => {
+    const agentTargetKey = 'agent:test.c42.attribution/agent';
+    await withAdmittedSessionRun({ directOwner: true, accountSettings: {
+      backgroundTasksDefaultRunnerV1: { v: 1, modelSelection: { agentTargetKey, providerConnectionId: null, modelId: 'default' } },
+    }, run: async fixture => {
+      filesystemReads.directory = join(configuration.happyHomeDir, 'tmp', 'daemon-execution-runs');
+      filesystemReads.missingRetainedPaths = [];
+      try {
+        const started = await fixture.start({
+          actionRequestId: 'new-background-run-request',
+          intent: 'task',
+          backendTarget: undefined,
+          instructions: 'Generate a concise session title.',
+          permissionMode: 'no_tools',
+          retentionPolicy: 'ephemeral',
+          runClass: 'bounded',
+          ioMode: 'request_response',
+          intentInput: { taskId: 'session_title', input: { userText: 'Review this change', currentTitle: null } },
+        });
+        expect(started.runId).toBe(deriveExecutionRunIdFromActionRequestId('new-background-run-request'));
+        expect(filesystemReads.missingRetainedPaths).toHaveLength(3);
+      } finally {
+        filesystemReads.directory = '';
+        filesystemReads.missingRetainedPaths = [];
+      }
     } });
   });
 });

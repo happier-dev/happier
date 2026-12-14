@@ -1592,15 +1592,44 @@ export function createNativeAgentUsageAccountingWitnessResolver(input: {
     resolveSourceKey?: (nativeSessionId: string) => Promise<string | undefined> | undefined;
 }): NonNullable<NativeAgentSessionUsagePublisher['resolveAccountingWitness']> {
     const accountId = input.token ? readAccountIdFromToken(input.token) : undefined;
+    type UsageAccountingWitness = Awaited<ReturnType<NonNullable<NativeAgentSessionUsagePublisher['resolveAccountingWitness']>>>;
+    const witnesses = new Map<string, Promise<UsageAccountingWitness>>();
+    let storagePromise: ReturnType<typeof readOrCreateDeviceLocalSecretStorage> | undefined;
+    const readStorage = async () => {
+        const storage = storagePromise ??= readOrCreateDeviceLocalSecretStorage({ path: happierConfiguration.deviceLocalSecretKeyFile });
+        try {
+            return await storage;
+        } catch (error) {
+            if (storagePromise === storage) storagePromise = undefined;
+            throw error;
+        }
+    };
     return async nativeSessionId => {
         const serverId = input.readServerId();
         if (!accountId || !serverId || !input.agent || input.signal.aborted || !input.isCurrent()) return undefined;
-        const sourceKey = await input.resolveSourceKey?.(nativeSessionId)?.catch(() => undefined);
-        if (input.signal.aborted || !input.isCurrent()) return undefined;
-        const storage = await readOrCreateDeviceLocalSecretStorage({ path: happierConfiguration.deviceLocalSecretKeyFile });
-        if (input.signal.aborted || !input.isCurrent()) return undefined;
-        return { authority: { serverId, accountId, machineId: input.machineId },
-            storage, agent: input.agent, nativeSessionId, ...(sourceKey ? { sourceKey } : {}) };
+        const existing = witnesses.get(nativeSessionId);
+        if (existing) return existing;
+        let resolvedSourceKey: string | undefined;
+        const witness = (async (): Promise<UsageAccountingWitness> => {
+            resolvedSourceKey = await input.resolveSourceKey?.(nativeSessionId)?.catch(() => undefined);
+            if (input.signal.aborted || !input.isCurrent()) return undefined;
+            const storage = await readStorage();
+            if (input.signal.aborted || !input.isCurrent()) return undefined;
+            return { authority: { serverId, accountId, machineId: input.machineId },
+                storage, agent: input.agent, nativeSessionId, ...(resolvedSourceKey ? { sourceKey: resolvedSourceKey } : {}) };
+        })();
+        witnesses.set(nativeSessionId, witness);
+        void witness.then(
+            () => {
+                if (input.resolveSourceKey && resolvedSourceKey === undefined && witnesses.get(nativeSessionId) === witness) {
+                    witnesses.delete(nativeSessionId);
+                }
+            },
+            () => {
+                if (witnesses.get(nativeSessionId) === witness) witnesses.delete(nativeSessionId);
+            },
+        );
+        return witness;
     };
 }
 

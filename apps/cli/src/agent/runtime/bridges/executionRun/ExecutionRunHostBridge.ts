@@ -2592,7 +2592,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
   ): () => void {
     const binding = { sessionId, publish };
     this.workerUpdatePublisher = binding;
-    void this.recoverWorkerUpdates().catch(() => {
+    void this.recoverWorkerUpdates({ recoverRetainedRuns: true }).catch(() => {
       logger.warn('[EXECUTION RUN] Parent completion publication recovery unavailable', { sessionId });
     });
     return () => {
@@ -2611,9 +2611,9 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     }
   }
 
-  private async recoverWorkerUpdates(): Promise<void> {
+  private async recoverWorkerUpdates(options?: Readonly<{ recoverRetainedRuns?: boolean }>): Promise<void> {
     await this.workerUpdateAcknowledgements;
-    await this.recoverRetainedRuns();
+    if (options?.recoverRetainedRuns) await this.recoverRetainedRuns();
     if (!this.workerUpdateRecovery) {
       this.workerUpdateRecovery = readPendingExecutionRunWorkerUpdates(undefined, this.workerUpdates.values()).then(async (updates) => {
         const retainedIds = new Set(updates.map((update) => update.localId));
@@ -2772,13 +2772,16 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
       return admittedAccount?.authorization;
     } : undefined;
     let params: ExecutionRunManagerStartParams;
+    let recoveredRunId: string | undefined;
     const task = readExecutionRunBackgroundTaskIdV1(request);
     const usesBackgroundTaskRunner = task !== undefined && task !== 'memory_hints';
     if (!retained && usesBackgroundTaskRunner) {
       const requestId = request.actionRequestId?.trim();
       if (requestId) {
-        await this.recoverRetainedRuns();
-        const existing = this.runs.get(deriveExecutionRunIdFromActionRequestId(requestId));
+        const runId = deriveExecutionRunIdFromActionRequestId(requestId);
+        await this.recoverRetainedRun(runId);
+        recoveredRunId = runId;
+        const existing = this.runs.get(runId);
         if (existing) {
           if (!this.isRunInRequestScope(existing, request.sessionId, request.requesterWorkAttributionV1)) {
             throw createExecutionRunCodedError('execution_run_not_found', 'The requested Run is unavailable.');
@@ -2798,7 +2801,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
       if (!request.backendTarget) throw createExecutionRunCodedError('target_unavailable', 'The Run requires an Agent target');
       params = { ...request, backendTarget: request.backendTarget };
     }
-    if (retained) await this.recoverRetainedRuns();
+    if (retained) await this.recoverRetainedRun(retained.runId);
     this.ensurePermissionResponseTargetHandlerRegistered();
     const resolution = await this.resolveExecutionRunProfileCatalog(params.backendTarget, retained?.runId, false,
       params.runnerAgentTarget, params.nativeRequester).catch(async (error: unknown) => {
@@ -3020,7 +3023,9 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
         } : undefined;
       const started = await startExecutionRun({
         admitStart,
-        recoverRetainedRuns: retained ? undefined : this.recoverRetainedRuns.bind(this),
+        recoverRetainedRun: retained ? undefined : async runId => {
+          if (runId !== recoveredRunId) await this.recoverRetainedRun(runId);
+        },
         params: preparedParams,
         resolveSideQuestionNativeFork: (current, parent, callbacks) => {
           if (parent?.status !== 'applied' || !current.sessionId) return;
@@ -3784,7 +3789,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
    * authority: absence or a transient resume failure leaves the rows queued.
    */
   async reconcilePendingExecutionRunTarget(runId: string): Promise<void> {
-    await this.recoverRetainedRuns();
+    await this.recoverRetainedRun(runId);
     const host = this.sessionInteractionHost?.session;
     if (
       !host?.listExecutionRunPendingDeliveryStatuses

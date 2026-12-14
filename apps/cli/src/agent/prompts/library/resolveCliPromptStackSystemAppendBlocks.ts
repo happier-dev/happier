@@ -34,9 +34,10 @@ const promptReadErrorCodes = new Set([
 ]);
 
 export type CliPromptLibraryArtifactReader = Required<
-  Pick<PromptStackSystemAppendInputV1, 'readArtifact' | 'readArtifactHeader'>
+  Pick<PromptStackSystemAppendInputV1, 'readArtifact' | 'readArtifactHeader' | 'readArtifacts'>
 > & Readonly<{
   readScope: () => Promise<PromptStackScopeV1 | null>;
+  readSettledArtifactHeaders: NonNullable<PromptStackSystemAppendInputV1['readArtifactHeaders']>;
   readArtifactHeaders(refs: readonly PromptArtifactRefV1[]): Promise<
     Awaited<ReturnType<NonNullable<PromptStackSystemAppendInputV1['readArtifactHeader']>>>[]
   >;
@@ -52,9 +53,10 @@ export type CliPromptLibraryArtifactReaderOptions = Readonly<{
 }>;
 export type CliPromptStackSystemAppendInput = Omit<
   PromptStackSystemAppendInputV1,
-  'readArtifact' | 'readArtifactHeader' | 'readScope' | 'promptStacksV1'
+  'readArtifact' | 'readArtifactHeader' | 'readArtifactHeaders' | 'readArtifacts' | 'readScope' | 'promptStacksV1'
 > &
-  Partial<Pick<CliPromptLibraryArtifactReader, 'readArtifact' | 'readArtifactHeader'>> &
+  Pick<PromptStackSystemAppendInputV1, 'readArtifactHeader' | 'readArtifactHeaders' | 'readArtifacts'> &
+  Partial<Pick<CliPromptLibraryArtifactReader, 'readArtifact'>> &
   CliPromptLibraryArtifactReaderOptions &
   Readonly<{ settings?: unknown; promptStacksV1?: unknown }>;
 
@@ -87,7 +89,9 @@ export async function withCliPromptLibraryArtifactReader<T>(
     >
   >();
   type HeaderResult = Awaited<ReturnType<ReturnType<typeof createCredentialedAccountArtifactStore>['readHeaders']>>[number];
+  type ArtifactResult = Awaited<ReturnType<ReturnType<typeof createCredentialedAccountArtifactStore>['readMany']>>[number];
   const headers = new Map<string, Promise<HeaderResult>>();
+  const artifacts = new Map<string, Promise<ArtifactResult>>();
   const storeForHome = (serverId: string) => {
     options?.signal?.throwIfAborted();
     let pending = stores.get(serverId);
@@ -170,7 +174,7 @@ export async function withCliPromptLibraryArtifactReader<T>(
       throw classifyHomeReadPreparationError(error, ref);
     }
   };
-  const readArtifactHeaders: CliPromptLibraryArtifactReader['readArtifactHeaders'] = async refs => {
+  const readSettledArtifactHeaders: CliPromptLibraryArtifactReader['readSettledArtifactHeaders'] = async refs => {
     const byHome = new Map<string, Set<string>>();
     const headerKey = (serverId: string, id: string) => JSON.stringify([serverId, id]);
     const addressed = refs.map(ref => ({ ref, serverId: ref.serverId?.trim() || defaultServerId }));
@@ -196,12 +200,57 @@ export async function withCliPromptLibraryArtifactReader<T>(
         ));
       }
     }
-    return Promise.all(addressed.map(({ ref, serverId }) => read('header', ref, async () => {
+    return Promise.allSettled(addressed.map(({ ref, serverId }) => read('header', ref, async () => {
       const result = await headers.get(headerKey(serverId, ref.artifactId))!;
       if (result.status === 'rejected') throw result.reason;
       return result.value ? { header: result.value.header } : null;
     })));
   };
+  const readArtifacts: CliPromptLibraryArtifactReader['readArtifacts'] = async refs => {
+    const byHome = new Map<string, Set<string>>();
+    const artifactKey = (serverId: string, id: string) => JSON.stringify([serverId, id]);
+    const addressed = refs.map(ref => ({ ref, serverId: ref.serverId?.trim() || defaultServerId }));
+    for (const { ref, serverId } of addressed) {
+      if (artifacts.has(artifactKey(serverId, ref.artifactId))) continue;
+      const ids = byHome.get(serverId) ?? new Set<string>();
+      ids.add(ref.artifactId);
+      byHome.set(serverId, ids);
+    }
+    for (const [serverId, ids] of byHome) {
+      const artifactIds = [...ids];
+      const batch = (async () => {
+        await assertOperationCurrent();
+        const { serverUrl, store } = await storeForHome(serverId).pending;
+        if (!store) throw new ArtifactEncryptionMaterialUnavailableError();
+        return runWithServerHttpBaseUrl(serverUrl, () => store.readMany(artifactIds, { signal: options?.signal }));
+      })();
+      for (const [index, id] of artifactIds.entries()) {
+        artifacts.set(artifactKey(serverId, id), batch.then<ArtifactResult, ArtifactResult>(
+          rows => rows[index] ?? { status: 'rejected', reason: Object.assign(new Error('artifact_read_invalid'), { code: 'artifact_read_invalid' }) },
+          reason => ({ status: 'rejected', reason }),
+        ));
+      }
+    }
+    return Promise.allSettled(addressed.map(({ ref, serverId }) => read('artifact', ref, async () => {
+      const result = await artifacts.get(artifactKey(serverId, ref.artifactId))!;
+      if (result.status === 'rejected') throw result.reason;
+      const artifact = result.value;
+      return artifact
+        ? {
+            id: artifact.artifactId,
+            revision: artifact.revision,
+            header: artifact.header,
+            body: typeof artifact.body === 'string' ? artifact.body : null,
+          }
+        : null;
+    })));
+  };
+  const readArtifactHeaders: CliPromptLibraryArtifactReader['readArtifactHeaders'] = async refs => (
+    await readSettledArtifactHeaders(refs)
+  ).map(result => {
+    if (result.status === 'rejected') throw result.reason;
+    return result.value;
+  });
   return run({
     readProjectRevision: async (ref, selection) => read('artifact', undefined, async () => {
       if (!options?.credentials || !await isServerProfileHomeIdentity(defaultServerId, ref.serverId)) return null;
@@ -237,7 +286,9 @@ export async function withCliPromptLibraryArtifactReader<T>(
         : null;
     }),
     readArtifactHeaders,
+    readSettledArtifactHeaders,
     readArtifactHeader: async ref => (await readArtifactHeaders([ref]))[0] ?? null,
+    readArtifacts,
   });
 }
 
@@ -256,6 +307,9 @@ export async function resolveCliPromptStackSystemAppendBlocks(
       promptStacksV1,
       readArtifact: args.readArtifact ?? reader.readArtifact,
       readArtifactHeader: args.readArtifact ? args.readArtifactHeader : args.readArtifactHeader ?? reader.readArtifactHeader,
+      readArtifactHeaders: args.readArtifactHeaders
+        ?? (args.readArtifact || args.readArtifactHeader ? undefined : reader.readSettledArtifactHeaders),
+      readArtifacts: args.readArtifact ? args.readArtifacts : args.readArtifacts ?? reader.readArtifacts,
     });
   return withCliPromptLibraryArtifactReader(resolve, { ...args, serverId: args.scope?.serverId ?? args.serverId });
 }
