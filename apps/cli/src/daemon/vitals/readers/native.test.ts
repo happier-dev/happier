@@ -1,4 +1,5 @@
 import { freemem } from 'node:os';
+import * as filesystem from 'node:fs/promises';
 import { createDeferred } from '@/testkit/async/deferred';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { createWindowsMachineVitalsReader } from './windows';
@@ -12,6 +13,31 @@ vi.mock('node:os', async importOriginal => ({ ...await importOriginal<typeof imp
 beforeEach(() => { vi.mocked(freemem).mockReturnValue(10_000); });
 
 describe('native vitals reader contract', () => {
+    it.each(['darwin', 'win32'] as const)('identifies the Happier data-folder volume on %s independently of the fullest disk', async platform => {
+        const dataPath = platform === 'darwin' ? '/Users/alice/.happier' : 'C:\\Users\\alice\\.happier';
+        const resolvedDataPath = platform === 'darwin' ? '/Volumes/Data/happier' : 'd:/happier/data';
+        // Filesystem links and native helper stdout are the OS boundaries; keep reader selection real.
+        const resolvePath = vi.spyOn(filesystem, 'realpath').mockResolvedValue(resolvedDataPath);
+        const volumes = [
+            { id: 'startup', label: 'Startup', mount: platform === 'darwin' ? '/' : 'C:\\', totalBytes: 100_000, availableBytes: 0 },
+            { id: 'data-sibling', label: 'Other data', mount: platform === 'darwin' ? '/Volumes/Data2' : 'E:\\', totalBytes: 300_000, availableBytes: 200_000 },
+            { id: 'happier-data', label: 'Data', mount: platform === 'darwin' ? '/Volumes/Data' : 'D:\\', totalBytes: 200_000, availableBytes: 80_000 },
+        ];
+        const raw = JSON.parse(output(0));
+        raw.sample.volumes = volumes;
+        const execFile: ProcessCustodyExecFile = async (_command, args) => ({
+            stdout: args[0] === 'platform-facts' ? JSON.stringify({ v: 1, t: 'platform-facts', volumes }) : JSON.stringify(raw), stderr: '',
+        });
+        const options = { dataPath, executablePath: '/helper', execFile };
+        try {
+            const reader = createNativeMachineVitalsReader(platform, options);
+            const result = await reader.read({ sampledAt: 1_000_000, monotonicMs: 0, intervalMs: 15_000, overviewExtras: false });
+            expect(result).toMatchObject({ state: 'reporting', sample: { disk: { homeVolumeId: 'happier-data', volumes } } });
+            expect(await reader.readDisk()).toMatchObject({ reported: true, homeVolumeId: 'happier-data', volumes });
+            expect(resolvePath).toHaveBeenCalledWith(dataPath);
+        } finally { resolvePath.mockRestore(); }
+    });
+
     it('reads Windows volume and AC facts without invoking a vitals sample', async () => {
         const volume = { id: 'volume-guid', label: 'Data', mount: 'D:\\', totalBytes: 100_000, availableBytes: 50_000 };
         let onAC: boolean | undefined = true;

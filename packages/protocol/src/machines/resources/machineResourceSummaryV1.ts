@@ -1,7 +1,7 @@
 import * as z from '../../zodRuntimePolicy.js';
 import { lazyDefinition } from '../../lazyZodSchema.js';
 import type { MachineVitalsSnapshotV1 } from '../vitals/machineVitalsRpcV1.js';
-import { MachineMemoryPressureSourceV1Schema, MachineVitalsHostFactsV1Schema, type MachineVitalsHostFactsV1 } from '../vitals/machineVitalsSampleV1.js';
+import { MachineMemoryPressureSourceV1Schema, MachineVitalsHostFactsV1Schema, type MachineVitalsHostFactsV1, type MachineVitalsSampleV1 } from '../vitals/machineVitalsSampleV1.js';
 import { MachineGuardStateV1Schema } from '../guard/guardStateV1.js';
 import { projectMachineVitalsSeriesV1 } from '../vitals/machineVitalsSeriesV1.js';
 export { appendMachineVitalsSeriesV1, projectMachineVitalsSeriesV1 } from '../vitals/machineVitalsSeriesV1.js';
@@ -79,6 +79,13 @@ export const MachineResourceSummaryV1Schema = lazyDefinition(() => z.strictObjec
 export type MachineResourceSummaryV1 = z.infer<typeof MachineResourceSummaryV1Schema>;
 
 const EMPTY_DISK_SERIES: MachineResourceSummaryV1['disk']['series'] = [];
+
+/** The reader identifies the Happier data-folder volume; attention may describe another disk. */
+export function projectMachineDataFolderDisk(sample: MachineVitalsSampleV1 | null | undefined): Extract<MachineVitalsSampleV1['disk'], { reported: true }>['volumes'][number] | null {
+    const disk = sample?.disk;
+    if (!disk?.reported || !disk.homeVolumeId) return null;
+    return disk.volumes.find(volume => volume.id === disk.homeVolumeId) ?? null;
+}
 
 /** Values and lines come from the sample; only the canonical daemon attention owns tone. */
 export function projectMachineResourceSummaryV1(snapshot: MachineVitalsSnapshotV1, host?: MachineVitalsHostFactsV1): MachineResourceSummaryV1 | null {

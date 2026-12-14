@@ -5,6 +5,7 @@ import { createProcessCustodySamplingInvoker, resolveProcessCustodySupportExecut
 import { createCounterRateReader } from './counterRates';
 import { NativePlatformPowerSchema, NativePlatformVolumesSchema, type NativeVitalsSample } from './nativeSample';
 import { resolvePrimaryDiskTotalBytes } from './primaryDiskTotal';
+import { resolveDataFolderVolumeId } from './dataFolderVolume';
 import type { MachinePlatformFactsReader, MachineVitalsReader } from './types';
 
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
@@ -258,6 +259,7 @@ function pct(part: number, total: number): number | null {
 }
 
 export interface NativeMachineVitalsReaderOptions {
+    dataPath?: string;
     signal?: AbortSignal;
     executablePath?: string | null;
     execFile?: ProcessCustodyExecFile;
@@ -273,6 +275,10 @@ export function createNativeMachineVitalsReader(platform: 'darwin' | 'win32', op
     const excludedNetworkDelta = createCounterRateReader();
     const swapDelta = createCounterRateReader();
     let host: MachineVitalsHostFactsV1 | undefined;
+    const diskSample = async (volumes: Extract<MachineVitalsSampleV1['disk'], { reported: true }>['volumes']): Promise<MachineVitalsSampleV1['disk']> => {
+        const homeVolumeId = await resolveDataFolderVolumeId({ platform, dataPath: options.dataPath, volumes });
+        return { reported: true, volumes, ...(homeVolumeId ? { homeVolumeId } : {}) };
+    };
     const readFact = async (fact: 'volumes' | 'power'): Promise<unknown> => {
         const outcome = await invoke({ command: 'platform-facts', sampledAt: Date.now(), args: [fact], signal: options.signal });
         if (outcome.state !== 'ready') return null;
@@ -281,7 +287,7 @@ export function createNativeMachineVitalsReader(platform: 'darwin' | 'win32', op
     return {
         async readDisk() {
             const result = NativePlatformVolumesSchema.safeParse(await readFact('volumes'));
-            return result.success ? { reported: true, volumes: result.data.volumes } : { reported: false, reason: 'unavailable' };
+            return result.success ? await diskSample(result.data.volumes) : { reported: false, reason: 'unavailable' };
         },
         async readOnAC() {
             const result = NativePlatformPowerSchema.safeParse(await readFact('power'));
@@ -397,7 +403,7 @@ export function createNativeMachineVitalsReader(platform: 'darwin' | 'win32', op
                 ...(swap ? { swap: { kind: swap.kind, totalBytes: swap.totalBytes, usedBytes: swap.usedBytes, swapping: sd ? (sd.deltas.in! > 0 || sd.deltas.out! > 0) : false },
                     ...(swap.kind === 'page_file' ? { commitUsedBytes: swap.usedBytes, commitLimitBytes: swap.totalBytes } : {}) } : {}),
                 ...(raw.memory.composition ? { composition: raw.memory.composition } : {}) },
-            disk: { reported: true, volumes: raw.volumes },
+            disk: await diskSample(raw.volumes),
             network: { reported: true, rxBps: nd ? rxBpsTotal : null, txBps: nd ? txBpsTotal : null,
                 interfaces: networkInterfaces, ...(busiestLabel !== undefined ? { label: busiestLabel } : {}) },
             ...(raw.limits ? { limits: raw.limits } : {}),

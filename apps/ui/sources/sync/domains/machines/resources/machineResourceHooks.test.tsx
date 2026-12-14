@@ -398,7 +398,7 @@ describe('machine resource visibility and demand', () => {
         } });
         storage.setState({ machineListByServerId: { [homeA]: [machine] }, machineListStatusByServerId: { [homeA]: 'idle' } });
         const hook = await renderHook(() => useMachineResourceSummary({ serverId: homeA, machineId: 'machine-a' }));
-        expect(hook.getCurrent()).toEqual({ kind: 'reporting', summary: null, freshness: 'live', attention: { level: 'calm', reasons: [] } });
+        expect(hook.getCurrent()).toEqual({ kind: 'reporting', summary: null, dataFolderDisk: null, freshness: 'live', attention: { level: 'calm', reasons: [] } });
         await act(async () => {
             storage.setState({ machineListByServerId: { [homeA]: [{ ...machine, daemonStateVersion: 2, daemonState: {} }] } });
         });

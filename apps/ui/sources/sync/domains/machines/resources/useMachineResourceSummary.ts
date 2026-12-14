@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { projectMachineResourceSummaryV1, type MachineResourceAttentionV1, type MachineResourceSummaryV1 } from '@happier-dev/protocol/machines/resources/machineResourceSummaryV1';
+import { projectMachineDataFolderDisk, projectMachineResourceSummaryV1, type MachineResourceAttentionV1, type MachineResourceSummaryV1 } from '@happier-dev/protocol/machines/resources/machineResourceSummaryV1';
 import type { MachineVitalsSampleV1 } from '@happier-dev/protocol/machines/vitals/machineVitalsSampleV1';
 import { readMachineVitalsResourcesProjectionV1 } from '@happier-dev/protocol/machines/vitals/listMachineVitalsSummariesV1';
 import { storage } from '@/sync/domains/state/storageStore';
@@ -15,6 +15,8 @@ import { readMachineEnrollmentRecovery, type MachineEnrollmentRecovery } from '.
 
 export type MachineResourceAvailability =
     | Readonly<{ kind: 'reporting'; summary: MachineResourceSummaryV1 | null; freshness: 'live' | 'held' | 'stale';
+        /** Selected by the reader, independently of the fullest-disk warning in summary.disk. */
+        dataFolderDisk?: ReturnType<typeof projectMachineDataFolderDisk>;
         /** A failed watch retains values while its existing observation lifecycle recovers. */
         readStatus?: 'slow' | 'error';
         /** Canonical attention is separate from transient metric values; absence is unknown. */
@@ -158,7 +160,7 @@ export function useMachineResourceSummary(input: MachineResourceKey, diskVolumeI
                     (reason.kind !== 'disk_full' && reason.kind !== 'disk_nearly_full') || reason.volumeId === diskVolumeId) } } : {}),
             }) ?? summary;
         }
-        return { kind: 'reporting', summary, freshness, ...(readStatus ? { readStatus } : {}), attention };
+        return { kind: 'reporting', summary, dataFolderDisk: projectMachineDataFolderDisk(state.snapshot?.sample), freshness, ...(readStatus ? { readStatus } : {}), attention };
     }, [available, diskVolumeId, monitoring, observation, online, publishedAttention, publishedRecovery, state, target.accountMatches, viewed]);
 }
 

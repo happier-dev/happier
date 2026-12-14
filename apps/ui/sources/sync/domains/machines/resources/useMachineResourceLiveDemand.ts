@@ -13,6 +13,7 @@ import { useMachineDaemonReadIdentities } from '../useMachineDaemonReadTarget';
 import { machineResourceStore } from './machineResourceStore';
 import type { MachineResourceKey, MachineVitalsView } from './machineRpc';
 import { readMachineMonitoringMode } from './useMachineMonitoringMode';
+import { fireAndForget } from '@/utils/system/fireAndForget';
 
 const NO_MACHINE_RESOURCE_KEYS: readonly MachineResourceKey[] = [];
 
@@ -44,7 +45,12 @@ function areResourceKeysEqual(
  * Mounted visible surfaces own demand; passive row readers never start an RPC. A machine whose monitoring is
  * Off is never demanded: Off is the person's choice, so no surface asks it to read while it holds.
  */
-export function useMachineResourceLiveDemand(machineKeys: readonly MachineResourceKey[], options: Readonly<{ detail: MachineVitalsView; enabled?: boolean }>): void {
+export function useMachineResourceLiveDemand(machineKeys: readonly MachineResourceKey[], options: Readonly<{
+    detail: MachineVitalsView;
+    enabled?: boolean;
+    /** Read once per mounted target instead of subscribing to live samples. */
+    acquisition?: 'live' | 'once';
+}>): void {
     const rawEnabledKeys = options.enabled === false ? NO_MACHINE_RESOURCE_KEYS : machineKeys;
     const stableEnabledKeysRef = React.useRef<readonly MachineResourceKey[]>(NO_MACHINE_RESOURCE_KEYS);
     const enabledKeys = areResourceKeysEqual(stableEnabledKeysRef.current, rawEnabledKeys, true)
@@ -57,7 +63,7 @@ export function useMachineResourceLiveDemand(machineKeys: readonly MachineResour
     const monitoring = useMonitoringTargets(monitoringKeys);
     const identities = useMachineDaemonReadIdentities(monitoringKeys);
     const [versions] = React.useState(() => ({ current: new WeakMap<(typeof identities)[number], number | null | undefined>() }));
-    const demandKeys = React.useMemo(() => new WeakMap<ReadIdentity, string>(), [options.detail]);
+    const demandKeys = React.useMemo(() => new WeakMap<ReadIdentity, string>(), [options.detail, options.acquisition]);
     const projection = React.useRef<{ monitoring: typeof monitoring; targets: Map<string, Target> } | null>(null);
     // One demand per Machine. Roster changes keep surviving reads and watches.
     const [demands] = React.useState(() => ({ current: new Map<string, Demand>() }));
@@ -81,7 +87,7 @@ export function useMachineResourceLiveDemand(machineKeys: readonly MachineResour
             if (!identity.enabled || !identity.accountBinding) continue;
             let key = demandKeys.get(identity);
             if (key === undefined) {
-                key = JSON.stringify([identity.key, options.detail]);
+                key = JSON.stringify([identity.key, options.detail, options.acquisition ?? 'live']);
                 demandKeys.set(identity, key);
             }
             let target = targets.get(key);
@@ -124,7 +130,11 @@ export function useMachineResourceLiveDemand(machineKeys: readonly MachineResour
                 held.delete(key);
             });
             if (retired) return;
-            release = machineResourceStore.demand({ ...target.identity.key, view: options.detail });
+            if (options.acquisition === 'once') {
+                fireAndForget(machineResourceStore.read({ ...target.identity.key, view: options.detail }));
+            } else {
+                release = machineResourceStore.demand({ ...target.identity.key, view: options.detail });
+            }
             held.set(key, { binding, release: () => { retirement.dispose(); release?.(); } });
         };
         monitoring.read(storage.getState(), index => {
@@ -137,7 +147,7 @@ export function useMachineResourceLiveDemand(machineKeys: readonly MachineResour
             const target = targetsByIndex.get(index);
             if (target) reconcile(target);
         }));
-    }, [demandKeys, identities, monitoring, monitoringKeys, options.detail]);
+    }, [demandKeys, identities, monitoring, monitoringKeys, options.detail, options.acquisition]);
 
     React.useEffect(() => () => {
         projection.current = null;

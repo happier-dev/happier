@@ -7,6 +7,7 @@ import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 
 import { useCurrentRouteParamsSelector } from '@/components/appShell/workspace/currentRouteLocation';
 import { MachineAdministrationTargetSelector } from '@/components/settings/machines/MachineAdministrationTargetSelector';
+import { describeMachineDiskExact } from '@/components/machines/summary/machineSummaryStripModel';
 import { SettingsPageHeader } from '@/components/settings/shell/SettingsPageHeader';
 import { usePluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemeProjection';
 import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
@@ -20,6 +21,8 @@ import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { MACHINE_ADMINISTRATION_SELECTION_KEYS_V1 } from '@/sync/domains/machines/administration/selectionPreferences';
 import { useMachineAdministrationTargetSelection } from '@/sync/domains/machines/administration/useTargetSelection';
+import { useMachineResourceSummary } from '@/sync/domains/machines/resources/useMachineResourceSummary';
+import { useMachineResourceLiveDemand } from '@/sync/domains/machines/resources/useMachineResourceLiveDemand';
 import {
     useDaemonVoiceModelCatalogState,
     type DaemonVoiceModelCatalogErrorCode,
@@ -157,7 +160,11 @@ export const LocalModelsSettingsView = React.memo(function LocalModelsSettingsVi
             />
         </View>
     );
-    const header = <SettingsPageHeader description={t('localModels.pagePurpose')} actions={headerActions} actionsPlacement="page" />;
+    const header = <LocalModelsPageHeader
+        serverId={!usingDevice && target ? target.target.serverIdentityId : null}
+        machineId={!usingDevice && target ? target.target.machineId : null}
+        actions={headerActions}
+    />;
 
     if (!hasTarget) {
         // The header's target chip is the one way to choose a Machine; the catalog is browsable meanwhile.
@@ -310,6 +317,29 @@ export const LocalModelsSettingsView = React.memo(function LocalModelsSettingsVi
             ) : null}
         </ItemList>
     );
+});
+
+/** Keep resource arrivals local to the header; the resource owner admits its one-shot read. */
+const LocalModelsPageHeader = React.memo(function LocalModelsPageHeader(props: Readonly<{
+    serverId: string | null;
+    machineId: string | null;
+    actions: React.ReactNode;
+}>) {
+    const keys = React.useMemo(() => props.machineId ? [{ serverId: props.serverId, machineId: props.machineId }] : [], [props.serverId, props.machineId]);
+    useMachineResourceLiveDemand(keys, { detail: 'summary', acquisition: 'once' });
+    const availability = useMachineResourceSummary({ serverId: props.serverId, machineId: props.machineId ?? '' });
+    const reporting = availability?.kind === 'reporting' ? availability : null;
+    const disk = reporting?.dataFolderDisk ? describeMachineDiskExact(reporting.dataFolderDisk) : null;
+    return <SettingsPageHeader
+        description={t('localModels.pagePurpose')}
+        meta={disk === null ? [] : [
+            { key: 'data-folder-disk', testID: 'local-models-free-disk', text: disk },
+            ...(reporting?.summary && reporting.freshness !== 'live' ? [{ key: 'data-folder-disk-as-of', testID: 'local-models-free-disk-as-of',
+                text: t('surfaceState.asOf', { time: formatAsOfTime(reporting.summary.sampledAt) }) }] : []),
+        ]}
+        actions={props.actions}
+        actionsPlacement="page"
+    />;
 });
 
 /** One pack: use glyph, name, use · licence, its catalog size, and one control (`…`, Download, or Cancel). */

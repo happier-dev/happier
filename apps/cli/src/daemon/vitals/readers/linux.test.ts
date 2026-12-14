@@ -19,6 +19,26 @@ afterEach(async () => { await Promise.all(fixtures.splice(0).map((f) => f.cleanu
 const input = (monotonicMs: number, overviewExtras = false, intervalMs = 2000) => ({ sampledAt: 1_000_000 + monotonicMs, monotonicMs, intervalMs, overviewExtras });
 
 describe('Linux machine vitals reader', () => {
+    it('identifies the Happier data-folder volume through a symlink independently of home and the fullest disk', async () => {
+        const f = await fixture();
+        await Promise.all(['/data/happier', '/home/alice', '/data2'].map(path => mkdir(join(f.root, path), { recursive: true })));
+        await symlink(join(f.root, '/data/happier'), join(f.root, '/home/alice/.happier'));
+        await f.put('/proc/self/mountinfo', [
+            '1 0 8:1 / / rw - ext4 /dev/sda rw',
+            '2 1 8:2 / /data rw - ext4 /dev/sdb rw',
+            '3 1 8:3 / /home rw - ext4 /dev/sdc rw',
+            '4 1 8:4 / /data2 rw - ext4 /dev/sdd rw',
+        ].join('\n'));
+        const options = { root: f.root, dataPath: '/home/alice/.happier',
+            statfs: async (path: string) => ({ bsize: 1, blocks: path.endsWith('/data') ? 200_000 : 100_000,
+                bfree: path.endsWith('/data') ? 80_000 : 0, bavail: path.endsWith('/data') ? 80_000 : 0, files: 100, ffree: 50 }),
+        };
+        const reader = createLinuxMachineVitalsReader(options);
+        const result = await reader.read(input(0));
+        expect(result).toMatchObject({ state: 'reporting', sample: { disk: { homeVolumeId: '8:2' } } });
+        expect(await reader.readDisk()).toMatchObject({ reported: true, homeVolumeId: '8:2' });
+    });
+
     it('recognizes a known mains-only host without treating unavailable power facts as AC', async () => {
         const f = await fixture();
         const reader = createLinuxMachineVitalsReader({ root: f.root });
@@ -224,7 +244,7 @@ describe('Linux machine vitals reader', () => {
             '',
         ].join('\n'));
         const capacityReads: string[] = [];
-        const reader = createLinuxMachineVitalsReader({ root: f.root, homePath: '/home/cua', statfs: async path => {
+        const reader = createLinuxMachineVitalsReader({ root: f.root, statfs: async path => {
             capacityReads.push(path);
             return { bsize: 4096, blocks: 1000, bfree: 500, bavail: 400, files: 100, ffree: 50 };
         } });
@@ -413,9 +433,9 @@ describe('Linux machine vitals reader', () => {
 
     it('deduplicates mounts by device and uses unprivileged bytes, reserved bytes and inode exhaustion', async () => {
         const f = await fixture();
-        await Promise.all(['/data', '/home/alice2'].map(path => mkdir(join(f.root, path), { recursive: true })));
+        await Promise.all(['/data', '/home/alice', '/home/alice2'].map(path => mkdir(join(f.root, path), { recursive: true })));
         await f.put('/proc/self/mountinfo', '1 0 8:1 / / rw - ext4 /dev/sda rw\n2 1 8:1 / /bind rw - ext4 /dev/sda rw\n3 1 8:2 / /data rw - ext4 /dev/sdb rw\n4 1 8:2 /homes /home rw - ext4 /dev/sdb rw\n5 1 8:3 / /home/alice2 rw - ext4 /dev/sdc rw\n');
-        const reader = createLinuxMachineVitalsReader({ root: f.root, homePath: '/home/alice', statfs: async () => ({ bsize: 4096, blocks: 100, bfree: 30, bavail: 20, files: 50, ffree: 0 }) });
+        const reader = createLinuxMachineVitalsReader({ root: f.root, dataPath: '/home/alice', statfs: async () => ({ bsize: 4096, blocks: 100, bfree: 30, bavail: 20, files: 50, ffree: 0 }) });
         const result = await reader.read(input(0));
         expect(result.state).toBe('reporting');
         if (result.state === 'reporting') expect(result.sample.disk).toMatchObject({ reported: true, homeVolumeId: '8:2', volumes: [
@@ -438,7 +458,7 @@ describe('Linux machine vitals reader', () => {
             '7 1 11:1 / /iso rw - iso9660 /dev/sr1 rw',
             '8 1 11:2 / /dvd rw - udf /dev/sr2 rw',
         ].join('\n'));
-        const reader = createLinuxMachineVitalsReader({ root: f.root, homePath: '/writable-data/alice',
+        const reader = createLinuxMachineVitalsReader({ root: f.root, dataPath: '/writable-data',
             statfs: async (path) => ({ bsize: 4096, blocks: 1_000_000, bfree: path.endsWith('/writable-data') || path === f.root + '/' ? 800_000 : 0,
                 bavail: path.endsWith('/writable-data') || path === f.root + '/' ? 720_000 : 0, files: 50, ffree: 10 }),
         });
@@ -565,7 +585,7 @@ describe('Linux machine vitals reader', () => {
         if (refreshed.state === 'reporting') expect(refreshed.sample.gpu).toMatchObject([{ name: 'NVIDIA Active', busyPct: 42 }]);
     });
 
-    it('populates host.diskTotalBytes from the home volume or root mount and omits it when disk facts are unavailable', async () => {
+    it('populates host.diskTotalBytes from the data-folder volume or root mount and omits it when disk facts are unavailable', async () => {
         const f = await fixture();
         await mkdir(join(f.root, '/data'), { recursive: true });
         await f.put('/proc/self/mountinfo', [
@@ -577,14 +597,14 @@ describe('Linux machine vitals reader', () => {
             blocks: path.endsWith('/data') ? 2_000 : 1_000,
             bfree: 500, bavail: 400, files: 100, ffree: 50,
         }));
-        const withHome = createLinuxMachineVitalsReader({ root: f.root, homePath: '/data/alice', statfs });
-        const homeResult = await withHome.read(input(0));
-        expect(homeResult.state).toBe('reporting');
-        if (homeResult.state === 'reporting') expect(homeResult.host.diskTotalBytes).toBe(2_000 * 4096);
+        const withDataFolder = createLinuxMachineVitalsReader({ root: f.root, dataPath: '/data', statfs });
+        const dataResult = await withDataFolder.read(input(0));
+        expect(dataResult.state).toBe('reporting');
+        if (dataResult.state === 'reporting') expect(dataResult.host.diskTotalBytes).toBe(2_000 * 4096);
         expect(statfs).toHaveBeenCalledTimes(2);
 
-        const withoutHome = createLinuxMachineVitalsReader({ root: f.root, homePath: '/unmounted/alice', statfs });
-        const rootResult = await withoutHome.read(input(0));
+        const withoutDataFolder = createLinuxMachineVitalsReader({ root: f.root, dataPath: '/unmounted/alice', statfs });
+        const rootResult = await withoutDataFolder.read(input(0));
         expect(rootResult.state).toBe('reporting');
         if (rootResult.state === 'reporting') expect(rootResult.host.diskTotalBytes).toBe(1_000 * 4096);
 

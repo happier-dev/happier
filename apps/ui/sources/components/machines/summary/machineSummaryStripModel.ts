@@ -15,6 +15,15 @@ export {
 
 export type MachineResourceTone = MachineResourceSummaryV1['cpu']['tone'];
 
+/** One exact disk reading, shared by the warning instrument and selected data-folder fact. */
+export function describeMachineDiskExact(disk: Readonly<Pick<MachineResourceSummaryV1['disk'], 'availableBytes' | 'totalBytes'>>): string | null {
+    const free = disk.availableBytes === null ? null : formatHappierDataBytes(disk.availableBytes, { kind: 'storage' });
+    if (free === null) return null;
+    return disk.totalBytes === null
+        ? t('machineSummary.exact.diskFree', { free })
+        : t('machineSummary.exact.disk', { free, total: formatHappierDataBytes(disk.totalBytes, { kind: 'storage' }) });
+}
+
 /**
  * The colour of a machine's attention word or sentence lead ("Short on memory"), at either level: "Needs you"
  * is the one attention amber wherever it appears, and rose means failure only (DESIGN.md).
@@ -153,9 +162,7 @@ export function buildMachineSummaryInstruments(summary: MachineResourceSummaryV1
             used: diskUsed,
             line: [],
             tone: disk.tone,
-            exact: diskFree === null ? null : disk.totalBytes === null
-                ? t('machineSummary.exact.diskFree', { free: diskFree })
-                : t('machineSummary.exact.disk', { free: diskFree, total: formatHappierDataBytes(disk.totalBytes, { kind: 'storage' }) }),
+            exact: describeMachineDiskExact(disk),
         },
         network: {
             metric: 'network',

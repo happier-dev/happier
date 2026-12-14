@@ -1,7 +1,7 @@
 import { constants } from 'node:fs';
 import { access, lstat, readFile, readdir, readlink, statfs as readStatfs } from 'node:fs/promises';
 import { dirname, join, posix } from 'node:path';
-import { endianness, homedir } from 'node:os';
+import { endianness } from 'node:os';
 
 import type { MachineVitalsHostFactsV1, MachineVitalsSampleV1 } from '@happier-dev/protocol/machines/vitals/machineVitalsSampleV1';
 import type { execFileWithDeadline } from '@happier-dev/cli-common/process';
@@ -10,12 +10,13 @@ import { readLinuxBatteryFacts } from '@happier-dev/cli-common/process';
 import { createCounterRateReader } from './counterRates';
 import { NVIDIA_VITALS_ARGS, parseNvidiaVitalsGpu } from './extras/gpu';
 import { resolvePrimaryDiskTotalBytes } from './primaryDiskTotal';
+import { resolveDataFolderVolumeId } from './dataFolderVolume';
 import type { MachinePlatformFactsReader, MachineVitalsReader, MachineVitalsReaderInput } from './types';
 
 type VolumeStats = { bsize: number; blocks: number; bfree: number; bavail: number; files: number; ffree: number };
 export interface LinuxMachineVitalsReaderOptions {
     root?: string;
-    homePath?: string;
+    dataPath?: string;
     /** OS filesystem-capacity boundary; proc/sys parsing always stays real. */
     statfs?: (path: string) => Promise<VolumeStats>;
     toolPath?: string;
@@ -199,10 +200,10 @@ export function createLinuxMachineVitalsReader(options: LinuxMachineVitalsReader
                 availableBytes: stats.bavail * stats.bsize, reservedBytes: Math.max(0, stats.bfree - stats.bavail) * stats.bsize,
                 inodesExhausted: stats.files > 0 && stats.ffree === 0 });
         }
-        const home = posix.normalize(options.homePath ?? homedir());
-        const homeMount = mounts.filter((mount) => home === mount.mount || home.startsWith(mount.mount === '/' ? '/' : `${mount.mount}/`))
-            .sort((a, b) => b.mount.length - a.mount.length)[0];
-        const homeVolumeId = homeMount && result.some((volume) => volume.id === homeMount.device) ? homeMount.device : undefined;
+        // Match before device deduplication: a bind mount can hold the data folder while another mount represents its capacity.
+        const selected = await resolveDataFolderVolumeId({ dataPath: options.dataPath, root: options.root, platform: 'linux',
+            volumes: mounts.map(mount => ({ id: mount.device, mount: mount.mount })) });
+        const homeVolumeId = result.some(volume => volume.id === selected) ? selected : undefined;
         return result.length ? { reported: true, volumes: result, ...(homeVolumeId ? { homeVolumeId } : {}) } : missing;
     }
 
