@@ -1342,7 +1342,9 @@ export function createAdmissionBroker({ root,
     if (arrival) orderWaiting();
     const serviceComparison = compareService(now);
     const queued = waiting.filter(item => !item.slot && (!arrival || serviceComparison(item, arrival) < 0))
-      .map(item => ({ floorKiB: item.floorOptions?.at(-1).floorKiB ?? item.floorKiB,
+      .map(item => ({ floorKiB: minimumFloor(item),
+        // A release can clear a host floor only if the running slots hold enough resident memory.
+        hostFloorKiB: hostMemoryFloorAchievable(item) ? item.autoHostMemoryFloorKiB : undefined,
         cores: minimumCpuCores(item), runMs: item.p99DurationMs > 0 ? item.p99DurationMs : undefined }));
     const recorded = [...[...slots.values()].filter(slot => slot.p99DurationMs > 0 && Number.isFinite(slot.admittedAt)).map(slot => slot.p99DurationMs),
       ...queued.filter(entry => entry.runMs !== undefined).map(entry => entry.runMs)];
@@ -1350,7 +1352,7 @@ export function createAdmissionBroker({ root,
     if (!(sample.achievableMemoryKiB > 0) || (work && !recorded.length)) return work ? null : 0;
     const meanMs = recorded.reduce((sum, ms) => sum + ms, 0) / recorded.length;
     const startAt = simulateServiceOrder(now, meanMs);
-    for (const entry of queued) startAt(entry.floorKiB, entry.runMs ?? meanMs, entry.cores);
+    for (const entry of queued) startAt(entry.floorKiB, entry.runMs ?? meanMs, entry.cores, entry.hostFloorKiB);
     return Math.ceil(startAt(arrival?.floorKiB ?? (queued.length ? Math.min(...queued.map(entry => entry.floorKiB)) : 1),
       undefined, arrival?.cores ?? 0));
   }

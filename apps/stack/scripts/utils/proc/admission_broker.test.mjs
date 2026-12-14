@@ -5296,6 +5296,10 @@ test('an overdue compiler backfills until resident memory can meet its host floo
   await requestAdmissionSample(root);
   const head = await acquire(root, 3 * gib, t, { className: 'compilation', cpuCost: 2,
     autoHostMemoryFloorKiB: 42 * gib, queueFirst: true, arrivedAt: now - headReservationDelayMs });
+  const placement = await requestAdmissionSample(root, { kind: 'sample',
+    identity: { resourceClass: 'validation', component: '.', entry: 'node probe.test.mjs', projects: ['.'], floorKiB: gib } });
+  assert.equal(placement.expectedStartMs, 1_000,
+    'placement waits for the compiler’s host floor even when both jobs fit the slice');
   const long = await acquire(root, gib, t, { ...duration(2_000), cpuCost: 1, noWait: true });
   assert.equal((await long.next()).reason, 'HSTACK_MEMORY_BUSY');
   const short = await acquire(root, gib, t, { ...duration(500), cpuCost: 1, noWait: true });
@@ -5341,6 +5345,7 @@ test('a waiting compiler head whose autoHostMemoryFloorKiB exceeds achievable ho
 
   const holder = await (await acquire(root, 4 * gib, t, {
     className: 'validation', pid: 23001, autoHostMemoryFloorKiB: 25 * gib,
+    durationClass: 'validation', p99DurationMs: 10_000,
   })).admit();
   residentByPid.set(23001, 4 * gib);
 
@@ -5352,6 +5357,9 @@ test('a waiting compiler head whose autoHostMemoryFloorKiB exceeds achievable ho
   const initial = await requestAdmissionSample(root);
   assert.equal(initial.waitingCount, 1);
   assert.equal(initial.head, null, 'compiler head above achievable host memory must not hold head reservation');
+  const placement = await requestAdmissionSample(root, { kind: 'sample',
+    identity: { resourceClass: 'validation', component: '.', entry: 'node probe.test.mjs', projects: ['.'], floorKiB: 2 * gib } });
+  assert.equal(placement.expectedStartMs, 0, 'placement must not wait for a release that cannot satisfy the host floor');
 
   const probe = await requestAdmissionSample(root, { kind: 'check', className: 'validation', floorKiB: 2 * gib, cpuCost: 1 });
   assert.equal(probe.kind, 'admitted', 'unachievable compiler head must not block check probes');
