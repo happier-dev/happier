@@ -25,6 +25,7 @@ import {
   type PluginUiTestkitExecuteActionInput,
 } from '@happier-dev/plugin-sdk/testing';
 import { projectNativeJsonValueForTransport } from '@happier-dev/plugin-sdk/protocol';
+import * as transport from '@happier-dev/plugin-sdk/protocol';
 import type { RenderContext } from '@happier-dev/plugin-sdk/ui';
 import { defineUiSurface } from '@happier-dev/plugin-ui';
 import { usePluginUiSurfaceBridge } from '@happier-dev/plugin-ui/advanced';
@@ -213,6 +214,7 @@ async function mountConsole(
   options: Readonly<{
     sql: string;
     headerBar?: boolean;
+    onHeaderCommit?: () => void;
     teams?: readonly { id: string; name: string }[];
     showRail?: boolean;
     readRailPage?: (cursor?: string) => Promise<JsonValue>;
@@ -276,7 +278,9 @@ async function mountConsole(
             ? <SavedQueriesRailGroup targetKey={targetKey} selected={false} onOpened={() => {}} />
             : null}
           {options.readRailPage ? null : <DatabaseConsole targetKey={targetKey} />}
-          {options.headerBar ? <HeaderBarProbe targetKey={targetKey} /> : null}
+          {options.headerBar ? <Profiler id="saved-query-header" onRender={options.onHeaderCommit ?? (() => {})}>
+            <HeaderBarProbe targetKey={targetKey} />
+          </Profiler> : null}
         </WorkbenchProvider>
       )
     );
@@ -435,12 +439,21 @@ describe('saved queries in the Console', () => {
 
   it('draws the saved-query menu where the phone navigation bar mounts it, outside the Workbench provider', async () => {
     const sql = 'SELECT 1 AS answer';
-    const { remote, instance, targetKey } = await mountConsole({ sql, headerBar: true });
+    const onHeaderCommit = vi.fn();
+    const { remote, instance, targetKey } = await mountConsole({ sql, headerBar: true, onHeaderCommit });
     const saved = SavedDatabaseQueryReadResultV1Schema.parse(await remote.invoke('queries/save', {
       label: 'Answer', connectionRef, sql, parameters: [],
     }));
-    await act(async () => { await instance.console(targetKey).openSaved({ ...saved, sql }); });
-    await settle();
+    const projection = vi.spyOn(transport, 'projectNativeJsonValueForTransport');
+    onHeaderCommit.mockClear();
+    try {
+      await act(async () => { await instance.console(targetKey).openSaved({ ...saved, sql }); });
+      await settle();
+      const projections = projection.mock.calls.filter(([value]) => value && typeof value === 'object'
+        && 'rowId' in value && value.rowId === saved.rowId && Object.keys(value).length === 3).length;
+      console.info('Closed saved-query menu renders and projections', { commits: onHeaderCommit.mock.calls.length, projections });
+      expect.soft(projections).toBe(0);
+    } finally { projection.mockRestore(); }
     expect(headerBarMenu.current).not.toBeNull();
     const barHost = document.createElement('div');
     document.body.append(barHost);

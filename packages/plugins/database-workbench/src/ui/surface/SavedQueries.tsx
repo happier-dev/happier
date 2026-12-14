@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { SavedDatabaseQueryReadResultV1Schema, type AnalyticsViewDefinitionInputV1, type SavedDatabaseQueryRefV1 } from '@happier-dev/database-protocol/v1';
+import { type AnalyticsViewDefinitionInputV1, type SavedDatabaseQueryRefV1 } from '@happier-dev/database-protocol/v1';
 import { isPluginActionApprovalRequestCreated } from '@happier-dev/plugin-sdk/actions';
 import type { PluginUiActionControlExecution } from '@happier-dev/plugin-sdk/ui';
 import { projectNativeJsonValueForTransport } from '@happier-dev/plugin-sdk/protocol';
@@ -93,16 +93,8 @@ function settleQuery(
     return { kind: 'failed', execution: settled };
   if (isPluginActionApprovalRequestCreated(settled.result))
     return { kind: 'pending' };
-  const parsed = SavedDatabaseQueryReadResultV1Schema.safeParse(settled.result);
-  return parsed.success
-    ? { kind: 'query', query: parsed.data }
-    : {
-        kind: 'failed',
-        execution: projectPluginActionRejectionV1(
-          new TypeError('The saved query answer was not readable.'),
-          t,
-        ),
-      };
+  // Save, Verify and Deprecate declare the saved revision as their host-validated output.
+  return { kind: 'query', query: settled.result as SavedQuery };
 }
 
 export function useSavedQueryTeams(open: boolean) {
@@ -489,11 +481,12 @@ export function useSavedQueryMenu(
   const [execution, setExecution] = React.useState<PluginActionExecution>({
     status: 'idle',
   });
+  const exact = badge !== 'edited';
+  const input = React.useMemo(() => open && saved && exact && canAttestSavedQuery(saved)
+    ? savedQueryRef(saved)
+    : null, [open, saved, exact]);
   if (!saved) return null;
   const own = isOwnSavedQuery(saved);
-  const attests = canAttestSavedQuery(saved);
-  const exact = badge !== 'edited';
-  const input = projectNativeJsonValueForTransport(savedQueryRef(saved));
   const viewInput = projectNativeJsonValueForTransport({
     title: saved.label,
     source: { kind: 'database-query', savedQuery: savedQueryRef(saved) },
@@ -548,7 +541,7 @@ export function useSavedQueryMenu(
             controller={{ prepare: () => ({ input: viewInput }), onSettled: settleView }}
           />
         ) : null}
-        {attests && exact && saved.status === 'draft' ? (
+        {input && saved.status === 'draft' ? (
           <Action.Control
             action={SAVED_DATABASE_QUERY_VERIFY_ACTION_LOCAL_ID_V1}
             variant="plain"
@@ -561,7 +554,7 @@ export function useSavedQueryMenu(
             controller={{ prepare: () => ({ input }), onSettled: settle }}
           />
         ) : null}
-        {attests && exact && saved.status !== 'deprecated' ? (
+        {input && saved.status !== 'deprecated' ? (
           <Action.Control
             action={SAVED_DATABASE_QUERY_DEPRECATE_ACTION_LOCAL_ID_V1}
             variant="plain"

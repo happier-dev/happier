@@ -5,11 +5,7 @@ import {
   DATABASE_CAPTURE_QUERY_GET_ACTION_ID_V1,
   DATABASE_CAPTURE_RESOURCE_REF_V1,
   DATABASE_CAPTURE_TRACE_GET_ACTION_ID_V1,
-  DatabaseCaptureQueriesListResultV1Schema,
-  DatabaseCaptureQueryGetResultV1Schema,
   DatabaseCaptureResourceSnapshotV1Schema,
-  DatabaseCaptureTraceGetResultV1Schema,
-  type DatabaseActionIdV1,
   type DatabaseCaptureCursorV1,
   type DatabaseCaptureQueriesListResultV1,
   type DatabaseCaptureQueryGetResultV1,
@@ -20,12 +16,13 @@ import {
 } from '@happier-dev/plugin-sdk/database';
 import { projectNativeJsonValueForTransport } from '@happier-dev/plugin-sdk/protocol';
 import { PLUGIN_DAEMON_DATABASE_DEFAULT_LIMITS_V1 } from '@happier-dev/plugin-sdk/storage';
+import type { PluginUiResourceReference } from '@happier-dev/plugin-sdk/ui';
 import { Action, Badge, Button, CodeBlock, ContentInset, Item, ItemGroup, LoadingState, Metric, Row, Stack, Text, usePluginTranslation, useSurfaceContext } from '@happier-dev/plugin-ui';
 import {
   CaptureQueries, CaptureQueryDetail as CapturedQueryDetail, Collection, displayDatabaseStatementShape,
   formatHappierDataValue, formatHappierDuration, useHappierCollection, type CollectionAnatomy,
 } from '@happier-dev/plugin-ui/components';
-import { projectPluginActionRejectionV1, useLivePluginResourceProjection, usePluginHostApi } from '@happier-dev/plugin-ui/hostApi';
+import { projectPluginActionRejectionV1, useLivePluginResourceProjection, usePluginHostApi, type PluginUiResourceProjectionSnapshot } from '@happier-dev/plugin-ui/hostApi';
 import { workbenchTargetKey } from '../../../targetIdentity.js';
 import { WorkbenchOperationError } from '../../operationError.js';
 import { CaptureFindingBrief } from './FindingBrief.js';
@@ -44,28 +41,6 @@ function requestRoute(request: ExampleRequest | null) {
   return request?.route ? [request.method, request.route].filter(Boolean).join(' ') : null;
 }
 const utf8Decoder = new TextDecoder();
-const MAX_CAPTURE_NUMBER_FORMATTERS = 32;
-let lastCaptureNumberFormatCtor: typeof Intl.NumberFormat | undefined;
-const captureNumberFormatters = new Map<string, Intl.NumberFormat>();
-
-function formatLostObservationsCount(locale: string, count: number): string {
-  const Ctor = typeof Intl === 'object' && Intl !== null ? Intl.NumberFormat : undefined;
-  if (typeof Ctor !== 'function') return String(count);
-  if (lastCaptureNumberFormatCtor !== Ctor) {
-    captureNumberFormatters.clear();
-    lastCaptureNumberFormatCtor = Ctor;
-  }
-  let formatter = captureNumberFormatters.get(locale);
-  if (formatter === undefined) {
-    if (captureNumberFormatters.size >= MAX_CAPTURE_NUMBER_FORMATTERS) {
-      const oldest = captureNumberFormatters.keys().next().value;
-      if (oldest !== undefined) captureNumberFormatters.delete(oldest);
-    }
-    formatter = new Ctor(locale);
-    captureNumberFormatters.set(locale, formatter);
-  }
-  return formatter.format(count);
-}
 
 const queryListProjection = {
   decode({ bytes }: Readonly<{ bytes: Uint8Array }>) {
@@ -74,6 +49,15 @@ const queryListProjection = {
     return snapshot;
   },
 };
+
+type QueryListSnapshot = PluginUiResourceProjectionSnapshot<ReturnType<typeof queryListProjection.decode>>;
+function createQueryHeadSelector() {
+  let head: Pick<QueryListSnapshot, 'value' | 'error'> = {};
+  return ({ value, error }: QueryListSnapshot) => {
+    if (head.value !== value || head.error !== error) head = { value, error };
+    return head;
+  };
+}
 
 function selectedWorktree(databaseTarget: DatabaseWorktreeTargetV1) {
   const { workspace, projectKey } = databaseTarget;
@@ -90,13 +74,18 @@ type ReadState<TResult> =
   | { kind: 'pending' }
   | { kind: 'ready'; value: TResult }
   | { kind: 'failed'; error: unknown };
+type CaptureActionResult = {
+  [DATABASE_CAPTURE_QUERIES_LIST_ACTION_ID_V1]: DatabaseCaptureQueriesListResultV1;
+  [DATABASE_CAPTURE_QUERY_GET_ACTION_ID_V1]: DatabaseCaptureQueryGetResultV1;
+  [DATABASE_CAPTURE_TRACE_GET_ACTION_ID_V1]: DatabaseCaptureTraceGetResultV1;
+};
 
 /** Mount a finite read with its demand. Changing the selected item or closing the panel ends that read. */
-function useCaptureRead<TResult extends { ok: true }>(
-  id: DatabaseActionIdV1,
+function useCaptureRead<Id extends keyof CaptureActionResult>(
+  id: Id,
   input: object | null,
-  parse: (raw: unknown) => TResult | DatabaseFailureV1,
 ) {
+  type TResult = Extract<CaptureActionResult[Id], { ok: true }>;
   const host = usePluginHostApi();
   const [settled, setSettled] = React.useState<Readonly<{ input: object; attempt: number; state: ReadState<TResult> }> | null>(null);
   const [attempt, retry] = React.useReducer(value => value + 1, 0);
@@ -107,9 +96,10 @@ function useCaptureRead<TResult extends { ok: true }>(
     const { signal } = controller;
     async function read() {
       try {
-        const result = parse(await host.executeAction({
+        // The mounted Action host validates this Action's registered output.
+        const result = await host.executeAction({
           pluginId: DATABASE_CAPTURE_RESOURCE_REF_V1.pluginId, localId: databaseActionLocalIdV1(id),
-        }, projectNativeJsonValueForTransport(request), { signal }));
+        }, projectNativeJsonValueForTransport(request), { signal }) as TResult | DatabaseFailureV1;
         if (signal.aborted) return;
         setSettled({ input: request, attempt, state: result.ok ? { kind: 'ready', value: result } : {
           kind: 'failed', error: new WorkbenchOperationError(result),
@@ -121,7 +111,7 @@ function useCaptureRead<TResult extends { ok: true }>(
     }
     void read();
     return () => controller.abort();
-  }, [host, id, input, parse, attempt]);
+  }, [host, id, input, attempt]);
   const state: ReadState<TResult> = settled?.input === input && settled.attempt === attempt ? settled.state : { kind: 'pending' };
   return { state, retry };
 }
@@ -163,21 +153,23 @@ function CaptureQueryList({ selection, onDetailIsPageChange }: Readonly<{
     anchor: QueryPage;
     groups: readonly QueryGroup[];
   }> | null>(null);
-  const { value: head, refresh } = useLivePluginResourceProjection({
+  const resource = React.useMemo<PluginUiResourceReference>(() => ({
     hostRead: 'telemetry.capture',
     input: {
       action: { pluginId: DATABASE_CAPTURE_RESOURCE_REF_V1.pluginId,
         localId: databaseActionLocalIdV1(DATABASE_CAPTURE_QUERIES_LIST_ACTION_ID_V1) },
       input: projectNativeJsonValueForTransport({ ...selection, page: { limit }, queryView: { kind: 'groups' } }),
     },
-  }, queryListProjection, snapshot => snapshot);
+  }), [selection]);
+  const selectHead = React.useMemo(createQueryHeadSelector, []);
+  const { value: head, refresh } = useLivePluginResourceProjection(resource, queryListProjection, selectHead);
   const result = head.value?.result;
   const baseline = result?.ok ? result : null;
   const coverage = head.value?.coverage;
   const gap = coverage && coverage.lostObservations > 0
     ? [
       t('plugins.database.capture.lost', '{count} observations were missed',
-        { count: formatLostObservationsCount(locale, coverage.lostObservations) }),
+        { count: formatHappierDataValue(coverage.lostObservations, locale) }),
       coverage.reason === 'store_busy'
         ? t('plugins.database.capture.lastGapStoreBusy', 'The latest gap occurred while Capture was saving another batch.')
         : null,
@@ -189,8 +181,7 @@ function CaptureQueryList({ selection, onDetailIsPageChange }: Readonly<{
   const input = React.useMemo(() => held
     ? { ...selection, page: { limit }, queryView: { kind: 'groups', offset: held.offset } }
     : null, [selection, held]);
-  const { state, retry } = useCaptureRead<QueryPage>(
-    DATABASE_CAPTURE_QUERIES_LIST_ACTION_ID_V1, input, DatabaseCaptureQueriesListResultV1Schema.parse);
+  const { state, retry } = useCaptureRead(DATABASE_CAPTURE_QUERIES_LIST_ACTION_ID_V1, input);
   const page = held && state.kind === 'ready' ? state.value : null;
   const newest = baseline?.groups ?? emptyGroups;
   const groups = React.useMemo(() => {
@@ -328,8 +319,7 @@ function CaptureGroupDetail({ selection, group, isPage, onDetailIsPageChange }: 
     page: { limit, ...(before ? { before } : {}) },
     queryView: { kind: 'executions', shape },
   }), [selection, before, shape]);
-  const { state, retry } = useCaptureRead<QueryPage>(
-    DATABASE_CAPTURE_QUERIES_LIST_ACTION_ID_V1, input, DatabaseCaptureQueriesListResultV1Schema.parse);
+  const { state, retry } = useCaptureRead(DATABASE_CAPTURE_QUERIES_LIST_ACTION_ID_V1, input);
   const page = state.kind === 'ready' ? state.value : null;
   const items = React.useMemo(() => history
     ? [...history.items, ...(page?.items ?? emptyQueries)]
@@ -390,8 +380,7 @@ function CaptureQueryDetail({ selection, query }: Readonly<{
 }>) {
   const t = usePluginTranslation();
   const input = React.useMemo(() => ({ ...selection, id: query.id }), [selection, query.id]);
-  const { state, retry } = useCaptureRead<Extract<DatabaseCaptureQueryGetResultV1, { ok: true }>>(
-    DATABASE_CAPTURE_QUERY_GET_ACTION_ID_V1, input, DatabaseCaptureQueryGetResultV1Schema.parse);
+  const { state, retry } = useCaptureRead(DATABASE_CAPTURE_QUERY_GET_ACTION_ID_V1, input);
   const [inspect, setInspect] = React.useState(false);
   if (state.kind !== 'ready') return <CaptureReadStatus state={state} retry={retry} />;
   return <Stack gap="small">
@@ -412,8 +401,7 @@ function CaptureRequestDetail({ selection, traceId, example }: Readonly<{
   const t = usePluginTranslation();
   const { locale } = useSurfaceContext();
   const input = React.useMemo(() => ({ ...selection, traceId, page: { limit } }), [selection, traceId]);
-  const { state, retry } = useCaptureRead<Extract<DatabaseCaptureTraceGetResultV1, { ok: true }>>(
-    DATABASE_CAPTURE_TRACE_GET_ACTION_ID_V1, input, DatabaseCaptureTraceGetResultV1Schema.parse);
+  const { state, retry } = useCaptureRead(DATABASE_CAPTURE_TRACE_GET_ACTION_ID_V1, input);
   const [selectedFindingId, setSelectedFindingId] = React.useState<string>();
   if (state.kind !== 'ready') return <CaptureReadStatus state={state} retry={retry} />;
   const title = t('plugins.database.capture.likelyNPlusOne', 'Likely N+1');

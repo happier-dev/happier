@@ -46,9 +46,11 @@ import {
   type PluginUiTestkitSelectActionInputInput,
 } from '@happier-dev/plugin-sdk/testing';
 import { projectNativeJsonValueForTransport } from '@happier-dev/plugin-sdk/protocol';
+import * as transport from '@happier-dev/plugin-sdk/protocol';
 import { Button } from '@happier-dev/plugin-ui';
 import { PluginUiHostPresentationScope, type PluginUiPresentationHost } from '@happier-dev/plugin-ui/advanced';
 import type { HostDatabaseLastLook } from '@happier-dev/plugin-ui/hostApi';
+import * as hostResourceHooks from '@happier-dev/plugin-ui/hostApi';
 import { HappierUiEnvironmentProvider, projectHappierUiEnvironment } from '@happier-dev/plugin-ui/environment';
 import { createPluginUiRnwSemanticSurfaceAdapter } from '@happier-dev/plugin-ui/testing';
 import { renderSurface as renderPage } from '../WorkbenchPage.js';
@@ -57,6 +59,7 @@ import { databaseTargetKey, WORKBENCH_DISPLAY_PAGE_ROWS, workbenchDetailsInstanc
 import { WORKBENCH_PAGE_VIEW_ID } from '../views.js';
 import { formatMoment } from './format.js';
 import { statementByKey } from './statements.js';
+import * as captureQueryComponents from './WorktreeCaptureQueries.js';
 import { buildDatabaseFindingBriefV1 } from '../../../insights/brief.js';
 
 (
@@ -255,6 +258,7 @@ describe('Database Insights surfaces', () => {
     const commits = vi.fn();
     let groups: readonly (ReturnType<typeof group> | typeof linesGroup)[] = [linesGroup];
     let refused = false;
+    let resourceUnavailable = false;
     let detailRefused = true;
     const recipient = { serverId: target.workspace.serverId, sessionId: 'running-session' };
     const handoff = vi.fn<Parameters<typeof createPluginUiActionControlTestHost>[0]>(async () => ({
@@ -327,6 +331,14 @@ describe('Database Insights surfaces', () => {
     });
     const nativeRead = daemon(statements);
     const width = vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockReturnValue(390);
+    const projection = vi.spyOn(transport, 'projectNativeJsonValueForTransport');
+    const renderQueries = vi.spyOn(captureQueryComponents, 'WorktreeCaptureQueries');
+    const renderQueryList = vi.spyOn(hostResourceHooks, 'useLivePluginResourceProjection');
+    // The private query list calls this hook once per render for its live groups resource.
+    const queryListRenders = () => renderQueryList.mock.calls.filter(([resource]) => isQueriesResource(resource)).length;
+    const headProjections = () => projection.mock.calls.filter(([value]) => value && typeof value === 'object'
+      && 'queryView' in value && JSON.stringify(value.queryView) === '{"kind":"groups"}'
+      && !JSON.stringify(value).includes('neighbor.sqlite')).length;
     const page = await createPluginUiTestkit({
       identity: { instanceId: 'insights-capture', mountNonce: 'insights-capture' },
       authorPlugin: { id: 'happier.database', version: '0.0.0' },
@@ -350,6 +362,7 @@ describe('Database Insights surfaces', () => {
         async readResource({ resource }) {
           if (!isQueriesResource(resource)) return resources.readResource();
           resourceReads++;
+          if (resourceUnavailable) throw new PluginError({ code: 'plugin_resource_transport_unavailable' });
           return content();
         },
         executeAction: request => typeof request.action !== 'string'
@@ -374,6 +387,10 @@ describe('Database Insights surfaces', () => {
       expect(statementRows[0]?.name).toContain('3 calls');
       const before = { resourceReads, watchOpens, listActions: reads(DATABASE_CAPTURE_QUERIES_LIST_ACTION_ID_V1) };
       const beforeNeighbor = commits.mock.calls.length;
+      const afterOpen = renderQueries.mock.calls.length;
+      const listAfterOpen = queryListRenders();
+      expect(afterOpen).toBeGreaterThan(0);
+      expect(listAfterOpen).toBeGreaterThan(0);
       // The real signed collector emits nothing for this neighboring database. A distinct host
       // reference exercises the mounted store's exact subscription selection at its transport.
       const { reference } = watch;
@@ -390,6 +407,8 @@ describe('Database Insights surfaces', () => {
       await settle();
       expect(resourceReads).toBe(before.resourceReads);
       expect(commits).toHaveBeenCalledTimes(beforeNeighbor);
+      expect(renderQueries).toHaveBeenCalledTimes(afterOpen);
+      expect(queryListRenders()).toBe(listAfterOpen);
       expect((await page.getAllByRole('button')).some(row => row.name?.startsWith(`${pushed.shape}, `))).toBe(false);
       groups = [group(pushed), linesGroup];
       await act(async () => page.invalidateResource(reference, content().digest));
@@ -400,10 +419,21 @@ describe('Database Insights surfaces', () => {
       expect(resourceReads).toBe(2);
       expect(reads(DATABASE_CAPTURE_QUERIES_LIST_ACTION_ID_V1)).toBe(0);
       expect(watch.signal?.aborted).toBe(false);
+      const afterPublication = renderQueries.mock.calls.length;
+      const listAfterPublication = queryListRenders();
+      expect.soft(listAfterPublication - listAfterOpen).toBe(1);
       await page.press(await page.getByRole('button', { name: 'Show more' }));
       await settle();
       expect((await page.getAllByRole('button')).some(row => row.name?.startsWith(`${older.shape}, `))).toBe(true);
       expect(reads(DATABASE_CAPTURE_QUERIES_LIST_ACTION_ID_V1)).toBe(1);
+      console.info('Capture head renders and projections through Show more', {
+        commits: commits.mock.calls.length, projections: headProjections(),
+        queries: { open: afterOpen, neighbor: 0, selected: afterPublication - afterOpen,
+          continuation: renderQueries.mock.calls.length - afterPublication },
+        list: { open: listAfterOpen, neighbor: 0, selected: listAfterPublication - listAfterOpen,
+          continuation: queryListRenders() - listAfterPublication },
+      });
+      expect.soft(headProjections()).toBe(1);
       const row = (await page.getAllByRole('button')).find(item => item.name?.startsWith(`${LINES}, `));
       if (!row) throw new Error('Expected the captured statement group');
       await page.press(row);
@@ -470,7 +500,20 @@ describe('Database Insights surfaces', () => {
       await settle();
       expect(await page.queryByText('No queries in this window')).toBeTruthy();
       expect(reads(DATABASE_CAPTURE_QUERIES_LIST_ACTION_ID_V1)).toBe(3);
+
+      resourceUnavailable = true;
+      groups = [group(pushed)];
+      await act(async () => page.invalidateResource(reference, content().digest));
+      await settle();
+      expect(await page.queryByText('No queries in this window')).toBeTruthy();
+      resourceUnavailable = false;
+      await page.press(await page.getByRole('button', { name: 'Try again' }));
+      await settle();
+      expect((await page.getAllByRole('button')).some(row => row.name?.startsWith(`${pushed.shape}, `))).toBe(true);
     } finally {
+      renderQueryList.mockRestore();
+      renderQueries.mockRestore();
+      projection.mockRestore();
       width.mockRestore();
       await page.dispose();
     }
