@@ -3,7 +3,7 @@ import { quoteMachineProvisionerShellArgument as quote } from '@happier-dev/plug
 import { PluginError } from '@happier-dev/plugin-sdk';
 import { projectActionFailureCauseV1 } from '@happier-dev/plugin-sdk/errors';
 import { isMachineProvisionerGuestHomeOnControllerHost, projectMachineProvisionerGuestCommandFailure, type MachineProvisionerNativeCauseV1, type MachineProvisionerGuestHomeV1 } from '@happier-dev/plugin-sdk/machine-provisioners';
-import { MachineProvisionerSizeV1Schema, requiresMachineProvisionerEffectReviewV1, type MachineProvisionerSizeV1, type MachineProvisionerResizeResultV1 } from '@happier-dev/plugin-sdk/machine-provisioners';
+import { MANAGED_PREPARED_INPUT_UNAVAILABLE_V1, MachineProvisionerSizeV1Schema, requiresMachineProvisionerEffectReviewV1, type MachineProvisionerSizeV1, type MachineProvisionerResizeResultV1 } from '@happier-dev/plugin-sdk/machine-provisioners';
 import { isDeepStrictEqual } from 'node:util';
 import { posix, win32 } from 'node:path';
 import { access } from 'node:fs/promises';
@@ -386,8 +386,9 @@ export function createDevcontainerProvider(input: Readonly<{
         launch = (await readDevcontainerEffectReview(nativeInput, query)).launch;
         if (reviewedEffectDigest && launch.reviewedEffectDigest !== reviewedEffectDigest) fail('request_conflict');
       } catch (error) {
-        return { kind: 'rejected' as const, code: code(error) === 'request_conflict' ? 'request_conflict' as const
-          : code(error) === 'invalid_request' ? 'invalid_request' as const : 'provider_unavailable' as const };
+        const refusal = code(error);
+        return { kind: 'rejected' as const, code: refusal === 'request_conflict' || refusal === 'invalid_request'
+          || refusal === MANAGED_PREPARED_INPUT_UNAVAILABLE_V1 ? refusal : 'provider_unavailable' as const };
       }
       const { outcome: result, homeOnControllerHost, setupCleanupConfirmed } = await realize(launch, managedMachineId, undefined, guestHome);
       if (result.kind === 'bound') return result;

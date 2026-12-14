@@ -5,7 +5,8 @@ import { basename, delimiter, dirname, join, resolve } from 'node:path';
 import type { ExecService, PluginProcessResult } from '@happier-dev/plugin-sdk/exec';
 import type { ManagedExecutableRef } from '@happier-dev/plugin-sdk/managed-services';
 import type { DevcontainerEffectReviewV1 } from '@happier-dev/plugin-sdk/machine-provisioners';
-import { DevcontainerLaunchSchema, DevcontainerReviewQuerySchema } from './schemas.js';
+import { MANAGED_PREPARED_INPUT_UNAVAILABLE_V1 } from '@happier-dev/plugin-sdk/machine-provisioners';
+import { DevcontainerImageIdSchema, DevcontainerLaunchSchema, DevcontainerReviewQuerySchema } from './schemas.js';
 import type { DevcontainerLaunch } from './schemas.js';
 import { containedDevcontainerPath as contained, devcontainerNativeFlags, materializeDevcontainerConfiguration } from './configuration.js';
 
@@ -130,6 +131,13 @@ async function inspectImage(input: NativeReviewInput, imageRef: string, environm
   const run = (args: readonly string[]) => input.exec.run({ executable: input.docker, args, ...(cwd ? { cwd } : {}), env: environment }, { signal: input.signal });
   let inspection = await run(['image', 'inspect', imageRef]);
   if (inspection.termination.requestedBy.kind === 'none' && inspection.termination.observed.kind === 'exit' && inspection.termination.observed.exitCode !== 0) {
+    // Prepared images use local IDs. A confirmed missing ID cannot be pulled
+    // from a registry and no guest creation has been issued at this point.
+    if (inspection.termination.observed.exitCode === 1 && !inspection.stdoutTruncated && !inspection.stderrTruncated
+      && DevcontainerImageIdSchema.safeParse(imageRef).success && new TextDecoder().decode(inspection.stdout).trim() === '[]'
+      && new TextDecoder().decode(inspection.stderr).trim() === `Error response from daemon: No such image: ${imageRef}`) {
+      fail(MANAGED_PREPARED_INPUT_UNAVAILABLE_V1);
+    }
     const pulled = await run(['pull', imageRef]);
     if (pulled.termination.requestedBy.kind !== 'none' || pulled.termination.observed.kind !== 'exit' || pulled.termination.observed.exitCode !== 0) fail('native_observation_unavailable');
     inspection = await run(['image', 'inspect', imageRef]);

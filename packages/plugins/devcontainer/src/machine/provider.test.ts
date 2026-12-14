@@ -11,7 +11,7 @@ import { readDevcontainerEffectReview } from './effectReview.js';
 import { DevcontainerLaunchSchema, DevcontainerReviewQuerySchema, DevcontainerResourceSchema, type DevcontainerLaunch, type DevcontainerResource } from './schemas.js';
 import { DEVCONTAINER_PLUGIN, DEVCONTAINER_RECONCILIATION_SCHEMAS } from '../manifest.js';
 import { createPluginTestkit, type PluginTestServicesFixture } from '@happier-dev/plugin-sdk/testing';
-import { MachineProvisionerOptionsResultV1Schema } from '@happier-dev/plugin-sdk/machine-provisioners';
+import { MANAGED_PREPARED_INPUT_UNAVAILABLE_V1, MachineProvisionerOptionsResultV1Schema } from '@happier-dev/plugin-sdk/machine-provisioners';
 import { prepareManagedMachinePresetAuthoringV1, readManagedOpaquePresetAcquireEffectDigestV1, reconcileManagedMachine,
   type ManagedMachineReconciliation } from '../../../../cli-common/src/machines/managed/index.js';
 import { ManagedMachineFullV1Schema } from '../../../../protocol/src/machines/managed/managedMachineV1.js';
@@ -289,6 +289,39 @@ describe('Devcontainer native roles', () => {
       origin: 'https://home.example.test:9443', addresses: [], hostIdentity: { homeMachineHost: 'controller', controllerMachineHost: 'controller' },
     })).kind).toBe('bound');
     expect(requests.filter(request => request.args?.includes('--rm'))).toHaveLength(0);
+  });
+
+  const missingImageId = `sha256:${'6'.repeat(64)}`;
+  it.each([
+    { observation: 'confirmed missing prepared Docker image', image: missingImageId,
+      diagnostic: `Error response from daemon: No such image: ${missingImageId}`,
+      code: MANAGED_PREPARED_INPUT_UNAVAILABLE_V1, nativeEffects: ['image'] },
+    { observation: 'unavailable Docker daemon', image: missingImageId,
+      diagnostic: 'permission denied while trying to connect to the Docker daemon socket',
+      code: 'provider_unavailable', nativeEffects: ['image', 'pull'] },
+    { observation: 'registry digest', image: `example.test/image@${missingImageId}`,
+      diagnostic: `Error response from daemon: No such image: example.test/image@${missingImageId}`,
+      code: 'provider_unavailable', nativeEffects: ['image', 'pull'] },
+  ])('settles image inspection before acquisition ($observation)', async ({ image, diagnostic, code, nativeEffects }) => {
+    const { tools } = imageNative();
+    const nativeCalls: string[] = [];
+    tools.exec.run = async request => {
+      const [command] = request.args ?? [];
+      nativeCalls.push(command ?? '');
+      if (command === 'image') return { ...result('[]\n', 1),
+        stderr: new TextEncoder().encode(`${diagnostic}\n`) };
+      return result('', 1);
+    };
+    const services = { exec: tools.exec, managedServices: { dependencies: { status: async () => ({
+      state: 'ready', executable: tools.docker,
+    }) } } } as unknown as PluginTestServicesFixture;
+    const kit = await createPluginTestkit({ manifest: DEVCONTAINER_PLUGIN.manifest, module: DEVCONTAINER_PLUGIN, services });
+    try {
+      const response = await kit.invokeAction('acquire', { managedId: 'managed-a',
+        launch: { configuration: { kind: 'image', image } } }, { surface: 'plugin' });
+      expect(response).toEqual({ kind: 'rejected', code });
+      expect(nativeCalls).toEqual(nativeEffects);
+    } finally { await kit.dispose(); }
   });
 
   it.each(['bridge', 'compose_default', 'host'])('keeps authored %s networking and exposes confirmed DNS failure at bootstrap', async networkMode => {

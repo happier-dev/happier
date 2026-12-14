@@ -7,6 +7,7 @@ const path = defineProtocolString({ minLength: 1, pattern: '^[^\\u0000]+$' });
 const inactiveOperand = defineProtocolString({ pattern: '^[^\\u0000]*$' });
 const childPath = defineProtocolString({ pattern: '^/[^\\u0000]*$' });
 export const DevcontainerRuntimeSchema = defineProtocolUnion([defineProtocolLiteral('docker'), defineProtocolLiteral('podman')]);
+export const DevcontainerImageIdSchema = defineProtocolString({ pattern: '^sha256:[a-f0-9]{64}$' });
 const setupScript = defineProtocolString({ pattern: '^[^\\u0000]*$' });
 const imageConfiguration = defineProtocolObject({ kind: defineProtocolLiteral('image'), image: text, setupScript: setupScript.optional() }, closed);
 const advancedConfiguration = defineProtocolUnion([

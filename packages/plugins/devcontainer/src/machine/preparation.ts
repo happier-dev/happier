@@ -7,18 +7,17 @@ import type { ManagedExecutableRef } from '@happier-dev/plugin-sdk/managed-servi
 import { defineProtocolObject, defineProtocolString, type ProtocolSchemaOutput } from '@happier-dev/plugin-sdk/protocol';
 import { buildMachineProvisionerPreparationInstallScript, createManagedMachinePresetPreparationBuildInputV1Schema, type ManagedMachinePresetPreparationBuildInputV1 } from '@happier-dev/plugin-sdk/machine-provisioners';
 import { createHappierTempDir, removeHappierTempDirAsync, canonicalizePath, isCanonicalAbsolutePathInsideRoot } from '@happier-dev/plugin-sdk/fs';
-import { DevcontainerReviewQuerySchema, DevcontainerRuntimeSchema } from './schemas.js';
+import { DevcontainerImageIdSchema, DevcontainerReviewQuerySchema, DevcontainerRuntimeSchema } from './schemas.js';
 import { DEVCONTAINER_PREPARATION_HOME } from './effectReview.js';
 import { devcontainerImageNeedsHostDns, DEVCONTAINER_PLUGIN_ID, DEVCONTAINER_PROVISIONER_ID } from './provider.js';
 
 const closed = { policy: 'closed' } as const;
 const operationId = defineProtocolString({ minLength: 1 });
-const imageId = defineProtocolString({ pattern: '^sha256:[a-f0-9]{64}$' });
 export const DevcontainerPreparationInputSchema = createManagedMachinePresetPreparationBuildInputV1Schema(DevcontainerReviewQuerySchema);
-export const DevcontainerPreparedImageSchema = defineProtocolObject({ operationId, runtime: DevcontainerRuntimeSchema, imageId,
+export const DevcontainerPreparedImageSchema = defineProtocolObject({ operationId, runtime: DevcontainerRuntimeSchema, imageId: DevcontainerImageIdSchema,
   launch: DevcontainerReviewQuerySchema }, closed);
 export const DevcontainerPreparationOperationSchema = defineProtocolObject({ operationId, runtime: DevcontainerRuntimeSchema,
-  launch: DevcontainerReviewQuerySchema, imageId: imageId.optional() }, closed);
+  launch: DevcontainerReviewQuerySchema, imageId: DevcontainerImageIdSchema.optional() }, closed);
 type PreparationOperation = ProtocolSchemaOutput<typeof DevcontainerPreparationOperationSchema>;
 export function resolveDevcontainerPreparationInput(input: ManagedMachinePresetPreparationBuildInputV1) {
   return { launch: DevcontainerReviewQuerySchema.parse(input.launch.choices), cli: input.cli,
@@ -41,8 +40,10 @@ function text(result: PluginProcessResult) {
   return new TextDecoder('utf-8', { fatal: true }).decode(result.stdout);
 }
 function nativeId(value: unknown) {
-  if (typeof value !== 'string' || !/^(?:sha256:)?[a-f0-9]{64}$/u.test(value)) throw new Error('Invalid native image identity');
-  return value.startsWith('sha256:') ? value : `sha256:${value}`;
+  const normalized = typeof value === 'string' && !value.startsWith('sha256:') ? `sha256:${value}` : value;
+  const parsed = DevcontainerImageIdSchema.safeParse(normalized);
+  if (!parsed.success) throw new Error('Invalid native image identity');
+  return parsed.data;
 }
 function record(value: unknown): Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value) ? value as Record<string, unknown> : {};
