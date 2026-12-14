@@ -44,8 +44,16 @@ export function observeHomeSettings(scope: ServerAccountScope): () => void {
     return loader.observe(targetFor(scope));
 }
 
-/** Explicit refresh must trail a read that may predate a newly adopted write. */
-export function refreshHomeSettings(scope: ServerAccountScope): Promise<void> {
+export type HomeSettingsRefreshReason = 'reconnected';
+
+/** Explicit refresh trails an older read; reconnect completion joins the wake owner's read. */
+export async function refreshHomeSettings(scope: ServerAccountScope, reason?: HomeSettingsRefreshReason): Promise<void> {
+    if (reason === 'reconnected') {
+        // The consumer can receive the same synchronous wake before the loader's subscriber.
+        // Join after wake delivery so the loader owns the deciding read, regardless of mount order.
+        await Promise.resolve();
+        return loader.refresh(targetFor(scope));
+    }
     return loader.invalidate(targetFor(scope));
 }
 
