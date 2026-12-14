@@ -1,5 +1,5 @@
 import type { OpenCodeToolPart } from './foregroundToolTracker.js';
-import type { AgentSessionOpenRequest } from '@happier-dev/plugin-sdk/agents/runtime';
+import { formatMcpToolWireNameV1, type AgentSessionOpenRequest } from '@happier-dev/plugin-sdk/agents/runtime';
 import { isTerminalOpenCodeToolPartStatus } from './foregroundToolTracker.js';
 import { asRecord, normalizeString } from './openCodeParsing.js';
 import { readOpenCodeToolCallKey, type OpenCodeServerRuntimeState } from './state.js';
@@ -7,13 +7,27 @@ import type { OpenCodeRuntimeEvent } from './runtimeEvents.js';
 import type { OpenCodeRuntimeScope } from './runtimeEvents.js';
 import { projectOpenCodeRuntimeScope } from './openCodeRuntimeEvents.js';
 import {
+  canonicalizeOpenCodeProjectedMcpToolName,
   resolveOpenCodeProjectedMcpToolName,
   type OpenCodeSessionMcpProjection,
 } from './mcpRegistration.js';
 
+const happierActionExecuteToolName = formatMcpToolWireNameV1('happier', 'action_execute');
+
+function isHappierActionExecuteTool(toolName: string): boolean {
+  return toolName === happierActionExecuteToolName || toolName === 'happier_action_execute';
+}
+
 export function buildOpenCodeToolResultOutput(part: OpenCodeToolPart): unknown {
   const title = normalizeString(part.state.title);
   const metadata = asRecord(part.state.metadata);
+  if (isHappierActionExecuteTool(part.tool) && typeof part.state.output === 'string' && metadata?.truncated !== true) {
+    return {
+      content: [{ type: 'text', text: part.state.output }],
+      ...(title ? { title } : {}),
+      ...(metadata ? { metadata } : {}),
+    };
+  }
   if (!title && !metadata) return part.state.output ?? {};
 
   const outputRecord = asRecord(part.state.output);
@@ -46,8 +60,11 @@ export function publishOpenCodeToolPartRuntimeEvents(params: Readonly<{
   const outputScope = params.part.nativeChildLaunch || !turnId ? {} : { turnId };
 
   const callKey = readOpenCodeToolCallKey(params.part);
+  const status = params.part.state.status;
+  const isTerminal = isTerminalOpenCodeToolPartStatus(status);
+  const callPublished = params.state.currentTurnPublishedToolCallKeys.has(callKey);
+  if (callPublished && (!isTerminal || params.state.currentTurnPublishedToolResultKeys.has(callKey))) return;
   const emittedAtMs = params.nowMs?.() ?? Date.now();
-  const isTerminal = isTerminalOpenCodeToolPartStatus(params.part.state.status);
   const toolInput = params.part.state.input ?? {};
 
   const publish = (toolName: string): void => {
@@ -55,6 +72,8 @@ export function publishOpenCodeToolPartRuntimeEvents(params: Readonly<{
     // publish its evidence or mutate the successor turn's reused dedupe sets.
     if (!params.part.nativeChildLaunch && (!params.state.turnInFlight || params.state.activeTurnId !== turnId)) return;
     if (!params.state.currentTurnPublishedToolCallKeys.has(callKey)) {
+      // The first published call is permanent. Pending observations can precede the Action id.
+      if (isHappierActionExecuteTool(toolName) && !isTerminal && (status === 'pending' || !normalizeString(asRecord(toolInput)?.actionId))) return;
       params.state.currentTurnPublishedToolCallKeys.add(callKey);
       params.publishRuntimeEvent({
         kind: 'tool-call',
@@ -70,20 +89,20 @@ export function publishOpenCodeToolPartRuntimeEvents(params: Readonly<{
     if (!isTerminal || params.state.currentTurnPublishedToolResultKeys.has(callKey)) return;
 
     params.state.currentTurnPublishedToolResultKeys.add(callKey);
-    const status = params.part.state.status;
     params.publishRuntimeEvent({
       kind: 'tool-result',
       ...projectOpenCodeRuntimeScope(params.scope),
       ...outputScope,
       toolCallId: params.part.callID,
-      output: buildOpenCodeToolResultOutput(params.part),
+      output: buildOpenCodeToolResultOutput({ ...params.part, tool: toolName }),
       emittedAtMs,
       ...(status === 'completed' ? {} : { isError: true }),
     });
   };
-  // A result for an already published call needs no further identity read.
-  if (params.state.currentTurnPublishedToolCallKeys.has(callKey)) return publish(params.part.tool);
+  // A terminal result for a published call needs only the local projection, with no second tools/list request.
+  if (callPublished) {
+    return publish(canonicalizeOpenCodeProjectedMcpToolName(params.part.tool, params.mcpProjection, params.mcpToolPolicy));
+  }
   const name = resolveOpenCodeProjectedMcpToolName(params.part.tool, params.mcpProjection, params.mcpToolPolicy);
   return typeof name === 'string' ? publish(name) : name.then(publish);
-
 }

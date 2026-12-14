@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { createHappierMcpToolNamingResolver } from '../../../../../../../apps/cli/src/mcp/runtime/projectMcpToolNames';
+import { readHappierActionToolResultCandidates } from '../../../../../../protocol/src/actions/happierActionToolResult.js';
 import { buildOpenCodeSessionMcpProjection } from './mcpRegistration.js';
+import { normalizeOpenCodeV2Message } from './openCodeV2Wire.js';
 import { createOpenCodeServerRuntimeState, readOpenCodeToolPart } from './state.js';
 import { publishOpenCodeToolPartRuntimeEvents } from './toolEvents.js';
 import type { OpenCodeRuntimeEvent } from './runtimeEvents.js';
@@ -28,6 +30,39 @@ async function fixture() {
 }
 
 describe('OpenCode tool-event identity publication', () => {
+  it.each(['v1', 'v2'] as const)('keeps the first-party Action operand and typed filing receipt from %s tool observations', async (dialect) => {
+    const f = await fixture();
+    const tool = `${f.server}_action_execute`;
+    const operand = { actionId: 'session.folder.set', input: { sessionIds: ['session-last'], folderId: 'hotfixes' } };
+    const receipt = { results: [{ sessionId: 'session-last', ok: true, folderId: 'hotfixes', previousFolderId: null }] };
+    const output = JSON.stringify(receipt);
+    const metadata = { truncated: false };
+    // The live transcript (seq 18/19) kept the empty call and the JSON result with this metadata.
+    const publishPart = async (state: Record<string, unknown>, v2State: Record<string, unknown>) => {
+      const { sessionID, messageID, callID } = f.args.part;
+      const rawPart = dialect === 'v1'
+        ? { type: 'tool', sessionID, messageID, callID, tool, state }
+        : normalizeOpenCodeV2Message({ sessionId: sessionID, precedingUserMessageId: null,
+          raw: { id: messageID, type: 'assistant', content: [{ type: 'tool', id: callID, name: tool, state: v2State }] },
+        })?.parts[0];
+      const part = readOpenCodeToolPart(rawPart);
+      if (!part) throw new Error('Expected an OpenCode tool part');
+      await publishOpenCodeToolPartRuntimeEvents({ ...f.args, part });
+    };
+    await publishPart({ status: 'pending', input: {}, raw: '' }, { status: 'streaming', input: '{"actionId":"session.' });
+    if (dialect === 'v1') await publishPart({ status: 'running', input: operand }, {});
+    await publishPart({ status: 'completed', input: operand, output, metadata },
+      { status: 'completed', input: operand, content: [{ type: 'text', text: output }], metadata });
+
+    expect.soft(f.events).toMatchObject([
+      { kind: 'tool-call', toolName: 'mcp__happier__action_execute', toolInput: operand },
+      { kind: 'tool-result', output: { metadata } },
+    ]);
+    const result = f.events[1];
+    if (result?.kind !== 'tool-result') throw new Error('Expected the OpenCode tool result');
+    expect(readHappierActionToolResultCandidates(result.output, operand)).toContainEqual(receipt);
+  });
+
   it('publishes one canonical call then result when live and history observations overlap alias resolution', async () => {
     const f = await fixture(); const resume = f.defer();
     const live = publishOpenCodeToolPartRuntimeEvents(f.args);

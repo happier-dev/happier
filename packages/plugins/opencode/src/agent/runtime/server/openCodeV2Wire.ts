@@ -379,6 +379,8 @@ function normalizeV2AssistantContent(params: Readonly<{
     const state = asRecord(entry?.state);
     const status = normalizeString(state?.status);
     if (!callId || !tool || !status) return [];
+    // Streaming input is a JSON fragment. Running and terminal parts carry the actual operand.
+    const input = status === 'streaming' ? undefined : state?.input;
     const output = readV2ToolOutput(state);
     return [{
       type: 'tool',
@@ -388,7 +390,7 @@ function normalizeV2AssistantContent(params: Readonly<{
       tool,
       state: {
         status,
-        ...(state?.input === undefined ? {} : { input: state.input }),
+        ...(input === undefined ? {} : { input }),
         ...(output === undefined ? {} : { output }),
         ...(state?.metadata === undefined ? {} : { metadata: state.metadata }),
       },

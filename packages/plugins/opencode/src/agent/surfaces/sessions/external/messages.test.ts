@@ -222,6 +222,32 @@ describe('OpenCode external-session transcript messages', () => {
     ]);
   });
 
+  it('projects a Happier filing receipt in the same envelope as the live tool result', () => {
+    const operand = { actionId: 'session.folder.set', input: { sessionIds: ['session-last'], folderId: 'hotfixes' } };
+    const output = JSON.stringify({
+      results: [{ sessionId: 'session-last', ok: true, folderId: 'hotfixes', previousFolderId: null }],
+    });
+    const metadata = { truncated: false };
+    const items = mapOpenCodeMessageToExternalSessionItems({
+      info: { id: 'msg-file', role: 'assistant', time: { created: 20 } },
+      parts: ['happier_action_execute', 'another_action_execute'].map((tool) => ({
+        type: 'tool',
+        sessionID: 'sess-1',
+        messageID: 'msg-file',
+        callID: tool,
+        tool,
+        state: { status: 'completed', input: operand, output, metadata },
+      })),
+    }, 'sess-1');
+
+    expect(items.map((item) => item.raw.content)).toMatchObject([
+      { data: { type: 'tool-call', name: 'happier_action_execute', input: operand } },
+      { data: { type: 'tool-result', output: { content: [{ type: 'text', text: output }], metadata } } },
+      { data: { type: 'tool-call', name: 'another_action_execute', input: operand } },
+      { data: { type: 'tool-result', output: { output, metadata } } },
+    ]);
+  });
+
   it('omits transcript messages whose projected visible text is empty', () => {
     expect(mapOpenCodeMessageToExternalSessionItem({
       info: {
