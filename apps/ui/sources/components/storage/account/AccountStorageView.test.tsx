@@ -275,6 +275,7 @@ async function serve(limit: number | null, options: Readonly<{
   refuseRefreshOnce?: boolean;
   refuseHeadersOnce?: boolean;
   headerRetry?: Promise<void>;
+  trimLastHistory?: boolean;
 }> = {}) {
   let refuseFirst = options.refuseFirstOnce === true;
   let refuseNext = options.refuseNextOnce === true;
@@ -290,7 +291,8 @@ async function serve(limit: number | null, options: Readonly<{
   exactReads = [];
   const [initial, second] = options.pages ?? [PAGE_1, PAGE_2];
   let first = initial;
-  const rows = [...ROWS, ...MANY];
+  let rows = [...ROWS, ...MANY];
+  let summary = options.summary ?? { ...inventory(limit), ...(options.counts ? { kinds: COUNTED_KINDS } : {}) };
   const served = await serveActionHomes({
     homes: [
       {
@@ -327,13 +329,15 @@ async function serve(limit: number | null, options: Readonly<{
           refuseNext = false;
           return Response.json({ error: 'invalid_storage_inventory_cursor' }, { status: 400 });
         }
-        if (request.headers.get('accept') === STORAGE_INVENTORY_PAGE_ACCEPT_V1) {
-          return Response.json({ page: next ? { items: second } : { items: first, nextCursor: 'page-2' } });
-        }
-        return Response.json({ ...(options.summary ?? { ...inventory(limit), ...(options.counts ? { kinds: COUNTED_KINDS } : {}) }),
+        const kinds = request.url.searchParams.get('kinds');
+        const items = next ? second : options.trimLastHistory && kinds
+          ? first.filter(row => (row as { kind: string }).kind === kinds) : first;
+        const page = next || options.trimLastHistory ? { items } : { items, nextCursor: 'page-2' };
+        if (request.headers.get('accept') === STORAGE_INVENTORY_PAGE_ACCEPT_V1) return Response.json({ page });
+        return Response.json({ ...summary,
           ...(options.artifactBilledBytes === undefined ? {} : { artifactBilledBytes: options.artifactBilledBytes }),
           ...(mutations.length > 0 && options.totalAfterMutation !== undefined ? { totalBytes: options.totalAfterMutation } : {}),
-          page: next ? { items: second } : { items: first, nextCursor: 'page-2' } });
+          page });
       }
       if (request.path === '/v1/discussions/messages/read' && request.method === 'POST') {
         const asked = (request.body as { messages: Array<{ discussionId: string; messageId: string }> }).messages;
@@ -377,6 +381,7 @@ async function serve(limit: number | null, options: Readonly<{
         mutations.push({ method: request.method, path: request.path });
         if (options.refuseRefreshOnce && request.path.startsWith(`/v1/artifacts/${LARGE}/revision/`)) {
           first = first.filter(row => (row as { id: string }).id !== LARGE);
+          rows = rows.filter(row => row.id !== LARGE);
         }
         return Response.json({ success: true });
       }
@@ -385,6 +390,11 @@ async function serve(limit: number | null, options: Readonly<{
           retentionCount: 10 });
       if (request.method === 'DELETE' && request.path === `/v1/artifacts/${SMALL}/revisions`) {
         mutations.push({ method: request.method, path: request.path });
+        if (options.trimLastHistory) {
+          first = first.filter(row => (row as { kind: string }).kind !== 'artifactOldVersions');
+          summary = { ...summary, totalBytes: summary.totalBytes - 8_000_000,
+            kinds: { ...summary.kinds, artifactOldVersions: { storedSizeBytes: 0, itemCount: 0 } } };
+        }
         return Response.json({ artifactId: SMALL, freedBytes: 8_000_000,
           storageUsage: { usedBytes: 192_000_000, limitBytes: limit, documentLimitBytes: null, revisionRetentionCount: 10 } });
       }
@@ -619,7 +629,7 @@ describe('Settings › Storage (storage-view lab scenes 1–4)', () => {
     try {
       await vi.waitFor(() => expect(screen.findHostByTestId('storage:collection:stage')).not.toBeNull());
       await layOut(screen, 'storage:collection:stage');
-      await vi.waitFor(() => expect(itemOrder(screen)).toContain(LARGE));
+      await vi.waitFor(() => expect(textOf(screen.findHostByTestId(`storage:item:${LARGE}`))).toContain('Q4 launch plan'));
       const collection = screen.findAll(node => node.props.testID === 'storage:collection' && node.props.model).at(0)!;
       const store = collection.props.selection.multiple.store;
       await act(async () => { store.setSelectedKeys([LARGE]); });
@@ -633,6 +643,13 @@ describe('Settings › Storage (storage-view lab scenes 1–4)', () => {
       await act(async () => {
         await expect(inventoryFetch.mock.results[1]?.value).rejects.toMatchObject({ code: 'storage_size_out_of_range' });
       });
+      await vi.waitFor(() => expect(headerReads).toEqual([[LARGE, SMALL], [LARGE]]));
+      await vi.waitFor(() => {
+        expect(screen.findHostByTestId(`storage:item:${LARGE}:title-pending`), 'The completed header read has no name for the deleted row').toBeNull();
+        expect(textOf(screen.findHostByTestId(`storage:item:${LARGE}`))).toContain('artifacts.browser.storageView.kinds.itemNames.artifacts');
+      });
+      expect(itemOrder(screen)).toContain(LARGE);
+      expect(screen.findHostByTestId('storage:items:names-failed:retry')).toBeNull();
       expect(itemOrder(screen)).toContain(`discussionAttachments-${BLOB}`);
       expect(textOf(screen.findHostByTestId('storage:account-figure'))).toContain(storage(265_000_000));
       expect(screen.findHostByTestId('storage:refresh-failed:retry'), 'Retry after the settled Account refresh refusal').not.toBeNull();
@@ -645,6 +662,34 @@ describe('Settings › Storage (storage-view lab scenes 1–4)', () => {
       expect(itemOrder(screen)).not.toContain(LARGE);
       expect(inventoryReads.map(url => url.searchParams.get('cursor'))).toEqual([null, null, null]);
       expect(mutations).toEqual([write]);
+    } finally { retireActiveServerAccountScopeLifetime(); await screen.unmount(); await disconnect(); }
+  });
+
+  it('returns to All when trimming the last row of the selected history kind', async () => {
+    const disconnect = await serve(500_000_000, {
+      trimLastHistory: true,
+      pages: [PAGE_1.filter(row => row.kind !== 'artifactOldVersions' || row.id === SMALL), []],
+      summary: { ...inventory(500_000_000), kinds: { ...COUNTED_KINDS, artifactOldVersions: { storedSizeBytes: 8_000_000, itemCount: 1 } } },
+    });
+    const screen = await renderScreen(<AppPaneProvider><StorageSettingsRoute /></AppPaneProvider>);
+    try {
+      await vi.waitFor(() => expect(screen.findHostByTestId('storage:collection:stage')).not.toBeNull());
+      await layOut(screen, 'storage:collection:stage');
+      await act(async () => { filterBar(screen).props.onSelectTab('artifactOldVersions'); });
+      const historyKey = `artifactOldVersions-${SMALL}`;
+      const menu = () => screen.findAll(node => Array.isArray(node.props.items)
+        && typeof node.props.onSelect === 'function' && node.props.triggerIcon === 'more'
+        && (node.props.items as Array<{ id: string }>).some(item => item.id === 'trim')).at(0);
+      await vi.waitFor(() => {
+        expect(itemOrder(screen)).toEqual([historyKey]);
+        expect(menu()).toBeDefined();
+      });
+      await act(async () => { await menu()!.props.onSelect('trim'); });
+      await vi.waitFor(() => expect(filterTabs(screen).some(tab => tab.id === 'artifactOldVersions')).toBe(false));
+      expect(filterBar(screen).props.activeTabId).toBe('all');
+      await vi.waitFor(() => expect(itemOrder(screen)).toEqual([LARGE, `discussionAttachments-${BLOB}`, `discussionAttachments-${OTHER_BLOB}`]));
+      expect(mutations).toEqual([{ method: 'DELETE', path: `/v1/artifacts/${SMALL}/revisions` }]);
+      expect(inventoryReads.map(url => url.searchParams.get('kinds'))).toEqual([null, 'artifactOldVersions', 'artifactOldVersions', null]);
     } finally { retireActiveServerAccountScopeLifetime(); await screen.unmount(); await disconnect(); }
   });
 

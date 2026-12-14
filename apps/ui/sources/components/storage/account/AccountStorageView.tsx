@@ -143,6 +143,10 @@ export function AccountStorageView(props: Readonly<{ initialFilter: AccountStora
   // It refreshes after its own deletions (`onChanged`), not on the header reads its page triggers.
   const selection = React.useMemo(() => ({ followStorageRevision: false, ...(filter === 'all' ? {} : { kinds: [filter] }) }), [filter]);
   const read = useStorageInventoryRead(selection);
+  const availableFilter = filter !== 'all' && read.inventory !== null
+    && !listAccountStorageItemKinds(read.inventory).some(kind => kind.id === filter) ? 'all' : filter;
+  // Correct the selection before committing this render so the chips and the next inventory page both use All.
+  if (availableFilter !== filter) setFilter(availableFilter);
   // Titles live in each Artifact's header: read exactly the page's Artifacts, never the whole library.
   const artifactIds = React.useMemo(() => readAccountStorageItemArtifactIds(read.items), [read.items]);
   const rows = useArtifactRows(artifactIds);
@@ -154,17 +158,21 @@ export function AccountStorageView(props: Readonly<{ initialFilter: AccountStora
   const scope = useActiveServerAccountScope();
   const [headerAttempt, setHeaderAttempt] = React.useState(0);
   const headerDemand = React.useMemo(() => ({ scope, missing, attempt: headerAttempt }), [headerAttempt, missing, scope]);
-  const [failedHeaders, setFailedHeaders] = React.useState<{ demand: typeof headerDemand; failure: ArtifactActionFailure } | null>(null);
+  const [settledHeaders, setSettledHeaders] = React.useState<{ demand: typeof headerDemand; failure: ArtifactActionFailure | null } | null>(null);
   React.useEffect(() => {
     const { scope, missing } = headerDemand;
     if (!scope || !missing) return;
     const controller = new AbortController();
-    void sync.refreshArtifactsByIds(missing.split('\u0000'), { signal: controller.signal }).catch(error => {
-      if (!controller.signal.aborted) setFailedHeaders({ demand: headerDemand, failure: readArtifactActionFailure(error) });
-    });
+    const settle = (failure: ArtifactActionFailure | null) => {
+      if (!controller.signal.aborted) setSettledHeaders({ demand: headerDemand, failure });
+    };
+    void sync.refreshArtifactsByIds(missing.split('\u0000'), { signal: controller.signal }).then(
+      () => settle(null), error => settle(readArtifactActionFailure(error)),
+    );
     return () => controller.abort();
   }, [headerDemand]);
-  const headerFailure = failedHeaders?.demand === headerDemand ? failedHeaders.failure : null;
+  const headersSettled = settledHeaders?.demand === headerDemand;
+  const headerFailure = headersSettled ? settledHeaders.failure : null;
   // A Discussion file's name and where it lives are in its message: one exact read for the page's messages, never one
   // per file or per Discussion, and no Discussion is opened for it.
   const exact = useDiscussionStorageExactMessages(scope, read.items);
@@ -185,14 +193,14 @@ export function AccountStorageView(props: Readonly<{ initialFilter: AccountStora
   const items = React.useMemo(() => {
     const headers = new Map(artifactIds.flatMap((id, index) => {
       const header = rows[index];
-      // A refused batch settles the missing names until its next attempt opens them.
-      return header || headerFailure ? [[id, header ?? null] as const] : [];
+      // A completed batch can leave an id without a readable header. Its row then uses the kind label.
+      return header || headersSettled ? [[id, header ?? null] as const] : [];
     }));
     return projectAccountStorageItems(read.items, headers, folders, files);
-  }, [artifactIds, files, folders, headerFailure, read.items, rows]);
+  }, [artifactIds, files, folders, headersSettled, read.items, rows]);
   return (
     <AccountStorageBody inventory={read.inventory} status={read.status} failure={read.failure} onRetry={read.retry} items={items}
-      itemsLoaded={read.status === 'ready'} filter={filter} onFilter={setFilter} onMore={read.more} loadingMore={read.loadingMore}
+      itemsLoaded={read.status === 'ready'} filter={availableFilter} onFilter={setFilter} onMore={read.more} loadingMore={read.loadingMore}
       moreFailure={read.moreFailure} namesFailure={headerFailure ?? exactFailure} onRetryNames={retryNames} onChanged={read.retry}
       history={<PlanHistorySection />} />
   );
@@ -817,7 +825,7 @@ function AccountStorageItems(
       byline: (item) => props.compact ? (
         <View style={stylesheet.phoneLine}>
           <Text testID={`storage:item:${item.key}:line`} style={stylesheet.where} numberOfLines={1}>
-            {[itemKindLabel(item), itemLocation(item)].filter(Boolean).join(' · ')}
+            {[item.pending || itemTitle(item) !== itemKindLabel(item) ? itemKindLabel(item) : null, itemLocation(item)].filter(Boolean).join(' · ')}
           </Text>
           {/* The meter under the line, against the largest listed item (lab 390). */}
           {item.bytes === undefined ? null : (

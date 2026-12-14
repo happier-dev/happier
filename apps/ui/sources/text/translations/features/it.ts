@@ -4295,7 +4295,7 @@ const artifactsBrowserTranslations = { it: {
                 showMore: 'Mostra altro',
                 nameNotReadable: 'Nome non leggibile su questo dispositivo',
                 moreFailed: 'Non è stato possibile leggere il resto.',
-                namesFailed: 'Non è stato possibile leggere alcuni nomi di file.',
+                namesFailed: 'Non è stato possibile leggere alcuni nomi.',
                 messageUnavailable: 'Non disponibile per te',
                 where: 'Artefatti',
                 mapHint: 'L’area è la dimensione archiviata · premi un riquadro per aprirlo',

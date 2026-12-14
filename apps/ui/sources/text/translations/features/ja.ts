@@ -4246,7 +4246,7 @@ const artifactsBrowserTranslations = { ja: {
                 showMore: 'さらに表示',
                 nameNotReadable: 'このデバイスでは名前を読めません',
                 moreFailed: '残りを読み込めませんでした。',
-                namesFailed: '一部のファイル名を読み込めませんでした。',
+                namesFailed: '一部の名前を読み込めませんでした。',
                 messageUnavailable: '利用できません',
                 where: 'アーティファクト',
                 mapHint: '面積は保存サイズ · タイルを押すと開きます',

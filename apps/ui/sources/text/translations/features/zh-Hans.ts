@@ -4191,7 +4191,7 @@ const artifactsBrowserTranslations = { 'zh-Hans': {
                 showMore: '显示更多',
                 nameNotReadable: '此设备无法读取名称',
                 moreFailed: '其余内容无法读取。',
-                namesFailed: '部分文件名无法读取。',
+                namesFailed: '部分名称无法读取。',
                 messageUnavailable: '你无法访问',
                 where: '工件',
                 mapHint: '面积代表存储大小 · 点按方块即可打开',

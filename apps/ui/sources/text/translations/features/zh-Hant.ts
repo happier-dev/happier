@@ -4212,7 +4212,7 @@ const artifactsBrowserTranslations = { 'zh-Hant': {
                 showMore: '顯示更多',
                 nameNotReadable: '此裝置無法讀取名稱',
                 moreFailed: '其餘內容無法讀取。',
-                namesFailed: '部分檔案名稱無法讀取。',
+                namesFailed: '部分名稱無法讀取。',
                 messageUnavailable: '你無法存取',
                 where: '成品',
                 mapHint: '面積代表儲存大小 · 點按方塊即可打開',
