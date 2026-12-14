@@ -176,7 +176,7 @@ resolve_command_policy() {
     . "$script_dir/../scripts/utils/dev_targets/native_command_policy.sh" || exit 1
     native_policy_loaded=1
   fi
-  resolve_native_command_policy "$@" || exit $?
+  repo_root=${command_repo_root:-$repo_root} resolve_native_command_policy "$@" || exit $?
 }
 
 # A --repo sibling basis is its own checkout with its own lockfile, and its

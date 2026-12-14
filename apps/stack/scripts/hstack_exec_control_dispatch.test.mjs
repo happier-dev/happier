@@ -2,8 +2,8 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { once } from 'node:events';
 import { constants } from 'node:fs';
-import { chmod, mkdir, open, writeFile } from 'node:fs/promises';
-import { join, resolve } from 'node:path';
+import { chmod, copyFile, mkdir, open, symlink, writeFile } from 'node:fs/promises';
+import { dirname, join, resolve } from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
 import test from 'node:test';
 import { createTempFixture } from './testkit/core/temp_fixture.mjs';
@@ -16,6 +16,36 @@ test('hstack-exec refuses a host pin without explicit override', { skip: process
       { cwd: repoRoot, encoding: 'utf8' });
     assert.equal(result.status, 64, result.stderr);
     assert.match(result.stderr, /automatic dispatcher/u);
+  }
+});
+
+test('local sibling bootstrap receives the cwd relative to the selected checkout', { skip: process.platform === 'win32' }, async t => {
+  const fixture = await createTempFixture(t, { prefix: 'hstack-sibling-policy-' });
+  const primary = fixture.path('primary');
+  const sibling = fixture.path('lane');
+  const bin = join(primary, 'apps/stack/bin');
+  await mkdir(bin, { recursive: true });
+  const launcher = join(bin, 'hstack-exec');
+  await copyFile(join(repoRoot, 'apps/stack/bin/hstack-exec'), launcher);
+  await symlink(join(repoRoot, 'apps/stack/scripts'), join(primary, 'apps/stack/scripts'), 'dir');
+  const bootstrap = join(sibling, 'apps/stack/scripts/utils/dev_targets/remote_dependency_bootstrap.mjs');
+  await mkdir(dirname(bootstrap), { recursive: true });
+  await writeFile(bootstrap, `
+    console.log(JSON.stringify({ cwd: process.cwd(), args: process.argv.slice(2) }));
+    process.exitCode = 42;
+  `);
+  const env = { ...process.env };
+  delete env.HAPPIER_HSTACK_EXECUTION;
+  delete env.HAPPIER_DEV_TARGET_EXECUTION;
+  for (const component of ['', 'apps/stack']) {
+    const cwd = join(sibling, component);
+    const result = spawnSync('/bin/sh', [launcher, `--repo=${sibling}`, '--local',
+      '--local-reason=local path fixture', '--', 'pwd'], { cwd, env, encoding: 'utf8' });
+    assert.equal(result.status, 42, result.stderr);
+    const invocation = JSON.parse(result.stdout);
+    assert.equal(invocation.cwd, cwd);
+    assert.ok(invocation.args.includes(`--repo-dir=${sibling}`));
+    assert.ok(invocation.args.includes(`--component-relative-dir=${component}`), JSON.stringify(invocation));
   }
 });
 
