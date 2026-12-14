@@ -25,6 +25,7 @@ import { createPluginSurfaceContextFixture } from '@/dev/testkit/fixtures/plugin
 import { projectPluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemeProjection';
 import type { WidgetSetup, WidgetSetupSubmitResult } from '@/components/widgets/add/widgetSetupModel';
 import { resolveThemeProfile } from '@/theme/profiles/resolveThemeProfile';
+import { t } from '@/text';
 
 import { PluginDeclarativeProjectedModelV1Schema } from '@happier-dev/protocol/plugins/contributions/ui/declarativeProjectedModelV1';
 import { artifactHtmlBundleFromBodyV1 } from '@happier-dev/protocol/artifacts/artifactHtmlV1';
@@ -679,7 +680,7 @@ describe('a plugin page widget area', () => {
         } else {
             const step = screen.root.findByType(WidgetSetupStep);
             expect(screen.findByTestId(`${step.props.testID}.why`)).not.toBeNull();
-            expect(screen.getTextContent()).toContain('errors.permissionDenied');
+            expect(screen.getTextContent()).toContain(t('files.transfers.failureReasons.accessRefused'));
         }
         expect(screen.getTextContent()).not.toContain('widgetAdd.justAdded');
         expect(widgetPlacements(await area.store.read())).toEqual([]);
@@ -744,7 +745,8 @@ describe('a plugin page widget area', () => {
         await flushHookEffects({ cycles: 4 });
         await submitAreaAdd(screen);
         expect(screen.getTextContent()).not.toContain('widgetAdd.justAdded');
-        expect(screen.getTextContent()).toContain(kind === 'approvalPending' ? 'widgetAdd.areaApprovalPending' : 'errors.permissionDenied');
+        const accessRefused = t('files.transfers.failureReasons.accessRefused');
+        expect(screen.getTextContent()).toContain(kind === 'approvalPending' ? 'widgetAdd.areaApprovalPending' : accessRefused);
         expect(widgetPlacements(await area.store.read()).map(entry => entry.instance)).toEqual([pin]);
         // The Add surface stays open after an Add for another; close it from wherever its composition puts Close.
         await act(async () => {
@@ -756,7 +758,7 @@ describe('a plugin page widget area', () => {
         const setup: WidgetSetup = screen.root.findByType(WidgetSetupStep).props.setup;
         let result: WidgetSetupSubmitResult | undefined;
         await act(async () => { result = await setup.submit({ bindings: { repository: { kind: 'value', value: 'edited' } } }); });
-        expect(result).toEqual(kind === 'approvalPending' ? { ok: true, approvalPending: true } : { ok: false, message: 'errors.permissionDenied' });
+        expect(result).toEqual(kind === 'approvalPending' ? { ok: true, approvalPending: true } : { ok: false, message: accessRefused });
         expect(widgetPlacements(await area.store.read()).map(entry => entry.instance)).toEqual([pin]);
     });
     it.each(['plugin', 'declarative', 'project'] as const)('defers never-near %s widgets and retains loaded bodies without new reads on scroll reentry', async kind => {

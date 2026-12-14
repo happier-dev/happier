@@ -3004,11 +3004,13 @@ describe('mounted Usage page scope commands', () => {
                 expect(screen.findAllByType(WidgetSurface), 'settled empty meters fold Projections').toHaveLength(6);
             });
             await waitForHomeGovernance(() => {
-                expect(evidenceReads()).toHaveLength(2);
+                expect(evidenceReads()).toHaveLength(savedFacts ? 2 : 1);
                 expect(screen.findByType(UsagePeriodSummaryWidget).props.slice.howYouWork?.intervals?.agentTimeMs).toBe(300);
             });
-            expect(screen.findByType(UsageCoachWidget).props.slice.sources)
-                .toContainEqual({ source: 'how_you_work', status: 'pending' });
+            if (savedFacts) {
+                expect(screen.findByType(UsageCoachWidget).props.slice.sources)
+                    .toContainEqual({ source: 'how_you_work', status: 'pending' });
+            }
         } finally { releaseQuota.resolve(); releaseAccounting.resolve(); releaseCoach.resolve(); }
         await waitForHomeGovernance(() => expect(screen.findByType(UsageCoachWidget).props.slice.coach?.sessionCoverage)
             .toMatchObject({ selected: 1, admitted: 1 }));
@@ -3019,7 +3021,7 @@ describe('mounted Usage page scope commands', () => {
             })),
         }))).toEqual([
             { kinds: ['work'], demands: [{ ids: undefined, turns: true, transcript: false }] },
-            { kinds: ['coach'], demands: [{ ids: [session.id], turns: false, transcript: false }] },
+            ...(savedFacts ? [{ kinds: ['coach'], demands: [{ ids: [session.id], turns: false, transcript: false }] }] : []),
         ]);
     });
 

@@ -19,11 +19,11 @@ import { AppShellPluginUiProjectionValueProvider } from '@/components/appShell/p
 import { storage } from '@/sync/domains/state/storage';
 import { widgetExecutionOrigin, widgetInstalledPackage } from '@/dev/testkit/fixtures/pluginWidgetProjectionFixtures';
 
-const boundary = vi.hoisted(() => ({ projection: null as PluginUiProjectionModel | null, pushed: [] as unknown[], stage: null as ((open: { pageId: string; subPath: string; input: { selection: string } }) => boolean) | null, moments: {} as Record<string, boolean> }));
+const boundary = vi.hoisted(() => ({ projection: null as PluginUiProjectionModel | null, navigated: [] as unknown[], stage: null as ((open: { pageId: string; subPath: string; input: { selection: string } }) => boolean) | null, moments: {} as Record<string, boolean> }));
 vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
 vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
 vi.mock('@/text', async () => (await import('@/dev/testkit/mocks/text')).createTextModuleMock());
-vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock({ pathname: '/', router: { push: (href: unknown) => boundary.pushed.push(href) } }).module);
+vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock({ pathname: '/', router: { navigate: (href: unknown) => boundary.navigated.push(href) } }).module);
 // Unused HTTP envelope API is outside this navigation corridor. Throw if reached;
 // the test must never perform Session key preparation or network mutation.
 vi.mock('@/sync/api/session/sessionDataKeyEnvelopesApi', () => {
@@ -67,7 +67,7 @@ function LaunchProbe() {
 function home() {
     return <Projection><PluginPageLaunchInputScope target={{ kind: 'app' }} pluginUiProjection={boundary.projection}><LaunchProbe /><HubWidgetSection widget={widget} instance={instance} frameStyle="plain" menu={null} tracker={createNearViewportTracker({ quantum: 40, initialViewportHeight: 800 })} testID="home-widget" /></PluginPageLaunchInputScope></Projection>;
 }
-beforeEach(() => { boundary.projection = projection(); boundary.pushed = []; boundary.moments = {}; clearActiveUnsavedChangesGuard(); });
+beforeEach(() => { boundary.projection = projection(); boundary.navigated = []; boundary.moments = {}; clearActiveUnsavedChangesGuard(); });
 afterEach(() => { clearActiveUnsavedChangesGuard(); standardCleanup(); storage.setState(initialState, true); });
 
 describe('Home widget Open', () => {
@@ -77,7 +77,7 @@ describe('Home widget Open', () => {
         expect(screen.getTextContent()).toContain('previous');
         await act(async () => { screen.pressByTestId('home-widget.frame.open'); });
         await flushHookEffects({ cycles: 3 });
-        expect(boundary.pushed).toEqual(['/plugins/acme.notes/notes']);
+        expect(boundary.navigated).toEqual(['/plugins/acme.notes/notes']);
         expect(screen.getTextContent()).toContain('input-cleared');
         expect(screen.getTextContent()).not.toContain('previous');
     });
@@ -87,14 +87,14 @@ describe('Home widget Open', () => {
         setActiveUnsavedChangesGuard({ isDirtyRef: { current: true }, requestDecision: async () => 'keepEditing', tag: 'home-widget-test' });
         await act(async () => { screen.pressByTestId('home-widget.frame.open'); });
         await flushHookEffects({ cycles: 3 });
-        expect(boundary.pushed).toEqual([]);
+        expect(boundary.navigated).toEqual([]);
         expect(screen.getTextContent()).toContain('previous');
     });
     it.each(['disabled', 'ambiguous'] as const)('offers no Open for an %s page', async (state) => {
         boundary.projection = state === 'disabled' ? projection('disabled') : projection('available', 'current', 2);
         const screen = await renderScreen(home());
         expect(screen.findByTestId('home-widget.frame.open')).toBeNull();
-        expect(boundary.pushed).toEqual([]);
+        expect(boundary.navigated).toEqual([]);
     });
 });
 
