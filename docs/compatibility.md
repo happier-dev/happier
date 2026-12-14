@@ -18394,3 +18394,12 @@ the exact preview and the current update through the same Registry host.
 The inspected 0.2 frontier (`d72d719d48a446d03f83f6cc4ac2464ffaa6c9ad`) has
 no Bot-template protocol corridor. Current strict 0.3 Session metadata readers
 must therefore accept V1 and V2 before any V2 writer is used.
+
+## Registry starter Session handoff (unreleased 0.3)
+
+The `projects.starters.create` Session handoff and existing retry continuation
+can carry an optional `starterBuildGoal` from the exact selected registry item.
+Older continuations and scratch workspaces open without a starter goal. The
+user's original message keeps its existing field and exact contents. Use
+matching 0.3 development Action readers and executors because previous Action
+schemas reject unknown fields.

@@ -28,8 +28,12 @@ export async function createProjectFromStarter(input: ProjectStarterCreateInputV
     ...(directory ? { directory } : {}), ...(repositoryUrl ? { repositoryUrl } : {}), ...(sourceId ? { sourceId } : {}), ...(resume ? { resume } : {}), ...(remediation ? { remediation } : {}),
   } satisfies ProjectStarterCreateOutputV1 });
   let resolvedCommit = resume?.commit;
+  let starterBuildGoal = scratch ? undefined : resume?.starterBuildGoal;
   if (!resume) {
-    const resolveStarter = async (): Promise<ProjectSourceRepositorySelectorV1 | ActionExecuteResult | undefined> => {
+    const resolveStarter = async (): Promise<{
+      selector: ProjectSourceRepositorySelectorV1;
+      buildGoal: string;
+    } | ActionExecuteResult | undefined> => {
       if (scratch) return undefined;
       const listed = await executeReviewed(CHILD.listStarters, { kind: 'starter', query: starterId,
         ...(starterSourceId ? { sourceIds: [starterSourceId] } : {}) });
@@ -47,23 +51,23 @@ export async function createProjectFromStarter(input: ProjectStarterCreateInputV
       if (!resolved.ok) return resolved;
       const address = ScmHostingRepositoryResolveAddressResponseV1Schema.parse(resolved.result);
       if (address.kind !== 'resolved' || address.selector.provider.kind !== 'github' || address.selector.provider.baseUrl !== 'https://github.com') return failed('starter_unavailable');
-      return address.selector;
+      return { selector: address.selector, buildGoal: starter.buildGoal };
     };
-    const [starterSelector, described] = await Promise.all([
+    const [starter, described] = await Promise.all([
       resolveStarter(),
       executeReviewed(CHILD.describePublishTargets, { cwd: input.destinationParentPath, providerKind: input.repository.providerKind,
         ...(input.repository.providerId ? { providerId: input.repository.providerId } : {}) }),
     ]);
-    if (starterSelector && 'ok' in starterSelector) return starterSelector;
+    if (starter && 'ok' in starter) return starter;
     phase = 'account';
     if (!described.ok) return described;
     const targets = ScmHostingRepositoryDescribePublishTargetsResponseSchema.parse(described.result);
     if (!targets.success) return failed(targets.errorCode ?? 'scm_account_required', targets.remediation);
     if (targets.auth.state !== 'authenticated') return failed('scm_account_required', targets.auth.remediation);
     phase = 'checkout';
-    if (starterSelector) {
+    if (starter) {
       // The credential-free selector omits the clone provider's URL safety defaults.
-      const cloneInput = ScmRepositoryCloneInputSchema.parse({ ...starterSelector,
+      const cloneInput = ScmRepositoryCloneInputSchema.parse({ ...starter.selector,
         destinationParentPath: input.destinationParentPath, destinationDirectoryName: input.destinationDirectoryName,
         initialCheckout: { branch: 'main', revision: 'latest-stable' },
         confirmed: true, authorizationToken: 'clone-repository' });
@@ -77,6 +81,7 @@ export async function createProjectFromStarter(input: ProjectStarterCreateInputV
       directory = clone.destinationPath;
       resolvedCommit = clone.snapshot?.branch.headOid ?? undefined;
       if (!resolvedCommit) return failed('checkout_revision_unavailable');
+      starterBuildGoal = starter.buildGoal;
     } else {
       const destination = projectStarterDestinationPathV1(input.destinationParentPath, input.destinationDirectoryName);
       const inspected = await executeReviewed(CHILD.browseDirectory, { path: destination });
@@ -108,23 +113,26 @@ export async function createProjectFromStarter(input: ProjectStarterCreateInputV
       remoteName: 'origin', remoteUrlKind: 'https', remoteConflictStrategy: 'set-url', pushCurrentBranch: !scratch });
     if (!published.ok) return failed(published.errorCode);
     const publish = ScmHostingRepositoryPublishResponseSchema.parse(published.result);
+    const checkout = { directory: directory!,
+      ...(resolvedCommit ? { commit: resolvedCommit } : {}),
+      ...(starterBuildGoal ? { starterBuildGoal } : {}) };
     if (!publish.success) {
       // SCM includes the created repository when attaching or pushing later fails; emit continuation so Retry reuses checkout and repo.
       const repository = ScmHostingRepositorySummarySchema.safeParse(publish.repository);
       if (repository.success) {
         repositoryUrl = repository.data.webUrl;
         const selector = projectSourceRepositorySelectorFromHostingSummaryV1(repository.data, 'https');
-        resume = { directory: directory!, repositoryUrl, repository: selector, publishPending: true, ...(resolvedCommit ? { commit: resolvedCommit } : {}) };
+        resume = { ...checkout, repositoryUrl, repository: selector, publishPending: true };
       }
       return failed(publish.errorCode ?? 'publish_failed', publish.remediation);
     }
     repositoryUrl = publish.repository.webUrl;
     const selector = projectSourceRepositorySelectorFromHostingSummaryV1(publish.repository, 'https');
     if (!scratch && !publish.pushed) {
-      resume = { directory: directory!, repositoryUrl, repository: selector, publishPending: true, ...(resolvedCommit ? { commit: resolvedCommit } : {}) };
+      resume = { ...checkout, repositoryUrl, repository: selector, publishPending: true };
       return failed('publish_incomplete');
     }
-    resume = { directory: directory!, repositoryUrl, repository: selector, ...(resolvedCommit ? { commit: resolvedCommit } : {}) };
+    resume = { ...checkout, repositoryUrl, repository: selector };
   }
   directory = resume.directory;
   repositoryUrl = resume.repositoryUrl;
@@ -152,6 +160,6 @@ export async function createProjectFromStarter(input: ProjectStarterCreateInputV
   return { ok: true, result: { kind: 'created', projectId: project.facts.projectKey, sourceId, repositoryUrl,
     ...(!scratch && starterId ? { starterId } : {}), ...(resolvedCommit ? { commit: resolvedCommit } : {}), workspace: project.workspace,
     sessionHandoff: { machineId: input.machineId, directory: project.directory,
-      initialMessage: input.description },
+      initialMessage: input.description, ...(starterBuildGoal ? { starterBuildGoal } : {}) },
   } satisfies ProjectStarterCreateOutputV1 };
 }

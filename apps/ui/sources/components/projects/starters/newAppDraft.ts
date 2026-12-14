@@ -1,4 +1,4 @@
-import { DEFAULT_PROJECT_REPOSITORY_PROVIDER_KIND_V1, type ProjectStarterCreateInputV1, type ProjectStarterCreateResumeV1 } from '@happier-dev/protocol/projects/starters/createV1';
+import { DEFAULT_PROJECT_REPOSITORY_PROVIDER_KIND_V1, type ProjectStarterCreateInputV1, type ProjectStarterCreateOutputV1, type ProjectStarterCreateResumeV1 } from '@happier-dev/protocol/projects/starters/createV1';
 import { WorkspaceAddressV1Schema, type WorkspaceAddressV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import { projectCheckoutParentPath } from '../activation/projectOpenChoices';
 import { getScmUserFacingError } from '@/scm/operations/userFacingErrors';
@@ -11,11 +11,7 @@ import { ScmOperationErrorCodeSchema } from '@happier-dev/protocol/scm';
  */
 export type StarterCreateInput = Readonly<ProjectStarterCreateInputV1>;
 
-export type StarterSessionHandoff = Readonly<{
-  machineId: string;
-  directory: string;
-  initialMessage: string;
-}>;
+export type StarterSessionHandoff = Readonly<Extract<ProjectStarterCreateOutputV1, { kind: 'created' }>['sessionHandoff']>;
 
 export type StarterCreateOutcome =
   | Readonly<{
@@ -128,6 +124,7 @@ export function readStarterCreateOutcome(
     const machineId = text(handoff.machineId);
     const directory = text(handoff.directory);
     const initialMessage = text(handoff.initialMessage);
+    const starterBuildGoal = text(handoff.starterBuildGoal);
     const projectId = text(value.projectId);
     const workspace = WorkspaceAddressV1Schema.safeParse(value.workspace);
     if (machineId && directory && initialMessage && projectId && workspace.success) {
@@ -136,7 +133,7 @@ export function readStarterCreateOutcome(
         projectId,
         workspace: workspace.data,
         repositoryUrl: text(value.repositoryUrl),
-        handoff: { machineId, directory, initialMessage },
+        handoff: { machineId, directory, initialMessage, ...(starterBuildGoal ? { starterBuildGoal } : {}) },
       };
     }
   }

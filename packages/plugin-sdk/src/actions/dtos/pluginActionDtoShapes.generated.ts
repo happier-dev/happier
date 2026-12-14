@@ -14921,6 +14921,9 @@ export type ActionDtoShape_3de30951150d9a3a = [
 export type ActionDtoShape_3df3925d9e2d026f = [
     null | ActionDtoShape_0256b855a4540e6f
 ][0];
+export type ActionDtoShape_3df56c3c010bcc24 = [
+    undefined | ActionDtoShape_a59a7df782c61e32
+][0];
 export type ActionDtoShape_3df692f69ef27749 = [
     {
         kind: 'notRequested';
@@ -22861,9 +22864,6 @@ export type ActionDtoShape_612298a08b36ed16 = [
         teamId: string;
         name: string;
     }
-][0];
-export type ActionDtoShape_6125900e4ca29bb4 = [
-    undefined | ActionDtoShape_db0f0478be05bc1a
 ][0];
 export type ActionDtoShape_6128aa20098f73e7 = [
     null | ActionDtoShape_5a12009d1c49be5b
@@ -38991,6 +38991,17 @@ export type ActionDtoShape_a58e97f78d46925c = [
         environmentId: string;
     }
 ][0];
+export type ActionDtoShape_a59a7df782c61e32 = [
+    {
+        directory: string;
+        repositoryUrl: string;
+        repository: ActionDtoShape_5f146c228340154b;
+        publishPending?: true | undefined;
+        commit?: string | undefined;
+        sourceId?: string | undefined;
+        starterBuildGoal?: string | undefined;
+    }
+][0];
 export type ActionDtoShape_a5a52940336a2253 = [
     {
         kind: 'remote-host-ssh';
@@ -51035,16 +51046,6 @@ export type ActionDtoShape_db03f8bef2685a4b = [
         key: string;
         label: string;
         mode?: 'dark' | 'light' | undefined;
-    }
-][0];
-export type ActionDtoShape_db0f0478be05bc1a = [
-    {
-        directory: string;
-        repositoryUrl: string;
-        repository: ActionDtoShape_5f146c228340154b;
-        publishPending?: true | undefined;
-        commit?: string | undefined;
-        sourceId?: string | undefined;
     }
 ][0];
 export type ActionDtoShape_db1113cf9f687014 = [

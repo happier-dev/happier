@@ -1,5 +1,6 @@
 import { beforeEach, expect, it, vi } from 'vitest';
 import { createActionExecutor } from '@happier-dev/protocol/actions';
+import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
 import type { DeploySuggestionCatalogV1, DeploySuggestionRecommendationV1 } from '@happier-dev/protocol/deployments/suggestions/deploySuggestionsV1';
 import { renderDeployPlanBriefV1 } from '@happier-dev/protocol/deployments/suggestions/deploySuggestionsV1';
 import { DEPLOY_BUILD_PREVIEW_OWN_SERVER_RULES_V1 } from '@happier-dev/protocol/deployments/deploymentValidationV1';
@@ -11,7 +12,9 @@ vi.mock('@/sync/ops/actions/frontDoorRuntimeActionExecutor', async (importOrigin
     return { ...actual, createFrontDoorActionExecute: () => actual.createFrontDoorActionExecute({ execute,
         executeConfirmed: (actionId, input, context) => execute(actionId, input,
             bindPresentUserActionConfirmationV1(actionId, input, { ...context,
-                runtimeAccountId: 'alice', actionRequestId: 'reviewed-create' })),
+                runtimeAccountId: 'alice', actionRequestId: 'reviewed-create',
+                actionsSettings: ActionsSettingsV1Schema.parse({ v: 1 }),
+            })),
     }) };
 });
 import { applyDeploySuggestion, openStarterBuildSession } from './applyDeploySuggestion';
@@ -54,6 +57,7 @@ it('sends the original description through the real starter Action and retains t
 });
 
 it.each(['starter', 'scratch'] as const)('resumes %s creation and opens ordinary Session authoring with the returned handoff', async (kind) => {
+    const starterBuildGoal = 'Replace the sample pages and preserve the static build.';
     const repository = { provider: { id: 'happier.scm.forge.github/github', kind: 'github' as const,
         displayName: 'GitHub', baseUrl: 'https://github.com' }, repository: { nameWithOwner: 'alice/bakery',
         cloneUrl: 'https://github.com/alice/bakery.git', webUrl: 'https://github.com/alice/bakery' }, protocol: 'https' as const };
@@ -72,7 +76,8 @@ it.each(['starter', 'scratch'] as const)('resumes %s creation and opens ordinary
         source: kind === 'starter' ? { kind, starterId: '["starters","website"]' } : { kind } }, description: '  Bakery\n', catalog,
         create: { input: { machineId: 'machine', requestKey: 'retry', destinationParentPath: '/projects',
             destinationDirectoryName: 'bakery', repository: { providerKind: 'github', owner: 'alice', name: 'bakery', visibility: 'private' },
-            resume: { directory: '/projects/bakery', repositoryUrl: 'https://github.com/alice/bakery', repository, commit: 'abc' } },
+            resume: { directory: '/projects/bakery', repositoryUrl: 'https://github.com/alice/bakery', repository, commit: 'abc',
+                ...(kind === 'starter' ? { starterBuildGoal } : {}) } },
         lifetime },
     });
     expect(applied).toMatchObject({ kind: 'created', creation: { projectId: 'project' } });
@@ -90,7 +95,10 @@ it.each(['starter', 'scratch'] as const)('resumes %s creation and opens ordinary
     expect(execute.mock.calls[1]![1]).toMatchObject({ seed: {
         prompt: '  Bakery\n',
         origin: { kind: 'project', workspace: { workspaceId: 'workspace' } },
-        forgeEvidence: { items: [{ text: expectedBrief }] },
+        forgeEvidence: { items: [
+            { text: expectedBrief },
+            ...(kind === 'starter' ? [{ source: { kind: 'entry' }, text: starterBuildGoal }] : []),
+        ] },
         placement: {
         kind: 'exactTarget', serverId: 'home', machineId: 'machine', directory: '/projects/bakery' } } });
 });

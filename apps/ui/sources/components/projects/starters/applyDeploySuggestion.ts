@@ -1,6 +1,7 @@
 import { PROJECT_STARTER_CREATE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/specs/projectStartersActionIdsV1';
 import { renderDeployPlanBriefV1, type DeploySuggestionCatalogV1, type DeploySuggestionRecommendationV1 } from '@happier-dev/protocol/deployments/suggestions/deploySuggestionsV1';
 import type { ProjectStarterCreateInputV1 } from '@happier-dev/protocol/projects/starters/createV1';
+import type { SessionInputForgeEvidenceV1 } from '@happier-dev/protocol/sessions/messages/sessionInputForgeEvidenceV1';
 
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
@@ -36,15 +37,22 @@ export async function openStarterBuildSession(
     });
     if (!focused) return false;
     const name = sessionName.trim();
+    const evidence: SessionInputForgeEvidenceV1['items'] = [];
+    if (reviewedSetup) evidence.push({
+        source: { kind: 'entry', label: 'Reviewed app setup' },
+        author: { kind: 'process' },
+        text: reviewedSetup,
+    });
+    if (handoff.starterBuildGoal) evidence.push({
+        source: { kind: 'entry', label: 'Starter build goal' },
+        author: { kind: 'process' },
+        text: handoff.starterBuildGoal,
+    });
     const opened = await openSessionAuthoringAction({ seed: {
         ...buildProjectNewSessionSeed({ serverId: workspace.serverId, machineId: handoff.machineId, rootPath: handoff.directory }, origin),
         prompt: handoff.initialMessage,
         ...(name ? { sessionName: name } : {}),
-        ...(reviewedSetup ? { forgeEvidence: { v: 1 as const, items: [{
-            source: { kind: 'entry' as const, label: 'Reviewed app setup' },
-            author: { kind: 'process' as const },
-            text: reviewedSetup,
-        }] } } : {}),
+        ...(evidence.length ? { forgeEvidence: { v: 1 as const, items: evidence } } : {}),
     } }, lifetime);
     return opened.kind === 'opened';
 }

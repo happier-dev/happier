@@ -3,6 +3,7 @@ import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { ScmRepositoryCloneInputSchema } from '../../scm/repositoryClone.js';
 import { ScmHostingRepositoryDescribePublishTargetsRequestSchema, ScmHostingRepositoryPublishRequestSchema, ScmRepositoryProvisioningRemediationSchema } from '../../scm/repositoryProvisioning.js';
 import { ScmHostingProviderKindSchema } from '../../scm/pullRequests.js';
+import { RegistryStarterV1Schema } from '../../registries/registryStarterV1.js';
 import { WorkspaceAddressV1Schema } from '../../workspaces/workspaceRefV1.js';
 import { ProjectSourceRepositorySelectorV1Schema } from '../sources/projectSourceV1.js';
 
@@ -14,6 +15,7 @@ export const ProjectStarterCreateResumeV1Schema = lazyZodSchema(() => z.strictOb
   repositoryUrl: z.string().check(z.url()), repository: ProjectSourceRepositorySelectorV1Schema,
   publishPending: z.optional(z.literal(true)),
   commit: z.optional(text()), sourceId: z.optional(text()),
+  starterBuildGoal: z.optional(RegistryStarterV1Schema.shape.buildGoal),
 }));
 export type ProjectStarterCreateResumeV1 = z.infer<typeof ProjectStarterCreateResumeV1Schema>;
 export const ProjectStarterCreateInputV1Schema = lazyZodSchema(() => z.strictObject({
@@ -48,7 +50,10 @@ export function projectStarterDestinationPathV1(parentPath: string, name: string
 export const ProjectStarterCreateOutputV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('created'), projectId: text(), sourceId: text(), repositoryUrl: z.string().check(z.url()),
     starterId: z.optional(text()), commit: z.optional(text()), workspace: WorkspaceAddressV1Schema,
-    sessionHandoff: z.strictObject({ machineId: text(), directory: text(), initialMessage: z.string() }) }),
+    sessionHandoff: z.strictObject({
+      machineId: text(), directory: text(), initialMessage: z.string(),
+      starterBuildGoal: z.optional(RegistryStarterV1Schema.shape.buildGoal),
+    }) }),
   z.strictObject({ kind: z.enum(['failed', 'partial']), phase: z.enum(['starter', 'account', 'checkout', 'publish', 'source', 'project']),
     code: text(), directory: z.optional(text()), repositoryUrl: z.optional(z.string().check(z.url())), sourceId: z.optional(text()),
     workspace: z.optional(WorkspaceAddressV1Schema), resume: z.optional(ProjectStarterCreateResumeV1Schema), remediation: z.optional(ScmRepositoryProvisioningRemediationSchema) }),

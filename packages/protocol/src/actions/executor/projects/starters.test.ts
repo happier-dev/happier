@@ -123,7 +123,14 @@ describe('starter creation public Action', () => {
       expect(effects).not.toContain('scm.repository.clone');
       expect(result).not.toHaveProperty('result.commit');
       expect(result).not.toHaveProperty('result.starterId');
-    } else expect(result).toMatchObject({ result: { starterId: input.starterId, commit: snapshot.branch.headOid } });
+      expect(result).not.toHaveProperty('result.sessionHandoff.starterBuildGoal');
+    } else {
+      expect(result).toMatchObject({ result: {
+        starterId: input.starterId,
+        commit: snapshot.branch.headOid,
+        sessionHandoff: { starterBuildGoal: starter.buildGoal },
+      } });
+    }
   });
   it('selects the exact registry source when catalog starters share an item id', async () => {
     const reads: string[] = [];
@@ -217,6 +224,7 @@ it.each([{ surface: 'ui', sourceFailure: false, publishFailure: false }, { surfa
     expect(approvalActions).toEqual(['projects.starters.create']);
     expect(request).toMatchObject({ status: 'executed', execution: { ok: true, result: {
       kind: 'created', projectId: 'project', sourceId: 'source',
+      sessionHandoff: { initialMessage: input.description, starterBuildGoal: starter.buildGoal },
     } } });
   } else if (publishFailure) {
     expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { kind: 'partial', phase: 'publish',
@@ -252,6 +260,7 @@ it.each([{ surface: 'ui', sourceFailure: false, publishFailure: false }, { surfa
     expect(retried, JSON.stringify(retried)).toMatchObject({ ok: true, result: {
       kind: 'created', projectId: 'project', sourceId: 'source', commit: snapshot.branch.headOid,
       repositoryUrl: 'https://github.com/alice/bakery',
+      sessionHandoff: { initialMessage: input.description, starterBuildGoal: starter.buildGoal },
     } });
     expect(retryCalls.map(call => call.actionId)).toEqual([
       'scm.hostingRepository.publish', 'projects.sources.create', 'projects.open',
