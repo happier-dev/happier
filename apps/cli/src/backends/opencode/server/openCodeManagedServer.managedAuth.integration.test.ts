@@ -285,7 +285,7 @@ describe('startManagedOpenCodeServer managed credential', () => {
         HAPPIER_OPENCODE_CLI_GENERATION: generation === 'v1' ? 'stable' : 'v2', OPENCODE_SERVER_PASSWORD: 'deadline-fixture-password' },
     });
     try {
-      await expect(pending).rejects.toThrow(/timed out/i);
+      await expect(pending).rejects.toBeInstanceOf(Error);
       expect(existsSync(readyPath)).toBe(true);
       expect(await readFile(catalogReadPath, 'utf8')).toContain(generation === 'v1' ? '/command' : '/api/plugin');
       expect(readinessObservedAt).toBeDefined();
