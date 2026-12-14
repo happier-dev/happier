@@ -189,7 +189,7 @@ afterEach(() => {
 it.each((['fresh', 'resume', 'member', 'member-native', 'member-native-path-a', 'member-native-path-b',
   'member-native-path-absent', 'copied', 'missing-home', 'retired-account',
   'legacy-empty', 'legacy-selected', 'modern-missing-access', 'legacy-partial', 'legacy-unknown',
-  'parent-carrier', 'shared-view-session', 'shared-edit-session', 'missing-session', 'member-logging-failure',
+  'parent-carrier', 'pre-connect-parent-carrier', 'shared-view-session', 'shared-edit-session', 'missing-session', 'member-logging-failure',
   'historical-capsule', 'retained-owner-capsule', 'foreign-home-capsule',
   'malformed-capsule', 'different-bearer-capsule', 'foreign-account-capsule',
   'no-mcp-provider-admitted-agent', 'no-mcp-provider-e2ee', 'mcp-provider-overlay', 'no-mcp-provider-restricted',
@@ -205,7 +205,10 @@ it.each((['fresh', 'resume', 'member', 'member-native', 'member-native-path-a', 
     nativeProcess.observe = value => { boundaryPhases.add(value); };
     onTestFailed(() => console.error('[MCP Voice fixture boundary]', { phase: boundaryPhase, boundaryPhases: [...boundaryPhases] }));
   }
-  const noManagedMcp = kind.startsWith('no-mcp-provider') || kind === 'no-mcp-plugin-exec-refusal' || childCase;
+  const noManagedMcp = kind.startsWith('no-mcp-provider') || kind === 'no-mcp-plugin-exec-refusal' || childCase
+    || kind === 'pre-connect-parent-carrier';
+  // The Session socket reports its Home only after it connects.
+  let observedHome: string | undefined = kind === 'missing-home' || kind === 'pre-connect-parent-carrier' ? undefined : 'srv_pi_owner';
   const mode = kind === 'no-mcp-provider-e2ee' ? 'e2ee' : 'plain';
   const { projectSessionAccessCapabilitiesV1, SessionEffectiveAccessV1Schema } = await import('@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1');
   const { createAdmittedPluginRuntimeFixture } = await import('@/plugins/testkit/admittedRuntime');
@@ -541,7 +544,7 @@ it.each((['fresh', 'resume', 'member', 'member-native', 'member-native-path-a', 
       bindSessionAttachmentNativeRuntime: ApiSessionClient.prototype.bindSessionAttachmentNativeRuntime,
       close: async () => { sessionClosed = true; },
       readPendingQueueStateForLiveWork: async () => ({ known: true, pendingCount: 0, pendingBlockedCount: 0, pendingVersion: 0 }),
-      getServerIdentityId: () => kind === 'missing-home' ? undefined : 'srv_pi_owner',
+      getServerIdentityId: () => observedHome,
       claimCurrentSessionPublisherAuthorityForStartup: async () => ({ status: 'claimed' }),
       refreshSessionSnapshotFromServerRequired: async () => undefined,
       activateDurableMutationDelivery: async () => undefined,
@@ -681,6 +684,26 @@ it.each((['fresh', 'resume', 'member', 'member-native', 'member-native-path-a', 
       if (args[0] === '[MCP] Execution admission refused') throw new Error('File logging boundary unavailable');
       write(...args);
     });
+  }
+  if (kind === 'pre-connect-parent-carrier') {
+    const { startMcpRequesterParent } = await import('./runHostSessionRuntime.mcpRequester.composed.testkit');
+    const live = await startMcpRequesterParent({ credentials, session, api, machineId: 'pi-machine',
+      snapshot, pluginRuntimeRegistryLease: runtimeFixture.lease });
+    try {
+      const resolver = live.readControls()?.resolveAccountSettingsSnapshot;
+      expect(live.parent.mcpServers).toEqual({});
+      // Before connect, the Home is unknown: Agent execution and managed MCP refuse.
+      await expect(resolver?.readAgentExecutionContext?.()).rejects.toMatchObject({ code: 'agent_isolation_unavailable' });
+      await expect(resolver?.({ mcpServerCatalog: true })).rejects.toMatchObject({ code: 'agent_isolation_unavailable' });
+      // An attached Run started after connect is admitted.
+      observedHome = 'srv_pi_owner';
+      expect(await resolver?.readAgentExecutionContext?.()).toMatchObject({
+        requesterIdentity: { kind: 'isolated', separationRequired: false }, isolationEnabled: false });
+      // Once bound, a different Home is refused.
+      observedHome = 'srv_foreign';
+      await expect(resolver?.readAgentExecutionContext?.()).rejects.toMatchObject({ code: 'agent_isolation_unavailable' });
+    } finally { await live.stop(); }
+    return;
   }
   if (kind === 'parent-carrier') {
     const { startMcpRequesterParent } = await import('./runHostSessionRuntime.mcpRequester.composed.testkit');

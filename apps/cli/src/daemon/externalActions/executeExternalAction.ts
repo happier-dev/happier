@@ -10,7 +10,7 @@ import { DEPLOYMENT_DEPLOY_ACTION_ID_V1 } from '@happier-dev/protocol/deployment
 import { apiTokenEncryptionAccessRequired, retainApiTokenDeploymentContentAccess } from '@/auth/apiTokenDeploymentCustody';
 import { prepareApiTokenDeploymentAccountProjection, projectRequesterTelemetryArtifact } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
 import { isProjectWorkspaceSyncPreparationActionV1 } from '@happier-dev/protocol/actions/projectActionFamily';
-import { ACTION_INVOKE_ACTION_ID_V1, isWorkspaceSyncRelationshipWriteActionId, SESSION_MESSAGE_SEND_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { ACTION_INVOKE_ACTION_ID_V1, isExecutionRunStartActionIdV1, isWorkspaceSyncRelationshipWriteActionId, SESSION_MESSAGE_SEND_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { ACTION_OPERATION_CANCEL_ACTION_ID_V1 } from '@happier-dev/protocol/actions/operations/actionIdsV1';
 import { SESSION_WORKSPACE_RETURN_PREPARE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/sessionWorkspaceReturnActionIdsV1';
 import { ActionOperationAddressV1Schema } from '@happier-dev/protocol/actions/operations/addressV1';
@@ -912,7 +912,11 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
       v: 1,
       actionId: actionId.data,
       ...(envelope.data.requestId ? { requestId: envelope.data.requestId } : {}),
-      execution: targetNotLocal(reconciliation.target?.kind === 'session' ? 'target_session_locality' : 'target_machine_locality'),
+      execution: reconciliation.target?.kind === 'session' && addressesExistingExecutionRun(actionId.data)
+        // The Session is not reachable for this requester. Answer as for a Run
+        // that does not exist, so another person learns nothing about it.
+        ? { ok: false, errorCode: 'execution_run_not_found', error: 'Not found' }
+        : targetNotLocal(reconciliation.target?.kind === 'session' ? 'target_session_locality' : 'target_machine_locality'),
     });
   }
 
@@ -1583,6 +1587,11 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
     finally { await timeApprovalPhase('approval.external.requester_dispose', () => requesterContext?.dispose()); }
     trace('daemon.cleanup.end');
   }
+}
+
+/** Run Actions that address an existing Run, rather than create one or list a Session's Runs. */
+function addressesExistingExecutionRun(actionId: string): boolean {
+  return actionId.startsWith('execution.run.') && actionId !== 'execution.run.list' && !isExecutionRunStartActionIdV1(actionId);
 }
 
 function targetNotLocal(phase: 'target_machine_locality' | 'target_session_locality'): ActionExecuteResult {

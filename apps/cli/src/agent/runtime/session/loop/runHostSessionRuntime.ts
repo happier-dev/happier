@@ -2862,6 +2862,15 @@ async function runHostedSessionRuntime(
   const managedMcpExplicitlyEmpty = Object.keys(config.resolvedMcpServers ?? {}).length === 0
     && hasExplicitlyEmptyManagedMcpSelection(runtimeSessionMetadataSnapshot ?? runtimeMetadata);
   let mcpExecutionSource: ReturnType<typeof readMcpExecutionSource> | undefined;
+  // The Session socket reports its Home only once connected, which can be after
+  // startup. Bind the first observed Home; a different Home is never accepted
+  // afterwards, and an unobserved Home is never captured as this Session's.
+  let agentExecutionHome: string | undefined;
+  const readAgentExecutionHome = () => {
+    const observed = session.getServerIdentityId() || undefined;
+    agentExecutionHome ??= observed;
+    return observed !== undefined && observed === agentExecutionHome ? observed : undefined;
+  };
   // The protected Session credential already binds the requester, Session and
   // Home. A launch preference projection supplies no live Account operation.
   const mcpUsesAccountCurrentness = runtimeAuthority.accountCredentials !== null
@@ -2872,7 +2881,8 @@ async function runHostedSessionRuntime(
     if (mcpUsesAccountCurrentness && !isSessionOpenAccountCurrent()) {
       return refuseMcpExecutionSource('requester_authority_unavailable');
     }
-    mcpExecutionSource ??= readMcpExecutionSource({ credentials: runtimeAuthority.sessionCredentials,
+    const homeServerIdentityId = readAgentExecutionHome();
+    const pending = mcpExecutionSource ?? readMcpExecutionSource({ credentials: runtimeAuthority.sessionCredentials,
       catalogCredentials: runtimeAuthority.accountCredentials, sessionId: currentLifecycleSession.sessionId,
       machineId, serverHttpBaseUrl: sessionOpenContext.home.serverUrl, localWorkflow: config.localWorkflow,
       ...(daemonTurnContributionsBridge || runtimeOpts.accountSettingsContext?.sessionHostLaunchOnly
@@ -2882,11 +2892,13 @@ async function runHostedSessionRuntime(
           } }
         : {}),
       accountSession: { serverId: sessionOpenContext.home.serverId,
-        homeServerIdentityId: session.getServerIdentityId(),
+        homeServerIdentityId,
         admittedOwnerRead: session.hasCommittedLaunchSnapshot ? session.readCommittedLaunchOwner() : undefined,
         isCurrent: isSessionOpenAccountCurrent },
       signal: startupRegistrationLifetime.signal });
-    const source = await mcpExecutionSource;
+    // A result read before the Home was observed is not this Session's answer.
+    if (homeServerIdentityId) mcpExecutionSource = pending;
+    const source = await pending;
     signal?.throwIfAborted();
     if (mcpUsesAccountCurrentness && !isSessionOpenAccountCurrent()) {
       return refuseMcpExecutionSource('requester_authority_unavailable');
@@ -2947,10 +2959,11 @@ async function runHostedSessionRuntime(
   };
   // Child Runs inherit this exact captured reader. Neither their authored input
   // nor ambient Account state can manufacture a replacement execution source.
-  const agentExecutionHome = session.getServerIdentityId();
   let agentExecutionSource: ReturnType<typeof readMcpExecutionSource> | undefined;
   const readSessionAgentExecutionSource = () => {
-    agentExecutionSource ??= (async () => {
+    if (agentExecutionSource) return agentExecutionSource;
+    const homeServerIdentityId = readAgentExecutionHome();
+    const pending = (async () => {
       const parent = await readSessionMcpExecutionSource(startupRegistrationLifetime.signal);
       // Local person presence is not an Agent proof. Qualify the same held
       // Account/Machine source once, without creating a Session birth.
@@ -2960,14 +2973,15 @@ async function runHostedSessionRuntime(
           sessionId: currentLifecycleSession.sessionId, machineId,
           serverHttpBaseUrl: sessionOpenContext.home.serverUrl,
           accountSession: { serverId: sessionOpenContext.home.serverId,
-            homeServerIdentityId: agentExecutionHome,
+            homeServerIdentityId,
             admittedOwnerRead: session.hasCommittedLaunchSnapshot ? session.readCommittedLaunchOwner() : undefined,
             isCurrent: isSessionOpenAccountCurrent },
           signal: startupRegistrationLifetime.signal })
         : parent;
       return qualifyMcpExecutionSourceForHost(source, startupRegistrationLifetime.signal);
     })();
-    return agentExecutionSource;
+    if (homeServerIdentityId) agentExecutionSource = pending;
+    return pending;
   };
   Object.assign(resolveSessionAccountSettingsSnapshot, {
     readOperationContext: () => readSessionOpenAccountOperation() ?? null,
@@ -2989,16 +3003,20 @@ async function runHostedSessionRuntime(
       signal?.throwIfAborted();
       startupRegistrationLifetime.signal.throwIfAborted();
       const operation = readSessionOpenAccountOperation();
-      if (!operation || !agentExecutionHome || session.getServerIdentityId() !== agentExecutionHome
-        || !isSessionOpenAccountCurrent() || !await operation.isCurrent(signal)) {
+      const home = readAgentExecutionHome();
+      if (!home) {
+        return refuseMcpExecutionSource('requester_authority_unavailable',
+          agentExecutionHome ? 'session_home_changed' : 'session_home_unobserved');
+      }
+      if (!operation || !isSessionOpenAccountCurrent() || !await operation.isCurrent(signal)) {
         return refuseMcpExecutionSource('requester_authority_unavailable');
       }
       const source = await readSessionAgentExecutionSource();
       signal?.throwIfAborted();
       startupRegistrationLifetime.signal.throwIfAborted();
       if (source.kind !== 'requester' || source.identity.kind !== 'isolated'
-        || source.identity.accountAutomation || source.hostHomeServerIdentityId !== agentExecutionHome
-        || session.getServerIdentityId() !== agentExecutionHome || !isSessionOpenAccountCurrent()
+        || source.identity.accountAutomation || source.hostHomeServerIdentityId !== home
+        || readAgentExecutionHome() !== home || !isSessionOpenAccountCurrent()
         || !source.credentials || !sameStoredCredentials(operation.credentials, runtimeAuthority.accountCredentials)
         || readInstallationIdentityIfExistsSync()?.installationId !== source.identity.requester.installationId) {
         return refuseMcpExecutionSource('requester_authority_unavailable');
@@ -3012,7 +3030,7 @@ async function runHostedSessionRuntime(
       }
       signal?.throwIfAborted();
       startupRegistrationLifetime.signal.throwIfAborted();
-      if (!isSessionOpenAccountCurrent() || session.getServerIdentityId() !== agentExecutionHome
+      if (!isSessionOpenAccountCurrent() || readAgentExecutionHome() !== home
         || readInstallationIdentityIfExistsSync()?.installationId !== source.identity.requester.installationId
         || !await operation.isCurrent(signal)) return refuseMcpExecutionSource('requester_authority_unavailable');
       return { requesterIdentity: { kind: 'isolated' as const, requester: source.identity.requester,
@@ -3138,7 +3156,7 @@ async function runHostedSessionRuntime(
     const nativeExecutionSource = launch?.agentIsolationMemberIdentity || launch?.agentIsolationRuntimeHome || isolationEnabled
       ? await readSessionAgentExecutionSource() : { kind: 'local_user' as const };
     const isolatedMaterial = await resolveSessionMcpNativeLaunchMaterial({
-      launch, isolationEnabled, homeServerIdentityId: session.getServerIdentityId(),
+      launch, isolationEnabled, homeServerIdentityId: readAgentExecutionHome(),
       source: nativeExecutionSource,
       signal: startupRegistrationLifetime.signal,
     });

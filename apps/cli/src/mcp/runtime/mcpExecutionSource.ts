@@ -17,11 +17,14 @@ export type McpExecutionSource =
   | Readonly<{ kind: 'requester'; identity: HostRequesterExecutionIdentity; credentials?: StoredCredentials;
       hostHomeServerIdentityId?: string }>;
 
+/** Local-file diagnostic only: names which check refused. Never sent on the wire. */
+export type McpExecutionRefusalBranch = 'session_home_unobserved' | 'session_home_changed' | 'account_home_unobserved';
+
 export function refuseMcpExecutionSource(reason: Extract<HostRequesterExecutionIdentity, { kind: 'unknown' }>['reason']
-  | 'agent_launch_kind_unavailable'): never {
+  | 'agent_launch_kind_unavailable', branch?: McpExecutionRefusalBranch): never {
   try {
     logger.warnLocalFile('[MCP] Execution admission refused', { code: 'agent_isolation_unavailable', reason,
-      launchKind: 'mcp_stdio', phase: 'mcp_execution_admission' });
+      launchKind: 'mcp_stdio', phase: 'mcp_execution_admission', ...(branch ? { branch } : {}) });
   } catch { /* File diagnostics cannot replace the original no-effect refusal. */ }
   // Both the Plugin ABI and the existing Machine RPC transport must retain the
   // same closed refusal code. The transport reads its own rpcErrorCode carrier.
@@ -100,7 +103,8 @@ export async function readMcpExecutionSource(input: Readonly<{
       && (accountAutomation ? isHostRequesterUnrestrictedOwner(identity) : identity.kind === 'isolated' && !identity.separationRequired)) {
       return { kind: 'requester', identity, credentials, hostHomeServerIdentityId: accountBinding.homeServerIdentityId };
     }
-    return refuseMcpExecutionSource('requester_authority_unavailable');
+    return refuseMcpExecutionSource('requester_authority_unavailable',
+      accountBinding && !accountBinding.homeServerIdentityId ? 'account_home_unobserved' : undefined);
   }
   if (!scope || !credentials || scope.serverId !== custody.attribution.serverId
     || (input.sessionId !== undefined && custody.sessionId !== input.sessionId)
