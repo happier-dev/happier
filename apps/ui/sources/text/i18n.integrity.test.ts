@@ -177,6 +177,8 @@ const IGNORED_UNTRANSLATED_KEYS_BY_LOCALE: Readonly<Record<string, ReadonlySet<s
     pl: new Set([
         // Agent is the ordinary localized noun for an executable coding Agent.
         'settingsPlugins.surfaces.kinds.agent',
+        // Store listing source: "Folder" is the ordinary Polish word too.
+        'settingsPlugins.surfaces.listingFolder',
         // Boards (INT §5.1): the ordinary words these locales use (Board, Canvas, Offline, Online, Workflow, Session(s), Machine(s), Name, Layout).
         'workStatus.buckets.offline',
         'boards.card.machine.online',
