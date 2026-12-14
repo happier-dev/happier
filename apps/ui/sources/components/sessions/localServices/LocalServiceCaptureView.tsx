@@ -78,7 +78,7 @@ const WINDOW_MS: Readonly<Record<WindowId, number>> = {
 
 type CaptureStatus = Extract<DatabaseCaptureStatusResultV1, { ok: true }>;
 /** What the view's body shows: the one decision the time window and the status line follow. */
-type CaptureBodyKind = 'reading' | 'unavailable' | 'off' | 'fault' | 'waiting' | 'list';
+type CaptureBodyKind = 'reading' | 'unavailable' | 'off' | 'fault' | 'empty' | 'list';
 
 /** Tells the view whether the open request's detail is the page (pushed on a phone), from the Collection's own fact. */
 function DetailIsPageReporter(props: Readonly<{ isPage: boolean; onChange: (isPage: boolean) => void }>): null {
@@ -299,14 +299,14 @@ export function LocalServiceCaptureView(
           : enabled === true && fault && data && data.items.length === 0 && !state.reading
             ? 'fault'
           : enabled === true && data && data.list !== 'logs' && data.items.length === 0 && !state.reading
-            ? 'waiting'
+            ? 'empty'
             : data
               ? 'list'
               : 'reading';
   const stale = bodyKind === 'list' && failed;
   // The bar says only "Preparing" or "Capture on", and only when no line already says the capture's state.
-  // Waiting already says capture is on and listening, so the bar does not repeat it as a bare "Capture on".
-  const statusText = stale || gaps !== null || restartRequired || bodyKind === 'waiting' || enabled === false
+  // The empty state takes the place of the capture status line.
+  const statusText = stale || gaps !== null || restartRequired || bodyKind === 'empty' || enabled === false
     ? null
     : ready?.preparing
       ? t('deploymentTelemetry.local.preparing')
@@ -358,6 +358,7 @@ export function LocalServiceCaptureView(
       </View>
     </View>
   );
+  const emptyEndpoints = data?.list === 'endpoints';
   const body =
     bodyKind === 'unavailable' ? (
       <SurfaceStateCard
@@ -416,13 +417,13 @@ export function LocalServiceCaptureView(
         } } : {})}
       />
       </SurfaceStateSizeProvider>
-    ) : bodyKind === 'waiting' ? (
+    ) : bodyKind === 'empty' ? (
       <SurfaceStateCard
-        testID={`${testID}-waiting`}
+        testID={`${testID}-${emptyEndpoints ? 'empty-endpoints' : 'waiting'}`}
         kind="empty"
         iconName="globe"
-        title={t('deploymentTelemetry.local.waitingTitle')}
-        reason={t('deploymentTelemetry.local.waitingBody')}
+        title={t(emptyEndpoints ? 'deploymentTelemetry.local.emptyEndpointsTitle' : 'deploymentTelemetry.local.waitingTitle')}
+        reason={t(emptyEndpoints ? 'deploymentTelemetry.local.emptyEndpointsBody' : 'deploymentTelemetry.local.waitingBody')}
         {...(openApp ? {
           action: {
             label: t('localServices.actions.openA11y', { service: openApp.address }),

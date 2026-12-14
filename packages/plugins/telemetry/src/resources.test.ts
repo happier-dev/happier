@@ -598,7 +598,7 @@ describe('capture demanded Resource through real public Actions', () => {
         const other = (id: string) => row(id, { ...target, source: { ...target.source, variable: 'OTHER_DATABASE_URL' } });
         try {
             const retained = { ...row('retained'), at: Date.now() - 120_000 };
-            const selected = { ...row('selected'), at: Date.now() - 100, traceId, parentSpanId: 'request' };
+            const selected = { ...row('selected'), at: Date.now() - 100, traceId, parentSpanId: 'query-parent' };
             await lease.runtime.store.write([selected, retained, other('other')]);
             const resource = host.registration('resources', database.DATABASE_CAPTURE_RESOURCE_ID_V1);
             if (!resource?.createProducer) throw new Error('Capture Resource is missing');
@@ -612,11 +612,23 @@ describe('capture demanded Resource through real public Actions', () => {
                     expect(baseline).toMatchObject({ view: 'queries', result: { groups: [{
                         shape: 'select ?', calls: 2, executionsPerRequest: null,
                     }] } });
+                    await lease.runtime.store.write([other('unrelated-member-arrival')]);
+                    console.info('unrelated member invalidations', notify.mock.calls.length);
+                    expect.soft(notify).not.toHaveBeenCalled();
+                    notify.mockClear();
                     await lease.runtime.store.write([{
                         id: 'request', worktree: selected.worktree, kind: 'span', source: 'otlp',
                         at: selected.at - 1, traceId, spanId: 'request', spanKind: 2, endpointRoute: '/widgets',
                     }]);
                     expect(notify).toHaveBeenCalledOnce();
+                    expect(await read()).toMatchObject({ view: 'queries', result: { groups: [{
+                        calls: 2, executionsPerRequest: null,
+                    }] } });
+                    await lease.runtime.store.write([{
+                        id: 'query-parent', worktree: selected.worktree, kind: 'query', source: 'otlp',
+                        at: selected.at - 1, traceId, spanId: 'query-parent', parentSpanId: 'request', spanKind: 3,
+                    }]);
+                    expect(notify).toHaveBeenCalledTimes(2);
                     expect(await read()).toMatchObject({ view: 'queries', result: { groups: [{
                         calls: 2, executionsPerRequest: 1, exampleRequest: { traceId, route: '/widgets' },
                     }] } });

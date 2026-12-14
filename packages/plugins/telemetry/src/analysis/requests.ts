@@ -170,32 +170,39 @@ requestAncestry(executionId,durationMs,traceId,spanId,requestEvidenceId,spanKind
 ),
 `;
 
-export const REQUEST_DATABASE_TIME_SQL_CTES = `
-${REQUEST_SPANS_SQL_CTES}
+/** The caller supplies executionEvidence from the admitted query scope. */
+export const REQUEST_EXECUTIONS_SQL_CTES = `
 linkedExecutions AS (
  SELECT id,traceId,spanId,parentSpanId,source,durationMs,executionIdentity,
  COUNT(*) OVER executionGroup AS candidateCount,
  COUNT(*) FILTER (WHERE source = 'wire') OVER executionGroup AS wireCount,
+ MAX(id) FILTER (WHERE source = 'otlp') OVER executionGroup AS pairedAppId,
  ROW_NUMBER() OVER (
   executionGroup ORDER BY source DESC
  ) AS timingOrder,
  FIRST_VALUE(parentSpanId) OVER (
   executionGroup ORDER BY parentSpanId IS NULL,source
  ) AS pairedParentSpanId
- FROM captureEvidence
+ FROM executionEvidence
  WHERE kind = 'query' AND source IN ('wire','otlp')
   AND traceId IS NOT NULL AND traceId <> '' AND spanId IS NOT NULL AND spanId <> '' AND executionIdentity IS NOT NULL AND executionIdentity <> ''
  WINDOW executionGroup AS (PARTITION BY traceId,spanId,executionIdentity)
 ),
 logicalExecutions AS MATERIALIZED (
  SELECT id,traceId,spanId,CASE WHEN candidateCount = 2 AND wireCount = 1 THEN pairedParentSpanId ELSE parentSpanId END AS knownParentSpanId,
- COALESCE(durationMs,0) AS durationMs FROM linkedExecutions WHERE timingOrder = 1 OR candidateCount <> 2 OR wireCount <> 1
+ COALESCE(durationMs,0) AS durationMs, CASE WHEN candidateCount = 2 AND wireCount = 1 THEN pairedAppId END AS pairedAppId
+ FROM linkedExecutions WHERE timingOrder = 1 OR candidateCount <> 2 OR wireCount <> 1
  UNION ALL
- SELECT id,traceId,spanId,parentSpanId AS knownParentSpanId,COALESCE(durationMs,0) AS durationMs
- FROM captureEvidence
+ SELECT id,traceId,spanId,parentSpanId AS knownParentSpanId,COALESCE(durationMs,0) AS durationMs,NULL
+ FROM executionEvidence
  WHERE kind = 'query' AND source IN ('wire','otlp')
   AND (traceId IS NULL OR traceId = '' OR spanId IS NULL OR spanId = '' OR executionIdentity IS NULL OR executionIdentity = '')
-),
+),`;
+
+export const REQUEST_DATABASE_TIME_SQL_CTES = `
+${REQUEST_SPANS_SQL_CTES}
+executionEvidence AS (SELECT * FROM captureEvidence),
+${REQUEST_EXECUTIONS_SQL_CTES}
 ${REQUEST_ANCESTRY_SQL_CTE}
 requestDatabaseTimes AS (
  SELECT traceId,spanId,SUM(durationMs) AS databaseTimeMs FROM requestAncestry WHERE spanKind = 2 GROUP BY traceId,spanId

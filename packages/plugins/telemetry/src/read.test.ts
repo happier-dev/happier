@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { createCanonicalJsonSigningInput } from '@happier-dev/plugin-sdk';
+import { PLUGIN_DAEMON_DATABASE_DEFAULT_LIMITS_V1, type DaemonDatabaseRow, type DaemonDatabaseValue } from '@happier-dev/plugin-sdk/storage';
 import { createCaptureReader, observedEndpointErrorRate } from './read.js';
 import { captureMigrations, createCaptureStore, type CaptureEvent } from './store/capture.js';
 import { createCaptureSqliteFixture } from './testing/sqlite.js';
@@ -17,8 +18,160 @@ function query(id: string, parameterIdentity: string): CaptureEvent {
 }
 
 describe('selected capture reads through SQLite', () => {
+    it('opens the exact SQL shape returned by groups even when its text cannot fit in the execution statement', async () => {
+        const f = createCaptureSqliteFixture();
+        try {
+            for (const migration of captureMigrations) await migration.up(f.db);
+            const databaseMember = {
+                kind: 'worktree', accountId: 'account', installationId: 'installation', projectKey: 'project',
+                workspace: { serverId: 'home', workspaceId: 'workspace', machineId: 'machine', rootPath: '/project' },
+                source: { kind: 'service', serviceId: 'api', variable: 'DATABASE_URL' },
+            } as const;
+            async function queryWithHostLimit<T extends DaemonDatabaseRow>(statement: string, params: readonly DaemonDatabaseValue[] = []) {
+                const bytes = params.reduce<number>((size, value) => size
+                    + (typeof value === 'string' ? Buffer.byteLength(value) : value === null ? 1 : 8), Buffer.byteLength(statement));
+                expect(bytes).toBeLessThanOrEqual(PLUGIN_DAEMON_DATABASE_DEFAULT_LIMITS_V1.maximumInputBytes);
+                return f.db.query<T>(statement, params);
+            }
+            const store = createCaptureStore({
+                ...f.db, query: queryWithHostLimit,
+                transaction: operation => f.db.transaction(tx => operation({ ...tx, query: queryWithHostLimit })),
+            }, () => {});
+            const databaseMemberKey = createCanonicalJsonSigningInput(databaseMember);
+            const text = 'select '.padEnd(13_000, 'x');
+            await store.write([
+                { ...query('matching', 'a'), shape: text, databaseMemberKey },
+                { ...query('similar', 'a'), shape: text + 'x', databaseMemberKey },
+            ]);
+            const scope = { worktree, databaseMember, limit: 8 };
+            const groups = await store.groupedQueries(scope, { kind: 'groups' });
+            expect(groups.groups?.[0]?.shape).toBe(text);
+            const page = await store.groupedQueries(scope, { kind: 'executions', shape: text });
+            expect(page.items.map(row => row.id)).toEqual(['matching']);
+        } finally { f.close(); }
+    });
+
+    it('keeps the existing statement-shape tie order across pages for Unicode identifiers', async () => {
+        const f = createCaptureSqliteFixture();
+        try {
+            for (const migration of captureMigrations) await migration.up(f.db);
+            const databaseMember = {
+                kind: 'worktree', accountId: 'account', installationId: 'installation', projectKey: 'project',
+                workspace: { serverId: 'home', workspaceId: 'workspace', machineId: 'machine', rootPath: '/project' },
+                source: { kind: 'service', serviceId: 'api', variable: 'DATABASE_URL' },
+            } as const;
+            const databaseMemberKey = createCanonicalJsonSigningInput(databaseMember);
+            const shapes = ['select "plain"', 'select "🙂"', 'select "\uE000"'];
+            const store = createCaptureStore(f.db, () => {});
+            await store.write(shapes.map((shape, index) => ({ ...query(`query-${index}`, 'a'), shape, databaseMemberKey })));
+            const scope = { worktree, databaseMember, limit: 2 };
+            const first = await store.groupedQueries(scope, { kind: 'groups' });
+            expect(first.groups?.map(group => group.shape)).toEqual(shapes.slice(0, 2));
+            const next = await store.groupedQueries(scope, { kind: 'groups', offset: first.nextGroupOffset });
+            expect(next.groups?.map(group => group.shape)).toEqual(shapes.slice(2));
+            expect(next.nextGroupOffset).toBeUndefined();
+        } finally { f.close(); }
+    });
+
+    it('keeps grouped and execution pages bounded with thousands of retained queries across database members', async () => {
+        const f = createCaptureSqliteFixture();
+        try {
+            for (const migration of captureMigrations) await migration.up(f.db);
+            const databaseMember = {
+                kind: 'worktree', accountId: 'account', installationId: 'installation', projectKey: 'project',
+                workspace: { serverId: 'home', workspaceId: 'workspace', machineId: 'machine', rootPath: '/project' },
+                source: { kind: 'service', serviceId: 'api', variable: 'DATABASE_URL' },
+            } as const;
+            const memberKeys = ['DATABASE_URL', 'AUDIT_URL', 'JOBS_URL'].map(variable =>
+                createCanonicalJsonSigningInput({ ...databaseMember, source: { ...databaseMember.source, variable } }));
+            let sqliteMs = 0;
+            const store = createCaptureStore({ ...f.db, async query<T extends DaemonDatabaseRow>(statement: string, params?: readonly DaemonDatabaseValue[]) {
+                const start = performance.now();
+                try { return await f.db.query<T>(statement, params); }
+                finally { sqliteMs += performance.now() - start; }
+            } }, () => {});
+            await store.write(Array.from({ length: 1_500 }, (_, trace) => {
+                const traceId = trace.toString(16).padStart(32, '0');
+                const request = root(`request-${trace}`, traceId, 10 * trace);
+                return [request, ...memberKeys.map((databaseMemberKey, member) => ({
+                    ...query(`query-${trace}-${member}`, String(trace)),
+                    worktree, traceId, at: 10 * trace + 1, parentSpanId: request.id, databaseMemberKey,
+                    shape: `select ${trace % 21}`, durationMs: trace % 30,
+                }))];
+            }).flat());
+            const read = createCaptureReader(store);
+            const scope = { worktree, databaseMember, limit: 8 };
+            const measure = async (label: string, operation: () => ReturnType<typeof read.groupedQueries>) => {
+                f.statements.length = 0;
+                f.queryRows.length = 0;
+                sqliteMs = 0;
+                const start = performance.now();
+                const page = await operation();
+                const elapsedMs = performance.now() - start;
+                const rows = f.queryRows.reduce((total, count) => total + count, 0);
+                console.info(label, { statements: f.statements.length, rows, sqliteMs, jsMs: elapsedMs - sqliteMs, elapsedMs });
+                expect.soft(f.statements, label).toHaveLength(1);
+                expect.soft(rows, label).toBeLessThanOrEqual(scope.limit);
+                return page;
+            };
+            const head = await measure('group head', () => read.groupedQueries(scope, { kind: 'groups' }));
+            expect(head.nextGroupOffset).toBe(8);
+            expect(head.groups?.map(group => group.shape)).toEqual(['select 0', 'select 1', 'select 2', 'select 3', 'select 4', 'select 5', 'select 6', 'select 7']);
+            const more = await measure('group continuation', () => read.groupedQueries(scope, { kind: 'groups', offset: head.nextGroupOffset }));
+            expect(more.groups?.[0]?.shape).toBe('select 8');
+            const executions = await measure('execution head', () => read.groupedQueries(scope, { kind: 'executions', shape: 'select 0' }));
+            expect(executions.items[0]?.id).toBe('query-1491-0');
+            expect(executions.nextCursor).toBeDefined();
+            const next = await measure('execution continuation', () => read.groupedQueries({ ...scope, before: executions.nextCursor }, { kind: 'executions', shape: 'select 0' }));
+            expect(next.items[0]?.id).toBe('query-1323-0');
+        } finally { f.close(); }
+    });
+
     it('keeps a zero-request observed error rate unknown', () => {
         expect(observedEndpointErrorRate({ requestCount: 0, errorCount: 0 })).toBeNull();
+    });
+
+    it('keeps wire attribution and N+1 evidence when execution paging crosses the app half of a pair', async () => {
+        const f = createCaptureSqliteFixture();
+        try {
+            for (const migration of captureMigrations) await migration.up(f.db);
+            const databaseMember = {
+                kind: 'worktree', accountId: 'account', installationId: 'installation', projectKey: 'project',
+                workspace: { serverId: 'home', workspaceId: 'workspace', machineId: 'machine', rootPath: '/project' },
+                source: { kind: 'service', serviceId: 'api', variable: 'DATABASE_URL' },
+            } as const;
+            const databaseMemberKey = createCanonicalJsonSigningInput(databaseMember);
+            const shape = 'select name from users where id = ?';
+            const store = createCaptureStore(f.db, () => {});
+            await store.write([
+                root('request-a', 'trace-a', 1),
+                { ...query('app', 'b'), databaseMemberKey, at: 100, executionIdentity: 'tag', callsite: 'users.ts:42' },
+                { ...query('wire', 'b'), databaseMemberKey, at: 11, spanId: 'app', spanKind: null, source: 'wire',
+                    shape: null, statementKind: 'unknown', executionIdentity: 'tag', durationMs: 9 },
+                { ...query('newest', 'a'), databaseMemberKey, at: 50, durationMs: 4 },
+                { ...query('retry', 'c'), databaseMemberKey, at: 8, retryOf: 'newest' },
+                { ...query('control', 'd'), databaseMemberKey, at: 60, statementKind: 'control', durationMs: 100 },
+                { ...query('anonymous', 'e'), databaseMemberKey, at: 9, shape: null, durationMs: null },
+            ]);
+            const reader = createCaptureReader(store);
+            const scope = { worktree, databaseMember, limit: 1 };
+            const groups = await reader.groupedQueries(scope, { kind: 'groups' });
+            expect(groups).toEqual({ items: [], nextGroupOffset: 1, groups: [{
+                shape, calls: 3, p95Ms: 9, executionsPerRequest: 3, likelyNPlusOne: true, callsite: 'users.ts:42',
+                exampleRequest: { traceId: 'trace-a', spanId: 'request-a', method: 'GET', route: '/users/:id' },
+            }] });
+            const unnamed = await reader.groupedQueries(scope, { kind: 'groups', offset: groups.nextGroupOffset });
+            expect(unnamed.groups?.[0]).toMatchObject({ shape: null, p95Ms: 0, likelyNPlusOne: false });
+            expect(unnamed.nextGroupOffset).toBeUndefined();
+            const head = await reader.groupedQueries(scope, { kind: 'executions', shape });
+            expect(head.nextCursor).toEqual({ at: 50, id: 'newest' });
+            const older = await reader.groupedQueries({ ...scope, before: head.nextCursor }, { kind: 'executions', shape });
+            expect(older.items).toMatchObject([{ id: 'wire', at: 11, durationMs: 9, shape, callsite: 'users.ts:42', statementKind: 'unknown' }]);
+            expect(older.nextCursor).toEqual({ at: 11, id: 'wire' });
+            const last = await reader.groupedQueries({ ...scope, before: older.nextCursor }, { kind: 'executions', shape });
+            expect(last.items.map(row => row.id)).toEqual(['retry']);
+            expect(last.nextCursor).toBeUndefined();
+        } finally { f.close(); }
     });
 
     it('projects slow children and log correlation from only the selected trace summaries', async () => {

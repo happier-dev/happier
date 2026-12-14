@@ -198,7 +198,7 @@ export function CaptureEndpoints(
       // A route's figures are compared together: the table stands only where every column fits beside the route, and a
       // phone recomposes each row to its route and its figures line rather than dropping them (lab dbCapture-endpointsp).
       tableMinWidth={ENDPOINT_TABLE_MIN_WIDTH}
-      empty={text('plugins.telemetry.capture.noRequests', 'Waiting for the first request')}
+      empty={text('plugins.telemetry.capture.noEndpoints', 'No grouped endpoints. Requests without a route template appear in Traces.')}
       {...(actions && actions.length > 0 ? { useRowActions } : {})}
       more={props.more ?? null}
       onOpen={props.onOpen ? view => props.onOpen?.(view.endpoint) : undefined}

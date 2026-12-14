@@ -308,6 +308,8 @@ export type Copy = Readonly<{
     restartReason: string;
     waitingTitle: string;
     waitingBody: string;
+    emptyEndpointsTitle: string;
+    emptyEndpointsBody: string;
     faultFailedTitle: (p: Readonly<{ service: string }>) => string;
     faultUnhealthyTitle: (p: Readonly<{ service: string }>) => string;
     faultBody: string;
@@ -711,6 +713,8 @@ const en: Copy = {
     restartReason: 'Capture changed while they were running.',
     waitingTitle: 'Waiting for the first request',
     waitingBody: 'Open the app and its requests appear here as they happen.',
+    emptyEndpointsTitle: 'No grouped endpoints',
+    emptyEndpointsBody: 'Requests without a route template appear in Traces.',
     faultFailedTitle: ({ service }) => `${service} isn’t running`,
     faultUnhealthyTitle: ({ service }) => `${service} isn’t responding`,
     faultBody: 'Capture picks up again once it’s running. The details show what it reported.',

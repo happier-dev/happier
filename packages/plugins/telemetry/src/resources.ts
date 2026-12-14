@@ -263,9 +263,8 @@ export function createCaptureResourceRuntime(options: Readonly<{
                         }
                         const readsRequestEvidence = follow.input.view === 'queries' && 'queryView' in follow.input.input
                             && follow.input.input.queryView.kind === 'groups';
-                        // Request spans and OTLP ancestry can arrive after a wire row, without a member key.
                         const selection = follow.kind === 'status' ? undefined : readsRequestEvidence
-                            ? { kinds: ['query', 'span'] as const }
+                            ? { kinds: ['query'] as const, databaseMember: admission.databaseMember, requestEvidence: true as const }
                             : { kinds: listCaptureKinds[follow.input.view], databaseMember: admission.databaseMember };
                         stop = options.subscribe([admission.partition], () => invalidate?.(), selection);
                         return { readers: createCaptureSelectedSourceReaders(admission), admission };

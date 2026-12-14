@@ -25,8 +25,8 @@ type LocalCaptureBinding = LocalCaptureProject & {
  restartRequired?: true;
 };
 type PartitionListener = (partitions: readonly string[]) => void;
-type CaptureSubscription = Readonly<{ kinds: readonly CaptureChangeKind[]; databaseMember?: DatabaseWorktreeTargetV1 }>;
-type CaptureListenerSelection = Readonly<{ kinds: readonly CaptureChangeKind[]; databaseMemberKey?: string }>;
+type CaptureSubscription = Readonly<{ kinds: readonly CaptureChangeKind[]; databaseMember?: DatabaseWorktreeTargetV1; requestEvidence?: true }>;
+type CaptureListenerSelection = Omit<CaptureSubscription, 'databaseMember'> & Readonly<{ databaseMemberKey?: string }>;
 type CaptureRuntimeContext = {
  signal: AbortSignal;
  services: {
@@ -60,7 +60,7 @@ export function createCaptureBackgroundOwner() {
   for (const partition of partitions) {
    const changed = changes?.get(partition);
    for (const [listener, selection] of listeners.get(partition) ?? []) {
-    if (!changed || !selection || changed.kinds.has('coverage') || selection.kinds.some(kind => {
+    if (!changed || !selection || changed.kinds.has('coverage') || (selection.requestEvidence && changed.requestEvidenceChanged) || selection.kinds.some(kind => {
      if (!changed.kinds.has(kind)) return false;
      const members = changed.databaseActivityMembers;
      return (kind !== 'query' && kind !== 'transaction') || selection.databaseMemberKey === undefined || !members
@@ -277,7 +277,7 @@ export function createCaptureBackgroundOwner() {
   run: run satisfies BackgroundServiceRunner,
   readRuntime(): CaptureRuntime | null { return shared?.runtime ?? null; },
   subscribe(partitions: readonly string[], listener: PartitionListener, selection?: CaptureSubscription): () => void {
-   const scope = selection && { kinds: selection.kinds,
+   const scope = selection && { kinds: selection.kinds, requestEvidence: selection.requestEvidence,
     databaseMemberKey: selection.databaseMember && createCanonicalJsonSigningInput(selection.databaseMember) };
    for (const partition of partitions) {
     const selected = listeners.get(partition) ?? new Map();

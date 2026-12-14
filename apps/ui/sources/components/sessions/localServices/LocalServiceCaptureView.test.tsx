@@ -706,21 +706,26 @@ describe('LocalServiceCaptureView', () => {
     } finally { await screen.unmount(); }
   });
 
-  // DESIGN2-JUDGE-1208 dbCapture-empty: waiting for traffic offers the running app, and the bar adds no bare "Capture on".
-  it('offers to open the running app while it waits for the first request, and says it is waiting once', async () => {
+  it('directs people to Traces when no endpoint has a route template, and still offers to open the app', async () => {
+    const request = { id: 'plain-http', worktree: 'checkout-main', kind: 'span', source: 'otlp', at: Date.now(),
+      traceId: 'plain-http-trace', spanId: 'root', spanKind: 2, serviceName: 'web', httpStatusCode: 500 };
     const { invoke } = machine(call => call.actionId.endsWith('/capture/status')
       ? { ok: true, source, coverage, enabled: true }
-      : { ok: true, source, items: [] });
+      : { ok: true, source, items: call.actionId.endsWith('/capture/traces/list') ? [request] : [] });
     const open = vi.fn(async () => undefined);
     const screen = await renderScreen(view(invoke, 'endpoints', undefined, true, undefined,
       { name: 'web', address: 'localhost:3000', open }));
     try {
       await settle();
-      expect(screen.findByTestId('capture-waiting')).not.toBeNull();
+      expect(screen.findByTestId('capture-empty-endpoints')).not.toBeNull();
+      expect(screen.getTextContent()).toContain('Traces');
       expect(screen.findByTestId('capture-open-app')?.props.accessibilityLabel).toBe('Open localhost:3000');
       expect(screen.getTextContent()).not.toMatch(/Capture on/);
       await screen.pressByTestIdAsync('capture-open-app');
       expect(open).toHaveBeenCalledOnce();
+      await screen.update(view(invoke, 'traces'));
+      await settle();
+      expect(screen.findByTestId('telemetry.capture.trace.plain-http')).not.toBeNull();
     } finally { await screen.unmount(); }
   });
 
@@ -794,7 +799,7 @@ describe('LocalServiceCaptureView', () => {
 
     it('leaves a sibling that reports no fault ordinary', async () => {
       const { invoke } = emptyCapture();
-      const screen = await renderScreen(view(invoke, 'endpoints'));
+      const screen = await renderScreen(view(invoke, 'traces'));
       try {
         await settle();
         expect(screen.findByTestId('capture-fault')).toBeNull();

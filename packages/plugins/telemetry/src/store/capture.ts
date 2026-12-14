@@ -7,6 +7,8 @@ import { PLUGIN_DAEMON_DATABASE_DEFAULT_LIMITS_V1 as limits } from '@happier-dev
 import { compactDatabaseFindingsMigration, createProductionFindingStore, databaseFindingMigration, databaseFindingRetention, productionFindingMigration, productionFindingRetention } from './productionFindingStore.js';
 import { createMetricStore, metricMigration, metricRetention, writeMetricPoints } from './metrics.js';
 import { captureUpsert, writeCaptureRows } from './writeRows.js';
+import { captureSummaryFields as summaryFields, sizedCapturePage } from './capturePage.js';
+import { readCaptureQueryPage } from './captureQueries.js';
 import { costMigration, createCostStore } from './costs.js';
 import { worktreeMigration, createCaptureWorktrees, writeCaptureWorktree } from './worktrees.js';
 import type { DatabaseCaptureCostMetadataV1 } from '@happier-dev/database-protocol';
@@ -52,19 +54,7 @@ export const captureMigrations: readonly DaemonDatabaseMigration[] = [{ version:
  await tx.execute('CREATE INDEX captureExceptionRetention ON captureExceptions(at)');
  await tx.execute('CREATE INDEX captureKindTime ON captureSummaries(worktree,kind,at,id)');
 } }, compactDatabaseFindingsMigration];
-const summaryFields = ['id','worktree','kind','source','at','shape','traceId','spanId','durationMs','outcome','parentSpanId','spanKind','serviceName','endpointMethod','endpointRoute','httpStatusCode','statementKind','parameterIdentity','executionIdentity','callsite','transactionId','retryOf','connectionId','severityNumber'] as const;
 const summaryWriteFields = [...summaryFields, 'serviceVersion', 'genAi', 'databaseMemberKey'] as const;
-
-/** Count a prefix of indexed summaries against the worker's UTF-8 JSON row budget. */
-function summaryPageBytes(fields: readonly string[]): string {
- // Include object delimiters, property names, commas and the one-digit hasOlder flag.
- const syntaxBytes = Buffer.byteLength(JSON.stringify(Object.fromEntries(fields.map(field => [field, 0])))) - fields.length
-  + Buffer.byteLength(',"hasOlder":0');
- const values = fields.map(field =>
-  // A finite JS number needs at most 25 bytes: sign, 17 significant digits, point, exponent and exponent sign/digits.
-  `CASE WHEN typeof(${field}) IN ('integer', 'real') THEN 25 ELSE length(CAST(json_quote(${field}) AS BLOB)) END`);
- return [syntaxBytes, ...values].join(' + ');
-}
 const changingFields = summaryWriteFields.filter(field => field !== 'id' && field !== 'worktree');
 // Disabling future numeric capture does not erase an already retained call on an exporter retry.
 const summaryUpdateValue = (field: typeof changingFields[number]) => field === 'genAi'
@@ -171,6 +161,7 @@ export type CaptureChangeKind = CaptureEvent['kind'] | 'analytics';
 type CapturePartitionChange = {
  kinds: Set<CaptureChangeKind>;
  databaseActivityMembers?: Set<string | undefined>;
+ requestEvidenceChanged?: true;
 };
 export type CapturePublish = (keys: readonly string[], changes?: ReadonlyMap<string, Readonly<CapturePartitionChange>>) => void;
 
@@ -202,10 +193,6 @@ export function createCaptureStore(db: DaemonDatabase, publish: CapturePublish) 
    predicates.push('databaseMemberKey = ?'); params.push(createCanonicalJsonSigningInput(input.databaseMember));
   }
   if (input.traceId) { predicates.push('traceId = ?'); params.push(input.traceId); }
-  if (input.requestEvidenceTraceIds) {
-   predicates.push('traceId IN (SELECT value FROM json_each(?))', 'spanKind IS NOT NULL');
-   params.push(JSON.stringify(input.requestEvidenceTraceIds));
-  }
   if (input.spanKind !== undefined) { predicates.push('spanKind = ?'); params.push(input.spanKind); }
   if (input.serviceName !== undefined) { predicates.push('serviceName = ?'); params.push(input.serviceName); }
   if (input.endpoint) {
@@ -232,7 +219,7 @@ export function createCaptureStore(db: DaemonDatabase, publish: CapturePublish) 
   if (input.before) { predicates.push('(at < ? OR (at = ? AND id < ?))'); params.push(input.before.at, input.before.at, input.before.id); }
   const requested = Math.min(input.limit, limits.maximumResultRows);
   const includeLogs = (input.kind === undefined || input.kind === 'log')
-   && input.spanKind === undefined && input.requestEvidenceTraceIds === undefined;
+   && input.spanKind === undefined;
   const fields = input.appLlmCalls ? [...summaryFields, 'serviceVersion', 'genAi'] : summaryFields;
   // Look ahead one summary within this read, without projecting its body.
   const statementFor = (excludeServices: boolean) => {
@@ -264,16 +251,7 @@ logPrefixes AS (SELECT *, substr(
  1, ?) AS bodyPrefix FROM logBodies)
 SELECT ${summaryFields.join(',')},hasOlder,bodyPrefix,
  CASE WHEN length(logBody) > length(bodyPrefix) THEN 1 ELSE 0 END AS bodyPrefixTruncated FROM logPrefixes ORDER BY at DESC,id DESC`
-   : `${candidates}, sized AS (
- SELECT *, row_number() OVER newest AS position,
- sum(${summaryPageBytes(fields)} + 1) OVER newest - 1 AS pageBytes,
- count(*) OVER () AS candidateCount
- FROM candidates WINDOW newest AS (ORDER BY at DESC,id DESC ROWS UNBOUNDED PRECEDING)
-), selected AS MATERIALIZED (
- SELECT * FROM sized WHERE position <= ${pageLimit} AND (pageBytes <= ? OR position = 1)
-)
-SELECT ${fields.join(',')}, candidateCount > (SELECT count(*) FROM selected) AS hasOlder
-FROM selected ORDER BY at DESC,id DESC`;
+   : candidates + sizedCapturePage(fields, pageLimit, 'at DESC,id DESC');
   };
   let statement: string;
   if (input.excludeServiceNames?.size) {
@@ -404,6 +382,10 @@ FROM selected ORDER BY at DESC,id DESC`;
       for (const event of summaries) {
        if (!changedIds.has(event.id)) continue;
        markChanged(event.worktree, event.kind, event.databaseMemberKey);
+       // Local OTLP SQL has no member binding but can be an ancestor of a member's wire query.
+       if (event.spanKind != null && (event.kind === 'span' || (event.kind === 'query' && event.databaseMemberKey === undefined))) {
+        changed.get(event.worktree)!.requestEvidenceChanged = true;
+       }
        if ((event.kind === 'query' || event.kind === 'span') && event.traceId) {
         (changedTraceIds ??= new Set()).add(event.traceId);
        }
@@ -487,6 +469,7 @@ FROM selected ORDER BY at DESC,id DESC`;
    return [...(changedTraceIds ?? [])];
   },
   listPage,
+  groupedQueries: readCaptureQueryPage.bind(undefined, db),
   async list(input: CaptureListInput): Promise<readonly CaptureSummary[]> {
    const rows: CaptureSummary[] = [];
    let before = input.before;
@@ -824,7 +807,6 @@ export type CaptureExceptionGroupsInput = Readonly<{ worktree: string; limit: nu
  after?: Readonly<{ lastAt: number; fingerprint: string }> }>;
 export type CaptureExceptionOccurrencesInput = Readonly<{ worktree: string; fingerprint: string; limit: number; before?: Readonly<{ at: number; id: string }> }>;
 export type CaptureListInput = Readonly<{worktree: string; databaseMember?: DatabaseWorktreeTargetV1; applicationEvidenceOnly?: boolean; appLlmCalls?: DatabaseCaptureTracesListInputV1['appLlmCalls']; kind?: CaptureSummary['kind'] | 'databaseActivity'; traceId?: string; spanKind?: number; serviceName?: string; serviceVersion?: string;
- requestEvidenceTraceIds?: readonly string[];
  endpoint?: CaptureEndpointCursor;
  excludeServiceNames?: ReadonlySet<string | undefined>;
  endpoints?: readonly Readonly<{ method: string; route: string }>[];
