@@ -1,3 +1,5 @@
+export type { WorkflowStoreUpdateCheckResultV1 } from './workflowStoreActionsV1.js';
+import { WorkflowStoreAdoptInputV1Schema, WorkflowStoreAdoptResultV1Schema, WorkflowStoreVersionInputV1Schema, WorkflowStoreVersionResultV1Schema, WorkflowStoreCheckInputV1Schema, WorkflowStoreCheckResultV1Schema, WorkflowStoreUpdateCheckResultV1Schema, WorkflowStoreApplyInputV1Schema } from './workflowStoreActionsV1.js';
 import { computeActionInputApprovalDigestV1 } from '../actions/decisionAuthority.js';
 import { TriageEntryRefV1Schema, TriageIdentifierV1ProtocolSchema, TriageSourceInstanceIdV1Schema } from '../tasks/entryRefV1.js';
 import * as zMini from '../zodRuntimePolicy.js';
@@ -875,6 +877,12 @@ export const WorkflowDefinitionUpdateRequestV1Schema = lazyZodSchema(() => z.str
   intendedTriggers: z.optional(z.array(WorkflowIntendedTriggerV1Schema)),
 }));
 export const WorkflowDefinitionUpdateResultV1Schema = WorkflowDefinitionGetResultV1Schema;
+export const WorkflowStoreApplyResultV1Schema = lazyZodSchema(() => z.union([
+  z.strictObject({ kind: z.literal('separate'), definitionId: WorkflowDefinitionIdV1Schema, version: z.string() }),
+  z.strictObject({ kind: z.literal('needs_choice'), update: WorkflowStoreUpdateCheckResultV1Schema }),
+  z.strictObject({ kind: z.literal('replaced'), definitionId: WorkflowDefinitionIdV1Schema, version: z.string(), receipt: WorkflowDefinitionUpdateResultV1Schema }),
+]));
+
 const workflowRepositoryWriteIdentity = () => ({ workflow: WorkflowRepositoryRefV1Schema, expectedHash: WorkflowRepositoryDigestV1Schema });
 export const WorkflowRepositoryDefinitionUpdateRequestV1Schema = lazyZodSchema(() => z.union([
   z.strictObject({ ...workflowRepositoryWriteIdentity(), definition: WorkflowIngressCarrierV1Schema }),
@@ -963,6 +971,10 @@ export const WorkflowActionInputSchemasV1: {
   readonly 'workflow.definition.edit': typeof WorkflowDefinitionEditRequestV1Schema;
   readonly 'workflow.definition.delete': typeof WorkflowDefinitionDeleteRequestV1Schema;
   readonly 'workflow.definition.import': typeof WorkflowDefinitionImportRequestV1Schema;
+  readonly 'workflow.store.adopt': typeof WorkflowStoreAdoptInputV1Schema;
+  readonly 'workflow.store.version': typeof WorkflowStoreVersionInputV1Schema;
+  readonly 'workflow.store.updates.check': typeof WorkflowStoreCheckInputV1Schema;
+  readonly 'workflow.store.updates.apply': typeof WorkflowStoreApplyInputV1Schema;
   readonly 'workflow.definition.capture': typeof WorkflowDefinitionCaptureRequestV1Schema;
   readonly 'workflow.definition.export': typeof WorkflowDefinitionExportRequestV1Schema;
   readonly 'workflow.subjects.list': typeof WorkflowSubjectsListRequestV1Schema;
@@ -996,6 +1008,10 @@ export const WorkflowActionInputSchemasV1: {
   'workflow.definition.edit': WorkflowDefinitionEditRequestV1Schema,
   'workflow.definition.delete': WorkflowDefinitionDeleteRequestV1Schema,
   'workflow.definition.import': WorkflowDefinitionImportRequestV1Schema,
+  'workflow.store.adopt': WorkflowStoreAdoptInputV1Schema,
+  'workflow.store.version': WorkflowStoreVersionInputV1Schema,
+  'workflow.store.updates.check': WorkflowStoreCheckInputV1Schema,
+  'workflow.store.updates.apply': WorkflowStoreApplyInputV1Schema,
   'workflow.definition.capture': WorkflowDefinitionCaptureRequestV1Schema,
   'workflow.definition.export': WorkflowDefinitionExportRequestV1Schema,
   'workflow.subjects.list': WorkflowSubjectsListRequestV1Schema,
@@ -1031,6 +1047,10 @@ export const WorkflowActionOutputSchemasV1: {
   readonly 'workflow.definition.edit': typeof WorkflowDefinitionEditResultV1Schema;
   readonly 'workflow.definition.delete': typeof WorkflowDefinitionDeleteResultV1Schema;
   readonly 'workflow.definition.import': typeof WorkflowDefinitionImportResultV1Schema;
+  readonly 'workflow.store.adopt': typeof WorkflowStoreAdoptResultV1Schema;
+  readonly 'workflow.store.version': typeof WorkflowStoreVersionResultV1Schema;
+  readonly 'workflow.store.updates.check': typeof WorkflowStoreCheckResultV1Schema;
+  readonly 'workflow.store.updates.apply': typeof WorkflowStoreApplyResultV1Schema;
   readonly 'workflow.definition.capture': typeof WorkflowDefinitionCaptureResultV1Schema;
   readonly 'workflow.definition.export': typeof WorkflowDefinitionExportResultV1Schema;
   readonly 'workflow.subjects.list': typeof WorkflowSubjectsListResultV1Schema;
@@ -1064,6 +1084,10 @@ export const WorkflowActionOutputSchemasV1: {
   'workflow.definition.edit': WorkflowDefinitionEditResultV1Schema,
   'workflow.definition.delete': WorkflowDefinitionDeleteResultV1Schema,
   'workflow.definition.import': WorkflowDefinitionImportResultV1Schema,
+  'workflow.store.adopt': WorkflowStoreAdoptResultV1Schema,
+  'workflow.store.version': WorkflowStoreVersionResultV1Schema,
+  'workflow.store.updates.check': WorkflowStoreCheckResultV1Schema,
+  'workflow.store.updates.apply': WorkflowStoreApplyResultV1Schema,
   'workflow.definition.capture': WorkflowDefinitionCaptureResultV1Schema,
   'workflow.definition.export': WorkflowDefinitionExportResultV1Schema,
   'workflow.subjects.list': WorkflowSubjectsListResultV1Schema,

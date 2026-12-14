@@ -33,6 +33,13 @@ its first prompt, select where it runs, and save explicitly. **Run now** opens
 the run composer to review the inputs and target before starting. **Run settings**
 in this destination controls capacity and retention.
 
+In unreleased 0.3 development, copying a Workflow from Store keeps its source
+version and any automation recipes with your saved copy. An Agent can use the
+same Workflow Actions to copy it, read an exact source version, check for updates,
+replace the copy, or keep a separate updated copy. Updates preserve your local
+edits until you choose replacement. Copying or updating does not start a Run or
+create a schedule; you choose when to activate a recipe.
+
 In 0.3 development, you can place a saved Workflow in a Section from its row
 menu. Section and Project placement are private to you, including for shared
 Workflows. In **Runs**, use search, filters or Spaces to narrow the history.

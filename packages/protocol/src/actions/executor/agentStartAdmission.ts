@@ -1,3 +1,4 @@
+import { WORKFLOW_STORE_ACTION_IDS_V1 } from '../actionIds.js';
 import { EXECUTION_RUN_ENSURE_OR_START_ACTION_ID_V1 } from '../actionIds.js';
 import * as z from '../../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
@@ -198,7 +199,7 @@ export function requiresActionAgentStartDepthV1(actionId: string): boolean {
     return isAgentStartActionV1(actionId) || actionId === BOT_TEMPLATE_INSTANTIATE_ACTION_ID_V1
         || actionId === 'workflow.run.start' || actionId === 'workflow.trigger.run_now'
         || actionId === 'workflow.definition.create' || actionId === 'workflow.definition.update'
-        || actionId === 'workflow.definition.edit'
+        || actionId === 'workflow.definition.edit' || actionId === WORKFLOW_STORE_ACTION_IDS_V1.adopt || actionId === WORKFLOW_STORE_ACTION_IDS_V1.apply
         || actionId === 'workflow.trigger.add' || actionId === 'workflow.trigger.update';
 }
 /** Policy hydration also covers driving work in an existing Session or moving it to a Machine. */

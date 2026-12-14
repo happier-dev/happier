@@ -1808,6 +1808,8 @@ export type ActionExecutorDeps = Readonly<{
     input: unknown; context: ActionExecutorContext }>) => Promise<unknown>;
   skillMachineActionExecute?: (args: Readonly<{ actionId: import('../../prompts/library/skills/skillActionSchemasV1.js').SkillMachineActionIdV1;
     input: unknown; context: ActionExecutorContext }>) => Promise<unknown>;
+  /** Host platform UUID randomness. */
+  randomUUID?: () => string;
   registryActionExecute?: (args: Readonly<{actionId:import('../../registries/registryActionsV1.js').RegistryActionIdV1;
     input:unknown;context:ActionExecutorContext}>) => Promise<unknown>;
   /**

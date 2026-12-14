@@ -2716,22 +2716,20 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
             onSelect: handleDuplicate });
         if (saved !== null && currentStoreCopyUpdate !== null) {
             if (currentStoreCopyUpdate.state === 'update_available' || currentStoreCopyUpdate.state === 'needs_choice') {
-                if (currentStoreCopyUpdate.state === 'needs_choice') actions.push({ id: 'storeUpdateCompare',
-                    title: t('workflows.save.compare'), testID: 'workflow-editor-menu-store-update-compare',
-                    disabled: !canEditDefinition || routeDraftDirty || storeCopyUpdatePending,
-                    loading: storeCopyUpdatePending, onSelect: compareStoreCopyUpdate });
                 if (currentStoreCopyUpdate.state === 'needs_choice') actions.push({ id: 'storeUpdateKeepSeparate',
                     title: t('common.keep'), testID: 'workflow-editor-menu-store-update-keep-separate',
                     disabled: !canEditDefinition || routeDraftDirty || storeCopyUpdatePending,
                     loading: storeCopyUpdatePending, onSelect: () => applyStoreCopyUpdate('copy_separate') });
-                actions.push({ id: 'storeUpdate', title: t('common.update'), testID: 'workflow-editor-menu-store-update',
+                if (currentStoreCopyUpdate.state === 'needs_choice') actions.push({ id: 'storeUpdate', title: t('common.update'), testID: 'workflow-editor-menu-store-update',
                     disabled: !canEditDefinition || routeDraftDirty || storeCopyUpdatePending,
                     loading: storeCopyUpdatePending, onSelect: () => applyStoreCopyUpdate('replace') });
             } else if (currentStoreCopyUpdate.state === 'restricted' || currentStoreCopyUpdate.state === 'removed'
                 || currentStoreCopyUpdate.state === 'unreachable') {
                 actions.push({ id: 'storeUpdateUnavailable', title: t('common.update'),
                     testID: 'workflow-editor-menu-store-update-unavailable', disabled: true,
-                    subtitle: ('reason' in currentStoreCopyUpdate ? currentStoreCopyUpdate.reason : undefined) ?? t('common.unavailable'),
+                    subtitle: 'failure' in currentStoreCopyUpdate && currentStoreCopyUpdate.failure
+                        ? formatWorkflowProblemMessage(currentStoreCopyUpdate.failure)
+                        : ('reason' in currentStoreCopyUpdate ? currentStoreCopyUpdate.reason : undefined) ?? t('common.unavailable'),
                     onSelect: () => {} });
             }
         }
@@ -3104,6 +3102,23 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
                 {...(canUpgradeDefinition ? { action: { label: t('common.save'),
                     onPress: saveFromUi, disabled: savePending, testID: 'workflow-editor-upgrade-cleanup' } } : {})}
             />}
+            {saved !== null && (currentStoreCopyUpdate?.state === 'update_available' || currentStoreCopyUpdate?.state === 'needs_choice') ? <SurfaceStateCard
+                testID="workflow-editor-store-update-notice" size="line" kind="warning"
+                title={`${t('updateBanner.updateAvailable')} · ${currentStoreCopyUpdate.latestTitle ?? saved.metadata.title} · ${currentStoreCopyUpdate.latestVersion}`}
+                accessibilitySemantics="status"
+                action={{ label: t(currentStoreCopyUpdate.state === 'needs_choice' ? 'workflows.save.compare' : 'common.update'),
+                    testID: currentStoreCopyUpdate.state === 'needs_choice' ? 'workflow-editor-store-update-compare' : 'workflow-editor-store-update-apply',
+                    disabled: !canEditDefinition || routeDraftDirty || storeCopyUpdatePending,
+                    busy: storeCopyUpdatePending,
+                    onPress: currentStoreCopyUpdate.state === 'needs_choice' ? compareStoreCopyUpdate : () => applyStoreCopyUpdate('replace') }}
+            /> : saved !== null && (currentStoreCopyUpdate?.state === 'restricted' || currentStoreCopyUpdate?.state === 'unreachable')
+                && currentStoreCopyUpdate.failure ? <SurfaceStateCard
+                    testID="workflow-editor-store-update-unavailable" size="line"
+                    kind={currentStoreCopyUpdate.state === 'restricted' ? 'denied' : 'unavailable'}
+                    title={resolveWorkflowProblemPresentation(currentStoreCopyUpdate.failure).title}
+                    reason={formatWorkflowProblemMessage(currentStoreCopyUpdate.failure)}
+                    accessibilitySemantics="status"
+                /> : null}
             {/* The editor body owns this page's one scroll, because it also owns
                 the pinned command surface that must stay on screen while the
                 authored document scrolls beneath it. */}

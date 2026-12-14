@@ -102,7 +102,7 @@ import {
 } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { encodeBase64 } from '@/encryption/base64';
 import { AccountSettingsV2GetResponseSchema } from '@happier-dev/protocol/account/settings/accountSettingsApiV2';
-import { createArtifactStoreBoundary } from '@/dev/testkit/harness/artifactStoreBoundary';
+import { createArtifactStoreBoundary, type ArtifactStoreBoundary } from '@/dev/testkit/harness/artifactStoreBoundary';
 import { createPromptLibraryCatalogBoundary } from '@/dev/testkit/harness/promptLibraryCatalogBoundary';
 import { createWorkflowAutomationDetailFixture, createWorkflowAutomationHttpBoundary, createWorkflowAutomationTriggerDetailFixture } from '@/dev/testkit/harness/workflowAutomationHttpBoundary';
 import { createExternalActionAccountHttpBoundary } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
@@ -963,7 +963,7 @@ async function serveMountedDraftActionHome(definition = createWorkflowDefinition
     registry?: Readonly<{
         source: RegistrySourceV1;
         handleRequest(request: Readonly<{ method: string; path: string }>): Response | undefined;
-    }>) {
+    }>, artifactHttp?: Pick<ArtifactStoreBoundary, 'handle'>) {
     // The memory writer has a prepared HTTP boundary as well as the Home's
     // ordinary transport. Both consume this fixture's same explicit policy.
     preparedMemoryMode = accountMode;
@@ -1068,6 +1068,11 @@ async function serveMountedDraftActionHome(definition = createWorkflowDefinition
         if (registryResponse) return registryResponse;
         if (request.path === '/v1/account/encryption/currentness') {
             return Response.json(currentness);
+        }
+        if (artifactHttp && request.path.startsWith('/v1/artifacts')) {
+            return await artifactHttp.handle(`${request.path}${request.url.search}`, { method: request.method, headers: request.headers,
+                ...(request.body === undefined ? {} : { body: JSON.stringify(request.body) }),
+                ...(request.signal ? { signal: request.signal } : {}) }) ?? undefined;
         }
         if (!encryptedArtifacts && request.path === '/v1/artifacts/read' && request.method === 'POST') {
             const { createArtifactReadBatchHttpResponse } = await import('@/dev/testkit/harness/artifactStoreBoundary');
@@ -1345,7 +1350,7 @@ describe('WorkflowEditorHostScreen composition', () => {
         expect(boundary.automationCreates).toEqual([]);
     });
 
-    it('checks a saved Store Workflow on open and replaces an unedited copy from its overflow action', async () => {
+    it('shows a Store update before opening overflow and replaces the unedited copy', async () => {
         const { freezeRegistryWorkflowV1, hashRegistryCopyContentV1 } = await import('@happier-dev/protocol/registries');
         const v1Definition = WorkflowDefinitionV1Schema.parse({ version: 1, inputs: [], defaults: {}, blocks: [{
             kind: 'wait', id: 'review', document: { text: 'Review version one', references: [], attachments: [] },
@@ -1382,11 +1387,8 @@ describe('WorkflowEditorHostScreen composition', () => {
 
         const screen = await renderRunEditor(<WorkflowEditorHostScreen source={{ kind: 'saved', definitionId: SAVED_TRIGGER_WORKFLOW_ID }} />);
         await vi.waitFor(() => expect(registryPaths).toEqual(['GET /v1/community-index/listings/weekly-review/versions']), { timeout: 5000 });
-        await screen.pressByTestIdAsync('workflow-editor-menu.trigger');
-        await settlePopoverLayout(screen);
-        expect(screen.findHostByTestId('workflow-editor-menu-store-update')).not.toBeNull();
-
-        await screen.pressByTestIdAsync('workflow-editor-menu-store-update');
+        await vi.waitFor(() => expect(screen.findHostByTestId('workflow-editor-store-update-notice')).not.toBeNull());
+        await screen.pressByTestIdAsync('workflow-editor-store-update-apply');
         await vi.waitFor(() => expect(boundary.updates).toHaveLength(1));
         expect(readConfirmation()).toBeUndefined();
         expect(registryPaths).toEqual([
@@ -1401,6 +1403,196 @@ describe('WorkflowEditorHostScreen composition', () => {
         const storedBody = decodePlainArtifactStoredContent(boundary.artifact.body) as { body: string };
         expect(WorkflowDefinitionArtifactBodyV1Schema.parse(JSON.parse(storedBody.body)).definition).toEqual(v2Definition);
         expect(boundary.automationCreates).toEqual([]);
+        await screen.unmount();
+        const reopened = await renderRunEditor(<WorkflowEditorHostScreen source={{ kind: 'saved', definitionId: SAVED_TRIGGER_WORKFLOW_ID }} />);
+        await vi.waitFor(() => expect(registryPaths).toHaveLength(3));
+        await waitForHomeGovernance(() => expect(readBodyProps()?.saveStatus).toMatchObject({ kind: 'saved' }));
+        expect(reopened.findHostByTestId('workflow-editor-store-update-notice')).toBeNull();
+        const { createFrontDoorActionExecute } = await import('@/sync/ops/actions/frontDoorRuntimeActionExecutor');
+        const { WORKFLOW_STORE_ACTION_IDS_V1 } = await import('@happier-dev/protocol/actions/actionIds');
+        expect(await createFrontDoorActionExecute()(WORKFLOW_STORE_ACTION_IDS_V1.check, { kind: 'workflow',
+            lineage: header.metadata.storeCopy!.lineage, definition: v2Definition }, { surface: 'ui', authority: 'present_user',
+            serverId: boundary.scope.serverId, runtimeAccountId: boundary.scope.accountId }))
+            .toMatchObject({ ok: true, result: { state: 'up_to_date', currentVersion: '2', locallyModified: false } });
+    });
+
+    it('refuses Store apply to another person’s Artifact through the real Account Artifact adapter', async () => {
+        const { freezeRegistryWorkflowV1, hashRegistryCopyContentV1 } = await import('@happier-dev/protocol/registries');
+        const { WORKFLOW_STORE_ACTION_IDS_V1 } = await import('@happier-dev/protocol/actions/actionIds');
+        const { createFrontDoorActionExecute } = await import('@/sync/ops/actions/frontDoorRuntimeActionExecutor');
+        const definition = WorkflowDefinitionV1Schema.parse({ version: 1, inputs: [], defaults: {}, blocks: [{
+            kind: 'wait', id: 'review', document: { text: 'Owner content', references: [], attachments: [] },
+        }] });
+        const catalogUrl = 'https://workflow-mcp.test/v1/community-index/catalog.json';
+        const source = { sourceId: deriveMarketplaceSourceId(catalogUrl), itemId: 'review', version: '1' };
+        const publication = freezeRegistryWorkflowV1({ version: '2', definition });
+        const artifacts = createArtifactStoreBoundary({ ownerAccountId: () => 'account-a', encryptionMode: 'plain' });
+        const artifactRequests: Array<{ path: string; method: string; status: number; response: unknown }> = [];
+        const boundary = await serveMountedDraftActionHome(definition, true, undefined, undefined, 'plain', [], [], undefined,
+            undefined, undefined, { source: { id: source.sourceId, title: 'Store', url: catalogUrl,
+                format: 'happier-catalog', kinds: ['workflow'], enabled: true, addedAt: 1 },
+                handleRequest: request => request.path === '/v1/community-index/listings/review/versions/2'
+                    ? Response.json({ summary: { sourceId: source.sourceId, itemId: source.itemId, kind: 'workflow', title: 'Review', version: '2' },
+                        payload: publication, fetchedAt: 1 }) : undefined }, { handle: async (path, init) => {
+                const response = await artifacts.handle(path, init);
+                if (response) artifactRequests.push({ path, method: init?.method ?? 'GET', status: response.status,
+                    response: await response.clone().json() });
+                return response;
+            } });
+        daemonProjection.resolves = true;
+        artifacts.replaceStoredRow({ ...boundary.artifact, ownerAccountId: 'other-person',
+            access: 'owner', encryptionMode: 'plain', publicAudience: 'none' });
+        const original = artifacts.read(SAVED_TRIGGER_WORKFLOW_ID);
+        const input = {
+            definitionId: SAVED_TRIGGER_WORKFLOW_ID, expectedRevision: { headerVersion: 1, bodyVersion: 1 },
+            metadata: { title: 'Requester replacement' }, lineage: { source, baseContentHash: hashRegistryCopyContentV1(definition) },
+            latestVersion: '2', mode: 'replace_confirmed' as const,
+        };
+        const context = { surface: 'ui' as const, authority: 'present_user' as const,
+            serverId: boundary.scope.serverId, runtimeAccountId: boundary.scope.accountId };
+        const result = await createFrontDoorActionExecute()(WORKFLOW_STORE_ACTION_IDS_V1.apply, input, context);
+        expect(result, JSON.stringify(result)).toMatchObject({ ok: false, errorCode: 'content_unavailable' });
+        expect(artifactRequests).toEqual([expect.objectContaining({
+            path: `/v1/artifacts/${SAVED_TRIGGER_WORKFLOW_ID}`, method: 'GET', status: 404,
+        })]);
+        expect(artifacts.read(SAVED_TRIGGER_WORKFLOW_ID)).toEqual(original);
+        expect(artifacts.list()).toHaveLength(1);
+        artifacts.replaceStoredRow({ ...boundary.artifact, ownerAccountId: boundary.scope.accountId,
+            access: 'owner', encryptionMode: 'plain', publicAudience: 'none' });
+        const ownerResult = await createFrontDoorActionExecute()(WORKFLOW_STORE_ACTION_IDS_V1.apply, input, context);
+        expect(ownerResult, JSON.stringify(ownerResult)).toMatchObject({ ok: true, result: { kind: 'replaced' } });
+    });
+
+    it('keeps deferred Store apply approval in its requester Account and replays its own decision once through the real Approval Artifact adapter', async () => {
+        const { parseToken } = await import('@/utils/auth/parseToken');
+        const { freezeRegistryWorkflowV1, hashRegistryCopyContentV1 } = await import('@happier-dev/protocol/registries');
+        const { WORKFLOW_STORE_ACTION_IDS_V1 } = await import('@happier-dev/protocol/actions/actionIds');
+        const { ActionApprovalRequestCreatedResultSchema } = await import('@happier-dev/protocol/actions/actionExecutionResult');
+        const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
+        const definition = WorkflowDefinitionV1Schema.parse({ version: 1, inputs: [], defaults: {}, blocks: [{
+            kind: 'wait', id: 'review', document: { text: 'Original copy', references: [], attachments: [] },
+        }] });
+        const nextDefinition = WorkflowDefinitionV1Schema.parse({ ...definition, blocks: [{
+            ...definition.blocks[0]!, kind: 'wait', document: { text: 'Reviewed replacement', references: [], attachments: [] },
+        }] });
+        const catalogUrl = 'https://workflow-mcp.test/v1/community-index/catalog.json';
+        const source = { sourceId: deriveMarketplaceSourceId(catalogUrl), itemId: 'review', version: '1' };
+        let authenticatedAccount = 'account-a';
+        let artifactRequestAccount: string | null = null;
+        const artifacts = createArtifactStoreBoundary({ ownerAccountId: () => artifactRequestAccount, encryptionMode: 'plain' });
+        const artifactRequests: Array<{ accountId: string | null; path: string; method: string; status: number }> = [];
+        const boundary = await serveMountedDraftActionHome(definition, true, 'srv_store_approval', undefined, 'plain', [], [], undefined,
+            undefined, undefined, { source: { id: source.sourceId, title: 'Store', url: catalogUrl,
+                format: 'happier-catalog', kinds: ['workflow'], enabled: true, addedAt: 1 },
+                handleRequest: request => request.path === '/v1/community-index/listings/review/versions/2'
+                    ? Response.json({ summary: { sourceId: source.sourceId, itemId: source.itemId, kind: 'workflow', title: 'Review', version: '2' },
+                        payload: freezeRegistryWorkflowV1({ version: '2', definition: nextDefinition }), fetchedAt: 1 }) : undefined },
+            { handle: async (path, init) => {
+                const authorization = new Headers(init?.headers).get('Authorization');
+                artifactRequestAccount = authorization?.startsWith('Bearer ') ? parseToken(authorization.slice(7)) : null;
+                const response = await artifacts.handle(path, init);
+                if (response) artifactRequests.push({ accountId: artifactRequestAccount, path,
+                    method: init?.method ?? 'GET', status: response.status });
+                return response;
+            } });
+        artifacts.replaceStoredRow({ ...boundary.artifact, access: 'owner', encryptionMode: 'plain', publicAudience: 'none' });
+        daemonProjection.resolves = true;
+        const deliveries: Array<{ sessionId: string; accountId: string | undefined }> = [];
+        // Session transport is an external boundary; Account capture, approval
+        // Artifact acquisition/transition/CAS and the Workflow writer stay real.
+        const executor = createDefaultActionExecutor({ sessionSendMessage: async input => {
+            deliveries.push({ sessionId: input.sessionId, accountId: input.context?.runtimeAccountId });
+            return { status: 'accepted', localId: input.localId };
+        } });
+        const caller = { kind: 'session' as const, sessionId: 'authoring-session', starterDepth: 0, turnDepth: 0 };
+        const context = { surface: 'agent', authority: 'account_automation', serverId: boundary.scope.serverId,
+            serverIdentityId: 'srv_store_approval', runtimeAccountId: boundary.scope.accountId,
+            callerPermissionMode: 'default', actionCaller: caller, defaultSessionId: caller.sessionId,
+            sessionAgentSpawnPolicyV1: { v: 1 }, actionRequestId: 'store-account-approval',
+            causalPermissionAuthority: { kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'default' },
+            agentStartContext: { caller, baseline: { machineId: 'machine-a', directory: '/repo' }, roles: {},
+                ledSubtreeSessionIds: [], workDepthLimit: 4, callerPermissionCeiling: 'default' },
+        } satisfies ActionExecutorContext;
+        const before = artifacts.read(SAVED_TRIGGER_WORKFLOW_ID);
+        const pending = await executor.execute(WORKFLOW_STORE_ACTION_IDS_V1.apply, {
+            definitionId: SAVED_TRIGGER_WORKFLOW_ID, expectedRevision: { headerVersion: 1, bodyVersion: 1 },
+            metadata: { title: 'Reviewed copy' }, lineage: { source, baseContentHash: hashRegistryCopyContentV1(definition) },
+            latestVersion: '2', mode: 'replace_confirmed',
+        }, context);
+        expect(pending, JSON.stringify(pending)).toMatchObject({ ok: true, result: { kind: 'approval_request_created' } });
+        if (!pending.ok) throw new Error('Expected the canonical deferred approval');
+        const { artifactId } = ActionApprovalRequestCreatedResultSchema.parse(pending.result);
+        expect(artifacts.read(SAVED_TRIGGER_WORKFLOW_ID)).toEqual(before);
+        expect(deliveries).toEqual([]);
+        await boundary.switchAccount('home', 'account-b');
+        authenticatedAccount = 'account-b';
+        const decide = () => executor.execute('approval.request.decide', { artifactId, decision: 'approve' }, {
+            surface: 'ui', authority: 'present_user', serverId: boundary.scope.serverId,
+            serverIdentityId: 'srv_store_approval', runtimeAccountId: authenticatedAccount,
+        });
+        const foreign = await decide();
+        expect(foreign, JSON.stringify(foreign)).toMatchObject({ ok: false });
+        expect(artifactRequests).toEqual(expect.arrayContaining([expect.objectContaining({
+            accountId: 'account-b', path: `/v1/artifacts/${artifactId}`, method: 'GET', status: 404,
+        })]));
+        expect(artifacts.read(SAVED_TRIGGER_WORKFLOW_ID)).toEqual(before);
+        expect(deliveries).toEqual([]);
+        await boundary.switchAccount('home', 'account-a');
+        authenticatedAccount = 'account-a';
+        const own = await decide();
+        expect(own, JSON.stringify(own)).toMatchObject({ ok: true, result: { status: 'executed',
+            execution: { ok: true, result: { kind: 'replaced' } } } });
+        const repeated = await decide();
+        expect(repeated, JSON.stringify(repeated)).toMatchObject({ ok: true, result: { status: 'executed' } });
+        expect(artifactRequests.filter(request => request.path === `/v1/artifacts/${SAVED_TRIGGER_WORKFLOW_ID}`
+            && request.method === 'POST')).toHaveLength(1);
+        expect(artifacts.read(SAVED_TRIGGER_WORKFLOW_ID)).toMatchObject({ headerVersion: 2, bodyVersion: 2 });
+        expect(deliveries).toEqual([{ sessionId: caller.sessionId, accountId: 'account-a' }]);
+    });
+
+    it('quietly presents a Store check refusal from the real Machine Action HTTP boundary', async () => {
+        const { SurfaceStateCard } = await import('@/components/ui/surfaces/SurfaceStateCard');
+        const { formatWorkflowProblemMessage } = await import('@/components/workflows/presentation/workflowProblemPresentation');
+        const { hashRegistryCopyContentV1 } = await import('@happier-dev/protocol/registries');
+        const definition = WorkflowDefinitionV1Schema.parse({ version: 1, inputs: [], defaults: {}, blocks: [{
+            kind: 'wait', id: 'review', document: { text: 'Review private Store copy', references: [], attachments: [] },
+        }] });
+        let refused = false;
+        const source = { sourceId: 'private-store', itemId: 'review', version: '1' };
+        const boundary = await serveMountedDraftActionHome(definition, true, 'srv_store_refusal', undefined, 'plain', [], [], undefined,
+            undefined, undefined, { source: { id: source.sourceId, title: 'Private Store',
+                url: 'https://private-store.example.test/v1/community-index/catalog.json', format: 'happier-catalog',
+                kinds: ['workflow'], enabled: true, addedAt: 1, token: { secretRef: 'happier:shared-secret:v1:store' } },
+                handleRequest: () => undefined });
+        runActionBoundary = await createExternalActionAccountHttpBoundary({
+            serverUrl: boundary.homes.home!.serverUrl, serverIdentityId: 'srv_store_refusal', accountId: 'account-a',
+            machineId: 'machine-a', actionId: 'registries.items.read', tokenEpoch: 0,
+            requesterInvocation: 'none',
+            execute: async () => { refused = true; return null; },
+            failure: () => ({ errorCode: 'permission_denied', error: 'permission_denied' }),
+        });
+        boundary.artifact.header = encodePlainArtifactStoredContent(WorkflowDefinitionArtifactHeaderV1Schema.parse({
+            kind: 'workflow-definition.v1', definitionId: SAVED_TRIGGER_WORKFLOW_ID,
+            revision: { headerVersion: 1, bodyVersion: 1 }, metadata: { title: 'Private Store copy',
+                storeCopy: { lineage: { source, baseContentHash: hashRegistryCopyContentV1(definition) }, automations: [] } }, previewSteps: [],
+        }));
+        daemonProjection.resolves = true;
+        await publishMachineInventoryForTest(boundary.scope, [{ ...runActionBoundary.machineProjection,
+            storageMode: 'plain', access: createPlainMachineRowFixture({ id: 'machine-a', accountId: 'account-a' }).access }]);
+        const { resolveFreshMachineAdministrationExecutionTarget } = await import('@/sync/domains/machines/administration/executionTarget');
+        expect(resolveFreshMachineAdministrationExecutionTarget({ serverIdentityId: 'srv_store_refusal', machineId: 'machine-a' },
+            { accountScope: boundary.scope })).not.toBeNull();
+        const screen = await renderRunEditor(<WorkflowEditorHostScreen source={{ kind: 'saved', definitionId: SAVED_TRIGGER_WORKFLOW_ID }} />);
+        await waitForHomeGovernance(() => expect(readBodyProps()?.saveStatus).toMatchObject({ kind: 'saved' }));
+        await vi.waitFor(() => expect(refused).toBe(true));
+        await vi.waitFor(() => expect(screen.findAllByType(SurfaceStateCard).find(card =>
+            card.props.testID === 'workflow-editor-store-update-unavailable')?.props).toMatchObject({
+            kind: 'denied', accessibilitySemantics: 'status',
+            reason: formatWorkflowProblemMessage({ ok: false, errorCode: 'permission_denied', error: 'permission_denied' }),
+        }));
+        expect(readAlert()).toBeUndefined();
+        expect(boundary.updates).toEqual([]);
+        expect(boundary.creates).toEqual([]);
     });
 
     it('does not write when Replace is cancelled after a Store Workflow was edited and saved after its open-time update check', async () => {
@@ -1566,11 +1758,8 @@ describe('WorkflowEditorHostScreen composition', () => {
 
         const screen = await renderRunEditor(<WorkflowEditorHostScreen source={{ kind: 'saved', definitionId: SAVED_TRIGGER_WORKFLOW_ID }} />);
         await vi.waitFor(() => expect(registryPaths).toEqual(['GET /v1/community-index/listings/weekly-review/versions']), { timeout: 5_000 });
-        await screen.pressByTestIdAsync('workflow-editor-menu.trigger');
-        await settlePopoverLayout(screen);
-        const compare = readBodyProps()?.menuActions?.find(action => action.id === 'storeUpdateCompare');
-        expect(compare).toMatchObject({ testID: 'workflow-editor-menu-store-update-compare', disabled: false });
-        await act(async () => { await compare!.onSelect(); });
+        await vi.waitFor(() => expect(screen.findHostByTestId('workflow-editor-store-update-notice')).not.toBeNull());
+        await screen.pressByTestIdAsync('workflow-editor-store-update-compare');
         await vi.waitFor(() => expect(readCustomModal('workflow-editor-store-update-comparison-modal')).toBeDefined());
         expect(screen.findAllByTestId('workflow-editor-store-update-comparison-sheet').length).toBeGreaterThan(0);
         await screen.pressByTestIdAsync('workflow-editor-store-update-comparison-sheet-technical');

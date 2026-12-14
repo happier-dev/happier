@@ -656,6 +656,19 @@ saves its source lineage and automation recipes with the recipient's Workflow
 definition. A recipe becomes a scheduled automation only when the recipient
 chooses to create it.
 
+Store Workflow adoption, exact-version reading, update checks, replacement and
+keeping a separate updated copy share the Workflow Action family. UI adapters
+and agent calls use the same operations with the admitted requester Account and
+Session context. `workflow.store.updates.apply` compares the supplied saved
+definition snapshot against its accepted Store base and returns `needs_choice`
+for local edits unless replacement was explicitly selected. `expectedRevision`
+rejects a concurrently changed copy; it does not re-read content to establish
+that the supplied snapshot is unedited. Copying keeps the existing definition. The generated Action reference owns these inputs and
+results. Update checks retain an original typed Action failure on the existing
+restricted or unreachable status; opening the editor presents that status quietly.
+Agent update application uses the existing dangerous-Action approval default.
+These operations do not create triggers or start Runs.
+
 `registries.*` and `skills.*` use the canonical Action executor, spec-owned
 approval policy and generated CLI leaves. The present user's reversible writes
 act directly; deletion and installation follow their declared confirmations.

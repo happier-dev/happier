@@ -432,7 +432,10 @@ export const WORKFLOW_RUN_CANCEL_ACTION_ID_V1 = 'workflow.run.cancel' as const;
 export const WORKFLOW_DEFINITION_LIST_ACTION_ID_V1 = 'workflow.definition.list' as const;
 export const WORKFLOW_DEFINITION_GET_ACTION_ID_V1 = 'workflow.definition.get' as const;
 export const WORKFLOW_DEFINITION_UPDATE_ACTION_ID_V1 = 'workflow.definition.update' as const;
+export const WORKFLOW_STORE_ACTION_IDS_V1 = { adopt: 'workflow.store.adopt', version: 'workflow.store.version',
+  check: 'workflow.store.updates.check', apply: 'workflow.store.updates.apply' } as const;
 export const WORKFLOW_ACTION_IDS_V1 = [
+  ...Object.values(WORKFLOW_STORE_ACTION_IDS_V1),
   WORKFLOW_SUBJECTS_LIST_ACTION_ID_V1,
   WORKFLOW_VALIDATE_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1, WORKFLOW_ACTIVITY_LIST_ACTION_ID_V1, 'workflow.run.list', 'workflow.run.summaries', WORKFLOW_RUN_GET_ACTION_ID_V1, 'workflow.run.wait',
   'workflow.run.read_state.set',
@@ -448,11 +451,13 @@ export const WORKFLOW_ACTION_IDS_V1 = [
 export type WorkflowActionIdV1 = typeof WORKFLOW_ACTION_IDS_V1[number];
 /** Effect classifications shared by Workflow specs and catalog consumers. */
 export const WORKFLOW_DANGER_ACTION_IDS: ReadonlySet<WorkflowActionIdV1> = new Set([
+  WORKFLOW_STORE_ACTION_IDS_V1.apply,
   'workflow.run.delete', 'workflow.definition.delete', WORKFLOW_RUN_INVOCATIONS_RETRY_ACTION_ID_V1,
   'workflow.trigger.add', 'workflow.trigger.update', 'workflow.trigger.remove',
   'workflow.trigger.run_now',
 ]);
 export const WORKFLOW_READ_ACTION_IDS: ReadonlySet<WorkflowActionIdV1> = new Set([
+  WORKFLOW_STORE_ACTION_IDS_V1.version, WORKFLOW_STORE_ACTION_IDS_V1.check,
   'workflow.validate', WORKFLOW_ACTIVITY_LIST_ACTION_ID_V1, 'workflow.run.list', 'workflow.run.summaries', WORKFLOW_RUN_GET_ACTION_ID_V1, 'workflow.run.wait',
   'workflow.run.invocations.list', 'workflow.run.invocations.get',
   WORKFLOW_DEFINITION_LIST_ACTION_ID_V1, WORKFLOW_DEFINITION_GET_ACTION_ID_V1, 'workflow.definition.import', 'workflow.definition.export', 'workflow.definition.capture',

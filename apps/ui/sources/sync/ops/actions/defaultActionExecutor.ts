@@ -2590,6 +2590,7 @@ function deferActionPort<T>(create: () => T): () => T {
     get prepareBotTemplateRelease() { const action = readBotTemplateAction?.(); return action && (request => action.prepareRelease(request)); },
     get themeAction() { return readThemeAction(); },
     get profileActionExecute() { return readProfileAction(); },
+    randomUUID,
     get registryActionExecute() { return readRegistryAction(); },
     get mcpServerAction() { return readMcpServerAction(); },
     get providerActionExecute() { return readProviderAction(); },

@@ -1,0 +1,284 @@
+import type { WorkflowStoreUpdateCheckResultV1 } from '../../workflows/workflowStoreActionsV1.js';
+import { classifyStoreCopyReadFailureV1, evaluateStoreCopyUpdateV1, hashRegistryCopyContentV1 } from '../../registries/registryCopyLineageV1.js';
+import type { RegistryCopyLineageV1 } from '../../registries/registryCopyLineageV1.js';
+import { materializeRegistryWorkflowV1 } from '../../registries/registryWorkflowPublicationV1.js';
+import { REGISTRY_ACTION_OUTPUT_SCHEMAS_V1 } from '../../registries/registryActionsV1.js';
+import { REGISTRY_ITEMS_READ_ACTION_ID_V1 } from '../../registries/registryActionIdsV1.js';
+import type { RegistryItemPointerV1 } from '../../registries/registryContentRefV1.js';
+import type { WorkflowArtifactRevisionV1, WorkflowDefinitionMetadataV1 } from '../../workflows/workflowDefinitionV1.js';
+import type { WorkflowDefinitionCreateRequestV1, WorkflowDefinitionCreateResultV1, WorkflowDefinitionUpdateRequestV1, WorkflowDefinitionUpdateResultV1, WorkflowDefinitionGetResultV1 } from '../../workflows/actionsV1.js';
+import { parseWorkflowDefinitionRefV1 } from '../../workflows/workflowDefinitionRefV1.js';
+import { walkWorkflowBlocks, workflowDefinitionInvocationBlocksV1, type WorkflowDefinitionV1 } from '../../workflows/workflowV1.js';
+import { readRecord } from '../../inputs/inputRecords.js';
+import { createActionExecuteFailureError } from '../actionExecutionResult.js';
+import type { ActionExecuteResult } from './types.js';
+
+export type WorkflowStorePorts = Readonly<{
+  executeRegistry: (actionId: typeof REGISTRY_ITEMS_READ_ACTION_ID_V1, input: unknown) => Promise<ActionExecuteResult>;
+  getWorkflowDefinition: (input: { definitionId: string; signal?: AbortSignal }) => Promise<WorkflowDefinitionGetResultV1>;
+  createWorkflowDefinition: (input: Omit<WorkflowDefinitionCreateRequestV1, 'definition'> & { definition: WorkflowDefinitionV1; signal?: AbortSignal }) => Promise<WorkflowDefinitionCreateResultV1>;
+  updateWorkflowDefinition: (input: Omit<WorkflowDefinitionUpdateRequestV1, 'definition'> & { definition: WorkflowDefinitionV1; signal?: AbortSignal }) => Promise<WorkflowDefinitionUpdateResultV1>;
+  newId: () => string;
+}>;
+type StoreCopyUpdateCheckResult = WorkflowStoreUpdateCheckResultV1;
+
+type StoreCopyWorkflowUpdateResult =
+  | Readonly<{ kind: 'separate'; definitionId: string; version: string }>
+  | Readonly<{ kind: 'needs_choice'; update: StoreCopyUpdateCheckResult }>
+  | Readonly<{ kind: 'replaced'; definitionId: string; version: string; receipt: WorkflowDefinitionUpdateResultV1 }>;
+
+function storeWorkflowUpdateSource(lineage: RegistryCopyLineageV1): RegistryItemPointerV1 | null {
+  // Member keys identify content within one publication. The root follows the listing.
+  return lineage.memberKey === undefined ? lineage.source : null;
+}
+
+function requireStoreWorkflowNextSource(lineage: RegistryCopyLineageV1, latestVersion: string): RegistryItemPointerV1 {
+  const source = storeWorkflowUpdateSource(lineage);
+  if (!source) throw createActionExecuteFailureError({ ok: false, errorCode: 'listing_unavailable', error: 'Update this Workflow through its bundle root.' });
+  return { ...source, version: latestVersion };
+}
+
+async function workflowBundleMemberContentChanged(input: Readonly<{
+  definition: WorkflowDefinitionV1;
+  lineage: RegistryCopyLineageV1;
+  ports: WorkflowStorePorts;
+  signal?: AbortSignal;
+}>): Promise<boolean> {
+  const visited = new Set<string>();
+  async function visit(definition: WorkflowDefinitionV1): Promise<boolean> {
+    for (const block of walkWorkflowBlocks(workflowDefinitionInvocationBlocksV1(definition))) {
+      if (block.kind !== 'workflow') continue;
+      const ref = parseWorkflowDefinitionRefV1(block.workflowRef);
+      if (ref?.kind !== 'artifact' || visited.has(ref.artifactId)) continue;
+      visited.add(ref.artifactId);
+      let member;
+      try {
+        member = await input.ports.getWorkflowDefinition({ definitionId: ref.artifactId,
+          ...(input.signal ? { signal: input.signal } : {}) });
+      } catch {
+        if (input.signal?.aborted) throw input.signal.reason;
+        // An unavailable saved member cannot establish an unedited bundle.
+        return true;
+      }
+      const lineage = member.metadata.storeCopy?.lineage;
+      const source = input.lineage.source;
+      if (!lineage?.memberKey || lineage.source.sourceId !== source.sourceId || lineage.source.itemId !== source.itemId
+          || lineage.source.version !== source.version || hashRegistryCopyContentV1(member.definition) !== lineage.baseContentHash
+          || await visit(member.definition)) return true;
+    }
+    return false;
+  }
+  return visit(input.definition);
+}
+
+/**
+ * Open-time Store copy update check (Plan B FB3).
+ *
+ * Reads the source listing through the canonical `registries.items.read` Action without mutating the copy,
+ * then classifies up-to-date, unedited replace, locally edited compare/copy, or typed source refusal through
+ * the single protocol accepted-base evaluator.
+ */
+export async function checkStoreCopyUpdate(input: Readonly<{
+  kind: 'workflow';
+  lineage: RegistryCopyLineageV1;
+  definition: WorkflowDefinitionV1;
+  ports: WorkflowStorePorts;
+  signal?: AbortSignal;
+}>): Promise<StoreCopyUpdateCheckResult | null> {
+  const source = storeWorkflowUpdateSource(input.lineage);
+  if (!source) return null;
+  const actionId = REGISTRY_ITEMS_READ_ACTION_ID_V1;
+  const currentContentHash = hashRegistryCopyContentV1(input.definition);
+  try {
+    const result = await input.ports.executeRegistry(
+      actionId,
+      { kind: input.kind, sourceId: source.sourceId, itemId: source.itemId },
+
+    );
+    if (!result.ok) {
+      return evaluateStoreCopyUpdateV1({
+        lineage: input.lineage,
+        currentContentHash,
+        upstream: classifyStoreCopyReadFailureV1(result),
+      });
+    }
+    const { item } = REGISTRY_ACTION_OUTPUT_SCHEMAS_V1[actionId].parse(result.result);
+    const latestVersion = item.summary.version ?? ('version' in item.payload ? item.payload.version : source.version);
+    const memberContentChanged = latestVersion !== source.version && await workflowBundleMemberContentChanged(input);
+    const status = evaluateStoreCopyUpdateV1({
+      lineage: input.lineage,
+      currentContentHash,
+      memberContentChanged,
+      upstream: { kind: 'available', latestVersion },
+    });
+    return { ...status, latestTitle: item.summary.title, ...(memberContentChanged ? { memberContentChanged: true } : {}) };
+  } catch (error) {
+    return evaluateStoreCopyUpdateV1({
+      lineage: input.lineage,
+      currentContentHash,
+      upstream: classifyStoreCopyReadFailureV1(error),
+    });
+  }
+}
+
+/** Reads the exact Store Workflow version selected by the update evaluator before a person compares or applies it. */
+async function readStoreCopyWorkflowPublication(input: Readonly<{
+  source: RegistryItemPointerV1;
+  ports: WorkflowStorePorts;
+  signal?: AbortSignal;
+}>) {
+  const { source } = input;
+  const actionId = REGISTRY_ITEMS_READ_ACTION_ID_V1;
+  const result = await input.ports.executeRegistry(
+    actionId,
+    { kind: 'workflow', ...source },
+
+  );
+  if (!result.ok) throw createActionExecuteFailureError(result);
+  const { item } = REGISTRY_ACTION_OUTPUT_SCHEMAS_V1[actionId].parse(result.result);
+  const publication = item.payload;
+  if (publication.kind !== 'workflow' || !('format' in publication) || publication.version !== source.version) {
+    throw createActionExecuteFailureError({ ok: false, errorCode: 'listing_unavailable', error: 'The pinned Store Workflow version is unavailable.' });
+  }
+  return { title: item.summary.title, description: item.summary.description ?? '', publication };
+}
+
+/** Materializes the exact upstream version as a draftable Workflow for the existing comparison presenter. */
+export async function readStoreCopyWorkflowVersion(input: Readonly<{
+  lineage: RegistryCopyLineageV1;
+  latestVersion: string;
+  ports: WorkflowStorePorts;
+  signal?: AbortSignal;
+}>) {
+  const source = requireStoreWorkflowNextSource(input.lineage, input.latestVersion);
+  const { title, description, publication } = await readStoreCopyWorkflowPublication({ ...input, source });
+  const idsByMember = new Map((publication.members ?? []).map(member => [member.key, input.ports.newId()]));
+  const bundle = materializeRegistryWorkflowV1(publication, idsByMember);
+  if (!bundle) throw new Error('invalid_payload');
+  return { title, description, definition: bundle.definition };
+}
+
+/**
+ * Applies a Store update to a copied Workflow either by replacing the unedited copy in place (keeping bundled
+ * Automation recipes inert with `intendedTriggers: []`) or by creating a separate copy when locally modified.
+ */
+export async function applyStoreCopyWorkflowUpdate(input: Readonly<{
+  definitionId: string;
+  expectedRevision: WorkflowArtifactRevisionV1;
+  metadata: WorkflowDefinitionMetadataV1;
+  lineage: RegistryCopyLineageV1;
+  latestVersion: string;
+  ports: WorkflowStorePorts;
+  signal?: AbortSignal;
+}> & (Readonly<{ mode: 'replace_unedited'; definition: WorkflowDefinitionV1 }>
+      | Readonly<{ mode: 'replace_confirmed' | 'copy_separate' }>)): Promise<StoreCopyWorkflowUpdateResult> {
+  const nextSource = requireStoreWorkflowNextSource(input.lineage, input.latestVersion);
+  if (input.mode === 'copy_separate') {
+    const definitionId = await adoptStoreWorkflow(nextSource, input.ports);
+    return { kind: 'separate', definitionId, version: input.latestVersion };
+  }
+  if (input.mode === 'replace_unedited') {
+    const memberContentChanged = await workflowBundleMemberContentChanged(input);
+    const status = evaluateStoreCopyUpdateV1({
+      lineage: input.lineage,
+      currentContentHash: hashRegistryCopyContentV1(input.definition),
+      memberContentChanged,
+      upstream: { kind: 'available', latestVersion: input.latestVersion },
+    });
+    if (status.state === 'needs_choice') return { kind: 'needs_choice',
+      update: { ...status, ...(memberContentChanged ? { memberContentChanged: true } : {}) } };
+  }
+
+  const read = await readStoreCopyWorkflowPublication({ ...input, source: nextSource });
+  const publication = read.publication;
+  const idsByMember = new Map((publication.members ?? []).map(member => [member.key, input.ports.newId()]));
+  const bundle = materializeRegistryWorkflowV1(publication, idsByMember);
+  if (!bundle) throw new Error('invalid_payload');
+
+  await Promise.all(
+    bundle.members.map(member =>
+      input.ports.createWorkflowDefinition({
+        definitionId: idsByMember.get(member.key)!,
+        definition: member.definition,
+
+        intendedTriggers: [],
+        metadata: {
+          title: member.title,
+          storeCopy: {
+            lineage: {
+              source: nextSource,
+              baseContentHash: hashRegistryCopyContentV1(member.definition),
+              memberKey: member.key,
+            },
+            automations: bundle.automations
+              .filter(recipe => recipe.memberKey === member.key)
+              .map(({ name, triggers }) => ({ name, triggers })),
+          },
+        },
+        ...(input.signal ? { signal: input.signal } : {}),
+      }),
+    ),
+  );
+
+  const receipt = await input.ports.updateWorkflowDefinition({
+    definitionId: input.definitionId,
+    expectedRevision: input.expectedRevision,
+    definition: bundle.definition,
+
+    intendedTriggers: [],
+    metadata: {
+      ...input.metadata,
+      storeCopy: {
+        lineage: {
+          source: nextSource,
+          baseContentHash: hashRegistryCopyContentV1(bundle.definition),
+        },
+        automations: bundle.automations
+          .filter(recipe => recipe.memberKey === undefined)
+          .map(({ name, triggers }) => ({ name, triggers })),
+      },
+    },
+    ...(input.signal ? { signal: input.signal } : {}),
+  });
+
+  return { kind: 'replaced', definitionId: input.definitionId, version: input.latestVersion, receipt };
+}
+
+export async function adoptStoreWorkflow(
+  source: RegistryItemPointerV1,
+  ports: WorkflowStorePorts,
+): Promise<string> {
+  const actionId = REGISTRY_ITEMS_READ_ACTION_ID_V1;
+  const result = await ports.executeRegistry(actionId, { kind: 'workflow', ...source });
+  if (!result.ok) throw createActionExecuteFailureError(result);
+  const { item } = REGISTRY_ACTION_OUTPUT_SCHEMAS_V1[actionId].parse(result.result);
+  const publication = item.payload;
+  if (publication.kind !== 'workflow' || !('format' in publication) || publication.version !== source.version) {
+    throw createActionExecuteFailureError({ ok: false, errorCode: 'listing_unavailable', error: 'The pinned Store Workflow is unavailable.' });
+  }
+  const idsByMember = new Map((publication.members ?? []).map(member => [member.key, ports.newId()]));
+  const bundle = materializeRegistryWorkflowV1(publication, idsByMember);
+  if (!bundle) throw new Error('invalid_payload');
+
+  const save = (definitionId: string, title: string, definition: WorkflowDefinitionV1, memberKey?: string) =>
+    ports.createWorkflowDefinition({
+      definitionId, definition, intendedTriggers: [],
+      metadata: {
+        title,
+        storeCopy: {
+          lineage: {
+            source, baseContentHash: hashRegistryCopyContentV1(definition),
+            ...(memberKey ? { memberKey } : {}),
+          },
+          automations: bundle.automations.filter(recipe => recipe.memberKey === memberKey)
+            .map(({ name, triggers }) => ({ name, triggers })),
+        },
+      },
+    });
+
+  await Promise.all(
+    bundle.members.map(member => save(idsByMember.get(member.key)!, member.title, member.definition, member.key)),
+  );
+  const { definitionId } = await save(ports.newId(), item.summary.title, bundle.definition);
+  return definitionId;
+}

@@ -1,62 +1,29 @@
+import { WORKFLOW_STORE_ACTION_IDS_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { WorkflowActionOutputSchemasV1 } from '@happier-dev/protocol/workflows/actionsV1';
 import { COMMUNITY_INDEX_ACTION_IDS_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { ASSET_PACK_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { REGISTRY_ITEMS_READ_ACTION_ID_V1 } from '@happier-dev/protocol/registries/registryActionIdsV1';
-import { REGISTRY_ACTION_OUTPUT_SCHEMAS_V1, hashRegistryCopyContentV1, isWave2CommunityArtifactKindV1, materializeRegistryWorkflowV1,
+import { REGISTRY_ACTION_OUTPUT_SCHEMAS_V1, hashRegistryCopyContentV1, isWave2CommunityArtifactKindV1,
   type RegistryItemPointerV1, type Wave2CommunityArtifactKindV1 } from '@happier-dev/protocol/registries';
 import { materializeWorkBoardArtifactV1, readWorkBoardArtifactV1 } from '@happier-dev/protocol/boards/workBoardArtifactV1';
 import { readBotTemplateArtifactV1 } from '@happier-dev/protocol/bots/templates/botTemplateV1';
 import { buildWidgetDefinitionArtifactHeaderV1 } from '@happier-dev/protocol/widgets/widgetDefinitionArtifactV1';
 import { WidgetDefinitionV1StoredSchema } from '@happier-dev/protocol/widgets/widgetDefinitionV1';
-import type { WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workflowV1';
 
 import { launchPluginSurfaceAction } from '@/components/plugins/surfaces/launchPluginSurfaceAction';
 import { randomUUID } from '@/platform/randomUUID';
 import type { ServerAccountScope, ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
-import { createWorkflowDefinition } from '@/sync/domains/workflows/workflowDefinitionActions';
 import { captureLazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 import { scopedHomeActionExecutor } from '@/sync/ops/actions/scopedHomeActionExecutor';
 import { requireActionSuccess } from '@/sync/ops/actions/actionResult';
 import { HappyError } from '@/utils/errors/errors';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 
-export async function adoptStoreWorkflow(
-  source: RegistryItemPointerV1,
-  recipient: ServerAccountScopeLifetime,
-): Promise<string> {
-  const actionId = REGISTRY_ITEMS_READ_ACTION_ID_V1;
-  const result = await scopedHomeActionExecutor(recipient.scope)(actionId, { kind: 'workflow', ...source },
-    { surface: 'ui', authority: 'present_user' });
-  requireActionSuccess(result, actionId);
-  const { item } = REGISTRY_ACTION_OUTPUT_SCHEMAS_V1[actionId].parse(result.result);
-  const publication = item.payload;
-  if (publication.kind !== 'workflow' || !('format' in publication) || publication.version !== source.version) {
-    throw new HappyError('The pinned Store Workflow is unavailable.', false, { code: 'listing_unavailable' });
-  }
-  const idsByMember = new Map((publication.members ?? []).map(member => [member.key, randomUUID()]));
-  const bundle = materializeRegistryWorkflowV1(publication, idsByMember);
-  if (!bundle) throw new Error('invalid_payload');
-
-  const save = (definitionId: string, title: string, definition: WorkflowDefinitionV1, memberKey?: string) =>
-    createWorkflowDefinition({
-      definitionId, definition, accountLifetime: recipient, intendedTriggers: [],
-      metadata: {
-        title,
-        storeCopy: {
-          lineage: {
-            source, baseContentHash: hashRegistryCopyContentV1(definition),
-            ...(memberKey ? { memberKey } : {}),
-          },
-          automations: bundle.automations.filter(recipe => recipe.memberKey === memberKey)
-            .map(({ name, triggers }) => ({ name, triggers })),
-        },
-      },
-    });
-
-  await Promise.all(
-    bundle.members.map(member => save(idsByMember.get(member.key)!, member.title, member.definition, member.key)),
-  );
-  const { definitionId } = await save(randomUUID(), item.summary.title, bundle.definition);
-  return definitionId;
+export async function adoptStoreWorkflow(source: RegistryItemPointerV1, recipient: ServerAccountScopeLifetime): Promise<string> {
+  const id = WORKFLOW_STORE_ACTION_IDS_V1.adopt;
+  const result = await scopedHomeActionExecutor(recipient.scope)(id, { source }, { surface: 'ui', authority: 'present_user' });
+  requireActionSuccess(result, id);
+  return WorkflowActionOutputSchemasV1[id].parse(result.result).definitionId;
 }
 
 export async function adoptStoreDesign(

@@ -1,4 +1,5 @@
 import { z } from '../zodRuntimePolicy.js';
+import { ActionExecuteFailureSchema, parseActionExecuteFailure, type ActionExecuteFailure } from '../actions/actionExecutionResult.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { computeSha256HexDigest } from '../crypto/canonicalDigest.js';
 import { createCanonicalJsonSigningInput } from '../crypto/canonicalJson.js';
@@ -24,41 +25,40 @@ export type RegistryCopyLineageV1 = z.infer<typeof RegistryCopyLineageV1Schema>;
 
 export type StoreCopyUpdateUpstreamV1 =
   | Readonly<{ kind: 'available'; latestVersion: string }>
-  | Readonly<{ kind: 'restricted'; reason?: string }>
+  | Readonly<{ kind: 'restricted'; reason?: string; failure?: ActionExecuteFailure }>
   | Readonly<{ kind: 'removed' }>
-  | Readonly<{ kind: 'unreachable'; reason?: string }>;
+  | Readonly<{ kind: 'unreachable'; reason?: string; failure?: ActionExecuteFailure }>;
 
 /** Registry admission failures have the same meaning for every kind of saved Store copy. */
 export function classifyStoreCopyReadFailureV1(error: unknown): StoreCopyUpdateUpstreamV1 {
+  const failure = parseActionExecuteFailure(error);
+  const typedCause = failure === null ? {} : { failure };
   const code = error && typeof error === 'object' && 'code' in error && typeof error.code === 'string'
     ? error.code : error && typeof error === 'object' && 'errorCode' in error && typeof error.errorCode === 'string'
       ? error.errorCode : undefined;
   const reason = error && typeof error === 'object' && 'message' in error && typeof error.message === 'string'
     ? error.message : undefined;
-  if (code === 'restricted' || code === 'listing_restricted') return { kind: 'restricted', ...(reason ? { reason } : {}) };
+  if (code === 'permission_denied' || code === 'restricted' || code === 'listing_restricted') {
+    return { kind: 'restricted', ...(reason ? { reason } : {}), ...typedCause };
+  }
   if (code === 'not_found' || code === 'listing_unavailable' || code === 'removed') return { kind: 'removed' };
-  return { kind: 'unreachable', ...(reason ? { reason } : {}) };
+  return { kind: 'unreachable', ...(reason ? { reason } : {}), ...typedCause };
 }
 
-export type StoreCopyUpdateStatusV1 =
-  | Readonly<{ state: 'up_to_date'; currentVersion: string; locallyModified: boolean }>
-  | Readonly<{
-      state: 'update_available';
-      currentVersion: string;
-      latestVersion: string;
-      locallyModified: false;
-      recommendedAction: 'replace';
-    }>
-  | Readonly<{
-      state: 'needs_choice';
-      currentVersion: string;
-      latestVersion: string;
-      locallyModified: true;
-      recommendedAction: 'compare_or_copy';
-    }>
-  | Readonly<{ state: 'restricted'; currentVersion: string; reason?: string; locallyModified: boolean }>
-  | Readonly<{ state: 'removed'; currentVersion: string; locallyModified: boolean }>
-  | Readonly<{ state: 'unreachable'; currentVersion: string; reason?: string; locallyModified: boolean }>;
+export const StoreCopyUpdateStatusV1Schema = lazyZodSchema(() => {
+  const current = { currentVersion: z.string(), locallyModified: z.boolean() };
+  return z.discriminatedUnion('state', [
+    z.strictObject({ state: z.literal('up_to_date'), ...current }),
+    z.strictObject({ state: z.literal('update_available'), currentVersion: z.string(), latestVersion: z.string(),
+      locallyModified: z.literal(false), recommendedAction: z.literal('replace') }),
+    z.strictObject({ state: z.literal('needs_choice'), currentVersion: z.string(), latestVersion: z.string(),
+      locallyModified: z.literal(true), recommendedAction: z.literal('compare_or_copy') }),
+    z.strictObject({ state: z.literal('restricted'), ...current, reason: z.optional(z.string()), failure: z.optional(ActionExecuteFailureSchema) }),
+    z.strictObject({ state: z.literal('removed'), ...current }),
+    z.strictObject({ state: z.literal('unreachable'), ...current, reason: z.optional(z.string()), failure: z.optional(ActionExecuteFailureSchema) }),
+  ]);
+});
+export type StoreCopyUpdateStatusV1 = z.infer<typeof StoreCopyUpdateStatusV1Schema>;
 
 /** Canonical accepted-base comparison for Store copies (Workflow and Design). */
 export function evaluateStoreCopyUpdateV1(input: Readonly<{
@@ -70,14 +70,20 @@ export function evaluateStoreCopyUpdateV1(input: Readonly<{
   const currentVersion = input.lineage.source.version;
   const locallyModified = input.memberContentChanged === true || input.currentContentHash !== input.lineage.baseContentHash;
   const { upstream } = input;
+  let typedCause: { failure?: z.infer<typeof ActionExecuteFailureSchema> } = {};
+  if ('failure' in upstream && upstream.failure) {
+    const { automationNotices, ...failure } = upstream.failure;
+    typedCause = { failure: { ...failure,
+      ...(automationNotices === undefined ? {} : { automationNotices: [...automationNotices] }) } };
+  }
   if (upstream.kind === 'restricted') {
-    return { state: 'restricted', currentVersion, ...(upstream.reason ? { reason: upstream.reason } : {}), locallyModified };
+    return { state: 'restricted', currentVersion, ...(upstream.reason ? { reason: upstream.reason } : {}), ...typedCause, locallyModified };
   }
   if (upstream.kind === 'removed') {
     return { state: 'removed', currentVersion, locallyModified };
   }
   if (upstream.kind === 'unreachable') {
-    return { state: 'unreachable', currentVersion, ...(upstream.reason ? { reason: upstream.reason } : {}), locallyModified };
+    return { state: 'unreachable', currentVersion, ...(upstream.reason ? { reason: upstream.reason } : {}), ...typedCause, locallyModified };
   }
   if (upstream.latestVersion === currentVersion) {
     return { state: 'up_to_date', currentVersion, locallyModified };

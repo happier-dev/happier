@@ -1,3 +1,6 @@
+import { WorkflowDefinitionGetResultV1Schema, WorkflowActionOutputSchemasV1 } from '../workflows/actionsV1.js';
+import { adoptStoreWorkflow, checkStoreCopyUpdate, readStoreCopyWorkflowVersion, applyStoreCopyWorkflowUpdate, type WorkflowStorePorts } from './executor/workflowStoreActions.js';
+import { WORKFLOW_DEFINITION_GET_ACTION_ID_V1, WORKFLOW_STORE_ACTION_IDS_V1 } from './actionIds.js';
 import { EXECUTION_RUN_ENSURE_OR_START_ACTION_ID_V1, MANAGED_SESSION_HOOKS_ACTION_ID_V1, PLUGIN_SESSION_HOOK_INSTALL_ACTION_ID_V1 } from './actionIds.js';
 import { ACCOUNT_DELETE_ACTION_ID_V1 } from './accountLifecycleActionIdsV1.js';
 import { USAGE_SOURCE_DISMISS_ACTION_ID, USAGE_SOURCE_DISCOVER_ACTION_ID } from '../usage/usageSourcesActionIdsV1.js';
@@ -6151,6 +6154,42 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
         const workflowId = workflowActionId;
         const result = await (async () => {
           switch (workflowId) {
+            case WORKFLOW_STORE_ACTION_IDS_V1.adopt:
+            case WORKFLOW_STORE_ACTION_IDS_V1.check:
+            case WORKFLOW_STORE_ACTION_IDS_V1.version:
+            case WORKFLOW_STORE_ACTION_IDS_V1.apply: {
+              if (!deps.registryActionExecute || !deps.randomUUID) return { ok: false as const, errorCode: 'unsupported_action', error: `unsupported_action:${workflowId}` };
+              // Child operations consume this invocation's admitted requester context;
+              // the Account Artifact and registry ports retain their own storage/network boundaries.
+              const requireResult = (value: unknown) => {
+                const failure = readActionFailureEnvelope(value);
+                if (failure) throw createActionExecuteFailureError(failure);
+                return value;
+              };
+              const ports: WorkflowStorePorts = {
+                newId: deps.randomUUID,
+                executeRegistry: async (id, input) => completeActionResult(await deps.registryActionExecute!({ actionId: id, input, context: ctx })),
+                getWorkflowDefinition: async ({ definitionId }) => WorkflowDefinitionGetResultV1Schema.parse(requireResult(
+                  await workflowAction({ actionId: WORKFLOW_DEFINITION_GET_ACTION_ID_V1, input: { definitionId }, ...common }))),
+                createWorkflowDefinition: async ({ signal: _signal, ...input }) => WorkflowActionOutputSchemasV1['workflow.definition.create'].parse(requireResult(
+                  await workflowAction({ actionId: 'workflow.definition.create', input: WorkflowActionInputSchemasV1['workflow.definition.create'].parse(input), ...common }))),
+                updateWorkflowDefinition: async ({ signal: _signal, ...input }) => WorkflowActionOutputSchemasV1['workflow.definition.create'].parse(requireResult(
+                  await workflowAction({ actionId: 'workflow.definition.update', input: WorkflowActionInputSchemasV1['workflow.definition.update'].parse(input), ...common }))),
+              };
+              switch (workflowId) {
+                case WORKFLOW_STORE_ACTION_IDS_V1.adopt: {
+                  const input = WorkflowActionInputSchemasV1[workflowId].parse(parsed.data);
+                  return { definitionId: await adoptStoreWorkflow(input.source, ports) };
+                }
+                case WORKFLOW_STORE_ACTION_IDS_V1.check:
+                  return checkStoreCopyUpdate({ ...WorkflowActionInputSchemasV1[workflowId].parse(parsed.data), ports, signal: ctx.signal });
+                case WORKFLOW_STORE_ACTION_IDS_V1.version:
+                  return readStoreCopyWorkflowVersion({ ...WorkflowActionInputSchemasV1[workflowId].parse(parsed.data), ports, signal: ctx.signal });
+                case WORKFLOW_STORE_ACTION_IDS_V1.apply:
+                  return applyStoreCopyWorkflowUpdate({ ...WorkflowActionInputSchemasV1[workflowId].parse(parsed.data), ports, signal: ctx.signal });
+              }
+            }
+
             case 'workflow.definition.capture':
               return workflowAction({ actionId: workflowId,
                 input: (parsed.data as z.infer<(typeof WorkflowActionInputSchemasV1)[typeof workflowId]>), ...common,
