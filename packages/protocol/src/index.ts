@@ -587,6 +587,8 @@ export {
   isProviderAccountUsageRefreshRequestSettled,
   ProviderAccountUsageQuotaScopeV1Schema,
   ProviderAccountUsageRecordIdSchema,
+  ProviderAccountUsageSourceLinkOutcomeSchema,
+  type ProviderAccountUsageSourceLinkOutcome,
   ProviderAccountUsageRecordKeyV1Schema,
   ProviderAccountUsageSnapshotV1Schema,
   ProviderAccountUsageSourceV1Schema,
@@ -2058,7 +2060,7 @@ export {
   createProviderSessionInfoV1Schema,
 } from './sessionMetadata/providerSessionInfoV1.js';
 
-export { hasSessionTitleInMetadata } from './sessionMetadata/sessionTitle.js';
+export { createFirstMessageTitleMetadataUpdater, hasSessionTitleInMetadata, readFirstMessageTitle } from './sessionMetadata/sessionTitle.js';
 
 export {
   WINDOWS_REMOTE_SESSION_LAUNCH_MODES,

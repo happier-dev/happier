@@ -74,7 +74,7 @@ function createHarness(params?: Readonly<{
   const schedulePendingOutboxRetry = vi.fn();
   const subject = createServerScopedSessionSendMessage({
     getSession: () => params?.session === undefined ? activeSession() : params.session,
-    resolveContext: vi.fn(async () => ({ scope: 'active' as const, timeoutMs: 1_000 })) as any,
+    resolveContext: async () => ({ scope: 'active', accountScope: null, isCurrent: () => true, timeoutMs: 1_000 }),
     getScopedSessionEncryption: vi.fn(async () => ({ encryptRawRecord: vi.fn(async () => 'cipher') })),
     enqueuePendingMessageActive,
     schedulePendingOutboxRetry,
@@ -171,6 +171,32 @@ describe('sendSessionMessageWithServerScope', () => {
 
   afterEach(() => {
     vi.restoreAllMocks();
+  });
+
+  it('refuses to queue the first turn when its Home changes during capability resolution', async () => {
+    const { getActiveServerId, setActiveServerId, upsertServerProfile } = await import('@/sync/domains/server/serverProfiles');
+    const previousServer = getActiveServerId();
+    const firstHome = upsertServerProfile({ serverUrl: 'https://first-turn-a.example', name: 'First' });
+    const otherHome = upsertServerProfile({ serverUrl: 'https://first-turn-b.example', name: 'Other' });
+    setActiveServerId(firstHome.id, { scope: 'device' });
+    getServerFeaturesSnapshotMock.mockImplementation(async () => {
+      setActiveServerId(otherHome.id, { scope: 'device' });
+      return currentPendingInputFeatures();
+    });
+    const enqueuePendingMessageActive = vi.fn(async () => ({ localId: 'local-1', accepted: true }));
+    const { sendSessionMessageWithServerScope } = createServerScopedSessionSendMessage({
+      getSession: () => activeSession(),
+      enqueuePendingMessageActive,
+    });
+
+    try {
+      await expect(sendSessionMessageWithServerScope({
+        sessionId: 's1', message: 'First turn', serverId: firstHome.id, providerDeliveryIntent: 'first_turn',
+      })).rejects.toMatchObject({ name: 'StaleServerGenerationError' });
+      expect(enqueuePendingMessageActive).not.toHaveBeenCalled();
+    } finally {
+      setActiveServerId(previousServer, { scope: 'device' });
+    }
   });
 
   it('rejects missing session ids and blank messages before enqueue', async () => {

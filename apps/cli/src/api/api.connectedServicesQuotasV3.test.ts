@@ -469,7 +469,7 @@ describe('ApiClient connected services quotas v3', () => {
         success: true,
         source: {
           status: 'skipped',
-          reason: 'binding_unavailable',
+          reason: 'ownership_unproven',
         },
       },
     });
@@ -477,7 +477,7 @@ describe('ApiClient connected services quotas v3', () => {
 
     const api = await ApiClient.create(createTestCredentials());
 
-    await api.registerProviderAccountUsageSnapshotPlain({
+    const outcome = await api.registerProviderAccountUsageSnapshotPlain({
       recordId: snapshot.recordId,
       source: {
         serviceId: 'openai-codex',
@@ -489,7 +489,8 @@ describe('ApiClient connected services quotas v3', () => {
     });
 
     expect(logger.debug).toHaveBeenCalledWith(expect.stringContaining('Provider account usage source link skipped'));
-    expect(logger.debug).toHaveBeenCalledWith(expect.stringContaining('binding_unavailable'));
+    expect(logger.debug).toHaveBeenCalledWith(expect.stringContaining('ownership_unproven'));
+    expect(outcome).toEqual({ status: 'skipped', reason: 'ownership_unproven' });
   });
 
   it('gets plaintext provider account usage snapshots from the v3 canonical endpoint by record id', async () => {

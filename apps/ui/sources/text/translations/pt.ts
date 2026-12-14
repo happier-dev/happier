@@ -1580,6 +1580,11 @@ export const pt: TranslationStructure = {
     moreActions: "Mais ações",
     moreActionsHint: "Abre um menu com mais ações",
     cancel: "Cancelar",
+    primaryModifierBypassWarning: {
+        title: 'Aviso',
+        body: ({ modifier }: { modifier: string }) => `Manter ${modifier} ao clicar neste controle ignorará a confirmação. Você só precisa confirmar isto uma vez neste dispositivo. Aplica-se a parar sessões, remover mensagens e enviar mensagens agora.`,
+        acknowledge: 'Entendi',
+    },
     close: "Fechar",
     minimizeWindow: "Minimizar janela",
     maximizeWindow: "Maximizar janela",
@@ -10907,6 +10912,7 @@ settingsSession: {
   },
 
   navigation: {
+      sessionDocumentTitle: ({ name }: { name: string }) => `Happier - ${name}`,
     // Navigation titles and screen headers
     connectTerminal: "Conectar terminal",
     linkNewDevice: "Vincular novo dispositivo",

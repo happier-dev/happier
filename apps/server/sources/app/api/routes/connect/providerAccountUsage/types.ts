@@ -57,10 +57,7 @@ export type StoredConnectedServiceUsageSource = Readonly<{
     providerAccountUsageRecordId: ProviderAccountUsageRecordId;
 }> & ConnectedServiceUsageSourceV1;
 
-export type ProviderAccountUsageSourceLinkOutcome = Readonly<
-    | { status: "linked" }
-    | { status: "skipped"; reason: "binding_unavailable" | "ownership_unproven" }
->;
+export type { ProviderAccountUsageSourceLinkOutcome } from "@happier-dev/protocol";
 
 export type ProviderAccountUsageResponseMetadata = Readonly<{
     fetchedAt: number;

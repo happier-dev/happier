@@ -201,7 +201,7 @@ export async function recordProviderAccountUsageSnapshotForSession(input: Readon
       {
         ...(authorizedObservation?.sources?.length ? { sources: authorizedObservation.sources } : {}),
         // Only publish a reference after the relay has the record.
-        confirmationSessionId: sessionId,
+        confirmationKey: sessionId,
         onPersisted: publishRecordId,
       },
     ) as ProviderAccountUsagePersistenceResult;

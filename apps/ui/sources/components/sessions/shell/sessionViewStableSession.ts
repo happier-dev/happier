@@ -4,7 +4,6 @@ import { useShallow } from 'zustand/react/shallow';
 import type { Session } from '@/sync/domains/state/storageTypes';
 import { storage } from '@/sync/domains/state/storage';
 import { buildSessionMetadataStabilitySignatureValue } from '@/sync/domains/session/metadata/sessionMetadataStability';
-import { resolveServerIdForSessionIdFromLocalState } from '@/sync/runtime/orchestration/serverScopedRpc/resolveServerIdForSessionIdFromLocalCache';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import type { StorageState } from '@/sync/store/types';
 
@@ -147,42 +146,34 @@ function getStableSessionViewShellSession(session: Session, serverScopeId: strin
     return session;
 }
 
-export function selectSessionViewShellSessionForRouteState(
-    state: Pick<StorageState, 'sessions' | 'sessionListViewDataByServerId'>,
+export function selectSessionRecordForRouteState(
+    state: Pick<StorageState, 'sessions'>,
     sessionId: string,
     expectedServerId?: string | null,
 ): Session | null {
     const session = state.sessions[sessionId] ?? null;
     if (!session) return null;
 
-    const normalizedExpectedServerId = normalizeServerId(expectedServerId);
-    let resolvedServerScopeId = normalizeServerId((session as { serverId?: unknown }).serverId);
-    if (normalizedExpectedServerId) {
-        const cachedServerId = normalizeServerId(resolveServerIdForSessionIdFromLocalState({
-            sessions: state.sessions as Record<string, { serverId?: unknown } | null>,
-            sessionListViewDataByServerId: state.sessionListViewDataByServerId,
-        }, sessionId));
-        if (!cachedServerId || !areServerProfileIdentifiersEquivalent(cachedServerId, normalizedExpectedServerId)) {
-            return null;
-        }
-        resolvedServerScopeId = cachedServerId;
+    const routeServerId = normalizeServerId(expectedServerId);
+    const recordServerId = normalizeServerId(session.serverId);
+    if (routeServerId && (!recordServerId || !areServerProfileIdentifiersEquivalent(recordServerId, routeServerId))) {
+        return null;
     }
+    return session;
+}
 
-    return getStableSessionViewShellSession(session, resolvedServerScopeId);
+export function selectSessionViewShellSessionForRouteState(
+    state: Pick<StorageState, 'sessions'>,
+    sessionId: string,
+    expectedServerId?: string | null,
+): Session | null {
+    const session = selectSessionRecordForRouteState(state, sessionId, expectedServerId);
+    return session ? getStableSessionViewShellSession(session, normalizeServerId(session.serverId)) : null;
 }
 
 export function useSessionViewShellSession(sessionId: string, expectedServerId?: string | null): Session | null {
     return storage(
-        useShallow((state) => {
-            return selectSessionViewShellSessionForRouteState(
-                {
-                    sessions: state.sessions,
-                    sessionListViewDataByServerId: state.sessionListViewDataByServerId,
-                },
-                sessionId,
-                expectedServerId,
-            );
-        }),
+        useShallow((state) => selectSessionViewShellSessionForRouteState(state, sessionId, expectedServerId)),
     );
 }
 

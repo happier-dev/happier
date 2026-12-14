@@ -181,7 +181,7 @@ export async function fetchAndApplySessionById(params: Readonly<{
   sessionDataKeys: Map<string, Uint8Array>;
   sessionDataKeyEnvelopes?: SessionDataKeyEnvelopeCache;
   request: (path: string, init: RequestInit) => Promise<Response>;
-  applySessions: (sessions: Array<Omit<Session, 'presence'> & { presence?: 'online' | number }>) => void;
+  applySessions?: (sessions: Array<Omit<Session, 'presence'> & { presence?: 'online' | number }>) => void;
   getExistingSession?: (sessionId: string) => Session | null | undefined;
   log: { log: (message: string) => void };
   timeoutMs?: number;
@@ -355,9 +355,11 @@ export async function fetchAndApplySessionById(params: Readonly<{
     rollbackEligibleTurnStarts: rollbackEligibleTurnStarts ? [...rollbackEligibleTurnStarts] : undefined,
   };
 
-  const previousSession = params.getExistingSession?.(sessionId);
-  params.applySessions([nextSession]);
-  reportNewAgentRequestsFromSessionTransition(previousSession, nextSession);
+  if (params.applySessions) {
+    const previousSession = params.getExistingSession?.(sessionId);
+    params.applySessions([nextSession]);
+    reportNewAgentRequestsFromSessionTransition(previousSession, nextSession);
+  }
 
   return {
     ok: true,

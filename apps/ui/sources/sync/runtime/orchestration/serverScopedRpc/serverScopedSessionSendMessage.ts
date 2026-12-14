@@ -1,4 +1,5 @@
 import { storage } from '@/sync/domains/state/storage';
+import { StaleServerGenerationError } from '@/sync/http/client';
 import type { Session } from '@/sync/domains/state/storageTypes';
 import type { RawRecord } from '@/sync/typesRaw';
 import { resolveServerScopedSessionContext } from '@/sync/runtime/orchestration/serverScopedRpc/resolveServerScopedSessionContext';
@@ -194,6 +195,7 @@ export function createServerScopedSessionSendMessage(deps?: Partial<ServerScoped
           wireMode: resolvePendingInputServerWireMode(await getServerFeaturesSnapshot()),
         })
         : requestedAction;
+      if (!context.isCurrent()) throw new StaleServerGenerationError();
       const result = await d.enqueuePendingMessageActive(
         sessionId,
         message,

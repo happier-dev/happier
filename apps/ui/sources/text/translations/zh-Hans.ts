@@ -1513,6 +1513,11 @@ export const zhHans: TranslationStructure = {
     moreActions: "更多操作",
     moreActionsHint: "打开包含更多操作的菜单",
     cancel: "取消",
+    primaryModifierBypassWarning: {
+        title: '警告',
+        body: ({ modifier }: { modifier: string }) => `按住 ${modifier} 并点击此控件将绕过确认。你只需在此设备上确认一次。它适用于停止会话、移除消息和立即发送消息。`,
+        acknowledge: '知道了',
+    },
     close: "关闭",
     minimizeWindow: "最小化窗口",
     maximizeWindow: "最大化窗口",
@@ -10432,6 +10437,7 @@ settingsSession: {
   },
 
   navigation: {
+      sessionDocumentTitle: ({ name }: { name: string }) => `Happier - ${name}`,
     // Navigation titles and screen headers
     connectTerminal: "连接终端",
     linkNewDevice: "链接新设备",

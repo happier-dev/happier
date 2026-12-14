@@ -54,6 +54,7 @@ import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import { getSessionStatus } from '@/utils/sessions/sessionUtils';
 import { nowServerMs } from '@/sync/runtime/time';
 import { createSessionActionTarget } from './sessionActionContext';
+import { confirmPrimaryModifierConfirmationBypass } from '@/components/ui/interaction/primaryModifierConfirmationBypass';
 
 function readCurrentSessionActionTarget(target: SessionActionTarget): SessionActionTarget | null {
     const state = storage.getState();
@@ -221,7 +222,13 @@ async function runStopArchiveFlow(params: Readonly<{
     });
 }
 
-export async function confirmSessionStop(): Promise<boolean> {
+/**
+ * Ctrl+click (Cmd+click on macOS) on a Stop session control skips this prompt after the
+ * device-local first-use acknowledgement: stopping is recoverable. Archive-with-stop and Delete
+ * keep their confirmations.
+ */
+export async function confirmSessionStop(selection?: Readonly<{ primaryModifier: boolean }>): Promise<boolean> {
+    if (selection?.primaryModifier === true) return await confirmPrimaryModifierConfirmationBypass();
     return await Modal.confirm(t('sessionInfo.stopSession'), t('sessionInfo.stopSessionConfirm'), {
         cancelText: t('common.cancel'),
         confirmText: t('sessionInfo.stopSession'),

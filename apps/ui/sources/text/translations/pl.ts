@@ -1557,6 +1557,11 @@ export const pl: TranslationStructure = {
     moreActions: "Więcej działań",
     moreActionsHint: "Otwiera menu z dodatkowymi działaniami",
     cancel: "Anuluj",
+    primaryModifierBypassWarning: {
+        title: 'Ostrzeżenie',
+        body: ({ modifier }: { modifier: string }) => `Przytrzymanie ${modifier} podczas klikania tego elementu spowoduje pominięcie potwierdzenia. Wystarczy potwierdzić to raz na tym urządzeniu. Dotyczy to zatrzymywania sesji, usuwania wiadomości oraz natychmiastowego wysyłania wiadomości.`,
+        acknowledge: 'Rozumiem',
+    },
     close: "Zamknij",
     minimizeWindow: "Minimalizuj okno",
     maximizeWindow: "Maksymalizuj okno",
@@ -10799,6 +10804,7 @@ settingsSession: {
   },
 
     navigation: {
+        sessionDocumentTitle: ({ name }: { name: string }) => `Happier - ${name}`,
       // Navigation titles and screen headers
       connectTerminal: "Połącz terminal",
       linkNewDevice: "Połącz nowe urządzenie",

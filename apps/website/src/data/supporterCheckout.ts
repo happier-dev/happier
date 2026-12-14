@@ -1,0 +1,52 @@
+export const SUPPORTER_CODE_STORAGE_KEY = 'happier.supporterCode';
+
+// A Checkout Link is public. Polar credentials and per-visitor codes are never part of site configuration.
+function parsePolarCheckoutLink(value: string | undefined): URL | null {
+    if (!value) return null;
+    try {
+        const url = new URL(value);
+        if (url.username || url.password) return null;
+        if (url.origin === 'https://buy.polar.sh' && /^\/[^/]+\/?$/.test(url.pathname)) return url;
+        if (url.origin === 'https://sandbox-api.polar.sh' && /^\/v1\/checkout-links\/[^/]+\/redirect\/?$/.test(url.pathname)) return url;
+        return null;
+    } catch {
+        return null;
+    }
+}
+
+export function readSupporterCheckoutLinks() {
+    const once = parsePolarCheckoutLink(import.meta.env.VITE_POLAR_SUPPORTER_ONCE_CHECKOUT_URL);
+    const monthly = parsePolarCheckoutLink(import.meta.env.VITE_POLAR_SUPPORTER_MONTHLY_CHECKOUT_URL);
+    if (!once || !monthly || once.origin !== monthly.origin || once.pathname === monthly.pathname) return null;
+    return { once: once.href, monthly: monthly.href };
+}
+
+export function mountSupporterCheckout(
+    form: HTMLFormElement,
+    navigate: (url: string) => void = (url) => window.location.assign(url),
+): () => void {
+    const status = form.querySelector<HTMLElement>('[role="status"]');
+    const submit = (event: SubmitEvent) => {
+        event.preventDefault();
+        const button = event.submitter;
+        if (!(button instanceof HTMLButtonElement) || !button.dataset.polarCheckout) return;
+
+        const destination = new URL(button.dataset.polarCheckout);
+        try {
+            const bytes = window.crypto.getRandomValues(new Uint8Array(16));
+            const code = Array.from(bytes, (byte) => byte.toString(16).padStart(2, '0')).join('');
+            window.sessionStorage.setItem(SUPPORTER_CODE_STORAGE_KEY, code);
+            destination.searchParams.set('reference_id', code);
+        } catch {
+            if (status) status.textContent = form.dataset.checkoutError ?? '';
+            return;
+        }
+        if (status) status.textContent = '';
+        navigate(destination.href);
+    };
+    form.addEventListener('submit', submit);
+    for (const button of form.querySelectorAll<HTMLButtonElement>('[data-polar-checkout]')) {
+        button.disabled = false;
+    }
+    return () => form.removeEventListener('submit', submit);
+}

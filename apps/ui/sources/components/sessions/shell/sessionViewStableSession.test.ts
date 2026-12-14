@@ -457,11 +457,9 @@ describe('useSessionViewShellSession', () => {
 
         const first = selectSessionViewShellSessionForRouteState({
             sessions: { 'session-1': serverASession },
-            sessionListViewDataByServerId: {},
         }, 'session-1', 'server-a');
         const second = selectSessionViewShellSessionForRouteState({
             sessions: { 'session-1': serverBSession },
-            sessionListViewDataByServerId: {},
         }, 'session-1', 'server-b');
 
         expect(first?.serverId).toBe('server-a');
@@ -478,7 +476,6 @@ describe('useSessionViewShellSession', () => {
 
         const selected = selectSessionViewShellSessionForRouteState({
             sessions: { 'session-1': scopedSession },
-            sessionListViewDataByServerId: {},
         }, 'session-1', 'server-alias');
 
         expect(selected?.serverId).toBe('server-actual');

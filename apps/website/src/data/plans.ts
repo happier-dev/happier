@@ -62,6 +62,13 @@ const purchaseHref = (query = '') => (plansRelease.purchasesLive ? `${WEB_PLAN_U
 /** Shown on a paid card while plansRelease.purchasesLive is false. */
 export const PURCHASES_PENDING = 'Purchases coming soon';
 
+/** The Supporter card's own checkout, shown when the build has both Polar checkout links. */
+export const SUPPORTER_CHECKOUT = {
+    once: 'Give once',
+    monthly: 'Give monthly',
+    storageError: 'Allow this site to save data in your browser, then try again. Your browser saves the private code you need to claim the purchase.',
+} as const;
+
 const cloudCard = (plan: (typeof CLOUD_PLANS)[number]): PlanCardCopy => {
     const free = plan.monthlyUsd === 0;
     return {

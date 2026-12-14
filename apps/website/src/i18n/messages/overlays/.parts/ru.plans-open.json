@@ -130,5 +130,8 @@
   "plans.PURCHASES_PENDING": "Покупки скоро станут доступны",
   "plans.SUPPORTER_PACK.perks.0": "Постоянный номер сторонника",
   "plans.SUPPORTER_PACK.perks.1": "Ваша карточка и значок сторонника в приложении",
-  "plans.SUPPORTER_PACK.perks.2": "По вашему желанию имя появится на стене сторонников, в разделе «Титры» и в файле README"
+  "plans.SUPPORTER_PACK.perks.2": "По вашему желанию имя появится на стене сторонников, в разделе «Титры» и в файле README",
+  "plans.SUPPORTER_CHECKOUT.once": "Поддержать разово",
+  "plans.SUPPORTER_CHECKOUT.monthly": "Поддерживать ежемесячно",
+  "plans.SUPPORTER_CHECKOUT.storageError": "Разрешите сайту сохранять данные в браузере и попробуйте снова. В браузере сохраняется приватный код, с помощью которого можно привязать покупку к аккаунту."
 }

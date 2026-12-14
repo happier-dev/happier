@@ -1472,6 +1472,11 @@ export const ca: TranslationStructure = {
           moreActions: 'Més accions',
           moreActionsHint: 'Obre un menú amb més accions',
           cancel: 'Cancel·la',
+          primaryModifierBypassWarning: {
+              title: 'Avís',
+              body: ({ modifier }: { modifier: string }) => `Si mantens ${modifier} mentre fas clic en aquest control, s’ometrà la confirmació. Només cal confirmar-ho una vegada en aquest dispositiu. S’aplica a aturar sessions, eliminar missatges i enviar missatges ara.`,
+              acknowledge: 'Ho entenc',
+          },
           close: 'Tancar',
           minimizeWindow: "Minimitza la finestra",
           maximizeWindow: "Maximitza la finestra",
@@ -10167,6 +10172,7 @@ settingsSession: {
     },
 
     navigation: {
+        sessionDocumentTitle: ({ name }: { name: string }) => `Happier - ${name}`,
         // Navigation titles and screen headers
         connectTerminal: 'Connecta el terminal',
         linkNewDevice: 'Enllaça un nou dispositiu', 

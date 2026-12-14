@@ -1373,6 +1373,11 @@ export const fr: TranslationStructure = {
 	        moreActions: 'Plus d’actions',
 	        moreActionsHint: 'Ouvre un menu avec plus d’actions',
 	        cancel: 'Annuler',
+	        primaryModifierBypassWarning: {
+	            title: 'Avertissement',
+	            body: ({ modifier }: { modifier: string }) => `Si tu maintiens ${modifier} en cliquant sur ce contrôle, la confirmation sera contournée. Tu ne dois le confirmer qu’une seule fois sur cet appareil. Cela s’applique à l’arrêt de sessions, à la suppression de messages et à l’envoi immédiat de messages.`,
+	            acknowledge: 'Compris',
+	        },
 	        close: 'Fermer',
 	        minimizeWindow: "Réduire la fenêtre",
 	        maximizeWindow: "Agrandir la fenêtre",
@@ -10218,6 +10223,7 @@ settingsSession: {
     },
 
     navigation: {
+        sessionDocumentTitle: ({ name }: { name: string }) => `Happier - ${name}`,
         // Navigation titles and screen headers
         connectTerminal: 'Connecter le terminal',
         linkNewDevice: 'Lier un nouvel appareil',

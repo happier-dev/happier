@@ -69,6 +69,8 @@ import {
   ConnectedServiceUsageSourceV1Schema,
   ConnectedServiceQuotaSnapshotV1Schema,
   ProviderAccountUsageRecordIdSchema,
+  ProviderAccountUsageSourceLinkOutcomeSchema,
+  type ProviderAccountUsageSourceLinkOutcome,
   ProviderAccountUsageRecordKeyV1Schema,
   ProviderAccountUsageSnapshotV1Schema,
   SealedConnectedServiceQuotaSnapshotV1Schema,
@@ -122,14 +124,6 @@ const ExactProviderAccountUsageSourceResolutionSchema = lazySchema(() => z.objec
 const ExactProviderAccountUsageSourceNotFoundSchema = lazySchema(() => z.object({
   error: z.literal('provider_account_usage_source_not_found'),
 }).strict());
-const ProviderAccountUsageWriteSourceOutcomeSchema = lazySchema(() => z.union([
-  z.object({ status: z.literal('linked') }).strict(),
-  z.object({
-    status: z.literal('skipped'),
-    reason: z.literal('binding_unavailable'),
-  }).strict(),
-]).optional());
-
 function parseProviderAccountUsageResponseSources(raw: Readonly<Record<string, unknown>>): ConnectedServiceUsageSourceV1[] | undefined {
   const parsed = ProviderAccountUsageResponseSourcesSchema.safeParse(raw.sources);
   if (!parsed.success) {
@@ -153,21 +147,22 @@ function isExactConnectedServiceUsageSource(
     && (actual.groupGeneration ?? null) === (expected.groupGeneration ?? null);
 }
 
-function logProviderAccountUsageWriteSourceOutcome(params: Readonly<{
+function readProviderAccountUsageWriteSourceOutcome(params: Readonly<{
   raw: unknown;
   source: ConnectedServiceUsageSourceV1 | undefined;
   version: 'v2' | 'v3';
-}>): void {
+}>): ProviderAccountUsageSourceLinkOutcome | undefined {
   if (!params.source) return;
   if (!params.raw || typeof params.raw !== 'object' || Array.isArray(params.raw)) return;
-  const parsed = ProviderAccountUsageWriteSourceOutcomeSchema.safeParse((params.raw as Record<string, unknown>).source);
+  const rawSource = (params.raw as Record<string, unknown>).source;
+  if (rawSource === undefined) return;
+  const parsed = ProviderAccountUsageSourceLinkOutcomeSchema.safeParse(rawSource);
   if (!parsed.success) {
-    logger.debug(`[API] Provider account usage source link outcome invalid (${params.version}) service=${params.source.serviceId} profile=${params.source.profileId}`);
-    return;
+    throw createConnectedServiceQuotaProtocolError('Invalid provider account usage source link outcome', parsed.error);
   }
-  if (!parsed.data) return;
   const suffix = parsed.data.status === 'skipped' ? ` reason=${parsed.data.reason}` : '';
   logger.debug(`[API] Provider account usage source link ${parsed.data.status} (${params.version}) service=${params.source.serviceId} profile=${params.source.profileId}${suffix}`);
+  return parsed.data;
 }
 
 function readRegisteredConnectedServiceProfileId(data: unknown): string | null {
@@ -1443,6 +1438,7 @@ export class ApiClient {
     profileId: string;
     health: ConnectedServiceCredentialHealthV1;
     expectedCredentialRevision?: string;
+    signal?: AbortSignal;
   }): Promise<import('@happier-dev/protocol').ConnectedServiceCredentialCompatibleMutationResponseV1> {
     const healthParsed = ConnectedServiceCredentialHealthV1Schema.safeParse(params.health);
     if (!healthParsed.success) {
@@ -1462,6 +1458,7 @@ export class ApiClient {
             'Content-Type': 'application/json',
           },
           timeout: resolveConnectedServicesServerApiTimeoutMs(),
+          signal: params.signal,
         },
       );
       if (response.status !== 200) {
@@ -1503,7 +1500,7 @@ export class ApiClient {
       materialFingerprint?: string;
       refreshErrorAt?: number;
     };
-  }): Promise<void> {
+  }): Promise<ProviderAccountUsageSourceLinkOutcome | undefined> {
     const serverUrl = resolveServerHttpBaseUrl();
     const parsedRecordId = ProviderAccountUsageRecordIdSchema.parse(params.recordId);
     const recordKey = ProviderAccountUsageRecordKeyV1Schema.parse(params.recordKey);
@@ -1538,7 +1535,7 @@ export class ApiClient {
           message: `Provider account usage snapshot write failed with status ${response.status}`,
         });
       }
-      logProviderAccountUsageWriteSourceOutcome({
+      return readProviderAccountUsageWriteSourceOutcome({
         raw: response.data,
         source,
         version: 'v2',
@@ -1741,7 +1738,7 @@ export class ApiClient {
       status: 'ok' | 'unavailable' | 'estimated' | 'error';
       materialFingerprint?: string;
     };
-  }): Promise<void> {
+  }): Promise<ProviderAccountUsageSourceLinkOutcome | undefined> {
     const serverUrl = resolveServerHttpBaseUrl();
     const recordId = ProviderAccountUsageRecordIdSchema.parse(params.recordId);
     const { snapshot, subscription, recoveryCreditDetails } = splitProviderAccountUsageSupplementalFacets(
@@ -1779,7 +1776,7 @@ export class ApiClient {
           message: `Provider account usage snapshot write failed with status ${response.status}`,
         });
       }
-      logProviderAccountUsageWriteSourceOutcome({
+      return readProviderAccountUsageWriteSourceOutcome({
         raw: response.data,
         source,
         version: 'v3',

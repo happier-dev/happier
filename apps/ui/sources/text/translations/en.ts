@@ -1370,6 +1370,11 @@ export const en = {
 	        moreActions: 'More actions',
 	        moreActionsHint: 'Opens a menu with more actions',
 	        cancel: 'Cancel',
+	        primaryModifierBypassWarning: {
+	            title: 'Warning',
+	            body: ({ modifier }: { modifier: string }) => `Holding ${modifier} while clicking this control will bypass confirmation. You only need to acknowledge this once on this device. It applies to stopping sessions, removing messages, and sending messages now.`,
+	            acknowledge: 'Acknowledge',
+	        },
 	        close: 'Close',
 	        minimizeWindow: "Minimize window",
 	        maximizeWindow: "Maximize window",
@@ -10262,6 +10267,7 @@ settingsSession: {
     },
 
     navigation: {
+        sessionDocumentTitle: ({ name }: { name: string }) => `Happier - ${name}`,
         // Navigation titles and screen headers
         connectTerminal: 'Connect Terminal',
         linkNewDevice: 'Link New Device',

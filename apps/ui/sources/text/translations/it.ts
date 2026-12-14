@@ -1531,6 +1531,11 @@ export const it: TranslationStructure = {
     moreActions: "Altre azioni",
     moreActionsHint: "Apre un menu con altre azioni",
     cancel: "Annulla",
+    primaryModifierBypassWarning: {
+        title: 'Avviso',
+        body: ({ modifier }: { modifier: string }) => `Mantenendo ${modifier} mentre fai clic su questo controllo, la conferma verrà bypassata. Devi confermarlo una sola volta su questo dispositivo. Vale per l’interruzione delle sessioni, la rimozione dei messaggi e l’invio immediato dei messaggi.`,
+        acknowledge: 'Ho capito',
+    },
     close: "Chiudi",
     minimizeWindow: "Riduci a icona la finestra",
     maximizeWindow: "Ingrandisci la finestra",
@@ -11126,6 +11131,7 @@ settingsSession: {
   },
 
     navigation: {
+        sessionDocumentTitle: ({ name }: { name: string }) => `Happier - ${name}`,
       // Navigation titles and screen headers
       connectTerminal: "Connetti terminale",
       linkNewDevice: "Collega nuovo dispositivo",

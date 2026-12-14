@@ -1911,6 +1911,7 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
         stop: () => void;
         pause: () => void;
         resume: () => void;
+        trigger?: () => void;
       }> | null = null;
       let connectedServiceQuotasCoordinator: ConnectedServiceQuotasCoordinator | null = null;
       let connectedServiceQuotaRuntime: ConnectedServiceQuotasCoordinator | null = null;
@@ -7925,6 +7926,7 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
       };
       const refreshStartup = startConnectedServiceRefreshStartup({
         resolveProjectedCredentialHealth,
+        projectedPoolProfilesProvider: () => latestConnectedServiceProjectionSnapshot?.listAccountPoolOauthProfiles() ?? [],
         env: process.env,
         api,
         credentials,
@@ -8876,6 +8878,13 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
                     connectedServiceProjectionEpoch += 1;
                   }
                   latestConnectedServiceProjectionSnapshot = projectionSnapshot;
+                  if (
+                    isInitialProjection
+                    || projectionDelta.changedGroupScopes.length > 0
+                    || projectionDelta.changedCredentialBoundaries.length > 0
+                  ) {
+                    connectedServiceRefreshLoopHandle?.trigger?.();
+                  }
                   if (isInitialProjection || projectionDelta.changedCredentialBoundaries.length > 0) {
                     const readyCredentials = isInitialProjection
                       ? projectionSnapshot.credentials
@@ -8932,6 +8941,11 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
                       executionAuthority: notification.executionAuthority,
                       signal: notification.signal,
                     });
+                    if (connectedServiceRefreshCoordinator) {
+                      await connectedServiceRefreshCoordinator.handleProjectedCredentialBoundariesChanged(
+                        projectionDelta.changedCredentialBoundaries,
+                      );
+                    }
                   }
                   notification.signal.throwIfAborted();
                   // The global changed-scope owners just reconciled every currently registered

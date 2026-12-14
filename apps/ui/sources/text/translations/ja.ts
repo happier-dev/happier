@@ -1513,6 +1513,11 @@ export const ja: TranslationStructure = {
     moreActions: "その他の操作",
     moreActionsHint: "追加の操作メニューを開きます",
     cancel: "キャンセル",
+    primaryModifierBypassWarning: {
+        title: '警告',
+        body: ({ modifier }: { modifier: string }) => `${modifier} を押しながらこのコントロールをクリックすると、確認がスキップされます。この確認はこのデバイスで一度だけ必要です。セッションの停止、メッセージの削除、メッセージの今すぐ送信に適用されます。`,
+        acknowledge: '了解',
+    },
     close: "閉じる",
     minimizeWindow: "ウィンドウを最小化",
     maximizeWindow: "ウィンドウを最大化",
@@ -11029,6 +11034,7 @@ settingsSession: {
   },
 
   navigation: {
+      sessionDocumentTitle: ({ name }: { name: string }) => `Happier - ${name}`,
     // Navigation titles and screen headers
     connectTerminal: "ターミナルを接続",
     linkNewDevice: "新しいデバイスをリンク",
