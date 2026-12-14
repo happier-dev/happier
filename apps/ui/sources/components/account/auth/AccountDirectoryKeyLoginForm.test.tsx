@@ -7,7 +7,12 @@ import { installLocalStorageMock, installWebLockManagerMock } from '@/auth/stora
 import { createDirectoryHttpFixture } from '@/sync/ops/accountDirectory/accountDirectoryTestFixtures';
 import { cancelPendingDirectoryHomeEnrollment } from '@/sync/ops/accountDirectory/enrollDirectoryHome';
 
+import { ACCOUNT_RECOVERY_HISTORY_PATH_V1 } from '@happier-dev/protocol/auth/accountRecoveryRotation';
+import { formatRecoveryKey } from '@happier-dev/protocol/auth/recoveryKey';
+import { TokenStorage } from '@/auth/storage/tokenStorage';
+import { encodeBase64 } from '@/encryption/base64';
 import { keyChallengeV2Fixture } from '@/dev/testkit/fixtures/authChallengeFixtures';
+import { createRotatedRecoveryAccountFixture } from '@/dev/testkit/fixtures/rotatedRecoveryAccount';
 import { setRuntimeFetch, resetRuntimeFetch } from '@/utils/system/runtimeFetch';
 
 installTokenStorageWebPlatformMocks();
@@ -144,4 +149,40 @@ it('keeps an account-only success visible for the invoking surface to acknowledg
 
     await vi.waitFor(() => expect(onResult).toHaveBeenLastCalledWith({ kind: 'account_connected' }));
     expect(screen.findByTestId('account-service-continuation-account_connected')).not.toBeNull();
+});
+
+it('signs a person in to the service and its own Home with a replaced recovery key, entered once', async () => {
+    const previousSecret = new Uint8Array(32).fill(7);
+    const currentSecret = new Uint8Array(32).fill(8);
+    const fixture = createDirectoryHttpFixture({ sameServiceHome: true, directoryRecoverySecret: previousSecret });
+    fixture.state.approval = 'approved';
+    const rotated = await createRotatedRecoveryAccountFixture({ homeId: fixture.service.serverIdentityId,
+        accountId: 'account-directory', previousSecret, currentSecret });
+    const proofs: unknown[] = [];
+    boundary.request.mockImplementation(async (endpoint: string, path: string, init?: RequestInit) => {
+        if (path === '/v1/auth/account-directory/challenge' || path === '/v1/auth/challenge') {
+            return directoryChallenge(fixture.service.canonicalServerUrl, fixture.service.serverIdentityId);
+        }
+        if (path === '/v1/auth/account-directory' || path === '/v1/auth') {
+            proofs.push(JSON.parse(String(init?.body)));
+            return Response.json({ token: path === '/v1/auth' ? fixture.token : fixture.directoryToken });
+        }
+        if (path === '/v1/account/encryption/currentness') return Response.json(rotated.currentness);
+        if (path === ACCOUNT_RECOVERY_HISTORY_PATH_V1) return Response.json(rotated.historyResponse);
+        return fixture.request(endpoint, path, init);
+    });
+    const onResult = vi.fn();
+    screen = await renderForm(<AccountDirectoryKeyLoginForm service={fixture.service} serviceName="Directory"
+        intent={{ kind: 'enter', target: { kind: 'automatic' } }} onBack={() => {}} onResult={onResult} />);
+    await act(async () => { screen!.changeTextByTestId('restore-manual-secret-input', formatRecoveryKey(currentSecret, rotated.locator)); });
+    await screen.pressByTestIdAsync('restore-manual-submit');
+
+    await vi.waitFor(() => expect(onResult).toHaveBeenLastCalledWith(expect.objectContaining({ homeCredentialCommitted: true })));
+    // Every proof names the person's existing Account, so the new key can never create a second one.
+    expect(proofs).not.toEqual([]);
+    for (const proof of proofs) expect(proof).toMatchObject({ publicKey: encodeBase64(rotated.locator), requireExistingAccount: true });
+    expect(await TokenStorage.getCredentialsForServerUrl(fixture.service.endpointUrl, { serverId: fixture.service.serverIdentityId })).toEqual({
+        token: fixture.token, secret: encodeBase64(currentSecret, 'base64url'),
+        recoveryLocator: rotated.recoveryLocator, legacyContentKey: rotated.legacyContentKey,
+    });
 });

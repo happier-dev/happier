@@ -4,6 +4,7 @@ import * as React from 'react';
 import { StyleSheet } from 'react-native-unistyles';
 
 import { useAuth } from '@/auth/context/AuthContext';
+import { readOriginalRecoveryContentKey } from '@/auth/encryption/readOriginalRecoveryContentKey';
 import { authGetTokenAtEndpoint } from '@/auth/flows/getToken';
 import { resolveHomeAuthenticationTarget, type ResolvedHomeAuthenticationTarget } from '@/auth/flows/resolveHomeAuthenticationTarget';
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
@@ -59,7 +60,8 @@ type RecoveryContext = Readonly<{
     credentialRevision: number;
     expectedAudience: Readonly<{ origin: string; serverIdentityId: string }>;
     secret: Uint8Array;
-    locator?: Uint8Array;
+    /** A replaced recovery key: the Account it names, and the content key its earlier content needs. */
+    rotated?: Readonly<{ locator: Uint8Array; legacyContentKey: string }>;
 }>;
 
 function clearRecoveryContext(ref: React.MutableRefObject<RecoveryContext | null>): void {
@@ -186,6 +188,14 @@ export const E2eePasswordRecoveryScreen = React.memo(function E2eePasswordRecove
                     kind: 'auth', code: 'challenge_unavailable',
                 });
             }
+            const rotated = input.locator ? {
+                locator: input.locator.slice(),
+                legacyContentKey: await readOriginalRecoveryContentKey({
+                    request, homeId: target.serverIdentityId, accountId, locator: input.locator, secret: input.secret,
+                    assertCurrent: () => signal.throwIfAborted(),
+                }),
+            } : undefined;
+            if (!isCurrent()) return { kind: 'cancelled' };
             clearRecoveryContext(contextRef);
             contextRef.current = {
                 accountId,
@@ -197,7 +207,7 @@ export const E2eePasswordRecoveryScreen = React.memo(function E2eePasswordRecove
                     serverIdentityId: target.serverIdentityId,
                 },
                 secret: input.secret.slice(),
-                ...(input.locator ? { locator: input.locator.slice() } : {}),
+                ...(rotated ? { rotated } : {}),
             };
             if (!isCurrent()) {
                 clearRecoveryContext(contextRef);
@@ -240,7 +250,7 @@ export const E2eePasswordRecoveryScreen = React.memo(function E2eePasswordRecove
                 normalizedNativeEmail: context.normalizedNativeEmail,
                 newPassword: validated.password,
                 secret: context.secret,
-                ...(context.locator ? { recoveryLocator: context.locator } : {}),
+                ...(context.rotated ? { recoveryLocator: context.rotated.locator } : {}),
                 expectedAudience: context.expectedAudience,
                 signal,
             });
@@ -252,7 +262,8 @@ export const E2eePasswordRecoveryScreen = React.memo(function E2eePasswordRecove
                 run: async () => await auth.loginWithCredentials({
                     token: context.credentials.token,
                     secret: encodeBase64(context.secret, 'base64url'),
-                    ...(context.locator ? { recoveryLocator: encodeBase64(context.locator, 'base64url') } : {}),
+                    ...(context.rotated ? { recoveryLocator: encodeBase64(context.rotated.locator, 'base64url'),
+                        legacyContentKey: context.rotated.legacyContentKey } : {}),
                 }, {
                     target: { serverUrl: target.canonicalServerUrl, serverId: target.serverId },
                     signInMethodId: 'email_password',

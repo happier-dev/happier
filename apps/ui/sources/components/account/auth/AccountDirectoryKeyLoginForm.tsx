@@ -131,18 +131,19 @@ const AccountDirectoryKeyLoginFormBody = React.memo(function AccountDirectoryKey
         return result;
     }, [props]);
 
-    const authenticate = React.useCallback(async (secret: Uint8Array) => {
+    const authenticate = React.useCallback(async ({ secret, locator }: Readonly<{ secret: Uint8Array; locator?: Uint8Array }>) => {
         const abortController = beginAuthentication();
         return await completeAuthentication(await authenticateSelectedAccountServiceWithKey({
             service: props.service,
             secret,
+            locator,
             signal: abortController.signal,
             transport: props.transport,
         }));
     }, [beginAuthentication, completeAuthentication, props.service, props.transport]);
 
-    const submit = React.useCallback(async ({ secret }: Readonly<{ secret: Uint8Array }>) => {
-        const result = await authenticate(secret);
+    const submit = React.useCallback(async (key: Readonly<{ secret: Uint8Array; locator?: Uint8Array }>) => {
+        const result = await authenticate(key);
         return result.kind === 'stopped'
             ? { kind: 'cancelled' as const }
             : result.kind === 'invalid_key'

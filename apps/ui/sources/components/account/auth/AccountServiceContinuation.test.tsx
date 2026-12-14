@@ -2,11 +2,9 @@ import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { formatRecoveryKey } from '@happier-dev/protocol/auth/recoveryKey';
-import { computeAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
-import { deriveAccountContentRootV2, deriveAccountXWingSeedV1 } from '@happier-dev/protocol/crypto/keyDerivation';
-import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
+import { ACCOUNT_RECOVERY_HISTORY_PATH_V1 } from '@happier-dev/protocol/auth/accountRecoveryRotation';
+import { createRotatedRecoveryAccountFixture } from '@/dev/testkit/fixtures/rotatedRecoveryAccount';
 import { CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION } from '@happier-dev/protocol/clientCompatibility/accountStoredContentCompatibilityV1';
-import tweetnacl from 'tweetnacl';
 import { encodeBase64 } from '@/encryption/base64';
 import { renderScreen as renderFixtureScreen } from '@/dev/testkit';
 import { installBrowserRuntimeForTests } from '@/dev/testkit/harness/browserRuntimeHarness';
@@ -801,12 +799,10 @@ describe('exact invoking-surface continuation', () => {
         const target = { serverId: homeServerIdentityId };
         expect(await TokenStorage.setCredentialsForServerUrl(endpoint, target, { token })).toBe(true);
 
-        const locator = tweetnacl.sign.keyPair.fromSeed(homeRecoverySecret).publicKey;
         const secret = new Uint8Array(32).fill(8);
-        const root = deriveAccountContentRootV2(secret);
-        const recipient = await createXWingDraft11Recipient(deriveAccountXWingSeedV1(root));
-        root.fill(0);
-        recipient.secretKey.fill(0);
+        const rotated = await createRotatedRecoveryAccountFixture({ homeId: homeServerIdentityId, accountId: 'account-home',
+            previousSecret: homeRecoverySecret, currentSecret: secret });
+        const { locator } = rotated;
         fixture.state.mode = 'e2ee';
         const homeFeatures = createRootLayoutFeaturesResponse({ capabilities: {
             serverIdentity: { serverIdentityId: homeServerIdentityId }, auth: { keyChallenge: { v2: true } },
@@ -821,8 +817,12 @@ describe('exact invoking-surface continuation', () => {
                 if (path === '/v1/account/encryption/currentness') {
                     const classical = await fixture.request(requestEndpoint, path, init);
                     return Response.json({ ...await classical.json(),
-                        signingKeyFingerprint: computeAccountEncryptionMigrateKeyFingerprintV1(locator),
-                        rotatedContentKeyFingerprint: computeAccountEncryptionMigrateKeyFingerprintV1(recipient.publicKey) });
+                        signingKeyFingerprint: rotated.currentness.signingKeyFingerprint,
+                        rotatedContentKeyFingerprint: rotated.currentness.rotatedContentKeyFingerprint });
+                }
+                if (path === ACCOUNT_RECOVERY_HISTORY_PATH_V1) {
+                    expect(new Headers(init?.headers).get('Authorization')).toBe(`Bearer ${token}`);
+                    return Response.json(rotated.historyResponse);
                 }
                 if (path === '/v1/auth/challenge') {
                     expect(JSON.parse(String(init?.body))).toEqual({ expectedAccountId: 'account-home' });
@@ -854,7 +854,8 @@ describe('exact invoking-surface continuation', () => {
         await vi.waitFor(() => expect(onResult).toHaveBeenCalledOnce());
         expect(onResult).toHaveBeenCalledWith({ kind: 'home_enrolled', homeServerIdentityId });
         expect(await TokenStorage.getCredentialsForServerUrl(endpoint, target)).toEqual({
-            token, secret: encodeBase64(secret, 'base64url'), recoveryLocator: encodeBase64(locator, 'base64url'),
+            token, secret: encodeBase64(secret, 'base64url'), recoveryLocator: rotated.recoveryLocator,
+            legacyContentKey: rotated.legacyContentKey,
         });
     });
 

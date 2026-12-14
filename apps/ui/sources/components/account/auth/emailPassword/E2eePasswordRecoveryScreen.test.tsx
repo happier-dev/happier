@@ -4,6 +4,7 @@ import { act } from 'react-test-renderer';
 import { afterAll, afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { AccountSecurityGetResponseV1Schema, PasswordMutationPreparationRequestV1Schema, PasswordMutationPreparationResponseV1Schema, AccountPasswordChangeRequestV1Schema, AccountPasswordMutationResponseV1Schema } from '@happier-dev/protocol/auth/accountSecurity';
 import { E2eeAccountPasswordCredentialV1Schema, encodePasswordCredentialFieldV1 } from '@happier-dev/protocol/auth/accountPasswordCredential';
+import { ACCOUNT_RECOVERY_HISTORY_PATH_V1 } from '@happier-dev/protocol/auth/accountRecoveryRotation';
 import { formatRecoveryKey } from '@happier-dev/protocol/auth/recoveryKey';
 import { KeyChallengeV2AuthRequestSchema } from '@happier-dev/protocol/auth/keyChallenge';
 import { createPasswordCredentialMutationDigestV1, createPasswordCredentialTargetDigestV1, PasswordMutationChallengeV1Schema } from '@happier-dev/protocol/auth/passwordMutationChallenge';
@@ -14,6 +15,7 @@ import { installBrowserRuntimeForTests } from '@/dev/testkit/harness/browserRunt
 import { installPasswordKdfWorkerBoundary } from '@/dev/testkit/mocks/passwordKdfWorker';
 import { createLegacyAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { keyChallengeV2Fixture } from '@/dev/testkit/fixtures/authChallengeFixtures';
+import { createRotatedRecoveryAccountFixture } from '@/dev/testkit/fixtures/rotatedRecoveryAccount';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { resetServerFeaturesClientForTests } from '@/sync/api/capabilities/serverFeaturesClient';
 import { installTokenStorageTestIsolation } from '@/auth/storage/tokenStorage.testHelpers';
@@ -171,8 +173,11 @@ it('replaces the E2EE password through one existing-Account key proof before per
     expect(homes.requestsFor(CHANGE)).toHaveLength(1); await waitForHomeGovernance(() => expect(router.replace).toHaveBeenCalledWith('/'));
 });
 it('replaces a password using the current tagged backup and original Account locator', async () => {
-    const locator = new Uint8Array(32).fill(10);
-    const encodedLocator = encodeBase64(locator, 'base64url');
+    const rotated = await createRotatedRecoveryAccountFixture({ homeId: 'srv_home_a', accountId: 'account-1',
+        previousSecret: new Uint8Array(32).fill(10), currentSecret: secret });
+    const { locator, recoveryLocator: encodedLocator } = rotated;
+    homes.answer(homeAProfileId, ACCOUNT_RECOVERY_HISTORY_PATH_V1, { body: rotated.historyResponse });
+    homes.answer(homeAProfileId, '/v1/account/encryption/currentness', { body: rotated.currentness });
     answerPreparation(homeAProfileId, 'a', undefined, 'ml-dsa-65');
     await mount();
     await proveKey(formatRecoveryKey(secret, locator));
@@ -185,6 +190,9 @@ it('replaces a password using the current tagged backup and original Account loc
         proof: { publicKey: encodedLocator, proofSuite: 'ml-dsa-65' },
         targetCredential: { envelope: { v: 2, homeId: 'srv_home_a', accountId: 'account-1', accountSigningPublicKey: encodedLocator } },
     });
+    // Content sealed before the replacement opens only with the original content key.
+    await waitForHomeGovernance(async () => expect(await TokenStorage.getCredentialsForServerUrl(HOME_A_URL, { serverId: homeAProfileId }))
+        .toMatchObject({ secret: key, recoveryLocator: encodedLocator, legacyContentKey: rotated.legacyContentKey }));
 });
 it('activates the exact recovered Home before showing its content, with another Home focused', async () => {
     await recoverOnHomeB(); await waitForHomeGovernance(() => expect(router.replace).toHaveBeenCalledWith('/'));

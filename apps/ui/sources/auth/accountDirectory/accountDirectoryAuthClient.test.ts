@@ -777,6 +777,7 @@ describe('accountDirectoryAuthClient', () => {
         })).resolves.toEqual({
             credentials: { token: directoryToken },
             keyAuthSecret: secret,
+            ...(kind === 'rotated' ? { keyAuthLocator: deriveAccountSigningPublicKey(predecessorSecret) } : {}),
         });
         vi.stubGlobal('Worker', undefined);
         await expectRestartedDirectoryCustodyToOpen(

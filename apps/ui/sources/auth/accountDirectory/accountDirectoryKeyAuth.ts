@@ -19,6 +19,7 @@ export type AccountServiceKeyAuthOutcome =
 export async function authenticateSelectedAccountServiceWithKey(input: Readonly<{
     service: VerifiedAccountServiceAuthority;
     secret: Uint8Array;
+    locator?: Uint8Array;
     action?: 'login' | 'provision';
     signal?: AbortSignal;
     transport?: AccountDirectoryAuthTransport;
@@ -33,6 +34,7 @@ export async function authenticateSelectedAccountServiceWithKey(input: Readonly<
             endpointServerIdentityId: service.serverIdentityId,
             canonicalServerUrl: service.canonicalServerUrl,
             secret,
+            locator: input.locator,
             action: input.action,
             signal: input.signal,
             ...input.transport,
@@ -40,7 +42,7 @@ export async function authenticateSelectedAccountServiceWithKey(input: Readonly<
         });
         if (input.signal?.aborted) return { kind: 'cancelled' };
         const target = { endpoint: service.endpointUrl, serverIdentityId: service.serverIdentityId };
-        const session = createAccountDirectorySession(target, { capability: service.capability, keyAuthSecret: secret, transport: input.transport });
+        const session = createAccountDirectorySession(target, { capability: service.capability, keyAuthSecret: secret, keyAuthLocator: input.locator, transport: input.transport });
         input.signal?.addEventListener('abort', () => { session.takeKeyAuthSecret()?.fill(0); }, { once: true });
         return {
             kind: 'authenticated',
@@ -111,7 +113,7 @@ export async function authenticateSelectedAccountServiceWithPassword(input: Read
         const target = { endpoint: service.endpointUrl, serverIdentityId: service.serverIdentityId };
         const session = createAccountDirectorySession(target, {
             capability: service.capability,
-            ...(keyAuthSecret ? { keyAuthSecret } : {}),
+            ...(keyAuthSecret ? { keyAuthSecret, keyAuthLocator: signedIn.keyAuthLocator } : {}),
             transport: input.transport,
         });
         input.signal?.addEventListener('abort', () => { session.takeKeyAuthSecret()?.fill(0); }, { once: true });

@@ -7,8 +7,10 @@ import { deriveAccountMachineKeyFromRecoverySecret } from '@happier-dev/protocol
 import { deriveAccountContentRootV2, deriveAccountXWingSeedV1 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { computeAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
 import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
+import { ACCOUNT_RECOVERY_HISTORY_PATH_V1 } from '@happier-dev/protocol/auth/accountRecoveryRotation';
 import { formatRecoveryKey, parseRecoveryKey } from '@happier-dev/protocol/auth/recoveryKey';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
+import { createRotatedRecoveryAccountFixture } from '@/dev/testkit/fixtures/rotatedRecoveryAccount';
 import { AccountDirectorySession } from '@/sync/domains/accountDirectory/accountDirectorySession';
 import { TokenStorage, withAccountE2eeCustody } from '@/auth/storage/tokenStorage';
 import { encodeBase64 } from '@/encryption/base64';
@@ -506,6 +508,25 @@ describe('exact Account post-auth continuation', () => {
             credentials: { token: refreshedX, secret: secretX } })).toEqual({ kind: 'home_enrolled', homeServerIdentityId: descriptor.homeServerIdentityId });
     });
 
+    it('completes material when the app renews the same Account\'s Home sign-in during the mode lookup', async () => {
+        const fixture = createDirectoryHttpFixture();
+        const descriptor = fixture.home.connectionDescriptor;
+        await adoptHomeProfile({ descriptor, source: 'qr' });
+        await TokenStorage.setCredentialsForServerUrl(descriptor.canonicalServerUrl, { serverId: descriptor.homeServerIdentityId }, { token: fixture.token });
+        // The connection claims its refresh credential as soon as the enrolled Home is applied.
+        const renewed = { token: fixture.token.replace(/\.signature$/, '.renewed-signature'), refreshCredential: 'test-only-refresh' };
+        request.mockImplementation(async (path: string) => {
+            if (path !== '/v1/account/encryption/currentness') throw new Error(`Unexpected request ${path}`);
+            await TokenStorage.setCredentialsForServerUrl(descriptor.canonicalServerUrl, { serverId: descriptor.homeServerIdentityId }, renewed);
+            return new Response(JSON.stringify(currentness('plain')));
+        });
+        const intent = { kind: 'enroll' as const, homeServerIdentityId: descriptor.homeServerIdentityId };
+        expect(await resumeAccountServicePostAuth({ credentialTokenDigest: TEST_CREDENTIAL_TOKEN_DIGEST, service, session: session(), intent }, {
+            kind: 'home_material_required', homeServerIdentityId: descriptor.homeServerIdentityId, homeAccountId: 'account-home', intent, reason: 'missing_material',
+        })).toEqual({ kind: 'home_enrolled', homeServerIdentityId: descriptor.homeServerIdentityId });
+        expect(await TokenStorage.getCredentialsForServerUrl(descriptor.canonicalServerUrl, { serverId: descriptor.homeServerIdentityId })).toEqual(renewed);
+    });
+
     it('stops material completion when the Home credential changes during its mode lookup', async () => {
         const fixture = createDirectoryHttpFixture();
         const descriptor = fixture.home.connectionDescriptor;
@@ -598,7 +619,7 @@ describe('exact Account post-auth continuation', () => {
             .toEqual({ kind: 'explicit_target_not_linked', homeServerIdentityId: 'srv_a' });
     });
 
-    it.each(['unrotated', 'obsolete', 'rotated'] as const)('validates %s Home material before exact Account-bound authentication', async (variant) => {
+    it.each(['unrotated', 'obsolete', 'rotated', 'rotated_history_unavailable'] as const)('validates %s Home material before exact Account-bound authentication', async (variant) => {
         const homeServerIdentityId = 'srv_material_home';
         const endpoint = 'https://material-home.test';
         const descriptor = { v: 1 as const, homeServerIdentityId, canonicalServerUrl: endpoint, revision: 1,
@@ -617,13 +638,12 @@ describe('exact Account post-auth continuation', () => {
                 currentProtocolVersion: CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION, declarationTransport: 'http-header-and-socket-auth-v1' },
         } });
         const secret = new Uint8Array(32).fill(variant === 'unrotated' ? 7 : 8);
-        const locator = variant === 'rotated' ? tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(7)).publicKey : undefined;
-        const recipient = locator ? await createXWingDraft11Recipient(deriveAccountXWingSeedV1(deriveAccountContentRootV2(secret))) : null;
-        recipient?.secretKey.fill(0);
-        const homeCurrentness = { ...currentness('e2ee'), ...(locator && recipient ? {
-            signingKeyFingerprint: computeAccountEncryptionMigrateKeyFingerprintV1(locator),
-            rotatedContentKeyFingerprint: computeAccountEncryptionMigrateKeyFingerprintV1(recipient.publicKey),
-        } : {}) };
+        const rotated = variant === 'rotated' || variant === 'rotated_history_unavailable'
+            ? await createRotatedRecoveryAccountFixture({ homeId: homeServerIdentityId, accountId: 'account-bound',
+                previousSecret: new Uint8Array(32).fill(7), currentSecret: secret })
+            : null;
+        const locator = rotated?.locator;
+        const homeCurrentness = rotated?.currentness ?? currentness('e2ee');
         request.mockImplementation(async (path: string, init?: RequestInit) => {
             if (path === '/v1/account/encryption/currentness') return Response.json(homeCurrentness);
             if (path === '/v1/features') return new Response(JSON.stringify(features), { headers: { 'Content-Type': 'application/json' } });
@@ -639,6 +659,10 @@ describe('exact Account post-auth continuation', () => {
                 });
                 return Response.json({ token });
             }
+            if (rotated && path === ACCOUNT_RECOVERY_HISTORY_PATH_V1) {
+                expect(new Headers(init?.headers).get('Authorization')).toBe(`Bearer ${token}`);
+                return variant === 'rotated' ? Response.json(rotated.historyResponse) : Response.json({ error: 'unavailable' }, { status: 503 });
+            }
             throw new Error(`Unexpected material request: ${path}`);
         });
         const parsed = parseRecoveryKey(formatRecoveryKey(secret, locator));
@@ -651,10 +675,17 @@ describe('exact Account post-auth continuation', () => {
             expect(request.mock.calls.map(([path]) => path)).not.toContain('/v1/auth');
             return;
         }
+        if (variant === 'rotated_history_unavailable') {
+            // The key was right; the Home could not serve what older content needs, so nothing is saved half-readable.
+            expect(result).toMatchObject({ kind: 'failure', stage: 'material', recovery: 'retry_stage' });
+            expect(await TokenStorage.getCredentialsForServerUrl(endpoint, { serverId: homeServerIdentityId })).toEqual({ token });
+            return;
+        }
         expect(request.mock.calls.map(([path]) => path)).toContain('/v1/auth');
         expect(result).toEqual({ kind: 'home_enrolled', homeServerIdentityId });
         expect(await TokenStorage.getCredentialsForServerUrl(endpoint, { serverId: homeServerIdentityId })).toEqual({
-            token, secret: encodeBase64(secret, 'base64url'), ...(locator ? { recoveryLocator: encodeBase64(locator, 'base64url') } : {}),
+            token, secret: encodeBase64(secret, 'base64url'),
+            ...(rotated ? { recoveryLocator: rotated.recoveryLocator, legacyContentKey: rotated.legacyContentKey } : {}),
         });
     });
 

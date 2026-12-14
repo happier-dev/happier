@@ -32,6 +32,8 @@ import { AccountDirectoryRequestError, isAccountDirectoryRelinkConflict } from '
 import { AccountDirectoryRouteErrorResponseV1Schema } from '@happier-dev/protocol/auth/accountDirectory';
 import { authGetTokenAtEndpoint } from '@/auth/flows/getToken';
 import { loginEmailPassword } from '@/auth/password/loginEmailPassword';
+import { readOriginalRecoveryContentKey } from '@/auth/encryption/readOriginalRecoveryContentKey';
+import { parseToken } from '@/utils/auth/parseToken';
 import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
 import tweetnacl from 'tweetnacl';
 import { isServerFeaturesProbeRetryable, probeServerFeaturesAtUrl, type ServerFeaturesSnapshot } from '@/sync/api/capabilities/serverFeaturesClient';
@@ -89,6 +91,8 @@ export type AccountDirectoryKeyLoginInput = Readonly<{
     endpointServerIdentityId: string;
     canonicalServerUrl: string;
     secret: Uint8Array;
+    /** Present when the entered recovery key replaced an earlier one: it names the existing Account. */
+    locator?: Uint8Array;
     signal?: AbortSignal;
     verifiedServerFeaturesSnapshot: ServerFeaturesSnapshot & { status: 'ready' };
 }> & AccountDirectoryAuthTransport;
@@ -591,19 +595,26 @@ export const accountDirectoryAuthClient = {
             throw new Error('Account Service key login requires a 32-byte secret');
         }
 
-        const credentials = await authGetTokenAtEndpoint({
+        const target = {
             endpointUrl,
             canonicalServerUrl,
             serverId: endpointServerIdentityId,
             serverIdentityId: endpointServerIdentityId,
-            secret: input.secret,
-            requireKeyChallengeV2: true,
-            proofSuite: input.action === 'provision' ? 'ed25519' : 'discover',
-            credentialTarget: 'account_directory',
-            verifiedServerFeaturesSnapshot: input.verifiedServerFeaturesSnapshot,
-            signal: input.signal,
             ...(input.runtimeOrigin ? { runtimeOrigin: input.runtimeOrigin } : {}),
             ...(input.homeCarrier ? { homeCarrier: input.homeCarrier } : {}),
+        };
+        const keyProof = {
+            ...target,
+            secret: input.secret,
+            ...(input.locator ? { locator: input.locator } : {}),
+            requireKeyChallengeV2: true,
+            verifiedServerFeaturesSnapshot: input.verifiedServerFeaturesSnapshot,
+            signal: input.signal,
+        };
+        const credentials = await authGetTokenAtEndpoint({
+            ...keyProof,
+            proofSuite: input.action === 'provision' ? 'ed25519' : 'discover',
+            credentialTarget: 'account_directory',
         }).catch((error: unknown) => {
             if (error instanceof HappyError && error.status !== undefined) {
                 const parsed = AccountDirectoryRouteErrorResponseV1Schema.safeParse({ error: error.code });
@@ -615,9 +626,24 @@ export const accountDirectoryAuthClient = {
             throw new Error('Account Service returned non-Directory credentials');
         }
         input.signal?.throwIfAborted();
+        let rotatedMaterial: Readonly<{ recoveryLocator: string; legacyContentKey: string }> | undefined;
+        if (input.locator) {
+            // History uses a Home credential for the Account this same key just proved.
+            const accountId = parseToken(credentials.token);
+            const homeCredentials = await authGetTokenAtEndpoint({ ...keyProof, expectedAccountId: accountId });
+            rotatedMaterial = {
+                recoveryLocator: encodeBase64(input.locator, 'base64url'),
+                legacyContentKey: await readOriginalRecoveryContentKey({
+                    request: createServerFetchAtEndpoint({ ...target, credentials: homeCredentials, signal: input.signal }),
+                    homeId: endpointServerIdentityId, accountId, locator: input.locator, secret: input.secret,
+                    assertCurrent: () => input.signal?.throwIfAborted(),
+                }),
+            };
+        }
         const retention = deriveAccountDirectoryCredentialRetention({
             token: credentials.token,
             secret: encodeBase64(input.secret, 'base64url'),
+            ...rotatedMaterial,
         });
         input.signal?.throwIfAborted();
         return await commitAccountDirectoryCredentials(
@@ -646,6 +672,7 @@ export const accountDirectoryAuthClient = {
     }> & AccountDirectoryAuthTransport): Promise<Readonly<{
         credentials: TokenOnlyAuthCredentials;
         keyAuthSecret: Uint8Array | null;
+        keyAuthLocator?: Uint8Array;
     }>> {
         input.signal?.throwIfAborted();
         const endpointUrl = resolveAccountServiceContactEndpoint(input.endpointUrl);
@@ -689,7 +716,9 @@ export const accountDirectoryAuthClient = {
                 { token: credentials.token },
                 retention,
             );
-            return { credentials: committed, keyAuthSecret };
+            return { credentials: committed, keyAuthSecret,
+                ...(isLegacyAuthCredentials(credentials) && credentials.recoveryLocator
+                    ? { keyAuthLocator: decodeBase64(credentials.recoveryLocator, 'base64url') } : {}) };
         } catch (error) {
             keyAuthSecret?.fill(0);
             throw error;

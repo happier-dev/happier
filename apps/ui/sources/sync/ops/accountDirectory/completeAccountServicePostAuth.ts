@@ -13,6 +13,7 @@ import { AccountDirectoryRequestError } from '@/sync/api/accountDirectory/accoun
 import { TokenStorage, isTokenOnlyAuthCredentials, type AuthCredentials } from '@/auth/storage/tokenStorage';
 import { resolveTerminalProvisioningMaterial } from '@/auth/terminal/resolveProvisioningMaterial';
 import { resolveHomeEnrollmentTransport } from '@/auth/enrollment/homeEnrollmentTransport';
+import { readOriginalRecoveryContentKey } from '@/auth/encryption/readOriginalRecoveryContentKey';
 import { authGetTokenAtEndpoint } from '@/auth/flows/getToken';
 import { fetchAccountEncryptionCurrentness } from '@/sync/api/account/apiAccountEncryptionMode';
 import { buildHomeConnectionDescriptorForProfile, resolveServerProfileForPortableIdentity } from '@/sync/domains/server/serverProfiles';
@@ -203,9 +204,8 @@ async function completeMaterial(input: AccountPostAuthInput, homeServerIdentityI
                 ? failure('material', { source: 'local', code: 'account_mode_unavailable' }, 'use_home_auth', true, homeServerIdentityId, homeAccountId)
                 : { kind: 'stopped', reason: 'superseded' };
         }
-        const retainedToken = credentials.token;
         try {
-            homeAccountId = parseToken(retainedToken);
+            homeAccountId = parseToken(credentials.token);
         } catch {
             return failure('material', { source: 'local', code: 'account_mode_unavailable' }, 'use_home_auth', true, homeServerIdentityId, homeAccountId);
         }
@@ -239,13 +239,13 @@ async function completeMaterial(input: AccountPostAuthInput, homeServerIdentityI
                     return response;
                 },
             });
-            const currentAfterMode = await TokenStorage.getCredentialsForServerUrl(resolved.profile.serverUrl, { serverId: homeServerIdentityId });
-            if (shouldCancel() || currentAfterMode?.token !== retainedToken) return stopped(input);
+            const accountCurrentAfterMode = await isHomeAccountCurrent(homeServerIdentityId, homeAccountId);
+            if (shouldCancel() || !accountCurrentAfterMode) return stopped(input);
             if (mode.mode === 'e2ee') {
                 if (pairedCredentials) credentials = pairedCredentials;
                 const secret = suppliedRecovery?.secret.slice() ?? (isTokenOnlyAuthCredentials(credentials) && input.service.serverIdentityId === homeServerIdentityId ? input.session.takeKeyAuthSecret() : null);
                 if (secret) {
-                    const locator = suppliedRecovery?.locator?.slice();
+                    const locator = (suppliedRecovery ?? { locator: input.session.keyAuthLocator }).locator?.slice();
                     try {
                         const materialCredentials = { token: credentials.token, secret: encodeBase64(secret, 'base64url'),
                             ...(locator ? { recoveryLocator: encodeBase64(locator, 'base64url') } : {}) };
@@ -267,15 +267,24 @@ async function completeMaterial(input: AccountPostAuthInput, homeServerIdentityI
                         if (parseToken(recovered.token) !== parseToken(credentials.token)) {
                             return materialRequired('invalid_material');
                         }
-                        const recoveredCredentials = { ...materialCredentials, token: recovered.token };
-                        const current = await TokenStorage.getCredentialsForServerUrl(resolved.profile.serverUrl, { serverId: homeServerIdentityId });
-                        if (shouldCancel() || current?.token !== retainedToken) return stopped(input);
+                        const legacyContentKey = locator ? await readOriginalRecoveryContentKey({
+                            request: (path, init, options) => transport.createRequest({ credentials: recovered })(path, { ...init, signal: input.signal }, options),
+                            homeId: homeServerIdentityId, accountId: parseToken(recovered.token), locator, secret,
+                            assertCurrent: () => input.signal?.throwIfAborted(),
+                        }) : undefined;
+                        const recoveredCredentials = { ...materialCredentials, token: recovered.token, ...(legacyContentKey ? { legacyContentKey } : {}) };
+                        const accountCurrent = await isHomeAccountCurrent(homeServerIdentityId, homeAccountId);
+                        if (shouldCancel() || !accountCurrent) return stopped(input);
                         if (!await TokenStorage.setCredentialsForServerUrl(resolved.profile.serverUrl, { serverId: homeServerIdentityId }, recoveredCredentials)) {
                             return failure('material', { source: 'local', code: 'account_mode_unavailable' }, 'stop', true, homeServerIdentityId, homeAccountId);
                         }
                         credentials = recoveredCredentials;
                     } catch (error) {
                         if (shouldCancel()) return stopped(input);
+                        if (error instanceof HappyError && error.code === 'history_unavailable') {
+                            // The key was accepted; only this Home's copy of the earlier key is missing, so the person can retry.
+                            return failure('material', { source: 'local', code: 'account_mode_unavailable' }, 'retry_stage', true, homeServerIdentityId, homeAccountId);
+                        }
                         if (error instanceof HappyError && error.kind === 'auth') {
                             return materialRequired('invalid_material');
                         }
@@ -292,8 +301,8 @@ async function completeMaterial(input: AccountPostAuthInput, homeServerIdentityI
                     }
                 }
                 if (pairedCredentials) {
-                    const current = await TokenStorage.getCredentialsForServerUrl(resolved.profile.serverUrl, { serverId: homeServerIdentityId });
-                    if (shouldCancel() || current?.token !== retainedToken) return stopped(input);
+                    const accountCurrent = await isHomeAccountCurrent(homeServerIdentityId, homeAccountId);
+                    if (shouldCancel() || !accountCurrent) return stopped(input);
                     if (!await TokenStorage.setCredentialsForServerUrl(resolved.profile.serverUrl, { serverId: homeServerIdentityId }, pairedCredentials)) {
                         return failure('material', { source: 'local', code: 'account_mode_unavailable' }, 'stop', true, homeServerIdentityId, homeAccountId);
                     }
@@ -302,8 +311,8 @@ async function completeMaterial(input: AccountPostAuthInput, homeServerIdentityI
         } finally {
             await transport.close().catch(() => {});
         }
-        const currentBeforeEntry = await TokenStorage.getCredentialsForServerUrl(resolved.profile.serverUrl, { serverId: homeServerIdentityId });
-        if (shouldCancel() || currentBeforeEntry?.token !== credentials.token) return stopped(input);
+        const accountCurrentBeforeEntry = await isHomeAccountCurrent(homeServerIdentityId, homeAccountId);
+        if (shouldCancel() || !accountCurrentBeforeEntry) return stopped(input);
         return await finishEntry(input, homeServerIdentityId, selection, shouldCancel, homeAccountId);
     } catch (error) {
         return shouldCancel() ? stopped(input) : projectFailure('material', error, true, homeServerIdentityId, homeAccountId);

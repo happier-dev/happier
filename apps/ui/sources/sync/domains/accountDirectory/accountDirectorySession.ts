@@ -42,6 +42,8 @@ type SessionOptions = Readonly<{
     client?: AccountDirectoryClient;
     capability: AccountDirectoryCapabilities;
     keyAuthSecret?: Uint8Array;
+    /** Names the Account when its recovery key was replaced; public, and kept with the secret it belongs to. */
+    keyAuthLocator?: Uint8Array;
     transport?: AccountDirectoryAuthTransport;
     credentialCustody?: AccountDirectoryCredentialCustody;
 }>;
@@ -82,6 +84,7 @@ export class AccountDirectorySession {
     private lifecycleRevision = 0;
     private readonly credentialTarget: AccountDirectoryCredentialTarget;
     private keyAuthSecret: Uint8Array | null;
+    readonly keyAuthLocator: Uint8Array | undefined;
 
     constructor(target: AccountDirectoryCredentialTarget, options: SessionOptions) {
         const normalized = normalizeAccountDirectoryEndpoint(target.endpoint);
@@ -90,6 +93,7 @@ export class AccountDirectorySession {
         if (!serverIdentityId) throw new Error('Account Service identity is required');
         this.credentialTarget = { endpoint: normalized, serverIdentityId };
         this.keyAuthSecret = options.keyAuthSecret?.slice() ?? null;
+        this.keyAuthLocator = options.keyAuthLocator?.slice();
         this.snapshotValue = initialSnapshot(normalized);
         this.client = options.client ?? createAccountDirectoryClient(
             this.credentialTarget,
