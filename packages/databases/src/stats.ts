@@ -56,7 +56,8 @@ export function statsNumber(row: DatabaseStatsNativeRowV1, key: string): number 
     return number;
 }
 export function statsBoolean(row: DatabaseStatsNativeRowV1, key: string): boolean {
-    return row[key] === true || row[key] === 't' || row[key] === 1 || row[key] === '1';
+    const value = row[key];
+    return value === true || value === 't' || value === 1 || value === 1n || value === '1';
 }
 export function statsJsonArray(value: unknown): readonly unknown[] {
     const parsed: unknown = typeof value === 'string' ? JSON.parse(value) : value;

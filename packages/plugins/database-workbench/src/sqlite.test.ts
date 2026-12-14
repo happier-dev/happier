@@ -133,7 +133,16 @@ describe('SQLite selected-file operations', () => {
         }] });
     });
     it('reads native statistics with held file capabilities and typed unavailable groups', async () => {
-        const { connection, execute } = await fixture(true);
+        const { connection, execute, path } = await fixture(true);
+        const indexFixture = openSqliteDatabaseSync(path);
+        try {
+            indexFixture.exec(`
+                CREATE TABLE stat_keys (tenant TEXT, id INTEGER, PRIMARY KEY (tenant, id));
+                CREATE INDEX stat_keys_tenant ON stat_keys (tenant);
+            `);
+        } finally {
+            indexFixture.close();
+        }
         expect(await execute({ operation: 'statement.run', target, mode: 'read', statement: {
             sql: 'SELECT 1 AS control', parameters: [],
         } })).toMatchObject({ ok: true, results: [{ rows: [{ cells: [{ type: 'integer', value: '1' }] }] }] });
@@ -155,6 +164,15 @@ describe('SQLite selected-file operations', () => {
         expect(size).toMatchObject({ ok: true, operation: 'stats.read', observation: {
             status: 'available', group: 'size', scope: { database: filename.value },
             data: { measurement: 'page_allocation', bytes: expect.stringMatching(/^\d+$/u) },
+        } });
+        const indexes = await execute({ operation: 'stats.read', target, request: {
+            kind: 'stats.read', group: 'indexes', selection: { relation: { schema: 'main', name: 'stat_keys' } },
+        } });
+        expect(indexes).toMatchObject({ ok: true, operation: 'stats.read', observation: {
+            status: 'available', data: expect.arrayContaining([
+                expect.objectContaining({ columns: ['tenant', 'id'], primary: true, unique: true, constraint: true }),
+                expect.objectContaining({ name: 'stat_keys_tenant', primary: false, unique: false, constraint: false }),
+            ]),
         } });
         if (!tables.ok || tables.operation !== 'stats.read' || !size.ok || size.operation !== 'stats.read') throw new Error('Missing native statistics');
         expect(size.observation.intervalBasis.databaseIdentity).toEqual(tables.observation.intervalBasis.databaseIdentity);
