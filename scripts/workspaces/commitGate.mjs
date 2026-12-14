@@ -126,7 +126,7 @@ export async function runCommitGate({ repo, base, tree, env = process.env, phase
     const sources = paths.filter(({ path }) => COMMIT_SOURCE_PATH.test(path));
     const prior = replay?.passed;
     if (intervening) {
-      const findings = recordedCommitImportFindings({ repo, base, tree, observe: prior.observe, intervening });
+      const findings = recordedCommitImportFindings({ repo, base, tree, prior, intervening });
       if (findings.length) return refusal('local import closure', findings);
     } else if (prior && JSON.stringify(sources) === JSON.stringify(prior.sources)
       && recordedCommitImportInputsUnchanged({ repo, observe: prior.observe, prior, base, tree })) {
@@ -454,11 +454,10 @@ export async function finalizeFrozenCommit({
   const rebaseWithoutWorker = async (head, currentHead) => {
     const intervening = commitChangedPaths({ repo, base: head, tree: currentHead });
     if (intervening.some(({ path }) => packetPaths.has(path) || DEPENDENCY_INPUT.test(path) || compilerConfig.test(path))) return;
+    if (intervening.some(({ path }) => replay.passed?.observe.compilerInputs?.has(path))) return;
     // The frozen lockfile check materializes dependency inputs with git archive.
     if (changedPaths.some(path => DEPENDENCY_INPUT.test(path))
       && intervening.some(({ path }) => /(?:^|\/)\.gitattributes$/u.test(path))) return;
-    const prior = replay.passed;
-    if (prior && !recordedCommitImportInputsUnchanged({ repo, observe: prior.observe, intervening })) return;
     return await prepare(currentHead, false, intervening);
   };
 

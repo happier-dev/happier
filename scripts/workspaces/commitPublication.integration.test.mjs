@@ -1054,6 +1054,69 @@ for (const scenario of ['unrelated commit', 'new importer', 'conflicting edit'])
   });
 }
 
+for (const scenario of ['dirty producer edit', 'committed producer edit', 'committed export removal']) {
+  test(`a worker-free writer rechecks a moving shared import in its first turn (${scenario})`, async t => {
+    const producer = 'apps/example/shared.mjs';
+    const consumer = 'apps/example/journey.mjs';
+    const { repo, base, git, commit } = fixture(t, {
+      [producer]: 'export const shared = 0;\n',
+      [consumer]: 'export const journey = 0;\n',
+    });
+    const candidate = commit(consumer, "export { shared as journey } from './shared.mjs';\n");
+    git('read-tree', base);
+    const parent = scenario === 'dirty producer edit'
+      ? commit('unrelated.txt', 'current writer\n')
+      : commit(producer, `export const ${scenario === 'committed export removal' ? 'renamed' : 'shared'} = 1;\n`);
+    git('read-tree', base);
+    writeFileSync(join(repo, producer), 'export const shared = 2;\n');
+    const ref = 'refs/heads/worker-free-first-turn';
+    git('update-ref', ref, base);
+    let turns = 0;
+    const result = await finalizeFrozenCommit({ repo, candidate, ref }, undefined, async (_, run) => {
+      if (turns++ === 0) {
+        git('update-ref', ref, parent, base);
+        if (scenario === 'dirty producer edit') writeFileSync(join(repo, producer), 'export const shared = 3;\n');
+      }
+      return await run();
+    }, () => assert.fail('an app-only packet must never request a publication worker'));
+    assert.equal(turns, 1, JSON.stringify(result));
+    if (scenario === 'committed export removal') {
+      assert.equal(result.gate?.check, 'local import closure');
+      assert.match(result.gate.findings.join('\n'), /journey\.mjs.*shared/u);
+      assert.equal(git('rev-parse', ref), parent);
+    } else {
+      assert.ok(result.commit, JSON.stringify(result));
+      assert.equal(git('rev-parse', `${result.commit}^`), parent);
+    }
+  });
+}
+
+test('a worker-free writer rechecks unchanged reverse importers when a shared export changes', async t => {
+  const producer = 'apps/example/primary.mjs';
+  const fallback = 'apps/example/fallback.mjs';
+  const { repo, base, git, commit } = fixture(t, {
+    'apps/example/binding.mjs': 'export const shared = 1;\n',
+    [producer]: "export { shared } from './binding.mjs';\n",
+    [fallback]: "export { shared } from './binding.mjs';\n",
+    'apps/example/barrel.mjs': "export * from './primary.mjs';\nexport * from './fallback.mjs';\n",
+    'apps/example/journey.mjs': "export { shared } from './barrel.mjs';\n",
+  });
+  const candidate = commit(producer, 'export {};\n');
+  git('read-tree', base);
+  const parent = commit(fallback, 'export {};\n');
+  const ref = 'refs/heads/worker-free-reverse';
+  git('update-ref', ref, base);
+  let turns = 0;
+  const result = await finalizeFrozenCommit({ repo, candidate, ref }, undefined, async (_, run) => {
+    if (turns++ === 0) git('update-ref', ref, parent, base);
+    return await run();
+  }, () => assert.fail('an app-only packet must never request a publication worker'));
+  assert.equal(turns, 1);
+  assert.equal(result.gate?.check, 'local import closure', JSON.stringify(result));
+  assert.match(result.gate.findings.join('\n'), /journey\.mjs.*shared/u);
+  assert.equal(git('rev-parse', ref), parent);
+});
+
 test('a queued lockfile is rechecked when archive attributes change', async t => {
   const { repo, base, git, commit } = fixture(t, {
     'package.json': '{"name":"fixture"}\n',
