@@ -650,6 +650,9 @@ it('previews a Git link before Review and installs only from Review (Add from Gi
     // What it contains, in the catalog's own counts (the shared Store facts formatter), beside what is left out.
     expect(screen.findByTestId('plugins.add.git.contents')).not.toBeNull();
     expect(screen.findByTestId('plugins.add.git.notImported')).not.toBeNull();
+    // The one primary, Review, stands in the dialog's pinned footer, never in the body (flow-sheet anatomy).
+    expect(screen.findByTestId('plugins.add.git.footer')?.findAll(node => node.props.testID === 'plugins.add.git.review').length)
+        .toBeGreaterThan(0);
     await screen.pressByTestIdAsync('plugins.add.git.review');
     expect(onInstallGit).toHaveBeenCalledExactlyOnceWith({ locator: 'https://github.com/acme/tools' });
     await screen.unmount();

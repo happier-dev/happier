@@ -4,7 +4,7 @@ import { PluginGitSourceV1Schema, type PluginGitSourceV1 } from '@happier-dev/pr
 
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
-import { CapabilityAddDetailAction, CapabilityAddModalBody, openCapabilityAddModalHost, useAddDialogEdge, type CapabilityAddModalConfig } from '@/components/capabilities/add/CapabilityAddModal';
+import { CapabilityAddDetailAction, CapabilityAddFooter, CapabilityAddModalBody, openCapabilityAddModalHost, useAddDialogEdge, type CapabilityAddInputContext, type CapabilityAddModalConfig } from '@/components/capabilities/add/CapabilityAddModal';
 import { CapabilityDetailHeader } from '@/components/capabilities/detail/CapabilityDetailHeader';
 import { buildCapabilityCollectionAnatomy } from '@/components/capabilities/row/buildCapabilityCollectionAnatomy';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
@@ -76,7 +76,8 @@ export function PluginAddModal(props: CustomModalInjectedProps & Readonly<{ para
         onCatalogDemandChange: setCatalogDemanded,
         modes: [{ key: 'catalog', kind: 'catalog', label: t('settingsPlugins.catalog.browse'), icon: 'cube' },
             ...(props.params.onInstallGit ? [{ key: 'git', kind: 'input' as const, label: t('settingsPlugins.gitInstall.mode'), icon: 'link' as const,
-                renderBody: () => <PluginGitSourceInput onPreview={props.params.onPreviewGit} onInstall={source => {
+                ownsTools: true,
+                renderBody: (ctx: CapabilityAddInputContext) => <PluginGitSourceInput ctx={ctx} onPreview={props.params.onPreviewGit} onInstall={source => {
                     if (catalog.execution.isCurrent() && props.params.onInstallGit?.(source)) props.onClose();
                 }} /> }] : [])],
         sources: slot.sources,
@@ -111,12 +112,15 @@ export function PluginAddModal(props: CustomModalInjectedProps & Readonly<{ para
 }
 
 /**
- * The Git mode of the shared Add dialog (lab ideas-1118-platform scene 1, "Add from GitHub"): the repository link with
- * Preview beside it and the optional folder; Preview shows what the link resolves to on the selected Machine (name,
- * release or default branch, commit, what it contains and what will not be imported) through `plugins.git.preview`,
- * which installs nothing. Review then leads to the listing's single evaluated confirmation through `plugins.install`.
+ * The Git mode of the shared Add dialog (lab ideas-1118-platform scene 1, "Add from GitHub"), in the dialog's own input
+ * shape (`renderFound`, as Skills' link mode): the repository link with Preview beside it and the optional folder lead
+ * the list; Preview shows what the link resolves to on the selected Machine (name, release or default branch, commit,
+ * what it contains and what will not be imported) through `plugins.git.preview`, which installs nothing, as the found
+ * row with its details beside it. The dialog's pinned footer carries the install note and the one primary, Review,
+ * which leads to the listing's single evaluated confirmation through `plugins.install`.
  */
-function PluginGitSourceInput({ onInstall, onPreview }: Readonly<{
+function PluginGitSourceInput({ ctx, onInstall, onPreview }: Readonly<{
+    ctx: CapabilityAddInputContext;
     onInstall: (source: PluginGitSourceV1) => void;
     onPreview?: (source: PluginGitSourceV1) => Promise<PluginGitSourcePreviewResult | null>;
 }>) {
@@ -138,8 +142,14 @@ function PluginGitSourceInput({ onInstall, onPreview }: Readonly<{
     };
     const review = () => { if (parsed.success) onInstall(parsed.data); };
     const ready = onPreview ? current !== null && current !== 'loading' && current.kind === 'preview' : parsed.success;
-    return (
-        <View style={[gitStyles.body, edge]}>
+    const previewed = current && current !== 'loading' && current.kind === 'preview' ? current.preview : null;
+    // A link resolves to one plugin, so its details are the answer: they open as each preview lands (a phone pushes them).
+    const openDetail = ctx.openDetail;
+    React.useEffect(() => {
+        if (previewed) openDetail(GIT_PREVIEW_KEY);
+    }, [previewed, openDetail]);
+    const field = (
+        <View style={gitStyles.fields}>
             <View style={gitStyles.fieldRow}>
                 <View style={gitStyles.field}>
                     <FieldTextInput testID={`${TEST_ID}.git.url`} value={locator} onChangeText={setLocator}
@@ -156,7 +166,11 @@ function PluginGitSourceInput({ onInstall, onPreview }: Readonly<{
             <FieldTextInput testID={`${TEST_ID}.git.subdirectory`} value={subdirectory} onChangeText={setSubdirectory}
                 accessibilityLabel={t('settingsPlugins.gitInstall.subdirectory')} placeholder={t('settingsPlugins.gitInstall.subdirectory')}
                 autoCapitalize="none" monospace onSubmitEditing={onPreview ? requestPreview : review} />
-            <Text variant="meta" style={{ color: theme.colors.text.secondary }}>{t('settingsPlugins.gitInstall.latestNote')}</Text>
+        </View>
+    );
+    // Before a preview the body under the link says only what is happening or what to fix.
+    const empty = (
+        <View style={[gitStyles.state, edge]}>
             {current === 'loading' && parsed.success ? (
                 // Reading a repository can take a while: say what is happening, not only a busy button.
                 <SurfaceStateCard testID={`${TEST_ID}.git.previewReading`} kind="loading" size="line"
@@ -167,17 +181,42 @@ function PluginGitSourceInput({ onInstall, onPreview }: Readonly<{
                 <SurfaceStateCard testID={`${TEST_ID}.git.previewFailed`} kind="error" size="line" title={current.message}
                     {...(current.retryable ? { action: { label: t('common.retry'), onPress: requestPreview } } : {})} />
             ) : null}
-            {current && current !== 'loading' && current.kind === 'preview' ? <PluginGitPreviewSummary preview={current.preview} /> : null}
-            <View style={gitStyles.footer}>
-                <RoundButton testID={`${TEST_ID}.git.review`} title={t('settingsPlugins.pendingChangeReviewAction')}
-                    disabled={!ready} onPress={review} />
-            </View>
         </View>
     );
+    return ctx.renderFound<GitPreview>({
+        field,
+        items: previewed ? [previewed] : NO_GIT_PREVIEW,
+        itemKey: gitPreviewKey,
+        anatomy: GIT_PREVIEW_ANATOMY,
+        empty,
+        renderDetail: preview => <PluginGitPreviewSummary preview={preview} />,
+        footer: (
+            <CapabilityAddFooter testID={`${TEST_ID}.git.footer`}
+                start={<Text variant="meta" style={{ color: theme.colors.text.secondary }}>{t('settingsPlugins.gitInstall.latestNote')}</Text>}>
+                <RoundButton testID={`${TEST_ID}.git.review`} size="normal" title={t('settingsPlugins.pendingChangeReviewAction')}
+                    disabled={!ready} onPress={review} />
+            </CapabilityAddFooter>
+        ),
+    });
 }
 
+type GitPreview = Extract<PluginGitSourcePreviewResult, { kind: 'preview' }>['preview'];
+const NO_GIT_PREVIEW: readonly GitPreview[] = Object.freeze([]);
+// One link previews one plugin: its row is the found set of one.
+const GIT_PREVIEW_KEY = 'git-preview';
+const gitPreviewKey = () => GIT_PREVIEW_KEY;
+const GIT_PREVIEW_ANATOMY = buildCapabilityCollectionAnatomy<GitPreview>({
+    title: preview => preview.summary.title,
+    description: preview => preview.summary.description ?? undefined,
+    mark: preview => <PluginMark title={preview.summary.title} pluginId={preview.summary.itemId || preview.summary.title} size="row" />,
+    facts: preview => ({ source: { kind: 'registry', label: pluginGitRepositoryLabel(preview.source.locator) },
+        extra: [t('settingsPlugins.gitInstall.commit', { commit: preview.resolvedCommit.slice(0, 7) })] }),
+    accessibilityLabel: preview => preview.summary.title,
+    testID: () => `${TEST_ID}.git.row`,
+});
+
 /** What the previewed link holds, in the listing's own words: identity, where it resolves, contents, what is left out. */
-function PluginGitPreviewSummary({ preview }: Readonly<{ preview: Extract<PluginGitSourcePreviewResult, { kind: 'preview' }>['preview'] }>) {
+function PluginGitPreviewSummary({ preview }: Readonly<{ preview: GitPreview }>) {
     const { theme } = useUnistyles();
     const { summary } = preview;
     const facts = [
@@ -213,12 +252,12 @@ function PluginGitPreviewSummary({ preview }: Readonly<{ preview: Extract<Plugin
 }
 
 const gitStyles = StyleSheet.create((theme) => ({
-    body: { paddingTop: theme.space.s16, paddingBottom: theme.space.s24, gap: theme.space.s12 },
+    fields: { gap: theme.space.s12 },
     fieldRow: { flexDirection: 'row', alignItems: 'flex-start', gap: theme.space.s12 },
+    state: { paddingTop: theme.space.s16 },
     field: { flex: 1, minWidth: 0 },
     preview: { gap: theme.space.s8, paddingTop: theme.space.s8 },
     previewDetails: { gap: theme.space.s4 },
-    footer: { flexDirection: 'row', justifyContent: 'flex-end', paddingTop: theme.space.s8 },
 }));
 
 function PluginAddDetail(props: Readonly<{ entry: PluginMarketplaceCatalogEntry; sources: ReturnType<typeof useRegistrySources>;
