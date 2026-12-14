@@ -149,6 +149,8 @@ Notes:
 
 ### Native app handoff (mobile)
 
+On iOS and Android, the system browser presents the client certificate during sign-in. The app then connects to the relay to finish sign-in and sync. The app cannot present a client certificate on those connections. If your gateway requires a certificate on every connection, use the Happier web app in a browser that can present the certificate.
+
 - `HAPPIER_FEATURE_AUTH_MTLS__RETURN_TO_ALLOW_PREFIXES` (CSV; defaults to `happier://` and `HAPPIER_WEBAPP_URL`)
 - `HAPPIER_FEATURE_AUTH_MTLS__CLAIM_TTL_SECONDS` (default `60`)
 
