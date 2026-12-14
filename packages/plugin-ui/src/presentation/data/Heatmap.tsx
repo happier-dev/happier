@@ -321,15 +321,18 @@ export function HappierDataGrid(props: HeatmapProps & { variant: 'heatmap' | 'do
   }, [bar?.height, bar?.radius, bar?.width, cellForNavigation, cellHitReach, cellSize, circles, dots, exact, geometry.flexible, geometry.stripCellHeight, legacySelectedId, maximum, props, select, strip, tabStop]);
   // Axis labels sit centred on their column on one line; a narrow axis thins them rather than wrapping.
   const axisStride = axisWidth !== null && props.columns.length > 0 ? (axisWidth + gap) / props.columns.length : 0;
+  const axisCharacterWidth = 11 * HAPPIER_DATA_METRICS.averageCharacterEm;
   const visibleAxisLabels = resolveVisibleAxisLabels({ labels: props.columns.map((column) => column.label), stride: axisStride,
-    characterWidth: 11 * HAPPIER_DATA_METRICS.averageCharacterEm });
+    characterWidth: axisCharacterWidth });
   const monthLabels = resolveFittingRunLabels({ labels: props.columns.map((column) => column.label), stride,
     characterWidth: MONTH_LABEL_FONT_SIZE_PX * HAPPIER_DATA_METRICS.averageCharacterEm });
   const axisLabelPlace = (index: number) => {
     const center = (index + 0.5) * axisStride - gap / 2;
+    const halfLabel = (props.columns[index]?.label.length ?? 0) * axisCharacterWidth / 2;
     if (axisWidth !== null && axisStride > 0 && center + AXIS_LABEL_BOX_PX / 2 > axisWidth)
-      return { left: axisWidth - index * axisStride - AXIS_LABEL_BOX_PX, alignItems: 'flex-end' as const };
-    if (axisStride > 0 && center - AXIS_LABEL_BOX_PX / 2 < 0) return { left: -index * axisStride, alignItems: 'flex-start' as const };
+      return { left: axisWidth - index * axisStride - AXIS_LABEL_BOX_PX, alignItems: 'flex-end' as const, paddingRight: Math.max(0, axisWidth - center - halfLabel) };
+    if (axisStride > 0 && center - AXIS_LABEL_BOX_PX / 2 < 0)
+      return { left: -index * axisStride, alignItems: 'flex-start' as const, paddingLeft: Math.max(0, center - halfLabel) };
     return { left: '50%' as const, marginLeft: -AXIS_LABEL_BOX_PX / 2, alignItems: 'center' as const };
   };
   const marks = useMemo(() => <>
@@ -357,9 +360,9 @@ export function HappierDataGrid(props: HeatmapProps & { variant: 'heatmap' | 'do
         {props.columns.map((column, index) => <View key={column.id} testID={props.testID ? `${props.testID}-axis-${column.id}` : undefined}
           style={{ flex: 1, minWidth: 0, height: HAPPIER_GRID_AXIS_ROW_PX }}>
           {column.label && visibleAxisLabels.has(index) ? <View pointerEvents="none"
-            // A label is centred on its column; near either end of the axis its box stops at the grid's edge and the
-            // label reads inward from it. Centred there, the box hung past the card and scrolled a phone page sideways
-            // (reload 309, Punch at 390 px).
+            // A label is centred on its column; near either end of the axis its box stops at the grid's edge. Centred
+            // there, the box hung past the card and scrolled a phone page sideways (reload 309, Punch at 390 px). Inside
+            // the stopped box a label that fits still stands under its column, and only a wider one reads inward.
             style={{ position: 'absolute', width: AXIS_LABEL_BOX_PX, ...axisLabelPlace(index) }}>
             <HappierText numberOfLines={1} style={{ ...text.caption, fontSize: 11, lineHeight: 14, textAlign: 'center' }}>{column.label}</HappierText>
           </View> : null}
