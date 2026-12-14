@@ -105,4 +105,20 @@ describe('projectWorkMapV1', () => {
     const reading = projectWorkMapV1(definition, ENGLISH_WORK_MAP_LABELS_V1, { frozenChildren });
     expect(reading.some(node => node.kind === 'groupAlways')).toBe(false);
   });
+
+  it('draws an If\'s empty Otherwise only on the editable workflow, so a step can be added there (LAB-PARITY D5)', () => {
+    const wait = (id: string) => ({ kind: 'wait' as const, id, document: { text: id, references: [], attachments: [] } });
+    const definition: WorkflowDefinitionV1 = { version: 1, inputs: [], defaults: {}, blocks: [{
+      kind: 'if', id: 'gate',
+      when: { kind: 'exists', value: { kind: 'literal', value: true } },
+      then: [wait('check')], otherwise: [],
+    }] };
+    const branches = (options?: Parameters<typeof projectWorkMapV1>[2]) =>
+      projectWorkMapV1(definition, ENGLISH_WORK_MAP_LABELS_V1, options)
+        .filter(node => node.kind === 'thenBranch' || node.kind === 'otherwiseBranch')
+        .map(node => [node.nodeId, node.parentNodeId]);
+
+    expect(branches({ editableLists: true })).toEqual([['gate#then', 'gate'], ['gate#otherwise', 'gate']]);
+    expect(branches()).toEqual([['gate#then', 'gate']]);
+  });
 });

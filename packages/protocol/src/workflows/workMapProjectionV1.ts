@@ -425,7 +425,8 @@ export function projectWorkMapV1(
             parentNodeId: nodeId,
           });
           visitList(block.then, thenNodeId, workflowPath, childEditTarget, refs, ordinals, referenceContext);
-          if (block.otherwise.length > 0) {
+          // An empty Otherwise is drawn only where it can be added to (the editable workflow), like an empty Always.
+          if (block.otherwise.length > 0 || (options.editableLists && workflowPath.length === 0)) {
             const otherwiseNodeId = resolveWorkflowFlowScopedNodeId(`${block.id}#otherwise`, workflowPath);
             declarations.push({
               nodeId: otherwiseNodeId,
