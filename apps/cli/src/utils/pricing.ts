@@ -1,11 +1,17 @@
-import { Usage } from '../api/types';
+import type { Usage } from '../api/types';
 
 /**
- * Pricing rates per million tokens for different models
- * Source: https://www.anthropic.com/api (approximate as of early 2025)
+ * Estimated cost at standard Claude API rates per million tokens.
+ * https://platform.claude.com/docs/en/about-claude/pricing
  */
 export const PRICING = {
-    // --- Claude 4 & Future Models ---
+    'claude-5.5-opus': {
+        input: 4.0,
+        output: 20.0,
+        cache_write: 5.0,
+        cache_read: 0.20
+    },
+    // Opus 4.5–4.8 and Opus 5 share these rates.
     'claude-4.5-opus': {
         input: 5.0,
         output: 25.0,
@@ -107,7 +113,10 @@ export function calculateCost(usage: Usage, modelId?: string): { total: number, 
     if (!pricing) {
         // Try fuzzy matching for common aliases
         if (modelId?.includes('opus')) {
-            if (hasVersion(modelId, '4.5')) pricing = PRICING['claude-4.5-opus'];
+            const baseModelId = modelId.replace(/-(?:\d{8}|latest)$/, '');
+            if (hasVersion(modelId, '5.5')) pricing = PRICING['claude-5.5-opus'];
+            else if (['4.5', '4.6', '4.7', '4.8'].some((version) => hasVersion(modelId, version))
+                || baseModelId === 'claude-opus-5' || baseModelId === 'claude-5-opus') pricing = PRICING['claude-4.5-opus'];
             else if (hasVersion(modelId, '4.1')) pricing = PRICING['claude-4.1-opus'];
             else if (modelId.includes('4')) pricing = PRICING['claude-4-opus'];
             else pricing = PRICING['claude-3-opus-20240229'];
@@ -128,8 +137,13 @@ export function calculateCost(usage: Usage, modelId?: string): { total: number, 
     const inputCost = (usage.input_tokens / 1_000_000) * pricing.input;
     const outputCost = (usage.output_tokens / 1_000_000) * pricing.output;
 
-    // Cache costs
-    const cacheWriteCost = ((usage.cache_creation_input_tokens || 0) / 1_000_000) * pricing.cache_write;
+    const cacheWriteTokens = usage.cache_creation_input_tokens ?? 0;
+    const cacheCreation = usage.cache_creation;
+    const reportedLongWrites = typeof cacheCreation === 'object' && cacheCreation !== null
+        && 'ephemeral_1h_input_tokens' in cacheCreation ? cacheCreation.ephemeral_1h_input_tokens : undefined;
+    const longWrites = typeof reportedLongWrites === 'number' && Number.isSafeInteger(reportedLongWrites)
+        && reportedLongWrites > 0 && reportedLongWrites <= cacheWriteTokens ? reportedLongWrites : 0;
+    const cacheWriteCost = ((cacheWriteTokens - longWrites) * pricing.cache_write + longWrites * pricing.input * 2) / 1_000_000;
     const cacheReadCost = ((usage.cache_read_input_tokens || 0) / 1_000_000) * pricing.cache_read;
 
     const totalInputCost = inputCost + cacheWriteCost + cacheReadCost;
