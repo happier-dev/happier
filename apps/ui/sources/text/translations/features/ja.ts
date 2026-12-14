@@ -22814,6 +22814,17 @@ const ja: WorkflowTriggersCopy = {
         runsOn: '実行マシン',
         runsOnDescription: 'このワークフローのすべてのトリガーがここで実行されます。',
         runsOnAccountDescription: 'このワークフローの実行場所。',
+        privateEnvironmentSchedule: "このスケジュールを表示できるのはあなただけです。",
+        privateExistingWorkflowSchedule: "このワークフローにはすでに別のトリガーがあるため、このスケジュールを表示できるのはあなただけです。共有するにはワークフローを複製してください。",
+        personalEmptyWorkflowSchedule: "このワークフローには個人用のトリガーセットがあります。スケジュールを共有するには、ワークフローを複製してください。",
+        scheduleSharing: {
+            incompatible_placement: "このワークフローのトリガーは別の実行コンテキストを使います。このスケジュールを追加するには、ワークフローを複製してください。",
+            personal: "このワークフローのトリガーは個人用です。スケジュールを個人用のままにするか、ワークフローを複製して共有してください。",
+            already_shared: "このワークフローのスケジュールはすでに環境と共有されています。個人用のスケジュールを作るには、ワークフローを複製してください。",
+            another_environment: "このワークフローのトリガーは別の環境またはプレビューに関連付けられています。共有先を選ぶには、ワークフローを複製してください。",
+        },
+        someTriggersSaved: ({ trigger, cause }) =>
+            `ワークフローを保存しました · トリガーの変更の一部を保存しました。${trigger} を保存できませんでした: ${cause}`,
         runsOnDiffers: ({ where }) => `「今すぐ実行」は代わりに ${where} を使います。`,
         sameForAllTriggers: 'すべてのトリガーで共通',
         roles: 'ロール',

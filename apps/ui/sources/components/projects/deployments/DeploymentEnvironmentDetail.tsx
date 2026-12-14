@@ -1831,6 +1831,7 @@ export const DeploymentEnvironmentDetail = React.memo(
                   automations={triggerAutomations}
                   subjectName={props.environmentTitle?.(props.environmentId) ?? detail.content.name}
                   deploymentEnvironment={triggerDeploymentEnvironment}
+                  canManageEnvironment={detail.environment.capabilities.manage}
                   deploymentSourceName={projectSource.source?.source.name}
                   sourceAudience={projectSource.audience}
                   controllerMachineId={controllerMachineId ?? undefined}

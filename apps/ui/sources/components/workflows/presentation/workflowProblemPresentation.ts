@@ -288,7 +288,10 @@ export function resolveWorkflowProblemPresentation(
     if (technicalCode === null) return problem;
     const failure = error instanceof WorkflowActionError ? error.failure : null;
     const details = failure && 'details' in failure ? failure.details : null;
+    const scheduleSharing = failure?.errorCode === 'invalid_input' && failure.details?.code === 'workflow_schedule_sharing_conflict'
+        ? failure.details.scheduleSharing : undefined;
     return { ...problem,
+        ...(scheduleSharing === undefined ? {} : { message: t(`workflows.triggers.editor.scheduleSharing.${scheduleSharing}`) }),
         ...(authorizationPhase ? { message: t('session.startFailure.cause.permission_denied'),
             repair: 'none', repairLabel: null } as const : {}),
         ...(problem.code === 'target_unavailable' && target?.machineName

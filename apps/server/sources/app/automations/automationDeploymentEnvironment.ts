@@ -8,7 +8,7 @@ import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { getActivePrismaRuntime } from '@/storage/prisma';
 
 import { markAccountProjectionChanges, type AccountChangePublication } from '@/app/changes/markAccountChanged';
-import { admitDeploymentMachineInTx, type DeploymentAuthentication } from '@/app/deployments/deploymentAdmission';
+import { admitDeploymentMachineInTx, type DeploymentAuthentication, type DeploymentSourceAdmission } from '@/app/deployments/deploymentAdmission';
 import { loadDeploymentEnvironmentInTx, lockDeploymentEnvironmentInTx } from '@/app/deployments/deploymentEnvironmentService';
 import { readCurrentServerIdentityId } from '@/app/serverIdentity/serverIdentity';
 import { isHomeMonitorTrigger } from '@/app/workers/homeMonitorStorage';
@@ -249,6 +249,47 @@ export function isEnvironmentControllerBoundEvent(input: Readonly<{
         || input.sourceContractVersion !== HEALTH_CHECK_EVENT_SOURCE_SELECTION_V1.sourceContractVersion;
 }
 
+/** Schedule-only definitions use the author's ordinary Workflow Machine admission. */
+export function resolveEnvironmentAutomationPlacement(automation: Readonly<{
+    templateCiphertext: string;
+    deploymentPreviewRole?: string | null;
+    triggers: readonly Readonly<{ kind: string }>[];
+}>): 'observation' | 'machine' | 'controller' {
+    if (parseAutomationObservationOnlyDefinitionV1(automation.templateCiphertext) !== null) return 'observation';
+    return automation.deploymentPreviewRole == null
+        && automation.triggers.length > 0
+        && automation.triggers.every(trigger => trigger.kind === 'schedule')
+        ? 'machine' : 'controller';
+}
+
+type AdmittedEnvironmentController = Readonly<{
+    owner: DeploymentSourceAdmission['owner'];
+    controllerMachineId: string | null;
+}>;
+
+async function assertEnvironmentControllerPlacementInTx(tx: Tx, admitted: AdmittedEnvironmentController,
+    placement: 'observation' | 'controller', assignments: readonly Readonly<{ machineId: string }>[],
+) {
+    if (placement === 'observation' ? assignments.length !== 0 : assignments.length !== 1
+        || assignments[0]?.machineId !== admitted.controllerMachineId) {
+        throw new AutomationValidationError('Change the Environment controller to move this Automation, or duplicate the Workflow to add the trigger separately');
+    }
+    if (!admitted.controllerMachineId
+        || await admitDeploymentMachineInTx(tx, admitted.owner, admitted.controllerMachineId, 'controller')) {
+        throw new AutomationValidationError('Automation Environment controller is unavailable');
+    }
+}
+
+/** A direct trigger edit must satisfy the controller rule for the resulting set. */
+export async function assertEnvironmentTriggerPlacementChangeInTx(tx: Tx, admitted: AdmittedEnvironmentController | null,
+    automation: Parameters<typeof resolveEnvironmentAutomationPlacement>[0] & Readonly<{
+        assignments: readonly Readonly<{ machineId: string }>[];
+    }>,
+) {
+    if (!admitted || resolveEnvironmentAutomationPlacement(automation) !== 'controller') return;
+    await assertEnvironmentControllerPlacementInTx(tx, admitted, 'controller', automation.assignments);
+}
+
 /** Existing V3 authoring admits one Source-managed Environment; later edits retain that relationship. */
 export async function admitAutomationDeploymentEnvironmentInTx(tx: Tx, input: Readonly<{
     accountId: string;
@@ -257,7 +298,7 @@ export async function admitAutomationDeploymentEnvironmentInTx(tx: Tx, input: Re
     existing?: Readonly<{ deploymentEnvironmentId?: string | null; deploymentPreviewRole?: string | null }>;
     /** Pure removal or pause uses the Automation owner's Account custody, without Source admission. */
     removal?: true;
-}>): Promise<Readonly<{ reference: DeploymentEnvironmentRefV1 }> | null> {
+}>): Promise<Readonly<{ reference: DeploymentEnvironmentRefV1; controller: AdmittedEnvironmentController }> | null> {
     // Cleanup callers load the Automation by accountId; withdrawing their own
     // definition neither authors the Environment nor needs current Source manage.
     if (input.removal) return null;
@@ -286,12 +327,11 @@ export async function admitAutomationDeploymentEnvironmentInTx(tx: Tx, input: Re
         || requested && requested.projectSourceId !== loaded.row.projectSourceId) {
         throw new AutomationValidationError('Automation Environment management is unavailable');
     }
-    if (!input.existing && (!loaded.row.controllerMachineId
-        || await admitDeploymentMachineInTx(tx, loaded.admission.owner, loaded.row.controllerMachineId, 'controller'))) {
-        throw new AutomationValidationError('Automation Environment controller is unavailable');
-    }
-    return { reference: { serverId, projectSourceId: loaded.row.projectSourceId, environmentId: loaded.row.id,
-        ...(previewRole ? { previewRole } : {}) } };
+    return {
+        reference: { serverId, projectSourceId: loaded.row.projectSourceId, environmentId: loaded.row.id,
+            ...(previewRole ? { previewRole } : {}) },
+        controller: { owner: loaded.admission.owner, controllerMachineId: loaded.row.controllerMachineId },
+    };
 }
 
 /** Public mutations keep Account custody; authoring and manual runs also require Source authority. */
@@ -300,16 +340,19 @@ export async function admitAutomationDeploymentMutationInTx(tx: Tx, input: Reado
     automationId: string;
     authentication?: DeploymentAuthentication;
     removal?: true;
-}>): Promise<void> {
+}>): Promise<AdmittedEnvironmentController | null> {
     const existing = await tx.automation.findFirst({ where: { id: input.automationId, accountId: input.accountId, deletedAt: null },
         select: { deploymentEnvironmentId: true, deploymentPreviewRole: true } });
-    if (!existing?.deploymentEnvironmentId) return;
+    if (!existing?.deploymentEnvironmentId) return null;
     await lockDeploymentEnvironmentInTx(tx, existing.deploymentEnvironmentId);
-    await admitAutomationDeploymentEnvironmentInTx(tx, { accountId: input.accountId, authentication: input.authentication, existing,
-        ...(input.removal ? { removal: true } : {}) });
+    const admitted = await admitAutomationDeploymentEnvironmentInTx(tx, {
+        accountId: input.accountId, authentication: input.authentication, existing,
+        ...(input.removal ? { removal: true } : {}),
+    });
+    return admitted?.controller ?? null;
 }
 
-/** The shared assignment owner rejects every independent move of an Environment-created Automation. */
+/** Authorize placement from the saved trigger set, including triggers written in this transaction. */
 export async function admitAutomationDeploymentAssignmentsInTx(tx: Tx, input: Readonly<{
     accountId: string;
     actorAccountId?: string;
@@ -318,7 +361,8 @@ export async function admitAutomationDeploymentAssignmentsInTx(tx: Tx, input: Re
     assignments: readonly Readonly<{ machineId: string; enabled?: boolean }>[];
 }>): Promise<boolean> {
     const automation = await tx.automation.findUnique({ where: { id: input.automationId },
-        select: { deploymentEnvironmentId: true, templateCiphertext: true } });
+        select: { deploymentEnvironmentId: true, deploymentPreviewRole: true, templateCiphertext: true,
+            triggers: { where: { deletedAt: null }, select: { kind: true } } } });
     if (!automation?.deploymentEnvironmentId) return false;
     const serverId = await readCurrentServerIdentityId(process.env, tx);
     if (!serverId) throw new AutomationValidationError('Automation Environment is unavailable');
@@ -327,15 +371,10 @@ export async function admitAutomationDeploymentAssignmentsInTx(tx: Tx, input: Re
     if (!loaded.ok || loaded.row.deletedAt || !loaded.admission.canManage) {
         throw new AutomationValidationError('Automation Environment management is unavailable');
     }
-    const environment = loaded.row;
-    const observationOnly = parseAutomationObservationOnlyDefinitionV1(automation.templateCiphertext) !== null;
-    if (observationOnly ? input.assignments.length !== 0 : input.assignments.length !== 1
-        || input.assignments[0]?.machineId !== environment.controllerMachineId) {
-        throw new AutomationValidationError('Change the Environment controller to move this Automation');
-    }
-    if (!environment.controllerMachineId
-        || await admitDeploymentMachineInTx(tx, loaded.admission.owner, environment.controllerMachineId, 'controller')) {
-        throw new AutomationValidationError('Automation Environment controller is unavailable');
-    }
+    const placement = resolveEnvironmentAutomationPlacement(automation);
+    if (placement === 'machine') return false;
+    await assertEnvironmentControllerPlacementInTx(tx, {
+        owner: loaded.admission.owner, controllerMachineId: loaded.row.controllerMachineId,
+    }, placement, input.assignments);
     return true;
 }

@@ -23,7 +23,7 @@ import {
     updateWorkflowTrigger,
 } from '@/sync/domains/workflows/workflowTriggerActions';
 
-import { formatTriggerSetSentence } from './formatTriggerSummary';
+import { formatTriggerSetSentence, formatTriggerSummary } from './formatTriggerSummary';
 import { EMPTY_WORKFLOW_TRIGGER_INCOMPLETE, type WorkflowTriggerIncomplete } from './workflowTriggerStarts';
 import {
     EMPTY_WORKFLOW_TRIGGER_DRAFT,
@@ -107,6 +107,7 @@ export function useWorkflowTriggerEditing(params: Readonly<{
     /** The editor's Where, which seeds the set's one machine when its first trigger is added. */
     projectTarget: WorkflowProjectTargetV1 | null;
     lifetimeSession?: Parameters<typeof saveWorkflowTriggerDraft>[0]['lifetimeSession'];
+    scheduleEnvironment?: Parameters<typeof saveWorkflowTriggerDraft>[0]['scheduleEnvironment'];
     /** A new habit authored from a Session may deliberately target all Sessions. */
     sessionIntake?: Readonly<{ subject: Readonly<{ sessionId: string }> }>;
     accountLifetime?: ServerAccountScopeLifetime | null;
@@ -235,6 +236,7 @@ export function useWorkflowTriggerEditing(params: Readonly<{
         const outcome = await saveWorkflowTriggerDraft({
             workflow,
             project: captured.projectTarget,
+            scheduleEnvironment: params.scheduleEnvironment,
             ...(captured.lifetimeSession === undefined ? {} : { lifetimeSession: captured.lifetimeSession }),
             set: captured.set,
             draft: captured.draft,
@@ -302,12 +304,21 @@ export function useWorkflowTriggerEditing(params: Readonly<{
         if (outcome.kind === 'failed' && outcome.error instanceof WorkflowActionError && outcome.error.approval) {
             return { kind: 'failed', approval: outcome.error.approval, message: t('workflows.run.approvalWantedBody') };
         }
-        if (outcome.kind === 'failed') return { kind: 'failed',
-            ...(outcome.error instanceof WorkflowActionError && outcome.error.code !== null ? { code: outcome.error.code } : {}),
-            message: t('workflows.triggers.editor.partialSaveBecause',
-            { cause: formatWorkflowProblemMessage(outcome.error) }) };
+        if (outcome.kind === 'failed') {
+            const { remaining } = outcome;
+            const failedId = remaining.removes[0] ?? Object.keys(remaining.updates)[0];
+            const failedTrigger = failedId === undefined ? remaining.adds[0]?.trigger
+                : remaining.updates[failedId]?.trigger ?? captured.set?.triggers.find(row => row.id === failedId);
+            const cause = formatWorkflowProblemMessage(outcome.error);
+            const changedSet = outcome.set !== null && (captured.set === null || outcome.set.revision !== captured.set.revision);
+            return { kind: 'failed',
+                ...(outcome.error instanceof WorkflowActionError && outcome.error.code !== null ? { code: outcome.error.code } : {}),
+                message: changedSet && failedTrigger !== undefined
+                    ? t('workflows.triggers.editor.someTriggersSaved', { trigger: formatTriggerSummary(failedTrigger), cause })
+                    : t('workflows.triggers.editor.partialSaveBecause', { cause }) };
+        }
         return outcome.kind;
-    }, [params.accountLifetime, acknowledge]);
+    }, [params.accountLifetime, params.scheduleEnvironment, acknowledge]);
 
     const summary = React.useMemo(
         () => {

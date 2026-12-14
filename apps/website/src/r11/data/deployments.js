@@ -626,7 +626,7 @@ export default {
           icon: 'database',
           label: 'Databases and backups',
           title: 'Databases with backups you can restore',
-          text: 'Deploy PostgreSQL, MySQL, MariaDB, MongoDB or Redis on your server, or link Neon, Supabase (pooled + direct URLs) or Railway. For databases running on your Machine, schedule encrypted, verified restic backups to R2, B2, Wasabi, Hetzner Object Storage, MinIO, SFTP or another Machine, or to Happier Backup Vault with a Machine-local password and recovery phrase. PostgreSQL restores in two phases, MySQL and MariaDB into a new private database, and volume backups cover the rest.',
+          text: 'Deploy PostgreSQL, MySQL, MariaDB, MongoDB or Redis on your server, or link Neon, Supabase (pooled + direct URLs) or Railway. For databases running on your Machine, schedule encrypted, verified restic backups to R2, B2, Wasabi, Hetzner Object Storage, MinIO, SFTP or another Machine, or to Happier Backup Vault with a Machine-local password and recovery phrase. When an Environment manager schedules a nightly backup, people with access can see its schedule on the Environment. PostgreSQL restores in two phases, MySQL and MariaDB into a new private database, and volume backups cover the rest.',
           pic: {
             ...DATA_BACKUPS,
             crop: [1330, 250, 1410, 1630],

@@ -421,9 +421,10 @@ function fixture(savedDefinition = definition) {
     },
     resolveWorkflowTeamIds: async () => [],
     openContext: async (row) => row.executionRecipe?.v === 2 && row.executionRecipe.workflow.t === 'plain' ? row.executionRecipe.workflow.v : null,
-    sealContext: async ({ templateVersion, context }) => AutomationStoredWorkflowDefinitionRecipeV2Schema.parse({
+    sealContext: async ({ templateVersion, context, deploymentEnvironment }) => AutomationStoredWorkflowDefinitionRecipeV2Schema.parse({
       v: 2, templateVersion, workflow: { t: 'plain', v: context }, triggerEvidence: null,
       ...(context.workspace === undefined ? { placement: 'action_invocation' } : {}),
+      ...(deploymentEnvironment === undefined ? {} : { deploymentEnvironment }),
     }),
     openActionTrigger: async (row, item) => {
       if ('consentFor' in item) throw new Error('Expected an ordinary Action trigger');
@@ -466,6 +467,8 @@ function fixture(savedDefinition = definition) {
           enabled: input.enabled, targetType: null, existingSessionId: null, templateVersion: 1, lastRunAt: null, createdAt: 1, updatedAt: 1, scheduleOccurrences: [],
           workflowDefinitionId: input.workflowDefinitionId ?? null, scopeSessionId: input.scopeSessionId ?? null,
           ...(input.observationOnly ? { observationOnly: input.observationOnly } : {}),
+          ...(input.executionRecipe?.v === 2 && input.executionRecipe.deploymentEnvironment
+            ? { deploymentEnvironment: input.executionRecipe.deploymentEnvironment } : {}),
           assignments: (input.assignments ?? []).map((value) => ({ machineId: value.machineId, enabled: value.enabled ?? true, priority: value.priority ?? 0, updatedAt: 1 })),
           triggers: input.triggers.map((value) => value.trigger.kind === 'prComment' || value.trigger.kind === 'ciFailed'
             ? AutomationTriggerDetailSchema.parse({ kind: value.trigger.kind, id: value.triggerId, revision: 0, enabled: value.trigger.enabled,
@@ -3627,6 +3630,59 @@ describe('workflow trigger Automation composition', () => {
     expect(second.set.automationId).toBe(first.set.automationId);
     expect(second.set.triggers).toHaveLength(2);
     expect(second.set.context).toMatchObject({ executionTarget: { kind: 'detached_run' }, inputs: { repository: 'repo' } });
+  });
+  it('checks requested schedule sharing before joining the Workflow’s existing set', async () => {
+    const environment = { serverId: `srv_${'e'.repeat(32)}`, projectSourceId: 'source', environmentId: 'production' };
+    const f = fixture();
+    const base = { workflow, project, trigger };
+    const saved = await f.actions.add({ ...base, deploymentEnvironment: environment });
+    const conflict = (scheduleSharing: string) => ({
+      code: 'invalid_input', details: { code: 'workflow_schedule_sharing_conflict', scheduleSharing },
+    });
+    await expect(f.actions.add(base)).rejects.toMatchObject(conflict('already_shared'));
+    await expect(f.actions.add({ ...base, deploymentEnvironment: { ...environment, environmentId: 'other' } }))
+      .rejects.toMatchObject(conflict('another_environment'));
+    expect(f.rows.size).toBe(1);
+    expect(f.rows.get(saved.set.automationId)?.triggers).toHaveLength(1);
+    const shared = await f.actions.add({ ...base, deploymentEnvironment: environment });
+    expect(shared.set.automationId).toBe(saved.set.automationId);
+    expect(WorkflowTriggerWriteResultV1Schema.parse(shared).set.deploymentEnvironment).toEqual(environment);
+    expect(WorkflowTriggerListResultV1Schema.parse(await f.actions.list({ automationId: shared.set.automationId })).sets)
+      .toMatchObject([{ automationId: shared.set.automationId, deploymentEnvironment: environment }]);
+
+    const g = fixture();
+    const personal = await g.actions.add(base);
+    await expect(g.actions.add({ ...base, deploymentEnvironment: environment })).rejects.toMatchObject(conflict('personal'));
+    expect(g.rows.get(personal.set.automationId)?.triggers).toHaveLength(1);
+    const joined = await g.actions.add(base);
+    expect(joined.set.automationId).toBe(personal.set.automationId);
+    expect(joined.set.deploymentEnvironment).toBeUndefined();
+    expect(joined.set.triggers).toHaveLength(2);
+
+    const invocation = fixture();
+    const action = await invocation.actions.add({ workflow, trigger: {
+      kind: 'action', enabled: true, phase: 'after', actionIds: ['session.title.set'],
+    } });
+    await expect(invocation.actions.add({ ...base, deploymentEnvironment: environment }))
+      .rejects.toMatchObject(conflict('incompatible_placement'));
+    expect(invocation.rows.size).toBe(1);
+    const ordinary = await invocation.actions.add(base);
+    expect(ordinary.set.automationId).not.toBe(action.set.automationId);
+    expect(ordinary.set.deploymentEnvironment).toBeUndefined();
+    expect(ordinary.set.triggers).toMatchObject([{ kind: 'schedule' }]);
+    expect(invocation.rows.get(action.set.automationId)?.triggers).toMatchObject([{ kind: 'action' }]);
+
+    const preview = fixture();
+    const previewLink = { ...environment, previewRole: 'preview_cleanup' } as const;
+    const previewSchedule = await preview.actions.add(base);
+    // Preview rows come from the Environment coordinator, outside the ordinary add request.
+    const previewRow = preview.rows.get(previewSchedule.set.automationId)!;
+    preview.rows.set(previewRow.id, { ...previewRow, deploymentEnvironment: previewLink });
+    await expect(preview.actions.add({ ...base, deploymentEnvironment: environment }))
+      .rejects.toMatchObject(conflict('another_environment'));
+    await expect(preview.actions.add(base)).rejects.toMatchObject(conflict('another_environment'));
+    expect(preview.rows.size).toBe(1);
+    expect(preview.rows.get(previewRow.id)?.triggers).toHaveLength(1);
   });
   it('keeps inline definitions only in their payload and changes machine and workspace in one set write', async () => {
     const { actions, rows } = fixture();

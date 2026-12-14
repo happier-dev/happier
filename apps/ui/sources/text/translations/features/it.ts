@@ -22871,6 +22871,17 @@ const it: WorkflowTriggersCopy = {
         runsOn: 'Viene eseguito su',
         runsOnDescription: 'Tutti i trigger di questo workflow vengono eseguiti qui.',
         runsOnAccountDescription: 'Dove viene eseguito questo flusso di lavoro.',
+        privateEnvironmentSchedule: "Solo tu puoi vedere questa pianificazione.",
+        privateExistingWorkflowSchedule: "Solo tu puoi vedere questa pianificazione perché il flusso di lavoro ha già altri trigger. Duplica il flusso per condividere la pianificazione.",
+        personalEmptyWorkflowSchedule: "Questo flusso di lavoro ha un insieme personale di trigger. Duplica il flusso per condividere la pianificazione.",
+        scheduleSharing: {
+            incompatible_placement: "I trigger di questo flusso di lavoro vengono eseguiti in un altro contesto. Duplica il flusso per aggiungere questa pianificazione.",
+            personal: "I trigger di questo flusso di lavoro sono personali. Mantieni la pianificazione personale o duplica il flusso per condividerla.",
+            already_shared: "Questo flusso di lavoro condivide già la pianificazione con un ambiente. Duplica il flusso per creare una pianificazione personale.",
+            another_environment: "I trigger di questo flusso di lavoro sono collegati a un altro ambiente o a un’anteprima. Duplica il flusso per scegliere dove condividere la pianificazione.",
+        },
+        someTriggersSaved: ({ trigger, cause }) =>
+            `Flusso di lavoro salvato · Alcune modifiche ai trigger sono state salvate. Impossibile salvare ${trigger}: ${cause}`,
         runsOnDiffers: ({ where }) => `Esegui ora usa invece ${where}.`,
         sameForAllTriggers: 'Uguale per tutti i trigger',
         roles: 'Ruoli',

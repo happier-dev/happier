@@ -5,6 +5,7 @@ import * as privacyKit from 'privacy-kit';
 import { admitAccountWritePolicy, ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent, sealAutomationTriggerDefinitionStoredEnvelopeV1, AutomationTriggerIdSchema, AutomationSourceSelectorIdV1Schema } from '@happier-dev/protocol';
 import { readDeploymentSavedCheckChangeTargetsV1 } from '@happier-dev/protocol/changes';
 import { createAccountWorkflowTriggerActions } from '@happier-dev/protocol/actions/executor/workflowTriggerAccountHost';
+import { WorkflowDefinitionArtifactBodyV1Schema, WorkflowDefinitionArtifactHeaderV1Schema } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
 import { GITHUB_EVENT_SETUP_ACTIONS_V1, GITHUB_MANAGED_PUSH_EVENT_LOCAL_ID_V1 } from '@happier-dev/protocol/automations/event-setup-result';
 import { getWorkflowStarterExamplesV1 } from '@happier-dev/protocol/workflows/builtins/examples';
 import { readAutomationEventStoredDefinitionsV1 } from '@/app/automations/automationEventStoredDefinitionService';
@@ -12,6 +13,7 @@ import { AutomationDefinitionCreateRequestSchema, AutomationDefinitionReconcileR
 import { db } from '@/storage/db';
 import { inTx } from '@/storage/inTx';
 import { createArtifact } from '@/app/artifacts/artifactWriteService';
+import { listArtifactAccessGrants, projectPlainArtifactSharingResourceV1, readArtifactForCaller } from '@/app/artifacts/artifactAccessService';
 import { createProjectSourceInTx } from '@/app/projects/sources/projectSourceService';
 import { createSignedAccountContentBinding } from '@/testkit/accountEncryption';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
@@ -154,10 +156,12 @@ describe('Environment-owned Automation controller assignment', () => {
         expect(await db.automationTrigger.findUnique({ where: { id: triggerId } })).toBeNull();
     });
 
-    async function seedSavedChecksEnvironment() {
+    async function seedSavedChecksEnvironment(teamId?: string, deployerAccountId?: string, withoutController = false) {
         const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
+        if (teamId) await db.teamMembership.create({ data: { teamId, accountId: owner.id, role: 'owner' } });
         const source = await inTx(tx => createProjectSourceInTx(tx, owner.id, {
-            serverId, requestKey: crypto.randomUUID(), name: 'Check vantage', audience: [],
+            serverId, requestKey: crypto.randomUUID(), name: 'Check vantage',
+            audience: teamId ? [{ principal: { kind: 'team', teamId }, level: 'view' }] : [],
         }));
         if (!source.ok) throw new Error(source.error);
         const addMachine = () => db.machine.create({ data: { id: crypto.randomUUID(), accountId: owner.id,
@@ -169,7 +173,9 @@ describe('Environment-owned Automation controller assignment', () => {
         if (!artifact.ok) throw new Error(artifact.error);
         const environment = await inTx(tx => createDeploymentEnvironmentInTx(tx, owner.id, {
             serverId, projectSourceId: source.source.id, requestKey: crypto.randomUUID(), protection: 'nonProduction',
-            purpose: 'standard', deployerMode: 'managers', controllerMachineId: controller.id,
+            purpose: 'standard', ...(withoutController ? {} : { controllerMachineId: controller.id }),
+            ...(deployerAccountId ? { deployerMode: 'chosen', deployerPrincipals: [{ kind: 'account', accountId: deployerAccountId }] }
+                : { deployerMode: 'managers' }),
             contentArtifactId: artifact.artifact.id, contentHeaderVersion: 1, contentBodyVersion: 1,
         }));
         if (!environment.ok) throw new Error(environment.error);
@@ -475,6 +481,143 @@ describe('Environment-owned Automation controller assignment', () => {
         });
     });
 
+    it('shows an attached Workflow schedule to an Environment member while keeping the recipe private', async () => {
+        const team = await db.team.create({ data: { name: 'Environment Workflow readers' } });
+        const [member, deployer, outsider] = await Promise.all(Array.from({ length: 3 }, () =>
+            db.account.create({ data: { encryptionMode: 'plain' } })));
+        await db.teamMembership.createMany({ data: [member, deployer].map(({ id }) =>
+            ({ teamId: team.id, accountId: id, role: 'member' })) });
+        const f = await seedSavedChecksEnvironment(team.id, deployer.id);
+        const deployerMachine = await db.machine.create({ data: { ...publishedMachine,
+            id: crypto.randomUUID(), accountId: deployer.id, installationId: crypto.randomUUID() } });
+        const deployment = await inTx(tx => loadDeploymentEnvironmentInTx(tx, deployer.id, serverId, f.environment.environmentId));
+        if (!deployment.ok) throw new Error(deployment.error);
+        expect(projectDeploymentEnvironmentHeader(deployment.row, serverId, deployment.admission)).toMatchObject({
+            capabilities: { role: 'deployer', manage: false, deploy: true },
+        });
+        const schedule = { kind: 'cron', scheduleExpr: '0 9 * * 1', everyMs: null, timezone: 'UTC' } as const;
+        const recipe = createAutomationWorkflowRecipeFixture({ templateVersion: 1, directory: '/workspace/app',
+            prompt: 'Private Workflow recipe content' });
+        if (recipe.workflow.t !== 'plain' || !recipe.workflow.v.inlineDefinition) throw new Error('Expected an inline Workflow fixture');
+        const definition = recipe.workflow.v.inlineDefinition;
+        const workflowId = crypto.randomUUID();
+        const createWorkflow = (id: string, accountId = f.owner.id) => createArtifact({ actorUserId: accountId, artifactId: id,
+            header: privacyKit.decodeBase64(encodePlainArtifactStoredContent(WorkflowDefinitionArtifactHeaderV1Schema.parse({
+                kind: 'workflow-definition.v1', definitionId: id, revision: { headerVersion: 1, bodyVersion: 1 },
+                metadata: { title: 'Private schedule' },
+            }))),
+            body: privacyKit.decodeBase64(encodePlainArtifactStoredContent({ body: JSON.stringify(
+                WorkflowDefinitionArtifactBodyV1Schema.parse({ kind: 'workflow-definition.v1', definition }),
+            ) })),
+            dataEncryptionKey: privacyKit.decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER) });
+        expect(await createWorkflow(workflowId)).toMatchObject({ ok: true });
+        const personalWorkflowId = crypto.randomUUID();
+        expect(await createWorkflow(personalWorkflowId)).toMatchObject({ ok: true });
+        const deployerWorkflowId = crypto.randomUUID();
+        expect(await createWorkflow(deployerWorkflowId, deployer.id)).toMatchObject({ ok: true });
+        const subject = { kind: 'environment', serverId, environmentId: f.environment.environmentId } as const;
+        await withAuthenticatedTestApp(registerAutomationV3Routes, async app => {
+            const unexpected = async (): Promise<never> => { throw new Error('Unexpected Workflow operation'); };
+            const actionsFor = (accountId: string) => createAccountWorkflowTriggerActions({
+                resolveEncryption: async () => ({ kind: 'available', witness: { mode: 'plain', version: 1, contentKeyFingerprint: null } }),
+                randomBytes, newId: () => crypto.randomUUID(),
+                async resolveWorkflow(ref) {
+                    const result = await readArtifactForCaller({ actorAccountId: accountId, artifactId: ref });
+                    if (!result.ok) throw new Error(result.error);
+                    const stored = projectPlainArtifactSharingResourceV1(result.artifact);
+                    if (!stored?.body) throw new Error('Expected a Plain Workflow artifact');
+                    return { definition: WorkflowDefinitionArtifactBodyV1Schema.parse(JSON.parse(stored.body)).definition,
+                        revision: stored.revision };
+                },
+                async resolveWorkflowTeamIds(artifactId) {
+                    const result = await listArtifactAccessGrants({ actorAccountId: accountId, artifactId });
+                    if (!result.ok) throw new Error(result.error);
+                    return result.value.grants.flatMap(grant => grant.principal.kind === 'team' ? [grant.principal.teamId] : []);
+                },
+                automations: {
+                    create: async (payload, beforeWrite) => {
+                        await beforeWrite?.();
+                        const response = await app.inject({ method: 'POST', url: '/v3/automations',
+                            headers: { 'x-test-user-id': accountId }, payload });
+                        if (response.statusCode !== 200) throw new Error(response.json().message ?? response.json().error);
+                        return AutomationDefinitionDetailSchema.parse(response.json());
+                    },
+                    get: async id => {
+                        const response = await app.inject({ method: 'GET', url: `/v3/automations/${id}`,
+                            headers: { 'x-test-user-id': accountId } });
+                        expect(response.statusCode, response.body).toBe(200);
+                        return AutomationDefinitionDetailSchema.parse(response.json());
+                    },
+                    list: async query => {
+                        const response = await app.inject({ method: 'POST', url: '/v3/automations/query',
+                            headers: { 'x-test-user-id': accountId }, payload: query });
+                        expect(response.statusCode, response.body).toBe(200);
+                        return AutomationDefinitionListResponseSchema.parse(response.json());
+                    },
+                    reconcile: async (id, payload) => {
+                        const response = await app.inject({ method: 'PUT', url: `/v3/automations/${id}`,
+                            headers: { 'x-test-user-id': accountId }, payload });
+                        if (response.statusCode !== 200) throw new Error(response.json().message ?? response.json().error);
+                        return AutomationDefinitionDetailSchema.parse(response.json());
+                    },
+                    listDetails: unexpected, delete: unexpected,
+                },
+            });
+            const request = { workflow: workflowId,
+                project: { machineId: f.controller.id, directory: '/workspace/app' }, executionTarget: { kind: 'detached_run' },
+                trigger: { kind: 'schedule', enabled: false, schedule } } as const;
+            const author = { surface: 'ui', authority: 'present_user' } as const;
+            const actions = actionsFor(f.owner.id);
+            const event = { ...f.create(f.controller.id, 'Current health', true).triggers[0]!.trigger, enabled: false } as const;
+            const personal = await actions.add({ ...request, workflow: personalWorkflowId, trigger: event }, author);
+            await expect(actions.add({ ...request, workflow: personalWorkflowId, deploymentEnvironment: f.reference }, author))
+                .rejects.toMatchObject({ code: 'invalid_input', details: { code: 'workflow_schedule_sharing_conflict', scheduleSharing: 'personal' } });
+            const joined = await actions.add({ ...request, workflow: personalWorkflowId }, author);
+            expect(joined.set.automationId).toBe(personal.set.automationId);
+            expect(joined.set.triggers).toHaveLength(2);
+            expect(joined.set.deploymentEnvironment).toBeUndefined();
+            expect(joined.set.triggers.map(trigger => trigger.kind)).toEqual(expect.arrayContaining(['pluginEvent', 'schedule']));
+            const saved = await actions.add({ ...request, deploymentEnvironment: f.reference }, author);
+            expect(saved.set.automationId).not.toBe(personal.set.automationId);
+            await expect(actions.add(request, author)).rejects.toMatchObject({
+                code: 'invalid_input', details: { code: 'workflow_schedule_sharing_conflict', scheduleSharing: 'already_shared' },
+            });
+            await expect(actions.add({ ...request, deploymentEnvironment: { ...f.reference, environmentId: 'another-environment' } }, author))
+                .rejects.toMatchObject({ code: 'invalid_input', details: { code: 'workflow_schedule_sharing_conflict', scheduleSharing: 'another_environment' } });
+            const triggerId = saved.triggerId;
+            expect(triggerId).toBeDefined();
+            const deployerActions = actionsFor(deployer.id);
+            const deployerRequest = { target: { kind: 'inline', definition },
+                project: { ...request.project, machineId: deployerMachine.id },
+                executionTarget: request.executionTarget, trigger: request.trigger } as const;
+            const deployerPersonal = await deployerActions.add(deployerRequest, author);
+            await expect(deployerActions.add({ ...deployerRequest, deploymentEnvironment: f.reference }, author))
+                .rejects.toThrow('Automation Environment management is unavailable');
+            const deployerWorkflowRequest = { ...request, workflow: deployerWorkflowId, project: deployerRequest.project };
+            const deployerUnlinked = await deployerActions.add(deployerWorkflowRequest, author);
+            await expect(deployerActions.add({ ...deployerWorkflowRequest, deploymentEnvironment: f.reference }, author))
+                .rejects.toMatchObject({ code: 'invalid_input', details: { code: 'workflow_schedule_sharing_conflict', scheduleSharing: 'personal' } });
+            const deployerList = await app.inject({ method: 'POST', url: '/v3/automations/query',
+                headers: { 'x-test-user-id': deployer.id }, payload: {} });
+            expect(deployerList.statusCode, deployerList.body).toBe(200);
+            expect(AutomationDefinitionListResponseSchema.parse(deployerList.json()).automations.map(row => row.id))
+                .toEqual(expect.arrayContaining([deployerPersonal.set.automationId, deployerUnlinked.set.automationId]));
+            expect(AutomationDefinitionListResponseSchema.parse(deployerList.json()).automations).toHaveLength(2);
+            async function list(accountId: string) {
+                const response = await app.inject({ method: 'POST', url: '/v3/automations/query',
+                    headers: { 'x-test-user-id': accountId }, payload: { subject } });
+                expect(response.statusCode, response.body).toBe(200);
+                return AutomationDefinitionListResponseSchema.parse(response.json());
+            }
+            expect(await list(f.owner.id)).toMatchObject({ attached: [{ automationId: saved.set.automationId, triggerId, workflowDefinitionId: workflowId }] });
+            const visible = await list(member.id);
+            expect(visible).toMatchObject({ attached: [{ automationId: saved.set.automationId, triggerId, workflowDefinitionId: null,
+                relation: 'direct', enabled: false, summary: { kind: 'schedule', schedule } }] });
+            expect(visible.attached?.[0]?.workflowAccess).toBeUndefined();
+            expect((await list(outsider.id)).attached).toEqual([]);
+        });
+    });
+
     it.each(['plain', 'e2ee'] as const)('reads a %s observation-only health definition without resolving its private Domain subject', async encryptionMode => {
         const owner = await db.account.create({ data: { encryptionMode,
             ...(encryptionMode === 'e2ee' ? createSignedAccountContentBinding() : {}) } });
@@ -529,6 +672,142 @@ describe('Environment-owned Automation controller assignment', () => {
             const foreign = await app.inject({ method: 'GET', url: `/v3/automations/${observation.id}`,
                 headers: { 'x-test-user-id': stranger.id } });
             expect(foreign.statusCode).toBe(404);
+        });
+    });
+
+    it.each([true, false])('keeps schedule placement independent of the Environment controller (has controller: %s)', async hasController => {
+        const f = await seedSavedChecksEnvironment(undefined, undefined, !hasController);
+        const schedule = { kind: 'schedule', enabled: true,
+            schedule: { kind: 'interval', scheduleExpr: null, everyMs: 60_000, timezone: null } } as const;
+        const { enabled: _enabled, ...eventDefinition } = f.create(f.controller.id, 'Current health', true).triggers[0]!.trigger;
+        const event = { ...eventDefinition, enabled: false };
+        const foreign = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const foreignMachine = await db.machine.create({ data: { id: crypto.randomUUID(), accountId: foreign.id,
+            ...publishedMachine, installationId: crypto.randomUUID() } });
+        function createRequest(machineId: string, triggers: readonly unknown[]) {
+            const recipe = createAutomationWorkflowRecipeFixture({ templateVersion: 1, directory: '/workspace/app', prompt: 'Check the deployment' });
+            return AutomationDefinitionCreateRequestSchema.parse({ automationId: crypto.randomUUID(),
+                name: 'Production schedule', enabled: true, assignments: [{ machineId }],
+                executionRecipe: { ...recipe, deploymentEnvironment: f.reference },
+                triggers: triggers.map(trigger => ({ triggerId: crypto.randomUUID(), trigger })),
+            });
+        }
+        await withAuthenticatedTestApp(registerAutomationV3Routes, async app => {
+            const create = (payload: ReturnType<typeof createRequest>) => app.inject({ method: 'POST', url: '/v3/automations',
+                headers: { 'x-test-user-id': f.owner.id }, payload });
+            const collectorSchedule = createRequest(f.alternate.id, [schedule]);
+            const serviceSchedule = createRequest(f.replacement.id, [schedule]);
+            for (const payload of [collectorSchedule, serviceSchedule]) {
+                const response = await create(payload);
+                expect(response.statusCode, response.body).toBe(200);
+                expect(response.json()).toMatchObject({ deploymentEnvironment: f.reference, assignments: payload.assignments });
+            }
+            const scheduleId = collectorSchedule.triggers[0]!.triggerId;
+            const nextRun = () => db.automationTrigger.findUniqueOrThrow({ where: { id: scheduleId }, select: { nextRunAt: true } });
+            const cursor = await nextRun();
+            expect(cursor.nextRunAt).toBeInstanceOf(Date);
+
+            const outside = createRequest(f.alternate.id, [schedule, event]);
+            const invalidMixed = await create(outside);
+            expect(invalidMixed.statusCode, invalidMixed.body).toBe(400);
+            expect(await db.automation.findUnique({ where: { id: outside.automationId } })).toBeNull();
+
+            const unmanagedMachine = await create(createRequest(foreignMachine.id, [schedule]));
+            expect(unmanagedMachine.statusCode, unmanagedMachine.body).toBe(400);
+            expect(unmanagedMachine.json().error).toContain('Unknown machine assignments');
+            if (!hasController) {
+                const standaloneEvent = f.create(f.alternate.id, 'Unplaced check', true);
+                const denied = await app.inject({ method: 'POST', url: '/v3/automations',
+                    headers: { 'x-test-user-id': f.owner.id }, payload: standaloneEvent });
+                expect(denied.statusCode, denied.body).toBe(400);
+                expect(denied.json().error).toBe('Automation Environment controller is unavailable');
+                expect(await db.automation.findUnique({ where: { id: standaloneEvent.automationId } })).toBeNull();
+            }
+
+            const automationId = collectorSchedule.automationId;
+            const addedEventId = crypto.randomUUID();
+            const headers = { 'x-test-user-id': f.owner.id };
+            if (hasController) {
+                const onController = createRequest(f.controller.id, [schedule]);
+                expect((await create(onController)).statusCode).toBe(200);
+                const id = crypto.randomUUID();
+                const added = await app.inject({ method: 'POST', url: `/v3/automations/${onController.automationId}/triggers`,
+                    headers, payload: { triggerId: id, trigger: event } });
+                expect(added.statusCode, added.body).toBe(200);
+                expect(added.json().triggers).toEqual(expect.arrayContaining([expect.objectContaining({ id, kind: 'pluginEvent' })]));
+            }
+            const addEvent = await app.inject({ method: 'POST', url: `/v3/automations/${automationId}/triggers`,
+                headers, payload: { triggerId: addedEventId, trigger: event } });
+            expect(addEvent.statusCode, addEvent.body).toBe(400);
+            expect(await db.automationTrigger.findUnique({ where: { id: addedEventId } })).toBeNull();
+            const scheduleRevision = (await getAutomation({ accountId: f.owner.id, automationId }))?.triggers[0]?.revision;
+            expect(scheduleRevision).toEqual(expect.any(Number));
+            const converted = await app.inject({ method: 'PATCH', url: `/v3/automations/${automationId}/triggers`,
+                headers, payload: { triggerId: scheduleId, expectedRevision: scheduleRevision, trigger: eventDefinition } });
+            expect(converted.statusCode, converted.body).toBe(400);
+            expect(converted.json().error).toBe('Change the Environment controller to move this Automation, or duplicate the Workflow to add the trigger separately');
+            expect(await db.automationTrigger.findUnique({ where: { id: scheduleId } }))
+                .toMatchObject({ kind: 'schedule', revision: scheduleRevision });
+
+            const emptied = createRequest(f.alternate.id, [schedule]);
+            expect((await create(emptied)).statusCode).toBe(200);
+            const emptyPath = `/v3/automations/${emptied.automationId}/triggers`;
+            const deleted = await app.inject({ method: 'DELETE', url: emptyPath, headers,
+                payload: { triggerId: emptied.triggers[0]!.triggerId, expectedRevision: 0 } });
+            expect(deleted.statusCode, deleted.body).toBe(200);
+            expect(deleted.json().triggers).toEqual([]);
+            const afterDeleteEventId = crypto.randomUUID();
+            const afterDelete = await app.inject({ method: 'POST', url: emptyPath, headers,
+                payload: { triggerId: afterDeleteEventId, trigger: event } });
+            expect(afterDelete.statusCode, afterDelete.body).toBe(400);
+            expect(afterDelete.json().error).toBe('Change the Environment controller to move this Automation, or duplicate the Workflow to add the trigger separately');
+            expect(await db.automationTrigger.findUnique({ where: { id: afterDeleteEventId } })).toBeNull();
+
+            async function reconcile(machineId: string, operation: 'add' | 'remove') {
+                const retained = await getAutomation({ accountId: f.owner.id, automationId });
+                if (!retained) throw new Error('Expected the authored schedule');
+                const savedSchedule = retained.triggers.find(trigger => trigger.id === scheduleId)!;
+                const savedEvent = retained.triggers.find(trigger => trigger.id === addedEventId);
+                const payload = AutomationDefinitionReconcileRequestSchema.parse({
+                    expectedTemplateVersion: retained.templateVersion, name: retained.name,
+                    description: retained.description, enabled: retained.enabled, assignments: [{ machineId }],
+                    triggers: [{ kind: 'existing', triggerId: scheduleId, expectedRevision: savedSchedule.revision },
+                        ...(operation === 'add' ? [{ kind: 'new', triggerId: addedEventId, trigger: event }] : [])],
+                    removedTriggers: savedEvent ? [{ triggerId: savedEvent.id, expectedRevision: savedEvent.revision }] : [],
+                });
+                return app.inject({ method: 'PUT', url: `/v3/automations/${automationId}`, headers, payload });
+            }
+            const rejectedSave = await reconcile(f.replacement.id, 'add');
+            expect(rejectedSave.statusCode, rejectedSave.body).toBe(400);
+            expect((await getAutomation({ accountId: f.owner.id, automationId }))?.assignments)
+                .toMatchObject([{ machineId: f.alternate.id }]);
+            expect(await db.automationTrigger.findUnique({ where: { id: addedEventId } })).toBeNull();
+            if (hasController) {
+                const attached = await reconcile(f.controller.id, 'add');
+                expect(attached.statusCode, attached.body).toBe(200);
+                expect(attached.json()).toMatchObject({ assignments: [{ machineId: f.controller.id }],
+                    triggers: expect.arrayContaining([expect.objectContaining({ id: addedEventId, kind: 'pluginEvent' })]) });
+                const removed = await reconcile(f.alternate.id, 'remove');
+                expect(removed.statusCode, removed.body).toBe(200);
+                expect(removed.json()).toMatchObject({ assignments: [{ machineId: f.alternate.id }],
+                    triggers: [expect.objectContaining({ id: scheduleId, kind: 'schedule' })] });
+
+                const mixed = createRequest(f.controller.id, [schedule, event]);
+                const created = await create(mixed);
+                expect(created.statusCode, created.body).toBe(200);
+                const beforeReassignment = await nextRun();
+                const moved = await inTx(tx => setDeploymentEnvironmentControllerInTx(tx, f.owner.id, { serverId,
+                    environmentId: f.environment.environmentId, expectedRevision: f.environment.revision,
+                    controllerMachineId: f.replacement.id }));
+                expect(moved).toMatchObject({ ok: true });
+                expect(await nextRun()).toEqual(beforeReassignment);
+                expect((await getAutomation({ accountId: f.owner.id, automationId: mixed.automationId }))?.assignments)
+                    .toMatchObject([{ machineId: f.replacement.id }]);
+            }
+            expect((await getAutomation({ accountId: f.owner.id, automationId: collectorSchedule.automationId }))?.assignments)
+                .toMatchObject([{ machineId: f.alternate.id }]);
+            expect((await getAutomation({ accountId: f.owner.id, automationId: serviceSchedule.automationId }))?.assignments)
+                .toMatchObject([{ machineId: f.replacement.id }]);
         });
     });
 

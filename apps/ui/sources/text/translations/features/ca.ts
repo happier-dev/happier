@@ -22896,6 +22896,17 @@ const ca: WorkflowTriggersCopy = {
         runsOn: 'S\'executa a',
         runsOnDescription: 'Tots els activadors d\'aquest flux s\'executen aquí.',
         runsOnAccountDescription: 'On s\'executa aquest flux de treball.',
+        privateEnvironmentSchedule: "Només tu pots veure aquesta programació.",
+        privateExistingWorkflowSchedule: "Només tu pots veure aquesta programació perquè aquest flux de treball ja té altres activadors. Duplica el flux de treball per compartir la programació.",
+        personalEmptyWorkflowSchedule: "Aquest flux de treball té un conjunt personal d’activadors. Duplica el flux de treball per compartir la programació.",
+        scheduleSharing: {
+            incompatible_placement: "Els activadors d’aquest flux de treball s’executen en un altre context. Duplica el flux de treball per afegir aquesta programació.",
+            personal: "Els activadors d’aquest flux de treball són personals. Mantén la programació personal o duplica el flux de treball per compartir-la.",
+            already_shared: "Aquest flux de treball ja comparteix la programació amb un entorn. Duplica el flux de treball per crear una programació personal.",
+            another_environment: "Els activadors d’aquest flux de treball estan vinculats a un altre entorn o a una previsualització. Duplica el flux de treball per triar on compartir la programació.",
+        },
+        someTriggersSaved: ({ trigger, cause }) =>
+            `Flux de treball desat · S’han desat alguns canvis dels activadors. No s’ha pogut desar ${trigger}: ${cause}`,
         runsOnDiffers: ({ where }) => `Executa ara fa servir ${where}.`,
         sameForAllTriggers: 'Igual per a tots els activadors',
         roles: 'Rols',

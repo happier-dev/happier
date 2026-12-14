@@ -543,6 +543,17 @@ export const en = {
         runsOn: 'Runs on',
         runsOnDescription: 'All of this workflow\'s triggers run here.',
         runsOnAccountDescription: 'Where this workflow runs.',
+        privateEnvironmentSchedule: 'Only you can see this schedule.',
+        privateExistingWorkflowSchedule: 'Only you can see this schedule because this Workflow already has other triggers. Duplicate the Workflow to share its schedule.',
+        personalEmptyWorkflowSchedule: "This Workflow has a personal trigger set. Duplicate the Workflow to share its schedule.",
+        scheduleSharing: {
+            incompatible_placement: 'This Workflow uses a different trigger placement. Duplicate the Workflow to add this schedule.',
+            personal: "This Workflow’s triggers are personal. Keep the schedule personal, or duplicate the Workflow to share it.",
+            already_shared: "This Workflow already shares its schedule with an Environment. Duplicate the Workflow for a personal schedule.",
+            another_environment: "This Workflow’s triggers are linked to another Environment or a preview. Duplicate the Workflow to choose where to share the schedule.",
+        },
+        someTriggersSaved: ({ trigger, cause }: { trigger: string; cause: string }) =>
+            `Workflow saved · Some trigger changes were saved. Couldn’t save ${trigger}: ${cause}`,
         runsOnDiffers: ({ where }: { where: string }) => `Run now uses ${where} instead.`,
         sameForAllTriggers: 'Same for all triggers',
         roles: 'Roles',

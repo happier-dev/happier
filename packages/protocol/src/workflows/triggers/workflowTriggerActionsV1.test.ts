@@ -7,6 +7,18 @@ import { AutomationTriggerListItemSchema } from '../../automations/automationTri
 import { AutomationDeleteResponseSchema } from '../../automations/automationApiV3.js';
 
 describe('workflow trigger Action boundary', () => {
+  it('accepts a saved Workflow schedule attached to an Environment', () => {
+    const request = {
+      workflow: '9e1aa639-784a-4be7-80e9-bfa16ee8fbdc',
+      project: { machineId: 'controller', directory: '/workspace/app' },
+      deploymentEnvironment: { serverId: 'home', projectSourceId: 'project', environmentId: 'environment' },
+      trigger: { kind: 'schedule', enabled: false,
+        schedule: { kind: 'cron', scheduleExpr: '0 9 * * 1', everyMs: null, timezone: 'UTC' } },
+    };
+    const schema = WorkflowActionInputSchemasV1['workflow.trigger.add'];
+    expect(schema.parse(request)).toMatchObject({ deploymentEnvironment: request.deploymentEnvironment });
+    expect(schema.safeParse({ ...request, deployment: { branch: 'main' } }).success).toBe(false);
+  });
   it('accepts one exact owned set without mixing it with an inventory', () => {
     const schema = WorkflowActionInputSchemasV1['workflow.trigger.list'];
     expect(schema.parse({ automationId: 'selected-set' })).toEqual({ automationId: 'selected-set' });

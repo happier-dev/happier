@@ -22774,6 +22774,17 @@ const zhHant: WorkflowTriggersCopy = {
         runsOn: '執行機器',
         runsOnDescription: '此工作流程的所有觸發器都在這裡執行。',
         runsOnAccountDescription: '此工作流程的執行位置。',
+        privateEnvironmentSchedule: "只有你能看到這項排程。",
+        privateExistingWorkflowSchedule: "這個工作流程已有其他觸發條件，因此只有你能看到這項排程。複製工作流程即可共用排程。",
+        personalEmptyWorkflowSchedule: "這個工作流程有一組個人觸發條件。複製工作流程即可共用排程。",
+        scheduleSharing: {
+            incompatible_placement: "這個工作流程的觸發條件在其他執行環境中運作。請複製工作流程以新增這項排程。",
+            personal: "這個工作流程的觸發條件僅供個人使用。你可以保留個人排程，或複製工作流程來共用排程。",
+            already_shared: "這個工作流程已在某個環境中共用排程。請複製工作流程以建立個人排程。",
+            another_environment: "這個工作流程的觸發條件已連結至其他環境或預覽。請複製工作流程以選擇共用排程的位置。",
+        },
+        someTriggersSaved: ({ trigger, cause }) =>
+            `已儲存工作流程 · 已儲存部分觸發條件變更。無法儲存 ${trigger}：${cause}`,
         runsOnDiffers: ({ where }) => `「立即執行」改用 ${where}。`,
         sameForAllTriggers: '所有觸發器相同',
         roles: '角色',

@@ -3,6 +3,7 @@ import { useWindowDimensions, type View } from 'react-native';
 import { useUnistyles } from 'react-native-unistyles';
 import type { WorkflowProjectTargetV1 } from '@happier-dev/protocol/workflows';
 import type { TriggerTargetV1 } from '@happier-dev/protocol/workflows/triggers/triggerTargetV1';
+import type { DeploymentEnvironmentRefV1 } from '@happier-dev/protocol/deployments/deploymentEnvironmentRefV1';
 
 import { useMachineServicesList } from '@/components/machines/services/useMachineServicesList';
 import { machineServiceDisplayName, machineServiceIcon } from '@/components/machines/services/machineServicesPresentation';
@@ -24,6 +25,7 @@ export type ScheduledServiceJobSetupProps = Readonly<{
     onRequestClose(): void;
     serverId: string;
     environmentId: string;
+    scheduleEnvironment?: DeploymentEnvironmentRefV1 | null;
     machineId: string;
     project: WorkflowProjectTargetV1;
 }>;
@@ -35,7 +37,8 @@ export function ScheduledServiceJobSetup(props: ScheduledServiceJobSetupProps): 
     const { displayBinding } = useServerCredentialAccountScopeDisplayBinding(props.serverId);
     const [actionTargets, setActionTargets] = React.useState<readonly TriggerTargetV1[] | null>(null);
     if (actionTargets) return <NewAccountTriggerPopover anchorRef={props.anchorRef} onRequestClose={props.onRequestClose}
-        accountLifetime={displayBinding} initialProject={props.project} initialActionTargets={actionTargets} />;
+        accountLifetime={displayBinding} initialProject={props.project} initialActionTargets={actionTargets}
+        scheduleEnvironment={props.scheduleEnvironment ?? null} />;
     return <ServicePicker {...props} onSelect={target => setActionTargets([target])} />;
 }
 

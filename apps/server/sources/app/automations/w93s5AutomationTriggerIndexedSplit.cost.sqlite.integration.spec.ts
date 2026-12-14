@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Prisma } from '@prisma/client';
 import * as privacyKit from 'privacy-kit';
+import { encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/machines/machineStoredContent';
 import {
     ARTIFACT_PLAIN_DATA_KEY_MARKER,
     encodePlainArtifactStoredContent,
@@ -21,6 +22,10 @@ import { SqliteDriverAdapterFactory } from '@/storage/sqliteDriverAdapter';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { observeSqliteRequests } from '@/testkit/observeSqliteRequests';
 import { createPresentUserSessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication.testkit';
+import { createArtifact } from '@/app/artifacts/artifactWriteService';
+import { createDeploymentEnvironmentInTx } from '@/app/deployments/deploymentEnvironmentService';
+import { createProjectSourceInTx } from '@/app/projects/sources/projectSourceService';
+import { createDeploymentEnvironmentV1 } from '@happier-dev/deployments/testing/v1';
 import { encodeAutomationSessionLifecycleConfiguration } from './automationSessionLifecycleConfigurationCodec';
 import {
     projectAutomationSessionLifecycleSourceSubjects,
@@ -92,7 +97,7 @@ describe('W93-S5 AutomationTrigger indexed split — SQLite EXPLAIN QUERY PLAN &
         harness = await createLightSqliteHarness({
             tempDirPrefix: 'happier-w93s5-sqlite-',
             initAuth: false,
-            initEncrypt: false,
+            initEncrypt: true,
             initFiles: false,
             env: { HAPPIER_SERVER_IDENTITY_ID: SERVER_ID },
         });
@@ -216,6 +221,7 @@ describe('W93-S5 AutomationTrigger indexed split — SQLite EXPLAIN QUERY PLAN &
         recipe: string;
         scopeSessionId?: string | null;
         subject?: AutomationSubjectV1 | null;
+        deploymentEnvironmentId?: string;
         deletedTrigger?: boolean;
         deletedAutomation?: boolean;
         consentForAutomationId?: string | null;
@@ -227,6 +233,7 @@ describe('W93-S5 AutomationTrigger indexed split — SQLite EXPLAIN QUERY PLAN &
                 enabled: true,
                 deletedAt: params.deletedAutomation ? new Date() : null,
                 scopeSessionId: params.scopeSessionId ?? null,
+                deploymentEnvironmentId: params.deploymentEnvironmentId,
                 targetType: 'new_session',
                 templateCiphertext: params.recipe,
                 templateVersion: 1,
@@ -969,6 +976,58 @@ describe('W93-S5 AutomationTrigger indexed split — SQLite EXPLAIN QUERY PLAN &
         expect(walkedMixedIds).toEqual(mixedExpectedIds);
         expect(mixedMaxRowsSingleQuery).toBeLessThanOrEqual(21);
         expect(mixedCandidateRowsReturned).toBeLessThanOrEqual(60 + 20);
+    });
+
+    it('reads an admitted Environment schedule through the Environment and Automation indexes', async () => {
+        const { accountId, machineId, recipe } = await createAccountWithMachine();
+        await db.machine.update({ where: { id: machineId }, data: {
+            installationId: randomUUID(),
+            metadata: encodePlainMachineStoredContent({ host: 'Controller', platform: 'linux',
+                happyCliVersion: 'test', homeDir: '/home/test', happyHomeDir: '/home/test/.happier' }),
+            dataEncryptionKey: privacyKit.decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER),
+        } });
+        const source = await inTx(tx => createProjectSourceInTx(tx, accountId, {
+            serverId: SERVER_ID, requestKey: randomUUID(), name: 'Indexed schedule Environment', audience: [],
+        }));
+        if (!source.ok) throw new Error(source.error);
+        const content = createDeploymentEnvironmentV1().content;
+        if (content.t !== 'plain') throw new Error('Expected plain Environment fixture');
+        const artifact = await createArtifact({ actorUserId: accountId, artifactId: randomUUID(),
+            header: privacyKit.decodeBase64(encodePlainArtifactStoredContent({ kind: 'deployment-environment.v1', title: 'Schedules' })),
+            body: privacyKit.decodeBase64(encodePlainArtifactStoredContent({ body: JSON.stringify(content.v) })),
+            dataEncryptionKey: privacyKit.decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER) });
+        if (!artifact.ok) throw new Error(artifact.error);
+        const environment = await inTx(tx => createDeploymentEnvironmentInTx(tx, accountId, {
+            serverId: SERVER_ID, projectSourceId: source.source.id, requestKey: randomUUID(), protection: 'nonProduction',
+            purpose: 'standard', deployerMode: 'managers', controllerMachineId: machineId, contentArtifactId: artifact.artifact.id,
+            contentHeaderVersion: 1, contentBodyVersion: 1,
+        }));
+        if (!environment.ok) throw new Error(environment.error);
+        const { trigger } = await createScheduleTrigger({ accountId, recipe, deploymentEnvironmentId: environment.environmentId });
+        await createScheduleTrigger({ accountId, recipe });
+
+        capturedSql.length = 0;
+        captureActive = true;
+        let page: Awaited<ReturnType<typeof listAutomationAttachedTriggers>>;
+        try {
+            page = await listAutomationAttachedTriggers({ accountId, subject: {
+                kind: 'environment', serverId: SERVER_ID, environmentId: environment.environmentId,
+            } });
+        } finally {
+            captureActive = false;
+        }
+        expect(page.attached.map(row => row.triggerId)).toEqual([trigger.id]);
+        const attachmentLookup = capturedSql.filter(stmt => /WHERE.*deploymentEnvironmentId/is.test(stmt.query));
+        expect(attachmentLookup).toHaveLength(1);
+        expect(attachmentLookup[0]?.rowCount).toBe(1);
+        const [lookup] = attachmentLookup;
+        const environmentPlan: SqliteExplainRow[] = await db.$queryRawUnsafe(
+            `EXPLAIN QUERY PLAN ${lookup!.query}`, ...lookup!.params,
+        );
+        expect(environmentPlan.some(({ detail }) => /SEARCH.*Automation.*deploymentEnvironmentId/i.test(detail))).toBe(true);
+        const plans = await explainAutomationTriggerQueries('Environment schedule', capturedSql);
+        expect(plans.some(plan => plan.details.some(detail => /SEARCH.*AutomationTrigger.*automationId/i.test(detail)))).toBe(true);
+        expect(plans.flatMap(plan => plan.details).some(detail => /SCAN .*AutomationTrigger\b/i.test(detail))).toBe(false);
     });
 
     it('keeps lifetime candidate SQL queries strictly DB-bounded (O(M) rows returned) across a multi-page cursor walk', async () => {

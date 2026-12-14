@@ -338,7 +338,7 @@ const WorkflowTriggerExecutableAddRequestV1Schema: z.ZodMiniObject<
   trigger: SessionTriggerDefinitionInputV1Schema,
   managedGithubRepositoryId: z.optional(ManagedGithubRepositoryIdV1Schema),
   deployment: z.optional(AutomationDeploymentTriggerFilterV1Schema),
-  /** Scope of the Environment action or hosted deployment receipt trigger. */
+  /** Scope of the Environment schedule or deployment receipt trigger. */
   deploymentEnvironment: z.optional(z.omit(DeploymentEnvironmentRefV1Schema, { previewRole: true })),
   actionApproval: z.optional(z.enum(['automatic', 'ask'])),
 }).check(z.superRefine((value, ctx) => {
@@ -354,12 +354,16 @@ const WorkflowTriggerExecutableAddRequestV1Schema: z.ZodMiniObject<
     || value.target?.kind !== 'inline' || !value.project)) {
     ctx.addIssue({ code: 'custom', path: ['cloudGrowth'], message: 'Cloud Growth requires an inline schedule or eligible deployment receipt and an authoring project' });
   }
-  if (value.deploymentEnvironment && (value.target?.kind !== 'inline' || value.trigger.kind !== 'pluginEvent'
-    || (!hostedDeployment && value.deployment === undefined) || value.deploymentPreview !== undefined || value.lifetimeSession !== undefined
-    || value.inputs?.serverId !== value.deploymentEnvironment.serverId
-    || value.inputs?.environmentId !== value.deploymentEnvironment.environmentId)) {
-    ctx.addIssue({ code: 'custom', path: ['deploymentEnvironment'],
-      message: 'Choose the Environment used by this trigger' });
+  if (environment) {
+    const environmentSchedule = value.trigger.kind === 'schedule' && value.deployment === undefined;
+    const environmentReceipt = value.trigger.kind === 'pluginEvent' && value.target?.kind === 'inline'
+      && (hostedDeployment || value.deployment !== undefined)
+      && value.inputs?.serverId === environment.serverId
+      && value.inputs?.environmentId === environment.environmentId;
+    if ((!environmentSchedule && !environmentReceipt) || value.deploymentPreview !== undefined || value.lifetimeSession !== undefined) {
+      ctx.addIssue({ code: 'custom', path: ['deploymentEnvironment'],
+        message: 'Choose the Environment used by this trigger' });
+    }
   }
   const usesInvocationPlacement = (value.workflow !== undefined || value.target?.kind === 'workflow')
     && value.trigger.kind === 'action' && !('consentFor' in value.trigger)
@@ -499,6 +503,7 @@ export const WorkflowTriggerSetV1Schema: z.ZodMiniObject<{
   hostedDataViewArtifactId: typeof AutomationDefinitionDetailSchema.shape.hostedDataViewArtifactId;
   hostedDataViewDeliveryReview: typeof AutomationDefinitionDetailSchema.shape.hostedDataViewDeliveryReview;
   arming: typeof AutomationDefinitionDetailSchema.shape.arming;
+  deploymentEnvironment: typeof AutomationDefinitionDetailSchema.shape.deploymentEnvironment;
   legacy: z.ZodMiniOptional<z.ZodMiniObject<{
     editable: z.ZodMiniLiteral<false>;
     reason: z.ZodMiniLiteral<'created_in_0_2'>;
@@ -545,6 +550,7 @@ export const WorkflowTriggerSetV1Schema: z.ZodMiniObject<{
   hostedDataViewArtifactId: AutomationDefinitionDetailSchema.shape.hostedDataViewArtifactId,
   hostedDataViewDeliveryReview: AutomationDefinitionDetailSchema.shape.hostedDataViewDeliveryReview,
   arming: AutomationDefinitionDetailSchema.shape.arming,
+  deploymentEnvironment: AutomationDefinitionDetailSchema.shape.deploymentEnvironment,
   legacy: z.optional(z.strictObject({ editable: z.literal(false), reason: z.literal('created_in_0_2'),
     lockedReason: z.optional(z.enum(['session_key_required', 'migration_required', 'decryption_failed', 'review_required'])),
     placements: z.optional(z.array(zMini.pick(WorkflowProjectTargetV1Schema, { machineId: true, directory: true }))),

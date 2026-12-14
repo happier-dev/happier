@@ -939,6 +939,7 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
       }),
       ...(row.scheduleHolds?.length ? { scheduleHolds: row.scheduleHolds } : {}),
       ...(row.arming === undefined ? {} : { arming: row.arming }),
+      ...(row.deploymentEnvironment === undefined ? {} : { deploymentEnvironment: row.deploymentEnvironment }),
       revision: row.templateVersion, enabled: row.enabled, scopeSessionId: row.scopeSessionId ?? null,
       ...(row.priority === undefined ? {} : { priority: row.priority }),
       ...(row.maxConcurrentRuns === undefined ? {} : { maxActiveRuns: row.maxConcurrentRuns }),
@@ -1577,17 +1578,38 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
       }
       const context = triggerContext({ ...input, ...(scope?.onComplete === undefined ? {} : { onComplete: scope.onComplete }) }, target, targetProject, caller);
       const triggerId = AutomationTriggerIdSchema.parse(deps.newId('trigger'));
+      const deploymentEnvironment = 'deploymentEnvironment' in input ? input.deploymentEnvironment : undefined;
       const existing = target.kind === 'workflow' && !('armingIssuer' in input && input.armingIssuer) ? (await scopedRows(deps.automations, scope?.sessionId,
         { workflowDefinitionId: target.ref })).filter(row => row.workflowDefinitionId === target.ref) : [];
+      const isSchedule = input.trigger.kind === 'schedule';
+      let incompatibleScheduleSet = false;
       for (const candidate of existing) {
         const row = await read(candidate.id, scope?.sessionId);
         const usesInvocationPlacement = row.executionRecipe?.v === 2 && row.executionRecipe.placement === 'action_invocation';
-        if (usesInvocationPlacement !== (targetProject === undefined)) continue;
+        const linked = row.deploymentEnvironment;
+        const attached = linked !== undefined && linked.previewRole === undefined;
+        const placementDiffers = usesInvocationPlacement !== (targetProject === undefined);
+        if (!attached && !isSchedule && placementDiffers) continue;
         const current = await opened(row, false, caller);
         if (current.context.privateProvisionArm) continue;
-        if (subjectProject && (row.assignments[0]?.machineId !== subjectProject.machineId
+        if (isSchedule) {
+          if (!linked && placementDiffers) {
+            incompatibleScheduleSet ||= deploymentEnvironment !== undefined;
+            continue;
+          }
+          const conflict = linked?.previewRole || linked && deploymentEnvironment
+              && (linked.environmentId !== deploymentEnvironment.environmentId
+                || linked.serverId !== deploymentEnvironment.serverId
+                || linked.projectSourceId !== deploymentEnvironment.projectSourceId) ? 'another_environment'
+            : linked && !deploymentEnvironment ? 'already_shared'
+            : !linked && deploymentEnvironment ? 'personal'
+            : null;
+          if (conflict) refuse('invalid_input', { code: 'workflow_schedule_sharing_conflict', scheduleSharing: conflict });
+        }
+        const retainedProject = attached ? project(row, current.context) : targetProject;
+        if (!attached && subjectProject && (row.assignments[0]?.machineId !== subjectProject.machineId
           || !sameStrictJsonValue(current.context.workspace, context.workspace))) continue;
-        const mergedContext = AutomationStoredWorkflowDefinitionV2Schema.parse({ ...current.context, ...(context.workspace && { workspace: context.workspace }),
+        const mergedContext = AutomationStoredWorkflowDefinitionV2Schema.parse({ ...current.context, ...(!attached && context.workspace && { workspace: context.workspace }),
           ...(input.display === undefined ? {} : { display: input.display }),
           ...(input.executionTarget === undefined ? {} : { executionTarget: input.executionTarget }),
           ...(input.inputs === undefined ? {} : { inputs: input.inputs }),
@@ -1605,10 +1627,10 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
           ...(mergedContext.deploymentTriggers ?? []), { triggerId, ...input.deployment },
         ];
         if (scope?.onComplete !== undefined) mergedContext.onComplete = scope.onComplete;
-        const admittedSource = await assertWrite(target, mergedContext, targetProject, caller, scope?.sessionId, false, false, scope,
+        const admittedSource = await assertWrite(target, mergedContext, retainedProject, caller, scope?.sessionId, false, false, scope,
           undefined, [{ triggerId, trigger: input.trigger, authoredFilterPath: '/trigger/filter' }],
           input.armingCustody === 'hosted' || input.cloudGrowth ? 'unavailable' : undefined);
-        await prepareActionConsent({ context: mergedContext, definition: admittedSource.definition, project: targetProject, target, triggerId,
+        await prepareActionConsent({ context: mergedContext, definition: admittedSource.definition, project: retainedProject, target, triggerId,
           enabled: input.trigger.enabled, mode: input.actionApproval,
           initialDeployment: input.trigger.kind === 'pluginEvent' && input.deployment !== undefined,
           parent: { actionId: 'workflow.trigger.add', input: approvalInput(input) }, caller });
@@ -1616,13 +1638,16 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
         const prepared = await prepareTriggerProjection({ target, context: mergedContext }, scope?.sessionId, admittedSource);
         const arming = await prepareArming(input, { automationId: row.id, templateVersion: row.templateVersion + 1 },
           mergedContext, caller?.signal, { triggerId, trigger: input.trigger, definition: admittedSource.definition });
-        const committed = await reconcile(row, mergedContext, target, targetProject, {
+        const committed = await reconcile(row, mergedContext, target, retainedProject, {
           triggers: [...retainedTriggers(row), { kind: 'new', triggerId, trigger: input.trigger,
             ...('managedGithubRepositoryId' in input && input.managedGithubRepositoryId !== undefined
               ? { managedGithubRepositoryId: input.managedGithubRepositoryId } : {}) }], removedTriggers: [],
           ...dispatchSettings(input), ...arming,
         }, row.enabled, false, current.storedContext, caller);
         return writeResult(committed, triggerId, false, prepared);
+      }
+      if (incompatibleScheduleSet) {
+        refuse('invalid_input', { code: 'workflow_schedule_sharing_conflict', scheduleSharing: 'incompatible_placement' });
       }
       if (context.postSummaryToSource === true && !supportsWorkflowTriggerPostSummaryV1([input.trigger])) {
         refuseInput('post_summary_source_unsupported');
@@ -1640,7 +1665,6 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
       const prepared = await prepareTriggerProjection({ target, context }, scope?.sessionId, admittedSource);
       const arming = await prepareArming(input, { automationId, templateVersion: 1 }, context, caller?.signal,
         { triggerId, trigger: input.trigger, definition: admittedSource.definition });
-      const deploymentEnvironment = 'deploymentEnvironment' in input ? input.deploymentEnvironment : undefined;
       const executionRecipe = await deps.sealContext({ automationId, templateVersion: 1, context, caller,
         ...(deploymentEnvironment === undefined ? {} : { deploymentEnvironment }) });
       const row = await deps.automations.create({ automationId,

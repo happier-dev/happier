@@ -621,6 +621,11 @@ the recovered data. Save and schedule the Workflow when those choices are in
 place. The drill stops the isolated Environment's services after the run and
 keeps the Environment for the next drill.
 
+When you manage an Environment, its **Nightly backups** and scheduled service jobs
+appear there for people who can view it. Opening the Workflow itself still
+requires access to the Workflow. A Workflow with personal triggers keeps its
+schedule personal. Duplicate the Workflow to give it a shared schedule.
+
 <Callout title="Storage evidence">
 The development backup → daemon restart → restore journey passed with PostgreSQL
 and MinIO S3-compatible storage. A separate real S3 Test probe remains withheld;

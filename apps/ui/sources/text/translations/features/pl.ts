@@ -22906,6 +22906,17 @@ const pl: WorkflowTriggersCopy = {
         runsOn: 'Działa na',
         runsOnDescription: 'Wszystkie wyzwalacze tego przepływu działają tutaj.',
         runsOnAccountDescription: 'Gdzie działa ten przepływ pracy.',
+        privateEnvironmentSchedule: "Tylko Ty widzisz ten harmonogram.",
+        privateExistingWorkflowSchedule: "Tylko Ty widzisz ten harmonogram, ponieważ ten przepływ pracy ma już inne wyzwalacze. Zduplikuj go, aby udostępnić harmonogram.",
+        personalEmptyWorkflowSchedule: "Ten przepływ pracy ma osobisty zestaw wyzwalaczy. Zduplikuj go, aby udostępnić harmonogram.",
+        scheduleSharing: {
+            incompatible_placement: "Wyzwalacze tego przepływu pracy działają w innym kontekście. Zduplikuj przepływ, aby dodać ten harmonogram.",
+            personal: "Wyzwalacze tego przepływu pracy są osobiste. Zachowaj osobisty harmonogram lub zduplikuj przepływ, aby go udostępnić.",
+            already_shared: "Ten przepływ pracy już udostępnia harmonogram w środowisku. Zduplikuj przepływ, aby utworzyć osobisty harmonogram.",
+            another_environment: "Wyzwalacze tego przepływu pracy są powiązane z innym środowiskiem lub podglądem. Zduplikuj przepływ, aby wybrać miejsce udostępnienia harmonogramu.",
+        },
+        someTriggersSaved: ({ trigger, cause }) =>
+            `Zapisano przepływ pracy · Zapisano część zmian wyzwalaczy. Nie udało się zapisać ${trigger}: ${cause}`,
         runsOnDiffers: ({ where }) => `Uruchom teraz używa zamiast tego ${where}.`,
         sameForAllTriggers: 'Takie samo dla wszystkich wyzwalaczy',
         roles: 'Role',

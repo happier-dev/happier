@@ -72,8 +72,30 @@ export async function listAutomationAttachedTriggers(params: AutomationAttachedT
                 where: { accountId: params.accountId, scopeSessionId: lifetimeSessionId, deletedAt: null },
                 select: { id: true },
             })).map(row => row.id);
+        const subjectReadability = new Map<string, boolean>();
+        const environmentAttachments = new Map<string, string>();
+        for (const [key, subject] of subjects) {
+            if (subject.kind !== 'environment') continue;
+            const readable = await resolveAutomationActionSubjectAccessInTx(tx, {
+                accountId: params.accountId, authentication: params.authentication, subject, capability: 'read',
+            });
+            subjectReadability.set(key, readable);
+            if (readable) environmentAttachments.set(subject.environmentId, key);
+        }
+        const scheduleAttachments = new Map<string, string>();
+        if (environmentAttachments.size > 0) {
+            const schedules = await tx.automation.findMany({
+                where: { deploymentEnvironmentId: { in: [...environmentAttachments.keys()] }, deletedAt: null },
+                select: { id: true, deploymentEnvironmentId: true },
+            });
+            for (const row of schedules) {
+                if (row.deploymentEnvironmentId === null) continue;
+                const subjectKey = environmentAttachments.get(row.deploymentEnvironmentId);
+                if (subjectKey !== undefined) scheduleAttachments.set(row.id, subjectKey);
+            }
+        }
         const candidateSelect = {
-            id: true, subjectKind: true, subjectKey: true, reachesOthers: true,
+            id: true, kind: true, subjectKind: true, subjectKey: true, reachesOthers: true,
             automation: { select: { id: true, accountId: true, workflowDefinitionId: true, scopeSessionId: true } },
         } as const;
         type SubjectCandidate = Prisma.AutomationTriggerGetPayload<{ select: typeof candidateSelect }>;
@@ -129,6 +151,22 @@ export async function listAutomationAttachedTriggers(params: AutomationAttachedT
                         take,
                     })));
                 }
+            }
+            // Start from admitted Environment Automations, then seek their schedule rows
+            // through the existing per-Automation index and cursor merge.
+            for (const ids of portableQueryChunks({ values: [...scheduleAttachments.keys()], bindingsPerValue: 1, fixedBindings: 6 })) {
+                accountNullSubjectArms.push(createCandidateArm((cursor, take) => tx.automationTrigger.findMany({
+                    where: {
+                        automationId: ids.length === 1 ? ids[0]! : { in: [...ids] },
+                        kind: 'schedule',
+                        deletedAt: null,
+                        consentForAutomationId: null,
+                        ...(cursor === null ? {} : { id: { gt: cursor } }),
+                    },
+                    select: candidateSelect,
+                    orderBy: { id: 'asc' },
+                    take,
+                })));
             }
             if (broadAutomationIds.length > 0) {
                 // Push kind/consent/null-subject eligibility into SQL via NOT(OR(...)) so SQLite
@@ -248,11 +286,13 @@ export async function listAutomationAttachedTriggers(params: AutomationAttachedT
             const rows = await tx.$queryRawUnsafe<Array<Pick<SubjectCandidate, 'id' | 'subjectKind' | 'subjectKey' | 'reachesOthers'>
                 & SubjectCandidate['automation'] & { automationId: string }>>(query, ...selection.values);
             return rows.map(({ automationId, accountId, workflowDefinitionId, scopeSessionId, ...row }) => ({ ...row,
-                reachesOthers: Boolean(row.reachesOthers), automation: { id: automationId, accountId, workflowDefinitionId, scopeSessionId } }));
+                kind: 'action' as const, reachesOthers: Boolean(row.reachesOthers),
+                automation: { id: automationId, accountId, workflowDefinitionId, scopeSessionId } }));
         };
         const page: SubjectCandidate[] = [];
         const workflowAccess = new Map<string, WorkflowSummaryArtifactAccess>();
-        const subjectReadability = new Map<string, boolean>();
+        const attachedEnvironmentKey = (row: SubjectCandidate) =>
+            row.kind === 'schedule' ? scheduleAttachments.get(row.automation.id) : undefined;
         let skippedNotSharedCount = 0;
         let candidateCursor = params.cursor ?? null;
         for (;;) {
@@ -266,7 +306,7 @@ export async function listAutomationAttachedTriggers(params: AutomationAttachedT
             ? await readActionCandidates(candidateCursor)
             : await readNextSubjectBatch(batchTake, needsPageRows);
           if (candidates.length === 0) break;
-          const scoped = candidates.filter(row => row.automation.accountId === params.accountId
+          const scoped = candidates.filter(row => attachedEnvironmentKey(row) !== undefined || row.automation.accountId === params.accountId
             || (canProjectSharedAutomationTriggerSummary(row.automation, row) && row.automation.workflowDefinitionId !== null));
           const visible = await readWorkflowSummaryArtifactAccessInTx(tx, { accountId: params.accountId,
             workflowDefinitionIds: [...new Set(scoped.flatMap(row => {
@@ -274,6 +314,7 @@ export async function listAutomationAttachedTriggers(params: AutomationAttachedT
                 return ref?.kind === 'artifact' ? [ref.artifactId] : [];
             }))] });
           const admitted = scoped.filter(row => {
+            if (attachedEnvironmentKey(row) !== undefined) return true;
             const workflow = row.automation.workflowDefinitionId;
             if (workflow === null) return row.automation.accountId === params.accountId;
             const ref = parseWorkflowDefinitionRefV1(workflow);
@@ -334,9 +375,13 @@ export async function listAutomationAttachedTriggers(params: AutomationAttachedT
                 if (!fact || !triggerSummary) continue;
                 // Another Account's authored operand stays private; relation is already selected.
                 const safeSummary = row.accountId !== params.accountId ? redactSharedWorkflowTriggerSubject(triggerSummary) : triggerSummary;
-                attached.push({ automationId: row.id, triggerId: trigger.id, workflowDefinitionId: row.workflowDefinitionId,
+                const canRevealWorkflow = row.accountId === params.accountId || attachedEnvironmentKey(fact) === undefined
+                    || workflowAccess.has(trigger.id);
+                attached.push({ automationId: row.id, triggerId: trigger.id,
+                    workflowDefinitionId: canRevealWorkflow ? row.workflowDefinitionId : null,
                     revision: trigger.revision, enabled: row.enabled && trigger.enabled,
-                    relation: directKey === null || fact.subjectKey === directKey || (backupKey !== null && fact.subjectKey === backupKey)
+                    relation: directKey === null || fact.subjectKey === directKey || attachedEnvironmentKey(fact) === directKey
+                        || (backupKey !== null && fact.subjectKey === backupKey)
                         || (fact.subjectKey === null && lifetimeSessionId !== null && fact.automation.scopeSessionId === lifetimeSessionId)
                         ? 'direct' : 'context', summary: safeSummary,
                     ...(workflowAccess.has(trigger.id) ? { workflowAccess: workflowAccess.get(trigger.id)! } : {}),

@@ -1,3 +1,4 @@
+import { readEnvironmentScheduleAuthoring } from '@/components/workflows/triggers/environmentScheduleAuthoring';
 import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
@@ -511,7 +512,7 @@ export function DeploymentBackupSetup(props: Readonly<{
           lifetime: props.lifetime, testID: id, review: props.review,
           configure: (draft: BackupConfigureDraft) => props.actions.configureBackup(props.detail.environment, draft),
           onConfigured: (configuration: DeploymentBackupConfigurationV1, schedule: NonNullable<BackupDefaults['values']['backupSchedule']>) =>
-            props.actions.addBackupSchedule({ environmentId: props.detail.environment.id,
+            props.actions.addBackupSchedule({ environment: props.detail.environment,
               controllerMachineId, configuration, schedule }).then(() => {}),
           onChanged: props.onChanged, machine: props.machineName(controllerMachineId) },
         // The sheet keeps its height while fields fill and rows below it change (R14-D6).
@@ -840,7 +841,8 @@ export function DeploymentBackupSetupSheet(props: BackupSetupCommonProps & Backu
       title={t('projects.deployments.settingsSections.scheduleTitle')}
       detail={props.defaults.values.backupSchedule ? formatAutomationScheduleLabel({ schedule: props.defaults.values.backupSchedule })
         : t('projects.deployments.settingsSections.scheduleOff')}
-      subtitle={sourceWord(props.defaults.sources.backupSchedule)} /> : null}
+      subtitle={props.defaults.values.backupSchedule && !props.detail.environment.capabilities.manage
+        ? readEnvironmentScheduleAuthoring(null).notice : sourceWord(props.defaults.sources.backupSchedule)} /> : null}
     {anotherMachine ? null : <ItemGroup header="none">{destination.definition.credentialRoles.map(({ role, optional }) => (
       <BackupCredentialRoleItem key={role} testID={`${id}.role.${role}`} role={role} optional={optional}
         chosenRef={bindings.find(binding => binding.role === role)?.source.ref ?? null}
@@ -1000,7 +1002,8 @@ export function DeploymentBackupScheduleRow(props: Readonly<{
     try {
       const starter = getWorkflowStarterExamplesV1().find(example => example.key === 'nightly-backups');
       if (starter?.triggerSeed?.kind !== 'schedule') throw new Error('workflow_starter_unavailable');
-      const result = await actions.addBackupSchedule({ environmentId, configuration: props.configuration, schedule: starter.triggerSeed.schedule,
+      const result = await actions.addBackupSchedule({ environment: props.detail.environment,
+        configuration: props.configuration, schedule: starter.triggerSeed.schedule,
         controllerMachineId });
       setSets(current => [...(current ?? []), result.set]);
       setFailure(null);
@@ -1017,7 +1020,8 @@ export function DeploymentBackupScheduleRow(props: Readonly<{
     <Item
       testID={`${props.testID}.schedule`}
       title={t('projects.deployments.settingsSections.scheduleTitle')}
-      subtitle={status}
+      subtitle={turnOn && schedules?.length === 0 && !props.detail.environment.capabilities.manage
+        ? readEnvironmentScheduleAuthoring(null).notice : status}
       mode="info"
       rightElement={turnOn && schedules?.length === 0 ? (
         <SectionActionButton testID={`${props.testID}.schedule.on`}

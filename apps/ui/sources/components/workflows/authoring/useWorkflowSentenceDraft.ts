@@ -104,6 +104,7 @@ export function useWorkflowSentenceDraft(intent: WorkflowSentenceEditorIntent,
         sourceKey: source.store.get().draftId, projectTarget: project,
         ...(source.intent.lifetimeSession === undefined ? {} : { lifetimeSession: source.intent.lifetimeSession }),
         ...(source.intent.startContext?.session === undefined ? {} : { sessionIntake: source.intent.startContext.session }),
+        scheduleEnvironment: source.intent.scheduleEnvironment,
         accountLifetime: source.lifetime, ...(source.incomplete === undefined ? {} : { initialIncomplete: source.incomplete }) });
     const incompleteRef = React.useRef(triggers.incomplete);
     incompleteRef.current = triggers.incomplete;

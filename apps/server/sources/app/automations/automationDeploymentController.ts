@@ -1,7 +1,6 @@
 import { afterTx, type Tx } from '@/storage/inTx';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { storageSql } from '@/storage/storageSql';
-import { parseAutomationObservationOnlyDefinitionV1 } from '@happier-dev/protocol/automations/automationWorkflowRecipeV2';
 import { acquireWorkflowPublicationLocksInTx } from '@/app/workflows/acquireWorkflowPublicationLocksInTx';
 import { markAccountProjectionChanges, type AccountChangePublication } from '@/app/changes/markAccountChanged';
 import type { DeploymentAuthentication } from '@/app/deployments/deploymentAdmission';
@@ -9,7 +8,7 @@ import { isHomeMonitorTrigger } from '@/app/workers/homeMonitorStorage';
 import { publishHomeMonitorWake } from '@/app/workers/homeMonitorWake';
 import { replaceAutomationAssignmentsTx } from './automationAssignmentService';
 import { emitAutomationAssignmentMutationAfterTx } from './automationCrudService';
-import { isEnvironmentControllerBoundEvent } from './automationDeploymentEnvironment';
+import { isEnvironmentControllerBoundEvent, resolveEnvironmentAutomationPlacement } from './automationDeploymentEnvironment';
 import { ensureAutomationEventCatalogStateTx } from './automationEnabledTransition';
 import { emitAutomationAssignmentUpdated } from './automationChangePublisher';
 import { automationListItemSelect } from './automationPersistenceSelect';
@@ -75,10 +74,16 @@ export async function reassignDeploymentEnvironmentAutomationsInTx(tx: Tx, actor
         if (!existing || existing.accountId !== row.accountId || existing.deploymentEnvironmentId !== environmentId) {
             throw new Error('Locked Environment Automation changed during controller CAS');
         }
+        const placement = resolveEnvironmentAutomationPlacement({
+            templateCiphertext: existing.templateCiphertext,
+            deploymentPreviewRole: existing.deploymentPreviewRole,
+            triggers: existing.triggers,
+        });
+        if (placement === 'machine') continue;
         const watcherMachines = new Set<string>();
         let nextTriggers = existing.triggers;
         let nextAssignments = existing.assignments;
-        if (parseAutomationObservationOnlyDefinitionV1(existing.templateCiphertext)) {
+        if (placement === 'observation') {
             if (!loadedControllerContext) {
                 loadedControllerContext = true;
                 controllerMachine = await tx.machine.findUnique({ where: { id: controllerMachineId }, select: { installationId: true } });

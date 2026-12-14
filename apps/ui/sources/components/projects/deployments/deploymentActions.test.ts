@@ -242,15 +242,17 @@ describe('deployment UI Action callbacks', () => {
             .resolves.toMatchObject({ ok: false, error: 'telemetry_deletion_confirmation_required' });
     });
 
-    it('authors the captured schedule with stable Environment and destination policy before the first deployment', async () => {
+    it.each([true, false])('authors the schedule under Environment management %s with the captured destination policy', async manage => {
+        const homeId = `srv_${'4'.repeat(32)}`;
         const serverId = await homes.addHome({ name: 'Backup schedule', serverUrl: 'https://backup-schedule.test',
-            serverIdentityId: `srv_${'4'.repeat(32)}`, accountId: 'owner', currentAccount: true });
-        const environment = createDeploymentEnvironmentHeaderV1({ serverId, runtimeTargetLinkId: undefined });
+            serverIdentityId: homeId, accountId: 'owner', currentAccount: true });
+        const baseEnvironment = createDeploymentEnvironmentHeaderV1({ serverId: homeId, runtimeTargetLinkId: undefined });
+        const environment = { ...baseEnvironment, capabilities: { ...baseEnvironment.capabilities, manage } };
         const lifetime: ServerAccountScopeLifetime = { scope: { serverId, accountId: 'owner' },
             isCurrent: () => true, onRetire: () => ({ dispose() {} }) };
         const automations = createWorkflowAutomationHttpBoundary();
         homes.answer(serverId, `GET /v1/machines/${environment.controllerMachineId}`, {
-            body: { machine: createPlainMachineRowFixture({ id: environment.controllerMachineId, accountId: 'owner' }) },
+            body: { machine: { ...createPlainMachineRowFixture({ id: environment.controllerMachineId, accountId: 'owner' }), accessClass: 'full' } },
         });
         homes.answer(serverId, 'POST /v3/automations', { select: async (input, request) => {
             const response = await automations.handle(new URL(request.url), { ...request.init, body: JSON.stringify(input) });
@@ -263,11 +265,13 @@ describe('deployment UI Action callbacks', () => {
             ownership: { environmentId: environment.id, prefix: '' }, retention: { kind: 'keep', daily: 14 },
             sources: [{ kind: 'volume', sourceId: 'content', service: 'web', volume: 'content', consistency: 'stopDuringCopy' }] });
         const schedule = { kind: 'cron' as const, scheduleExpr: '30 3 * * *', everyMs: null, timezone: 'Europe/Amsterdam' };
-        await createDeploymentActions(lifetime, environment.projectSourceId).addBackupSchedule({ environmentId: environment.id,
+        await createDeploymentActions(lifetime, environment.projectSourceId).addBackupSchedule({ environment,
             controllerMachineId: environment.controllerMachineId, configuration, schedule });
         expect(automations.creates).toHaveLength(1);
         const created = automations.creates[0]!;
         expect(created.triggers[0]?.trigger).toMatchObject({ kind: 'schedule', enabled: true, schedule });
+        expect(created.executionRecipe?.v === 2 ? created.executionRecipe.deploymentEnvironment : undefined)
+            .toEqual(manage ? { serverId: homeId, projectSourceId: environment.projectSourceId, environmentId: environment.id } : undefined);
         const workflow = created.executionRecipe?.v === 2 ? created.executionRecipe.workflow : null;
         expect(workflow?.t).toBe('plain');
         if (workflow?.t !== 'plain') throw new Error('Expected plain Account Workflow envelope');

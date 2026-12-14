@@ -22864,6 +22864,17 @@ const pt: WorkflowTriggersCopy = {
         runsOn: 'Executa em',
         runsOnDescription: 'Todos os gatilhos deste fluxo executam aqui.',
         runsOnAccountDescription: 'Onde este fluxo de trabalho executa.',
+        privateEnvironmentSchedule: "Só você pode ver este agendamento.",
+        privateExistingWorkflowSchedule: "Só você pode ver este agendamento porque este fluxo de trabalho já tem outros gatilhos. Duplique o fluxo para compartilhar o agendamento.",
+        personalEmptyWorkflowSchedule: "Este fluxo de trabalho tem um conjunto pessoal de gatilhos. Duplique o fluxo para compartilhar o agendamento.",
+        scheduleSharing: {
+            incompatible_placement: "Os gatilhos deste fluxo de trabalho são executados em outro contexto. Duplique o fluxo para adicionar este agendamento.",
+            personal: "Os gatilhos deste fluxo de trabalho são pessoais. Mantenha o agendamento pessoal ou duplique o fluxo para compartilhá-lo.",
+            already_shared: "Este fluxo de trabalho já compartilha o agendamento com um ambiente. Duplique o fluxo para criar um agendamento pessoal.",
+            another_environment: "Os gatilhos deste fluxo de trabalho estão vinculados a outro ambiente ou a uma prévia. Duplique o fluxo para escolher onde compartilhar o agendamento.",
+        },
+        someTriggersSaved: ({ trigger, cause }) =>
+            `Fluxo de trabalho salvo · Algumas alterações nos gatilhos foram salvas. Não foi possível salvar ${trigger}: ${cause}`,
         runsOnDiffers: ({ where }) => `Executar agora usa ${where} em vez disso.`,
         sameForAllTriggers: 'Igual para todos os gatilhos',
         roles: 'Funções',

@@ -4,6 +4,7 @@ import { useRouter } from 'expo-router';
 import type { PrincipalRefV1 } from '@happier-dev/protocol/teams/principal';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
+import { selectEnvironmentScheduleAuthoring } from './environmentScheduleAuthoring';
 import type { DeploymentEnvironmentRefV1 } from '@happier-dev/protocol/deployments/deploymentEnvironmentRefV1';
 import type { AutomationSubjectV1 } from '@happier-dev/protocol/automations/automationSubjectV1';
 
@@ -136,6 +137,7 @@ export type SubjectTriggersSectionProps = Readonly<{
        */
       presentation?: 'section' | 'widget';
       deploymentEnvironment?: DeploymentEnvironmentRefV1;
+      canManageEnvironment?: boolean;
       deploymentSourceName?: string;
       sourceAudience?: readonly PrincipalRefV1[];
       controllerMachineId?: string;
@@ -288,6 +290,7 @@ export const SubjectTriggersSectionContent = React.memo(
     }, [editor, openWorkflow, subjectKind, router, accountLifetime]);
     const close = () => setOpening(null);
     const sentenceKey = React.useRef(0);
+    const scheduleEnvironment = selectEnvironmentScheduleAuthoring(props.deploymentEnvironment, props.canManageEnvironment);
     const openSentence = React.useCallback((starter: SubjectSentenceStarter | null, anchor: React.RefObject<View | null>, options?: SessionWorkflowSentenceOptions) => {
       const lifetime = accountLifetime === undefined ? captureActiveServerAccountScopeLifetime() : accountLifetime;
       if (!lifetime?.isCurrent()) return false;
@@ -304,14 +307,14 @@ export const SubjectTriggersSectionContent = React.memo(
       }) : actionWhen?.kind === 'action' ? buildTriggerDefinition({
         when: { ...actionWhen, actionIds: [actionId!] }, enabled: true, sessionId: null,
       }) : null;
-      const intent = session ? session.createSentenceIntent(options) : { name: props.subjectName,
+      const intent = session ? session.createSentenceIntent(options) : { name: props.subjectName, scheduleEnvironment,
         ...(project ? { project } : {}), ...(eventSeed ? { eventSeed } : {}), ...(trigger ? { trigger } : {}),
         ...(deploymentEvent ? { deploymentEvent, deploymentEnvironmentName: props.subjectName } : {}) };
       if (!intent) return false;
       sentenceKey.current += 1;
       setOpening({ kind: 'sentence', anchor, lifetime, key: sentenceKey.current, intent });
       return true;
-    }, [accountLifetime, legacy, actionId, props.deploymentEnvironment, props.controllerMachineId, props.subjectName, project, session]);
+    }, [accountLifetime, legacy, actionId, props.deploymentEnvironment, props.controllerMachineId, props.subjectName, project, session, scheduleEnvironment]);
     const openAutomate = React.useCallback(() => openSentence(null, addAnchor), [openSentence]);
     const openLink = React.useCallback(() => setOpening({ kind: 'link', anchor: linkAnchor }), [setOpening]);
     const subjectContextKey = React.useMemo(() => JSON.stringify(props.subject), [props.subject]);
@@ -432,6 +435,7 @@ export const SubjectTriggersSectionContent = React.memo(
         {opening?.kind === 'scheduledJob' && props.deploymentEnvironment && legacy && project ? (
           <ScheduledServiceJobSetup anchorRef={opening.anchor} onRequestClose={close}
             serverId={props.deploymentEnvironment.serverId} environmentId={props.deploymentEnvironment.environmentId}
+            scheduleEnvironment={scheduleEnvironment}
             machineId={legacy.machineId} project={project} />
         ) : null}
       </>
@@ -491,6 +495,7 @@ const ReadOnlyAutomationRow = React.memo(function ReadOnlyAutomationRow(props: R
   const anchorRef = React.useRef<View>(null);
   const { onOpen, row } = props;
   const handlePress = React.useCallback(() => onOpen(row, anchorRef), [onOpen, row]);
+  const canOpen = row.yours || Boolean(row.attachment?.workflowDefinitionId);
   const author = row.yours ? null : t('workflows.triggers.section.setUpBy', {
     name: row.setUpBy?.displayName ?? resolveUnknownAccountActorName('sentence') });
   return (
@@ -498,7 +503,7 @@ const ReadOnlyAutomationRow = React.memo(function ReadOnlyAutomationRow(props: R
       <Item testID={`subject-triggers-read-only:${row.automationId}:${row.triggerId ?? 'manual'}`}
         title={row.subtitlePending ? WORKFLOW_NAME_PENDING_TITLE : row.subtitle} subtitle={joinHappierFacts(row.off ? t('workflows.triggers.row.off') : null, row.title, author)} dimmed={row.off}
         icon={<Icon name={row.glyph} color={theme.colors.text.secondary} />}
-        onPress={handlePress} />
+        onPress={canOpen ? handlePress : undefined} />
     </View>
   );
 });

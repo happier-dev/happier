@@ -6,6 +6,7 @@ import type { TriggerTargetV1} from '@happier-dev/protocol/workflows/triggers/tr
 import type { WorkflowTriggerSetV1 } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
 import { AutomationTriggerReferenceV1Schema, type AutomationTriggerReferenceV1 } from '@happier-dev/protocol/automations/automationTriggerIdentity';
 import type { WorkflowProjectTargetV1 } from '@happier-dev/protocol/workflows';
+import { readEnvironmentScheduleAuthoring } from './environmentScheduleAuthoring';
 import type { DeploymentEnvironmentRefV1 } from '@happier-dev/protocol/deployments/deploymentEnvironmentRefV1';
 import type { PluginUiOpenAutomationEventRequestV1 } from '@happier-dev/protocol/plugins/ui';
 import type { PluginEventAutomationSetupSeed } from '@/components/automations/editor/pluginEventAutomationSetup';
@@ -461,6 +462,8 @@ function AccountTriggerPopover(props: Readonly<{
 
 type NewAccountTriggerPopoverProps = Readonly<{
     deploymentEnvironment?: DeploymentEnvironmentRefV1;
+    /** A null value means an Environment starter is saving a personal schedule. */
+    scheduleEnvironment?: DeploymentEnvironmentRefV1 | null;
     anchorRef: React.RefObject<View | null>;
     onRequestClose: () => void;
     eventSeed?: PluginUiOpenAutomationEventRequestV1;
@@ -565,6 +568,7 @@ function NewAccountTriggerDraftPopover(props: NewAccountTriggerPopoverProps): Re
         <TriggerPopover
             testID="workflows-column-new-trigger-popover"
             newTitle={t(props.scheduleOnly ? 'workflows.triggers.hosted.newSchedule' : 'workflows.triggers.editor.title')}
+            submitNotice={readEnvironmentScheduleAuthoring(props.scheduleEnvironment).notice}
             submitLabel={t(cloud && delivery.outcome === 'alert' ? 'workflows.bi.scheduledCreateAlert'
                 : cloud && delivery.outcome === 'digest' ? 'workflows.bi.scheduledCreateDigest'
                 : props.onAddWorkflowSchedule && !cloud ? 'common.add' : 'common.create')}
@@ -669,12 +673,14 @@ function NewAccountTriggerDraftPopover(props: NewAccountTriggerPopoverProps): Re
                     && write.trigger.kind === 'schedule' && write.trigger.schedule.kind === 'once';
                 if (useFundedProvisioning && !await requestHostedTermsAcceptance(undefined,
                     tLoose('settingsAccount.nativePassword.cloudMachineTermsConsent'))) return false;
+                const { deploymentEnvironment } = readEnvironmentScheduleAuthoring(props.scheduleEnvironment, write.trigger.kind);
                 finish(await addWorkflowTrigger({
                     target: write.target,
                     project,
                     trigger: write.trigger,
                     executionTarget: buildTriggerExecutionTarget(value.then, props.initialActionTargets ? { kind: 'detached_run' } : undefined),
                     inputs: write.inputs,
+                    ...(deploymentEnvironment === undefined ? {} : { deploymentEnvironment }),
                     ...(useFundedProvisioning ? {
                         armingCustody: 'hosted', armingIssuer: 'private_provision_broker', termsAcceptance: { version: HAPPIER_CLOUD_TERMS_VERSION },
                     } : {}),

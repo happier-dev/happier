@@ -47,6 +47,7 @@ export type WorkflowDefinitionDraftSeed = Readonly<{
     nativeEvent?: WorkflowTriggerDraftSeedIntent['nativeEvent'];
     deploymentEvent?: WorkflowTriggerDraftSeedIntent['deploymentEvent'];
     deploymentEnvironmentName?: string;
+    scheduleEnvironment?: import('@happier-dev/protocol/deployments/deploymentEnvironmentRefV1').DeploymentEnvironmentRefV1 | null;
     project?: WorkflowProjectTargetV1;
     /** Session lifetime is independent of the event's watched subject and execution placement. */
     lifetimeSession?: Extract<WorkflowTriggerAddRequestV1, { observationOnly?: never }>['lifetimeSession'];

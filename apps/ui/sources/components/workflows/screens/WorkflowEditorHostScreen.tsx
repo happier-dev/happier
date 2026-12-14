@@ -117,6 +117,8 @@ import {
     type WorkflowRunComposerModalProps,
 } from '../run/useWorkflowRunComposerModal';
 import { useDeviceType } from '@/utils/platform/responsive';
+import { readEnvironmentScheduleAuthoring } from '../triggers/environmentScheduleAuthoring';
+import { Text } from '@/components/ui/text/Text';
 import { resolveDefaultWorkflowEditorView, resolveShownWorkflowEditorView, WorkflowEditorBody, type WorkflowEditorCommands, type WorkflowEditorView } from './WorkflowEditorBody';
 import { WorkflowDefaultEngineControls } from '../editor/WorkflowDefaultEngineControls';
 import { useWorkflowAuthoringHost } from './useWorkflowAuthoringHost';
@@ -927,7 +929,7 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
     const triggers = useWorkflowTriggerEditing({ definitionId: editableDefinitionId, sourceKey: authoringSourceKey, projectTarget,
         ...(definitionDraftSeed?.lifetimeSession === undefined ? {} : { lifetimeSession: definitionDraftSeed.lifetimeSession }),
         ...(definitionDraftSeed?.startContext?.session === undefined ? {} : { sessionIntake: definitionDraftSeed.startContext.session }),
-        accountLifetime, initialIncomplete });
+        accountLifetime, initialIncomplete, scheduleEnvironment: definitionDraftSeed?.scheduleEnvironment });
     const eventValueContext = React.useMemo(() => ({ triggerEvents: triggers.triggerEvents }), [triggers.triggerEvents]);
     const triggerInputs = useWorkflowEditorSelector(draftStore, readTriggerInputs);
     React.useEffect(() => {
@@ -3097,6 +3099,9 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
         );
     }
 
+    const scheduleNotice = triggers.draft.adds.some(row => row.trigger.kind === 'schedule')
+        ? readEnvironmentScheduleAuthoring(definitionDraftSeed?.scheduleEnvironment, 'schedule', triggers.set,
+            triggers.draft.adds.some(row => row.trigger.kind !== 'schedule')).notice : undefined;
     return (
         <WorkflowEventValueContext.Provider value={eventValueContext}>
         <View style={styles.root}>
@@ -3141,6 +3146,7 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
             {/* The editor body owns this page's one scroll, because it also owns
                 the pinned command surface that must stay on screen while the
                 authored document scrolls beneath it. */}
+            {scheduleNotice ? <Text>{scheduleNotice}</Text> : null}
             <WorkflowEditorBody
                 triggerEvents={triggers.triggerEvents}
                 accountLifetime={props.accountLifetime}

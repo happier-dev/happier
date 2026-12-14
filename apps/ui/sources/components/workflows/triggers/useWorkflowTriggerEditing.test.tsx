@@ -508,7 +508,10 @@ describe('workflow trigger editing lifetime', () => {
             const outcome = await hook.getCurrent().save(definitionId, () => true);
             expect(outcome).toMatchObject({ kind: 'failed' });
             // The status line carries the problem owner's cause, never the bare "Triggers not updated".
-            expect(typeof outcome === 'object' ? outcome.message : '').toMatch(/partialSaveBecause\(cause=workflows\.[a-zA-Z.]+\)/);
+            const message = typeof outcome === 'object' ? outcome.message : '';
+            expect(message).toContain('someTriggersSaved');
+            expect(message).toContain('trigger=');
+            expect(message).toMatch(/cause=workflows\.[a-zA-Z.]+/);
         });
         expect(hook.getCurrent().draft.adds.map(add => add.clientId)).toEqual(['second']);
         expect(hook.getCurrent().draft.updates).toEqual({});

@@ -22818,6 +22818,17 @@ const es: WorkflowTriggersCopy = {
         runsOn: 'Se ejecuta en',
         runsOnDescription: 'Todos los disparadores de este flujo se ejecutan aquí.',
         runsOnAccountDescription: 'Dónde se ejecuta este flujo de trabajo.',
+        privateEnvironmentSchedule: "Solo tú puedes ver esta programación.",
+        privateExistingWorkflowSchedule: "Solo tú puedes ver esta programación porque este flujo de trabajo ya tiene otros activadores. Duplica el flujo para compartir la programación.",
+        personalEmptyWorkflowSchedule: "Este flujo de trabajo tiene un conjunto personal de activadores. Duplica el flujo para compartir la programación.",
+        scheduleSharing: {
+            incompatible_placement: "Los activadores de este flujo de trabajo se ejecutan en otro contexto. Duplica el flujo para añadir esta programación.",
+            personal: "Los activadores de este flujo de trabajo son personales. Mantén la programación como personal o duplica el flujo para compartirla.",
+            already_shared: "Este flujo de trabajo ya comparte su programación con un entorno. Duplica el flujo para crear una programación personal.",
+            another_environment: "Los activadores de este flujo de trabajo están vinculados a otro entorno o a una vista previa. Duplica el flujo para elegir dónde compartir la programación.",
+        },
+        someTriggersSaved: ({ trigger, cause }) =>
+            `Flujo guardado · Se guardaron algunos cambios en los activadores. No se pudo guardar ${trigger}: ${cause}`,
         runsOnDiffers: ({ where }) => `Ejecutar ahora usa ${where} en su lugar.`,
         sameForAllTriggers: 'Igual para todos los disparadores',
         roles: 'Roles',

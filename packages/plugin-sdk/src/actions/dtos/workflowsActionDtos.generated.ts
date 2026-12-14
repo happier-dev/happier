@@ -1552,6 +1552,7 @@ export type WorkflowsActionResultById = {
             hostedDataViewArtifactId?: string | undefined;
             hostedDataViewDeliveryReview?: ActionDtoShape_354f05bd2f75cdfb;
             arming?: ActionDtoShape_e738b076095bd223;
+            deploymentEnvironment?: ActionDtoShape_52a84a02529948b0;
             legacy?: ActionDtoShape_f4d8f0870cda67d1;
             target?: undefined | {
                 kind: 'inline';
@@ -1713,6 +1714,7 @@ export type WorkflowsActionResultById = {
             hostedDataViewArtifactId?: string | undefined;
             hostedDataViewDeliveryReview?: ActionDtoShape_354f05bd2f75cdfb;
             arming?: ActionDtoShape_e738b076095bd223;
+            deploymentEnvironment?: ActionDtoShape_52a84a02529948b0;
             legacy?: ActionDtoShape_f4d8f0870cda67d1;
             target?: undefined | {
                 kind: 'inline';
@@ -1814,6 +1816,7 @@ export type WorkflowsActionResultById = {
             hostedDataViewArtifactId?: string | undefined;
             hostedDataViewDeliveryReview?: ActionDtoShape_354f05bd2f75cdfb;
             arming?: ActionDtoShape_e738b076095bd223;
+            deploymentEnvironment?: ActionDtoShape_52a84a02529948b0;
             legacy?: ActionDtoShape_f4d8f0870cda67d1;
             target?: undefined | {
                 kind: 'inline';
@@ -1920,6 +1923,7 @@ export type WorkflowsActionResultById = {
             hostedDataViewArtifactId?: string | undefined;
             hostedDataViewDeliveryReview?: ActionDtoShape_354f05bd2f75cdfb;
             arming?: ActionDtoShape_e738b076095bd223;
+            deploymentEnvironment?: ActionDtoShape_52a84a02529948b0;
             legacy?: ActionDtoShape_f4d8f0870cda67d1;
             target?: undefined | {
                 kind: 'inline';

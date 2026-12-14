@@ -22380,6 +22380,17 @@ const de: WorkflowTriggersCopy = {
         runsOn: 'Läuft auf',
         runsOnDescription: 'Alle Auslöser dieses Workflows laufen hier.',
         runsOnAccountDescription: 'Wo dieser Workflow läuft.',
+        privateEnvironmentSchedule: "Nur du kannst diesen Zeitplan sehen.",
+        privateExistingWorkflowSchedule: "Nur du kannst diesen Zeitplan sehen, weil dieser Workflow bereits andere Auslöser hat. Dupliziere den Workflow, um den Zeitplan zu teilen.",
+        personalEmptyWorkflowSchedule: "Dieser Workflow hat eine persönliche Auslösergruppe. Dupliziere den Workflow, um den Zeitplan zu teilen.",
+        scheduleSharing: {
+            incompatible_placement: "Die Auslöser dieses Workflows werden in einem anderen Kontext ausgeführt. Dupliziere den Workflow, um diesen Zeitplan hinzuzufügen.",
+            personal: "Die Auslöser dieses Workflows sind persönlich. Behalte einen persönlichen Zeitplan oder dupliziere den Workflow, um ihn zu teilen.",
+            already_shared: "Dieser Workflow teilt seinen Zeitplan bereits mit einer Umgebung. Dupliziere den Workflow für einen persönlichen Zeitplan.",
+            another_environment: "Die Auslöser dieses Workflows sind mit einer anderen Umgebung oder einer Vorschau verknüpft. Dupliziere den Workflow, um zu wählen, wo der Zeitplan geteilt wird.",
+        },
+        someTriggersSaved: ({ trigger, cause }) =>
+            `Workflow gespeichert · Einige Änderungen an Auslösern wurden gespeichert. ${trigger} konnte nicht gespeichert werden: ${cause}`,
         runsOnDiffers: ({ where }) => `Jetzt ausführen nutzt stattdessen ${where}.`,
         sameForAllTriggers: 'Für alle Auslöser gleich',
         roles: 'Rollen',

@@ -22958,6 +22958,17 @@ const fr: WorkflowTriggersCopy = {
         runsOn: 'S\'exécute sur',
         runsOnDescription: 'Tous les déclencheurs de ce workflow s’exécutent ici.',
         runsOnAccountDescription: 'Où ce flux de travail s’exécute.',
+        privateEnvironmentSchedule: "Toi seul peux voir cette planification.",
+        privateExistingWorkflowSchedule: "Toi seul peux voir cette planification, car ce workflow a déjà d’autres déclencheurs. Duplique le workflow pour partager sa planification.",
+        personalEmptyWorkflowSchedule: "Ce workflow a un ensemble personnel de déclencheurs. Duplique le workflow pour partager sa planification.",
+        scheduleSharing: {
+            incompatible_placement: "Les déclencheurs de ce workflow s’exécutent dans un autre contexte. Duplique le workflow pour ajouter cette planification.",
+            personal: "Les déclencheurs de ce workflow sont personnels. Garde la planification personnelle ou duplique le workflow pour la partager.",
+            already_shared: "Ce workflow partage déjà sa planification avec un environnement. Duplique le workflow pour créer une planification personnelle.",
+            another_environment: "Les déclencheurs de ce workflow sont liés à un autre environnement ou à un aperçu. Duplique le workflow pour choisir où partager sa planification.",
+        },
+        someTriggersSaved: ({ trigger, cause }) =>
+            `Workflow enregistré · Certaines modifications des déclencheurs ont été enregistrées. Impossible d’enregistrer ${trigger} : ${cause}`,
         runsOnDiffers: ({ where }) => `Exécuter maintenant utilise ${where} à la place.`,
         sameForAllTriggers: 'Identique pour tous les déclencheurs',
         roles: 'Rôles',

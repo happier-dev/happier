@@ -28,6 +28,7 @@ import { t } from '@/text';
 import { getMachineDisplayName } from '@/utils/sessions/machineUtils';
 
 import { useWorkflowSentenceDraft } from '../authoring/useWorkflowSentenceDraft';
+import { readEnvironmentScheduleAuthoring } from '../triggers/environmentScheduleAuthoring';
 import type { WorkflowSentenceEditorIntent } from '../authoring/workflowSentenceAuthoring';
 import { useWorkflowEditorComposerCustody } from '../editor/useWorkflowEditorComposerCustody';
 import { useWorkflowSessionBinding } from '../editor/useWorkflowSessionBinding';
@@ -182,6 +183,9 @@ function WorkflowSentenceBuilderBody(
     requests: actionFieldRequests.requests,
   });
   const triggers = sentence.triggers;
+  const scheduleNotice = triggers.draft.adds.some(row => row.trigger.kind === 'schedule')
+    ? readEnvironmentScheduleAuthoring(props.intent.scheduleEnvironment, 'schedule', triggers.set,
+        triggers.draft.adds.some(row => row.trigger.kind !== 'schedule')).notice : undefined;
   const eventValueContext = React.useMemo(() => ({ triggerEvents: triggers.triggerEvents }), [triggers.triggerEvents]);
   const whenClause = (
     <WorkflowTriggerSection
@@ -280,6 +284,7 @@ function WorkflowSentenceBuilderBody(
                 {sentence.failed}
               </Text>
             )}
+            {scheduleNotice ? <Text>{scheduleNotice}</Text> : null}
             <RoundButton
               size="small"
               display="inverted"

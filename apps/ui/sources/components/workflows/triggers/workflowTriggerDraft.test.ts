@@ -47,6 +47,38 @@ function recordingWriter(options: Readonly<{ failOn?: 'add' | 'update' | 'remove
 }
 
 describe('workflow trigger draft', () => {
+    it.each(['event first', 'schedule first'])('keeps new mixed drafts personal with %s', async order => {
+        const { writer, calls } = recordingWriter();
+        const event = { kind: 'action', phase: 'after', actionIds: ['scm.commit.create'], enabled: true } as const;
+        const rows = [
+            { kind: 'add', clientId: 'schedule', trigger: { ...schedule('0 3 * * *'), enabled: true } },
+            { kind: 'add', clientId: 'event', trigger: event },
+        ] as const;
+        const edits = order === 'event first' ? [...rows].reverse() : rows;
+        const draft = edits.reduce<WorkflowTriggerDraft>((draft, edit) => editWorkflowTriggerDraft(draft, {
+            ...edit, trigger: edit.trigger.kind === 'action' ? { ...edit.trigger, actionIds: [...edit.trigger.actionIds] } : edit.trigger,
+        }), EMPTY_WORKFLOW_TRIGGER_DRAFT);
+        const environment = { serverId: `srv_${'e'.repeat(32)}`, projectSourceId: 'source', environmentId: 'environment' };
+        const saved = await saveWorkflowTriggerDraft({ workflow: 'workflow-1', project: PROJECT, set: null, draft, writer,
+            scheduleEnvironment: environment });
+        expect(saved.kind).toBe('saved');
+        expect(calls.map(([kind, payload]) => [kind, 'deploymentEnvironment' in payload])).toEqual([['add', false], ['add', false]]);
+    });
+
+    it.each(['personal', 'another Environment'])('preserves the caller’s sharing choice for a set that is %s', async sharing => {
+        const { writer, calls } = recordingWriter();
+        const environment = { serverId: `srv_${'e'.repeat(32)}`, projectSourceId: 'source', environmentId: 'environment' };
+        const linked = sharing === 'personal' ? {} : { deploymentEnvironment: { ...environment, environmentId: 'another-environment' } };
+        const set = { ...triggerSet(7, [savedTrigger('existing', '0 1 * * *')]), ...linked };
+        const draft = editWorkflowTriggerDraft(EMPTY_WORKFLOW_TRIGGER_DRAFT, { kind: 'add', clientId: 'schedule',
+            trigger: { ...schedule('0 3 * * *'), enabled: true } });
+        await saveWorkflowTriggerDraft({ workflow: 'workflow-1', project: PROJECT, set, draft, writer,
+            scheduleEnvironment: environment });
+        expect(calls.map(([kind, payload]) => [kind, payload.deploymentEnvironment])).toEqual([
+            ['add', sharing === 'personal' ? undefined : environment],
+        ]);
+    });
+
     it('retains a lifecycle habit filter through the full-editor history snapshot', () => {
         const filter = { v: 1, all: [{ op: 'eq', field: '/changedFiles', value: true }] } as const;
         const set = WorkflowTriggerSetV1Schema.parse({ ...triggerSet(7, []), triggers: [{

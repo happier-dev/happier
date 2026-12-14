@@ -1,3 +1,4 @@
+import { readEnvironmentScheduleAuthoring, selectEnvironmentScheduleAuthoring } from '@/components/workflows/triggers/environmentScheduleAuthoring';
 import { DEPLOYMENT_TARGET_CHECK_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { DeploymentTargetCheckResultV1Schema, type DeploymentTargetCheckInputV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 
@@ -141,7 +142,7 @@ export interface DeploymentActions {
     testBackupDestination(input: Omit<DeploymentBackupInventoryInputV1, 'serverId'>): Promise<DeploymentBackupActionResultV1<'deployments.backups.test'>>;
     backupScheduleSets(input: Readonly<{ environmentId: string }>, operation?: Pick<UiActionOperation, 'signal'>): Promise<z.infer<typeof WorkflowTriggerListResultV1Schema>['sets']>;
     addBackupSchedule(input: Readonly<{
-        environmentId: string;
+        environment: Pick<DeploymentEnvironmentHeaderV1, 'id' | 'serverId' | 'projectSourceId' | 'capabilities'>;
         configuration: DeploymentBackupConfigurationV1;
         schedule: NonNullable<DeploymentCreationDefaultsV1['backupSchedule']>;
         controllerMachineId: string;
@@ -423,9 +424,12 @@ export function createDeploymentActions(lifetime: ServerAccountScopeLifetime, pr
          * Schedules the built-in Nightly backups Workflow for this Environment from the controller Machine: back up,
          * verify each new snapshot, then keep the saved counts. The same `workflow.trigger.add` an agent would send.
          */
-        async addBackupSchedule(input: Readonly<{ environmentId: string; configuration: DeploymentBackupConfigurationV1;
-            schedule: NonNullable<DeploymentCreationDefaultsV1['backupSchedule']>; controllerMachineId: string }>) {
+        async addBackupSchedule(input) {
             assertCurrent();
+            const { id: environmentId, serverId, projectSourceId, capabilities } = input.environment;
+            const { deploymentEnvironment } = readEnvironmentScheduleAuthoring(
+                selectEnvironmentScheduleAuthoring({ environmentId, serverId, projectSourceId }, capabilities.manage),
+            );
             // The starter owns its Workflow and default schedule; turning it on is the person's choice here.
             const starter = getWorkflowStarterExamplesV1().find((example) => example.key === 'nightly-backups');
             if (!starter || starter.triggerSeed?.kind !== 'schedule') throw new HappyError('workflow_starter_unavailable', false);
@@ -433,8 +437,9 @@ export function createDeploymentActions(lifetime: ServerAccountScopeLifetime, pr
                 target: { kind: 'inline', definition: starter.definition },
                 project: { machineId: input.controllerMachineId, directory: '~' },
                 executionTarget: { kind: 'detached_run' },
-                inputs: { backupEnvironment: { environmentId: input.environmentId, serverId: lifetime.scope.serverId },
+                inputs: { backupEnvironment: { environmentId, serverId: lifetime.scope.serverId },
                     backupPolicy: deploymentBackupPolicyV1(input.configuration), verificationLevel: 'manifestReadBack' },
+                ...(deploymentEnvironment === undefined ? {} : { deploymentEnvironment }),
                 trigger: { kind: 'schedule', schedule: input.schedule, enabled: true },
                 actionApproval: 'automatic',
             }));

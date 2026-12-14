@@ -29,6 +29,7 @@ import { installRealActionExecutorModuleLoader } from '@/dev/testkit/harness/act
 import { installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
+import { MACHINE_ACCESS_CLASS_HTTP_HEADER_V1 } from '@happier-dev/protocol/machines/machineAccessV1';
 import { createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { AUTOMATION_TEMPLATE_V02_EXISTING_ENCRYPTED, AUTOMATION_TEMPLATE_V02_EXISTING_PLAIN } from '../../../../../../packages/protocol/src/automations/automationTemplateV02.testFixtures';
@@ -769,6 +770,7 @@ describe('Account Workflow Library and settings', () => {
             setUpBy: { accountId, displayName } });
         const page = WorkflowAttachedTriggerPageV1Schema.parse({ attached: [
             row('own', 'direct', 'account-a', 'Owner'), row('mara', 'direct', 'member', 'Mara'), row('broader', 'context', 'account-a', 'Owner'),
+            { ...row('private-schedule', 'direct', 'member', 'Mara'), workflowDefinitionId: null },
         ], nextCursor: 'more', skippedNotSharedCount: 1 });
         home.answer(serverId, 'POST /v3/automations/query', { select: () => ({
             body: AutomationDefinitionListResponseSchema.parse({ automations: [], ...page }) }) });
@@ -780,6 +782,9 @@ describe('Account Workflow Library and settings', () => {
         expect(screen.findByTestId('subject-triggers:own:own-switch')).not.toBeNull();
         expect(screen.findByTestId('subject-triggers:mara:mara')).toBeNull();
         expect(screen.findByTestId('subject-triggers-read-only:mara:mara')).not.toBeNull();
+        const privateSchedule = screen.findByTestId('subject-triggers-read-only:private-schedule:private-schedule');
+        expect(privateSchedule).not.toBeNull();
+        expect(privateSchedule?.props.onPress).toBeUndefined();
         expect(screen.findByTestId('subject-triggers-also')).not.toBeNull();
         expect(screen.findByTestId('subject-triggers-read-only:broader:broader')).not.toBeNull();
         expect(screen.getTextContent()).toContain('workflows.triggers.section.setUpBy');
@@ -1593,7 +1598,7 @@ describe('Account Workflow Library and settings', () => {
         expect(library.getCurrent().libraryRows.map(row => row.key)).toEqual([definitionId]);
     });
 
-    it('saves a contextual scheduled service command through the Account trigger owner without starting an Agent', async () => {
+    it.each(['ordinary', 'shared', 'personal'] as const)('saves a %s scheduled service command through the Account trigger owner without starting an Agent', async visibility => {
         const { installSessionActionRpcBoundary } = await import('@/dev/testkit/harness/sessionActionRpcBoundary');
         const { buildDeferredDaemonProjectionSections, DaemonContributionRegistryProjectionDescribeResponseSchema } = await import('@happier-dev/protocol/daemon/contributionRegistryProjection');
         const { RPC_METHODS } = await import('@happier-dev/protocol/rpc');
@@ -1610,6 +1615,15 @@ describe('Account Workflow Library and settings', () => {
             return read ? projection.read(read.digest, read.offset, read.includeDigests) : projection.manifest;
         });
         home.answer(serverId, '/v1/auth/ping', { body: { ok: true } });
+        home.answer(serverId, `/v1/machines/${project.machineId}`, { select: (_input, request) => {
+            const machine = createPlainMachineRowFixture({ id: project.machineId, accountId: 'account-a' });
+            const includeAccessClass = new Headers(request.init?.headers).get(MACHINE_ACCESS_CLASS_HTTP_HEADER_V1) === '1';
+            return { body: { machine: includeAccessClass ? { ...machine, accessClass: 'full' } : machine } };
+        } });
+        home.answer(serverId, 'POST /v3/automations/query', { select: input => ({
+            body: input !== null && typeof input === 'object' && 'details' in input && input.details === true
+                ? selectWorkflowAutomationDetailsFixture(rows, input) : selectWorkflowAutomationListFixture(rows, input),
+        }) });
         const { buildTriggerTarget } = await import('./sessionTriggerForm');
         const target = buildTriggerTarget({ kind: 'doAction', actionId: 'machines.services.exec', input: {
             serverId, machineId: project.machineId,
@@ -1617,18 +1631,23 @@ describe('Account Workflow Library and settings', () => {
             mode: 'exec', argv: ['task', 'daily'],
         } }, 'account');
         if (!target) throw new Error('Expected command target');
+        const environment = { serverId: `srv_${'e'.repeat(32)}`, projectSourceId: 'source', environmentId: 'production' };
+        const scheduleEnvironment = visibility === 'ordinary' ? undefined : visibility === 'shared' ? environment : null;
         const screen = await renderAccountScreen(<NewAccountTriggerPopover anchorRef={React.createRef()}
-            initialProject={project} initialActionTargets={[target]} onRequestClose={() => undefined} />);
+            initialProject={project} initialActionTargets={[target]} scheduleEnvironment={scheduleEnvironment}
+            onRequestClose={() => undefined} />);
         const { ActionInputFields } = await import('@/components/sessions/actions/ActionInputFields');
         await waitForHomeGovernance(() => expect(screen.findAllByType(ActionInputFields)).toHaveLength(1));
         expect(screen.findByType(ActionInputFields).props.input).toMatchObject({
             machineId: project.machineId, mode: 'exec', argv: ['task', 'daily'],
         });
+        expect(screen.getTextContent().includes(t('workflows.triggers.editor.privateEnvironmentSchedule'))).toBe(visibility === 'personal');
         expect(rows).toHaveLength(0);
         await screen.pressByTestIdAsync('workflows-column-new-trigger-popover-submit');
         await waitForHomeGovernance(() => expect(rows, screen.getTextContent()).toHaveLength(1));
         const recipe = rows[0]!.executionRecipe;
         if (!recipe || !('workflow' in recipe) || recipe.workflow.t !== 'plain') throw new Error('Expected plain Workflow');
+        expect(recipe.deploymentEnvironment).toEqual(visibility === 'shared' ? environment : undefined);
         expect(rows[0]!.triggers).toMatchObject([{ kind: 'schedule' }]);
         const stored = AutomationStoredWorkflowDefinitionV2Schema.parse(recipe.workflow.v);
         expect(stored.executionTarget).toEqual({ kind: 'detached_run' });

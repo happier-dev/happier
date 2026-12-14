@@ -26,6 +26,7 @@ import { readWorkflowDefinitionDraftSeed } from '@/sync/domains/workflows/workfl
 import { resolvePortableServerIdentityForRoutingId } from '@/sync/domains/server/resolvePortableServerIdentityForRoutingId';
 import type { WorkflowActionLeafV1 } from '@happier-dev/protocol/workflows/workflowV1';
 import { WORKFLOW_AUTHORING_ACTION_ID } from '@happier-dev/protocol/actions/workflowAuthoringActionIds';
+import { MACHINE_ACCESS_CLASS_HTTP_HEADER_V1 } from '@happier-dev/protocol/machines/machineAccessV1';
 import { AccountSettingsV2GetResponseSchema } from '@happier-dev/protocol/account/settings/accountSettingsApiV2';
 import * as authoring from './useWorkflowSentenceDraft';
 import { createSessionWorkflowSentenceIntent } from './workflowSentenceAuthoring';
@@ -79,6 +80,31 @@ it.each([false, true])('uses Action policy enabled=%s for a native sentence Save
     expect(home.creates).toHaveLength(enabled ? 1 : 0);
     expect(close).toHaveBeenCalledTimes(enabled ? 1 : 0);
     expect(hook.getCurrent().failed === null).toBe(enabled);
+});
+
+it.each([true, false])('saves an Environment sentence schedule with manage=%s', async canManage => {
+    const home = await sourceHome(undefined, { includeFullMachineAccessClass: true });
+    const { WorkflowSentenceBuilder } = await import('../sentence/WorkflowSentenceBuilder');
+    const environment = { serverId: 'srv_sentence-authoring', projectSourceId: 'source', environmentId: 'production' };
+    const intent = { name: 'Production', trigger, project: { machineId: 'machine-a', directory: '/repo' },
+        step: { kind: 'action', id: 'list-machines', actionId: 'machines.list', input: {} } satisfies WorkflowActionLeafV1,
+        scheduleEnvironment: canManage ? environment : null };
+    const restorePopover = withPopoverWebGlobals();
+    try {
+        const screen = await renderScreen(<WorkflowSentenceBuilder anchorRef={createRef<View>()} intent={intent}
+            accountLifetime={home.lifetime} onRequestClose={() => {}} />, {
+            createNodeMock: element => element.type === 'View' ? {
+                addEventListener() {}, removeEventListener() {}, measureInWindow: callback => callback(0, 0, 300, 40),
+            } satisfies Pick<View, 'measureInWindow'> & Pick<EventTarget, 'addEventListener' | 'removeEventListener'> : null,
+        });
+        try {
+            expect(screen.getTextContent().includes(t('workflows.triggers.editor.privateEnvironmentSchedule'))).toBe(!canManage);
+            await screen.pressByTestIdAsync('workflow-builder-save');
+            await vi.waitFor(() => expect(home.automations.creates, screen.getTextContent()).toHaveLength(1));
+            const recipe = home.automations.creates[0]?.executionRecipe;
+            expect(recipe?.v === 2 ? recipe.deploymentEnvironment : undefined).toEqual(canManage ? environment : undefined);
+        } finally { await screen.unmount(); }
+    } finally { restorePopover(); }
 });
 
 it('keeps explicit Cron mode in the real Quick Sentence trigger owner', async () => {
@@ -361,7 +387,10 @@ const message: WorkflowActionLeafV1 = { kind: 'action', id: 'message', actionId:
 const trigger = { kind: 'schedule', enabled: true,
     schedule: { kind: 'cron', scheduleExpr: '0 9 * * *', everyMs: null, timezone: null } } as const;
 
-async function sourceHome(disabledAction?: typeof WORKFLOW_AUTHORING_ACTION_ID['draftSave' | 'draftDiscard']) {
+async function sourceHome(
+    disabledAction?: typeof WORKFLOW_AUTHORING_ACTION_ID['draftSave' | 'draftDiscard'],
+    options?: { includeFullMachineAccessClass: true },
+) {
     disposeLoader = await installRealActionExecutorModuleLoader();
     const accountId = 'sentence-author';
     const artifacts = createArtifactStoreBoundary({ ownerAccountId: () => accountId, encryptionMode: 'plain' });
@@ -408,7 +437,10 @@ async function sourceHome(disabledAction?: typeof WORKFLOW_AUTHORING_ACTION_ID['
             }
             if (url.pathname === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 0 });
             if (url.pathname === '/v1/account/encryption/currentness') return Response.json(createPlainAccountEncryptionCurrentnessFixture());
-            const machine = createPlainMachineReadHttpResponseFixture(url.pathname, init, accountId);
+            const includeAccessClass = options?.includeFullMachineAccessClass
+                && new Headers(init?.headers).get(MACHINE_ACCESS_CLASS_HTTP_HEADER_V1) === '1';
+            const machine = createPlainMachineReadHttpResponseFixture(url.pathname, init, accountId,
+                includeAccessClass ? { accessClass: 'full' } : undefined);
             if (machine) return machine;
             if (url.pathname === '/v2/sessions/lifetime-session') return Response.json(createPlainSessionByIdResponseFixture(
                 createSessionFixture({ id: 'lifetime-session', active: false, metadata: {

@@ -83,7 +83,7 @@ import {
     markAutomationRunSummaryChangedTx,
 } from "./automationChangePublisher";
 import { assertAutomationAssignmentLiveness, automationAssignmentsMatch, replaceAutomationAssignmentsTx } from "./automationAssignmentService";
-import { admitAutomationDeploymentEnvironmentInTx, isEnvironmentControllerBoundEvent, admitAutomationDeploymentMutationInTx, lockAutomationDeploymentEnvironmentInTx } from './automationDeploymentEnvironment';
+import { admitAutomationDeploymentEnvironmentInTx, assertEnvironmentTriggerPlacementChangeInTx, isEnvironmentControllerBoundEvent, admitAutomationDeploymentMutationInTx, lockAutomationDeploymentEnvironmentInTx } from './automationDeploymentEnvironment';
 import type { DeploymentAuthentication } from '@/app/deployments/deploymentAdmission';
 import { ensureAutomationScheduleCursorsTx, resolveScheduledRunDueAt } from "./automationRunQueueService";
 import { emitAutomationScheduleWake } from "./automationScheduleWake";
@@ -1344,8 +1344,9 @@ async function tryRejoinAutomationTriggerCreateTx(params: Readonly<{
     rejoined: AutomationListItem | null;
     automation: AutomationListItem | null;
     accountFence: Extract<AccountEncryptionTransitionFenceResult, { status: "ready" }> | null;
+    environmentController: Awaited<ReturnType<typeof admitAutomationDeploymentMutationInTx>>;
 }>> {
-    await admitAutomationDeploymentMutationInTx(params.tx, params);
+    const environmentController = await admitAutomationDeploymentMutationInTx(params.tx, params);
     await acquireWorkflowPublicationLocksInTx(params.tx, { accountId: params.accountId,
         automationIds: [params.automationId],
         runWhere: queuedArmedWorkflowRunsWhere(params.accountId, params.automationId),
@@ -1355,18 +1356,18 @@ async function tryRejoinAutomationTriggerCreateTx(params: Readonly<{
         params.tx,
         params.accountId, "exclusive",
     );
-    if (fence.status !== "ready") return { rejoined: null, automation: null, accountFence: null };
+    if (fence.status !== "ready") return { rejoined: null, automation: null, accountFence: null, environmentController };
     const automation = await loadAutomationTx(params.tx, {
         accountId: params.accountId,
         automationId: params.automationId,
         lockForMutation: true,
     });
-    if (!automation) return { rejoined: null, automation: null, accountFence: fence };
+    if (!automation) return { rejoined: null, automation: null, accountFence: fence, environmentController };
     const existing = await params.tx.automationTrigger.findUnique({
         where: { id: params.request.triggerId },
         select: automationTriggerSelect,
     }) as AutomationTriggerItem | null;
-    if (!existing) return { rejoined: null, automation, accountFence: fence };
+    if (!existing) return { rejoined: null, automation, accountFence: fence, environmentController };
     if (existing.automationId !== automation.id) throw new AutomationTriggerCreateConflictError();
     const projected = automation.triggers.find(trigger => trigger.id === existing.id) ?? existing;
     const settledWebhookFingerprints = await readSettledAutomationWebhookFingerprintsTx(params.tx, params.accountId,
@@ -1374,7 +1375,7 @@ async function tryRejoinAutomationTriggerCreateTx(params: Readonly<{
     if (!automationTriggerMatchesCreateInput({ automation, existing: projected, requested: params.request, settledWebhookFingerprints })) {
         throw new AutomationTriggerCreateConflictError();
     }
-    return { rejoined: automation, automation, accountFence: fence };
+    return { rejoined: automation, automation, accountFence: fence, environmentController };
 }
 
 /**
@@ -6595,11 +6596,13 @@ export async function reconcileAutomationDefinition(params: AutomationCrudPoolPr
             || params.input.enabled !== existing.enabled
             || effectiveAutomation.workflowDefinitionId !== existing.workflowDefinitionId
             || effectiveAutomation.scopeSessionId !== existing.scopeSessionId;
-        const assignmentChange = cleanupOnly ? { assignments: existing.assignments, changed: false }
-            : await replaceAutomationAssignmentsTx({ tx, accountId: params.accountId,
+        const triggersChanged = changedTriggerIds.size > 0 || params.input.removedTriggers.length > 0;
+        const deferPlacement = Boolean(existing.deploymentEnvironmentId && triggersChanged && !cleanupOnly);
+        const writeAssignments = () => replaceAutomationAssignmentsTx({ tx, accountId: params.accountId,
             authentication: params.authentication, automationId: existing.id,
             templateCiphertext: effectiveAutomation.templateCiphertext, assignments: params.input.assignments });
-        if (!definitionChanged && !assignmentChange.changed && changedTriggerIds.size === 0 && params.input.removedTriggers.length === 0) return existing;
+        const assignmentChange = cleanupOnly || deferPlacement ? null : await writeAssignments();
+        if (!definitionChanged && !assignmentChange?.changed && !triggersChanged) return existing;
 
         const now = new Date();
         // Channels consent belongs to the pinned View revision. Schedule edits (including
@@ -6831,6 +6834,7 @@ export async function reconcileAutomationDefinition(params: AutomationCrudPoolPr
             }
         }
 
+        if (deferPlacement) await writeAssignments();
         await applyAutomationEnabledTransitionTx({
             tx,
             accountId: params.accountId,
@@ -6952,6 +6956,7 @@ export async function createAutomationTrigger(params: AutomationCrudPoolPrefligh
             automationId: automation.id,
         });
         if (!updated) throw new Error("Failed to load Automation after trigger creation");
+        await assertEnvironmentTriggerPlacementChangeInTx(tx, preflight.environmentController, updated);
         await markAutomationChangedTx(tx, {
             accountId: params.accountId,
             automationId: automation.id,
@@ -7024,7 +7029,7 @@ export async function updateAutomationTrigger(params: AutomationCrudPoolPrefligh
         : await prepareAutomationCrudPoolSelections(params);
     return await inTx(async (tx) => {
         const onlyDisables = automationTriggerPatchOnlyDisables(params);
-        await admitAutomationDeploymentMutationInTx(tx, { ...params,
+        const environmentController = await admitAutomationDeploymentMutationInTx(tx, { ...params,
             ...(onlyDisables ? { removal: true } : {}) });
         const lockIntent = onlyDisables ? "content" as const : "exclusive" as const;
         await acquireWorkflowPublicationLocksInTx(tx, { accountId: params.accountId,
@@ -7233,6 +7238,7 @@ export async function updateAutomationTrigger(params: AutomationCrudPoolPrefligh
             automationId: automation.id,
         });
         if (!updated) throw new Error("Failed to load Automation after trigger update");
+        await assertEnvironmentTriggerPlacementChangeInTx(tx, environmentController, updated);
         await markAutomationChangedTx(tx, {
             accountId: params.accountId,
             automationId: automation.id,

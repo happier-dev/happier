@@ -22754,6 +22754,17 @@ const zhHans: WorkflowTriggersCopy = {
         runsOn: '运行机器',
         runsOnDescription: '此工作流的所有触发器都在这里运行。',
         runsOnAccountDescription: '此工作流的运行位置。',
+        privateEnvironmentSchedule: "只有你能看到此计划。",
+        privateExistingWorkflowSchedule: "此工作流已有其他触发器，因此只有你能看到此计划。复制工作流即可共享计划。",
+        personalEmptyWorkflowSchedule: "此工作流有一组个人触发器。复制工作流即可共享计划。",
+        scheduleSharing: {
+            incompatible_placement: "此工作流的触发器在其他上下文中运行。请复制工作流以添加此计划。",
+            personal: "此工作流的触发器仅供个人使用。你可以保留个人计划，或复制工作流来共享计划。",
+            already_shared: "此工作流已与某个环境共享计划。请复制工作流以创建个人计划。",
+            another_environment: "此工作流的触发器已关联到其他环境或预览。请复制工作流以选择共享计划的位置。",
+        },
+        someTriggersSaved: ({ trigger, cause }) =>
+            `工作流已保存 · 部分触发器更改已保存。无法保存 ${trigger}：${cause}`,
         runsOnDiffers: ({ where }) => `“立即运行”改用 ${where}。`,
         sameForAllTriggers: '所有触发器相同',
         roles: '角色',
