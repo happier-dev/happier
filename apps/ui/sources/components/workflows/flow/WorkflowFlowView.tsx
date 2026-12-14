@@ -255,6 +255,10 @@ export function WorkflowFlowView(props: Readonly<{
         (node: WorkflowFlowNode) => nodeSlots.get(node.nodeId)!.renderStatus,
         [nodeSlots],
     );
+    const renderControls = React.useCallback(
+        (node: WorkflowFlowNode) => nodeSlots.get(node.nodeId)!.renderControls,
+        [nodeSlots],
+    );
     const renderDetail = React.useCallback(
         (node: WorkflowFlowNode) => nodeSlots.get(node.nodeId)!.renderDetail,
         [nodeSlots],
@@ -287,6 +291,7 @@ export function WorkflowFlowView(props: Readonly<{
             {...(props.density === undefined ? {} : { density: props.density })}
             {...(canvasEdit === undefined ? {} : {
                 renderSlot: canvasEdit.renderSlot, renderLabel: canvasEdit.renderLabel, onNodeKeyDown: canvasEdit.onNodeKeyDown,
+                renderControls,
                 ...(canvasEdit.renderRowDecoration === undefined ? {} : { renderRowDecoration: canvasEdit.renderRowDecoration }),
             })}
             header={canvasEdit !== undefined ? canvasEdit.header : projection.relationships === 'unknown' && !compact ? (

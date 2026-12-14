@@ -1,5 +1,7 @@
 import { memo, useCallback, useState, type ReactElement, type ReactNode } from 'react';
 import { Pressable, StyleSheet, View, type ViewStyle } from 'react-native';
+import { HappierRowActionRevealSlot } from '../collection/RowActionRevealSlot.js';
+import type { HappierStyleProp } from '../portableTypes.js';
 import type { HappierGestureResponderEvent, HappierLayoutChangeEvent } from '../portableTypes.js';
 import type { HappierWorkMapNode } from './workMap.js';
 import { resolveHappierWorkStatusSurfaceStyle, softenHappierWorkColor, type HappierWorkStatusTone } from './workStatus.js';
@@ -69,6 +71,10 @@ type WorkMapItemProps<TNode extends HappierWorkMapNode> = Readonly<{
   detailBelow: boolean;
   subtitle: ReactNode;
   status: ReactNode;
+  /** The node's own controls (its ⋯), beside its press; `null` draws none. */
+  controls: ReactNode;
+  /** A pointer that can hover reveals the controls; any other sees them at rest, in the room the row keeps for them. */
+  controlsOnHover: boolean;
   detail: ReactNode;
   children: ReactNode;
   joinCaption?: ReactNode;
@@ -80,7 +86,8 @@ type WorkMapItemProps<TNode extends HappierWorkMapNode> = Readonly<{
 
 /** The shared row boundary consumes retained producer slots with default prop identity semantics. */
 function WorkMapItemView<TNode extends HappierWorkMapNode>(props: Omit<WorkMapItemProps<TNode>,
-  'children' | 'joinCaption' | 'detail' | 'framePadding' | 'scale' | 'rootSequencePosition' | 'frameStyle'>): ReactElement {
+  'children' | 'joinCaption' | 'detail' | 'controls' | 'controlsOnHover' | 'framePadding' | 'scale' | 'rootSequencePosition' | 'frameStyle'>
+  & Readonly<{ keepsControlsRoom: boolean }>): ReactElement {
   const { node, presentation, readOnly, disabled, theme, Text, styles, testIDPrefix,
     compact, inLane, compressed, copyRoom, leading, subtitle } = props;
   const selected = useMapNodeSelected(props.selection, node.nodeId);
@@ -118,7 +125,10 @@ function WorkMapItemView<TNode extends HappierWorkMapNode>(props: Omit<WorkMapIt
   // (lab `map-M1`, `session-A2`); a narrow lane card, a compressed one or one at the floor stacks it.
   const statusSpan = trailingStatusWidth ? trailingStatusWidth + props.leadingGap : 0;
   const statusCrowdsName = appearance === 'card' && besideLeading !== null && besideLeading - statusSpan < copyFloor;
-  const stackStatus = appearance === 'card' && (inLane || compressed || wrapRow || statusCrowdsName);
+  // On the spine a card's second line holds its fact and, at its end, its state (lab `.wc-node .s`), so the name
+  // keeps the row to itself.
+  const statusOnSecondLine = appearance === 'card' && props.detailBelow && !cardAtFloor && Boolean(subtitle);
+  const stackStatus = !statusOnSecondLine && appearance === 'card' && (inLane || compressed || wrapRow || statusCrowdsName);
   const tone = presentation.tone ?? 'neutral';
   const role = labelRole(appearance, compact);
   const editingLabel = props.labelEditor !== undefined;
@@ -145,6 +155,7 @@ function WorkMapItemView<TNode extends HappierWorkMapNode>(props: Omit<WorkMapIt
         appearance === 'card' ? styles.card : appearance === 'lane' ? styles.laneCaption : styles.headerRow,
         appearance === 'frame' && props.detailBelow && node.labelDetail !== undefined ? styles.headerRowDetailed : null,
         wrapRow ? styles.rowWrap : null,
+        props.keepsControlsRoom ? styles.cardWithControls : null,
         appearance === 'card' ? cardToneSurface(tone, theme.colors) : null,
         presentation.muted ? styles.cardMuted : null,
         selected ? appearance === 'card' ? selectedCardRing({ ...theme.colors, surface: surfaceColor }, tone) : styles.rowSelected : null,
@@ -194,15 +205,43 @@ function WorkMapItemView<TNode extends HappierWorkMapNode>(props: Omit<WorkMapIt
           <Text testID={`${testIDPrefix}-node-${node.nodeId}-detail`} role={detailRole(compact)}
             style={{ color: theme.colors.secondaryText }}>{node.labelDetail}</Text>
         )}
-        {subtitle ? <View style={styles.subtitle}>{subtitle}</View> : null}
+        {statusOnSecondLine ? (
+          <View style={styles.secondLine}>
+            <View style={styles.secondLineFact}>{subtitle}</View>
+            {props.status}
+          </View>
+        ) : subtitle ? <View style={styles.subtitle}>{subtitle}</View> : null}
         {stackStatus ? (
           <View style={styles.stackedStatus}>{props.status}</View>
         ) : null}
       </View>
-      {stackStatus ? null : appearance === 'card'
+      {stackStatus || statusOnSecondLine ? null : appearance === 'card'
         ? <View style={styles.trailingStatus} onLayout={onTrailingStatusLayout}>{props.status}</View>
         : props.status}
     </Pressable>
+  );
+}
+
+/** A node's press with its own controls beside it, never inside it: one button must not hold another. */
+function WorkMapItemControls(props: Readonly<{
+  card: boolean;
+  onHover: boolean;
+  controls: ReactNode;
+  styles: WorkMapStyles;
+  children: ReactNode;
+}>): ReactElement {
+  const { card, styles } = props;
+  const [hovered, setHovered] = useState(false);
+  return (
+    <View
+      style={card ? null : styles.controlledRow}
+      {...(props.onHover ? { onPointerEnter: () => setHovered(true), onPointerLeave: () => setHovered(false) } : {})}
+    >
+      {card ? props.children : <View style={styles.controlledRowPress}>{props.children}</View>}
+      <HappierRowActionRevealSlot revealed={hovered || !props.onHover} style={(card ? styles.cardControls : null) as HappierStyleProp}>
+        {props.controls}
+      </HappierRowActionRevealSlot>
+    </View>
   );
 }
 
@@ -210,7 +249,7 @@ function WorkMapItemView<TNode extends HappierWorkMapNode>(props: Omit<WorkMapIt
 const WorkMapItemRow = memo(WorkMapItemView) as typeof WorkMapItemView;
 
 function WorkMapItemLayout<TNode extends HappierWorkMapNode>(props: WorkMapItemProps<TNode>): ReactElement {
-  const { children, joinCaption, detail, framePadding, scale, rootSequencePosition, frameStyle, ...rowProps } = props;
+  const { children, joinCaption, detail, controls, controlsOnHover, framePadding, scale, rootSequencePosition, frameStyle, ...rowProps } = props;
   const { node, presentation, styles, testIDPrefix } = props;
   const appearance = presentation.appearance ?? 'card';
   const item = (
@@ -221,7 +260,11 @@ function WorkMapItemLayout<TNode extends HappierWorkMapNode>(props: WorkMapItemP
         ? frameStyle ?? [styles.frame, scale === 1 ? null : { paddingHorizontal: framePadding }]
         : null]}
     >
-      <WorkMapItemRow {...rowProps} />
+      {controls === null ? <WorkMapItemRow {...rowProps} keepsControlsRoom={false} /> : (
+        <WorkMapItemControls card={appearance === 'card'} onHover={controlsOnHover} controls={controls} styles={styles}>
+          <WorkMapItemRow {...rowProps} keepsControlsRoom={appearance === 'card' && !controlsOnHover} />
+        </WorkMapItemControls>
+      )}
       {detail}
       {children}
       {joinCaption}

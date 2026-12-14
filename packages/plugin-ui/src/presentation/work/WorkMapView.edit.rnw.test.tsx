@@ -1,5 +1,5 @@
 import { act, type ReactNode } from 'react';
-import { TextInput, View } from 'react-native';
+import { Pressable, TextInput, View } from 'react-native';
 import { describe, expect, it, vi } from 'vitest';
 
 import { HappierUiEnvironmentProvider } from '../../environment/context.js';
@@ -113,6 +113,41 @@ describe('Work map edit mode', () => {
     } finally {
       view.unmount();
       declined.unmount();
+    }
+  });
+
+  it("holds a card's own control beside its press, so using the control never opens the card", () => {
+    const onOpen = vi.fn();
+    const onControl = vi.fn();
+    const mounted = mountThroughReactNativeWeb(
+      inSurface(
+        <HappierWorkMapView
+          map={map}
+          mode="edit"
+          rootLayout="sequence"
+          selectedNodeId={null}
+          testIDPrefix="map"
+          accessibilityLabelForNode={(node) => node.label}
+          onOpen={onOpen}
+          renderSlot={() => null}
+          presentNode={(node) => (node.nodeId === 'group' ? { appearance: 'frame' } : {})}
+          renderControls={(node) => (
+            <Pressable testID={`control-${node.nodeId}`} accessibilityRole="button" onPress={onControl} />
+          )}
+        />,
+      ),
+    );
+    try {
+      for (const nodeId of ['fetch', 'group', 'draft']) {
+        const control = mounted.container.querySelector<HTMLElement>(`[data-testid="control-${nodeId}"]`)!;
+        // A button inside a button is invalid: browsers and screen readers lose the inner one.
+        expect(control.parentElement!.closest('button, [role="button"]')).toBeNull();
+        act(() => control.click());
+      }
+      expect(onControl).toHaveBeenCalledTimes(3);
+      expect(onOpen).not.toHaveBeenCalled();
+    } finally {
+      mounted.unmount();
     }
   });
 

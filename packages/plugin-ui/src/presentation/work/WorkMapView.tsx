@@ -6,6 +6,8 @@ import { createMapSelection } from './mapSelection.js';
 import type { HappierGestureResponderEvent, HappierLayoutChangeEvent } from '../portableTypes.js';
 import { formatHappierWorkMapNodeName, type HappierWorkMap, type HappierWorkMapNode } from './workMap.js';
 import { createWorkMapSpineMeasure, WORK_MAP_SPINE, type WorkMapSpineExtent } from './workMapSpine.js';
+import { HAPPIER_ICON_BUTTON_SIZE } from '../interaction/iconButtonChrome.js';
+import { useHappierPrecisePointer } from '../interaction/precisePointer.js';
 import { useHappierTextPresentation } from '../text/Text.js';
 import { resolveHappierWorkStatusWordColor, softenHappierWorkColor, type HappierWorkStatusTone } from './workStatus.js';
 import {
@@ -126,6 +128,11 @@ export type HappierWorkMapViewProps<TNode extends HappierWorkMapNode> = Readonly
    * is shown the card does not open on press.
    */
   renderLabel?: (node: TNode) => ReactNode | undefined;
+  /**
+   * `edit` only: a node's own controls (its ⋯), drawn beside its press and never inside it. A pointer that can
+   * hover reveals them; a finger sees them at rest.
+   */
+  renderControls?: (node: TNode) => ReactNode;
   /** `edit` only: handle a key on a focused node. Return true to consume it. */
   onNodeKeyDown?: (node: TNode, key: string) => boolean;
   isNodeDisabled?: (node: TNode) => boolean;
@@ -273,6 +280,17 @@ function createWorkMapStyles(theme: HappierWorkTheme, density: HappierWorkMapDen
     copy: { flex: 1, minWidth: 0 },
     rowWrap: { flexWrap: 'wrap', alignContent: 'center' },
     subtitle: { marginTop: 1 },
+    secondLine: { marginTop: 1, flexDirection: 'row', alignItems: 'center', gap: theme.spacing.small, minWidth: 0 },
+    secondLineFact: { flex: 1, minWidth: 0 },
+    // A card's controls sit in its top corner on the card's own paper, so a long name never shows through them.
+    cardControls: {
+      position: 'absolute', top: theme.spacing.xsmall, right: theme.spacing.xsmall,
+      borderRadius: theme.radii.control, backgroundColor: theme.colors.surface,
+    },
+    // Controls that are always shown (no hover to reveal them) keep their own room.
+    cardWithControls: { paddingRight: g.cardPaddingRight + HAPPIER_ICON_BUTTON_SIZE },
+    controlledRow: { flexDirection: 'row', alignItems: 'center', minWidth: 0 },
+    controlledRowPress: { flexGrow: 1, flexShrink: 1, minWidth: 0 },
     stackedStatus: { alignItems: 'stretch', marginTop: 2, minWidth: 0 },
     // The title keeps the room: a long state word truncates before the name does.
     trailingStatus: { flexDirection: 'row', alignItems: 'center', gap: theme.spacing.xsmall, flexShrink: 0, maxWidth: '45%', minWidth: 0 },
@@ -337,7 +355,8 @@ function createWorkMapStyles(theme: HappierWorkTheme, density: HappierWorkMapDen
 
 export type WorkMapStyles = Record<
   | 'container' | 'item' | 'card' | 'headerRow' | 'headerRowDetailed' | 'laneCaption' | 'frame'
-  | 'mark' | 'glyph' | 'copy' | 'rowWrap' | 'subtitle' | 'stackedStatus'
+  | 'mark' | 'glyph' | 'copy' | 'rowWrap' | 'subtitle' | 'secondLine' | 'secondLineFact' | 'stackedStatus'
+  | 'cardControls' | 'cardWithControls' | 'controlledRow' | 'controlledRowPress'
   | 'trailingStatus' | 'rowSelected' | 'rowPressed' | 'rowDecorated' | 'cardMuted'
   | 'sequence' | 'sequenceItem' | 'rail' | 'railEnd' | 'railFirst' | 'railEndFirst'
   | 'tick' | 'laneStack' | 'spine' | 'lanes' | 'lane' | 'leadStub' | 'bus' | 'laneStub'
@@ -356,6 +375,7 @@ export function HappierWorkMapView<TNode extends HappierWorkMapNode>(props: Happ
   const compact = density === 'compact';
   const mode = props.mode ?? 'view';
   const list = props.layout === 'list';
+  const controlsOnHover = useHappierPrecisePointer();
   const editing = mode === 'edit' && props.renderSlot !== undefined && !compact;
   const [width, setWidth] = useState<number | null>(null);
   const onLayout = useCallback((event: HappierLayoutChangeEvent) => {
@@ -475,8 +495,10 @@ export function HappierWorkMapView<TNode extends HappierWorkMapNode>(props: Happ
     const readOnly = props.onOpen === undefined;
     const disabled = readOnly || props.isNodeDisabled?.(node) === true;
     const detailRole = compact ? 'mapDetailCompact' : 'mapDetail';
+    const controls = editing ? props.renderControls?.(node) ?? null : null;
     const rowPadding = appearance === 'card'
       ? g.markX - g.mark / 2 + g.cardPaddingRight + 2 * CARD_BORDER_WIDTH
+        + (controls === null || controlsOnHover ? 0 : HAPPIER_ICON_BUTTON_SIZE)
       : appearance === 'lane' ? 2 * theme.spacing.small : g.markX - 9 + theme.spacing.xsmall;
     // The row's own padding and border are this renderer's; the leading slot's width is the producer's,
     // and the row reads it as drawn (`WorkMapItem`) to decide whether the name keeps its readable width.
@@ -519,6 +541,8 @@ export function HappierWorkMapView<TNode extends HappierWorkMapNode>(props: Happ
         rowDecoration={props.renderRowDecoration?.(node)}
         labelEditor={editing ? props.renderLabel?.(node) : undefined}
         onNodeKeyDown={editing ? props.onNodeKeyDown : undefined}
+        controls={controls}
+        controlsOnHover={controlsOnHover}
         // On the spine a card or frame holds its fact on a second line (lab `canvas-authoring`); a caption at a bus keeps one line.
         detailBelow={spine && (appearance === 'card' || appearance === 'frame')}
         subtitle={subtitle}

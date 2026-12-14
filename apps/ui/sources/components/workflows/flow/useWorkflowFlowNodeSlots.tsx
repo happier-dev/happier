@@ -199,7 +199,7 @@ type FlowNodeInputs = Readonly<{
     renderFact?: (node: WorkflowFlowNode) => React.ReactNode;
     /** The editable Canvas's own line under a node's name (what runs a step); `null` keeps the map's line. */
     renderSubtitle?: (node: WorkflowFlowNode) => React.ReactNode;
-    /** The card's own ⋯ on the editable Canvas, after its fact and state. */
+    /** The card's own ⋯ on the editable Canvas, beside the card's press. */
     renderMenu?: (node: WorkflowFlowNode) => React.ReactNode;
 }>;
 
@@ -342,10 +342,10 @@ function createNodeSlots(props: FlowNodeInputs) {
                     )}
                 </>
             );
-            const menu = props.renderMenu?.(node) ?? null;
-            return (fact === undefined || fact === null) && menu === null
-                ? status : <View style={styles.statusRow}>{fact}{status}{menu}</View>;
+            return fact === undefined || fact === null
+                ? status : <View style={styles.statusRow}>{fact}{status}</View>;
         })(),
+        renderControls: props.renderMenu?.(node) ?? null,
         renderDetail: (() => {
             if (props.loopView !== undefined && props.loopView.items.length > 1) {
                 return (
