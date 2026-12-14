@@ -161,6 +161,10 @@ function readStoredCredentials(value: unknown): StoredCredentials | null {
         && value.encryption.publicKey instanceof Uint8Array
         && value.encryption.machineKey instanceof Uint8Array
     ) {
+        const { contentRoot } = value.encryption;
+        if (contentRoot !== undefined && (!(contentRoot instanceof Uint8Array) || contentRoot.byteLength !== 32)) {
+            return null;
+        }
         return {
             token: value.token,
             ...custody,
@@ -168,6 +172,7 @@ function readStoredCredentials(value: unknown): StoredCredentials | null {
                 type: 'dataKey',
                 publicKey: value.encryption.publicKey,
                 machineKey: value.encryption.machineKey,
+                ...(contentRoot ? { contentRoot } : {}),
             },
         };
     }

@@ -26,6 +26,7 @@ import { createSessionStartupProjectSpawn } from '@/session/actions/lifecycle/se
 import { createHostActionOperationRuntime } from '@/daemon/actionOperations/createHostActionOperationRuntime';
 import { legacyPidSessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
 import { projectSessionSpawnFailure } from '@/session/creation/projectSessionSpawnFailure';
+import { buildPluginHostSessionRuntimeOptions, buildPluginSessionBindingInput } from '@/plugins/runtime/runtimeCore/plugin/sessionLaunch';
 
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); resetActiveAccountSettingsSnapshotForTests(); });
 
@@ -99,6 +100,14 @@ describe('CLI prompt catalog acknowledged mutation publication', () => {
     await expect(createCliPromptLibraryStore({ credentials: rootedCredentials }).readCatalog(undefined, 'coding')).resolves.toMatchObject({
       catalog: { status: 'ready', diagnostics: [] },
     });
+    const launchCredentials = buildPluginHostSessionRuntimeOptions(buildPluginSessionBindingInput({ credentials: rootedCredentials })).credentials;
+    await expect(createCliPromptLibraryStore({ credentials: launchCredentials }).readCatalog(undefined, 'coding')).resolves.toMatchObject({
+      catalog: { status: 'ready', diagnostics: [] },
+    });
+    const childCredentials = persistence.decodeStoredCredentials(persistence.encodeRequesterCredentials(rootedCredentials));
+    if (!childCredentials) throw new Error('Requester custody fixture is invalid');
+    const rootlessLaunch = buildPluginHostSessionRuntimeOptions(buildPluginSessionBindingInput({ credentials: childCredentials })).credentials;
+    await expect(createCliPromptLibraryStore({ credentials: rootlessLaunch }).readCatalog(undefined, 'coding')).resolves.toEqual({ catalog: refusal });
     await expect(createCliPromptLibraryStore({ credentials }).readCatalog(undefined, 'coding')).resolves.toEqual({ catalog: refusal });
     await expect(prepareActivePromptLibraryRecord({ credentials, key: 'coding', refresh: true,
       scopeKey: resolveAccountSettingsScopeKey(credentials), lifetimeToken: getActiveAccountSettingsSnapshotLifetimeToken(),
