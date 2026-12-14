@@ -45,19 +45,20 @@ export function classifyStoreCopyReadFailureV1(error: unknown): StoreCopyUpdateU
   return { kind: 'unreachable', ...(reason ? { reason } : {}), ...typedCause };
 }
 
-export const StoreCopyUpdateStatusV1Schema = lazyZodSchema(() => {
+export function createStoreCopyUpdateStatusV1Schema<TExtra extends z.core.$ZodShape>(extra: TExtra) {
   const current = { currentVersion: z.string(), locallyModified: z.boolean() };
   return z.discriminatedUnion('state', [
-    z.strictObject({ state: z.literal('up_to_date'), ...current }),
-    z.strictObject({ state: z.literal('update_available'), currentVersion: z.string(), latestVersion: z.string(),
+    z.strictObject({ ...extra, state: z.literal('up_to_date'), ...current }),
+    z.strictObject({ ...extra, state: z.literal('update_available'), currentVersion: z.string(), latestVersion: z.string(),
       locallyModified: z.literal(false), recommendedAction: z.literal('replace') }),
-    z.strictObject({ state: z.literal('needs_choice'), currentVersion: z.string(), latestVersion: z.string(),
+    z.strictObject({ ...extra, state: z.literal('needs_choice'), currentVersion: z.string(), latestVersion: z.string(),
       locallyModified: z.literal(true), recommendedAction: z.literal('compare_or_copy') }),
-    z.strictObject({ state: z.literal('restricted'), ...current, reason: z.optional(z.string()), failure: z.optional(ActionExecuteFailureSchema) }),
-    z.strictObject({ state: z.literal('removed'), ...current }),
-    z.strictObject({ state: z.literal('unreachable'), ...current, reason: z.optional(z.string()), failure: z.optional(ActionExecuteFailureSchema) }),
+    z.strictObject({ ...extra, state: z.literal('restricted'), ...current, reason: z.optional(z.string()), failure: z.optional(ActionExecuteFailureSchema) }),
+    z.strictObject({ ...extra, state: z.literal('removed'), ...current }),
+    z.strictObject({ ...extra, state: z.literal('unreachable'), ...current, reason: z.optional(z.string()), failure: z.optional(ActionExecuteFailureSchema) }),
   ]);
-});
+}
+export const StoreCopyUpdateStatusV1Schema = lazyZodSchema(() => createStoreCopyUpdateStatusV1Schema({}));
 export type StoreCopyUpdateStatusV1 = z.infer<typeof StoreCopyUpdateStatusV1Schema>;
 
 /** Canonical accepted-base comparison for Store copies (Workflow and Design). */
