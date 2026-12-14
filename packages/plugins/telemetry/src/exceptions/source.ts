@@ -1,3 +1,8 @@
+import {
+  databaseActionLocalIdV1,
+  TELEMETRY_METRICS_READ_ACTION_ID_V1,
+  TelemetryMetricsReadResultV1Schema,
+} from '@happier-dev/database-protocol';
 import { isPluginError } from '@happier-dev/plugin-sdk';
 import type { PluginAccountActionContext } from '@happier-dev/plugin-sdk/actions';
 import {
@@ -5,6 +10,7 @@ import {
   PLUGIN_COLLECTION_ROW_RECENCY_INDEX_V1,
   projectPluginAccountCollectionContractRef,
 } from '@happier-dev/plugin-sdk/collections';
+import { DEPLOYMENT_ENVIRONMENT_GET_ACTION_ID_V1 } from '@happier-dev/plugin-sdk/events';
 import type { PluginAccountStorageConsumerContext } from '@happier-dev/plugin-sdk/storage';
 import {
   projectTriageDisplayTextV1,
@@ -28,6 +34,9 @@ export const TELEMETRY_EXCEPTION_ISSUE_WATCH_V1 = { publication: 'commit' } as c
 export const TELEMETRY_EXCEPTION_KIND_ID_V1 = 'exception';
 const LABEL = 'Happier exceptions';
 type IssueReadContext = PluginAccountStorageConsumerContext & Pick<PluginAccountActionContext, 'accountScope'> & Readonly<{ signal: AbortSignal }>;
+type IssueDetailContext = IssueReadContext & Pick<PluginAccountActionContext, 'invokedAtMs'> & {
+  services: Pick<PluginAccountActionContext['services'], 'actions'>;
+};
 
 /** The built-in, credentialless Account-data source (D30): one per Account, no connection row. */
 export const TELEMETRY_EXCEPTION_SOURCE_DRAFT_V1 = {
@@ -226,9 +235,54 @@ function grantCollectionRef() {
   );
 }
 
-function exactReadProjection(record: Item['value'], shared: boolean, revision: number) {
+async function readFixVerification(
+  record: ExceptionIssueRecord,
+  shared: boolean,
+  { accountScope, invokedAtMs, services: { actions }, signal }: IssueDetailContext,
+): Promise<ExceptionDetailDataV1['fixVerification']> {
+  const resolution = record.resolution;
+  if (!resolution) return undefined;
+  // The writer already determines qualifying recurrence and reopens the issue. Keep that result even offline.
+  if (record.regressed) return { status: 'recurred' };
+  if (!resolution.version) return undefined;
+  const unavailable = { status: 'inconclusive', reason: 'history_unavailable' } as const;
+  // Sharing the Account issue does not authorize a collector read.
+  if (shared || !accountScope || !record.serviceName) return unavailable;
+  const since = resolution.atMs;
+  const until = invokedAtMs;
+  const noTraffic = { status: 'inconclusive', reason: 'no_traffic' } as const;
+  if (until <= since) return noTraffic;
+  const address = { serverId: accountScope.serverId, environmentId: record.environmentId };
+  try {
+    const loaded = await actions.execute(DEPLOYMENT_ENVIRONMENT_GET_ACTION_ID_V1, address, { signal });
+    if (!('ok' in loaded) || !loaded.ok || !loaded.environment.telemetryMachineId) return unavailable;
+    const read = await actions.execute({
+      pluginId: TELEMETRY_EXCEPTION_SOURCE_V1.pluginId,
+      localId: databaseActionLocalIdV1(TELEMETRY_METRICS_READ_ACTION_ID_V1),
+    }, {
+      ...address, since, until, serviceName: record.serviceName, serviceVersion: resolution.version,
+      measure: { kind: 'http', statistic: 'requests' },
+    }, { machineId: loaded.environment.telemetryMachineId, signal, machineAvailability: 'current' });
+    const parsed = TelemetryMetricsReadResultV1Schema.safeParse(read);
+    const result = parsed.success ? parsed.data.result : undefined;
+    const measurements = result?.measurements;
+    if (measurements && measurements.completeness !== 'unknown') {
+      if (measurements.requestCount === 0) return noTraffic;
+      if (measurements.requestCount !== undefined && measurements.requestCount > 0) {
+        return { status: 'verified', requestCount: measurements.requestCount, window: measurements.window };
+      }
+    }
+    return result?.cause?.reason === 'no_traffic' ? noTraffic : unavailable;
+  } catch (error) {
+    if (signal.aborted) throw error;
+    return unavailable;
+  }
+}
+
+async function exactReadProjection(record: Item['value'], shared: boolean, revision: number, context: IssueDetailContext) {
+  const fixVerification = await readFixVerification(record, shared, context);
   return {
-    detailData: detailData(record, shared, revision),
+    detailData: { ...detailData(record, shared, revision), ...(fixVerification === undefined ? {} : { fixVerification }) },
     ...(record.applicationOrigin === 'browser'
       ? { investigationDefaults: { permissionMode: 'default' as const } }
       : {}),
@@ -338,7 +392,7 @@ export async function scanTelemetryExceptions(
 
 export async function getTelemetryException(
   input: TriageGetInputV1,
-  context: IssueReadContext,
+  context: IssueDetailContext,
 ): Promise<TriageGetResultV1> {
   const owner = ownerOf(input.localRef);
   if (!isTelemetryExceptionInstanceV1(input.instance) || owner === null)
@@ -357,7 +411,7 @@ export async function getTelemetryException(
       });
       return row === null
         ? { kind: 'absent', localRef: input.localRef }
-        : { ...observation({ rowId: row.rowId, value: row.value }, context.accountScope?.accountId), ...exactReadProjection(row.value, false, row.revision) };
+        : { ...observation({ rowId: row.rowId, value: row.value }, context.accountScope?.accountId), ...await exactReadProjection(row.value, false, row.revision, context) };
     }
     const row = await issues.sharing.get(
       { ownerAccountId: owner, rowId: input.localRef.entryId },
@@ -365,7 +419,7 @@ export async function getTelemetryException(
     );
     return {
       ...observation({ rowId: row.rowId, value: row.value, ownerAccountId: row.ownerAccountId }, context.accountScope?.accountId),
-      ...exactReadProjection(row.value, true, row.revision),
+      ...await exactReadProjection(row.value, true, row.revision, context),
     };
   } catch (error) {
     if (context.signal.aborted) throw error;

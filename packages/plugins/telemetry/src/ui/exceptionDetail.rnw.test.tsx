@@ -314,6 +314,26 @@ describe('the Happier exception detail', () => {
     expect(calls).toEqual([]);
   });
 
+  it('states observed traffic for a verified fix and distinguishes an inconclusive result', async () => {
+    const own = await detailInput(false, 'overview');
+    const shared = await detailInput(true, 'overview');
+    const { regressed: _regressed, fingerprint, ...issue } = record;
+    const fixed = { ...issue, status: 'resolved' };
+    const { page } = await mount({ ...own, detailData: {
+      ...fixed, fingerprint, v: 1, fixVerification: { status: 'verified', requestCount: 1284,
+        window: { since: record.resolution.atMs, until: NOW } },
+    } } as JsonValue, okRead);
+    await expect(page.getByText('No recurrence since v1.42')).resolves.toBeDefined();
+    expect(document.body.textContent).toContain('1,284 observed requests');
+
+    const unavailable = await mount({ ...shared, detailData: {
+      ...fixed, v: 1, fixVerification: { status: 'inconclusive', reason: 'history_unavailable' },
+    } } as JsonValue, okRead);
+    await expect(unavailable.page.getByText('Fix verification inconclusive')).resolves.toBeDefined();
+    await expect(unavailable.page.getByText('Traffic history for v1.42 is unavailable.')).resolves.toBeDefined();
+    expect(unavailable.calls).toEqual([]);
+  });
+
   it('opens the retained tracker issue from the Team-shared overview without calling the collector', async () => {
     const trackerLink = { kind: 'issue', url: 'https://github.com/acme/cart/issues/42' } as const;
     const openResource = vi.fn();

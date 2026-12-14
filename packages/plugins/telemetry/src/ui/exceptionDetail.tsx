@@ -210,6 +210,37 @@ function lifecycleSentence(
   return null;
 }
 
+function FixVerification({ data, locale, nowMs }: Readonly<{
+  data: ExceptionDetailDataV1;
+  locale: string;
+  nowMs: number;
+}>): React.ReactElement | null {
+  const text = usePluginTranslation();
+  const verification = data.fixVerification;
+  if (!verification) return null;
+  if (verification.status === 'recurred') {
+    return <Banner tone="warning" title={text('plugins.telemetry.exceptions.verification.recurred', 'The issue recurred after resolution')} />;
+  }
+  const version = data.resolution?.version;
+  if (!version) return null;
+  if (verification.status === 'inconclusive') {
+    const description = verification.reason === 'no_traffic'
+      ? text('plugins.telemetry.exceptions.verification.noTraffic', 'No requests observed for {version} since resolution.')
+      : text('plugins.telemetry.exceptions.verification.historyUnavailable', 'Traffic history for {version} is unavailable.');
+    return <Banner tone="info"
+      title={text('plugins.telemetry.exceptions.verification.inconclusive', 'Fix verification inconclusive')}
+      description={description.replace('{version}', version)} />;
+  }
+  const { since, until } = verification.window;
+  const requests = formatCount(locale, verification.requestCount, 'plain');
+  const from = formatTimestamp(locale, since, 'absolute', nowMs);
+  const to = formatTimestamp(locale, until, 'absolute', nowMs);
+  return <Banner tone="success"
+    title={text('plugins.telemetry.exceptions.verification.verified', 'No recurrence since {version}').replace('{version}', version)}
+    description={text('plugins.telemetry.exceptions.verification.observedTraffic', '{count} observed requests · {from} to {to}')
+      .replace('{count}', requests).replace('{from}', from).replace('{to}', to)} />;
+}
+
 function spreadTiles(
   data: ExceptionDetailDataV1,
   requestsAffected: number | null,
@@ -360,6 +391,7 @@ function OverviewPanel({
   return (
     <TriageDetailStory kind="error" changes={spread}>
       {sentence === null ? null : <Text variant="body" value={sentence} />}
+      <FixVerification data={data} locale={locale} nowMs={nowMs} />
       <Metadata entries={entries} />
       <ExceptionIssueProperties data={data} editor={metadataEditor} />
       {shared ? <SharedNote /> : null}

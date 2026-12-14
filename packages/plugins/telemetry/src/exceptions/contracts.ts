@@ -136,6 +136,19 @@ export const exceptionIssueMetadataFields = {
   assigneeIds: TriageAssigneeIdsV1Schema.optional(),
   trackerLink: PluginUiResourceIntentV1Schema.optional(),
 } as const;
+
+const fixVerificationSchema = defineProtocolUnion([
+  defineProtocolObject({
+    status: defineProtocolLiteral('verified'),
+    requestCount: defineProtocolNumber({ minimum: 1 }),
+    window: defineProtocolObject({ since: time, until: time }, { policy: 'closed' }),
+  }, { policy: 'closed' }),
+  defineProtocolObject({ status: defineProtocolLiteral('recurred') }, { policy: 'closed' }),
+  defineProtocolObject({
+    status: defineProtocolLiteral('inconclusive'),
+    reason: defineProtocolUnion([defineProtocolLiteral('no_traffic'), defineProtocolLiteral('history_unavailable')]),
+  }, { policy: 'closed' }),
+]);
 const issueSummarySchema = defineProtocolObject(
   {
     issueId: text,
@@ -226,6 +239,7 @@ export const exceptionDetailDataSchema = defineProtocolObject(
       },
       { policy: 'closed' },
     ).optional(),
+    fixVerification: fixVerificationSchema.optional(),
   },
   { policy: 'additive-open/drop' },
 );
