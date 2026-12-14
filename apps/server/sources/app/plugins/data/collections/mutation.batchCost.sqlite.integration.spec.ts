@@ -2,12 +2,17 @@ import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountSco
 import { randomBytes, randomUUID } from 'node:crypto';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import tweetnacl from 'tweetnacl';
+import { loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
+import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { openEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
-import { signAccountContentKeyBindingV1 } from '@happier-dev/protocol';
-import { openPluginCollectionPrivatePayloadV1, sealPluginCollectionPrivatePayloadV1, type PluginCollectionMutationOperationV1 } from '@happier-dev/protocol/plugins/data/collectionsV1';
+import { ACCOUNT_STORED_CONTENT_PLUGIN_DATA_PROTOCOL_VERSION, signAccountContentKeyBindingV1 } from '@happier-dev/protocol';
+import { PLUGIN_COLLECTION_GET_HTTP_PATH_V1, PluginCollectionGetResultV1Schema, openPluginCollectionPrivatePayloadV1, sealPluginCollectionPrivatePayloadV1, type PluginCollectionMutationOperationV1 } from '@happier-dev/protocol/plugins/data/collectionsV1';
 
 import { readPluginsFeatureEnv } from '@/app/features/catalog/readFeatureEnv';
 import { createPresentUserSessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication.testkit';
+import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
+import { pluginDataRoutes } from '@/app/api/routes/plugins/data/pluginDataRoutes';
+import { createRotatedE2eeAccount } from '@/testkit/rotatedAccount';
 import { db } from '@/storage/db';
 import { inTx } from '@/storage/inTx';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
@@ -206,6 +211,45 @@ describe('Plugin collection batch mutation & promotion SQL cost contracts (SQLit
         expect(opened).toEqual(new Uint8Array(rowDataKey));
         expect(openPluginCollectionPrivatePayloadV1({ material: { type: 'dataKey', machineKey: opened! },
             ciphertext: content.c })).toEqual(payload);
+    });
+
+    it('serves the first protected Collection row to its current signed recipient', async () => {
+        const { accountId, pluginId, contractRef } = await seedCollection();
+        const owner = await createRotatedE2eeAccount({ existingAccountId: accountId, seed: 208 });
+        const outsider = await createRotatedE2eeAccount({ seed: 209 });
+        await db.account.update({ where: { id: accountId }, data: { accountScopedWriteV2At: new Date() } });
+        const rowDataKey = randomBytes(32);
+        const rowId = 'private-rotated-item';
+        const payload = { body: 'Private scheduled delivery' };
+        const content = { t: 'encrypted', k: 'collection', c: sealPluginCollectionPrivatePayloadV1({
+            writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
+            material: { type: 'dataKey', machineKey: rowDataKey }, payload, randomBytes,
+        }) } as const;
+        const created = await inTx(tx => mutatePluginCollectionInTx({
+            tx, accountId, authentication, deployment: readPluginsFeatureEnv(process.env).collectionLimits,
+            request: { pluginId, collectionId: 'items', writerContext: {
+                schemaVersion: contractRef.schemaVersion, contractDigest: contractRef.contractDigest,
+            }, operations: [{ kind: 'put', rowId, expectedRevision: 'absent', expectedAbsenceEpoch: 0,
+                content, projection: { id: rowId, status: 'open', score: 0 } }] },
+            firstWriteResourceDataKey: rowDataKey,
+        }));
+        expect(created).toMatchObject({ status: 'updated' });
+        await withAuthenticatedTestApp(pluginDataRoutes, async app => {
+            const read = (actorAccountId: string) => app.inject({ method: 'POST', url: PLUGIN_COLLECTION_GET_HTTP_PATH_V1,
+                headers: { 'x-test-user-id': actorAccountId, 'x-happier-account-stored-content-protocol': String(ACCOUNT_STORED_CONTENT_PLUGIN_DATA_PROTOCOL_VERSION) },
+                payload: { pluginId, collectionId: 'items', readerContext: contractRef, rowId } });
+            const denied = await read(outsider.accountId);
+            expect(denied.statusCode).toBe(404);
+            const response = await read(owner.accountId);
+            expect(response.statusCode, response.body).toBe(200);
+            const get = PluginCollectionGetResultV1Schema.parse(response.json());
+            expect(get.row?.encryptedDataKey).toEqual(expect.any(String));
+            const opened = openEncryptedDataKeyEnvelopeV1({ envelope: decodeBase64(get.row!.encryptedDataKey!),
+                recipient: owner.currentRecipient, purpose: 'collection', kem: await loadXWingDraft11() });
+            expect(opened).toEqual(new Uint8Array(rowDataKey));
+            expect(openPluginCollectionPrivatePayloadV1({ material: { type: 'dataKey', machineKey: opened! },
+                ciphertext: content.c })).toEqual(payload);
+        });
     });
 
     it('refuses predecessor Account-keyed Collection writes while keeping existing rows', async () => {

@@ -18,7 +18,7 @@ import { acquireAccountChangePublicationLocksInTx, markAccountChanged, type Acco
 import { acquireAccountEncryptionTransitionFenceInTx, type ReadyAccountEncryptionTransitionFence } from "@/app/encryption/accountEncryptionTransition";
 import { areAccountScopedWritesAllowedForFence, type AccountScopedWrite } from "@/app/encryption/accountScopedWritePolicy";
 import { readAccountSealRecipientInTx } from '@/app/encryption/accountRecipientEnvelopeReadiness';
-import { accountSealRecipientFingerprint, sealDataKeyForAccountRecipient } from '@/app/encryption/sealToAccountRecipient';
+import { sealDataKeyForAccountRecipient } from '@/app/encryption/sealToAccountRecipient';
 import { readPluginsFeatureEnv } from "@/app/features/catalog/readFeatureEnv";
 import { isPrismaErrorCode } from "@/storage/db";
 import { inTx, transactionResult, type TransactionResult, type Tx } from "@/storage/inTx";
@@ -2016,7 +2016,8 @@ async function mutatePluginCollectionAfterAdmissionInTx(input: Readonly<{
                 }
                 firstWriteEnvelope = { rowDbId, envelope: {
                     recipientAccountId: input.accountId,
-                    recipientContentPublicKeyFingerprint: accountSealRecipientFingerprint(recipient),
+                    recipientContentPublicKeyFingerprint: recipient.kind === 'other'
+                        ? recipient.recipient.bindingFingerprint : recipient.binding.contentPublicKeyFingerprint,
                     encryptedDataKey: encodeBase64(await sealDataKeyForAccountRecipient({
                         recipient, purpose: 'collection', dataKey: firstWriteKey,
                     })),

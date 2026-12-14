@@ -42,7 +42,7 @@ type AccountQueryCurrentness = Readonly<{
     encryptionMode: "plain" | "e2ee";
     changeCursor: number;
     recipient: Readonly<{
-        account: Parameters<typeof deriveAccountEncryptionCurrentnessFromRow>[0];
+        account: Parameters<typeof parseCurrentAccount>[0];
         readiness: AccountRecipientEnvelopeReadiness;
     }>;
 }>;
@@ -113,6 +113,7 @@ export class PluginCollectionUiQueryOperationError extends PluginCollectionReadO
 }
 
 function parseCurrentAccount(input: Readonly<{
+    id: string;
     publicKey: string | null;
     encryptionMode: string | null;
     contentPublicKey: Uint8Array | null;
@@ -566,7 +567,6 @@ function projectionValue(input: Readonly<{
 }
 
 type CollectionContractAdmissionRow = Parameters<typeof parseCurrentAccount>[0] & Readonly<{
-    accountId: string;
     pluginId: string | null;
     desiredVersion: string | null;
     enabled: boolean | number | null;
@@ -625,7 +625,7 @@ async function readCollectionContractAdmissions(
             ? prisma.sql`a.${identifier("id")} = ${chunk[0]}`
             : prisma.sql`a.${identifier("id")} IN (${prisma.join([...chunk])})`;
         const rows = await database.$queryRaw<CollectionContractAdmissionRow[]>(prisma.sql`
-            SELECT a.${identifier("id")} AS ${identifier("accountId")},
+            SELECT a.${identifier("id")},
                 a.${identifier("publicKey")}, a.${identifier("encryptionMode")},
                 a.${identifier("contentPublicKey")}, a.${identifier("contentPublicKeySig")}, a.${identifier("seq")},
                 i.${identifier("pluginId")}, i.${identifier("desiredVersion")}, i.${identifier("enabled")},
@@ -642,7 +642,7 @@ async function readCollectionContractAdmissions(
                 ON i.${identifier("accountId")} = a.${identifier("id")} AND i.${identifier("pluginId")} = ${pluginId}
             WHERE ${accountFilter}
         `);
-        for (const row of rows) byAccountId.set(row.accountId, row);
+        for (const row of rows) byAccountId.set(row.id, row);
     }
     return byAccountId;
 }
@@ -902,7 +902,7 @@ export async function readPluginCollectionPresence(input: Readonly<{
     ))).values()];
     const snapshot = await inReadSnapshot(async tx => {
         const account = await tx.account.findUnique({ where: { id: input.accountId }, select: {
-            publicKey: true, encryptionMode: true, contentPublicKey: true, contentPublicKeySig: true, seq: true,
+            id: true, publicKey: true, encryptionMode: true, contentPublicKey: true, contentPublicKeySig: true, seq: true,
         } });
         if (!account) throw new PluginCollectionReadOperationError("collection_unavailable");
         const current = parseCurrentAccount(account);
