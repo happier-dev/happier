@@ -76,7 +76,7 @@ Keep the approved contract stable. The orchestrator alone updates overall execut
 
 Record a durable transition only when it changes gate readiness, dependency availability, blocker state, approved authority/contract, substantial review-boundary state, or final verdict. Ordinary dispatches, RED/GREEN iterations, fixes, validations, and self-checks remain in command output and concise handoffs. Do not turn the plan into a transcript or create parallel ledgers.
 
-After compaction or resume, reread the plan pivot and mutable execution state only when they are no longer active or may have changed. Reuse completed evidence and run identities rather than restarting work. Never persist credentials or private access material in plans or reports.
+After compaction or resume, reread the plan pivot and mutable execution state only when they are no longer active or may have changed. Interrupted is not blocked: after a restart, usage limit or context loss, reconnect to the existing operations and handles (runs, gate units, worker jobs) and reuse completed evidence before starting replacements. An active session is not proof of productive work. Never persist credentials or private access material in plans or reports.
 
 ## 7. Monitor, integrate, and review at usable boundaries
 

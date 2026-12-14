@@ -33,6 +33,8 @@ Imports, registrations, types, file existence, mocked wiring, and helper tests a
 
 Preserve every authorized outcome: integration, migration, removals, compatibility, UX, accessibility, security, privacy, performance, platform behavior, testing, and validation. Solution economy simplifies the implementation inside that boundary; it never reduces the boundary.
 
+Before removing, narrowing or moving a user-visible capability (a mode, where something can run, a provider, a platform, a choice), name its current user-facing contract and the owner ruling that allows the change. Cite that ruling in the commit as `Owner-Ruling: <row or board heading>`. A security or performance correction keeps the experience wherever the requirement still applies.
+
 ## 3. Discover the current owner and affected corridor
 
 Before production changes, inspect enough current evidence to name:
@@ -138,7 +140,7 @@ Classify unexpected failures before changing code: production defect, test drift
 
 ## 8. Validate the outcome, not implementation presence
 
-Run the narrowest deciding GREEN check, then broaden according to reachability, silence of failure, blast radius, and reversibility. Exercise relevant happy, edge, failure, cancellation, recovery, persistence, compatibility, platform, and neighboring-owner behavior without manufacturing Cartesian matrices.
+Run the narrowest deciding GREEN check, then broaden according to reachability, silence of failure, blast radius, and reversibility. Exercise relevant happy, edge, failure, cancellation, recovery, persistence, compatibility, platform, and neighboring-owner behavior without manufacturing Cartesian matrices. For each behaviour change, exercise the [nearest real downstream effect](../happier-testing/SKILL.md#seam-tests-required-when-a-change-crosses-a-seam).
 
 Report verification gates per item, preserving each item's pass, failure or blocked prerequisite rather than marking an entire batch failed because one item failed.
 
@@ -159,6 +161,8 @@ Continuously perform compact author self-review without creating a separate revi
 Use `.agents/skills/happier-review` for an explicit review request, a substantial integrated boundary, a risk-selected independent gate, or a review-plus-fix loop. Review findings are candidate claims. Re-derive accepted findings, separate defect from proposed mechanism, and cluster fixes by originating cause and canonical owner.
 
 After a fix batch, recheck only the accepted-finding delta and paths needed to verify it. After three fixes on one owner, stop before a fourth patch and run [happier-review's intent mode](../happier-review/references/intent-review.md) on the whole owner. Repeat a full review only when the contract, architecture, scope, boundary, or risk materially changed.
+
+When an independent review changes the implementation approach, the implementing lane updates that unit's current instruction in its existing report or tracker at once. Record what was accepted, what is superseded and why the new approach still serves the approved outcome, and the proof that remains. Do not create a new registry.
 
 ## 10. Close from evidence
 
