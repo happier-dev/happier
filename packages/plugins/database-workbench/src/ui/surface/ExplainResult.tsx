@@ -55,7 +55,7 @@ function stepFigure(
 ): string {
   return plan.measured
     ? (formatDuration(step.own) ?? '')
-    : translate('plugins.database.console.explainCost', 'cost {cost}', {
+    : translate('plugins.database.console.explainCostValue', 'cost {cost}', {
         cost: cost.format(step.own),
       });
 }
