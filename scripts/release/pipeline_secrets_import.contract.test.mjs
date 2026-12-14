@@ -11,7 +11,7 @@ function writeExecutable(filePath, contents) {
   fs.chmodSync(filePath, 0o755);
 }
 
-function createFakeSecurity({ dir, storePath, opsPath }) {
+function createFakeKeychain({ dir, storePath, opsPath }) {
   const securityPath = path.join(dir, 'security');
   writeExecutable(
     securityPath,
@@ -63,30 +63,26 @@ if [ "\${cmd}" = "find-generic-password" ]; then
   exit 0
 fi
 
-if [ "\${cmd}" = "add-generic-password" ]; then
-  svc=""
-  acct=""
-  pw=""
-  while [ "\${#}" -gt 0 ]; do
-    if [ "\${1}" = "-s" ]; then svc="\${2:-}"; shift 2; continue; fi
-    if [ "\${1}" = "-a" ]; then acct="\${2:-}"; shift 2; continue; fi
-    if [ "\${1}" = "-w" ]; then
-      pw="\${2:-}"
-      shift 2
-      continue
-    fi
-    shift 1
-  done
-  key="$(key_for "\${svc}" "\${acct}")"
-  STORE="\${store}" KEY="\${key}" PW="\${pw}" node -e 'const fs=require(\"fs\");const store=process.env.STORE;const key=process.env.KEY;const pw=process.env.PW;let obj={};try{obj=JSON.parse(fs.readFileSync(store,\"utf8\"))}catch{};obj[key]=pw;fs.writeFileSync(store,JSON.stringify(obj),\"utf8\");'
-  exit 0
-fi
-
 echo "unsupported security subcommand: \${cmd}" >&2
 exit 2
 `,
   );
-  return securityPath;
+  writeExecutable(
+    path.join(dir, 'swift'),
+    `#!/usr/bin/env node
+const fs = require('node:fs');
+const [writer, service, account] = process.argv.slice(2);
+if (!writer.endsWith('write-keychain-bundle.swift') || process.argv.length !== 5) process.exit(2);
+
+const storePath = process.env.SECURITY_STORE_PATH;
+const store = fs.existsSync(storePath) ? JSON.parse(fs.readFileSync(storePath, 'utf8')) : {};
+const bundle = fs.readFileSync(0, 'utf8');
+JSON.parse(bundle);
+store[service + '::' + account] = bundle;
+fs.writeFileSync(storePath, JSON.stringify(store), 'utf8');
+fs.appendFileSync(process.env.SECURITY_OPS_PATH, 'write-keychain-bundle\\n');
+`,
+  );
 }
 
 test('secrets-import merges dotenv values into Keychain bundle without printing values', async () => {
@@ -99,7 +95,7 @@ test('secrets-import merges dotenv values into Keychain bundle without printing 
   const opsPath = path.join(tmpDir, 'ops.txt');
   const binDir = path.join(tmpDir, 'bin');
   fs.mkdirSync(binDir, { recursive: true });
-  createFakeSecurity({ dir: binDir, storePath, opsPath });
+  createFakeKeychain({ dir: binDir, storePath, opsPath });
 
   const service = 'happier/pipeline-test';
   const baseAccount = 'tester/base';
@@ -173,7 +169,7 @@ test('secrets-import supports only-missing (does not overwrite existing keys)', 
   const opsPath = path.join(tmpDir, 'ops.txt');
   const binDir = path.join(tmpDir, 'bin');
   fs.mkdirSync(binDir, { recursive: true });
-  createFakeSecurity({ dir: binDir, storePath, opsPath });
+  createFakeKeychain({ dir: binDir, storePath, opsPath });
 
   const service = 'happier/pipeline-test';
   const baseAccount = 'tester/base';
@@ -234,7 +230,7 @@ test('secrets-import dry-run does not write to Keychain bundle', async () => {
   const opsPath = path.join(tmpDir, 'ops.txt');
   const binDir = path.join(tmpDir, 'bin');
   fs.mkdirSync(binDir, { recursive: true });
-  createFakeSecurity({ dir: binDir, storePath, opsPath });
+  createFakeKeychain({ dir: binDir, storePath, opsPath });
 
   const service = 'happier/pipeline-test';
   const baseAccount = 'tester/base';
@@ -284,7 +280,7 @@ test('secrets-import dry-run does not write to Keychain bundle', async () => {
 
   const ops = fs.readFileSync(opsPath, 'utf8');
   assert.match(ops, /^find-generic-password\b/m);
-  assert.doesNotMatch(ops, /^add-generic-password\b/m);
+  assert.doesNotMatch(ops, /^write-keychain-bundle\b/m);
 });
 
 test('secrets-import can import base+env files into separate Keychain bundle accounts', async () => {
@@ -297,7 +293,7 @@ test('secrets-import can import base+env files into separate Keychain bundle acc
   const opsPath = path.join(tmpDir, 'ops.txt');
   const binDir = path.join(tmpDir, 'bin');
   fs.mkdirSync(binDir, { recursive: true });
-  createFakeSecurity({ dir: binDir, storePath, opsPath });
+  createFakeKeychain({ dir: binDir, storePath, opsPath });
 
   const service = 'happier/pipeline-test';
   fs.writeFileSync(storePath, JSON.stringify({}), 'utf8');
@@ -355,7 +351,7 @@ test('secrets-import can optionally remove imported env files when --cleanup-env
   const opsPath = path.join(tmpDir, 'ops.txt');
   const binDir = path.join(tmpDir, 'bin');
   fs.mkdirSync(binDir, { recursive: true });
-  createFakeSecurity({ dir: binDir, storePath, opsPath });
+  createFakeKeychain({ dir: binDir, storePath, opsPath });
 
   const service = 'happier/pipeline-test';
   fs.writeFileSync(storePath, JSON.stringify({}), 'utf8');
