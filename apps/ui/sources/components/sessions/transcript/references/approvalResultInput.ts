@@ -1,16 +1,10 @@
 import { readSessionMessageProvenance } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
-import { ApprovalExecutionV2Schema, ApprovalRequestV2StatusSchema } from '@happier-dev/protocol/approvals/approvalRequestV1';
+import { APPROVAL_RESULT_LOCAL_ID_PREFIX, ApprovalExecutionV2Schema, ApprovalRequestV2StatusSchema } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { readActionFailurePresentationV1 } from '@happier-dev/protocol/actions/actionFailurePresentation';
 import { WORKFLOW_TRIGGER_ADD_ACTION_ID } from '@happier-dev/protocol/actions/workflowTriggerActionIds';
 import { formatApprovalStatusLabel } from '@/components/approvals/approvalStatusLabel';
 import { resolveActionTitle } from '@/text/actionTitles';
 import { t } from '@/text';
-
-/**
- * The local id `actionExecutor` gives the decided approval's result when it delivers it to the
- * requesting Session as host input (`packages/protocol/src/actions/actionExecutor.ts`).
- */
-const APPROVAL_RESULT_LOCAL_ID_PREFIX = 'approval-result:';
 
 export function approvalResultLocalId(artifactId: string): string {
   return `${APPROVAL_RESULT_LOCAL_ID_PREFIX}${artifactId}`;

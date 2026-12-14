@@ -8141,6 +8141,7 @@ export type WorkflowAcceptedAuthorizationV1 = {
             pendingResetStartAdmission?: ActionDtoShape_37741e22f7bf954a;
             approvalDecisionAdmission?: ActionDtoShape_048de2c2d751199d;
             deploymentReadAdmission?: ActionDtoShape_6e376d091310bc50;
+            verifiedPresentSessionInput?: true | undefined;
             terminalDatabasePerson?: true | undefined;
             deploymentTelemetryRead?: ActionDtoShape_6f5419af13e4220f;
             deploymentDatabaseAccess?: ActionDtoShape_ceeb7febbeddac6d;
@@ -8213,6 +8214,7 @@ export type WorkflowAcceptedAuthorizationV1 = {
             pendingResetStartAdmission?: ActionDtoShape_37741e22f7bf954a;
             approvalDecisionAdmission?: ActionDtoShape_048de2c2d751199d;
             deploymentReadAdmission?: ActionDtoShape_6e376d091310bc50;
+            verifiedPresentSessionInput?: true | undefined;
             terminalDatabasePerson?: true | undefined;
             deploymentTelemetryRead?: ActionDtoShape_6f5419af13e4220f;
             deploymentDatabaseAccess?: ActionDtoShape_ceeb7febbeddac6d;
@@ -8328,6 +8330,7 @@ export type WorkflowAcceptedAuthorizationV1 = {
             pendingResetStartAdmission?: ActionDtoShape_37741e22f7bf954a;
             approvalDecisionAdmission?: ActionDtoShape_048de2c2d751199d;
             deploymentReadAdmission?: ActionDtoShape_6e376d091310bc50;
+            verifiedPresentSessionInput?: true | undefined;
             terminalDatabasePerson?: true | undefined;
             deploymentTelemetryRead?: ActionDtoShape_6f5419af13e4220f;
             deploymentDatabaseAccess?: ActionDtoShape_ceeb7febbeddac6d;

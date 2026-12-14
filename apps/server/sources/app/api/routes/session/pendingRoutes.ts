@@ -74,7 +74,7 @@ import {
 } from "@/app/session/pending/publishPendingMutation";
 import { controlAutonomousExchange, readAutonomousExchangeControl } from '@/app/session/pending/autonomousExchangeControl';
 import { AccountRouteAuthenticationForbiddenResponseSchema } from '@/app/api/utils/enableAuthentication';
-import { SESSION_FOLLOW_INPUT_ADMISSION_FIELDS_V1, SESSION_NEXT_TURN_NOTE_ADMISSION_FIELDS_V1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
+import { SESSION_FOLLOW_INPUT_ADMISSION_FIELDS_V1, SESSION_PENDING_AUTOMATED_INPUT_FIELDS_V1, SESSION_NEXT_TURN_NOTE_ADMISSION_FIELDS_V1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { SessionPendingEnqueueByMachineResponseV1Schema, SessionPendingTemplateOnboardingRequestV1Schema } from '@happier-dev/protocol/sessions/messages/sessionPendingMachineAdmissionV1';
 import { MachineReachDenialDetailsV1Schema } from '@happier-dev/protocol/account/settings/sessionAgentSpawnPolicyV1';
 import { readRequestMachineDriveCaller } from '@/app/machines/machineDriveReach';
@@ -658,6 +658,7 @@ function registerSessionPendingResource(app: Fastify, executionRunTarget: boolea
                         usageTimingV1: pendingUsageTimingSchema,
                         ...SESSION_FOLLOW_INPUT_ADMISSION_FIELDS_V1,
                         ...SESSION_NEXT_TURN_NOTE_ADMISSION_FIELDS_V1,
+                        ...SESSION_PENDING_AUTOMATED_INPUT_FIELDS_V1,
                         reply: z.optional(SessionMessageReplyAdmissionV1Schema),
                         localId: PendingLocalIdSchema,
                         messageRole: z.optional(z.unknown()),
@@ -674,6 +675,7 @@ function registerSessionPendingResource(app: Fastify, executionRunTarget: boolea
                         usageTimingV1: pendingUsageTimingSchema,
                         ...SESSION_FOLLOW_INPUT_ADMISSION_FIELDS_V1,
                         ...SESSION_NEXT_TURN_NOTE_ADMISSION_FIELDS_V1,
+                        ...SESSION_PENDING_AUTOMATED_INPUT_FIELDS_V1,
                         reply: z.optional(SessionMessageReplyAdmissionV1Schema),
                         localId: PendingLocalIdSchema,
                         messageRole: z.optional(z.unknown()),
@@ -751,18 +753,19 @@ function registerSessionPendingResource(app: Fastify, executionRunTarget: boolea
             const targetMachineId = body && typeof body === 'object' && 'targetMachineId' in body
                 && typeof body.targetMachineId === 'string' ? body.targetMachineId : undefined;
             const replyIntent = body && typeof body === 'object' && 'reply' in body ? SessionMessageReplyAdmissionV1Schema.parse(body.reply) : undefined;
-            const followAdmission = body && typeof body === 'object' ? {
+            const inputAdmission = body && typeof body === 'object' ? {
                 followSourceApp: app,
                 ...('usageTimingV1' in body ? { usageTimingV1: pendingUsageTimingSchema.parse(body.usageTimingV1) } : {}),
                 ...('followSources' in body ? { followSources: SESSION_FOLLOW_INPUT_ADMISSION_FIELDS_V1.followSources.parse(body.followSources) } : {}),
                 ...('followRelations' in body ? { followRelations: SESSION_FOLLOW_INPUT_ADMISSION_FIELDS_V1.followRelations.parse(body.followRelations) } : {}),
                 ...('followDeliveryV1' in body ? { followDeliveryV1: SESSION_FOLLOW_INPUT_ADMISSION_FIELDS_V1.followDeliveryV1.parse(body.followDeliveryV1) } : {}),
+                ...('automatedInput' in body && body.automatedInput === true ? { automatedInput: true as const } : {}),
                 ...('nextTurnNote' in body ? { nextTurnNote: SESSION_NEXT_TURN_NOTE_ADMISSION_FIELDS_V1.nextTurnNote.parse(body.nextTurnNote) } : {}),
             } : {};
             const driveReach = readRequestMachineDriveCaller(request) ?? null;
             const res = await (content
                 ? enqueuePendingMessage({
-                      ...followAdmission,
+                      ...inputAdmission,
                       actorUserId: request.userId,
                       ...(replyIntent ? { reply: replyIntent } : {}),
                       authentication: readSessionAccessAuthenticationFromRequest(request),
@@ -780,7 +783,7 @@ function registerSessionPendingResource(app: Fastify, executionRunTarget: boolea
                       ...(typeof request.id === "string" ? { diagnosticCorrelationId: request.id } : {}),
                   })
                 : enqueuePendingMessage({
-                      ...followAdmission,
+                      ...inputAdmission,
                       actorUserId: request.userId,
                       ...(replyIntent ? { reply: replyIntent } : {}),
                       authentication: readSessionAccessAuthenticationFromRequest(request),

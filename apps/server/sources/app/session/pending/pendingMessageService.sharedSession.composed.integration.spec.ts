@@ -8991,6 +8991,389 @@ describe("pendingMessageService (shared sessions)", () => {
         }
     });
 
+    const runPendingSenderCases = ["owner", "owner-foreign-carrier", "automation", "api-token", "session-runtime", "other-person", "share-link",
+        "unsigned-machine", "automation-edit", "signed-owner", "signed-owner-foreign-carrier", "signed-other-person", "signed-agent",
+        "signed-automation", "signed-old"] as const;
+    const mainPendingSenderCases = ["owner-foreign-carrier", "signed-owner-foreign-carrier", "other-person", "signed-other-person",
+        "automation", "signed-automation", "unsigned-machine", "signed-old", "approval-result", "approval-result-edit",
+        "cli-continuation", "cli-manager", "cli-follow", "legacy-continuation", "legacy-follow", "cli-terminal"] as const;
+    it.each([
+        ...runPendingSenderCases.map(sender => ["Run", sender] as const),
+        ...mainPendingSenderCases.map(sender => ["Session", sender] as const),
+    ])(
+        "materializes the verified %s sender through Home for %s",
+        async (destination, sender) => {
+            harness.resetEnv({ HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: "optional", HAPPIER_FEATURE_SESSIONS_FOLLOWING__ENABLED: "true" });
+            const protocol = await import("@happier-dev/protocol");
+            const { createMaterializedEphemeralRunnerFixture } = await import("@/app/ephemeralRunner/materializedRunner.testkit");
+            const { preparePlainAccountApiTokenLabel } = await import("@/testkit/privateLabelFixture");
+            const homeId = await getOrCreateServerIdentityId();
+            const fixture = await createMaterializedEphemeralRunnerFixture({ sessionActive: true });
+            const { accountId, sessionId } = fixture;
+            const cliSend = sender.startsWith("cli-");
+            const follow = sender === "cli-follow" || sender === "legacy-follow";
+            const continuation = sender === "cli-continuation" || sender === "legacy-continuation";
+            const approvalResult = sender === "approval-result" || sender === "approval-result-edit";
+            const ownerOnForeignCarrier = sender === "owner-foreign-carrier" || sender === "signed-owner-foreign-carrier";
+            const terminal = sender === "cli-terminal";
+            const foreignCarrier = ownerOnForeignCarrier || (cliSend && !terminal);
+            const installedAccountId = foreignCarrier
+                ? (await db.account.create({ data: { publicKey: `pending-custodian-${randomUUID()}`, encryptionMode: "plain" } })).id : accountId;
+            const standardMachine = foreignCarrier || terminal || sender === "signed-agent" || sender === "signed-other-person";
+            const machineId = standardMachine ? randomUUID() : fixture.machineId;
+            const installationId = standardMachine ? randomUUID() : fixture.installationId;
+            if (standardMachine) {
+                await db.machine.create({ data: {
+                    id: machineId, accountId: installedAccountId,
+                    metadata: encodePlainMachineStoredContent({ host: "fixture", platform: "linux", happyCliVersion: "test",
+                        homeDir: "/home/test", happyHomeDir: "/home/test/.happier" }),
+                    dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER), installationId,
+                    active: true, lastActiveAt: new Date(),
+                } });
+                await db.accessKey.create({ data: { accountId, sessionId, machineId, data: "hosted access" } });
+            }
+            if (foreignCarrier) {
+                const { setEligibleMachineAccessGrantInTx } = await import("@/testkit/machineAccessGrant.testkit");
+                await expect(inTx(tx => setEligibleMachineAccessGrantInTx(tx, {
+                    actorAccountId: installedAccountId, machineId, principal: { kind: "account", accountId }, level: "admin",
+                }))).resolves.toMatchObject({ kind: "saved" });
+            }
+            let sessionMetadata;
+            if (cliSend) {
+                const metadata = createTestMetadata({ machineId });
+                const owner = protocol.createSessionOwnerMetadataV1({ metadata });
+                if (!owner.ok) throw new Error("Owner metadata fixture refused");
+                sessionMetadata = {
+                    metadata: JSON.stringify(protocol.projectSessionSharedMetadataV1({ metadata })),
+                    ownerMetadata: protocol.encodeSessionOwnerMetadataEnvelopeV1(
+                        protocol.createPlainSessionOwnerMetadataEnvelopeV1(owner.ownerMetadata),
+                    ),
+                };
+            }
+            await db.session.update({ where: { id: sessionId }, data: { currentStorageState: "hosted",
+                runtimeMachineTarget: { homeId, accountId, sessionId, machineId, installationId },
+                ...sessionMetadata } });
+            await db.machine.update({ where: { id: machineId }, data: {
+                operationProtocolCapabilities: { sessionInputAdmission: { protocolVersions: [1, 2] },
+                    externalActionExecutionAuthorization: { protocolVersions: [1] } },
+                operationProtocolCapabilitiesRevision: 1,
+            } });
+            const binding = { accountId, machineId, sessionId };
+            const socket = createFakeSocket({ data: { authAuthority: "present_user", clientType: "session-scoped", userId: accountId } });
+            const presence = createSessionPublisherPresence();
+            const publisher = await presence.registerPublisher({
+                socket, binding, completeActivitySnapshot: { state: "idle", activeCount: 0 },
+            });
+            expect(publisher, JSON.stringify(publisher, (_key, value) => typeof value === "bigint" ? String(value) : value))
+                .toMatchObject({ status: "registered" });
+            sessionUpdateHandler(accountId, socket as unknown as Parameters<typeof sessionUpdateHandler>[1], {
+                connectionType: "session-scoped", socket, userId: accountId, sessionId, machineId,
+            } as unknown as Parameters<typeof sessionUpdateHandler>[2], { presence, binding });
+            let followInput: Pick<Parameters<typeof sendSessionMessage>[0], "inputAdmission" | "followRelations"> | undefined;
+            let followDeliveryV1: SessionInputAdmissionReceiptV1["followDeliveryV1"];
+            let localId = approvalResult ? `approval-result:${randomUUID()}` : randomUUID();
+            if (follow) {
+                const source = await createSession(accountId);
+                await db.session.update({ where: { id: source.id }, data: { agentStateVersion: 1 } });
+                expect(await setSessionManager({ accountId, sessionId: source.id, managerSessionId: sessionId,
+                    expectedManagerSessionId: null, authentication })).toMatchObject({ ok: true });
+                const edge = await db.sessionFollowEdge.findUniqueOrThrow({ where: { managerSourceSessionId: source.id } });
+                followDeliveryV1 = { v: 1, delivery: "wake", original: { sourceSessionId: source.id,
+                    sourceRequests: { agentStateVersion: 1, requests: [{ requestId: "question", createdAt: 1 }] } },
+                    requestEvents: [{ requestId: "question", event: { kind: "needs_you", type: "decision" } }] };
+                const host = buildTrustedHostSessionInputAdmissionV1("agent");
+                followInput = { inputAdmission: { ...host, request: { ...host.request, followDeliveryV1 } },
+                    followRelations: [{ relation: "manager", attachedAt: edge.attachedAt.getTime() }] };
+                localId = deriveSessionFollowInputLocalIdV1({ destinationSessionId: sessionId, original: followDeliveryV1.original });
+            }
+            const recipient = destination === "Run" ? { kind: "execution_run" as const, runId: "run-sender" } : undefined;
+            const content = { t: "plain" as const, v: {
+                role: "user", content: { type: "text", text: "Run input" },
+                ...(recipient ? { meta: { happier: { kind: "participant_message.v1", payload: { recipient } } } } : {}),
+            } };
+            const body = { ...(recipient ? { v: 1 } : {}), localId, targetMachineId: machineId, messageRole: "user", content };
+            let expectedAccountId = accountId;
+            const signedRestricted = sender === "signed-automation" || sender === "signed-other-person";
+            const restricted = sender === "api-token" || sender === "session-runtime" || sender === "share-link" || signedRestricted;
+            const { AUTHORITY_CEILING_HEADER_V1, resolveInvocationAuthority } = await import("@happier-dev/protocol/actions/invocationAuthority");
+            const automationCeiling = { [AUTHORITY_CEILING_HEADER_V1]: "account_automation" };
+            let token = fixture.accountToken;
+            if (sender === "other-person" || sender === "signed-other-person") {
+                const collaborator = await createAccount("run-sender-editor");
+                await db.account.update({ where: { id: collaborator.id }, data: { encryptionMode: "plain" } });
+                await shareSession({ sessionId, ownerId: accountId, participantId: collaborator.id, accessLevel: "edit" });
+                token = await auth.createToken(collaborator.id, undefined,
+                    { signIn: { none: "readiness" }, kind: "account", authority: "present_user" });
+                expectedAccountId = collaborator.id;
+                if (sender === "signed-other-person") {
+                    const { setEligibleMachineAccessGrantInTx } = await import("@/testkit/machineAccessGrant.testkit");
+                    await expect(inTx(tx => setEligibleMachineAccessGrantInTx(tx, {
+                        actorAccountId: installedAccountId, machineId,
+                        principal: { kind: "account", accountId: collaborator.id }, level: "admin",
+                    }))).resolves.toMatchObject({ kind: "saved" });
+                }
+            }
+
+            const viaMachine = sender === "unsigned-machine" || sender.startsWith("signed-");
+            if (viaMachine) {
+                const { machineUpdateHandler } = await import("@/app/api/socket/machineUpdateHandler");
+                const { VERIFIED_MACHINE_INSTALLATION_ID_SOCKET_DATA_KEY } = await import("@/app/api/socket/machineSocketInstallationProof");
+                const keys = tweetnacl.sign.keyPair();
+                const machine = await db.machine.update({ where: { id: machineId },
+                    data: { installationPublicKey: new Uint8Array(keys.publicKey) } });
+                const io = new SocketIOServer(createServer());
+                try {
+                    const machineSocket = createAuthenticatedFakeSocket({ nsp: io.of("/"), data: {
+                        clientType: "machine-scoped", machineId,
+                        [VERIFIED_MACHINE_INSTALLATION_ID_SOCKET_DATA_KEY]: machine.installationId,
+                    } });
+                    machineUpdateHandler(installedAccountId, machineSocket as unknown as Parameters<typeof machineUpdateHandler>[1], {
+                        operationSocketBatchLimits: { ok: true, limits: { maxItems: 200, maxSerializedBytes: 524_288 } },
+                        resolveCurrentSessionMachine: async () => machineId,
+                    });
+                    const event = recipient ? protocol.SESSION_PENDING_EXECUTION_RUN_ENQUEUE_BY_MACHINE_EVENT_V2
+                        : protocol.SESSION_PENDING_ENQUEUE_BY_MACHINE_EVENT_V1;
+                    const enqueue = { sessionId, targetMachineId: machineId, localId, content,
+                        requestedAction: { v: 1, kind: "enqueue" },
+                    };
+                    const request = recipient
+                        ? protocol.SessionPendingExecutionRunEnqueueByMachineRequestV2Schema.parse({ ...enqueue, v: 2, recipient })
+                        : protocol.SessionPendingEnqueueByMachineRequestV1Schema.parse({ ...enqueue, v: 1 });
+                    let externalAction;
+                    if (sender !== "unsigned-machine") {
+                        if (!machine.installationId) throw new Error("Missing test installation");
+                        const target = { kind: "session" as const, sessionId };
+                        const requestId = randomUUID();
+                        const { SESSION_MESSAGE_SEND_ACTION_ID_V1: actionId } = await import("@happier-dev/protocol/actions/actionIds");
+                        const envelope = { v: 1 as const, requestId,
+                            target: sender === "signed-agent" ? { kind: "machine" as const, machineId } : target,
+                            input: { sessionId, ...(recipient ? { recipient } : {}), message: "Run input" } };
+                        let authorization: ReturnType<typeof protocol.ExternalActionExecutionAuthorizationV1Schema.parse> | undefined;
+                        if (sender === "signed-old") {
+                            const account = await db.account.findUniqueOrThrow({ where: { id: accountId } });
+                            authorization = await auth.mintExternalActionExecutionAuthorization({ accountId,
+                                authentication: { kind: "account", tokenEpoch: account.tokenEpoch },
+                                serverIdentityId: await getOrCreateServerIdentityId(), machineId, actionId, requestId, target,
+                                requestEnvelopeDigest: protocol.computeExternalActionRequestEnvelopeDigestV1(envelope),
+                            });
+                        } else {
+                            const { registerExternalActionRoutes } = await import("@/app/api/routes/actions/registerExternalActionRoutes");
+                            const { createExternalActionDaemonDispatcher } = await import("@/app/api/socket/externalActionDispatcher");
+                            const appSend = sender === "signed-owner-foreign-carrier" || sender === "signed-automation";
+                            let agentOrigin;
+                            if (sender === "signed-agent") {
+                                const { SessionActionRpcOriginV1Schema } = await import("@happier-dev/protocol/socketRpc");
+                                const { signMachineInstallationProof } = await import("@happier-dev/protocol/machines/identity/installationIdentity");
+                                const sessionActionOrigin = SessionActionRpcOriginV1Schema.parse({ v: 1,
+                                    caller: { kind: "session", sessionId, starterDepth: 0, turnDepth: 1 },
+                                    sourceTurnId: "sender-agent-turn", callerPermissionMode: "read-only", requestId,
+                                    causalPermissionAuthority: { kind: "admittedSessionInputV1", admittedPermissionCeiling: "read-only" },
+                                });
+                                const sessionActionSource = { machineId, installationId: machine.installationId };
+                                agentOrigin = { sessionActionOrigin, sessionActionSource,
+                                    installationProof: signMachineInstallationProof({ privateKey: keys.secretKey, payload: {
+                                        version: 1, accountId, ...sessionActionSource,
+                                        externalActionOrigin: { homeId: await getOrCreateServerIdentityId(), actionId, requestId,
+                                            requestEnvelopeDigest: protocol.computeExternalActionRequestEnvelopeDigestV1(envelope), origin: sessionActionOrigin },
+                                    } }),
+                                };
+                            }
+                            await withAuthenticatedTestApp(app => {
+                                app.decorate("resolveCurrentSessionMachine", async () => machineId);
+                                registerExternalActionRoutes(app, { dispatch: createExternalActionDaemonDispatcher({
+                                    io, resolveSessionMachine: async () => machineId,
+                                    forwardRpc: async ({ callParams, targetUserId }) => {
+                                        expect(targetUserId).toBe(installedAccountId);
+                                        const packet = protocol.ExternalActionDaemonDispatchRequestSchema.parse(callParams);
+                                        authorization = packet.executionAuthorization;
+                                        const response = protocol.prepareExternalActionResponseEnvelopeV1({ v: 1,
+                                            actionId, requestId, execution: { ok: true, result: { status: "accepted" } } });
+                                        return { ok: true, result: protocol.createExternalActionDaemonDispatchResponseV1(response) };
+                                    },
+                                }) });
+                            }, async app => {
+                                const issued = await app.inject({ method: "POST",
+                                    url: appSend ? `/v1/actions/${actionId}` : protocol.bindExternalActionExecutionAuthorizationHttpPathV1(actionId),
+                                    headers: { authorization: `Bearer ${token}`,
+                                        ...(sender === "signed-automation" ? automationCeiling : {}) },
+                                    payload: appSend ? envelope : { v: 1, machineId, envelope, ...agentOrigin },
+                                });
+                                if (sender === "signed-automation") {
+                                    expect(issued.statusCode, issued.body).toBe(403);
+                                    expect(issued.json()).toMatchObject({ code: "machine_reach_denied" });
+                                    return;
+                                }
+                                if (sender === "signed-other-person") {
+                                    expect(issued.statusCode, issued.body).toBe(409);
+                                    expect(issued.json()).toMatchObject({ code: "target_unavailable" });
+                                    return;
+                                }
+                                expect(issued.statusCode, issued.body).toBe(200);
+                                if (!appSend) authorization = protocol.ExternalActionExecutionAuthorizationV1Schema.parse(issued.json());
+                            }, { authentication: "real" });
+                        }
+                        if (!signedRestricted) {
+                            if (!authorization) throw new Error("Expected Home-issued authorization");
+                            expect(authorization.binding).toMatchObject({ accountId: expectedAccountId, custodianAccountId: installedAccountId });
+                            externalAction = { v: 1, authorization, target, effectActionId: actionId, installationId: machine.installationId,
+                                machineSignature: protocol.signExternalActionMachineRpcRequestV1({
+                                    authorizationToken: authorization.token, target, effectActionId: actionId,
+                                    installationId: machine.installationId, requestId, event, method: event,
+                                    params: request, privateKey: keys.secretKey,
+                                }) };
+                        }
+                    }
+                    if (!signedRestricted) {
+                        let accepted: unknown;
+                        await getSocketHandler(machineSocket, event)({ ...request, ...(externalAction ? { externalAction } : {}) },
+                            (value: unknown) => { accepted = value; });
+                        expect(accepted, JSON.stringify(accepted)).toMatchObject({ v: request.v, result: { status: "accepted", localId } });
+                    }
+                } finally {
+                    await io.close();
+                }
+            } else {
+                let automationToken: string | undefined;
+                if (sender === "automation" || sender === "automation-edit") {
+                    automationToken = await auth.createToken(accountId, undefined, { signIn: "new", kind: "terminal", authority: "account_automation" });
+                    const verified = await auth.verifyToken(automationToken);
+                    if (!verified?.signIn?.id) throw new Error("Expected a bound automation sign-in");
+                    await db.machine.update({ where: { id: machineId }, data: { signInId: verified.signIn.id, driveReach: { kind: "own_machine" } } });
+                    if (sender === "automation") token = automationToken;
+                }
+                if (sender === "api-token") {
+                    const pat = await auth.createApiToken({
+                        accountId, tokenId: randomUUID(), label: await preparePlainAccountApiTokenLabel(accountId, "Run sender"),
+                        grant: { ...protocol.API_TOKEN_FULL_GRANT_V1, actions: { families: [], ids: ["session.message.send"] },
+                            targets: { sessions: [sessionId], machines: [] } },
+                    });
+                    token = pat.token;
+                } else if (sender === "session-runtime") {
+                    token = fixture.token;
+                }
+                const url = recipient ? `/v2/sessions/${sessionId}/execution-runs/${recipient.runId}/pending` : `/v2/sessions/${sessionId}/pending`;
+                let linkHeaders: Record<string, string> | undefined;
+                if (sender === "share-link") {
+                    const { createHash } = await import("node:crypto");
+                    const { createPublicShareMessagesAccessToken, PUBLIC_SHARE_MESSAGES_ACCESS_TOKEN_HEADER } =
+                        await import("@/app/api/routes/share/publicShareMessageAccessGrant");
+                    const link = randomUUID();
+                    const tokenHash = createHash("sha256").update(link).digest();
+                    const publication = await db.publicSessionShare.create({ data: {
+                        sessionId, createdByUserId: accountId, tokenHash, isConsentRequired: false,
+                    } });
+                    linkHeaders = { [PUBLIC_SHARE_MESSAGES_ACCESS_TOKEN_HEADER]: createPublicShareMessagesAccessToken({
+                        publicShareId: publication.id, sessionId, tokenHashHex: tokenHash.toString("hex"),
+                    }) };
+                }
+                const headers = { ...(linkHeaders ?? { authorization: `Bearer ${token}` }), "x-happier-account-stored-content-protocol": "4",
+                    ...(sender === "automation" ? automationCeiling : {}) };
+                await withAuthenticatedTestApp(app => {
+                    if (cliSend) {
+                        registerSessionListingRoutes(app);
+                        registerAccountEncryptionRoutes(app);
+                    }
+                    sessionPendingRoutes(app);
+                }, async app => {
+                    if (cliSend) {
+                        const origin = "https://verified-pending-sender.test";
+                        const restore = installAxiosFastifyAdapter({ app, origin });
+                        try {
+                            const cliToken = await auth.createToken(accountId, undefined, terminal
+                                ? { signIn: "new", kind: "terminal", authority: "account_automation" }
+                                : { signIn: "new", kind: "account", authority: "present_user" });
+                            if (terminal) {
+                                const signInId = (await auth.verifyToken(cliToken))?.signIn?.id;
+                                if (!signInId) throw new Error("Expected a paired terminal sign-in");
+                                await db.machine.update({ where: { id: machineId }, data: { signInId, driveReach: { kind: "own_machine" } } });
+                            }
+                            const credentials = { token: cliToken, encryption: null };
+                            const result = await runWithServerHttpBaseUrl(origin, () => sendSessionMessage({
+                                credentials, idOrPrefix: sessionId, localId, message: "Input text", wait: false, timeoutMs: 1000,
+                                resumeInactiveSession: false,
+                                serverFeaturesSnapshot: FeaturesResponseSchema.parse({ features: {}, capabilities: {
+                                    encryption: { storagePolicy: "optional", allowAccountOptOut: true, defaultAccountMode: "plain" },
+                                    session: { pendingInput: { protocolVersion: 5 } },
+                                } }),
+                                ...(terminal ? { explicitMessageSend: true,
+                                    executionAuthority: resolveInvocationAuthority({ credential: "terminal", surface: "cli" }),
+                                    inputAdmission: buildTrustedHostSessionInputAdmissionV1("cli"),
+                                } : sender === "cli-manager" ? { inputAdmission: buildTrustedHostSessionInputAdmissionV1("agent") }
+                                    : continuation ? { pendingAdmissionMode: "continuation_if_no_queued_user_input", requestedAction: { v: 1, kind: "send_now" } }
+                                        : { ...followInput, informationDelivery: "session_follow", executionAuthority: "account_automation" }),
+                            }));
+                            expect(result, JSON.stringify(result)).toMatchObject({ ok: true, localId });
+                        } finally {
+                            restore();
+                        }
+                        return;
+                    }
+                    const response = await app.inject({ method: "POST", url, headers, payload: {
+                        ...body,
+                        ...(continuation ? { deliveryMode: "continuation_if_no_queued_user_input" } : {}),
+                        ...(followDeliveryV1 ? { followDeliveryV1, followRelations: followInput?.followRelations } : {}),
+                    } });
+                    if (sender === "share-link") {
+                        expect(response.statusCode, response.body).toBe(401);
+                        return;
+                    }
+                    if (restricted) {
+                        // This exact route grants neither credential Run submission.
+                        expect(response.statusCode, response.body).toBe(403);
+                        expect(response.json()).toMatchObject({ error: "present_user_required" });
+                        return;
+                    }
+                    expect(response.statusCode, response.body).toBe(200);
+                    expect(response.json()).toMatchObject({ didWrite: true, pending: { localId } });
+                    expect(response.json().pending).not.toHaveProperty("inputAdmissionReceipt.verifiedPresentUser");
+                    if (sender === "automation-edit" || sender === "approval-result-edit") {
+                        const original = await db.sessionPendingMessage.findUniqueOrThrow({
+                            where: { sessionId_localId: { sessionId, localId } },
+                            select: { inputAdmissionReceipt: true },
+                        });
+                        if (sender === "automation-edit") expect(original.inputAdmissionReceipt).toMatchObject({ verifiedPresentUser: true });
+                        const edited = await app.inject({ method: "PATCH", url: `${url}/${localId}`,
+                            headers: sender === "automation-edit" ? { ...headers, ...automationCeiling, authorization: `Bearer ${automationToken}` } : headers,
+                            payload: { messageRole: "user", content: { ...content, v: { ...content.v, content: { type: "text", text: "Edited" } } } },
+                        });
+                        expect(edited.statusCode, edited.body).toBe(200);
+                    }
+                }, { authentication: "real" });
+            }
+
+            const runner = createApiSessionSocketStub({ connected: true, emitWithAck: async (event, input) => {
+                let response: unknown;
+                await getSocketHandler(socket, event)(input, (value: unknown) => { response = value; });
+                return response;
+            } });
+            const { materializeNextPendingExecutionRunMessage } =
+                await import("../../../../../cli/src/api/session/pendingQueueV2Transport");
+            const claim = { socket: runner, sessionId, foregroundState: "ready" as const, deliveryTiming: "after_runtime_idle" as const };
+            const response = recipient
+                ? await materializeNextPendingExecutionRunMessage({ ...claim, recipient, sidechainId: "sidechain-sender" })
+                : await materializeNextPendingQueueV2Message({ ...claim, deliveryStateOptIn: true, token: fixture.accountToken });
+            if (restricted) {
+                expect(response).toMatchObject({ didMaterialize: false, message: null });
+                return;
+            }
+            expect(response, JSON.stringify(response)).toMatchObject({ didMaterialize: true, message: { localId } });
+            const receipt = response.message?.inputAdmissionReceipt;
+            if (viaMachine) {
+                expect(receipt).toMatchObject({ issuer: "authenticatedMachine" });
+            } else {
+                expect(receipt).toMatchObject({ issuer: "authenticatedAccount", actorAccountId: expectedAccountId,
+                    sessionRelationship: sender === "other-person" ? "sharedEditor" : "owner" });
+            }
+            if (sender === "owner" || sender === "signed-owner" || ownerOnForeignCarrier
+                || sender === "other-person") {
+                expect(receipt).toMatchObject({ verifiedPresentUser: true, actorAccountId: expectedAccountId,
+                    sessionRelationship: sender === "other-person" ? "sharedEditor" : "owner" });
+            } else {
+                expect(receipt).not.toHaveProperty("verifiedPresentUser");
+            }
+        },
+    );
+
     it("serves exact target HTTP custody and strict publisher socket claim without main fallback", async () => {
         await getOrCreateServerIdentityId();
         const { createRouteTestBuilder } = await import("@/app/api/testkit/routeTestBuilder");

@@ -85,6 +85,8 @@ const ApprovalRequestV1HistoricalActionIdSchema = lazyZodSchema(() => z.union([
   z.literal(RETIRED_DEPLOYMENT_PUBLISH_ACTION_ID_V1),
 ]));
 
+export const APPROVAL_RESULT_LOCAL_ID_PREFIX = 'approval-result:';
+
 export const ApprovalRequestOriginV1Schema = lazyZodSchema(() => z.strictObject({
   kind: z.literal('transcript_tool_call'),
   sessionId: z.string().check(z.minLength(1)),

@@ -1,3 +1,4 @@
+import { APPROVAL_RESULT_LOCAL_ID_PREFIX } from "@happier-dev/protocol/approvals/approvalRequestV1";
 import { decodeSessionStoredContent, withSessionContentSelect } from '@/storage/sessionMachineStoredContent';
 import { readOwnSessionContentRootTargetInTx } from '@/app/session/create/readOwnSessionContentRootTargetInTx';
 import { hasProtectedSessionOwnerEnvelopeInTx } from '@/app/session/encryption/sessionDataKeyEnvelopePersistence';
@@ -393,6 +394,28 @@ async function rejoinPendingDeliveryResolutionRace<T>(operation: () => Promise<T
 }
 
 export type { PendingMessageRow } from "@/app/session/pending/mapPendingMessageRow";
+
+function readVerifiedPendingSender(
+    sender: Readonly<{
+        localId: string;
+        replacementLocalId?: string | null;
+        followDeliveryV1?: SessionInputAdmissionReceiptV1['followDeliveryV1'];
+        admissionMode?: "continuation_if_no_queued_user_input";
+        automatedInput?: true;
+    } & ({ authentication: SessionAccessAuthentication }
+        | { verifiedSignedSenderAccountId?: string; sessionOwnerAccountId: string })>,
+): Readonly<{ verifiedPresentUser: true; actorAccountId?: string; sessionRelationship?: "owner" | "nonOwner" }> | undefined {
+    if (sender.automatedInput || sender.followDeliveryV1 || sender.admissionMode === "continuation_if_no_queued_user_input"
+        || sender.localId.startsWith(APPROVAL_RESULT_LOCAL_ID_PREFIX)
+        || sender.replacementLocalId?.startsWith(APPROVAL_RESULT_LOCAL_ID_PREFIX)) return undefined;
+    if ("authentication" in sender) {
+        return sender.authentication.verifiedPresentAccountCredential === true ? { verifiedPresentUser: true } : undefined;
+    }
+    const actorAccountId = sender.verifiedSignedSenderAccountId;
+    if (!actorAccountId) return undefined;
+    return { verifiedPresentUser: true, actorAccountId,
+        sessionRelationship: actorAccountId === sender.sessionOwnerAccountId ? "owner" : "nonOwner" };
+}
 
 export type PendingSessionAuthenticationError = Extract<
     SessionAccessErrorCodeV1,
@@ -817,6 +840,8 @@ type PendingMessageInput = {
     localId: string;
     messageRole?: unknown;
     deliveryMode?: "external_handoff";
+    automatedInput?: true;
+
     admissionMode?: "continuation_if_no_queued_user_input";
     requestedAction: PendingRequestedActionV1;
     resumeWhenAvailable?: true;
@@ -842,6 +867,7 @@ type PendingMessageAdmissionContext =
         kind: "machine";
         sourceMachineId: string;
         targetMachineId: string;
+        verifiedSignedSenderAccountId?: string;
         inputAdmissionReceipt: Extract<SessionInputAdmissionReceiptV1, { issuer: "authenticatedMachine" }>;
       }>;
 
@@ -1212,6 +1238,10 @@ function preparePendingMessageAdmission(params: EnqueuePendingMessageInput, admi
             let inputAdmissionReceipt = admission.kind === "account"
                 ? SessionInputAdmissionReceiptV1Schema.parse({
                     ...buildSessionInputAdmissionReceipt({ issuer: "authenticatedAccount", access: access.access,
+                        verifiedPresentUser: readVerifiedPendingSender({
+                            authentication: admission.authentication, localId, followDeliveryV1: params.followDeliveryV1, admissionMode,
+                            automatedInput: params.automatedInput,
+                        })?.verifiedPresentUser,
                         callerInputConstraints: admission.authentication.callerInputConstraints ?? admission.authentication.apiTokenGrant,
                         ...(params.nextTurnNote ? { nextTurnNote: params.nextTurnNote } : {}) }),
                     ...(eventKind ? { eventKind } : {}),
@@ -1344,7 +1374,17 @@ function preparePendingMessageAdmission(params: EnqueuePendingMessageInput, admi
                         admissionRejectionCode: "session_input_target_update_required",
                     } as const;
                 }
-                if (admittedTarget) inputAdmissionReceipt = SessionInputAdmissionReceiptV1Schema.parse({ ...inputAdmissionReceipt, admittedTarget });
+                if (admittedTarget) {
+                    const signedSender = admission.kind === "machine"
+                        ? readVerifiedPendingSender({
+                            localId, followDeliveryV1: params.followDeliveryV1, admissionMode,
+                            verifiedSignedSenderAccountId: admission.verifiedSignedSenderAccountId,
+                            sessionOwnerAccountId: admittedTarget.accountId,
+                        }) : undefined;
+                    inputAdmissionReceipt = SessionInputAdmissionReceiptV1Schema.parse({
+                        ...inputAdmissionReceipt, admittedTarget, ...signedSender,
+                    });
+                }
                 transactionAdmittedTarget = admittedTarget;
                 validatedTargetMachineId = targetMachineId;
             }
@@ -2047,6 +2087,8 @@ function preparePendingMessageAdmission(params: EnqueuePendingMessageInput, admi
  * are revalidated transactionally; only the admitted exact target is retained in the receipt.
  */
 export async function enqueuePendingMessageByAuthenticatedMachine(params: Readonly<{
+    /** Requester from the original Action's verified signed person proof. */
+    verifiedSignedSenderAccountId?: string;
     usageTimingV1?: UsageTimingBoundsV1 | null;
     nextTurnNote?: SessionInputAdmissionReceiptV1['nextTurnNote'];
     followSourceApp?: Pick<Fastify, 'forwardRpcForUser'>;
@@ -2111,6 +2153,7 @@ export async function enqueuePendingMessageByAuthenticatedMachine(params: Readon
         kind: "machine",
         sourceMachineId: params.sourceMachineId,
         targetMachineId: params.targetMachineId,
+        verifiedSignedSenderAccountId: params.verifiedSignedSenderAccountId,
         inputAdmissionReceipt,
     });
 
@@ -3715,6 +3758,10 @@ export async function updatePendingMessage(params: {
                     messageRole,
                     requestEqualityEvidenceV1: getActivePrismaRuntime().DbNull,
                     inputAdmissionReceipt: buildSessionInputAdmissionReceipt({ issuer: "authenticatedAccount", access: accessDecision.access,
+                        verifiedPresentUser: readVerifiedPendingSender({
+                            authentication: params.authentication, localId, replacementLocalId,
+                            followDeliveryV1: retainedReceipt?.followDeliveryV1,
+                        })?.verifiedPresentUser,
                         admittedTarget: retainedReceipt?.admittedTarget,
                         callerInputConstraints: params.authentication.callerInputConstraints ?? params.authentication.apiTokenGrant }),
                     ...(replacementLocalId

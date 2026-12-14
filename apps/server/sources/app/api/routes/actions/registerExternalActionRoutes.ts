@@ -5,7 +5,7 @@ import { MACHINE_ADMIN_ACCESS_SET_ACTION_ID_V1 } from '@happier-dev/protocol/mac
 import { MACHINE_AGENT_ISOLATION_PREVIEW_ACTION_ID_V1, MACHINE_AGENT_ISOLATION_SET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/specs/machine/agentIsolationActionIdsV1';
 import { MACHINE_SETUP_APPLY_ACTION_ID_V1, SESSION_SPAWN_MACHINE_SETUP_CHILDREN_V1, isManagedEnrollmentRecoveryChildV1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { isUsageAppCallsReadParentActionIdV1 } from '@happier-dev/protocol/usage/usageActionIdsV1';
-import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { ACTION_INVOKE_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { readExternalActionRequestPrincipal } from './requestPrincipal';
 import { admitHeadlessAction } from './headlessActionAdmission';
 import { executeAdmittedHomeDomainAction } from './executeAdmittedHomeDomainAction';
@@ -107,6 +107,19 @@ import type { Fastify } from "../../types";
 type ExternalActionRouteParams = Readonly<{
     actionId: string;
 }>;
+
+function readVerifiedPresentSessionInputCredential(
+    request: FastifyRequest,
+    actionId: string,
+    requestPrincipal: ExternalActionServerPrincipalV1 | null,
+    principal: ExternalActionServerPrincipalV1,
+): true | undefined {
+    return actionId === SESSION_MESSAGE_SEND_ACTION_ID_V1 && requestPrincipal === principal
+        && !request.externalActionExecutionAuthorized && !request.sessionRuntimePrincipal
+        && request.authAuthority === 'present_user' && principal.authority === 'present_user'
+        && 'authentication' in principal && principal.authentication.kind === 'account'
+        ? true : undefined;
+}
 
 function readExternalActionRouteRequestId(body: unknown): string | undefined {
     const envelope = ExternalActionRequestEnvelopeSchema.safeParse(body && typeof body === 'object'
@@ -1200,6 +1213,8 @@ export function registerExternalActionRoutes(
                         effectiveAccessClass,
                         ...(requesterMode?.accountId === principal.accountId ? { accountMode: requesterMode.mode } : {}) },
                     ...(usageCollectorParent ? { usageCollectorParent } : {}),
+                    verifiedPresentAccountCredential: readVerifiedPresentSessionInputCredential(
+                        request, actionId.data, requestPrincipal, principal),
                     callerAuthority: terminalDatabasePerson ? 'present_user' : principal.authority,
                     browserSessionId: body.data.envelope.v === 2 ? body.data.envelope.browserSessionId : undefined,
                     input: projectExternalActionMintInput({
@@ -1541,6 +1556,8 @@ export function registerExternalActionRoutes(
                 actionId: actionId.data,
                 envelope,
                 principal,
+                verifiedPresentAccountCredential: readVerifiedPresentSessionInputCredential(
+                    request, actionId.data, requestPrincipal, principal),
                 ...(linkedSessionMachineId ? { linkedSessionMachineId } : {}),
                 ...(workflowAdmission ? { workflowAdmission } : {}),
                 ...(continuation ? { managedContinuation: continuation.managedContinuation,

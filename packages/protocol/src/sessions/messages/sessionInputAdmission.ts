@@ -1014,6 +1014,9 @@ export const SESSION_FOLLOW_INPUT_ADMISSION_FIELDS_V1 = {
   followDeliveryV1: z.optional(z.lazy(() => SessionFollowInputV1Schema)),
 };
 
+/** HTTP enqueue marker that suppresses attribution without changing admission. */
+export const SESSION_PENDING_AUTOMATED_INPUT_FIELDS_V1 = { automatedInput: z.optional(z.literal(true)) } as const;
+
 /** Explicit quiet delivery intent, never inferred from display metadata. */
 export const SESSION_NEXT_TURN_NOTE_ADMISSION_FIELDS_V1 = {
   nextTurnNote: z.optional(NextTurnFileReviewNoteV1Schema),
@@ -1034,6 +1037,8 @@ export const SessionInputAdmissionReceiptV1Schema = lazyZodSchema(() => z.discri
     callerInputConstraints: zMini.optional(CallerInputConstraintsV1Schema),
     actorAccountId: AccountIdSchema,
     sessionRelationship: z.enum(['owner', 'sharedEditor', 'sharedAdmin']),
+    /** Home authenticated a present person for this Pending input. */
+    verifiedPresentUser: z.optional(z.literal(true)),
     admittedTarget: z.optional(SessionInputMachineTargetV1Schema),
   }),
   z.strictObject({
@@ -1043,9 +1048,20 @@ export const SessionInputAdmissionReceiptV1Schema = lazyZodSchema(() => z.discri
     ...SESSION_FOLLOW_INPUT_RECEIPT_FIELDS_V1,
     discussionAddressing: z.optional(DiscussionAddressingV1Schema),
     callerInputConstraints: zMini.optional(CallerInputConstraintsV1Schema),
+    /** Home authenticated a present person for the original signed input. */
+    verifiedPresentUser: z.optional(z.literal(true)),
+    actorAccountId: z.optional(AccountIdSchema),
+    sessionRelationship: z.optional(z.enum(['owner', 'nonOwner'])),
     admittedTarget: z.optional(SessionInputMachineTargetV1Schema),
   }),
-]));
+]).check(z.superRefine((receipt, context) => {
+  if (receipt.issuer === 'authenticatedMachine' && (receipt.verifiedPresentUser
+    ? !receipt.actorAccountId || !receipt.admittedTarget
+      || receipt.sessionRelationship !== (receipt.actorAccountId === receipt.admittedTarget.accountId ? 'owner' : 'nonOwner')
+    : receipt.actorAccountId !== undefined || receipt.sessionRelationship !== undefined)) {
+    context.addIssue({ code: 'custom', path: ['verifiedPresentUser'], message: 'Present sender proof requires the admitted Session relationship.' });
+  }
+})));
 export type SessionInputAdmissionReceiptV1 = z.infer<typeof SessionInputAdmissionReceiptV1Schema>;
 
 function isRequestedProvenanceForSessionInputV1(

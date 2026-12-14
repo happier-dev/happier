@@ -1953,6 +1953,7 @@ export async function sendSessionMessage(
           admissionResult: rejectUnavailableSessionInputV1('session.message.run_machine_target') };
       }
       enqueueResult = await enqueuePendingExecutionRunMessageViaHttp({
+        executionAuthority: params.executionAuthority,
         token: params.credentials.token, sessionId, recipient: executionRunRecipient,
         timeoutMs: params.timeoutMs,
         body: { v: 1, localId, targetMachineId, content, usageTimingV1, messageRole: 'user', requestedAction,
@@ -1992,6 +1993,7 @@ export async function sendSessionMessage(
         }
       }
       enqueueResult = await enqueuePendingQueueV2MessageViaHttp({
+        executionAuthority: params.executionAuthority,
         token: params.credentials.token,
         sessionId,
         timeoutMs: params.timeoutMs,

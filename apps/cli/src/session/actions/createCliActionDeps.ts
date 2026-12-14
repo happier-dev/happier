@@ -78,6 +78,7 @@ import { createCliMachineActionDeps } from './cliActionDeps/machine';
 import { createCliSettingsActionDeps } from './cliActionDeps/settings';
 import { createCliMessageActionDeps } from '@/session/services/cliMessageActionDeps';
 import { UserMessageSchema } from '@/api/types';
+import { APPROVAL_RESULT_LOCAL_ID_PREFIX } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { buildApprovalDecisionResult } from '@happier-dev/protocol/actions/executor/approvalResults';
 import { createCliArtifactsActionDeps } from './cliActionDeps/artifacts';
 import { createCliCloudSocialPostAction } from './cliActionDeps/cloudSocialPosts';
@@ -2312,7 +2313,7 @@ export function createCliActionDeps(params: CliActionDepsParams,
       const { findTranscriptEncryptedMessageByLocalIdV2, isTranscriptSessionUnavailableError } = await import('@/api/session/transcriptMessageLookup');
       const retained = await findTranscriptEncryptedMessageByLocalIdV2({
         token: params.credentials.token, serverUrl: params.serverHttpBaseUrl ?? resolveServerHttpBaseUrl(),
-        sessionId: transport.sessionId, localId: `approval-result:${artifactId}`,
+        sessionId: transport.sessionId, localId: `${APPROVAL_RESULT_LOCAL_ID_PREFIX}${artifactId}`,
         ...(context.signal ? { signal: context.signal } : {}),
         resolveAuthorizationHeaders: request => resolveServerRequestHeaders(context, 'session.message.send', request),
       });

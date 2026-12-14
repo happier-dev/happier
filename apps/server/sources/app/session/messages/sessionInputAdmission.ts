@@ -346,7 +346,7 @@ export class SessionInputPermissionModesDisjointError extends Error {
 
 /** The sole server receipt builder; callers supply transaction-final admission. */
 export function buildSessionInputAdmissionReceipt(input: (
-    | Readonly<{ issuer: "authenticatedAccount"; access: EffectiveSessionAccess; callerInputConstraints?: CallerInputConstraintsV1; admittedTarget?: SessionInputMachineTargetV1 }>
+    | Readonly<{ issuer: "authenticatedAccount"; access: EffectiveSessionAccess; verifiedPresentUser?: true; callerInputConstraints?: CallerInputConstraintsV1; admittedTarget?: SessionInputMachineTargetV1 }>
     | Readonly<{ issuer: "authenticatedMachine"; callerInputConstraints?: CallerInputConstraintsV1; admittedTarget?: SessionInputMachineTargetV1 }>
     ) & Readonly<{ nextTurnNote?: SessionInputAdmissionReceiptV1['nextTurnNote'] }>,
 ): SessionInputAdmissionReceiptV1 {
@@ -375,6 +375,7 @@ export function buildSessionInputAdmissionReceipt(input: (
         actorAccountId: input.access.accountId,
         sessionRelationship: input.access.level === "owner" ? "owner"
             : input.access.level === "admin" ? "sharedAdmin" : "sharedEditor",
+        ...(input.verifiedPresentUser ? { verifiedPresentUser: true } : {}),
         ...constraints,
         ...(input.nextTurnNote ? { nextTurnNote: input.nextTurnNote } : {}),
         ...(input.admittedTarget ? { admittedTarget: input.admittedTarget } : {}),
@@ -382,19 +383,29 @@ export function buildSessionInputAdmissionReceipt(input: (
 }
 
 /** Shared transcript readers receive attribution, never the native-only private rule proof. */
-export function projectSessionInputAdmissionReceipt(value: unknown): Readonly<{ inputAdmissionReceipt?: SessionInputAdmissionReceiptV1 }> {
+export function projectSessionInputAdmissionReceipt(
+    value: unknown,
+    options?: Readonly<{ nativeAdmission: true }>,
+): Readonly<{ inputAdmissionReceipt?: SessionInputAdmissionReceiptV1 }> {
     if (value === null || value === undefined) return {};
     const fast = tryParseCanonicalStoredReceiptFast(value);
     if (fast !== undefined) return { inputAdmissionReceipt: fast };
     let publicReceipt: unknown = value;
     if (typeof value === 'object' && !Array.isArray(value)) {
         const record = value as Record<string, unknown>;
-        if ('followSources' in record || 'followRelations' in record) {
-            // These server-private witnesses never enter the transcript contract.
-            // Retained receipts predate selectedDelivery; do not re-admit their
-            // private custody merely to read the independently validated attribution.
-            const { followSources: _privateFollowSources, followRelations: _privateFollowRelations, ...attribution } = record;
-            publicReceipt = attribution;
+        if ('followSources' in record || 'followRelations' in record || 'verifiedPresentUser' in record) {
+            // Only the current publisher receives the sender fact. Follow
+            // custody remains private to Home even in that reply.
+            const { followSources: _privateFollowSources, followRelations: _privateFollowRelations,
+                verifiedPresentUser, ...attribution } = record;
+            if (options?.nativeAdmission && 'verifiedPresentUser' in record) {
+                publicReceipt = { ...attribution, verifiedPresentUser };
+            } else if (record.issuer === 'authenticatedMachine' && 'verifiedPresentUser' in record) {
+                const { actorAccountId: _actor, sessionRelationship: _relationship, ...machineAttribution } = attribution;
+                publicReceipt = machineAttribution;
+            } else {
+                publicReceipt = attribution;
+            }
         }
     }
     return { inputAdmissionReceipt: getStoredReceiptSchema().parse(publicReceipt) };

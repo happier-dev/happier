@@ -13,6 +13,8 @@ import type { VerifiedEphemeralSessionRunnerPrincipal } from "@happier-dev/proto
 export type SessionAccessAuthentication = Readonly<{
     env: NodeJS.ProcessEnv;
     authority: "present_user" | "account_automation";
+    /** Positive credential provenance for a fresh Account bearer at the HTTP ingress. */
+    verifiedPresentAccountCredential?: true;
     authenticationEvidence: readonly AuthTokenAuthenticationEvidenceV1[] | undefined;
     tokenEpoch?: number;
     sessionRuntimePrincipal?: VerifiedEphemeralSessionRunnerPrincipal;
@@ -32,6 +34,8 @@ export type SessionAccessAuthentication = Readonly<{
 export function readSessionAccessAuthenticationFromRequest(request: Readonly<{
     authAuthority?: "present_user" | "account_automation";
     authTokenAuthenticationEvidence?: readonly AuthTokenAuthenticationEvidenceV1[];
+    authTokenKind?: string;
+    authTokenLegacy?: boolean;
     authTokenEpoch?: number;
     sessionRuntimePrincipal?: VerifiedEphemeralSessionRunnerPrincipal;
     apiTokenPrincipal?: Readonly<{ grant: ApiTokenGrantV1 }>;
@@ -53,6 +57,9 @@ export function readSessionAccessAuthenticationFromRequest(request: Readonly<{
     return {
         env: process.env,
         authority: request.authAuthority,
+        ...(request.authAuthority === "present_user" && request.authTokenKind === "account"
+            && request.authTokenLegacy === false && !request.sessionRuntimePrincipal && !request.externalActionExecutionAuthorized
+            ? { verifiedPresentAccountCredential: true } : {}),
         authenticationEvidence: request.authTokenAuthenticationEvidence,
         ...(request.externalActionExecutionAuthorized === true
             && request.externalActionExecutionAuthorizationBinding?.actionId === 'approval.request.decide'

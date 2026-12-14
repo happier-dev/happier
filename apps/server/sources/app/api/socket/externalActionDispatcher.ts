@@ -107,6 +107,8 @@ export type ExternalActionDaemonDispatcher = (
         principal: ExternalActionServerPrincipalV1;
         /** The authenticated Home MCP front door selects its own Action policy surface. */
         homeMcp?: true;
+        /** Proof of the fresh Account credential at Home's HTTP ingress. */
+        verifiedPresentAccountCredential?: true;
         /** The Account front door's receiver hint for a linked Session. */
         linkedSessionMachineId?: string;
         managedContinuation?: ExternalActionExecutionAuthorizationBindingV1['managedContinuation'];
@@ -848,6 +850,7 @@ export function createExternalActionDaemonDispatcher(params: Readonly<{
                 ...(capturedMachineAdmission?.managedCreationRecovery ? { managedCreationRecovery: true as const } : {}),
                 managedMachineAdmission: capturedMachineAdmission,
                 requestEnvelope: request.envelope,
+                verifiedPresentAccountCredential: request.verifiedPresentAccountCredential,
                 input: projectExternalActionMintInput({
                     actionId: request.actionId, envelope: request.envelope,
                     deploymentMetadataReceiptId, deploymentMetadataEnvironmentId,

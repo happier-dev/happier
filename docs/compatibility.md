@@ -15991,6 +15991,31 @@ wire epoch. The inspected moving `../0.2` basis at
 `7b37d65ca75e58560f8f3ca850958ac5407d2e75` has no corresponding list schema,
 Resource reference or daemon owner in the scoped paths.
 
+### Verified sender of Pending input (0.3 development)
+
+The Home records `verifiedPresentUser: true` in the existing Pending JSON
+receipt when it verifies the sender as a present person. A signed Account
+Send carries the Home issuer’s verified person fact
+in its original Action authorization. The Machine enqueue consumes that
+proof after signature verification and compares the requester with the
+admitted Session owner, even when the carrier belongs to another Account.
+A direct Account enqueue uses its verified credential and admitted Session
+relationship. The receipt includes that relationship for both routes. The
+current publisher of the Session or detached Run receives the fact through
+the strict materialize decoder. Transcript and public Pending projections
+omit the sender proof.
+
+Direct HTTP callers can send `automatedInput: true` to suppress the sender
+fact. The transport does this for automatic CLI sends. The value comes from
+the request, has no authority effect, and is omitted from storage and
+responses. Follow delivery, automatic continuation and approval result
+inputs omit the sender fact independently of that marker.
+
+Rows and signed roots without proof remain valid. Session and Run permission
+owners still apply their existing authority checks to the materialized input.
+The matching 0.3 Home and daemon read the optional sender fact together.
+There is no new database column, compatibility negotiation or public SDK method.
+
 ### Attached bounded Run recovery (0.3 development)
 
 The development Refine child purpose extends the existing closed authorization

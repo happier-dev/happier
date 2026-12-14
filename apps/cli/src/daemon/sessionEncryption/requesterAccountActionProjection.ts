@@ -1,3 +1,4 @@
+import { isOriginalSessionInputExternalActionCustody } from '@happier-dev/protocol/actions/externalActionBindingAuthority';
 import { PairingContentRelinkRequiredError } from '@happier-dev/protocol/crypto/pairingProvisioning';
 import type { AccountEncryptionCurrentnessResponse } from '@happier-dev/protocol/account/encryptionMode';
 import { createActionExecuteFailureError, parseActionExecuteFailure, projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -1129,13 +1130,6 @@ export function isForwardedOwnAccountSessionResumeCustody(binding: ExternalActio
     && !binding.workflowActionOrigin && binding.sessionActionOrigin?.caller.kind === 'session'
     && binding.sessionActionSource !== undefined && binding.sessionActionSource.machineId !== binding.machineId
     && binding.target.kind === 'machine' && binding.target.machineId === binding.machineId;
-}
-
-/** An original input may reuse only the custody already admitted for its exact Session. */
-export function isOriginalSessionInputExternalActionCustody(binding: ExternalActionExecutionAuthorizationBindingV1): boolean {
-  return !binding.sessionActionOrigin && !binding.sessionActionSource && !binding.workflowActionOrigin
-    && !binding.managedContinuation && !binding.handoffContinuation && !binding.handoffPreflight
-    && binding.actionId === 'session.message.send' && binding.target.kind === 'session';
 }
 
 /** Private requester material additionally requires Account/terminal authentication. */

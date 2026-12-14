@@ -18,9 +18,8 @@ type MaterializedPendingMessage = Readonly<{
     updatedAt: Date;
 }>;
 
-/** Admission witnesses remain server-private even on the exact native publisher. */
 export function serializePendingMaterializedMessage(message: MaterializedPendingMessage,
-    _options?: Readonly<{ nativeAdmission: true }>) {
+    options?: Readonly<{ nativeAdmission: true }>) {
     return {
         id: message.id,
         seq: message.seq,
@@ -29,7 +28,7 @@ export function serializePendingMaterializedMessage(message: MaterializedPending
         content: message.content,
         ...(message.requestedAction ? { requestedAction: message.requestedAction } : {}),
         ...(message.providerAction ? { providerAction: message.providerAction } : {}),
-        ...projectSessionInputAdmissionReceipt(message.inputAdmissionReceipt),
+        ...projectSessionInputAdmissionReceipt(message.inputAdmissionReceipt, options),
         ...(message.deliveryResolution ? { deliveryResolution: message.deliveryResolution } : {}),
         createdAt: message.createdAt.getTime(),
         updatedAt: message.updatedAt.getTime(),

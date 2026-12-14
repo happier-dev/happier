@@ -10,7 +10,7 @@ import { PendingRequestedActionV1Schema } from '../pending/pendingRequestedActio
 import { PendingProviderActionSchema } from '../pending/pendingProviderAction.js';
 import { AcceptedPendingSettlementResponseV1Schema } from '../pending/acceptedPendingSettlementV1.js';
 import { SessionPendingEnqueueByMachineFieldsV1, refineSessionPendingMachineEqualityEvidenceV1 } from './sessionPendingMachineAdmissionV1.js';
-import { SessionInputEnqueueResultV1Schema, SessionInputAdmissionReceiptV1Schema } from './sessionInputAdmission.js';
+import { SESSION_PENDING_AUTOMATED_INPUT_FIELDS_V1, SessionInputEnqueueResultV1Schema, SessionInputAdmissionReceiptV1Schema } from './sessionInputAdmission.js';
 import { SessionMessageRoleSchema } from './sessionMessageRole.js';
 import { SessionRuntimeIssueV1Schema } from '../control/runtimeIssueV1.js';
 import { PendingDeliveryBlockedReasonSchema } from './pendingDeliveryBlockedReason.js';
@@ -20,6 +20,7 @@ import { SessionMessageReplyAdmissionV1Schema } from './sessionMessageReplyV1.js
 
 /** Account input has no authority to supply host-derived equality evidence. */
 export const SessionExecutionRunPendingEnqueueRequestV1Schema = lazyZodSchema(() => z.strictObject({
+  ...SESSION_PENDING_AUTOMATED_INPUT_FIELDS_V1,
   v: z.literal(1),
   localId: PendingLocalIdSchema,
   targetMachineId: z.string().check(z.trim(), z.minLength(1), z.maxLength(256)),

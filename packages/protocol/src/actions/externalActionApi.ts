@@ -1,3 +1,4 @@
+import { isOriginalSessionInputExternalActionCustody } from './externalActionBindingAuthority.js';
 import { EXTERNAL_SESSION_TRANSCRIPT_READ_AFTER_ACTION_ID } from './actionIds.js';
 import { isExternalSessionCloudReadActionIdV1 } from './actionIds.js';
 import { requestsExternalSessionCloudAccountV1 } from '../sessions/external/sourceCatalog.js';
@@ -1824,6 +1825,8 @@ const externalActionExecutionAuthorizationRoutingShapeV1 = () => ({
     pendingResetStartAdmission: z.optional(ExternalActionPendingResetStartAdmissionV1Schema),
     approvalDecisionAdmission: z.optional(ExternalActionApprovalDecisionAdmissionV1Schema),
     deploymentReadAdmission: z.optional(DeploymentReadAdmissionV1Schema),
+    /** Home authenticated a present person for this original Session input. */
+    verifiedPresentSessionInput: z.optional(z.literal(true)),
     /** Home minted a standalone terminal person's exact database admission. */
     terminalDatabasePerson: z.optional(z.literal(true)),
     /** Home's metadata decision for the current installed Environment collector. */
@@ -2033,6 +2036,10 @@ export const ExternalActionExecutionAuthorizationBindingV1Schema = lazyZodSchema
   if (value.deploymentDatabaseAccess !== undefined && (value.actionId !== ACTION_INVOKE_ACTION_ID_V1
     || !value.deploymentReadAdmission || !('databaseTarget' in value.deploymentReadAdmission))) {
     context.addIssue({ code: 'custom', path: ['deploymentDatabaseAccess'], message: 'A database access decision belongs to an exact target.' });
+  }
+  if (value.verifiedPresentSessionInput && (!('authentication' in value) || value.authentication.kind !== 'account'
+    || !isOriginalSessionInputExternalActionCustody(value) || value.approvalDecisionAdmission || value.homeMcp)) {
+    context.addIssue({ code: 'custom', path: ['verifiedPresentSessionInput'], message: 'Present sender proof requires original Account Session input.' });
   }
   if (value.terminalDatabasePerson && (!('authentication' in value) || value.authentication.kind !== 'terminal'
     || !value.deploymentReadAdmission || !('databaseTarget' in value.deploymentReadAdmission)

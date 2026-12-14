@@ -1,3 +1,4 @@
+import { isOriginalSessionInputExternalActionCustody } from '@happier-dev/protocol/actions/externalActionBindingAuthority';
 import { ManagedTerminalEnrollmentScopeSchema, pendingManagedTerminalEnrollmentIsCurrentInTx,
     type ManagedTerminalEnrollmentScope } from "./managedTerminalEnrollment";
 import { matchesWorkflowRequesterConfirmationInputV1 } from '@happier-dev/protocol/workflows/actionsV1';
@@ -207,8 +208,8 @@ export type VerifiedApiTokenPrincipal = Readonly<{
 }>;
 
 export type ExternalActionExecutionAuthorizationMintInput =
-    | Omit<Extract<ExternalActionExecutionAuthorizationBindingV1, { authentication: unknown }>, 'custodianAccountId' | 'installationId' | 'managedAccountExecutor' | 'deploymentObservationReceiptId' | 'contributedActionId' | 'restrictedTarget' | 'custodianDisplayName' | 'workflowRequesterConfirmation' | 'inPlaceWorkspaceId'>
-    | Omit<Extract<ExternalActionExecutionAuthorizationBindingV1, { credentialId: string }>, 'custodianAccountId' | 'installationId' | 'managedAccountExecutor' | 'deploymentObservationReceiptId' | 'contributedActionId' | 'restrictedTarget' | 'custodianDisplayName' | 'workflowRequesterConfirmation' | 'inPlaceWorkspaceId'>;
+    | Omit<Extract<ExternalActionExecutionAuthorizationBindingV1, { authentication: unknown }>, 'custodianAccountId' | 'installationId' | 'managedAccountExecutor' | 'deploymentObservationReceiptId' | 'contributedActionId' | 'restrictedTarget' | 'custodianDisplayName' | 'workflowRequesterConfirmation' | 'inPlaceWorkspaceId' | 'verifiedPresentSessionInput'>
+    | Omit<Extract<ExternalActionExecutionAuthorizationBindingV1, { credentialId: string }>, 'custodianAccountId' | 'installationId' | 'managedAccountExecutor' | 'deploymentObservationReceiptId' | 'contributedActionId' | 'restrictedTarget' | 'custodianDisplayName' | 'workflowRequesterConfirmation' | 'inPlaceWorkspaceId' | 'verifiedPresentSessionInput'>;
 
 type SignedCredentialCurrentness = Readonly<{
     signIn?: { id: string; label: string | null; lastSeenAt: Date | null; machineId: string | null; machineDriveReach?: MachineDrivePolicy };
@@ -616,6 +617,8 @@ export type ExternalActionGrantEvaluationContext = Readonly<{ input?: unknown;
         effectiveAccessClass?: import('@happier-dev/protocol/machines/machineAccessV1').MachineAccessClassV1 | null }>;
     browserSessionId?: string;
     usageCollectorParent?: ExternalActionExecutionAuthorizationBindingV1;
+    /** Fresh Account credential authority verified by the HTTP ingress. */
+    verifiedPresentAccountCredential?: true;
     callerAuthority?: import('@happier-dev/protocol/actions/externalActionBindingAuthority').ExternalActionBindingAuthorityV1;
     workflowAdmission?: WorkflowExternalActionAdmission;
     managedCreationAdmission?: import('./externalActionManagedAdmission').ManagedCreationChildAdmission;
@@ -1221,8 +1224,13 @@ class AuthModule {
                 contributedActionId = qualified;
             }
         }
+        if ('verifiedPresentSessionInput' in input) throw refuse('verified_present_session_input_supplied');
+        const verifiedPresentSessionInput = context.verifiedPresentAccountCredential === true && envelope !== undefined
+            && !envelope.pluginInvocation && 'authentication' in input && input.authentication.kind === 'account'
+            && !input.approvalDecisionAdmission && !input.homeMcp && isOriginalSessionInputExternalActionCustody(input);
         const parsedBinding = requesterBinding ?? ExternalActionExecutionAuthorizationBindingV1Schema.safeParse({
             ...input, ...bindingIdentity,
+            ...(verifiedPresentSessionInput ? { verifiedPresentSessionInput: true } : {}),
             ...(workflowRequesterConfirmation ? { workflowRequesterConfirmation } : {}),
             ...(contributedActionId ? { contributedActionId } : {}),
             ...(presetPreparationAdmission ? { presetPreparationAdmission } : {}),

@@ -1,3 +1,4 @@
+import type { ActionRequiredAuthority } from '@happier-dev/protocol/actions/metadata';
 import { configuration } from '@/configuration';
 import type { SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { createExternalActionHeaderRefusalError } from '@/api/externalActionHeaderRefusal';
@@ -1299,6 +1300,7 @@ export async function enqueuePendingQueueV2MessageViaHttp(params: {
     token: string;
     sessionId: string;
     body: PendingQueueWriteBody;
+    executionAuthority?: ActionRequiredAuthority;
     timeoutMs?: number;
     signal?: AbortSignal;
     resolveAuthorizationHeaders?: ResolvePendingQueueAuthorizationHeaders;
@@ -1314,6 +1316,7 @@ export async function enqueuePendingExecutionRunMessageViaHttp(params: {
     sessionId: string;
     recipient: SessionPendingExecutionRunMaterializeNextRequestV2['recipient'];
     body: SessionExecutionRunPendingEnqueueRequestV1;
+    executionAuthority?: ActionRequiredAuthority;
     timeoutMs?: number;
     signal?: AbortSignal;
     resolveAuthorizationHeaders?: ResolvePendingQueueAuthorizationHeaders;
@@ -1330,20 +1333,24 @@ async function postPendingQueueMessageViaHttp(params: {
     token: string;
     path: string;
     body: PendingQueueWriteBody | SessionExecutionRunPendingEnqueueRequestV1;
+    executionAuthority?: ActionRequiredAuthority;
     timeoutMs?: number;
     signal?: AbortSignal;
     resolveAuthorizationHeaders?: ResolvePendingQueueAuthorizationHeaders;
 }): Promise<PendingQueueEnqueueHttpResult> {
     const serverUrl = resolveServerHttpBaseUrl();
+    // This marker only suppresses present-person attribution at the Home.
+    const body = params.executionAuthority === 'present_user'
+        ? params.body : { ...params.body, automatedInput: true };
     const authorizationHeaders = params.resolveAuthorizationHeaders?.({
-        method: 'POST', path: params.path, body: params.body,
+        method: 'POST', path: params.path, body,
     }) ?? (params.resolveAuthorizationHeaders ? null : { Authorization: `Bearer ${params.token}` });
     if (!authorizationHeaders) throw createExternalActionHeaderRefusalError();
     const response = await (async () => {
         try {
             return await axios.post(
                 `${serverUrl}${params.path}`,
-                params.body,
+                body,
                 {
                     headers: {
                         ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(),
