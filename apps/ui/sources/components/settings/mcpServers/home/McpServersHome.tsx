@@ -196,7 +196,7 @@ const McpServersHomeBody = React.memo(function McpServersHomeBody(
           shelf={home.shelf}
           servers={model.servers}
           onAdd={(card) =>
-            openAdd({ modeKey: 'catalog', sourceId: card.sourceId, query: card.title })
+            openAdd({ modeKey: 'catalog', initialSelection: card })
           }
           onOpen={(serverId) => go(mcpServerRoute(serverId))}
           onBrowseAll={() => openAdd({ modeKey: 'catalog', ...(home.shelf.sourceId ? { sourceId: home.shelf.sourceId } : {}) })}
@@ -291,7 +291,7 @@ export const McpServersEmpty = React.memo(function McpServersEmpty() {
         shelf={home.shelf}
         servers={home.model.servers}
         onAdd={(card) =>
-          openAdd({ modeKey: 'catalog', sourceId: card.sourceId, query: card.title })
+          openAdd({ modeKey: 'catalog', initialSelection: card })
         }
         onOpen={(serverId) => go(mcpServerRoute(serverId))}
       />

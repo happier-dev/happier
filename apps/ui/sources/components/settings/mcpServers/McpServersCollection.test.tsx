@@ -19,6 +19,8 @@ import { SESSION_ORGANIZATION_SNAPSHOT_VERSION } from '@happier-dev/protocol/ses
 import { PromptLibraryCatalogKeyV1Schema, PROMPT_LIBRARY_ROWS_ROUTE_V1 } from '@happier-dev/protocol/prompts/library/promptLibraryRowsV1';
 import { emptyPromptLibraryRecordV1 } from '@happier-dev/protocol/prompts/library/promptLibraryCatalogV1';
 import type { RegistryItemSummaryV1 } from '@happier-dev/protocol/registries';
+import { HAPPIER_PICKS_SOURCE_ID } from '@happier-dev/protocol/registries';
+import { DEFAULT_CURATED_MARKETPLACE_SOURCE_URL, MarketplaceIndexSourceSnapshotV1Schema } from '@happier-dev/protocol/marketplace';
 import type { CapabilityAddModalConfig } from '@/components/capabilities/add/CapabilityAddModal';
 import type { McpAddCatalogRow } from './add/mcpAddModalConfig';
 
@@ -160,6 +162,7 @@ const { CapabilityBlockingBanner } = await import('@/components/capabilities/det
 const { resolveSavedSecretReference } = await import('@/sync/store/settings/savedSecretCatalogSnapshot');
 const { useMcpServerMachineTests } = await import('./status/useMcpServerMachineTests');
 const { useMcpHome } = await import('./home/useMcpHome');
+const { McpServersHome, McpServersEmpty } = await import('./home/McpServersHome');
 const { prepareWarmCacheEncryptionKey } = await import('@/sync/domains/state/warmCacheEncryptionKey');
 const { observeMachinePresenceForTest } = await import('@/dev/testkit/harness/machinePresence');
 const { readPresentationNotice, retirePresentationNotice } = await import('@/components/sessions/presentation/presentationNotices');
@@ -184,6 +187,7 @@ let testResponseGate: ReturnType<typeof createDeferred<void>> | null = null;
 let runtimeMissing = false;
 let registryOAuth = false;
 let registryDetailReads = 0;
+let registryPlaywrightShelf = false;
 const catalogWrites: unknown[] = [];
 const savedSecretRequests: string[] = [];
 const accountSettingsWrites: unknown[] = [];
@@ -261,6 +265,7 @@ describe('MCP servers collection and tools', () => {
         runtimeMissing = false;
         registryOAuth = false;
         registryDetailReads = 0;
+        registryPlaywrightShelf = false;
         holdCatalogReadsAfterWrite = false;
         accountSettings = { mcpServersStrictMode: false, actionsSettingsV1: { v: 1, approvalWaivedSurfaces: {
             'mcp.found.list': ['ui'], 'mcp.servers.create': ['ui'], 'settings.set': ['ui'],
@@ -329,12 +334,34 @@ describe('MCP servers collection and tools', () => {
         });
         const request: Parameters<typeof setRuntimeFetch>[0] = async (url, init) => {
             const parsed = new URL(String(url));
+            if (registryPlaywrightShelf && String(url) === DEFAULT_CURATED_MARKETPLACE_SOURCE_URL) {
+                return Response.json(MarketplaceIndexSourceSnapshotV1Schema.parse({
+                    source: { id: HAPPIER_PICKS_SOURCE_ID, title: 'Picks', kind: 'curated', sourceUrl: DEFAULT_CURATED_MARKETPLACE_SOURCE_URL },
+                    freshness: { state: 'fresh', fetchedAtMs: 1 }, entries: [], diagnostics: [],
+                    discovery: { items: [{ id: 'playwright', title: 'Playwright', reference: {
+                        type: 'registryItem', kind: 'mcpServer', sourceId: 'builtin:mcp-registry', itemId: 'io.github.microsoft/playwright-mcp',
+                    } }], categories: [], jobs: [] },
+                }));
+            }
             if (parsed.pathname.startsWith('/v1/account/saved-secrets/')) savedSecretRequests.push(parsed.pathname);
             const target = parsed.origin === targetUrl;
             const selectedMachine = target ? targetMachine : machine;
             const accountId = target ? 'machine-owner' : 'collection-owner';
             if (parsed.origin === 'https://registry.modelcontextprotocol.io') {
                 if (!parsed.pathname.endsWith('/servers')) registryDetailReads += 1;
+                if (registryPlaywrightShelf) {
+                    // Public Registry HTTP boundary: a title search is ambiguous, while the shelf's identity is exact.
+                    const item = (name: string, title: string) => ({ server: { name, title, description: 'Browser automation.', version: '1.0.0',
+                        packages: [{ registryType: 'npm', identifier: '@playwright/mcp', version: '1.0.0', transport: { type: 'stdio' } }],
+                    }, _meta: { 'io.modelcontextprotocol.registry/official': { status: 'active', isLatest: true } } });
+                    const official = item('io.github.microsoft/playwright-mcp', 'Playwright');
+                    const unrelated = item('app.universalmcp/playwright', 'Playwright (UniversalMCP)');
+                    if (parsed.pathname.endsWith('/servers')) {
+                        const servers = parsed.searchParams.has('search') ? [unrelated, official] : [official];
+                        return Response.json({ servers, metadata: { count: servers.length } });
+                    }
+                    return Response.json(decodeURIComponent(parsed.pathname).includes(unrelated.server.name) ? unrelated : official);
+                }
                 const item = { server: { name: registryOAuth ? 'example.test/oauth-docs' : 'example.test/stdio-docs', title: 'Docs', description: 'Read documentation.', version: '1.0.0',
                     packages: registryOAuth ? [] : [{ registryType: 'npm', identifier: '@example/docs', version: '1.0.0', transport: { type: 'stdio' } }],
                     remotes: registryOAuth ? [{ type: 'streamable-http', url: 'https://docs.example.test/mcp' }] : [],
@@ -734,6 +761,28 @@ describe('MCP servers collection and tools', () => {
         const modal = await renderSettingsView(<McpAddModal params={{}} onClose={() => {}} />);
         await vi.waitFor(() => expect((modal.tree.root.findByType(CapabilityAddModalBody).props.config as CapabilityAddModalConfig<McpAddCatalogRow>)
             .modes.map(mode => mode.key)).toEqual(['catalog', 'paste', 'custom']));
+    });
+
+    it.each(['home', 'empty'] as const)('opens the exact official Playwright shelf choice in real Add (%s)', async surface => {
+        registryPlaywrightShelf = true;
+        const { ModalProvider } = await import('@/modal');
+        const screen = await renderInCollectionLayout(<ModalProvider>
+            {surface === 'home' ? <McpServersHome /> : <McpServersEmpty />}
+        </ModalProvider>, 'split');
+        const add = 'mcp.home.shelf.io.github.microsoft/playwright-mcp.add';
+        await vi.waitFor(() => expect(screen.findByTestId(add)).not.toBeNull());
+        await screen.pressByTestIdAsync(add);
+        await vi.waitFor(() => expect(screen.findByTestId('mcp.add:collection:stage')).not.toBeNull());
+        await vi.waitFor(() => {
+            const config = screen.findByType(CapabilityAddModalBody).props.config as CapabilityAddModalConfig<McpAddCatalogRow>;
+            expect(config.catalog.loading).toBe(false);
+            expect(config.catalog.items.length).toBeGreaterThan(0);
+        });
+        await measureMountedCollections(screen);
+        const details = screen.findAll(node => node.props.testID === 'mcp.add' && node.props.row !== undefined);
+        expect(details).toHaveLength(1);
+        expect(details[0]!.props.row.itemId).toBe('io.github.microsoft/playwright-mcp');
+        expect(catalogWrites).toEqual([]);
     });
 
     it.each(['split', 'stacked'] as const)('opens real header Add and returns the exact added server to the retained home (%s)', async mode => {
