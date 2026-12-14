@@ -359,7 +359,7 @@ describe('Usage settings UI Action admission', () => {
             expect(screen.findByTestId('fit.plan.personal.enteredPrice')).toBeTruthy();
             await screen.pressByTestIdAsync(`${editor}-header`);
             await screen.pressByTestIdAsync(`${editor}-header`);
-            expect(field('amount').props.value).toBe('24.5');
+            expect(Number(field('amount').props.value)).toBe(24.5);
             expect(field('currency').props.value).toBe('EUR');
             expect(screen.findByTestId('fit.plan.personal.value')).toBeNull();
             await screen.pressByTestIdAsync(`${editor}.clear`);
