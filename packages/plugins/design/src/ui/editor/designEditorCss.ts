@@ -372,7 +372,6 @@ button.dce-title:focus-visible{outline:var(--dce-focus-w) solid var(--dce-sel);o
 .dce-zoomctl .dce-ib svg{width:14px;height:14px}
 /* Studio Insert, row actions, token and format pickers: one menu row (.dce-mi2) in every DesignMenu */
 .dce-tools .tb[aria-expanded=true]{background:var(--dce-row-sel)}
-.dce-insmenu{width:216px}
 .dce-lmenu .dce-hr{display:block;margin:4px 6px}
 .dce-mi2 .dce-kbd{margin-left:auto}
 .dce-mi2:disabled{opacity:var(--dce-btn-disabled);cursor:default;background:none}

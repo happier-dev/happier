@@ -13,8 +13,8 @@ import { PLUGIN_ACTION_CURRENT_INTENT_REJECTED_CODE, PluginError } from '@happie
 import { isPluginActionApprovalRequestCreated } from '@happier-dev/plugin-sdk/actions';
 import type { HostedWebArtifactBinaryClient } from '@happier-dev/plugin-sdk/ui';
 import type { PluginUiHostApi } from '@happier-dev/plugin-sdk/ui';
-import { ArtifactActionOutputSchemasV1, ArtifactRevisionV1Schema, DESIGN_SYSTEM_ARTIFACT_KIND_V1,
-  PublicShareReviewOwnerOpenedCommentsV1Schema, type ArtifactRevisionV1 } from '@happier-dev/plugin-sdk/resources';
+import { ArtifactActionOutputSchemasV1, ArtifactRevisionV1Schema, DESIGN_SYSTEM_ARTIFACT_KIND_V1, DESIGN_WORK_ARTIFACT_KIND_V1, PublicShareReviewOwnerOpenedCommentsV1Schema,
+  type ArtifactRevisionV1 } from '@happier-dev/plugin-sdk/resources';
 import { DiscussionCreateResultV1Schema, DiscussionListResultV1Schema, DiscussionPostResultV1Schema,
   DiscussionReadResultV1Schema, type DiscussionOpenedMessageV1, type DiscussionReadInputV1 } from '@happier-dev/plugin-sdk/actions';
 
@@ -42,10 +42,9 @@ import { DesignLintResultV1Schema } from '../artifacts/designLint.js';
 import {
   decodeDesignPackageV1, includeDesignWorkAssetIds, type DesignPackageAssetV1,
 } from '../artifacts/designPackageV1.js';
-import { importDesignSvg } from '../artifacts/designMarkup.js';
-import { DESIGN_UNSPLASH_PHOTO_ATTRIBUTE, writeDesignUnsplashPhoto } from '../artifacts/designUnsplashPhoto.js';
+import { DESIGN_MEDIA_CREDIT_ATTRIBUTES } from '../artifacts/designUnsplashPhoto.js';
 import {
-  createDesignMediaSourceAsset,
+  createDesignMediaLayers,
   DESIGN_IMAGE_MIME_TYPES,
   DESIGN_RASTER_MIME_TYPES,
   type DesignMediaSourceIntakeItem,
@@ -74,6 +73,7 @@ import {
   type DesignShareChoice,
 } from './editor/DesignCanvasEditor.js';
 import type { DesignFillControls, DesignFillCreateRequest, DesignFilledFormat } from './editor/DesignFill.js';
+import type { DesignInsertSources, DesignInsertTemplate, DesignInsertTemplateWork } from './editor/DesignInsertPanel.js';
 import type { DesignBulkRow, DesignParameterValue } from './editor/designBulkRows.js';
 import { designNextViewports, designWorkWithEffectiveViewports, type DesignFramePlacement } from './editor/designWorkProjection.js';
 import {
@@ -146,13 +146,15 @@ export type DesignEditorMountInput = Readonly<{
   element: HTMLElement;
   executeAction: ExecuteAction;
   hostApi?: Pick<PluginUiHostApi, 'openSideChat' | 'publishCurrentUiContext' | 'watchCurrentUiAction'>
-    & Partial<Pick<PluginUiHostApi, 'openSurface' | 'openMediaSourcePicker' | 'openMediaSourcePickerWithLinkedImages' | 'version'>>;
+    & Partial<Pick<PluginUiHostApi, 'openSurface' | 'browseMedia' | 'version'>>;
   socialDraftText?: string;
   signal: AbortSignal;
   serverId: string;
   opened: DesignArtifactEditorOpened | DesignRepoEditorOpened;
   initialBreakpointProjection?: Promise<DesignBreakpointProjection>;
   readProjectLibrary?(signal: AbortSignal): Promise<string | undefined>;
+  /** Reads another Work the person can open, to preview it as a template. */
+  readTemplate?(artifactId: string, signal: AbortSignal): Promise<DesignInsertTemplateWork>;
   reopen?(): Promise<DesignArtifactEditorOpened>;
   readHistoricalWork?(revision: ArtifactRevisionV1): Promise<DesignArtifactEditorOpened>;
   chrome: DesignEditorChrome;
@@ -1334,12 +1336,12 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     input.onStatus(`Saved ${request.title} to ${request.destination.title}.`);
   }
 
-  async function readBlockPreviews(systemId: string) {
+  async function readBlockPreviews(systemId: string, height: number | '100%' = 48) {
     const binary = input.binary?.read && input.binary.releaseRead
       ? { read: input.binary.read, releaseRead: input.binary.releaseRead }
       : undefined;
     const opened = await readDesignSystemDocument(input.executeAction, binary, systemId, { includeAssets: true }, options);
-    return designLibraryPreviews(opened);
+    return designLibraryPreviews(opened, height);
   }
 
   const libraryInsert = {
@@ -1350,6 +1352,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       return destination.artifactId ? (await readLibrary(destination.artifactId)).blocks : [];
     },
     async onInsert(target: DesignLayerInsertTarget, block: Readonly<{ systemId: string; blockId: string }>) {
+      let landed = false;
       await enqueue(async () => {
         const result = await input.executeAction(DESIGN_BLOCK_ACTION_IDS.insert, {
           ...mutationBasis(), frameId: target.frameId, parentId: target.parentId ?? null, blockId: block.blockId,
@@ -1361,13 +1364,56 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
         const inverse = DesignLayerEditV1Schema.array().parse(result.inverse);
         await reopen();
         if (committed?.frames[target.frameId]?.frameRevision === result.frameRevision) {
+          landed = true;
           layerHistory.record({ frameId: target.frameId, inverse });
           render();
         }
       });
+      return landed;
     },
   };
   const librarySave = { destinations: libraryDestinations, onSave: saveToLibrary };
+
+  /** Other Works this person can open: this Project's first, then their own that belong to no Project. */
+  async function listTemplates(signal: AbortSignal): Promise<readonly DesignInsertTemplate[]> {
+    const rows = new Map<string, DesignInsertTemplate>();
+    for (const scope of projectKey ? [{ projectKey }, {}] : [{}]) {
+      let cursor: string | undefined;
+      do {
+        const page = readDesignCatalogPage('work', await listDesignArtifacts(input.executeAction, DESIGN_WORK_ARTIFACT_KIND_V1,
+          { ...scope, ...(cursor ? { cursor } : {}) }, { signal }), 'Your designs could not be listed.');
+        for (const row of page.rows) {
+          const inProject = projectKey !== undefined && row.projectKey === projectKey;
+          if (row.id !== artifact?.ref.artifactId && (inProject || row.projectKey === undefined)) rows.set(row.id, { id: row.id, title: row.title, project: inProject });
+        }
+        cursor = page.cursor;
+      } while (cursor);
+    }
+    return [...rows.values()];
+  }
+
+  async function insertTemplate(template: Readonly<{ id: string; frameIds?: readonly string[] }>, pageId: string | null) {
+    let frameId: string | undefined;
+    await enqueue(async snapshot => {
+      const result = await input.executeAction(DESIGN_ACTION_IDS.frame, {
+        ...mutationBasis(), parentId: pageId !== null && snapshot.nodes[pageId] ? pageId : null,
+        fromWork: { ref: { serverId: input.serverId, artifactId: template.id }, ...(template.frameIds ? { frameIds: [...template.frameIds] } : {}) },
+      }, options);
+      const waiting = awaitingApproval(result, 'template');
+      if (!waiting) {
+        acceptMutation(result);
+        if (isRecord(result) && Array.isArray(result.frameIds) && typeof result.frameIds[0] === 'string') frameId = result.frameIds[0];
+      }
+      if (!repo) await reopen();
+    });
+    return frameId !== undefined && work.frames[frameId] ? frameId : undefined;
+  }
+
+  const browseMedia = input.hostApi?.version?.().methods.includes('browseMedia') ? input.hostApi.browseMedia?.bind(input.hostApi) : undefined;
+  const insertSources: DesignInsertSources = {
+    ...(browseMedia ? { browse: browseMedia } : {}),
+    ...(input.readTemplate ? { templates: { list: listTemplates, read: input.readTemplate, insert: insertTemplate } } : {}),
+  };
 
   /** Fill's Create: one `template/apply` makes a new Artifact Work or updates a repo Work in place. */
   async function createFromTemplate(request: DesignFillCreateRequest) {
@@ -1778,8 +1824,8 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
               ...(canWrite() ? {
                 onInsertImage: insertImage,
                 ...(mediaCheckout ? { onImportRepoFolder: importRepoFolder } : {}),
-                ...(availableMediaSourcePicker()
-                  ? { onPickMediaSource: pickMediaSource, onInsertMediaSource: insertMediaSourceItem } : {}),
+                onInsertMediaSource: insertMediaSourceItem,
+                insertSources,
                 ...(artifact ? {
                   removeBackground: {
                     state: bgRemovalState,
@@ -2440,38 +2486,6 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
   }
 
   /** Place local files, media-source items and Store assets through one Work edit. */
-  function availableMediaSourcePicker(): PluginUiHostApi['openMediaSourcePickerWithLinkedImages'] {
-    const methods = input.hostApi?.version?.().methods;
-    if (methods?.includes('openMediaSourcePickerWithLinkedImages')) return input.hostApi?.openMediaSourcePickerWithLinkedImages;
-    if (methods?.includes('openMediaSourcePicker')) return input.hostApi?.openMediaSourcePicker;
-  }
-
-  async function pickMediaSource(): Promise<DesignMediaSourceIntakeItem | undefined> {
-    try {
-      const choice = await availableMediaSourcePicker()?.({ kinds: ['photo', 'illustration', 'icon'] }, options);
-      if (!choice || !root || input.signal.aborted) return;
-      if (choice.result.kind === 'refused') {
-        input.onStatus(choice.result.code);
-        return;
-      }
-      if (choice.result.kind === 'link') {
-        input.onStatus('This source only supplies a link. Choose a source that supplies an image file.');
-        return;
-      }
-      if (choice.result.kind === 'linked_image') {
-        const { imageUrl, credit, mimeType, bytesBase64 } = choice.result.image;
-        return { mime: mimeType, bytes: decodeBase64(bytesBase64), label: choice.label, unsplashPhoto: { imageUrl, credit } };
-      }
-      const result = choice.result;
-      const mime = DESIGN_IMAGE_MIME_TYPES.find(type => type === result.mediaType);
-      if (!mime) throw new Error('Choose a PNG, JPEG, WebP, GIF, or SVG image.');
-      return { mime, bytes: decodeBase64(result.contentBase64), label: choice.label, providerId: choice.providerId,
-        ...(result.credit ? { credit: result.credit.text } : {}) };
-    } catch (error) {
-      if (root && !input.signal.aborted) input.onStatus(error instanceof Error ? error.message : 'The media sources could not be opened.');
-    }
-  }
-
   async function insertMediaSourceItem(
     item: DesignMediaSourceIntakeItem,
     target?: DesignLayerInsertTarget,
@@ -2486,24 +2500,24 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     let inserted: readonly string[] | undefined;
     try {
       const replace = target?.replace;
-      const editableSvg = item.mime === 'image/svg+xml' && item.svgMode === 'editable';
-      if (replace && editableSvg) throw new Error('Choose a PNG, JPEG, WebP, GIF, or Keep-original SVG image to replace this one.');
-      const { asset, layerTree } = editableSvg
-        ? { asset: undefined, layerTree: importDesignSvg(new TextDecoder('utf-8', { fatal: true }).decode(item.bytes)) }
-        : createDesignMediaSourceAsset(item);
+      // An image swaps for one picture, so SVG art keeps its original bytes there.
+      const { asset, layerTree } = createDesignMediaLayers(replace && item.mime === 'image/svg+xml' ? { ...item, svgMode: 'keep-original' } : item);
       const operation: DesignLayerEditV1 = replace && asset
         ? { op: 'set_asset', nodeId: replace, assetId: asset.assetId }
         : { op: 'insert_layers', parentId: target?.parentId ?? null, layerTree };
       const operations: DesignLayerEditV1[] = [operation];
-      if (replace && asset && item.unsplashPhoto) {
-        operations.push({ op: 'set_attributes', nodeId: replace, attributes: {
-          [DESIGN_UNSPLASH_PHOTO_ATTRIBUTE]: writeDesignUnsplashPhoto(item.unsplashPhoto, asset.assetId),
-        } });
-      }
       await enqueue(async snapshot => {
         if (!editable()) return;
         const frame = snapshot.frames[frameId];
         if (!frame) throw new Error('The selected frame is missing.');
+        if (replace) {
+          const previous = frame.layerTree.nodes[replace];
+          const next = layerTree.nodes[layerTree.roots[0]!];
+          const attributes = previous?.kind === 'element' && next?.kind === 'element' ? Object.fromEntries(DESIGN_MEDIA_CREDIT_ATTRIBUTES
+            .filter(name => previous.attributes[name] !== next.attributes[name])
+            .map(name => [name, next.attributes[name] ?? null] as const)) : {};
+          if (Object.keys(attributes).length) operations.push({ op: 'set_attributes', nodeId: replace, attributes });
+        }
         const alreadyOpened = asset && (repo ? media?.assets.has(asset.assetId) : snapshot.assets.includes(asset.assetId));
         const suppliedAsset = alreadyOpened ? undefined : asset;
         if (await writeLayers(snapshot, frameId, frame.frameRevision, operations, { asset: suppliedAsset, ...(suppliedAsset && pickedFile ? { pickedFile } : {}) })) {

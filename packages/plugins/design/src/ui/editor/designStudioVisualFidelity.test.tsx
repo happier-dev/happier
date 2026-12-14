@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
@@ -78,6 +79,8 @@ describe('Design Studio inner visual fidelity contracts', () => {
         .find((btn) => btn.textContent?.includes('Export / Code'));
       expect(exportBtn).toBeDefined();
       await act(async () => exportBtn!.click());
+      await act(async () => [...container.querySelectorAll<HTMLButtonElement>('button')]
+        .find(button => button.textContent?.trim() === 'Image')!.click());
       const preflight = [...container.querySelectorAll<HTMLButtonElement>('button')]
         .find((btn) => btn.textContent?.trim() === 'Preflight');
       expect(preflight).toBeDefined();

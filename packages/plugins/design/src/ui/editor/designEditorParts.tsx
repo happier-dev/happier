@@ -364,6 +364,7 @@ export function DesignTouchQuickBar(props: {
 export type DesignTouchSheet = 'layers' | 'inspector' | 'more' | 'history' | 'share' | 'export' | null;
 const PILL: ReadonlyArray<readonly [string, DesignIconName, string]> = [
   ['select', 'select', 'Select'],
+  ['insert', 'plus', 'Insert'],
   ['comment', 'comment', 'Comment'],
   ['draw', 'draw', 'Draw'],
   ['tokens', 'palette', 'Tokens'],
@@ -374,11 +375,12 @@ export function DesignTouchPill(props: {
   active: string;
   /** The buttons offered (all when absent): a frozen preview keeps only what looks. */
   only?: ReadonlySet<string>;
+  canInsert: boolean;
   onPress: (id: string) => void;
 }) {
   return (
     <div className="dce-flt dce-tpill" role="toolbar" aria-label="Canvas tools">
-      {PILL.filter(([id]) => !props.only || props.only.has(id)).map(([id, icon, label]) => (
+      {PILL.filter(([id]) => (!props.only || props.only.has(id)) && (id !== 'insert' || props.canInsert)).map(([id, icon, label]) => (
         <button
           key={id}
           type="button"

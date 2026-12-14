@@ -24,13 +24,6 @@ const reactNativeWebAliases = [
 const merged = mergeConfig(rootConfig, defineConfig({
     root: fileURLToPath(new URL('./', import.meta.url)),
     plugins: [workspacePackageSourcesPlugin],
-    test: {
-        environmentMatchGlobs: [
-            ['src/**/*.test.tsx', 'jsdom'],
-            ['src/render/renderDesignFrame.test.ts', 'jsdom'],
-            ['src/render/designFrameQueries.test.ts', 'jsdom'],
-        ],
-    },
     resolve: {
         conditions: ['development'],
         alias: [...reactNativeWebAliases, createWorkspaceHostSourceAlias(root, cliSource)],

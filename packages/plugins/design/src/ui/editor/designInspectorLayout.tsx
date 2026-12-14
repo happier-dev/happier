@@ -4,8 +4,7 @@
  * - per layer: the Image section (image layers), Stroke and Fill (SVG vectors) and Brand lock, with the lock pill
  *   under the header. Locks are decided by the lock owner (`designLayerLocks`); a locked layer's style reads only.
  */
-import { useLayoutEffect, useRef, useState } from 'react';
-import { DESIGN_RASTER_MIME_TYPES } from '../../artifacts/designMediaImport.js';
+import { useLayoutEffect, useState } from 'react';
 import {
   designLayerLockFor,
   isDesignLayerEditLocked,
@@ -23,7 +22,6 @@ import { DesignImageSection, type DesignImageBackgroundRemoval } from './designI
 import {
   designLockEdits,
   type DesignBrandLock,
-  type DesignLayerInsertTarget,
   type DesignMeasuredLayer,
 } from './designLayerCommands.js';
 import { DesignVectorSections } from './designVectorSection.js';
@@ -157,7 +155,7 @@ export function DesignLayerFramingSections({
   onEdit,
   resolveAsset,
   measure,
-  onInsertImage,
+  onReplaceImage,
   removeBackground,
 }: {
   frame: DesignFrameV1;
@@ -168,16 +166,13 @@ export function DesignLayerFramingSections({
   resolveAsset?: ((assetId: string) => string | null) | undefined;
   /** The canvas's measurement of a layer (design pixels), for the image's live crop window. */
   measure: (layerIds: readonly string[]) => readonly DesignMeasuredLayer[];
-  /** The host's image path: with `replace`, it swaps the image's asset in one `set_asset`. */
-  onInsertImage?:
-    | ((file: File, target: DesignLayerInsertTarget) => unknown)
-    | undefined;
+  /** Opens the Insert panel on this image; the choice swaps its asset in one layer edit. */
+  onReplaceImage?: ((frameId: string, layerId: string) => void) | undefined;
   /** Local inference background removal on the selected saved Work image. */
   removeBackground?: DesignImageBackgroundRemoval | undefined;
 }) {
   const layer = frame.layerTree.nodes[layerId];
   const lock = designInspectorLock(frame, layerId);
-  const chooser = useRef<HTMLInputElement>(null);
   const [box, setBox] = useState<{ width: number; height: number } | null>(
     null,
   );
@@ -213,7 +208,7 @@ export function DesignLayerFramingSections({
     : undefined;
   // Replace changes content, which a Style lock still allows; only a Full lock holds the image.
   const canReplace = Boolean(
-    onEdit && onInsertImage && image?.assetId && lock.covering !== 'full',
+    onEdit && onReplaceImage && image?.assetId && lock.covering !== 'full',
   );
   return (
     <>
@@ -225,28 +220,10 @@ export function DesignLayerFramingSections({
             box={box}
             {...(patch ? { onPatch: patch } : {})}
             {...(canReplace
-              ? { onReplace: () => chooser.current?.click() }
+              ? { onReplace: () => onReplaceImage?.(frame.frameId, layerId) }
               : {})}
             {...(canReplace && removeBackground ? { removeBackground } : {})}
           />
-          {canReplace ? (
-            <input
-              ref={chooser}
-              type="file"
-              hidden
-              aria-label="Replace image file"
-              accept={DESIGN_RASTER_MIME_TYPES.join(',')}
-              onChange={(event) => {
-                const file = event.currentTarget.files?.[0];
-                event.currentTarget.value = '';
-                if (file)
-                  void onInsertImage?.(file, {
-                    frameId: frame.frameId,
-                    replace: layerId,
-                  });
-              }}
-            />
-          ) : null}
         </>
       ) : null}
       {layer.namespace === 'svg' &&

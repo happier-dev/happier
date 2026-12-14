@@ -8,6 +8,7 @@ import { createHostedMountedRenderBridge, type HostedMountedRenderScope } from '
 
 import { DesignLayerEditBatchV1Schema, DesignWorkV1Schema, editDesignWorkLayers } from '../artifacts/designWorkV1.js';
 import { importDesignHtml } from '../artifacts/designMarkup.js';
+import { lintDesignGeometry } from '../artifacts/designLint.js';
 import type { JsonValue } from '@happier-dev/plugin-sdk';
 import type { PluginAccountActionContext } from '@happier-dev/plugin-sdk/actions';
 import { PLUGIN_ACTION_CURRENT_INTENT_REJECTED_CODE, PluginError } from '@happier-dev/plugin-sdk/errors';
@@ -22,6 +23,7 @@ import { encodeDesignRepoActionMedia } from '../actions/designRepoContracts.js';
 import { placeDesignBlock } from '../artifacts/designBlocks.js';
 import { createDesignPackageAssetV1, decodeDesignPackageV1, DESIGN_PACKAGE_MIME_V1, encodeDesignPackageV1 } from '../artifacts/designPackageV1.js';
 import { connectMountedDesignRender } from '../render/mountedDesignRender.js';
+import { insertChoice, openInsertPanel } from '../testkit/insertPanel.js';
 import { createPricingWork, layerIdByName } from '../testkit/pricingWork.js';
 import { mountDesignEditor, type DesignArtifactEditorOpened } from './mountDesignEditor.js';
 
@@ -485,6 +487,16 @@ describe('hosted Design editor mounted observation', () => {
         } as unknown as PluginAccountActionContext;
         const executeAction = vi.fn(async (id: string, value: JsonValue) => {
             if (id === DESIGN_ACTION_IDS.commentsList) return emptyDiscussions;
+            // Supply renderer geometry at the hosted Action boundary; the canonical producer builds the report.
+            if (id === DESIGN_ACTION_IDS.lint) {
+                expect(value).toMatchObject({
+                    ref: { serverId: 'home', artifactId: 'work' }, frameId, revision: currentRevision,
+                });
+                return lintDesignGeometry(frameId, work.viewports[0]!, {
+                    kind: 'lint/geometry', nodes: [{ nodeId: imageId,
+                        bounds: { x: 0, y: 0, width: 120, height: 80 }, missingAlt: true }],
+                });
+            }
             expect(id).toBe(DESIGN_ACTION_IDS.edit);
             expect(value).toMatchObject({ expectedFrameRevision: persisted.frames[frameId]!.frameRevision });
             return await designActions[DESIGN_ACTION_IDS.edit].run(value, actionContext);
@@ -1598,7 +1610,7 @@ describe('hosted Studio parity', () => {
             await act(async () => more().click());
             await act(async () => button('Export / Code', menu()).click());
             expect(executeAction).toHaveBeenCalledWith(DESIGN_ACTION_IDS.exportCode, expect.objectContaining({ ref }), expect.anything());
-            await act(async () => button('Close', host.querySelector('[role=dialog][aria-label=Inspector]')!).click());
+            await act(async () => button('Close', host.querySelector('[role=dialog][aria-label=Export]')!).click());
             await act(async () => more().click());
             await act(async () => button('History', menu()).click());
         } else await act(async () => button('History').click());
@@ -1638,11 +1650,14 @@ describe('hosted Studio parity', () => {
         document.body.append(host);
         const lifetime = new AbortController();
         const work = createPricingWork();
+        // The native Artifact opener supplies the linked Project from its header.
+        const projectKey = 'session-design-project';
         const frameId = 'pricing-page';
         const nodeId = layerIdByName(work, frameId, 'Start a Team');
         const revision = { headerVersion: 1, bodyVersion: 2 };
         const ref = { serverId: 'home', artifactId: 'work' };
         const discussionId = 'thread';
+        const publishCurrentUiContext = vi.fn<NonNullable<import('@happier-dev/plugin-sdk/ui').PluginUiHostApi['publishCurrentUiContext']>>();
         const openSideChat = vi.fn(async () => {});
         const parentMessageRef = { kind: 'discussion', discussion: { serverId: 'home', discussionId }, messageId: 'root' };
         const target = { v: 1, ref, baseRevision: revision, frameId, nodeId, frameRevision: work.frames[frameId]!.frameRevision };
@@ -1955,7 +1970,8 @@ describe('Studio editing commands', () => {
         return image;
     };
 
-    async function studio({ image, locked = false }: { image?: ReturnType<typeof createDesignPackageAssetV1>; locked?: boolean } = {}) {
+    async function studio({ image, locked = false, browseMedia }: { image?: ReturnType<typeof createDesignPackageAssetV1>; locked?: boolean;
+        browseMedia?: NonNullable<import('@happier-dev/plugin-sdk/ui').PluginUiHostApi['browseMedia']> } = {}) {
         vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
         const host = document.createElement('div');
         document.body.append(host);
@@ -2028,6 +2044,8 @@ describe('Studio editing commands', () => {
         await act(async () => { detach = mountDesignEditor({
             element: host, executeAction, signal: new AbortController().signal, serverId: 'home', chrome: 'studio',
             opened, reopen: async () => head, editorOptions: { initialSelection: { frameId, layerId } }, onStatus: status,
+            ...(browseMedia ? { hostApi: { browseMedia, version: () => ({ apiVersion: '1.9.0', wireVersion: 1, methods: ['browseMedia'] }),
+                publishCurrentUiContext: async () => {} } as unknown as NonNullable<Parameters<typeof mountDesignEditor>[0]['hostApi']> } : {}),
         }); });
         const key = (key: string, modifiers: KeyboardEventInit = {}, target: EventTarget = host.querySelector('.dce')!) => {
             const event = new KeyboardEvent('keydown', { key, bubbles: true, composed: true, cancelable: true, ...modifiers });
@@ -2157,19 +2175,18 @@ describe('Studio editing commands', () => {
         expect(f.writes()).toHaveLength(3);
     });
 
-    it('inserts an Insert-menu shape and a chosen image through the layer edit Action', async () => {
+    it('inserts a shape and a chosen image from the Insert panel through the layer edit Action', async () => {
         const f = await studio();
         const insert = async (name: string) => {
-            await act(async () => f.host.querySelector<HTMLButtonElement>('.dce-tools button[aria-label="Insert"]')!.click());
-            await act(async () => [...f.host.querySelectorAll<HTMLButtonElement>('[role="menu"][aria-label="Insert"] button')]
-                .find(button => button.textContent?.includes(name))!.click());
+            const panel = await openInsertPanel(f.host, 'icons');
+            await act(async () => insertChoice(panel, name).click());
         };
         await act(async () => { f.key('Escape'); });
         await insert('Rectangle');
         expect(Object.values(f.nodes())).toContainEqual(expect.objectContaining({
             tag: 'div', attributes: { 'data-name': 'Rectangle' }, styles: expect.objectContaining({ width: '160px', height: '100px' }),
         }));
-        const chooser = f.host.querySelector<HTMLInputElement>('input[type="file"][aria-label="Insert image"]')!;
+        const chooser = (await openInsertPanel(f.host, 'uploads')).querySelector<HTMLInputElement>('input[type="file"][aria-label="Insert image"]')!;
         const svg = '<svg viewBox="0 0 10 10"><rect width="4" height="4"/></svg>';
         const file = new File([svg], 'shape.svg', { type: 'image/svg+xml' });
         Object.defineProperty(file, 'arrayBuffer', { value: async () => new TextEncoder().encode(svg).buffer });
@@ -2218,13 +2235,13 @@ describe('Studio editing commands', () => {
         const before = f.scene().frames[f.frameId]!.layerTree;
         await act(async () => [...f.host.querySelectorAll<HTMLButtonElement>('.dce-itabs button')]
             .find(tab => tab.textContent === 'Style')!.click());
-        const picker = f.host.querySelector<HTMLInputElement>('input[aria-label="Replace image file"]')!;
-        expect(picker).toBeTruthy();
-        const select = (bytes: Uint8Array<ArrayBuffer>) => {
+        const select = async (bytes: Uint8Array<ArrayBuffer>) => {
+            await act(async () => f.host.querySelector<HTMLButtonElement>('button[aria-label="Replace image"]')!.click());
+            const picker = f.host.querySelector<HTMLInputElement>('.dci input[aria-label="Replace image file"]')!;
             Object.defineProperty(picker, 'files', { configurable: true, value: [imageFile(bytes)] });
-            picker.dispatchEvent(new Event('change', { bubbles: true }));
+            await act(async () => { picker.dispatchEvent(new Event('change', { bubbles: true })); });
         };
-        await act(async () => select(png));
+        await select(png);
         const added = createDesignPackageAssetV1('image/png', png);
         expect(f.writes().map(([, value]) => value)).toEqual([expect.objectContaining({
             operations: [{ op: 'set_asset', nodeId: f.layerId, assetId: added.assetId }],
@@ -2245,9 +2262,51 @@ describe('Studio editing commands', () => {
         expect(drawnImage()?.src).toMatch(/^data:image\/gif;base64,/u);
         await act(async () => { f.key('y', { ctrlKey: true }); });
         expect(f.scene().frames[f.frameId]!.layerTree).toEqual(replaced);
-        await act(async () => select(Uint8Array.of(1, 2, 3)));
+        await select(Uint8Array.of(1, 2, 3));
         expect(f.persist).toHaveBeenCalledTimes(3);
         expect(f.scene().frames[f.frameId]!.layerTree).toEqual(replaced);
+    });
+
+    it('replaces a content-only image from a source in one Undo step, swapping its credit and keeping everything else', async () => {
+        const previous = createDesignPackageAssetV1('image/gif', Uint8Array.from(atob('R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7'), char => char.charCodeAt(0)));
+        const browseMedia = (async (request: { op: string; kinds?: string[]; kind?: string }) => {
+            if (request.op === 'sources') return { kind: 'sources', sources: [{ sourceId: 'pexels', kind: 'photo', name: 'Pexels', delivery: 'copied' },
+                { sourceId: 'packs', kind: 'sticker', name: 'Stickers', delivery: 'copied', offline: true }].filter(source => request.kinds!.includes(source.kind)) };
+            if (request.op === 'search') return { kind: 'results', items: [{ itemRef: 'one', label: request.kind === 'photo' ? 'City at night' : 'Red ship' }] };
+            return request.kind === 'photo'
+                ? { kind: 'bytes', mediaType: 'image/png', contentBase64: btoa(String.fromCharCode(...png)), rights: { label: 'Pexels License' }, credit: { text: 'Marco Silva on Pexels' } }
+                : { kind: 'bytes', mediaType: 'image/svg+xml', contentBase64: btoa('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 2 2"><path d="M0 0h2v2z"/></svg>'),
+                    rights: { label: 'CC0' }, credit: null };
+        }) as unknown as NonNullable<NonNullable<Parameters<typeof studio>[0]>['browseMedia']>;
+        const f = await studio({ image: previous, browseMedia });
+        const before = f.nodes()[f.layerId]!;
+        await act(async () => [...f.host.querySelectorAll<HTMLButtonElement>('.dce-itabs button')].find(tab => tab.textContent === 'Style')!.click());
+        const replaceWith = async (category: 'photos' | 'stickers', name: string) => {
+            await act(async () => f.host.querySelector<HTMLButtonElement>('button[aria-label="Replace image"]')!.click());
+            const panel = await openInsertPanel(f.host, category);
+            const choice = await vi.waitFor(() => insertChoice(panel, name));
+            await act(async () => choice.click());
+            await vi.waitFor(() => expect(f.host.querySelector('.dci')).toBeNull());
+        };
+        await replaceWith('photos', 'City at night');
+        const photo = f.nodes()[f.layerId]!;
+        if (before.kind !== 'element' || photo.kind !== 'element') throw new Error('Expected the image');
+        expect(photo).toEqual({ ...before, assetId: createDesignPackageAssetV1('image/png', png).assetId,
+            attributes: { ...before.attributes, 'data-design-credit': 'Marco Silva on Pexels', 'data-design-media-provider': 'pexels' } });
+        expect(f.persist).toHaveBeenCalledTimes(1);
+        // A sticker with no credit leaves none of the photo's behind.
+        await replaceWith('stickers', 'Red ship');
+        const sticker = f.nodes()[f.layerId]!;
+        if (sticker.kind !== 'element') throw new Error('Expected the image');
+        expect(sticker.styles).toEqual(before.styles);
+        expect(sticker.attributes).toMatchObject({ alt: 'Dunes', 'data-name': 'Hero image', 'data-design-lock': 'content' });
+        expect(sticker.attributes).not.toHaveProperty('data-design-credit');
+        expect(f.persist).toHaveBeenCalledTimes(2);
+        await act(async () => { f.key('z', { ctrlKey: true }); });
+        expect(f.nodes()[f.layerId]).toEqual(photo);
+        await act(async () => { f.key('z', { ctrlKey: true }); });
+        expect(f.nodes()[f.layerId]).toEqual(before);
+        expect(f.confirm).not.toHaveBeenCalled();
     });
 
     it('keeps Unlock and its acknowledged Undo and Redo behind host confirmation', async () => {

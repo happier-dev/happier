@@ -135,7 +135,7 @@ type MarkBox = Readonly<{ label: string; left: number; top: number; width: numbe
 export function DesignFramePreview(props: DesignPanelPreview & {
   frameId: string;
   modeId: string | null;
-  height: number;
+  height: number | '100%';
   marks?: readonly DesignPreviewMark[];
   /**
    * A comparison slider covers the box left of this fraction of its width: each mark's number slides right to stay on

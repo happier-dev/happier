@@ -27,6 +27,7 @@ import { openPinnedStoreDesign } from '../artifacts/publishedDesignContentV1.js'
 import { applyDesignParameters, DesignParameterBatchInputSchema, type DesignParameterMedia } from '../artifacts/designParameters.js';
 import { findDesignLayers } from '../artifacts/designCode.js';
 import { exportDesignCode, type DesignCodeExportFormat } from '../artifacts/designExport.js';
+import { copyDesignFrames } from '../artifacts/designFrameCopy.js';
 import { decodeDesignSystemContent, openDesignSystemSnapshot } from '../artifacts/projectDesignPrompt.js';
 import {
     DesignFrameV1Schema, DesignLayerEditBatchV1Schema, DesignPageNodeV1Schema, DesignViewportV1Schema,
@@ -706,12 +707,26 @@ export const designActions = {
         const frames = Object.fromEntries(Object.entries(basis.work.frames).filter(([id]) => input.nodes[id]?.kind === 'frame'));
         return save(context, basis, { ...basis.work, roots: input.roots, nodes: input.nodes, frames });
     }),
-    [ids.frame]: action(ids.frame, 'Put Design frame', z.strictObject({
-        ...mutation, frame: DesignFrameV1Schema.omit({ frameRevision: true }), title: z.string(),
+    [ids.frame]: action(ids.frame, 'Put Design frame', z.union([
+        z.strictObject({
+            ...mutation, frame: DesignFrameV1Schema.omit({ frameRevision: true }), title: z.string(),
             viewport: DesignViewportV1Schema.optional(),
-        parentId: z.union([designId, z.null()]).optional(),
-    }), true, async (input, context) => {
+            parentId: z.union([designId, z.null()]).optional(),
+        }),
+        // Insert another Work as a template: its frames are copied with the media, tokens and fields they use.
+        z.strictObject({
+            ...mutation, fromWork: z.strictObject({ ref, frameIds: z.array(designId).min(1).optional() }),
+            parentId: z.union([designId, z.null()]).optional(),
+        }),
+    ]), true, async (input, context) => {
         const basis = await readMutation(context, input);
+        if ('fromWork' in input) {
+            const source = await openWork(context, input.fromWork.ref);
+            const copied = copyDesignFrames(basis.work, source, {
+                frameIds: input.fromWork.frameIds, parentId: input.parentId, frameRevision: nextWorkRevision(basis),
+            });
+            return { ...await save(context, basis, copied.work, undefined, copied.media), frameIds: copied.frameIds };
+        }
         const work = structuredClone(basis.work);
         if (input.viewport) {
             if (input.frame.viewportId !== input.viewport.id) fail('design_invalid_edit', 'Select the viewport for this frame.');

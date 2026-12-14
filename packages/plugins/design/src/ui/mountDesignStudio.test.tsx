@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { act } from 'react';
 import { expect, it, onTestFinished, vi } from 'vitest';
-import { computeSha256HexDigest, PluginError, type JsonValue, type PluginMediaSourceAcquireResultV1, type PluginServices } from '@happier-dev/plugin-sdk';
+import { computeSha256HexDigest, PluginError, type JsonValue, type PluginServices } from '@happier-dev/plugin-sdk';
 import { ArtifactActionInputSchemasV1, DESIGN_PREVIEW_ARTIFACT_KIND_V1, DESIGN_SYSTEM_ARTIFACT_KIND_V1 } from '@happier-dev/plugin-sdk/resources';
 import type { ActionExecutionOptions, ActionsService, ProjectsListOutputV1 } from '@happier-dev/plugin-sdk/actions';
 import { decodeBase64, encodeBase64 } from '@happier-dev/plugin-sdk/protocol';
@@ -37,6 +37,7 @@ import * as design from '../manifest.js';
 import designPreviewBrowser from '../render/designPreviewBrowser.js';
 import { compileDesignRenderSvg } from '../render/compileDesignRenderDocument.js';
 import { blendDesignSystem } from '../sources/blendDesignSystem.js';
+import { insertChoice, openInsertPanel } from '../testkit/insertPanel.js';
 import { createPricingWork, layerIdByName } from '../testkit/pricingWork.js';
 import { mountDesignPageFixture } from '../testkit/mountDesignPageFixture.js';
 import { DESIGN_HOME_ID, DESIGN_PROJECT_REPO_FILE_VIEWER_ID, DESIGN_SESSION_REPO_FILE_VIEWER_ID } from './designPage.js';
@@ -57,8 +58,8 @@ type StudioScenario = Readonly<{
     create(input: unknown): Promise<unknown>;
   };
   comments?: (work: ReturnType<typeof createPricingWork>) => unknown;
-  pickMediaSource?: () => Promise<{ label: string; providerId: string; result: PluginMediaSourceAcquireResultV1 } | null>;
-  pickLinkedMediaSource?: NonNullable<PluginUiHostApi['openMediaSourcePickerWithLinkedImages']>;
+  browseMedia?: NonNullable<PluginUiHostApi['browseMedia']>;
+  otherWork?: ReturnType<typeof createPricingWork>;
   pickExpression?: () => Promise<Readonly<{ kind: 'unicode'; emoji: string }> | null>;
   fileViewer?: { owner: 'session' | 'project'; checkout?: { workspaceId: string; machineId: string; path: string } };
 }>;
@@ -133,6 +134,7 @@ async function mountStudio(scenario: StudioScenario = {}) {
       artifactId: 'imported',
       header: { kind: SYSTEM.kind, title: 'Imported Soul' },
     },
+    ...(scenario.otherWork ? [{ artifactId: 'launch', header: { kind: work.kind, title: 'Launch kit' } }] : []),
   ];
   const executeAction = vi.fn(
     async (
@@ -188,7 +190,7 @@ async function mountStudio(scenario: StudioScenario = {}) {
           (candidate) => candidate.artifactId === input.artifactId,
         );
         const isSystem = row?.header.kind === SYSTEM.kind;
-        const body = JSON.stringify(isSystem ? SYSTEM : work);
+        const body = JSON.stringify(isSystem ? SYSTEM : input.artifactId === 'launch' ? scenario.otherWork : work);
         return {
           artifact: {
             ...row,
@@ -214,6 +216,7 @@ async function mountStudio(scenario: StudioScenario = {}) {
           },
         };
       }
+      if (scenario.otherWork && id === 'artifact.list') return { items: rows.filter(row => row.header.kind === (input as { kind?: string }).kind), nextCursor: null };
       if (scenario.workAction) return scenario.workAction(id, input, options);
       throw new Error(id);
     },
@@ -259,13 +262,9 @@ async function mountStudio(scenario: StudioScenario = {}) {
           version: () => ({ apiVersion: '1.6.0', wireVersion: 1, methods: ['openExpressionPicker'] }),
           watchResource: async () => ({ dispose() {} }),
         } : {}),
-        ...(scenario.pickMediaSource ? {
-          openMediaSourcePicker: scenario.pickMediaSource,
-          version: () => ({ apiVersion: '1.7.0', wireVersion: 1, methods: ['openMediaSourcePicker'] }),
-        } : {}),
-        ...(scenario.pickLinkedMediaSource ? {
-          openMediaSourcePickerWithLinkedImages: scenario.pickLinkedMediaSource,
-          version: () => ({ apiVersion: '1.9.0', wireVersion: 1, methods: ['openMediaSourcePickerWithLinkedImages'] }),
+        ...(scenario.browseMedia ? {
+          browseMedia: scenario.browseMedia,
+          version: () => ({ apiVersion: '1.9.0', wireVersion: 1, methods: ['browseMedia'] }),
         } : {}),
         ...(scenario.actionFileUploads ? {
           version: () => ({ apiVersion: '1.9.0', wireVersion: 1, methods: ['executeAction'], actionFileUploads: true }),
@@ -756,8 +755,8 @@ it('FC1 and FC2: edits a checkout Work opened from its exact manifest and retain
   const image = Uint8Array.of(137, 80, 78, 71, 13, 10, 26, 10);
   await mkdir(join(directory, 'icons'));
   await writeFile(join(directory, 'icons/mark.png'), image);
-  await act(async () => button(studio.root, 'Insert').click());
-  await act(async () => button(studio.root, 'Import assets…').click());
+  const uploads = await openInsertPanel(studio.root, 'uploads');
+  await act(async () => insertChoice(uploads, 'Import assets…').click());
   const form = studio.root.querySelector<HTMLFormElement>('form[aria-label="Import assets"]')!;
   expect(form).not.toBeNull();
   const folder = form.querySelector<HTMLInputElement>('input')!;
@@ -851,7 +850,7 @@ it('inserts a local image whose base64 would overflow the Action envelope into t
   onTestFinished(() => { attributeBoundary.mockRestore(); sourceBoundary.mockRestore(); });
   const image = new File([bytes], 'hero.png', { type: 'image/png' });
   Object.defineProperty(image, 'arrayBuffer', { value: async () => bytes.buffer });
-  const picker = studio.root.querySelector<HTMLInputElement>('input[type="file"][aria-label="Insert image"]');
+  const picker = (await openInsertPanel(studio.root, 'uploads')).querySelector<HTMLInputElement>('input[type="file"][aria-label="Insert image"]');
   if (!picker) throw new Error(`The selected checkout did not show an image picker: ${studio.root.querySelector('#status')?.textContent}`);
   Object.defineProperty(picker, 'files', { value: [image] });
   await act(async () => {
@@ -1173,29 +1172,126 @@ it.each([
   expect(executeAction.mock.calls.some(([id]) => id === 'projects.sources.read')).toBe(false);
 });
 
-it('inserts a selected provider asset through the revision-bound Work edit', async () => {
-  const svg = new TextEncoder().encode('<svg xmlns="http://www.w3.org/2000/svg" width="1" height="1"/>');
-  const pickMediaSource = vi.fn(async () => ({
-    label: 'Path marker', providerId: 'com.fixture.media/illustrations',
-    result: { kind: 'bytes' as const, mediaType: 'image/svg+xml', contentBase64: encodeBase64(svg),
-      rights: { label: 'CC0' }, credit: { text: 'Artist' } },
-  }));
-  const studio = await mountStudio({ subPath: 'work/scratch', pickMediaSource });
-  const insert = studio.root.querySelector<HTMLButtonElement>('button[aria-label="Insert"]')!;
-  await act(async () => insert.click());
-  const option = [...studio.root.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')]
-    .find(item => item.textContent?.includes('Media sources'));
-  expect(option).toBeDefined();
-  await act(async () => option!.click());
-  expect(pickMediaSource).toHaveBeenCalledOnce();
-  const mutation = studio.executeAction.mock.calls.find(([id]) => id === DESIGN_ACTION_IDS.edit);
-  expect(mutation?.[1]).toMatchObject({
-    ref: { artifactId: 'scratch' },
-    expectedRevision: { headerVersion: 1, bodyVersion: 1 },
-    operations: [{ op: 'insert_layers' }],
-    image: { mime: 'image/svg+xml', data: encodeBase64(svg) },
+/** The host's media catalog as a mounted page receives it: online photos, an icon source with sets, and Store packs. */
+function mediaCatalog() {
+  const art = (body: string) => encodeBase64(new TextEncoder().encode(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24">${body}</svg>`));
+  const house = art('<path d="M3 11 12 4l9 7" stroke="currentColor" fill="none"/>');
+  const ship = art('<circle cx="12" cy="12" r="9" fill="#f40"/>');
+  const sources = {
+    photo: [{ sourceId: 'pexels', kind: 'photo' as const, name: 'Pexels', delivery: 'copied' as const },
+      { sourceId: 'pixabay', kind: 'photo' as const, name: 'Pixabay', delivery: 'copied' as const }],
+    icon: [{ sourceId: 'iconify', kind: 'icon' as const, name: 'Iconify', delivery: 'copied' as const }],
+    sticker: [{ sourceId: 'happier.packs', kind: 'sticker' as const, name: 'Packs', delivery: 'copied' as const, offline: true as const }],
+  };
+  const sets = [{ id: 'lucide', title: 'Lucide', rights: { label: 'ISC' } }, { id: 'ph', title: 'Phosphor', rights: { label: 'MIT' } }];
+  const requests: Array<Parameters<NonNullable<StudioScenario['browseMedia']>>[0]> = [];
+  const browseMedia = (async (request: Parameters<NonNullable<StudioScenario['browseMedia']>>[0]) => {
+    requests.push(request);
+    if (request.op === 'sources') return { kind: 'sources', sources: request.kinds.flatMap(kind => sources[kind as keyof typeof sources] ?? []) };
+    if (request.op === 'acquire') return request.sourceId === 'pexels'
+      ? { kind: 'bytes', mediaType: 'image/png', contentBase64: PNG_2PX, rights: { label: 'Pexels License' }, credit: { text: 'Photo by Marco Silva on Pexels' } }
+      : { kind: 'bytes', mediaType: 'image/svg+xml', contentBase64: request.sourceId === 'iconify' ? house : ship,
+          rights: { label: 'ISC' }, credit: { text: request.sourceId === 'iconify' ? 'Lucide (ISC)' : 'Pine' } };
+    if (request.kind === 'icon') {
+      const items = ['lucide', 'ph'].filter(set => !request.collection || request.collection === set)
+        .map(collection => ({ itemRef: `${collection}:house`, label: 'house', collection, previewUrl: `data:image/svg+xml;base64,${house}` }));
+      return { kind: 'results', items: 'house'.includes(request.query) ? items : [], collections: sets };
+    }
+    if (request.kind === 'sticker') return { kind: 'results', collections: [{ id: 'ships', title: 'Ships', itemCount: 1, own: true }],
+      items: [{ itemRef: 'ship', label: 'Red ship', collection: 'ships', previewUrl: `data:image/svg+xml;base64,${ship}` }] };
+    return { kind: 'results', items: request.query ? [{ itemRef: 'night', label: 'City at night', previewUrl: 'https://images.unsplash.com/night',
+      credit: { text: 'Marco Silva' } }] : [] };
+  }) as NonNullable<StudioScenario['browseMedia']>;
+  return { browseMedia, requests, house, ship };
+}
+const PNG_2PX = 'iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAFklEQVR4nGO4MSXiSJ4TQ56T4pIYcwAqkQVBjz5ZkAAAAABJRU5ErkJggg==';
+
+const typeInto = (field: HTMLInputElement, value: string) => act(async () => {
+  Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(field, value);
+  field.dispatchEvent(new Event('input', { bubbles: true }));
+});
+
+it('browses photos, icon sets and packs in the docked Insert panel and places them with their credit', async () => {
+  const { browseMedia, requests } = mediaCatalog();
+  const studio = await mountStudio({ subPath: 'work/scratch', browseMedia });
+  const edits = () => studio.executeAction.mock.calls.filter(([id]) => id === DESIGN_ACTION_IDS.edit).map(([, value]) => value as Record<string, unknown>);
+
+  const photos = await openInsertPanel(studio.root, 'photos');
+  // A second real source shows the switch; nothing is searched for until there is a word.
+  expect([...photos.querySelectorAll('[aria-label="Source"] [role=radio]')].map(item => item.textContent)).toEqual(['Pexels', 'Pixabay']);
+  expect(photos.textContent).toContain('Search Pexels');
+  await typeInto(photos.querySelector<HTMLInputElement>('input[type=search]')!, 'night');
+  const photo = await vi.waitFor(() => insertChoice(photos, 'City at night'));
+  expect(photo.textContent).toContain('Marco Silva');
+  expect(photos.textContent).toContain('Copied into this design when placed. Any credit is kept with it.');
+  await act(async () => photo.click());
+  expect(edits().at(-1)).toMatchObject({ ref: { artifactId: 'scratch' }, expectedRevision: { headerVersion: 1, bodyVersion: 1 },
+    operations: [{ op: 'insert_layers' }], image: { mime: 'image/png', data: PNG_2PX } });
+  expect(JSON.stringify(edits().at(-1))).toContain('Photo by Marco Silva on Pexels');
+
+  const icons = await openInsertPanel(studio.root, 'icons');
+  expect(icons.querySelector('section[aria-label=Shapes]')).not.toBeNull();
+  expect(icons.querySelector('section[aria-label=Lucide]')?.textContent).toContain('ISC');
+  expect(icons.querySelector('section[aria-label=Phosphor]')?.textContent).toContain('MIT');
+  await act(async () => button(icons, 'Lucide').click());
+  expect(requests.at(-1)).toMatchObject({ op: 'search', collection: 'lucide' });
+  expect(icons.querySelector('section[aria-label=Phosphor]')).toBeNull();
+  await typeInto(icons.querySelector<HTMLInputElement>('input[type=search]')!, 'zeppelin');
+  await vi.waitFor(() => expect(icons.textContent).toContain('Nothing in Lucide is called “zeppelin”. Try a shorter word.'));
+  await typeInto(icons.querySelector<HTMLInputElement>('input[type=search]')!, '');
+  const houseTile = await vi.waitFor(() => insertChoice(icons, 'house'));
+  await act(async () => houseTile.click());
+  // An icon lands as layers a person can recolour, at icon size, with its licence credit.
+  const icon = JSON.stringify(edits().at(-1));
+  expect(edits().at(-1)).not.toHaveProperty('image');
+  expect(icon).toContain('currentColor');
+  expect(icon).toContain('"data-design-credit":"Lucide (ISC)"');
+  expect(icon).toContain('"width":"48px"');
+
+  const stickers = await openInsertPanel(studio.root, 'stickers');
+  expect(stickers.querySelector('[aria-label="Source"]')).toBeNull();
+  await act(async () => insertChoice(stickers, 'Red ship').click());
+  expect(edits().at(-1)).toMatchObject({ image: { mime: 'image/svg+xml' } });
+  // The person's own pack is also under Your uploads.
+  const uploads = await openInsertPanel(studio.root, 'uploads');
+  expect(uploads.querySelector('section[aria-label=Ships]')?.textContent).toBeDefined();
+  // Textures need no source at all.
+  const textures = await openInsertPanel(studio.root, 'textures');
+  await act(async () => insertChoice(textures, 'Grain').click());
+  expect(edits().at(-1)).toMatchObject({ image: { mime: 'image/svg+xml', svgMode: 'keep-original' }, operations: [{ op: 'insert_layers', parentId: null }] });
+});
+
+it('offers the same Insert categories in a phone sheet, which closes on the placed layer', async () => {
+  const { browseMedia } = mediaCatalog();
+  const studio = await mountStudio({ subPath: 'work/scratch', width: 390, browseMedia });
+  const panel = await openInsertPanel(studio.root, 'stickers');
+  expect(panel.closest('[role=dialog]')?.getAttribute('aria-label')).toBe('Insert');
+  expect([...panel.querySelectorAll('[role=tab]')].map(tab => tab.textContent)).toEqual(
+    ['Templates', 'Components', 'Photos', 'Icons and shapes', 'Illustrations', 'Stickers', 'Textures', 'Your uploads']);
+  await act(async () => insertChoice(panel, 'Red ship').click());
+  expect(studio.executeAction.mock.calls.some(([id]) => id === DESIGN_ACTION_IDS.edit)).toBe(true);
+});
+
+it('previews another design as a template and copies its frames through the frame Action', async () => {
+  const otherWork = createPricingWork();
+  const writes: unknown[] = [];
+  const studio = await mountStudio({ subPath: 'work/scratch', otherWork, async workAction(id, value) {
+    if (id !== DESIGN_ACTION_IDS.frame) throw new Error(id);
+    writes.push(value);
+    return { artifactId: 'scratch', revision: { headerVersion: 1, bodyVersion: 2 }, frameIds: ['pricing-page'] };
+  } });
+  const panel = await openInsertPanel(studio.root, 'templates');
+  const launch = await vi.waitFor(() => {
+    const tile = insertChoice(panel, 'Launch kit');
+    expect(tile.disabled).toBe(false);
+    return tile;
   });
-  expect(JSON.stringify(mutation?.[1])).toContain('Artist');
+  expect(panel.textContent).not.toContain('Scratch');
+  await act(async () => launch.click());
+  const frames = Object.keys(otherWork.frames);
+  if (frames.length > 1) await act(async () => button(panel, `Insert all ${frames.length}`).click());
+  expect(writes).toEqual([{ ref: { serverId: 'home', artifactId: 'scratch' }, expectedRevision: { headerVersion: 1, bodyVersion: 1 },
+    parentId: expect.anything(), fromWork: { ref: { serverId: 'home', artifactId: 'launch' } } }]);
 });
 
 it('retains the selected Unsplash photo and credit after repo reopen, offline viewing and export', async () => {
@@ -1206,11 +1302,11 @@ it('retains the selected Unsplash photo and credit after repo reopen, offline vi
     url: 'https://unsplash.com/@sam?utm_source=happier&utm_medium=referral',
     providerUrl: 'https://unsplash.com/?utm_source=happier&utm_medium=referral',
   };
-  const pickLinkedMediaSource: StudioScenario['pickLinkedMediaSource'] = async () => ({
-    label: 'Sand dunes', providerId: 'happier.unsplash', result: {
-      kind: 'linked_image', image: { photoId: 'sand', imageUrl, credit, mimeType: 'image/png', bytesBase64: imageBase64 },
-    },
-  });
+  const browseMedia = (async (request: Parameters<NonNullable<StudioScenario['browseMedia']>>[0]) => {
+    if (request.op === 'sources') return { kind: 'sources', sources: [{ sourceId: 'happier.unsplash', kind: 'photo', name: 'Unsplash', delivery: 'linked' }] };
+    if (request.op === 'search') return { kind: 'results', items: request.query ? [{ itemRef: 'sand', label: 'Sand dunes', credit: { text: 'Sam' } }] : [] };
+    return { kind: 'linked_image', image: { photoId: 'sand', imageUrl, credit, mimeType: 'image/png', bytesBase64: imageBase64 } };
+  }) as NonNullable<StudioScenario['browseMedia']>;
   const directory = await mkdtemp(join(tmpdir(), 'happier-design-studio-unsplash-'));
   onTestFinished(() => rm(directory, { recursive: true, force: true }));
   const disk = await openLocalWorktreeCheckout({ rootPath: directory, accessPolicy: OS_USER_FILESYSTEM_ACCESS_POLICY });
@@ -1232,13 +1328,16 @@ it('retains the selected Unsplash photo and credit after repo reopen, offline vi
   onTestFinished(async () => { await account.dispose(); await daemon.dispose(); });
   const workAction = (id: string, value: unknown) => account.invokeAction(id, value as JsonValue, { surface: 'ui', accountScope });
   const saved = Promise.withResolvers<Awaited<ReturnType<typeof workAction>>>();
-  const studio = await mountStudio({ fileViewer: { owner: 'project', checkout: REPO }, pickLinkedMediaSource, workAction(id, value) {
+  const studio = await mountStudio({ fileViewer: { owner: 'project', checkout: REPO }, browseMedia, workAction(id, value) {
     const result = workAction(id, value);
     if (id === DESIGN_ACTION_IDS.edit) saved.resolve(result);
     return result;
   } });
-  await act(async () => button(studio.root, 'Insert').click());
-  await act(async () => button(studio.root, 'Media sources…').click());
+  const photos = await openInsertPanel(studio.root, 'photos');
+  await typeInto(photos.querySelector<HTMLInputElement>('input[type=search]')!, 'sand');
+  const dunes = await vi.waitFor(() => insertChoice(photos, 'Sand dunes'));
+  expect(photos.textContent).toContain('Linked from Unsplash. The image stays on Unsplash and the credit travels with it.');
+  await act(async () => dunes.click());
   expect(studio.executeAction.mock.calls.some(([id]) => id === DESIGN_ACTION_IDS.edit), studio.root.querySelector('#status')?.textContent ?? '').toBe(true);
   await act(async () => { await expect(saved.promise).resolves.toMatchObject({ frameRevision: expect.any(Number) }); });
   const reopened = await workAction(DESIGN_ACTION_IDS.read, { ref: REPO, includeAssets: 'scene' });

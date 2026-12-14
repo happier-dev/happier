@@ -14,6 +14,7 @@ import { designActions } from '../actions/designActions.js';
 import { importDesignHtml } from '../artifacts/designMarkup.js';
 import { createDesignPackageAssetV1, decodeDesignPackageV1, DESIGN_PACKAGE_MIME_V1, encodeDesignPackageV1 } from '../artifacts/designPackageV1.js';
 import { DesignWorkV1Schema } from '../artifacts/designWorkV1.js';
+import { openInsertPanel } from '../testkit/insertPanel.js';
 import { createPricingWork } from '../testkit/pricingWork.js';
 import { mountDesignPageFixture } from '../testkit/mountDesignPageFixture.js';
 
@@ -233,7 +234,8 @@ it('renders pushed daemon operation progress in the mounted Studio and cancels t
     const placement = root.querySelector(`[data-dce-placement="${frame.frameId}:mobile"]`)!;
     const photo = placement.shadowRoot!.querySelector('img[data-sc-layer]')!;
     await act(async () => photo.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true, composed: true, buttons: 1 })));
-    const button = (label: string) => root.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`)!;
+    const button = (label: string) => [...root.querySelectorAll<HTMLButtonElement>('button')]
+        .find(item => (item.getAttribute('aria-label') ?? item.textContent?.trim()) === label)!;
     await act(async () => button('Remove background').click());
     expect(operationRequestId).toBeTruthy();
     expect(notifyProgress).toBeTypeOf('function');
@@ -648,8 +650,7 @@ it('H-R4-1 inserts a PNG and its new layer through one own-Account Design edit',
         },
         hostApi: { executeAction },
     }));
-    const imageInput = root.querySelector<HTMLInputElement>('input[type="file"][aria-label="Insert image"]')!;
-    expect(imageInput).toBeTruthy();
+    const imageInput = (await openInsertPanel(root, 'uploads')).querySelector<HTMLInputElement>('input[type="file"][aria-label="Insert image"]')!;
     const file = new File([png], 'hero.png', { type: 'image/png' });
     Object.defineProperty(file, 'arrayBuffer', { value: async () => png.buffer });
     Object.defineProperty(imageInput, 'files', { value: [file], configurable: true });

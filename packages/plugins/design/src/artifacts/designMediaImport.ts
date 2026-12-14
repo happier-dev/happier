@@ -10,7 +10,7 @@ import { z } from 'zod/v4';
 import { createDesignPackageAssetV1, type DesignPackageAssetV1, type DesignPackageFontFaceV1 } from './designPackageV1.js';
 import { importDesignSvg, type DesignLayerTreeV1 } from './designMarkup.js';
 import { serializeDesignMarkup } from './designCode.js';
-import { DESIGN_UNSPLASH_PHOTO_ATTRIBUTE, writeDesignUnsplashPhoto, type DesignUnsplashPhoto } from './designUnsplashPhoto.js';
+import { DESIGN_MEDIA_CREDIT_ATTRIBUTES, DESIGN_UNSPLASH_PHOTO_ATTRIBUTE, writeDesignUnsplashPhoto, type DesignUnsplashPhoto } from './designUnsplashPhoto.js';
 
 const UTF8_FATAL_DECODER = new TextDecoder('utf-8', { fatal: true });
 const UTF8_ENCODER = new TextEncoder();
@@ -87,8 +87,23 @@ export type DesignMediaSourceIntakeItem = Readonly<{
     providerId?: string;
     credit?: string;
     unsplashPhoto?: DesignUnsplashPhoto;
+    /** Existing image metadata follows its unchanged bytes when reused within a Work. */
+    sourceAttributes?: Readonly<Record<string, string>>;
     svgMode?: DesignSvgImportMode;
+    /** How large a browsed item arrives; a person's own file keeps its size. */
+    size?: keyof typeof placedStyles;
 }>;
+
+const placedStyles = {
+    icon: { width: '48px', height: '48px' },
+    illustration: { width: '320px', 'max-width': '100%', height: 'auto' },
+    cover: { position: 'absolute', top: '0', left: '0', width: '100%', height: '100%', 'object-fit': 'cover' },
+} as const;
+
+const creditAttributes = (item: DesignMediaSourceIntakeItem): Record<string, string> => ({
+    ...(item.credit ? { 'data-design-credit': item.credit } : {}),
+    ...(item.providerId ? { 'data-design-media-provider': item.providerId } : {}),
+});
 
 /**
  * Single Design intake owner for Plan B mediaSource / Store asset-pack items:
@@ -103,10 +118,10 @@ export function createDesignMediaSourceAsset(
     const id = createLayerId();
     const attributes: Record<string, string> = {
         alt: item.label,
-        ...(item.credit ? { 'data-design-credit': item.credit } : {}),
-        ...(item.providerId ? { 'data-design-media-provider': item.providerId } : {}),
+        ...creditAttributes(item),
         ...(item.unsplashPhoto ? { [DESIGN_UNSPLASH_PHOTO_ATTRIBUTE]: writeDesignUnsplashPhoto(item.unsplashPhoto, asset.assetId) } : {}),
         ...(item.mime === 'image/svg+xml' && svgMode === 'keep-original' ? { 'data-design-svg-mode': 'keep-original' } : {}),
+        ...Object.fromEntries(DESIGN_MEDIA_CREDIT_ATTRIBUTES.flatMap(name => item.sourceAttributes?.[name] === undefined ? [] : [[name, item.sourceAttributes[name]]])),
     };
     const layerTree: DesignLayerTreeV1 = {
         roots: [id],
@@ -117,12 +132,34 @@ export function createDesignMediaSourceAsset(
                 tag: 'img',
                 children: [],
                 attributes,
-                styles: item.unsplashPhoto ? { 'max-width': '100%' } : {},
+                styles: item.size ? placedStyles[item.size] : item.unsplashPhoto ? { 'max-width': '100%' } : {},
                 assetId: asset.assetId,
             },
         },
     };
     return { asset, layerTree };
+}
+
+/** The layers one item inserts: SVG art as layers a person can recolour, anything else as one picture with its bytes. */
+export function createDesignMediaLayers(
+    item: DesignMediaSourceIntakeItem,
+): Readonly<{ asset?: DesignPackageAssetV1; layerTree: DesignLayerTreeV1 }> {
+    if (item.mime !== 'image/svg+xml' || item.svgMode !== 'editable') return createDesignMediaSourceAsset(item);
+    let layerTree: DesignLayerTreeV1;
+    try {
+        layerTree = importDesignSvg(UTF8_FATAL_DECODER.decode(item.bytes));
+    } catch (error) {
+        // A person's own file says why it cannot be edited; browsed art still arrives, as a picture.
+        if (!item.size) throw error;
+        return createDesignMediaSourceAsset({ ...item, svgMode: 'keep-original' });
+    }
+    const [rootId] = layerTree.roots;
+    const root = rootId === undefined ? undefined : layerTree.nodes[rootId];
+    if (!item.size || rootId === undefined || root?.kind !== 'element') return { layerTree };
+    return { layerTree: { ...layerTree, nodes: { ...layerTree.nodes, [rootId]: { ...root,
+        attributes: { ...root.attributes, 'data-name': item.label, ...creditAttributes(item) },
+        styles: { ...root.styles, ...placedStyles[item.size] },
+    } } } };
 }
 
 const imageMimeByExtension = new Map<string, DesignImageMime>([

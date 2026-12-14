@@ -623,16 +623,6 @@ export interface PluginUiHostApi {
         request: import('@happier-dev/protocol/plugins/ui/client').PluginUiResolveExpressionRequestV1,
         options?: PluginCancellationOptions,
     ): Promise<import('@happier-dev/protocol/plugins/ui/client').PluginUiResolveExpressionResultV1>;
-    /** Pick from the mounted Account's admitted media sources and acquire the chosen item. */
-    openMediaSourcePicker?(
-        request: import('@happier-dev/protocol/plugins/contributions/media-source').PluginUiOpenMediaSourcePickerRequestV1,
-        options?: PluginCancellationOptions,
-    ): Promise<import('@happier-dev/protocol/plugins/contributions/media-source').PluginUiMediaSourcePickV1>;
-    /** Pick media while accepting linked photos that include an offline copy and attribution. */
-    openMediaSourcePickerWithLinkedImages?(
-        request: import('@happier-dev/protocol/plugins/contributions/media-source').PluginUiOpenMediaSourcePickerRequestV1,
-        options?: PluginCancellationOptions,
-    ): Promise<import('@happier-dev/protocol/plugins/contributions/media-source').PluginUiMediaSourcePickWithLinkedImagesV1>;
     /**
      * Browse the mounted Account's admitted media sources inside this page: list them, search one, and acquire an item.
      * Installed asset packs are listed beside contributed sources.

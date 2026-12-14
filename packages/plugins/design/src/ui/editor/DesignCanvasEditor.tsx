@@ -71,7 +71,6 @@ import {
 } from '../../render/renderDesignFrame.js';
 import { inlineDesignCascade } from '../../artifacts/designCode.js';
 import {
-  DESIGN_IMAGE_MIME_TYPES,
   type DesignMediaSourceIntakeItem,
   type DesignSvgImportMode,
 } from '../../artifacts/designMediaImport.js';
@@ -82,7 +81,7 @@ import { DesignWorkHistory, type DesignHistoryActions } from './DesignWorkHistor
 import { errorMessage } from '../designMessages.js';
 import { DesignForm } from '../DesignForm.js';
 import { DesignMenu } from './DesignMenu.js';
-import { DESIGN_LIBRARY_CSS, DesignInsertFromLibrary, DesignLibraryBlockParameters, DesignLibraryBlockSection, DesignLibraryUpdates, DesignSaveToLibrary, type DesignLibraryControls } from './DesignLibrary.js';
+import { DESIGN_LIBRARY_CSS, DesignLibraryBlockParameters, DesignLibraryBlockSection, DesignLibraryUpdates, DesignSaveToLibrary, type DesignLibraryControls } from './DesignLibrary.js';
 import { DesignColorWell, DesignTokenPicker, swatchOf, tokenOf } from './designColorControls.js';
 import { Field } from './designField.js';
 import { paintDesignLayerPreview, restoreDesignLayerPreview, type DesignLayerPreviewOriginals } from '../../render/designLayerPreview.js';
@@ -95,6 +94,7 @@ import { DesignWorkTitle, type DesignWorkPlacement } from './DesignWorkTitle.js'
 import { DesignFontControlsProvider, DesignFontFamilyField } from './DesignFontPicker.js';
 import { useDesignRowWindow } from './designRowWindow.js';
 import { DesignFill, type DesignFillControls } from './DesignFill.js';
+import { DESIGN_INSERT_CSS, DesignInsertPanel, type DesignInsertCategory, type DesignInsertCommands, type DesignInsertReplace, type DesignInsertSources, designReplaceCategories } from './DesignInsertPanel.js';
 import { DesignParameterAuthoring } from './DesignParameterAuthoring.js';
 import { Segmented } from './designEffectControls.js';
 import {
@@ -268,7 +268,8 @@ export type DesignCanvasEditorProps = Readonly<{
     target?: DesignLayerInsertTarget,
     options?: Readonly<{ svgMode?: DesignSvgImportMode }>,
   ) => Promise<readonly string[] | undefined>;
-  onPickMediaSource?: () => Promise<DesignMediaSourceIntakeItem | undefined>;
+  /** What the Insert panel browses beyond the Work itself. */
+  insertSources?: DesignInsertSources;
   onImportRepoFolder?: (path: string) => Promise<boolean>;
   onInsertMediaSource?: (
     item: DesignMediaSourceIntakeItem,
@@ -335,20 +336,8 @@ function zoomToActualSize(store: DesignCanvasStore, box: Readonly<{ width: numbe
   store.setCamera({ x: Math.round(cx - (cx - x) / zoom), y: Math.round(cy - (cy - y) / zoom), zoom: 1 });
 }
 
-/** The Insert menu's rows: the shape each makes, its glyph and its key. */
-const INSERT_SHAPES: ReadonlyArray<readonly [DesignShapeKind, DesignIconName, string, string | null]> = [
-  ['rectangle', 'box', 'Rectangle', 'R'],
-  ['ellipse', 'circle', 'Circle', 'O'],
-  ['button', 'button', 'Button', null],
-  ['stack', 'autoV', 'Vertical stack', null],
-  ['line', 'line', 'Line', null],
-  ['arrow', 'arrowShape', 'Arrow', null],
-  ['star', 'star', 'Star', null],
-  ['badge', 'badge', 'Badge', null],
-];
-const INSERT_IMAGE_TYPES = DESIGN_IMAGE_MIME_TYPES.join(',');
-/** What the tool pill's Insert offers; absent when the viewer cannot edit. */
-type CanvasInsert = Readonly<{ shape: (kind: DesignShapeKind) => void; image?: () => void; mediaSource?: () => void; library?: () => void; importAssets?: () => void }>;
+type CanvasInsert = Readonly<{ shape: (kind: DesignShapeKind) => void; toggle: () => void }>;
+const NO_INSERT_SOURCES: DesignInsertSources = {};
 /** A selection command from the keyboard or the align bar; each writes one `layers/edit` batch. */
 type DesignLayerCommand = Readonly<
   | { kind: 'arrange'; arrange: DesignArrange }
@@ -576,12 +565,13 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
   const [mix, setMix] = useState<{ parts: readonly DesignMixPart[]; prompt: string } | null>(props.initialMix ?? null);
   const [sheet, setSheet] = useState<DesignTouchSheet>(null);
   // The layer being saved to a library while the Save to library sheet is open.
-  const [libraryTarget, setLibraryTarget] = useState<DesignLayerInsertTarget | null>();
+  // The Insert panel: open or not, on one image when replacing; it reopens where the person left it.
+  const [insertPanel, setInsertPanel] = useState<Readonly<{ replace?: DesignInsertReplace }> | null>(null);
+  const [insertCategory, setInsertCategory] = useState<DesignInsertCategory>('templates');
   const [librarySource, setLibrarySource] = useState<Readonly<{ frameId: string; nodeId: string; name: string }> | null>(null);
   const [historyOpen, setHistoryOpen] = useState(false);
   const [historyPreviewHost, setHistoryPreviewHost] = useState<HTMLDivElement | null>(null);
   const importInput = useRef<HTMLInputElement>(null);
-  const imageInput = useRef<HTMLInputElement>(null);
   const studioMenu = useRef<HTMLDivElement>(null);
   const [duplicating, setDuplicating] = useState(false);
   const studioMenuId = useId();
@@ -938,34 +928,50 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
     onEdit(target.frameId, [{ op: 'insert_layers', parentId: target.parentId ?? null, layerTree }]);
     select(target.frameId, [layerId], viewport?.frameId === target.frameId ? viewport.id : undefined);
   };
-  const insertChosenImage = (file: File) => {
-    if (currentInsertionTarget()) void onInsertImage(file);
-    else seedFrame(undefined, (frameId) => void onInsertImage(file, { frameId, parentId: null }));
+  /** Places media where Insert would put a layer (the replaced image, the frame in view, or a first frame) and selects it. */
+  const placeMedia = async (write: (target: DesignLayerInsertTarget) => Promise<readonly string[] | undefined>, atFrameRoot = false) => {
+    const replace = insertPanel?.replace;
+    const seeded = replace || currentInsertionTarget() ? undefined : await props.onCreateFrame?.(framePage);
+    const target: DesignLayerInsertTarget | undefined = replace ? { frameId: replace.frameId, replace: replace.layerId }
+      : currentInsertionTarget() ?? (seeded ? { frameId: seeded, parentId: null } : undefined);
+    if (!target) return false;
+    const viewport = viewportRef.current;
+    const ids = await write(atFrameRoot && !replace ? { frameId: target.frameId, parentId: null } : target);
+    if (!ids?.length) return false;
+    select(target.frameId, ids, viewport?.frameId === target.frameId ? viewport.id : undefined);
+    return true;
   };
   const [importAssetsOpen, setImportAssetsOpen] = useState(false);
+  const { onInsertMediaSource, insertSources, library } = props;
+  const insertCommands: DesignInsertCommands = {
+    shape: insertShape,
+    ...(props.onInsertImage ? { file: (file: File) => placeMedia(target => props.onInsertImage!(file, target)) } : {}),
+    ...(onInsertMediaSource ? { media: (item: DesignMediaSourceIntakeItem) =>
+      placeMedia(target => onInsertMediaSource(item, target), item.size === 'cover') } : {}),
+    ...(library?.insert ? { async block(block: Readonly<{ systemId: string; blockId: string }>) {
+      const target = currentInsertionTarget() ?? { frameId: await props.onCreateFrame?.(framePage), parentId: null };
+      if (!target.frameId) throw new Error('Create a frame to place a library block.');
+      return library.insert!.onInsert({ ...target, frameId: target.frameId }, block);
+    } } : {}),
+    ...(insertSources?.templates ? { async template(template: Readonly<{ id: string; frameIds?: readonly string[] }>) {
+      const frameId = await insertSources.templates!.insert(template, framePage);
+      if (frameId) select(frameId, []);
+      return frameId !== undefined;
+    } } : {}),
+    ...(props.onImportRepoFolder ? { importAssets: () => { if (chrome === 'touch') setInsertPanel(null); setImportAssetsOpen(true); } } : {}),
+  };
+  /** The Insert panel's switch (the `+` tool, `I`) and the shapes with keys of their own. */
   const canvasInsert: CanvasInsert | undefined = editable ? {
     shape: insertShape,
-    ...(props.onInsertImage ? { image: () => imageInput.current?.click() } : {}),
-    ...(props.onImportRepoFolder ? { importAssets: () => setImportAssetsOpen(true) } : {}),
-    ...(props.onPickMediaSource && props.onInsertMediaSource ? { mediaSource: () => {
-      const target = currentInsertionTarget();
-      void props.onPickMediaSource?.().then(item => {
-        if (!item) return;
-        if (target) void props.onInsertMediaSource?.(item, target);
-        else seedFrame(undefined, frameId => void props.onInsertMediaSource?.(item, { frameId, parentId: null }));
-      });
-    } } : {}),
-    ...(props.library?.insert ? { library: () => {
-      setLibraryTarget(currentInsertionTarget() ?? null);
-    } } : {}),
+    toggle: () => { putToolDown(); setInsertPanel(current => current && !current.replace ? null : {}); },
   } : undefined;
-  const imageChooser = canvasInsert?.image ? (
-    <input ref={imageInput} type="file" aria-label="Insert image" hidden accept={INSERT_IMAGE_TYPES} onChange={(event) => {
-      const file = event.currentTarget.files?.[0];
-      event.currentTarget.value = '';
-      if (file) insertChosenImage(file);
-    }} />
-  ) : null;
+  const replaceImage = (frameId: string, layerId: string) => {
+    const frame = work.frames[frameId];
+    if (!frame) return;
+    if (!insertPanel?.replace && !designReplaceCategories.has(insertCategory)) setInsertCategory('photos');
+    setSheet(null);
+    setInsertPanel({ replace: { frameId, layerId, layer: designLayerName(frame, layerId), frame: work.nodes[frameId]?.title || 'Frame' } });
+  };
   editorCommands.current = {
     duplicate: onDuplicateLayers, deleteSelection: onDeleteLayers, layer: onLayerCommand,
     undo: editable && props.canUndo ? props.onUndo : undefined,
@@ -1083,9 +1089,9 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
           return;
         }
         const insert = commands.insert;
-        if (insert && !command && !event.shiftKey && (key === 'r' || key === 'o' || (key === 'i' && insert.image))) {
+        if (insert && !command && !event.shiftKey && (key === 'r' || key === 'o' || key === 'i')) {
           event.preventDefault();
-          if (key === 'i') insert.image?.();
+          if (key === 'i') insert.toggle();
           else insert.shape(key === 'r' ? 'rectangle' : 'ellipse');
           return;
         }
@@ -1195,7 +1201,8 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
   const studio = chrome === 'studio';
   const focus = studio && prefs.focus;
   // A proposal review takes the whole page (before, after and the change list), like a focused view.
-  const showLeftRail = studio ? !focus && !reviewing && !playing && prefs.leftPinned : false;
+  const inserting = insertPanel && canvasInsert && !playing && !reviewing ? insertPanel : null;
+  const showLeftRail = studio ? !inserting && !focus && !reviewing && !playing && prefs.leftPinned : false;
   const wantsRightRail = studio && !reviewing && !playing && (inspectorTab === 'export' || (!focus && prefs.rightPinned));
   // A docked Side Chat, or a window too narrow for both rails beside the canvas tools, folds the Inspector to its strip;
   // the person can still expand it over that strip.
@@ -1327,7 +1334,7 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
       selection={selection}
       onArrange={editable ? (arrange) => { onLayerCommand({ kind: 'arrange', arrange }); } : undefined}
       measure={measureLayers}
-      onInsertImage={editable && props.onInsertImage ? onInsertImage : undefined}
+      onReplaceImage={editable && props.onInsertImage ? replaceImage : undefined}
       removeBackground={editable && props.removeBackground ? props.removeBackground : undefined}
       tab={activeInspectorTab === 'export' ? 'code' : activeInspectorTab}
       exportFrame={inspectorTab === 'export'}
@@ -1483,24 +1490,23 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
         {body}
       </div>;
   const closeLibrarySave = () => setLibrarySource(null);
-  const closeLibraryInsert = () => setLibraryTarget(undefined);
   const librarySave = librarySource && props.library?.save ? (
     <DesignSaveToLibrary save={props.library.save} work={work} source={librarySource} onClose={closeLibrarySave}
       sheet={body => editorSheet('Save to library', closeLibrarySave, body)} />
   ) : null;
-  const libraryPicker = props.library?.insert;
-  const libraryInsert = libraryTarget !== undefined && libraryPicker
-    ? editorSheet('Library', closeLibraryInsert,
-        <DesignInsertFromLibrary insert={libraryPicker} close={closeLibraryInsert} onInsert={async block => {
-          const frameId = libraryTarget?.frameId ?? await props.onCreateFrame?.(framePage);
-          if (!frameId) throw new Error('Create a frame to place a library block.');
-          await libraryPicker.onInsert(libraryTarget ?? { frameId, parentId: null }, block);
-        }} />)
-    : null;
+  const insertBody = inserting ? (
+    <DesignInsertPanel key={inserting.replace ? `replace:${inserting.replace.layerId}` : 'insert'}
+      placement={chrome === 'touch' ? 'sheet' : 'dock'} category={insertCategory} onCategory={setInsertCategory}
+      replace={inserting.replace} sources={insertSources ?? NO_INSERT_SOURCES} commands={insertCommands} library={props.library}
+      work={work} media={props.rasterMedia} resolveAsset={props.resolveAsset} onClose={() => setInsertPanel(null)} />
+  ) : null;
+  const insertSurface = insertBody && chrome === 'touch'
+    ? <DesignSheet label={inserting?.replace ? 'Replace image' : 'Insert'} detent="large" onClose={() => setInsertPanel(null)}>{insertBody}</DesignSheet>
+    : insertBody;
   const closeAssetImport = () => setImportAssetsOpen(false);
   const assetImport = importAssetsOpen && props.onImportRepoFolder && canvasInsert
     ? editorSheet('Import assets', closeAssetImport, <DesignAssetImportForm
-      onImport={props.onImportRepoFolder} onClose={closeAssetImport} onChooseImage={canvasInsert.image} />)
+      onImport={props.onImportRepoFolder} onClose={closeAssetImport} />)
     : null;
   const libraryBehind = props.library?.behind.length ? props.library.behind : undefined;
 
@@ -1517,7 +1523,7 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
   if (chrome === 'touch') {
     const pillActive = sheet === 'layers' ? 'layers' : sheet === 'inspector' && inspectorTab === 'tokens' ? 'tokens' : tool;
     const threadOpen = Boolean(thread) && !sheet;
-    const quickBar = selectedId && !sheet && !threadOpen && !strokes.length && live;
+    const quickBar = selectedId && !sheet && !threadOpen && !inserting && !strokes.length && live;
     const canExport = Boolean(live && exportPlacement);
     const openMore = canExport || props.onDuplicate || props.history || share || props.onRegenerate || figmaInput || libraryBehind || checkoutRefresh
       ? () => setSheet('more') : undefined;
@@ -1527,9 +1533,8 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
     }
     return (
       <div ref={editorScope} className="dce dce-touch" data-appearance={props.appearance}>
-        <DesignStylesheet css={DESIGN_EDITOR_CSS + DESIGN_EDITOR_PARTS_CSS + DESIGN_COLLABORATION_CSS + DESIGN_EFFECTS_CSS + DESIGN_LIBRARY_CSS + DESIGN_LAYOUT_CSS} />
+        <DesignStylesheet css={DESIGN_EDITOR_CSS + DESIGN_EDITOR_PARTS_CSS + DESIGN_COLLABORATION_CSS + DESIGN_EFFECTS_CSS + DESIGN_LIBRARY_CSS + DESIGN_INSERT_CSS + DESIGN_LAYOUT_CSS} />
         {figmaInput}
-        {imageChooser}
         <Canvas
           store={store}
           work={work}
@@ -1563,7 +1568,7 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
           fit="phone"
           // Top bar above; quick bar and pill below, or a sheet over the lower part of the screen.
           insets={{ left: 0, right: 0, top: 150, bottom: 170 }}
-          sheetCover={sheet || threadOpen ? 0.74 : 0}
+          sheetCover={sheet || threadOpen || inserting ? 0.74 : 0}
           selectionKey={JSON.stringify([activeFrameId, selectedViewport?.id, selection])}
         >
           {markupLayer}
@@ -1582,12 +1587,14 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
             {...(collaboration ? { onComment: () => store.setTool('comment') } : {})}
           />
         ) : null}
-        {sheet || threadOpen ? null : (
+        {sheet || threadOpen || inserting ? null : (
           <DesignTouchPill
             active={pillActive}
             {...(collaboration ? {} : { only: FROZEN_PILL })}
+            canInsert={canvasInsert !== undefined}
             onPress={(id) => {
               if (id === 'layers') setSheet('layers');
+              else if (id === 'insert') canvasInsert?.toggle();
               else if (id === 'tokens') { setInspectorTab('tokens'); setSheet('inspector'); }
               else store.setTool(id as DesignCanvasTool);
             }}
@@ -1601,7 +1608,6 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
           {checkoutRefreshButton(() => setSheet(null))}
           {shareNow ? <button type="button" className="dce-btn ghost" onClick={() => { if (share?.length === 1) setSheet(null); shareNow(); }}>Share</button> : null}
           {figmaInput ? <button type="button" className="dce-btn ghost" onClick={() => { setSheet(null); importInput.current?.click(); }}>Import Figma</button> : null}
-          {canvasInsert?.importAssets ? <button type="button" className="dce-btn ghost" onClick={() => { setSheet(null); canvasInsert.importAssets?.(); }}>Import assets…</button> : null}
           {props.history ? <button type="button" className="dce-btn ghost" onClick={() => setSheet('history')}>History</button> : null}
           {props.onRegenerate ? <button type="button" className="dce-btn ghost" onClick={() => { setSheet(null); props.onRegenerate?.(); }}>Regenerate</button> : null}
           {libraryBehind && props.library ? (
@@ -1623,7 +1629,7 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
         {sheet === 'layers' ? <DesignSheet label="Layers" detent="large" onClose={() => setSheet(null)}>{layersBody}</DesignSheet> : null}
         {sheet === 'inspector' ? <DesignSheet label="Inspector" detent="large" onClose={() => setSheet(null)}>{inspectorBody}</DesignSheet> : null}
         {librarySave}
-        {libraryInsert}
+        {insertSurface}
         {assetImport}
       </div>
     );
@@ -1631,9 +1637,8 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
 
   return (
     <div ref={editorScope} className={`dce dce-${chrome}`} data-focus={focus ? 'on' : undefined} data-appearance={props.appearance}>
-      <DesignStylesheet css={DESIGN_EDITOR_CSS + DESIGN_EDITOR_PARTS_CSS + DESIGN_COLLABORATION_CSS + DESIGN_EFFECTS_CSS + DESIGN_LIBRARY_CSS + DESIGN_LAYOUT_CSS} />
+      <DesignStylesheet css={DESIGN_EDITOR_CSS + DESIGN_EDITOR_PARTS_CSS + DESIGN_COLLABORATION_CSS + DESIGN_EFFECTS_CSS + DESIGN_LIBRARY_CSS + DESIGN_INSERT_CSS + DESIGN_LAYOUT_CSS} />
       {figmaInput}
-      {imageChooser}
       {studio && !focus ? (
         <header className="dce-band">
           <button
@@ -1807,6 +1812,7 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
           modeSwitch={surfaceSwitch} onBack={() => pickSurface('design')} />
       ) : (
       <div className="dce-main">
+        {insertSurface}
         {showLeftRail ? (
           <Rail
             side="l"
@@ -1865,7 +1871,7 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
           selectionKey={JSON.stringify([activeFrameId, selectedViewport?.id, selection])}
           {...(newFrame && !playing ? { onNewFrame: newFrame } : {})}
           {...(addViewport && !playing ? { onAddViewport: addViewport } : {})}
-          {...(canvasInsert && !playing ? { insert: canvasInsert } : {})}
+          {...(canvasInsert && !playing ? { insert: { open: inserting !== null && !inserting.replace, toggle: canvasInsert.toggle } } : {})}
         >
           {playing && playFrameId ? (
             <div className="dce-flt dce-playbar" role="status">
@@ -1984,7 +1990,6 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
       )}
       {chrome === 'details' ? detailsFoot : null}
       {librarySave}
-        {libraryInsert}
       {assetImport}
     </div>
   );
@@ -2203,54 +2208,9 @@ function DesignZoomControl({ store, onFit, onActualSize, side = 'below' }: {
   );
 }
 
-/** The pill's `+` Insert: shapes made through `insert_layers`, and Image through the hidden image chooser. */
-function DesignInsertMenu({ insert, onOpen }: { insert: CanvasInsert; onOpen: () => void }) {
-  return (
-    <DesignMenu label="Insert" trigger={<DesignIcon name="plus" />} triggerClassName="tb" menuClassName="dce-insmenu" side="above" onOpen={onOpen}>
-      {(close) => (
-        <>
-          {INSERT_SHAPES.map(([kind, icon, label, key]) => (
-            <button key={kind} type="button" role="menuitem" className="dce-mi2" onClick={() => { close(); insert.shape(kind); }}>
-              <DesignIcon name={icon} />
-              <span className="t">{label}</span>
-              {key ? <span className="dce-kbd">{key}</span> : null}
-            </button>
-          ))}
-          {insert.library ? (
-            <button type="button" role="menuitem" className="dce-mi2" onClick={() => { close(); insert.library?.(); }}>
-              <DesignIcon name="component" /><span className="t">Library…</span>
-            </button>
-          ) : null}
-          {insert.mediaSource ? (
-            <button type="button" role="menuitem" className="dce-mi2" onClick={() => { close(); insert.mediaSource?.(); }}>
-              <DesignIcon name="image" /><span className="t">Media sources…</span>
-            </button>
-          ) : null}
-          {insert.importAssets ? (
-            <button type="button" role="menuitem" className="dce-mi2" onClick={() => { close(); insert.importAssets?.(); }}>
-              <DesignIcon name="image" /><span className="t">Import assets…</span>
-            </button>
-          ) : null}
-          {insert.image ? (
-            <>
-              <i className="dce-hr" />
-              <button type="button" role="menuitem" className="dce-mi2" onClick={() => { close(); insert.image?.(); }}>
-                <DesignIcon name="image" />
-                <span className="t">Image…</span>
-                <span className="dce-kbd">I</span>
-              </button>
-            </>
-          ) : null}
-        </>
-      )}
-    </DesignMenu>
-  );
-}
-
-function DesignAssetImportForm({ onImport, onClose, onChooseImage }: Readonly<{
+function DesignAssetImportForm({ onImport, onClose }: Readonly<{
   onImport(path: string): Promise<boolean>;
   onClose(): void;
-  onChooseImage?(): void;
 }>) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
@@ -2268,10 +2228,6 @@ function DesignAssetImportForm({ onImport, onClose, onChooseImage }: Readonly<{
       <button type="button" className="dce-ib" aria-label="Close" onClick={onClose}><DesignIcon name="x" /></button>
     </div>
     <div className="dce-libsave-body">
-      {onChooseImage ? <button type="button" className="dce-btn secondary" disabled={busy} onClick={() => {
-        onChooseImage();
-        onClose();
-      }}>Choose an image file</button> : null}
       <label className="dce-fld">
         <span className="dce-lbl">Repo folder</span>
         <input name="folder" className="dce-fbox" type="text" placeholder="Path relative to the checkout" required autoFocus disabled={busy} />
@@ -2368,8 +2324,8 @@ type CanvasProps = {
   selectionKey: string;
   onNewFrame?: () => void;
   onAddViewport?: (frameId: string) => void;
-  /** The pill's Insert (Studio, editable): shapes into the frame in view, or an image from the hidden chooser. */
-  insert?: CanvasInsert;
+  /** The pill's Insert (Studio, editable) opens and closes the Insert panel. */
+  insert?: Readonly<{ open: boolean; toggle: () => void }>;
   children?: ReactNode;
 };
 
@@ -3218,7 +3174,10 @@ function Canvas(props: CanvasProps) {
             >
               <DesignIcon name={icon} />
             </button>,
-            id === 'text' && insert && !props.compact ? <DesignInsertMenu key="insert" insert={insert} onOpen={() => props.onFrameMenu(false)} /> : null,
+            id === 'text' && insert && !props.compact ? (
+              <button key="insert" type="button" className={`tb${insert.open ? ' on' : ''}`} aria-label="Insert" aria-pressed={insert.open}
+                title="Insert  I" onClick={() => { props.onFrameMenu(false); insert.toggle(); }}><DesignIcon name="plus" /></button>
+            ) : null,
           ],
         )}
         {props.compact ? null : (
@@ -3757,7 +3716,7 @@ type InspectorProps = {
   onArrange: ((arrange: DesignArrange) => void) | undefined;
   /** The canvas's measurement of drawn layers, in design pixels. */
   measure: (layerIds: readonly string[]) => readonly DesignMeasuredLayer[];
-  onInsertImage: ((file: File, target: DesignLayerInsertTarget) => unknown) | undefined;
+  onReplaceImage: ((frameId: string, layerId: string) => void) | undefined;
   removeBackground?: DesignCanvasEditorProps['removeBackground'];
   /** Null on a read-only canvas: every value reads, nothing commits. */
   onEdit: ((frameId: string, operations: DesignLayerEditV1[], options?: DesignEditOptions) => void) | null;
@@ -3909,7 +3868,7 @@ function InspectorBody(props: InspectorProps) {
               previewLayer={props.previewLayer}
               resolveAsset={props.resolveAsset}
               measure={props.measure}
-              onInsertImage={props.onInsertImage}
+              onReplaceImage={props.onReplaceImage}
               removeBackground={props.removeBackground}
             />
           </>
@@ -4059,7 +4018,7 @@ function StyleSections({
   previewLayer,
   resolveAsset,
   measure,
-  onInsertImage,
+  onReplaceImage,
   removeBackground,
 }: {
   work: DesignWorkV1;
@@ -4075,7 +4034,7 @@ function StyleSections({
   previewLayer: InspectorProps['previewLayer'];
   resolveAsset?: InspectorProps['resolveAsset'];
   measure: InspectorProps['measure'];
-  onInsertImage: InspectorProps['onInsertImage'];
+  onReplaceImage: InspectorProps['onReplaceImage'];
   removeBackground?: InspectorProps['removeBackground'];
 }) {
   // Keyed by layer at its call site, so another layer starts calm again.
@@ -4110,7 +4069,7 @@ function StyleSections({
     : undefined;
   const framing = (
     <DesignLayerFramingSections frame={frame} layerId={layerId} styles={styles} tokens={tokens} onEdit={onEdit}
-      resolveAsset={resolveAsset} measure={measure} onInsertImage={onInsertImage}
+      resolveAsset={resolveAsset} measure={measure} onReplaceImage={onReplaceImage}
       {...(layerBgRemoval ? { removeBackground: layerBgRemoval } : {})} />
   );
   // Read-only: a field without a commit renders as a read-only input.

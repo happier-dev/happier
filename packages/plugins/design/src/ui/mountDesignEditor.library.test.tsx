@@ -13,6 +13,7 @@ import { designBlockActions } from '../actions/designBlockActions.js';
 import { stampDesignBlockProvenance } from '../artifacts/designBlocks.js';
 import type { DesignPackageAssetV1 } from '../artifacts/designPackageV1.js';
 import { editDesignWorkLayers, type DesignWorkV1 } from '../artifacts/designWorkV1.js';
+import { insertChoice, openInsertPanel } from '../testkit/insertPanel.js';
 import { createPricingWork, layerIdByName } from '../testkit/pricingWork.js';
 import { mountDesignEditor, type DesignOperationProgressV1 } from './mountDesignEditor.js';
 
@@ -206,6 +207,24 @@ describe('Studio component library', () => {
     expect(savedBlock).toHaveBeenCalledOnce();
   });
 
+  it.each(['approval', 'failure'] as const)('Insert never announces a library block added after %s', async outcome => {
+    const revision = { headerVersion: 1, bodyVersion: 1 };
+    const { host } = await mount(createPricingWork(), async id => {
+      if (id === 'discussion.list') return emptyDiscussions;
+      if (id === 'artifact.list') return { items: [{ artifactId: 'acme', header: { title: 'Acme' } }], nextCursor: null };
+      if (id === DESIGN_BLOCK_ACTION_IDS.list) return { revision, blocks: [{ id: 'hero', revision: 1, title: 'Hero card' }] };
+      if (id === DESIGN_BLOCK_ACTION_IDS.insert) {
+        if (outcome === 'failure') throw new Error('Write unavailable');
+        return { kind: 'approval_request_created', artifactId: 'approval', actionId: id };
+      }
+      throw new Error(id);
+    }, { reopen: async () => ({ artifactId: 'work', revision, title: 'Pricing', work: createPricingWork() }) });
+    const panel = await openInsertPanel(host, 'components');
+    await act(async () => insertChoice(panel, 'Hero card').click());
+    expect(host.textContent).not.toContain('Added Hero card.');
+    expect(host.querySelector('.dci')).not.toBeNull();
+  });
+
   it('inserts a categorized Library block in the Work through the block writer', async () => {
     const work = createPricingWork();
     const nodeId = layerIdByName(work, frameId, 'Hero');
@@ -231,17 +250,14 @@ describe('Studio component library', () => {
         artifactId: 'work', revision: { headerVersion: 1, bodyVersion: 2 }, title: 'Pricing', work: placedWork,
       }),
     });
-    await act(async () => host.querySelector<HTMLButtonElement>('button[aria-label="Insert"]')!.click());
-    const library = button(host, 'Library…');
-    expect(library).toBeDefined();
-    await act(async () => library!.click());
-    const dialog = host.querySelector('[role=dialog][aria-label=Library]')!;
-    expect(dialog.textContent).toContain('Marketing');
-    await act(async () => button(dialog, 'Hero CTA')!.click());
+    const panel = await openInsertPanel(host, 'components');
+    expect([...panel.querySelectorAll('[role=radio]')].map(item => item.textContent)).toEqual(['Acme', 'Personal library']);
+    expect(panel.querySelector('section[aria-label=Marketing]')?.textContent).toContain('Hero CTA');
+    await act(async () => insertChoice(panel, 'Hero CTA').click());
     expect(insert).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
       ref: home('work'), expectedRevision: revision, frameId, systemRef: home('acme'), blockId: 'cta',
     }));
-    expect(host.querySelector('[role=dialog][aria-label=Library]')).toBeNull();
+    expect(panel.querySelector('[role=status]')?.textContent).toContain('Added Hero CTA.');
     expect(host.querySelector<HTMLButtonElement>('button[aria-label="Undo"]')?.disabled).toBe(false);
   });
 
@@ -376,14 +392,10 @@ describe('Studio component library', () => {
       }
       throw new Error(id);
     });
-    const openLibrary = async () => {
-      await act(async () => host.querySelector<HTMLButtonElement>('button[aria-label="Insert"]')!.click());
-      await act(async () => button(host, 'Library…')!.click());
-      return host.querySelector('[role=dialog][aria-label=Library]')!;
-    };
+    const openLibrary = () => openInsertPanel(host, 'components');
     const before = await openLibrary();
-    expect(before.textContent).toContain('No reusable blocks yet.');
-    await act(async () => before.querySelector<HTMLButtonElement>('button[aria-label="Close"]')!.click());
+    expect(before.textContent).toContain('No components yet');
+    await act(async () => before.querySelector<HTMLButtonElement>('button[aria-label="Close insert"]')!.click());
     const row = [...host.querySelectorAll<HTMLElement>('[role=treeitem]')].find(
       (element) => element.querySelector('.t')?.textContent === 'Hero',
     )!;
@@ -616,6 +628,41 @@ describe('Studio component library', () => {
     expect(imageSource()).toBe('data:image/png;base64,Ag==');
     expect(button(host, 'Restore background')).toBeDefined();
     expect(editCount).toBe(2);
+  });
+
+  it('Insert renders saved component artwork lazily through the real System document reader', async () => {
+    const visible: (() => void)[] = [];
+    vi.stubGlobal('IntersectionObserver', class {
+      constructor(private callback: IntersectionObserverCallback) { visible.push(() => this.callback([{ isIntersecting: true } as IntersectionObserverEntry], this as unknown as IntersectionObserver)); }
+      observe() {} disconnect() {} unobserve() {}
+    });
+    const revision = { headerVersion: 1, bodyVersion: 1 };
+    const blocks = [{ id: 'one', title: 'One', revision: 1 }, { id: 'two', title: 'Two', revision: 1 }];
+    let systemReads = 0;
+    const { host } = await mount(createPricingWork(), async (id, value) => {
+      if (id === 'discussion.list') return emptyDiscussions;
+      if (id === 'artifact.list') return { items: [{ artifactId: 'acme', header: { title: 'Acme' } }], nextCursor: null };
+      if (id === DESIGN_BLOCK_ACTION_IDS.list) return { revision, blocks };
+      if (id === 'artifact.get') {
+        expect(value).toEqual({ artifactId: 'acme' });
+        systemReads++;
+        return { artifact: { artifactId: 'acme', revision, ownerAccountId: 'designer', access: 'owner', publicAudience: 'none', seq: 1, createdAt: 1, updatedAt: 1,
+          header: { kind: DESIGN_SYSTEM_ARTIFACT_KIND_V1, title: 'Artwork' },
+          body: JSON.stringify({ v: 1, kind: DESIGN_SYSTEM_ARTIFACT_KIND_V1, designMarkdown: '', tokenModes: [], provenance: [], specimens: [], assets: [],
+            blocks: blocks.map(block => ({ ...block, layerTree: { roots: ['label'], nodes: { label: { kind: 'text', text: `${block.title} saved artwork` } } } })) }),
+        } };
+      }
+      throw new Error(id);
+    });
+    const panel = await openInsertPanel(host, 'components');
+    expect(systemReads).toBe(0);
+    await act(async () => visible[0]!());
+    const artwork = (name: string) => Array.from(insertChoice(panel, name).querySelectorAll('div')).map(node => node.shadowRoot?.textContent ?? '').join('');
+    expect(artwork('One')).toContain('One saved artwork');
+    expect(artwork('Two')).toBe('');
+    await act(async () => visible[1]!());
+    expect(artwork('Two')).toContain('Two saved artwork');
+    expect(systemReads).toBe(1);
   });
 
   it('renders saved component artwork when the Swap picker opens', async () => {

@@ -208,40 +208,7 @@ export const PluginMediaSourceAcquireResultV1Schema = defineProtocolUnion([
 ]);
 export type PluginMediaSourceAcquireResultV1 = ProtocolSchemaOutput<typeof PluginMediaSourceAcquireResultV1Schema>;
 
-/** The mounted picker chooses among the kinds the calling surface can place. */
-export const PluginUiOpenMediaSourcePickerRequestV1Schema = defineProtocolObject({
-  kinds: defineProtocolUniqueArray(MediaKind, { minItems: 1 }),
-}, { policy: 'closed' });
-export type PluginUiOpenMediaSourcePickerRequestV1 = ProtocolSchemaOutput<typeof PluginUiOpenMediaSourcePickerRequestV1Schema>;
-
-export const PluginUiMediaSourcePickV1Schema = defineProtocolUnion([
-  defineProtocolLiteral(null),
-  defineProtocolObject({
-    label: NonemptyString,
-    providerId: NonemptyString,
-    result: PluginMediaSourceAcquireResultV1Schema,
-  }, { policy: 'closed' }),
-]);
-export type PluginUiMediaSourcePickV1 = ProtocolSchemaOutput<typeof PluginUiMediaSourcePickV1Schema>;
-
 export const UNSPLASH_MEDIA_SOURCE_ID_V1 = 'happier.unsplash';
-
-/** Only the linked-image-capable mounted picker receives the Home broker acquisition. */
-export const PluginUiUnsplashMediaSourcePickV1Schema = lazyZodSchema(() => z.strictObject({
-  label: z.string().check(z.minLength(1)),
-  providerId: z.literal(UNSPLASH_MEDIA_SOURCE_ID_V1),
-  result: z.strictObject({
-    kind: z.literal('linked_image'),
-    image: UnsplashPhotoAcquireResponseV1Schema,
-  }),
-}));
-export type PluginUiUnsplashMediaSourcePickV1 = z.infer<typeof PluginUiUnsplashMediaSourcePickV1Schema>;
-
-export const PluginUiMediaSourcePickWithLinkedImagesV1Schema = lazyZodSchema(() => z.union([
-  asProtocolZod(PluginUiMediaSourcePickV1Schema),
-  PluginUiUnsplashMediaSourcePickV1Schema,
-]));
-export type PluginUiMediaSourcePickWithLinkedImagesV1 = z.infer<typeof PluginUiMediaSourcePickWithLinkedImagesV1Schema>;
 
 /** One admitted source a mounted page can browse for one kind of media. */
 export const PluginUiMediaSourceV1Schema = lazyZodSchema(() => z.strictObject({

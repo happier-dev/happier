@@ -4,6 +4,10 @@ import { z } from 'zod/v4';
 import type { DesignLayerV1 } from './designMarkup.js';
 
 export const DESIGN_UNSPLASH_PHOTO_ATTRIBUTE = 'data-design-unsplash-photo';
+/** Where an image's bytes came from. These travel with the bytes, so swapping the image swaps them too. */
+export const DESIGN_MEDIA_CREDIT_ATTRIBUTES = [
+    'data-design-credit', 'data-design-media-provider', DESIGN_UNSPLASH_PHOTO_ATTRIBUTE, 'data-design-svg-mode',
+] as const;
 
 const storedPhotoSchema = z.strictObject({
     assetId: z.string().min(1), imageUrl: UnsplashPhotoImageUrlV1Schema, credit: UnsplashPhotoCreditV1Schema,

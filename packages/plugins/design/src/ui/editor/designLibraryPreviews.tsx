@@ -4,7 +4,7 @@ import type { DesignWorkV1 } from '../../artifacts/designWorkV1.js';
 import type { readDesignSystemDocument } from '../designArtifactReads.js';
 import { DesignFramePreview, designImageResolver } from '../designPanelCard.js';
 
-export function designLibraryPreviews({ system, media }: Awaited<ReturnType<typeof readDesignSystemDocument>>) {
+export function designLibraryPreviews({ system, media }: Awaited<ReturnType<typeof readDesignSystemDocument>>, height: number | '100%' = 48) {
   const blocks = system.blocks ?? [];
   const modeId = system.tokenModes[0]?.id ?? null;
   const resolveAsset = designImageResolver(() => media?.assets);
@@ -22,7 +22,7 @@ export function designLibraryPreviews({ system, media }: Awaited<ReturnType<type
   };
   return blocks.map(({ id, title, revision, category }) => ({
     id, title, revision, ...(category === undefined ? {} : { category }),
-    preview: <DesignFramePreview work={work} frameId={id} modeId={modeId} height={48}
+    preview: <DesignFramePreview work={work} frameId={id} modeId={modeId} height={height}
       fit="content" resolveAsset={resolveAsset} fonts={media?.fontFaces} />,
   }));
 }

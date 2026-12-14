@@ -78,17 +78,9 @@ describe('plugin UI host API wire envelope', () => {
     expect(resolvePluginUiHostApiVersionV1('^1.8.0')).toBe('1.8.0');
     expect(isPluginUiHostMethodSupportedInVersionV1('mutateDiscussionReaction', '1.8.0')).toBe(true);
   });
-  it('admits the media picker only at 1.7 while keeping 1.6 guests compatible', () => {
-    expect(resolvePluginUiHostApiVersionV1('^1.6.0')).toBe('1.6.0');
-    expect(isPluginUiHostMethodSupportedInVersionV1('openMediaSourcePicker', '1.6.0')).toBe(false);
-    expect(isPluginUiHostMethodSupportedInVersionV1('openMediaSourcePicker', '1.7.0')).toBe(true);
-  });
-  it('only carries linked image choices in the opted-in 1.9 picker', () => {
+  it('admits media browsing only at 1.9', () => {
     expect(resolvePluginUiHostApiVersionV1('^1.8.0')).toBe('1.8.0');
-    expect(isPluginUiHostMethodSupportedInVersionV1('openMediaSourcePickerWithLinkedImages', '1.8.0')).toBe(false);
     expect(resolvePluginUiHostApiVersionV1('^1.9.0')).toBe('1.9.0');
-    expect(isPluginUiHostMethodSupportedInVersionV1('openMediaSourcePickerWithLinkedImages', '1.9.0')).toBe(true);
-    expect(isPluginUiHostMethodSupportedInVersionV1('openMediaSourcePicker', '1.9.0')).toBe(true);
     expect(isPluginUiHostMethodSupportedInVersionV1('browseMedia', '1.8.0')).toBe(false);
     expect(isPluginUiHostMethodSupportedInVersionV1('browseMedia', '1.9.0')).toBe(true);
   });

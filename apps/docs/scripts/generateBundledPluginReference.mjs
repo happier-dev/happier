@@ -116,7 +116,7 @@ const CATEGORIES = [
   {
     prefix: 'happier.design',
     title: 'Design',
-    blurb: 'Create design work and generate React from design layers.\n\nIn 0.3 development builds, use **Save to library…** from a layer’s menu to make that layer a reusable block. You can give the block a name and a category and save it to a Design System. If your Project has no attached Design System, the sheet defaults to your **Personal library**. Saving your first block there creates the library.',
+    blurb: 'Create design work and generate React from design layers.\n\nIn 0.3 development builds, press **Insert** (or `I`) in Studio to open one panel beside the canvas, or a sheet on a phone. It holds **Templates** (your own designs, as whole designs or single frames), **Components**, **Photos**, **Icons and shapes**, **Illustrations**, **Stickers**, **Textures** and **Your uploads**. Photos, icons, illustrations and stickers come from the asset packs installed from the Store and the media sources your Home and plugins offer, so a category without a source says so. Each set shows its licence, and a credit stays with the image it belongs to. **Replace image** in the Style tab opens the same panel on that image and keeps its size and position.\n\nIn 0.3 development builds, use **Save to library…** from a layer’s menu to make that layer a reusable block. You can give the block a name and a category and save it to a Design System. If your Project has no attached Design System, the sheet defaults to your **Personal library**. Saving your first block there creates the library.',
   },
   {
     family: 'mediaSource',

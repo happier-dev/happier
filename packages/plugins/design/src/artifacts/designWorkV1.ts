@@ -4,6 +4,7 @@ import { CanvasEditOperationV1Schema, CanvasInsertLayersV1Schema, DESIGN_LAYER_E
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { DESIGN_BLOCK_BASE_ATTRIBUTE, designId, designTreeHasBlockProvenance, DesignLayerTreeV1Schema, DesignLayerV1Schema, DesignStylesV1Schema, DesignStylesheetV1Schema, importDesignHtml, isDesignCssValue, isDesignForest, replaceDesignCssValue,
     type DesignLayerTreeV1, type DesignLayerV1 } from './designMarkup.js';
+import { DESIGN_MEDIA_CREDIT_ATTRIBUTES } from './designUnsplashPhoto.js';
 import { DesignBreakpointsV1Schema, DesignTokenModesV1Schema, DesignTokensV1Schema, type DesignTokenModeV1 } from './designSystemV1.js';
 import { DesignParameterKeyV1Schema, DesignParametersV1Schema, type DesignParameterV1 } from './designParameterSchema.js';
 export { DesignParameterV1Schema, DesignParametersV1Schema, isDesignParameterRangeValue, type DesignParameterV1 } from './designParameterSchema.js';
@@ -456,6 +457,8 @@ function updateProperties(target: Record<string, string>, patch: Record<string, 
 }
 
 const designLockAttribute = 'data-design-lock';
+/** What an image shows and credits is content, which a Style lock leaves editable. */
+const contentAttributes: ReadonlySet<string> = new Set(['alt', ...DESIGN_MEDIA_CREDIT_ATTRIBUTES]);
 type DesignLayerLock = 'full' | 'content';
 
 export function designLayerEditChangesBrandLock(edit: DesignLayerEditV1): boolean {
@@ -668,7 +671,7 @@ function applyDesignLayerEdits(frame: DesignFrameV1, operations: readonly Design
     for (const edit of operations) {
         if ('nodeId' in edit && edit.op !== 'duplicate') {
             checkLock(edit.nodeId, edit.op === 'set_text' || edit.op === 'set_asset'
-                || (edit.op === 'set_attributes' && Object.keys(edit.attributes).every(name => name === 'alt')));
+                || (edit.op === 'set_attributes' && Object.keys(edit.attributes).every(name => contentAttributes.has(name))));
         }
         switch (edit.op) {
             case 'set_text': {

@@ -1,0 +1,137 @@
+/**
+ * What the Insert panel browses: the host's media sources (`browseMedia`), read as one page the panel can keep on
+ * screen while the next answer arrives, and one item turned into the Work's own media intake.
+ */
+import { decodeBase64 } from '@happier-dev/plugin-sdk/protocol';
+import type { PluginUiHostApi } from '@happier-dev/plugin-sdk/ui';
+import { useCallback, useEffect, useRef, useState } from 'react';
+
+import { DESIGN_IMAGE_MIME_TYPES, type DesignMediaSourceIntakeItem } from '../../artifacts/designMediaImport.js';
+import { errorMessage } from '../designMessages.js';
+
+export type DesignBrowseMedia = NonNullable<PluginUiHostApi['browseMedia']>;
+type BrowseResult = Awaited<ReturnType<DesignBrowseMedia>>;
+export type DesignMediaSource = Extract<BrowseResult, { kind: 'sources' }>['sources'][number];
+export type DesignMediaKind = DesignMediaSource['kind'];
+type MediaPage = Extract<BrowseResult, { kind: 'results' }>;
+export type DesignMediaItem = MediaPage['items'][number];
+export type DesignMediaCollection = NonNullable<MediaPage['collections']>[number];
+
+/** A source's own words first; a bare code becomes one plain sentence. */
+function refusalMessage(refusal: Extract<BrowseResult, { kind: 'refused' }>, source: string): string {
+  if ('message' in refusal && refusal.message) return refusal.message;
+  if (refusal.code === 'media_source_unavailable') return `${source} is no longer available here.`;
+  if (refusal.code === 'pack_asset_unavailable') return 'This item is no longer in its pack.';
+  return `${source} did not answer.`;
+}
+
+/** The admitted sources for some kinds of media; `sources` is absent until the first answer. */
+export function useDesignMediaSources(browse: DesignBrowseMedia | undefined, kinds: readonly DesignMediaKind[]) {
+  const [state, setState] = useState<Readonly<{ sources?: readonly DesignMediaSource[]; error?: string }>>({});
+  const [attempt, setAttempt] = useState(0);
+  const wanted = kinds.join(' ');
+  useEffect(() => {
+    if (!browse || !wanted) {
+      setState({ sources: [] });
+      return;
+    }
+    const request = new AbortController();
+    setState({});
+    void browse({ op: 'sources', kinds: wanted.split(' ') as DesignMediaKind[] }, { signal: request.signal }).then(result => {
+      if (!request.signal.aborted && result.kind === 'sources') setState({ sources: result.sources });
+    }).catch((error: unknown) => {
+      if (!request.signal.aborted) setState({ error: errorMessage(error, 'The media sources could not be listed.') });
+    });
+    return () => request.abort();
+  }, [browse, wanted, attempt]);
+  return { ...state, retry: useCallback(() => setAttempt(value => value + 1), []) };
+}
+
+/** Online providers meter requests, so a search leaves once typing rests. Offline sources answer each key. */
+const ONLINE_SEARCH_REST_MS = 300;
+
+type SearchState = Readonly<{
+  /** The source these results came from: another source's results never show under a new heading. */
+  sourceKey?: string;
+  query: string;
+  items: readonly DesignMediaItem[];
+  collections: readonly DesignMediaCollection[];
+  nextCursor?: string;
+  settled: boolean;
+  loading: boolean;
+  error?: string;
+}>;
+const EMPTY_SEARCH: SearchState = { query: '', items: [], collections: [], settled: false, loading: false };
+
+const sourceKeyOf = (source: DesignMediaSource | undefined) => source && `${source.kind}:${source.sourceId}`;
+
+/** One source's results for a query. The previous page stays on screen until the next one arrives. */
+export function useDesignMediaSearch(browse: DesignBrowseMedia | undefined, source: DesignMediaSource | undefined,
+  query: string, collection: string | undefined) {
+  const [state, setState] = useState<SearchState>(EMPTY_SEARCH);
+  const [attempt, setAttempt] = useState(0);
+  const sourceKey = sourceKeyOf(source);
+  const active = useRef<AbortController>(undefined);
+  const sourceRef = useRef(source);
+  sourceRef.current = source;
+  const read = useCallback(async (request: AbortController, cursor?: string) => {
+    const target = sourceRef.current;
+    if (!browse || !target) return;
+    setState(current => ({ ...(current.sourceKey === sourceKey ? current : EMPTY_SEARCH), sourceKey, settled: current.sourceKey === sourceKey && current.items.length > 0 && current.settled, loading: true, error: undefined }));
+    const failed = (error: string) => setState(current => ({ ...current, loading: false, settled: true, error }));
+    try {
+      const result = await browse({ op: 'search', sourceId: target.sourceId, kind: target.kind, query,
+        ...(collection ? { collection } : {}), ...(cursor ? { cursor } : {}) }, { signal: request.signal });
+      if (request.signal.aborted) return;
+      if (result.kind === 'refused') return failed(refusalMessage(result, target.name));
+      if (result.kind !== 'results') return;
+      setState(current => ({
+        sourceKey, query, loading: false, settled: true,
+        items: cursor ? [...current.items, ...result.items] : result.items,
+        collections: result.collections ?? current.collections,
+        ...(result.nextCursor ? { nextCursor: result.nextCursor } : {}),
+      }));
+    } catch (error) {
+      if (!request.signal.aborted) failed(errorMessage(error, `${target.name} did not answer.`));
+    }
+  }, [browse, sourceKey, query, collection]);
+  useEffect(() => {
+    if (!sourceKey) return;
+    const request = new AbortController();
+    active.current = request;
+    const rest = query && !sourceRef.current?.offline ? ONLINE_SEARCH_REST_MS : 0;
+    const timer = rest ? setTimeout(() => void read(request), rest) : undefined;
+    if (!rest) void read(request);
+    return () => {
+      clearTimeout(timer);
+      request.abort();
+    };
+  }, [read, sourceKey, attempt]);
+  const shown = state.sourceKey === sourceKey ? state : EMPTY_SEARCH;
+  return {
+    ...shown,
+    more: () => { if (shown.nextCursor && !shown.loading && active.current) void read(active.current, shown.nextCursor); },
+    retry: () => setAttempt(value => value + 1),
+  };
+}
+
+/** Acquires one item as the Work's media intake: exact bytes with their credit, or a linked photo with its offline copy. */
+export async function acquireDesignMedia(browse: DesignBrowseMedia, source: Pick<DesignMediaSource, 'sourceId' | 'kind' | 'name'>,
+  item: Pick<DesignMediaItem, 'itemRef' | 'label'>): Promise<DesignMediaSourceIntakeItem> {
+  const result = await browse({ op: 'acquire', sourceId: source.sourceId, kind: source.kind, itemRef: item.itemRef });
+  if (result.kind === 'refused') throw new Error(refusalMessage(result, source.name));
+  if (result.kind === 'linked_image') {
+    const { imageUrl, credit, mimeType, bytesBase64 } = result.image;
+    return { mime: mimeType, bytes: decodeBase64(bytesBase64), label: item.label, unsplashPhoto: { imageUrl, credit } };
+  }
+  if (result.kind === 'link') throw new Error('This source only supplies a link. Choose a source that supplies an image file.');
+  if (result.kind !== 'bytes') throw new Error(`${source.name} did not answer.`);
+  const mime = DESIGN_IMAGE_MIME_TYPES.find(type => type === result.mediaType);
+  if (!mime) throw new Error('Choose a PNG, JPEG, WebP, GIF, or SVG image.');
+  return {
+    mime, bytes: decodeBase64(result.contentBase64), label: item.label, providerId: source.sourceId,
+    // Icons and illustrations arrive as layers a person can recolour; photos and stickers stay one picture.
+    ...(mime === 'image/svg+xml' && (source.kind === 'icon' || source.kind === 'illustration') ? { svgMode: 'editable' as const, size: source.kind } : {}),
+    ...(result.credit ? { credit: result.credit.text } : {}),
+  };
+}

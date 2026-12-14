@@ -495,3 +495,44 @@ it('refreshes and undoes all placements with one write, reports removed paramete
     expect(rows.get('target')!.revision.bodyVersion).toBe(head.bodyVersion + 2);
     expect(readWork('target').frames.frame!.layerTree).toEqual(before.frames.frame!.layerTree);
 });
+
+it('inserts a template by copying its frames, images, tokens, size and fields into the open Work', async () => {
+    const { rows, seed, readWork, context } = setup();
+    const source = makeWork('<h1 data-design-param="headline" style="color:var(--sc-brand)">Before</h1><button>Open</button><img alt="Hero">', image.assetId);
+    const back = { frameId: 'back', frameRevision: 1, layerTree: importDesignHtml('<button>Back</button>'), stylesheet: '', styles: {} };
+    const link = (tree: typeof back.layerTree, frameId: string) => {
+        for (const layer of Object.values(tree.nodes)) if (layer.kind === 'element' && layer.tag === 'button') layer.attributes['data-design-target'] = frameId;
+    };
+    link(source.frames.frame!.layerTree, 'back');
+    link(back.layerTree, 'frame');
+    const template = DesignWorkV1Schema.parse({ ...source, roots: ['page'],
+        nodes: { page: { kind: 'screen', title: 'Launch', children: ['frame', 'back'] }, frame: { kind: 'frame', title: 'Cover', children: [] },
+            back: { kind: 'frame', title: 'Back', children: [] } },
+        frames: { frame: { ...source.frames.frame, viewportId: 'square', modeId: 'dark' }, back },
+        viewports: [{ id: 'square', name: 'Square', width: 1080, height: 1080 }],
+        themeModes: [{ id: 'dark', name: 'Dark', kind: 'dark', tokens: { '--sc-brand': 'var(--sc-ink)', '--sc-ink': '#123', '--sc-unused': '#456' } }],
+        parameters: [{ kind: 'text', key: 'headline', label: 'Headline' }, { kind: 'text', key: 'unused', label: 'Unused' }] });
+    seed('template', template, encodeDesignPackageV1({ snapshot: JSON.stringify(template), assets: [image] }));
+    const open = { ...makeWork('<p>Before</p>'), themeModes: [{ id: 'light', name: 'Light', kind: 'light', tokens: { '--sc-ink': '#000' } }] };
+    seed('target', open as ReturnType<typeof makeWork>);
+
+    const result = await designActions[DESIGN_ACTION_IDS.frame].run({ ref: ref('target'), expectedRevision: revision,
+        fromWork: { ref: ref('template') } }, context) as { frameIds: string[] };
+
+    const work = readWork('target');
+    const [cover, backCopy] = result.frameIds;
+    expect(work.roots).toEqual(['frame', cover, backCopy]);
+    expect(work.nodes[cover!]).toMatchObject({ kind: 'frame', title: 'Cover' });
+    // The receiving Work keeps its own tokens; only the missing ones the frames use arrive.
+    expect(work.themeModes).toEqual([{ id: 'light', name: 'Light', kind: 'light', tokens: { '--sc-ink': '#000', '--sc-brand': 'var(--sc-ink)' } }]);
+    expect(work.frames[cover!]!.modeId).toBeUndefined();
+    const size = work.viewports.find(viewport => viewport.id === work.frames[cover!]!.viewportId);
+    expect(size).toMatchObject({ width: 1080, height: 1080 });
+    expect(work.viewports.length).toBeGreaterThan(1);
+    expect(work.parameters?.map(parameter => parameter.key)).toEqual(['headline']);
+    const links = (frameId: string) => Object.values(work.frames[frameId]!.layerTree.nodes)
+        .flatMap(layer => layer.kind === 'element' && layer.attributes['data-design-target'] ? [layer.attributes['data-design-target']] : []);
+    expect([links(cover!), links(backCopy!)]).toEqual([[backCopy], [cover]]);
+    expect(decodeDesignPackageV1(rows.get('target')!.bytes!).assets.get(image.assetId)?.bytes).toEqual(image.bytes);
+    expect(readWork('template')).toEqual(template);
+});

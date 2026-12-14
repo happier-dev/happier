@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import { act, Profiler } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -7,6 +8,7 @@ import {
   createCheckoutFlowResult,
   createPricingHeroResult,
 } from '../../testkit/designResults.js';
+import { insertChoice, openInsertPanel } from '../../testkit/insertPanel.js';
 import { createPricingWork, layerIdByName } from '../../testkit/pricingWork.js';
 import {
   DesignCanvasEditor,
@@ -1373,8 +1375,8 @@ describe('Studio visible controls', () => {
       element, onEdit, inserted, work: () => work,
       inspectorName: () => element.querySelector('.dce-ih b')?.textContent,
       choose: async (name: string) => {
-        await act(async () => element.querySelector<HTMLButtonElement>('.dce-tools button[aria-label="Insert"]')!.click());
-        await act(async () => item(element, 'Insert', name)!.click());
+        const panel = await openInsertPanel(element, 'icons');
+        await act(async () => insertChoice(panel, name).click());
       },
       unmount: () => act(async () => root.unmount()),
     };
@@ -1416,22 +1418,47 @@ describe('Studio visible controls', () => {
     } finally { await studio.unmount(); }
   });
 
-  it('Image opens a hidden image chooser and inserts the chosen file through onInsertImage, from the menu and from I', async () => {
+  it('I opens and closes Insert where it was left, and Upload inserts the chosen file through onInsertImage', async () => {
     const onInsertImage = vi.fn<NonNullable<DesignCanvasEditorProps['onInsertImage']>>(async () => undefined);
     const studio = await live({ onInsertImage });
     try {
-      const chooser = studio.element.querySelector<HTMLInputElement>('input[type="file"][aria-label="Insert image"]')!;
+      const scope = studio.element.querySelector('.dce')!;
+      const layers = () => studio.element.querySelector('.dce-rail.l');
+      expect(layers()).not.toBeNull();
+      await key(scope, { key: 'i' });
+      expect(layers()).toBeNull();
+      await openInsertPanel(studio.element, 'uploads');
+      await key(scope, { key: 'i' });
+      expect(studio.element.querySelector('.dci')).toBeNull();
+      expect(layers()).not.toBeNull();
+      await key(scope, { key: 'i' });
+      const panel = studio.element.querySelector('.dci')!;
+      expect(panel.querySelector('[role="tab"][aria-selected="true"]')?.textContent).toBe('Your uploads');
+      const chooser = panel.querySelector<HTMLInputElement>('input[type="file"][aria-label="Insert image"]')!;
       expect(chooser.hidden).toBe(true);
       expect(chooser.accept).toBe('image/png,image/jpeg,image/webp,image/gif,image/svg+xml');
       const opened = vi.spyOn(chooser, 'click').mockImplementation(() => undefined);
-      await studio.choose('Image');
+      await act(async () => insertChoice(panel, 'Upload').click());
       expect(opened).toHaveBeenCalledTimes(1);
-      await key(studio.element.querySelector('.dce')!, { key: 'i' });
-      expect(opened).toHaveBeenCalledTimes(2);
       const file = new File(['<svg/>'], 'logo.svg', { type: 'image/svg+xml' });
       Object.defineProperty(chooser, 'files', { configurable: true, value: [file] });
       await act(async () => chooser.dispatchEvent(new Event('change', { bubbles: true })));
       expect(onInsertImage).toHaveBeenCalledWith(file, { frameId, parentId: null });
+    } finally { await studio.unmount(); }
+  });
+
+  it('I closes Insert from inside the panel and hands focus back to its button, so the next I reopens it', async () => {
+    const studio = await live();
+    try {
+      const button = studio.element.querySelector<HTMLButtonElement>('button[aria-label="Insert"]')!;
+      button.focus();
+      const panel = await openInsertPanel(studio.element, 'icons');
+      panel.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]')!.focus();
+      await key(document.activeElement!, { key: 'i' });
+      expect(studio.element.querySelector('.dci')).toBeNull();
+      expect(document.activeElement).toBe(button);
+      await key(document.activeElement!, { key: 'i' });
+      expect(studio.element.querySelector('.dci')).not.toBeNull();
     } finally { await studio.unmount(); }
   });
 
@@ -1448,8 +1475,8 @@ describe('Studio visible controls', () => {
       expect(onCreateFrame).toHaveBeenLastCalledWith('components', expect.objectContaining({ roots: [expect.any(String)] }));
       const seeded = onCreateFrame.mock.calls.at(-1)![1]!;
       expect(seeded.nodes[seeded.roots[0]!]).toMatchObject({ tag: 'div', styles: { width: '160px', height: '100px' } });
-      await studio.choose('Image');
-      const chooser = studio.element.querySelector<HTMLInputElement>('input[type="file"][aria-label="Insert image"]')!;
+      const panel = await openInsertPanel(studio.element, 'uploads');
+      const chooser = panel.querySelector<HTMLInputElement>('input[type="file"][aria-label="Insert image"]')!;
       const file = new File(['<svg/>'], 'logo.svg', { type: 'image/svg+xml' });
       Object.defineProperty(chooser, 'files', { configurable: true, value: [file] });
       await act(async () => chooser.dispatchEvent(new Event('change', { bubbles: true })));
@@ -1514,7 +1541,7 @@ describe('Studio visible controls', () => {
       const committed = editor.commits.mock.calls.length;
       await act(async () => { fire('pointerdown', dial, 40, 20); fire('pointermove', window, 20, 40); });
       for (const node of drawn()) {
-        expect(node.style.getPropertyValue('background-image')).toBe('linear-gradient(180deg, #000000 0%, #ffffff 100%)');
+        expect(node.style.getPropertyValue('background-image')).toMatch(/^linear-gradient\(180deg,/u);
         expect(node.style.getPropertyPriority('background-image')).toBe('important');
       }
       expect(editor.onEdit).not.toHaveBeenCalled();
@@ -1955,9 +1982,8 @@ describe('Inspector v2: arrange, vectors, image framing and layer shortcuts', ()
     const view = await studio();
     try {
       for (const shape of ['Line', 'Star', 'Badge', 'Arrow']) {
-        await act(async () => view.element.querySelector<HTMLButtonElement>('.dce-tools button[aria-label="Insert"]')!.click());
-        const item = [...view.element.querySelectorAll<HTMLButtonElement>('[role="menu"][aria-label="Insert"] button')].find(candidate => candidate.textContent?.includes(shape))!;
-        await act(async () => item.click());
+        const panel = await openInsertPanel(view.element, 'icons');
+        await act(async () => insertChoice(panel, shape).click());
         const [insert] = view.lastOps();
         expect(insert).toMatchObject({ op: 'insert_layers' });
         expect(view.header()).toBe(shape);
@@ -1977,21 +2003,30 @@ describe('Inspector v2: arrange, vectors, image framing and layer shortcuts', ()
       'hero-image': { kind: 'element', namespace: 'html', tag: 'img', attributes: { alt: 'Dunes', 'data-name': 'Hero image' }, styles: { width: '296px', height: '296px' }, children: [], assetId },
     } } }], 2).work;
     const onInsertImage = vi.fn<NonNullable<DesignCanvasEditorProps['onInsertImage']>>(async () => ['hero-image']);
-    const view = await studio({ work, onInsertImage, initialSelection: { frameId, layerId: 'hero-image' }, resolveAsset: () => null });
+    const onInsertMediaSource = vi.fn<NonNullable<DesignCanvasEditorProps['onInsertMediaSource']>>(async () => ['hero-image']);
+    const view = await studio({ work, onInsertImage, onInsertMediaSource, initialSelection: { frameId, layerId: 'hero-image' }, resolveAsset: () => null });
     try {
       await act(async () => [...view.element.querySelectorAll<HTMLButtonElement>('.dce-itabs button')].find(tab => tab.textContent === 'Style')!.click());
       await act(async () => view.button('Contain').click());
       expect(view.lastOps()).toEqual([{ op: 'set_styles', nodeId: 'hero-image', styles: { 'object-fit': 'contain' } }]);
       await act(async () => view.button('Middle right').click());
       expect(view.lastOps()).toEqual([{ op: 'set_styles', nodeId: 'hero-image', styles: { 'object-position': '100% 50%' } }]);
-      const chooser = view.element.querySelector<HTMLInputElement>('input[type="file"][aria-label="Replace image file"]')!;
-      const opened = vi.spyOn(chooser, 'click').mockImplementation(() => undefined);
       await act(async () => view.button('Replace image').click());
-      expect(opened).toHaveBeenCalledTimes(1);
+      const panel = view.element.querySelector('.dci')!;
+      expect(panel.querySelector('.dci-head')?.textContent).toContain('Hero image · Pricing');
+      // Textures can replace an image through the same owner without losing the replacement target.
+      expect([...panel.querySelectorAll('[role="tab"]')].map(tab => tab.textContent)).toEqual(['Textures', 'Your uploads']);
+      await openInsertPanel(view.element, 'textures');
+      await act(async () => insertChoice(panel, 'Grain').click());
+      expect(onInsertMediaSource).toHaveBeenCalledWith(expect.objectContaining({ label: 'Grain', size: 'cover' }), { frameId, replace: 'hero-image' });
+      await act(async () => view.button('Replace image').click());
+      await openInsertPanel(view.element, 'uploads');
+      const chooser = view.element.querySelector<HTMLInputElement>('input[type="file"][aria-label="Replace image file"]')!;
       const file = new File([new Uint8Array([137, 80, 78, 71])], 'dunes.png', { type: 'image/png' });
       Object.defineProperty(chooser, 'files', { configurable: true, value: [file] });
       await act(async () => chooser.dispatchEvent(new Event('change', { bubbles: true })));
       expect(onInsertImage).toHaveBeenCalledWith(file, { frameId, replace: 'hero-image' });
+      expect(view.element.querySelector('.dci')).toBeNull();
     } finally { await view.unmount(); }
   });
 

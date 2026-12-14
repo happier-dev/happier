@@ -1,6 +1,6 @@
 /** @moduleRealm daemon */
 import { DiscussionReactionMutationInputV1Schema, type DiscussionReactionMutationInputV1 } from '@happier-dev/protocol/discussions/actions';
-import { PluginUiBrowseMediaRequestV1Schema, PluginUiOpenMediaSourcePickerRequestV1Schema } from '@happier-dev/protocol/plugins/contributions/media-source';
+import { PluginUiBrowseMediaRequestV1Schema } from '@happier-dev/protocol/plugins/contributions/media-source';
 import { describePluginUiSelectActionInputRefusalV1 } from '@happier-dev/protocol/plugins/ui/client';
 import { PluginUiPresentActionFailureRequestV1Schema, PluginUiActionFailurePresentationV1Schema } from '@happier-dev/protocol/plugins/ui/client';
 import { z } from 'zod/mini';
@@ -595,14 +595,6 @@ export type PluginUiTestkitHostHandlers = Readonly<{
     openNewSession?: (
         input: PluginUiTestkitOpenNewSessionInput,
     ) => void | Promise<void>;
-    openMediaSourcePicker?: (input: Readonly<{
-        request: import('@happier-dev/protocol/plugins/contributions/media-source').PluginUiOpenMediaSourcePickerRequestV1;
-        signal: AbortSignal;
-    }>) => ReturnType<NonNullable<import('../ui/hostApi.js').PluginUiHostApi['openMediaSourcePicker']>>;
-    openMediaSourcePickerWithLinkedImages?: (input: Readonly<{
-        request: import('@happier-dev/protocol/plugins/contributions/media-source').PluginUiOpenMediaSourcePickerRequestV1;
-        signal: AbortSignal;
-    }>) => ReturnType<NonNullable<import('../ui/hostApi.js').PluginUiHostApi['openMediaSourcePickerWithLinkedImages']>>;
     browseMedia?: (input: Readonly<{
         request: import('@happier-dev/protocol/plugins/contributions/media-source').PluginUiBrowseMediaRequestV1;
         signal: AbortSignal;
@@ -762,8 +754,6 @@ const hostMethodPolicies = {
     openExternalLink: 'openExternalLink',
     selectActionInput: 'selectActionInput',
     openNewSession: 'openNewSession',
-    openMediaSourcePicker: 'openMediaSourcePicker',
-    openMediaSourcePickerWithLinkedImages: 'openMediaSourcePickerWithLinkedImages',
     browseMedia: 'browseMedia',
     openExpressionPicker: 'openExpressionPicker',
     mutateDiscussionReaction: 'mutateDiscussionReaction',
@@ -1496,14 +1486,6 @@ async function createPluginUiTestkitInternal<TSurface>(
                     signal,
                 });
                 return null;
-            }
-            case 'openMediaSourcePicker':
-            case 'openMediaSourcePickerWithLinkedImages': {
-                const pick = handlers[message.method];
-                if (!pick) throw fixtureError('unsupported_method', `${message.method} is not installed.`);
-                const payload = PluginUiOpenMediaSourcePickerRequestV1Schema.safeParse(message.payload);
-                if (!payload.success) throw fixtureError('invalid_payload', 'Media source picker request is invalid.');
-                return pick({ request: payload.data, signal });
             }
             case 'browseMedia': {
                 if (!handlers.browseMedia) throw fixtureError('unsupported_method', 'browseMedia is not installed.');
