@@ -3241,14 +3241,43 @@ describe('mounted Usage page scope commands', () => {
             changeMetric = setMetric;
             return <UsageWidgetPage initialFilters={{ layoutId: 'how-you-work', period: 'today', metric, costMode: 'auto', focus: null }} />;
         }
-        const screen = await renderMeasuredPage(<InjectedAuthProvider credentials={credentials}>
+        type MeasureDone = (x: number, y: number, width: number, height: number) => void;
+        let offset = 0;
+        const content = { measureInWindow: (done: MeasureDone) => done(0, -offset, 1000, 3600) };
+        const screen = await renderScreen(<InjectedAuthProvider credentials={credentials}>
             <MainAppTabStateProvider><AppPaneProvider><CurrentUiContextProvider><RoutePage />
             </CurrentUiContextProvider></AppPaneProvider></MainAppTabStateProvider>
-        </InjectedAuthProvider>);
+        </InjectedAuthProvider>, { createNodeMock: node => {
+            const testId = node.props.testID;
+            if (testId === 'usage-page') return { getInnerViewRef: () => content };
+            if (typeof testId !== 'string' || !/^usage-area\.widget\.[^.]+$/.test(testId)) return null;
+            const top = testId.endsWith('how-you-work:group:0:widget:0') ? 410 : 2_100;
+            return { measureInWindow: (done: MeasureDone) => done(0, top - offset, 1000, 300) };
+        } });
+        await act(async () => screen.findByTestId('usage-page')!.props.onLayout?.({
+            nativeEvent: { layout: { x: 0, y: 0, width: 1000, height: 900 } },
+        }));
         const { sync } = await import('@/sync/sync');
         await sync.awaitBootstrapForegroundAcquisition();
         const rhythm = () => screen.findAllByType(UsageRhythmWidget).map(node => node.props);
         const agentTimes = () => rhythm().flatMap(({ slice }) => slice.howYouWork?.intervals?.agentTimeMs ?? []);
+        const reads = () => home!.httpRequests.filter(request => request.path === USAGE_SESSION_EVIDENCE_PATH);
+        const phases = () => reads().map(request => UsageSessionEvidenceRequestSchema.parse(request.body).requests.map(demand => ({
+            ids: demand.sessionIds, transcript: demand.query.includeTranscriptEvidence,
+        })));
+        const discovery = [{ ids: undefined, transcript: false }];
+        await waitForHomeGovernance(() => {
+            expect(rhythm()).toHaveLength(1);
+            const sky: React.ComponentProps<typeof UsageSkyOfDays>['model'] = screen.findByType(UsageSkyOfDays).props.model;
+            expect(sky.days.reduce((sum, day) => sum + (day.value ?? 0), 0)).toBe(300);
+            expect(screen.findHostByTestId('usage-area.widget.how-you-work:group:0:widget:1.deferred')).not.toBeNull();
+        });
+        await flushHookEffects({ cycles: 40 });
+        expect(phases(), 'Busy time alone needs only compact evidence').toEqual([discovery]);
+        await act(async () => {
+            offset = 1_300;
+            screen.findByTestId('usage-page')!.props.onScroll({ nativeEvent: { contentOffset: { x: 0, y: offset } } });
+        });
         const shownValues = () => {
             const sky: React.ComponentProps<typeof UsageSkyOfDays>['model'] = screen.findByType(UsageSkyOfDays).props.model;
             const tide: React.ComponentProps<typeof UsageWeekTide>['model'] = screen.findByType(UsageWeekTide).props.model;
@@ -3268,13 +3297,8 @@ describe('mounted Usage page scope commands', () => {
         };
         await waitForHomeGovernance(expectBusyTime);
         await flushHookEffects({ cycles: 40 });
-        const reads = () => home!.httpRequests.filter(request => request.path === USAGE_SESSION_EVIDENCE_PATH);
         const admittedReads = reads().length;
-        const phases = reads().map(request => UsageSessionEvidenceRequestSchema.parse(request.body).requests.map(demand => ({
-            ids: demand.sessionIds, transcript: demand.query.includeTranscriptEvidence,
-        })));
-        const discovery = [{ ids: undefined, transcript: false }];
-        expect(phases).toEqual(retained ? [discovery] : [discovery, [{ ids: [id], transcript: true }]]);
+        expect(phases()).toEqual(retained ? [discovery] : [discovery, [{ ids: [id], transcript: true }]]);
         if (retained) return;
         // The ordinary Session hydration path can publish after Usage has
         // already opened the same server revision. Exercise its real store

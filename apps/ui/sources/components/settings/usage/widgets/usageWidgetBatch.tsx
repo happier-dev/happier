@@ -409,7 +409,7 @@ export function resolveUsageWidgetQuery(
     const rhythmMetric = queryInput.metric ?? 'tokens';
     const demand = USAGE_WIDGET_DEMAND[widgetId];
     const readsAccounting = !('includeAccounting' in demand) || demand.includeAccounting;
-    const query = normalizeUsageQuery({ ...queryClauses, ...queryInput, includeAccounting: true,
+    const widgetQuery = { ...queryClauses, ...queryInput, includeAccounting: true as const,
       // Bodies own their evidence demand; page clauses cannot force raw rows
       // into a summary body or turn a detailed Work body into a summary.
       includeContributions: false, workProjection: 'detail',
@@ -443,6 +443,12 @@ export function resolveUsageWidgetQuery(
         : { breakdown: ['agent'], includeSeries: true, includeEngineTimeline: true } : {}),
       ...(widgetId === 'usage_run_length' && style === 'galaxy' ? { includeActivity: true } : {}),
       ...(autopsy ? { includeWorkEvidence: true, includeSessionEvidence: true, includeTranscriptEvidence: true } : {}),
+    };
+    const query = normalizeUsageQuery({
+      ...widgetQuery,
+      // Compact cards can show their Session facts before a card needing transcripts mounts.
+      deferUnconvertedTranscripts: widgetQuery.includeSessionEvidence && !widgetQuery.includeTranscriptEvidence && !widgetQuery.includeCoach
+        ? true : widgetQuery.deferUnconvertedTranscripts,
     });
     const projectSlice = widgetId === 'usage_rhythm' && (style === 'sky' || style === 'weekTide') ? projectCalendarFacts
       : (widgetId === 'usage_parallel' && (style === 'lanes' || style === 'dial')
