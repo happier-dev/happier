@@ -141,7 +141,8 @@ async function main(argv, signal) {
   const toolingTree = git(toolingRoot, ['rev-parse', 'HEAD^{tree}']);
   const { runExactTreeValidation } = await import('../workspaces/commitPackageTypecheck.mjs');
   console.log(`[exact-tree] base=${request.base}${request.red ? ` RED=${request.red}` : ''} GREEN=${request.green}`);
-  const result = await runExactTreeValidation({ repo, toolingTree, request, signal });
+  const result = await runExactTreeValidation({ repo, toolingTree, request, signal,
+    replaceExactClient: process.platform === 'linux' && typeof process.execve === 'function' });
   if (result.status === 255) throw new Error(`Lost the SSH connection to ${result.worker}`);
   if (result.status !== 0) {
     throw new Error(`Exact tree validation failed on ${result.worker ?? 'the Linux worker pool'} (${result.code ?? result.status ?? 'worker lost'})`);

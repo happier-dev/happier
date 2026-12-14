@@ -1,0 +1,37 @@
+#!/bin/bash
+# Keep just the controller end of the worker's lifetime pipe while SSH owns the job.
+# The request can exceed ARG_MAX per argument and must never appear in ps.
+frame=$1 worker=$2 count=$3
+shift 3
+transport=( "${@:1:count}" )
+shift "$count"
+cancelled=0 write_failed=0 status=126
+trap 'cancelled=1; exec 3>&-' HUP INT TERM
+trap 'rm -f -- "$frame"' EXIT
+if IFS= read -r request < "$frame" && (( !cancelled )); then
+  rm -f -- "$frame" && trap - EXIT
+  exec 3> >(exec ssh "${transport[@]}")
+  pid=$!
+  trap '' PIPE
+  if (( !cancelled )); then printf '%s\n' "$request" >&3 || write_failed=1; fi
+  unset request
+  if (( cancelled )); then exec 3>&-; fi
+  wait "$pid"
+  status=$?
+  exec 3>&-
+  # A trapped signal interrupts wait. Reap SSH before retiring the isolated ref.
+  if (( cancelled )); then wait "$pid" 2>/dev/null; fi
+fi
+if (( write_failed && !status )); then status=126; fi
+if (( cancelled || status >= 126 )); then
+  ssh "$@" </dev/null >/dev/null 2>&1 || echo "[exact-tree] could not retire isolated turn on $worker" >&2
+fi
+if (( cancelled )); then exit 130; fi
+if (( status == 255 )); then
+  echo "[exact-tree] Lost the SSH connection to $worker" >&2
+elif (( status != 0 )); then
+  echo "[exact-tree] Exact tree validation failed on $worker ($status)" >&2
+else
+  exit 0
+fi
+exit 1

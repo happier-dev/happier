@@ -128,6 +128,65 @@ async function workerFixture(t, { component = 'component', setupSource, workspac
 
 const workerTest = process.platform === 'linux' ? test : test.skip;
 
+workerTest('exact CLI wait releases Node, streams one large request, and retains cancellation and lost-worker cleanup', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'exact-client-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const worker = new URL('../workspaces/commitPackageTypecheck.mjs', import.meta.url).href;
+  writeFileSync(join(dir, 'ssh'), `#!/bin/bash
+if [[ $1 == retire ]]; then
+  echo retired >> "$TMPDIR/$CASE"
+  if [[ $CASE == during_retire ]]; then kill -TERM "$PPID"; fi
+  if [[ $CASE == TERM || $CASE == INT ]]; then exit 0; fi
+  echo 'private cleanup detail' >&2
+  exit 1
+fi
+IFS= read -r frame || exit 91
+echo "parent=$(readlink /proc/$PPID/exe) bytes=\${#frame}"
+awk '/^Pss:/ {print $2}' "/proc/$PPID/smaps_rollup" >&2
+case "$CASE" in
+  TERM|INT|cancel_lost)
+    if [[ $CASE == INT ]]; then kill -INT "$PPID"; else kill -TERM "$PPID"; fi
+    if IFS= read -r extra; then exit 92; fi
+    echo released
+    if [[ $CASE == cancel_lost ]]; then exit 255; fi
+    exit 130 ;;
+  lost|during_retire) exit 255 ;;
+  failed) exit 1 ;;
+esac
+exit 0
+`, { mode: 0o700 });
+  const code = `
+    import { runGitTypecheckWorker } from ${JSON.stringify(worker)};
+    const result = await runGitTypecheckWorker({
+      ssh: { alias: 'fixture', config: '/dev/null', cliHomeDir: '/fixture', hostMemoryFloorKiB: 0 },
+      remoteRepo: 'repo.git', controllerTree: 'HEAD', entry: 'scripts/testing/runExactTree.mjs',
+      args: ['--worker'], cwd: process.cwd(), env: process.env, streamOutput: true,
+      request: { tests: ['x'.repeat(160000)] }, exactWait: { retireArgs: ['retire'] },
+    });
+    process.exitCode = result.status;
+  `;
+  for (const [mode, status] of [['success', 0], ['during_retire', 130], ['TERM', 130], ['INT', 130], ['cancel_lost', 130], ['lost', 1], ['failed', 1]]) {
+    const child = spawn(process.execPath, ['--input-type=module', '-e', code], {
+      cwd: dir, env: { ...process.env, TMPDIR: dir, PATH: dir + ':' + process.env.PATH, CASE: mode },
+    });
+    let stdout = '', stderr = '';
+    child.stdout.on('data', chunk => { stdout += chunk; });
+    child.stderr.on('data', chunk => { stderr += chunk; });
+    const exit = await new Promise((resolve, reject) => child.once('error', reject).once('close', resolve));
+    assert.equal(exit, status, mode + ' ' + stderr);
+    assert.match(stdout, /^parent=\S+\/bash bytes=160014\n/u);
+    assert.equal(stdout.match(/parent=/gu)?.length, 1);
+    assert.equal(stdout.includes('released'), status === 130 && mode !== 'during_retire');
+    if (mode === 'lost' || status === 130) {
+      assert.equal(readFileSync(join(dir, mode), 'utf8'), 'retired\n');
+      assert.equal(stderr.includes('could not retire'), mode !== 'TERM' && mode !== 'INT');
+    } else assert.equal(existsSync(join(dir, mode)), false);
+    assert.doesNotMatch(stdout + stderr, /private cleanup detail/u);
+    t.diagnostic(mode + ' controller PSS (KiB) ' + stderr.match(/^\d+$/mu)?.[0]);
+    if (mode === 'lost') assert.match(stderr, /Lost the SSH connection to fixture/u);
+  }
+});
+
 workerTest('runs the exact worker trees in RED/GREEN order and retires the execution scratch', async t => {
   const { start, git, remote, ref, request } = await workerFixture(t, {
     component: 'apps/cli/src',

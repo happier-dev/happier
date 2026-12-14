@@ -2158,7 +2158,7 @@ export const GIT_WORKER_TOOL_PATHS = [
 ];
 
 export async function runGitTypecheckWorker({ ssh, remoteRepo, controllerTree, entry, args, cwd, env, worker = ssh.alias,
-  log = console.error, spawnWorker = spawn, signal, toolPaths = GIT_WORKER_TOOL_PATHS, request, streamOutput = false }) {
+  log = console.error, spawnWorker = spawn, signal, toolPaths = GIT_WORKER_TOOL_PATHS, request, streamOutput = false, exactWait }) {
   const { buildSshWorkerArgs, posixQuote, wrapRemoteScript } = await import('../../apps/stack/scripts/utils/dev_targets/remote_commands.mjs');
   const target = { ...ssh, ssh: ssh.alias, platform: 'posix' };
   const execution = `commit-typecheck-${randomUUID()}`;
@@ -2200,6 +2200,20 @@ export async function runGitTypecheckWorker({ ssh, remoteRepo, controllerTree, e
   const capturesRefusal = workerRuntimeEntries || args.includes('--worker-changed-tests');
   const scope = args.find(arg => arg.startsWith('--scope='))?.slice('--scope='.length) ?? 'packages';
   signal?.throwIfAborted();
+  // The standalone exact runner has one terminal SSH dispatch and no result
+  // consumer left in JS. Drop the compiler/tooling heap for the whole queue wait.
+  if (exactWait) {
+    const script = readFileSync(new URL('../testing/lib/exactTreeWait.sh', import.meta.url), 'utf8');
+    const frame = join(tmpdir(), execution + '.json');
+    const fd = openSync(frame, 'wx', 0o600);
+    try {
+      try { writeFileSync(fd, JSON.stringify(request) + '\n'); } finally { closeSync(fd); }
+      process.execve('/bin/bash', ['/bin/bash', '-c', script, 'exact-tree-wait', frame, worker, String(sshArgs.length),
+        ...sshArgs, ...exactWait.retireArgs], env);
+    } finally {
+      rmSync(frame, { force: true });
+    }
+  }
   const completion = new Promise(resolveResult => {
     const child = spawnWorker('ssh', sshArgs, { cwd, env, stdio: ['pipe', streamOutput ? 'inherit' : 'pipe', workerRows || capturesRefusal ? 'pipe' : 'inherit'] });
     // EOF gives remote custody time to tear down the execution before the next dispatch.
@@ -2280,7 +2294,7 @@ async function dispatchAppWorker({ state, worker, app, pinned, signal, log, disp
 }
 
 function gitTreeWorker({ repo, state, env, log, workers, lane = '', entry, transport, resourceClass, publicationScope = '',
-  rankingScope, activeWorkers, toolPaths, pinned = false }) {
+  rankingScope, activeWorkers, toolPaths, pinned = false, replaceExactClient = false }) {
   const slug = basename(state);
   const remoteRepo = `${WORKER_STATE}/${slug}/repo.git`;
   if (!/^[A-Za-z0-9._-]+$/u.test(slug) || slug === '.' || slug === '..') throw new Error('Invalid commit typecheck state name');
@@ -2295,6 +2309,12 @@ function gitTreeWorker({ repo, state, env, log, workers, lane = '', entry, trans
     cwd: repo, signal, ownedProcessGroup: true,
     env: { ...gitEnv(), GIT_SSH_COMMAND: ['ssh', ...sshArgs(ssh, '').slice(0, -2)].map(workerSsh.posixQuote).join(' ') },
   });
+  const retireCommand = (ref, expected) => {
+    const git = `git --git-dir "$HOME/${remoteRepo}"`;
+    const name = workerSsh.posixQuote(ref);
+    // The worker's EXIT trap may already have removed the ref. Never delete a replacement tip.
+    return `${git} update-ref -d ${name} ${expected} || { ${git} show-ref --verify --quiet ${name}; test $? = 1; }`;
+  };
   const io = transport ?? {
     listRefs: async (ssh, refs, signal) => {
       const listed = await gitWire(ssh, ['ls-remote', `${ssh.alias}:${remoteRepo}`, ...refs], signal);
@@ -2302,7 +2322,7 @@ function gitTreeWorker({ repo, state, env, log, workers, lane = '', entry, trans
       return listed.ok ? listed.out : '';
     },
     retire: async (ssh, ref, expected) => {
-      const cleanup = await control(ssh, `git --git-dir "$HOME/${remoteRepo}" update-ref -d ${workerSsh.posixQuote(ref)} ${expected}`);
+      const cleanup = await control(ssh, retireCommand(ref, expected));
       if (!cleanup.ok) log(`[exact-tree] could not retire ${ref} on ${ssh.alias}: ${redactFailureDiagnostic(cleanup.err, env)}`);
     },
     // A worker whose system git sets core.sharedRepository makes init write receive.denyNonFastForwards=true, which
@@ -2435,7 +2455,9 @@ function gitTreeWorker({ repo, state, env, log, workers, lane = '', entry, trans
         }
         const dispatchTurn = turn => io.dispatch(worker, [...args, `--slug=${slug}`, `--ref=${turnRef}`,
           ...(controllerTree ? [`--tooling-tree=${controllerTree}`] : [])], ssh, controllerTree, turn,
-        { env, request, streamOutput: exactTests });
+        { env, request, streamOutput: exactTests,
+          exactWait: replaceExactClient && isolated && exactTests && !transport
+            ? { retireArgs: sshArgs(ssh, retireCommand(`refs/heads/${turnRef}`, commit)) } : undefined });
         try {
           const result = !lane && publicationScope
             ? await dispatchAppWorker({ state, worker, app: publicationScope, pinned, signal, log, dispatch: dispatchTurn })
@@ -2460,11 +2482,11 @@ function gitTreeWorker({ repo, state, env, log, workers, lane = '', entry, trans
 }
 
 /** Send judgment trees through the same worker object store as the commit gates. */
-export async function runExactTreeValidation({ repo, toolingTree, request, signal, env = process.env, transport, workers }) {
+export async function runExactTreeValidation({ repo, toolingTree, request, signal, env = process.env, transport, workers, replaceExactClient }) {
   const state = commitPackageTypecheckStateDir(repo, env);
   mkdirSync(state, { recursive: true });
   const dispatch = gitTreeWorker({ repo, state, env, transport, log: console.error, lane: EXACT_TESTS_LANE, workers: workers ?? (transport ? LINUX_GIT_WORKERS : undefined),
-    resourceClass: request.resourceClass, rankingScope: EXACT_TESTS_LANE,
+    resourceClass: request.resourceClass, rankingScope: EXACT_TESTS_LANE, replaceExactClient,
     entry: 'scripts/testing/runExactTree.mjs' });
   return await dispatch([...new Set([request.red, request.green].filter(Boolean))], {
     label: 'exact tests', toolingTree, request, signal, args: ['--worker'],
