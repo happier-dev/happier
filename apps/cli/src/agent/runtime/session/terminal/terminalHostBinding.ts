@@ -1,5 +1,6 @@
 import type { ApiSessionClient } from '@/api/session/sessionClient';
 import type { Metadata } from '@/api/types';
+import { writeSessionOwnerRuntimeFacts, type SessionOwnerRuntimeFacts } from '@/agent/runtime/identity/metadata/ownerRuntimeFacts';
 import type { TerminalHostHandle } from '@happier-dev/agents';
 import { configuration } from '@/configuration';
 import { bindHerdrAgentIfNeeded } from '@/integrations/herdr/bindManagedSession';
@@ -12,15 +13,26 @@ export async function publishNativeAgentTerminalHostBinding(params: Readonly<{
     handle: TerminalHostHandle;
     agentId: string;
     reportSessionMetadataToDaemon: (input: Readonly<{ sessionId: string; metadata: Metadata }>) => Promise<void>;
+    /** A protected runner's daemon seals the binding; present only where the daemon admitted the Open. */
+    publishOwnerRuntimeFacts?: (facts: SessionOwnerRuntimeFacts) => Promise<void>;
     herdrClient?: Parameters<typeof bindHerdrAgentIfNeeded>[0]['client'];
 }>): Promise<void> {
     const terminal = buildTerminalMetadataFromHostHandle(params.handle);
     const attachment = await readTerminalHostAttachmentInfo({ happyHomeDir: configuration.happyHomeDir, sessionId: params.session.sessionId });
     const lifecycle = resolveExistingTerminalHostLifecycle({ ...params.session.getMetadataSnapshot(), terminal }, attachment) ?? 'owned';
     let updatedMetadata: Metadata | null = null;
-    await params.session.updateMetadata(metadata => {
-        updatedMetadata = { ...metadata, terminal };
-        return updatedMetadata;
+    const publishToDaemon = params.publishOwnerRuntimeFacts;
+    await writeSessionOwnerRuntimeFacts({
+        session: params.session,
+        facts: { terminal },
+        writeLocally: () => params.session.updateMetadata(metadata => {
+            updatedMetadata = { ...metadata, terminal };
+            return updatedMetadata;
+        }),
+        publishToDaemon: publishToDaemon && (async facts => {
+            await publishToDaemon(facts);
+            updatedMetadata = { ...params.session.getMetadataSnapshot(), terminal };
+        }),
     });
     if (updatedMetadata) await params.reportSessionMetadataToDaemon({ sessionId: params.session.sessionId, metadata: updatedMetadata });
     await bindHerdrAgentIfNeeded({ session: params.session, sessionId: params.session.sessionId,

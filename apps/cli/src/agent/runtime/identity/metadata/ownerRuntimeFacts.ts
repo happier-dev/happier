@@ -5,6 +5,7 @@ import { SessionCapabilityAgentFactsV1Schema } from '@happier-dev/protocol/reach
 import { SessionActiveModelSelectionSchema } from '@happier-dev/protocol/providers/selection/v2';
 import { SessionProviderBindingMetadataV1Schema } from '@happier-dev/protocol/providers/sessions/bindingMetadataV1';
 
+import type { ApiSessionClient } from '@/api/session/sessionClient';
 import type { Metadata } from '@/api/types';
 import { asHostProtocolZod } from '@/plugins/runtime/protocolComposableZodAdapter';
 
@@ -19,6 +20,8 @@ export const SessionOwnerRuntimeFactsSchema = z.strictObject({
   capabilitySelection: z.optional(asHostProtocolZod(SessionCapabilityAgentFactsV1Schema)),
   agentRuntimeCapabilitiesV1: z.optional(z.nullable(asHostProtocolZod(runtime.agentRuntimeCapabilitiesV1._zod.def.innerType))),
   agentRuntimeFacetsV1: z.optional(z.nullable(asHostProtocolZod(runtime.agentRuntimeFacetsV1._zod.def.innerType))),
+  /** The terminal host this runner bound; written at the first message, after Open. */
+  terminal: z.optional(asHostProtocolZod(runtime.terminal._zod.def.innerType)),
 });
 
 export type SessionOwnerRuntimeFacts = z.infer<typeof SessionOwnerRuntimeFactsSchema>;
@@ -35,5 +38,23 @@ export function applySessionOwnerRuntimeFacts(metadata: Metadata, facts: Session
     ...retained,
     ...(nextCapabilities ? { agentRuntimeCapabilitiesV1: nextCapabilities } : {}),
     ...(facets ? { agentRuntimeFacetsV1: facets } : {}),
+    ...(facts.terminal ? { terminal: facts.terminal } : {}),
   };
+}
+
+/**
+ * The one choice for a runner's owner facts: write them itself when it holds the owner key,
+ * otherwise send them to its daemon, which seals them with the person's key.
+ */
+export async function writeSessionOwnerRuntimeFacts(input: Readonly<{
+  session: Pick<ApiSessionClient, 'canWriteOwnerMetadata'>;
+  facts: SessionOwnerRuntimeFacts;
+  writeLocally: () => Promise<void>;
+  publishToDaemon?: ((facts: SessionOwnerRuntimeFacts) => Promise<void>) | undefined;
+}>): Promise<void> {
+  if (input.session.canWriteOwnerMetadata() || !input.publishToDaemon) {
+    await input.writeLocally();
+    return;
+  }
+  await input.publishToDaemon(input.facts);
 }

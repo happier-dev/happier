@@ -676,7 +676,11 @@ async function prepareTupleMutation<M, A>(params: Readonly<{
     const { publicAgentState: previousPublicState, ...currentShared } = current.value.sharedMetadata;
     const nextShared = SessionSharedMetadataV1Schema.safeParse(updatedMetadata);
     if (!nextShared.success || !tupleValuesEqual(nextShared.data.publicAgentState, previousPublicState)) {
-      throw createTupleMutationError('Session-key writer cannot change Account or derived metadata', 'metadata_privacy_upgrade_required');
+      // Name the owner fields (never their values) so the writer that needs the daemon is visible.
+      const fields = nextShared.success ? ['publicAgentState'] : [...new Set(nextShared.error.issues.flatMap(issue =>
+        issue.code === 'unrecognized_keys' ? issue.keys : issue.path.slice(0, 1).map(String)))];
+      throw createTupleMutationError(`Session-key writer cannot change owner metadata: ${fields.join(', ')}`,
+        'metadata_privacy_upgrade_required', fields);
     }
     const { publicAgentState } = projectSessionSharedMetadataV1({ metadata: {}, agentState: updatedAgentState });
     const sharedMetadata = mutation.kind === 'metadata' ? nextShared.data

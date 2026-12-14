@@ -3,6 +3,7 @@
  */
 
 import type { SessionLifecycleStateReason } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
+import type { SessionProviderBindingMetadataV1 } from '@happier-dev/protocol/providers/sessions/bindingMetadataV1';
 import type { SessionHeldAgentV1 } from '@/subprocess/supervision/sessionHolder';
 import { Metadata, type SessionCreationOutcome } from '@/api/types';
 import type { SpawnSessionOptions, SpawnSessionResult } from '@/session/shared/spawnSessionContract';
@@ -258,6 +259,11 @@ export interface TrackedSession {
    * Set when this Session runs in the daemon's session host (`pid` is the host's): the host ends
    * it, never a signal to `pid`, which would end every Session of the host.
    */
+  /**
+   * The Provider binding this daemon handed a protected runner reopening this Session. The runner
+   * holds only the Session key, so the daemon seals this binding when the runner's Open commits.
+   */
+  admittedProviderBindingMetadata?: SessionProviderBindingMetadataV1;
   hostedSession?: Readonly<{
     /** Ask the host to end this Session; false when the host does not run it (any more). */
     end(lifecycleStateReason?: SessionLifecycleStateReason): Promise<boolean>;

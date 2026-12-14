@@ -7,6 +7,8 @@ import { SessionMetadataTuplePatchV1Schema, SessionMetadataTuplePatchSuccessV1Sc
 import { FeaturesResponseSchema } from '@happier-dev/protocol/features/payload/featuresResponseSchema';
 import { SessionTeamCredentialBindingMetadataPatchV1Schema } from '@happier-dev/protocol/teams';
 import { SessionModelSelectionV2Schema, sessionModelSelectionV2TeamBindingIntent } from '@happier-dev/protocol/providers/selection/v2';
+import { applySessionProviderBindingMetadataV1, SessionProviderBindingMetadataV1Schema } from '@happier-dev/protocol/providers/sessions/bindingMetadataV1';
+import type { TerminalHostHandle } from '@happier-dev/agents';
 import { createAccountEncryptionCurrentnessFixture, createPlainSessionFixture, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 import { createApiSessionSocketStub, createSessionRuntimeActivityHomeStub, createSessionTranscriptHomeStub } from '@/testkit/backends/apiSessionSocketHarness';
 import { createInitialHostRuntimeActivityMutation } from '@/agent/runtime/session/activity/createHostRuntimeActivityProjection';
@@ -16,6 +18,8 @@ import type { AgentState } from '@/api/types';
 import { ApiSessionClient } from './sessionClient';
 import { createSessionScopedSocketConnection } from './sockets';
 import { AgentStateRequestStore } from '@/agent/permissions/agentStateRequestStore';
+import { publishNativeAgentTerminalHostBinding } from '@/agent/runtime/session/terminal/terminalHostBinding';
+import { buildTerminalMetadataFromHostHandle } from '@/terminal/runtime/terminalMetadata';
 import { createResourceDataKey } from '@/api/encryption/resourceDataKey';
 import { decryptStoredSessionPayload, tryOpenSessionOwnerMetadata } from '@/session/transport/encryption/sessionEncryptionContext';
 
@@ -441,5 +445,100 @@ describe('ApiSessionClient owner tuple writer snapshot', () => {
     await expect(client.updateMetadataAsCurrentPublisher(metadata => ({ ...metadata, path: '/refused' })))
       .rejects.toMatchObject({ code: 'session_publisher_authority_lost' });
     expect(client.getMetadataSnapshot()?.path).toBe('/second');
+  });
+
+  // Blocker 23: an E2EE owner's reopened runner keeps owner Session authority, but launch
+  // lends it only the Session key. Its startup writes still carry owner fields.
+  async function createProtectedHostClient(id: string, retainedMetadata: Record<string, unknown>) {
+    const ownerCredentials: StoredCredentials = {
+      token: 'tok',
+      encryption: { type: 'rotatedContent', contentRoot: new Uint8Array(32).fill(29), recoveryLocator: new Uint8Array(32).fill(30) },
+    };
+    const credentials = bindRequesterSessionCredentialScope({
+      token: ownerCredentials.token,
+      encryption: { type: 'dataKey', machineKey: new Uint8Array(32).fill(31), publicKey: new Uint8Array(32).fill(32) },
+    }, {
+      serverId: 'tuple-writer-home',
+      serverHttpBaseUrl: serverUrl,
+      requesterSession: { sessionId: id, attribution: {
+        accountId: 'tuple-writer-account', serverId: 'tuple-writer-home', machineId: 'machine-1', installationId: 'protected-installation',
+      } },
+    });
+    const currentness = createAccountEncryptionCurrentnessFixture({ mode: 'e2ee', accountScopedWriteV2At: 12 });
+    const key = await createResourceDataKey({ credentials: ownerCredentials, mode: 'e2ee', suite: 'self', purpose: 'session' });
+    if (key.mode !== 'e2ee') throw new Error('Expected an encrypted Session key');
+    const session = createPlainSessionFixture({ id });
+    const fields = buildSessionMetadataEnvelopeFields({
+      credentials: ownerCredentials, accountEncryptionMode: 'e2ee', storedContentMode: 'e2ee',
+      writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 12 }),
+      encryptionKey: key.dataKey, encryptionVariant: 'dataKey',
+      metadata: { ...session.metadata, ...retainedMetadata }, agentState: null,
+    });
+    row = createSessionRecordFixture({
+      id, metadataLayoutVersion: 1, metadata: fields.sharedMetadata.ciphertext, metadataVersion: session.metadataVersion,
+      ownerMetadata: fields.ownerMetadata, agentState: null, agentStateVersion: session.agentStateVersion,
+      dataEncryptionKey: key.dataEncryptionKey, encryptionMode: 'e2ee', share: null,
+    });
+    serve(currentness);
+    const client = createClient({
+      ...session, encryptionMode: 'e2ee', encryptionKey: key.dataKey, encryptionVariant: 'dataKey',
+      metadataLayoutVersion: 1, ownerMetadata: fields.ownerMetadataValue, ownerMetadataEnvelope: fields.ownerMetadata,
+    }, credentials);
+    expect({ owner: client.hasOwnerMetadataAuthority(), ownerKey: client.canWriteOwnerMetadata() })
+      .toEqual({ owner: true, ownerKey: false });
+    const readSharedLayer = () => decryptStoredSessionPayload({
+      mode: 'e2ee', ctx: { encryptionVariant: 'dataKey', encryptionKey: key.dataKey }, value: row.metadata,
+    });
+    return { client, readSharedLayer };
+  }
+
+  const settle = (write: Promise<unknown>) => write.then(
+    () => ({ status: 'published' as const }),
+    (error: { code?: unknown; unsupportedFields?: unknown }) => ({ status: 'refused' as const, code: error?.code,
+      fields: error?.unsupportedFields }),
+  );
+
+  it('refuses a protected runner\'s own Provider binding write and names the owner field', async () => {
+    const binding = (connectionId: string, revision: number) => SessionProviderBindingMetadataV1Schema.parse({
+      v: 1, connectionId, contributionKey: 'plugin.openrouter/openrouter', connectionRevision: revision,
+      protocol: 'openai-responses', materialization: 'engineConfig', adapterBindingKey: 'openrouter',
+      compatibilityFingerprint: `compatibility:v1:${connectionId}`, bindingSecurityFingerprint: `binding-security:v1:${connectionId}`,
+      displaySnapshot: { providerName: 'OpenRouter', connectionName: connectionId, connectionRole: 'named', connectionDisplayNameMode: 'custom' },
+    });
+    // The runner skips this write at reopen; its daemon seals the admitted binding when Open commits.
+    const retained = binding('pc_retained', 1);
+    const admitted = binding('pc_reopen', 2);
+    const { client, readSharedLayer } = await createProtectedHostClient('protected-provider-binding-reopen', { providerBindingV1: retained });
+
+    // The same write runHostSessionRuntime makes at provider_binding_publication.
+    const outcome = await settle(client.updateMetadataAsCurrentPublisher(metadata =>
+      applySessionProviderBindingMetadataV1(metadata, admitted) as typeof metadata));
+
+    expect(outcome).toEqual({ status: 'refused', code: 'metadata_privacy_upgrade_required', fields: ['providerBindingV1'] });
+    // The Session-key layer never carries the owner binding.
+    expect(readSharedLayer()).not.toHaveProperty('providerBindingV1');
+  });
+
+  it('publishes the Unified Terminal host binding of a protected Session though the runner holds only the Session key', async () => {
+    const { client, readSharedLayer } = await createProtectedHostClient('protected-unified-terminal', {});
+    const handle: TerminalHostHandle = {
+      kind: 'pty', sessionName: 'protected-unified-terminal',
+      attachMetadata: { attachStrategy: 'terminal_host', topology: 'exclusive', locality: 'same_machine',
+        maxClients: null, requiresLocalAttachmentInfo: true, liveProbe: 'required' },
+    };
+    const terminal = buildTerminalMetadataFromHostHandle(handle);
+    // Both callbacks are the runner→daemon process boundary; the daemon seals the owner facts.
+    const reportSessionMetadataToDaemon = vi.fn(async (_input: { sessionId: string; metadata: Record<string, unknown> }) => undefined);
+    const publishOwnerRuntimeFacts = vi.fn(async (_facts: Record<string, unknown>) => undefined);
+
+    // The real writer the first Unified Terminal message runs.
+    const outcome = await settle(publishNativeAgentTerminalHostBinding({
+      session: client, handle, agentId: 'claude', reportSessionMetadataToDaemon, publishOwnerRuntimeFacts,
+    }));
+
+    expect(outcome).toEqual({ status: 'published' });
+    expect(publishOwnerRuntimeFacts.mock.calls).toEqual([[{ terminal }]]);
+    expect(reportSessionMetadataToDaemon.mock.calls[0]?.[0].metadata.terminal).toEqual(terminal);
+    expect(readSharedLayer()).not.toHaveProperty('terminal');
   });
 });

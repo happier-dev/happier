@@ -129,7 +129,7 @@ it('reports failed protected provider identity persistence to the explicit attes
   });
 });
 
-it('seals protected runtime facts only for the admitted guest Session and preserves typed refusals', async () => {
+it('seals the admitted Provider binding at a protected reopen and protected runtime facts only for the admitted guest Session', async () => {
   const sessionId = 'project-session';
   const token = `e30.${Buffer.from(JSON.stringify({ sub: 'requester' })).toString('base64url')}.fixture`;
   const machine = nacl.box.keyPair();
@@ -205,7 +205,18 @@ it('seals protected runtime facts only for the admitted guest Session and preser
 
   const opening = { kind: 'session.open.attest' as const, phase: 'commit' as const,
     request: { kind: 'create' as const, sessionId, cwd: fixture.cwd }, providerSessionId: null };
-  expect(await fixture.dispatch({ ...opening, requestId: 'native-open' })).toMatchObject({ ok: true });
+  // The binding the daemon handed this reopening runner, which holds only the Session key.
+  tracked.admittedProviderBindingMetadata = { v: 1 as const, connectionId: 'reopen-connection', contributionKey: null,
+    connectionRevision: 3, protocol: 'openai-responses' as const, materialization: 'spawnEnv' as const,
+    compatibilityFingerprint: 'compatible', bindingSecurityFingerprint: 'reopen-endpoint',
+    displaySnapshot: { providerName: 'Provider', connectionName: 'Reopen', connectionRole: 'named' as const, connectionDisplayNameMode: 'custom' as const } };
+  expect(await fixture.dispatch({ ...opening, requestId: 'native-open' })).toMatchObject({ ok: true, result: { status: 'recorded' } });
+  expect(JSON.stringify(tryOpenSessionOwnerMetadata({ credentials, accountEncryptionMode: 'e2ee', rawSession: row })))
+    .toContain('reopen-endpoint');
+  expect(JSON.stringify(decryptStoredSessionPayload({
+    mode: 'e2ee', ctx: { encryptionVariant: 'dataKey', encryptionKey: admission.dataKey }, value: row.metadata as string,
+  }))).not.toContain('reopen-endpoint');
+  expect(tracked.admittedProviderBindingMetadata).toBeUndefined();
   const activeSelectionV1 = { v: 1 as const, source: 'runtime_apply' as const,
     runner: { pid: runner.pid, processStartTimeMs: runner.processStartTimeMs },
     selection: { agentTargetKey: 'agent:happier.agent.codex/codex', providerConnectionId: 'review-connection', modelId: 'applied-model' } };
@@ -217,6 +228,7 @@ it('seals protected runtime facts only for the admitted guest Session and preser
     ownerRuntimeFacts: {
       activeModel: { modelId: 'applied-model', activeSelectionV1, sessionBindingMetadata },
       agentRuntimeCapabilitiesV1: { localControl: { supported: true } },
+      terminal: { mode: 'plain' as const },
     } };
   expect(await fixture.dispatch(publication)).toMatchObject({ ok: true, result: { status: 'recorded' } });
   const openShared = (value: string) => decryptStoredSessionPayload({
@@ -229,6 +241,7 @@ it('seals protected runtime facts only for the admitted guest Session and preser
   expect(tryOpenSessionOwnerMetadata({ credentials, accountEncryptionMode: 'e2ee', rawSession: row })).toMatchObject({
     ownerMetadata: { runtime: {
       agentRuntimeCapabilitiesV1: { localControl: { supported: true } },
+      terminal: { mode: 'plain' },
       sessionModelsV1: { currentModelId: 'applied-model', activeSelectionV1,
         availableModels: expect.arrayContaining([expect.objectContaining({ id: 'applied-model', name: 'Applied model' })]) },
     } },

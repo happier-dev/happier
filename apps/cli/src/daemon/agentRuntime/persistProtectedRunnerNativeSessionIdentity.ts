@@ -2,6 +2,7 @@ import { applyRuntimeDescriptorSessionMetadata } from '@happier-dev/agents/sessi
 import { projectRuntimeDescriptorForAgentSurface } from '@happier-dev/agents/runtime/identity/readAgentSurfaceRuntimeDescriptorV1';
 import type { RuntimeDescriptorV1 } from '@happier-dev/protocol/sessions/metadata/runtime-descriptor';
 import { getAgentResumeConfig } from '@happier-dev/agents/manifest';
+import { applySessionProviderBindingMetadataV1, type SessionProviderBindingMetadataV1 } from '@happier-dev/protocol/providers/sessions/bindingMetadataV1';
 import { PluginError } from '@happier-dev/plugin-sdk';
 import { readProviderSessionIdSessionState, writeProviderSessionIdSessionState } from '@happier-dev/agents/session/state/bindings/providerSessionId';
 import { resolveAgentIdFromSessionMetadata } from '@happier-dev/agents/runtime/identity/resolveAgentIdFromSessionMetadata';
@@ -18,7 +19,8 @@ import { matchesRetainedSessionAgentId } from './runnerAgentSessionOpenAttestati
 
 type ProtectedRunnerOwnerPublication =
   | Readonly<{ kind: 'identity'; providerSessionId: string | null; openedRuntimeDescriptor?: RuntimeDescriptorV1 }>
-  | Readonly<{ kind: 'runtimeFacts'; facts: SessionOwnerRuntimeFacts }>;
+  | Readonly<{ kind: 'runtimeFacts'; facts: SessionOwnerRuntimeFacts }>
+  | Readonly<{ kind: 'providerBinding'; sessionBindingMetadata: SessionProviderBindingMetadataV1 }>;
 
 /** Publish the exact runner's owner fields through the daemon's Account credentials. */
 export async function persistProtectedRunnerOwnerMetadata(input: Readonly<{
@@ -62,6 +64,9 @@ export async function persistProtectedRunnerOwnerMetadata(input: Readonly<{
             message: 'Session Agent does not match the retained runner Agent',
           });
         }
+        if (publication.kind === 'providerBinding') {
+          return applySessionProviderBindingMetadataV1(metadata, publication.sessionBindingMetadata) as typeof metadata;
+        }
         if (publication.kind === 'runtimeFacts') {
           const { activeModel } = publication.facts;
           const model = activeModel?.sessionBindingMetadata?.model;
@@ -84,7 +89,7 @@ export async function persistProtectedRunnerOwnerMetadata(input: Readonly<{
           : updated;
       },
     });
-    return publication.kind === 'runtimeFacts' || publication.providerSessionId === null
+    return publication.kind !== 'identity' || publication.providerSessionId === null
       || readProviderSessionIdSessionState(written.metadata).value === publication.providerSessionId;
   });
 }

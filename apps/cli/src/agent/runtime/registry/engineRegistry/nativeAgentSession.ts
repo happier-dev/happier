@@ -283,6 +283,7 @@ import { consumeRuntimeTranscriptSourceFact } from '@/agent/runtime/session/tran
 import { publishRuntimeSessionEvent } from '@/agent/runtime/session/transcripts/publishRuntimeSessionEvent';
 import { createExternalSessionTerminalFollowProjector } from '@/session/external/terminalFollowProjection';
 import { publishNativeAgentTerminalHostBinding } from '@/agent/runtime/session/terminal/terminalHostBinding';
+import type { SessionOwnerRuntimeFacts } from '@/agent/runtime/identity/metadata/ownerRuntimeFacts';
 import { reportSessionToDaemonIfRunning } from '@/agent/runtime/startupSideEffects';
 import { normalizeUnsetEnvKeys } from '@/utils/processEnv/buildScopedProcessEnv';
 import { readSessionRuntimeFailureCause, projectSessionRuntimeFailureCause } from '@/agent/runtime/session/errors/readSessionRuntimeFailureCause';
@@ -373,6 +374,7 @@ function createNativeAgentTerminalHostScope(params: Readonly<{
         sessionId: string;
         metadata: Metadata;
     }>) => Promise<void>;
+    publishOwnerRuntimeFacts?: (facts: SessionOwnerRuntimeFacts) => Promise<void>;
 }>): NativeAgentTerminalHostScope {
     const ownedHandles = new Set<Awaited<ReturnType<AgentTerminalHostService['createOrAttachHost']>>>();
     const disposedHandles = new Set<Awaited<ReturnType<AgentTerminalHostService['createOrAttachHost']>>>();
@@ -464,7 +466,8 @@ function createNativeAgentTerminalHostScope(params: Readonly<{
             }
             try {
                 await publishNativeAgentTerminalHostBinding({ session: params.session, handle,
-                    agentId: params.agentId, reportSessionMetadataToDaemon: params.reportSessionMetadataToDaemon });
+                    agentId: params.agentId, reportSessionMetadataToDaemon: params.reportSessionMetadataToDaemon,
+                    ...(params.publishOwnerRuntimeFacts ? { publishOwnerRuntimeFacts: params.publishOwnerRuntimeFacts } : {}) });
             } catch (error) {
                 logger.warn(
                     requireBinding
@@ -5771,6 +5774,13 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
                     session: hostRuntimeParams.session,
                     reportSessionMetadataToDaemon:
                         params.reportSessionMetadataToDaemon ?? reportSessionToDaemonIfRunning,
+                    // The terminal binds at the first message, after the daemon recorded this Open.
+                    ...(params.attestSessionOpen ? {
+                        publishOwnerRuntimeFacts: async (ownerRuntimeFacts: SessionOwnerRuntimeFacts) => {
+                            signal.throwIfAborted();
+                            await attestOpenOutcome('commit', { ownerRuntimeFacts });
+                        },
+                    } : {}),
                 })
                 : null;
             const publications = createNativeAgentSessionPublications({

@@ -304,6 +304,7 @@ import {
 } from '@/providers/sessions/authorizeSessionModelTransitionTarget';
 import { resolveNativeAgentModelApplyPolicy } from '@/providers/sessions/resolveNativeAgentModelApplyPolicy';
 import { applyActiveModelFacts } from '@/providers/sessions/applyActiveModelFacts';
+import { writeSessionOwnerRuntimeFacts } from '@/agent/runtime/identity/metadata/ownerRuntimeFacts';
 import { readProcessIdentityByPid } from '@/daemon/processIdentity';
 import { notifyComposerAttachmentsAfterMessageAccepted } from '@/session/composer/notifyComposerAttachmentsAfterMessageAccepted';
 import {
@@ -1958,7 +1959,8 @@ async function runHostedSessionRuntime(
     if (
       pendingAttachedProviderBindingMetadataUpdate
       && providerBindingMetadataUpdate !== undefined
-      && claimedSession.hasOwnerMetadataAuthority()
+      // A protected runner holds only the Session key; its daemon seals the binding it admitted at Open.
+      && claimedSession.hasOwnerMetadataAuthority() && claimedSession.canWriteOwnerMetadata()
     ) {
       const binding = providerBindingMetadataUpdate;
       const updateBinding = (current: Metadata) =>
@@ -3738,17 +3740,17 @@ async function runHostedSessionRuntime(
     target: AuthorizedSessionModelTransitionTarget,
     activeSelectionV1: SessionActiveModelSelection | null,
   ): Promise<void> => {
-    // A protected runner cannot open owner metadata; its daemon seals the same facts.
-    if (publishOwnerRuntimeFacts && !modelTransitionMetadataSession.canWriteOwnerMetadata()) {
-      await publishOwnerRuntimeFacts({ activeModel: {
+    await writeSessionOwnerRuntimeFacts({
+      session: modelTransitionMetadataSession,
+      facts: { activeModel: {
         modelId: target.selection.modelId,
         activeSelectionV1,
         sessionBindingMetadata: target.sessionBindingMetadata,
-      } });
-      return;
-    }
-    await modelTransitionMetadataSession.updateMetadataAsCurrentPublisher((current) =>
-      applyActiveModelFacts(current, target, policyAgentId, activeSelectionV1));
+      } },
+      writeLocally: () => modelTransitionMetadataSession.updateMetadataAsCurrentPublisher((current) =>
+        applyActiveModelFacts(current, target, policyAgentId, activeSelectionV1)),
+      publishToDaemon: publishOwnerRuntimeFacts,
+    });
   };
   modelTransitionCoordinator = createSessionModelTransitionCoordinator({
     runId: sessionTag,

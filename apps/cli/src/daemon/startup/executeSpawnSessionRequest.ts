@@ -2037,6 +2037,11 @@ export async function executeSpawnSessionRequest(
                 // One registry lease per spawn: its post-report reconciliation reads this one.
                 readSpawnPluginRuntimeRegistry: () => pluginRuntimeLease.currentRegistry,
                 onTrackedSessionRegistered: (trackedSession) => {
+                    const admittedBinding = spawnEnvironment.providerBindingLaunchHandoff?.sessionBindingMetadata;
+                    if (normalizedExistingSessionId && admittedBinding
+                        && requesterRuntime?.bootstrap.accountEncryptionMode === 'e2ee') {
+                        trackedSession.admittedProviderBindingMetadata = admittedBinding;
+                    }
                     if (committedLaunchSession?.created) {
                         if (committedLaunchSession.launchPlacement) trackedSession.launchPlacement = committedLaunchSession.launchPlacement;
                         trackedSession.committedLaunchOwnerRead = readCommittedLaunchOwnerProof(

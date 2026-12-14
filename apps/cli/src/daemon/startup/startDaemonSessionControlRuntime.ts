@@ -14129,7 +14129,7 @@ export async function startDaemonSessionControlRuntime(
                     return tracked.happySessionId === sessionId
                       && isCurrentTrackedSession(params.trackedSessionsByKey, tracked)
                       && currentRunner !== null && processIdentityMatches(currentRunner, runner)
-                      && (facts.kind === 'identity' || await context.isCurrent());
+                      && (facts.kind !== 'runtimeFacts' || await context.isCurrent());
                   },
                 });
               }, attribution, signal)).catch((error: unknown) => {
@@ -14161,6 +14161,7 @@ export async function startDaemonSessionControlRuntime(
               } };
             }
             let identityPublication: ReturnType<typeof enqueueOwnerPublication> | undefined;
+            let bindingPublication: ReturnType<typeof enqueueOwnerPublication> | undefined;
             const attestation =
               await recordTrackedRunnerAgentSessionOpenAttestation({
                 tracked,
@@ -14180,9 +14181,24 @@ export async function startDaemonSessionControlRuntime(
                       ...(openedRuntimeDescriptor ? { openedRuntimeDescriptor } : {}),
                     });
                   }
+                  // The protected runner skipped its own write; seal the binding this daemon admitted.
+                  const admittedBinding = tracked.admittedProviderBindingMetadata;
+                  if (operation.phase === 'commit' && admittedBinding) {
+                    bindingPublication = enqueueOwnerPublication({ kind: 'providerBinding', sessionBindingMetadata: admittedBinding });
+                  }
                   sessionLiveWorkProducer.notifySessionChanged(sessionId);
                 },
               });
+            if (attestation && bindingPublication) {
+              const sealed = await bindingPublication;
+              if (sealed !== true) {
+                return { ok: false as const, error: isPluginError(sealed)
+                  ? { code: sealed.code, message: sealed.message }
+                  : { code: 'agent_runtime_daemon_service_provider_binding_persistence_failed',
+                    message: 'The admitted Provider binding could not be persisted' } };
+              }
+              tracked.admittedProviderBindingMetadata = undefined;
+            }
             if (attestation && operation.awaitProviderSessionIdPersistence && await identityPublication !== true) {
               return {
                 ok: false as const,
