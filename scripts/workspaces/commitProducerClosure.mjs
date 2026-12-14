@@ -535,9 +535,11 @@ function buildRevisionView(repo, git, rev, trackedOnly, changedOnDisk, observe, 
     return text;
   };
 
-  // Compile a closed, changed-consumer probe only when one of its imported producers differs
-  // on disk. Include the named re-export chain, so a barrel never owns a member's verdict.
-  const findStrandedMembers = (source, imports, found) => {
+  const probeKey = node => `${node.pos}:${node.end}:${node.kind}`;
+
+  // Plan a closed probe only when an imported producer differs on disk.
+  // Include named re-exports, so a barrel never owns a member's verdict.
+  const planStrandedMembers = (source, imports, found) => {
     if (!/\.[cm]?tsx?$/u.test(source.fileName)) return;
     const files = new Set([source.fileName]);
     const dirty = new Map();
@@ -569,7 +571,6 @@ function buildRevisionView(repo, git, rev, trackedOnly, changedOnDisk, observe, 
       : ts.isIndexedAccessTypeNode(node) && ts.isLiteralTypeNode(node.indexType) ? node.indexType.literal
       : (ts.isPropertyAssignment(node) || ts.isShorthandPropertyAssignment(node)) ? node.name : undefined;
     const probes = new Map();
-    const probeKey = node => `${node.pos}:${node.end}:${node.kind}`;
     const collect = node => {
       const name = propertyName(node);
       if (name && (ts.isIdentifier(name) || ts.isStringLiteral(name))
@@ -581,52 +582,125 @@ function buildRevisionView(repo, git, rev, trackedOnly, changedOnDisk, observe, 
     // Read the probe's closed source set before the compiler requests individual files.
     prefetch([...files]);
 
-    const options = { ...optionsFor(source.fileName), noResolve: true, noLib: true, types: [], strict: true };
-    const roots = new Map([...files].map(file => [resolve(repo, file), file]));
-    const check = (overlay, visit) => {
-      const host = ts.createCompilerHost(options);
-      host.getCurrentDirectory = () => repo;
-      host.getSourceFile = path => {
-        const file = roots.get(path);
-        return file ? sourceFile(path, overlay.get(file) ?? read(file), true) : undefined;
-      };
-      host.resolveModuleNames = (names, path) => names.map(name => {
-        const file = roots.get(path);
-        if (!file) return undefined;
-        const target = resolveImport(file, name);
-        if (target.kind !== 'file' || !files.has(target.path)) return undefined;
-        return { resolvedFileName: resolve(repo, target.path), extension: target.extension };
-      });
-      const program = ts.createProgram([...roots.keys()], options, host);
-      const checker = program.getTypeChecker();
-      const walk = node => {
-        const key = probeKey(node);
-        const name = probes.get(key);
-        if (name !== undefined) {
-          const type = ts.isPropertyAccessExpression(node) || ts.isElementAccessExpression(node) ? checker.getTypeAtLocation(node.expression)
-            : ts.isIndexedAccessTypeNode(node) ? checker.getTypeFromTypeNode(node.objectType)
-            : ts.isBindingElement(node) ? checker.getTypeAtLocation(node.parent)
-            : checker.getContextualType(node.parent);
-          const member = type && checker.getPropertyOfType(checker.getNonNullableType(type), name);
-          visit(key, type, member);
-        }
-        ts.forEachChild(node, walk);
-      };
-      walk(program.getSourceFile(resolve(repo, source.fileName)));
+    return { file: source.fileName, files, dirty, probes, found, options: optionsFor(source.fileName) };
+  };
+
+  const compileMemberProbes = (plans, overlays, namespaced) => {
+    const options = { ...plans[0].options, noResolve: true, noLib: true, types: [], strict: true };
+    const roots = new Map();
+    const fileName = (file, view) => namespaced ? resolve(repo, `.gate-member-view-${view}`, file) : resolve(repo, file);
+    for (const [view, overlay] of overlays.entries()) {
+      for (const plan of plans) for (const file of plan.files) {
+        roots.set(fileName(file, view), { file, view, text: overlay.get(file) ?? read(file) });
+      }
+    }
+    const consumers = new Map(plans.map(plan => [plan.file, plan]));
+    let sharedScopeChanged = false;
+    const containsAmbientModule = node => (ts.isModuleDeclaration(node)
+      && (ts.isStringLiteral(node.name) || Boolean(node.flags & ts.NodeFlags.GlobalAugmentation)))
+      || ts.forEachChild(node, containsAmbientModule);
+    const host = ts.createCompilerHost(options);
+    host.getCurrentDirectory = () => repo;
+    host.getSourceFile = name => {
+      const entry = roots.get(name);
+      if (!entry) return undefined;
+      const source = sourceFile(name, entry.text, true);
+      // Script globals, ambient modules, and explicit references require the
+      // original per-consumer scope. Invalidate the combined program before use.
+      if (namespaced && (!ts.isExternalModule(source) || source.referencedFiles.length
+        || source.typeReferenceDirectives.length || source.libReferenceDirectives.length || containsAmbientModule(source))) sharedScopeChanged = true;
+      return source;
     };
-    const missing = new Set();
-    check(new Map(), (key, type, member) => {
-      if (type && !(type.flags & (ts.TypeFlags.Any | ts.TypeFlags.Unknown)) && !member) missing.add(key);
+    host.resolveModuleNames = (names, name) => names.map(specifier => {
+      const entry = roots.get(name);
+      if (!entry) return undefined;
+      const target = resolveImport(entry.file, specifier);
+      if (target.kind !== 'file') return undefined;
+      const resolvedFileName = fileName(target.path, entry.view);
+      if (!roots.has(resolvedFileName)) return undefined;
+      if (namespaced && consumers.has(target.path)) {
+        const consumer = consumers.get(entry.file);
+        if (!consumer?.files.has(target.path)) sharedScopeChanged = true;
+      }
+      return { resolvedFileName, extension: target.extension };
     });
-    if (!missing.size) return;
-    check(dirty, (key, _type, member) => {
-      if (!missing.has(key)) return;
-      const producer = member?.declarations?.map(declaration => roots.get(declaration.getSourceFile().fileName)).find(file => dirty.has(file));
-      if (!producer) return;
-      const name = probes.get(key);
-      found.set(`${source.fileName}\0member\0${name}\0${producer}`,
-        `uncommitted producer member: ${label(`${source.fileName} uses ${name} from ${producer}`)}`);
-    });
+    const program = ts.createProgram([...roots.keys()], options, host);
+    if (sharedScopeChanged) return;
+    const checker = program.getTypeChecker();
+    return {
+      visit(plan, view, visit) {
+        const walk = node => {
+          const key = probeKey(node);
+          const name = plan.probes.get(key);
+          if (name !== undefined) {
+            const type = ts.isPropertyAccessExpression(node) || ts.isElementAccessExpression(node) ? checker.getTypeAtLocation(node.expression)
+              : ts.isIndexedAccessTypeNode(node) ? checker.getTypeFromTypeNode(node.objectType)
+              : ts.isBindingElement(node) ? checker.getTypeAtLocation(node.parent)
+              : checker.getContextualType(node.parent);
+            const member = type && checker.getPropertyOfType(checker.getNonNullableType(type), name);
+            visit(key, type, member);
+          }
+          ts.forEachChild(node, walk);
+        };
+        walk(program.getSourceFile(fileName(plan.file, view)));
+      },
+      originalFile: name => roots.get(name)?.file,
+    };
+  };
+
+  const findStrandedMembers = (plans, share) => {
+    const dirty = plans[0].dirty;
+    const committed = compileMemberProbes(plans, share ? [new Map(), dirty] : [new Map()], share);
+    if (!committed) return false;
+    let working = share ? committed : undefined;
+    const findings = [];
+    for (const plan of plans) {
+      const missing = new Set();
+      committed.visit(plan, 0, (key, type, member) => {
+        if (type && !(type.flags & (ts.TypeFlags.Any | ts.TypeFlags.Unknown)) && !member) missing.add(key);
+      });
+      if (!missing.size) continue;
+      working ??= compileMemberProbes(plans, [dirty], false);
+      working.visit(plan, share ? 1 : 0, (key, _type, member) => {
+        if (!missing.has(key)) return;
+        const producer = member?.declarations?.map(node => working.originalFile(node.getSourceFile().fileName))
+          .find(file => plan.dirty.has(file));
+        if (!producer) return;
+        const name = plan.probes.get(key);
+        const keyForMember = `${plan.file}\0member\0${name}\0${producer}`;
+        const finding = `uncommitted producer member: ${label(`${plan.file} uses ${name} from ${producer}`)}`;
+        findings.push({ found: plan.found, key: keyForMember, finding });
+      });
+    }
+    for (const { found, key, finding } of findings) found.set(key, finding);
+    return true;
+  };
+
+  const runMemberProbes = (plans, onFailure) => {
+    const byOptions = new Map();
+    for (const plan of plans) {
+      const groups = byOptions.get(plan.options) ?? new Map();
+      byOptions.set(plan.options, groups);
+      const key = [...plan.files].filter(file => file !== plan.file).sort().join('\0');
+      if (!groups.has(key)) groups.set(key, []);
+      groups.get(key).push(plan);
+    }
+    for (const groups of byOptions.values()) for (const batch of groups.values()) {
+      if (batch.length > 1 && batch.every(({ file, dirty }) => !dirty.has(file))) {
+        try {
+          if (findStrandedMembers(batch, true)) continue;
+        } catch (error) {
+          console.warn(`[commit-producer-closure] retrying compiler member checks individually: ${error.message}`);
+        }
+      }
+      for (const plan of batch) {
+        try {
+          findStrandedMembers([plan], false);
+        } catch (error) {
+          onFailure(plan, error);
+        }
+      }
+    }
   };
 
   // Check bare calls only when the packet also changes an imported local producer.
@@ -676,6 +750,11 @@ function buildRevisionView(repo, git, rev, trackedOnly, changedOnDisk, observe, 
   const findings = (roots, { localOnly = false, changed = new Set(), checkUncommitted = false, reverse } = {}) => {
     const found = new Map();
     prefetch(roots);
+    const memberPlans = [];
+    const recoverUncommitted = (file, resolved, error, source) => {
+      console.warn(`[commit-producer-closure] skipped uncommitted producer checks for ${file}: ${error.message}`);
+      if (localOnly) findMissingBindings(source ?? importsOf(file)?.source, resolved, changed, found, false);
+    };
     const planned = roots.filter(file => blobs.has(file)).map(file => {
       const parsed = importsOf(file, reverse?.warn);
       if (!parsed) return [file, []];
@@ -719,17 +798,22 @@ function buildRevisionView(repo, git, rev, trackedOnly, changedOnDisk, observe, 
             .filter(({ target, names }) => target.kind === 'file' && names.length).map(({ target }) => target.path))]);
           const checked = new Map();
           findMissingBindings(source, probes, changed, checked, true);
-          findStrandedMembers(source, probes, checked);
-          for (const [key, finding] of checked) found.set(key, finding);
+          const memberPlan = planStrandedMembers(source, probes, checked);
+          if (memberPlan) memberPlans.push({ ...memberPlan, resolved });
+          else for (const [key, finding] of checked) found.set(key, finding);
         } catch (error) {
-          console.warn(`[commit-producer-closure] skipped uncommitted producer checks for ${file}: ${error.message}`);
-          if (localOnly) findMissingBindings(source, resolved, changed, found, false);
+          recoverUncommitted(file, resolved, error, source);
         }
       } else if (localOnly) findMissingBindings(source, resolved, changed, found, false);
       // The broad scope may visit most of the tree. Retain the import edges,
       // but release each parent-linked AST as soon as its edges are extracted.
       return [file, resolved];
     });
+    runMemberProbes(memberPlans, (plan, error) => {
+      plan.found.clear();
+      recoverUncommitted(plan.file, plan.resolved, error);
+    });
+    for (const plan of memberPlans) for (const [key, finding] of plan.found) found.set(key, finding);
     prefetchExportClosure([...new Set(planned.flatMap(([, imports]) => imports
       .filter(({ target, names }) => target.kind === 'file' && names.length).map(({ target }) => target.path)))]);
     for (const [file, imports] of planned) {

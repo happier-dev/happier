@@ -81,21 +81,35 @@ test('producer closure checks a JSON-backed runtime module even when it has a de
   assert.deepEqual(broken.findings, [`missing export: ${dir}/registry.mjs imports { declarationOnly } from ./usage.mjs`]);
 });
 
-test('the dirty producer probe batches blobs behind a wide star barrel', async t => {
+test('three consumers share the dirty producer probe behind a wide star barrel', async t => {
   const { repo, write, commit } = await fixture(t);
   const producers = Array.from({ length: 24 }, (_, i) => `./leaf${i}.js`);
   await Promise.all(producers.map((name, i) => write(`apps/ui/sources/${name.slice(2, -3)}.ts`,
     `export const value${i} = { old: ${i} };\n`)));
   await write('apps/ui/sources/barrel.ts', producers.map(name => `export * from '${name}';`).join('\n'));
   const base = commit('apps/ui');
-  await write(hook, "import { value23 } from './barrel.js';\nexport const used = value23.added;\n");
-  const tree = commit(hook);
+  const consumers = [hook, presets, query];
+  await Promise.all(consumers.map(file => write(file,
+    "import { value23 } from './barrel.js';\nexport const used = value23.added;\n")));
+  const tree = commit(...consumers);
   await write('apps/ui/sources/leaf23.ts', 'export const value23 = { old: 23, added: true };\n');
   const trace = join(repo, 'git.trace');
-  const gate = fileURLToPath(new URL('./commitGate.mjs', import.meta.url));
-  const result = spawnSync(process.execPath, [gate, `--base=${base}`, `--tree=${tree}`],
-    { cwd: repo, env: { ...process.env, GIT_TRACE: trace }, encoding: 'utf8' });
-  assert.match(result.stderr, /uncommitted producer member: .*value|uncommitted producer member: .* uses added/u);
+  const moduleUrl = new URL('./commitProducerClosure.mjs', import.meta.url);
+  const tsUrl = new URL('../../node_modules/typescript/lib/typescript.js', import.meta.url);
+  const result = spawnSync(process.execPath, ['--input-type=module', '--eval', `
+    import ts from ${JSON.stringify(tsUrl.href)};
+    import { commitLocalImportClosure } from ${JSON.stringify(moduleUrl.href)};
+    ts.performance.enable();
+    const started = performance.now();
+    const { findings } = commitLocalImportClosure({ repo: process.cwd(), base: process.argv[1], tree: process.argv[2] });
+    console.log(JSON.stringify({ findings, programs: ts.performance.getCount('beforeProgram'),
+      programMs: ts.performance.getDuration('Program'), totalMs: performance.now() - started }));
+  `, base, tree], { cwd: repo, env: { ...process.env, GIT_TRACE: trace }, encoding: 'utf8' });
+  assert.equal(result.status, 0, result.stderr);
+  const { findings, programs, programMs, totalMs } = JSON.parse(result.stdout);
+  assert.deepEqual(findings, consumers.sort().map(file => `uncommitted producer member: ${file} uses added from apps/ui/sources/leaf23.ts`));
+  t.diagnostic(`three changed consumers: ${programs} compiler programs, ${Math.round(programMs)} ms construction, ${Math.round(totalMs)} ms total`);
+  assert.equal(programs, 1);
   const calls = await readFile(trace, 'utf8');
   assert.equal((calls.match(/built-in: git cat-file blob /gu) ?? []).length, 0,
     'read the barrel and its leaves in batches before probing members');
