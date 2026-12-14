@@ -176,13 +176,15 @@ Live validation of the Railway deployment and database journeys remains pending.
 - For a public address: an ingress route and, for a custom domain, a hostname
   you control. Direct public ingress needs ports 80 and 443 available to Happier's
   Caddy proxy. Tunnel ingress is an option when another proxy owns those ports.
-- For the backup steps: a deployed PostgreSQL database, S3-compatible backup storage,
+- For the backup steps: a deployed PostgreSQL database on your own Machine, S3-compatible backup storage,
   and Saved Secrets for its access key ID, secret access key, and repository password.
   Keep the repository password available for recovery.
 
-The backup and in-place restore example below uses PostgreSQL. Supported
-managed MySQL and MariaDB deployments follow the
+The backup and in-place restore example below uses PostgreSQL on your own
+Machine. Supported MySQL and MariaDB services on your Machine follow the
 [fresh database restore](/extras/deploy-an-app#restore-mysql-or-mariadb) flow.
+Happier does not back up databases linked from a managed provider. Check
+backup and restore options with your provider.
 
 ## 1. Set up the Machine
 

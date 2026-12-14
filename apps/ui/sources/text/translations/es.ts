@@ -21531,6 +21531,7 @@ settingsSession: {
       databaseUsername: "Usuario",
       databaseShare: "Compartir",
       databaseBackupsUnprotected: "Si se pierde esta máquina, se pierde esta base de datos. Una copia de seguridad es la forma de recuperarla.",
+      databaseBackupsProviderManaged: "Happier no hace copias de seguridad de esta base de datos. Consulta qué opciones ofrece tu proveedor.",
       databaseDestinationDetail: "Dónde van las copias y cuántas se guardan",
       databaseHistoryTitle: "Copias recientes",
       databaseHistoryBackup: "Copia",

@@ -21406,6 +21406,7 @@ settingsSession: {
       databaseUsername: "Nom d’utilisateur",
       databaseShare: "Partager",
       databaseBackupsUnprotected: "Si cette machine est perdue, cette base de données l’est aussi. Une sauvegarde permet de la récupérer.",
+      databaseBackupsProviderManaged: "Happier ne sauvegarde pas cette base de données. Consultez les options proposées par votre fournisseur.",
       databaseDestinationDetail: "Où vont les sauvegardes et combien sont gardées",
       databaseHistoryTitle: "Sauvegardes récentes",
       databaseHistoryBackup: "Sauvegarde",

@@ -21628,6 +21628,7 @@ settingsSession: {
       databaseUsername: "Benutzername",
       databaseShare: "Teilen",
       databaseBackupsUnprotected: "Geht diese Machine verloren, ist auch diese Datenbank weg. Ein Backup bringt sie zurück.",
+      databaseBackupsProviderManaged: "Happier erstellt keine Sicherungen für diese Datenbank. Prüfe, welche Optionen dein Anbieter bietet.",
       databaseDestinationDetail: "Wohin Backups gehen und wie viele bleiben",
       databaseHistoryTitle: "Letzte Backups",
       databaseHistoryBackup: "Backup",

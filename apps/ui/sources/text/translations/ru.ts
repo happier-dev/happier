@@ -21490,6 +21490,7 @@ settingsSession: {
       databaseUsername: "Имя пользователя",
       databaseShare: "Поделиться",
       databaseBackupsUnprotected: "Если эта машина будет потеряна, вместе с ней пропадёт и эта база данных. Резервная копия поможет её вернуть.",
+      databaseBackupsProviderManaged: "Happier не создаёт резервные копии этой базы данных. Узнайте, какие возможности предлагает ваш поставщик.",
       databaseDestinationDetail: "Куда сохраняются копии и сколько хранится",
       databaseHistoryTitle: "Недавние копии",
       databaseHistoryBackup: "Копия",

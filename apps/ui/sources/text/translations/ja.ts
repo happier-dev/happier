@@ -21445,6 +21445,7 @@ settingsSession: {
       databaseUsername: "ユーザー名",
       databaseShare: "共有",
       databaseBackupsUnprotected: "このマシンが失われると、このデータベースも失われます。バックアップがあれば元に戻せます。",
+      databaseBackupsProviderManaged: "Happier はこのデータベースをバックアップしません。プロバイダーが提供するオプションを確認してください。",
       databaseDestinationDetail: "バックアップの保存先と保持数",
       databaseHistoryTitle: "最近のバックアップ",
       databaseHistoryBackup: "バックアップ",

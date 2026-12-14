@@ -3397,10 +3397,10 @@ it('subscribes to deployment target declarations once for a managed database pag
 });
 
 it.each([
-  { engine: 'postgres', title: 'PostgreSQL 17', expectBackups: true },
-  { engine: 'mysql', title: 'MySQL 8', expectBackups: false },
-  { engine: 'redis', title: 'Redis 7', expectBackups: false },
-])('shows Backups on managed PostgreSQL links and keeps them hidden on non-PostgreSQL managed links (engine=$engine)', async ({ engine, title, expectBackups }) => {
+  { engine: 'postgres', title: 'PostgreSQL 17' },
+  { engine: 'mysql', title: 'MySQL 8' },
+  { engine: 'redis', title: 'Redis 7' },
+])('shows where backups are managed without offering backup controls for a linked database (engine=$engine)', async ({ engine, title }) => {
   const { createDeploymentTargetLinkHeaderV1 } = await import('@happier-dev/deployments/testing/v1');
   const { PageHeader } = await import('@/components/ui/layout/PageHeader');
   const serverId = await homes.addHome({ name: `Managed backup ${engine}`, serverUrl: `https://managed-backup-${engine}.test`,
@@ -3443,6 +3443,7 @@ it.each([
     setBindings={null} onBack={() => {}} onNavigate={() => {}} />);
   try {
     await waitForHomeGovernance(async () => { await act(async () => {}); expect(screen.findAllByType(PageHeader).some(header => header.props.title === title)).toBe(true); });
-    expect(Boolean(screen.findByTestId(`${page}.backups`))).toBe(expectBackups);
+    expect(screen.findByTestId(`${page}.backups.providerManaged`)).not.toBeNull();
+    expect(screen.findByTestId(`${page}.backups`)).toBeNull();
   } finally { await screen.unmount(); controller.retire(); account.dispose(); }
 });

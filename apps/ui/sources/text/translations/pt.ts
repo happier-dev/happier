@@ -21638,6 +21638,7 @@ settingsSession: {
       databaseUsername: "Usuário",
       databaseShare: "Compartilhar",
       databaseBackupsUnprotected: "Se esta máquina for perdida, este banco de dados se perde com ela. Um backup é como ele volta.",
+      databaseBackupsProviderManaged: "O Happier não faz backup deste banco de dados. Consulte as opções oferecidas pelo seu provedor.",
       databaseDestinationDetail: "Para onde vão os backups e quantos ficam",
       databaseHistoryTitle: "Backups recentes",
       databaseHistoryBackup: "Backup",

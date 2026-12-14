@@ -479,7 +479,7 @@ export default {
         { icon: 'lock', href: '#ops-tabs', title: 'Zero-port Cloudflare Tunnels', text: 'Expose apps on private servers over HTTPS without opening ports 80 or 443.' },
         { icon: 'key', href: '#ops-tabs', title: 'Saved Secrets agents never see', text: 'Bind E2EE secrets to build, runtime, or migration phases; agents see references only, never raw values.' },
         { icon: 'database', href: '#ops-tabs', title: 'Self-hosted & managed databases', text: 'Run Postgres/Redis on your server, link Neon or Supabase (pooled + direct URLs), or link Railway (PostgreSQL and MySQL).' },
-        { icon: 'server', href: '#ops-tabs', title: 'Verified PostgreSQL restic backups', text: 'Encrypt and verify backups to R2, B2, Wasabi, Hetzner Object Storage, SFTP, or another Machine.' },
+        { icon: 'server', href: '#ops-tabs', title: 'Verified backups for self-hosted PostgreSQL', text: 'Encrypt and verify backups to R2, B2, Wasabi, Hetzner Object Storage, SFTP, or another Machine.' },
         { icon: 'lock', href: '#ops-tabs', title: 'Happier Backup Vault', text: 'Back up to a dedicated Backblaze B2 Account prefix with a short-lived access key and a restic password kept on your Machine. Confirm the recovery phrase before the first backup. A lapsed subscription keeps backups read-only for 30 days.' },
         { icon: 'pulse', href: '#ops-tabs', title: 'Built-in Production Telemetry', text: 'Capture traces, logs, metrics, exceptions, and App LLM cost on Linux Docker, routed to PRs & Issues.' },
         { icon: 'file', href: '#ops-tabs', title: 'Prepare with an Agent', text: 'Let Claude Code, Codex, or Antigravity open a PR with your Dockerfile, compose.yaml, and healthcheck.' },
@@ -626,7 +626,7 @@ export default {
           icon: 'database',
           label: 'Databases and backups',
           title: 'Databases with backups you can restore',
-          text: 'Deploy PostgreSQL, MySQL, MariaDB, MongoDB or Redis on your server, or link Neon, Supabase (pooled + direct URLs) or Railway. Schedule encrypted, verified restic backups to R2, B2, Wasabi, Hetzner Object Storage, MinIO, SFTP or another Machine, or to Happier Backup Vault with a Machine-local password and recovery phrase. PostgreSQL restores in two phases, MySQL and MariaDB into a new private database, and volume backups cover the rest.',
+          text: 'Deploy PostgreSQL, MySQL, MariaDB, MongoDB or Redis on your server, or link Neon, Supabase (pooled + direct URLs) or Railway. For databases running on your Machine, schedule encrypted, verified restic backups to R2, B2, Wasabi, Hetzner Object Storage, MinIO, SFTP or another Machine, or to Happier Backup Vault with a Machine-local password and recovery phrase. PostgreSQL restores in two phases, MySQL and MariaDB into a new private database, and volume backups cover the rest.',
           pic: {
             ...DATA_BACKUPS,
             crop: [1330, 250, 1410, 1630],
@@ -781,7 +781,7 @@ export default {
         ],
         [
           'Which databases support automated backups and restore today?',
-          'Encrypted restic logical backup, verification, and two-phase restore (with an automatic safety backup) support PostgreSQL to S3-compatible storage (Cloudflare R2, Backblaze B2, Wasabi, Hetzner Object Storage, MinIO), SFTP, another Machine, or local disk. MySQL and MariaDB support logical backup and verified restore into a new private database, and volume backups cover other services.',
+          'Encrypted restic logical backup, verification, and two-phase restore (with an automatic safety backup) support self-hosted PostgreSQL with S3-compatible storage (Cloudflare R2, Backblaze B2, Wasabi, Hetzner Object Storage, MinIO), SFTP, another Machine, or local disk. Self-hosted MySQL and MariaDB support logical backup and verified restore into a new private database, and volume backups cover other services on your Machine. Happier does not back up linked databases. Check what your provider offers.',
         ],
         [
           'Can I expose an app on a home server or private VPS without opening firewall ports?',

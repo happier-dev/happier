@@ -655,6 +655,15 @@ export function DeploymentDatabasePage(
             </ItemGroup>
           ) : null}
 
+          {!redacted && database.kind === 'managed' ? (
+            <ItemGroup
+              testID={`${id}.backups.providerManaged`}
+              title={t('projects.deployments.dataBackups')}
+            >
+              <Item title={t('projects.deployments.databaseBackupsProviderManaged')} mode="info" />
+            </ItemGroup>
+          ) : null}
+
           {!redacted && database.kind === 'selfHosted' && !backupConfiguration ? (
             // Nothing copies this database yet: say what that means and lead to the one place that sets it up.
             <ItemGroup
