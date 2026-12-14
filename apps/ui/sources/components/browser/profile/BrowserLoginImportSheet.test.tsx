@@ -201,7 +201,9 @@ describe('BrowserLoginImportSheet', () => {
     expect(chip.options?.map((option) => option.id)).toEqual(['machine-a', 'machine-b0001', 'machine-c0002']);
     expect(label('machine-b0001')).not.toEqual(label('machine-c0002'));
     expect(chip.selectedId).toBe('machine-a');
-    await act(async () => chip.onChange?.('machine-c0002'));
+    await act(async () => {
+        chip.onChange?.('machine-c0002');
+    });
     await vi.waitFor(() =>
       expect(
         machine.calls.filter((call) => call.method === RPC_METHODS.DAEMON_BROWSER_PROFILE_LOGIN_SOURCES)

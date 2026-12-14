@@ -387,7 +387,9 @@ describe('useConnectedServiceQuotaSnapshots V4 transport', () => {
             for (const account of accounts) {
                 const context = boundary.context(account);
                 const key = buildQualifiedQuotaSnapshotScopeKey(context);
-                await act(async () => loadQualifiedQuotaSnapshotOnce(key, context));
+                await act(async () => {
+                    await loadQualifiedQuotaSnapshotOnce(key, context);
+                });
                 await vi.waitFor(() => expect(getQualifiedQuotaSnapshotEntry(key).snapshot?.fetchedAt).toBe(fetchedAt));
             }
             await flushHookEffects({ cycles: 8, turns: 8 });

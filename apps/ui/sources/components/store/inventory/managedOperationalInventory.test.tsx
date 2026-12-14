@@ -459,7 +459,9 @@ it('reads an addressed Check outside the loaded Automation page without traversi
         'POST /v3/automations/query': { body: { automations: [first], nextCursor: 'unrelated-page' } },
     } });
     const scope = storage.getState().settingsScope!;
-    await act(async () => storage.getState().applyAutomations([healthCheckSummary('a')], 'unrelated-page'));
+    await act(async () => {
+        storage.getState().applyAutomations([healthCheckSummary('a')], 'unrelated-page');
+    });
     const query = { scope, machine: null, projectKey: null, presented: true, kinds: ['configuredCheck'] as const,
         configuredCheck: { automationId: selected.id, triggerId: selected.triggers[0]!.id } };
     const hook = await renderHook(() => useManagedInventory(query), { wrapper: Boundary });
@@ -493,7 +495,9 @@ it('keeps an addressed Check storage failure visible beside cached facts and ret
         'GET /v3/automations/retained': { status: 503, body: { error: 'database_connection_unavailable' } },
     } });
     const scope = storage.getState().settingsScope!;
-    await act(async () => storage.getState().applyAutomations([createAutomationDefinitionFromDetail(selected)], 'unrelated-page'));
+    await act(async () => {
+        storage.getState().applyAutomations([createAutomationDefinitionFromDetail(selected)], 'unrelated-page');
+    });
     routerMock.module.router.setParams({ automation: selected.id, trigger: selected.triggers[0]!.id });
     const screen = await renderAccountScreen(<ServiceCheckPage />);
     await vi.waitFor(() => expect(screen.findHostByTestId('services.check.page.coverage.unavailable.retry')).toBeTruthy());
@@ -516,7 +520,9 @@ it('retains the exact cached Check definition during a storage refusal and repla
         'GET /v3/automations/a': { status: 503, body: { error: 'database_connection_unavailable' } },
     } });
     const scope = storage.getState().settingsScope!;
-    await act(async () => storage.getState().applyAutomations([createAutomationDefinitionFromDetail(selected)], 'unrelated-page'));
+    await act(async () => {
+        storage.getState().applyAutomations([createAutomationDefinitionFromDetail(selected)], 'unrelated-page');
+    });
     const hook = await renderHook(() => useManagedInventory({ scope, machine: null, projectKey: null, presented: true,
         kinds: ['configuredCheck'], configuredCheck: { automationId: selected.id, triggerId: selected.triggers[0]!.id } }), { wrapper: Boundary });
     await vi.waitFor(() => expect(hook.getCurrent().operationalFamilies.configuredCheck.coverage)
@@ -539,7 +545,9 @@ it('removes an addressed Check cached row after its canonical read returns not f
         'GET /v3/automations/retained': { status: 404, body: { error: 'automation_not_found' } },
     } });
     const scope = storage.getState().settingsScope!;
-    await act(async () => storage.getState().applyAutomations([createAutomationDefinitionFromDetail(selected)], null));
+    await act(async () => {
+        storage.getState().applyAutomations([createAutomationDefinitionFromDetail(selected)], null);
+    });
     const query = { scope, machine: null, projectKey: null, presented: true, kinds: ['configuredCheck'] as const,
         configuredCheck: { automationId: selected.id, triggerId: selected.triggers[0]!.id } };
     const hook = await renderHook(() => useManagedInventory(query), { wrapper: Boundary });

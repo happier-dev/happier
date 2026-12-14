@@ -504,7 +504,9 @@ describe('Plugin install/update originating approval state', () => {
         await vi.waitFor(() => expect(hook.getCurrent().discoverEntries.some(entry => entry.sourceId === catalog.source.id)).toBe(true));
         expect(hook.getCurrent().canRunDiscoverActions).toBe(true);
         expect(censusReads).toHaveLength(0);
-        await act(async () => hook.getCurrent().runCatalogAction({ method: 'install', pluginId: 'example.compute', sourceId: catalog.source.id }));
+        await act(async () => {
+            await hook.getCurrent().runCatalogAction({ method: 'install', pluginId: 'example.compute', sourceId: catalog.source.id });
+        });
         await vi.waitFor(() => expect(actionRequests).toHaveLength(1));
         expect(actionRequests[0]).toMatchObject({ actionId: 'plugins.install', envelope: {
             target: { kind: 'machine', machineId: 'controller-1' },

@@ -49,10 +49,14 @@ describe('canonical media stage opener', () => {
             await act(async () => screen.findByTestId('media-stage-image')!.props.onLoad({ source: { width: 1284, height: 902 } }));
             const close = screen.findByTestId('media-stage-close')!.props.onPress;
             await act(async () => { close(); close(); });
-            await act(async () => vi.advanceTimersByTime(ENTER_FROM_RECT_MS));
+            await act(async () => {
+                vi.advanceTimersByTime(ENTER_FROM_RECT_MS);
+            });
             expect(onClose).toHaveBeenCalledTimes(1);
             await act(async () => { for (const reply of measurements) reply(12, 40, 120, 72); });
-            await act(async () => vi.runOnlyPendingTimers());
+            await act(async () => {
+                vi.runOnlyPendingTimers();
+            });
             expect(onClose).toHaveBeenCalledTimes(1);
             expect(measurements).toHaveLength(2);
         } finally {

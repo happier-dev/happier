@@ -91,7 +91,9 @@ describe('ReleaseNotesAutoShowMount', () => {
             </React.Profiler>,
         );
 
-        await act(async () => vi.advanceTimersByTimeAsync(800));
+        await act(async () => {
+            await vi.advanceTimersByTimeAsync(800);
+        });
 
         expect(releaseNotesLauncherState.open).toHaveBeenCalledTimes(1);
         commits.mockClear();
@@ -115,7 +117,9 @@ describe('ReleaseNotesAutoShowMount', () => {
         setLastSeenReleaseId('an-earlier-release');
         const { ReleaseNotesAutoShowMount } = await import('./ReleaseNotesAutoShowMount');
         await renderScreen(<ReleaseNotesAutoShowMount />);
-        await act(async () => vi.advanceTimersByTimeAsync(800));
+        await act(async () => {
+            await vi.advanceTimersByTimeAsync(800);
+        });
 
         expect(releaseNotesLauncherState.open).toHaveBeenCalledTimes(1);
     });
@@ -165,7 +169,9 @@ describe('ReleaseNotesAutoShowMount', () => {
 
         modalState.activeCount = 0;
         await screen.update(<ReleaseNotesAutoShowMount />);
-        await act(async () => vi.advanceTimersByTimeAsync(800));
+        await act(async () => {
+            await vi.advanceTimersByTimeAsync(800);
+        });
 
         expect(releaseNotesLauncherState.open).toHaveBeenCalledTimes(1);
     });

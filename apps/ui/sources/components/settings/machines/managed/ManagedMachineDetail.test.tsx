@@ -1857,8 +1857,11 @@ describe('managed Machine detail', () => {
             decision: { kind: status === 'executed' ? 'approve' : 'reject', decidedAtMs: 2 },
             ...(status === 'executed' ? { execution: { executedAtMs: 2, ok: true, result: machine } } : {}) });
         const account = await captureLazyActionAccountContext(target.id);
-        try { await act(async () => account.updateArtifact(capturedArtifactId, buildApprovalRequestArtifactHeaderV1(settled), JSON.stringify(settled))); }
-        finally { account.dispose(); }
+        try {
+            await act(async () => {
+                await account.updateArtifact(capturedArtifactId, buildApprovalRequestArtifactHeaderV1(settled), JSON.stringify(settled));
+            });
+        } finally { account.dispose(); }
         act(() => publishHomeAccountChange(target.id));
         await waitForHomeGovernance(async () => {
             await flushHookEffects();

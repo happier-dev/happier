@@ -35,17 +35,23 @@ describe('useSessionSidechainMessages', () => {
             expect(initial).toMatchObject([{ realID: first.id, kind: 'agent-text', text: first.id }]);
             sidechainReads.mockClear();
             for (let seq = 3; seq <= 7; seq += 1) {
-                await act(async () => storage.getState().applyMessages(sessionId, [row(`main-${seq}`, seq)]));
+                await act(async () => {
+                    storage.getState().applyMessages(sessionId, [row(`main-${seq}`, seq)]);
+                });
             }
             expect(sidechainReads.mock.calls.filter(([id]) => id === sidechainId)).toHaveLength(0);
             expect(hook.getCurrent()).toBe(initial);
 
-            await act(async () => storage.getState().applyMessages(sessionId, [row('sidechain-answer', 9, sidechainId)]));
+            await act(async () => {
+                storage.getState().applyMessages(sessionId, [row('sidechain-answer', 9, sidechainId)]);
+            });
             expect(hook.getCurrent()).toMatchObject([{ realID: first.id }, { realID: 'sidechain-answer', text: 'sidechain-answer' }]);
             expect(hook.getCurrent()[0]).toBe(initial[0]);
-            await act(async () => storage.getState().applyMessages(sessionId, [], {
-                metadataUpdates: [{ id: first.id, localId: null, sourceUpdatedAt: 10 }],
-            }));
+            await act(async () => {
+                storage.getState().applyMessages(sessionId, [], {
+                    metadataUpdates: [{ id: first.id, localId: null, sourceUpdatedAt: 10 }],
+                });
+            });
             expect(hook.getCurrent()[0]).toMatchObject({ sourceUpdatedAt: 10 });
             await act(async () => {
                 storage.getState().resetSessionMessages(sessionId);

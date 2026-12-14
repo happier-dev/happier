@@ -62,25 +62,29 @@ it('rebinds PULL_REQUEST_REVIEW_SOURCE_EVENT_V1 references when draftEdit select
             },
         },
     });
-    const outcome = await act(async () => hook.getCurrent().draftActions.execute(
-        WORKFLOW_AUTHORING_ACTION_ID.draftEdit,
-        {
-            scope: lifetime.scope,
-            draftId: initialSnapshot.draftId,
-            expectedDraftRevision: initialSnapshot.draftRevision,
-            ops: [],
-            settings: {
-                triggers: {
-                    ...initialSnapshot.settings.triggers,
-                    rows: [{
-                        identity: { clientId: 'trg-pr-1' },
-                        enabled: true,
-                        trigger: pluginEventTrigger,
-                    }],
+    const draftActions = hook.getCurrent().draftActions;
+    let outcome: Awaited<ReturnType<typeof draftActions.execute>> | undefined;
+    await act(async () => {
+        outcome = await draftActions.execute(
+            WORKFLOW_AUTHORING_ACTION_ID.draftEdit,
+            {
+                scope: lifetime.scope,
+                draftId: initialSnapshot.draftId,
+                expectedDraftRevision: initialSnapshot.draftRevision,
+                ops: [],
+                settings: {
+                    triggers: {
+                        ...initialSnapshot.settings.triggers,
+                        rows: [{
+                            identity: { clientId: 'trg-pr-1' },
+                            enabled: true,
+                            trigger: pluginEventTrigger,
+                        }],
+                    },
                 },
             },
-        },
-    ));
+        );
+    });
 
     expect(outcome).toMatchObject({ status: 'applied' });
     const updatedBlock = hook.getCurrent().draftStore.get().blocks[0];
@@ -117,29 +121,33 @@ it('leaves PULL_REQUEST_REVIEW_SOURCE_EVENT_V1 references untouched when draftEd
     const initialSnapshot = hook.getCurrent().draftActions.getSnapshot();
     if (!initialSnapshot) throw new Error('Expected mounted draft snapshot');
 
-    const outcome = await act(async () => hook.getCurrent().draftActions.execute(
-        WORKFLOW_AUTHORING_ACTION_ID.draftEdit,
-        {
-            scope: lifetime.scope,
-            draftId: initialSnapshot.draftId,
-            expectedDraftRevision: initialSnapshot.draftRevision,
-            ops: [],
-            settings: {
-                triggers: {
-                    ...initialSnapshot.settings.triggers,
-                    rows: [{
-                        identity: { clientId: 'trg-sched-1' },
-                        enabled: true,
-                        trigger: {
-                            kind: 'schedule',
+    const draftActions = hook.getCurrent().draftActions;
+    let outcome: Awaited<ReturnType<typeof draftActions.execute>> | undefined;
+    await act(async () => {
+        outcome = await draftActions.execute(
+            WORKFLOW_AUTHORING_ACTION_ID.draftEdit,
+            {
+                scope: lifetime.scope,
+                draftId: initialSnapshot.draftId,
+                expectedDraftRevision: initialSnapshot.draftRevision,
+                ops: [],
+                settings: {
+                    triggers: {
+                        ...initialSnapshot.settings.triggers,
+                        rows: [{
+                            identity: { clientId: 'trg-sched-1' },
                             enabled: true,
-                            schedule: { kind: 'cron', scheduleExpr: '0 9 * * *', everyMs: null, timezone: null },
-                        },
-                    }],
+                            trigger: {
+                                kind: 'schedule',
+                                enabled: true,
+                                schedule: { kind: 'cron', scheduleExpr: '0 9 * * *', everyMs: null, timezone: null },
+                            },
+                        }],
+                    },
                 },
             },
-        },
-    ));
+        );
+    });
 
     expect(outcome).toMatchObject({ status: 'applied' });
     expect(hook.getCurrent().draftStore.get().blocks[0]).toMatchObject({

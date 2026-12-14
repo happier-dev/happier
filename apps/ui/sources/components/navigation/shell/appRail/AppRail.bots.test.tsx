@@ -224,7 +224,9 @@ describe('AppRail Bots', () => {
       `app-rail:bot:${sessionAddressKey({ serverId, sessionId: bot.id })}`,
     ));
     expect(buttons().filter(Boolean)).toHaveLength(0);
-    await act(async () => state.applyServerScopedSessionListRows(serverId, bots, { source: 'ordinary', mode: 'replace' }));
+    await act(async () => {
+        state.applyServerScopedSessionListRows(serverId, bots, { source: 'ordinary', mode: 'replace' });
+    });
     expect(buttons().filter(Boolean)).toHaveLength(4);
     expect(readMoreTop(screen)).toBe(firstTop);
   });

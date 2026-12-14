@@ -284,13 +284,19 @@ describe('useInboxModel work groups (ORC R-10)', () => {
                 const handlers = createVoiceToolHandlers({ resolveSessionId: () => null, currentServerId: serverId });
                 const cancelled = new AbortController();
                 let settled = false;
-                const { cancelledRead, read } = await act(async () => ({
+                const startReads = () => ({
                     cancelledRead: handlers.inbox_get!({}, { serverId, turnOrigin: 'person', signal: cancelled.signal }),
                     read: handlers.inbox_get!({}, { serverId, turnOrigin: 'person', signal: readerLifetime.signal }).then(result => {
                         settled = true;
                         return JSON.parse(result);
                     }),
-                }));
+                });
+                let reads: ReturnType<typeof startReads> | undefined;
+                await act(async () => {
+                    reads = startReads();
+                });
+                if (!reads) throw new Error('Inbox reads did not start');
+                const { cancelledRead, read } = reads;
                 await vi.waitFor(() => expect(described).toHaveLength(1));
                 expect(described[0]).toMatchObject({
                     machineId, sectionDemand: ['resourcesById', 'actionsById', 'familiesById.pluginUi'],

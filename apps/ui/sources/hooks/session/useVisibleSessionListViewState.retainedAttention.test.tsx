@@ -780,14 +780,18 @@ describe('visible session-list retained attention through real state', () => {
             const publish = (rows: typeof arrivals) =>
                 storage.getState().applyServerScopedSessionListRows(serverId, rows, { source: 'ordinary', mode: 'append' });
 
-            await act(async () => publish(arrivals));
+            await act(async () => {
+                publish(arrivals);
+            });
             expect(visibleIds()).toEqual(expect.arrayContaining(['quiet', 'batch-a', 'batch-b']));
             expect(phases).toContain('update');
             // Row insertion also lets the list settle its layout. Mirroring the pane projection adds a second nested commit.
             expect(phases.filter(phase => phase === 'nested-update').length).toBeLessThanOrEqual(1);
 
             phases.length = 0;
-            await act(async () => publish(arrivals.map(row => ({ ...row }))));
+            await act(async () => {
+                publish(arrivals.map(row => ({ ...row })));
+            });
             expect(phases).toEqual([]);
         } finally { await screen.unmount(); }
     });

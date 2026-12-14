@@ -169,10 +169,12 @@ describe('MCPToolView', () => {
             });
             expect(owner.read()?.document?.profile.name).toBe('Approved');
             counter.start();
-            await act(async () => storage.getState().applyMessages(session.id, [{
-                id: 'unrelated', seq: 12, createdAt: 12, isSidechain: false, localId: null, role: 'user',
-                content: { type: 'text', text: 'Unrelated arrival' },
-            }]));
+            await act(async () => {
+                storage.getState().applyMessages(session.id, [{
+                    id: 'unrelated', seq: 12, createdAt: 12, isSidechain: false, localId: null, role: 'user',
+                    content: { type: 'text', text: 'Unrelated arrival' },
+                }]);
+            });
             const unrelated = counter.read();
             expect(unrelated.rendersFor(ThemeActionResult)).toBe(0);
             expect(unrelated.rendersFor(ThemeActionResultView)).toBe(0);
@@ -284,14 +286,18 @@ describe('MCPToolView', () => {
                 && node.props.testID === 'theme-action-result').length)).toEqual([0, 0, 0, 1]);
 
             counter.start();
-            await act(async () => storage.getState().applyMessages(session.id, [{
-                ...common('unrelated', 150), role: 'user', content: { type: 'text', text: 'Unrelated arrival' },
-            }]));
+            await act(async () => {
+                storage.getState().applyMessages(session.id, [{
+                    ...common('unrelated', 150), role: 'user', content: { type: 'text', text: 'Unrelated arrival' },
+                }]);
+            });
             expect(screen.getTextContent()).toContain('Unrelated arrival');
             const unrelatedRenders = countRenders();
 
             counter.start();
-            await act(async () => storage.getState().applyMessages(session.id, candidate('Linen', 120)));
+            await act(async () => {
+                storage.getState().applyMessages(session.id, candidate('Linen', 120));
+            });
             expect(cardHosts()).toHaveLength(1);
             expect(optionCount()).toBe(5);
             const candidateRenders = countRenders();

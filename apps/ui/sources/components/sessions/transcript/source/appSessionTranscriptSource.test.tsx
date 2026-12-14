@@ -463,11 +463,15 @@ describe('app transcript source', () => {
             })).toEqual({ [oldId]: 'deemphasized' });
             expect(initial).toEqual({ [oldId]: 'deemphasized' });
             for (let i = 0; i < 12; i += 1) {
-                await act(async () => store.applyMessages(session.id, [{ id: `chunk-${i}`, localId: null, seq: 40 + i,
-                    createdAt: 40 + i, isSidechain: false, role: 'agent', content: [{ type: 'text', text: 'streamed', uuid: `chunk-${i}`, parentUUID: null }] }]));
+                await act(async () => {
+                    store.applyMessages(session.id, [{ id: `chunk-${i}`, localId: null, seq: 40 + i,
+                        createdAt: 40 + i, isSidechain: false, role: 'agent', content: [{ type: 'text', text: 'streamed', uuid: `chunk-${i}`, parentUUID: null }] }]);
+                });
                 expect(hook.getCurrent()).toBe(initial);
             }
-            await act(async () => store.applyMessages(session.id, [event('late-older-event', 5, { type: 'message', message: 'Older page' })]));
+            await act(async () => {
+                store.applyMessages(session.id, [event('late-older-event', 5, { type: 'message', message: 'Older page' })]);
+            });
             const newestOldId = storage.getState().sessionMessages[session.id]!.messageIdsOldestFirst[0]!;
             expect(hook.getCurrent()).toEqual({ [oldId]: 'deemphasized', [newestOldId]: 'deemphasized' });
             await act(async () => store.resetSessionMessages(session.id));

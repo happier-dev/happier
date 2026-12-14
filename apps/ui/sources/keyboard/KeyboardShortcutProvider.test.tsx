@@ -104,19 +104,27 @@ describe('KeyboardShortcutProvider', () => {
         </KeyboardShortcutProvider>;
         const screen = await renderScreen(element(true));
         try {
-            await act(async () => window.dispatchEvent(createKeyboardEvent({ key: 'n', code: 'KeyN', altKey: true })));
+            await act(async () => {
+                window.dispatchEvent(createKeyboardEvent({ key: 'n', code: 'KeyN', altKey: true }));
+            });
             expect(create).toHaveBeenCalledTimes(1);
             expect(fallback).not.toHaveBeenCalled();
             const input = new JSDOM('<input>').window.document.querySelector('input');
-            await act(async () => window.dispatchEvent(createKeyboardEvent({ key: 'n', code: 'KeyN', altKey: true, target: input })));
+            await act(async () => {
+                window.dispatchEvent(createKeyboardEvent({ key: 'n', code: 'KeyN', altKey: true, target: input }));
+            });
             expect(create).toHaveBeenCalledTimes(1);
             await screen.update(element(false));
-            await act(async () => window.dispatchEvent(createKeyboardEvent({ key: 'n', code: 'KeyN', altKey: true })));
+            await act(async () => {
+                window.dispatchEvent(createKeyboardEvent({ key: 'n', code: 'KeyN', altKey: true }));
+            });
             expect(fallback).toHaveBeenCalledTimes(1);
             await act(async () => storage.setState({ settings: { ...storage.getState().settings,
                 keyboardShortcutOverridesV1: { 'session.new': [{ binding: 'Mod+P' }] } } }));
             await screen.update(element(true));
-            await act(async () => window.dispatchEvent(createKeyboardEvent({ key: 'p', code: 'KeyP', ctrlKey: true })));
+            await act(async () => {
+                window.dispatchEvent(createKeyboardEvent({ key: 'p', code: 'KeyP', ctrlKey: true }));
+            });
             expect(create).toHaveBeenCalledTimes(2);
         } finally { await screen.unmount(); }
     });

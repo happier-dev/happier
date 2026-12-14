@@ -110,10 +110,12 @@ describe('source-owned initial Session input', () => {
             return source.useInitialUserMessage?.(true) ?? null;
         }, { wrapper: ({ children }) => <AppSessionTranscriptSourceProvider sessionId={id}>{children}</AppSessionTranscriptSourceProvider> });
         try {
-            await act(async () => storage.getState().applyMessages(id, [{
-                id: 'later-input', seq: 10, localId: null, createdAt: 10, role: 'user', isSidechain: false,
-                content: { type: 'text', text: 'Follow-up question' },
-            }]));
+            await act(async () => {
+                storage.getState().applyMessages(id, [{
+                    id: 'later-input', seq: 10, localId: null, createdAt: 10, role: 'user', isSidechain: false,
+                    content: { type: 'text', text: 'Follow-up question' },
+                }]);
+            });
             expect(hook.getCurrent()).toBeNull();
 
             await act(async () => {

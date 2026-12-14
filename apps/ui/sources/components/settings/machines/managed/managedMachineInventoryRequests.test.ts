@@ -188,8 +188,10 @@ it('shares one active/archive inventory and ignores unrelated socket and consume
             .toEqual({ lists: 0, admissions: 0 });
         const teamChange = { kind: 'account', entityId: TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1, cursor: 1, changedAt: 0 };
         const teamPlan = planSyncActionsFromChanges([teamChange]);
-        await act(async () => publishHomeAccountChangeWake(serverId, { t: 'account-change',
-            changeKinds: ['account'], entityIds: [teamChange.entityId] }, 'socket'));
+        await act(async () => {
+            publishHomeAccountChangeWake(serverId, { t: 'account-change',
+                changeKinds: ['account'], entityIds: [teamChange.entityId] }, 'socket');
+        });
         await flushHookEffects({ cycles: 30 });
         const afterWake = { requests: requests(), admissions };
         await act(async () => publishHomeAccountChange(serverId, [teamChange.entityId], {
