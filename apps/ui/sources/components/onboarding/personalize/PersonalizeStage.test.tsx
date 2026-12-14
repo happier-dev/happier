@@ -9,7 +9,7 @@ import { localSettingsDefaults } from '@/sync/domains/settings/localSettings';
 import { glassPresetMaterials } from '@/components/ui/glass/glassMaterial';
 import { GlassRuntimeEnvironmentProvider } from '@/components/ui/glass/glassRuntimeEnvironment';
 import { readPersonalizeChoices } from './personalizeFlowModel';
-import { PersonalizeStage } from './PersonalizeStage';
+import { PersonalizeStage, STAGE_WINDOW_CANVAS } from './PersonalizeStage';
 import { buildSessionListArrangementSample } from '@/components/settings/session/sessionListArrangementSample';
 import { SessionTranscriptSample, ThinkingDisplayPreview } from '@/components/settings/session/SessionSettingPreviews';
 
@@ -51,6 +51,22 @@ describe('Personalize stage content geometry', () => {
         }
         expect(storage.getState().settings).toBe(before.settings);
         expect(storage.getState().localSettings).toBe(before.localSettings);
+    });
+});
+
+describe('Personalize stage window canvas', () => {
+    it('draws the workspace window at its designed canvas and scales it into a narrow stage instead of reflowing it', async () => {
+        const choices = readPersonalizeChoices(settingsDefaults, localSettingsDefaults);
+        const screen = await renderScreen(<PersonalizeStage testID="stage" draft={choices} presentation="window" focus="notifications" />);
+        const viewport = screen.findHostByTestId('stage-viewport')!;
+        // The stage column at a 1280 px viewport is narrower than the window's own canvas: native layout is the boundary.
+        const stageWidth = Math.round(STAGE_WINDOW_CANVAS.width * 0.6);
+        await act(async () => { viewport.props.onLayout?.({ nativeEvent: { layout: { x: 0, y: 0, width: stageWidth, height: 600 } } }); });
+        const canvas = screen.findHostByTestId('stage-viewport')!.findAllByType('View')
+            .map(node => StyleSheet.flatten(node.props.style)).find(style => style?.transform)!;
+        expect(canvas.width).toBe(STAGE_WINDOW_CANVAS.width);
+        expect(canvas.height).toBe(STAGE_WINDOW_CANVAS.height);
+        expect(canvas.transform).toEqual([{ scale: stageWidth / STAGE_WINDOW_CANVAS.width }]);
     });
 });
 

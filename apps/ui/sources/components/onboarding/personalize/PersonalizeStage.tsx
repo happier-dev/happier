@@ -30,6 +30,46 @@ export function resolvePersonalizeStageFocus(page: PersonalizePageId): Personali
 
 const SIDEBAR_WIDTH = 248;
 
+/** The size each composition is designed at. A narrower box scales it down; it never reflows into a narrower window. */
+export const STAGE_WINDOW_CANVAS = { width: 760, height: 500 } as const;
+export const STAGE_MINIATURE_CANVAS = { width: 900, height: 520 } as const;
+/** The tallest the window stands on a wide stage (the stage column's height is not measured). */
+const STAGE_WINDOW_MAX_HEIGHT_PX = 680;
+
+/**
+ * A composition drawn at its fixed canvas and scaled into the width it is given: the one scaling owner of the live
+ * stage's window and of a style tile's miniature. `fill` takes the height its parent gives (a tile); otherwise the
+ * viewport is as tall as the scaled canvas, capped at `maxHeightPx`, and the canvas stands centred in it.
+ */
+export function ScaledStageCanvas(props: Readonly<{
+    canvas: Readonly<{ width: number; height: number }>;
+    maxHeightPx?: number;
+    fill?: boolean;
+    pointerEvents?: 'none';
+    testID?: string;
+    children: React.ReactNode;
+}>) {
+    const [width, setWidth] = React.useState(0);
+    const { canvas } = props;
+    const scale = width > 0
+        ? Math.min(width / canvas.width, props.maxHeightPx === undefined ? Infinity : props.maxHeightPx / canvas.height)
+        : 0;
+    const style = props.fill
+        ? styles.canvasViewportFill
+        : { width: '100%' as const, height: canvas.height * scale, overflow: 'hidden' as const };
+    return (
+        <View testID={props.testID} style={style} pointerEvents={props.pointerEvents} onLayout={(event) => {
+            const measured = event.nativeEvent.layout.width;
+            if (measured > 0) setWidth(measured);
+        }}>
+            <View style={{ width: canvas.width, height: canvas.height, transformOrigin: 'top left', transform: [{ scale }],
+                marginLeft: width > 0 ? (width - canvas.width * scale) / 2 : 0 }}>
+                {props.children}
+            </View>
+        </View>
+    );
+}
+
 /**
  * Personalize's one live stage: a sessions column and a two-turn session drawn by the real row and
  * transcript components at the draft's choices, in the theme on screen, with a ring on the region the
@@ -116,7 +156,10 @@ export const PersonalizeStage = React.memo(function PersonalizeStage(props: Read
     return (
         <View style={styles.preview}>
             <View testID={props.testID} style={styles.stage}>
-                {window}
+                <ScaledStageCanvas canvas={STAGE_WINDOW_CANVAS} maxHeightPx={STAGE_WINDOW_MAX_HEIGHT_PX}
+                    testID={props.testID ? `${props.testID}-viewport` : undefined}>
+                    {window}
+                </ScaledStageCanvas>
                 {props.note ? <Text style={styles.note}>{props.note}</Text> : null}
             </View>
         </View>
@@ -150,6 +193,7 @@ const styles = StyleSheet.create((theme) => ({
     // The material's backdrop paints the whole preview box: it takes the card's corners, so none shows past them.
     previewCard: { borderRadius: PAGE_LIST_METRICS.sheetRadiusPx, borderCurve: 'continuous' },
     windowBody: { flex: 1, flexDirection: 'row', minHeight: 0, minWidth: 0 },
+    canvasViewportFill: { flex: 1, overflow: 'hidden' },
     stage: {
         flex: 1,
         minWidth: 0,
@@ -160,14 +204,11 @@ const styles = StyleSheet.create((theme) => ({
         gap: theme.space.s16,
         backgroundColor: theme.colors.background.canvas,
     },
+    // The window fills its canvas (the live stage's or a tile's), whatever size that canvas is designed at.
     window: {
-        flex: undefined,
+        flex: 1,
         flexDirection: 'column',
-        width: '100%',
-        aspectRatio: 840 / 540,
         minHeight: 0,
-        maxHeight: 680,
-        flexShrink: 1,
         overflow: 'hidden',
         borderRadius: 14,
         borderCurve: 'continuous',
@@ -178,8 +219,6 @@ const styles = StyleSheet.create((theme) => ({
     // A tile's miniature is a bordered control on the page: its edge is the raised control edge, so an unchosen tile
     // keeps a visible outline in the dark theme (RS-11).
     windowMiniature: {
-        flex: 1,
-        maxHeight: undefined,
         borderColor: theme.colors.edge.strong,
         boxShadow: undefined,
         shadowOpacity: 0,

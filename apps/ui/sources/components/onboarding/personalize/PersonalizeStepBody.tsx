@@ -35,7 +35,7 @@ import { Modal } from '@/modal';
 import { t } from '@/text';
 import { desktopHostKind } from '@/utils/platform/desktopHost';
 
-import { PersonalizeStage } from './PersonalizeStage';
+import { PersonalizeStage, ScaledStageCanvas, STAGE_MINIATURE_CANVAS } from './PersonalizeStage';
 import {
     PERSONALIZE_STEPS,
     STARTING_STYLES,
@@ -255,18 +255,12 @@ function StyleStep(props: Readonly<{ flow: PersonalizeFlow; phone: boolean; test
     );
 }
 
-/** The stage at a fixed canvas, scaled into a tile: the same composition as the live stage. */
+/** The stage window at its fixed canvas, scaled into a tile: the same composition as the live stage. */
 function StageMiniature(props: Readonly<{ choices: PersonalizeChoices }>) {
-    const [width, setWidth] = React.useState(0);
     return (
-        <View style={styles.miniatureViewport} pointerEvents="none" onLayout={(event) => {
-            const measured = event.nativeEvent.layout.width;
-            if (measured > 0) setWidth(measured);
-        }}>
-            <View style={[styles.miniatureCanvas, { transform: [{ scale: width / STAGE_CANVAS.width }] }]}>
-                <PersonalizeStage draft={props.choices} focus="none" presentation="miniature" />
-            </View>
-        </View>
+        <ScaledStageCanvas canvas={STAGE_MINIATURE_CANVAS} fill pointerEvents="none">
+            <PersonalizeStage draft={props.choices} focus="none" presentation="miniature" />
+        </ScaledStageCanvas>
     );
 }
 
@@ -567,8 +561,6 @@ export function countPersonalizeChanges(flow: Pick<PersonalizeFlow, 'draft' | 'o
     return PERSONALIZE_STEPS.filter((step) => describePersonalizeStep(step, flow.draft) !== describePersonalizeStep(step, flow.openedWith)).length;
 }
 
-const STAGE_CANVAS = { width: 900, height: 520 } as const;
-
 const styles = StyleSheet.create((theme) => ({
     scope: {
         flexDirection: 'row',
@@ -595,15 +587,6 @@ const styles = StyleSheet.create((theme) => ({
     inlineAction: {
         flexDirection: 'row',
         paddingTop: theme.space.s10,
-    },
-    miniatureViewport: {
-        flex: 1,
-        overflow: 'hidden',
-    },
-    miniatureCanvas: {
-        width: STAGE_CANVAS.width,
-        height: STAGE_CANVAS.height,
-        transformOrigin: 'top left',
     },
     permission: {
         flexDirection: 'row',

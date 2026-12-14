@@ -217,7 +217,8 @@ function PersonalizePhonePresentation(props: Readonly<{ flow: PersonalizeFlow; t
                 </HappierPressable>
                 <View style={styles.sheetTitle}>
                     <Text style={styles.flowTitle}>{t('personalize.flowTitle')}</Text>
-                    <Text style={styles.eyebrow}>{t('personalize.stepCounter', { n: progress, total: PERSONALIZE_STEPS.length })}</Text>
+                    {/* A numbered step counts; the optional style and the review say what they are, as the desktop heading does. */}
+                    <Text style={styles.eyebrow}>{isPersonalizeStep(flow.page) ? t('personalize.stepCounter', { n: progress, total: PERSONALIZE_STEPS.length }) : heading.eyebrow}</Text>
                 </View>
                 <HappierPressable testID={`${testID}-later`} accessibilityRole="button" onPress={flow.later}>
                     <Text style={styles.headerAction}>{t('personalize.later')}</Text>

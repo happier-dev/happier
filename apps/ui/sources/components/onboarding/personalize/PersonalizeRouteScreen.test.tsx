@@ -7,6 +7,7 @@ import { renderScreen, standardCleanup } from '@/dev/testkit';
 import { settingsDefaults } from '@/sync/domains/settings/settings';
 import { localSettingsDefaults } from '@/sync/domains/settings/localSettings';
 import { storage } from '@/sync/domains/state/storage';
+import { t } from '@/text';
 import { setReducedMotionPreferenceOverride } from '@/hooks/ui/useReducedMotionPreference';
 import type { PersonalizeFlow } from './usePersonalizeFlow';
 import { WorkspaceNavigationProvider, type WorkspaceNavigationContextValue } from '@/components/appShell/workspace/WorkspaceNavigationContext';
@@ -183,6 +184,18 @@ describe('Personalize responsive route', () => {
         await screen.pressByTestIdAsync('personalize-sheet-style:detail');
         expect(flow().style).toBe('detail');
         expect(storage.getState().settings).toBe(account);
+    });
+    it('counts the optional phone style step as Optional, not as a numbered step, like the desktop heading', async () => {
+        boundary.width = 390;
+        storage.setState({ settings: settingsDefaults, localSettings: localSettingsDefaults,
+            settingsScope: { serverId: 'home-a', accountId: 'alice' } });
+        setReducedMotionPreferenceOverride(true);
+        const screen = await renderScreen(route(true));
+        const flow = (): PersonalizeFlow => screen.root.findByType(PersonalizeStepBody).props.flow;
+        expect(screen.getTextContent()).toContain('personalize.stepCounter');
+        await act(async () => { flow().open('style'); });
+        expect(screen.getTextContent()).toContain(t('personalize.styleEyebrow'));
+        expect(screen.getTextContent()).not.toContain('personalize.stepCounter');
     });
     it.each([false, true])('keeps choice groups flush with their already-inset narrative column (phone=%s)', async (phone) => {
         storage.setState({ settings: settingsDefaults, localSettings: localSettingsDefaults,
