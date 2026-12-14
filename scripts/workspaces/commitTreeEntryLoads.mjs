@@ -1605,7 +1605,7 @@ export async function checkRollingGeneratedFreshness({ repo, base, tree, paths, 
   const git = gitAt(repo);
   const manifestCheck = 'bundled plugin manifest freshness';
   const generatedCheck = 'generated output freshness';
-  const manifest = rollingOwnsOutputs ? null : await prepareBundledManifestCheck({ repo, git, tree, paths, env });
+  const manifest = await prepareBundledManifestCheck({ repo, git, tree, paths, env, includeOutputChanges: true });
   const generated = await prepareGeneratedOutputCheck({ repo, tree, paths, env,
     rollingBroad: true, protocolOnly: rollingOwnsOutputs });
   async function check({ dir, readerEnv } = {}) {

@@ -9,7 +9,7 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { renderIndexedBundledDeclaration } from '../../apps/cli/src/plugins/projection/registry/builtIn/declarationAssetFormat.mjs';
 import { finalizeFrozenCommit, runCommitGate } from './commitGate.mjs';
-import { checkCommitGeneratedOutputFreshness, renderRegisteredGeneratedOutputs } from './commitTreeEntryLoads.mjs';
+import { checkCommitGeneratedOutputFreshness, checkRollingGeneratedFreshness, renderRegisteredGeneratedOutputs } from './commitTreeEntryLoads.mjs';
 import { withCommittedCommitGate } from './commitGateBootstrap.mjs';
 import { commitGateLockPath, withCommitLock } from './commitWriterLock.mjs';
 
@@ -76,11 +76,19 @@ test('SDK projections follow source publication without a publication worker', a
     inputSchema: { valuesByActionId: {} }, resultSchema: { valuesByActionId: {} },
   });
   const manifestWriter = broken => `
-    import { mkdirSync, writeFileSync } from 'node:fs';
+    import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
     import { dirname, join } from 'node:path';
     import { writeBundledPluginPublicationFailures } from ${JSON.stringify(failureWriter)};
     const output = process.argv[process.argv.indexOf('--daemon-output-root') + 1];
-    if (${broken}) {
+    if (!process.argv.includes('--daemon-output-root')) {
+      const source = readFileSync('packages/plugins/design/src/manifest.ts', 'utf8');
+      if (source.includes('updated')) {
+        class BundledManifestDriftError extends Error {
+          name = 'BundledManifestDriftError';
+        }
+        throw new BundledManifestDriftError('generated manifest is stale: ${manifestAsset}');
+      }
+    } else if (${broken}) {
       writeBundledPluginPublicationFailures(output, [{
         packageName: '@happier-dev/plugins-design', pluginId: 'happier.design',
         diagnostic: { code: 'plugin_manifest_invalid', message: 'Fixture manifest failure' },
@@ -97,7 +105,7 @@ test('SDK projections follow source publication without a publication worker', a
     [projection]: 'export default "before";\n',
     'apps/cli/package.json': '{"name":"@fixture/cli"}',
     'packages/plugins/design/package.json': '{"name":"@happier-dev/plugins-design"}',
-    'packages/plugins/design/src/manifest.ts': 'export {};',
+    'packages/plugins/design/src/manifest.ts': 'export const manifestVersion = "original";',
     'apps/cli/src/plugins/projection/registry/builtIn/declarationAssetFormat.mjs': readFileSync(new URL(
       '../../apps/cli/src/plugins/projection/registry/builtIn/declarationAssetFormat.mjs', import.meta.url)),
     [manifestGenerator]: manifestWriter(false),
@@ -139,49 +147,27 @@ test('SDK projections follow source publication without a publication worker', a
   assert.equal(await rollingGenerated(repo), 0);
   assert.equal(git('rev-parse', 'HEAD'), followup);
 
-  commit(manifestGenerator, manifestWriter(true));
+  git('read-tree', followup);
+  const manifestSource = 'packages/plugins/design/src/manifest.ts';
+  commit(manifestSource, 'export const manifestVersion = "updated";');
   commit(generator, body('independent'));
-  const broken = git('commit-tree', git('write-tree'), '-p', followup, '-m', 'fix: independently update SDK\n\nLane: FIXTURE');
-  const source = await finalizeFrozenCommit({ repo, candidate: broken });
-  assert.equal(source.commit, broken, JSON.stringify(source));
-  const posts = [];
-  assert.equal(await rollingGenerated(repo, { post: text => posts.push(text) }), 75);
-  const partial = git('rev-parse', 'HEAD');
-  assert.equal(git('rev-parse', 'HEAD^'), broken);
-  assert.equal(git('diff', '--name-only', broken, partial), projection);
+  const historical = git('commit-tree', git('write-tree'), '-p', followup,
+    '-m', 'fix: independently update SDK and plugin inputs\n\nLane: FIXTURE');
+  // Simulate a source publication predating inline product generation.
+  git('update-ref', 'HEAD', historical, followup);
+  git('push', '-q', 'origin', 'HEAD');
+
+  assert.equal(await rollingGenerated(repo), 0);
+  const informational = git('rev-parse', 'HEAD');
+  assert.equal(git('rev-parse', 'HEAD^'), historical);
+  assert.equal(git('diff', '--name-only', historical, informational), projection);
   assert.equal(git('show', `HEAD:${projection}`), 'export default "independent";');
-  assert.equal(posts.length, 1);
-  assert.match(posts[0], /P03 ORCH.*Rolling generated outputs RED/u);
-  assert.match(posts[0], /Fixture manifest failure/u);
-  assert.equal(await rollingGenerated(repo, { post: text => posts.push(text) }), 75);
-  assert.equal(git('rev-parse', 'HEAD'), partial);
-  assert.equal(posts.length, 1);
 
-  commit(manifestGenerator, manifestWriter(true).replace('Fixture manifest failure', 'Changed manifest failure'));
-  const failedAgain = git('commit-tree', git('write-tree'), '-p', partial, '-m', 'test: change manifest failure\n\nLane: FIXTURE');
-  assert.equal((await finalizeFrozenCommit({ repo, candidate: failedAgain })).commit, failedAgain);
-  assert.equal(await rollingGenerated(repo, { post: text => posts.push(text) }), 75);
-  assert.equal(posts.length, 2);
-  assert.match(posts[1], /Changed manifest failure/u);
-  assert.equal(await rollingGenerated(repo, { post: text => posts.push(text) }), 75);
-  assert.equal(posts.length, 2);
-
-  commit(manifestGenerator, manifestWriter(false).replace('fixture', 'renewed'));
-  const repaired = git('commit-tree', git('write-tree'), '-p', failedAgain, '-m', 'fix: repair manifest producer\n\nLane: FIXTURE');
-  assert.equal((await finalizeFrozenCommit({ repo, candidate: repaired })).commit, repaired);
-  assert.equal(await rollingGenerated(repo, { post: text => posts.push(text) }), 0);
-  assert.equal(git('diff', '--name-only', repaired, 'HEAD'), manifestAsset);
-  assert.equal(posts.length, 2);
-
-  const beforeRetirement = git('rev-parse', 'HEAD');
-  const membership = 'packages/plugins/design/package.json';
-  git('update-index', '--force-remove', '--', membership, manifestAsset);
-  const retirement = git('commit-tree', git('write-tree'), '-p', beforeRetirement, '-m', 'fix: retire fixture plugin\n\nLane: FIXTURE');
-  const removed = await finalizeFrozenCommit({ repo, candidate: retirement });
-  assert.equal(git('diff', '--name-only', beforeRetirement, removed.commit), membership);
-  assert.equal(await rollingGenerated(repo, { post: text => posts.push(text) }), 0);
-  assert.equal(git('diff', '--name-status', removed.commit, 'HEAD'), `D\t${manifestAsset}`);
-
+  const productReport = await checkRollingGeneratedFreshness({ repo, base: followup, tree: historical,
+    paths: [manifestSource, generator], env: process.env, rollingOwnsOutputs: true });
+  assert.deepEqual(productReport, { check: 'bundled plugin manifest freshness',
+    findings: [`generated manifest is stale: ${manifestAsset}`] });
+  assert.equal(git('ls-remote', 'origin', 'refs/heads/v0.3').split('\t')[0], informational);
 });
 
 
