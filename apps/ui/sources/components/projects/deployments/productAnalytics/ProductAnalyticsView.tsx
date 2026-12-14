@@ -556,7 +556,6 @@ export function ProductAnalyticsView(props: ProductAnalyticsViewProps) {
       onLayout={(event) => setWidth(Math.round(event.nativeEvent.layout.width))}
     >
       <View style={[styles.topLine, phone ? styles.topLinePhone : null]}>
-        {filterLine}
         {phone && (ready.live || props.onLiveOpenChange || moreMenu) ? (
           <View style={styles.topActions}>
             {ready.live || props.onLiveOpenChange ? (
@@ -576,6 +575,7 @@ export function ProductAnalyticsView(props: ProductAnalyticsViewProps) {
             {moreMenu}
           </View>
         ) : null}
+        {filterLine}
         {!phone && (ready.live || props.onLiveOpenChange || ready.lastEventAt !== null || moreMenu) ? (
           <View style={styles.topActions}>
             {ready.live || props.onLiveOpenChange ? (

@@ -229,7 +229,7 @@ it('keeps the active filters on a fixed-height scrolling rail with Clear all vis
       expect(rail.scrollWidth).toBeGreaterThan(rail.clientWidth ?? 0);
       expect(line.right).toBeLessThanOrEqual(phone.rect(id).right);
       expect(line.clipped ?? false).toBe(false);
-      expect(phone.rect(`${id}.live`).top).toBeGreaterThanOrEqual(line.bottom);
+      expect(phone.rect(`${id}.live`).bottom).toBeLessThanOrEqual(line.top);
       expect(clearAll.width).toBeGreaterThan(0);
       expect(clearAll.left).toBeGreaterThanOrEqual(rail.right);
       expect(clearAll.right).toBeLessThanOrEqual(line.right);
@@ -240,6 +240,7 @@ it('keeps the active filters on a fixed-height scrolling rail with Clear all vis
     expect(mountedRail).not.toBeNull();
     const desktop = await measure(1440, 'filter-desk');
     expect(desktop.rect(`${id}.filter-line`).width).toBeGreaterThan(390);
+    expect(desktop.rect(`${id}.live`).left).toBeGreaterThanOrEqual(desktop.rect(`${id}.filter-line`).right);
     assertPhoneRail(await measure(390, 'filter-desk-to-phone'));
     expect(host.querySelector(selector)).toBe(mountedRail);
 
