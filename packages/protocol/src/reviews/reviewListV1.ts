@@ -6,12 +6,19 @@ import { ResourceSpaceMembershipV1Schema } from '../collections/spaces/resourceS
 import { ReviewCommentAppearanceInputV1Schema } from './comments/v1.js';
 import { ReviewHumanStateV1Schema, ReviewNeedsYouV1Schema } from './reviewHumanV1.js';
 import { ArtifactHttpReadV1Schema } from '../artifacts/artifactAccessV1.js';
+import { ReviewCommentOperationErrorCodeV1Schema } from './comments/actions.js';
+import { lazyZodSchema } from '../lazyZodSchema.js';
 
 const id = z.string().check(z.minLength(1));
 const ordinal = z.number().check(z.int(), z.minimum(1));
 const timestamp = z.number().check(z.int(), z.minimum(0));
 
 export const REVIEW_LIST_PAGE_LIMIT_DEFAULT_V1 = 50;
+
+export const ReviewCommentReadErrorV1Schema = lazyZodSchema(() => z.strictObject({
+  error: ReviewCommentOperationErrorCodeV1Schema,
+  message: z.optional(z.string()),
+}));
 
 /** Structural selection only. Sealed title/content search stays within demanded results. */
 export const ReviewListRequestV1Schema = z.strictObject({

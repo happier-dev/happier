@@ -1,6 +1,5 @@
-import { ReviewCommentOperationErrorCodeV1Schema } from '../reviews/comments/actions.js';
 import { ReviewHumanErrorV1Schema } from '../reviews/reviewHumanV1.js';
-import { REVIEW_GET_CONTENT_ARTIFACT_QUERY_V1, ReviewGetRequestV1Schema } from '../reviews/reviewListV1.js';
+import { REVIEW_GET_CONTENT_ARTIFACT_QUERY_V1, ReviewCommentReadErrorV1Schema, ReviewGetRequestV1Schema } from '../reviews/reviewListV1.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { AccountAvatarUpdateErrorV1Schema, AccountUsernameUpdateErrorV1Schema } from '../account/profile.js';
 import { z } from '../zodRuntimePolicy.js';
@@ -211,7 +210,7 @@ const HOME_DOMAIN_ERROR_SCHEMAS_V1 = [
   PlanResetRedeemFailureV1Schema,
   CustomerReferralFailureV1Schema,
   ReviewHumanErrorV1Schema,
-  lazyZodSchema(() => z.strictObject({ error: ReviewCommentOperationErrorCodeV1Schema })),
+  ReviewCommentReadErrorV1Schema,
   AccountAvatarUpdateErrorV1Schema,
   AccountUsernameUpdateErrorV1Schema,
   FriendsMutationErrorSchema,

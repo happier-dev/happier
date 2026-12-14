@@ -1,7 +1,6 @@
 import { z } from 'zod/mini';
-import { ReviewCommentOperationErrorCodeV1Schema } from '@happier-dev/protocol/reviews/comments/actions';
 import {
-    ReviewListRequestV1Schema, ReviewListResponseV1Schema,
+    ReviewCommentReadErrorV1Schema, ReviewListRequestV1Schema, ReviewListResponseV1Schema,
     REVIEW_GET_CONTENT_ARTIFACT_QUERY_V1, ReviewGetHttpBodyV1Schema, ReviewGetResponseV1Schema,
     ReviewHistoryRequestV1Schema, ReviewHistoryResponseV1Schema,
 } from '@happier-dev/protocol/reviews/reviewListV1';
@@ -18,7 +17,7 @@ import { reviewHumanErrorHttpStatus } from './reviewHumanRoutes';
 import { ReviewCommentOperationError } from './comments/errors';
 
 const ReadErrorSchema = z.union([
-    z.strictObject({ error: ReviewCommentOperationErrorCodeV1Schema, message: z.optional(z.string()) }),
+    ReviewCommentReadErrorV1Schema,
     ReviewHumanErrorV1Schema,
     TeamErrorV1Schema,
 ]);
@@ -26,7 +25,7 @@ const errorResponses = { 400: ReadErrorSchema, 403: ReadErrorSchema, 404: ReadEr
     409: ReadErrorSchema, 503: ReadErrorSchema } as const;
 
 type ReadErrorReply = { code(status: 400 | 403 | 404 | 409 | 503): {
-    send(payload: { error: z.infer<typeof ReviewCommentOperationErrorCodeV1Schema> | z.infer<typeof ReviewHumanErrorCodeV1Schema> | z.infer<typeof TeamErrorCodeV1Schema>; message?: string }): unknown;
+    send(payload: z.infer<typeof ReadErrorSchema>): unknown;
 } };
 
 function sendReadError(reply: ReadErrorReply, error: unknown) {

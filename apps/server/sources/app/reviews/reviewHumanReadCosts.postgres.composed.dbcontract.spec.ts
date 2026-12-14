@@ -129,6 +129,35 @@ it('batches human reviewer admission and writes while reusing mutation round fac
     }
 });
 
+it.each(['plain', 'e2ee'] as const)('preserves the Review list cursor refusal through the %s Account Action', async encryptionMode => {
+    const account = await db.account.create({ data: { encryptionMode } });
+    const projectSourceId = randomUUID();
+    for (let index = 0; index < 2; index++) {
+        await db.artifact.create({ data: {
+            id: randomUUID(), accountId: account.id, header: randomBytes(32), body: randomBytes(32),
+            dataEncryptionKey: randomBytes(32), reviewMetadata: { create: {
+                projectSourceId, subjectKind: 'comparison', sourceKind: 'direct',
+                state: 'completed', currentRoundOrdinal: 1, startedAt: new Date(1),
+            } },
+        } });
+    }
+    const token = await auth.createToken(account.id, undefined, { signIn: { none: 'readiness' }, kind: 'account', authority: 'present_user' });
+    const executor = createActionExecutor(createAccountServerActionDeps({ token, serverId: origin, serverHttpBaseUrl: origin }));
+    const context = { surface: 'cli', authority: 'present_user', serverId: origin, bypassApprovals: true } as const;
+    const selection = { limit: 1, projectSourceId, sourceKind: 'direct' } as const;
+    const first = await executor.execute('reviews.list', selection, context);
+    if (!first.ok) throw new Error(`Expected the first Review page, received ${first.errorCode}`);
+    const { cursor } = ReviewListResponseV1Schema.parse(first.result);
+    if (!cursor) throw new Error('Expected the Review list to issue a cursor');
+
+    const refusal = await executor.execute('reviews.list', { ...selection, sourceKind: 'workflow', cursor }, context);
+    expect(refusal).toMatchObject({
+        ok: false,
+        errorCode: 'review_comment_invalid_filter',
+        details: { error: 'review_comment_invalid_filter', message: expect.any(String) },
+    });
+});
+
 it.each(['plain', 'e2ee'] as const)('keeps public %s Review list pages bodyless at 1k/10k owned and shared Reviews', async encryptionMode => {
     const reader = await db.account.create({ data: { encryptionMode } });
     const owner = await db.account.create({ data: { encryptionMode } });
