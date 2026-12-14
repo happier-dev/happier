@@ -16,7 +16,7 @@ import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { createDeploymentEnvironmentHeaderV1 } from '@happier-dev/deployment-protocol/testing/v1';
 import { DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1 } from '@happier-dev/deployment-protocol/v1';
 
-import { createDeferred, createMachineFixture, flushHookEffects, renderHook, renderScreen, standardCleanup, reportPopoverContentLayout, withPopoverWebGlobals } from '@/dev/testkit';
+import { createDeferred, createMachineFixture, flattenTestStyle, flushHookEffects, renderHook, renderScreen, standardCleanup, reportPopoverContentLayout, withPopoverWebGlobals } from '@/dev/testkit';
 import { Modal } from '@/modal';
 import type { ServiceCommandSheetProps } from './command/ServiceCommandSheet';
 import { createHydratedPlainMachineFixture, createMachineReadBatchResponseFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
@@ -26,7 +26,7 @@ import { initializeRealAppRuntimeForTests } from '@/dev/testkit/harness/realAppR
 import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
 import { measureMountedCollections } from '@/dev/testkit/render/renderInCollectionLayout';
 import type { MachinePageTabParams } from '@/components/machines/page/machinePageTabQuery';
-import { ListPresentationProvider } from '@/components/ui/lists/listPresentation';
+import { ListPresentationProvider, PageFrameWidthsContext } from '@/components/ui/lists/listPresentation';
 import { t } from '@/text';
 import { AccountNoticeInvestigationBoundary } from '@/hooks/inbox/AccountNoticeInvestigationProvider';
 import { AgentActionButton } from '@happier-dev/plugin-ui/components';
@@ -321,7 +321,23 @@ function textOf(node: { children: readonly unknown[] }): string {
     return node.children.map(child => typeof child === 'string' ? child : textOf(child as { children: readonly unknown[] })).join('');
 }
 
-async function mount(options: Readonly<{ online?: boolean; params?: MachinePageTabParams; serverId?: string }> = {}) {
+type HostNode = { type: unknown; props: Record<string, unknown>; parent: HostNode | null; children: readonly unknown[] };
+/** Every drawn box a node stands in, the node first. */
+function boxesOf(node: unknown): HostNode[] {
+    const boxes: HostNode[] = [];
+    for (let at = node as HostNode | null; at; at = at.parent) if (typeof at.type === 'string') boxes.push(at);
+    return boxes;
+}
+/** How far in from the screen's edge the boxes around a node start it. */
+function textStart(node: unknown): number {
+    const number = (value: unknown) => (typeof value === 'number' ? value : 0);
+    return boxesOf(node).reduce((offset, box) => {
+        const style = flattenTestStyle(box.props.style as never) as Record<string, unknown>;
+        return offset + number(style.marginLeft ?? style.marginHorizontal) + number(style.paddingLeft ?? style.paddingHorizontal);
+    }, 0);
+}
+
+async function mount(options: Readonly<{ online?: boolean; params?: MachinePageTabParams; serverId?: string; pageWidth?: number }> = {}) {
     const setParams = vi.fn();
     // The Machine page shell's presence fact, which the tab consumes as `online`.
     let setPresence: (online: boolean) => void = () => {};
@@ -333,8 +349,11 @@ async function mount(options: Readonly<{ online?: boolean; params?: MachinePageT
             online={online} params={params} setParams={next => { setParams(next); update(next); }} />;
     }
     // The Machine page shell presents its tabs as a page, which is where the page sentence and its action show.
-    const screen = await renderScreen(<AccountNoticeInvestigationBoundary><ListPresentationProvider value="page"><Route /></ListPresentationProvider></AccountNoticeInvestigationBoundary>);
-    await measureMountedCollections(screen);
+    const { pageWidth } = options;
+    const page = <ListPresentationProvider value="page"><Route /></ListPresentationProvider>;
+    const screen = await renderScreen(<AccountNoticeInvestigationBoundary>{pageWidth === undefined ? page
+        : <PageFrameWidthsContext.Provider value={{ outer: pageWidth, column: pageWidth }}>{page}</PageFrameWidthsContext.Provider>}</AccountNoticeInvestigationBoundary>);
+    await measureMountedCollections(screen, { width: pageWidth ?? 1200 });
     return { screen, setParams, goOffline: async () => { await act(async () => { setPresence(false); }); } };
 }
 
@@ -1111,6 +1130,44 @@ describe('MachineServicesTab rendered production wiring', () => {
         expect(new URLSearchParams(request?.path.split('?')[1]).getAll('environmentIds')).toEqual([environment.id]);
     });
 
+    it.each([['a phone', 390], ['a wide page', 1200]] as const)('counts an app’s services once, whatever is put away, and opens its Environment from the row on %s', async (_label, pageWidth) => {
+        const environment = createDeploymentEnvironmentHeaderV1({ serverId: serverIdentityId,
+            id: 'production-environment', projectSourceId: 'shop-source' });
+        const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
+        const writer = await captureLazyActionAccountContext(serverId);
+        try {
+            await writer.createArtifactDocument({ artifactId: environment.contentArtifactId,
+                header: { kind: DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, title: 'Production' }, body: '{}' });
+        } finally { writer.dispose(); }
+        homes.answer(serverId, '/v1/deployments/environments', { body: { ok: true, items: [environment], nextCursor: null } });
+        homes.answer(serverId, '/v1/projects/sources/shop-source', { body: { ok: true, canManage: true,
+            source: { id: 'shop-source', revision: 1, name: 'Storefront', audience: [], createdByAccountId: accountId } } });
+        // A memory figure to report, so the wide page has a Memory column at all (an empty column is left out).
+        answerResource(MachineServicesListResultV1Schema.parse({ kind: 'snapshot', services: ['Web', 'Worker'].map(name => service(name, {
+            authority: 'project', lifecyclePurpose: 'deployment', environmentId: environment.id,
+            accounting: { memoryBytes: 64 * 1024 * 1024 } })) }));
+        const { screen } = await mount({ pageWidth });
+        const row = `machine-services-environment-${environment.id}`;
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain('Storefront'));
+        // The list mounts once its Environment headers are read, after the page's first layout: lay it out at this width.
+        await measureMountedCollections(screen, { width: pageWidth });
+        // Its band counted the Environment row and the services under it as one number ("3" over "1 environment · 2 services").
+        expect(screen.getTextContent()).toMatch(/Storefront\s*2\D/u);
+        // On a phone the link ends the row, beside both of its lines; on a wide page it stays with the disclosure, off the
+        // Port, Memory and Up columns.
+        const link = boxesOf(screen.findHostByTestId(`${row}:open`));
+        const disclosure = new Set(boxesOf(screen.findHostByTestId(`${row}:disclosure`)));
+        const shared = textOf(link.find(box => disclosure.has(box))!);
+        expect(shared.includes('Production')).toBe(pageWidth === 390);
+        expect(screen.findHostByTestId('machine-service-web:column:memory') === null).toBe(pageWidth === 390);
+        await screen.pressByTestIdAsync(`${row}:open`);
+        expect(router.push).toHaveBeenCalledWith({ pathname: '/deployments/[projectSourceId]', params: {
+            serverId, projectSourceId: 'shop-source', deploymentEnvironment: environment.id } });
+        await screen.pressByTestIdAsync(row);
+        await vi.waitFor(() => expect(screen.findHostByTestId('machine-service-web')).toBeNull());
+        expect(screen.getTextContent()).toMatch(/Storefront\s*2\D/u);
+    });
+
     it('shows the Machine’s exact deployment roles from canonical references with zero services, never from service names', async () => {
         const environment = createDeploymentEnvironmentHeaderV1({ serverId: serverIdentityId,
             id: 'edge-environment', projectSourceId: 'shop-source' });
@@ -1513,6 +1570,21 @@ describe('MachineServicesTab rendered production wiring', () => {
         await vi.waitFor(() => expect(screen.findHostByTestId('machine-service-since')).not.toBeNull());
         await vi.waitFor(() => expect(screen.getTextContent()).toContain('listening on :80'));
         expect(screen.findHostByTestId('machine-service-logs-masking')).not.toBeNull();
+    });
+
+    // D5-4: Health and the facts beside it, and the measured figures, started 4 px left of the page's own words.
+    it('starts a service’s facts and figures on the text edge its state line stands on', async () => {
+        const row = service('Web', { state: 'healthy', health: { status: 'up', since: Date.UTC(2026, 10, 2, 9, 14),
+            observedAtMs: Date.now(), freshness: 'current' } });
+        answerResource(MachineServicesListResultV1Schema.parse({ kind: 'snapshot', services: [row] }));
+        answerAction('machines.services.detail', () => ({ kind: 'service', service: row, accounting: { kind: 'sample',
+            samples: [{ nativeResourceId: 'shop-web-1', cpuPercent: 12, memoryBytes: 48 * 1024 * 1024 }] } }));
+        const { screen } = await mount({ params: { id: 'services', page: 'service', service: row.serviceId } });
+        await vi.waitFor(() => expect(screen.findHostByTestId('machine-service-usage-facts')).not.toBeNull());
+        const edge = textStart(screen.findHostByTestId('machine-service-since'));
+        expect(edge).toBeGreaterThan(0);
+        for (const id of ['machine-service-facts', 'machine-service-usage-facts', 'machine-service-usage-measured'])
+            expect.soft(textStart(screen.findHostByTestId(id)), id).toBe(edge);
     });
 
     it('measures each replica on open and again on Measure again, keeping the last figures while it reads', async () => {

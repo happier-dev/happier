@@ -4,7 +4,7 @@ import { MachineSummaryStrip } from '@/components/machines/summary/MachineSummar
 import { describeMachineAttentionWord } from '@/components/machines/summary/machineResourceSentences';
 import { resolveMachineAttentionWordColor } from '@/components/machines/summary/machineSummaryStripModel';
 import { useMachineResourceSummary } from '@/sync/domains/machines/resources/useMachineResourceSummary';
-import { Platform, StyleSheet as NativeStyleSheet, View } from 'react-native';
+import { Platform, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
 import { StatusDot } from '@/components/ui/status/StatusDot';
@@ -37,39 +37,43 @@ export function MachinePickerStatusLine({ serverId, machineId, parts }: Readonly
 }>): React.ReactElement {
     const reason = useMachinePublishedHeadlineReason(serverId, machineId);
     const rowSubtitleStyle = useItemSubtitleTextStyle();
-    const lineHeight = NativeStyleSheet.flatten(rowSubtitleStyle)?.lineHeight;
     const { theme } = useUnistyles();
-    // One line beside the columns (R4-6): the status gives way first, so the attention reason is always read whole and
-    // a reason that lands while the picker is open never wraps the row onto a second line. The status gives way by
-    // whole facts (D5-6): each later fact wraps onto a clipped second line when it does not fit, so a narrow row reads
-    // "Online · System disk nearly full", never "Online · r… · System disk nearly full". The first fact always stays.
+    // One line beside the columns (R4-6): the attention reason is always read whole, and a reason that lands while the
+    // picker is open never wraps the row onto a second line. The first fact always stays, with the reason right after
+    // it; the later facts give way whole (D5-6): one that does not fit wraps onto a second line, which is never drawn.
+    // So a narrow row reads "Online · System disk nearly full", never "Online · r… · System disk nearly full", and the
+    // facts it drops leave no hole before the reason (W-3). The line is as tall as its lead: a later fact's box has no
+    // height of its own, so the second line adds none whatever the row's text style or scale.
     // A separator opens its own text box, where the web drops a leading plain space ("Online· macOS", D6-1), so the
     // space before it is a non-breaking one.
     return (
-        <View style={statusLineStyles.line}>
-            <View style={[statusLineStyles.status, lineHeight ? { maxHeight: lineHeight } : null]}>
-                {parts.map((part, index) => (
-                    <Text key={`${index}:${part}`} numberOfLines={1}
-                        style={[rowSubtitleStyle, index === 0 ? statusLineStyles.leading : statusLineStyles.fact]}>
-                        {index === 0 ? part : `\u00A0· ${part}`}
-                    </Text>
+        <View style={statusLineStyles.frame}>
+            <View style={statusLineStyles.line}>
+                <View style={statusLineStyles.lead}>
+                    {parts.length > 0 ? <Text numberOfLines={1} style={[rowSubtitleStyle, statusLineStyles.leading]}>{parts[0]}</Text> : null}
+                    {reason ? (
+                        <Text numberOfLines={1} style={[rowSubtitleStyle, statusLineStyles.whole, { color: resolveMachineAttentionWordColor(theme.colors) }]}>
+                            {`${parts.length > 0 ? '\u00A0· ' : ''}${describeMachineAttentionWord(reason)}`}
+                        </Text>
+                    ) : null}
+                </View>
+                {parts.slice(1).map((part, index) => (
+                    <View key={`${index}:${part}`} style={statusLineStyles.fact}>
+                        <Text numberOfLines={1} style={[rowSubtitleStyle, statusLineStyles.whole]}>{`\u00A0· ${part}`}</Text>
+                    </View>
                 ))}
             </View>
-            {reason ? (
-                <Text numberOfLines={1} style={[rowSubtitleStyle, statusLineStyles.reason, { color: resolveMachineAttentionWordColor(theme.colors) }]}>
-                    {`${parts.length > 0 ? '\u00A0· ' : ''}${describeMachineAttentionWord(reason)}`}
-                </Text>
-            ) : null}
         </View>
     );
 }
 
 const statusLineStyles = StyleSheet.create({
-    line: { flexDirection: 'row', alignItems: 'baseline', minWidth: 0 },
-    status: { flexDirection: 'row', flexWrap: 'wrap', overflow: 'hidden', flexShrink: 1, minWidth: 0 },
+    frame: { minWidth: 0 },
+    line: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'flex-start', overflow: 'hidden', minWidth: 0 },
+    lead: { flexDirection: 'row', maxWidth: '100%', minWidth: 0 },
     leading: { flexShrink: 1, minWidth: 0 },
-    fact: { flexShrink: 0 },
-    reason: { flexShrink: 0 },
+    fact: { height: 0, flexShrink: 0 },
+    whole: { flexShrink: 0 },
 });
 
 /**

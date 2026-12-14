@@ -56,6 +56,21 @@ function group(serverId: string, machines: Machine[], overrides: Partial<ActiveS
 
 afterEach(() => clearMachineRequestReachabilityForTest());
 
+it('keeps a shown name out of the list and rail skeletons while metadata hydrates again', () => {
+    const known = machine('collection-rehydrating-known', { displayName: 'Build desk' });
+    const build = (machines: Machine[]) => buildMachineCollection({ groups: [group('a', machines)], groupedByHome: false })
+        .sections.flatMap(section => section.rows);
+    expect(build([known])[0]?.title).toBe('Build desk');
+    const rows = build([
+        { ...known, metadata: null, availability: undefined },
+        machine('collection-never-named', { metadata: null, availability: undefined }),
+    ]);
+    const retained = rows.find(row => row.machineId === known.id);
+    expect(retained?.title).toBe('Build desk');
+    expect(retained?.hydrating).not.toBe(true);
+    expect(rows.find(row => row.machineId === 'collection-never-named')?.hydrating).toBe(true);
+});
+
 it('resolves a cold 400-Machine group in one name pass and reuses the parts for host and native status', () => {
     let nameVisits = 0;
     const roster = Array.from({ length: 395 }, (_, index) => {

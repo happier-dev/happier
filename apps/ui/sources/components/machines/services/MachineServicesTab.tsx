@@ -7,6 +7,7 @@ import {
   type CollectionAnatomy,
   type HappierCollectionGroup,
 } from '@happier-dev/plugin-ui';
+import { isHappierPageRowNarrow } from '@happier-dev/plugin-ui/presentation';
 import type {
   MachineServiceRowV1,
   ManagedServiceUnavailableReasonV1,
@@ -24,7 +25,7 @@ import { IconButton } from '@/components/ui/buttons/IconButton';
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import { ICON_SIZE, Icon } from '@/components/ui/icons/Icon';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
-import { ListPresentationProvider } from '@/components/ui/lists/listPresentation';
+import { ListPresentationProvider, PageFrameWidthsContext } from '@/components/ui/lists/listPresentation';
 import { CoreCollectionScope } from '@/components/ui/lists/collection/CoreCollectionScope';
 import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { SurfaceFreshnessLine } from '@/components/ui/surfaces/SurfaceFreshnessLine';
@@ -175,23 +176,25 @@ function MachineServicesList(
   const groups = React.useMemo(() => {
     const sourceOf = (environmentId: string) => environments.headers.get(environmentId)?.projectSourceId ?? null;
     const bands = new Map<string, { environments: number; services: number }>();
-    let unbanded = 0;
+    const unbanded = { environments: 0, services: 0 };
     for (const { item } of serviceGroups.environments) {
       const source = sourceOf(item.environmentId);
       const services = item.rows.length;
-      if (source === null) { unbanded += 1; continue; }
+      if (source === null) { unbanded.environments += 1; unbanded.services += services; continue; }
       const band = bands.get(source) ?? { environments: 0, services: 0 };
       bands.set(source, { environments: band.environments + 1, services: band.services + services });
     }
     const title = (source: string) => sourceNames.get(source) ?? t('machineServices.groups.deployed');
+    // A band counts its services, whatever is put away: its rows mix Environments with their services, and their sum
+    // counts neither.
+    const said = (band: typeof unbanded) => ({ count: band.services,
+      description: [t('machineServices.groups.environments', { count: band.environments }),
+        t('machineServices.environmentRow.services', { count: band.services })].join(' · ') });
     const ordered = [...bands].sort(([left], [right]) => title(left).localeCompare(title(right)) || left.localeCompare(right));
     return {
       axis: serviceGroups.groupKeys.flatMap<HappierCollectionGroup>((key) => key === 'deployed' ? [
-        ...ordered.map(([source, band]) => ({ key: `${SOURCE_GROUP_PREFIX}${source}`, title: title(source),
-          description: [t('machineServices.groups.environments', { count: band.environments }),
-            t('machineServices.environmentRow.services', { count: band.services })].join(' · ') })),
-        ...(unbanded > 0 ? [{ key, title: t('machineServices.groups.deployed'),
-          detail: t('machineServices.groups.environments', { count: unbanded }) }] : []),
+        ...ordered.map(([source, band]) => ({ key: `${SOURCE_GROUP_PREFIX}${source}`, title: title(source), ...said(band) })),
+        ...(unbanded.environments > 0 ? [{ key, title: t('machineServices.groups.deployed'), ...said(unbanded) }] : []),
       ] : [{ key, title: t(`machineServices.groups.${key}`),
         ...(key === 'infrastructure' ? { description: t('machineServices.groups.infrastructureDescription') } : {}) }]),
       groupOf: (item: ServicesListItem): string => {
@@ -240,6 +243,8 @@ function MachineServicesList(
   const deployHere = React.useCallback(() => {
     openNewApp(null, { serverId, machineId });
   }, [machineId, openNewApp, serverId]);
+  // The list draws its columns by this same rule: where a page row has no room for them, its end is free for the link.
+  const narrow = isHappierPageRowNarrow(React.useContext(PageFrameWidthsContext)?.column);
   const anatomy = React.useMemo<CollectionAnatomy<ServicesListItem>>(
     () => ({
       glyph: (item) => (
@@ -253,9 +258,11 @@ function MachineServicesList(
       // members: the whole member row moves in, its mark-to-title gap unchanged. The list draws one level.
       wrapItem: (item, content) => item.kind === 'service' && item.environmentId !== null
         ? <View style={{ paddingLeft: theme.space.s20 }}>{content}</View> : content,
-      // The Environment row's disclosure says whether its services are shown, and its Open environment link stands
-      // beside it at every width: a trailing action would take the row's end and shift its Port, Memory and Up cells
-      // off the columns its services and the header share.
+      // The Environment row's disclosure says whether its services are shown. Its Open environment link ends the row,
+      // centred on both its lines, where the row has no columns (a phone); beside Port, Memory and Up a trailing action
+      // would shift the row's cells off the columns its services and the header share, so there it stands with the
+      // disclosure.
+      ...(narrow ? { action: (item: ServicesListItem) => item.kind === 'environment' ? environmentLink(item.environmentId) : null } : {}),
       titleControls: (item) => item.kind !== 'environment' ? null : (
         <View style={{ flexDirection: 'row', alignItems: 'center', gap: theme.space.s8 }}>
           <IconButton testID={`machine-services-environment-${item.environmentId}:disclosure`} variant="plain"
@@ -263,7 +270,7 @@ function MachineServicesList(
             expanded={!closedEnvironments.has(item.environmentId)}
             accessibilityLabel={t('machineServices.environmentRow.disclosure', { environment: environmentTitle(item.environmentId) })}
             onPress={() => toggleEnvironment(item.environmentId)} />
-          {environmentLink(item.environmentId)}
+          {narrow ? null : environmentLink(item.environmentId)}
         </View>
       ),
       title: (item) => item.kind === 'environment' ? environmentTitle(item.environmentId) : machineServiceDisplayName(item.row),
@@ -287,7 +294,7 @@ function MachineServicesList(
         ? `machine-services-environment-${item.environmentId}` : `machine-service-${item.row.serviceId}`,
       columnTitles: { title: t('machineServices.columns.service'), titleMeta: t('machineServices.columns.port') },
     }),
-    [closedEnvironments, environmentLink, environmentTitle, theme.colors.text.secondary, theme.space.s20, theme.space.s8,
+    [closedEnvironments, environmentLink, environmentTitle, narrow, theme.colors.text.secondary, theme.space.s20, theme.space.s8,
       toggleEnvironment],
   );
 

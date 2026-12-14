@@ -18,13 +18,13 @@ import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import { DropdownMenu, type DropdownMenuItem } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { ICON_SIZE, Icon } from '@/components/ui/icons/Icon';
+import { BareSectionContent } from '@/components/ui/lists/BareSectionContent';
 import { FactStrip, type FactStripFact } from '@/components/ui/lists/FactStrip';
 import { FieldLayout, FieldValue } from '@/components/ui/lists/FieldRow';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { SubjectTriggersSection } from '@/components/workflows/triggers/SubjectTriggersSection';
 import { ListPresentationProvider } from '@/components/ui/lists/listPresentation';
-import { PAGE_LIST_METRICS } from '@/components/ui/lists/pageListMetrics';
 import { SurfaceFreshnessLine } from '@/components/ui/surfaces/SurfaceFreshnessLine';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { Text } from '@/components/ui/text/Text';
@@ -328,24 +328,33 @@ function MachineServicePresent(props: Readonly<{
             ? serviceActions.outcome.failure?.failureCause?.errorCode ?? serviceActions.outcome.code : undefined}
         /> : null}
         {portOpen?.reason ? (
-          <Text variant="meta" testID="machine-service-open-reason" style={[styles.outcome, styles.words, { color: theme.colors.text.secondary }]}>
-            {portOpen.reason}
-          </Text>
+          <BareSectionContent>
+            <Text variant="meta" testID="machine-service-open-reason" style={[styles.outcome, { color: theme.colors.text.secondary }]}>
+              {portOpen.reason}
+            </Text>
+          </BareSectionContent>
         ) : null}
         {adoptable ? (
-          <Text variant="body" testID="machine-service-watched-note" style={[styles.since, { color: theme.colors.text.secondary }]}>
-            {t('machineServices.adopt.watchedNote', { service: serviceName })}
-          </Text>
+          <BareSectionContent>
+            <Text variant="body" testID="machine-service-watched-note" style={[styles.since, { color: theme.colors.text.secondary }]}>
+              {t('machineServices.adopt.watchedNote', { service: serviceName })}
+            </Text>
+          </BareSectionContent>
         ) : null}
         {since === null ? null : (
           // The page's state line (lab `services/detail`) reads in ink: it is what the service is doing now.
-          <Text variant="body" testID="machine-service-since" style={[styles.since, { color: theme.colors.text.primary }]}>
-            {since}
-          </Text>
+          <BareSectionContent>
+            <Text variant="body" testID="machine-service-since" style={[styles.since, { color: theme.colors.text.primary }]}>
+              {since}
+            </Text>
+          </BareSectionContent>
         )}
-        <View style={styles.facts}>
-          <FactStrip facts={facts} testID="machine-service-facts" />
-        </View>
+        {/* The page's words, facts and figures stand on its text edge with the section titles (BareSectionContent). */}
+        <BareSectionContent>
+          <View style={styles.facts}>
+            <FactStrip facts={facts} testID="machine-service-facts" />
+          </View>
+        </BareSectionContent>
         {control.outcome ? <MachineServiceControlOutcomeNotice outcome={control.outcome}
           service={serviceName} machine={machineName} testID="machine-service-control-outcome" style={styles.outcome} /> : null}
       </ItemGroup>
@@ -353,7 +362,7 @@ function MachineServicePresent(props: Readonly<{
           over the Machine's range. The history reads while this page is presented, with or without a sample. */}
       <ItemGroup title={t('machineServices.usage.title')} surface="none" testID="machine-service-usage">
       {usage && detail ? (
-        <>
+        <BareSectionContent>
           <FactStrip facts={usage} testID="machine-service-usage-facts" />
           {/* One quiet line under the figures (lab `services/usage`): when they were measured, and Measure again. */}
           <View style={styles.measured} testID="machine-service-usage-measured">
@@ -365,7 +374,7 @@ function MachineServicePresent(props: Readonly<{
             <TextLinkButton testID="machine-service-measure" size="meta" tone="strong" disabled={measuring}
               label={t('machineServices.usage.measure')} onPress={measure} />
           </View>
-        </>
+        </BareSectionContent>
       ) : null}
       </ItemGroup>
       {/* The history's own groups follow Usage on the page's section edge. A Machine that isn't answering has no
@@ -608,11 +617,6 @@ const styles = StyleSheet.create((theme) => ({
   },
   since: {
     marginTop: theme.space.s12,
-    // The page's words stand with its name and description, a step in from the sheets (MachineTabSubHead).
-    paddingLeft: PAGE_LIST_METRICS.headingOpticalInsetPx,
-  },
-  words: {
-    paddingLeft: PAGE_LIST_METRICS.headingOpticalInsetPx,
   },
   outcome: {
     marginTop: theme.space.s8,

@@ -1,7 +1,7 @@
 import type { ActiveSelectionMachineGroup } from '../hooks/useActiveSelectionMachineGroups';
 import { describeMachineRuntimePresence, projectMachineManagedPresence, type MachineManagedPresence } from '@/utils/sessions/machinePresenceLine';
 import { resolveMachineFleetPresence, partitionMachineFleetPresence, type MachineFleetPresence } from '@/sync/domains/machines/reachability/machineReachability';
-import { describeMachineLockedReason, formatMachineDisplayNameParts, isMachineDisplayHydrating, resolveMachineDisplayNameParts } from '@/utils/sessions/machineDisplayNames';
+import { describeMachineLockedReason, formatMachineDisplayNameParts, isMachineDisplayNamePending, resolveMachineDisplayNameParts } from '@/utils/sessions/machineDisplayNames';
 import { formatOSPlatform } from '@/utils/sessions/sessionUtils';
 import { buildMachineOwnershipGroups, describeMachineSharedOwnership, describeMachineSharedGroupTitle } from '@/sync/domains/machines/machineOwnershipGroups';
 import { t } from '@/text';
@@ -296,7 +296,7 @@ export function buildMachineCollection(input: Omit<MachinePresetCollectionInput,
                     presenceSource: { machine: presenceMachine, managedPresence, scope: group.accountScope },
                     fleetPresence,
                     ...(presence.showStatus ? { presenceWord: presence.label } : {}),
-                    ...(isMachineDisplayHydrating(machine) ? { hydrating: true as const } : {}),
+                    ...(isMachineDisplayNamePending(machine) ? { hydrating: true as const } : {}),
                     title,
                     titleParts,
                     host: !managedMachine && host && host !== titleParts.name ? host : null,
