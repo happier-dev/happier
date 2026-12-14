@@ -35,6 +35,8 @@ import { useWorkspaceOpenActions } from '@/components/appShell/workspace/useWork
 
 import { useSettingsValues } from '@/sync/store/settingsReadHooks';
 import { storage, useStorage, useProfile, useSetting, useSessionOrganizationProjection } from '@/sync/domains/state/storage';
+import type { StorageSubscriptionScope } from '@/sync/domains/state/storageSubscriptions';
+import { resolveSessionListHomeSubscriptionKeys } from '@/sync/domains/session/listing/sessionListRowStateLookup';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { useDaemonMergedProjectionInputs } from '@/agents/backendCatalog/useDaemonMergedProjectionInputs';
 import { readAgentSessionCompactionAvailability, readCurrentProjectedAgentCapabilities } from '@/agents/backendCatalog/currentAgentCapabilities';
@@ -260,6 +262,8 @@ function readCurrentSessionForOpenMenu(sessionId: string, fallback: Session): Se
     ? current
     : fallback;
 }
+
+const EMPTY_STORAGE_SUBSCRIPTION_KEYS: readonly PropertyKey[] = Object.freeze([]);
 
 function readCurrentSessionActionTargetSnapshot(
   state: Pick<StorageState, 'sessionListRowsByServerId'>,
@@ -573,10 +577,10 @@ function SessionHeaderActionMenuRows(props: SessionHeaderMenuRowsProps) {
   const isSessionConnected = getSessionStatus(session).isConnected;
   const isListPinned = organizationProjection?.pinsBySessionId[props.sessionId]?.listPinned === true;
   const isRailPinned = organizationProjection?.pinsBySessionId[props.sessionId]?.railPinned === true;
-  const readSessionActionSnapshot = (state: StorageState) => readCurrentSessionActionTargetSnapshot(
-    state, props.sessionId, sessionServerId ?? null, session,
-  );
-  const buildSessionActionTarget = (snapshot: ReturnType<typeof readSessionActionSnapshot>) => createSessionActionTarget({
+  const readSessionActionSnapshot = React.useCallback((state: Pick<StorageState, 'sessionListRowsByServerId'>) => (
+    readCurrentSessionActionTargetSnapshot(state, props.sessionId, sessionServerId ?? null, session)
+  ), [props.sessionId, sessionServerId, session]);
+  const buildSessionActionTarget = React.useCallback((snapshot: ReturnType<typeof readSessionActionSnapshot>) => createSessionActionTarget({
     session: snapshot,
     ownerSession: session,
     serverId: sessionServerId ?? null,
@@ -588,33 +592,97 @@ function SessionHeaderActionMenuRows(props: SessionHeaderMenuRowsProps) {
     resumeCapabilityOptions,
     isPinned: isListPinned,
     isRailPinned,
-  });
+  }), [
+    attentionStandingEnabled,
+    currentUserId,
+    followEditor.enabled,
+    isAttentionStandingSession,
+    isListPinned,
+    isRailPinned,
+    isSessionConnected,
+    resumeCapabilityOptions,
+    session,
+    sessionServerId,
+  ]);
+  const sessionActionRowSubscriptionScope = React.useMemo<StorageSubscriptionScope>(() => {
+    const keys = resolveSessionListHomeSubscriptionKeys(sessionServerId);
+    const rowKeys = keys.length > 0 ? keys : EMPTY_STORAGE_SUBSCRIPTION_KEYS;
+    // Closed-menu decision checks also read this session's loaded message records (for unread/read state).
+    // Scoping both maps prevents wakes from other servers' rows and from unrelated sessions' messages.
+    return detailPresented
+      ? { sessionListRowsByServerId: rowKeys }
+      : {
+          sessionListRowsByServerId: rowKeys,
+          sessionMessages: props.sessionId ? [props.sessionId] : EMPTY_STORAGE_SUBSCRIPTION_KEYS,
+        };
+  }, [detailPresented, props.sessionId, sessionServerId]);
+  // Memoize the latest `{ snapshot, sessionMessages, target, decisions }` per builder identity so
+  // unrelated same-server row updates (which keep this session's row & message references unchanged)
+  // skip `createSessionActionTarget` + `JSON.stringify`, and render reuses the target built in-selector.
+  const cachedSessionActionTarget = React.useMemo(() => {
+    let lastSnapshot: ReturnType<typeof readSessionActionSnapshot> | undefined;
+    let lastSessionMessages: StorageState['sessionMessages'][string] | undefined;
+    let lastTarget: ReturnType<typeof createSessionActionTarget> | undefined;
+    let lastDecisions: string | undefined;
+    const getTarget = (
+      snapshot: ReturnType<typeof readSessionActionSnapshot>,
+      sessionMessages: StorageState['sessionMessages'][string] | undefined,
+    ) => {
+      if (
+        lastTarget !== undefined
+        && Object.is(lastSnapshot, snapshot)
+        && Object.is(lastSessionMessages, sessionMessages)
+      ) {
+        return lastTarget;
+      }
+      lastSnapshot = snapshot;
+      lastSessionMessages = sessionMessages;
+      lastTarget = buildSessionActionTarget(snapshot);
+      lastDecisions = undefined;
+      return lastTarget;
+    };
+    const getDecisions = (
+      snapshot: ReturnType<typeof readSessionActionSnapshot>,
+      sessionMessages: StorageState['sessionMessages'][string] | undefined,
+    ) => {
+      if (
+        lastDecisions !== undefined
+        && Object.is(lastSnapshot, snapshot)
+        && Object.is(lastSessionMessages, sessionMessages)
+      ) {
+        return lastDecisions;
+      }
+      const target = getTarget(snapshot, sessionMessages);
+      lastDecisions = describeSessionActionTargetDecisions(target);
+      return lastDecisions;
+    };
+    return { getTarget, getDecisions };
+  }, [buildSessionActionTarget]);
   // Open, the executable target follows the live row. Closed, the header needs only which Actions the
   // row offers, so it subscribes to those decisions: a streamed row write (seq, activity, thinking) or
   // a text-only message revision commits nothing, while a read, access or lifecycle change does.
-  const openSessionActionSnapshot = useStorage((state) => detailPresented ? readSessionActionSnapshot(state) : null);
-  const closedSessionActionDecisions = useStorage((state) => detailPresented
-    ? null
-    : describeSessionActionTargetDecisions(buildSessionActionTarget(readSessionActionSnapshot(state))));
-  const sessionActionTarget = React.useMemo(
-    () => buildSessionActionTarget(openSessionActionSnapshot ?? readSessionActionSnapshot(storage.getState())),
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- the builders close over exactly these inputs.
-    [
-      attentionStandingEnabled,
-      closedSessionActionDecisions,
-      currentUserId,
-      followEditor.enabled,
-      isAttentionStandingSession,
-      isListPinned,
-      isRailPinned,
-      isSessionConnected,
-      openSessionActionSnapshot,
-      props.sessionId,
-      resumeCapabilityOptions,
-      session,
-      sessionServerId,
-    ],
-  );
+  const selectSessionActionState = React.useMemo(() => (
+    detailPresented
+      ? (state: StorageState) => readSessionActionSnapshot(state)
+      : (state: StorageState) => cachedSessionActionTarget.getDecisions(
+          readSessionActionSnapshot(state),
+          state.sessionMessages?.[props.sessionId],
+        )
+  ), [cachedSessionActionTarget, detailPresented, props.sessionId, readSessionActionSnapshot]);
+  const sessionActionSelection = useStorage(selectSessionActionState, sessionActionRowSubscriptionScope);
+  const sessionActionTarget = React.useMemo(() => {
+    const state = storage.getState();
+    const snapshot = detailPresented && typeof sessionActionSelection !== 'string'
+      ? sessionActionSelection
+      : readSessionActionSnapshot(state);
+    return cachedSessionActionTarget.getTarget(snapshot, state.sessionMessages?.[props.sessionId]);
+  }, [
+    cachedSessionActionTarget,
+    detailPresented,
+    props.sessionId,
+    readSessionActionSnapshot,
+    sessionActionSelection,
+  ]);
   const organizationActions = useMountedActionExecution(sessionServerId ?? null);
   const organizationEditors = useSessionOrganizationEditors({ target: sessionActionTarget,
     sourceLabel: getSessionName(session), projection: organizationProjection,
