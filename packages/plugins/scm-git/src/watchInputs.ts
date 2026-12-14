@@ -25,18 +25,31 @@ export const readGitWorkspaceWatchInputs: NonNullable<NonNullable<ScmBackend['wo
     }
     const commandPaths = readCurrentBackendRuntimeServices()?.repositoryFileSystem?.commandPaths;
     const commandDirectory = commandPaths?.toCommandPath(context.cwd) ?? context.cwd;
-    const metadata = [
-        join(identity.gitDirPath, 'HEAD'), join(identity.gitDirPath, 'index'),
-        join(identity.gitDirPath, 'config.worktree'), join(identity.commonDirPath, 'config'),
-        join(identity.commonDirPath, 'packed-refs'), join(identity.commonDirPath, 'info', 'exclude'),
+    const toHostPath = (path: string) => commandPaths?.fromCommandPath(path) ?? path;
+    const configMetadata = [
+        join(identity.gitDirPath, 'HEAD'),
+        join(identity.gitDirPath, 'config.worktree'),
+        join(identity.commonDirPath, 'config'),
+    ];
+    // `.git/index` can alter tracked vs untracked-ignored directory visibility (`git add -f` / `git rm --cached`),
+    // and repo/global exclude files alter ignore rules, without ever changing Git config or watched input paths.
+    const ignoreMetadata = [
+        join(identity.gitDirPath, 'index'),
+        join(identity.commonDirPath, 'info', 'exclude'),
+    ];
+    // Branch refs, stash, and packed-refs invalidate SCM status only; they cannot alter ignore rules or watched config paths.
+    const statusMetadata = [
+        join(identity.commonDirPath, 'packed-refs'),
         join(identity.commonDirPath, 'refs', 'stash'),
     ];
-    if (identity.branchName) metadata.push(join(identity.commonDirPath, 'refs', 'heads', identity.branchName));
-    const paths = new Set(metadata.map(path => commandPaths?.fromCommandPath(path) ?? path));
-    function addConfigPath(path: string): void {
+    if (identity.branchName) statusMetadata.push(join(identity.commonDirPath, 'refs', 'heads', identity.branchName));
+    const paths = new Set(configMetadata.map(toHostPath));
+    const ignorePaths = new Set(ignoreMetadata.map(toHostPath));
+    const statusPaths = new Set(statusMetadata.map(toHostPath));
+    function addWatchPath(target: Set<string>, path: string): void {
         const absolute = resolve(commandDirectory, path);
         try {
-            paths.add(commandPaths?.fromCommandPath(absolute) ?? absolute);
+            target.add(toHostPath(absolute));
         } catch (error) {
             // System and global configuration outside the admitted workspace are not observable here.
             if (error instanceof Error && 'code' in error && error.code === 'workspace_root_unsafe') return;
@@ -46,13 +59,25 @@ export const readGitWorkspaceWatchInputs: NonNullable<NonNullable<ScmBackend['wo
     const fields = origins.stdout.split('\0');
     for (let index = 0; index + 1 < fields.length; index += 2) {
         const origin = fields[index];
-        if (origin.startsWith('file:')) addConfigPath(origin.slice('file:'.length));
+        if (origin.startsWith('file:')) addWatchPath(paths, origin.slice('file:'.length));
     }
     // Origins omit absent files. Git's own candidates keep first creation observable too.
     for (const config of [globalConfig, systemConfig]) {
-        for (const path of config.stdout.split(/\r?\n/u).filter(Boolean)) addConfigPath(path);
+        for (const path of config.stdout.split(/\r?\n/u).filter(Boolean)) addWatchPath(paths, path);
     }
     const excludePath = excludes.stdout.trim();
-    if (excludePath) addConfigPath(excludePath);
-    return { paths: [...paths], workspaceFileNames: ['.gitignore', '.git'] };
+    if (excludePath) addWatchPath(ignorePaths, excludePath);
+    for (const path of paths) {
+        ignorePaths.delete(path);
+        statusPaths.delete(path);
+    }
+    for (const path of ignorePaths) {
+        statusPaths.delete(path);
+    }
+    return {
+        paths: [...paths],
+        ignorePaths: [...ignorePaths],
+        statusPaths: [...statusPaths],
+        workspaceFileNames: ['.gitignore', '.git'],
+    };
 };

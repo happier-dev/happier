@@ -22,12 +22,14 @@ function failure(code: string, message: string): Error {
     return Object.assign(new Error(message), { code });
 }
 
+type WatchedInputKind = 'config' | 'ignore' | 'status';
+
 /** One observation lifetime. Demand and sharing belong to the daemon's subscription owner. */
 export function startScmWorkspaceWatch(options: StartScmWorkspaceWatchOptions): () => void {
     const source = options.source ?? currentWorkspaceSource();
     let active = true;
     let disposeTree: () => void = () => undefined;
-    const metadata = new Map<string, () => void>();
+    const metadata = new Map<string, Readonly<{ kind: WatchedInputKind; stop: () => void }>>();
     const lifetimeController = new AbortController();
     let finish: () => void = () => undefined;
     const lifetime = new Promise<void>(resolve => { finish = resolve; });
@@ -36,7 +38,7 @@ export function startScmWorkspaceWatch(options: StartScmWorkspaceWatchOptions): 
         active = false;
         lifetimeController.abort();
         disposeTree();
-        for (const stop of metadata.values()) stop();
+        for (const entry of metadata.values()) entry.stop();
         metadata.clear();
         finish();
     };
@@ -100,10 +102,11 @@ export function startScmWorkspaceWatch(options: StartScmWorkspaceWatchOptions): 
         };
         let refreshInFlight = false;
         let refreshPending = false;
+        let reconcileMetadataPending = false;
         const sourceChanged = (path?: string) => {
             if (!active) return;
             if (path && workspaceFileNames.has(basename(path))) {
-                scheduleRefresh();
+                scheduleRefresh(true);
             } else if (!path || !isIgnored(path)) options.onChange();
         };
         const replaceTree = async () => {
@@ -116,7 +119,10 @@ export function startScmWorkspaceWatch(options: StartScmWorkspaceWatchOptions): 
                     ...(process.platform === 'darwin' || process.platform === 'win32' ? {} : {
                         shouldWatchDirectory: path => !isIgnored(path),
                     }),
-                    onBeforeDirectoryChange: async () => { await readIgnored(); },
+                    onBeforeDirectoryChange: async (changedPath) => {
+                        if (changedPath && isIgnored(changedPath)) return;
+                        await readIgnored();
+                    },
                     onStructuralChange: sourceChanged,
                     onFileChange: sourceChanged,
                 }], { onReady: resolveReady, onUnavailable: unavailable });
@@ -124,35 +130,44 @@ export function startScmWorkspaceWatch(options: StartScmWorkspaceWatchOptions): 
             await Promise.race([ready, lifetime]);
         };
         const reconcileMetadata = async () => {
-            const inputs = await integration.watchInputs!({ context });
+            const inputs = await runWithWorkspaceSource(source, () => integration.watchInputs!({ context }));
             if (!active) return;
             workspaceFileNames = new Set(inputs.workspaceFileNames);
-            const paths = new Set(inputs.paths);
-            for (const [path, stop] of metadata) {
-                if (!paths.has(path)) {
+            const desired = new Map<string, WatchedInputKind>();
+            for (const path of inputs.statusPaths ?? []) desired.set(path, 'status');
+            for (const path of inputs.ignorePaths ?? []) desired.set(path, 'ignore');
+            for (const path of inputs.paths) desired.set(path, 'config');
+            for (const [path, entry] of metadata) {
+                if (desired.get(path) !== entry.kind) {
                     metadata.delete(path);
-                    stop();
+                    entry.stop();
                 }
             }
             const attachments: Promise<void>[] = [];
-            for (const path of paths) {
+            for (const [path, kind] of desired) {
                 if (!active) return;
                 if (metadata.has(path)) continue;
+                const onFileChange = kind === 'status'
+                    ? () => { if (active) options.onChange(); }
+                    : kind === 'ignore'
+                        ? () => { scheduleRefresh(false); }
+                        : () => { scheduleRefresh(true); };
                 const attached = new Promise<void>(resolveAttached => {
-                    const stop = source.watchFile(path, () => { scheduleRefresh(); }, {
+                    const stop = source.watchFile(path, onFileChange, {
                         emitInitial: false,
                         recovery: 'events',
                         onWatcherAttached: resolveAttached,
                         onWatcherUnavailable: unavailable,
                     });
-                    metadata.set(path, stop);
+                    metadata.set(path, { kind, stop });
                 });
                 attachments.push(attached);
             }
             await Promise.race([Promise.all(attachments), lifetime]);
         };
-        function scheduleRefresh() {
+        function scheduleRefresh(reconcileMetadataNeeded: boolean) {
             if (!active) return;
+            if (reconcileMetadataNeeded) reconcileMetadataPending = true;
             if (refreshInFlight) {
                 refreshPending = true;
                 return;
@@ -162,18 +177,24 @@ export function startScmWorkspaceWatch(options: StartScmWorkspaceWatchOptions): 
                 try {
                     do {
                         refreshPending = false;
+                        const shouldReconcileMetadata = reconcileMetadataPending;
+                        reconcileMetadataPending = false;
                         await readIgnored();
                         if (!active) return;
-                        await reconcileMetadata();
-                        if (!active) return;
+                        if (shouldReconcileMetadata) {
+                            await reconcileMetadata();
+                            if (!active) return;
+                        }
                         if (ignored !== watchedIgnored) await replaceTree();
                         if (active) options.onChange();
-                    } while (active && refreshPending);
+                    } while (active && (refreshPending || reconcileMetadataPending));
                 } catch (error) {
                     unavailable(error);
                 } finally {
                     refreshInFlight = false;
-                    if (active && refreshPending) scheduleRefresh();
+                    if (active && (refreshPending || reconcileMetadataPending)) {
+                        scheduleRefresh(reconcileMetadataPending);
+                    }
                 }
             })();
         }

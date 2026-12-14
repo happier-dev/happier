@@ -512,7 +512,12 @@ export type WorkspaceIntegrationHandlers = Readonly<{
     }>) => Promise<ReadonlySet<string>>;
     /** Inputs whose native changes invalidate a presented workspace's SCM projection. */
     watchInputs?: (input: Readonly<{ context: BackendRuntimeContext }>) => Promise<Readonly<{
+        /** Config and HEAD paths whose changes can alter both watched inputs and ignore rules. */
         paths: readonly string[];
+        /** Optional ignore-rule or index paths whose changes can alter ignore filtering without changing watched inputs. */
+        ignorePaths?: readonly string[];
+        /** Optional volatile status-only paths whose changes invalidate SCM status without altering ignore rules or watched inputs. */
+        statusPaths?: readonly string[];
         workspaceFileNames: readonly string[];
     }>>;
     inspectWorkspaceLocation?: (
