@@ -129,6 +129,7 @@ export function presentApprovalFailure(
     const runtimeRefusal = readRuntimeActionDisabledReason(error) ? { error: (error as { error: string }).error } : null;
     return { reason: presentActionExecutionFailure({ ok: false,
         errorCode: diagnosticCode ?? 'approval_execution_failed', failureCause: availability.failure, ...runtimeRefusal,
+        ...(typeof error === 'object' && error !== null && 'details' in error ? { details: error.details } : {}),
         ...(publicReason ? { message: publicReason } : {}) }, reason).reason, code: diagnosticCode };
 }
 
