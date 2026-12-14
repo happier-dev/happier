@@ -19078,7 +19078,7 @@ settingsSession: {
             state_merged: "mesclado",
             state_closed: "fechado",
             noPrsTitle: "Nenhum PR vinculado por evidência exata ainda",
-            noPrsReason: "Um PR aparece quando o checkpoint de uma sessão alcança seus commits.",
+            noPrsReason: "Work associa os pull requests do HEAD atual do repositório aos checkpoints das sessões.",
             linkedPrs: "PRs vinculados",
             commits: "Commits",
             turns: "Turnos",

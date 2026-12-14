@@ -19252,7 +19252,7 @@ settingsSession: {
             state_merged: "マージ済み",
             state_closed: "クローズ",
             noPrsTitle: "正確な根拠でリンクされた PR はまだありません",
-            noPrsReason: "セッションのチェックポイントがコミットに到達すると PR が表示されます。",
+            noPrsReason: "Work では、現在チェックアウトしている HEAD のプルリクエストをセッションのチェックポイントと照合します。",
             linkedPrs: "リンク済み PR",
             commits: "コミット",
             turns: "ターン",

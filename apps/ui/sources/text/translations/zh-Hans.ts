@@ -18613,7 +18613,7 @@ settingsSession: {
             state_merged: "已合并",
             state_closed: "已关闭",
             noPrsTitle: "尚无通过确切证据关联的 PR",
-            noPrsReason: "会话检查点到达其提交后，PR 就会出现。",
+            noPrsReason: "Work 会将当前检出 HEAD 对应的拉取请求与会话检查点进行匹配。",
             linkedPrs: "已关联的 PR",
             commits: "提交",
             turns: "轮次",

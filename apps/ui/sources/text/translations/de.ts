@@ -19125,7 +19125,7 @@ settingsSession: {
             state_merged: "gemergt",
             state_closed: "geschlossen",
             noPrsTitle: "Noch kein PR durch genaue Belege verknüpft",
-            noPrsReason: "Ein PR erscheint, sobald der Checkpoint einer Sitzung seine Commits erreicht.",
+            noPrsReason: "Work ordnet Pull Requests für den aktuellen HEAD des Repositorys den Checkpoints von Sitzungen zu.",
             linkedPrs: "Verknüpfte PRs",
             commits: "Commits",
             turns: "Turns",

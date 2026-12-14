@@ -15076,6 +15076,7 @@ settingsSession: {
             activeBasis_peakParallel: "有代理程式工作的日子",
         }, work: {
             funnelMerged: "連結到已合併的 PR",
+            noPrsReason: "Work 會將目前簽出的 HEAD 所對應的拉取請求與工作階段的檢查點進行比對。",
             workUnreadOtherSome: "部分工作階段無法讀取",
             costElapsedCaption: "自首次用量記錄起經過的時間。",
             phasesElapsedCaption: "自首個觀測到的事件起經過的時間。",

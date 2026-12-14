@@ -19310,7 +19310,7 @@ settingsSession: {
         state_merged: "scalony",
         state_closed: "zamknięty",
         noPrsTitle: "Żaden PR nie jest jeszcze powiązany dokładnymi dowodami",
-        noPrsReason: "PR pojawi się, gdy punkt kontrolny sesji obejmie jego commity.",
+        noPrsReason: "Work dopasowuje pull requesty dla bieżącego HEAD repozytorium do punktów kontrolnych sesji.",
         linkedPrs: "Powiązane PR",
         commits: "Commity",
         turns: "Tury",

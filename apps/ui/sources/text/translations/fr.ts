@@ -18844,7 +18844,7 @@ settingsSession: {
             state_merged: "fusionnée",
             state_closed: "fermée",
             noPrsTitle: "Aucune PR liée par une preuve exacte pour l'instant",
-            noPrsReason: "Une PR apparaît dès que le point de contrôle d'une session atteint ses commits.",
+            noPrsReason: "Work associe les demandes de fusion du HEAD actuel du dépôt aux points de contrôle des sessions.",
             linkedPrs: "PR liées",
             commits: "Commits",
             turns: "Tours",

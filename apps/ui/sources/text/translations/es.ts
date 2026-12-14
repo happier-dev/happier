@@ -18969,7 +18969,7 @@ settingsSession: {
             state_merged: "fusionado",
             state_closed: "cerrado",
             noPrsTitle: "Aún no hay PR vinculados con evidencia exacta",
-            noPrsReason: "Un PR aparece cuando el punto de control de una sesión llega a sus commits.",
+            noPrsReason: "Work vincula las solicitudes de incorporación del HEAD actual del repositorio con los puntos de control de las sesiones.",
             linkedPrs: "PR vinculados",
             commits: "Commits",
             turns: "Turnos",

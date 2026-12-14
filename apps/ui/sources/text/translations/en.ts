@@ -21784,7 +21784,7 @@ const enUsage = {
       state_merged: "merged",
       state_closed: "closed",
       noPrsTitle: "No PR is linked by exact evidence yet",
-      noPrsReason: "A PR appears once a session's checkpoint reaches its commits.",
+      noPrsReason: "Work matches pull requests for the current checkout head to session checkpoints.",
       linkedPrs: "Linked PRs",
       commits: "Commits",
       turns: "Turns",

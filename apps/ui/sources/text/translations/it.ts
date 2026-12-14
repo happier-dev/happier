@@ -19345,7 +19345,7 @@ settingsSession: {
             state_merged: "unita",
             state_closed: "chiusa",
             noPrsTitle: "Nessuna PR collegata da prove esatte",
-            noPrsReason: "Una PR appare quando il checkpoint di una sessione raggiunge i suoi commit.",
+            noPrsReason: "Work associa le pull request dell’HEAD attuale del repository ai checkpoint delle sessioni.",
             linkedPrs: "PR collegate",
             commits: "Commit",
             turns: "Turni",
