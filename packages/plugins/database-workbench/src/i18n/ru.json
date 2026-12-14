@@ -474,7 +474,7 @@
   "plugins.database.insights.openConsole": "Открыть в Консоли",
   "plugins.database.insights.resetSince": "после прошлого просмотра сбор статистики начался заново",
   "plugins.database.insights.rows": "Строки",
-  "plugins.database.insights.rowsApprox": "Строк: ~{rows}",
+  "plugins.database.insights.rowsApprox": "Строк: {rows}",
   "plugins.database.insights.rowsPerCall": "Строк на вызов",
   "plugins.database.insights.schema": "Схема",
   "plugins.database.insights.seqShare": "{share} сканирований читают всю таблицу",

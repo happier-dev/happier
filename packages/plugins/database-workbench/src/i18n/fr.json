@@ -474,7 +474,7 @@
   "plugins.database.insights.openConsole": "Ouvrir dans la Console",
   "plugins.database.insights.resetSince": "les statistiques ont été réinitialisées depuis votre dernière consultation",
   "plugins.database.insights.rows": "Lignes",
-  "plugins.database.insights.rowsApprox": "~{rows} lignes",
+  "plugins.database.insights.rowsApprox": "{rows} lignes",
   "plugins.database.insights.rowsPerCall": "Lignes par appel",
   "plugins.database.insights.schema": "Schéma",
   "plugins.database.insights.seqShare": "{share} des parcours lisent toute la table",

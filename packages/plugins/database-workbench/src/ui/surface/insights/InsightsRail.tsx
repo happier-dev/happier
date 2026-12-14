@@ -11,7 +11,6 @@ import {
   ItemGroup,
   LoadingState,
   Row,
-  ScrollArea,
   Stack,
   Text,
   usePluginTranslation,
@@ -178,7 +177,7 @@ function readChange(context: RenderContext): StatementChange | undefined {
 export function InsightsDetailsTab(props: Readonly<{ context: RenderContext; targetKey: string; statementKey?: string }>) {
   const { statementKey, targetKey } = props;
   const instance = useWorkbenchInstance();
-  if (!statementKey) return <ScrollArea><NativeFindings key={targetKey} targetKey={targetKey} target={instance.target(targetKey).target} /></ScrollArea>;
+  if (!statementKey) return <NativeFindings key={targetKey} targetKey={targetKey} target={instance.target(targetKey).target} />;
   return <StatementDetailsTab context={props.context} targetKey={targetKey} statementKey={statementKey} />;
 }
 

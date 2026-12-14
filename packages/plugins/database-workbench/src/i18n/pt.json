@@ -474,7 +474,7 @@
   "plugins.database.insights.openConsole": "Abrir no Console",
   "plugins.database.insights.resetSince": "as estatísticas foram reiniciadas desde a última consulta",
   "plugins.database.insights.rows": "Linhas",
-  "plugins.database.insights.rowsApprox": "~{rows} linhas",
+  "plugins.database.insights.rowsApprox": "{rows} linhas",
   "plugins.database.insights.rowsPerCall": "Linhas por chamada",
   "plugins.database.insights.schema": "Esquema",
   "plugins.database.insights.seqShare": "{share} das varreduras leram a tabela inteira",

@@ -474,7 +474,7 @@
   "plugins.database.insights.openConsole": "In der Konsole öffnen",
   "plugins.database.insights.resetSince": "Die Statistik wurde seit deinem letzten Besuch zurückgesetzt",
   "plugins.database.insights.rows": "Zeilen",
-  "plugins.database.insights.rowsApprox": "~{rows} Zeilen",
+  "plugins.database.insights.rowsApprox": "{rows} Zeilen",
   "plugins.database.insights.rowsPerCall": "Zeilen pro Aufruf",
   "plugins.database.insights.schema": "Schema",
   "plugins.database.insights.seqShare": "{share} der Scans lesen die ganze Tabelle",

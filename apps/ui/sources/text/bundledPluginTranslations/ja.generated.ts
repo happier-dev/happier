@@ -2043,7 +2043,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.database.insights.prepareBrief": "要約を作成",
   "plugins.database.insights.resetSince": "前回の確認後に統計がリセットされました",
   "plugins.database.insights.rows": "行数",
-  "plugins.database.insights.rowsApprox": "約 {rows} 行",
+  "plugins.database.insights.rowsApprox": "{rows} 行",
   "plugins.database.insights.rowsPerCall": "1 回の呼び出しあたりの行数",
   "plugins.database.insights.schema": "スキーマ",
   "plugins.database.insights.sendBrief": "要約を送信",

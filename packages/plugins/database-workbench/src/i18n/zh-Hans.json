@@ -474,7 +474,7 @@
   "plugins.database.insights.openConsole": "在控制台中打开",
   "plugins.database.insights.resetSince": "统计信息在你上次查看后已重置",
   "plugins.database.insights.rows": "行数",
-  "plugins.database.insights.rowsApprox": "约 {rows} 行",
+  "plugins.database.insights.rowsApprox": "{rows} 行",
   "plugins.database.insights.rowsPerCall": "每次调用的行数",
   "plugins.database.insights.schema": "模式",
   "plugins.database.insights.seqShare": "{share} 的扫描读取整张表",

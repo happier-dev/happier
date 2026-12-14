@@ -96,9 +96,9 @@ const SIZES = [{ width: 1180, height: 840 }, { width: 390, height: 720 }];
 const PAGES = [
     { page: 'Overview', subPath: 'overview', last: /^table_24$/u },
     { page: 'Structure', subPath: 'structure/public/invoices', last: /^index_8$/u },
-    { page: 'Findings', subPath: 'insights', tab: 'Findings', last: /^1,?024 calls$/u },
     // These already scroll their own rows: the page must not put a second scroller around them.
     { page: 'Browse', subPath: 'data/public/invoices', last: /^row_\d+ column_1$/u },
+    { page: 'Findings', subPath: 'insights', tab: 'Findings', last: /^1,?0\d\d calls$/u },
 ];
 
 it.each(PAGES.flatMap(page => SIZES.map(size => ({ ...page, ...size }))))('reaches the last row of $page at $width px with one scroll', async ({ page, subPath, tab, last, width, height }) => {

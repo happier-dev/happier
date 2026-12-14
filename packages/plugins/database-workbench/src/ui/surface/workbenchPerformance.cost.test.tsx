@@ -459,10 +459,13 @@ describe('Database Workbench UI render & measurement cost contracts', () => {
             expect(settledReads).toBeGreaterThanOrEqual(1);
             expect(settledReads).toBeLessThanOrEqual(3);
 
-            const buttons = (await mounted.getAllByRole('button')).filter(el => el.name?.includes('calls'));
-            expect(buttons.length).toBeGreaterThanOrEqual(6);
-            for (let i = 0; i < 6; i += 1) {
-                await mounted.press(buttons[i]!);
+            const names = (await mounted.getAllByRole('button')).map(el => el.name ?? '').filter(name => name.includes('calls'));
+            expect(names.length).toBeGreaterThanOrEqual(6);
+            for (const name of names.slice(0, 6)) {
+                // A finding opens over its list at this width; Back returns to it.
+                await mounted.press(await mounted.getByRole('button', { name }));
+                await settle(6);
+                await mounted.press(await mounted.getByRole('button', { name: 'Back' }));
                 await settle(6);
             }
 

@@ -2043,7 +2043,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.database.insights.prepareBrief": "Przygotuj podsumowanie",
   "plugins.database.insights.resetSince": "od ostatniego sprawdzenia zresetowano statystyki",
   "plugins.database.insights.rows": "Wiersze",
-  "plugins.database.insights.rowsApprox": "Szacowana liczba wierszy: ~{rows}",
+  "plugins.database.insights.rowsApprox": "Szacowana liczba wierszy: {rows}",
   "plugins.database.insights.rowsPerCall": "Wiersze na wywołanie",
   "plugins.database.insights.schema": "Schemat",
   "plugins.database.insights.sendBrief": "Wyślij podsumowanie",

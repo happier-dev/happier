@@ -474,7 +474,7 @@
   "plugins.database.insights.openConsole": "Open in Console",
   "plugins.database.insights.resetSince": "statistics restarted since your last look",
   "plugins.database.insights.rows": "Rows",
-  "plugins.database.insights.rowsApprox": "~{rows} rows",
+  "plugins.database.insights.rowsApprox": "{rows} rows",
   "plugins.database.insights.rowsPerCall": "Rows per call",
   "plugins.database.insights.schema": "Schema",
   "plugins.database.insights.seqShare": "{share} of scans read the whole table",

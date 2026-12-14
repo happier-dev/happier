@@ -2043,7 +2043,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.database.insights.prepareBrief": "Zusammenfassung erstellen",
   "plugins.database.insights.resetSince": "Die Statistik wurde seit deinem letzten Besuch zurückgesetzt",
   "plugins.database.insights.rows": "Zeilen",
-  "plugins.database.insights.rowsApprox": "~{rows} Zeilen",
+  "plugins.database.insights.rowsApprox": "{rows} Zeilen",
   "plugins.database.insights.rowsPerCall": "Zeilen pro Aufruf",
   "plugins.database.insights.schema": "Schema",
   "plugins.database.insights.sendBrief": "Zusammenfassung senden",

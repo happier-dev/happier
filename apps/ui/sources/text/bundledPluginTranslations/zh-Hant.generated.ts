@@ -2043,7 +2043,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.database.insights.prepareBrief": "準備摘要",
   "plugins.database.insights.resetSince": "統計資料在你上次查看後已重新開始收集",
   "plugins.database.insights.rows": "資料列",
-  "plugins.database.insights.rowsApprox": "約 {rows} 筆資料列",
+  "plugins.database.insights.rowsApprox": "{rows} 筆資料列",
   "plugins.database.insights.rowsPerCall": "每次呼叫的資料列數",
   "plugins.database.insights.schema": "結構描述",
   "plugins.database.insights.sendBrief": "傳送摘要",

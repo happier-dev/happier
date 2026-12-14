@@ -22,7 +22,8 @@ import {
 import { useDatabaseRelations, useDatabaseInsights, useDatabaseTableStats } from '../../hooks.js';
 import { CataloguePagination } from '../CataloguePagination.js';
 import { WORKBENCH_DISPLAY_PAGE_ROWS } from '../mount.js';
-import { formatAgo, formatCount, formatPercent, ratio } from './format.js';
+import { approxRowsLabel } from '../sizes.js';
+import { formatAgo, formatPercent, ratio } from './format.js';
 import { InsightsSetup } from './InsightsSetup.js';
 
 type TableRow = Extract<
@@ -69,13 +70,14 @@ function scanLine(row: TableRow, translate: PluginTranslate): string | null {
   );
 }
 
+/** A table's size in rows: the catalogue's estimate, as the rail and Overview say it, else the statistics' live rows. */
+const rowsLabel = (row: TableRow) => approxRowsLabel(row.estimatedRows ?? row.liveRows);
+
 function tableByline(row: TableRow, translate: PluginTranslate): string {
-  const estimate = row.liveRows ?? row.estimatedRows;
+  const rows = rowsLabel(row);
   return [
-    estimate !== undefined
-      ? translate('plugins.database.insights.rowsApprox', '~{rows} rows', {
-          rows: formatCount(estimate) ?? estimate,
-        })
+    rows !== undefined
+      ? translate('plugins.database.insights.rowsApprox', '{rows} rows', { rows })
       : null,
     scanLine(row, translate),
   ]
@@ -118,10 +120,7 @@ function TablesCollection(
         minWidth: 90,
         priority: 4,
         align: 'end',
-        render: (row) => {
-          const estimate = row.liveRows ?? row.estimatedRows;
-          return <Text variant="body" value={estimate === undefined ? '—' : `~${formatCount(estimate) ?? estimate}`} />;
-        },
+        render: (row) => <Text variant="body" value={rowsLabel(row) ?? '—'} />,
       },
       {
         key: 'size',

@@ -1,4 +1,4 @@
-import { displayDatabaseStatementShape } from '@happier-dev/plugin-ui/components';
+import { Collection, displayDatabaseStatementShape, useHappierCollection, type CollectionAnatomy } from '@happier-dev/plugin-ui/components';
 import * as React from 'react';
 import {
   DATABASE_INSIGHTS_FINDINGS_DISMISS_ACTION_ID_V1,
@@ -11,16 +11,17 @@ import {
   DatabaseFindingReadResultV1Schema,
   DatabaseFindingsListResultV1Schema,
   type DatabaseFailureV1,
+  type DatabaseFindingsListResultV1,
   type DatabaseRelationV1,
   type DatabaseStatsReadV1,
   type DatabaseTargetV1,
 } from '@happier-dev/plugin-sdk/database';
 import { projectNativeJsonValueForTransport } from '@happier-dev/plugin-sdk/protocol';
 import { isPluginError } from '@happier-dev/plugin-sdk';
-import { Action, Button, ContentInset, EmptyState, ErrorState, Item, ItemGroup, Row, Select, Stack, Text, usePluginTranslation } from '@happier-dev/plugin-ui';
+import { Action, Button, ContentInset, ErrorState, Icon, IconButton, LoadingState, Row, ScrollArea, Select, Stack, Text, usePluginTranslation } from '@happier-dev/plugin-ui';
 import { type PluginActionExecution, useExecutePluginAction, usePluginSurfaceActivity } from '@happier-dev/plugin-ui/hostApi';
 import { workbenchTargetKey } from '../../../targetIdentity.js';
-import { useWorkbenchInstance } from '../../hooks.js';
+import { useDatabaseInsights, useWorkbenchInstance, WorkbenchProvider } from '../../hooks.js';
 import { ACTIVITY_READ } from './ActivityView.js';
 import { FindingBrief } from './FindingBrief.js';
 import { formatCount, formatDuration, formatMoment } from './format.js';
@@ -80,92 +81,186 @@ function failureDetails(failure: DatabaseFailureV1): string {
   return reason ? `${failure.code} (${reason})` : failure.code;
 }
 
-export function NativeFindings({ target, targetKey }: Readonly<{
+export function NativeFindings({ target, targetKey, onDetailIsPageChange }: Readonly<{
   target: DatabaseTargetV1; targetKey: string;
+  /** A phone's opened finding is the page: what stands above the list steps aside. */
+  onDetailIsPageChange?: (isPage: boolean) => void;
 }>) {
   const t = usePluginTranslation();
   const [group, setGroup] = React.useState<EvidenceGroup>('statements');
+  // The page's own statistics name a listed statement; this view starts no read of its own for them.
+  const statements = useDatabaseInsights(targetKey, STATEMENTS_BY_TOTAL_TIME, false).observation;
+  const shapes = React.useMemo(() => new Map(
+    statements?.status === 'available' && statements.group === 'statements'
+      ? statements.data.flatMap(row => row.shape === undefined ? [] : [[row.key, displayDatabaseStatementShape(row.shape)] as const])
+      : [],
+  ), [statements]);
   const groups = [
     { value: 'statements', label: t('plugins.database.insights.statements', 'Statements') },
     { value: 'tables', label: t('plugins.database.insights.tables', 'Tables') },
     { value: 'indexes', label: t('plugins.database.insights.indexes', 'Indexes') },
     { value: 'activity', label: t('plugins.database.insights.activity', 'Activity') },
   ] as const;
-  return <Stack gap="medium" grow>
-    <Select label={t('plugins.database.insights.findingGroup', 'Evidence')} options={groups} value={group}
-      onChange={value => { const selected = groups.find(option => option.value === value); if (selected) setGroup(selected.value); }} />
-    {group === 'tables' || group === 'indexes' ? (
-      <InsightsSchemaSelection targetKey={targetKey}>
-        {schema => <SchemaFindings key={JSON.stringify([group, schema])} target={target} group={group} schema={schema} />}
-      </InsightsSchemaSelection>
-    ) : <FindingsGroup key={group} target={target} request={group === 'statements' ? STATEMENTS_BY_TOTAL_TIME : ACTIVITY_READ} />}
-  </Stack>;
+  const choice = <Select presentation="segmented" label={t('plugins.database.insights.findingGroup', 'Evidence')} options={groups} value={group}
+    onChange={value => { const selected = groups.find(option => option.value === value); if (selected) setGroup(selected.value); }} />;
+  const shared = { target, shapes, choice, onDetailIsPageChange };
+  return group === 'tables' || group === 'indexes' ? (
+    <InsightsSchemaSelection targetKey={targetKey}>
+      {schema => <SchemaFindings key={JSON.stringify([group, schema])} {...shared} group={group} schema={schema} />}
+    </InsightsSchemaSelection>
+  ) : <FindingsGroup key={group} {...shared} request={group === 'statements' ? STATEMENTS_BY_TOTAL_TIME : ACTIVITY_READ} />;
 }
 
-function SchemaFindings({ target, group, schema }: Readonly<{
-  target: DatabaseTargetV1; group: 'tables' | 'indexes'; schema: string;
+type FindingsView = Readonly<{
+  target: DatabaseTargetV1;
+  /** The statement behind a finding, where the page has already loaded it. */
+  shapes: ReadonlyMap<string, string>;
+  /** Which evidence the list reads, at the list's head. */
+  choice: React.ReactNode;
+  onDetailIsPageChange?: (isPage: boolean) => void;
+}>;
+
+function SchemaFindings({ group, schema, ...view }: FindingsView & Readonly<{
+  group: 'tables' | 'indexes'; schema: string;
 }>) {
   const request = React.useMemo<DatabaseStatsReadV1>(() => ({
     kind: 'stats.read', group, selection: insightsSchemaStatsSelection(schema),
   }), [group, schema]);
-  return <FindingsGroup target={target} request={request} />;
+  return <FindingsGroup {...view} request={request} />;
 }
 
-function FindingsGroup({ target, request }: Readonly<{
-  target: DatabaseTargetV1; request: DatabaseStatsReadV1;
+type Finding = Extract<DatabaseFindingsListResultV1, { ok: true }>['findings'][number];
+const findingKey = (finding: Finding) => finding.recordKey;
+const NO_FINDINGS: readonly Finding[] = [];
+const EMPTY_SET: ReadonlySet<string> = new Set();
+
+/** The choice of evidence, when it was read, and Refresh, in one line above the findings. */
+function FindingsLead({ choice, asOfMs, refresh }: Readonly<{ choice: React.ReactNode; asOfMs?: number; refresh: () => void }>) {
+  const t = usePluginTranslation();
+  return <ContentInset>
+    <Row gap="small" align="center" justify="space-between" wrap>
+      {choice}
+      <Row gap="small" align="center">
+        {asOfMs === undefined ? null : <Text tone="secondary" variant="meta"
+          value={t('plugins.database.insights.asOf', 'as of {time}', { time: formatMoment(asOfMs) })} />}
+        <IconButton accessibilityLabel={t('plugins.database.refresh', 'Refresh')} icon={<Icon name="refresh" />} onPress={refresh} />
+      </Row>
+    </Row>
+  </ContentInset>;
+}
+
+function FindingsGroup({ target, request, shapes, choice, onDetailIsPageChange }: FindingsView & Readonly<{
+  request: DatabaseStatsReadV1;
 }>) {
   const t = usePluginTranslation();
-  const [recordKey, select] = React.useState<string | null>(null);
+  const instance = useWorkbenchInstance();
+  const [openKey, setOpenKey] = React.useState<string | null>(null);
+  const [detailIsPage, setDetailIsPage] = React.useState(false);
+  const reportDetailIsPage = React.useCallback((isPage: boolean) => {
+    setDetailIsPage(isPage);
+    onDetailIsPageChange?.(isPage);
+  }, [onDetailIsPageChange]);
   const [hidden, setHidden] = React.useState<ReadonlySet<string>>(() => new Set());
   const { execution, refresh, demandError } = useFindingAction(listAction, target, request);
   const parsed = React.useMemo(
     () => (execution.status === 'success' ? DatabaseFindingsListResultV1Schema.safeParse(execution.result) : null),
     [execution],
   );
-  if (demandError) return <Failure details={demandError.details} retry={refresh} />;
-  if (execution.status === 'idle' || execution.status === 'pending') {
-    return <Text tone="secondary">{t('plugins.database.insights.sourceLoading', 'Loading findings…')}</Text>;
-  }
-  if (execution.status !== 'success') {
-    return <Action.Failure execution={execution} onRetry={refresh} retryLabel={t('plugins.database.retry', 'Try again')} />;
-  }
-  if (!parsed?.success) return <Failure retry={refresh} />;
-  if (!parsed.data.ok) return <Failure details={failureDetails(parsed.data)} retry={refresh} />;
-  const { observation } = parsed.data;
-  const findings = parsed.data.findings.filter(finding => !finding.dismissalKey || !hidden.has(finding.dismissalKey));
-  const selected = findings.find(finding => finding.recordKey === recordKey);
+  const listed = parsed?.success && parsed.data.ok ? parsed.data : null;
+  const findings = React.useMemo(
+    () => listed?.findings.filter(finding => !finding.dismissalKey || !hidden.has(finding.dismissalKey)) ?? NO_FINDINGS,
+    [hidden, listed],
+  );
+  const byKey = React.useMemo(() => new Map(findings.map(finding => [finding.recordKey, finding])), [findings]);
+  const model = useHappierCollection({
+    items: findings, keyOf: findingKey, openKey: openKey !== null && byKey.has(openKey) ? openKey : null, onOpenChange: setOpenKey,
+  });
+  const anatomy = React.useMemo<CollectionAnatomy<Finding>>(() => {
+    const calls = ({ summary }: Finding) => summary.calls === undefined ? null : formatCount(summary.calls, { full: true }) ?? summary.calls;
+    const time = ({ summary }: Finding) => formatDuration(summary.totalTimeMs);
+    const callsLine = (finding: Finding) => {
+      const count = calls(finding);
+      return count === null ? null : t('plugins.database.insights.findingCalls', '{count} calls', { count });
+    };
+    const name = ({ object, recordKey }: Finding) => object ? object.kind === 'index' ? object.name : object.relation.name : shapes.get(recordKey);
+    const title = (finding: Finding) => name(finding)
+      ?? (finding.summary.blocking ? t('plugins.database.insights.findingBlockers', '{count} blockers', { count: String(finding.summary.blocking.blockers) })
+        : callsLine(finding) ?? t('plugins.database.insights.sourceRecords', '{count} records', { count: String(finding.summary.records) }));
+    // A finding named by its calls doesn't say them again.
+    const facts = (finding: Finding) => [name(finding) === undefined ? null : callsLine(finding), time(finding)].filter(Boolean).join(' · ') || null;
+    return {
+      glyph: () => null,
+      loadingGlyph: false,
+      title,
+      titleIdentifier: finding => name(finding) !== undefined,
+      byline: facts,
+      accessibilityLabel: title,
+      columnTitles: { title: request.group === 'statements' ? t('plugins.database.insights.statement', 'Statement')
+        : request.group === 'tables' ? t('plugins.database.insights.table', 'Table')
+          : t('plugins.database.insights.findings', 'Findings') },
+      fields: request.group !== 'statements' ? [] : [
+        { key: 'calls', title: t('plugins.database.insights.calls', 'Calls'), minWidth: 92, priority: 1, align: 'end',
+          render: finding => <Text variant="body" value={calls(finding) ?? '—'} /> },
+        { key: 'total', title: t('plugins.database.insights.totalTime', 'Total time'), minWidth: 110, priority: 2, align: 'end',
+          render: finding => <Text variant="body" numberOfLines={1} value={time(finding) ?? '—'} /> },
+      ],
+    };
+  }, [request.group, shapes, t]);
+  const lead = detailIsPage ? null : <FindingsLead choice={choice} asOfMs={listed?.observation.observedWindow.toMs} refresh={refresh} />;
+  const failure = demandError ? <Failure details={demandError.details} retry={refresh} />
+    : execution.status === 'idle' || execution.status === 'pending' || listed ? null
+      : execution.status !== 'success' ? <Action.Failure execution={execution} onRetry={refresh} retryLabel={t('plugins.database.retry', 'Try again')} />
+        : <Failure {...(parsed?.success && !parsed.data.ok ? { details: failureDetails(parsed.data) } : {})} retry={refresh} />;
   return <Stack gap="medium" grow>
-    <ContentInset>
-      <Stack gap="medium">
-        <Text tone="secondary">{formatMoment(observation.observedWindow.toMs)}</Text>
-        <Button size="small" variant="secondary" title={t('plugins.database.refresh', 'Refresh')} onPress={refresh} />
-      </Stack>
-    </ContentInset>
-    {findings.length === 0 ? <EmptyState layout="line" title={t('plugins.database.insights.sourceEmpty', 'No findings')} /> : <ItemGroup>
-      {findings.map(finding => {
-        const { object, summary } = finding;
-        const title = object ? object.kind === 'index' ? object.name : object.relation.name
-          : summary.blocking ? t('plugins.database.insights.findingBlockers', '{count} blockers', { count: String(summary.blocking.blockers) })
-          : summary.calls === undefined ? t('plugins.database.insights.sourceRecords', '{count} records', { count: String(summary.records) })
-            : t('plugins.database.insights.findingCalls', '{count} calls', { count: formatCount(summary.calls, { full: true }) ?? summary.calls });
-        return <Item key={finding.recordKey} title={title} accessibilityLabel={title} subtitle={formatDuration(summary.totalTimeMs) ?? undefined}
-          onPress={() => select(finding.recordKey)} selected={finding.recordKey === recordKey} />;
-      })}
-    </ItemGroup>}
-    {selected ? <NativeFinding key={selected.recordKey} target={target} request={request} recordKey={selected.recordKey}
-      relation={selected.object?.relation} dismissalKey={selected.dismissalKey} onDismiss={key => {
-        setHidden(current => new Set([...current, key]));
-        select(null);
-      }} /> : null}
+    {lead}
+    {failure ?? <Collection
+      testID="database-insights-findings"
+      accessibilityLabel={t('plugins.database.insights.findings', 'Findings')}
+      model={model}
+      anatomy={anatomy}
+      presentation="table"
+      detail="auto"
+      detailOpenIntent="explicit"
+      collapsedGroups={EMPTY_SET}
+      loading={listed === null}
+      empty={<ContentInset><Text tone="secondary" value={t('plugins.database.insights.sourceEmpty', 'No findings')} /></ContentInset>}
+      minListWidth={420}
+      minDetailWidth={340}
+      preferredListRatio={0.62}
+      detailHeader={key => {
+        const object = byKey.get(key)?.object;
+        return { title: object ? object.kind === 'index' ? object.name : object.relation.name
+          : request.group === 'statements' ? t('plugins.database.insights.statement', 'Statement')
+            : t('plugins.database.insights.findings', 'Findings') };
+      }}
+      renderDetail={(key, { pushed }) => {
+        const finding = byKey.get(key);
+        return finding === undefined ? null : <WorkbenchProvider instance={instance}>
+          <NativeFinding key={key} target={target} request={request} recordKey={key} isPage={pushed}
+            onDetailIsPageChange={reportDetailIsPage} relation={finding.object?.relation} dismissalKey={finding.dismissalKey}
+            onDismiss={dismissed => {
+              setHidden(current => new Set([...current, dismissed]));
+              setOpenKey(null);
+            }} />
+        </WorkbenchProvider>;
+      }}
+    />}
   </Stack>;
 }
 
-function NativeFinding({ target, request, recordKey, relation, dismissalKey, onDismiss }: Readonly<{
+function NativeFinding({ target, request, recordKey, isPage, onDetailIsPageChange, relation, dismissalKey, onDismiss }: Readonly<{
   target: DatabaseTargetV1; request: DatabaseStatsReadV1; recordKey: string;
+  /** Pushed over its list (a phone): the finding is the page. */
+  isPage: boolean;
+  onDetailIsPageChange: (isPage: boolean) => void;
   relation?: DatabaseRelationV1;
   dismissalKey?: string; onDismiss: (key: string) => void;
 }>) {
   const t = usePluginTranslation();
+  React.useLayoutEffect(() => {
+    onDetailIsPageChange(isPage);
+    return () => onDetailIsPageChange(false);
+  }, [isPage, onDetailIsPageChange]);
   const selectedRequest = React.useMemo(() => {
     if (relation && (request.group === 'tables' || request.group === 'indexes')) {
       return { ...request, selection: { relation } };
@@ -181,7 +276,7 @@ function NativeFinding({ target, request, recordKey, relation, dismissalKey, onD
   );
   if (demandError) return <Failure details={demandError.details} retry={refresh} />;
   if (execution.status === 'idle' || execution.status === 'pending') {
-    return <Text tone="secondary">{t('plugins.database.insights.sourceLoading', 'Loading findings…')}</Text>;
+    return <LoadingState layout="line" rows={3} />;
   }
   if (execution.status !== 'success') {
     return <Action.Failure execution={execution} onRetry={refresh} retryLabel={t('plugins.database.retry', 'Try again')} />;
@@ -202,9 +297,9 @@ function NativeFinding({ target, request, recordKey, relation, dismissalKey, onD
         : t('plugins.database.insights.dismissFailed', 'The finding could not be dismissed.'));
     }
   };
-  return <Stack gap="small">
+  return <ScrollArea><Stack gap="medium">
     <ContentInset>
-      <Stack gap="small">
+      <Stack gap="medium">
         {shape ? <Text>{shape}</Text> : null}
         {finding.coverage.status === 'partial' ? <Text tone="secondary">{finding.coverage.reasons.join(', ')}</Text> : null}
         <Row gap="small" wrap>
@@ -216,5 +311,5 @@ function NativeFinding({ target, request, recordKey, relation, dismissalKey, onD
     </ContentInset>
     {typeof dismissError === 'string' ? <ErrorState layout="line" title={dismissError} />
       : dismissError && <Action.Failure execution={dismissError} />}
-  </Stack>;
+  </Stack></ScrollArea>;
 }

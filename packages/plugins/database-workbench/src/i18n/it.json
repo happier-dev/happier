@@ -474,7 +474,7 @@
   "plugins.database.insights.openConsole": "Apri nella Console",
   "plugins.database.insights.resetSince": "le statistiche sono ripartite dopo la tua ultima consultazione",
   "plugins.database.insights.rows": "Righe",
-  "plugins.database.insights.rowsApprox": "~{rows} righe",
+  "plugins.database.insights.rowsApprox": "{rows} righe",
   "plugins.database.insights.rowsPerCall": "Righe per chiamata",
   "plugins.database.insights.schema": "Schema",
   "plugins.database.insights.seqShare": "Il {share} delle scansioni ha letto l’intera tabella",

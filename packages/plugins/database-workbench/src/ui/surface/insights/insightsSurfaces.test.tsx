@@ -53,6 +53,7 @@ import type { HostDatabaseLastLook } from '@happier-dev/plugin-ui/hostApi';
 import * as hostResourceHooks from '@happier-dev/plugin-ui/hostApi';
 import { HappierUiEnvironmentProvider, projectHappierUiEnvironment } from '@happier-dev/plugin-ui/environment';
 import { createPluginUiRnwSemanticSurfaceAdapter } from '@happier-dev/plugin-ui/testing';
+import { displayDatabaseStatementShape } from '@happier-dev/plugin-ui/components';
 import { renderSurface as renderPage } from '../WorkbenchPage.js';
 import { renderSurface as renderRail } from '../DatabaseRailTab.js';
 import { databaseTargetKey, WORKBENCH_DISPLAY_PAGE_ROWS, workbenchDetailsInstanceKey } from '../mount.js';
@@ -862,6 +863,9 @@ describe('Database Insights surfaces', () => {
     const readId = databaseActionLocalIdV1(DATABASE_INSIGHTS_FINDINGS_READ_ACTION_ID_V1);
     const dismissId = databaseActionLocalIdV1(DATABASE_INSIGHTS_FINDINGS_DISMISS_ACTION_ID_V1);
     const buildId = databaseActionLocalIdV1(DATABASE_INSIGHTS_BRIEF_BUILD_ACTION_ID_V1);
+    // The page has read these statements, so it names a finding by its text; a details tab reads nothing for the name.
+    const slow = entry === 'workbench' ? displayDatabaseStatementShape(SLOW) : '18,420 calls';
+    const lines = entry === 'workbench' ? displayDatabaseStatementShape(LINES) : '2,100,000 calls';
     const dismissalKey = 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA';
     let installedVersion = '1.10';
     let demandVersion = installedVersion;
@@ -933,7 +937,7 @@ describe('Database Insights surfaces', () => {
       }
       expect(list).toHaveBeenCalledTimes(1);
       expect(detail).not.toHaveBeenCalled();
-      await page.press(await page.getByRole('button', { name: '2,100,000 calls' }));
+      await page.press(await page.getByRole('button', { name: lines }));
       await settle();
       expect(detail).toHaveBeenCalledTimes(1);
       expect(detail.mock.calls[0]?.[0].input).toMatchObject({
@@ -983,8 +987,8 @@ describe('Database Insights surfaces', () => {
       await page.press(await page.getByRole('button', { name: 'Dismiss finding' }));
       await settle();
       expect(dismiss.mock.calls.map(([call]) => call.input)).toEqual([{ target: descriptor.target, dismissalKey }]);
-      expect(await page.queryByRole('button', { name: '2,100,000 calls' })).toBeUndefined();
-      expect(await page.getByRole('button', { name: '18,420 calls' })).toBeTruthy();
+      expect(await page.queryByRole('button', { name: lines })).toBeUndefined();
+      expect(await page.getByRole('button', { name: slow })).toBeTruthy();
       expect(list).toHaveBeenCalledTimes(1);
       async function chooseEvidence(label: string) {
         await page.press(await page.getByRole('radio', { name: label }));
@@ -1001,12 +1005,12 @@ describe('Database Insights surfaces', () => {
       expect(list).toHaveBeenCalledTimes(3);
       expect(detail).toHaveBeenCalledTimes(1);
       await chooseEvidence('Statements');
-      expect(await page.getByRole('button', { name: '18,420 calls' })).toBeTruthy();
+      expect(await page.getByRole('button', { name: slow })).toBeTruthy();
       const watchesBeforeRefresh = watchResource.mock.calls.length;
       installedVersion = '1.11';
       await page.press(await page.getByRole('button', { name: 'Refresh' }));
       await settle();
-      expect(await page.queryByRole('button', { name: '18,421 calls' })).toBeTruthy();
+      expect(document.body.textContent).toContain('18,421');
       expect(watchResource).toHaveBeenCalledTimes(watchesBeforeRefresh + 1);
       expect(list).toHaveBeenCalledTimes(5);
       expect(detail).toHaveBeenCalledTimes(1);

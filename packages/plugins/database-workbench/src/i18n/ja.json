@@ -474,7 +474,7 @@
   "plugins.database.insights.openConsole": "コンソールで開く",
   "plugins.database.insights.resetSince": "前回の確認後に統計がリセットされました",
   "plugins.database.insights.rows": "行数",
-  "plugins.database.insights.rowsApprox": "約 {rows} 行",
+  "plugins.database.insights.rowsApprox": "{rows} 行",
   "plugins.database.insights.rowsPerCall": "1 回の呼び出しあたりの行数",
   "plugins.database.insights.schema": "スキーマ",
   "plugins.database.insights.seqShare": "スキャンの {share} がテーブル全体を読み取り",
