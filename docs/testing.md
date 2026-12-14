@@ -757,9 +757,13 @@ In current 0.3 development, the Linux host admission broker owns capacity and
 arrival order within each priority tier, with head-floor reservation and backfill. CPU reservations share
 that queue and each slot's lifetime with memory. The broker reads the OS's
 available logical-core count once at startup. Each offer pass subtracts held
-reservations and the current Linux runnable count, excluding the sampling broker
-and runnable threads attributed to admitted job scopes. This counts work outside
-admission, such as database and stack activity. The queue head can ignore outside
+reservations and the host's busy cores outside admitted job scopes. Busy cores
+come from `/proc/stat` and each scope's `cpu.stat` over the last complete
+one-second window of the existing capacity catch-up. An instant run-queue count
+is not used: nl3 read 69-236 runnable threads within 10 s on 2026-12-14 while
+46% of its cores idled. Until the broker's first window completes, the whole
+host counts as busy. This counts work outside admission, such as database and
+stack activity. The queue head can ignore outside
 CPU pressure when the host has no active slot or the head has waited through its
 reservation delay. It still needs enough unreserved memory and physical cores.
 When an aged head fits memory, it has priority for the next CPU release that can
@@ -1668,10 +1672,10 @@ separate dependency-install turn and releases that turn before joining the
 entry-load queue.
 For CPU, the worker grant includes headroom above the exact identity's
 successful-run history. A readable dedicated scope charges the larger of its
-rounded historical CPU demand and its current runnable threads, with the
+rounded historical CPU demand and its busy cores over the last window, with the
 historical floor bounded by the grant. After a duration overrun, or when an
 aged CPU waiter is held up by a cold scope, that scope charges at least one core
-plus any runnable demand above it. Offered work and unmeasurable scopes keep
+plus any busy demand above it. Offered work and unmeasurable scopes keep
 their grants. The existing capacity catch-up revisits blocked CPU requests.
 Source-workspace plugin packs, author checks and interactive daemon
 registration wait for compiler capacity when declared bundled author

@@ -14,7 +14,7 @@ import { readLinuxProcessPssKiB, readLinuxWorkerProcesses } from './service_memo
 import { createWorkspaceBuildResourceObservation, isWorkspaceBuildResourceRequest, workspaceBuildResourcePaths } from './workspace_build_admission.mjs';
 import { DEFAULT_FILE_CHANGE_CATCH_UP_MS } from '../../../../../packages/cli-common/fileChangeObserver.mjs';
 import { brokerAddress, HOST_ADMISSION_ROOT, readSlotAddress, slotAddress } from './admission_socket.mjs';
-import { isInAdmissionJobsSlice, readAdmittedRunnableThreads, readLinuxAdmissionMemory, readLinuxHostAvailableMemoryKiB, readLinuxRamDiskUsage, readProcessAdmissionJobScope, readProcessJobScopeCpuUsageUsec, readProcessJobScopeWorkingSetKiB } from './admission_memory.mjs';
+import { createHostCpuObserver, createJobScopeCpuObserver, isInAdmissionJobsSlice, readLinuxAdmissionMemory, readLinuxHostAvailableMemoryKiB, readLinuxRamDiskUsage, readProcessAdmissionJobScope, readProcessJobScopeCpuUsageUsec, readProcessJobScopeWorkingSetKiB } from './admission_memory.mjs';
 import { STALL_CPU_SAMPLE_MS, STALL_CPU_USEC_PER_MS, STALL_CPU_WINDOW_MS } from './admission_stall_policy.mjs';
 export { brokerAddress } from './admission_socket.mjs';
 
@@ -117,12 +117,6 @@ const IDENTITY_PEAKS_FILENAME = 'identity-kernel-peaks.json';
 const CPU_HISTORY_PREFIX = 'cpu-millicores/';
 const cpuHistoryKey = key => key?.replace(/^\["/, `["${CPU_HISTORY_PREFIX}`) ?? null;
 const MAX_COLD_CPU_CORES = Math.max(...Object.values(COLD_ADMISSION_CPU_CORES));
-
-function readLinuxHostRunnable() {
-  const runnable = Number(/^\S+ +\S+ +\S+ +(\d+)\/\d+ /.exec(readFileSync('/proc/loadavg', 'utf8'))?.[1]);
-  // The broker itself is runnable while it reads /proc.
-  return runnable - 1;
-}
 
 const IDENTITY_DURATIONS_FILENAME = 'identity-durations.json';
 const IDENTITY_DURATION_CLASS = 'identity-history';
@@ -359,7 +353,7 @@ function diskIdlePath(slot) {
 export function createAdmissionBroker({ root,
   oldLockPath = root === HOST_ADMISSION_ROOT ? HOST_LEGACY_LOCK_PATH : join(root, 'old-admission.lock'),
   oldLockFd, startupLockFd, sampleResources = readAdmissionMemorySample, readCpuCapacity = availableParallelism,
-  readCpuPressure = sampleResources === readAdmissionMemorySample ? readLinuxHostRunnable : () => 0,
+  readCpuPressure,
   readSlotWorkingSetKiB = readProcessJobScopeWorkingSetKiB, readSlotCpuUsageUsec = readProcessJobScopeCpuUsageUsec,
   admitDisk = request => request.cacheBaseDir
     ? admitWorkerDiskBudget({ ...request, commandClass: diskClassFor(request) }) : { admitted: true },
@@ -388,6 +382,7 @@ export function createAdmissionBroker({ root,
   let ramDisk = null;
   let totalCpuCores;
   let cpu = { pressure: 0, slotCharges: new Map() };
+  const readAdmittedCpuCores = createJobScopeCpuObserver({ windowMs: DEFAULT_FILE_CHANGE_CATCH_UP_MS });
   let sampleCount = 0;
   let arrivalOrder = 0;
   let headPledge;
@@ -633,9 +628,12 @@ export function createAdmissionBroker({ root,
   function readCpuForOffer() {
     const slotCharges = new Map();
     try {
-      const runnable = readCpuPressure();
-      if (!Number.isSafeInteger(runnable) || runnable < 0) {
-        throw Object.assign(new Error('Invalid runnable CPU observation'), { code: 'HSTACK_CPU_OBSERVATION_UNAVAILABLE' });
+      // Busy host cores over the last complete window. Before the first window
+      // completes, nothing is known and the whole host counts as busy.
+      const busy = readCpuPressure();
+      if (busy === undefined) return { pressure: totalCpuCores, slotCharges };
+      if (!Number.isSafeInteger(busy) || busy < 0) {
+        throw Object.assign(new Error('Invalid CPU observation'), { code: 'HSTACK_CPU_OBSERVATION_UNAVAILABLE' });
       }
       const hardPids = new Set();
       const repriced = new Map();
@@ -654,7 +652,7 @@ export function createAdmissionBroker({ root,
         else repriced.set(slot.pid, { slot, floor });
       }
       // Grant headroom to the payload at launch. For admission accounting,
-      // keep its unpadded learned demand or observed runnable work, whichever
+      // keep its unpadded learned demand or observed busy cores, whichever
       // is higher. Overruns and cold jobs holding up an aged waiter can lend
       // down to their live use, retaining one core. Unmeasured scopes keep
       // their grant. Read hard scopes first so a shared scope discounts at most once.
@@ -662,8 +660,8 @@ export function createAdmissionBroker({ root,
         const workload = repriced.get(pid);
         if (workload && !hardPids.has(pid)) slotCharges.set(workload.slot, Math.max(workload.floor, cores));
       } : undefined;
-      const admitted = readAdmittedRunnableThreads([...hardPids, ...repriced.keys()], runnable, undefined, onScope);
-      return { pressure: runnable - admitted, slotCharges };
+      const admitted = readAdmittedCpuCores([...hardPids, ...repriced.keys()], onScope);
+      return { pressure: Math.max(0, Math.round(busy - admitted)), slotCharges };
     } catch (error) {
       recordFailure(error);
       return { pressure: totalCpuCores, slotCharges: new Map() };
@@ -1320,12 +1318,18 @@ export function createAdmissionBroker({ root,
    * the queue in its service order, so floors that cannot run together run one
    * after another (windows2-linux 2026-11-17: 16 GiB waiters on a 21 GiB host).
    * The arrival starts once every waiter ahead has started and the memory left
-   * fits the smallest floor ahead (any memory when none waits), else at the next
-   * release. A slot or waiter without a recorded p99 takes the mean recorded p99;
-   * with none recorded, or no achievable memory, there is no projection (null). */
-  function projectedArrivalStartMs(now) {
-    const queued = waiting.filter(item => !item.slot).map(item => ({ floorKiB: item.floorOptions?.at(-1).floorKiB ?? item.floorKiB,
-      runMs: item.p99DurationMs > 0 ? item.p99DurationMs : undefined }));
+   * fits its floor, else at the next release. Without a named arrival every
+   * waiter is ahead and the smallest floor ahead stands in (any memory when none
+   * waits). A named arrival has only the waiters its service order puts ahead
+   * of it, by the same comparison drain uses. A slot or waiter without a recorded
+   * p99 takes the mean recorded p99; with none recorded, or no achievable
+   * memory, there is no projection (null). */
+  function projectedArrivalStartMs(now, arrival) {
+    if (arrival) orderWaiting();
+    const serviceComparison = compareService(now);
+    const queued = waiting.filter(item => !item.slot && (!arrival || serviceComparison(item, arrival) < 0))
+      .map(item => ({ floorKiB: item.floorOptions?.at(-1).floorKiB ?? item.floorKiB,
+        runMs: item.p99DurationMs > 0 ? item.p99DurationMs : undefined }));
     const recorded = [...[...slots.values()].filter(slot => slot.p99DurationMs > 0 && Number.isFinite(slot.admittedAt)).map(slot => slot.p99DurationMs),
       ...queued.filter(entry => entry.runMs !== undefined).map(entry => entry.runMs)];
     const work = slots.size + queued.length;
@@ -1333,7 +1337,7 @@ export function createAdmissionBroker({ root,
     const meanMs = recorded.reduce((sum, ms) => sum + ms, 0) / recorded.length;
     const startAt = simulateServiceOrder(now, meanMs);
     for (const entry of queued) startAt(entry.floorKiB, entry.runMs ?? meanMs);
-    return Math.ceil(startAt(queued.length ? Math.min(...queued.map(entry => entry.floorKiB)) : 1));
+    return Math.ceil(startAt(arrival?.floorKiB ?? (queued.length ? Math.min(...queued.map(entry => entry.floorKiB)) : 1)));
   }
   /** EASY backfill: when the head's minimum floor fits in that simulation. A
    * slot without a duration or past its p99 releases now, which only moves the
@@ -1793,10 +1797,16 @@ export function createAdmissionBroker({ root,
           && typeof identity.entry === 'string' && Number.isSafeInteger(identity.floorKiB) && identity.floorKiB > 0
           && Array.isArray(identity.projects) && identity.projects.every(project => typeof project === 'string');
         const snapshot = observedStatus();
+        const named = valid ? { resourceClass: identity.resourceClass, className: identity.resourceClass,
+          component: identity.component, entry: identity.entry, projects: identity.projects, floorKiB: identity.floorKiB } : undefined;
+        const identityFloorKiB = named && recordedIdentityFloorKiB(named);
+        // Placement compares hosts by when this command would start here: after
+        // the waiters its own service rank puts ahead of it, at its own floor.
+        const now = Date.now();
+        const rank = named && headPriorityRank(named);
         send(socket, { kind: 'sample', ...(request.includeQueue === true ? { queue: queueSnapshot() } : {}),
-          ...(valid ? { identityFloorKiB: recordedIdentityFloorKiB({ resourceClass: identity.resourceClass,
-          className: identity.resourceClass, component: identity.component, entry: identity.entry,
-          projects: identity.projects, floorKiB: identity.floorKiB }) } : {}) }, snapshot);
+          ...(named ? { identityFloorKiB, expectedStartMs: projectedArrivalStartMs(now, { ...named, floorKiB: identityFloorKiB,
+            arrivedAt: now, arrivalOrder: Infinity, queueFirst: false, ownPriority: rank, headPriority: rank }) } : {}) }, snapshot);
         socket.end(); return;
       }
       if (request.kind === 'check') {
@@ -1999,8 +2009,11 @@ export function createAdmissionBroker({ root,
     async start() {
       if (process.platform !== 'linux') throw new Error('Admission broker requires Linux');
       // The OS's available logical cores are the fixed resource boundary.
-      // Read once at startup. Runnable pressure is sampled before offers.
+      // Read once at startup. Busy cores are observed before offers.
       totalCpuCores = readCpuCapacity();
+      // Busy host cores per window of the existing one-second recovery cadence.
+      readCpuPressure ??= sampleResources === readAdmissionMemorySample
+        ? createHostCpuObserver({ cores: totalCpuCores, windowMs: DEFAULT_FILE_CHANGE_CATCH_UP_MS }) : () => 0;
       if (!Number.isSafeInteger(totalCpuCores) || totalCpuCores <= 0) throw new Error('Invalid CPU capacity');
       mkdirSync(root, { recursive: true, mode: 0o700 });
       const directory = lstatSync(root);

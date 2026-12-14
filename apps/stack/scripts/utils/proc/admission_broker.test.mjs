@@ -1063,68 +1063,107 @@ test('an aged head can use the sole CPU-pressure exception on a busy host across
   assert.equal(next.waitingCount, 0);
 });
 
-test('admitted scope runnable threads leave remaining cores available', linux, async t => {
+// Job scopes report cumulative cpu.stat usage. Each test advances the clock by
+// whole CPU windows so the broker reads busy cores, never runnable threads.
+function scopeCpuFixture(t, pids) {
+  let now = Date.now();
+  t.mock.method(Date, 'now', () => now);
   const uid = process.getuid();
-  const scope = `/user.slice/user-${uid}.slice/user@${uid}.service/happier.slice/happier-jobs.slice/happier-jobs-${process.pid}-fixture.scope`;
-  let hostPressure = 0;
-  const threads = [101, 103, 107, 109, 113, 117];
-  const proc = new Map([
-    [`/proc/${process.pid}/cgroup`, `0::${scope}\n`],
-    ['/proc/self/cgroup', '0::/\n'],
-    [`/sys/fs/cgroup${scope}/cgroup.threads`, [...threads, 123].join('\n') + '\n'],
-    ...threads.map(tid => [`/proc/${tid}/stat`, `${tid} (cmd ) label) R 0 0`]),
-    ['/proc/123/stat', '123 (sleeping) S 0 0'],
-  ]);
+  const proc = new Map([['/proc/self/cgroup', '0::/\n']]);
+  const usage = new Map();
+  const rates = new Map();
+  const scopes = new Map();
+  for (const pid of pids) {
+    const scope = `/user.slice/user-${uid}.slice/user@${uid}.service/happier.slice/happier-jobs.slice/happier-jobs-${pid}-fixture.scope`;
+    scopes.set(pid, scope);
+    proc.set(`/proc/${pid}/cgroup`, `0::${scope}\n`);
+    usage.set(pid, 0);
+  }
   const read = fs.readFileSync;
-  t.mock.method(fs, 'readFileSync', (path, ...args) => proc.get(path) ?? read(path, ...args));
+  t.mock.method(fs, 'readFileSync', (path, ...args) => {
+    for (const [pid, scope] of scopes) {
+      if (path === `/sys/fs/cgroup${scope}/cpu.stat`) {
+        if (!usage.has(pid)) throw Object.assign(new Error('gone'), { code: 'ENOENT' });
+        return `usage_usec ${usage.get(pid)}\n`;
+      }
+    }
+    return proc.get(path) ?? read(path, ...args);
+  });
   syncBuiltinESMExports();
   t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports(); });
+  return {
+    get now() { return now; },
+    setBusy: (pid, cores) => rates.set(pid, cores),
+    remove: pid => usage.delete(pid),
+    advance: ms => {
+      now += ms;
+      for (const [pid, cores] of rates) if (usage.has(pid)) usage.set(pid, usage.get(pid) + cores * ms * 1000);
+    },
+  };
+}
 
-  const { root } = await fixture(t, { cpuCores: 12, readCpuPressure: () => hostPressure });
+const cpuWindowMs = DEFAULT_FILE_CHANGE_CATCH_UP_MS;
+
+async function checkCpu(root, extra = { className: 'compilation', cpuCost: 1 }) {
+  const probe = await request(root, { kind: 'check', floorKiB: 1, ...extra });
+  const result = await probe.next();
+  probe.socket.destroy();
+  return result;
+}
+
+test('admitted scope CPU use leaves remaining cores available', linux, async t => {
+  const cpu = scopeCpuFixture(t, [process.pid]);
+  let hostBusy = 0;
+  const { root } = await fixture(t, { cpuCores: 12, readCpuPressure: () => hostBusy });
   await (await acquire(root, 1, t, { className: 'compilation', cpuCost: 4 })).admit();
   await (await acquire(root, 1, t, { cpuCost: 2 })).admit();
-  hostPressure = 6;
+  cpu.advance(cpuWindowMs);
+  await checkCpu(root);
+  cpu.setBusy(process.pid, 6);
+  hostBusy = 6;
+  cpu.advance(cpuWindowMs);
   const next = await acquire(root, 1, t, { className: 'compilation', cpuCost: 6 });
   const snapshot = await requestAdmissionSample(root);
-  assert.equal(snapshot.activeCount, 3, 'the holder’s own runnable threads must not block the remaining six cores');
+  assert.equal(snapshot.activeCount, 3, 'the holder’s own busy cores must not block the remaining six cores');
   assert.equal(snapshot.cpuPressureCores, 0);
   const held = await next.admit();
   await held.release();
 
-  hostPressure = 8;
-  const check = await request(root, { kind: 'check', floorKiB: 1, className: 'compilation', cpuCost: 6 });
-  const outcome = await check.next();
-  check.socket.destroy();
-  assert.equal(outcome.cpuPressureCores, 2, 'shared scope members count only once and outside pressure remains charged');
+  hostBusy = 8;
+  cpu.advance(cpuWindowMs);
+  const outcome = await checkCpu(root, { className: 'compilation', cpuCost: 6 });
+  assert.equal(outcome.cpuPressureCores, 2, 'shared scope members count only once and outside use remains charged');
   assert.equal(outcome.reason, 'HSTACK_CPU_BUSY');
+});
+
+test('host CPU is busy cores over a complete window, not the instant run queue', linux, async t => {
+  // nl3 2026-12-14: 69-236 runnable threads within 10 s while 46% of 128 cores idled.
+  let now = 1_000_000;
+  let stat = { busy: 0, idle: 0 };
+  const read = path => {
+    if (path === '/proc/loadavg') return '345.76 236.22 138.72 236/30564 1471175\n';
+    if (path === '/proc/stat') return `cpu  ${stat.busy} 0 0 ${stat.idle} 0 0 0 0 0 0\ncpu0 0 0 0 0 0 0 0 0 0 0\n`;
+    throw new Error(`unexpected ${path}`);
+  };
+  const observe = admissionMemory.createHostCpuObserver({ cores: 128, windowMs: 1000, read, now: () => now });
+  assert.equal(observe(), undefined, 'nothing is known before a window completes');
+  now += 1000;
+  stat = { busy: 55 * 100, idle: 73 * 100 };
+  assert.equal(observe(), 55);
+  now += 400;
+  stat = { busy: stat.busy + 128 * 40, idle: stat.idle };
+  assert.equal(observe(), 55, 'a reading inside the window reuses the last complete window');
+  now += 600;
+  stat = { busy: stat.busy + 128 * 60, idle: stat.idle };
+  assert.equal(observe(), 128);
 });
 
 for (const learned of [true, false]) test(`a queued source bundle starts on quiet ${learned ? 'learned' : 'cold'} validation scopes`, { ...linux, timeout: 6000 }, async t => {
   const clock = captureRecoveryClock(t);
-  let now = Date.now();
-  t.mock.method(Date, 'now', () => now);
-  const uid = process.getuid();
   const pids = [900001, 900002, 900003, 900004];
-  const threadsFor = pid => [pid, pid + 10, pid + 20, pid + 30];
-  const proc = new Map([['/proc/self/cgroup', '0::/\n']]);
-  const threadFiles = new Map();
-  for (const pid of pids) {
-    const scope = `/user.slice/user-${uid}.slice/user@${uid}.service/happier.slice/happier-jobs.slice/happier-jobs-${pid}-fixture.scope`;
-    proc.set(`/proc/${pid}/cgroup`, `0::${scope}\n`);
-    const threadsFile = `/sys/fs/cgroup${scope}/cgroup.threads`;
-    threadFiles.set(pid, threadsFile);
-    proc.set(threadsFile, threadsFor(pid).join('\n'));
-  }
-  const setRunnable = (pid, cores) => {
-    threadsFor(pid).forEach((tid, index) => proc.set(`/proc/${tid}/stat`, `${tid} (validation) ${index < cores ? 'R' : 'S'} 0 0`));
-  };
-  const read = fs.readFileSync;
-  t.mock.method(fs, 'readFileSync', (path, ...args) => proc.get(path) ?? read(path, ...args));
-  syncBuiltinESMExports();
-  t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports(); });
-
-  let runnable = 0;
-  const { root } = await fixture(t, { cpuCores: 12, readCpuPressure: () => runnable });
+  const cpu = scopeCpuFixture(t, pids);
+  let hostBusy = 0;
+  const { root } = await fixture(t, { cpuCores: 12, readCpuPressure: () => hostBusy });
   const className = 'validation';
   const entry = 'node validation-cpu-fixture.mjs';
   const key = JSON.stringify(['cpu-millicores/validation', '.', entry, []]);
@@ -1132,9 +1171,12 @@ for (const learned of [true, false]) test(`a queued source bundle starts on quie
   for (const pid of pids) {
     const active = await (await acquire(root, 10, t, { className, component: '.', entry, pid })).admit();
     assert.equal(active.admitted.workers, 3);
-    setRunnable(pid, 3);
-    runnable += 3;
+    cpu.setBusy(pid, 3);
   }
+  cpu.advance(cpuWindowMs);
+  await checkCpu(root);
+  hostBusy = 12;
+  cpu.advance(cpuWindowMs);
   const bundle = await acquire(root, 25, t, { className: 'source-bundle',
     entry: 'node apps/stack/scripts/build/build_source_runtime.mjs' });
   const full = await requestAdmissionSample(root);
@@ -1144,20 +1186,16 @@ for (const learned of [true, false]) test(`a queued source bundle starts on quie
   assert.ok(full.availableMemoryKiB - full.reservedMemoryKiB >= 25);
   assert.equal(clock.active.size, 1, 'the CPU waiter uses the existing capacity catch-up');
 
-  for (const pid of pids) setRunnable(pid, 1);
-  proc.delete(threadFiles.get(pids[0]));
-  runnable = 4;
-  const checkCapacity = async () => {
-    const probe = await request(root, { kind: 'check', className: 'source-bundle', floorKiB: 10 });
-    const result = await probe.next();
-    probe.socket.destroy();
-    return result;
-  };
+  for (const pid of pids) cpu.setBusy(pid, 1);
+  cpu.remove(pids[0]);
+  hostBusy = 4;
+  cpu.advance(cpuWindowMs);
+  const checkCapacity = () => checkCpu(root, { className: 'source-bundle' });
   if (!learned) {
     await clock.tick();
     assert.equal((await checkCapacity()).reason, 'HSTACK_CPU_BUSY', 'cold grants hold before the wait bound');
     assert.equal(clock.active.size, 1, 'the existing catch-up stays armed while capacity is unavailable');
-    now += headReservationDelayMs;
+    cpu.advance(headReservationDelayMs);
   }
   const ready = await checkCapacity();
   assert.equal(ready.kind, 'admitted', `observed CPU should be available; broker says ${ready.reason}`);
@@ -1169,37 +1207,24 @@ for (const learned of [true, false]) test(`a queued source bundle starts on quie
   assert.equal(quieter.waitingCount, 0);
   assert.equal(quieter.reservedCpuCores, 3 + 3 * (learned ? 2 : 1) + 2,
     'missing scope keeps its grant and measured scopes retain their applicable floor');
-  assert.equal(quieter.cpuPressureCores, 1, 'unattributable work stays charged as host pressure');
+  assert.equal(quieter.cpuPressureCores, 1, 'unattributable work stays charged as host use');
   assert.equal(clock.active.size, 0, 'admission withdraws the catch-up when no waiter remains');
 
   if (learned) {
-    setRunnable(pids[1], 4);
-    runnable += 3;
+    cpu.setBusy(pids[1], 4);
+    hostBusy += 3;
+    cpu.advance(cpuWindowMs);
     const busy = await checkCapacity();
     assert.equal(busy.reason, 'HSTACK_CPU_BUSY');
-    assert.equal(busy.reservedCpuCores, 13, 'a runnable burst must be counted even above the original grant');
+    assert.equal(busy.reservedCpuCores, 13, 'a burst of busy cores must be counted even above the original grant');
   }
 });
 
 test('overrun compilation grants make room for a fifth compile when their scopes are quiet', { ...linux, timeout: 6000 }, async t => {
-  let now = Date.now();
-  t.mock.method(Date, 'now', () => now);
-  const uid = process.getuid();
-  const proc = new Map([['/proc/self/cgroup', '0::/\n']]);
   const pids = [900001, 900002, 900003, 900004];
-  for (const pid of pids) {
-    const scope = `/user.slice/user-${uid}.slice/user@${uid}.service/happier.slice/happier-jobs.slice/happier-jobs-${pid}-fixture.scope`;
-    proc.set(`/proc/${pid}/cgroup`, `0::${scope}\n`);
-    proc.set(`/sys/fs/cgroup${scope}/cgroup.threads`, String(pid));
-    proc.set(`/proc/${pid}/stat`, `${pid} (compiler) S 0 0`);
-  }
-  const read = fs.readFileSync;
-  t.mock.method(fs, 'readFileSync', (path, ...args) => proc.get(path) ?? read(path, ...args));
-  syncBuiltinESMExports();
-  t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports(); });
-
-  let runnable = 0;
-  const { root } = await fixture(t, { cpuCores: 48, readCpuPressure: () => runnable });
+  const cpu = scopeCpuFixture(t, pids);
+  let hostBusy = 0;
+  const { root } = await fixture(t, { cpuCores: 48, readCpuPressure: () => hostBusy });
   const classes = ['compilation-ui-tsrs', 'compilation-ui-tsrs', 'compilation-ui', 'compilation'];
   for (const [index, className] of classes.entries()) {
     await (await acquire(root, 10, t, { className, pid: pids[index],
@@ -1210,7 +1235,9 @@ test('overrun compilation grants make room for a fifth compile when their scopes
   assert.equal(before.reservedCpuCores, 46);
   assert.equal(before.waitingCount, 1);
 
-  now += 1001;
+  cpu.advance(1001);
+  await checkCpu(root);
+  cpu.advance(cpuWindowMs);
   // An ordinary queue event samples current CPU and wakes the retained request.
   const trigger = await acquire(root, 10, t, { className: 'compilation' });
   const after = await requestAdmissionSample(root);
@@ -1219,14 +1246,10 @@ test('overrun compilation grants make room for a fifth compile when their scopes
   await trigger.admit();
   assert.equal((await requestAdmissionSample(root)).reservedCpuCores, 16);
 
-  const scope = proc.get(`/proc/${pids[0]}/cgroup`).trim().slice(3);
-  const runningThreads = Array.from({ length: 32 }, (_, index) => 910001 + index);
-  proc.set(`/sys/fs/cgroup${scope}/cgroup.threads`, runningThreads.join('\n'));
-  for (const tid of runningThreads) proc.set(`/proc/${tid}/stat`, `${tid} (compiler) R 0 0`);
-  runnable = runningThreads.length;
-  const check = await request(root, { kind: 'check', className: 'compilation', floorKiB: 10 });
-  const busy = await check.next();
-  check.socket.destroy();
+  cpu.setBusy(pids[0], 32);
+  hostBusy = 32;
+  cpu.advance(cpuWindowMs);
+  const busy = await checkCpu(root, { className: 'compilation' });
   assert.equal(busy.reservedCpuCores, 47);
   assert.equal(busy.reason, 'HSTACK_CPU_BUSY', 'the observed burst must consume the available CPU budget');
 });
@@ -3469,6 +3492,27 @@ test('the projected start serializes waiters whose floors cannot run together (w
   // Capacity 100: each 80-unit job runs alone. The second waiter starts when the first
   // ends (2000); a new arrival starts after that, when the second releases (3000).
   assert.equal((await requestAdmissionSample(root)).expectedStartMs, 3_000);
+  await held.release();
+});
+
+test('a placement probe projects its own start after only the waiters its service rank puts ahead', linux, async t => {
+  // nl1 2026-12-14 17:50 UTC: placement chose nl1's 112-deep queue over nl3's 42
+  // because the projection put a short focused test behind every waiter.
+  let now = 1_000_000;
+  t.mock.method(Date, 'now', () => now);
+  const { root } = await fixture(t);
+  const durationClass = 'targeted-validation';
+  const held = await (await acquire(root, 60, t, { durationClass, p99DurationMs: 1_000 })).admit();
+  await acquire(root, 80, t, { durationClass, p99DurationMs: 1_000 });
+  await acquire(root, 80, t, { durationClass, p99DurationMs: 1_000 });
+  const probe = resourceClass => requestAdmissionSample(root, { kind: 'sample',
+    identity: { resourceClass, component: '.', entry: 'node probe.test.mjs', projects: ['.'], floorKiB: 10 } });
+  // Capacity 100. The 80-unit waiters run one at a time from 1000 and 2000. A
+  // rank-0 arrival starts once both have started, beside the second with its own
+  // 10 units (2000); a focused test outranks them and starts beside the holder now.
+  assert.equal((await probe('validation')).expectedStartMs, 2_000);
+  assert.equal((await probe('focused-validation')).expectedStartMs, 0);
+  assert.equal((await requestAdmissionSample(root)).expectedStartMs, 3_000, 'an unnamed sample keeps the whole queue ahead');
   await held.release();
 });
 

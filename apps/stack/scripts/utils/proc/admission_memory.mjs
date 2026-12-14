@@ -52,44 +52,79 @@ export function readOwnJobScopeMemoryMax(read = readFileSync) {
   } catch { return null; }
 }
 
-/** Count runnable threads in admitted per-dispatch scopes. These are leaf
- * scopes created without delegation. Unattributable work stays in host load. */
-export function readAdmittedRunnableThreads(pids, hostRunnable, read = readFileSync, onScope) {
-  if (hostRunnable === 0 && !onScope) return 0;
-  const ownScope = readProcessCgroup(undefined, read);
-  const counted = new Set();
-  let runnable = 0;
-  for (const pid of pids) {
-    let threads;
-    try {
-      const scope = readJobScopePath(pid, read);
-      if (!scope || scope === ownScope || counted.has(scope)) continue;
-      counted.add(scope);
-      threads = read(`/sys/fs/cgroup${scope}/cgroup.threads`, 'utf8').trim().split('\n');
-    } catch { continue; }
-    let scopeRunnable = 0;
-    let measured = false;
-    let unreadable = false;
-    for (const tid of threads) {
-      if (!tid) continue;
-      try {
-        const stat = read(`/proc/${tid}/stat`, 'utf8');
-        // comm can contain spaces and parentheses. State follows the last ') '.
-        const end = stat.lastIndexOf(') ');
-        if (end < 0) { unreadable = true; continue; }
-        measured = true;
-        if (stat[end + 2] === 'R') {
-          scopeRunnable += 1;
-          if (++runnable === hostRunnable && !onScope) return runnable;
-        }
-      } catch (error) {
-        // Threads can exit between the membership and stat reads.
-        if (error.code !== 'ENOENT' && error.code !== 'ESRCH') unreadable = true;
+// CPU use is busy time over a window, never an instant run-queue count: nl3
+// read 69-236 runnable threads within 10 s on 2026-12-14 while 46% of its
+// 128 cores were idle. Each observer advances its window only once the
+// previous observation is at least `windowMs` old and returns the last
+// complete window's value in between, so callers on any cadence share one
+// reading without a timer of their own.
+function windowedObserver(windowMs, now, measure) {
+  let baseline;
+  let result;
+  return (...args) => {
+    const at = now();
+    if (baseline && at - baseline.at < windowMs) return result;
+    const counters = measure.read(...args);
+    if (baseline && at > baseline.at) result = measure.rate(baseline.counters, counters, at - baseline.at);
+    baseline = { at, counters };
+    return result;
+  };
+}
+
+/** Busy host cores over the last complete window, or undefined before one. */
+export function createHostCpuObserver({ cores, windowMs, read = readFileSync, now = () => Date.now() }) {
+  return windowedObserver(windowMs, now, {
+    read: () => {
+      // user nice system idle iowait irq softirq steal
+      const fields = read('/proc/stat', 'utf8').match(/^cpu +(.*)$/m)?.[1].trim().split(/\s+/).slice(0, 8).map(Number);
+      if (!fields || fields.length < 8 || fields.some(value => !Number.isSafeInteger(value))) {
+        throw Object.assign(new Error('Host CPU counters unavailable'), { code: 'HSTACK_CPU_OBSERVATION_UNAVAILABLE' });
       }
+      const idle = fields[3] + fields[4];
+      return { busy: fields.reduce((sum, value) => sum + value, 0) - idle, total: fields.reduce((sum, value) => sum + value, 0) };
+    },
+    rate: (before, after) => after.total > before.total
+      ? Math.round(cores * Math.max(0, after.busy - before.busy) / (after.total - before.total)) : 0,
+  });
+}
+
+/** Busy cores of admitted per-dispatch scopes over the same windows. These are
+ * leaf scopes created without delegation; unattributable work stays in host
+ * use. A scope is reported once, for its first pid, after a complete window. */
+export function createJobScopeCpuObserver({ windowMs, read = readFileSync, now = () => Date.now() }) {
+  let measured = new Map();
+  const observe = windowedObserver(windowMs, now, {
+    read: scopes => new Map([...scopes].map(scope => {
+      try {
+        const usage = Number(/^usage_usec +(\d+)$/m.exec(read(`/sys/fs/cgroup${scope}/cpu.stat`, 'utf8'))?.[1]);
+        return [scope, Number.isSafeInteger(usage) ? usage : undefined];
+      } catch { return [scope, undefined]; }
+    })),
+    rate: (before, after, elapsedMs) => new Map([...after].flatMap(([scope, usage]) => {
+      const previous = before.get(scope);
+      return usage !== undefined && previous !== undefined && usage >= previous
+        ? [[scope, (usage - previous) / (elapsedMs * 1000)]] : [];
+    })),
+  });
+  return (pids, onScope) => {
+    const ownScope = readProcessCgroup(undefined, read);
+    const scopeByPid = new Map();
+    for (const pid of pids) {
+      try {
+        const scope = readJobScopePath(pid, read);
+        if (scope && scope !== ownScope && ![...scopeByPid.values()].includes(scope)) scopeByPid.set(pid, scope);
+      } catch {}
     }
-    if (measured && !unreadable) onScope?.(pid, scopeRunnable);
-  }
-  return Math.min(runnable, hostRunnable);
+    measured = observe(new Set(scopeByPid.values())) ?? measured;
+    let cores = 0;
+    for (const [pid, scope] of scopeByPid) {
+      const scopeCores = measured.get(scope);
+      if (scopeCores === undefined) continue;
+      cores += scopeCores;
+      onScope?.(pid, Math.ceil(scopeCores));
+    }
+    return cores;
+  };
 }
 
 const WORKING_SET_STAT_PATTERNS = [/^anon +(\d+)$/m, /^shmem +(\d+)$/m, /^kernel +(\d+)$/m];
