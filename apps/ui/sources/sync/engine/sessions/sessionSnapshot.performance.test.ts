@@ -313,28 +313,21 @@ it('FLOWBUDGET restores 1000 proved display rows from persisted cache without ba
     expect(Object.keys(storage.getState().sessions)).toEqual([]);
     const first = rows[0]!;
     const firstEntry = restored[first.id]!;
-    const { displayProof: _priorProof, ...legacyEntry } = firstEntry;
-    const shared = { ...first, ownerMetadata: undefined, agentState: null,
+    // A shared viewer never receives the owner's private path from the owner's persisted entry. The proof-refusal cases
+    // (key replacement, credential, currentness) are pinned by 'refuses a persisted display proof after an
+    // equal-version Session key replacement'; a plain row makes no batch either way, so they cannot be told apart here.
+    listedRows = [{ ...first, ownerMetadata: undefined, agentState: null,
         effectiveAccess: { v: 1 as const, level: 'view' as const,
             sources: [{ kind: 'direct' as const, shareId: 'persisted-display-share' }],
             capabilities: projectLegacySessionAccessCapabilitiesV1({ level: 'view' }) },
-        share: { accessLevel: 'view' as const, canApprovePermissions: false } };
-    for (const scenario of [
-        { row: first, entry: legacyEntry, scope: { credentials, accountCurrentness }, path: '/private/0' },
-        { row: first, entry: firstEntry, scope: { credentials: { token: 'replacement-credential' }, accountCurrentness }, path: '/private/0' },
-        { row: first, entry: firstEntry, scope: { credentials,
-            accountCurrentness: { ...accountCurrentness, updatedAt: accountCurrentness.updatedAt + 1 } }, path: '/private/0' },
-        { row: shared, entry: firstEntry, scope: { credentials, accountCurrentness }, path: '' },
-    ]) {
-        listedRows = [scenario.row];
-        storage.setState(storage.getInitialState(), true);
-        batches.length = 0;
-        await refresh({ [first.id]: scenario.entry }, scenario.scope);
-        expect(batches).toEqual([]);
-        expect(storage.getState().sessionListRowsByServerId[serverId]?.[first.id]?.metadata)
-            .toMatchObject({ path: scenario.path, summaryText: 'Session 0' });
-        expect(Object.keys(storage.getState().sessions)).toEqual([]);
-    }
+        share: { accessLevel: 'view' as const, canApprovePermissions: false } }];
+    storage.setState(storage.getInitialState(), true);
+    batches.length = 0;
+    await refresh({ [first.id]: firstEntry });
+    expect(batches).toEqual([]);
+    expect(storage.getState().sessionListRowsByServerId[serverId]?.[first.id]?.metadata)
+        .toMatchObject({ path: '', summaryText: 'Session 0' });
+    expect(Object.keys(storage.getState().sessions)).toEqual([]);
 });
 
 it('refuses a persisted display proof after an equal-version Session key replacement', async () => {
