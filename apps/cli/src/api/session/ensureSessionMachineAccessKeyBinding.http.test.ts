@@ -2,6 +2,7 @@ import { createServer } from 'node:http';
 import axios from 'axios';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
+import { parseActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { ensureSessionMachineAccessKeyBinding } from './ensureSessionMachineAccessKeyBinding';
 import { readHttpStatus } from '@/api/client/httpStatusError';
 import { classifyPrimarySessionRuntimeIssue } from '@/agent/runtime/session/errors/classifyPrimarySessionRuntimeIssue';
@@ -139,6 +140,30 @@ describe('access-key bootstrap Home failure seam', () => {
       expect(new Set(requests.map(request => request.split(' ')[1]))).toEqual(new Set([
         `/v1/access-keys/${input.sessionId}/${input.machineId}`,
       ]));
+    } finally {
+      await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
+    }
+  });
+
+  it.each([false, true])('refuses before contacting Home when the requester has no authorization (fresh Session: %s)', async sessionCreatedByCaller => {
+    const requests: string[] = [];
+    const server = createServer((request, response) => {
+      request.resume();
+      requests.push(`${request.method} ${request.headers.authorization ?? 'unsigned'}`);
+      response.writeHead(401, { 'content-type': 'application/json' });
+      response.end(JSON.stringify({ error: 'Missing authorization header' }));
+    });
+    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+    const address = server.address();
+    if (!address || typeof address === 'string') throw new Error('Expected test Home listener');
+    try {
+      const failure: unknown = await ensureSessionMachineAccessKeyBinding({
+        serverUrl: `http://127.0.0.1:${address.port}`, token: 'INSTALLED_TOKEN', sessionId: 'requester-session',
+        machineId: 'requester-machine', sessionCreatedByCaller, authorizeRequest: () => null,
+      }).catch((error: unknown) => error);
+      expect(parseActionExecuteFailure(failure)).toMatchObject({ effectAttempted: false,
+        details: { authorizationRefusalReason: 'authorization_headers_missing' } });
+      expect(requests).toEqual([]);
     } finally {
       await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
     }

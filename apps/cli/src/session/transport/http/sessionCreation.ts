@@ -177,7 +177,8 @@ export async function getOrCreateSessionByTag(params: Readonly<import('@happier-
   primaryTeamId?: string | null;
   teamCredentialBindings?: SessionTeamCredentialBindingIntentListV1;
   creationAuthorizationToken?: string;
-  authorizeRequest?: Parameters<typeof postSessionCreationRequest>[0]['authorizeRequest'];
+  /** Synchronous: this creation's follow-up requests spend the same signer without awaiting it. */
+  authorizeRequest?: (request: Readonly<{ method: string; path: string; body?: unknown }>) => Readonly<Record<string, string>> | null;
   prepareCreationAuthorizationProof?: import('@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1').SessionCreationAuthorizationV1['prepareRequestProof'];
   accountEncryptionCurrentness?: AccountEncryptionCurrentnessResponse;
   signal?: AbortSignal;

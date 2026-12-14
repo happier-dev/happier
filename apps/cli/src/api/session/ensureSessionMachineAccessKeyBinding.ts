@@ -2,6 +2,7 @@ import axios from '@/api/client/credentialAxios';
 import { randomUUID } from 'node:crypto';
 
 import { buildCurrentSessionRunnerCompatibilityHttpHeaders } from '@/api/clientCompatibility/cliClientCompatibility';
+import { createExternalActionHeaderRefusalError } from '@/api/externalActionHeaderRefusal';
 import { createAuthenticationHttpStatusError, createHttpStatusError, isAuthenticationStatus } from '@/api/client/httpStatusError';
 import { configuration } from '@/configuration';
 import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
@@ -39,7 +40,7 @@ export async function ensureSessionMachineAccessKeyBinding(params: Readonly<{
     /** The caller's own create just committed this Session, so no binding can exist yet: write without a lookup. */
     sessionCreatedByCaller?: boolean;
     /** Host-private requester authorization; ordinary runners retain bearer auth. */
-    authorizeRequest?: (request: Readonly<{ method: 'GET' | 'POST'; path: string; body?: unknown }>) => Readonly<Record<string, string>>;
+    authorizeRequest?: (request: Readonly<{ method: 'GET' | 'POST'; path: string; body?: unknown }>) => Readonly<Record<string, string>> | null;
 }>): Promise<void> {
     if (!params.machineId) return;
     const serverUrl = params.serverUrl ?? resolveServerHttpBaseUrl();
@@ -77,16 +78,21 @@ async function ensureSessionMachineAccessKeyBindingUncached(params: Parameters<t
     timeoutMs: number;
 }>): Promise<void> {
     const path = `/v1/access-keys/${encodeURIComponent(params.sessionId)}/${encodeURIComponent(params.machineId)}`;
-    const requestConfig = (method: 'GET' | 'POST', body?: unknown) => ({
-        headers: {
-            'Content-Type': 'application/json',
-            ...buildCurrentSessionRunnerCompatibilityHttpHeaders(),
-            ...(params.authorizeRequest ? params.authorizeRequest({ method, path, ...(body !== undefined ? { body } : {}) })
-                : { Authorization: `Bearer ${params.token}` }),
-        },
-        timeout: params.timeoutMs,
-        validateStatus: () => true,
-    });
+    const requestConfig = (method: 'GET' | 'POST', body?: unknown) => {
+        const authorizationHeaders = params.authorizeRequest
+            ? params.authorizeRequest({ method, path, ...(body !== undefined ? { body } : {}) })
+            : { Authorization: `Bearer ${params.token}` };
+        if (!authorizationHeaders) throw createExternalActionHeaderRefusalError();
+        return {
+            headers: {
+                'Content-Type': 'application/json',
+                ...buildCurrentSessionRunnerCompatibilityHttpHeaders(),
+                ...authorizationHeaders,
+            },
+            timeout: params.timeoutMs,
+            validateStatus: () => true,
+        };
+    };
     const accessKeyUrl = `${params.serverUrl}${path}`;
     // The create route answers 200 (bound now) or 409 (already bound), so a fresh
     // Session needs no lookup; an existing one keeps the read-only fast path.
