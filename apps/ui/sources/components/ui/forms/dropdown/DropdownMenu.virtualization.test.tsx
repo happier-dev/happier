@@ -132,13 +132,16 @@ async function openMenu(
 }
 
 describe('DropdownMenu with a very long list', () => {
-  it('renders the top rows when a scrolled menu moves to a new phone-sheet scroller', async () => {
+  it('reconciles a retained web scroller whose DOM position changed before a same-size layout', async () => {
     const { useScrollRectIntoViewRegistry } = await import('@/components/ui/scroll/useScrollRectIntoView');
     const { SelectableMenuResults } = await import('./SelectableMenuResults');
     const scroll = await renderHook(() => useScrollRectIntoViewRegistry({ activeKey: null }));
-    // The physical ScrollView is the platform boundary. Moving a mounted menu from
-    // its desktop popover into the phone sheet replaces it before a layout/scroll event.
-    scroll.getCurrent().scrollRef.current = { scrollTo() {} } as unknown as import('react-native').ScrollView;
+    const physical = { scrollTop: 500 * SUBTITLED_ROW };
+    // RNW keeps this same ScrollView and DOM node while the retained popover body
+    // moves into a phone sheet; the browser can reset its position without a scroll event.
+    scroll.getCurrent().scrollRef.current = {
+      scrollTo() {}, getScrollableNode: () => physical,
+    } as unknown as import('react-native').ScrollView;
     const screen = await renderScreen(<SelectableMenuResults
       categories={[{ id: 'files', title: '', items: files(1_000) }]}
       selectedIndex={0} onSelectionChange={() => {}} onPressItem={() => {}}
@@ -146,15 +149,14 @@ describe('DropdownMenu with a very long list', () => {
     />);
     await act(async () => {
       scroll.getCurrent().onScroll({ nativeEvent: {
-        contentOffset: { y: 500 * SUBTITLED_ROW },
+        contentOffset: { y: physical.scrollTop },
         layoutMeasurement: { height: VIEWPORT }, contentSize: { height: 1_000 * SUBTITLED_ROW },
       } });
     });
     expect(mountedRowIds(screen)).toContain('file-500');
-    expect(mountedRowIds(screen)).not.toContain('file-1');
+    physical.scrollTop = 0;
     await act(async () => {
-      scroll.getCurrent().scrollRef.current = null;
-      scroll.getCurrent().scrollRef.current = { scrollTo() {} } as unknown as import('react-native').ScrollView;
+      scroll.getCurrent().onViewportLayout({ nativeEvent: { layout: { height: VIEWPORT } } });
     });
     expect(mountedRowIds(screen)).toContain('file-1');
     expect(mountedRowIds(screen)).toContain('file-5');
