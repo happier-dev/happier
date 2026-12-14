@@ -7,6 +7,7 @@ import { signMachineInstallationProof } from '../machines/identity/installationI
 import { computeExternalActionRequestEnvelopeDigestV1 } from './externalActionExecutionAuthorization.js';
 import { isApprovalDecisionReviewerBindingV1, readExternalActionBindingAuthority } from './externalActionBindingAuthority.js';
 import { projectActionExecuteFailure, projectUnexpectedActionFailureV1 } from './actionExecutionResult.js';
+import { SESSION_USAGE_LIMIT_RECOVERY_ACTION_IDS_V1 } from './actionIds.js';
 import { DATABASE_STATEMENT_RUN_ACTION_ID_V1 } from './actionIdsDatabaseV1.js';
 import { parseQualifiedPluginActionId } from '../plugins/actions/qualifiedActionId.js';
 import { DeploymentTeardownInputV1Schema } from '../deployments/deploymentActionsV1.js';
@@ -442,6 +443,40 @@ it('retains authenticated Session origin as automation authority and requires it
   expect(externalActionApi.ExternalActionExecutionAuthorizationRequestV1Schema.safeParse({ ...request,
     machineId: 'another-controller' }).success).toBe(false);
   expect(externalActionApi.ExternalActionRequestEnvelopeSchema.safeParse({ ...request.envelope, sessionActionOrigin: origin }).success).toBe(false);
+});
+
+it.each([
+  SESSION_USAGE_LIMIT_RECOVERY_ACTION_IDS_V1.waitResumeEnable,
+  SESSION_USAGE_LIMIT_RECOVERY_ACTION_IDS_V1.checkNow,
+])('accepts a signed %s request to address the affected Session', (actionId) => {
+  const requestId = 'recover-quota';
+  const sessionActionOrigin = SessionActionRpcOriginV1Schema.parse({ v: 1,
+    caller: { kind: 'session', sessionId: 'caller-session', starterDepth: 0, turnDepth: 0 },
+    sourceTurnId: 'turn', callerPermissionMode: 'safe-yolo', workspaceWrites: 'deny', requestId });
+  const sessionActionSource = { machineId: 'source-machine', installationId: 'source-installation' };
+  const machineId = 'receiver-machine';
+  const signing = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(41));
+  const signedRequest = (target: externalActionApi.ExternalActionTargetV1, routedAction: string = actionId) => {
+    const envelope = externalActionApi.ExternalActionRequestEnvelopeSchema.parse({
+      v: 1, requestId, target, input: { sessionId: 'affected-session' },
+    });
+    const installationProof = signMachineInstallationProof({
+      privateKey: signing.secretKey,
+      payload: { version: 1, accountId: 'requester', ...sessionActionSource,
+        externalActionOrigin: { homeId: 'home', actionId: routedAction, requestId,
+          requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope), origin: sessionActionOrigin } },
+    });
+    return { v: 1, machineId, envelope, sessionActionOrigin, sessionActionSource, installationProof };
+  };
+  const addressedSession = { kind: 'session', sessionId: 'affected-session' } as const;
+  const request = signedRequest(addressedSession);
+  const routed = externalActionApi.externalActionExecutionAuthorizationRequestSchemaForActionV1;
+  const cancel = SESSION_USAGE_LIMIT_RECOVERY_ACTION_IDS_V1.waitResumeCancel;
+  const machineRequest = signedRequest({ kind: 'machine', machineId });
+  expect(routed(actionId).parse(machineRequest)).toEqual(machineRequest);
+  expect(routed(cancel).safeParse(signedRequest(addressedSession, cancel)).success).toBe(false);
+  expect(routed(actionId).safeParse({ ...request, installationProof: undefined }).success).toBe(false);
+  expect(routed(actionId).parse(request)).toEqual(request);
 });
 
 it.each(['present_user', 'account_automation'] as const)('keeps signed ordinary Account %s provenance distinct from PAT grants and public input', (authority) => {

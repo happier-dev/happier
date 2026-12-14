@@ -570,6 +570,13 @@ export const SESSION_USAGE_LIMIT_RECOVERY_ACTION_IDS_V1 = Object.freeze({
   consumeResetCredit: 'session.usageLimit.consumeResetCredit',
 } as const);
 
+export function readSessionActionOriginalTargetFramingV1(actionId: string): 'caller' | 'usageRecovery' | undefined {
+  if (actionId === 'session.board.item.upsert') return 'caller';
+  if (actionId === SESSION_USAGE_LIMIT_RECOVERY_ACTION_IDS_V1.waitResumeEnable
+    || actionId === SESSION_USAGE_LIMIT_RECOVERY_ACTION_IDS_V1.checkNow) return 'usageRecovery';
+  return undefined;
+}
+
 export const ACTION_ID_FAMILIES_V1 = Object.freeze({
   plugin_collection_sharing: PLUGIN_COLLECTION_SHARING_ACTION_IDS_V1,
   deployments: [...DEPLOYMENT_ACTION_IDS_V1, ...DEPLOYMENT_ENVIRONMENT_ANALYTICS_ACTION_IDS_V1, ...DEPLOYMENT_BROKER_CREDENTIAL_ACTION_IDS_V1],

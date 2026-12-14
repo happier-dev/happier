@@ -19,7 +19,7 @@ import { ExternalActionActionIdV1Schema, type ExternalActionExecutionAuthorizati
 import { projectExternalActionAccountMaterialV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
 import { MANAGED_MACHINE_ACTION_IDS_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { buildApprovalExecutionOriginV1 } from '@happier-dev/protocol/actions/actionExecutor';
-import { SESSION_USAGE_LIMIT_RECOVERY_ACTION_IDS_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { readSessionActionOriginalTargetFramingV1 } from '@happier-dev/protocol/actions/actionIds';
 import { readAgentMachineDriveActionV1 } from '@happier-dev/protocol/actions/agentStartActions';
 import { signExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import type { RequesterWorkAttributionV1 } from '@happier-dev/protocol/machines/requesterWorkAttributionV1';
@@ -123,7 +123,8 @@ export function createDaemonSessionAccountActionAuthorizationPreparer(params: Re
         deploymentMachineId = selected.machineId;
       }
     }
-    let selectedMachineId = operation.actionId === 'session.board.item.upsert'
+    const sessionTargetFraming = readSessionActionOriginalTargetFramingV1(operation.actionId);
+    let selectedMachineId = sessionTargetFraming === 'caller'
       ? params.machineId : targetMachineId ?? deploymentMachineId ?? params.machineId;
     if (executionPlacement === 'machine') {
       let ownerMachineId: string | undefined;
@@ -154,14 +155,13 @@ export function createDaemonSessionAccountActionAuthorizationPreparer(params: Re
     if (workflowTarget && workflowTarget.machineId !== selectedMachineId) return refused('preparation', 'workflow_machine_target');
     // The existing signed Session reader checks the addressed Session during reach admission.
     // Bind that Session before minting the root and keep the caller and receiver Machine separate.
-    const recoveryDrive = operation.actionId === SESSION_USAGE_LIMIT_RECOVERY_ACTION_IDS_V1.waitResumeEnable
-      || operation.actionId === SESSION_USAGE_LIMIT_RECOVERY_ACTION_IDS_V1.checkNow
+    const recoveryDrive = sessionTargetFraming === 'usageRecovery'
       ? readAgentMachineDriveActionV1(operation.actionId, operation.input, {
         surface: operation.surface ?? 'agent', actionCaller: sessionActionOrigin.caller,
         defaultSessionId: sessionActionOrigin.caller.sessionId,
       }) : null;
     const target: ExternalActionTargetV1 = recoveryDrive?.target.kind === 'session' ? recoveryDrive.target
-      : operation.actionId === 'session.board.item.upsert' ? { kind: 'session', sessionId: sessionActionOrigin.caller.sessionId }
+      : sessionTargetFraming === 'caller' ? { kind: 'session', sessionId: sessionActionOrigin.caller.sessionId }
       : workflowTarget ?? { kind: 'machine', machineId: selectedMachineId };
     const isCurrent = async () => {
       const current = readInstallationIdentityIfExistsSync();

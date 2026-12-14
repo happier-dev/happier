@@ -17,7 +17,7 @@ import { ExternalActionRequestIdV1Schema, ExternalActionPreOpenFailureCodeSchema
 import { ExternalActionWorkflowSessionLeafV1Schema } from './workflowSessionChildV1.js';
 export { ExternalActionWorkflowSessionLeafV1Schema, projectExternalActionWorkflowSessionLeafContextV1, type ExternalActionWorkflowSessionLeafV1,
   type InstalledWorkflowSessionLeafAdmission } from './workflowSessionChildV1.js';
-import { ACTION_INVOKE_ACTION_ID_V1, PROJECT_SESSION_DEFAULTS_GET_ACTION_ID_V1, SESSION_HANDOFF_PREPARE_TARGET_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1, WorkflowActionIdV1Schema, isProjectSessionDefaultsPreparationReadActionIdV1, isSessionSpawnHomeDefaultsReadEffectV1 } from './actionIds.js';
+import { ACTION_INVOKE_ACTION_ID_V1, PROJECT_SESSION_DEFAULTS_GET_ACTION_ID_V1, SESSION_HANDOFF_PREPARE_TARGET_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1, WorkflowActionIdV1Schema, isProjectSessionDefaultsPreparationReadActionIdV1, isSessionSpawnHomeDefaultsReadEffectV1, readSessionActionOriginalTargetFramingV1 } from './actionIds.js';
 import { isRequesterOperationActionIdV1 } from './operations/actionIdsV1.js';
 import { ProjectSessionDefaultsAdmissionV1Schema, ProjectSessionDefaultsContextSelectionV1Schema, ProjectSessionDefaultsGetInputV1Schema, type ProjectSessionDefaultsAdmissionV1 } from '../projects/projectSessionDefaultsSelectionV1.js';
 import { BOT_TEMPLATE_INSTANTIATE_ACTION_ID_V1 } from '../bots/templates/botTemplateActionIdsV1.js';
@@ -2389,7 +2389,7 @@ const DeploymentReviewReentryV1Schema = lazyZodSchema(() => z.strictObject({
   candidate: DeploymentReviewedCandidateV1Schema,
 }));
 
-function externalActionExecutionAuthorizationRequestSchemaV1(actionId?: 'session.board.item.upsert'): z.ZodMiniObject<ExternalActionExecutionAuthorizationRequestShapeV1, z.core.$strict> {
+function externalActionExecutionAuthorizationRequestSchemaV1(sessionTarget?: ReturnType<typeof readSessionActionOriginalTargetFramingV1>): z.ZodMiniObject<ExternalActionExecutionAuthorizationRequestShapeV1, z.core.$strict> {
   return z.strictObject({
   v: z.literal(1), machineId: ExternalActionTargetIdV1Schema, envelope: ExternalActionRequestEnvelopeSchema,
   executionAuthorization: z.optional(ExternalActionExecutionAuthorizationV1Schema),
@@ -2434,10 +2434,12 @@ function externalActionExecutionAuthorizationRequestSchemaV1(actionId?: 'session
     context.addIssue({ code: 'custom', path: ['workflowActionOrigin'], message: 'FIN origin requires its exact installed executor invocation' });
   }
   const target = value.envelope.target;
-  const bindsOriginalTarget = actionId === 'session.board.item.upsert'
+  // Home verifies the signed source and the addressed Session’s Account after parsing.
+  const bindsOriginalTarget = sessionTarget === 'caller'
     ? target?.kind === 'session' && target.sessionId === value.sessionActionOrigin?.caller.sessionId
       && value.sessionActionSource?.machineId === value.machineId
-    : target?.kind === 'machine' && target.machineId === value.machineId;
+    : (target?.kind === 'machine' && target.machineId === value.machineId)
+      || (sessionTarget === 'usageRecovery' && target?.kind === 'session');
   if (value.sessionActionOrigin && (value.managedContinuation
     || value.sessionActionOrigin.requestId !== value.envelope.requestId || !bindsOriginalTarget)) {
     context.addIssue({ code: 'custom', path: ['sessionActionOrigin'], message: 'Initial Session origin must bind the exact original Action target' });
@@ -2483,11 +2485,15 @@ function externalActionExecutionAuthorizationRequestSchemaV1(actionId?: 'session
   }));
 }
 export const ExternalActionExecutionAuthorizationRequestV1Schema: ReturnType<typeof externalActionExecutionAuthorizationRequestSchemaV1> = lazyZodSchema(() => externalActionExecutionAuthorizationRequestSchemaV1());
-const SessionVisualExecutionAuthorizationRequestV1Schema = lazyZodSchema(() => externalActionExecutionAuthorizationRequestSchemaV1('session.board.item.upsert'));
+const SessionTargetExecutionAuthorizationRequestSchemasV1 = {
+  caller: lazyZodSchema(() => externalActionExecutionAuthorizationRequestSchemaV1('caller')),
+  usageRecovery: lazyZodSchema(() => externalActionExecutionAuthorizationRequestSchemaV1('usageRecovery')),
+};
 /** The trusted routed Action selects framing; JSON never claims this exception. */
 export function externalActionExecutionAuthorizationRequestSchemaForActionV1(actionId: string): typeof ExternalActionExecutionAuthorizationRequestV1Schema {
-  return actionId === 'session.board.item.upsert'
-    ? SessionVisualExecutionAuthorizationRequestV1Schema : ExternalActionExecutionAuthorizationRequestV1Schema;
+  const sessionTarget = readSessionActionOriginalTargetFramingV1(actionId);
+  return sessionTarget ? SessionTargetExecutionAuthorizationRequestSchemasV1[sessionTarget]
+    : ExternalActionExecutionAuthorizationRequestV1Schema;
 }
 export type ExternalActionExecutionAuthorizationRequestV1 = z.infer<typeof ExternalActionExecutionAuthorizationRequestV1Schema>;
 export const ExternalActionExecutionAuthorizationVerifyRequestV1Schema: z.ZodMiniObject<{

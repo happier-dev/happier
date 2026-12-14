@@ -289,7 +289,7 @@ import { PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1 } from '@happier-dev/p
 import { materializeWorkflowAcceptedSnapshotFixture } from '@/testkit/workflowAcceptedSnapshot';
 import { sealWorkflowAcceptedSnapshotStoredEnvelopeV1, sealWorkflowProgressStoredEnvelopeV1, serializeWorkflowStoredContentEnvelopeV1 } from '@happier-dev/protocol/workflows';
 import { actionSpecToActionDefinitionV1, freezeWorkflowActionContractV1 } from '@happier-dev/protocol/actions/actionCatalog';
-import { ActionIdSchema, REVIEW_IMPORT_ACTION_ID_V1, SCM_PULL_REQUEST_OPEN_OR_REUSE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { ActionIdSchema, REVIEW_IMPORT_ACTION_ID_V1, SCM_PULL_REQUEST_OPEN_OR_REUSE_ACTION_ID_V1, SESSION_USAGE_LIMIT_RECOVERY_ACTION_IDS_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { PROJECT_DEFINITION_ACTION_IDS } from '@happier-dev/protocol/actions/projectDefinitionActionIdsV1';
 import { createWorkflowActionExecutor } from '@happier-dev/protocol/actions/executor/workflowAccountActions';
 import { createWorkflowDefinitionActions } from '@happier-dev/protocol/actions/executor/workflowDefinitions';
@@ -301,6 +301,7 @@ import { createTargetedActionRpcRequestV1 } from '@happier-dev/protocol/actions/
 import { ApprovalRequestV2Schema } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { signExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { createDaemonSessionAccountActionExecutor } from '../../../../../../cli/src/daemon/agentRuntime/createDaemonSessionAccountActionExecutor';
+import { createDaemonSessionAccountActionAuthorizationPreparer } from '../../../../../../cli/src/daemon/startup/createDaemonSessionAccountActionAuthorizationPreparer';
 import { createExternalActionAuthorizedRequestHeaders, prepareExternalActionRequesterAccountAuthorization, projectExternalActionRequesterHttpAuthorization, resolveExternalActionServerRequestHeaders } from '../../../../../../cli/src/api/externalActionExecutionAuthorization';
 import { admitRequesterAccountActionContext, projectRequesterAccountActionAuthorization } from '../../../../../../cli/src/daemon/sessionEncryption/requesterAccountActionProjection';
 import { createCliApprovalsArtifactStore } from '../../../../../../cli/src/session/actions/approvals/artifactStore';
@@ -18822,6 +18823,90 @@ describe("external Action execution authorization", () => {
                 expect(delivered.mock.calls[0]![1].callerInputAuthorization).toBeUndefined();
             });
         } finally { await network.close(); await app.close(); }
+    });
+
+    it('mints installed usage recovery for an owned stopped Session and refuses foreign Sessions and Cancel', async () => {
+        const fixture = await createFixture({ qualifiedPat: false });
+        const accountId = fixture.account.id;
+        const machineId = fixture.machine.id;
+        const outsider = await db.account.create({ data: { publicKey: null, encryptionMode: 'plain' } });
+        const [caller, stopped, foreign] = await Promise.all([
+            { accountId, active: true }, { accountId, active: false }, { accountId: outsider.id, active: false },
+        ].map(session => db.session.create({
+            data: { ...session, tag: crypto.randomUUID(), metadata: '{}', encryptionMode: 'plain' },
+        })));
+        await db.accessKey.create({ data: { accountId, machineId, sessionId: caller.id, data: 'publisher-key' } });
+        const token = await auth.createToken(accountId, undefined, { signIn: { none: 'readiness' },
+            kind: 'account', authority: 'present_user' });
+        const homeId = await getOrCreateServerIdentityId();
+        // Substitute only the on-disk identity and publisher discovery. Home verifies the actual proof.
+        vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockReturnValue({
+            version: 1, installationId: fixture.machine.installationId!, createdAt: 1,
+            publicKey: Buffer.from(fixture.keyPair.publicKey).toString('base64url'),
+            privateKey: Buffer.from(fixture.keyPair.secretKey).toString('base64url'),
+        });
+        const { checkNow, waitResumeCancel } = SESSION_USAGE_LIMIT_RECOVERY_ACTION_IDS_V1;
+        const mintPath = bindExternalActionExecutionAuthorizationHttpPathV1(checkNow);
+        const mints: { status: number; frame: unknown; response: unknown }[] = [];
+        const { app } = await createApp(fixture.team.id, false,
+            async input => input.accountId === accountId && input.sessionId === caller.id ? machineId : null,
+            undefined, false, routes => {
+                routes.addHook('onSend', async (request, reply, payload) => {
+                    if (request.method === 'POST' && request.url === mintPath) {
+                        mints.push({ status: reply.statusCode, frame: request.body, response: JSON.parse(String(payload)) });
+                    }
+                    return payload;
+                });
+            });
+        try {
+            const serverHttpBaseUrl = await app.listen({ host: '127.0.0.1', port: 0 });
+            const isCurrent = async () => true;
+            const prepare = createDaemonSessionAccountActionAuthorizationPreparer({
+                credentials: { token, encryption: null }, requesterRuntime: null, serverHttpBaseUrl,
+                machineId, serverId: 'session-recovery-home',
+                resolveCurrentMachineExecutionOriginContext: async () => ({ machineId, serverIdentityId: homeId }),
+                isSessionCallerCurrent: isCurrent, isRuntimeCurrent: () => true,
+                readTrackedSessionAttribution: () => undefined,
+            });
+            const issue = async (targetSessionId: string) => {
+                const requestId = crypto.randomUUID();
+                return await prepare({
+                    operation: { actionId: checkNow, input: { sessionId: targetSessionId }, requestId, surface: 'agent' },
+                    authority: { sessionId: caller.id, isCurrent }, isCallerCurrent: isCurrent,
+                    sessionActionOrigin: { v: 1, caller: { kind: 'session', sessionId: caller.id, starterDepth: 0, turnDepth: 0 },
+                        sourceTurnId: 'active-source-turn', callerPermissionMode: 'default', requestId },
+                });
+            };
+            await issue(stopped.id);
+            const foreignResult = await issue(foreign.id);
+            expect(mints).toHaveLength(2);
+            const [ownedMint, foreignMint] = mints;
+            for (const [mint, sessionId] of [[ownedMint!, stopped.id], [foreignMint!, foreign.id]] as const) {
+                expect(mint.frame).toMatchObject({
+                    envelope: { target: { kind: 'session', sessionId }, input: { sessionId } },
+                    sessionActionOrigin: { caller: { sessionId: caller.id } },
+                    sessionActionSource: { machineId, installationId: fixture.machine.installationId },
+                    installationProof: expect.any(Object),
+                });
+            }
+            expect.soft(ownedMint!.status, 'Home admits the stopped Session').toBe(200);
+            const ownedRoot = ExternalActionExecutionAuthorizationV1Schema.safeParse(ownedMint!.response);
+            expect.soft(ownedRoot.success ? ownedRoot.data.binding.target : null)
+                .toEqual({ kind: 'session', sessionId: stopped.id });
+
+            expect.soft(foreignMint!.status, 'Home refuses the other Account').toBe(403);
+            expect(foreignMint!.response).not.toHaveProperty('token');
+            expect.soft(foreignResult).toMatchObject({ ok: false, errorCode: 'credential_scope_denied' });
+
+            // The identical signed frame must fail Cancel's parser before installed proof verification.
+            const cancel = await app.inject({ method: 'POST',
+                url: bindExternalActionExecutionAuthorizationHttpPathV1(waitResumeCancel),
+                headers: { authorization: `Bearer ${token}` }, payload: ownedMint!.frame as InjectOptions['payload'],
+            });
+            expect(cancel.statusCode).toBe(400);
+            expect(cancel.json()).toMatchObject({ error: 'invalid_request', code: 'invalid_envelope' });
+            expect(cancel.json()).not.toHaveProperty('token');
+        } finally { await app.close(); }
     });
 
     it('relays signed turn cancellation to the requester’s non-led Session and refuses cross-person and restricted custody', async () => {
