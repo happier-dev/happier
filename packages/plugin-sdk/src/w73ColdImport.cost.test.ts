@@ -25,9 +25,10 @@ describe("W73 @happier-dev/plugin-sdk cold-import AJV & actionSpecs cut contract
     expect(typeof mod.PluginError).toBe("function");
   }, 30_000);
 
-  it("decouples deploymentTargets.ts from static json-schema-validation and lazily validates hosted and non-hosted role inputs identically", async () => {
+  it("decouples deploymentTargets.ts from static json-schema-validation and lazily validates hosted and non-hosted role inputs identically through ESM import", async () => {
     const src = readFileSync(resolve(HERE, "deploymentTargets.ts"), "utf8");
     expect(src).not.toMatch(/^\s*import\s+(?!type\b)[^;]*from\s+["\x27]@happier-dev\/protocol\/plugins\/actions\/json-schema-validation["\x27]/m);
+    expect(src).not.toContain("createRequire");
 
     vi.resetModules();
     const { validateHostedDeploymentRoleInput } = await import("./deploymentTargets.js");
@@ -40,9 +41,9 @@ describe("W73 @happier-dev/plugin-sdk cold-import AJV & actionSpecs cut contract
       required: ["credentialRef", "projectId"],
       additionalProperties: false,
     };
-    expect(validateHostedDeploymentRoleInput(schema, { credentialRef: "c1", projectId: "p1" })).toBe(true);
-    expect(validateHostedDeploymentRoleInput(schema, { projectId: "p1" })).toBe(false);
-    expect(validateHostedDeploymentRoleInput(schema, {
+    expect(await validateHostedDeploymentRoleInput(schema, { credentialRef: "c1", projectId: "p1" })).toBe(true);
+    expect(await validateHostedDeploymentRoleInput(schema, { projectId: "p1" })).toBe(false);
+    expect(await validateHostedDeploymentRoleInput(schema, {
       projectId: "p1",
       credentialPrincipal: {
         kind: "account",

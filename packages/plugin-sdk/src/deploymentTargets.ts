@@ -42,41 +42,25 @@ export { DeploymentDomainTunnelOwnershipV1ProtocolSchema, DeploymentDomainTunnel
     type DeploymentDomainTunnelOwnershipV1, type DeploymentDomainTunnelDispositionV1 }
     from '@happier-dev/protocol/deployments/deploymentDomainProviderResultV1';
 
-type PluginJsonSchemaValidationModule = Readonly<{
-    compilePluginJsonSchema: (schema: object) => PluginJsonSchemaValidator;
-}>;
-let cachedCompilePluginJsonSchema: ((schema: object) => PluginJsonSchemaValidator) | undefined;
+let cachedCompilePluginJsonSchema: Promise<(schema: object) => PluginJsonSchemaValidator> | undefined;
 
-function loadCompilePluginJsonSchemaSync(): (schema: object) => PluginJsonSchemaValidator {
-    if (cachedCompilePluginJsonSchema) return cachedCompilePluginJsonSchema;
-    const specifier = '@happier-dev/protocol/plugins/actions/json-schema-validation';
-    const nodeModule = typeof process !== 'undefined' && typeof process.getBuiltinModule === 'function'
-        ? process.getBuiltinModule('node:module') as Readonly<{
-            createRequire: (url: string | URL) => (id: string) => PluginJsonSchemaValidationModule;
-        }> | undefined
-        : undefined;
-    if (nodeModule) {
-        const req = nodeModule.createRequire(import.meta.url);
-        try {
-            cachedCompilePluginJsonSchema = req(specifier).compilePluginJsonSchema;
-            return cachedCompilePluginJsonSchema;
-        } catch {
-            // Source-mode test runners may resolve via runtime require.
-        }
+async function loadCompilePluginJsonSchema(): Promise<(schema: object) => PluginJsonSchemaValidator> {
+    if (!cachedCompilePluginJsonSchema) {
+        cachedCompilePluginJsonSchema = import('@happier-dev/protocol/plugins/actions/json-schema-validation')
+            .then((mod) => mod.compilePluginJsonSchema)
+            .catch((error) => {
+                cachedCompilePluginJsonSchema = undefined;
+                throw error;
+            });
     }
-    if (typeof require === 'function') {
-        const dynamicRequire = require;
-        cachedCompilePluginJsonSchema = (dynamicRequire(specifier) as PluginJsonSchemaValidationModule).compilePluginJsonSchema;
-        return cachedCompilePluginJsonSchema;
-    }
-    throw new Error('Plugin JSON Schema compiler cannot be loaded synchronously in this runtime');
+    return cachedCompilePluginJsonSchema;
 }
 
 const hostedRoleValidators = new WeakMap<PluginJsonSchema, PluginJsonSchemaValidator>();
 
 /** Hosted adapters retain the provider's role schema without the connected-account transport operand. */
-export function validateHostedDeploymentRoleInput(schema: PluginJsonSchema, input: unknown): boolean {
-    const compilePluginJsonSchema = loadCompilePluginJsonSchemaSync();
+export async function validateHostedDeploymentRoleInput(schema: PluginJsonSchema, input: unknown): Promise<boolean> {
+    const compilePluginJsonSchema = await loadCompilePluginJsonSchema();
     const supplied = input as { credentialPrincipal?: unknown } | null | undefined;
     const principal = DeploymentTargetCredentialPrincipalV1Schema.safeParse(supplied?.credentialPrincipal);
     if (!principal.success || principal.data.kind !== 'account' || principal.data.target.kind !== 'hosted') {

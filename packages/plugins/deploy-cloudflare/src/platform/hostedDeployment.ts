@@ -38,7 +38,7 @@ type Role = 'inspect' | 'deploy' | 'observe' | 'rollback' | 'variables.read' | '
 async function runHostedDeployment(roles: typeof pagesRoles | typeof workersRoles, role: Role, input: unknown, io: DeploymentContext): Promise<JsonValue> {
   if (!Object.hasOwn(roles, role)) throw new PluginError({ code: 'unsupported_action' });
   const action = roles[role];
-  if (!validateHostedDeploymentRoleInput(action.inputSchema, input)) throw new PluginError({ code: 'invalid_input' });
+  if (!(await validateHostedDeploymentRoleInput(action.inputSchema, input))) throw new PluginError({ code: 'invalid_input' });
   const config = input as { operation?: string; providerDeploymentId?: string; telemetryDestination?: unknown };
   if (config.operation === 'teardown' || config.telemetryDestination !== undefined
     || (roles === workersRoles && isUploadedPreviewReference(config.providerDeploymentId))) {
