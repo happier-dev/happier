@@ -446,7 +446,9 @@ export function HappierWidgetFrame(props: HappierWidgetFrameProps) {
   // A caption below a non-row anatomy draws its full source and meta, so it measures nothing.
   const readsWidth = row || !below;
   // Fitting, a source laid out beneath the title (it would share a narrow column with the controls) moves under the
-  // whole header, on its full width (cut 81 P3); a wider frame tries the title's line again.
+  // whole header, on its full width (cut 81 P3); a wider frame tries the title's line again. The slot is keyed on the
+  // frame's width, so every width asks again: a box that only moved, or one laid out before the width was known, sends
+  // no further layout event of its own (D11).
   const sourceKey = isHappierWidgetFrameSourceDescriptor(props.source) ? props.source.text : props.source;
   const [fitWrapped, setFitWrapped] = useState<Readonly<{ source: unknown; widthPx: number }> | null>(null);
   const fitBelow = fit && fitWrapped !== null && fitWrapped.source === sourceKey && (widthPx ?? 0) <= fitWrapped.widthPx;
@@ -679,7 +681,8 @@ export function HappierWidgetFrame(props: HappierWidgetFrameProps) {
                 )}
               </View>
               {source && !sourceWrappedBelow ? (
-                <View pointerEvents={typeof props.source === 'string' || typeof props.source === 'number' || isHappierWidgetFrameSourceDescriptor(props.source) ? 'none' : 'box-none'}
+                <View key={fit ? `fit:${widthPx}` : 'inline'}
+                  pointerEvents={typeof props.source === 'string' || typeof props.source === 'number' || isHappierWidgetFrameSourceDescriptor(props.source) ? 'none' : 'box-none'}
                   {...(fit ? { testID: `${testID}.sourceSlot`, onLayout: onFitSourceLayout } : {})}
                   style={{ flexShrink: 1, minWidth: 0 }}>{source}</View>
               ) : null}

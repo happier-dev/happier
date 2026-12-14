@@ -20,7 +20,8 @@ vi.mock('react-native-unistyles', async () => {
     return { ...light, useUnistyles: () => (device.appearance === 'light' ? light : dark).useUnistyles() };
 });
 
-installWebLayoutBridge();
+// A fitting caption reads its position, and a browser reports no box that only moved.
+installWebLayoutBridge({ sizeChangesOnly: true });
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 it.each([390, 1440])('right-aligns the Machine action in the title row at %i px', async width => {
@@ -127,8 +128,14 @@ it.each(['light', 'dark'] as const)('holds no phone caption line: a fitting capt
 
 // USAGE-DESIGN-ACCEPT-335-1213 (D7, D8, D9 on this flow): a Usage body with cached data names its source when it mounts.
 // A cold phone load must end where the same page resized from desktop does, with no held caption line left under it.
-it('ends a cold phone frame whose body reads at mount at the height of the same frame resized from desktop', async () => {
-    const viewport = { width: 1440, height: 900 };
+// D11 (Usage Limits at 390): a wrapping caption moves under the whole header however the frame reached its width, even
+// when its one layout event arrives before the frame knows that width.
+it.each([
+    { fit: 'fits the title line', title: 'Projects', caption: 'Last 7 days', metaWidth: 0, wraps: false },
+    { fit: 'wraps', title: 'Plan limits', caption: 'every plan · longest window', metaWidth: 150, wraps: true },
+])('ends a cold phone frame at the height of the same frame resized from desktop when its caption $fit', async ({ title, caption: named, metaWidth, wraps }) => {
+    const desktop = { width: 1440, height: 900 };
+    const viewport = { ...desktop };
     const dimensions = vi.spyOn(Dimensions, 'get').mockImplementation(() => ({ ...viewport, scale: 1, fontScale: 1 }));
     const resizeListeners = new Set<() => void>();
     const follow = vi.spyOn(Dimensions, 'addEventListener').mockImplementation(((_type: string, listener: () => void) => {
@@ -137,7 +144,7 @@ it('ends a cold phone frame whose body reads at mount at the height of the same 
     }) as unknown as typeof Dimensions.addEventListener);
     const { WidgetFrameBodyCaptionContext, useWidgetFrameBodyCaption } = await import('./widgetFrameBodyCaption');
     function CachedBody() {
-        useWidgetFrameBodyCaption('Last 7 days');
+        useWidgetFrameBodyCaption(named);
         return <View testID="work.data" style={{ height: 253 }} />;
     }
     // The area's wiring (WidgetArea): the lent caption is host state, held under the title until the body names it.
@@ -147,8 +154,8 @@ it('ends a cold phone frame whose body reads at mount at the height of the same 
             <WidgetFrameBodyCaptionContext.Provider value={setCaption}><CachedBody /></WidgetFrameBodyCaptionContext.Provider>
         ) }), []);
         return <View>
-            <WidgetFrame testID="work" placement="companion" frameStyle="plain" pageSection sourceHeld title="Projects"
-                source={caption ?? undefined} bodyHeight="content" body={body} />
+            <WidgetFrame testID="work" placement="companion" frameStyle="plain" pageSection sourceHeld title={title}
+                meta={metaWidth > 0 ? <View style={{ width: metaWidth, height: 16 }} /> : undefined} source={caption ?? undefined} bodyHeight="content" body={body} />
             <View testID="below-work" style={{ height: 20 }} />
         </View>;
     }
@@ -163,7 +170,7 @@ it('ends a cold phone frame whose body reads at mount at the height of the same 
     let cold: ReturnType<typeof mount> | null = null;
     try {
         await act(async () => resized.root.render(<Area />));
-        await measureWebLayout(resized.container, { viewport, settle: replay => act(replay) });
+        await measureWebLayout(resized.container, { viewport: desktop, settle: replay => act(replay) });
         Object.assign(viewport, phone);
         resized.container.style.width = `${phone.width}px`;
         await act(async () => resizeListeners.forEach(listener => listener()));
@@ -174,9 +181,13 @@ it('ends a cold phone frame whose body reads at mount at the height of the same 
         flushSync(() => cold!.root.render(<Area />));
         const coldLoad = await measureWebLayout(cold.container, { viewport: phone, settle: replay => act(replay) });
 
-        const title = coldLoad.rect('work.title');
-        expect(coldLoad.rect('work.source').top).toBeLessThan(title.bottom);
-        expect(coldLoad.rect('work.data').height).toBe(253);
+        for (const [name, layout] of Object.entries({ coldLoad, fromDesktop })) {
+            // Under the whole header the caption has left the title's column; wrapped inside it, it stays there.
+            expect.soft(layout.rects.has('work.sourceSlot'), name).toBe(!wraps);
+            expect(layout.rect('work.source').top >= layout.rect('work.title').bottom, name).toBe(wraps);
+            expect(layout.rect('work.data').height).toBe(253);
+        }
+        expect(fromDesktop.rect('work.header').height).toBeCloseTo(coldLoad.rect('work.header').height, 1);
         expect(coldLoad.rect('work').height).toBeCloseTo(fromDesktop.rect('work').height, 1);
         expect(coldLoad.rect('below-work').top).toBeCloseTo(fromDesktop.rect('below-work').top, 1);
     } finally {

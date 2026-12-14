@@ -99,18 +99,32 @@ export function createReactNativeWebLayoutMock(): Promise<Record<string, unknown
  * Lets react-native-web's `onLayout` and a field's content measurement read the browser's boxes:
  * a recording `ResizeObserver` and layout getters backed by the last {@link measureWebLayout} pass.
  * Install it before the first render (react-native-web creates its observer lazily).
+ *
+ * `sizeChangesOnly` delivers a box as a browser does: once when observed, then only when its size changes. A box that
+ * only moved reports nothing, so a suite whose owner reads a position needs it; by default every pass replays every box.
  */
-export function installWebLayoutBridge(): void {
+export function installWebLayoutBridge(options: Readonly<{ sizeChangesOnly?: boolean }> = {}): void {
     class RecordingResizeObserver {
         private readonly record: LayoutObserver;
+        private readonly delivered = new WeakMap<Element, string>();
         constructor(callback: (entries: Array<{ target: Element }>) => void) {
-            this.record = { callback, targets: new Set() };
+            this.record = { targets: new Set(), callback: options.sizeChangesOnly !== true ? callback : (entries) => {
+                const resized = entries.filter(({ target }) => {
+                    const rect = geometry.get(target)?.rect;
+                    const size = `${rect?.width ?? 0}x${rect?.height ?? 0}`;
+                    if (this.delivered.get(target) === size) return false;
+                    this.delivered.set(target, size);
+                    return true;
+                });
+                if (resized.length > 0) callback(resized);
+            } };
         }
         observe(target: ObservedElement) {
             this.record.targets.add(target);
             (target[observerRecords] ??= new Set()).add(this.record);
         }
         unobserve(target: ObservedElement) {
+            this.delivered.delete(target);
             this.record.targets.delete(target);
             target[observerRecords]?.delete(this.record);
             if (target[observerRecords]?.size === 0) delete target[observerRecords];
