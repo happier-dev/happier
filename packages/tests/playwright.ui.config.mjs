@@ -1,4 +1,5 @@
 // @ts-check
+import '../cli-common/registerSourceRuntime.mjs';
 import { playwrightRunnerTestApi } from './scripts/playwrightRunnerTestApi.mjs';
 import {
   resolvePlaywrightUiHtmlReportDir,
@@ -49,6 +50,9 @@ const voiceLaunchArgs = [
 ];
 
 export default defineConfig({
+  // CLI fixtures use the same source loader as the daemon. Playwright's Babel
+  // class transform runs before TypeScript declaration erasure on CLI classes.
+  build: { external: ['**/apps/cli/src/**'] },
   testDir: 'suites/ui-e2e',
   globalSetup: './src/testkit/uiE2e/globalSetup.ts',
   fullyParallel: false,
