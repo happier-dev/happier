@@ -126,7 +126,7 @@ import {
 } from "@/app/ephemeralRunner/materializedRunnerPrincipalCurrentness";
 
 import { canCallSessionScopedRpcMethod, canRegisterSessionScopedRpcMethod, hasCurrentSessionActionRpcSourceBinding,
-    hasCurrentSessionScopedMachineAccessInTx, readCurrentAttachedRunMachineAdmissionInTx,
+    hasCurrentSessionScopedMachineAccessInTx, readCurrentAttachedRunMachineAdmissionInTx, readCurrentSessionScopedMachineAdmissionInTx,
     readSessionScopedSocketBinding } from "../sessionScopedBinding";
 import {
     canEphemeralRunnerMachineRegisterRpcMethod,
@@ -2164,6 +2164,7 @@ export function registerSocketRpcHandlers(params: Readonly<{
                     };
                 }
             }
+            let ownedStopBound = false;
             let machineAdmissionGuard: RpcForwardTargetGuard | null = null;
             if (sessionBrowserAuthorization) machineAdmissionGuard = createCurrentMachineAdmissionTargetGuard(sessionBrowserAuthorization);
             // This prefix carries the existing registration and encryption key;
@@ -2528,12 +2529,20 @@ export function registerSocketRpcHandlers(params: Readonly<{
                         actorAccountId, machineId: machinePrefix, rpcMethod, target: managedTarget.data, requireOnline,
                     })) : undefined;
                     const scopedAdmission = await readScopedAdmission?.();
-                    const admitted = isHandoffCurrent ? scopedAdmission : scopedAdmission ?? await resolveMachineAdmissionFromFactsInTx(db, machine, { actorAccountId,
+                    const currentAdmission = isHandoffCurrent ? scopedAdmission : scopedAdmission ?? await resolveMachineAdmissionFromFactsInTx(db, machine, { actorAccountId,
                         machineId: machinePrefix, driveCallerMachineId,
                         operationRpcMethod: rpcMethod, ...requester,
                         ...(requiredRole ? { requiredRole } : actionPolicy ? { actionId: actionPolicy } : { rpcMethod }),
                         requireOnline: finiteWake?.kind === 'ready' ? false : requireOnline,
                         retainDisconnectedDiagnostic: true });
+                    // Stop was admitted above as the Session owner's. A person whose Machine access has ended still
+                    // stops their own running Session: its exact Machine binding names the destination and grants nothing else.
+                    const ownedStop = currentAdmission?.kind === 'denied' && currentAdmission.code === 'access_denied' && !verifiedExternalAction
+                        ? readExplicitMachineStopRequest(method, authorization) : null;
+                    const ownedStopAdmission = ownedStop ? await readCurrentSessionScopedMachineAdmissionInTx({ tx: db,
+                        accountId: actorAccountId, ...ownedStop, phase: 'continuation' }) : null;
+                    const admitted = ownedStopAdmission ? { kind: 'admitted' as const, ...ownedStopAdmission } : currentAdmission;
+                    ownedStopBound = ownedStopAdmission !== null;
                     if (!admitted || admitted.kind !== 'admitted') {
                         logDeploymentChildRefusal('machine_admission');
                         callback?.(admitted?.code === 'machine_reach_denied' ? buildMachineReachRpcRefusal(admitted.details)
@@ -2598,6 +2607,7 @@ export function registerSocketRpcHandlers(params: Readonly<{
                         machineId: explicitMachineStopRequest.machineId,
                         sessionId: explicitMachineStopRequest.sessionId,
                     },
+                    ...(ownedStopBound ? { ownedStopBound } : {}),
                 });
                 if (explicitMachineStopCapture.status === "rejected") {
                     callback?.(explicitMachineStopCapture.reason === "machine_control_unavailable"

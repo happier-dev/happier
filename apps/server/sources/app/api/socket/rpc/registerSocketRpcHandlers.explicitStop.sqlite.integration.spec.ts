@@ -2,14 +2,21 @@ import { randomUUID } from "node:crypto";
 
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Socket } from "socket.io";
+import tweetnacl from "tweetnacl";
 
+import { MACHINE_PLAIN_DATA_KEY_MARKER, encodePlainMachineStoredContent } from "@happier-dev/protocol";
 import { RPC_ERROR_CODES, RPC_METHODS } from "@happier-dev/protocol/rpc";
 import { SOCKET_RPC_EVENTS } from "@happier-dev/protocol/socketRpc";
 import { SessionForkRpcResultSchema } from "@happier-dev/protocol/sessions/fork";
+import { CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION, buildAccountStoredContentCompatibilitySocketAuthV1 } from "@happier-dev/protocol/clientCompatibility/accountStoredContentCompatibilityV1";
 
+import { evaluateAccountStoredContentSocketCompatibility } from "@/app/clientCompatibility/accountStoredContentCompatibility";
+import { removeMachineAccessGrantInTx } from "@/app/machines/machineAccess";
 import { createSessionPublisherPresence } from "@/app/presence/sessionPublisherPresence";
 import { db } from "@/storage/db";
+import { inTx } from "@/storage/inTx";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
+import { setEligibleMachineAccessGrantInTx } from "@/testkit/machineAccessGrant.testkit";
 
 import { createFakeSocket, createSocketRoomDiscoveryHarness, triggerSocketHandler } from "../../testkit/socketHarness";
 import { registerSocketRpcHandlers } from "./registerSocketRpcHandlers";
@@ -189,5 +196,70 @@ describe("explicit machine stop RPC on SQLite", () => {
             where: { id: session.id },
             select: { active: true },
         })).resolves.toEqual({ active: true });
+    });
+
+    it("lets a person stop their own Session after their Machine access ended, and opens nothing else", async () => {
+        const [owner, person, stranger] = await Promise.all([0, 1, 2].map(() => db.account.create({ data: { encryptionMode: "plain" } })));
+        const machine = await db.machine.create({ data: { id: randomUUID(), accountId: owner!.id, active: true,
+            installationId: randomUUID(), installationPublicKey: new Uint8Array(tweetnacl.sign.keyPair().publicKey),
+            metadata: encodePlainMachineStoredContent({ host: "shared", platform: "linux", happyCliVersion: "test",
+                homeDir: "/home/shared", happyHomeDir: "/home/shared/.happier" }),
+            dataEncryptionKey: new Uint8Array(Buffer.from(MACHINE_PLAIN_DATA_KEY_MARKER, "base64")) } });
+        const grant = { actorAccountId: owner!.id, machineId: machine.id, principal: { kind: "account" as const, accountId: person!.id } };
+        expect(await inTx(tx => setEligibleMachineAccessGrantInTx(tx, { ...grant, level: "view" }))).toMatchObject({ kind: "saved" });
+        const bindSession = async (accountId: string) => {
+            const session = await db.session.create({ data: { accountId, tag: randomUUID(), metadata: "{}", encryptionMode: "plain" } });
+            await db.accessKey.create({ data: { accountId, machineId: machine.id, sessionId: session.id, data: "session-key" } });
+            return session;
+        };
+        const [session, ownerSession] = [await bindSession(person!.id), await bindSession(owner!.id)];
+        const neverHere = await db.session.create({ data: { accountId: person!.id, tag: randomUUID(), metadata: "{}", encryptionMode: "plain" } });
+        const presence = createSessionPublisherPresence();
+        expect(await presence.registerPublisher({ socket: {}, binding: { accountId: person!.id, machineId: machine.id, sessionId: session.id },
+            completeActivitySnapshot: { state: "active", activeCount: 1 } })).toMatchObject({ status: "registered" });
+
+        const accountStoredContentCompatibility = evaluateAccountStoredContentSocketCompatibility(
+            buildAccountStoredContentCompatibilitySocketAuthV1(CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION)).evaluation;
+        // Only Socket.IO and the daemon's answer are substituted; registration, admission and storage are real.
+        const daemonAnswer = vi.fn(async (_event: string, _request: unknown): Promise<unknown> => ({ v: 1, result: "running" }));
+        const daemon = Object.assign(createFakeSocket({ id: "owner-daemon", data: { clientType: "machine-scoped", userId: owner!.id,
+            machineId: machine.id, verifiedMachineInstallationId: machine.installationId, accountStoredContentCompatibility },
+            timeout: () => ({ emitWithAck: daemonAnswer }) }), { join: vi.fn(async (_room: string) => {}) });
+        const io = createSocketRoomDiscoveryHarness(async () => [daemon]);
+        registerSocketRpcHandlers({ userId: owner!.id, socket: daemon as unknown as Socket, io, sessionPublisherPresence: presence });
+        const otherMethods = [RPC_METHODS.SPAWN_HAPPY_SESSION, RPC_METHODS.SESSION_FORK, RPC_METHODS.READ_FILE,
+            RPC_METHODS.LIST_DIRECTORY, RPC_METHODS.BASH, RPC_METHODS.DAEMON_TERMINAL_ENSURE];
+        for (const name of [RPC_METHODS.STOP_SESSION, ...otherMethods]) {
+            await triggerSocketHandler(daemon, SOCKET_RPC_EVENTS.REGISTER, { method: `${machine.id}:${name}` });
+        }
+        const call = async (accountId: string, name: string, sessionId: string) => {
+            const caller = createFakeSocket({ data: { clientType: "user-scoped", userId: accountId, authAuthority: "present_user",
+                authTokenAuthenticationEvidence: [], accountStoredContentCompatibility } });
+            registerSocketRpcHandlers({ userId: accountId, socket: caller as unknown as Socket, io, sessionPublisherPresence: presence });
+            const callback = vi.fn();
+            await triggerSocketHandler(caller, SOCKET_RPC_EVENTS.CALL, { method: `${machine.id}:${name}`, params: { sessionId },
+                authorization: { kind: "session.write", sessionId } }, callback);
+            return callback.mock.calls[0]?.[0];
+        };
+        // Control: the same route reaches the daemon while access lasts.
+        expect(await call(person!.id, RPC_METHODS.STOP_SESSION, session.id)).toEqual({ ok: true, result: "running" });
+        expect(daemonAnswer).toHaveBeenCalledOnce();
+
+        expect(await inTx(tx => removeMachineAccessGrantInTx(tx, grant))).toMatchObject({ kind: "removed", effectiveAccess: "none" });
+        daemonAnswer.mockClear();
+        const forbidden = { ok: false, errorCode: RPC_ERROR_CODES.FORBIDDEN };
+        for (const name of otherMethods) expect(await call(person!.id, name, session.id), name).toMatchObject(forbidden);
+        expect(await call(stranger!.id, RPC_METHODS.STOP_SESSION, session.id)).toMatchObject(forbidden);
+        expect(await call(person!.id, RPC_METHODS.STOP_SESSION, ownerSession.id)).toMatchObject(forbidden);
+        expect(await call(person!.id, RPC_METHODS.STOP_SESSION, neverHere.id)).toMatchObject(forbidden);
+        expect(daemonAnswer).not.toHaveBeenCalled();
+
+        daemonAnswer.mockResolvedValueOnce({ v: 1, result: "stopped", acknowledgement: { kind: "session.stop", status: "stopped" } });
+        expect(await call(person!.id, RPC_METHODS.STOP_SESSION, session.id)).toEqual({ ok: true, result: "stopped" });
+        // The daemon decides on the same person, Machine and installation the Home admitted.
+        expect(daemonAnswer.mock.calls).toEqual([[SOCKET_RPC_EVENTS.REQUEST, expect.objectContaining({
+            machineAdmission: expect.objectContaining({ actorAccountId: person!.id, custodianAccountId: owner!.id,
+                machineId: machine.id, installationId: machine.installationId, role: "use" }) })]]);
+        expect(await db.session.findUniqueOrThrow({ where: { id: session.id }, select: { active: true } })).toEqual({ active: false });
     });
 });

@@ -1157,6 +1157,8 @@ export function createSessionPublisherPresence(options: Readonly<{
     const captureMachineStop = async (params: Readonly<{
         binding: SessionPublisherBinding;
         installedMachineCustody?: InstalledMachineTerminalCustody;
+        /** Home admitted the Session owner's Stop on this exact binding after their Machine access ended. */
+        ownedStopBound?: boolean;
     }>): Promise<CaptureExplicitMachineStopResult> => await inReadSnapshot(async (tx): Promise<CaptureExplicitMachineStopResult> => {
         const session = await tx.session.findUnique({
             where: { id: params.binding.sessionId },
@@ -1174,7 +1176,7 @@ export function createSessionPublisherPresence(options: Readonly<{
             && await hasInstalledMachineTerminalCustodyInTx(tx, {
                 binding: params.binding, installedMachineCustody: params.installedMachineCustody, session,
             });
-        if (!hasInstalledCustody && (params.installedMachineCustody?.required
+        if (!hasInstalledCustody && !params.ownedStopBound && (params.installedMachineCustody?.required
             || !await hasCurrentSessionScopedMachineAccessInTx({ tx, ...params.binding }))) {
             return { status: "rejected", reason: "machine_control_unavailable" };
         }
@@ -1203,7 +1205,7 @@ export function createSessionPublisherPresence(options: Readonly<{
         };
     });
 
-    const captureExplicitMachineStop = (params: Readonly<{ binding: SessionPublisherBinding }>) => captureMachineStop(params);
+    const captureExplicitMachineStop = (params: Readonly<{ binding: SessionPublisherBinding; ownedStopBound?: boolean }>) => captureMachineStop(params);
     const captureMachineSessionTerminal = captureMachineStop;
 
     const finalizeExplicitMachineStop = async (params: Readonly<{
