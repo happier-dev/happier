@@ -407,7 +407,9 @@ export const HAPPIER_PAGE_ADAPTIVE_ACCESSORY_MAX_ROW_SHARE = 0.5;
  *   line in a narrow row while the label keeps its column (`sectionTextMinWidthPx`), and moves beneath
  *   only when its measured width would squeeze the label below that column.
  * - `adaptive` (a segmented choice, a field select): it moves beneath on a narrow row
- *   ({@link isHappierPageRowNarrow}), except in a menu, which is narrow by design.
+ *   ({@link isHappierPageRowNarrow}), except in a menu, which is narrow by design. A short value with its
+ *   chevron instead follows the page row's short-value rule (`shortValueBeneath`), and one compact action button
+ *   in an adaptive accessory is an `operation`: either stays trailing on a phone while it leaves the label its column.
  *
  * Either moves beneath when it is wider than its share of a wide row. Unmeasured, a control stays inline,
  * because only the inline position reports its natural width.
@@ -426,16 +428,29 @@ export function isHappierPageRowAccessoryStacked(input: Readonly<{
    * with its gap). Without it only the label-to-control gap is counted.
    */
   chromePx?: number;
+  /**
+   * `adaptive` only: the control is a short value with its chevron, and the page row's short-value rule
+   * (`resolveHappierPageRowDetailLayout`) decided whether it goes beneath; that replaces the narrow-row stacking.
+   */
+  shortValueBeneath?: boolean;
+  /**
+   * The column the label keeps beside the control: the shared column, or less for a short name with no description
+   * under it (the name's natural width). Defaults to `sectionTextMinWidthPx`.
+   */
+  labelColumnPx?: number;
 }>): boolean {
   const { rowWidthPx, accessoryWidthPx } = input;
   const measured = rowWidthPx !== null && accessoryWidthPx !== null;
   const overflows = measured && accessoryWidthPx > rowWidthPx * HAPPIER_PAGE_ADAPTIVE_ACCESSORY_MAX_ROW_SHARE;
+  const squeezesLabel = measured && rowWidthPx - accessoryWidthPx - (input.chromePx ?? HAPPIER_PAGE_METRICS.rowLeadingGapPx)
+    < (input.labelColumnPx ?? HAPPIER_PAGE_METRICS.sectionTextMinWidthPx);
   if (input.kind === 'operation') {
     if (input.body === true && isHappierPageRowNarrow(rowWidthPx)) return true;
-    return overflows || (measured
-      && rowWidthPx - accessoryWidthPx - (input.chromePx ?? HAPPIER_PAGE_METRICS.rowLeadingGapPx) < HAPPIER_PAGE_METRICS.sectionTextMinWidthPx);
+    return overflows || squeezesLabel;
   }
-  return overflows || (isHappierPageRowNarrow(rowWidthPx) && input.menuRow !== true);
+  if (input.menuRow === true) return overflows;
+  if (input.shortValueBeneath !== undefined) return overflows || input.shortValueBeneath;
+  return overflows || isHappierPageRowNarrow(rowWidthPx);
 }
 
 /**

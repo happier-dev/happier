@@ -11,6 +11,7 @@ import { useUnistyles } from 'react-native-unistyles';
 import { resolveFieldBoxHoverColors } from '@/components/ui/forms/fieldBox';
 import { FieldCardRowsContext } from '@/components/ui/lists/listPresentation';
 import { useItemRowHovered } from '@/components/ui/lists/ItemRowHover';
+import { useDeclareItemCompactAccessory } from '@/components/ui/lists/itemCompactAccessory';
 import { Text } from '@/components/ui/text/Text';
 import { Icon } from '@/components/ui/icons/Icon';
 import { t } from '@/text';
@@ -114,10 +115,11 @@ export function renderDropdownItemTriggerRightElement(params: Readonly<{
 
     return (
         <View style={{ flexDirection: 'row', alignItems: 'center', minWidth: 0 }}>
+            <CompactValueDeclaration trailingPx={VALUE_CHEVRON_GAP_PX + ITEM_CHEVRON_SIZE[resolvedDensity]} />
             <Text
                 style={{
                     color: params.detail ? params.detailColor : (params.placeholderColor ?? params.detailColor),
-                    marginRight: 8,
+                    marginRight: VALUE_CHEVRON_GAP_PX,
                     flexShrink: 1,
                     ...(detailTextStyle ?? {}),
                 }}
@@ -128,6 +130,17 @@ export function renderDropdownItemTriggerRightElement(params: Readonly<{
             {chevron}
         </View>
     );
+}
+
+const VALUE_CHEVRON_GAP_PX = 8;
+
+/**
+ * A value with its chevron is the phone rule's short value: as a row's adaptive control it is placed by the short-value
+ * rule, with its chevron counted beside the label as a detail's chevron is.
+ */
+function CompactValueDeclaration(props: Readonly<{ trailingPx: number }>): null {
+    useDeclareItemCompactAccessory('value', props.trailingPx);
+    return null;
 }
 
 /** In a form card's field row the field carries the row's hover; anywhere else the row paints it and the box stays idle. */

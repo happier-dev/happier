@@ -843,8 +843,10 @@ live in the page-presentation owners in code.
     dimmed and still opens. The card opens the item; its right-slot control acts independently.
   A card is a choice to browse and compare a few at a time. Long or scannable sets are rows, and so is a
   single suggestion.
-- **Phones recompose rather than shrink.** Only a switch, a short value or a chevron may sit to the
-  right of a label; anything wider moves beneath it. A setting that can never apply on a platform is
+- **Phones recompose rather than shrink.** Only a switch, a short value (with or without its chevron), a
+  chevron, or one compact action button may sit to the right of a label, and only while it leaves the label its
+  column; anything wider, and more than one action, moves beneath it (the shared row measures this, 2026-12-14).
+  A setting that can never apply on a platform is
   not shown there. Rows, metas and footers follow one phone rule, owned by the shared row and footer
   components rather than by each screen (UI refinements, 2026-11-13, PHONE-ROWS-HUNT):
   - **One meta line, most important fact first.** A row's meta is one line that leads with the fact the

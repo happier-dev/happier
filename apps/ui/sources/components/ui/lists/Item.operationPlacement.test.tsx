@@ -344,3 +344,175 @@ describe('Item chevron with a stacked accessory', () => {
     expect(bands.length).toBeGreaterThan(0);
   });
 });
+
+describe('Item adaptive short value or compact action on a narrow row', () => {
+  /**
+   * The row, the accessory's own measured wrapper and the title's measure (layout is the platform boundary): the
+   * outermost measured host is the row, the next one holding the accessory is its wrapper, and the title's measure is
+   * the measured host whose text is the title.
+   */
+  function measuredAccessoryRow(screen: Screen, title: string) {
+    const holdsAccessory = () => screen.findAll((node) => typeof node.type === 'string'
+      && typeof node.props?.onLayout === 'function'
+      && node.findAll((child) => child.props?.testID === 'operation').length > 0);
+    const titleMeasure = () => screen.findAll((node) => typeof node.type === 'string'
+      && typeof node.props?.onLayout === 'function'
+      && node.props?.children === title)[0];
+    const styleOf = (node: { props: { style?: unknown } }) =>
+      [node.props.style].flat(Infinity).filter(Boolean) as Array<Record<string, unknown>>;
+    const direction = () => styleOf(holdsAccessory()[0]!).reduce<unknown>((current, entry) => entry.flexDirection ?? current, undefined);
+    const layout = async (widths: Readonly<{ row: number; accessory: number; title?: number }>) => {
+      const { act } = await import('react-test-renderer');
+      const event = (width: number) => ({ nativeEvent: { layout: { width, height: 32, x: 0, y: 0 } } });
+      await act(async () => {
+        holdsAccessory()[0]!.props.onLayout(event(widths.row));
+      });
+      await act(async () => {
+        const measured = holdsAccessory();
+        if (measured.length > 1) measured[1]!.props.onLayout(event(widths.accessory));
+        const measure = titleMeasure();
+        if (measure && widths.title !== undefined) measure.props.onLayout(event(widths.title));
+      });
+    };
+    return { direction, layout };
+  }
+
+  it('keeps a compact button (a suggestion\'s Use) on the right edge of a phone row while the label keeps its column', async () => {
+    const { Item } = await import('./Item');
+    const { ListPresentationProvider } = await import('./listPresentation');
+    const { RoundButton } = await import('@/components/ui/buttons/RoundButton');
+    const screen = await renderScreen(
+      <ListPresentationProvider value="page">
+        <Item title="Triage new issues" subtitle="Labels and routes each new issue" mode="info" showChevron={false}
+          accessoryLayout="adaptive"
+          rightElement={<RoundButton testID="operation" size="small" display="secondary" title="Use" onPress={() => {}} />} />
+      </ListPresentationProvider>,
+    );
+    const { direction, layout } = measuredAccessoryRow(screen, 'Triage new issues');
+    await layout({ row: 358, accessory: 56 });
+    expect(direction()).not.toBe('column');
+    // Wide enough to squeeze the described label below its column, it moves beneath.
+    await layout({ row: 358, accessory: 140 });
+    expect(direction()).toBe('column');
+  });
+
+  it('keeps a short value with its chevron (Install on · a Machine) beside a short name on a phone, and moves a long one beneath', async () => {
+    const { Item } = await import('./Item');
+    const { ListPresentationProvider } = await import('./listPresentation');
+    const { renderDropdownItemTriggerRightElement } = await import('@/components/ui/forms/dropdown/renderDropdownItemTriggerRightElement');
+    const screen = await renderScreen(
+      <ListPresentationProvider value="page">
+        <Item title="Install on" mode="info" showChevron={false} accessoryLayout="adaptive"
+          rightElement={React.createElement('View', { testID: 'operation' },
+            renderDropdownItemTriggerRightElement({ detail: 'Studio workstation', open: false, detailColor: '#000', chevronColor: '#000' }))} />
+      </ListPresentationProvider>,
+    );
+    const { direction, layout } = measuredAccessoryRow(screen, 'Install on');
+    // "Studio workstation ▾" beside "Install on": the name keeps its whole width, the value its line.
+    await layout({ row: 358, accessory: 160, title: 68 });
+    expect(direction()).not.toBe('column');
+    // A value that would cut the name moves beneath it.
+    await layout({ row: 358, accessory: 260, title: 68 });
+    expect(direction()).toBe('column');
+  });
+
+  it('moves two buttons beneath a described label on a phone even where they would fit (Hub setup\'s pair)', async () => {
+    const { Item } = await import('./Item');
+    const { ListPresentationProvider } = await import('./listPresentation');
+    const { RoundButton } = await import('@/components/ui/buttons/RoundButton');
+    const screen = await renderScreen(
+      <ListPresentationProvider value="page">
+        <Item title="Connect a Machine" subtitle="Run the command on the computer your agents use"
+          icon={React.createElement('Glyph')} showChevron={false} rightElementOutsidePressable accessoryLayout="adaptive"
+          rightElement={React.createElement('View', { testID: 'operation' },
+            <RoundButton size="small" display="secondary" title="Copy" onPress={() => {}} />,
+            <RoundButton size="small" display="secondary" title="Set up" onPress={() => {}} />)} />
+      </ListPresentationProvider>,
+    );
+    const { direction, layout } = measuredAccessoryRow(screen, 'Connect a Machine');
+    // A 480px row (just under the 486px narrow row) leaves the label more than its column beside the pair, yet two
+    // actions are not one compact control: they move beneath the sentence.
+    await layout({ row: 480, accessory: 130 });
+    expect(direction()).toBe('column');
+  });
+
+  it('places one button by the same fit whether it is a page operation or an adaptive row\'s action', async () => {
+    const { Item } = await import('./Item');
+    const { ListPresentationProvider } = await import('./listPresentation');
+    const { RoundButton } = await import('@/components/ui/buttons/RoundButton');
+    const directions = async (rowWidthPx: number) => {
+      const placed: unknown[] = [];
+      for (const accessoryLayout of ['inline', 'adaptive'] as const) {
+        const screen = await renderScreen(
+          <ListPresentationProvider value="page">
+            <Item title="Where" subtitle="~/code/happier" showChevron={false} rightElementOutsidePressable
+              accessoryLayout={accessoryLayout}
+              rightElement={React.createElement('View', { testID: 'operation' },
+                <RoundButton size="small" display="secondary" title="Change" onPress={() => {}} />)} />
+          </ListPresentationProvider>,
+        );
+        const { direction, layout } = measuredAccessoryRow(screen, 'Where');
+        await layout({ row: rowWidthPx, accessory: 56 });
+        placed.push(direction() === 'column');
+        standardCleanup();
+      }
+      return placed;
+    };
+    // Beside the row's two insets and the gap, a 290px row leaves the described label less than its column.
+    expect(await directions(290)).toEqual([true, true]);
+    expect(await directions(330)).toEqual([false, false]);
+  });
+
+  it('places a short value as the row\'s short value: beneath a described label, and beneath once it is half the text column', async () => {
+    const { Item } = await import('./Item');
+    const { ListPresentationProvider } = await import('./listPresentation');
+    const { renderDropdownItemTriggerRightElement } = await import('@/components/ui/forms/dropdown/renderDropdownItemTriggerRightElement');
+    const valueRow = (subtitle?: string) => renderScreen(
+      <ListPresentationProvider value="page">
+        <Item title="Install on" subtitle={subtitle} mode="info" showChevron={false} accessoryLayout="adaptive"
+          rightElement={React.createElement('View', { testID: 'operation' },
+            renderDropdownItemTriggerRightElement({ detail: 'Studio workstation', open: false, detailColor: '#000', chevronColor: '#000' }))} />
+      </ListPresentationProvider>,
+    );
+    // A described row's value answers its label directly under it on a phone, however short.
+    const described = measuredAccessoryRow(await valueRow('Where this plugin runs'), 'Install on');
+    await described.layout({ row: 358, accessory: 100 });
+    expect(described.direction()).toBe('column');
+    standardCleanup();
+    // The live listing's "NLDW6-3-11-20 · f759" with its chevron (183px) on a 390 phone row keeps its label's line.
+    const short = measuredAccessoryRow(await valueRow(), 'Install on');
+    await short.layout({ row: 382, accessory: 183, title: 60 });
+    expect(short.direction()).not.toBe('column');
+    // A value taking more than half the row's text column reads as a description: beneath, however short the name.
+    await short.layout({ row: 358, accessory: 200, title: 60 });
+    expect(short.direction()).toBe('column');
+  });
+
+  it('keeps the value rule while the value\'s open menu holds a button: floating content never declares for its row', async () => {
+    const { Item } = await import('./Item');
+    const { ListPresentationProvider } = await import('./listPresentation');
+    const { RoundButton } = await import('@/components/ui/buttons/RoundButton');
+    const { Popover } = await import('@/components/ui/popover/Popover');
+    const { renderDropdownItemTriggerRightElement } = await import('@/components/ui/forms/dropdown/renderDropdownItemTriggerRightElement');
+    // The shape `MachineTargetValue` draws: the value with its chevron, and its menu's Popover inside the accessory.
+    function ValueWithOpenMenu() {
+      const anchorRef = React.useRef(null);
+      return React.createElement('View', { testID: 'operation', ref: anchorRef },
+        renderDropdownItemTriggerRightElement({ detail: 'Studio workstation', open: true, detailColor: '#000', chevronColor: '#000' }),
+        <Popover open anchorRef={anchorRef} accessibilityLabel="Install on" onRequestClose={() => {}}>
+          {() => <RoundButton testID="menu-action" size="small" display="secondary" title="Add a Machine" onPress={() => {}} />}
+        </Popover>);
+    }
+    const screen = await renderScreen(
+      <ListPresentationProvider value="page">
+        <Item title="Install on" mode="info" showChevron={false} accessoryLayout="adaptive" rightElement={<ValueWithOpenMenu />} />
+      </ListPresentationProvider>,
+    );
+    expect(screen.findByTestId('menu-action')).not.toBeNull();
+    const { direction, layout } = measuredAccessoryRow(screen, 'Install on');
+    // The live D9 numbers: the row's one value keeps its label's line (a declaring menu button would make it two
+    // declarers, and the value would fall back to moving beneath on every phone row).
+    await layout({ row: 382, accessory: 183, title: 60 });
+    expect(direction()).not.toBe('column');
+  });
+});

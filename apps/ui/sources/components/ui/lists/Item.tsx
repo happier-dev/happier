@@ -34,6 +34,7 @@ import { useItemDensityInputs, useSectionRowRole } from '@/components/ui/lists/u
 import { SafeIonicons } from '@/components/ui/icons/SafeIonicons';
 import { CopiedPill } from '@/components/ui/copy/CopiedPill';
 import { RoundButtonSizeScope } from '@/components/ui/buttons/RoundButton';
+import { ItemCompactAccessoryContext, type ItemCompactAccessory } from './itemCompactAccessory';
 import { HAPPIER_FOCUS_RING_DELEGATED_STYLE, happierHoverPaintTransitionStyle, happierPageTextMetrics, resolveHappierFocusRingVisible, resolveHappierRowEndFadeStyle, useHappierCopyFeedback } from '@happier-dev/plugin-ui/presentation';
 import { readReducedMotionPreference } from '@/hooks/ui/useReducedMotionPreference';
 import { focusRingStyle } from '@/components/ui/interactions/interactionFeedback';
@@ -1351,6 +1352,22 @@ function ItemRow(props: ItemProps & Readonly<{
     const floatingList = useFloatingListSurface();
     const containedList = usePageListInsets() === 'contained';
     const [accessoryWidthPx, setAccessoryWidthPx] = React.useState<number | null>(null);
+    // The one compact control an adaptive accessory holds, when exactly one declared itself (`itemCompactAccessory`):
+    // two buttons, or a field with its button, are not a compact control and keep the narrow-row stacking.
+    const [declaredCompactAccessory, setDeclaredCompactAccessory] = React.useState<ItemCompactAccessory | null>(null);
+    const [compactDeclarations] = React.useState(() => new Map<object, ItemCompactAccessory>());
+    const declareCompactAccessory = React.useCallback((declaration: ItemCompactAccessory) => {
+        const token = {};
+        const publish = () => setDeclaredCompactAccessory(compactDeclarations.size === 1
+            ? compactDeclarations.values().next().value ?? null
+            : null);
+        compactDeclarations.set(token, declaration);
+        publish();
+        return () => {
+            compactDeclarations.delete(token);
+            publish();
+        };
+    }, [compactDeclarations]);
     // A row on a drawn sheet rounds its fill with the sheet's corners; a row laid flat on a page or a pane is
     // full-bleed, so its hover, press and selection fills are square and span the whole row.
     const bareSectionRow = React.useContext(BareSectionRowsContext) && !isMenuRow && !isCatalogRow;
@@ -1427,7 +1444,14 @@ function ItemRow(props: ItemProps & Readonly<{
     const measuresDetail = hasAdaptiveDetail && isNarrowRow;
     // A field beside a short name needs only that name's room (see `resolveHappierPageRowFieldMaxWidth`).
     const measuresFieldLabel = isPageRow && fieldAccessory && isNarrowRow;
-    const measuresTitle = (measuresDetail || measuresFieldLabel) && (typeof title === 'string' || typeof title === 'number');
+    // A menu's trailing facts move by their measured width alone (below), so only a page row's control is compact.
+    const compactAccessory = accessoryLayout === 'adaptive' && !fieldAccessory && !isMenuRow && accessoryMaxWidth !== 'row'
+        ? declaredCompactAccessory : null;
+    // A button (a page operation or an adaptive row's one action) or a short value beside a short name needs only that
+    // name's room (the label column below).
+    const measuresCompactLabel = (pageOperation || compactAccessory !== null) && isNarrowRow
+        && !(subtitle != null && subtitle !== false && subtitle !== '');
+    const measuresTitle = (measuresDetail || measuresFieldLabel || measuresCompactLabel) && (typeof title === 'string' || typeof title === 'number');
     const [titleTrailingWidthPx, setTitleTrailingWidthPx] = React.useState<number | null>(null);
     // The room at which the field's value last filled its box (see `resolveHappierPageRowFieldMaxWidth`).
     const [fieldSaturatedAtPx, setFieldSaturatedAtPx] = React.useState<number | null>(null);
@@ -1467,6 +1491,23 @@ function ItemRow(props: ItemProps & Readonly<{
         detailGapPx: theme.space.s8,
         described,
     });
+    // The leading column a page row draws or its section reserves, excluding its gap.
+    const pageRowLeadingColumnPx = reservesLeadingColumn || (isPageRow && (icon != null || leftElement != null))
+        ? iconBoxSize ?? pageLeadingColumnPx : 0;
+    // A short value with its chevron is the row's short value: the detail rule places it, its chevron counted beside
+    // the label as a detail's chevron is (a described row puts it beneath on a phone; so does half the text column).
+    const compactValueBeneath = compactAccessory?.kind === 'value'
+        ? resolveHappierPageRowDetailLayout({
+            rowWidthPx,
+            detailWidthPx: accessoryWidthPx === null ? null : Math.max(0, accessoryWidthPx - compactAccessory.trailingPx),
+            titleNaturalWidthPx: measuresTitle ? titleNaturalWidthPx : null,
+            rowInsetPx: pageRowInsetPx ?? PAGE_LIST_METRICS.rowPaddingHorizontalPx,
+            leadingColumnWidthPx: pageRowLeadingColumnPx,
+            trailingWidthPx: compactAccessory.trailingPx,
+            detailGapPx: theme.space.s8,
+            described,
+        }).beneath
+        : null;
     const handleDetailLayout = React.useCallback((event: LayoutChangeEvent) => {
         const widthPx = event.nativeEvent.layout.width;
         if (!Number.isFinite(widthPx) || widthPx <= 0) return;
@@ -1487,9 +1528,19 @@ function ItemRow(props: ItemProps & Readonly<{
         // narrow-row rule applies to it.
         && (fieldCardField || accessoryLayout === 'stacked' || (adaptiveAccessory && !isCatalogRow && fieldMaxWidthPx === null && (
             isHappierPageRowAccessoryStacked({
-                kind: pageOperation ? 'operation' : 'adaptive',
+                // One button beside its label fits by one rule, whether the caller made it a page operation or an
+                // adaptive row's one action.
+                kind: pageOperation || compactAccessory?.kind === 'action' ? 'operation' : 'adaptive',
                 rowWidthPx,
                 accessoryWidthPx,
+                // The row's two insets, its leading mark with its gap, and the gap before the control.
+                chromePx: 2 * (pageRowInsetPx ?? PAGE_LIST_METRICS.rowPaddingHorizontalPx)
+                    + (pageRowLeadingColumnPx > 0 ? pageRowLeadingColumnPx + pageLeadingGapPx : 0)
+                    + PAGE_LIST_METRICS.rowLeadingGapPx,
+                ...(measuresCompactLabel && measuresTitle && titleNaturalWidthPx !== null
+                    ? { labelColumnPx: Math.min(PAGE_LIST_METRICS.sectionTextMinWidthPx, Math.ceil(titleNaturalWidthPx) + 1) }
+                    : {}),
+                ...(compactValueBeneath === null ? {} : { shortValueBeneath: compactValueBeneath }),
                 // Trailing facts and marks that are never cut (a picker row's check, glyphs, star) move by their
                 // measured width alone, as in a menu: a lone check keeps its line on a phone.
                 menuRow: isMenuRow || accessoryMaxWidth === 'row',
@@ -1742,7 +1793,9 @@ function ItemRow(props: ItemProps & Readonly<{
         const named = (
             <ItemRowAccessibleNameProvider value={accessoryAccessibleName}>
                 <ItemRowHoverProvider value={isHovered || isAccessoryHovered}>
-                    {isPageRow ? <RoundButtonSizeScope size="small">{normalized}</RoundButtonSizeScope> : normalized}
+                    <ItemCompactAccessoryContext.Provider value={accessoryLayout === 'adaptive' ? declareCompactAccessory : null}>
+                        {isPageRow ? <RoundButtonSizeScope size="small">{normalized}</RoundButtonSizeScope> : normalized}
+                    </ItemCompactAccessoryContext.Provider>
                 </ItemRowHoverProvider>
             </ItemRowAccessibleNameProvider>
         );

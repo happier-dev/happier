@@ -2,6 +2,7 @@ import * as React from 'react';
 import { PaneHeaderScrollIsolation } from '@/components/appShell/panes/paneHeaderScroll';
 import { BackHandler, Keyboard, Platform, StyleSheet as RNStyleSheet, View, type StyleProp, type ViewProps, type ViewStyle } from 'react-native';
 import { usePopoverBoundary } from './PopoverBoundary';
+import { ItemCompactAccessoryContext } from '@/components/ui/lists/itemCompactAccessory';
 import { usePopoverScrollSourceRef } from './PopoverScrollSource';
 import { requireRadixDismissableLayer } from '@/utils/web/radixCjs';
 import { useLayerOverlayPortal, useOverlayPortal } from './OverlayPortal';
@@ -500,11 +501,14 @@ function PopoverPresentation(requested: PopoverProps & Readonly<{ onPresentation
     // One mounted body across the anchored popover, the phone sheet and a view pushed into another surface: crossing
     // the phone breakpoint changes the shell, never the content (typed text, a picked source, an open step).
     const children = requested.children;
-    const renderRetainedBody = React.useCallback((args: PopoverBodyArgs) => Platform.OS === 'web'
-        ? <div style={BODY_HOST_STYLE} {...(args.isolation === 'portal' ? PORTAL_ISOLATION : args.isolation === 'dialog' ? DIALOG_ISOLATION : NO_ISOLATION)}>
-            {children(args.renderProps)}
-        </div>
-        : children(args.renderProps), [children]);
+    // Floating content is not part of the row it opens from: a button in a menu never declares that row compact.
+    const renderRetainedBody = React.useCallback((args: PopoverBodyArgs) => <ItemCompactAccessoryContext.Provider value={null}>
+        {Platform.OS === 'web'
+            ? <div style={BODY_HOST_STYLE} {...(args.isolation === 'portal' ? PORTAL_ISOLATION : args.isolation === 'dialog' ? DIALOG_ISOLATION : NO_ISOLATION)}>
+                {children(args.renderProps)}
+            </div>
+            : children(args.renderProps)}
+    </ItemCompactAccessoryContext.Provider>, [children]);
     // A closed popover's body retires with its last shell, so it opens fresh next time.
     const retained = useRetainedPlacement(renderRetainedBody, requested.open ? RETAIN_WITHOUT_SHELL : RETIRE_WITHOUT_SHELL);
     // On web the outgoing shell can remain in a transition after its opener closes. Its actual slot,

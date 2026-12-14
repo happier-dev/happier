@@ -212,7 +212,9 @@ before components"; see `references/anatomy.md`)
 
 **Phones recompose**
 
-- Only a switch, a short value or a chevron sits right of a label; everything wider moves beneath.
+- Only a switch, a short value (with or without its chevron), a chevron, or one compact action button sits right of
+  a label, and only while the label keeps its column; anything wider (fields, segmented choices), and more than one
+  action, moves beneath. `Item` measures this.
 - Lists push details; they never stack a detail above or below a list.
 - Check what the floating tab bar, safe areas and keyboard cover.
 - A flow sheet is a bottom sheet bounded to the viewport: the same head and dots, field pairs

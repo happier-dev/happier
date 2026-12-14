@@ -30,6 +30,7 @@ import { useKeyboardShortcutLabel } from '@/keyboard/shortcutLabels';
 import { withShortcut } from '@/keyboard/withShortcut';
 import { HeldKeyboardCommandHint } from '@/components/ui/keyboard/KeyHint';
 import { DeferredAnchoredTooltip } from '@/components/ui/overlays/DeferredAnchoredTooltip';
+import { useDeclareItemCompactAccessory } from '@/components/ui/lists/itemCompactAccessory';
 
 
 /**
@@ -319,6 +320,8 @@ export const RoundButton = React.memo((props: {
 }) => {
     const { theme } = useUnistyles();
     const scopedSizing = React.useContext(RoundButtonDefaultSizeContext);
+    // As a row's adaptive control a button is a compact action: it keeps the row's right edge while it fits.
+    useDeclareItemCompactAccessory('action');
     const styles = stylesheet;
     // The primary's fill reaches through its transparent border: clipping to padding loses
     // a pixel on each edge (30/42 ink in a 32/44 box, machine-pick and Deploy labs).
