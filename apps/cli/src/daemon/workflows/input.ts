@@ -296,10 +296,10 @@ async function referenceExists(
     await resolveWorkflowValueReference(reference, runtime);
     return true;
   } catch (error) {
-    if (error instanceof WorkflowInputResolutionError && error.code === 'missing_reference') return false;
-    if (error instanceof WorkflowInputResolutionError && (error.code === 'workflow_session_context_unavailable'
-      || error.code === 'workflow_discussion_context_unavailable' || error.code === 'referenced_step_did_not_run')) throw error;
     if (error instanceof WorkflowInputResolutionError) {
+      // Exists is a guard for an explicitly absent value, including an unrun producer in cleanup.
+      if (error.code === 'missing_reference' || error.code === 'referenced_step_did_not_run') return false;
+      if (error.code === 'workflow_session_context_unavailable' || error.code === 'workflow_discussion_context_unavailable') throw error;
       throw new WorkflowInputResolutionError('invalid_condition');
     }
     throw error;
