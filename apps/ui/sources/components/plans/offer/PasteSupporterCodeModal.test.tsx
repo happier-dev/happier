@@ -2,11 +2,15 @@ import * as React from 'react';
 import { Platform } from 'react-native';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { SUPPORTER_CODE_APPLY_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { createActionExecutor, type ActionExecutorDeps } from '@happier-dev/protocol/actions/actionExecutor';
+import { buildUiActionDispatchRequestV1, parseClientActionDispatchResult } from '@happier-dev/protocol/actions/clientDispatchV1';
 
 import { renderScreen } from '@/dev/testkit';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { activateStorageAccountScope } from '@/dev/testkit/runtime/storageRuntime';
-import type { CustomModalChromeConfig } from '@/modal';
+import { ModalProvider, type CustomModalChromeConfig } from '@/modal';
+import { createUiClientActionReverseHandler } from '@/sync/ops/actions/clientActionReverseDispatch';
 import { refreshAccountPlan, resetAccountPlanResourceForTests } from '@/sync/domains/plans/accountPlanResource';
 
 import { PasteSupporterCodeModal } from './PasteSupporterCodeModal';
@@ -18,7 +22,9 @@ const flush = () => act(async () => { await new Promise((resolve) => setTimeout(
 describe('PasteSupporterCodeModal', () => {
     const homes = createHomeGovernanceHarness();
     const originalPlatform = Platform.OS;
+    const accountId = 'supporter-import-account';
     let disposeAccount: (() => void) | undefined;
+    let serverId: string;
     let lookups: string[] = [];
     let stored: unknown[] = [];
 
@@ -26,8 +32,7 @@ describe('PasteSupporterCodeModal', () => {
         Platform.OS = 'web';
         resetAccountPlanResourceForTests();
         installHomeGovernanceBoundaries(homes);
-        const accountId = 'supporter-import-account';
-        const serverId = await homes.addHome({
+        serverId = await homes.addHome({
             name: 'Self-hosted', serverUrl: 'https://self-hosted.example.test', accountId,
             accountEncryptionMode: 'plain', currentAccount: true, active: true,
         });
@@ -60,6 +65,39 @@ describe('PasteSupporterCodeModal', () => {
         disposeAccount?.();
         disposeAccount = undefined;
         await homes.reset();
+    });
+
+    it('receives a code-free Agent request and accepts payment proof only after a person presses Apply', async () => {
+        const actionId = SUPPORTER_CODE_APPLY_ACTION_ID_V1;
+        const receiver = createUiClientActionReverseHandler({ serverId, accountId, isCurrent: () => true });
+        const signal = new AbortController().signal;
+        const deliveries: unknown[] = [];
+        const actions = createActionExecutor({ clientActionExecute: async ({ input, context }) => {
+            const request = buildUiActionDispatchRequestV1({ actionId, input, context });
+            deliveries.push(request.input);
+            const response = await receiver(request, { signal });
+            return parseClientActionDispatchResult(actionId, response)
+                ?? { ok: false, errorCode: 'invalid_action_output', error: 'invalid_action_output' };
+        } } satisfies Partial<ActionExecutorDeps> as ActionExecutorDeps);
+        const context = { surface: 'agent', authority: 'account_automation', serverId, runtimeAccountId: accountId } as const;
+        const screen = await renderScreen(<ModalProvider><React.Fragment /></ModalProvider>);
+        await expect(actions.execute(actionId, { code: CODE }, context)).resolves.toMatchObject({ ok: false, errorCode: 'invalid_parameters' });
+        expect(deliveries).toEqual([]);
+        expect(lookups).toEqual([]);
+
+        await act(async () => {
+            await expect(actions.execute(actionId, {}, context)).resolves.toMatchObject({ ok: true, result: { opened: true } });
+        });
+        expect(deliveries).toEqual([{}]);
+        expect(lookups).toEqual([]);
+        expect(stored).toEqual([]);
+        const field = screen.root.find((node) => node.props.testID === 'paste-supporter-code-input' && typeof node.props.onChangeText === 'function');
+        await act(async () => { field.props.onChangeText(CODE); });
+        await act(async () => {
+            await screen.pressByTestIdAsync('paste-supporter-code-apply');
+            await vi.waitFor(() => expect(stored).toEqual([{ code: CODE, facts }]));
+        });
+        expect(lookups).toEqual([CODE]);
     });
 
     it('applies a pasted code and closes, and says why a wrong one cannot apply without leaving the field', async () => {

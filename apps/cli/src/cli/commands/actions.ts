@@ -15,8 +15,9 @@ import { ACTION_CLI_PROJECT_TARGET_VALUE_FLAGS, readActionCliExecutionTarget } f
 import { finiteActionExitCode, supportsFiniteActionOutcome, readFiniteActionOperationAddress, readFiniteActionOutcome } from '@/cli/actions/finiteOutcome';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { hasSessionMcpContext } from '@/mcp/runtime/sessionMcpLocalContext';
+import { secretCliArgumentError } from '@/cli/actions/privateInput';
 import {
-  secretCliArgumentError, needsSavedSecretsInputPreparation, prepareSavedSecretsCliInput,
+  needsSavedSecretsInputPreparation, prepareSavedSecretsCliInput,
   SavedSecretsInputFailure, SavedSecretsInputReadApproval,
 } from '@/cli/actions/adapters/savedSecretsInput';
 
@@ -245,7 +246,7 @@ async function renderInvokeDefinitionHelp(definition: ActionDefinitionV1, compil
     actionId: definition.id,
     definition,
     fields: compiled.fields,
-    supportsWait: compiled.kind === 'local' && supportsFiniteActionOutcome(compiled.spec),
+    ...(compiled.kind === 'local' ? { spec: compiled.spec, supportsWait: supportsFiniteActionOutcome(compiled.spec) } : {}),
   })));
 }
 
@@ -586,7 +587,7 @@ async function execute(args: string[], deps: ActionsDeps, signal?: AbortSignal, 
     try {
       resolvedInput = await prepareSavedSecretsCliInput({ actionId: invocation.actionId,
         input: resolvedInput as Readonly<Record<string, unknown>>, signal,
-        secretInput: localInvocation.spec,
+        secretInput: localInvocation.spec, sessionContext: sessionMcp,
         execute: (actionId, input) => executeAction(actionId, input, { ...context, actionRequestId: randomUUID() }),
       });
     } catch (error) {

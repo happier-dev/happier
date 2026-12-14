@@ -1,4 +1,5 @@
-import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
+import { actionSpecToActionDefinitionV1 } from '@happier-dev/protocol/actions/actionCatalog';
+import { listActionCliCommandDeclarations, projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { Buffer } from 'node:buffer';
 import nacl from 'tweetnacl';
@@ -7,24 +8,36 @@ import { createActionExecutor, deriveAccountMachineKeyFromRecoverySecret, sealEn
 import { encodeBase64 } from '@/api/encryption';
 import { ExternalActionRequestEnvelopeV2Schema, EXTERNAL_ACTION_HTTP_PATH_PREFIX_V1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { openExternalActionRequestV2, prepareExternalActionResponseV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
-import { clientActionUnavailable } from '@happier-dev/protocol/actions/clientDispatchV1';
+import { clientActionUnavailable, UiActionDispatchRequestV1Schema } from '@happier-dev/protocol/actions/clientDispatchV1';
+import { SUPPORTER_CODE_APPLY_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { SignedRootActionExecuteRequestSchema } from '@/daemon/externalActions/signedRootActionControl';
 import { createCliActionExecutorFromCredentials } from '@/session/actions/createCliActionExecutorFromCredentials';
+import { createClientActionReverseDispatcher } from '@/session/actions/clientActionReverseDispatch';
 import { createActionSettingsProvider } from '@/settings/actionsSettingsProvider';
 import { captureConsoleJsonOutput } from '@/testkit/logger/captureOutput';
 import { installAxiosFastifyAdapter } from '@/testkit/http/axiosAdapter';
+import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
 import { createAccountEncryptionCurrentnessFixture, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 import { resolveServerHttpBaseUrl, runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { encryptSessionPayload } from '@/session/transport/encryption/sessionEncryptionContext';
+import { configuration } from '@/configuration';
 
-import { listCompiledActionCliCommands } from './compiledCommands';
+import { compileActionCliCommands, listCompiledActionCliCommands } from './compiledCommands';
+import { compileActionCliFields } from './compileSingleCommand';
+import { buildActionCliInvokeHelpModel } from './commandHelp';
 import { runCompiledActionCliCommand } from './executeCommand';
+import { projectActionCliHelpDeclaration } from './singleCommandHelp';
 
-const { daemonPost } = vi.hoisted(() => ({ daemonPost: vi.fn() }));
+const { daemonPost, terminal } = vi.hoisted(() => ({
+  daemonPost: vi.fn(), terminal: { isInteractiveTerminal: vi.fn(() => true), promptSecretInput: vi.fn() },
+}));
 // Only the HTTP crossing is substituted; both CLI and answering daemon retain
 // the actual schema compiler, credential adapter, admission and executor.
 vi.mock('@/daemon/controlHttp', async (importOriginal) => ({
   ...await importOriginal<typeof import('@/daemon/controlHttp')>(), daemonPost,
+}));
+vi.mock('@/terminal/prompts/promptInput', async (importOriginal) => ({
+  ...await importOriginal<typeof import('@/terminal/prompts/promptInput')>(), ...terminal,
 }));
 
 const encode = (value: unknown) => Buffer.from(JSON.stringify(value)).toString('base64url');
@@ -34,10 +47,114 @@ const credentials = { token: `${encode({ alg: 'none', typ: 'JWT' })}.${encode({
 })}.signature`, encryption: null, credentialProvenance: 'stored_session' } as const;
 const input = { scope: { serverId: 'home-a', accountId: 'account-a' }, ref: { kind: 'newSession', instanceId: 'composer-a' } };
 const listed = { status: 'opened' };
+const supporterCodeCommand = () => compileActionCliCommands(listActionCliCommandDeclarations()
+  .filter(row => row.spec.id === SUPPORTER_CODE_APPLY_ACTION_ID_V1))[0];
 
-afterEach(() => { daemonPost.mockReset(); process.exitCode = 0; });
+afterEach(() => { daemonPost.mockReset(); terminal.promptSecretInput.mockReset(); process.exitCode = 0; });
 
 describe('compiled mounted-client CLI command daemon ingress', () => {
+  it('routes Supporter code from the hidden prompt through the same-Account daemon to exactly one connected App', async () => {
+    const code = 'ab12'.repeat(8);
+    const command = supporterCodeCommand();
+    expect(command?.path).toEqual(['supporter', 'code', 'apply']);
+    if (!command) throw new Error('Missing compiled Supporter code command');
+    terminal.promptSecretInput.mockResolvedValue(code);
+    const received: unknown[] = [];
+    const observed: unknown[] = [];
+    const daemon = createActionExecutor({
+      ...createUnavailableActionTransportDeps(),
+      clientActionExecute: createClientActionReverseDispatcher(() => ({
+        hasConnectedClientRpcHandler: () => true,
+        callConnectedClientRpc: async (_method, raw, options) => {
+          expect(options.principalAccountId).toBe('account-a');
+          const request = UiActionDispatchRequestV1Schema.parse(raw);
+          expect(request.actionId).toBe(SUPPORTER_CODE_APPLY_ACTION_ID_V1);
+          received.push(request.input);
+          options.onIssued();
+          return { ok: true, result: { v: 1, execution: { ok: true, result: { applied: true } } } };
+        },
+      })),
+      observeActionExecution: observation => { observed.push(observation.input); },
+    });
+    daemonPost.mockImplementation(async (_path: string, raw: unknown) => {
+      const request = SignedRootActionExecuteRequestSchema.parse(raw);
+      return daemon.execute(request.actionId, request.input, {
+        surface: 'cli', authority: 'present_user', actionCaller: { kind: 'host' }, actionRequestId: request.actionRequestId,
+        runtimeAccountId: 'account-a',
+      });
+    });
+    const output = captureConsoleJsonOutput();
+    try {
+      const argv = [...command.path, '--json'];
+      await runCompiledActionCliCommand({ command, argv,
+        deps: {
+          readCredentialsFn: async () => credentials,
+          createExecutorFn: params => createCliActionExecutorFromCredentials({ ...params,
+            initialLiveDaemonTargetProbe: {
+              serverId: configuration.activeServerId,
+              target: { pid: 37, httpPort: 31256, accountId: 'account-a', machineId: 'machine-a' },
+            },
+            actionsSettingsProvider: createActionSettingsProvider(),
+          }),
+        },
+      });
+      expect(argv).not.toContain(code);
+      expect(terminal.promptSecretInput).toHaveBeenCalledTimes(1);
+      expect(daemonPost).toHaveBeenCalledTimes(1);
+      expect(output.json()).toMatchObject({ ok: true, data: { applied: true } });
+      expect(received).toEqual([{ code }]);
+      expect(observed.length).toBeGreaterThan(0);
+      expect(JSON.stringify({ observed, output: output.json() })).not.toContain(code);
+    } finally { output.restore(); }
+  });
+
+  it('advertises the hidden terminal prompt and omits value-bearing input flags for Supporter code', () => {
+    const command = supporterCodeCommand();
+    if (!command) throw new Error('Missing compiled Supporter code command');
+    const models = [projectActionCliHelpDeclaration(command).help, buildActionCliInvokeHelpModel({
+      actionId: command.actionId,
+      spec: command.spec,
+      definition: actionSpecToActionDefinitionV1(command.spec, { surface: 'cli' }),
+      fields: compileActionCliFields(command.spec).fields,
+    })];
+    for (const help of models) {
+      expect(help.cliOptions.map(row => row.label)).not.toContain('--input-json <json>');
+      expect(help.options.some(row => row.label.startsWith('--code'))).toBe(false);
+      expect(help.notes).toEqual(expect.arrayContaining([expect.stringMatching(/hidden.*prompt/i)]));
+    }
+  });
+
+  it.each([['--code', 'ab12'.repeat(8)], ['--input-json', JSON.stringify({ code: 'ab12'.repeat(8) })]])(
+    'refuses a Supporter credential supplied via %s before invoking the App', async (flag, value) => {
+      const command = supporterCodeCommand();
+      if (!command) throw new Error('Missing compiled Supporter code command');
+      const output = captureConsoleJsonOutput();
+      try {
+        await runCompiledActionCliCommand({ command, argv: [...command.path, flag, value, '--json'] });
+        expect(output.json()).toMatchObject({ ok: false, error: { code: 'invalid_arguments' } });
+        expect(JSON.stringify(output.json())).not.toContain('ab12'.repeat(8));
+        expect(terminal.promptSecretInput).not.toHaveBeenCalled();
+        expect(daemonPost).not.toHaveBeenCalled();
+      } finally { output.restore(); }
+    },
+  );
+
+  it('passes code-free entry through a Session shell without a credential prompt', async () => {
+    const command = supporterCodeCommand();
+    if (!command) throw new Error('Missing compiled Supporter code command');
+    const callSession = vi.fn(async () => ({ ok: true as const, result: { opened: true } }));
+    const output = captureConsoleJsonOutput();
+    try {
+      await runCompiledActionCliCommand({ command, argv: [...command.path, '--json'], deps: {
+        hasSessionMcpContextFn: () => true,
+        executeSessionMcpActionFn: callSession,
+      } });
+      expect(callSession).toHaveBeenCalledExactlyOnceWith(SUPPORTER_CODE_APPLY_ACTION_ID_V1, {}, expect.anything());
+      expect(terminal.promptSecretInput).not.toHaveBeenCalled();
+      expect(output.json()).toMatchObject({ ok: true, data: { opened: true } });
+    } finally { output.restore(); }
+  });
+
   it.each(['e2ee', 'plain'] as const)('admits ordinary %s CLI Session input while the live runner is idle', async mode => {
     const sessionId = 'c123456789012345678901234';
     const origin = new URL(resolveServerHttpBaseUrl()).origin;

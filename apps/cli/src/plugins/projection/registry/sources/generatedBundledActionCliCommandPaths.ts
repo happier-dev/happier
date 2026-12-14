@@ -19,6 +19,7 @@ export const BUNDLED_ACTION_CLI_COMMAND_PATHS: readonly ActionCliCommandPathDecl
   {"actionId":"billing.manage.open","path":["billing","manage","open"],"visibility":"canonical","pattern":["billing","manage","open"]},
   {"actionId":"billing.restore","path":["billing","restore"],"visibility":"canonical","pattern":["billing","restore"]},
   {"actionId":"billing.refresh","path":["billing","refresh"],"visibility":"canonical","pattern":["billing","refresh"]},
+  {"actionId":"supporter.code.apply","path":["supporter","code","apply"],"visibility":"canonical","pattern":["supporter","code","apply"]},
   {"actionId":"supporter.profile.get","path":["supporter","profile","get"],"visibility":"canonical","pattern":["supporter","profile","get"]},
   {"actionId":"supporter.profile.update","path":["supporter","profile","update"],"visibility":"canonical","pattern":["supporter","profile","update"]},
   {"actionId":"supporter.credits.list","path":["supporter","credits","list"],"visibility":"canonical","pattern":["supporter","credits","list"]},

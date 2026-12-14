@@ -1,11 +1,9 @@
 import { Buffer } from 'node:buffer';
 import type { ActionExecuteResult, ActionId } from '@happier-dev/protocol';
-import { personalSavedSecretResourceMutationActionIdV1 } from '@happier-dev/protocol/account/settings/personalSavedSecretActionIdsV1';
-import { readMissingActionSecretInputPaths, readActionSecretInputPaths } from '@happier-dev/protocol/actions/actionInputHintsRuntime';
+import { SUPPORTER_CODE_APPLY_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { readMissingActionSecretInputPaths } from '@happier-dev/protocol/actions/actionInputHintsRuntime';
 import { writeInputPath } from '@happier-dev/protocol/inputs/inputFieldRuntime';
-import { buildFlagIndex, type ActionCliParseTarget } from '../fieldFlags';
-import { ACTION_CLI_WHOLE_INPUT_FLAG } from '../flags';
-import { promptInput, isInteractiveTerminal } from '@/terminal/prompts/promptInput';
+import { promptInput, promptSecretInput, isInteractiveTerminal } from '@/terminal/prompts/promptInput';
 import { isApprovalRequestCreatedResult, type ApprovalRequestCreatedResult } from '@/cli/commands/session/shared/tryHandleApprovalRequestCreated';
 import type { ActionCliFailure } from '../commandPresentation';
 
@@ -32,38 +30,7 @@ function invalid(message: string): never {
 
 export function needsSavedSecretsInputPreparation(actionId: string): boolean {
   return actionId === 'secrets.create' || actionId === 'secrets.update' || actionId === 'secrets.delete'
-    || actionId === 'registries.sources.create' || actionId === 'registries.sources.token.set';
-}
-
-/** Reject value-bearing argv before generic diagnostics can echo those bytes. */
-export function secretCliArgumentError(spec: SecretInputDeclaration & Readonly<{ id: string }>, target: ActionCliParseTarget, tokens: readonly string[]): string | null {
-  if (!personalSavedSecretResourceMutationActionIdV1(spec.id)) return null;
-  const paths = readActionSecretInputPaths(spec, {}, { includeInactive: true });
-  if (!paths.length) return null;
-  const flags = buildFlagIndex(target);
-  let positionals = 0;
-  let positionalOnly = false;
-  for (let index = 0; index < tokens.length; index += 1) {
-    const token = tokens[index]!;
-    if (token === '--') { positionalOnly = true; continue; }
-    const name = token.split('=', 1)[0]!;
-    if (!positionalOnly && name === ACTION_CLI_WHOLE_INPUT_FLAG) {
-      return 'Secret values are read from stdin or a hidden prompt. --input-json is unavailable for this command.';
-    }
-    if (!positionalOnly && paths.some(path => name === `--${path}` || name === `--${path}-json`)) {
-      return 'Secret values are read from stdin or a hidden prompt.';
-    }
-    if (!positionalOnly && token.startsWith('-')) {
-      const match = flags.get(name);
-      if (match && (match.form === 'value' || match.form === 'json') && !token.includes('=')) index += 1;
-      continue;
-    }
-    positionals += 1;
-    if (!target.variadicPositional && positionals > target.positionals.length) {
-      return 'Secret values are read from stdin or a hidden prompt.';
-    }
-  }
-  return null;
+    || actionId === 'registries.sources.create' || actionId === 'registries.sources.token.set' || actionId === SUPPORTER_CODE_APPLY_ACTION_ID_V1;
 }
 
 async function readMetadata(execute: ReadAction, actionId: ActionId): Promise<unknown> {
@@ -150,8 +117,16 @@ async function resolveSecretRef(execute: ReadAction, identifier: string): Promis
 /** Prepare through the authenticated executor; no Settings writer or secret materializer belongs here. */
 export async function prepareSavedSecretsCliInput(params: Readonly<{
   actionId: string; input: Input; execute: ReadAction; signal?: AbortSignal; secretInput?: SecretInputDeclaration;
+  sessionContext?: boolean;
 }>): Promise<Input> {
   const { actionId, input, execute } = params;
+  if (actionId === SUPPORTER_CODE_APPLY_ACTION_ID_V1) {
+    if (params.sessionContext) return input;
+    if (!isInteractiveTerminal()) invalid('Enter the Supporter code at the hidden terminal prompt.');
+    if (params.signal?.aborted) throw new SavedSecretsInputFailure({ errorCode: 'cancelled' });
+    const code = (await promptSecretInput('Supporter code: ', { signal: params.signal })).trim().toLowerCase();
+    return { ...input, code };
+  }
   if (!needsSavedSecretsInputPreparation(actionId)) {
     let prepared = input;
     for (const path of readMissingActionSecretInputPaths(params.secretInput ?? {}, input)) {

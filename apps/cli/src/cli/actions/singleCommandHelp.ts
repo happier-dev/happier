@@ -4,6 +4,7 @@ import { ActionCliHelpRow, ActionCliHelpModel, renderActionCliHelpModel } from '
 import type { ActionCliHelpDeclaration } from './helpDeclarations';
 import { actionCliCommandPattern } from './commandPatterns';
 import { actionCliEnvelopeKind } from './commandPresentationMetadata';
+import { readPrivateCliInput } from './privateInput';
 export { renderActionCliHelpModel } from './helpModel';
 export type { ActionCliHelpRow, ActionCliHelpModel } from './helpModel';
 import { ACTION_CLI_PROJECT_DIRECTORY_FLAG, ACTION_CLI_WORKSPACE_REF_ID_FLAG } from './executionTarget';
@@ -27,7 +28,7 @@ export function buildProjectTargetOptionRows(flags: readonly string[]): readonly
   ];
 }
 
-function buildCliOptionRows(command: CompiledActionCliCommand): readonly ActionCliHelpRow[] {
+function buildCliOptionRows(command: CompiledActionCliCommand, wholeInputAllowed: boolean): readonly ActionCliHelpRow[] {
   return Object.freeze([
     ...(command.routesByTransportMachineId
       ? [{ label: `${command.transportMachineIdFlags.join(', ')} <machineId>`, description: 'Route this invocation to an exact machine' }]
@@ -39,7 +40,9 @@ function buildCliOptionRows(command: CompiledActionCliCommand): readonly ActionC
           description: `Use credentials and endpoint for an exact saved Home${command.requiresServerId ? ' [required]' : ''}`,
         }]
       : []),
-    { label: `${ACTION_CLI_WHOLE_INPUT_FLAG} <json>`, description: 'Whole Action input as JSON' },
+    ...(wholeInputAllowed
+      ? [{ label: `${ACTION_CLI_WHOLE_INPUT_FLAG} <json>`, description: 'Whole Action input as JSON' }]
+      : []),
     { label: ACTION_CLI_JSON_OUTPUT_FLAG, description: 'Stable JSON envelope on stdout' },
     { label: ACTION_CLI_HELP_FLAGS.join(', '), description: 'Show this help' },
   ].map((row) => Object.freeze(row)));
@@ -50,6 +53,7 @@ function buildCliOptionRows(command: CompiledActionCliCommand): readonly ActionC
  * completion use, so a documented flag is always an accepted flag.
  */
 export function buildActionCliHelpModel(command: CompiledActionCliCommand): ActionCliHelpModel {
+  const privateInput = readPrivateCliInput(command.spec);
   const usageArguments = [
     ...command.positionals.slice(command.positionalsBeforeLastSegment.length).map((field) => `<${field.path}>`),
     ...(command.variadicPositional ? [`<${command.variadicPositional.path}...>`] : []),
@@ -65,7 +69,8 @@ export function buildActionCliHelpModel(command: CompiledActionCliCommand): Acti
   }
   notes.push(`Canonical Action: ${command.actionId}.`);
   notes.push('Use --<field>-json for one nested value.');
-  if (command.positionalsBeforeLastSegment.length) notes.push('A command target repeated in --input-json must match its positional selector.');
+  if (privateInput) notes.push(privateInput.instruction);
+  else if (command.positionalsBeforeLastSegment.length) notes.push('A command target repeated in --input-json must match its positional selector.');
 
   return Object.freeze({
     title: `happier ${command.path.join(' ')}`,
@@ -86,7 +91,7 @@ export function buildActionCliHelpModel(command: CompiledActionCliCommand): Acti
           && command.variadicPositional?.path !== field.path
         )),
     ),
-    cliOptions: buildCliOptionRows(command),
+    cliOptions: buildCliOptionRows(command, privateInput === null),
     notes: Object.freeze(notes),
   });
 }

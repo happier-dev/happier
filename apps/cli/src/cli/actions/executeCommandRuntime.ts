@@ -337,7 +337,7 @@ export async function runParsedActionCliCommand(params: Readonly<{
     try {
       if (prepareInput) {
         input = await prepareSavedSecretsCliInput({ actionId: command.actionId, input, signal: requestSignal,
-          secretInput: command.spec, execute });
+          secretInput: command.spec, execute, sessionContext: true });
         const validated = basePreTransportCanonicalSchema.safeParse(input);
         if (!validated.success) throw new SavedSecretsInputFailure({ errorCode: 'invalid_arguments', errorMessage: 'Invalid prepared Action input.' });
         input = validated.data as Readonly<Record<string, unknown>>;

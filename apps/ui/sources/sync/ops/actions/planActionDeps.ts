@@ -238,10 +238,18 @@ export function createPlanActionDeps(account: LazyActionAccountContext | undefin
             }
             return result;
         }),
-        [SUPPORTER_CODE_APPLY_ACTION_ID_V1]: async ({ input }) => {
+        [SUPPORTER_CODE_APPLY_ACTION_ID_V1]: async ({ input, context }) => {
             if (!supportsHostedCheckout()) return refusal('supporter_code_invalid');
             if (!await readFocusedPlan()) return refusal('supporter_code_failed');
             if (usesAccountBilling()) return refusal('supporter_code_invalid');
+            if (context.surface === 'agent') {
+                const { showPasteSupporterCodeModal } = await import('@/components/plans/offer/PasteSupporterCodeModal');
+                context.signal?.throwIfAborted();
+                if (!captureFocusedAccount()) return refusal('action_account_scope_changed');
+                showPasteSupporterCodeModal();
+                return opened;
+            }
+            if (!('code' in input)) return refusal('invalid_parameters');
             const result = await applySupporterCode(input.code);
             return result === 'applied' ? { applied: true } : refusal(`supporter_code_${result}`);
         },

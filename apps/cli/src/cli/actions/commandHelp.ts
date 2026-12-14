@@ -1,8 +1,9 @@
-import type { ActionDefinitionV1 } from '@happier-dev/protocol';
+import type { ActionDefinitionV1, ActionSpec } from '@happier-dev/protocol';
 import { listCompiledActionCliCommandsForRoot } from './compiledCommands';
 import type { ActionCliField } from './fieldCompiler';
 import type { CompiledActionCliCommand } from './compileSingleCommand';
 import { ACTION_CLI_PROJECT_TARGET_VALUE_FLAGS } from './executionTarget';
+import { readPrivateCliInput } from './privateInput';
 import {
   ACTION_CLI_HELP_FLAGS,
   ACTION_CLI_JSON_OUTPUT_FLAG,
@@ -36,6 +37,7 @@ export type { ActionCliHelpModel, ActionCliHelpRow };
 type ActionCliInvokeHelpOptions = Readonly<{
   actionId: string;
   definition?: ActionDefinitionV1;
+  spec?: ActionSpec;
   supportsWait?: boolean;
   fields: readonly ActionCliField[];
 }>;
@@ -43,11 +45,13 @@ type ActionCliInvokeHelpOptions = Readonly<{
 /** Shared help model for generic built-in and contributed Action invocation. */
 export function buildActionCliInvokeHelpModel(options: ActionCliInvokeHelpOptions): ActionCliHelpModel {
   const definition = options.definition;
+  const privateInput = options.spec ? readPrivateCliInput(options.spec) : null;
   const notes = definition
     ? [
         `Safety: ${definition.safety}.`,
         `Canonical Action: ${definition.id}.`,
         'Use --<field>-json for one nested value.',
+        ...(privateInput ? [privateInput.instruction] : []),
         ...(definition.examples?.mcp?.argsExample
           ? [`Example input: ${definition.examples.mcp.argsExample}`]
           : definition.examples?.voice?.argsExample
@@ -65,7 +69,7 @@ export function buildActionCliInvokeHelpModel(options: ActionCliInvokeHelpOption
     positionals: Object.freeze([]),
     options: buildFieldOptionRows(options.fields),
     cliOptions: Object.freeze([
-      { label: `${ACTION_CLI_WHOLE_INPUT_FLAG} <json>`, description: 'Whole Action input as JSON' },
+      ...(privateInput ? [] : [{ label: `${ACTION_CLI_WHOLE_INPUT_FLAG} <json>`, description: 'Whole Action input as JSON' }]),
       { label: `${ACTION_CLI_REQUEST_ID_FLAG} <id>`, description: 'Request correlation identifier; do not reuse after a daemon restart to mean "the same request"' },
       { label: `${ACTION_CLI_SERVER_ID_FLAG} <serverId>`, description: 'Use credentials and endpoint for an exact saved Home' },
       { label: `${ACTION_CLI_MACHINE_ID_FLAG} <machineId>`, description: 'Route this invocation to an exact machine' },

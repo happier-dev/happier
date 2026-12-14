@@ -8,7 +8,7 @@ import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSet
 import { createBlockingApprovalCoordinator } from '@happier-dev/protocol/actions/blockingApprovalCoordinator';
 import { WORKFLOW_LIBRARY_VIEW_ACTION_IDS, WORKFLOW_RUN_VIEW_ACTION_IDS } from '@happier-dev/protocol/actions/scopeActionIdsV1';
 import { SIDE_CHAT_ACTION_IDS } from '@happier-dev/protocol/actions/sideChatActionIds';
-import { APP_ICON_LIST_ACTION_ID_V1, APP_ICON_SET_ACTION_ID_V1, BILLING_CHECKOUT_OPEN_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { APP_ICON_LIST_ACTION_ID_V1, APP_ICON_SET_ACTION_ID_V1, BILLING_CHECKOUT_OPEN_ACTION_ID_V1, SUPPORTER_CODE_APPLY_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { TEAM_BILLING_CHECKOUT_OPEN_ACTION_ID_V1 } from '@happier-dev/protocol/teams/actionIdsV1';
 import { describe, expect, it } from 'vitest';
 import { createActionExecutor, getActionSpec, RPC_METHODS, RPC_ERROR_CODES, UiActionDispatchRequestV1Schema, ActionIdSchema } from '@happier-dev/protocol';
@@ -141,6 +141,22 @@ describe('client Action reverse delivery', () => {
     });
     expect(result).toEqual({ ok: true, result: { iconId: 'night' } });
     expect(deliveries).toEqual([{ principalAccountId: 'bob', clientId: 'bob-phone' }]);
+  });
+
+  it('refuses to open Supporter code entry on the installed Account’s app for a different Session requester', async () => {
+    const calls: string[] = [];
+    const actions = executor({
+      hasConnectedClientRpcHandler: () => true,
+      callConnectedClientRpc: async (method) => {
+        calls.push(method);
+        return { ok: true, result: { v: 1, execution: { ok: true, result: { opened: true } } } };
+      },
+    });
+    const result = await actions.execute(SUPPORTER_CODE_APPLY_ACTION_ID_V1, {}, {
+      surface: 'agent', authority: 'account_automation', serverId: 'home', runtimeAccountId: 'alice',
+      defaultSessionId: iconSessionId, actionCaller: iconSessionCaller, actionRequestAttributionV1: iconRequester('bob'),
+    });
+    expect({ result, calls }).toMatchObject({ result: { ok: false, errorCode: 'client_not_available' }, calls: [] });
   });
 
   it.each([

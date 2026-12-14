@@ -54,7 +54,6 @@ import { isRuntimeActionExecutorReal } from './surfaces.js';
 // user UI capability. Grant/dismiss remain human-owned approval proposals;
 // list/revoke are user administration and are exposed to Agent and MCP.
 export const AGENT_ACTION_EXCLUSION_REASONS = Object.freeze({
-  'supporter.code.apply': 'A supporter code is a bearer credential entered by the present person.',
   [SUPPORTER_GITHUB_LINK_ACTION_ID_V1]: 'Linking GitHub requires interactive OAuth on the current device.',
   'github.star': 'Starring requires a direct user interaction.',
   [ACCOUNT_TERMINALS_APPROVE_ACTION_ID_V1]: 'Terminal pairing requires the person’s Approve press on an authenticated client.',

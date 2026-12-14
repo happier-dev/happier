@@ -3061,6 +3061,7 @@ export const BUNDLED_ACTION_CLI_COMMAND_ROOTS: Readonly<Record<string, Readonly<
   "supporter": {
     "hasRootCommand": false,
     "secondWords": [
+      "code",
       "profile",
       "credits",
       "ring"

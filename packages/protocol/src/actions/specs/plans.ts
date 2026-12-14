@@ -515,13 +515,19 @@ export const PLANS_ACTION_SPECS = lazyActionSpecArray(() => [
     approval: { result: 'none' },
     placements: [],
     executionPlacement: 'client',
-    surfaces: UI_SURFACES,
-    inputSchema: SupporterCodeApplyInputSchema,
+    requiredAuthority: 'account_automation',
+    surfaces: { ...UI_SURFACES, agent: true, cli: true },
+    inputSchema: z.union([SupporterCodeApplyInputSchema, EmptyObjectSchema]),
+    outputSchema: z.union([z.strictObject({ applied: z.literal(true) }), OpenedSchema]),
+    surfaceBindings: {
+      agent: { inputSchema: EmptyObjectSchema, inputHints: { title: 'Open supporter code entry', fields: [] } },
+    },
+    cli: { inputSchema: EmptyObjectSchema, acceptsServerId: true, commands: [{ path: ['supporter', 'code', 'apply'], visibility: 'canonical' }] },
     projectObservationInput: () => ({}),
     approvalInputCustody: 'live_only',
     inputHints: {
       title: 'Apply supporter code',
-      fields: [{ path: 'code', title: 'Supporter code', widget: 'secret', required: true }],
+      fields: [{ path: 'code', title: 'Supporter code', widget: 'secret' }],
     },
   },
   {

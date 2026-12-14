@@ -1,11 +1,11 @@
 import chalk from 'chalk';
 
-import { personalSavedSecretResourceMutationActionIdV1 } from '@happier-dev/protocol/account/settings/personalSavedSecretActionIdsV1';
 import { printJsonEnvelope } from '@/cli/output/jsonEnvelope';
 
 import type { CompiledActionCliCommand } from './compileSingleCommand';
 import { renderActionCliCommandHelp } from './singleCommandHelp';
 import { actionCliEnvelopeKind, loadActionCliPresentation } from './commandPresentation';
+import { secretCliArgumentError } from './privateInput';
 import {
   ACTION_CLI_HELP_FLAGS,
   ACTION_CLI_JSON_OUTPUT_FLAG,
@@ -189,19 +189,16 @@ export async function runCompiledActionCliCommand(params: Readonly<{
   }
 
   const inputTokens = stripTransportTokens(command, actionCliCommandInputArgv(command, params.argv));
-  if (personalSavedSecretResourceMutationActionIdV1(command.spec.id)) {
-    const { secretCliArgumentError } = await import('./adapters/savedSecretsInput');
-    const secretError = secretCliArgumentError(command.spec, command, inputTokens);
-    if (secretError) {
-      await reportParseFailure({
-        command,
-        json,
-        code: 'invalid_arguments',
-        message: secretError,
-        help: json ? null : getHelp(),
-      });
-      return;
-    }
+  const secretError = secretCliArgumentError(command.spec, command, inputTokens);
+  if (secretError) {
+    await reportParseFailure({
+      command,
+      json,
+      code: 'invalid_arguments',
+      message: secretError,
+      help: json ? null : getHelp(),
+    });
+    return;
   }
 
   const parsed = parseActionCliInput(command, inputTokens);
