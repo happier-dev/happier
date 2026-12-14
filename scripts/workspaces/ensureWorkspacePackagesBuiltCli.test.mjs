@@ -62,6 +62,7 @@ writeFileSync(join(output, 'index.js'), 'export const value = ' + JSON.stringify
   }
   const native = await installWorkspaceAdmissionProcessFixture(t, repoRoot);
   const env = { ...native.env, npm_execpath: fixtureCompilerPackageManager(repoRoot),
+    HAPPIER_STACK_CANONICAL_HOME_DIR: join(repoRoot, '.fixture-home'),
     FIXTURE_PREPARATION_VALUE: 'from-root-preparation' };
   const options = { repoRoot, env, componentDirs: ['apps/cli', 'apps/server', 'apps/cli'] };
   const first = await runWorkspacePackageBuild(options);
@@ -71,6 +72,54 @@ writeFileSync(join(output, 'index.js'), 'export const value = ' + JSON.stringify
       'export const value = "from-root-preparation";\n');
   }
   assert.deepEqual((await runWorkspacePackageBuild(options)).built, [], 'a repeated preparation must reuse current outputs');
+
+  // Named preparation must still tell publication about each current workspace,
+  // without scanning its source again just to deliver the result.
+  const fs = createRequire(import.meta.url)('node:fs');
+  const readDir = fs.readdirSync;
+  let sourceWalks = 0;
+  let cancelDuringInspection;
+  t.mock.method(fs, 'readdirSync', (path, ...args) => {
+    if (path === join(packageDir, 'src')) {
+      sourceWalks++;
+      cancelDuringInspection?.abort();
+    }
+    return readDir(path, ...args);
+  });
+  syncBuiltinESMExports();
+  t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports(); });
+  const results = [];
+  const warm = await runWorkspacePackageBuild({
+    repoRoot, env, packageNames: ['@happier-dev/example'],
+    onPackageBuildResult: ({ packageName, reason }) => results.push({ packageName, reason }),
+  });
+  assert.deepEqual(warm.built, []);
+  assert.deepEqual(results, [{ packageName: '@happier-dev/example', reason: 'already-built' }]);
+  assert.equal(sourceWalks, 1, 'one source inventory per current package');
+
+  const sourceOnly = join(repoRoot, 'packages/source-only');
+  mkdirSync(sourceOnly);
+  writeFileSync(join(sourceOnly, 'package.json'), JSON.stringify({ name: '@fixture/source-only' }));
+  const observed = [];
+  const failure = new Error('observer failed');
+  await assert.rejects(ensureWorkspacePackagesBuiltByName(repoRoot, ['@happier-dev/example', '@fixture/source-only'], {
+    env,
+    async onPackageBuildResult({ reason }) {
+      observed.push(reason);
+      if (observed.length === 1) throw failure;
+    },
+  }), error => error === failure);
+  assert.deepEqual(observed.sort(), ['already-built', 'no-expected-files'], 'independent results settle on observer failure');
+
+  // Source authors pass a signal without a progress observer. Abort while
+  // inspecting the last package, after the batch has begun.
+  if (process.platform === 'linux') {
+    cancelDuringInspection = new AbortController();
+    const { signal } = cancelDuringInspection;
+    await assert.rejects(ensureWorkspacePackagesBuiltByName(repoRoot, ['@happier-dev/example'], {
+      env, signal,
+    }), error => signal.aborted && error === signal.reason);
+  }
 });
 
 test('a configured workspace build refreshes controller and reachable target dist even with a disconnected mirror', async (t) => {

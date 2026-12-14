@@ -1830,6 +1830,12 @@ function workspacePackageBuildStateCurrent(state) {
     || (state.complete && !state.verifiedOutput.verificationNeeded);
 }
 
+function currentWorkspacePackageResult(state, force) {
+  if (state.expectedTargets.length === 0) return { built: false, reason: 'no-expected-files' };
+  if (!force && workspacePackageBuildStateCurrent(state)) return { built: false, reason: 'already-built' };
+  return null;
+}
+
 async function inspectWorkspacePackageBuildState(packageDir, packageJson, {
   monorepoRoot, dependencyDirs, env, publicationMode = 'live',
 }) {
@@ -1880,8 +1886,8 @@ async function ensureWorkspacePackageBuilt(packageDir, {
   const initial = await inspectWorkspacePackageBuildState(packageDir, packageJson, {
     monorepoRoot, dependencyDirs, env: envIn, publicationMode,
   });
-  if (initial.expectedTargets.length === 0) return { built: false, reason: 'no-expected-files' };
-  if (!force && workspacePackageBuildStateCurrent(initial)) return { built: false, reason: 'already-built' };
+  const current = currentWorkspacePackageResult(initial, force);
+  if (current) return current;
 
   const env = await workspaceBuildBoundary.prepareEnv(packageDir, envIn);
   const lockPath = resolveWorkspacePackageBuildLockPath(packageDir, packageJson);
@@ -2003,6 +2009,15 @@ async function settleWorkspaceBuilds(promises) {
   return results.map((result) => result.value);
 }
 
+async function runWorkspaceBuildPlan(plan, operation) {
+  const pending = new Map();
+  for (const [name, input] of plan) {
+    const dependencies = input.dependencies.map(dependency => pending.get(dependency));
+    pending.set(name, settleWorkspaceBuilds(dependencies).then(() => operation(name, input)));
+  }
+  await settleWorkspaceBuilds([...pending.values()]);
+}
+
 async function ensureWorkspacePackageNamesBuilt(monorepoRoot, packageNames, options) {
   return await withSingleTrailingBuildPass({ run: trailing => ensureWorkspacePackageNamesBuiltPass(
     monorepoRoot, packageNames, trailing ? { ...options, workspaceGraph: null } : options,
@@ -2061,7 +2076,6 @@ async function ensureWorkspacePackageNamesBuiltPass(monorepoRoot, packageNames, 
   let firstBuildError;
   signal?.throwIfAborted();
   const forced = new Set(forcePackageNames);
-  const closureBuildPromises = new Map();
   // Scheduling shares one graph observation. Admission and publication still
   // read current inputs independently. No observation survives this demand.
   const { packageDirsByName, packageJsonByDir } = workspaceGraphIn
@@ -2080,10 +2094,9 @@ async function ensureWorkspacePackageNamesBuiltPass(monorepoRoot, packageNames, 
       : scheduleConcurrentPackageBuild(operation)
   );
 
-  for (const [packageName, input] of plan) {
-    const { dir: resolvedPackageDir, manifest: packageJson, dependencies } = input;
-    const buildPromise = (async () => {
-      await settleWorkspaceBuilds(dependencies.map(name => closureBuildPromises.get(name)));
+  await runWorkspaceBuildPlan(plan,
+    async (packageName, input) => {
+      const { dir: resolvedPackageDir, manifest: packageJson, dependencies } = input;
       const failedDependency = dependencies.find((name) => (
         pluginFailures.some((failure) => failure.packageName === name)
       ));
@@ -2149,11 +2162,7 @@ async function ensureWorkspacePackageNamesBuiltPass(monorepoRoot, packageNames, 
       if (result.stalePackage) stalePackages.set(packageName, result.stalePackage);
       else stalePackages.delete(packageName);
       if (result.refreshed && packageName) refreshed.push(packageName);
-    })();
-    closureBuildPromises.set(packageName, buildPromise);
-  }
-
-  await settleWorkspaceBuilds([...closureBuildPromises.values()]);
+    });
 
   return {
     built: [...new Set(built)].sort((left, right) => left.localeCompare(right)),
@@ -2202,7 +2211,7 @@ export async function ensureWorkspacePackagesBuiltByName(monorepoPath, packageNa
     const batch = await withSingleTrailingBuildPass({ run: () => buildWorkspacePackageNamesInOneAdmission(monorepoRoot, normalizedPackageNames, {
       ...batchOptions, env: { ...env, [WORKSPACE_BUILD_MODE_ENV]: resolvedBuildMode }, workspaceBuildBoundary,
       onPackageBuildStart, onPackageBuildDone, onPackageBuildResult, signal, waitForAdmission }) });
-    if (batch) return { ok: true, ...batch, skipped: [] };
+    return { ok: true, ...batch, skipped: [] };
   }
   const result = await ensureWorkspacePackageNamesBuilt(monorepoRoot, normalizedPackageNames, {
     quiet,
@@ -2228,24 +2237,43 @@ export async function ensureWorkspacePackagesBuiltByName(monorepoPath, packageNa
 
 /**
  * One compiler admission for a named closure (P03-BUILD-REUSE, Systemic ruling 2026-11-13 19:30Z):
- * per-package admissions queued a 126-package build:shared ~10 min per 1.8 min compile. Returns null
- * when every package is current (no admission; the caller reports already-built results as before).
+ * per-package admissions queued a 126-package build:shared ~10 min per 1.8 min compile.
  */
 async function buildWorkspacePackageNamesInOneAdmission(monorepoRoot, packageNames, { env, workspaceBuildBoundary,
   onPackageBuildStart, onPackageBuildDone, onPackageBuildResult, signal, waitForAdmission, ...options }) {
   const { packageDirsByName, packageJsonByDir } = await readWorkspacePackageGraph(monorepoRoot);
+  const plan = planWorkspacePackageBuilds(packageNames, { packageDirsByName, packageJsonByDir }, options);
+  signal?.throwIfAborted();
+  await preparePlannedProtocolExports(plan, packageJsonByDir, { env, publicationMode: options.publicationMode, signal });
+  if (!options.force) {
+    // A cold worker reports the whole closure. Publish inspection results only
+    // when every package is current, so each observer receives one result.
+    const results = new Map();
+    for (const [packageName, input] of plan) {
+      signal?.throwIfAborted();
+      const startedAt = performance.now();
+      const { dir: packageDir, manifest } = input;
+      const packageJson = await readJson(join(packageDir, 'package.json'));
+      assertWorkspacePackageManifest(packageJson, workspacePackageManifestIdentity(manifest), packageDir);
+      const dependencyDirs = plannedWorkspaceFingerprintDirectories(packageName, input, packageDirsByName);
+      const state = await inspectWorkspacePackageBuildState(packageDir, packageJson, {
+        monorepoRoot, dependencyDirs, env, publicationMode: options.publicationMode,
+      });
+      const result = currentWorkspacePackageResult(state, options.force);
+      if (!result) break;
+      results.set(packageName, { packageDir, packageName, ...result, elapsedMs: performance.now() - startedAt, queueWaitMs: 0 });
+    }
+    if (results.size === plan.size) {
+      if (onPackageBuildResult) await runWorkspaceBuildPlan(plan, packageName => {
+        signal?.throwIfAborted();
+        return onPackageBuildResult(results.get(packageName));
+      });
+      signal?.throwIfAborted();
+      return { built: [] };
+    }
+  }
   const closure = [...await collectWorkspaceDependencyClosure(packageNames, packageDirsByName, {
     includeDevDependencies: options.includeDevDependencies, packageJsonByDir })].sort();
-  const plan = planWorkspacePackageBuilds(packageNames, { packageDirsByName, packageJsonByDir }, options);
-  let current = !options.force;
-  for (const [name, input] of current ? plan : []) {
-    const { dir: packageDir, manifest: packageJson } = input;
-    const dependencyDirs = plannedWorkspaceFingerprintDirectories(name, input, packageDirsByName);
-    const state = await inspectWorkspacePackageBuildState(packageDir, packageJson, { monorepoRoot, dependencyDirs, env });
-    if (state.expectedTargets.length && !workspacePackageBuildStateCurrent(state)) { current = false; break; }
-  }
-  if (current) return null;
-  await preparePlannedProtocolExports(plan, packageJsonByDir, { env, publicationMode: options.publicationMode, signal });
   const admissionClass = await resolveWorkspaceBatchAdmissionClass({ monorepoRoot, packageNames: closure,
     packageDirsByName, packageJsonByDir, env });
   const resources = workspaceBuildBatchResources({ monorepoRoot, componentInputs: [], packageNames: closure,
