@@ -49,7 +49,7 @@ export function createMachineResourceSummary(input: Readonly<{
                 ? deriveMachineVitalsAttentionV1({ recent, previous: current?.attention.reasons.filter(reason => reason.kind !== 'guard_out_of_steps') ?? [], nearlyFull: input.readNearlyFull() })
                 : current?.attention.reasons.filter(reason => reason.kind !== 'guard_out_of_steps') ?? [];
         const guardReasons = guard?.episode?.state === 'out_of_steps' ? [{ key: 'guard:out_of_steps', kind: 'guard_out_of_steps' as const,
-            level: 'needs_you' as const, since: guard.episode.since, metric: 'memory' as const, nextStep: 'review_processes' as const }] : [];
+            level: 'needs_you' as const, since: guard.episode.since, metric: 'memory' as const }] : [];
         const common = { v: 1 as const, attention: composeMachineResourceAttentionV1([reasons, guardReasons]),
             ...(guard ? { guard } : {}),
             ...(lastAutomaticAction ? { lastAutomaticAction } : {}) };

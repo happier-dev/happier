@@ -36,7 +36,7 @@ function reasonsForSample(sample: MachineVitalsSampleV1, nearlyFull: MachineVita
         const pressure = memoryPressureForAttention(memory);
         if (pressure === 'elevated' || pressure === 'critical') reasons.push({
             key: 'memory', level: pressure === 'critical' ? 'needs_you' : 'look', since: sample.sampledAt,
-            metric: 'memory', nextStep: 'review_processes', kind: 'memory_pressure', pressure, swapping: memory.swap?.swapping ?? false,
+            metric: 'memory', kind: 'memory_pressure', pressure, swapping: memory.swap?.swapping ?? false,
             ...(memory.swap ? { swapUsedBytes: memory.swap.usedBytes, swapTotalBytes: memory.swap.totalBytes } : {}),
         });
     }
@@ -44,14 +44,14 @@ function reasonsForSample(sample: MachineVitalsSampleV1, nearlyFull: MachineVita
         const kind = resolveMachineDiskAttentionKindV1(volume, nearlyFull);
         if (kind) reasons.push({
             key: `disk:${volume.id}`, level: kind === 'disk_full' ? 'needs_you' : 'look', since: sample.sampledAt,
-            metric: 'disk', nextStep: 'free_up_space', kind, volumeId: volume.id, volumeLabel: volume.label,
+            metric: 'disk', kind, volumeId: volume.id, volumeLabel: volume.label,
         });
     }
     for (const limit of ['files', 'ptys', 'processes', 'inotify'] as const) {
         const candidates = [sample.limits?.[limit], ...(limit === 'files' ? [sample.limits?.daemonFiles] : [])];
         const reached = candidates.find(facts => facts && facts.max > 0 && facts.used >= facts.max);
         if (reached) reasons.push({ key: `limit:${limit}`, level: 'needs_you', since: sample.sampledAt,
-            metric: 'limits', nextStep: 'review_processes', kind: 'limit_reached', limit, ...reached });
+            metric: 'limits', kind: 'limit_reached', limit, ...reached });
     }
     return reasons;
 }

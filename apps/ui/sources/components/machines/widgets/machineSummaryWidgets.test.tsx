@@ -973,7 +973,6 @@ describe('Vitals attention block', () => {
           level: 'needs_you',
           since: Date.now() - 60_000,
           metric: 'memory',
-          nextStep: 'review_processes',
           kind: 'memory_pressure',
           pressure: 'critical',
           swapping: true,
@@ -1460,7 +1459,7 @@ describe('Machines widget presentation', () => {
         daemonStateVersion: first.daemonStateVersion + 1,
         daemonState: { resources: { ...resources, attention: { level: 'needs_you', reasons: [{
           key: 'memory', level: 'needs_you', since: at - 60_000, metric: 'memory',
-          nextStep: 'review_processes', kind: 'memory_pressure', pressure: 'critical', swapping: true,
+          kind: 'memory_pressure', pressure: 'critical', swapping: true,
         }] } } },
       }], false, { sourceServerId: serverId, sourceAccountId: 'owner' }));
       expect(renderCard.mock.calls.filter(([target]) => target.machineId !== first.id)).toHaveLength(0);
@@ -1699,7 +1698,7 @@ describe('Machines widget presentation', () => {
     const attention = (since: number) => ({
       level: 'needs_you',
       reasons: [{ key: 'memory', level: 'needs_you', since, metric: 'memory',
-        nextStep: 'review_processes', kind: 'memory_pressure', pressure: 'critical', swapping: true }],
+        kind: 'memory_pressure', pressure: 'critical', swapping: true }],
     });
     const fleet = Array.from({ length: count }, (_, index) => {
       const id = `meter-${String(index).padStart(3, '0')}`;
@@ -2012,7 +2011,7 @@ describe('Machines widget presentation', () => {
       const attention = (since: number) => ({
         level: 'needs_you',
         reasons: [{ key: 'memory', level: 'needs_you', since, metric: 'memory',
-          nextStep: 'review_processes', kind: 'memory_pressure', pressure: 'critical', swapping: true }],
+          kind: 'memory_pressure', pressure: 'critical', swapping: true }],
       });
       const limitAttention = (used: number) => ({
         level: 'needs_you',
@@ -2564,7 +2563,6 @@ describe('Machines widget presentation', () => {
       level: 'needs_you',
       since: Date.now() - 60_000,
       metric: 'memory',
-      nextStep: 'review_processes',
       kind: 'memory_pressure',
       pressure: 'critical',
       swapping: true,

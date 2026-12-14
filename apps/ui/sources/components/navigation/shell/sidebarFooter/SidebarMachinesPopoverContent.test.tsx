@@ -150,7 +150,7 @@ it.each([false, true])('keeps needs-you machines in the open popover demand and 
     const connection = await restoreServerAccountForTest({ serverUrl: 'https://popover-demand.test', serverIdentityId: HOME });
     const urgent = machine('urgent', { daemonState: { resources: { v: 1, vitals: { state: 'reporting' },
         host: { logicalCores: 4, memoryTotalBytes: 100, bootedAt: 1 }, attention: { level: 'needs_you', reasons: [
-            { kind: 'memory_pressure', key: 'memory', level: 'needs_you', since: 1, metric: 'memory', pressure: 'critical', swapping: false, nextStep: 'review_processes' },
+            { kind: 'memory_pressure', key: 'memory', level: 'needs_you', since: 1, metric: 'memory', pressure: 'critical', swapping: false },
         ] } } } });
     const calm = machine('calm', { daemonState: { resources: { ...urgent.daemonState!.resources, attention: { level: 'calm', reasons: [] } } } });
     const machines = mixed ? [urgent, calm] : [urgent];
@@ -317,7 +317,7 @@ describe('SidebarMachinesPopoverContent', () => {
             matches = 0;
             await act(async () => storage.getState().applyMachines([{ ...stored, daemonStateVersion: stored.daemonStateVersion + 1,
                 daemonState: { ...stored.daemonState, resources: { ...resources,
-                    attention: { ...resources.attention, reasons: [{ ...reason, nextStep: 'review_processes' }] } } },
+                    attention: { ...resources.attention, reasons: [{ ...reason, since: reason.since + 60_000 }] } } },
             }], false, { sourceServerId: HOME, sourceAccountId: SCOPE.accountId }));
             expect.soft(matches, 'offline-title evaluations on an online attention receipt').toBe(0);
             expect.soft(toggle().props.onPress).toBe(oldToggle);
@@ -935,7 +935,7 @@ describe('SidebarMachinesPopoverContent', () => {
     it('names the popover by what needs a look and lists that machine first under Needs you, not again below', async () => {
         const resources = { v: 1, vitals: { state: 'reporting' }, host: { logicalCores: 8, memoryTotalBytes: 2 ** 34, bootedAt: 1 },
             attention: { level: 'needs_you', reasons: [{ key: 'memory', level: 'needs_you', since: Date.now() - 60_000, metric: 'memory',
-                nextStep: 'review_processes', kind: 'memory_pressure', pressure: 'critical', swapping: true }] } };
+                kind: 'memory_pressure', pressure: 'critical', swapping: true }] } };
         state.groups = [{ serverId: HOME, serverName: 'Home A', accountScope: SCOPE, status: 'idle',
             machines: [machine('mine', { daemonState: { resources } as never }), machine('other')] }];
         const screen = await renderPopover();
@@ -954,7 +954,7 @@ describe('SidebarMachinesPopoverContent', () => {
     it('reads meters only for the open Needs you row: a folded row wakes on no summary publication until it opens', async () => {
         const resources = (cores: number) => ({ v: 1, vitals: { state: 'reporting' }, host: { logicalCores: cores, memoryTotalBytes: 2 ** 34, bootedAt: 1 },
             attention: { level: 'needs_you', reasons: [{ key: 'memory', level: 'needs_you', since: Date.now() - 60_000, metric: 'memory',
-                nextStep: 'review_processes', kind: 'memory_pressure', pressure: 'critical', swapping: true }] } });
+                kind: 'memory_pressure', pressure: 'critical', swapping: true }] } });
         const urgent = ['first', 'second', 'third', 'fourth'].map(id => machine(id, { daemonState: { resources: resources(8) } as never }));
         state.groups = [{ serverId: HOME, serverName: 'Home A', accountScope: SCOPE, status: 'idle', machines: urgent }];
         state.managed = {}; state.pools = []; state.source = source([]);

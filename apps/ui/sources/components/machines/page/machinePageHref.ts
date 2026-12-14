@@ -3,6 +3,8 @@ import type { MachinePageTabParams } from './machinePageTabQuery';
 import type { MachineSubPageId } from './machineSubPages';
 import { machinePageTabQuery } from './machinePageTabQuery';
 import type { MachineVitalsNotificationV1 } from '@happier-dev/protocol/activity/webhookPayload';
+import type { MachineResourceReasonV1 } from '@happier-dev/protocol/machines/resources/machineResourceSummaryV1';
+import { resolveMachineVitalsNextStepsV1, type MachineVitalsNavigationStepV1 } from '@happier-dev/protocol/machines/vitals/resolveMachineVitalsNextStepsV1';
 
 export const MACHINES_COLLECTION_ROOT = '/settings/machines';
 export const MACHINES_RAIL_ROOT = '/machines';
@@ -22,10 +24,14 @@ export function machineFleetPageHref(page: 'updates' | 'activity' | 'presets'): 
 
 export type MachinePageTarget = Readonly<{ machineId: string; serverId?: string }>;
 
-/** Where a machine resource alert opens, from a push or the Inbox: memory and CPU to Processes sorted by that column, disk to Storage. */
-export function machineResourceAlertTab(kind: 'memory_pressure' | 'cpu_busy' | 'disk_nearly_full', volumeId?: string | null): MachinePageTabParams {
-    if (kind === 'disk_nearly_full') return volumeId ? { id: 'storage', prepare: 'lowDisk', volumeId } : { id: 'storage' };
+/** Local navigation for the next step already decided by the Vitals owner. */
+export function machineVitalsStepTab(step: MachineVitalsNavigationStepV1, kind: MachineResourceReasonV1['kind'] | MachineVitalsNotificationV1['kind'], volumeId?: string | null): MachinePageTabParams {
+    if (step === 'free_up_space') return volumeId ? { id: 'storage', prepare: 'lowDisk', volumeId } : { id: 'storage' };
     return { id: 'processes', sort: kind === 'cpu_busy' ? 'cpu' : 'memory' };
+}
+
+export function machineResourceAlertTab(kind: MachineVitalsNotificationV1['kind'], volumeId?: string | null): MachinePageTabParams {
+    return machineVitalsStepTab(resolveMachineVitalsNextStepsV1({ kind })[0], kind, volumeId);
 }
 
 export function machineVitalsNoticeTab(notice: MachineVitalsNotificationV1): MachinePageTabParams {

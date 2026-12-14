@@ -16,9 +16,9 @@ import { machineResourceAlertTab } from '@/components/machines/page/machinePageH
 
 const NOW = 10_000_000;
 const memory: MachineResourceReasonV1 = { key: 'memory', level: 'needs_you', since: NOW - 6 * 60_000, metric: 'memory',
-    nextStep: 'review_processes', kind: 'memory_pressure', pressure: 'critical', swapping: true };
+    kind: 'memory_pressure', pressure: 'critical', swapping: true };
 const disk: MachineResourceReasonV1 = { key: 'disk', level: 'look', since: NOW - 60 * 60_000, metric: 'disk',
-    nextStep: 'free_up_space', kind: 'disk_nearly_full', volumeId: 'v', volumeLabel: '/data' };
+    kind: 'disk_nearly_full', volumeId: 'v', volumeLabel: '/data' };
 const calm: MachineResourceAttentionV1 = { level: 'calm', reasons: [] };
 
 describe('machine sentences (MPG-28)', () => {

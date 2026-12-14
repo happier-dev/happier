@@ -16,7 +16,7 @@ afterEach(async () => { await standardCleanup(); });
 function entry(level: 'needs_you' | 'look'): MachineAttentionEntry {
     return {
         key: level, serverId: 'home-a', machineId: level, name: `build-box ${level}`, online: true, lastAutomaticAction: null,
-        attention: { level, reasons: [{ key: 'memory', metric: 'memory', kind: 'memory_pressure', since: 1, level, nextStep: 'review_processes',
+        attention: { level, reasons: [{ key: 'memory', metric: 'memory', kind: 'memory_pressure', since: 1, level,
             pressure: level === 'needs_you' ? 'critical' : 'elevated', swapping: false }] },
     } as MachineAttentionEntry;
 }
@@ -35,7 +35,7 @@ describe('Machines needing you', () => {
         }));
         const changed = { ...subjects[36]!, name: 'Updated machine', attention: { level: 'needs_you', reasons: [{
             key: 'disk', level: 'needs_you', since: 1, metric: 'disk', kind: 'disk_full',
-            volumeId: 'data', volumeLabel: 'New data disk', nextStep: 'free_up_space',
+            volumeId: 'data', volumeLabel: 'New data disk',
         }] } } as MachineAttentionEntry;
         const sentences = await import('@/components/machines/summary/machineResourceSentences');
         const prepare = vi.spyOn(sentences, 'describeMachineLookDetail');

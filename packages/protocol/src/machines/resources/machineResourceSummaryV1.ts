@@ -11,7 +11,6 @@ export const MachineResourceReasonV1Schema = lazyDefinition(() => {
     const common = {
         key: z.string(), level: z.enum(['look', 'needs_you']), since: z.number().check(z.gte(0)),
         metric: z.enum(['cpu', 'memory', 'disk', 'network', 'limits']),
-        nextStep: z.optional(z.enum(['review_processes', 'free_up_space'])),
     };
     return z.union([
         z.strictObject({ ...common, kind: z.literal('guard_out_of_steps') }),

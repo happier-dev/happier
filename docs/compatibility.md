@@ -8392,6 +8392,12 @@ of the new field because earlier development readers have a closed row schema.
 
 ### Machine resources and Storage (0.3 development)
 
+Current 0.3 resource attention reasons carry observations. The shared Vitals
+resolver chooses the next action, and opened Vitals use the saved Guard policy
+for Enable. The closed `daemonState.resources` publication and Vitals snapshots
+drop `reasons[].nextStep`. This is a coordinated development change under the
+12 December VIT-07 ruling. The released 0.2 CLI has no resource attention wire.
+
 Machine vitals attention elevates otherwise calm pressure when measured swap
 reaches 90% capacity, even during inactive paging. Existing critical pressure takes
 precedence. Windows commit accounting, native memory history, and Guard use

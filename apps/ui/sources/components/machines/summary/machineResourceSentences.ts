@@ -5,7 +5,9 @@ import {
     type MachineResourceAutomaticActionV1,
     type MachineResourceReasonV1,
 } from '@happier-dev/protocol/machines/resources/machineResourceSummaryV1';
+import { resolveMachineVitalsNextStepsV1, type MachineVitalsNavigationStepV1 } from '@happier-dev/protocol/machines/vitals/resolveMachineVitalsNextStepsV1';
 
+import { machineVitalsStepTab } from '@/components/machines/page/machinePageHref';
 import type { MachinePageTabParams } from '@/components/machines/page/machinePageTabQuery';
 import { machineDiskName } from '@/components/machines/storage/storageViewModel';
 import { t } from '@/text';
@@ -156,14 +158,15 @@ export function describeMachineLookDetail(subject: MachineAttentionSubject, reas
 }
 
 /** A reason's one action: the tab it opens (the tolerant tab reader shows Overview until that tab exists). */
-export function resolveMachineReasonAction(reason: MachineResourceReasonV1): Readonly<{ label: string; tab: MachinePageTabParams }> | null {
-    if (reason.nextStep === 'review_processes') return { label: t('machineAttention.actions.reviewProcesses'), tab: { id: 'processes', sort: 'memory' } };
-    if (reason.nextStep === 'free_up_space') {
-        // The disk it names opens prepared (plan 40 STO-23): the entry's tap fills the pile, see `beginMachinePageTabIntent`.
-        const volumeId = 'volumeId' in reason ? reason.volumeId : null;
-        return { label: t('machineAttention.actions.freeUpSpace'), tab: volumeId ? { id: 'storage', prepare: 'lowDisk', volumeId } : { id: 'storage' } };
-    }
-    return null;
+export function resolveMachineReasonAction(reason: MachineResourceReasonV1): Readonly<{ label: string; tab: MachinePageTabParams }> {
+    return describeMachineReasonAction(reason, resolveMachineVitalsNextStepsV1(reason)[0]);
+}
+
+export function describeMachineReasonAction(reason: MachineResourceReasonV1, step: MachineVitalsNavigationStepV1): Readonly<{ label: string; tab: MachinePageTabParams }> {
+    return {
+        label: t(step === 'review_processes' ? 'machineAttention.actions.reviewProcesses' : 'machineAttention.actions.freeUpSpace'),
+        tab: machineVitalsStepTab(step, reason.kind, 'volumeId' in reason ? reason.volumeId : null),
+    };
 }
 
 export type MachineAttentionRank = Readonly<{ priority: number; since: number; name: string }>;

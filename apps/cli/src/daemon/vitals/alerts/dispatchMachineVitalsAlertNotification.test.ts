@@ -47,7 +47,7 @@ describe('machine vitals notification producer', () => {
     expect(JSON.stringify(notice)).not.toContain('/private/path');
     const deliveries: unknown[][] = [];
     await expect(dispatchMachineVitalsAlertNotificationAsync({ transition, latest, machineId: 'producer-disk', guardEnabled: true,
-      settings: notificationSettingsFixture({}), pluginNotifications: null,
+      settings: notificationSettingsFixture({ attentionDeliveryPolicyV1: { privacy: { defaultPreviewBehavior: 'include_preview' } } }), pluginNotifications: null,
       notificationChannelCatalog: { status: 'ready', revision: 1, diagnostics: [], channels: [
         NotificationChannelRecordV1Schema.parse({ v: 1, id: 'producer-push', kind: 'expo_push', topics: { machines: true } }),
       ] },

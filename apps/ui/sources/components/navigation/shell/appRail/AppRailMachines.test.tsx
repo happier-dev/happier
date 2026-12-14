@@ -55,7 +55,7 @@ function published(level: 'calm' | 'look' | 'needs_you', reasons: readonly unkno
 }
 
 function memoryReason(key: string) {
-    return { key, level: 'needs_you', since: Date.now() - 6 * 60_000, metric: 'memory', nextStep: 'review_processes',
+    return { key, level: 'needs_you', since: Date.now() - 6 * 60_000, metric: 'memory',
         kind: 'memory_pressure', pressure: 'critical', swapping: true };
 }
 
@@ -160,7 +160,7 @@ describe('AppRailMachines', () => {
     it('forgets a seen look reason on closed recovery so the same reason badges on recurrence', async () => {
         const previousState = storage.getState();
         const reason = { key: 'disk:data', kind: 'disk_nearly_full', level: 'look', metric: 'disk', since: 1,
-            volumeId: 'data', volumeLabel: 'Data', nextStep: 'free_up_space' };
+            volumeId: 'data', volumeLabel: 'Data' };
         const look = machine('edge-1', { daemonState: { resources: published('look', [reason]) } as never });
         try {
             await setHomeMachines([look]);

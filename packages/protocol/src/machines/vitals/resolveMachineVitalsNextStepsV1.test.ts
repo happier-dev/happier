@@ -11,7 +11,7 @@ it('offers the same ordered next steps for every resource surface', () => {
 });
 
 it('offers process review when Guard has exhausted its steps', () => {
-    const reason: MachineResourceReasonV1 = { key: 'guard:out_of_steps', kind: 'guard_out_of_steps', level: 'needs_you', since: 0, metric: 'memory', nextStep: 'review_processes' };
+    const reason: MachineResourceReasonV1 = { key: 'guard:out_of_steps', kind: 'guard_out_of_steps', level: 'needs_you', since: 0, metric: 'memory' };
     expect(resolveMachineVitalsNextStepsV1(reason, { guardEnabled: true })).toEqual(['review_processes']);
 });
 

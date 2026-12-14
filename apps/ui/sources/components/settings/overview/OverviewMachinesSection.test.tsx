@@ -131,7 +131,7 @@ describe('Machine fleet without managed inventory', () => {
     it('lists only the machines that need the person as rows, and counts the rest on the All machines row', async () => {
         const home = getActiveServerSnapshot().serverId;
         const memory = { key: 'memory', level: 'needs_you', since: Date.now() - 60_000, metric: 'memory',
-            nextStep: 'review_processes', kind: 'memory_pressure', pressure: 'critical', swapping: true };
+            kind: 'memory_pressure', pressure: 'critical', swapping: true };
         const resources = (needsYou: boolean) => ({ v: 1, vitals: { state: 'reporting' }, host: { logicalCores: 8, memoryTotalBytes: 32e9, bootedAt: 1 },
             attention: needsYou ? { level: 'needs_you', reasons: [memory] } : { level: 'calm', reasons: [] } });
         const fleet = [
@@ -156,7 +156,7 @@ describe('Machine fleet without managed inventory', () => {
         const attention = (since: number, volumeLabel: string) => ({
             level: 'needs_you',
             reasons: [{ key: 'disk', level: 'needs_you', since, metric: 'disk', kind: 'disk_full',
-                volumeId: 'data', volumeLabel, nextStep: 'free_up_space' }],
+                volumeId: 'data', volumeLabel }],
         });
         const resources = { v: 1, vitals: { state: 'reporting' },
             host: { logicalCores: 8, memoryTotalBytes: 32e9, bootedAt: 1 } };
@@ -268,7 +268,7 @@ describe('Machine fleet without managed inventory', () => {
         const machine = createMachineFixture({ id: 'edge', active: true, activeAt: Date.now(), daemonState: { status: 'running', resources: {
             v: 1, vitals: { state: 'reporting' }, host: { logicalCores: 8, memoryTotalBytes: 32e9, bootedAt: 1 },
             attention: { level: 'needs_you', reasons: [{ key: 'memory', level: 'needs_you', since: 1, metric: 'memory',
-                nextStep: 'review_processes', kind: 'memory_pressure', pressure: 'critical', swapping: true }] },
+                kind: 'memory_pressure', pressure: 'critical', swapping: true }] },
         } } });
         const seed = () => storage.getState().applyMachines([machine], true, { sourceServerId: home });
         seed();

@@ -13,7 +13,7 @@ import {
 
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { useMachinesDoor } from '@/components/machines/page/machinesDoor';
-import { readMachinePublishedResources } from '@/components/machines/summary/machineResourceSentences';
+import { readMachinePublishedResources, selectHeadlineReason } from '@/components/machines/summary/machineResourceSentences';
 import { machinePageHref } from '@/components/settings/machines/collection/machineCollectionModel';
 import { MACHINE_OFFLINE_HELP_COMMANDS, MachineOfflineNotice } from '@/components/machines/page/MachineOfflineNotice';
 import { splitHappierBannerPoint } from '@happier-dev/plugin-ui/presentation';
@@ -152,7 +152,9 @@ export const MachineVitalsOverview = React.memo(function MachineVitalsOverview(
   if (props.online === null && view.kind !== 'ready') return <SurfaceStateCard kind="unavailable" title={t('common.unknown')} />;
   if (view.kind === 'offline_empty') return offlineBanner;
   // Monitoring itself is set in Settings (machine-surfaces-1204 b5); the vitals keep the Alerts line in their sheet's foot (b1).
-  const alertsFoot = <MachineAlertsRow serverId={props.serverId} machineId={machineId} machineName={props.machineName} />;
+  const attentionReason = props.online === true && view.kind === 'ready' && attention ? selectHeadlineReason(attention) : null;
+  const alertsFoot = <MachineAlertsRow serverId={props.serverId} machineId={machineId} machineName={props.machineName}
+    attentionReason={attentionReason} />;
   if (view.kind === 'monitoring_off') {
     // What it read before stays, as of its time (the range bar's chip says when); nothing reads, so no range.
     return (

@@ -414,7 +414,7 @@ it('gives every phone index row one anatomy: the name alone on line 1, its one s
     const attention = MachinePublishedResourceSummaryV1Schema.parse({ v: 1, vitals: { state: 'reporting' },
       host: { logicalCores: 8, memoryTotalBytes: 2 ** 34, bootedAt: 1 },
       attention: { level: 'needs_you', reasons: [{ key: 'disk', level: 'needs_you', since: 1, metric: 'disk',
-        nextStep: 'free_up_space', kind: 'disk_full', volumeId: 'data', volumeLabel: '/data' }] } });
+        kind: 'disk_full', volumeId: 'data', volumeLabel: '/data' }] } });
     await setMachines([{ serverId: 'srv_a', serverName: 'Home A', status: 'idle', machines: [
       machine('live', 'Live', 'live.local'),
       { ...machine('hot', 'Hot', 'hot.local'), daemonState: { resources: attention } },
@@ -828,7 +828,7 @@ describe('All machines (the Settings door index)', () => {
       host: { logicalCores: 8, memoryTotalBytes: 2 ** 34, bootedAt: 1 },
       attention: { level: 'calm', reasons: [] } });
     const attention = MachinePublishedResourceSummaryV1Schema.parse({ ...calm, attention: {
-      level: 'needs_you', reasons: [{ key: 'disk', level: 'needs_you', since: 1, metric: 'disk', nextStep: 'free_up_space',
+      level: 'needs_you', reasons: [{ key: 'disk', level: 'needs_you', since: 1, metric: 'disk',
         kind: 'disk_full', volumeId: 'data', volumeLabel: '/data' }],
     } });
     await setMachines([
@@ -872,7 +872,6 @@ describe('All machines (the Settings door index)', () => {
             level: 'needs_you',
             since: Date.now() - 60_000,
             metric: 'disk',
-            nextStep: 'free_up_space',
             kind: 'disk_full',
             volumeId: 'v',
             volumeLabel: '/data',
@@ -1035,7 +1034,7 @@ describe('All machines (the Settings door index)', () => {
       v: 1, vitals: { state: 'reporting' },
       host: { logicalCores: 4, memoryTotalBytes: 2 ** 34, bootedAt: 1 },
       attention: { level: 'needs_you', reasons: [{ kind: 'disk_full', key: 'disk', level: 'needs_you',
-        since, metric: 'disk', volumeId: 'data', volumeLabel, nextStep: 'free_up_space' }] },
+        since, metric: 'disk', volumeId: 'data', volumeLabel }] },
     });
     const rows = Array.from({ length: 400 }, (_, index) => {
       const id = `grid-worker-${String(index).padStart(3, '0')}`;

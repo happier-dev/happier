@@ -1144,7 +1144,7 @@ export default {
         {
           title: 'Machine health, Guard and pools',
           claim: 'Health data stays on the machine it describes',
-          body: 'Vitals keep a week of history on the machine itself. Enable Memory Guard to stop idle work when the operating system reports sustained memory pressure.',
+          body: 'Vitals keep a week of history on the machine itself. When memory runs short, review processes and enable Memory Guard from Vitals.',
           specs: [
             ['Stop and kill', 'Checks it is still the same process first'],
             ['Storage', '7-day trash per disk, with Undo'],

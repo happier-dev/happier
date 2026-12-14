@@ -231,7 +231,7 @@ describe('always-on Machine resource attention', () => {
     it('updates the fleet title that names a singleton after its disk label changes', async () => {
         const base = resourceMachine('studio', 'calm');
         const disk = (volumeLabel: string) => ({ level: 'look', reasons: [{ kind: 'disk_nearly_full', key: 'disk',
-            metric: 'disk', level: 'look', nextStep: 'free_up_space', since: 1, volumeId: 'data', volumeLabel }] });
+            metric: 'disk', level: 'look', since: 1, volumeId: 'data', volumeLabel }] });
         const machine = { ...base, daemonState: { ...base.daemonState, resources: { ...base.daemonState.resources, attention: disk('/older') } } };
         const serverId = getActiveServerSnapshot().serverId;
         const { publishMachineInventoryForTest: publishInventory } = await import('@/dev/testkit/harness/machinePresence');

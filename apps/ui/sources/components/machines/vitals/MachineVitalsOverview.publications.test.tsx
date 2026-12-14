@@ -4,11 +4,14 @@ import { act } from 'react-test-renderer';
 import { afterEach, expect, it, onTestFinished, vi } from 'vitest';
 
 import { createMachineFixture, renderScreen, standardCleanup } from '@/dev/testkit';
-import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
+import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
 import { createProcessesAnswer } from '@/components/machines/processes/testkit/processesAnswerFixture';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { MachineResourcesPolicyV1Schema } from '@happier-dev/protocol/machines/resources/machineResourcesPolicyV1';
+import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
+import { publishAppliedActiveServerSnapshot } from '@/sync/runtime/orchestration/appliedActiveServerRuntime';
 
 const boundary = vi.hoisted(() => ({ rpc: vi.fn(), push: vi.fn() }));
 vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock({ router: { push: boundary.push } }).module);
@@ -24,6 +27,7 @@ installHomeGovernanceBoundaries(home);
 const { machineResourceStore } = await import('@/sync/domains/machines/resources/machineResourceStore');
 const { machineStorageStore } = await import('@/sync/domains/machines/storage/machineStorageStore');
 const { machineProcessesStore } = await import('@/sync/domains/machines/processes/machineProcessesStore');
+await import('@/sync/ops/actions/defaultActionExecutor');
 const { MachineVitalsOverview } = await import('./MachineVitalsOverview');
 const { MachineAlertsRow } = await import('./MachineAlertsRow');
 const { MachineUsingTheMost } = await import('./MachineUsingTheMost');
@@ -145,4 +149,51 @@ it('says the alert state in the vitals sheet foot and opens Alerts from its Edit
     await screen.pressByTestIdAsync('machine-vitals-alerts-edit');
     expect(JSON.stringify(boundary.push.mock.lastCall?.[0])).toContain('alerts');
     await screen.unmount();
+});
+
+it('offers Review processes and then enables Memory Guard through the open Vitals policy', async () => {
+    const serverId = 'srv_vitals_guard_policy';
+    const profileId = await home.addHome({ name: 'Guard policy Home', serverUrl: 'https://vitals-guard-policy.test',
+        serverIdentityId: serverId, accountId: 'owner', currentAccount: true });
+    home.answer(profileId, '/v2/account/settings', { body: { content: { t: 'plain', v: {} }, version: 1 } });
+    publishAppliedActiveServerSnapshot(getActiveServerSnapshot());
+    const policy = MachineResourcesPolicyV1Schema.parse({ v: 1, guard: { memoryGuard: { enabled: false } } });
+    const enabled = MachineResourcesPolicyV1Schema.parse({ ...policy, guard: { ...policy.guard,
+        memoryGuard: { ...policy.guard.memoryGuard, enabled: true } } });
+    const at = Date.now();
+    const attention = { level: 'needs_you' as const, reasons: [{ key: 'memory', level: 'needs_you' as const, since: at - 60_000,
+        metric: 'memory' as const, kind: 'memory_pressure' as const, pressure: 'critical' as const, swapping: false }] };
+    const machine = createMachineFixture({ id: 'memory-pressure', active: true, activeAt: at, storageMode: 'plain', isShared: false,
+        access: { role: 'manage', custodian: { accountId: 'owner', displayName: 'Owner' }, resourceMode: 'plain', accessState: 'ready' },
+        metadata: { ...createMachineFixture().metadata!, resourcesPolicyV1: policy },
+        daemonState: { resources: { v: 1, vitals: { state: 'reporting' },
+            host: { logicalCores: 4, memoryTotalBytes: 100, bootedAt: at - 1_000_000 }, attention } } });
+    await publishMachineInventoryForTest({ serverId, accountId: 'owner' }, [machine]);
+    boundary.rpc.mockImplementation(async ({ method }: { method: string }) => {
+        if (method === RPC_METHODS.MACHINES_RESOURCES_POLICY_SET) return { status: 'applied', policy: enabled, revision: machine.metadataVersion + 1 };
+        if (method.includes('vitals') && !method.includes('summaries') && !method.includes('watch') && !method.includes('history')) return {
+            state: 'reporting', sample: { v: 1, sampledAt: at, intervalMs: 2_000, cpu: { reported: true, busyPct: 12 },
+                memory: { reported: true, totalBytes: 100, availableBytes: 10, usedBytes: 90, pressure: { level: 'critical', source: 'psi' } },
+                disk: { reported: false, reason: 'unavailable' }, network: { reported: false, reason: 'unavailable' } },
+            series5m: { cpu: [], memory: [], networkRx: [], networkTx: [] }, attention,
+        };
+        return new Promise(() => {});
+    });
+    const key = { serverId, machineId: machine.id, expectedAccountId: 'owner', view: 'overview' as const };
+    await machineResourceStore.read(key);
+    expect(machineResourceStore.getState(key).status).toBe('ready');
+    const screen = await renderScreen(<MachineVitalsOverview serverId={serverId} machine={machine} machineName="Pressured Machine" online />);
+    try {
+        expect(screen.findByTestId('machine-vitals-sheet')).not.toBeNull();
+        await waitForHomeGovernance(() => expect(screen.findByTestId('machine-vitals-step-turn_on_guard')).not.toBeNull());
+        await screen.pressByTestIdAsync('machine-vitals-step-review_processes');
+        expect(boundary.push.mock.lastCall?.[0]).toContain('sort=memory');
+        await screen.pressByTestIdAsync('machine-vitals-step-turn_on_guard');
+        await waitForHomeGovernance(() => expect(boundary.rpc).toHaveBeenCalledWith(expect.objectContaining({
+            method: RPC_METHODS.MACHINES_RESOURCES_POLICY_SET, serverId, machineId: machine.id,
+            payload: expect.objectContaining({ patch: { guard: { memoryGuard: { enabled: true } } } }),
+        })));
+        await waitForHomeGovernance(() => expect(screen.findByTestId('machine-vitals-step-turn_on_guard')).toBeNull());
+        expect(screen.findByTestId('machine-vitals-step-review_processes')).not.toBeNull();
+    } finally { await screen.unmount(); }
 });
