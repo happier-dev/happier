@@ -3,15 +3,16 @@ import { resolveDiscussionAudienceInTx } from "@/app/discussions/access";
 import { readManagedWakePublicationAccountIdsInTx } from "@/app/machines/managed/managedWake";
 import { readInitialSessionAccessFenceAccountIdsInTx } from "@/app/session/access/sessionAccessGrantService";
 import { fenceSessionAccountCursorAudienceInTx, readSessionAccountCursorAudienceInTx } from "@/app/session/changeTracking/acquireSessionAccountCursorLocksInTx";
-import { getSessionLifecycleAutomationPublicationAudienceInTx, getWorkflowPublicationAudienceInTx } from "@/app/workflows/workflowPublicationAudience";
+import { getNewbornSessionLifecycleAutomationPublicationAudienceInTx, getSessionLifecycleAutomationPublicationAudienceInTx, getWorkflowPublicationAudienceInTx } from "@/app/workflows/workflowPublicationAudience";
 import { inReadSnapshot, TransactionReplayRequiredError, type Tx } from "@/storage/inTx";
 import { getDbProviderFromEnv } from "@/storage/prisma";
 import type { PreparedLayout1SessionCreate } from "./prepareLayout1SessionCreate";
-import type { SessionCreationExecutionAuthorization } from "./apiTokenSessionCreationAuthorization";
+import { projectSessionCreationAuthorizationMachineId, type SessionCreationExecutionAuthorization } from "./apiTokenSessionCreationAuthorization";
 
 export type SessionCreationPublicationInput = Pick<PreparedLayout1SessionCreate,
     "accountId" | "tag" | "initialAccess" | "primaryTeamId" | "manager"
-    | "discussionParticipant" | "originSessionId" | "originRunId" | "initialTriggers" | "teamCredentialBindings"> & Readonly<{
+    | "discussionParticipant" | "originSessionId" | "originRunId" | "initialTriggers" | "teamCredentialBindings"
+    | "preparedFinalSessionId" | "initialProjectKey" | "launch" | "managedCreation" | "enrolledManagedBirth"> & Readonly<{
         sessionCreationAuthorization?: SessionCreationExecutionAuthorization;
     }>;
 
@@ -21,6 +22,7 @@ export interface SessionCreationPublicationAudience {
     readonly accountIds: readonly string[];
     readonly incumbentSessionId: string | null;
     readonly initialAccessAccountIds: readonly string[];
+    readonly requiresExclusiveAdmission: boolean;
 }
 
 /** Pure census for ordinary and composed birth, before an Account or resource fence. */
@@ -52,7 +54,8 @@ export async function readLayout1SessionCreatePublicationAudienceInTx(tx: Tx, in
     const accounts = new Set([input.accountId, ...initialAccessAccountIds, ...discussionAccountIds, ...wakeAccountIds]);
     const lifecycle = incumbent && (!incumbent.active || incumbent.archivedAt !== null)
         ? await getSessionLifecycleAutomationPublicationAudienceInTx(tx, [incumbent.id])
-        : { sessionIds: [], accountIds: [] };
+        : incumbent ? { sessionIds: [], accountIds: [], hasAdmissionCandidates: false }
+        : await readNewbornSessionCreationLifecycleAudienceInTx(tx, input);
     const seedSessionIds = [
         ...(incumbent ? [incumbent.id] : []),
         ...(input.manager ? [input.manager.sessionId] : []),
@@ -61,14 +64,33 @@ export async function readLayout1SessionCreatePublicationAudienceInTx(tx: Tx, in
         ...workflow.sessionIds,
     ];
     const audience = await readSessionAccountCursorAudienceInTx(tx, seedSessionIds, [...accounts, ...lifecycle.accountIds, ...workflow.accountIds]);
-    return { seedSessionIds, sessionIds: audience.projectionSessionIds, accountIds: audience.accountIds, incumbentSessionId: incumbent?.id ?? null, initialAccessAccountIds };
+    return { seedSessionIds, sessionIds: audience.projectionSessionIds, accountIds: audience.accountIds, incumbentSessionId: incumbent?.id ?? null, initialAccessAccountIds,
+        requiresExclusiveAdmission: !incumbent && (lifecycle.hasAdmissionCandidates || (input.initialTriggers?.length ?? 0) > 0) };
+}
+
+/** Factual prospective sources only; row insertion remains the authority for birth placement. */
+export async function readNewbornSessionCreationLifecycleAudienceInTx(tx: Tx, input: SessionCreationPublicationInput) {
+    const authorization = input.sessionCreationAuthorization;
+    const authorizedMachineId = projectSessionCreationAuthorizationMachineId(authorization);
+    const managed = input.managedCreation ? await tx.managedMachine.findUnique({
+        where: { id: input.managedCreation.managedId }, select: { enrolledMachineId: true },
+    }) : null;
+    const machineIds = [managed?.enrolledMachineId, authorizedMachineId, input.enrolledManagedBirth?.machineId,
+        input.launch?.machineId].filter((id): id is string => typeof id === 'string');
+    return getNewbornSessionLifecycleAutomationPublicationAudienceInTx(tx, {
+        accountId: input.accountId, sessionId: input.preparedFinalSessionId,
+        // Insertion can clear a managed directory's project, so census may include a candidate
+        // it will not admit. It must not miss a candidate before the Account strength is selected.
+        projectKey: input.initialProjectKey ?? null, machineIds,
+    });
 }
 
 async function validateCreationAudienceInTx(tx: Tx, input: SessionCreationPublicationInput, captured: SessionCreationPublicationAudience): Promise<SessionCreationPublicationAudience> {
     const current = await readLayout1SessionCreatePublicationAudienceInTx(tx, input);
     const accounts = new Set(captured.accountIds);
     const sessions = new Set(captured.sessionIds);
-    if (current.incumbentSessionId !== captured.incumbentSessionId
+    if ((current.requiresExclusiveAdmission && !captured.requiresExclusiveAdmission)
+        || current.incumbentSessionId !== captured.incumbentSessionId
         || current.accountIds.some(id => !accounts.has(id))
         || current.sessionIds.some(id => !sessions.has(id))) {
         throw new TransactionReplayRequiredError("session-account-audience-changed");
@@ -77,15 +99,16 @@ async function validateCreationAudienceInTx(tx: Tx, input: SessionCreationPublic
 }
 
 async function fenceCreationAudienceInTx(tx: Tx, input: SessionCreationPublicationInput, captured: SessionCreationPublicationAudience): Promise<readonly string[]> {
-    // Entry content admission remains compatible with cursor writes.
+    // A possible lifecycle Run consumes exclusive admission before any birth write.
+    const intent = captured.requiresExclusiveAdmission ? "exclusive" : "content";
     await acquireAccountChangePublicationLocksInTx(tx, captured.accountIds, {
         includeSingleAccount: true,
-        intent: "content",
+        intent,
     });
     const validated = await validateCreationAudienceInTx(tx, input, captured);
     await fenceSessionAccountCursorAudienceInTx(tx,
         { projectionSessionIds: captured.sessionIds, accountIds: captured.accountIds },
-        captured.seedSessionIds, captured.accountIds);
+        captured.seedSessionIds, captured.accountIds, { intent });
     return validated.initialAccessAccountIds;
 }
 

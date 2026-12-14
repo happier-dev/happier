@@ -43,6 +43,15 @@ export type SessionCreationExecutionAuthorization = ExternalActionExecutionAutho
     prepareBirth: Readonly<{ body: Readonly<Record<string, unknown>>; proof: SessionActionChildCreationProofV1 }>;
 }>;
 
+/** Project the Machine named by the existing birth authorization; validation stays with its admission owner. */
+export function projectSessionCreationAuthorizationMachineId(
+    authorization: SessionCreationExecutionAuthorization | undefined,
+): string | undefined {
+    return authorization && ('modelBirth' in authorization
+        ? authorization.modelBirth.proof.machineAdmission.machineId
+        : 'binding' in authorization ? authorization.binding.machineId : authorization.machineId);
+}
+
 /** The admitted installation signs the one local child and its exact birth body. */
 async function isDeploymentPrepareBirthInTx(tx: Tx, accountId: string,
     authorization: Extract<SessionCreationExecutionAuthorization, { prepareBirth: unknown }>): Promise<boolean> {

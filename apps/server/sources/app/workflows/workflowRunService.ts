@@ -3196,16 +3196,21 @@ export async function listWorkflowRunInvocations(params: PageOptions & Readonly<
         const knownJson = JSON.stringify(knownRevisions ?? []);
         const changedRecords = !knownRevisions || knownRevisions.length === 0 ? undefined
             : provider === "postgres" || provider === "pglite"
-                ? prismaRuntime.sql`NOT EXISTS (SELECT 1 FROM jsonb_to_recordset(CAST(${knownJson} AS jsonb)) AS known(id text, "contentRevision" text)
-                    WHERE known.id = ${id("WorkflowRunInvocation")}.${id("id")}
-                        AND known."contentRevision" = CAST(${id("WorkflowRunInvocation")}.${id("contentRevision")} AS TEXT))`
+                // An uncorrelated set lets PostgreSQL hash the known inventory
+                // once, rather than scan it again for every retained row.
+                ? prismaRuntime.sql`(${id("WorkflowRunInvocation")}.${id("id")}, CAST(${id("WorkflowRunInvocation")}.${id("contentRevision")} AS TEXT))
+                    NOT IN (SELECT known.id, known."contentRevision"
+                        FROM jsonb_to_recordset(CAST(${knownJson} AS jsonb)) AS known(id text, "contentRevision" text))`
                 : provider === "mysql"
                     ? prismaRuntime.sql`NOT EXISTS (SELECT 1 FROM JSON_TABLE(${knownJson}, '$[*]' COLUMNS (id VARCHAR(191) PATH '$.id', revision TEXT PATH '$.contentRevision')) known
                         WHERE known.id = ${id("WorkflowRunInvocation")}.${id("id")} COLLATE utf8mb4_unicode_ci
                             AND known.revision = CAST(${id("WorkflowRunInvocation")}.${id("contentRevision")} AS CHAR))`
-                    : prismaRuntime.sql`NOT EXISTS (SELECT 1 FROM json_each(${knownJson}) known
-                        WHERE json_extract(known.value, '$.id') = ${id("WorkflowRunInvocation")}.${id("id")}
-                            AND json_extract(known.value, '$.contentRevision') = CAST(${id("WorkflowRunInvocation")}.${id("contentRevision")} AS TEXT))`;
+                    // Globally unique ids drive PK probes; the outer query scopes the Run.
+                    : prismaRuntime.sql`${id("WorkflowRunInvocation")}.${id("id")} NOT IN (
+                        SELECT retained.${id("id")} FROM json_each(${knownJson}) known
+                        JOIN ${id("WorkflowRunInvocation")} retained
+                            ON retained.${id("id")} = json_extract(known.value, '$.id')
+                            AND CAST(retained.${id("contentRevision")} AS TEXT) = json_extract(known.value, '$.contentRevision'))`;
         const selection = params.invocationIds ?? params.parentRecordIds;
         const selectedColumn = id(params.invocationIds === undefined ? "parentRecordId" : "id");
         const selectedRecords = selection === undefined ? undefined

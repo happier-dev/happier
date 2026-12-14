@@ -12,6 +12,7 @@ import { parsePersistedSessionOwnerMetadataEnvelopeV1 } from "@/app/session/meta
 import { readSessionOrganizationPlacementInTx } from "@/app/session/organization/organizationMutations";
 import { inReadSnapshot, inTx, transactionResult, type TransactionResult, type Tx } from "@/storage/inTx";
 import { db, isPrismaErrorCode } from "@/storage/db";
+import { getDbProviderFromEnv } from "@/storage/prisma";
 import { acquireLayout1SessionCreatePublicationAdmissionInTx, prepareLayout1SessionCreatePublicationAdmission } from "./sessionCreationPublicationAudience";
 
 import {
@@ -36,7 +37,7 @@ import { readSessionCreationApiTokenIdInTx } from './apiTokenSessionCreationAuth
 import { retainWorkflowRunProducedSessionInTx } from '@/app/automations/automationRunService';
 import { prepareNewbornSessionLifecyclePoolSelections, type SessionLifecyclePoolSelections,
     type SessionLifecyclePoolTransport } from '@/app/automations/automationSessionLifecycleAdmission';
-import { readLayout1SessionCreatePublicationAudienceInTx } from './sessionCreationPublicationAudience';
+import { readLayout1SessionCreatePublicationAudienceInTx, readNewbornSessionCreationLifecycleAudienceInTx } from './sessionCreationPublicationAudience';
 
 /**
  * Ordinary released create-or-rejoin identity: `(accountId, tag)` owns
@@ -291,11 +292,25 @@ async function tryCreateAccountLocalSessionInTx(
     authentication: SessionAccessAuthentication,
     presetPoolSelections?: SessionLifecyclePoolSelections,
 ): Promise<Layout1SessionCreateOutcome | TransactionResult<Layout1SessionCreateOutcome> | null> {
+    // A tag rejoin admits no newborn lifecycle Run. Detect it before the
+    // prospective census; read its content under the ordinary Account fence.
+    const existingTag = await tx.session.findUnique({
+        where: { accountId_tag: { accountId: prepared.accountId, tag: prepared.tag } },
+        select: { id: true },
+    });
+    // A newborn lifecycle Run needs the complete existing publication admission.
+    // Compose that owner before taking content admission, in this same transaction.
+    if (!existingTag && getDbProviderFromEnv(process.env, "postgres") !== "sqlite"
+        && (await readNewbornSessionCreationLifecycleAudienceInTx(tx, prepared)).hasAdmissionCandidates) {
+        const audience = await acquireLayout1SessionCreatePublicationAdmissionInTx(tx, prepared);
+        return createOrRejoinAdmittedLayout1SessionInTx(tx, prepared, authentication,
+            undefined, audience, presetPoolSelections);
+    }
     const invariants = await ensureLayout1SessionCreateInvariantsInTx(tx, prepared);
     if (!invariants.ok) return { kind: "rejected", rejection: invariants.rejection };
-    const existing = await tx.session.findUnique({
+    const existing = existingTag ? await tx.session.findUnique({
         where: { accountId_tag: { accountId: prepared.accountId, tag: prepared.tag } },
-    }).then(decodeSessionStoredContent);
+    }).then(decodeSessionStoredContent) : null;
     if (existing) {
         return await resolveExistingLayout1SessionInTx(tx, prepared, invariants.accountEncryptionMode, authentication, {
             preloadedExisting: existing,

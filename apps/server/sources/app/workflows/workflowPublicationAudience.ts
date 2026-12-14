@@ -1,4 +1,4 @@
-import { readAutomationSessionLifecycleCandidatesInTx } from '@/app/automations/automationSessionLifecycleSubjects';
+import { selectsLifecycleEvent, readAutomationSessionLifecycleCandidatesInTx, readNewbornAutomationSessionLifecycleCandidatesInTx, type SessionLifecycleCandidateRow } from '@/app/automations/automationSessionLifecycleSubjects';
 import { AUTOMATION_RUN_TERMINAL_STATES } from "@/app/automations/automationTypes";
 import type { Prisma } from "@prisma/client";
 import type { Tx } from "@/storage/inTx";
@@ -131,8 +131,10 @@ async function readAutomationPublicationAudienceInTx(tx: Tx, automationIds: read
 }
 
 /** Session fact writers collect lifecycle admission's review/wake audience before locking their source. */
-export async function getSessionLifecycleAutomationPublicationAudienceInTx(tx: Tx, sourceSessionIds: readonly string[]): Promise<WorkflowPublicationAudience> {
-    if (sourceSessionIds.length === 0) return { accountIds: [], sessionIds: [] };
+export async function getSessionLifecycleAutomationPublicationAudienceInTx(tx: Tx, sourceSessionIds: readonly string[]): Promise<WorkflowPublicationAudience & {
+    hasAdmissionCandidates: boolean;
+}> {
+    if (sourceSessionIds.length === 0) return { accountIds: [], sessionIds: [], hasAdmissionCandidates: false };
     const readSourceChunk = (ids: readonly string[]) => tx.session.findMany({ where: { id: { in: [...ids] } },
         select: { id: true, accountId: true, projectKey: true, runtimeMachineTarget: true },
     });
@@ -141,9 +143,32 @@ export async function getSessionLifecycleAutomationPublicationAudienceInTx(tx: T
         sources.push(...await readSourceChunk(ids));
     }
     const candidates = await readAutomationSessionLifecycleCandidatesInTx(tx, sources);
-    const automationIds = [...new Set(candidates.flatMap(({ source, rows }) => rows
+    const automationIds = selectLifecycleAdmissionAutomationIds(candidates);
+    return readLifecyclePublicationAudienceInTx(tx, automationIds, sources.map(source => source.id));
+}
+
+/** Birth consumes the same lifecycle candidate and publication owners before its first Account lock. */
+export async function getNewbornSessionLifecycleAutomationPublicationAudienceInTx(
+    tx: Tx,
+    input: Parameters<typeof readNewbornAutomationSessionLifecycleCandidatesInTx>[1],
+): Promise<WorkflowPublicationAudience & { hasAdmissionCandidates: boolean }> {
+    const rows = await readNewbornAutomationSessionLifecycleCandidatesInTx(tx, input);
+    const automationIds = selectLifecycleAdmissionAutomationIds([{ source: { ownerAccountId: input.accountId },
+        rows: rows.filter(row => selectsLifecycleEvent(row, "sessionStarted")) }]);
+    return readLifecyclePublicationAudienceInTx(tx, automationIds, []);
+}
+
+function selectLifecycleAdmissionAutomationIds(candidates: readonly Readonly<{
+    source: Readonly<{ ownerAccountId: string }>; rows: readonly SessionLifecycleCandidateRow[];
+}>[]): string[] {
+    return [...new Set(candidates.flatMap(({ source, rows }) => rows
         .filter(row => row.automation.accountId === source.ownerAccountId && row.enabled && row.automation.enabled)
         .map(row => row.automationId)))];
+}
+
+async function readLifecyclePublicationAudienceInTx(tx: Tx, automationIds: readonly string[], sourceSessionIds: readonly string[]): Promise<WorkflowPublicationAudience & {
+    hasAdmissionCandidates: boolean;
+}> {
     const audience = await readAutomationPublicationAudienceInTx(tx, automationIds);
     const managedAccounts = audience.machineTargets.length === 0 && audience.sessionIds.length === 0
         ? []
@@ -151,8 +176,8 @@ export async function getSessionLifecycleAutomationPublicationAudienceInTx(tx: T
             machineTargets: audience.machineTargets, sessionIds: audience.sessionIds,
         });
     return { accountIds: [...new Set([...audience.accountIds, ...managedAccounts])].sort(),
-        sessionIds: [...new Set([...sources.map(source => source.id), ...audience.sessionIds])].sort() };
-
+        sessionIds: [...new Set([...sourceSessionIds, ...audience.sessionIds])].sort(),
+        hasAdmissionCandidates: automationIds.length > 0 };
 }
 
 /** Pure census of the immediate source, watcher, review and managed-wake composition; never acquires locks. */

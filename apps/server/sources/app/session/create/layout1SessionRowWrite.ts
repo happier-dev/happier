@@ -31,7 +31,7 @@ import type { SessionAccessAuthentication } from "@/app/session/access/sessionAc
 import { publishSessionCreationInTx } from "./publishSessionCreationInTx";
 import type { SessionCreationExecutionAuthorization } from './apiTokenSessionCreationAuthorization';
 import { lockMachinePublicationInTx, resolveMachineAdmissionInTx } from "@/app/machines/machineAccess";
-import { readSessionCreationApiTokenIdInTx } from "./apiTokenSessionCreationAuthorization";
+import { readSessionCreationApiTokenIdInTx, projectSessionCreationAuthorizationMachineId } from "./apiTokenSessionCreationAuthorization";
 import { beforeAccountChangePublication } from "@/app/changes/markAccountChanged";
 import {
     applyInitialSessionAccessInTx,
@@ -239,9 +239,7 @@ export async function insertLayout1SessionRowInTx(
     const authorization = params.sessionCreationAuthorization;
     // The verified spawn binding already names the admitted Machine. An ordinary
     // Account request can name a target only through Home's Machine admission.
-    const authorizedMachineId = authorization && ('modelBirth' in authorization
-        ? authorization.modelBirth.proof.machineAdmission.machineId
-        : 'binding' in authorization ? authorization.binding.machineId : authorization.machineId);
+    const authorizedMachineId = projectSessionCreationAuthorizationMachineId(authorization);
     const inPlace = prepared.managedCreation?.inPlace === true;
     const ownerRecipientFingerprint = prepared.ownerRecipientContentPublicKeyFingerprint;
     const signedBirth = prepared.enrolledManagedBirth && (!prepared.managedCreation || inPlace || ownerRecipientFingerprint !== undefined)

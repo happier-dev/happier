@@ -1,6 +1,6 @@
 import { resolveSessionAccessForOperation } from '@/app/session/access/sessionAccess';
 import { backgroundDeliveryAuthentication } from '@/app/session/access/sessionAccessAuthentication';
-import { readAutomationSessionLifecycleCandidatesInTx, type AutomationSessionLifecycleSourceFacts, type SessionLifecycleCandidateRow } from './automationSessionLifecycleSubjects';
+import { readAutomationSessionLifecycleCandidatesInTx, selectsLifecycleEvent, type AutomationSessionLifecycleSourceFacts, type SessionLifecycleCandidateRow } from './automationSessionLifecycleSubjects';
 import { AutomationRunCauseSchema } from '@happier-dev/protocol/automations/run-cause';
 import { AutomationSessionLifecycleOccurrenceEvidenceV1Schema, deriveAutomationOccurrenceKeyV1, type AutomationSessionLifecycleOccurrenceEvidenceV1 } from '@happier-dev/protocol/automations/automationOccurrenceV1';
 import { matchesAutomationSessionLifecycleFilter, snapshotAutomationSessionLifecyclePolicy } from '@happier-dev/protocol/automations/automationSessionLifecycle';
@@ -151,11 +151,6 @@ export function buildLifecycleCause(params: Readonly<{
         throw new Error("Session lifecycle cause codec returned the wrong cause arm");
     }
     return cause;
-}
-
-function selectsLifecycleEvent(row: SessionLifecycleCandidateRow, event: SessionLifecycleOccurrence["event"]): boolean {
-    return row.enabled && row.automation.enabled
-        && decodeAutomationSessionLifecycleConfiguration(row).definition.events.includes(event);
 }
 
 function isTerminalLifecycleEvent(event: SessionLifecycleOccurrence["event"]): boolean {

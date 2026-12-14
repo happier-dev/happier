@@ -65,6 +65,15 @@ const admissionStrength: Readonly<Record<AccountAdmissionIntent, number>> = {
 
 const EMPTY_IDS: readonly string[] = Object.freeze([]);
 
+function resolveSessionAccountAdmissionIntent(
+  options: SessionAccountCursorLockOptions | undefined,
+  audience: Readonly<{ hasLifecycleAdmissionCandidates?: boolean }>,
+): AccountAdmissionIntent {
+  // Run admission requires exclusive Account locks. Consume the lifecycle
+  // census before domain work so nested admission never needs an upgrade.
+  return audience.hasLifecycleAdmissionCandidates ? 'exclusive' : options?.intent ?? 'content';
+}
+
 function normalizeSortedUniqueIds(ids: readonly string[]): readonly string[] {
   if (ids.length === 0) return EMPTY_IDS;
   if (ids.length === 1) return [ids[0]!];
@@ -85,7 +94,7 @@ export async function readSessionAccountCursorAudienceInTx(
   sessionIds: readonly string[],
   additionalAccountIds: readonly string[],
   options?: SessionAccountCursorLockOptions,
-) {
+): Promise<{ projectionSessionIds: string[]; accountIds: string[]; hasLifecycleAdmissionCandidates?: boolean }> {
   const ids = normalizeSortedUniqueIds(sessionIds);
   if (
     resolveDbSqlDialect(getDbProviderFromEnv(process.env, 'postgres')) === 'postgres' &&
@@ -119,7 +128,7 @@ export async function readSessionAccountCursorAudienceInTx(
   }
   const lifecycle = options?.includeLifecyclePublications
     ? await getSessionLifecycleAutomationPublicationAudienceInTx(tx, ids)
-    : { sessionIds: [], accountIds: [] };
+    : { sessionIds: [], accountIds: [], hasAdmissionCandidates: false };
   const sourceSessionIds = [
     ...new Set([...ids, ...lifecycle.sessionIds]),
   ].sort();
@@ -180,7 +189,7 @@ export async function readSessionAccountCursorAudienceInTx(
         ]),
     ),
   ].sort();
-  return { projectionSessionIds, accountIds };
+  return { projectionSessionIds, accountIds, hasLifecycleAdmissionCandidates: lifecycle.hasAdmissionCandidates };
 }
 
 type PostgresCursorAudienceGrant = Readonly<{
@@ -954,12 +963,12 @@ export async function acquireSessionAccountCursorLocksInTx(
   const requestedSessionIds = normalizeSortedUniqueIds(sessionIds);
   const requestedAccountIds = normalizeSortedUniqueIds(additionalAccountIds);
   const requestedIntent = options?.intent ?? 'content';
-  const matchHeldScopes = (context: SessionAudienceContext | undefined) =>
+  const matchHeldScopes = (context: SessionAudienceContext | undefined, intent = requestedIntent) =>
     options?.publicationOnlyAccountIds?.length ? undefined : context?.[heldSessionAudiences]?.filter(
       (scope) =>
         sameIds(scope.sessionIds, requestedSessionIds) &&
         requestedAccountIds.every((id) => scope.accountIds.has(id)) &&
-        admissionStrength[scope.intent] >= admissionStrength[requestedIntent] &&
+        admissionStrength[scope.intent] >= admissionStrength[intent] &&
         (options?.includeLifecyclePublications !== true ||
           scope.includeLifecyclePublications) &&
         (options?.readAdditionalAccountIdsInTx === undefined ||
@@ -989,6 +998,7 @@ export async function acquireSessionAccountCursorLocksInTx(
   );
   const held = matchHeldScopes(
     getTransactionContext(tx) as SessionAudienceContext,
+    resolveSessionAccountAdmissionIntent(options, audience),
   )?.find(
     (scope) =>
       audience.accountIds.every((id) => scope.accountIds.has(id)) &&
@@ -1025,9 +1035,11 @@ export async function fenceSessionAccountCursorAudienceInTx(
   {
     projectionSessionIds,
     accountIds: resourceAccountIds,
+    hasLifecycleAdmissionCandidates,
   }: Readonly<{
     projectionSessionIds: readonly string[];
     accountIds: readonly string[];
+    hasLifecycleAdmissionCandidates?: boolean;
   }>,
   sessionIds: readonly string[],
   additionalAccountIds: readonly string[],
@@ -1042,7 +1054,7 @@ export async function fenceSessionAccountCursorAudienceInTx(
   const dialect = resolveDbSqlDialect(
     getDbProviderFromEnv(process.env, 'postgres'),
   );
-  const intent = options?.intent ?? 'content';
+  const intent = resolveSessionAccountAdmissionIntent(options, { hasLifecycleAdmissionCandidates });
   if (
     dialect === 'postgres' &&
     !options?.includeLifecyclePublications &&
@@ -1088,7 +1100,7 @@ export async function fenceSessionAccountCursorAudienceInTx(
   (context[heldSessionAudiences] ??= []).push({
     sessionIds: normalizeSortedUniqueIds(sessionIds),
     additionalAccountIds: normalizeSortedUniqueIds(additionalAccountIds),
-    intent: options?.intent ?? 'content',
+    intent,
     includeLifecyclePublications:
       options?.includeLifecyclePublications === true,
     readAdditionalAccountIdsInTx: options?.readAdditionalAccountIdsInTx,

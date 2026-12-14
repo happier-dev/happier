@@ -111,7 +111,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('L
             : index === 1000 ? fixture.sessions[1].id : index === 35000 ? fixture.sessions[2].id : `missing-${index}`);
         queries.length = 0;
         expect(await inReadSnapshot(tx => getSessionLifecycleAutomationPublicationAudienceInTx(tx, [fixture.sessions[0].id])))
-            .toEqual({ accountIds: [fixture.owners[0].id], sessionIds: [fixture.sessions[0].id] });
+            .toEqual({ accountIds: [fixture.owners[0].id], sessionIds: [fixture.sessions[0].id], hasAdmissionCandidates: true });
         const inventoryIds = new Set([...fixture.automationIds, ...fixture.sessions.map(session => session.id), ...fixture.machines.map(machine => machine.id)]);
         console.info('LIFECYCLE_AUDIENCE_NATIVE_QUERY_SHAPES', JSON.stringify(queries.map(query => {
             const parameters = JSON.parse(query.params) as unknown[];
@@ -121,7 +121,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('L
         queries.length = 0;
         const audience = await inReadSnapshot(tx => getSessionLifecycleAutomationPublicationAudienceInTx(tx, sourceIds));
         expect(audience).toEqual({ accountIds: fixture.owners.map(owner => owner.id).sort(),
-            sessionIds: fixture.sessions.map(session => session.id).sort() });
+            sessionIds: fixture.sessions.map(session => session.id).sort(), hasAdmissionCandidates: true });
         assertBindBudget('lifecycle-source-and-automation-fanout');
     });
 

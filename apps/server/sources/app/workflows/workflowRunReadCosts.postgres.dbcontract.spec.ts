@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { createPlainSessionOwnerMetadataEnvelopeV1, createSessionOwnerMetadataV1, encodeSessionOwnerMetadataEnvelopeV1, projectSessionSharedMetadataV1 } from "@happier-dev/protocol";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import type { Prisma } from "@prisma/client";
 import { measureExternalActionResultResponseEnvelopeUtf8BytesV1, serializeAutomationStoredDefinitionExecutionRecipeV1, serializeAutomationStoredWorkflowDefinitionRecipeV2 } from "@happier-dev/protocol";
@@ -8,11 +9,16 @@ import { AutomationRunState, AutomationTargetType, db, initDbPostgres } from "@/
 import { getAutomation } from "@/app/automations/automationCrudService";
 import { observePrismaRequests } from "@/testkit/observeSqliteRequests";
 import { createAutomationSessionLifecycleFixtureFields } from "@/testkit/automationSessionLifecycleFixture";
+import { projectAutomationSessionLifecycleStructuralTrigger, type AutomationSessionLifecycleTrigger } from "@happier-dev/protocol/automations/automationTriggerDefinition";
+import { sealAutomationTriggerDefinitionStoredEnvelopeV1 } from "@happier-dev/protocol/automations/automationTriggerDefinitionStoredContent";
+import { encodeAutomationSessionLifecycleConfiguration } from "@/app/automations/automationSessionLifecycleConfigurationCodec";
+import { prepareLayout1SessionCreate } from "@/app/session/create/prepareLayout1SessionCreate";
+import { createOrRejoinLayout1SessionByTag } from "@/app/session/create/createOrRejoinLayout1SessionByTag";
 import { encodeAutomationRunCause } from "@/app/automations/automationRunCauseCodec";
 import { deriveAutomationOccurrenceKeyV1 } from "@happier-dev/protocol/automations/automationOccurrenceV1";
 import { AutomationTriggerIdSchema } from "@happier-dev/protocol/automations/automationTriggerIdentity";
 import { loadAutomationSessionLifecycleStatusProjections } from "@/app/automations/automationSessionLifecycleStatusProjection";
-import { applySessionTurnMutation } from "@/app/session/sessionWriteService";
+import { applySessionTurnMutation, updateSessionMetadataEnvelopeTuple, updateSessionMetadataEnvelopeTupleInTx, type UpdateSessionMetadataEnvelopeTupleInput } from "@/app/session/sessionWriteService";
 import { createPresentUserSessionAccessAuthentication } from "@/app/session/access/sessionAccessAuthentication.testkit";
 import { createAuthenticatedTestApp } from "@/app/api/testkit/sqliteFastify";
 import { registerWorkflowRunStorageRoutes } from "@/app/api/routes/automations/registerWorkflowRunStorageRoutes";
@@ -30,6 +36,7 @@ describe.skipIf(process.env.HAPPIER_DB_PROVIDER !== "postgres")("Workflow narrow
     const statements: Prisma.QueryEvent[] = [];
     let client: PrismaClientType;
     let originalTransaction: typeof db.$transaction;
+    let transactionAttempts = 0;
     let ownerId: string;
     let machineId: string;
     let runId: string;
@@ -52,6 +59,7 @@ describe.skipIf(process.env.HAPPIER_DB_PROVIDER !== "postgres")("Workflow narrow
         // Observe the real native SQL boundary; storage, policy, envelopes and
         // transaction admission remain production-owned.
         db.$transaction = new Proxy(originalTransaction, { apply(_target, _receiver, args) {
+            transactionAttempts += 1;
             return Reflect.apply(client.$transaction, client, args);
         } });
         const owner = await db.account.create({ data: { encryptionMode: "plain" } });
@@ -119,17 +127,34 @@ describe.skipIf(process.env.HAPPIER_DB_PROVIDER !== "postgres")("Workflow narrow
         const nodes: PlanNode[] = [];
         const visit = (node: PlanNode) => { nodes.push(node); node.Plans?.forEach(visit); };
         visit(explained[0]!['QUERY PLAN'][0]!.Plan);
+        console.info('WORKFLOW_INVOCATION_DELTA_POSTGRES_PLAN', nodes.map(node => ({
+            type: node['Node Type'], rows: node['Actual Rows'], loops: node['Actual Loops'],
+            filtered: node['Rows Removed by Filter'] ?? node['Rows Removed by Join Filter'] ?? 0,
+        })));
         // Repeated PK probes examine one retained row; replaying a materialized
         // JSON inventory per history row violates this proportional-work shape.
         for (const node of nodes.filter(node => node['Actual Loops'] > 1)) {
             expect(node['Actual Rows'] + (node['Rows Removed by Filter'] ?? 0) + (node['Rows Removed by Join Filter'] ?? 0)).toBeLessThanOrEqual(1);
         }
-        console.info('WORKFLOW_INVOCATION_DELTA_POSTGRES_PLAN', nodes.map(node => ({
-            type: node['Node Type'], rows: node['Actual Rows'], loops: node['Actual Loops'],
-            filtered: node['Rows Removed by Filter'] ?? node['Rows Removed by Join Filter'] ?? 0,
-        })));
         console.info("WORKFLOW_INVOCATION_DELTA_SQL", JSON.stringify({ retained: indices.length,
             returnedRows: first.invocations.length + second.invocations.length, ...readCosts }));
+        const app = createAuthenticatedTestApp();
+        registerWorkflowRunStorageRoutes(app);
+        await app.ready();
+        const read = (knownContentRevisions: unknown) => app.inject({ method: "POST", url: "/v3/automations/runs/workflow-storage",
+            headers: { "x-test-user-id": ownerId }, payload: { operation: "invocations.list", runId,
+                knownContentRevisions, limit: 1, pageByteLimit: 1_000_000 } });
+        try {
+            const changed = await read(knownContentRevisions);
+            expect(changed.statusCode, changed.body).toBe(200);
+            expect(changed.json().invocations.map((row: { id: string }) => row.id)).toEqual([children[7]]);
+            const empty = await read({});
+            expect(empty.statusCode, empty.body).toBe(200);
+            expect(empty.json().invocations.map((row: { id: string }) => row.id)).toEqual([rootId]);
+            // JSON tuples contain only the non-null strings admitted at the HTTP boundary.
+            expect((await read({ [rootId]: null })).statusCode).toBe(400);
+            expect((await read({ "": "1" })).statusCode).toBe(400);
+        } finally { await app.close(); }
     });
 
     it("reads an interrupted frontier through one bodyless PostgreSQL index batch", async () => {
@@ -540,6 +565,225 @@ describe.skipIf(process.env.HAPPIER_DB_PROVIDER !== "postgres")("Workflow narrow
         } finally { await db.automationRun.deleteMany({ where: { id: { in: ids } } }); }
     });
 
+    async function measureBirthCost<T>(phase: string, run: () => Promise<T>): Promise<T> {
+        statements.length = 0;
+        const beforeAttempts = transactionAttempts;
+        const modelReads: Record<string, { queries: number; rows: number }> = {};
+        const stop = observePrismaRequests(client, { after(request, result) {
+            if (!request.model || !["findMany", "findUnique", "findUniqueOrThrow", "findFirst", "findFirstOrThrow"].includes(request.action)) return;
+            const key = `${request.model}.${request.action}`;
+            const count = modelReads[key] ??= { queries: 0, rows: 0 };
+            count.queries += 1;
+            count.rows += Array.isArray(result) ? result.length : result == null ? 0 : 1;
+        } });
+        try { return await run(); }
+        finally {
+            stop();
+            console.info("WORKFLOW_SESSION_BIRTH_COST", JSON.stringify({ phase, sourceOperations: 1,
+                attempts: transactionAttempts - beforeAttempts, ...costs(), modelReads }));
+        }
+    }
+
+    it("creates a Session and its sessionStarted Run without replaying a stronger Account admission", async () => {
+        const tagPrefix = `birth-lifecycle-${randomUUID()}`;
+        const create = (tag: string) => {
+            const prepared = prepareLayout1SessionCreate({ accountId: ownerId, tag,
+                metadata: '{"v":1}', ownerMetadata: { t: "plain", v: { v: 1 } },
+                agentState: null, dataEncryptionKey: null, requestedEncryptionMode: undefined,
+                requestedStorageState: undefined, organizationPlacement: undefined,
+                accountEncryptionMode: "plain", storagePolicy: "optional", defaultAccountMode: "plain",
+            });
+            if (!prepared.ok) throw new Error(`Unexpected birth fixture refusal: ${prepared.rejection.reason}`);
+            return createOrRejoinLayout1SessionByTag(prepared.prepared, createPresentUserSessionAccessAuthentication());
+        };
+        const automationId = randomUUID();
+        const triggerId = randomUUID();
+        try {
+            statements.length = 0;
+            const beforeControlAttempts = transactionAttempts;
+            expect(await measureBirthCost("no-trigger-create", () => create(`${tagPrefix}-control`))).toMatchObject({ kind: "created" });
+            expect(transactionAttempts - beforeControlAttempts).toBe(1);
+            const controlAccountLocks = statements.filter(event => event.query.includes('FROM "Account"') && /FOR (?:KEY SHARE|UPDATE)\b/.test(event.query));
+            expect(controlAccountLocks.some(event => /FOR KEY SHARE\b/.test(event.query))).toBe(true);
+            expect(controlAccountLocks.some(event => /FOR UPDATE\b/.test(event.query))).toBe(false);
+            const recipe = serializeAutomationStoredWorkflowDefinitionRecipeV2({
+                v: 2, templateVersion: 1, triggerEvidence: null,
+                workflow: { t: "plain", v: { workspace: { directory: "/tmp/lifecycle-birth" }, executionTarget: { kind: "session" } } },
+            });
+            if (recipe.kind !== "available") throw new Error("Birth lifecycle recipe unavailable");
+            await db.automation.create({ data: { id: automationId, accountId: ownerId, name: "Birth lifecycle",
+                enabled: true, templateVersion: 1, templateCiphertext: recipe.serialized, workflowDefinitionId: "builtin:keep-going",
+                assignments: { create: { machineId, enabled: true } },
+            } });
+            const definition: AutomationSessionLifecycleTrigger = {
+                kind: "sessionLifecycle", events: ["sessionArchived"], policy: { kind: "everyMatch" },
+            };
+            await db.automationTrigger.create({ data: { id: triggerId, automationId, kind: "sessionLifecycle", enabled: true,
+                revision: 1, ...encodeAutomationSessionLifecycleConfiguration(projectAutomationSessionLifecycleStructuralTrigger(definition)),
+                definitionEnvelope: JSON.stringify(sealAutomationTriggerDefinitionStoredEnvelopeV1({ mode: "plain",
+                    binding: { v: 1, automationId, triggerId, triggerRevision: 1, triggerKind: "sessionLifecycle" }, definition })),
+            } });
+            const beforeArchivedAttempts = transactionAttempts;
+            expect(await measureBirthCost("archived-only-create", () => create(`${tagPrefix}-archived-only`)))
+                .toMatchObject({ kind: "created" });
+            expect(transactionAttempts - beforeArchivedAttempts).toBe(1);
+            const archivedAccountLocks = statements.filter(event => event.query.includes('FROM "Account"') && /FOR (?:KEY SHARE|UPDATE)\b/.test(event.query));
+            expect(archivedAccountLocks.some(event => /FOR KEY SHARE\b/.test(event.query))).toBe(true);
+            expect(archivedAccountLocks.some(event => /FOR UPDATE\b/.test(event.query))).toBe(false);
+            expect(await db.automationRun.count({ where: { triggerId } })).toBe(0);
+            const startedDefinition: AutomationSessionLifecycleTrigger = { ...definition, events: ["sessionStarted"] };
+            await db.automationTrigger.update({ where: { id: triggerId }, data: {
+                ...encodeAutomationSessionLifecycleConfiguration(projectAutomationSessionLifecycleStructuralTrigger(startedDefinition)),
+                definitionEnvelope: JSON.stringify(sealAutomationTriggerDefinitionStoredEnvelopeV1({ mode: "plain",
+                    binding: { v: 1, automationId, triggerId, triggerRevision: 1, triggerKind: "sessionLifecycle" }, definition: startedDefinition })),
+            } });
+            const beforeAttempts = transactionAttempts;
+            const result = await measureBirthCost("demanded-create", () => create(`${tagPrefix}-candidate`)).then(outcome => ({ outcome }), (error: unknown) => ({ error }));
+            const attempts = transactionAttempts - beforeAttempts;
+            console.info("WORKFLOW_SESSION_BIRTH_ATTEMPTS", JSON.stringify({ attempts,
+                error: "error" in result && result.error instanceof Error ? result.error.name : null }));
+            expect(attempts).toBe(1);
+            expect(result).toMatchObject({ outcome: { kind: "created" } });
+            if (!("outcome" in result) || result.outcome.kind !== "created") throw new Error("Birth did not commit");
+            expect(await db.automationRun.findMany({ where: { triggerId }, select: { causeSourceSessionId: true, causeSessionLifecycleEvent: true } }))
+                .toEqual([{ causeSourceSessionId: result.outcome.session.id, causeSessionLifecycleEvent: "sessionStarted" }]);
+            // Restoring this tag publishes Session recency but admits no new lifecycle Run.
+            await db.session.update({ where: { id: result.outcome.session.id }, data: { archivedAt: new Date() } });
+            statements.length = 0;
+            const beforeRejoinAttempts = transactionAttempts;
+            const restoreTransactions = new Set<string>();
+            const stopRestoreObservation = observePrismaRequests(client, { before(request) {
+                // Observe the native persistence boundary, not the API's separate
+                // existing-tag read and publication-preparation snapshot.
+                if (request.model !== "Session" || !request.args || typeof request.args !== "object") return;
+                const data = Reflect.get(request.args, "data");
+                if (!data || typeof data !== "object" || !Object.hasOwn(data, "archivedAt")
+                    || Reflect.get(data, "archivedAt") !== null) return;
+                expect(request.transactionId).toBeTypeOf("string");
+                restoreTransactions.add(request.transactionId!);
+            } });
+            try {
+                expect(await measureBirthCost("tag-restore", () => create(`${tagPrefix}-candidate`)))
+                    .toMatchObject({ kind: "rejoined", session: { id: result.outcome.session.id, archivedAt: null } });
+            } finally { stopRestoreObservation(); }
+            expect(restoreTransactions.size).toBe(1);
+            console.info("WORKFLOW_SESSION_RESTORE_TRANSACTIONS", JSON.stringify({
+                apiTransactions: transactionAttempts - beforeRejoinAttempts, restoreWriteTransactions: restoreTransactions.size,
+            }));
+            const rejoinAccountLocks = statements.filter(event => event.query.includes('FROM "Account"') && /FOR (?:KEY SHARE|UPDATE)\b/.test(event.query));
+            expect(rejoinAccountLocks.some(event => /FOR KEY SHARE\b/.test(event.query))).toBe(true);
+            expect(rejoinAccountLocks.some(event => /FOR UPDATE\b/.test(event.query))).toBe(false);
+            expect(await db.automationRun.count({ where: { triggerId } })).toBe(1);
+        } finally {
+            await db.automationRun.deleteMany({ where: { automationId } });
+            await db.automation.deleteMany({ where: { id: automationId } });
+            await db.session.deleteMany({ where: { accountId: ownerId, tag: { startsWith: tagPrefix } } });
+        }
+    });
+
+    it.each([
+        ["owner", "public"], ["owner", "in_transaction"],
+        ["owner_migration", "public"], ["owner_migration", "in_transaction"],
+    ] as const)("commits the first user-action Run with a %s tuple through the %s owner entry", async (mode, entry) => {
+        const automationId = randomUUID();
+        const triggerId = randomUUID();
+        const requestId = randomUUID();
+        const turnId = randomUUID();
+        const observedAt = Date.now();
+        const agentState = { requests: { [requestId]: {
+            kind: "user_action", tool: "AskUserQuestion", arguments: {}, createdAt: observedAt,
+        } } };
+        const agentStateBytes = JSON.stringify(agentState);
+        const owner = createSessionOwnerMetadataV1({ metadata: {} });
+        if (!owner.ok) throw new Error("Owner metadata fixture refused");
+        const ownerMetadata = createPlainSessionOwnerMetadataEnvelopeV1(owner.ownerMetadata);
+        const sharedBytes = JSON.stringify(projectSessionSharedMetadataV1({ metadata: {}, agentState }));
+        const session = await db.session.create({ data: { accountId: ownerId, tag: randomUUID(), encryptionMode: "plain",
+            metadataLayoutVersion: mode === "owner_migration" ? 0 : 1,
+            metadata: mode === "owner_migration" ? "{}" : sharedBytes,
+            ownerMetadata: mode === "owner_migration" ? null : encodeSessionOwnerMetadataEnvelopeV1(ownerMetadata),
+            agentState: mode === "owner_migration" ? agentStateBytes : "{}",
+        } });
+        try {
+            const recipe = serializeAutomationStoredWorkflowDefinitionRecipeV2({ v: 2, templateVersion: 1, triggerEvidence: null,
+                workflow: { t: "plain", v: { workspace: { directory: "/tmp/lifecycle-metadata" }, executionTarget: { kind: "session" } } } });
+            if (recipe.kind !== "available") throw new Error("Metadata lifecycle recipe unavailable");
+            await db.automation.create({ data: { id: automationId, accountId: ownerId, name: "Metadata lifecycle", enabled: true,
+                templateVersion: 1, templateCiphertext: recipe.serialized, workflowDefinitionId: "builtin:keep-going",
+                assignments: { create: { machineId, enabled: true } } } });
+            const definition: AutomationSessionLifecycleTrigger = {
+                kind: "sessionLifecycle", events: ["userActionRequired"], policy: { kind: "everyMatch" },
+            };
+            await db.automationTrigger.create({ data: { id: triggerId, automationId, kind: "sessionLifecycle", enabled: true,
+                revision: 1, ...encodeAutomationSessionLifecycleConfiguration(projectAutomationSessionLifecycleStructuralTrigger(definition)),
+                definitionEnvelope: JSON.stringify(sealAutomationTriggerDefinitionStoredEnvelopeV1({ mode: "plain",
+                    binding: { v: 1, automationId, triggerId, triggerRevision: 1, triggerKind: "sessionLifecycle" }, definition })),
+            } });
+            expect(await applySessionTurnMutation({ actorUserId: ownerId, authentication: createPresentUserSessionAccessAuthentication(),
+                mutation: { v: 1, sessionId: session.id, turnId, action: "begin", mutationId: randomUUID(), observedAt,
+                    initiator: "user", workDepth: 0 } })).toMatchObject({ ok: true, didApply: true });
+            const activitySummaryV1 = { pendingPermissionRequestCount: 0, pendingUserActionRequestCount: 1,
+                pendingRequestNewestCreatedAt: observedAt, newUserActionRequiredOccurrences: [
+                    { sourceTurnId: turnId, requestId, requestKind: "user_action" as const, occurredAt: observedAt },
+                ] };
+            const patch: UpdateSessionMetadataEnvelopeTupleInput = mode === "owner_migration" ? {
+                mode, actorUserId: ownerId, sessionId: session.id,
+                expectedAccountEncryptionMode: "plain", expectedAccountContentPublicKeyFingerprint: null,
+                source: { metadataLayoutVersion: 0, metadata: { version: 0, ciphertext: "{}" }, ownerMetadata: null,
+                    agentState: { version: 0, ciphertext: agentStateBytes } },
+                target: { metadataLayoutVersion: 1, sharedMetadata: { ciphertext: sharedBytes }, ownerMetadata,
+                    agentState: { ciphertext: agentStateBytes } }, activitySummaryV1,
+            } : {
+                mode, actorUserId: ownerId, sessionId: session.id, metadataLayoutVersion: 1,
+                expectedOwnerMetadata: ownerMetadata, ownerMetadata, sharedMetadata: { ciphertext: sharedBytes, expectedVersion: 0 },
+                agentState: { ciphertext: agentStateBytes, expectedVersion: 0 }, activitySummaryV1,
+            };
+            const commit = () => entry === "public" ? updateSessionMetadataEnvelopeTuple(patch)
+                : inTx(tx => updateSessionMetadataEnvelopeTupleInTx(tx, patch));
+            expect(await measureBirthCost(`metadata-${mode}-${entry}`, commit)).toMatchObject({ ok: true });
+            expect(await db.session.findUniqueOrThrow({ where: { id: session.id } }))
+                .toMatchObject({ metadataLayoutVersion: 1, pendingUserActionRequestCount: 1 });
+            const runs = () => db.automationRun.findMany({ where: { triggerId },
+                select: { causeSourceSessionId: true, causeSessionLifecycleEvent: true } });
+            expect(await runs()).toEqual([{ causeSourceSessionId: session.id, causeSessionLifecycleEvent: "userActionRequired" }]);
+            if (mode === "owner_migration") {
+                // Exact migration replay consumes the committed result, and must
+                // not turn a retained request into another lifecycle Run.
+                expect(await commit()).toMatchObject({ ok: true });
+                expect(await runs()).toHaveLength(1);
+            }
+        } finally {
+            await db.automationRun.deleteMany({ where: { automationId } });
+            await db.automation.deleteMany({ where: { id: automationId } });
+            await db.session.delete({ where: { id: session.id } });
+        }
+    });
+
+    it("retains content admission for a completed Session turn without lifecycle admission candidates", async () => {
+        const session = await db.session.create({ data: {
+            accountId: ownerId, tag: `no-lifecycle-${randomUUID()}`, encryptionMode: "plain", metadata: "{}",
+        } });
+        const authentication = createPresentUserSessionAccessAuthentication();
+        const common = { v: 1 as const, sessionId: session.id, turnId: `turn-${randomUUID()}` };
+        try {
+            expect(await applySessionTurnMutation({ actorUserId: ownerId, authentication,
+                mutation: { ...common, action: "begin", mutationId: randomUUID(), observedAt: Date.now(),
+                    initiator: "user", workDepth: 0 },
+            })).toMatchObject({ ok: true, didApply: true });
+            statements.length = 0;
+            const beforeAttempts = transactionAttempts;
+            const completion = await applySessionTurnMutation({ actorUserId: ownerId, authentication,
+                mutation: { ...common, action: "complete", mutationId: randomUUID(), observedAt: Date.now() },
+            });
+            expect(completion).toMatchObject({ ok: true, didApply: true });
+            expect(transactionAttempts - beforeAttempts).toBe(1);
+            const accountLocks = statements.filter(event => event.query.includes('FROM "Account"') && /FOR (?:KEY SHARE|UPDATE)\b/.test(event.query));
+            expect(accountLocks.some(event => /FOR KEY SHARE\b/.test(event.query))).toBe(true);
+            expect(accountLocks.some(event => /FOR UPDATE\b/.test(event.query))).toBe(false);
+            console.info("WORKFLOW_NO_LIFECYCLE_COMPLETION_SQL", JSON.stringify(costs()));
+        } finally { await db.session.delete({ where: { id: session.id } }); }
+    });
+
     it("reads only the latest applicable lifecycle Run per trigger in one PostgreSQL query regardless of retained history", async () => {
         const sourceSession = await db.session.create({ data: {
             accountId: ownerId, tag: `lifecycle-cost-${randomUUID()}`, encryptionMode: "plain", metadata: "{}",
@@ -590,7 +834,12 @@ describe.skipIf(process.env.HAPPIER_DB_PROVIDER !== "postgres")("Workflow narrow
             const exact = await createTrigger(automationIds[0]!, false);
             const recurring = await createTrigger(automationIds[1]!, true);
             const noRun = await createTrigger(automationIds[1]!, false, false);
-            expect(await mutateTurn("complete")).toMatchObject({ ok: true, didApply: true });
+            const beforeCompletionAttempts = transactionAttempts;
+            const completion = await mutateTurn("complete");
+            const completionAttempts = transactionAttempts - beforeCompletionAttempts;
+            console.info("WORKFLOW_LIFECYCLE_COMPLETION_ATTEMPTS", JSON.stringify({ completionAttempts, completion }));
+            expect(completionAttempts).toBe(1);
+            expect(completion).toMatchObject({ ok: true, didApply: true });
             const exactRun = await db.automationRun.findFirstOrThrow({ where: { triggerId: exact.id } });
             const recurringRun = await db.automationRun.findFirstOrThrow({ where: { triggerId: recurring.id } });
             expect(recurringRun.workflowCustodyState).toBe("pending");

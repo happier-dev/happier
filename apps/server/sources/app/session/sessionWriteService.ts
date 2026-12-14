@@ -5284,6 +5284,11 @@ function validatePlainOwnerMigrationProjection(
     };
 }
 
+function sessionMetadataTuplePublishesRequestOccurrences(params: UpdateSessionMetadataEnvelopeTupleInput): boolean {
+    return (params.mode === 'owner' || params.mode === 'owner_migration')
+        && (params.activitySummaryV1?.newUserActionRequiredOccurrences?.length ?? 0) > 0;
+}
+
 /**
  * Canonical Session-row/CAS owner for the CPX-R26 safe/private envelope tuple.
  * The owner-migration wire remains strict, and layout-one owner and
@@ -5314,7 +5319,8 @@ export async function updateSessionMetadataEnvelopeTupleInTx(
             }), includeLifecyclePublications: true });
     } else {
         await acquireSessionAccountCursorLocksInTx(tx, [params.sessionId], [params.actorUserId],
-            { includeLifecyclePublications: params.mode === 'owner_team_credential_binding' });
+            { includeLifecyclePublications: params.mode === 'owner_team_credential_binding'
+                || sessionMetadataTuplePublishesRequestOccurrences(params) });
     }
     return updateSessionMetadataEnvelopeTupleAfterCursorFenceInTx(tx, params, preconditions, publication, presetPoolSelections);
 }
@@ -5958,8 +5964,7 @@ export async function updateAdmittedSessionMetadataEnvelopeTuple(
     poolTransport?: SessionLifecyclePoolTransport,
 ): Promise<UpdateSessionMetadataEnvelopeTupleResult> {
     try {
-        const admittedAccess = poolTransport && (params.mode === 'owner' || params.mode === 'owner_migration')
-            && (params.activitySummaryV1?.newUserActionRequiredOccurrences?.length ?? 0) > 0
+        const admittedAccess = poolTransport && sessionMetadataTuplePublishesRequestOccurrences(params)
             ? await preflightOwnerSessionLifecycleAccess(params.actorUserId, params.sessionId) : undefined;
         const presetPoolSelections = poolTransport && admittedAccess
             ? await prepareSessionLifecyclePoolSelections({ sessionId: params.sessionId,
@@ -5977,7 +5982,8 @@ export async function updateAdmittedSessionMetadataEnvelopeTuple(
                             subjects: [{ kind: "team", teamId: consent.teamId }],
                         }), includeLifecyclePublications: true }); }
                     : () => prepareSessionAccountCursorLocks([params.sessionId], [params.actorUserId],
-                        { includeLifecyclePublications: params.mode === 'owner_team_credential_binding' }),
+                        { includeLifecyclePublications: params.mode === 'owner_team_credential_binding'
+                            || sessionMetadataTuplePublishesRequestOccurrences(params) }),
             });
     } catch (error) {
         if (error instanceof SessionTeamCredentialBindingMutationError) {

@@ -1,3 +1,4 @@
+import { decodeAutomationSessionLifecycleConfiguration } from './automationSessionLifecycleConfigurationCodec';
 import type { Prisma } from '@prisma/client';
 import type { AutomationSessionLifecycleEvent } from '@happier-dev/protocol/automations/automationSessionLifecycle';
 import {
@@ -35,19 +36,25 @@ export function projectAutomationSessionLifecycleSourceSubjects(
     serverId: string | null,
     session: AutomationSessionLifecycleSourceFacts,
 ): AutomationSessionLifecycleSourceSubjects {
-    const placement = session.birthMachineId === undefined
-        ? readRetainedCommittedSessionInputMachineTarget(session) : undefined;
+    return { sessionId: session.id, ownerAccountId: session.accountId,
+        contexts: projectSessionLifecycleContexts(serverId, session) };
+}
+
+function projectSessionLifecycleContexts(
+    serverId: string | null,
+    session: Omit<AutomationSessionLifecycleSourceFacts, 'id'> & { id?: string },
+): readonly AutomationSubjectContextV1[] {
+    const placement = session.birthMachineId === undefined && session.id !== undefined
+        ? readRetainedCommittedSessionInputMachineTarget({ ...session, id: session.id }) : undefined;
     const machineId = session.birthMachineId ?? (placement?.homeId === serverId ? placement?.machineId : undefined);
-    return { sessionId: session.id,
-        ownerAccountId: session.accountId,
-        contexts: serverId === null ? [] : [
-                { role: 'operand' as const, subject: { kind: 'session' as const, serverId, sessionId: session.id } },
-                ...(session.projectKey === null ? [] : [{ role: 'context' as const,
-                    subject: { kind: 'project' as const, serverId, projectKey: session.projectKey } }]),
-                ...(machineId === undefined ? [] : [{ role: 'context' as const,
-                    subject: { kind: 'machine' as const, serverId, machineId } }]),
-            ],
-    };
+    return serverId === null ? [] : [
+        ...(session.id === undefined ? [] : [{ role: 'operand' as const,
+            subject: { kind: 'session' as const, serverId, sessionId: session.id } }]),
+        ...(session.projectKey === null ? [] : [{ role: 'context' as const,
+            subject: { kind: 'project' as const, serverId, projectKey: session.projectKey } }]),
+        ...(machineId === undefined ? [] : [{ role: 'context' as const,
+            subject: { kind: 'machine' as const, serverId, machineId } }]),
+    ];
 }
 
 /** Discover demanded candidate Accounts once; an empty bucket does no ACL work.
@@ -205,44 +212,7 @@ export async function readAutomationSessionLifecycleCandidatesInTx(
                 ...(knownRecipientsBySession.get(source.sessionId) ?? recipients.get(source.sessionId) ?? []),
             ])]));
         const audienceAccountIds = [...new Set([...audienceBySession.values()].flatMap(ids => [...ids]))];
-        const rows = await timeWebLatencyPhase('automation.sessionLifecycle.candidates', async () => {
-            const broadAutomationIds: string[] = [];
-            if (audienceAccountIds.length > 0) {
-                for (const accountChunk of portableQueryChunks({
-                    values: audienceAccountIds, bindingsPerValue: 1, fixedBindings: 2,
-                })) {
-                    const automations = await tx.automation.findMany({
-                        where: {
-                            accountId: accountChunk.length === 1 ? accountChunk[0]! : { in: [...accountChunk] },
-                            deletedAt: null,
-                        },
-                        select: { id: true },
-                    });
-                    for (const automation of automations) broadAutomationIds.push(automation.id);
-                }
-            }
-            const byId = new Map<string, SessionLifecycleCandidateRow>();
-            for (const where of buildAutomationSessionLifecycleSubjectCandidateWheres(sources)) {
-                const chunkRows = await tx.automationTrigger.findMany({
-                    where,
-                    orderBy: { id: 'asc' },
-                    select: SESSION_LIFECYCLE_CANDIDATE_SELECT,
-                });
-                for (const row of chunkRows) {
-                    if (!byId.has(row.id)) byId.set(row.id, row);
-                }
-            }
-            for (const where of buildAutomationSessionLifecycleBroadCandidateWheres(broadAutomationIds)) {
-                const chunkRows = await tx.automationTrigger.findMany({
-                    where,
-                    select: SESSION_LIFECYCLE_CANDIDATE_SELECT,
-                });
-                for (const row of chunkRows) {
-                    if (!byId.has(row.id)) byId.set(row.id, row);
-                }
-            }
-            return [...byId.values()].sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
-        });
+        const rows = await readSessionLifecycleCandidateRowsInTx(tx, sources, audienceAccountIds);
         for (const source of sources) prepared.set(source.sessionId, {
             source,
             rows: rows.filter(row => row.subjectKey === null
@@ -251,4 +221,70 @@ export async function readAutomationSessionLifecycleCandidatesInTx(
         });
     }
     return sessions.map(session => prepared.get(session.id)!);
+}
+
+/** Before a Session row exists, use the same indexed subject/broad census without inventing its identity.
+ * These are possible birth facts, not permission or final placement decisions. */
+export async function readNewbornAutomationSessionLifecycleCandidatesInTx(
+    tx: Tx,
+    input: Readonly<{ accountId: string; sessionId?: string; projectKey: string | null; machineIds: readonly string[] }>,
+): Promise<readonly SessionLifecycleCandidateRow[]> {
+    const serverId = await readCurrentServerIdentityId(process.env, tx);
+    const machineIds = [...new Set(input.machineIds)];
+    const sources = (machineIds.length > 0 ? machineIds : [undefined]).map(birthMachineId => ({
+        contexts: projectSessionLifecycleContexts(serverId, { id: input.sessionId, accountId: input.accountId,
+            projectKey: input.projectKey, runtimeMachineTarget: null, birthMachineId }),
+    }));
+    return readSessionLifecycleCandidateRowsInTx(tx, sources, [input.accountId]);
+}
+
+async function readSessionLifecycleCandidateRowsInTx(
+    tx: Tx,
+    sources: readonly Pick<AutomationSessionLifecycleSourceSubjects, 'contexts'>[],
+    audienceAccountIds: readonly string[],
+): Promise<readonly SessionLifecycleCandidateRow[]> {
+    return timeWebLatencyPhase('automation.sessionLifecycle.candidates', async () => {
+        const broadAutomationIds: string[] = [];
+        if (audienceAccountIds.length > 0) {
+            for (const accountChunk of portableQueryChunks({
+                values: audienceAccountIds, bindingsPerValue: 1, fixedBindings: 2,
+            })) {
+                const automations = await tx.automation.findMany({
+                    where: {
+                        accountId: accountChunk.length === 1 ? accountChunk[0]! : { in: [...accountChunk] },
+                        deletedAt: null,
+                    },
+                    select: { id: true },
+                });
+                for (const automation of automations) broadAutomationIds.push(automation.id);
+            }
+        }
+        const byId = new Map<string, SessionLifecycleCandidateRow>();
+        for (const where of buildAutomationSessionLifecycleSubjectCandidateWheres(sources)) {
+            const chunkRows = await tx.automationTrigger.findMany({
+                where,
+                orderBy: { id: 'asc' },
+                select: SESSION_LIFECYCLE_CANDIDATE_SELECT,
+            });
+            for (const row of chunkRows) {
+                if (!byId.has(row.id)) byId.set(row.id, row);
+            }
+        }
+        for (const where of buildAutomationSessionLifecycleBroadCandidateWheres(broadAutomationIds)) {
+            const chunkRows = await tx.automationTrigger.findMany({
+                where,
+                select: SESSION_LIFECYCLE_CANDIDATE_SELECT,
+            });
+            for (const row of chunkRows) {
+                if (!byId.has(row.id)) byId.set(row.id, row);
+            }
+        }
+        return [...byId.values()].sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+    });
+}
+
+/** Shared event eligibility for admission and its prospective birth census. */
+export function selectsLifecycleEvent(row: SessionLifecycleCandidateRow, event: AutomationSessionLifecycleEvent): boolean {
+    return row.enabled && row.automation.enabled
+        && decodeAutomationSessionLifecycleConfiguration(row).definition.events.includes(event);
 }
