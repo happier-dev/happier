@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
+import { createActionExecutor } from './actionExecutor.js';
 import { getActionContextualDefaults, getActionSpec } from './actionSpecs.js';
 import { bindSessionListCliInput, SessionListCliInputSchema } from './specs/session/listCli.js';
 
@@ -35,6 +36,17 @@ describe('session.list Action input', () => {
       expect(schema.safeParse({ query, [field]: value }).success).toBe(false);
     },
   );
+
+  it('tells an Agent where to place limit when it supplies an explicit query', async () => {
+    const result = await createActionExecutor({}).execute('session.list', { query, limit: 20 }, {
+      surface: 'agent', defaultSessionId: 'native-session',
+    });
+    expect(result).toMatchObject({
+      ok: false,
+      errorCode: 'invalid_parameters',
+      details: { issues: [{ path: ['limit'], message: expect.stringContaining('query.limit') }] },
+    });
+  });
 
   it('rejects unknown selectors and plaintext title search without dropping them', () => {
     expect(schema.safeParse({ query: { ...query, titleQuery: 'private' } }).success).toBe(false);

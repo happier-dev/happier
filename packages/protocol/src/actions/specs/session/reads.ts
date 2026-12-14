@@ -4,6 +4,7 @@ import type { ActionSpecSurfaceBindings, PreNormalizedActionSpec } from '../defi
 import { SessionStoredTranscriptRoleSchema, SessionTranscriptGetPublicInputSchema, SessionTranscriptGetExternalShareableInputV1Schema, SessionTranscriptGetInputSchema, SessionTranscriptGetExternalShareableResultV1Schema, SessionTranscriptGetResultSchema } from './transcript.js';
 import { lazyZodSchema } from '../../../lazyZodSchema.js';
 import { SessionTargetV1Schema } from '../../sessionTargetV1.js';
+import { actionInputRefinementMessage } from '../../executor/actionInputValidation.js';
 import { z } from '../../../zodRuntimePolicy.js';
 import { SessionListQueryV1Schema } from '../../../sessions/listing/query.js';
 import { QualifiedProjectKeyV1Schema } from '../../../workspaces/workspaceRefV1.js';
@@ -174,7 +175,12 @@ export const SessionListActionInputV1Schema = lazyZodSchema(() => z.strictObject
   if (value.query !== undefined) {
     for (const field of ['underSessionId', 'limit', 'cursor', 'activeOnly', 'archivedOnly', 'resumableOnly'] as const) {
       if (Object.prototype.hasOwnProperty.call(value, field)) {
-        ctx.addIssue({ code: 'custom', path: [field], message: `${field} cannot be combined with query` });
+        ctx.addIssue({
+          code: 'custom',
+          ...(field === 'limit'
+            ? actionInputRefinementMessage('Put the limit in query.limit when supplying a query.', [field])
+            : { path: [field], message: `${field} cannot be combined with query` }),
+        });
       }
     }
   }
