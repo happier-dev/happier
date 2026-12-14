@@ -30,6 +30,7 @@ import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { useActiveServerAccountScope, useActiveServerAccountScopeLifetime, useArtifact } from '@/sync/store/hooks';
 import { ReviewDetailHost } from '@/components/reviews/detail/ReviewDetailHost';
+import { ReviewReadFailure } from '@/components/reviews/ReviewReadFailure';
 import { useProjectSourceNames } from '@/components/projects/sources/useProjectSources';
 import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { useAppShellColumn } from '@/components/navigation/shell/appRail/appShellColumnContext';
@@ -179,6 +180,8 @@ export function ReviewsListHost({ surface = 'home' }: Readonly<{ surface?: 'home
                 {children}
             </WorkspaceDestinationRow>,
             glyph: () => null, loadingGlyph: false, title: titleOf,
+            // A long title ellipsizes on its one line on every Reviews list; the row keeps its height (N3).
+            titleTruncates: true,
             // Until its sealed title opens, the title's place holds the skeleton bar, never "Review" (U8 R8 L3).
             titlePending: item => titles.has(item.reviewId) && titles.get(item.reviewId) === undefined,
             columnTitles: { title: reviewLabel },
@@ -200,8 +203,9 @@ export function ReviewsListHost({ surface = 'home' }: Readonly<{ surface?: 'home
         ];
         return actions.length === 0 ? EMPTY_ROW_SECONDARY_ACTIONS : actions;
     }, [view.activeSpace, view.spaces]);
-    const failure = list.error ? <SurfaceStateCard kind="error" title={t('common.error')}
-        diagnosticCode={list.error.code ?? undefined} action={{ label: t('common.retry'), onPress: list.refresh }}
+    // The list read's typed cause, and that the failed read stopped nothing already running.
+    const failure = list.error ? <ReviewReadFailure testID="reviews:list-failed" actionId="review.list" failure={list.error}
+        onRetry={list.refresh} note={t('reviewWalkthrough.collection.listFailedNote')}
         {...(list.items?.length ? { size: 'line' as const } : { replacesContent: true })} /> : null;
     const collection = <ReviewRowActionsContext.Provider value={rowSecondaryActions}><Collection model={model} anatomy={anatomy} presentation="list" detail="none"
         accessibilityLabel={t('homeSettings.groups.reviews')} useRowActions={useReviewRowActions}

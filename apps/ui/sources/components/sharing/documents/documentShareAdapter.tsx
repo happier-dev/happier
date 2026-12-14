@@ -3,6 +3,7 @@ import type { ArtifactAccessGrantRowV1 } from '@happier-dev/protocol/artifacts/a
 import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
+import { REVIEW_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/reviews/reviewArtifactV1';
 import { WIDGET_DEFINITION_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/widgets/widgetDefinitionArtifactV1';
 import { classifyArtifactBrowserKind } from '@/components/artifacts/artifactBrowserModel';
 import { Text } from '@/components/ui/text/Text';
@@ -39,6 +40,7 @@ export type DocumentPrivateChoice = Readonly<{
 
 function documentUseHelp(artifactId: string, kind: DocumentShareKind): string {
     switch (kind) {
+        case REVIEW_ARTIFACT_KIND_V1: return t('shareSheet.documents.help.reviewView');
         case 'widget-area-layout.v1': return t('shareSheet.documents.help.dashboardUse');
         case 'workflow-definition.v1': return t('shareSheet.documents.help.workflowUse');
         case 'role.v1': return t('shareSheet.documents.help.roleUse');
@@ -55,6 +57,8 @@ function documentUseHelp(artifactId: string, kind: DocumentShareKind): string {
 function documentViewLabel(artifactId: string, kind: DocumentShareKind): string {
     if (kind === 'bot_template.v1') return t('botTemplates.canCopy');
     if (kind === 'widget-area-layout.v1' || kind === WIDGET_DEFINITION_ARTIFACT_KIND_V1) return t('shareSheet.documents.levels.canRead');
+    // A Review's View role reads it and joins its conversation (FINALISE B9).
+    if (kind === REVIEW_ARTIFACT_KIND_V1) return t('shareSheet.documents.levels.canComment');
     const browserKind = classifyArtifactBrowserKind({ id: artifactId, header: kind === null ? null : { title: null, kind } });
     return browserKind === 'document' || browserKind === 'memory' || browserKind === 'board'
         ? t('shareSheet.documents.levels.canRead')
@@ -131,8 +135,11 @@ export function createDocumentShareAdapter(input: Readonly<{
         description: input.description,
         levels: {
             view: { label: documentShareAccessLabel(input.artifactId, input.kind, 'view'), help: documentUseHelp(input.artifactId, input.kind) },
-            edit: { label: documentShareAccessLabel(input.artifactId, input.kind, 'edit'), help: t('shareSheet.documents.help.editForEveryone') },
-            admin: { label: documentShareAccessLabel(input.artifactId, input.kind, 'admin'), help: t('shareSheet.documents.help.adminOwnerShares') },
+            // What each role allows on a Review (FINALISE B9): Edit decides findings, Admin manages sharing.
+            edit: { label: documentShareAccessLabel(input.artifactId, input.kind, 'edit'), help: input.kind === REVIEW_ARTIFACT_KIND_V1
+                ? t('shareSheet.documents.help.reviewEdit') : t('shareSheet.documents.help.editForEveryone') },
+            admin: { label: documentShareAccessLabel(input.artifactId, input.kind, 'admin'), help: input.kind === REVIEW_ARTIFACT_KIND_V1
+                ? t('shareSheet.documents.help.reviewAdmin') : t('shareSheet.documents.help.adminOwnerShares') },
         },
         notes: documentShareNotes(input.kind, input.grants),
         ...(versionReports ? {

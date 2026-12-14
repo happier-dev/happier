@@ -7,7 +7,11 @@ vi.mock('@/text', async () => {
   return createTextModuleMock();
 });
 
-import { projectPeople, projectRound } from './ReviewDetailHost';
+import { reviewReviewerIdForSelectionV1 } from '@happier-dev/protocol/reviews/reviewStart';
+
+import { projectReviewRoundReviewers } from '../reviewRoundReviewers';
+import { projectPeople, projectRound, reviewRoundFailureReason } from './ReviewDetailHost';
+import { projectReviewGlance } from './reviewGlance';
 
 const human: ReviewHumanStateV1 = {
   reviewId: 'review-1',
@@ -49,5 +53,39 @@ describe('Review page people', () => {
     const reviewed = projectRound({ ordinal: 1, state: 'completed', startedAt: 1, finishedAt: 2, reviewerIds: ['s0:r0'], runs: [],
       reviewerOutcomes: [{ reviewerId: 's0:r0', outcome: 'completed' }] });
     expect(reviewed.groups.map(group => group.id)).toEqual(['reviewers']);
+  });
+
+  it('groups a round run in steps by the step that ran each reviewer (lab detail-rounds)', () => {
+    // The admitted roster's slot ids, as the start owner writes them: two reviewers in step 1, a double-check in step 2.
+    const [a, b, c] = [reviewReviewerIdForSelectionV1(0, 0), reviewReviewerIdForSelectionV1(1, 0), reviewReviewerIdForSelectionV1(0, 1)];
+    const round = projectRound({ ordinal: 1, state: 'partial', startedAt: 1, finishedAt: 2, reviewerIds: [a!, b!, c!], runs: [],
+      reviewerDisplayNames: { [a!]: 'Claude', [b!]: 'Codex', [c!]: 'Claude' },
+      reviewerOutcomes: [{ reviewerId: a!, outcome: 'completed' }, { reviewerId: b!, outcome: 'failed' }, { reviewerId: c!, outcome: 'completed' }] });
+    expect(round.groups.map(group => [group.id, group.status, group.participants.map(person => person.id)])).toEqual([
+      ['step:1', 'failed', [a, b]],
+      ['step:2', 'done', [c]],
+    ]);
+    expect(round.groups[0]?.title).toBe('reviewWalkthrough.detail.stepReviewers(step=1,count=2)');
+  });
+
+  it('keeps one reviewers row for a one-step round', () => {
+    const ids = [reviewReviewerIdForSelectionV1(0, 0), reviewReviewerIdForSelectionV1(1, 0)];
+    const round = projectRound({ ordinal: 1, state: 'completed', startedAt: 1, finishedAt: 2, reviewerIds: ids, runs: [],
+      reviewerDisplayNames: { [ids[0]!]: 'Claude', [ids[1]!]: 'Codex' } });
+    expect(round.groups.map(group => group.id)).toEqual(['reviewers']);
+  });
+
+  it('says a failed round\'s one recorded cause in its glance instead of a generic "couldn\'t finish"', () => {
+    // The settled round as the round owner records it: both reviewers ended launch_failed (their recorded reason).
+    const round = { ordinal: 1, state: 'failed' as const, startedAt: 1, finishedAt: 2, reviewerIds: ['step-1-reviewer-1', 'step-1-reviewer-2'], runs: [],
+      reviewerOutcomes: ['step-1-reviewer-1', 'step-1-reviewer-2'].map(reviewerId => ({ reviewerId, outcome: 'failed' as const,
+        reason: { run: 'launch_failed' as const } })) };
+    const reviewers = projectReviewRoundReviewers(round, undefined);
+    expect(reviewRoundFailureReason(reviewers)).toBe('reviewWalkthrough.detail.reasonLaunchFailed');
+    expect(projectReviewGlance(round, null, { failureReason: reviewRoundFailureReason(reviewers) })?.sentence)
+      .toBe('reviewWalkthrough.detail.reasonLaunchFailed');
+    // Two different causes: no single cause to state, so the generic sentence stays.
+    const mixed = [{ ...reviewers[0]!, reason: 'Usage limit reached' }, reviewers[1]!];
+    expect(reviewRoundFailureReason(mixed)).toBeNull();
   });
 });

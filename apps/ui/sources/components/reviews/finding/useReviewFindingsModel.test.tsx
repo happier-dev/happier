@@ -316,3 +316,32 @@ it('keeps native finding replies readable from the shared comment window without
         expect(JSON.stringify(screen.tree.toJSON())).toContain('Later nested reply');
     } finally { await screen.unmount(); }
 });
+
+it('names who found a finding whenever the round had several reviewers, the same way for saved and run findings (N7)', async () => {
+    // Saved roots as the round owner records them: each finding carries the appearance of the reviewer that reported it.
+    const comments = [
+        buildReviewCommentFixture({ id: 'by-claude', reviewId: 'attribution-review', findingIdentity: '1'.repeat(64),
+            appearances: [{ roundOrdinal: 1, runId: 'run-claude', reviewerId: 'step-1-reviewer-1' }],
+            finding: { id: 'by-claude', title: 'Claude only', summary: 'One reviewer', severity: 'high', category: 'correctness' } }),
+        buildReviewCommentFixture({ id: 'by-both', reviewId: 'attribution-review', findingIdentity: '2'.repeat(64),
+            appearances: [{ roundOrdinal: 1, runId: 'run-claude', reviewerId: 'step-1-reviewer-1' },
+                { roundOrdinal: 1, runId: 'run-codex', reviewerId: 'step-1-reviewer-2' }],
+            finding: { id: 'by-both', title: 'Both', summary: 'Two reviewers', severity: 'high', category: 'correctness' } }),
+    ];
+    const round = { reviewId: 'attribution-review', roundOrdinal: 1, state: 'completed' as const,
+        reviewerIds: ['step-1-reviewer-1', 'step-1-reviewer-2'],
+        reviewerDisplayNames: { 'step-1-reviewer-1': 'Claude', 'step-1-reviewer-2': 'Codex' } };
+    const members: readonly ReviewFindingsMember[] = [];
+    const hook = await renderHook(() => useReviewFindingsModel({ members, record: { round, comments }, reviewerCount: 2,
+        scope: null, accountLifetime: null, serverId: null, sessionId: null, canAct: false, pending: {}, onDecideComment: async () => false }));
+    try {
+        const attributionOf = (rowId: string) => hook.getCurrent().rows.find(row => row.rowId === rowId)?.attribution?.label ?? null;
+        expect(attributionOf('by-claude')).toBe('Claude');
+        expect(attributionOf('by-both')).not.toBeNull();
+    } finally { await hook.unmount(); }
+    // One reviewer in the round: nobody to tell apart, so no attribution.
+    const solo = await renderHook(() => useReviewFindingsModel({ members, record: { round: { ...round, reviewerIds: ['step-1-reviewer-1'] },
+        comments: [comments[0]!] }, reviewerCount: 1, scope: null, accountLifetime: null, serverId: null, sessionId: null, canAct: false,
+        pending: {}, onDecideComment: async () => false }));
+    try { expect(solo.getCurrent().rows[0]?.attribution).toBeNull(); } finally { await solo.unmount(); }
+});

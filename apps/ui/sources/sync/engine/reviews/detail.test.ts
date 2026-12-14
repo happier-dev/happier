@@ -110,6 +110,41 @@ describe('demanded Review detail through the real Action and Account transport',
                 .toEqual(['/v1/reviews/get?includeContentArtifact=true']);
         } finally { release(); store.dispose(); }
     });
+    it('publishes an opened Review Artifact only into its own focused Account store, never from another Home', async () => {
+        const focused = await homes.addHome({ serverUrl: 'https://review-focused.example', name: 'Focused', accountId: 'alice' });
+        const other = await homes.addHome({ serverUrl: 'https://review-other.example', name: 'Other', accountId: 'bob' });
+        await setActiveServerId(focused, { scope: 'device' });
+        const read = (serverId: string, accountId: string, reviewId: string) => {
+            const artifact = createPlainArtifactHttpFixture({
+                id: reviewId, title: `Review ${reviewId}`, isDecrypted: true,
+                header: { kind: 'review.v1', v: 1, reviewId, title: `Review ${reviewId}` },
+                body: JSON.stringify({ v: 1, rounds: [] }), ownerAccountId: accountId, access: 'owner', storageMode: 'plain',
+                headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 2,
+            }, accountId);
+            homes.artifacts(serverId).replaceStoredRow(artifact);
+            homes.answer(serverId, 'POST /v1/reviews/get?includeContentArtifact=true', {
+                body: { ...detail(reviewId), contentArtifact: projectArtifactBoundaryReadRow(artifact) } });
+            homes.answer(serverId, 'POST /v1/reviews/get', { body: detail(reviewId) });
+        };
+        read(focused, 'alice', 'mine');
+        read(other, 'bob', 'theirs');
+        const { storage } = await import('@/sync/domains/state/storage');
+        // The admitted focused Account, as its settings bootstrap leaves it.
+        const previousSettingsScope = storage.getState().settingsScope;
+        storage.setState({ settingsScope: { serverId: focused, accountId: 'alice' } });
+        const otherScope = { serverId: other, accountId: 'bob' };
+        const releases = [observeReviewDetail({ serverId: focused, accountId: 'alice' }, 'mine', { includeRecord: true }),
+            observeReviewDetail(otherScope, 'theirs', { includeRecord: true })];
+        try {
+            await waitForHomeGovernance(() => {
+                expect(getReviewDetailSnapshot(reviewDetailKey(otherScope, 'theirs')).data?.record?.title).toBe('Review theirs');
+                expect(storage.getState().artifacts['mine']).toBeDefined();
+            });
+            // The other Home's Review never joins the focused Account's Artifact store.
+            expect(storage.getState().artifacts['theirs']).toBeUndefined();
+        } finally { releases.forEach(release => release()); storage.setState({ settingsScope: previousSettingsScope }); }
+    });
+
     it('opens the Review record only while a consumer demands it, sharing metadata with the summary', async () => {
         const serverId = await homes.addHome({ serverUrl: 'https://review-record.example', name: 'Review record', accountId: 'alice' });
         await setActiveServerId(serverId, { scope: 'device' });

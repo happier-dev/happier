@@ -77,6 +77,15 @@ function rowFixed(row: ReviewFindingRowModel, pending: Readonly<Record<string, R
     return decided.length > 0 && decided.every(source => isReviewFindingFixedV1(source.comment?.state, pending[source.comment!.id]));
 }
 
+/**
+ * Who found a finding (N7): named whenever the round had several reviewers, so a reader can tell them apart, and never
+ * for a one-reviewer round. Saved and run findings decide it here alike.
+ */
+function findingAttribution(roundReviewerCount: number, reviewers: readonly Readonly<{ label: string; backendId: string }>[]) {
+    return roundReviewerCount > 1 && reviewers.length > 0 ? { label: formatReviewerSet(reviewers.map(reviewer => reviewer.label)),
+        backendIds: reviewers.map(reviewer => reviewer.backendId).filter(Boolean) } : null;
+}
+
 const FOLLOW_UP_AVAILABLE: ReviewFollowUpAvailability = Object.freeze({ available: true });
 
 /** Questions go to every reviewer named, so any of them that can't take one decides. */
@@ -458,8 +467,7 @@ export function useReviewFindingsModel<const Member extends ReviewFindingsMember
             // A fixed finding has nothing left to decide: no decision control (and so no Implement fix).
             decisionEditable: canAct && !isReviewFindingFixedV1(row.comment.state, undefined),
             decidable: true, reviewers,
-            attribution: reviewers.length > 1 ? { label: formatReviewerSet(reviewers.map(reviewer => reviewer.label)),
-                backendIds: reviewers.map(reviewer => reviewer.backendId).filter(Boolean) } : null,
+            attribution: findingAttribution(reviewerCount, reviewers),
             original: noOriginal, followUp: rowMembers.length > 0 ? followUpOf(rowMembers) : null,
             threadEntries: threadEntriesByRowId.get(row.rowId) ?? EMPTY_THREAD,
             askContext: canAct && rowSessionId ? {
@@ -482,10 +490,7 @@ export function useReviewFindingsModel<const Member extends ReviewFindingsMember
             decisionEditable: canAct && !rowFixed(row, NO_PENDING),
             decidable: row.sources.some(source => source.comment !== null),
             reviewers: rowMembers.map(member => ({ label: member.reviewerLabel, backendId: member.backendId })),
-            attribution: reviewerCount > 1 ? {
-                label: formatReviewerSet(rowMembers.map(member => member.reviewerLabel)),
-                backendIds: rowMembers.map(member => member.backendId),
-            } : null,
+            attribution: findingAttribution(reviewerCount, rowMembers.map(member => ({ label: member.reviewerLabel, backendId: member.backendId }))),
             original: row.sources.find(source => source.finding === row.finding)?.member.originalByFindingId[row.finding.id] ?? null,
             followUp: followUpOf(rowMembers),
             threadEntries: threadEntriesByRowId.get(row.rowId) ?? EMPTY_THREAD,

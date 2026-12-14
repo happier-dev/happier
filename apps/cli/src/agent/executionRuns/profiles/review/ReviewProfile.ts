@@ -11,7 +11,7 @@ import { normalizeActionExecutorThrownError } from '@happier-dev/protocol/action
 
 import type { ExecutionRunIntentProfile } from '../ExecutionRunIntentProfile';
 import { buildReviewGuidanceBlock, buildStandardReviewPrompt } from '../../../reviews/prompt/buildStandardReviewPrompt';
-import { normalizeReviewOutput } from '../../../reviews/normalize/normalizeReviewOutput';
+import { normalizeStrictJsonReviewOutput } from '../../../reviews/normalize/normalizeStrictJsonReviewOutput';
 import { createStructuredSidechainTextProjection, stripTrailingJsonObjectFromText } from '../shared/stripTrailingJsonObjectFromText';
 import { resolveReviewScmScope } from '../../../reviews/scope/resolve';
 import { readCapturedScmComparison } from '@/scm/comparisons/captureScmComparison';
@@ -123,7 +123,7 @@ export const ReviewProfile: ExecutionRunIntentProfile = bindScmExecutionRunProfi
   },
   onTurnComplete: async (params) => {
     if (readReviewNarration(params.start.intentInput)) return ScmDiffSummaryProfile.onTurnComplete!(params);
-    const completed = normalizeReviewOutput({ ...params.start, rawText: params.rawText, finishedAtMs: params.finishedAtMs });
+    const completed = normalizeStrictJsonReviewOutput({ ...params.start, rawText: params.rawText, finishedAtMs: params.finishedAtMs });
     if (!requestsWalkthrough(params.start.intentInput)) return completed;
     const findings = completed.structuredMeta?.kind === 'review_findings.v2'
       ? ReviewFindingsV2Schema.safeParse(completed.structuredMeta.payload) : null;
@@ -189,7 +189,7 @@ export const ReviewProfile: ExecutionRunIntentProfile = bindScmExecutionRunProfi
     ];
   },
   onBoundedComplete: ({ start, rawText, finishedAtMs }) =>
-    normalizeReviewOutput({
+    normalizeStrictJsonReviewOutput({
       runId: start.runId,
       callId: start.callId,
       sidechainId: start.sidechainId,

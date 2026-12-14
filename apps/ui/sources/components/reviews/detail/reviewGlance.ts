@@ -13,10 +13,12 @@ import type { ReviewDetailGlance } from './ReviewDetailView';
  * Fixed findings close the sentence ("2 findings to decide · 1 fixed", lab `detail-fixed`).
  */
 export function projectReviewGlance(round: ReviewArtifactV1['rounds'][number] | undefined, review: ReviewListItemV1 | null,
-  options?: Readonly<{ countsOnChips?: boolean; fixedCount?: number; needsYou?: ReviewNeedsYouV1; workflowFailureCode?: string | null; workflowTranscript?: boolean }>): ReviewDetailGlance | null {
+  options?: Readonly<{ countsOnChips?: boolean; fixedCount?: number; needsYou?: ReviewNeedsYouV1; workflowFailureCode?: string | null;
+    /** The failed round's one recorded cause in words, from its reviewers' settled reasons. */
+    failureReason?: string | null; workflowTranscript?: boolean }>): ReviewDetailGlance | null {
   const glance = projectHappierReviewGlance(round, review ? { ...review, needsYou: options?.needsYou } : null, {
     running: t('reviewWalkthrough.detail.glanceRunning'),
-    failed: presentSessionStartupFailureCause(options?.workflowFailureCode) ?? (
+    failed: presentSessionStartupFailureCause(options?.workflowFailureCode) ?? options?.failureReason ?? (
       options?.workflowTranscript && review
         ? t('reviewWalkthrough.detail.findingsCount', { count: review.counts.total })
         : t('reviewWalkthrough.detail.glanceFailed')

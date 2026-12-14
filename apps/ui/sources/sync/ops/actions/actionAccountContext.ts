@@ -34,6 +34,7 @@ import { fetchAccountEncryptionMode, fetchBorrowedAccountEncryptionCurrentness }
 import { areServerProfileIdentifiersEquivalent, buildHomeConnectionDescriptorForProfile, getSavedHomeConnectionSnapshot, getServerProfileById, readActiveHomeTransport, resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
 import { canonicalizeServerUrl } from '@/sync/domains/server/url/serverUrlCanonical';
 import { areAccountSettingsScopesEqual, type AccountSettingsScope } from '@/sync/domains/settings/scope/accountSettingsScope';
+import { isFocusedAccountStoreScope } from '@/sync/domains/state/focusedAccountStoreScope';
 import { storage } from '@/sync/domains/state/storageStore';
 import { readHeldAccountSettings } from '@/sync/domains/settings/actionsSettings';
 import { readAccountSettingsBaseline } from '@/sync/engine/settings/accountSettingsBaseline';
@@ -637,7 +638,7 @@ async function createLazyActionAccountContext(serverIdRaw: string, signal: Abort
         // focused sync singleton's Account-owned keys or publish a background Home into it.
         const artifactDataKeys: ArtifactDataKeyCache = new Map();
         const canPublish = () => {
-            return accountLifetime.isCurrent() && areAccountSettingsScopesEqual(storage.getState().settingsScope, scope);
+            return accountLifetime.isCurrent() && isFocusedAccountStoreScope(scope);
         };
         const artifactParams = async () => {
             assertCurrent();
@@ -1108,7 +1109,7 @@ async function createLazyActionAccountContext(serverIdRaw: string, signal: Abort
                 assertCurrent();
                 return settingsParse(baseline.raw);
             },
-            readLiveSettings: () => areAccountSettingsScopesEqual(storage.getState().settingsScope, scope)
+            readLiveSettings: () => isFocusedAccountStoreScope(scope)
                 ? storage.getState().settings : null,
             // A prepared invocation retains its original admitted input, not listeners or
             // an idle transport. Recheck its captured credential before that input runs.

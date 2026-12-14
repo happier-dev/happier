@@ -2,7 +2,13 @@ import type { ReviewFindingRoundStatusV1 } from '@happier-dev/protocol/reviews/c
 import type { ReviewFindingScopeAttribution } from '@happier-dev/protocol/reviews/reviewFindingClassification';
 import type { ReviewWorkflowHistoryResponseV1 } from '@happier-dev/protocol/reviews/reviewListV1';
 
+import type { ReviewCommentV1 } from '@happier-dev/protocol/reviews/comments/v1';
+import { readReviewFindingDecisionV1 } from '@happier-dev/protocol/reviews/reviewTriageStatus';
+
+import { normalizeAgentCatalogId, resolveAgentCatalogTitle } from '@/agents/backendCatalog/agentCatalogProjection';
+import { resolveAgentIdFromFlavor } from '@/agents/catalog/catalog';
 import { t } from '@/text';
+import { formatShortRelativeTime } from '@/utils/time/formatShortRelativeTime';
 
 /**
  * A finding's standing in the opened round and where it came from, as the row's meta words (lab
@@ -33,4 +39,20 @@ export function reviewHistoryFacts(item: Pick<ReviewHistoryItem,
     if (item.openReviewCount > 0) facts.push(t('reviewWalkthrough.detail.historyOpenElsewhere', { count: item.openReviewCount }));
     if (item.inPreviousReview && !item.inCurrentReview) facts.push(t('reviewWalkthrough.detail.historyNotFoundThisTime'));
     return facts;
+}
+
+/**
+ * Who made a finding's current decision and when (lab detail-finding-vB "by you, 4m ago"), from the latest transition
+ * that set a decision. A person other than the viewer reads by time alone; an agent (the verifier) by its Agent's name.
+ */
+export function reviewFindingDecidedNote(comment: Pick<ReviewCommentV1, 'transitions'>, viewerAccountId: string | null): string | null {
+    const decided = [...comment.transitions].reverse().find(transition => transition.reviewTriageStatus !== undefined);
+    // Only a transition the decision owner reads as a decision says who decided (needs refinement does not).
+    if (!decided || readReviewFindingDecisionV1(decided.reviewTriageStatus) === 'undecided') return null;
+    const time = formatShortRelativeTime(decided.transitionedAt);
+    const by = decided.transitionedBy;
+    if (by.kind === 'user' && by.userId === viewerAccountId) return t('reviewWalkthrough.detail.decidedByYou', { time });
+    const agentId = by.kind === 'agent' ? resolveAgentIdFromFlavor(normalizeAgentCatalogId(by.agentId)) : null;
+    return agentId ? t('reviewWalkthrough.detail.decidedBy', { name: resolveAgentCatalogTitle(agentId), time })
+        : t('reviewWalkthrough.detail.decidedAt', { time });
 }

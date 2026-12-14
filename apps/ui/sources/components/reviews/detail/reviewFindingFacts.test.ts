@@ -5,7 +5,9 @@ vi.mock('@/text', async () => {
   return createTextModuleMock();
 });
 
-import { reviewFindingFacts, reviewHistoryFacts } from './reviewFindingFacts';
+import { ReviewCommentTransitionV1Schema } from '@happier-dev/protocol/reviews/comments/v1';
+
+import { reviewFindingDecidedNote, reviewFindingFacts, reviewHistoryFacts } from './reviewFindingFacts';
 
 describe('Review finding facts', () => {
   it('says how a finding stands in the opened round, and when it was already there', () => {
@@ -27,5 +29,22 @@ describe('Review finding facts', () => {
       .toEqual(['reviewWalkthrough.detail.historyNewSincePrevious']);
     expect(reviewHistoryFacts({ priorRunCount: 1, openReviewCount: 0, newSincePrevious: null, inCurrentReview: false, inPreviousReview: true }))
       .toEqual(['reviewWalkthrough.detail.historyEarlierRuns(count=1)', 'reviewWalkthrough.detail.historyNotFoundThisTime']);
+  });
+
+  it('says who decided a finding and when, from its latest decision transition (lab detail-finding-vB)', () => {
+    // Transitions parsed through the comment owner's schema, as the comment read returns them.
+    const transition = (status: 'accept' | 'reject' | 'needs_refinement' | undefined, by: unknown, at: number) => ReviewCommentTransitionV1Schema.parse({
+      transitionId: `t-${at}`, toState: 'open', transitionedAt: at, transitionedBy: by, ...(status ? { reviewTriageStatus: status } : {}) });
+    const me = { kind: 'user', userId: 'me' };
+    expect(reviewFindingDecidedNote({ transitions: [] }, 'me')).toBeNull();
+    expect(reviewFindingDecidedNote({ transitions: [transition(undefined, me, 1)] }, 'me')).toBeNull();
+    expect(reviewFindingDecidedNote({ transitions: [transition('reject', { kind: 'user', userId: 'mika' }, 1), transition('accept', me, 2)] }, 'me'))
+      .toContain('reviewWalkthrough.detail.decidedByYou');
+    expect(reviewFindingDecidedNote({ transitions: [transition('accept', { kind: 'user', userId: 'mika' }, 2)] }, 'me'))
+      .toContain('reviewWalkthrough.detail.decidedAt');
+    expect(reviewFindingDecidedNote({ transitions: [transition('accept', { kind: 'agent', agentId: 'codex', sessionId: 's' }, 2)] }, 'me'))
+      .toContain('reviewWalkthrough.detail.decidedBy');
+    // Asking for refinement is not a decision: the decision owner reads it as undecided, so no "Decided" is said.
+    expect(reviewFindingDecidedNote({ transitions: [transition('accept', me, 1), transition('needs_refinement', me, 2)] }, 'me')).toBeNull();
   });
 });

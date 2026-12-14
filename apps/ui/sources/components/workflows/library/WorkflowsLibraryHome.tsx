@@ -52,6 +52,8 @@ import { t } from '@/text';
 import { confirmWorkflowDocumentExport } from '../actions/confirmWorkflowDocumentExport';
 import { readAccountCloudDataViewSchedule } from '../triggers/accountTriggerRows';
 import { WORKFLOWS_IMPORT_ROUTE, WORKFLOWS_NEW_ROUTE } from '../workflowsRoutes';
+import { REPOSITORY_REVIEW_WORKFLOW_V1 } from '@happier-dev/protocol/workflows/builtins/repositoryReview';
+import { storeWorkflowDefinitionDraftSeed } from '@/sync/domains/workflows/workflowDefinitionDraftSeed';
 import { WorkflowsColumnCreationRefContext, useWorkflowsColumnHeadsPage, useWorkflowsColumnLentLibrary, useWorkflowsColumnOwnsCreation } from '../column/workflowsColumnCreation';
 import {
     dismissWorkflowLibraryDeletionReceipt,
@@ -306,6 +308,9 @@ export function WorkflowsLibraryHome(): React.ReactElement {
     }, [creationRef, deleted, deletionFocusRequest]);
 
     const newWorkflow = () => router.push(WORKFLOWS_NEW_ROUTE as never);
+    // A Hunt is a saved whole-repository Review: New hunt opens the editor on the built-in repository review's draft.
+    const newHunt = () => router.push({ pathname: WORKFLOWS_NEW_ROUTE, params: { definitionDraftSeedId:
+        storeWorkflowDefinitionDraftSeed({ name: '', definition: REPOSITORY_REVIEW_WORKFLOW_V1 }) } } as never);
     // A phone's main-screen head lends this page and publishes the bar's "+" itself (its Add menu), so the home adds no second one.
     usePublishPageCreateAction(lent === null ? { label: t('workflows.newWorkflow'), testID: 'workflows-home:new', onPress: newWorkflow } : null);
     const importWorkflow = () => router.pushRetainingCurrent(WORKFLOWS_IMPORT_ROUTE as never);
@@ -394,7 +399,17 @@ export function WorkflowsLibraryHome(): React.ReactElement {
             iconName="magnifying-glass"
             title={t('workflows.destination.noMatch', { query: query.trim() })}
         />
-    ) : libraryLoading ? null : (
+    ) : libraryLoading ? null : libraryView.filters.view === 'hunts' ? (
+        // The Hunts view with no saved Hunt yet: what a Hunt is, and New hunt (lab hunts-empty).
+        <EmptyState
+            testID="workflows-home:huntsEmpty"
+            layout="page"
+            iconName="target"
+            title={t('workflows.destination.huntsEmptyTitle')}
+            subtitle={t('workflows.destination.huntsEmptyBody')}
+            primaryAction={{ label: t('workflows.destination.newHunt'), onPress: newHunt, testID: 'workflows-home:huntsEmpty:new' }}
+        />
+    ) : (
         // Nothing saved yet, but runs exist (else this is the first visit): say what goes here.
         <EmptyState
             testID="workflows-home:empty"

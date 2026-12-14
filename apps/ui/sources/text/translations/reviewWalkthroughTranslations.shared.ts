@@ -94,6 +94,14 @@ export type ReviewWalkthroughTranslations = {
         fixInSession: string;
         walkMeThrough: string;
         walkMeThroughLine: string;
+        sharedWith: string;
+        sharedWithDefault: string;
+        sharedWithRequired: string;
+        sharedWithUnavailable: string;
+        sharedWithAssociationUnavailable: string;
+        sharedWithRefusedIneligible: string;
+        sharedWithRefusedTeamMissing: string;
+        sharedWithRefusedSourceUnavailable: string;
         advanced: string;
         advancedContents: string;
         advancedContentsWithCost: string;
@@ -123,6 +131,8 @@ export type ReviewWalkthroughTranslations = {
         showAll: (params: Count) => string;
         caughtUp: string;
         columnEmpty: string;
+        /** Under a failed list read: the failure stopped nothing already running. */
+        listFailedNote: string;
         /** The collection's "+": its ways to add a Review. */
         add: string;
         importSavedReview: string;
@@ -188,6 +198,13 @@ export type ReviewWalkthroughTranslations = {
         failedTitle: string;
         unreadable: string;
         reviewersCount: (params: Count) => string;
+        stepReviewers: (params: Readonly<{ step: number; count: number }>) => string;
+        peopleNone: string;
+        askPeople: string;
+        assumptionsDescription: string;
+        decidedByYou: (params: Readonly<{ time: string }>) => string;
+        decidedBy: (params: Readonly<{ name: string; time: string }>) => string;
+        decidedAt: (params: Readonly<{ time: string }>) => string;
         people: string;
         you: string;
         verdictApproved: string;
@@ -408,6 +425,14 @@ export const en: ReviewWalkthroughTranslations = {
         fixInSession: 'Fix in this session',
         walkMeThrough: 'Walk me through it',
         walkMeThroughLine: 'A guided tour of the changes, in reading order.',
+        sharedWith: 'Shared with',
+        sharedWithDefault: 'Team default',
+        sharedWithRequired: 'Required by the Team',
+        sharedWithUnavailable: 'Couldn\'t check Team sharing. Start still applies the Team\'s policy.',
+        sharedWithAssociationUnavailable: 'This Review can\'t start: its Project couldn\'t be read. Check your Home connection and Account encryption access, then try again.',
+        sharedWithRefusedIneligible: 'This Project\'s Team policy doesn\'t allow you to start a Review here. Ask a Team admin.',
+        sharedWithRefusedTeamMissing: 'A Team this Project shares with no longer exists. Ask a Project admin to update its sharing.',
+        sharedWithRefusedSourceUnavailable: 'This Project isn\'t available to you on this Home, so its Team sharing can\'t be checked.',
         advanced: 'Advanced',
         advancedContents: 'Narrator, keys and accounts',
         advancedContentsWithCost: 'Narrator, keys and accounts, cost estimate',
@@ -435,6 +460,7 @@ export const en: ReviewWalkthroughTranslations = {
         showAll: ({ count }) => `Show all ${count}`,
         caughtUp: 'Nothing needs your decision',
         columnEmpty: "Reviews you start, and the ones automations start, show here.",
+        listFailedNote: "Reviews already running keep going.",
         add: 'Add a review',
         importSavedReview: 'Import saved review',
         startReviewPurpose: 'Check a session, branch or pull request',
@@ -497,6 +523,13 @@ export const en: ReviewWalkthroughTranslations = {
         failedTitle: 'This review didn’t open',
         unreadable: 'This review’s record can’t be read on this device.',
         reviewersCount: ({ count }) => count === 1 ? '1 reviewer' : `${count} reviewers`,
+        stepReviewers: ({ step, count }) => count === 1 ? `Step ${step} · 1 reviewer` : `Step ${step} · ${count} reviewers`,
+        peopleNone: 'No one was asked to review',
+        askPeople: 'Ask people',
+        assumptionsDescription: 'What the reviewers took as given',
+        decidedByYou: ({ time }) => `by you, ${time}`,
+        decidedBy: ({ name, time }) => `by ${name}, ${time}`,
+        decidedAt: ({ time }) => `Decided ${time}`,
         people: 'People',
         you: 'You',
         verdictApproved: 'Approved',

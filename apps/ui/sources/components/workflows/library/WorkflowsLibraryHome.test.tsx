@@ -2084,6 +2084,16 @@ describe('workflow library page anatomy', () => {
         expect(screen.findByTestId('workflows-home:firstVisit')).toBeNull();
         expect(screen.findByTestId('workflow-builtins:builtin:repository-review')).not.toBeNull();
         expect(screen.findByTestId('workflow-builtins:builtin:keep-going')).toBeNull();
+        // No saved Hunt yet: the Hunts view invites one, and New hunt opens the editor on a whole-repository review draft.
+        expect(screen.findByTestId('workflows-home:empty')).toBeNull();
+        expect(screen.findByTestId('workflows-home:huntsEmpty')).not.toBeNull();
+        await screen.pressByTestIdAsync('workflows-home:huntsEmpty:new');
+        const opened = routerPush.mock.calls.at(-1)?.[0] as { pathname?: string; params?: { definitionDraftSeedId?: string } } | undefined;
+        expect(opened?.pathname).toBe('/workflows/new');
+        const { readWorkflowDefinitionDraftSeed } = await import('@/sync/domains/workflows/workflowDefinitionDraftSeed');
+        const { workflowDefinitionPreviewReviewScopesV1 } = await import('@happier-dev/protocol/workflows/workflowStepLabel');
+        const seed = readWorkflowDefinitionDraftSeed(opened?.params?.definitionDraftSeedId ?? '');
+        expect(seed && workflowDefinitionPreviewReviewScopesV1(seed.definition.blocks)).toContain('repository');
         await act(async () => {
             await action.execute('workflow.library.view.set', { filters: { view: 'all' }, searchQuery: 'no matching workflow' }, context);
         });

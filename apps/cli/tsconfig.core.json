@@ -151,7 +151,6 @@
     "src/agent/prompts/library/resolveCliVoicePromptStackBlocks.ts",
     "src/agent/reviews/comments/executor.ts",
     "src/agent/reviews/comments/snapshots.ts",
-    "src/agent/reviews/normalize/normalizeReviewOutput.ts",
     "src/agent/reviews/normalize/normalizeStrictJsonReviewOutput.ts",
     "src/agent/reviews/normalize/readEffectiveReviewFindings.ts",
     "src/agent/reviews/scope/resolve.ts",

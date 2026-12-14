@@ -223,7 +223,7 @@ it('offers no primary from a Review still loading: never New round, and no place
   } finally { await screen.unmount(); }
 });
 
-it('keeps record-backed tabs and findings available while the People read loads (G2)', async () => {
+it('shows findings at once and holds the People row in place while its read loads, so the tabs never move (FINALISE B2)', async () => {
   const reviewId = 'steady-tabs-review';
   // One person was asked: their People row is the owner's data and arrives with the read.
   const human: ReviewHumanStateV1 = { reviewId, roundOrdinal: 1, verdicts: [],
@@ -263,18 +263,58 @@ it('keeps record-backed tabs and findings available while the People read loads 
     screen.findHostByTestId('review-detail:group:reviewers') ? 'reviewers' : null,
   ].filter(Boolean);
   const block = () => ({ people: screen.findHostByTestId('review-detail:group:people') !== null,
+    peoplePending: screen.findHostByTestId('review-detail:group:people:pending') !== null,
     tabs: screen.findHostByTestId('review-detail:tab:findings') !== null,
     findings: screen.findHostByTestId('review-detail:panel:findings') !== null });
   try {
     await act(async () => { await new Promise(resolve => setTimeout(resolve, 50)); });
     const loading = fromRecord();
     expect(loading).toEqual(['header', 'glance', 'quality', 'reviewers']);
-    expect(block()).toEqual({ people: false, tabs: true, findings: true });
+    expect(block()).toEqual({ people: true, peoplePending: true, tabs: true, findings: true });
     expect(screen.findAllByType(ReviewDetailView)[0]?.props.primaryAction?.title ?? null).not.toBe(t('reviewWalkthrough.detail.newRound'));
     await act(async () => { openDetail(); });
     await vi.waitFor(() => expect(screen.findHostByTestId('review-detail:glance')).not.toBeNull());
-    expect(block()).toEqual({ people: true, tabs: true, findings: true });
+    expect(block()).toEqual({ people: true, peoplePending: false, tabs: true, findings: true });
     expect(fromRecord()).toEqual(loading);
+  } finally { await screen.unmount(); }
+});
+
+it('holds the round section above the tabs while the Review record itself loads, so the tabs land where they stay (FINALISE B2)', async () => {
+  fixture = await createSessionFilesViewFixture({ serverUrl: 'https://cold-review.test', request: async () => Response.json({}, { status: 404 }) });
+  const { ReviewDetailState } = await import('./ReviewDetailView');
+  const screen = await fixture.render(<ReviewDetailState kind="loading" />);
+  try {
+    const order = ['review-detail:glance:pending', 'review-detail:loading:round', 'review-detail:tab:findings']
+      .filter(id => screen.findHostByTestId(id) !== null);
+    expect(order).toEqual(['review-detail:glance:pending', 'review-detail:loading:round', 'review-detail:tab:findings']);
+  } finally { await screen.unmount(); }
+});
+
+it('keeps the People row when nobody was asked, saying so, so a cold open never shifts the tabs up (FINALISE B2)', async () => {
+  const reviewId = 'nobody-asked-review';
+  const human: ReviewHumanStateV1 = { reviewId, roundOrdinal: 1, verdicts: [], requests: [],
+    needsYou: { reviewId, roundOrdinal: 1, reason: 'review_needs_you', needsYou: false, requestedVerdict: false,
+      pendingDecisions: false, canSubmitVerdict: false } };
+  fixture = await createSessionFilesViewFixture({ serverUrl: 'https://nobody-asked-review.test', request: async url => {
+    const path = new URL(String(url)).pathname;
+    if (path === '/v1/reviews/get') return Response.json({ review: { reviewId, projectSourceId: null, workflowId: null, subjectKind: 'repository',
+      sourceKind: 'direct', state: 'completed', currentRoundOrdinal: 1, startedAt: 1, finishedAt: 2, createdAt: 1, updatedAt: 2,
+      counts: { total: 0, needsDecision: 0 } }, human });
+    if (path === '/v1/reviews/comments') return Response.json({ items: [], cursor: null });
+    return Response.json({}, { status: 404 });
+  } });
+  const artifact: DecryptedArtifact = { id: reviewId, sourceServerId: fixture.scope.serverId, title: 'Nobody asked', isDecrypted: true,
+    header: { kind: 'review.v1', v: 1, reviewId, title: 'Nobody asked' },
+    body: JSON.stringify({ v: 1, rounds: [{ ordinal: 1, state: 'completed', startedAt: 1, finishedAt: 2, reviewerIds: ['step-1-reviewer-1'], runs: [],
+      reviewerDisplayNames: { 'step-1-reviewer-1': 'Codex' } }] }),
+    ownerAccountId: 'alice', access: 'owner', storageMode: 'plain', headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 };
+  fixture.artifacts.replaceStoredRow(createPlainArtifactHttpFixture(artifact, 'alice'));
+  const { ReviewDetailHost } = await import('./ReviewDetailHost');
+  const screen = await fixture.render(<ReviewDetailHost artifact={artifact} bodyState="ready" onRetry={() => {}} />);
+  try {
+    await vi.waitFor(() => expect(screen.findHostByTestId('review-detail:people:none')).not.toBeNull());
+    expect(screen.findHostByTestId('review-detail:group:people')).not.toBeNull();
+    expect(screen.findHostByTestId('review-detail:group:people:pending')).toBeNull();
   } finally { await screen.unmount(); }
 });
 

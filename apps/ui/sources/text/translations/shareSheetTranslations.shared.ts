@@ -112,7 +112,7 @@ export type ShareSheetTranslations = Readonly<{
         /** Who can open it, counting the owner among the people. */
         audience: (params: Readonly<{ people: number; teams: number }>) => string;
         shareMenu: string;
-        levels: Readonly<{ canUse: string; canRead: string; canEdit: string; admin: string }>;
+        levels: Readonly<{ canUse: string; canRead: string; canComment: string; canEdit: string; admin: string }>;
         help: Readonly<{
             workflowUse: string;
             documentUse: string;
@@ -123,6 +123,10 @@ export type ShareSheetTranslations = Readonly<{
             profileUse: string;
             editForEveryone: string;
             adminOwnerShares: string;
+            /** A Review's roles (FINALISE B9). */
+            reviewView: string;
+            reviewEdit: string;
+            reviewAdmin: string;
         }>;
         notes: Readonly<{ personalRuns: string; teamRuns: string; roleLive: string; profileSecrets: string; dashboardAccess: string }>;
         privateChoices: Readonly<{
@@ -257,7 +261,7 @@ export const shareSheetTranslationsEnglish = { en: {
             guestPreview: { emptyTitle: 'No public link yet', emptyBody: 'Anyone with the link can open a frozen preview of this Work, without an account.', publish: 'Publish a frozen preview' },
             audience: ({ people, teams }) => { const pl = `${people} ${people === 1 ? 'person' : 'people'}`; const tl = `${teams} ${teams === 1 ? 'Team' : 'Teams'}`; if (teams === 0 && people <= 1) return 'Only you can open it.'; const only = teams === 0 ? pl : tl; return people > 0 && teams > 0 ? `${pl} and ${tl} can open it.` : `${only} can open it.`; },
             shareMenu: 'Share…',
-            levels: { canUse: 'Can use', canRead: 'Can read', canEdit: 'Can edit', admin: 'Admin' },
+            levels: { canUse: 'Can use', canRead: 'Can read', canComment: 'Can comment', canEdit: 'Can edit', admin: 'Admin' },
             help: {
                 workflowUse: 'see and run it',
                 roleUse: "apply it in their sessions; personal changes stay in their Settings",
@@ -268,6 +272,9 @@ export const shareSheetTranslationsEnglish = { en: {
                 dashboardUse: 'see this dashboard; each widget shows only what you can already open.',
                 editForEveryone: 'change it for everyone it’s shared with',
                 adminOwnerShares: 'change it and manage sharing',
+                reviewView: 'read it and comment',
+                reviewEdit: 'also decide its findings',
+                reviewAdmin: 'also manage sharing',
             },
             notes: {
                 personalRuns: 'Runs and triggers stay with whoever starts them.',

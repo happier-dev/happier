@@ -712,6 +712,46 @@ describe('/reviews live host', () => {
         }
     });
 
+    it('replaces the column with the list read failure, says running Reviews keep going, and Retry reads again', async () => {
+        vi.spyOn(Dimensions, 'get').mockReturnValue({ width: 1440, height: 900, scale: 1, fontScale: 1 });
+        const serverId = await homes.addHome({ serverUrl: 'https://reviews-column-failed.example', name: 'Reviews', accountId: 'alice' });
+        await setActiveServerId(serverId, { scope: 'device' });
+        const previousScope = storage.getState().profileScope;
+        storage.setState({ profileScope: { serverId, accountId: 'alice' } });
+        const state = { reads: 0 };
+        homes.answer(serverId, 'POST /v1/reviews/list', { select: () => {
+            state.reads++;
+            return state.reads === 1 ? { status: 500, body: { error: 'internal_error' } } : { body: { items: [], cursor: null } };
+        } });
+        const connection = await restoreServerAccountForTest({ serverUrl: 'https://reviews-column-failed.example', accountId: 'alice', request: homes.request });
+        const screen = await renderScreen(<PluginSurfaceFocusEligibilityProvider active presentationActive>
+            <ReviewsListHost surface="column" />
+        </PluginSurfaceFocusEligibilityProvider>);
+        try {
+            await waitForHomeGovernance(() => expect(screen.findByTestId('reviews:list-failed')).not.toBeNull());
+            // A failed read is not an empty Account: no caught-up hint, and the card says nothing running stopped.
+            expect(screen.findByTestId('reviews:empty')).toBeNull();
+            expect(screen.getTextContent()).toContain(t('reviewWalkthrough.collection.listFailedNote'));
+            // The read's typed code rides the card's diagnostic marker behind Technical details, never its words.
+            const markers = screen.root.findAll(node => typeof node.props.testID === 'string'
+                && node.props.testID.startsWith('reviews:list-failed-diagnostic-')).map(node => node.props.testID as string);
+            const code = markers[0]?.slice('reviews:list-failed-diagnostic-'.length);
+            expect(code).toMatch(/^[a-z][a-z0-9_]*$/);
+            expect(screen.getTextContent()).not.toContain(code!);
+            const retryLabel = t('common.retry');
+            const retry = screen.root.findAll(node => typeof node.props.onPress === 'function' && (node.props.accessibilityLabel === retryLabel
+                || node.findAll(child => child.children.includes(retryLabel)).length > 0)).at(-1);
+            expect(retry, 'the failure offers Retry').toBeDefined();
+            await act(async () => { await retry!.props.onPress(); });
+            await waitForHomeGovernance(() => expect(state.reads).toBe(2));
+            await waitForHomeGovernance(() => expect(screen.findByTestId('reviews:list-failed')).toBeNull());
+        } finally {
+            await screen.unmount();
+            await connection.dispose();
+            storage.setState({ profileScope: previousScope });
+        }
+    });
+
     it.each([false, true])('Start a review with existing Reviews=%s opens the Review start sheet, never universal search', async hasReviews => {
         vi.spyOn(Dimensions, 'get').mockReturnValue({ width: 1024, height: 900, scale: 1, fontScale: 1 });
         const serverId = await homes.addHome({ serverUrl: 'https://reviews-empty.example', name: 'Reviews', accountId: 'alice' });

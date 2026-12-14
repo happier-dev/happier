@@ -1,6 +1,8 @@
 import { REVIEW_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { readReviewDetail } from '@/sync/api/reviews/detail';
+import { storage } from '@/sync/domains/state/storage';
+import { isFocusedAccountStoreScope } from '@/sync/domains/state/focusedAccountStoreScope';
 import type { OpenedArtifactViewContent } from '@/sync/engine/artifacts/syncArtifacts';
 import { createScopedSnapshotLoader, type ScopedLoadTarget } from '@/sync/engine/scope/scopedSnapshotLoader';
 import { subscribeAccountCatalogInvalidation } from '@/sync/engine/settings/accountCatalogInvalidation';
@@ -24,7 +26,14 @@ const loader = createScopedSnapshotLoader<Target>({
         const result = await readReviewDetail(target.scope, target.reviewId, context.signal,
             { includeRecord: () => recordConsumers.has(target.key), openedContent: target.takeOpenedContent?.() });
         if (context.signal.aborted) return;
-        if (result.kind === 'completed') applyReviewDetail(target.key, result.value, context.isCurrent());
+        if (result.kind === 'completed') {
+            applyReviewDetail(target.key, result.value, context.isCurrent());
+            // The Review's Artifact this read opened is the one the page shows and its list row titles; it joins the
+            // Artifact store as the Artifact view's own read does, so nothing reads its header a second time.
+            if (result.value.artifact && context.isCurrent() && isFocusedAccountStoreScope(target.scope)) {
+                storage.getState().updateArtifact(result.value.artifact);
+            }
+        }
         else applyReviewDetailFailure(target.key, result.failure);
     },
     shouldLoadOnObserve: target => {

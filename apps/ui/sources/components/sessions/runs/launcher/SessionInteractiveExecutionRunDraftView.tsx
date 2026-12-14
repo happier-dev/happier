@@ -131,7 +131,7 @@ import { ReviewStartBranchBase, useReviewStartBranchFacts } from '@/components/r
 import { reviewReviewerIdForSelectionV1 } from '@happier-dev/protocol/reviews/reviewStart';
 import { parseQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import { ReviewEngineOptionsPluginContent } from '@/components/reviews/plugins/ReviewPluginContent';
-import { compileReviewLauncherInput } from './reviewLauncherSelection';
+import { compileReviewLauncherInput, readReviewLauncherCostConsents } from './reviewLauncherSelection';
 import { buildReviewStartWorkflowDraftSeed } from './reviewStartWorkflowDraft';
 import { storeWorkflowDefinitionDraftSeed } from '@/sync/domains/workflows/workflowDefinitionDraftSeed';
 import { COMPOSER_CONTENT_HORIZONTAL_INSET } from '@/components/sessions/agentInput/composerContentInset';
@@ -214,6 +214,9 @@ const stylesheet = StyleSheet.create((theme) => ({
     scroll: {
         flex: 1,
     },
+    // The footer's Machine chip with its state word (lab `start-unavailable`: "MacBook Pro · Offline").
+    footerWhere: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s8, flexShrink: 1 },
+    footerState: { color: theme.colors.text.tertiary },
     root: {
         flexGrow: 1,
         gap: theme.space.s12,
@@ -817,6 +820,8 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
         || !canSendMessages
         || canLaunchExecutionRuns !== true
         || (props.comparisonReview != null && !comparisonReview.plan.canStart)
+        // A review roster with an engine cost waits for the person to accept it (the sheet's cost rows).
+        || (intent === 'review' && readReviewLauncherCostConsents(actionInput, options.backendChoices).some(cost => !cost.accepted))
         || options.targetRequirement !== null
         || !secretOverlayState.readiness.ok
         || !teamCredential.available
@@ -1346,8 +1351,11 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
     const footerWhereModel = React.useMemo(() => ({ where: contextualComposer.where, admissible: contextualComposer.admissible,
         source: { enabled: contextualSource.enabled, busy: contextualSource.busy } }),
     [contextualComposer.where, contextualComposer.admissible, contextualSource.enabled, contextualSource.busy]);
-    const footerMachine = React.useMemo(() => machineInFooter
-        ? <ContextualStartWhere model={footerWhereModel} presentation="chip" /> : null, [machineInFooter, footerWhereModel]);
+    const footerMachineOffline = launchUnavailableReason === 'machineOffline';
+    const footerMachine = React.useMemo(() => machineInFooter ? <View style={styles.footerWhere}>
+        <ContextualStartWhere model={footerWhereModel} presentation="chip" />
+        {footerMachineOffline ? <Text testID="review-start-footer-machine-offline" variant="meta" style={styles.footerState}>{t('status.offline')}</Text> : null}
+    </View> : null, [machineInFooter, footerWhereModel, footerMachineOffline, styles.footerWhere, styles.footerState]);
     React.useLayoutEffect(() => {
         if (!sheetFooterChange || !sheetCancel) return;
         sheetFooterChange(<ModalCardFooterActions lead={footerMachine}
@@ -1448,7 +1456,7 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
             {intent === 'review' && !credentialSelectionOnly ? <ReviewStartBody input={actionInput}
                 onChange={setActionInput} source={contextualSource} choices={options.backendChoices}
                 inheritedModel={reviewInheritedModel}
-                consumerSessionId={props.sessionId} stepControls={reviewStepControls}
+                consumerSessionId={props.sessionId} session={session} stepControls={reviewStepControls}
                 transcriptAvailable={props.sessionId !== null} walkthrough={comparisonReview.fields.walkthrough}
                 disabled={!editable} details={agentDetails}
                 credentials={reviewOptions.controls} onSaveAsWorkflow={sheetHosted ? undefined : saveMountedReviewAsWorkflow}

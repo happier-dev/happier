@@ -113,6 +113,21 @@ export function readReviewLauncherSteps(input: Record<string, unknown>): readonl
         : [{ kind: 'review', reviewers: readReviewLauncherReviewers(input), instructions: '' }];
 }
 
+/**
+ * The engine costs a review roster asks the person to accept for this start (lab start-deep): one per engine reviewer
+ * whose inventory item carries a cost consent. The sheet draws these rows and the Start gate reads the same list, so a
+ * roster with an unaccepted cost can't start; server admission still refuses it on its own.
+ */
+export function readReviewLauncherCostConsents(input: Record<string, unknown>, choices: readonly ExecutionRunLauncherBackendChoice[]) {
+    return readReviewLauncherSteps(input).flatMap((step, stepIndex) => step.reviewers.flatMap((reviewer, reviewerIndex) => {
+        if (reviewer.kind !== 'engine') return [];
+        const choice = choices.find(item => (item.reviewEngineId ?? item.backendId) === reviewer.engineId);
+        const consent = choice?.reviewInventoryItem?.costConsent;
+        return choice && consent ? [{ stepIndex, reviewerIndex, choice, consent,
+            accepted: reviewer.options?.[consent.optionKey] === true }] : [];
+    }));
+}
+
 /** Existing launch controls receive only the roster of the step they edit. */
 export function updateReviewLauncherStepInput(input: Record<string, unknown>, stepIndex: number,
     update: React.SetStateAction<Record<string, unknown>>): Record<string, unknown> {

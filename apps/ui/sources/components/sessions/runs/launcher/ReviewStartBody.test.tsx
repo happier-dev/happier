@@ -58,6 +58,34 @@ it('shares participant discovery when another step opens while retaining that st
     } finally { projections.mockRestore(); await standardCleanup(); await boundary.dispose(); }
 });
 
+it('folds a later step to each reviewer kind mark, not only engines (lab start-rounds)', async () => {
+    const boundary = await createSessionListQuerySourceHarness();
+    try {
+        const home = boundary.serverIds[1]!;
+        const scope = await renderHook(() => useServerCredentialAccountScopeBindings([home]));
+        await vi.waitFor(() => expect(scope.getCurrent().get(home)?.isCurrent()).toBe(true));
+        const accountLifetime = scope.getCurrent().get(home)!;
+        boundary.setRows(home, []);
+        boundary.http.answer(home, '/v1/user/profiles', { body: { users: [] } });
+        function Draft() {
+            const [input, onChange] = React.useState<Record<string, unknown>>({ steps: [
+                { kind: 'review', instructions: '', reviewers: [] },
+                { kind: 'verify', instructions: '', reviewers: [
+                    { kind: 'person', principal: { kind: 'account', accountId: 'alice' }, required: false },
+                ] },
+            ] });
+            return <ReviewStartBody input={input} onChange={onChange}
+                source={{ enabled: true, sections: [], selectedIds: new Set(),
+                    where: { accountLifetime, target: null, machineName: null, testIDPrefix: 'review-start' } }}
+                choices={[]} transcriptAvailable={false} walkthrough={false} disabled={false} />;
+        }
+        const screen = await renderScreen(<Draft />);
+        await vi.waitFor(() => expect(screen.findByTestId('review-start-step-mark:account:alice')).not.toBeNull());
+        await screen.unmount();
+        await scope.unmount();
+    } finally { await standardCleanup(); await boundary.dispose(); }
+});
+
 it('keeps another step quiet while its sibling Focus changes', async () => {
     const counter = createCommittedFiberRenderCounter();
     let readRoot: ReturnType<typeof readTestRendererRoot> | undefined;

@@ -32,7 +32,8 @@ import {
 } from '@/components/ui/navigation/SegmentedTabBar';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { ItemLoadStateRows, type ItemLoadState } from '@/components/ui/lists/ItemLoadStateRows';
-import { SkeletonTitle } from '@/components/ui/lists/SkeletonRows';
+import { SkeletonSectionTitle, SkeletonTitle } from '@/components/ui/lists/SkeletonRows';
+import { usePageRowMetrics } from '@/components/ui/lists/useResolvedItemDensity';
 import { Text } from '@/components/ui/text/Text';
 import { MarkdownView } from '@/components/markdown/MarkdownView';
 import { ITEM_SUBTITLE_TEXT_METRICS } from '@/components/ui/lists/itemDensityMetrics';
@@ -66,6 +67,12 @@ export type ReviewDetailRoundGroup = Readonly<{
   detailTone?: 'attention' | 'failed' | null;
   status: 'done' | 'running' | 'waiting' | 'failed';
   participants: readonly ReviewDetailParticipant[];
+  /** Its read is still on its way: the row holds its place (title and one participant line) so nothing below moves. */
+  pending?: boolean;
+  /** The second line when it has nobody to name ("No one was asked to review"). */
+  note?: string | null;
+  /** One quiet action on the row's right ("Ask people"), in place of `detail`. */
+  action?: React.ReactNode;
 }>;
 
 export type ReviewDetailRound = Readonly<{
@@ -99,9 +106,8 @@ export type ReviewDetailViewProps = Readonly<{
   menu: readonly PageHeaderMenuAction[];
   glance: ReviewDetailGlance | null;
   /**
-   * The Review owner's read is still on its way. What the record draws stays (title, score line, reviewers) and the
-   * glance holds its line; People, the tabs and the findings wait under the loading rows and arrive as one block, so no
-   * control moves under the reader.
+   * The Review owner's read is still on its way (FINALISE B2). What the record draws stays (title, score line,
+   * reviewers) and the findings show at once; the glance and the People row hold their lines, so the tabs never move.
    */
   detailPending?: boolean;
   /** The round's reviewer score as the Host aggregated it (lowest or median, the person's setting); `null` when none was recorded. */
@@ -396,14 +402,21 @@ function ReviewDetailRoundSection(props: Readonly<{
                     title={group.title}
                     icon={<Icon name={GROUP_STATUS_ICON[group.status]} size={ICON_SIZE.sm}
                         color={group.status === 'failed' ? theme.colors.state.danger.textForeground : theme.colors.text.secondary} />}
-                    rightElement={group.detail ? (
+                    rightElement={group.action ?? (group.detail ? (
                         <Text variant="meta" style={[styles.groupDetail, toneStyle(group.detailTone ?? null, theme)]} numberOfLines={1}>
                             {group.detail}
                         </Text>
-                    ) : undefined}
+                    ) : undefined)}
                     bottomElementInset="text"
-                    // A group with nobody to name (reviewer ids without labels) draws no empty second line.
-                    bottomElement={group.participants.length === 0 ? undefined : (
+                    // A group with nobody to name (reviewer ids without labels) draws no empty second line; a pending
+                    // group holds that line, and People with nobody asked says so on it.
+                    bottomElement={group.pending ? (
+                        <View testID={`review-detail:group:${group.id}:pending`} style={styles.participantPending}>
+                            <SkeletonTitle lineHeight={PARTICIPANT_LINE_HEIGHT} line="meta" />
+                        </View>
+                    ) : group.participants.length === 0 ? group.note ? (
+                        <Text testID={`review-detail:${group.id}:none`} variant="body" style={styles.participantQuiet}>{group.note}</Text>
+                    ) : undefined : (
                         <View style={styles.participants}>
                             {group.participants.map(participant => (
                                 // A participant with a verdict comment takes the row's width, so the comment wraps inside the sheet.
@@ -441,6 +454,20 @@ function toneStyle(
   return null;
 }
 
+/**
+ * The round section still arriving: its title and one reviewers row with its participant line, the shape nearly every
+ * Review lands with, so the tabs below sit where the loaded page draws them (FINALISE B2).
+ */
+function ReviewDetailRoundPending() {
+  const rowMetrics = usePageRowMetrics();
+  return (
+    <ItemGroup testID="review-detail:loading:round" title={<SkeletonSectionTitle />}>
+      <Item title={<SkeletonTitle lineHeight={rowMetrics.title.lineHeight} />} showChevron={false} bottomElementInset="text"
+        bottomElement={<View style={styles.participantPending}><SkeletonTitle lineHeight={PARTICIPANT_LINE_HEIGHT} line="meta" /></View>} />
+    </ItemGroup>
+  );
+}
+
 /** The detail's loading, failed and missing states at page size, under the same header shape. */
 export function ReviewDetailState(
   props: Readonly<{
@@ -459,6 +486,7 @@ export function ReviewDetailState(
           <View style={styles.lead}>
             <View style={styles.leadInset}><ReviewGlancePending /></View>
           </View>
+          <ReviewDetailRoundPending />
           <ReviewDetailTabsLine tabs={LOADING_TAB_IDS.map(id => ({ id, label: t(TAB_LABEL_KEYS[id]), testID: `review-detail:tab:${id}` }))}
             activeTab="findings" onSelectTab={ignoreTab} />
           <ItemGroup header="none"><ItemLoadStateRows state={LOADING_STATE} rows={3} /></ItemGroup>
@@ -487,6 +515,8 @@ export function ReviewDetailState(
 
 /** The sections' sheet edge inside the page column: page-level lines align with the sheets below them. */
 const CONTENT_INSET_PX = resolveItemGroupContentHorizontalInsetPx();
+/** A participant line's height (its name at the body role), which a pending group reserves. */
+const PARTICIPANT_LINE_HEIGHT = Typography.variant('body').lineHeight;
 
 const styles = StyleSheet.create((theme) => ({
     column: { gap: theme.space.s16, paddingBottom: theme.space.s32 },
@@ -508,6 +538,7 @@ const styles = StyleSheet.create((theme) => ({
     participantBody: { ...Typography.default('regular'), ...ITEM_SUBTITLE_TEXT_METRICS.comfortable, color: theme.colors.text.secondary },
     participantName: { color: theme.colors.text.primary, flexShrink: 1 },
     participantQuiet: { color: theme.colors.text.secondary },
+    participantPending: { height: PARTICIPANT_LINE_HEIGHT, justifyContent: 'center' },
     tabs: { borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: theme.colors.border.default, paddingBottom: theme.space.s8,
         marginHorizontal: CONTENT_INSET_PX },
 }));

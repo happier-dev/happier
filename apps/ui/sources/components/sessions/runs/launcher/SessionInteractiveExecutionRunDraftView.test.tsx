@@ -208,6 +208,9 @@ let sequence = 0;
 let screen: Screen;
 let backends: Record<string, { available: boolean; intents: string[] }>;
 let reviewCostConsent: ReturnType<typeof ReviewEngineListItemSchema.parse>['costConsent'];
+let projectWorkspaceRefs: Parameters<typeof createPlainProjectAccountRowListFixture>[0]['workspaceRefs'] = [];
+let creationAudienceBoundary: ((projectSourceId: string) => Response | Promise<Response>) | null = null;
+const creationAudienceRequests: string[] = [];
 let reviewCostEngineId = 'claude';
 let uninstalledAgentId: string | null = null;
 let omittedMachineAgentId: string | null = null;
@@ -344,6 +347,65 @@ function sendButton() {
     expect(found).toBeDefined();
     return found!;
 }
+/** The Account's Project census arrives through its real producer, as the app's bootstrap and resume load it. */
+async function loadProjectRows() {
+    const { sync } = await import('@/sync/sync');
+    await act(async () => { expect(await sync.refreshProjectAccountRows()).toEqual({ status: 'ready' }); });
+}
+/**
+ * Opens `session_1` in `path` with the checkout stamp the daemon's metadata publisher writes for `workspaceId`, sent to
+ * a local Home and read back through the UI's owner-view projection. The daemon accepts a subfolder by its repository
+ * root, so the stamped checkout's root and the Session's path differ.
+ */
+async function openSessionInAcceptedCheckout(path: string, workspaceId: string) {
+    const [{ createServer }, { publishAcceptedSessionProject }, { runWithServerHttpBaseUrl }, { projectAdmittedSessionOwnerCompatibilityViewV1 }] = await Promise.all([
+        import('node:http'),
+        import('../../../../../../cli/src/session/metadata/publishAcceptedSessionProject'),
+        import('../../../../../../cli/src/api/client/serverHttpBaseUrl'),
+        import('@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1'),
+    ]);
+    const current = getStorage().getState().sessions.session_1!;
+    const metadata = { ...current.metadata!, path };
+    const patches: Array<{ sharedMetadata: { ciphertext: string; expectedVersion: number }; ownerMetadata: { v: object }; agentState: { expectedVersion: number } }> = [];
+    const server = createServer((request, response) => {
+        const chunks: Buffer[] = [];
+        request.on('data', (chunk: Buffer) => chunks.push(chunk)).on('end', () => {
+            const patch = JSON.parse(Buffer.concat(chunks).toString()) as typeof patches[number];
+            patches.push(patch);
+            response.setHeader('content-type', 'application/json').end(JSON.stringify({ success: true, metadataLayoutVersion: 1,
+                sharedMetadata: { version: patch.sharedMetadata.expectedVersion + 1 }, agentState: { version: patch.agentState.expectedVersion + 1 } }));
+        });
+    });
+    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+    const address = server.address();
+    if (!address || typeof address === 'string') throw new Error('Expected a local Home address');
+    try {
+        await runWithServerHttpBaseUrl(`http://127.0.0.1:${address.port}`, () => publishAcceptedSessionProject({
+            credentials: { token: 'daemon-token', encryption: null }, sessionId: 'session_1',
+            rawSession: createPlainSessionCurrentProjectionRecordFixture({ id: 'session_1', metadata }),
+            observedMetadata: metadata, serverId, workspaceRefs: projectWorkspaceRefs ?? [], workspaceId,
+            accountEncryptionCurrentness: createPlainAccountEncryptionCurrentnessFixture(),
+        }));
+    } finally { await new Promise(resolve => server.close(resolve)); }
+    expect(patches).toHaveLength(1);
+    const published = projectAdmittedSessionOwnerCompatibilityViewV1({
+        sharedMetadata: JSON.parse(patches[0]!.sharedMetadata.ciphertext), ownerMetadata: patches[0]!.ownerMetadata.v });
+    expect(published).toMatchObject({ path, workspaceId });
+    getStorage().setState(state => ({ sessions: { ...state.sessions, session_1: { ...current, metadata: { ...metadata, ...published } } } }));
+}
+/** The words of the sheet's Shared with row, or none when the sheet draws no row. */
+function audienceText() {
+    const row = screen.findHostByTestId('review-start-audience');
+    return (row?.findAll(node => typeof node.type === 'string') ?? [])
+        .flatMap(node => node.children.filter(child => typeof child === 'string')).join(' ');
+}
+/** The Project Source the Review writer reads for this Session (`readReviewSessionStatusV1`). */
+async function readWriterProjectSource() {
+    const status = await createDefaultActionExecutor().execute('session.status.get',
+        { sessionId: 'session_1', live: false, includeAcceptedWorkspace: true }, { serverId, expectedAccountId: 'account_1' });
+    if (!status.ok) throw new Error(status.errorCode);
+    return record(status.result).projectContextSource;
+}
 async function settle() {
     await act(async () => {});
 }
@@ -454,6 +516,9 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
         publishedProfiles = [];
         roleOverrides = {};
         reviewCostConsent = undefined;
+        projectWorkspaceRefs = [];
+        creationAudienceBoundary = null;
+        creationAudienceRequests.length = 0;
         reviewCostEngineId = 'claude';
         uninstalledAgentId = null;
         omittedMachineAgentId = null;
@@ -695,7 +760,12 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
                     id => id === 'machine_1' ? createPlainMachineRowFixture({ id, accountId: 'account_1' }) : null);
                 if (request.path === '/v1/machines/machine_1') return Response.json({ machine: createPlainMachineRowFixture({ id: 'machine_1', accountId: 'account_1' }) });
                 if (request.path === '/v1/account/encryption/currentness') return Response.json(createPlainAccountEncryptionCurrentnessFixture());
-                if (request.path === '/v1/account/project-rows/list') return Response.json(createPlainProjectAccountRowListFixture());
+                if (request.path === '/v1/account/project-rows/list') return Response.json(createPlainProjectAccountRowListFixture({ workspaceRefs: projectWorkspaceRefs }));
+                if (request.path === '/v1/reviews/creation-audience' && creationAudienceBoundary) {
+                    const projectSourceId = String(record(request.body).projectSourceId);
+                    creationAudienceRequests.push(projectSourceId);
+                    return creationAudienceBoundary(projectSourceId);
+                }
                 if (request.path === ACP_CATALOG_ROWS_ROUTE_V1) return Response.json(AcpCatalogRowReadResponseV1Schema.parse({ status: 'absent' }));
                 if (request.path === PROFILE_ROWS_ROUTE_V1 || request.path === PROFILE_TRANSFER_ROUTE_V1 || request.path === PROFILE_REFERENCE_GUARD_ROUTE_V1) {
                     const transferControl = ProfileTransferRowReadResponseV1Schema.parse({ status: 'present', revision: 1,
@@ -1093,6 +1163,110 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
             const host = screen.findHostByTestId('review-start-cost-consent');
             expect(host?.props.accessibilityState?.checked ?? host?.props['aria-checked']).toBe(false);
         });
+    });
+
+    it('previews the Team audience of the selected Project once, distinguishing an empty audience from an unreadable one (lab teams-start)', async () => {
+        // The Account's Project census (Home row list) carries the checkout's Project Source; the audience route is the server boundary.
+        projectWorkspaceRefs = [{ id: 'checkout-1', serverId, projectKey: 'happier', machineId: 'machine_1', rootPath: '/repo',
+            createdAtMs: 1, source: { sourceId: 'source-1', revision: 1 } }];
+        creationAudienceBoundary = () => Response.json({ teams: [{ teamId: 'team-1', name: 'Happier Core', accessLevel: 'view', requiredByTeamPolicy: false }] });
+        await mount({ intent: 'review', workspace: { machineId: 'machine_1', cwd: '/repo' } });
+        await loadProjectRows();
+        await waitFor(() => expect(screen.findHostByTestId('review-start-audience')).not.toBeNull());
+        expect(screen.getTextContent()).toContain('Happier Core');
+        expect(creationAudienceRequests).toEqual(['source-1']);
+    });
+
+    it('previews the Team audience of the checkout a Session names by id when the Session runs in a subfolder of it', async () => {
+        projectWorkspaceRefs = [{ id: 'checkout-1', serverId, projectKey: 'happier', machineId: 'machine_1', rootPath: '/repo',
+            createdAtMs: 1, source: { sourceId: 'source-1', revision: 1 } }];
+        creationAudienceBoundary = () => Response.json({ teams: [{ teamId: 'team-1', name: 'Happier Core', accessLevel: 'view', requiredByTeamPolicy: true }] });
+        await openSessionInAcceptedCheckout('/repo/packages/app', 'checkout-1');
+        await mount({ intent: 'review' });
+        await loadProjectRows();
+        expect(await readWriterProjectSource()).toEqual({ kind: 'source', sourceId: 'source-1' });
+        await waitFor(() => expect(screen.getTextContent()).toContain('Happier Core'));
+        expect(creationAudienceRequests).toEqual(['source-1']);
+    });
+
+    it('says Start cannot go ahead when the writer cannot tell which Project the Session belongs to', async () => {
+        projectWorkspaceRefs = [{ id: 'checkout-1', serverId, projectKey: 'happier', machineId: 'machine_1', rootPath: '/repo',
+            createdAtMs: 1, source: { sourceId: 'source-1', revision: 1 } }];
+        creationAudienceBoundary = () => Response.json({ teams: [] });
+        await openSessionInAcceptedCheckout('/repo/packages/app', 'checkout-1');
+        // The checkout left the Account's Projects after the daemon stamped it.
+        projectWorkspaceRefs = [];
+        await mount({ intent: 'review' });
+        await loadProjectRows();
+        expect(await readWriterProjectSource()).toMatchObject({ kind: 'unavailable' });
+        await waitFor(() => expect(screen.getTextContent()).toContain('reviewWalkthrough.start.sharedWithAssociationUnavailable'));
+        expect(screen.getTextContent()).not.toContain('reviewWalkthrough.start.sharedWithUnavailable');
+        expect(creationAudienceRequests).toEqual([]);
+    });
+
+    it('says the Team audience is loading until it is read, leaving Start alone', async () => {
+        projectWorkspaceRefs = [{ id: 'checkout-1', serverId, projectKey: 'happier', machineId: 'machine_1', rootPath: '/repo',
+            createdAtMs: 1, source: { sourceId: 'source-1', revision: 1 } }];
+        let release = (_response: Response) => {};
+        creationAudienceBoundary = () => new Promise<Response>(resolve => { release = resolve; });
+        await mount({ intent: 'review', workspace: { machineId: 'machine_1', cwd: '/repo' } });
+        // Before the Account's Projects are read, nobody knows yet whether this start is shared.
+        await waitFor(() => expect(screen.findHostByTestId('review-start-then')).not.toBeNull());
+        expect(audienceText()).toContain('common.loading');
+        await loadProjectRows();
+        await waitFor(() => expect(creationAudienceRequests).toEqual(['source-1']));
+        expect(audienceText()).toContain('common.loading');
+        const sendDisabled = composer().isSendDisabled;
+        await act(async () => release(Response.json({ teams: [{ teamId: 'team-1', name: 'Happier Core', accessLevel: 'view', requiredByTeamPolicy: true }] })));
+        await waitFor(() => expect(audienceText()).toContain('Happier Core'));
+        expect(audienceText()).not.toContain('common.loading');
+        expect(composer().isSendDisabled).toBe(sendDisabled);
+    });
+
+    it('reads no Team audience for a personal checkout and keeps no row for it', async () => {
+        creationAudienceBoundary = () => Response.json({ teams: [] });
+        await mount({ intent: 'review', workspace: { machineId: 'machine_1', cwd: '/repo' } });
+        await loadProjectRows();
+        await waitFor(() => expect(screen.findHostByTestId('review-start-then')).not.toBeNull());
+        await waitFor(() => expect(screen.findHostByTestId('review-start-audience')).toBeNull());
+        expect(creationAudienceRequests).toEqual([]);
+    });
+
+    it('names an unreadable Team audience instead of implying the Review stays private', async () => {
+        projectWorkspaceRefs = [{ id: 'checkout-1', serverId, projectKey: 'happier', machineId: 'machine_1', rootPath: '/repo',
+            createdAtMs: 1, source: { sourceId: 'source-1', revision: 1 } }];
+        creationAudienceBoundary = () => new Response('upstream unavailable', { status: 502 });
+        await mount({ intent: 'review', workspace: { machineId: 'machine_1', cwd: '/repo' } });
+        await loadProjectRows();
+        await waitFor(() => expect(screen.findHostByTestId('review-start-audience')).not.toBeNull());
+        expect(screen.getTextContent()).toContain('reviewWalkthrough.start.sharedWithUnavailable');
+    });
+
+    it.each([
+        ['subject_ineligible', 403, 'reviewWalkthrough.start.sharedWithRefusedIneligible'],
+        ['subject_not_found', 403, 'reviewWalkthrough.start.sharedWithRefusedTeamMissing'],
+        ['source_unavailable', 404, 'reviewWalkthrough.start.sharedWithRefusedSourceUnavailable'],
+    ] as const)('carries the audience owner\'s typed refusal %s to the row as its own cause', async (error, status, words) => {
+        projectWorkspaceRefs = [{ id: 'checkout-1', serverId, projectKey: 'happier', machineId: 'machine_1', rootPath: '/repo',
+            createdAtMs: 1, source: { sourceId: 'source-1', revision: 1 } }];
+        creationAudienceBoundary = () => Response.json({ error }, { status });
+        await mount({ intent: 'review', workspace: { machineId: 'machine_1', cwd: '/repo' } });
+        await loadProjectRows();
+        await waitFor(() => expect(screen.getTextContent()).toContain(words));
+        expect(screen.getTextContent()).not.toContain('reviewWalkthrough.start.sharedWithUnavailable');
+    });
+
+    it('keeps Start unavailable until every engine cost in the roster is accepted (lab start-deep)', async () => {
+        // The engine inventory owner advertises the cost consent; the roster is the mounted draft's own input.
+        backends.deepsec = { available: true, intents: ['review'] };
+        reviewCostEngineId = 'deepsec';
+        reviewCostConsent = { optionKey: 'confirmedCostWarning', title: 'Accept DeepSec charges', description: 'Paid model access for this start' };
+        await mount({ intent: 'review', initialActionInput: { reviewers: [{ kind: 'engine', engineId: 'deepsec', options: {} }] } });
+        await waitFor(() => expect(screen.findHostByTestId('review-start-cost-consent')).not.toBeNull());
+        expect(composer().isSendDisabled).toBe(true);
+        await screen.pressByTestIdAsync('review-start-cost-consent');
+        await waitFor(() => expect(composer().isSendDisabled).toBe(false));
+        expect(relayedReviewStarts).toEqual([]);
     });
 
     // The daemon's own cases cover what happens after the relay: the paid start reaching the native reviewer

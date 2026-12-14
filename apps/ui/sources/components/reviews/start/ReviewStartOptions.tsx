@@ -36,6 +36,8 @@ export type ReviewStartOptionsProps = Readonly<{
   onSaveAsWorkflow?: () => void;
   /** The start's remaining launch settings (launch profiles, report back), asked once here in a sheet. */
   more?: React.ReactNode;
+  /** Shared with: the Team audience the new Review gets (lab `teams-start`), after Then. */
+  audience?: React.ReactNode;
 }>;
 
 /**
@@ -101,6 +103,7 @@ export function ReviewStartOptions(props: ReviewStartOptionsProps) {
         disabled={props.disabled}
         compact
       />
+      {props.audience}
       <Item
         testID="review-start-walkthrough"
         title={

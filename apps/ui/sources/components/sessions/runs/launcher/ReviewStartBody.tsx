@@ -3,6 +3,9 @@ import { View } from 'react-native';
 import { ReviewStartSteps, type ReviewStartStepsProps } from '@/components/reviews/start/ReviewStartSteps';
 import { ReviewStartOptions, type ReviewStartOptionsProps } from '@/components/reviews/start/ReviewStartOptions';
 import { ReviewStartSubject } from '@/components/reviews/start/ReviewStartSubject';
+import { ReviewStartAudienceRow } from '@/components/reviews/start/ReviewStartAudienceRow';
+import { useReviewCreationAudience, type ReviewStartProjectSubject } from '@/components/reviews/start/useReviewCreationAudience';
+import { isWorkflowProjectTarget } from '@/sync/domains/workflows/workflowProjectTarget';
 import { ContextualStartComposerBody, useContextualStartComposer, useContextualStartParticipantSourceFromDiscovery, type ContextualStartSource } from '@/components/sessions/authoring/ContextualStartComposer';
 import { useExecutableParticipantDiscovery, type ExecutableParticipantDiscovery } from '@/components/discussions/useExecutableParticipantSections';
 import type { ExecutableParticipantSelectionV1 } from '@happier-dev/protocol/discussions/executableParticipants';
@@ -14,9 +17,15 @@ import { presentSharePrincipal, sharePrincipalKey } from '@/components/sharing/s
 import { ReviewPersonRequirementControl } from '@/components/reviews/ReviewPersonRequirementControl';
 import { useExecutableParticipantLabels } from '@/components/sessions/authoring/useExecutableParticipantLabel';
 import { ExecutionRunAgentMark } from '@/components/sessions/runs/ExecutionRunAgentMark';
+import { SessionAgentCatalogIdentityIcon } from '@/components/sessions/presentation/SessionAgentCatalogIdentityIcon';
+import { SHARE_SHEET_HOST } from '@/components/sharing/shareSheetHost';
+import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
+import { SharePrincipalVisual } from '@happier-dev/plugin-ui/components';
+import { useUnistyles } from 'react-native-unistyles';
+import type { ReviewReviewerSelectionV1 } from '@happier-dev/protocol/reviews/reviewStart';
 import { t } from '@/text';
 import type { ExecutionRunLauncherBackendChoice } from './resolveExecutionRunLauncherBackendChoices';
-import { readReviewLauncherReviewers, readReviewLauncherSteps, updateReviewLauncherStepInput, selectReviewLauncherEngines } from './reviewLauncherSelection';
+import { readReviewLauncherCostConsents, readReviewLauncherReviewers, readReviewLauncherSteps, updateReviewLauncherStepInput, selectReviewLauncherEngines } from './reviewLauncherSelection';
 import { presentReviewLauncherReviewer, type ReviewLauncherInheritedModel } from './reviewLauncherReviewerPresentation';
 
 const ADMISSIBLE = { who: ['newAgent', 'engine', 'session', 'bot', 'person'], machine: 'fixed', folder: 'fixed' } as const;
@@ -33,6 +42,8 @@ type Props = Readonly<{
     details?: ReadonlyMap<string, () => React.ReactNode>;
     whoAccessory?: React.ComponentProps<typeof ContextualStartComposerBody>['whoAccessory'];
     consumerSessionId?: string | null;
+    /** The opened Session a Session start reviews; its accepted Project decides the Team audience. */
+    session?: Extract<ReviewStartProjectSubject, { kind: 'session' }>['session'];
     stepControls?: (input: Record<string, unknown>, setInput: React.Dispatch<React.SetStateAction<Record<string, unknown>>>, stepIndex: number) => Readonly<{
         details?: React.ComponentProps<typeof ContextualStartComposerBody>['details'];
         whoAccessory?: React.ComponentProps<typeof ContextualStartComposerBody>['whoAccessory'];
@@ -94,6 +105,13 @@ export function ReviewStartBody(props: Props) {
     const [whoDemanded, setWhoDemanded] = React.useState(true);
     const [participantSnapshot, setParticipantSnapshot] = React.useState<ParticipantDiscoverySnapshot | null>(null);
     const accountLifetime = props.source.where?.accountLifetime;
+    // A new Review previews the Team audience its Project gets; a further round keeps the Review's admitted audience.
+    const whereTarget = props.source.where?.target;
+    const audience = useReviewCreationAudience({ scope: accountLifetime?.scope ?? null,
+        subject: props.consumerSessionId ? { kind: 'session', session: props.session ?? null }
+            : whereTarget && isWorkflowProjectTarget(whereTarget)
+                ? { kind: 'detached', machineId: whereTarget.machineId, directory: whereTarget.directory } : null,
+        enabled: props.source.enabled && props.input.reviewRound === undefined });
     const participantDiscovery = accountLifetime && participantSnapshot?.owner === readServerAccountScopeOwnerLifetime(accountLifetime)
         ? participantSnapshot.value : null;
     const { steps: _steps, reviewers: _reviewers, ...sharedFields } = props.input;
@@ -112,22 +130,18 @@ export function ReviewStartBody(props: Props) {
     const presentReviewer = React.useCallback<ReviewStartStepsProps['presentReviewer']>(reviewer => {
         const choice = reviewer.kind === 'engine' ? props.choices.find(choice => (choice.reviewEngineId ?? choice.backendId) === reviewer.engineId) : null;
         return { name: choice?.title ?? labelsByReviewer.get(reviewer) ?? (reviewer.kind === 'engine' ? reviewer.engineId : t('session.collaboration.discussion.controls.whoFilterPeople')),
-            mark: choice ? <ExecutionRunAgentMark agentId={choice.agentId} size={16} /> : null,
+            mark: choice ? <ExecutionRunAgentMark agentId={choice.agentId} size={ICON_SIZE.sm} />
+                : <ReviewerKindMark reviewer={reviewer} candidates={participantDiscovery?.candidates.candidates}
+                    viewerAccountId={accountLifetime?.scope.accountId ?? null} />,
             warning: choice?.unavailableReason };
-    }, [props.choices, labelsByReviewer]);
-    const costs: ReviewStartOptionsProps['costs'] = steps.flatMap((step, stepIndex) => step.reviewers.flatMap((reviewer, reviewerIndex) => {
-        if (reviewer.kind !== 'engine') return [];
-        const choice = props.choices.find(choice => (choice.reviewEngineId ?? choice.backendId) === reviewer.engineId);
-        if (!choice) return [];
-        const consent = choice.reviewInventoryItem?.costConsent;
-        if (!consent) return [];
-        return [{ id: `${stepIndex}:${reviewerIndex}`, engine: choice.title, title: consent.title,
-            description: consent.description, accepted: reviewer.options?.[consent.optionKey] === true,
-            onAcceptedChange: (accepted: boolean) => props.onChange(previous => updateReviewLauncherStepInput(previous, stepIndex, current => ({
+    }, [props.choices, labelsByReviewer, participantDiscovery, accountLifetime]);
+    const costs: ReviewStartOptionsProps['costs'] = readReviewLauncherCostConsents(props.input, props.choices)
+        .map(({ stepIndex, reviewerIndex, choice, consent, accepted }) => ({ id: `${stepIndex}:${reviewerIndex}`, engine: choice.title,
+            title: consent.title, description: consent.description, accepted,
+            onAcceptedChange: (next: boolean) => props.onChange(previous => updateReviewLauncherStepInput(previous, stepIndex, current => ({
                 ...current, reviewers: readReviewLauncherReviewers(current).map((value, index) => index === reviewerIndex && value.kind === 'engine'
-                    ? { ...value, options: { ...value.options, [consent.optionKey]: accepted } } : value),
-            }))) }];
-    }));
+                    ? { ...value, options: { ...value.options, [consent.optionKey]: next } } : value),
+            }))) }));
     const changeType = ReviewChangeTypeSchema.safeParse(props.input.changeType);
     const comparisonSource = ScmComparisonSourceSchema.safeParse(props.input.source);
     const staged = comparisonSource.success && comparisonSource.data.kind === 'workingTree' && comparisonSource.data.area === 'included';
@@ -162,7 +176,8 @@ export function ReviewStartBody(props: Props) {
             walkthrough={props.walkthrough}
             onWalkthroughChange={walkthrough => props.onChange(previous => ({ ...previous, outputs: walkthrough ? ['walkthrough'] : [] }))}
             narrator={props.narrator} credentials={props.credentials} costs={costs} disabled={props.disabled}
-            onSaveAsWorkflow={props.onSaveAsWorkflow} more={props.more} />
+            onSaveAsWorkflow={props.onSaveAsWorkflow} more={props.more}
+            audience={<ReviewStartAudienceRow audience={audience} />} />
     </View>;
 }
 
@@ -285,4 +300,27 @@ function ParticipantStepWho(props: Props & Readonly<{
     const model = useContextualStartComposer(source, ADMISSIBLE);
     return <ContextualStartComposerBody model={model} presentationKey={`review-step:${props.stepIndex}`}
         whoLabel={t('reviewWalkthrough.start.whoReviews')} {...props.controls} />;
+}
+
+/**
+ * A folded step's mark for a reviewer that is not an engine choice, from the Who list row's own mark owner (lab
+ * start-rounds, r12): a Session or bot leads with its Agent's catalog mark, a new agent with the model glyph, a person
+ * with their principal visual.
+ */
+function ReviewerKindMark(props: Readonly<{ reviewer: ReviewReviewerSelectionV1; viewerAccountId: string | null;
+    candidates: ExecutableParticipantDiscovery['candidates']['candidates'] | undefined }>) {
+    const { theme } = useUnistyles();
+    const { reviewer } = props;
+    if (reviewer.kind === 'person') return props.viewerAccountId ? <SharePrincipalVisual host={SHARE_SHEET_HOST} size={ICON_SIZE.sm}
+        principal={presentSharePrincipal({ ref: reviewer.principal, viewerAccountId: props.viewerAccountId })}
+        testID={`review-start-step-mark:${sharePrincipalKey(reviewer.principal)}`} /> : null;
+    if (reviewer.kind === 'session') {
+        const candidate = props.candidates?.find(value => value.kind === 'session'
+            && value.selection.session.sessionId === reviewer.session.sessionId);
+        return <SessionAgentCatalogIdentityIcon agentId={candidate?.kind === 'session' ? candidate.agentId ?? '' : ''}
+            machineId={candidate?.kind === 'session' ? candidate.machineId ?? null : null} serverId={reviewer.session.serverId}
+            size={ICON_SIZE.sm} />;
+    }
+    if (reviewer.kind === 'model') return <Icon name="sparkle" size={ICON_SIZE.sm} color={theme.colors.text.secondary} />;
+    return null;
 }
