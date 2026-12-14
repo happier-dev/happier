@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import axios from 'axios';
 import { Session } from 'node:inspector';
 import { installEmptyProjectAccountRowsHttpBoundary } from '@/testkit/http/projectAccountRows';
-import { ArtifactReadHeadersBatchInputV1Schema } from '@happier-dev/protocol/artifacts/artifactAccessV1';
+import { ArtifactReadBatchInputV1Schema, ArtifactReadHeadersBatchInputV1Schema } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 import { artifactReadResponse, artifactListResponse } from '@/testkit/http/artifactHome';
 import { BUILT_IN_ROLES_V1, accountSettingsParse } from '@happier-dev/protocol';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
@@ -54,13 +54,14 @@ function plainPromptDocument(id: string, markdown: string) {
   };
 }
 
-function installPromptDocumentHeaderHttpBoundary(readDocument: (artifactId: string) => ReturnType<typeof plainPromptDocument>) {
+function installArtifactReadHttpBoundary(
+  respond: (body: unknown) => ReturnType<typeof artifactReadResponse> | { status: 503; data: { error: 'unavailable' } },
+) {
   const projectRowsPost = vi.mocked(axios.post).getMockImplementation();
   if (!projectRowsPost) throw new Error('Missing Project Account rows HTTP boundary');
   vi.spyOn(axios, 'post').mockImplementation(async (url, body, options) => {
     if (new URL(String(url)).pathname !== '/v1/artifacts/read') return projectRowsPost(url, body, options);
-    expect(ArtifactReadHeadersBatchInputV1Schema.parse(body).artifactIds).toHaveLength(1);
-    return artifactReadResponse(body, artifactId => readDocument(artifactId));
+    return respond(body);
   });
 }
 
@@ -337,11 +338,14 @@ describe('session prompt-plan producer', () => {
     const events: unknown[] = [];
     let required = false;
     let status = 503;
+    installArtifactReadHttpBoundary(body => status === 503
+      ? { status: 503, data: { error: 'unavailable' } }
+      : artifactReadResponse(body, artifactId => status === 200 && artifactId === 'private-document'
+        ? plainPromptDocument(artifactId, 'Current selected context') : null));
     vi.spyOn(axios, 'get').mockImplementation(async url => {
-      if (new URL(String(url)).pathname === '/v1/account/encryption')
-        return { status: 200, data: { mode: 'plain', updatedAt: 1 } };
-      return status === 200 ? { status: 200, data: plainPromptDocument('private-document', 'Current selected context') }
-        : { status, data: { error: status === 404 ? 'not_found' : 'unavailable' } };
+      const path = new URL(String(url)).pathname;
+      if (path === '/v1/account/encryption') return { status: 200, data: { mode: 'plain', updatedAt: 1 } };
+      throw new Error(`Unexpected optional context HTTP path: ${path}`);
     });
     const resolve = createSessionPromptPlanResolver({
       opts: { credentials: { token: 'optional-context-token', encryption: null } },
@@ -475,10 +479,8 @@ describe('session prompt-plan producer', () => {
     if (!snapshot) throw new Error('Missing initial Account snapshot');
     const operationContext = source === 'none' ? createInvocationSavedSecretOperationContextV1({ credentials, snapshot,
       serverHttpBaseUrl: 'http://localhost:3005', isCurrent: async () => getActiveAccountSettingsSnapshot()?.scopeKey === scopeKey }) : undefined;
-    installPromptDocumentHeaderHttpBoundary(artifactId => {
-      expect(artifactId).toBe('first');
-      return plainPromptDocument(artifactId, 'First admitted Account context');
-    });
+    installArtifactReadHttpBoundary(body => artifactReadResponse(body, artifactId =>
+      artifactId === 'first' ? plainPromptDocument(artifactId, 'First admitted Account context') : null));
     vi.spyOn(axios, 'get').mockImplementation(async (url) => {
       const path = new URL(String(url)).pathname;
       if (path === '/v1/account/encryption/currentness') return { status: 200, data: {
@@ -490,8 +492,6 @@ describe('session prompt-plan producer', () => {
           v: key === 'coding' ? { key, value: { v: 1, scope: { kind: 'coding' }, entries: [{ id: 'first',
             ref: { kind: 'doc', artifactId: 'first' }, enabled: true, placement: 'system_append' }] } }
             : emptyPromptLibraryRecordV1(key) } })) } };
-      const row = plainPromptDocument('first', 'First admitted Account context');
-      if (path === '/v1/artifacts/first') return { status: 200, data: row };
       throw new Error(`Unexpected first preparation HTTP path: ${path}`);
     });
     const preparationBridge = source === 'none' ? { ...daemonBridge, resolvePrompt: async () => {
@@ -562,20 +562,19 @@ describe('session prompt-plan producer', () => {
     const operation = createInvocationSavedSecretOperationContextV1({ credentials, snapshot, serverHttpBaseUrl: 'http://localhost:3005',
       isCurrent: async () => getActiveAccountSettingsSnapshot()?.scopeKey === scopeKey });
     let changedDuringRead = false;
-    installPromptDocumentHeaderHttpBoundary(artifactId => {
-      expect(artifactId).toBe('current');
-      return plainPromptDocument(artifactId, 'Prepared current instructions');
-    });
-    vi.spyOn(axios, 'get').mockImplementation(async url => {
-      const path = new URL(String(url)).pathname;
-      if (path === '/v1/account/encryption') return { status: 200, data: { mode: 'plain', updatedAt: 1 } };
-      if (path === '/v1/artifacts/current' && !changedDuringRead) {
+    installArtifactReadHttpBoundary(body => {
+      if (!ArtifactReadHeadersBatchInputV1Schema.safeParse(body).success && !changedDuringRead) {
         changedDuringRead = true;
         const settings = accountSettingsParse({ memoryUseInNewSessions: true });
         expect(settings).not.toEqual(snapshot.settings);
         setActiveAccountSettingsSnapshot({ ...getActiveAccountSettingsSnapshot()!, settings, settingsVersion: 2 });
       }
-      if (path === '/v1/artifacts/current') return { status: 200, data: plainPromptDocument('current', 'Prepared current instructions') };
+      return artifactReadResponse(body, artifactId => artifactId === 'current'
+        ? plainPromptDocument(artifactId, 'Prepared current instructions') : null);
+    });
+    vi.spyOn(axios, 'get').mockImplementation(async url => {
+      const path = new URL(String(url)).pathname;
+      if (path === '/v1/account/encryption') return { status: 200, data: { mode: 'plain', updatedAt: 1 } };
       throw new Error(`Unexpected current preparation HTTP path: ${path}`);
     });
     const resolve = createSessionPromptPlanResolver({
@@ -630,14 +629,18 @@ describe('session prompt-plan producer', () => {
       promptLibraryCatalog: { status: 'ready' as const, rows: [], tombstones: [], diagnostics: [] } };
     setActiveAccountSettingsSnapshot(snapshot);
     let retireDuringRead = false;
-    vi.spyOn(axios, 'get').mockImplementation(async (url) => {
+    installArtifactReadHttpBoundary(body => {
+      if (retireDuringRead && !ArtifactReadHeadersBatchInputV1Schema.safeParse(body).success) {
+        setActiveAccountSettingsSnapshot({ ...snapshot, scopeKey: resolveAccountSettingsScopeKey({ token: 'next-context-token', encryption: null }) });
+        if (outcome === 'unavailable') return { status: 503, data: { error: 'unavailable' } };
+      }
+      return artifactReadResponse(body, artifactId => artifactId === 'current'
+        ? plainPromptDocument(artifactId, 'Retired Account content') : null);
+    });
+    vi.spyOn(axios, 'get').mockImplementation(async url => {
       const path = new URL(String(url)).pathname;
       if (path === '/v1/account/encryption') return { status: 200, data: { mode: 'plain', updatedAt: 1 } };
-      const row = plainPromptDocument('current', 'Retired Account content');
-      if (path === '/v1/artifacts') return { status: 200, data: [row] };
-      if (!retireDuringRead) return { status: 200, data: row };
-      setActiveAccountSettingsSnapshot({ ...snapshot, scopeKey: resolveAccountSettingsScopeKey({ token: 'next-context-token', encryption: null }) });
-      return outcome === 'ready' ? { status: 200, data: row } : { status: 503, data: { error: 'unavailable' } };
+      throw new Error(`Unexpected retired context HTTP path: ${path}`);
     });
     const resolve = createSessionPromptPlanResolver({
       opts: { credentials, accountSettingsContext: { source: 'network', settings, scopeKey,
@@ -727,16 +730,12 @@ describe('session prompt-plan producer', () => {
     let selected = 'first';
     const entry = (id: string) => ({ id, ref: { kind: 'doc' as const, artifactId: id }, enabled: true, placement: 'system_append' as const });
     const metadata = () => createTestMetadata({ work: { memoryEnabled: true, promptStack: [entry(selected)] } });
+    installArtifactReadHttpBoundary(body => artifactReadResponse(body, artifactId =>
+      artifactId === 'first' || artifactId === 'second' ? plainPromptDocument(artifactId, `Current ${artifactId}`) : null));
     vi.spyOn(axios, 'get').mockImplementation(async (url) => {
       const path = new URL(String(url)).pathname;
       if (path === '/v1/account/encryption') return { status: 200, data: { mode: 'plain', updatedAt: 1 } };
-      if (path === '/v1/artifacts') return { status: 200, data: ['first', 'second'].map(id => plainPromptDocument(id, `Current ${id}`)) };
-      const id = path.split('/').at(-1)!;
-      return { status: 200, data: { id, ownerAccountId: 'account', access: 'owner', encryptionMode: 'plain',
-        header: encodePlainArtifactStoredContent({ v: 1, kind: 'prompt_doc.v2', title: id }),
-        body: encodePlainArtifactStoredContent({ body: JSON.stringify({ v: 1, markdown: `Current ${id}`, createdAtMs: 1, updatedAtMs: 1 }) }),
-        dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER, headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1,
-      } };
+      throw new Error(`Unexpected selected Session HTTP path: ${path}`);
     });
     const resolve = createSessionPromptPlanResolver({
       opts: { credentials: { token, encryption: null } },
@@ -782,12 +781,8 @@ describe('session prompt-plan producer', () => {
         : { status: 200, data: artifactListResponse(String(url), available ? [{ ...profileRow(), body: undefined }] : []) };
       throw new Error(`Unexpected HTTP path: ${path}`);
     });
-    const projectRowsPost = vi.mocked(axios.post).getMockImplementation();
-    if (!projectRowsPost) throw new Error('Missing Project Account rows HTTP boundary');
-    vi.spyOn(axios, 'post').mockImplementation(async (url, body, options) => {
-      if (new URL(String(url)).pathname !== '/v1/artifacts/read') return projectRowsPost(url, body, options);
-      return artifactReadResponse(body, id => available && id === 'published-profile' ? profileRow() : null);
-    });
+    installArtifactReadHttpBoundary(body => artifactReadResponse(body, id =>
+      available && id === 'published-profile' ? profileRow() : null));
     const rawSettings = { profiles: source === 'owned' ? [{ artifactId: 'published-profile' }] : [] };
     const settings = accountSettingsParse(rawSettings);
     const credentials = { token: 'published-profile-test-token', encryption: null };
@@ -863,11 +858,11 @@ describe('session prompt-plan producer', () => {
   it('re-reads selected stack documents on each preparation and revises the full plan after an edit', async () => {
     let markdown = 'Initial stack document';
     // Artifact HTTP is the boundary; document opening, stack rendering and plan revision stay real.
-    installPromptDocumentHeaderHttpBoundary(artifactId => plainPromptDocument(artifactId, markdown));
+    installArtifactReadHttpBoundary(body => artifactReadResponse(body, artifactId =>
+      artifactId === 'stack-doc' ? plainPromptDocument(artifactId, markdown) : null));
     vi.spyOn(axios, 'get').mockImplementation(async (url) => {
       const path = new URL(String(url)).pathname;
       if (path === '/v1/account/encryption') return { status: 200, data: { mode: 'plain', updatedAt: 1 } };
-      if (path === '/v1/artifacts/stack-doc') return { status: 200, data: plainPromptDocument('stack-doc', markdown) };
       throw new Error(`Unexpected stack HTTP path: ${path}`);
     });
     const credentials = { token: 'test-token', encryption: null };
@@ -913,15 +908,18 @@ describe('session prompt-plan producer', () => {
     ];
     // Only HTTP is replaced; current Artifact decoding, per-preparation reads,
     // the common stack resolver and PromptPlan revision all remain real.
+    installArtifactReadHttpBoundary(body => {
+      const detail = ArtifactReadBatchInputV1Schema.safeParse(body);
+      if (detail.success) {
+        expect(detail.data.artifactIds).toEqual([selected.artifactId]);
+        detailReads += 1;
+      }
+      return artifactReadResponse(body, artifactId => artifactId === selected.artifactId && markdown !== null
+        ? plainPromptDocument(artifactId, markdown) : null);
+    });
     vi.spyOn(axios, 'get').mockImplementation(async (url) => {
       const path = new URL(String(url)).pathname;
       if (path === '/v1/account/encryption') return { status: 200, data: { mode: 'plain', updatedAt: 1 } };
-      if (path === '/v1/artifacts') return { status: 200, data: markdown === null ? [] : [plainPromptDocument(selected.artifactId, markdown)] };
-      if (path === `/v1/artifacts/${selected.artifactId}`) {
-        detailReads += 1;
-        return markdown === null ? { status: 404, data: { error: 'not_found' } }
-          : { status: 200, data: plainPromptDocument(selected.artifactId, markdown) };
-      }
       throw new Error(`Unexpected freshness HTTP path: ${path}`);
     });
     const resolve = createSessionPromptPlanResolver({
@@ -952,15 +950,11 @@ describe('session prompt-plan producer', () => {
   it('retains a prepared instruction snapshot during an edit and reads current text at the next preparation and resume', async () => {
     let markdown = 'QA_PERSONA_ALPHA';
     let bodyVersion = 1;
-    installPromptDocumentHeaderHttpBoundary(artifactId => {
-      expect(artifactId).toBe('turn-instructions');
-      return { ...plainPromptDocument(artifactId, markdown), bodyVersion };
-    });
+    installArtifactReadHttpBoundary(body => artifactReadResponse(body, artifactId => artifactId === 'turn-instructions'
+      ? { ...plainPromptDocument(artifactId, markdown), bodyVersion } : null));
     vi.spyOn(axios, 'get').mockImplementation(async url => {
       const path = new URL(String(url)).pathname;
       if (path === '/v1/account/encryption') return { status: 200, data: { mode: 'plain', updatedAt: 1 } };
-      const document = { ...plainPromptDocument('turn-instructions', markdown), bodyVersion };
-      if (path === '/v1/artifacts/turn-instructions') return { status: 200, data: document };
       throw new Error(`Unexpected instruction-turn HTTP path: ${path}`);
     });
     const params = {
