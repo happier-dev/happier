@@ -109,6 +109,7 @@ export function createCliPromptLibraryStore(input: Readonly<{
     options?: Readonly<{ maintainSource?: false }>) => {
     const context = await readStorageContext('identity');
     const catalog = await loadPromptLibraryCatalogV1({ ...context, signal: input.signal, ...options,
+      ...(options?.maintainSource === false ? { deferEmptyInitialization: true } : {}),
       readRows,
       skillMigration: {
         writeRecord: value => (() => writeRecord(value))(),

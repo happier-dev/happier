@@ -60,6 +60,7 @@ import { WorkflowTargetUnavailableReasonV1Schema } from '../../workflows/workflo
 import { ExecutionRunPreflightFailureV1Schema } from './preflight.js';
 import { ConnectedServiceUxDiagnosticV1Schema, readConnectedServiceUxDiagnosticFromError } from '../../connect/connectedServiceUxDiagnostics.js';
 import { AgentStartRefusalV1Schema } from '../../account/settings/admitAgentStartV1.js';
+import { AccountRoleOverridesUnavailableReasonV1Schema } from '../../prompts/roles/roleOverrideRecordV1.js';
 
 /** A refusal offers choices, never credential material or permission to use a route. */
 export const ExecutionRunChildChoiceV1Schema = lazyZodSchema(() => z.strictObject({
@@ -99,6 +100,7 @@ export const ExecutionRunContextRefusalReasonSchema = lazyZodSchema(() =>
 
 const ExecutionRunRefusalReasonSchema = lazyZodSchema(() => z.union([
   ExecutionRunContextRefusalReasonSchema, SessionTeamCredentialBindingMutationRejectionV1Schema.shape.reason,
+  AccountRoleOverridesUnavailableReasonV1Schema,
 ]));
 
 const ExecutionRunStartInputIssuesSchema = lazyZodSchema(() => z.array(z.omit(ActionInputIssueSchema, { message: true })));

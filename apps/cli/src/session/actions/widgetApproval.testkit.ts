@@ -7,8 +7,10 @@ import { ExternalActionAccountServerPrincipalV1Schema, ExternalActionRequestEnve
     ExternalActionExecutionAuthorizationVerifyResponseV1Schema, EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER,
     EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER, EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1,
     bindExternalActionExecutionAuthorizationHttpPathV1, bindExternalActionExecutionAuthorizationVerifyHttpPathV1,
-    projectExternalActionApprovalDecisionEnvelopeAdmissionV1, parseExternalActionDaemonDispatchResult } from '@happier-dev/protocol/actions/externalActionApi';
+    projectExternalActionApprovalDecisionEnvelopeAdmissionV1, projectExternalActionContributedActionEnvelopeV1,
+    parseExternalActionDaemonDispatchResult } from '@happier-dev/protocol/actions/externalActionApi';
 import { computeExternalActionRequestEnvelopeDigestV1, verifyExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
 import { authorizeMachineRpcRequest, verifyMachineRpcAdmissionCurrent } from '@/api/machine/machineRpcAuthorization';
 import { verifyExternalActionExecutionAuthorizationCurrent } from '@/api/externalActionExecutionAuthorization';
@@ -168,6 +170,7 @@ type MachineReceiverFixtureInput = Readonly<{
     installation: Awaited<ReturnType<typeof readOrCreateInstallationIdentity>>;
 }>;
 type MachineReceiverExecutor = ReturnType<typeof createCliActionExecutorHarness>['executor'];
+type CreateRequesterExecutor = Parameters<typeof prepareRequesterAccountActionContext>[0]['createExecutor'];
 
 function createFixtureExecutionAuthorizationVerifier(input: MachineReceiverFixtureInput): VerifyExternalActionExecutionAuthorization {
     const privateKey = decodeBase64(input.installation.privateKey, 'base64url');
@@ -177,7 +180,7 @@ function createFixtureExecutionAuthorizationVerifier(input: MachineReceiverFixtu
 
 /** The receiver's own private custody owner, as the daemon composes it for this installation. */
 function createFixtureRequesterAccountContextPreparer(input: MachineReceiverFixtureInput,
-    executor: () => MachineReceiverExecutor, custody: AbortSignal): PrepareExternalActionRequesterAccountContext {
+    executor: CreateRequesterExecutor, custody: AbortSignal): PrepareExternalActionRequesterAccountContext {
     const verifyExecutionAuthorization = createFixtureExecutionAuthorizationVerifier(input);
     const installationPrivateKey = decodeBase64(input.installation.privateKey, 'base64url');
     return request => prepareRequesterAccountActionContext({ ...request,
@@ -213,6 +216,7 @@ export function createMachineApprovalReplayPreparer(input: MachineReceiverFixtur
 
 type MachineActionHomeFixtureInput = MachineReceiverFixtureInput & Readonly<{
     accountId: string;
+    readInstalledAccount?: () => Readonly<{ accountId: string; credentials: StoredCredentials }>;
     retainedAction?: ReturnType<typeof ExternalActionExecutionAuthorizationV1Schema.parse>;
     actionId?: string;
     accountEncryptionMode?: 'plain' | 'e2ee';
@@ -240,15 +244,19 @@ export function registerMachineActionAuthorizationHomeHttp(app: FastifyInstance,
     const issue = (envelope: ReturnType<typeof ExternalActionRequestEnvelopeSchema.parse>) => {
         expect(envelope.target).toEqual({ kind: 'machine', machineId: input.machineId });
         const approvalDecisionAdmission = projectExternalActionApprovalDecisionEnvelopeAdmissionV1({ actionId, envelope });
+        const contributedAction = projectExternalActionContributedActionEnvelopeV1({ actionId, envelope });
+        const custodianAccountId = input.readInstalledAccount?.().accountId ?? input.accountId;
         const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1,
             token: `fixture-decision-admission-${computeExternalActionRequestEnvelopeDigestV1(envelope)}`, binding: {
-                serverIdentityId: input.serverIdentityId, accountId: principal.accountId, custodianAccountId: input.accountId,
+                serverIdentityId: input.serverIdentityId, accountId: principal.accountId, custodianAccountId,
                 authentication: principal.authentication, accountEncryptionMode: input.accountEncryptionMode ?? 'plain',
+                ...(custodianAccountId !== principal.accountId ? { admittedMachineRole: 'manage' as const } : {}),
                 machineId: input.machineId, installationId: input.installation.installationId,
                 actionId, requestId: envelope.requestId, target: envelope.target,
                 requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
                 ...(envelope.v === 2 && envelope.machineRuntimeDemand ? { machineRuntimeDemand: envelope.machineRuntimeDemand } : {}),
                 ...(approvalDecisionAdmission ? { approvalDecisionAdmission } : {}),
+                ...(contributedAction ? { contributedActionId: formatQualifiedPluginActionId(contributedAction) } : {}),
             } });
         issued.set(authorization.token, authorization);
         return authorization;
@@ -292,6 +300,7 @@ export function registerMachineActionAuthorizationHomeHttp(app: FastifyInstance,
 /** Home HTTP/socket substitutions from remoteDecider; registered receiver and private custody stay real. */
 export async function registerMachineActionHomeHttp(app: FastifyInstance, input: MachineActionHomeFixtureInput & Readonly<{
     executor: ReturnType<typeof createCliActionExecutorHarness>['executor'];
+    createRequesterExecutor?: CreateRequesterExecutor;
     /** Add the fixture's genuine scoped RPC network peer beside Account updates. */
     configureScopedRpcNetwork?: (input: Readonly<{
         server: Server;
@@ -302,27 +311,32 @@ export async function registerMachineActionHomeHttp(app: FastifyInstance, input:
     const { actionId, principal, issue, issued } = registerMachineActionAuthorizationHomeHttp(app, input);
     const privateKey = decodeBase64(input.installation.privateKey, 'base64url');
     const lifetime = new AbortController();
+    const readInstalledAccount = input.readInstalledAccount ?? (() => input);
+    const receiver = { ...input, get credentials() { return readInstalledAccount().credentials; } };
     const currentnessChannel = await createRequesterCurrentnessSocketHarness({ preserveScopedRpcOrigin: !input.configureScopedRpcNetwork });
     onTestFinished(async () => { lifetime.abort(); await currentnessChannel.close(); });
-    const prepareRequesterAccountContext = createFixtureRequesterAccountContextPreparer(input, () => input.executor, lifetime.signal);
+    const prepareRequesterAccountContext = createFixtureRequesterAccountContextPreparer(receiver,
+        input.createRequesterExecutor ?? (() => input.executor), lifetime.signal);
     input.configureScopedRpcNetwork?.({ server: currentnessChannel.server, issued, prepareRequesterAccountContext });
     const rpc = new RpcHandlerManager({ scopePrefix: input.machineId, encryptionMode: 'plain', logger: () => {},
         authorizeRequest: request => authorizeMachineRpcRequest(request, {
             machineId: input.machineId,
             resolveHomeServerIdentityId: async () => input.serverIdentityId,
-            resolveCustodianAccountId: async () => input.accountId,
+            resolveCustodianAccountId: async () => readInstalledAccount().accountId,
             resolveInstallationId: () => input.installation.installationId,
             verifyMachineAdmission: request => verifyMachineRpcAdmissionCurrent({ ...request,
-                privateKey, daemonToken: input.credentials.token, serverHttpBaseUrl: input.serverHttpBaseUrl }),
+                privateKey, daemonToken: readInstalledAccount().credentials.token, serverHttpBaseUrl: input.serverHttpBaseUrl }),
         }),
     });
     registerApprovalRpcHandlers({ rpcHandlerManager: rpc, actionExecutor: input.executor });
     const verifyExecutionAuthorization = createFixtureExecutionAuthorizationVerifier(input);
     registerExternalActionRpcHandler(rpc, {
         machineId: input.machineId, currentServerId: input.serverId, currentServerHttpBaseUrl: input.serverHttpBaseUrl,
-        resolveAccountId: async () => input.accountId, resolveInstallationId: () => input.installation.installationId,
+        resolveAccountId: async () => readInstalledAccount().accountId, resolveInstallationId: () => input.installation.installationId,
         externalActionMachineRequestPrivateKey: privateKey, verifyExecutionAuthorization,
-        resolveTarget: createDaemonExternalActionTargetResolver({ credentials: input.credentials, serverApiUrl: input.serverHttpBaseUrl }),
+        resolveTarget: request => createDaemonExternalActionTargetResolver({
+            credentials: readInstalledAccount().credentials, serverApiUrl: input.serverHttpBaseUrl,
+        })(request),
         executor: input.executor,
         prepareRequesterAccountContext,
     });

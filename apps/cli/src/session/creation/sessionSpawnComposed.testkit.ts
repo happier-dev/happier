@@ -10,6 +10,12 @@ import {
   SessionLookupByTagsRequestV2Schema,
 } from '@happier-dev/protocol/sessions/control/contract';
 import {
+  readSessionBirthProjectHeaderV1,
+  SESSION_BIRTH_LAUNCH_WITNESS_HEADER_V1,
+  SESSION_BIRTH_PROJECT_HEADER_V1,
+  SessionBirthLaunchWitnessV1Schema,
+} from '@happier-dev/protocol/sessions/creation/sessionBirthLaunchWitnessV1';
+import {
   SessionMetadataOwnerPatchV1Schema,
   SessionMetadataTuplePatchSuccessV1Schema,
   SessionMetadataVersionConflictV1Schema,
@@ -387,7 +393,16 @@ export function createSessionSpawnComposedBoundary(
       sessionAccountIds.set(sessionId, input.accountId);
       creations.set(body.tag, sessionId);
       births.push({ sessionId, accountId: input.accountId, request: body });
-      return { created: true, session, organizationPlacement };
+      const launchWitness = request.headers[SESSION_BIRTH_LAUNCH_WITNESS_HEADER_V1] === '1'
+        ? SessionBirthLaunchWitnessV1Schema.parse({
+          v: 1,
+          accountEncryptionMode: session.encryptionMode,
+          acceptedTeamCredentialBinding: null,
+          projectKey: readSessionBirthProjectHeaderV1(request.headers[SESSION_BIRTH_PROJECT_HEADER_V1]) ?? null,
+          pendingExecutionRunIds: [],
+        })
+        : undefined;
+      return { created: true, session, organizationPlacement, launchWitness };
     });
     app.get<{ Params: { sessionId: string } }>(
       '/v2/sessions/:sessionId',

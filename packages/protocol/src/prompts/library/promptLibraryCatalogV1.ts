@@ -12,9 +12,8 @@ import { PromptLibraryCatalogKeyV1Schema, PromptLibraryRecordV1Schema, StoredPro
   type PromptLibraryCatalogKeyV1, type PromptLibraryRecordV1, type PromptLibraryRowsListResponseV1Schema,
   type PromptLibraryRowMutationResponseV1Schema, type PromptLibraryRowsInitializationResponseV1 } from './promptLibraryRowsV1.js';
 
-export type PromptLibraryCatalogUnavailableReasonV1 = 'account-not-found' | 'account-inconsistent' | 'account-mode-mismatch'
-  | 'encryption-material-unavailable' | 'invalid-stored-content' | 'unauthorized' | 'forbidden' | 'unsupported'
-  | 'unreachable' | 'database_transaction_conflict_exhausted' | 'scope-retired' | 'cancelled' | 'source-version-conflict' | 'authority-not-confirmed';
+import type { PromptLibraryCatalogUnavailableReasonV1 } from './promptLibraryCatalogUnavailableReasonV1.js';
+export type { PromptLibraryCatalogUnavailableReasonV1 } from './promptLibraryCatalogUnavailableReasonV1.js';
 export type PromptLibraryCatalogRowV1 = Readonly<{ record: PromptLibraryRecordV1; revision: number }>;
 export type PromptLibraryCatalogDiagnosticV1 = Readonly<{ key: PromptLibraryCatalogKeyV1; revision: number | 'absent';
   reason: 'invalid-stored-content' | 'unreachable' | 'cancelled' | 'source-version-conflict' | 'authority-not-confirmed' }>;

@@ -59,6 +59,10 @@ import * as daemonControlHttp from '@/daemon/controlHttp';
 import type { ExecutionRunHostBridge } from './ExecutionRunHostBridge';
 import { prepareSessionMemoryInheritance } from '@/agent/prompting/coding/sessionPromptStack';
 import { createExecutionRunAccountSettingsSnapshotResolver } from '@/api/machine/resolveExecutionRunAccountSettingsSnapshot';
+import { admitRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
+import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
+import { createRequesterCurrentnessSocketHarness } from '@/testkit/backends/requesterCurrentnessSocketHarness';
+import { installAxiosRequestMethodAdapter } from '@/testkit/http/axiosAdapter';
 import { emptyPromptLibraryRecordV1 } from '@happier-dev/protocol/prompts/library/promptLibraryCatalogV1';
 import { PromptLibraryCatalogKeyV1Schema } from '@happier-dev/protocol/prompts/library/promptLibraryRowsV1';
 import { resolveReviewScmScope } from '@/agent/reviews/scope/resolve';
@@ -169,6 +173,12 @@ function publishEmptyAccountRoleOverrides(): void {
       rows: [{ revision: 1, record: { key: 'role-overrides', value: { v: 1, overrides: {} } } }],
     },
   });
+}
+
+function admittedReviewerRole() {
+  const resolved = resolveRoleSelectionV1({ roleId: 'reviewer', defaultEngine: { agentTargetKey: 'agent:happier.agent.claude/claude' } });
+  if (!resolved.ok) throw new Error('Fixture Reviewer role must resolve');
+  return resolved.selection;
 }
 
 describe('startExecutionRun', () => {
@@ -298,31 +308,56 @@ describe('startExecutionRun', () => {
       });
     } finally { await voiceAgentManager.dispose(); }
   });
-  it.each(['ready', 'unavailable', 'retired'] as const)('admits implicit Review roles through the captured owner catalog (%s)', async catalogStatus => {
+  it.each(['empty', 'ready', 'unavailable', 'retired', 'requester empty', 'requester forbidden', 'requester missing custody'] as const)(
+    'admits implicit Review roles through the captured owner catalog (%s)', async catalogStatus => {
     vi.stubEnv('HAPPIER_FEATURE_EXECUTION_RUNS__ENABLED', '1');
     const ownerUrl = 'http://review-owner-home.test';
     const sessionId = `review-parent-${catalogStatus}`;
     const credentials = bindRequesterSessionCredentialScope({
       token: `header.${Buffer.from(JSON.stringify({ sub: 'review-owner' })).toString('base64url')}.signature`, encryption: null,
     }, { serverId: 'review-owner-home', serverHttpBaseUrl: ownerUrl });
+    const foreign = catalogStatus.startsWith('requester');
+    const admitsRequester = foreign && catalogStatus !== 'requester missing custody';
+    const requesterCredentials = { token: `header.${Buffer.from(JSON.stringify({ sub: 'review-requester' })).toString('base64url')}.signature`,
+      encryption: null };
+    const authorization = foreign ? ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'admitted-review', binding: {
+      accountId: 'review-requester', custodianAccountId: 'review-owner', authentication: { kind: 'account', tokenEpoch: 1 },
+      admittedMachineRole: 'use', accountEncryptionMode: 'plain', serverIdentityId: 'srv_review_owner', machineId: 'review-machine',
+      installationId: 'review-installation', actionId: 'execution.run.start', requestId: 'review-request',
+      requestEnvelopeDigest: 'a'.repeat(43), target: { kind: 'session', sessionId },
+    } }) : undefined;
     const previous = getActiveAccountSettingsSnapshot();
     publishEmptyAccountRoleOverrides();
     const focused = getActiveAccountSettingsSnapshot();
     let ownerCurrent = true;
     const paths: string[] = [];
+    const roleReadAccounts: string[] = [];
     // Home HTTP and native execution are the only replaced boundaries. The real
     // RPC registration, captured Account holder, catalog loader and role resolver compose here.
+    const channel = admitsRequester ? await createRequesterCurrentnessSocketHarness() : undefined;
+    const restoreRequest = installAxiosRequestMethodAdapter();
+    const initialize = vi.spyOn(axios, 'post').mockImplementation(async url => {
+      expect(String(url)).toBe(`${ownerUrl}/v1/account/entity-rows/prompt-library`);
+      return { status: 403, data: {} };
+    });
     const read = vi.spyOn(axios, 'get').mockImplementation(async (url, options) => {
       const address = new URL(String(url));
       expect(address.origin).toBe(ownerUrl);
-      expect(options?.headers?.Authorization).toBe(`Bearer ${credentials.token}`);
+      const requester = options?.headers?.Authorization === `Bearer ${requesterCredentials.token}`;
+      expect(options?.headers?.Authorization).toBe(`Bearer ${requester ? requesterCredentials.token : credentials.token}`);
       paths.push(address.pathname);
+      if (address.pathname === '/v1/account/profile') return { status: 200, data: { id: requester ? 'review-requester' : 'review-owner' } };
       if (address.pathname === '/v2/account/settings') return { status: 200, data: { version: 1, content: { t: 'plain', v: {} } } };
+      if (address.pathname === '/v1/account/encryption') return { status: 200, data: { mode: 'plain', updatedAt: 1 } };
       if (address.pathname === '/v1/account/encryption/currentness') return { status: 200, data: {
-        mode: 'plain', version: 1, settingsVersion: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 } };
+        mode: 'plain', version: 1, settingsVersion: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1,
+        recipientEnvelopeReadiness: { status: 'unavailable', reason: 'plain_account' } } };
       if (address.pathname === '/v1/account/entity-rows/prompt-library') {
+        roleReadAccounts.push(requester ? 'review-requester' : 'review-owner');
         if (catalogStatus === 'retired') ownerCurrent = false;
-        return catalogStatus === 'unavailable' ? { status: 503, data: {} } : { status: 200, data: { status: 'listed', rows: PromptLibraryCatalogKeyV1Schema.options.map(key => ({
+        if (catalogStatus === 'requester forbidden') return { status: 403, data: {} };
+        if (catalogStatus === 'empty' || requester) return { status: 200, data: { status: 'listed', rows: [] } };
+        return catalogStatus === 'unavailable' || foreign ? { status: 403, data: {} } : { status: 200, data: { status: 'listed', rows: PromptLibraryCatalogKeyV1Schema.options.map(key => ({
           key, revision: 1, content: { t: 'plain', v: key === 'role-overrides'
             ? { key, value: { v: 1, overrides: { reviewer: { roleId: 'reviewer', instructionsOverride: 'OWNER_REVIEW_INSTRUCTIONS' } } } }
             : emptyPromptLibraryRecordV1(key) },
@@ -335,15 +370,19 @@ describe('startExecutionRun', () => {
     const admission = vi.spyOn(daemonControlHttp, 'daemonPost').mockResolvedValue({ admitted: true });
     const resolver = createExecutionRunAccountSettingsSnapshotResolver({ machineId: 'review-machine', serverHttpBaseUrl: ownerUrl,
       readCredentials: async () => ownerCurrent ? credentials : null, isOwnerCurrent: () => ownerCurrent, onSettings: () => {} });
-    const handlers = new Map<string, (request: unknown, context?: RpcHandlerContext) => Promise<unknown>>();
     const rpc = new RpcHandlerManager({ scopePrefix: sessionId, encryptionMode: 'plain' });
     const captured: { manager?: ExecutionRunHostBridge } = {};
+    let requester: Awaited<ReturnType<typeof admitRequesterAccountActionContext>> | undefined;
     try {
-      registerExecutionRunRpcHandlers({ registerHandler: (method, handler) => {
-        rpc.registerHandler(method, handler);
-        handlers.set(method, (request, context) => rpc.invokeLocal(method, request, context));
-      } }, {
+      if (admitsRequester && authorization) {
+        requester = await admitRequesterAccountActionContext({ authorization, credentials: requesterCredentials,
+          serverId: 'review-owner-home', serverIdentityId: 'srv_review_owner', serverHttpBaseUrl: ownerUrl,
+          isCurrent: async () => true });
+        if (!requester) throw new Error('Requester Account admission failed');
+      }
+      registerExecutionRunRpcHandlers(rpc, {
         sessionId, cwd: tmpdir(), parentProvider: TEST_BACKEND_ID,
+        runtimeAccountId: 'review-owner', machineId: 'review-machine',
         resolveRunReportPolicy: async () => ({ preset: 'important' }),
         serverId: 'review-owner-home', serverUrl: ownerUrl, sendAcp: async () => {},
         resolveAccountSettings: async () => (await resolver()).settings, resolveAccountSettingsSnapshot: resolver,
@@ -352,28 +391,39 @@ describe('startExecutionRun', () => {
         }),
         onManagerCreated: manager => { captured.manager = manager; },
       });
-      const start = handlers.get(SESSION_RPC_METHODS.EXECUTION_RUN_START);
-      if (!start || !captured.manager) throw new Error('Missing Review Run registration');
+      if (!captured.manager) throw new Error('Missing Review Run registration');
       await captured.manager.recoverRetainedRuns();
       const retainedRunIds = captured.manager.listPublic().map(run => run.runId);
-      const response = await start({ intent: 'review', backendTarget: { kind: 'builtInAgent', agentId: 'claude' },
+      const response = await rpc.invokeLocal(SESSION_RPC_METHODS.EXECUTION_RUN_START, {
+        intent: 'review', backendTarget: { kind: 'builtInAgent', agentId: 'claude' },
         instructions: 'Review the provided design.', modelId: readOfferedSummaryModelId(), modelSelection: null,
         permissionMode: 'read_only', retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'request_response' },
-        { signal: new AbortController().signal, callerAuthority: 'present_user' });
-      if (catalogStatus === 'ready') {
-        expect(response).toMatchObject({ runId: expect.any(String) });
+        { verifiedPeerAuthority: 'present_user', ...(authorization ? { rpcContext: {
+          callerAuthority: 'present_user', callerInputAuthorization: requester?.authorization ?? authorization,
+        } } : {}) });
+      if (catalogStatus === 'ready' || catalogStatus === 'empty' || catalogStatus === 'requester empty') {
+        expect(response, JSON.stringify({ response, roleReadAccounts, initializationAttempts: initialize.mock.calls.length }))
+          .toMatchObject({ runId: expect.any(String) });
         const result = ExecutionRunStartResponseSchema.parse(response);
-        expect(captured.manager.get(result.runId)?.instructions).toContain('OWNER_REVIEW_INSTRUCTIONS');
+        expect(captured.manager.get(result.runId)?.instructions).toContain(catalogStatus === 'ready'
+          ? 'OWNER_REVIEW_INSTRUCTIONS' : BUILT_IN_ROLES_V1.reviewer.instructions);
+        expect(captured.manager.listPublic().map(run => run.runId)).toEqual([...retainedRunIds, result.runId]);
       } else {
-        expect(response).toMatchObject({ ok: false, error: 'account_role_overrides_unavailable',
-          details: { executionRunStart: { runCreation: 'noRunCreated' } } });
+        const reason = catalogStatus === 'retired' ? 'scope-retired'
+          : catalogStatus === 'requester missing custody' ? 'credentials-unavailable' : 'forbidden';
+        expect(response).toMatchObject({ ok: false, errorCode: 'account_role_overrides_unavailable',
+          details: { reason, executionRunStart: { runCreation: 'noRunCreated' } } });
         expect(captured.manager.listPublic().map(run => run.runId)).toEqual(retainedRunIds);
       }
-      expect(paths).toContain('/v1/account/entity-rows/prompt-library');
+      expect(roleReadAccounts).toEqual(catalogStatus === 'requester missing custody' ? [] :
+        [foreign ? 'review-requester' : 'review-owner']);
+      expect(initialize).not.toHaveBeenCalled();
+      if (!foreign) expect(paths).toContain('/v1/account/entity-rows/prompt-library');
       expect(getActiveAccountSettingsSnapshot()).toBe(focused);
     } finally {
-      await captured.manager?.dispose(); await resolver.dispose();
-      read.mockRestore(); admission.mockRestore();
+      await captured.manager?.dispose(); await resolver.dispose(); await requester?.dispose();
+      await channel?.close();
+      read.mockRestore(); admission.mockRestore(); initialize.mockRestore(); restoreRequest();
       if (previous) setActiveAccountSettingsSnapshot(previous); else clearActiveAccountSettingsSnapshot();
     }
   });
@@ -955,10 +1005,8 @@ describe('startExecutionRun', () => {
         getNowMs: () => 1, budgetRegistry: null, runs, controllers: new Map(),
         enqueueMarkerWrite: async () => {}, writeActivityMarker: async () => {}, finishRun: async () => {},
         executeBoundedRun: async () => {}, send: async () => ({ ok: true }), voiceAgentManager,
-      })).rejects.toMatchObject({ code: accountAuthority === 'ready' ? 'target_unavailable' : 'account_role_overrides_unavailable',
-        details: { executionRunStart: { runCreation: 'noRunCreated', ...(accountAuthority === 'ready' ? { refusal: {
-          code: 'agent_start_context_unavailable', phase: 'agent_start_context',
-        } } : {}) } } });
+      })).rejects.toMatchObject({ code: 'account_role_overrides_unavailable',
+        details: { reason: 'source-unavailable', executionRunStart: { runCreation: 'noRunCreated' } } });
       expect(runs.size).toBe(0);
     } finally {
       await voiceAgentManager.dispose();
@@ -1025,13 +1073,12 @@ describe('startExecutionRun', () => {
     const voiceAgentManager = new VoiceAgentManager({
       createRuntime: () => { throw new Error('voice runtime is unused'); },
     });
-    if (intent === 'review') publishEmptyAccountRoleOverrides();
     try {
       const result = await startExecutionRun({
         params: {
           sessionId: 'parent_session_1', intent, runClass, notifyParentOnCompletion,
           backendTarget: { kind: 'builtInAgent', agentId: intent === 'review' ? 'claude' : TEST_BACKEND_ID },
-          ...(intent === 'review' ? { modelId: readOfferedSummaryModelId(), modelSelection: null } : {}),
+          ...(intent === 'review' ? { resolvedRole: admittedReviewerRole(), modelId: readOfferedSummaryModelId(), modelSelection: null } : {}),
           instructions: '', permissionMode: 'read_only', retentionPolicy: 'resumable', ioMode: 'request_response',
           accountSettings: { executionRunsNotifyParentOnCompletionDefault: false },
         },
@@ -1044,7 +1091,6 @@ describe('startExecutionRun', () => {
       expect(runs.get(result.runId)?.notifyParentOnCompletion).toBe(expected);
     } finally {
       await voiceAgentManager.dispose();
-      if (intent === 'review') clearActiveAccountSettingsSnapshot();
     }
   });
 
@@ -1524,14 +1570,13 @@ describe('startExecutionRun', () => {
         throw new Error('voice runtime should not be used by review runs');
       },
     });
-    publishEmptyAccountRoleOverrides();
-
     try {
       const createRuntime = vi.fn(() => createProvisioningRuntime());
       const startWith = async (intentInput: Record<string, unknown>) => await startExecutionRun({
         params: {
           sessionId: 'session_1',
           intent: 'review',
+          resolvedRole: admittedReviewerRole(),
           backendTarget: { kind: 'builtInAgent', agentId: 'claude' },
           modelId: readOfferedSummaryModelId(),
           modelSelection: null,
@@ -1568,7 +1613,6 @@ describe('startExecutionRun', () => {
       expect(runs.size).toBe(2);
     } finally {
       await voiceAgentManager.dispose();
-      clearActiveAccountSettingsSnapshot();
     }
   });
 

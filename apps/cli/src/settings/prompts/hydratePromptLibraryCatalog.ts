@@ -157,8 +157,24 @@ export async function prepareActivePromptLibraryRecord(input: ActivePromptLibrar
   }
 }
 
+type RoleOverridesDemand = Omit<ActivePromptLibraryDemand, 'key'> | Readonly<{
+  operationContext: SavedSecretOperationContextV1;
+  signal?: AbortSignal;
+}>;
+
 /** Role preparation delegates to the same key demand used by Coding and Voice. */
-export async function prepareActiveAccountRoleOverrides(input: Omit<ActivePromptLibraryDemand, 'key'>): Promise<AccountRoleOverridesReadV1> {
+export async function prepareActiveAccountRoleOverrides(demand: RoleOverridesDemand): Promise<AccountRoleOverridesReadV1> {
+  let input: Omit<ActivePromptLibraryDemand, 'key'>;
+  if ('scopeKey' in demand) {
+    input = demand;
+  } else {
+    const operation = demand.operationContext;
+    const scopeKey = operation.readSnapshot()?.scopeKey;
+    if (!scopeKey) return { status: 'unavailable',
+      reason: await operation.isCurrent(demand.signal) ? 'source-unavailable' : 'scope-retired' };
+    input = { ...demand, credentials: operation.credentials, scopeKey,
+      lifetimeToken: getActiveAccountSettingsSnapshotLifetimeToken() };
+  }
   const read = await prepareActivePromptLibraryRecord({ ...input, key: 'role-overrides' });
   if (read.status !== 'ready') return read;
   if (input.operationContext) {

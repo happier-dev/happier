@@ -28,11 +28,9 @@ import type { AccountRoleOverridesReadV1 } from '@happier-dev/protocol/prompts/r
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { readSessionRolesV1 } from '@happier-dev/protocol/prompts/roles/sessionRolesSnapshot';
 import { resolveExecutionRunRoleV1 } from '@/agent/executionRuns/profiles/review/reviewRole';
-import { createActionSettingsProvider } from '@/settings/actionsSettingsProvider';
-import { getActiveAccountSettingsSnapshotLifetimeToken, readAccountRoleOverridesFromSnapshot,
-  type AccountSettingsSnapshotResolver } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
+import { readRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
+import type { AccountSettingsSnapshotResolver } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { prepareActiveAccountRoleOverrides } from '@/settings/prompts/hydratePromptLibraryCatalog';
-import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { resolveEffectiveCodingPromptPlan } from '@/agent/prompting/coding/resolveEffectiveCodingPrompt';
 import { resolveAgentToolsDelivery } from '@/agent/tools/happierTools/runtime/resolveAgentToolsDelivery';
 import { readAgentCatalogSnapshot } from '@/agent/catalog/snapshot';
@@ -288,6 +286,8 @@ async function retireProvisionedRuntimeWithoutDispatch(params: Readonly<{
 
 type StartExecutionRunArgs = Readonly<{
   params: ExecutionRunManagerStartParams;
+  /** Account of this Run host's captured Session or Machine settings reader. */
+  runtimeAccountId?: string;
   /** Final prompt sizing uses this exact registered runtime's prepared context. */
   finalizeStartParamsForRuntime?: (
     params: ExecutionRunManagerStartParams,
@@ -474,24 +474,32 @@ async function startAdmittedExecutionRunInWorkspace(
     modelId: args.params.teamCredentialModel?.modelId ?? args.params.modelSelection?.modelId ?? args.params.modelId,
     sessionConfigOptionOverrides: args.params.sessionConfigOptionOverrides,
   });
+  const ingress = args.params.projectLaunchContext?.ingress;
+  const executionAuthorization = args.params.requesterExecutionAuthorization ?? admittedAuthorization ?? ingress?.callerInputAuthorization;
   try {
     const roleId = args.params.roleId ?? resolveExecutionRunImplicitRoleIdV1(args.params.intent);
     const frozenRole = args.params.resolvedRole ?? (roleId
       ? readSessionRolesV1(args.params.roleSessionMetadata)?.sessionRoles[roleId] : undefined);
     let accountRoleOverrides: AccountRoleOverridesReadV1 | undefined;
     if (roleId && !frozenRole) {
-      if (args.resolveAccountSettingsSnapshot) {
-        const snapshot = await args.resolveAccountSettingsSnapshot();
-        const operationContext = args.resolveAccountSettingsSnapshot.readOperationContext?.();
-        accountRoleOverrides = snapshot?.scopeKey && operationContext
-          ? await prepareActiveAccountRoleOverrides({ credentials: operationContext.credentials, scopeKey: snapshot.scopeKey,
-            lifetimeToken: getActiveAccountSettingsSnapshotLifetimeToken(), operationContext })
-          : snapshot ? readAccountRoleOverridesFromSnapshot(snapshot)
-            : { status: 'unavailable' as const, reason: 'source-unavailable' };
-      } else {
-        accountRoleOverrides = createActionSettingsProvider({ scopeKey: args.params.promptCredentials
-          ? resolveAccountSettingsScopeKeyForToken(args.params.promptCredentials.token) : undefined }).getAccountRoleOverrides();
+      const requester = readRequesterAccountActionContext(executionAuthorization);
+      const requesterAccountId = executionAuthorization?.binding.accountId ?? ingress?.machineAdmission?.actorAccountId
+        ?? args.params.requesterWorkAttributionV1?.accountId;
+      const bootstrap = ingress?.requesterSessionBootstrap ?? args.params.projectLaunchContext?.requester?.bootstrap;
+      const requesterBootstrap = bootstrap && (!requesterAccountId || bootstrap.attribution.accountId === requesterAccountId)
+        ? bootstrap : undefined;
+      let operation = requester?.savedSecretOperationContext ?? requesterBootstrap?.savedSecretOperationContext;
+      // The captured Session/Machine reader is the local requester's source only
+      // when the admission did not identify a different Account.
+      const foreign = requesterAccountId !== undefined && requesterAccountId !== args.runtimeAccountId;
+      const resolveSnapshot = args.resolveAccountSettingsSnapshot;
+      if (!operation && !foreign && resolveSnapshot?.readOperationContext) {
+        await resolveSnapshot({ signal: args.params.signal });
+        operation = resolveSnapshot.readOperationContext() ?? undefined;
       }
+      accountRoleOverrides = operation
+        ? await prepareActiveAccountRoleOverrides({ operationContext: operation, signal: args.params.signal })
+        : { status: 'unavailable', reason: foreign ? 'credentials-unavailable' : 'source-unavailable' };
     }
     const role = resolveExecutionRunRoleV1({
       roleId,
@@ -815,8 +823,6 @@ async function startAdmittedExecutionRunInWorkspace(
       runClass: args.params.runClass,
       accountDefault: args.params.accountSettings?.executionRunsNotifyParentOnCompletionDefault === true,
     });
-  const executionAuthorization = args.params.requesterExecutionAuthorization ?? admittedAuthorization
-    ?? args.params.projectLaunchContext?.ingress?.callerInputAuthorization;
   let nativeForkOpened = false;
   let sideQuestionReplaySeed: string | undefined;
   const prepareSideQuestionReplay = async () => {

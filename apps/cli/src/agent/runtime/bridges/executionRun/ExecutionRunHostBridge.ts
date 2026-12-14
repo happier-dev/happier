@@ -3024,6 +3024,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
         } : undefined;
       const started = await startExecutionRun({
         admitStart,
+        runtimeAccountId: this.runtimeAccountId,
         recoverRetainedRun: retained ? undefined : async runId => {
           if (runId !== recoveredRunId) await this.recoverRetainedRun(runId);
         },

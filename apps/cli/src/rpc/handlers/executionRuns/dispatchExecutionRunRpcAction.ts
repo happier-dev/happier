@@ -20,6 +20,7 @@ import { ExecutionRunTurnStreamCancelRequestSchema, ExecutionRunTurnStreamStartR
 import { ExecutionRunTurnStreamReadRequestSchema } from '@happier-dev/protocol/execution/runs/runPrimitives';
 import { normalizeExecutionRunWaitTimeoutMs, waitForExecutionRunTerminal } from '@happier-dev/protocol/execution/runs/waitForTerminal';
 import { ProviderErrorCodeV1Schema, ProviderErrorV1Schema } from '@happier-dev/protocol/providers/errors';
+import { projectAccountRoleActionRefusalV1 } from '@happier-dev/protocol/prompts/roles/accountRoleActions';
 import { ScmDiffSummaryErrorCodeSchema } from '@happier-dev/protocol/scm/diffSummary';
 import { readRpcErrorCode } from '@happier-dev/protocol/rpcErrors';
 import type { ActionExecutorDeps, ActionExecutorContext, ActionExecuteResult, RuntimeActionIdV1, SessionInputCausalPermissionAuthorityV1, RequiredSessionTeamCredentialV1 } from '@happier-dev/protocol';
@@ -696,6 +697,8 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
       const rawDetails = withExecutionRunStartFailureDetails(errorDetails,
         readExecutionRunStartRunCreation(errorDetails), readUnexpectedActionErrorDiagnosticV1(error).errorClass);
       const runCreation = readExecutionRunStartRunCreation(rawDetails);
+      const roleRefusal = projectAccountRoleActionRefusalV1(error);
+      if (roleRefusal) return classifyFailure({ ...roleRefusal, details: rawDetails }, runCreation, error);
       const teamRefusal = readTeamCredentialRefusal(error);
       if (teamRefusal) {
         return classifyFailure({ ok: false, errorCode: teamRefusal.code, error: readExecutionRunErrorMessage(error),

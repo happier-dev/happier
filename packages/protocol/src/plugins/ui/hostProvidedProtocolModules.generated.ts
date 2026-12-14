@@ -2277,6 +2277,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_MODULE_IMPORTERS: Readonly<Record<
     '@happier-dev/protocol/prompts/library/promptInvocationActionOperations': () => import('../../prompts/library/promptInvocationActionOperations.js'),
     '@happier-dev/protocol/prompts/library/promptInvocationsV1': () => import('../../prompts/library/promptInvocationsV1.js'),
     '@happier-dev/protocol/prompts/library/promptLibraryActionOperations': () => import('../../prompts/library/promptLibraryActionOperations.js'),
+    '@happier-dev/protocol/prompts/library/promptLibraryCatalogUnavailableReasonV1': () => import('../../prompts/library/promptLibraryCatalogUnavailableReasonV1.js'),
     '@happier-dev/protocol/prompts/library/promptLibraryCatalogV1': () => import('../../prompts/library/promptLibraryCatalogV1.js'),
     '@happier-dev/protocol/prompts/library/promptLibraryDigests': () => import('../../prompts/library/promptLibraryDigests.js'),
     '@happier-dev/protocol/prompts/library/promptLibraryRowsV1': () => import('../../prompts/library/promptLibraryRowsV1.js'),

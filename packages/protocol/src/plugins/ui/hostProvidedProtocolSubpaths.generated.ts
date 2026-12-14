@@ -2275,6 +2275,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_SPECIFIERS: readonly string[] = Ob
     '@happier-dev/protocol/prompts/library/promptInvocationActionOperations',
     '@happier-dev/protocol/prompts/library/promptInvocationsV1',
     '@happier-dev/protocol/prompts/library/promptLibraryActionOperations',
+    '@happier-dev/protocol/prompts/library/promptLibraryCatalogUnavailableReasonV1',
     '@happier-dev/protocol/prompts/library/promptLibraryCatalogV1',
     '@happier-dev/protocol/prompts/library/promptLibraryDigests',
     '@happier-dev/protocol/prompts/library/promptLibraryRowsV1',

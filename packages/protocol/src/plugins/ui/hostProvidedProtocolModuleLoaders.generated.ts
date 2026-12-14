@@ -2276,6 +2276,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_MODULE_LOADERS: Readonly<Record<st
     '@happier-dev/protocol/prompts/library/promptInvocationActionOperations': () => require('@happier-dev/protocol/prompts/library/promptInvocationActionOperations'),
     '@happier-dev/protocol/prompts/library/promptInvocationsV1': () => require('@happier-dev/protocol/prompts/library/promptInvocationsV1'),
     '@happier-dev/protocol/prompts/library/promptLibraryActionOperations': () => require('@happier-dev/protocol/prompts/library/promptLibraryActionOperations'),
+    '@happier-dev/protocol/prompts/library/promptLibraryCatalogUnavailableReasonV1': () => require('@happier-dev/protocol/prompts/library/promptLibraryCatalogUnavailableReasonV1'),
     '@happier-dev/protocol/prompts/library/promptLibraryCatalogV1': () => require('@happier-dev/protocol/prompts/library/promptLibraryCatalogV1'),
     '@happier-dev/protocol/prompts/library/promptLibraryDigests': () => require('@happier-dev/protocol/prompts/library/promptLibraryDigests'),
     '@happier-dev/protocol/prompts/library/promptLibraryRowsV1': () => require('@happier-dev/protocol/prompts/library/promptLibraryRowsV1'),

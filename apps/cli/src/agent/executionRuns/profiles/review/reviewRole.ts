@@ -2,6 +2,7 @@ import { readSessionRolesV1 } from '@happier-dev/protocol/prompts/roles/sessionR
 import { resolveRoleSelectionV1 } from '@happier-dev/protocol/prompts/roles/resolveRoleSelectionV1';
 import type { ResolvedRoleV1, RoleEngineV1 } from '@happier-dev/protocol';
 import type { AccountRoleOverridesReadV1 } from '@happier-dev/protocol/prompts/roles/roleOverrideRecordV1';
+import { RoleActionRefusalV1 } from '@happier-dev/protocol/prompts/roles/accountRoleActions';
 
 /** All run intents consume the same role selection as review. The snapshot is
  * host admission output, never an authored RPC input. */
@@ -20,7 +21,9 @@ export function resolveExecutionRunRoleV1(input: Readonly<{
   // Accepted workflow/Run and inherited Session snapshots retain their authority.
   const frozen = input.resolvedRole ?? sessionRoles?.sessionRoles[input.roleId];
   if (!frozen && input.accountRoleOverrides?.status !== 'ready') {
-    throw Object.assign(new Error('account_role_overrides_unavailable'), { code: 'account_role_overrides_unavailable' });
+    throw new RoleActionRefusalV1('account_role_overrides_unavailable', {
+      reason: input.accountRoleOverrides?.reason ?? 'source-unavailable',
+    });
   }
   const resolved = resolveRoleSelectionV1({
     roleId: input.roleId, settingsOverrides: input.accountRoleOverrides?.status === 'ready' ? input.accountRoleOverrides.overrides : undefined,
