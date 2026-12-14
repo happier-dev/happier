@@ -9990,6 +9990,7 @@ localTailscale: {
         mcp_catalog_unavailable: "セッションの開始中に MCP サーバーが変更されました。もう一度セッションを開始してください。",
         project_association_unavailable: "このセッションのプロジェクトを読み取れませんでした。Home への接続とアカウントの暗号化へのアクセスを確認してから、もう一度お試しください。",
         project_source_unavailable: "選択したプロジェクトソースを読み取れませんでした。ソースへのアクセス権を確認してから、もう一度お試しください。",
+        project_prompt_entry_unavailable: "プロジェクトに必要なプロンプトを読み込めませんでした。プロジェクトのプロンプトライブラリを確認してから、セッションをもう一度試してください。",
         project_environment_binding_unavailable: "プロジェクトに必要な環境変数のバインディングを利用できません。プロジェクトの変数と選択したプロファイルを確認してから、セッションを再試行してください。",
         agent_cli_not_runnable: "このメンバーではこのエージェントを実行できません。Happier が管理するランタイムをインストールしてください。",
         agent_runtime_daemon_service_generation_not_current: "ランナーのエージェント世代が最新ではありません。対象のマシンでセッションを再試行してください。",
