@@ -290,6 +290,15 @@ rows and choose **Remove** to confirm their removal from the draft, then choose
 **Save** to persist it. Removing a row used at **Both** phases removes its build
 and runtime bindings together.
 
+In 0.3 development, when synchronizing variables to Vercel, Cloudflare or Railway,
+an unavailable Saved Secret for a variable going to the provider stops **Save**
+before Happier stores changes or contacts the provider. The draft and its
+**Keep theirs** and **Use ours** choices stay in the editor. Replace or remove
+the named secret binding and choose **Save** again. If the secret was rotated,
+choose its current revision. Each Save syncs the applicable variables, so a secret
+you cannot open can also block changes to other rows. Cloudflare Workers skips
+build variables because its runtime variable API does not send them.
+
 <Callout title="A partial installation can keep a working deployment">
 A Store installation can create the Environment and deploy the app while its
 Domain step fails. Read the completed steps and choose **Open environment**.

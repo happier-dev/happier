@@ -7,8 +7,11 @@ type SyncInput = Pick<DeploymentTargetVariablesSyncInputV1, 'owned' | 'desiredRe
 type SyncResult = DeploymentTargetVariablesSyncResultV1;
 type FailureCode = SyncResult['failures'][number]['code'];
 type Binding = SyncInput['set'][number];
-type SupportedSource = Extract<Binding['source'], { kind: 'secret' | 'value' }>;
-type WritableBinding = Binding & { source: SupportedSource };
+type VariableWrite = { key: string; value: string; secret: boolean };
+type ReviewedBinding =
+    | { kind: 'write'; entry: VariableWrite }
+    | { kind: 'unsupported_source'; key: string }
+    | { kind: 'invalid' | 'custody_refused'; key: string; code: FailureCode };
 
 type VariableMaterializationContext = Readonly<{
     signal: AbortSignal;
@@ -22,9 +25,10 @@ type VariableMaterializationContext = Readonly<{
 export type DeploymentTargetObservedVariableV1 = Readonly<Pick<DeploymentTargetVariableMetadataV1,
     'key' | 'providerId' | 'providerRevision' | 'secret'>>;
 
-type ProviderLimits = Readonly<{
+type VariableObservation<T> = Readonly<{
+    snapshot: T;
+    variables: readonly DeploymentTargetObservedVariableV1[];
     opaqueKeys?: ReadonlySet<string>;
-    unsupportedSetKeys?: ReadonlySet<string>;
 }>;
 
 function groupObservations(observed: readonly DeploymentTargetObservedVariableV1[]) {
@@ -77,10 +81,6 @@ export function projectDeploymentTargetVariablesV1(observed: readonly Deployment
         ...retained.filter(row => !rows.get(row.key)?.some(observed => observed.providerId === row.providerId)).map(missingVariable)];
 }
 
-function hasWritableSource(binding: Binding): binding is WritableBinding {
-    return binding.source.kind === 'value' || binding.source.kind === 'secret';
-}
-
 function sameDelivery(left: Binding, right: Binding) {
     if (left.valueFormat !== right.valueFormat) return false;
     const a = left.source;
@@ -90,17 +90,54 @@ function sameDelivery(left: Binding, right: Binding) {
     return JSON.stringify(a) === JSON.stringify(b);
 }
 
-/** Plan from the provider's scoped metadata. Only acknowledged effects update retained ownership. */
-export function createDeploymentTargetVariableSyncV1(input: SyncInput, observed: readonly DeploymentTargetObservedVariableV1[],
-    limits: ProviderLimits = {}) {
-    const rows = groupObservations(observed);
-    const owned = new Map(input.owned.map(row => [row.key, row]));
-    const failures: SyncResult['failures'] = [];
-    function fail(key: string, code: FailureCode) { failures.push({ key, code }); }
-    const keep = new Set(input.keepTheirs);
-    const overwrite = new Set(input.useOurs);
-    for (const key of keep) owned.delete(key);
+export function isDeploymentVariableCustodyRefusalV1(code: string): code is
+    'secret_use_client_required' | 'secret_missing' | 'plugin_secret_custody_unavailable' {
+    return code === 'secret_use_client_required' || code === 'secret_missing' || code === 'plugin_secret_custody_unavailable';
+}
 
+export async function openDeploymentVariableSecretV1(source: Extract<Binding['source'], { kind: 'secret' }>,
+    context: VariableMaterializationContext) {
+    if (!context.services.secrets) return { ok: false as const, code: 'secret_use_client_required' as const };
+    try {
+        // The invocation service records redaction before supplying the exact Saved Secret revision.
+        const value = await context.services.secrets.readSavedSecret(source.ref,
+            { resourceRevision: source.resourceRevision, signal: context.signal });
+        return { ok: true as const, value };
+    } catch (error) {
+        if (context.signal.aborted) throw error;
+        const code = isPluginError(error) && isDeploymentVariableCustodyRefusalV1(error.code)
+            ? error.code : 'plugin_secret_custody_unavailable';
+        return { ok: false as const, code };
+    }
+}
+
+export function retainDeploymentVariableOwnershipV1(input: Pick<SyncInput, 'owned' | 'keepTheirs'>) {
+    const keep = new Set(input.keepTheirs);
+    return input.owned.filter(row => !keep.has(row.key));
+}
+
+async function materializeBinding(binding: Binding, context: VariableMaterializationContext): Promise<ReviewedBinding> {
+    const { name: key, source } = binding;
+    let value: string;
+    if (source.kind === 'value') value = source.value;
+    else if (source.kind === 'secret') {
+        const opened = await openDeploymentVariableSecretV1(source, context);
+        if (!opened.ok) return { kind: 'custody_refused', key, code: opened.code };
+        value = opened.value;
+    } else return { kind: 'unsupported_source', key };
+    return { kind: 'write', entry: { key, secret: source.kind === 'secret',
+        value: binding.valueFormat === 'otelAuthorizationHeader' ? encodeTelemetryAuthorizationHeaderV1(value) : value } };
+}
+
+/** Resolve custody before observing provider state. Only acknowledged effects update retained ownership. */
+export async function createDeploymentTargetVariableSyncV1<T>(
+    input: SyncInput,
+    context: VariableMaterializationContext,
+    observe: () => Promise<VariableObservation<T>>,
+    { unsupportedSetKeys }: { unsupportedSetKeys?: ReadonlySet<string> } = {},
+) {
+    const keep = new Set(input.keepTheirs);
+    const owned = new Map(retainDeploymentVariableOwnershipV1(input).map(row => [row.key, row]));
     const desired = new Map<string, Binding>();
     const conflicts = new Set<string>();
     for (const binding of input.set) {
@@ -109,17 +146,38 @@ export function createDeploymentTargetVariableSyncV1(input: SyncInput, observed:
         desired.set(binding.name, binding);
     }
 
-    const set: WritableBinding[] = [];
-    for (const [key, binding] of desired) {
-        if (keep.has(key)) continue;
+    const reviewed = await Promise.all([...desired].filter(([key]) => !keep.has(key))
+        .map(async ([key, binding]): Promise<ReviewedBinding> => {
+            if (conflicts.has(key)) return { kind: 'invalid', key, code: 'deployment_conflict' };
+            if (unsupportedSetKeys?.has(key)) return { kind: 'invalid', key, code: 'deployment_content_unavailable' };
+            return materializeBinding(binding, context);
+        }));
+    const custodyFailures = reviewed.flatMap(binding => binding.kind === 'custody_refused'
+        ? [{ key: binding.key, code: binding.code }] : []);
+    if (custodyFailures.length) {
+        const result: SyncResult = { v: 1, owned: [...owned.values()], variables: [], failures: custodyFailures };
+        return { kind: 'custody_refused' as const, result };
+    }
+
+    const { snapshot, variables, opaqueKeys } = await observe();
+    const rows = groupObservations(variables);
+    const overwrite = new Set(input.useOurs);
+    const failures: SyncResult['failures'] = [];
+    function fail(key: string, code: FailureCode) { failures.push({ key, code }); }
+
+    const set: VariableWrite[] = [];
+    for (const binding of reviewed) {
+        const key = binding.kind === 'write' ? binding.entry.key : binding.key;
+        if (binding.kind === 'invalid' || binding.kind === 'custody_refused') {
+            fail(key, binding.code);
+            continue;
+        }
         const current = rows.get(key)?.[0];
         const retained = owned.get(key);
-        if (conflicts.has(key)) fail(key, 'deployment_conflict');
-        else if (limits.unsupportedSetKeys?.has(key)) fail(key, 'deployment_content_unavailable');
-        else if ((!current && limits.opaqueKeys?.has(key)) || (current && !overwrite.has(key)
+        if ((!current && opaqueKeys?.has(key)) || (current && !overwrite.has(key)
             && (current.providerId !== retained?.providerId || variableDrift(current, retained) === 'changed'))) {
             fail(key, 'deployment_conflict');
-        } else if (hasWritableSource(binding)) set.push(binding);
+        } else if (binding.kind === 'write') set.push(binding.entry);
         else fail(key, 'deployment_content_unavailable');
     }
 
@@ -131,33 +189,6 @@ export function createDeploymentTargetVariableSyncV1(input: SyncInput, observed:
         if (!current) owned.delete(key);
         else if (variableDrift(current, retained) === 'changed' && !overwrite.has(key)) fail(key, 'deployment_conflict');
         else remove.push(current);
-    }
-
-    async function materialize(binding: WritableBinding, context: VariableMaterializationContext):
-        Promise<{ value: string; secret: boolean } | null> {
-        const source = binding.source;
-        let value: string;
-        if (source.kind === 'value') value = source.value;
-        else {
-            if (!context.services.secrets) {
-                fail(binding.name, 'secret_use_client_required');
-                return null;
-            }
-            try {
-                // The invocation service records redaction before supplying the exact Saved Secret revision.
-                value = await context.services.secrets.readSavedSecret(source.ref,
-                    { resourceRevision: source.resourceRevision, signal: context.signal });
-            } catch (error) {
-                const nativeCode = isPluginError(error) ? error.code : undefined;
-                const code = nativeCode === 'plugin_service_unavailable' ? 'plugin_secret_custody_unavailable'
-                    : nativeCode === 'secret_use_client_required' || nativeCode === 'secret_missing'
-                        || nativeCode === 'plugin_secret_custody_unavailable' ? nativeCode : 'outcome_unknown';
-                fail(binding.name, code);
-                return null;
-            }
-        }
-        return { value: binding.valueFormat === 'otelAuthorizationHeader' ? encodeTelemetryAuthorizationHeaderV1(value) : value,
-            secret: source.kind === 'secret' };
     }
 
     function acknowledgeSet(row: DeploymentTargetObservedVariableV1) {
@@ -180,5 +211,5 @@ export function createDeploymentTargetVariableSyncV1(input: SyncInput, observed:
         return { v: 1, variables: projectVariables(latest ? groupObservations(latest) : rows, owned),
             owned: [...owned.values()], failures };
     }
-    return { set, remove, materialize, acknowledgeSet, acknowledgeRemove, fail, result };
+    return { kind: 'ready' as const, snapshot, set, remove, acknowledgeSet, acknowledgeRemove, fail, result };
 }

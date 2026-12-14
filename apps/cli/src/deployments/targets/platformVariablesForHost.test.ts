@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { ActionExecutorContext } from '@happier-dev/protocol';
 import { createDeploymentVariableBindingV1 } from '@happier-dev/deployment-protocol/testing/v1';
 import { DeploymentEnvironmentContentV1Schema } from '@happier-dev/deployments/contracts/v1';
@@ -253,4 +254,40 @@ describe('createPlatformVariablesForHost prepareRead telemetry destinations', ()
         expect(prepared).not.toBeNull();
         expect('ownedTelemetryDestinations' in (admittedInput ?? {})).toBe(false);
     });
+});
+
+it.each([
+    { targetKind: 'vercel', errorCode: 'secret_missing', details: { key: 'OTEL_EXPORTER_OTLP_HEADERS' } },
+    { targetKind: 'cloudflare-workers', errorCode: 'secret_missing', details: { key: 'OTEL_EXPORTER_OTLP_HEADERS' } },
+    { targetKind: 'cloudflare-workers', errorCode: 'action_forbidden', details: { requiredFact: 'action_access' } },
+] as const)('preserves $errorCode before invoking $targetKind collector sync', async ({ targetKind, errorCode, details }) => {
+    const fixture = createDeploymentTargetRoleAdmissionFixture('variables.sync');
+    const detail = fixture.state.environment;
+    const targetLink = { ...detail.targetLinks[0]!.targetLink, targetKind };
+    const content = DeploymentEnvironmentContentV1Schema.parse({ ...detail.content, bindings: [
+        { ...createDeploymentVariableBindingV1({ phase: 'runtime', name: 'OTEL_EXPORTER_OTLP_ENDPOINT',
+            source: { kind: 'value', value: 'https://collector.example.test/' } }), managedBy: 'telemetry' },
+        { ...createDeploymentVariableBindingV1({ phase: 'runtime', name: 'OTEL_EXPORTER_OTLP_HEADERS',
+            source: { kind: 'secret', ref: 'happier:shared-secret:v1:telemetry', resourceRevision: 7 } }),
+            managedBy: 'telemetry', valueFormat: 'otelAuthorizationHeader' },
+    ] });
+    const platform = createPlatformVariablesForHost({ readEnvironment: async () => detail,
+        withTargetRole: async (_selector, _environment, _role, run) => run({ common: fixture.input,
+            action: { pluginId: fixture.request.pluginId, localId: fixture.request.localId }, admit: async () => {} } as never) });
+    const calls: string[] = [];
+    const context = { hostReviewedChild: { invoke: async () => {
+        calls.push('provider');
+        throw new Error('Provider child must stay untouched on a custody refusal');
+    } } } as unknown as ActionExecutorContext;
+    await expect(platform.sync({ context, environment: { ok: true, environment: detail.environment, targetLinks: [targetLink] },
+        targetLink, previousContent: detail.content, content, linkContent: detail.targetLinks[0]!.content!,
+        input: { serverId: 'home', environmentId: detail.environment.id, expectedRevision: detail.environment.revision,
+            telemetryMachineId: 'collector', set: [], remove: [] },
+        async acknowledgeTelemetryBearer(reference) {
+            calls.push(`custody:${reference.resourceRevision}`);
+            throw createActionExecuteFailureError({ ok: false, errorCode, error: errorCode, effectAttempted: false,
+                ...(errorCode === 'action_forbidden' ? { details } : {}) });
+        },
+    })).rejects.toMatchObject({ errorCode, effectAttempted: false, details });
+    expect(calls).toEqual(['custody:7']);
 });

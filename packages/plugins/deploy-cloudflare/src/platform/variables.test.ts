@@ -36,7 +36,7 @@ it('reads and synchronizes variables on a newly created Pages project with null 
   try {
     await expect(kit.invokeAction('pages-variables-read', { ...common, owned: [] }))
       .resolves.toEqual({ v: 1, variables: [] });
-    await expect(kit.invokeAction('pages-variables-sync', { ...sync, set: [binding('COR6_QA', 'round3')] }))
+    await expect(kit.invokeAction('pages-variables-sync', { ...sync, set: [{ ...binding('COR6_QA', 'round3'), phase: 'build' }] }))
       .resolves.toMatchObject({ failures: [], owned: [{ ...owned('COR6_QA'), desiredRevision: sync.desiredRevision }],
         variables: [{ key: 'COR6_QA', present: true, owned: true }] });
     expect(written).toEqual({ deployment_configs: { production: { env_vars: {
@@ -45,7 +45,7 @@ it('reads and synchronizes variables on a newly created Pages project with null 
   } finally { await kit.dispose(); }
 });
 
-it('encodes a telemetry Saved Secret only in the sensitive provider write', async () => {
+it.each(['runtime', 'build'] as const)('encodes a %s Saved Secret only in the sensitive provider write', async phase => {
   const rawToken = 'telemetry-fixture-token';
   let written: Record<string, unknown> | undefined;
   const http = createPluginHttpFixture({ async request(request) {
@@ -60,7 +60,7 @@ it('encodes a telemetry Saved Secret only in the sensitive provider write', asyn
       get: unsupported, set: unsupported, delete: unsupported } } });
   try {
     const result = await kit.invokeAction('pages-variables-sync', { ...sync,
-      set: [{ ...createDeploymentVariableBindingV1({ name: 'OTEL_EXPORTER_OTLP_HEADERS', phase: 'runtime',
+      set: [{ ...createDeploymentVariableBindingV1({ name: 'OTEL_EXPORTER_OTLP_HEADERS', phase,
         source: { kind: 'secret', ref: 'happier:shared-secret:v1:telemetry', resourceRevision: 1 } }),
         managedBy: 'telemetry', valueFormat: 'otelAuthorizationHeader' }] });
     expect(written).toMatchObject({ deployment_configs: { production: { env_vars: {
@@ -211,24 +211,32 @@ it('requires Use ours for foreign keys and relinquishes Keep theirs', async () =
   } finally { await kit.dispose(); }
 });
 
-it('does not send a secret write when Saved Secret custody is unavailable', async () => {
+it('does not contact Pages when a mixed sync needs a client to open a Saved Secret', async () => {
   const requests: HttpRequest[] = [];
+  const env = { KEEP: { type: 'plain_text', value: 'provider-owned' } };
   const http = createPluginHttpFixture({ async request(request) {
     requests.push(request);
-    return response({ id: 'project-exact', name: 'my-project', deployment_configs: { production: { env_vars: {} } } });
+    if (request.method === 'PATCH') {
+      const body = JSON.parse(new TextDecoder().decode(request.body));
+      if (body.deployment_configs.production.env_vars.KEEP === null) Reflect.deleteProperty(env, 'KEEP');
+    }
+    return response({ id: 'project-exact', name: 'my-project', deployment_configs: { production: { env_vars: env } } });
   } });
-  const kit = await createPluginTestkit({ manifest: entry.manifest, module: entry, services: { http } });
+  const refused = async (): Promise<never> => { throw new PluginError({ code: 'secret_use_client_required' }); };
+  const kit = await createPluginTestkit({ manifest: entry.manifest, module: entry, services: { http, secrets: {
+    readSavedSecret: refused, saveShared: refused, status: refused, get: refused, set: refused, delete: refused,
+  } } });
   try {
-    // This is the public testkit's absent-service boundary, not a simulated Account/keyless
-    // custody refusal. Real plain/full-key/keyless behavior belongs to P42 conformance.
-    await expect(kit.invokeAction('pages-variables-sync', { ...sync,
+    const result = await kit.invokeAction('pages-variables-sync', { ...sync, owned: [owned('KEEP')], keepTheirs: ['KEEP'], remove: ['KEEP'],
       set: [binding('GOOD', 'plain'), createDeploymentVariableBindingV1({ phase: 'runtime', name: 'SECRET', source: {
         kind: 'secret', ref: 'happier:shared-secret:v1:fixture', resourceRevision: 3,
-      } })] })).resolves.toMatchObject({
-        owned: [{ key: 'GOOD', providerId: 'GOOD', desiredRevision: 2 }],
-        failures: [{ key: 'SECRET', code: 'outcome_unknown' }],
-      });
-    expect(requests.map(request => request.method)).toEqual(['GET', 'PATCH']);
+      } })] });
+    expect(requests).toEqual([]);
+    expect(result).toMatchObject({ variables: [], failures: [{ key: 'SECRET', code: 'secret_use_client_required' }] });
+    const retained = (result as { owned: ReturnType<typeof owned>[] }).owned;
+    await kit.invokeAction('pages-variables-sync', { ...sync, desiredRevision: 3,
+      owned: retained, remove: retained.map(row => row.key) });
+    expect(env.KEEP).toEqual({ type: 'plain_text', value: 'provider-owned' });
   } finally { await kit.dispose(); }
 });
 
@@ -557,7 +565,35 @@ it.each(['activate', 'remove'] as const)('refuses to %s a destination named for 
   } finally { await kit.dispose(); }
 });
 
-it('materializes planned.set secrets concurrently ahead of bounded-concurrency secret writes with deterministic index-order failures', async () => {
+it('reports the collector Saved Secret refusal before activating an owned Worker destination', async () => {
+  const slug = 'owned-trace';
+  const requests: string[] = [];
+  const http = createPluginHttpFixture({ async request(request) {
+    requests.push(request.method ?? 'GET');
+    return response([{ slug, name: 'happier-link-traces-10000000-0000-4000-8000-000000000001', enabled: false,
+      configuration: { type: 'logpush', logpushDataset: 'opentelemetry-traces', headers: {} }, scripts: [] }]);
+  } });
+  const unused = async (): Promise<never> => { throw new Error('Unexpected secret operation'); };
+  const kit = await createPluginTestkit({ manifest: entry.manifest, module: entry, services: { http, secrets: {
+    readSavedSecret: async () => { throw new PluginError({ code: 'secret_missing' }); },
+    saveShared: unused, status: unused, get: unused, set: unused, delete: unused,
+  } } });
+  try {
+    const result = await kit.invokeAction('workers-variables-sync', { ...sync,
+      providerIdentity: { ...common.providerIdentity, providerResourceId: 'worker-exact' },
+      providerEnvironment: { kind: 'native', selection: { kind: 'script', scriptName: 'worker-exact' } },
+      preparedNative: { projectName: 'worker-exact' },
+      telemetryDestination: { decision: 'activate', owned: [{ type: 'traces', slug }], collectorUrl: 'https://collector.example.test',
+        bearer: { kind: 'secret', ref: 'happier:shared-secret:v1:telemetry', resourceRevision: 7 } },
+    });
+    expect(result).toMatchObject({ telemetryDestination: {
+      owned: [{ type: 'traces', slug }], configured: [], failures: [{ type: 'traces', code: 'secret_missing' }],
+    } });
+    expect(requests).toEqual(['GET']);
+  } finally { await kit.dispose(); }
+});
+
+it.each([true, false])('opens all Worker secrets before provider I/O (custody refused: %s)', async custodyRefused => {
   const waitOrTimeout = (gate: Promise<void>) => Promise.race([gate, new Promise<void>(resolve => setTimeout(resolve, 150))]);
   let secretInFlight = 0;
   let secretPeak = 0;
@@ -566,8 +602,10 @@ it('materializes planned.set secrets concurrently ahead of bounded-concurrency s
   let writeInFlight = 0;
   let writePeak = 0;
   const writtenNames: string[] = [];
+  const requests: string[] = [];
 
   const http = createPluginHttpFixture({ async request(request) {
+    requests.push(request.method ?? 'GET');
     if (request.method === 'GET') return response({ bindings: [] });
     writeInFlight += 1;
     writePeak = Math.max(writePeak, writeInFlight);
@@ -589,8 +627,8 @@ it('materializes planned.set secrets concurrently ahead of bounded-concurrency s
         try {
           if (secretInFlight === 4) releaseSecrets();
           else await waitOrTimeout(secretGate);
-          if (ref.endsWith(':c')) throw new PluginError({ code: 'secret_missing' });
-          if (ref.endsWith(':a')) {
+          if (custodyRefused && ref.endsWith(':c')) throw new PluginError({ code: 'secret_missing' });
+          if (custodyRefused && ref.endsWith(':a')) {
             await new Promise(resolve => setTimeout(resolve, 15));
             throw new PluginError({ code: 'plugin_service_unavailable' });
           }
@@ -611,18 +649,17 @@ it('materializes planned.set secrets concurrently ahead of bounded-concurrency s
         createDeploymentVariableBindingV1({ phase: 'runtime', name: 'SECRET_D', source: { kind: 'secret', ref: 'happier:shared-secret:v1:d', resourceRevision: 1 } }),
       ] });
     expect(secretPeak).toBe(4);
-    expect(writePeak).toBe(2);
-    expect(writtenNames).toEqual(['SECRET_B', 'SECRET_D']);
-    expect(result).toMatchObject({
-      owned: [
-        { key: 'SECRET_B', providerId: 'SECRET_B', desiredRevision: 2 },
-        { key: 'SECRET_D', providerId: 'SECRET_D', desiredRevision: 2 },
-      ],
-      failures: [
+    if (custodyRefused) {
+      expect(requests).toEqual([]);
+      expect(result).toMatchObject({ owned: [], variables: [], failures: [
         { key: 'SECRET_A', code: 'plugin_secret_custody_unavailable' },
         { key: 'SECRET_C', code: 'secret_missing' },
-      ],
-    });
+      ] });
+    } else {
+      expect(writePeak).toBe(4);
+      expect(writtenNames).toEqual(['SECRET_A', 'SECRET_B', 'SECRET_C', 'SECRET_D']);
+      expect(result).toMatchObject({ owned: writtenNames.map(key => ({ key, providerId: key, desiredRevision: 2 })), failures: [] });
+    }
   } finally { await kit.dispose(); }
 });
 

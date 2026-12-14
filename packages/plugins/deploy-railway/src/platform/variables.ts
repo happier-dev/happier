@@ -106,14 +106,13 @@ function mutationFailureCode(error: unknown): FailureCode {
 async function sync(input: Sync, context: VariablesContext): Promise<SyncResult> {
   const coordinates = readRailwayCoordinates(input);
   const graphql = railwayGraphql(context);
-  const observed = await observe(graphql, coordinates, context);
-  const planned = createDeploymentTargetVariableSyncV1(input, [...observed.values()]);
-  const materialized = await Promise.all(planned.set.map(binding => planned.materialize(binding, context)));
-  const updates = new Map<string, string>();
-  for (let i = 0; i < planned.set.length; i++) {
-    const entry = materialized[i];
-    if (entry) updates.set(planned.set[i]!.name, entry.value);
-  }
+  const planned = await createDeploymentTargetVariableSyncV1(input, context, async () => {
+    const snapshot = await observe(graphql, coordinates, context);
+    return { snapshot, variables: [...snapshot.values()] };
+  });
+  if (planned.kind === 'custody_refused') return planned.result;
+  const observed = planned.snapshot;
+  const updates = new Map(planned.set.map(({ key, value }) => [key, value]));
 
   async function apply(keys: readonly string[], effect: () => Promise<void>): Promise<{ ok: boolean; failureCode?: FailureCode }> {
     if (keys.length === 0) return { ok: false };

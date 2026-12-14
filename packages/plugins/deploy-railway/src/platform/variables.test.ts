@@ -1,5 +1,5 @@
 import { createDeploymentVariableBindingV1 } from '@happier-dev/deployment-protocol/testing/v1';
-import { definePlugin } from '@happier-dev/plugin-sdk';
+import { definePlugin, PluginError } from '@happier-dev/plugin-sdk';
 import type { HttpService } from '@happier-dev/plugin-sdk/http';
 import { createPluginHttpFixture, createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
 import { expect, it } from 'vitest';
@@ -107,8 +107,8 @@ it('merges reviewed values in one request, reconciles ownership, and deletes onl
     const result = await kit.invokeAction('variables-sync', { ...syncInput,
       owned: [ownership('SEALED', 'sealed-id'), ownership('CHANGED', 'changed-id'),
         ownership('DELETE', 'delete-id'), ownership('REPLACED', 'retired-id')],
-      keepTheirs: ['SEALED'], useOurs: ['REVIEWED'], set: [binding('CHANGED'), binding('FOREIGN'), binding('REVIEWED'), binding('REGION'),
-        { ...createDeploymentVariableBindingV1({ phase: 'runtime', name: 'OTEL_EXPORTER_OTLP_HEADERS',
+      keepTheirs: ['SEALED'], useOurs: ['REVIEWED'], set: [binding('CHANGED'), binding('FOREIGN'), binding('REVIEWED'), { ...binding('REGION'), phase: 'build' },
+        { ...createDeploymentVariableBindingV1({ phase: 'build', name: 'OTEL_EXPORTER_OTLP_HEADERS',
           source: { kind: 'secret', ref, resourceRevision: 3 } }), valueFormat: 'otelAuthorizationHeader' }],
       remove: ['SEALED', 'DELETE', 'REPLACED', 'UNKNOWN'],
     });
@@ -202,7 +202,7 @@ it('keeps ownership when an acknowledged deletion is still visible on Railway', 
   } finally { await kit.dispose(); }
 });
 
-it('materializes planned.set secrets concurrently while preserving deterministic update order', async () => {
+it.each([true, false])('opens Saved Secrets in parallel before Railway GraphQL (custody refused: %s)', async custodyRefused => {
   const h = boundary([
     response(page([])),
     response({ variableCollectionUpsert: true }),
@@ -228,6 +228,7 @@ it('materializes planned.set secrets concurrently while preserving deterministic
           try {
             if (ref === 'happier:shared-secret:v1:a') {
               await Promise.race([firstGate, new Promise<void>(resolve => setTimeout(resolve, 150))]);
+              if (custodyRefused) throw new PluginError({ code: 'secret_missing' });
               return 'val-a';
             }
             releaseFirst();
@@ -249,6 +250,11 @@ it('materializes planned.set secrets concurrently while preserving deterministic
       ],
     });
     expect(peak).toBe(2);
+    if (custodyRefused) {
+      expect(h.requests).toEqual([]);
+      expect(result).toMatchObject({ owned: [], variables: [], failures: [{ key: 'SECRET_A', code: 'secret_missing' }] });
+      return;
+    }
     expect(result).toMatchObject({ failures: [], owned: [
       { ...ownership('SECRET_A', 'a-id', newRevision), desiredRevision: 2 },
       { ...ownership('SECRET_B', 'b-id', newRevision), desiredRevision: 2 },

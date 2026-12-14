@@ -80,27 +80,18 @@ async function read(input: Read, ctx: VercelAccountIo): Promise<DeploymentTarget
 
 /** https://vercel.com/docs/rest-api/projects/create-one-or-more-environment-variables */
 async function sync(input: Sync, ctx: VariablesContext): Promise<DeploymentTargetVariablesSyncResultV1> {
-  const observed = await readSnapshot(input, ctx);
-  const planned = createDeploymentTargetVariableSyncV1(input, observed.variables);
+  const planned = await createDeploymentTargetVariableSyncV1(input, ctx, async () => {
+    const snapshot = await readSnapshot(input, ctx);
+    return { snapshot, variables: snapshot.variables };
+  });
+  if (planned.kind === 'custody_refused') return planned.result;
+  const observed = planned.snapshot;
   const environment = scope(input);
-  const failures = planned.result().failures;
-  const materializeFailureStart = failures.length;
-  const materialized = await Promise.all(planned.set.map(binding => planned.materialize(binding, ctx)));
-  if (failures.length - materializeFailureStart > 1) {
-    const setOrder = new Map(planned.set.map((binding, index) => [binding.name, index]));
-    const sorted = failures.slice(materializeFailureStart)
-      .sort((left, right) => (setOrder.get(left.key) ?? 0) - (setOrder.get(right.key) ?? 0));
-    failures.splice(materializeFailureStart, sorted.length, ...sorted);
-  }
-  const batch = [];
-  for (let i = 0; i < planned.set.length; i++) {
-    const binding = planned.set[i]!;
-    const entry = materialized[i];
-    if (!entry) continue;
-    batch.push({ key: binding.name, value: entry.value, type: entry.secret ? 'sensitive' : 'plain',
-      ...(environment.kind === 'custom' ? { customEnvironmentIds: [environment.id] } : { target: [environment.kind],
-        ...(environment.kind === 'preview' && environment.gitBranch !== undefined ? { gitBranch: environment.gitBranch } : {}) }) });
-  }
+  const batch = planned.set.map(({ key, value, secret }) => ({
+    key, value, type: secret ? 'sensitive' : 'plain',
+    ...(environment.kind === 'custom' ? { customEnvironmentIds: [environment.id] } : { target: [environment.kind],
+      ...(environment.kind === 'preview' && environment.gitBranch !== undefined ? { gitBranch: environment.gitBranch } : {}) }),
+  }));
   if (batch.length > 0) {
     try {
       const url = new URL(vercelEndpoint(`/v10/projects/${encodeURIComponent(input.providerIdentity.providerResourceId)}/env`, input.providerIdentity.providerAccountId));

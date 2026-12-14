@@ -2022,14 +2022,17 @@ const _BUNDLED_AGENT_DEFINITIONS_BY_ID = ({
   ],
   "cli": {
     "auth": {
-      "credentialPaths": [
-        "~/.copilot/config.json"
-      ],
       "environmentVariables": [
         "COPILOT_GITHUB_TOKEN",
         "GH_TOKEN",
         "GITHUB_TOKEN"
       ],
+      "githubCliFallback": {
+        "hostEnvironmentVariables": [
+          "COPILOT_GH_HOST",
+          "GH_HOST"
+        ]
+      },
       "loginLaunches": [
         {
           "args": [
@@ -2039,6 +2042,15 @@ const _BUNDLED_AGENT_DEFINITIONS_BY_ID = ({
         }
       ],
       "missingCredentialState": "unknown",
+      "nativeLoginRecord": {
+        "accountsField": "loggedInUsers",
+        "filename": "config.json",
+        "loginField": "login",
+        "nativeHome": {
+          "defaultRelativePath": ".copilot",
+          "environmentKey": "COPILOT_HOME"
+        }
+      },
       "support": "login_terminal"
     },
     "displayName": "GitHub Copilot CLI",
@@ -2433,6 +2445,12 @@ const _BUNDLED_AGENT_DEFINITIONS_BY_ID = ({
     "displayName": "Devin CLI",
     "executable": {
       "binaryName": "devin",
+      "knownEnvironmentBinDirs": [
+        {
+          "envVar": "LOCALAPPDATA",
+          "relativeDir": "devin/cli/bin"
+        }
+      ],
       "knownUserBinDirSuffixes": [
         ".local/bin"
       ],
@@ -2444,7 +2462,42 @@ const _BUNDLED_AGENT_DEFINITIONS_BY_ID = ({
       "guideUrl": "https://docs.devin.ai/work-with-devin/devin-cli",
       "managed": null,
       "manual": {
-        "kind": "command"
+        "kind": "vendor_recipe",
+        "recipes": {
+          "darwin": [
+            {
+              "args": [
+                "-o",
+                "pipefail",
+                "-c",
+                "curl -fsSL https://cli.devin.ai/install.sh | bash"
+              ],
+              "cmd": "bash"
+            }
+          ],
+          "linux": [
+            {
+              "args": [
+                "-o",
+                "pipefail",
+                "-c",
+                "curl -fsSL https://cli.devin.ai/install.sh | bash"
+              ],
+              "cmd": "bash"
+            }
+          ],
+          "win32": [
+            {
+              "args": [
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                "Invoke-RestMethod https://static.devin.ai/cli/setup.ps1 | Invoke-Expression"
+              ],
+              "cmd": "powershell.exe"
+            }
+          ]
+        }
       }
     }
   },
@@ -3626,6 +3679,13 @@ const _BUNDLED_AGENT_DEFINITIONS_BY_ID = ({
             "login"
           ],
           "kind": "primary"
+        },
+        {
+          "args": [
+            "login",
+            "--use-device-flow"
+          ],
+          "kind": "device_code"
         }
       ],
       "nonInteractiveStatusProbe": true,

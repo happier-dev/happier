@@ -10,7 +10,8 @@ import type { PluginAccountActionContext } from '@happier-dev/plugin-sdk/actions
 import { isObject } from '../connectedAccounts/probe.js';
 import { request, requestTeardownResource, type CloudflareAccountIo, type DeploymentContext } from './deploymentHttp.js';
 import { pagesCommon, pagesIo } from './pagesPrepare.js';
-import { createDeploymentTargetVariableSyncV1, projectDeploymentTargetVariablesV1,
+import { createDeploymentTargetVariableSyncV1, openDeploymentVariableSecretV1, projectDeploymentTargetVariablesV1,
+  retainDeploymentVariableOwnershipV1,
   type DeploymentTargetObservedVariableV1 } from '@happier-dev/deployment-protocol/v1';
 import { cloudflareRoleSchema, type CloudflareRoleInput } from './targetSelection.js';
 
@@ -104,16 +105,20 @@ async function sync(product: Product, input: Sync, context: VariablesContext): P
   const destination = input.telemetryDestination;
   if (destination && product !== 'workers') refuse('unsupported_action');
   if (destination && (destination.decision === 'activate' || (input.set.length === 0 && input.remove.length === 0))) {
-    return { v: 1, owned: input.owned, variables: [], failures: [],
+    return { v: 1, owned: retainDeploymentVariableOwnershipV1(input), variables: [], failures: [],
       telemetryDestination: await syncWorkerTelemetryDestination(input, destination, context) };
   }
-  const observed = await snapshot(product, input, context);
   // Worker Builds uses a separate trigger-scoped API. Runtime settings cannot
   // satisfy any build row, even when a same-name runtime row follows it.
-  const planned = createDeploymentTargetVariableSyncV1(input, [...observed.variables.values()], product === 'workers' ? {
-    opaqueKeys: observed.bindingNames,
+  const planned = await createDeploymentTargetVariableSyncV1(input, context, async () => {
+    const observed = await snapshot(product, input, context);
+    return { snapshot: observed, variables: [...observed.variables.values()],
+      ...(product === 'workers' ? { opaqueKeys: observed.bindingNames } : {}) };
+  }, product === 'workers' ? {
     unsupportedSetKeys: new Set(input.set.filter(binding => binding.phase !== 'runtime').map(binding => binding.name)),
   } : {});
+  if (planned.kind === 'custody_refused') return planned.result;
+  const observed = planned.snapshot;
   async function sendWrite(
     path: string,
     method: 'PATCH' | 'PUT' | 'DELETE',
@@ -136,21 +141,7 @@ async function sync(product: Product, input: Sync, context: VariablesContext): P
     }
     return { ok: true };
   }
-  const failures = planned.result().failures;
-  const materializeFailureStart = failures.length;
-  const materialized = await Promise.all(planned.set.map(binding => planned.materialize(binding, context)));
-  if (failures.length - materializeFailureStart > 1) {
-    const setOrder = new Map(planned.set.map((binding, index) => [binding.name, index]));
-    const sorted = failures.slice(materializeFailureStart)
-      .sort((left, right) => (setOrder.get(left.key) ?? 0) - (setOrder.get(right.key) ?? 0));
-    failures.splice(materializeFailureStart, sorted.length, ...sorted);
-  }
-  const setEntries: Array<{ key: string; value: string; secret: boolean }> = [];
-  for (let i = 0; i < planned.set.length; i++) {
-    const binding = planned.set[i]!;
-    const entry = materialized[i];
-    if (entry) setEntries.push({ key: binding.name, value: entry.value, secret: entry.secret });
-  }
+  const setEntries = planned.set;
   const removeKeys = planned.remove.map(row => row.key);
 
   if (product === 'pages') {
@@ -437,7 +428,8 @@ async function syncWorkerTelemetryDestination(input: Sync, intent: DestinationIn
     const code = destinationFailure(error);
     return { owned, configured, failures: targets.map(({ type }) => ({ type, code })) };
   }
-  let bearer: Promise<string> | undefined;
+  const hasOwnedDestination = [...names.values()].some(value => typeof value === 'string');
+  const bearer = hasOwnedDestination ? await openDeploymentVariableSecretV1(intent.bearer, context) : undefined;
   const results = await Promise.all(targets.map(async ({ type, handle }) => {
     const dataset = 'opentelemetry-' + type;
     const configuration = { type: 'logpush', url: new URL('/v1/' + type, intent.collectorUrl).href };
@@ -446,11 +438,10 @@ async function syncWorkerTelemetryDestination(input: Sync, intent: DestinationIn
       if (lookedUp === undefined) refuse('provider_request_failed');
       if (lookedUp instanceof PluginError) throw lookedUp;
       const name = lookedUp;
-      if (!context.services.secrets) refuse('secret_use_client_required');
-      bearer ??= context.services.secrets.readSavedSecret(intent.bearer.ref,
-        { resourceRevision: intent.bearer.resourceRevision, signal: context.signal });
+      if (!bearer) refuse('provider_request_failed');
+      if (!bearer.ok) refuse(bearer.code);
       const reply = await request(io, providerAccountId, destinationPathForSlug(handle.slug), 'send', ['write', 'PATCH'], {
-        enabled: true, configuration: { ...configuration, headers: { Authorization: 'Bearer ' + await bearer }, replaceHeaders: true },
+        enabled: true, configuration: { ...configuration, headers: { Authorization: 'Bearer ' + bearer.value }, replaceHeaders: true },
       });
       if ('code' in reply) throw new PluginError({ code: reply.code });
       const value = reply.value;

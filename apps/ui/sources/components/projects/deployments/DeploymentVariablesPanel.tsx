@@ -446,7 +446,7 @@ export const DeploymentVariablesPanel = React.memo(
             } else {
               void provider.refresh();
             }
-          } else {
+          } else if (result.ok || ('effectAttempted' in result ? result.effectAttempted !== false : true)) {
             void provider.refresh();
           }
         }
@@ -459,7 +459,7 @@ export const DeploymentVariablesPanel = React.memo(
         const next = readDeploymentActionError(error);
         if (next.kind === 'approval') props.review.request(next.artifactId);
         setOutcome(next);
-        if (props.providerTargetLinkId) void provider.refresh();
+        if (props.providerTargetLinkId && (next.kind !== 'refused' || next.failure?.effectAttempted !== false)) void provider.refresh();
         return false;
       }
     };
@@ -1553,10 +1553,15 @@ function SaveOutcome(
     );
   }
   if (outcome.kind !== 'refused') return null;
+  const failureDetails = outcome.failure?.details;
+  const details = failureDetails && typeof failureDetails === 'object' && 'details' in failureDetails
+    ? failureDetails.details : failureDetails;
+  const key = details && typeof details === 'object' && 'key' in details && typeof details.key === 'string'
+    ? details.key : undefined;
   if (outcome.failure?.effectAttempted) return <AttentionBanner
     testID="project-deployments.environment.variables.provider.unpersisted" tone="warning"
     title={t('projects.deployments.providerVariablesUnpersisted')}
-    description={t('projects.deployments.providerVariablesUnpersistedBody')} details={[outcome.code]} />;
+    description={t('projects.deployments.providerVariablesUnpersistedBody')} details={[key ? `${key}: ${outcome.code}` : outcome.code]} />;
   return (
     <AttentionBanner
       testID={`project-deployments.environment.variables.refused.${outcome.reason}`}
@@ -1567,7 +1572,7 @@ function SaveOutcome(
           ? t('projects.deployments.managersOnly')
           : t('projects.deployments.nothingChanged')
       }
-      details={[outcome.code]}
+      details={[key ? `${key}: ${outcome.code}` : outcome.code]}
     />
   );
 }

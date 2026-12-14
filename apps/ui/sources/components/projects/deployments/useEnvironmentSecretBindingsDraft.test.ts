@@ -66,6 +66,56 @@ describe('Environment Variables consumer draft', () => {
             ? { ok: false, error: 'invalid_binding' } : { ok: true });
     });
 
+    it('keeps both provider choices and the two edited rows when Save refuses a secret', async () => {
+        const homeId = `srv_${'8'.repeat(32)}`;
+        const serverId = await homes.addHome({ name: 'Provider Save refusal', serverUrl: 'https://provider-save-refusal.test',
+            serverIdentityId: homeId, accountId: 'owner', currentAccount: true });
+        const lifetime = (await captureAccount(serverId)).accountLifetime;
+        const base = createDeploymentEnvironmentDetailV1();
+        const detail = { ...base, environment: { ...base.environment, serverId: homeId }, content: { ...base.content, bindings: [] } };
+        const token = createDeploymentSecretVariableBindingV1({ name: 'APP_TOKEN', phase: 'runtime', resourceId: 'unavailable', resourceRevision: 1 });
+        const choices = { keepTheirs: ['KEEP'], useOurs: ['APP_MODE'] };
+        const refusal = { ok: false as const, error: 'secret_missing', errorCode: 'secret_missing',
+            details: { key: 'APP_TOKEN' }, effectAttempted: false };
+        const savedInputs: ReturnType<typeof DeploymentActionInputSchemasV1['deployments.bindings.set']['parse']>[] = [];
+        homes.answer(serverId, `GET /v1/deployments/environments/${detail.environment.id}`, { body: {
+            ok: true, environment: detail.environment, targetLinks: detail.targetLinks.map(item => item.targetLink),
+        } });
+        await answerExternalActionAccountForHome(homes, serverId, {
+            machineId: 'machine-a', actionId: 'deployments.bindings.set', tokenEpoch: 0,
+            failure: result => result === refusal ? refusal : null, execute: operand => {
+                const input = DeploymentActionInputSchemasV1['deployments.bindings.set'].parse(operand);
+                savedInputs.push(input);
+                // The host-side Save produces this refusal before either artifact can be written.
+                if (input.set.some(binding => binding.purpose === 'variable' && binding.name === 'APP_TOKEN')) {
+                    return refusal;
+                }
+                return { ok: true, environmentId: detail.environment.id, revision: detail.environment.revision + 1 };
+            },
+        });
+        const actions = createDeploymentActions(lifetime, detail.environment.projectSourceId);
+        const hook = await renderHook(() => useEnvironmentSecretBindingsDraft({ environmentId: detail.environment.id,
+            lifetime, snapshot: ready(detail), setBindings: actions.setBindings }));
+        await act(async () => { hook.getCurrent().editor.setVariable({ name: 'APP_MODE', phase: 'runtime', source: { kind: 'value', value: 'edited' } }); });
+        await act(async () => { hook.getCurrent().editor.put(token); });
+        await act(async () => { hook.getCurrent().chooseProviderVariable('KEEP', 'keepTheirs'); });
+        await act(async () => { hook.getCurrent().chooseProviderVariable('APP_MODE', 'useOurs'); });
+        await act(async () => { await hook.getCurrent().save().catch((cause: unknown) => {
+            expect(cause).toMatchObject({ code: 'secret_missing', details: { key: 'APP_TOKEN' } });
+        }); });
+        expect(savedInputs[0]?.providerVariables).toEqual(choices);
+        expect(hook.getCurrent().canSave).toBe(true);
+        expect(hook.getCurrent().editor.rows.map(row => row.binding)).toEqual(expect.arrayContaining([
+            expect.objectContaining({ name: 'APP_MODE', source: { kind: 'value', value: 'edited' } }),
+            expect.objectContaining({ name: 'APP_TOKEN', source: token.source }),
+        ]));
+        expect([...hook.getCurrent().providerChoices]).toEqual([['KEEP', 'keepTheirs'], ['APP_MODE', 'useOurs']]);
+        await act(async () => { hook.getCurrent().editor.remove(environmentSecretBindingIdentityV1(token)); });
+        await act(async () => { expect(await hook.getCurrent().save()).toMatchObject({ ok: true }); });
+        expect(savedInputs[1]).toMatchObject({ expectedRevision: detail.environment.revision, providerVariables: choices,
+            set: [expect.objectContaining({ name: 'APP_MODE', source: { kind: 'value', value: 'edited' } })] });
+    });
+
     it('edits preview blueprints without reading or changing the parent bindings', async () => {
         const serverId = await homes.addHome({ name: 'Preview variables', serverUrl: 'https://preview-vars.test', accountId: 'owner', currentAccount: true });
         const lifetime = (await captureAccount(serverId)).accountLifetime;

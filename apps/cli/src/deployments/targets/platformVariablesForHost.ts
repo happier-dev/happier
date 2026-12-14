@@ -1,10 +1,12 @@
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { normalizeActionExecutorThrownError } from '@happier-dev/protocol/actions/executor/resultProjection';
 import { DeploymentTargetRoleInputSchemasV1, DeploymentTargetVariablesReadResultV1Schema,
     DeploymentTargetVariablesSyncResultV1Schema, type DeploymentTargetVariablesSyncInputV1 } from '@happier-dev/protocol/plugins/contributions/deploymentTargetRolesV1';
 import { DeploymentObservationGetResultV1Schema, DeploymentObservationGetInputV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import type { ActionExecutorContext } from '@happier-dev/protocol';
 import { normalizeStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { TELEMETRY_EXPORT_ENVIRONMENT_KEYS_V1, usesOwnTelemetryCollectorV1 } from '@happier-dev/deployments/telemetry';
+import { isDeploymentVariableCustodyRefusalV1 } from '@happier-dev/deployment-protocol/v1';
 import type { DeploymentEnvironmentDetailV1 } from '@happier-dev/deployments/contracts/v1';
 import type { createContributedDeploymentTargetForHost } from './contributedDeploymentTargetForHost';
 import type { PreparePlatformBindingsForHost } from '../secrets/prepareDeploymentBindingsForHost';
@@ -31,14 +33,25 @@ export function createPlatformVariablesForHost(host: Host) {
                 const worker = request.targetLink.targetKind === 'cloudflare-workers';
                 const ownedDestinations = request.linkContent.ownedTelemetryDestinations ?? [];
                 const selectedCollector = 'telemetryMachineId' in request.input ? request.input.telemetryMachineId : undefined;
-                const exporterHeader = request.content.bindings.find(binding => binding.purpose === 'variable'
+                const exporterHeader = request.content.bindings.find((binding): binding is Extract<
+                    (typeof request.content.bindings)[number], { purpose: 'variable' }
+                > => binding.purpose === 'variable'
                     && binding.managedBy === 'telemetry' && binding.name === 'OTEL_EXPORTER_OTLP_HEADERS'
                     && binding.valueFormat === 'otelAuthorizationHeader');
-                const acknowledge = async () => selectedCollector && exporterHeader?.source.kind === 'secret'
-                    && request.acknowledgeTelemetryBearer ? {
-                        telemetryMachineId: selectedCollector,
-                        telemetryTokenHash: await request.acknowledgeTelemetryBearer(exporterHeader.source),
-                    } : undefined;
+                const acknowledge = async () => {
+                    if (!selectedCollector || exporterHeader?.source.kind !== 'secret' || !request.acknowledgeTelemetryBearer) return;
+                    try {
+                        return { telemetryMachineId: selectedCollector,
+                            telemetryTokenHash: await request.acknowledgeTelemetryBearer(exporterHeader.source) };
+                    } catch (error) {
+                        if (request.context.signal?.aborted) throw error;
+                        const failure = normalizeActionExecutorThrownError(error, 'deployment.provider.variables.custody');
+                        const errorCode = failure.errorCode === 'client_required' ? 'secret_use_client_required' : failure.errorCode;
+                        if (!isDeploymentVariableCustodyRefusalV1(errorCode)) throw error;
+                        throw createActionExecuteFailureError({ ok: false, errorCode, error: errorCode,
+                            details: { key: exporterHeader.name }, effectAttempted: false });
+                    }
+                };
                 let telemetryDestination: DeploymentTargetVariablesSyncInputV1['telemetryDestination'];
                 let bearer: Extract<NonNullable<DeploymentTargetVariablesSyncInputV1['telemetryDestination']>,
                     { decision: 'activate' }>['bearer'] | undefined;
@@ -78,22 +91,28 @@ export function createPlatformVariablesForHost(host: Host) {
                     if (!invoked.ok) throw createActionExecuteFailureError(invoked);
                     return DeploymentTargetVariablesSyncResultV1Schema.parse(invoked.result);
                 };
+                const exporterKeys = ['OTEL_EXPORTER_OTLP_ENDPOINT', 'OTEL_EXPORTER_OTLP_HEADERS'];
+                const sendsVercelExporter = request.targetLink.targetKind === 'vercel' && !ownCollector
+                    && exporterKeys.every(key => !keepTheirs.has(key)
+                        && set.some(binding => binding.name === key && binding.managedBy === 'telemetry'));
+                const allocation = input.telemetryDestination;
+                const acknowledgement = sendsVercelExporter || allocation?.decision === 'allocate' ? await acknowledge() : undefined;
                 const result = await invoke(input);
+                const refusal = result.failures.find(failure => isDeploymentVariableCustodyRefusalV1(failure.code));
+                if (refusal) throw createActionExecuteFailureError({ ok: false, errorCode: refusal.code, error: refusal.code,
+                    details: { key: refusal.key }, effectAttempted: false });
                 const destination = result.telemetryDestination;
                 const providerVariables = { v: 1 as const, variables: result.variables, failures: result.failures, persisted: false,
                     ...(destination ? { telemetryDestination: destination } : {}) };
-                const vercelExporterAcknowledged = request.targetLink.targetKind === 'vercel' && !ownCollector
-                    && ['OTEL_EXPORTER_OTLP_ENDPOINT', 'OTEL_EXPORTER_OTLP_HEADERS'].every(key =>
-                        set.some(binding => binding.purpose === 'variable' && binding.name === key && binding.managedBy === 'telemetry')
-                        && result.owned.some(owned => owned.key === key && owned.desiredRevision === input.desiredRevision)
-                        && !result.failures.some(failure => failure.key === key));
-                const allocation = input.telemetryDestination;
+                const vercelExporterAcknowledged = sendsVercelExporter && exporterKeys.every(key =>
+                    result.owned.some(owned => owned.key === key && owned.desiredRevision === input.desiredRevision)
+                    && !result.failures.some(failure => failure.key === key));
                 const afterCommit = allocation?.decision === 'allocate' && bearer && destination?.owned.length
                     ? { collectorUrl: allocation.collectorUrl, bearer, owned: destination.owned }
                     : undefined;
                 // Home stages the Workers digest with the disabled allocation. The
                 // same digest becomes the provider ACK only after both PATCHes succeed.
-                const telemetrySyncAcknowledgement = vercelExporterAcknowledged || afterCommit ? await acknowledge() : undefined;
+                const telemetrySyncAcknowledgement = vercelExporterAcknowledged || afterCommit ? acknowledgement : undefined;
                 return { linkContent: { ...request.linkContent, ownedVariables: result.owned,
                     ...(destination ? { ownedTelemetryDestinations: destination.owned } : {}) }, providerVariables,
                     ...(telemetrySyncAcknowledgement ? { telemetrySyncAcknowledgement } : {}),

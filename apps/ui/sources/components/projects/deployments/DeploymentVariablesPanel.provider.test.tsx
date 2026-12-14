@@ -109,7 +109,7 @@ it.each(['allowed', 'managed'] as const)('removes selected variables through the
 });
 
 it.each([{ settlement: 'saved', choice: 'useOurs' }, { settlement: 'saved', choice: 'keepTheirs' },
-  { settlement: 'storage conflict', choice: 'useOurs' }] as const)('reads masked provider metadata and saves $choice with $settlement visible through the public Variables owner', async ({ settlement, choice }) => {
+  { settlement: 'storage conflict', choice: 'useOurs' }, { settlement: 'custody refused', choice: 'useOurs' }] as const)('reads masked provider metadata and saves $choice with $settlement visible through the public Variables owner', async ({ settlement, choice }) => {
   const serverId = await homes.addHome({ name: 'App Home', serverUrl: `https://variables-${settlement.replace(' ', '-')}-${choice.toLowerCase()}.test`,
     serverIdentityId: `srv_${(settlement === 'storage conflict' ? '9' : choice === 'keepTheirs' ? '8' : '7').repeat(32)}`, accountId: 'owner', currentAccount: true });
   const base = createDeploymentEnvironmentDetailV1();
@@ -138,7 +138,9 @@ it.each([{ settlement: 'saved', choice: 'useOurs' }, { settlement: 'saved', choi
   await answerExternalActionAccountForHome(homes, serverId, { actionId: 'deployments.bindings.set',
     machineId: detail.environment.controllerMachineId, tokenEpoch: 0,
     failure: () => settlement === 'storage conflict' ? { errorCode: 'deployment_conflict', error: 'deployment_conflict',
-      effectAttempted: true, details: { providerVariables: { ...metadata, failures: [], persisted: false } } } : null,
+      effectAttempted: true, details: { providerVariables: { ...metadata, failures: [], persisted: false } } }
+      : settlement === 'custody refused' ? { errorCode: 'secret_missing', error: 'secret_missing',
+        effectAttempted: false, details: { key: 'PRIVATE_TOKEN' } } : null,
     execute: raw => {
       const input = DeploymentActionInputSchemasV1['deployments.bindings.set'].parse(raw);
       writes.push(input);
@@ -184,6 +186,17 @@ it.each([{ settlement: 'saved', choice: 'useOurs' }, { settlement: 'saved', choi
   expect(screen.getTextContent()).not.toContain('provider-revision');
   await screen.pressByTestIdAsync(`${key}.${choice}`);
   await screen.pressByTestIdAsync('project-deployments.environment.variables.save');
+  if (settlement === 'custody refused') {
+    await vi.waitFor(() => expect(screen.findByTestId('project-deployments.environment.variables.refused.other')).not.toBeNull());
+    await screen.pressByTestIdAsync('project-deployments.environment.variables.refused.other.details');
+    expect(screen.getTextContent()).toContain('PRIVATE_TOKEN');
+    expect(screen.getTextContent()).toContain('secret_missing');
+    expect(screen.findByTestId('project-deployments.environment.variables.save')).not.toBeNull();
+    expect(reads).toHaveLength(1);
+    expect(writes).toHaveLength(1);
+    expect(writes[0]).toMatchObject({ providerVariables: { useOurs: ['MODE'], keepTheirs: [] } });
+    return;
+  }
   await vi.waitFor(() => expect(writes).toHaveLength(1));
   expect(writes[0]).toMatchObject({ providerVariables: { useOurs: choice === 'useOurs' ? ['MODE'] : [], keepTheirs: choice === 'keepTheirs' ? ['MODE'] : [] }, set: [], remove: [] });
   if (settlement === 'storage conflict') {
@@ -242,7 +255,7 @@ it('refreshes provider variables only when save reports partial provider sync fa
   await screen.pressByTestIdAsync(`${key}.useOurs`);
   await screen.pressByTestIdAsync('project-deployments.environment.variables.save');
   await vi.waitFor(() => expect(reads).toHaveLength(2));
-  expect(screen.findByTestId('project-deployments.environment.variables.provider.partial')).not.toBeNull();
+  await vi.waitFor(() => expect(screen.findByTestId('project-deployments.environment.variables.provider.partial')).not.toBeNull());
 });
 
 

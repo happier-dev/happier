@@ -18,6 +18,16 @@ projections live in `@happier-dev/deployments`. The shared
 for host pages or plugin evidence. It uses canonical English copy by default
 and accepts the host’s localized copy when available.
 
+Reviewed provider variable sync opens eligible Saved Secrets through the invocation
+service before reading provider metadata. A custody refusal reports the variable
+key and typed cause before the host stores either artifact or sends a provider
+request. Keep theirs releases ownership in every sync result. The host retains
+no new artifacts on refusal, and the Variables editor keeps the draft and its
+choices. Choose the current revision when a binding still names a rotated secret.
+Individual provider write failures can still leave other acknowledged changes
+applied. Worker destination activation runs after Save. A custody refusal there
+leaves the destinations disabled and reports their failures with the saved revision.
+
 ## Evolving the ABI
 
 This is unreleased 0.3 developer-preview source. Follow the

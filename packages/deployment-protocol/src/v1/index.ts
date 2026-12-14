@@ -6,7 +6,8 @@ export { deploymentReceiptTitleV1, deploymentSettledReceiptStateV1,
     DEPLOYMENT_RECEIPT_HEADLINE_COPY_EN, DEPLOYMENT_RECEIPT_STATE_COPY_EN } from './receiptTitle.js';
 export * from './semanticInput.js';
 export * from './telemetry.js';
-export { createDeploymentTargetVariableSyncV1, projectDeploymentTargetVariablesV1, type DeploymentTargetObservedVariableV1 } from './variables.js';
+export { createDeploymentTargetVariableSyncV1, isDeploymentVariableCustodyRefusalV1, openDeploymentVariableSecretV1,
+    projectDeploymentTargetVariablesV1, retainDeploymentVariableOwnershipV1, type DeploymentTargetObservedVariableV1 } from './variables.js';
 export {
     ProtocolDeploymentPreviewProvenanceV1Schema as DeploymentPreviewProvenanceV1Schema,
     ProtocolDeploymentControllerAvailabilityV1Schema as DeploymentControllerAvailabilityV1Schema,

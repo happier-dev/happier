@@ -5,6 +5,7 @@ import type { HttpRequest } from '@happier-dev/plugin-sdk/http';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import * as entry from '../index.js';
 import { recordedVercelEnvironment } from './fixtures/environmentResponse.js';
+import { createVercelPluginTestkit } from './fixtures/connectedTeam.js';
 
 const unavailableSecretCustody = {
   async readSavedSecret(): Promise<never> { throw new PluginError({ code: 'plugin_service_unavailable' }); },
@@ -47,9 +48,35 @@ it('writes a telemetry Saved Secret as sensitive OTLP headers and discards the p
   } finally { await kit.dispose(); }
 });
 
+it('sends both a plain and a secret build variable to Vercel', async () => {
+  const writes: Record<string, unknown>[] = [];
+  const http = createPluginHttpFixture({ async request(request) {
+    if (request.method === 'GET') return { status: 200, headers: {}, body: new TextEncoder().encode('{"envs":[]}') };
+    const batch = JSON.parse(new TextDecoder().decode(request.body)) as Record<string, unknown>[];
+    writes.push(...batch);
+    return { status: 200, headers: {}, body: new TextEncoder().encode(JSON.stringify({
+      created: batch.map(row => ({ ...row, id: row.key, target: ['production'], updatedAt: 1 })), failed: [],
+    })) };
+  } });
+  const kit = await createPluginTestkit({ manifest: entry.manifest, module: entry, services: { http,
+    secrets: { ...unavailableSecretCustody, async readSavedSecret() { return 'fixture-build-secret'; } } } });
+  try {
+    await expect(kit.invokeAction('variables-sync', { ...common, desiredRevision: 2, owned: [],
+      set: [createDeploymentVariableBindingV1({ name: 'BUILD_MODE', phase: 'build', source: { kind: 'value', value: 'release' } }),
+        createDeploymentVariableBindingV1({ name: 'BUILD_SECRET', phase: 'build',
+          source: { kind: 'secret', ref: 'happier:shared-secret:v1:build', resourceRevision: 1 } })],
+      remove: [], useOurs: [], keepTheirs: [],
+    })).resolves.toMatchObject({ failures: [], owned: [{ key: 'BUILD_MODE' }, { key: 'BUILD_SECRET' }] });
+    expect(writes).toEqual(expect.arrayContaining([
+      expect.objectContaining({ key: 'BUILD_MODE', value: 'release' }),
+      expect.objectContaining({ key: 'BUILD_SECRET', type: 'sensitive', value: 'fixture-build-secret' }),
+    ]));
+  } finally { await kit.dispose(); }
+});
+
 // Constructed vectors follow Vercel's project-env GET/POST/DELETE schemas,
 // inspected 2026-11-10. Provider values deliberately appear in list/write echoes.
-it('preserves foreign keys and removes owned keys when secret custody is unavailable', async () => {
+it('preserves retained ownership without contacting Vercel when a mixed sync cannot open a secret', async () => {
   const requests: HttpRequest[] = [];
   const privateValue = 'fixture-private-provider-variable';
   const savedRef = 'happier:shared-secret:v1:token';
@@ -64,15 +91,18 @@ it('preserves foreign keys and removes owned keys when secret custody is unavail
   } });
   const kit = await createPluginTestkit({ manifest: entry.manifest, module: entry, services: { http, secrets: unavailableSecretCustody } });
   try {
-    const result = await kit.invokeAction('variables-sync', { ...common, desiredRevision: 2,
-      owned: [{ key: 'OLD', providerId: 'old-id', desiredRevision: 1, providerRevision: '20' }],
+    const owned = [{ key: 'OLD', providerId: 'old-id', desiredRevision: 1, providerRevision: '20' }];
+    const keep = { key: 'FOREIGN', providerId: 'foreign-id', desiredRevision: 1, providerRevision: '1' };
+    const result = await kit.invokeAction('variables-sync', { ...common, desiredRevision: 2, owned: [...owned, keep],
       set: [createDeploymentVariableBindingV1({ phase: 'runtime', name: 'TOKEN', source: { kind: 'secret', ref: savedRef, resourceRevision: 3 } })],
-      remove: ['OLD'], useOurs: [], keepTheirs: [] });
-    expect(result).toMatchObject({ v: 1, owned: [], failures: [{ key: 'TOKEN', code: 'plugin_secret_custody_unavailable' }] });
+      remove: ['OLD', 'FOREIGN'], useOurs: [], keepTheirs: ['FOREIGN'] });
+    expect(requests).toEqual([]);
+    expect(result).toMatchObject({ v: 1, variables: [], failures: [{ key: 'TOKEN', code: 'plugin_secret_custody_unavailable' }] });
     expect(JSON.stringify(result)).not.toContain(privateValue);
-    expect(requests.map(request => [request.method, new URL(request.url).pathname])).toEqual([
-      ['GET', '/v10/projects/prj_exact/env'], ['DELETE', '/v9/projects/prj_exact/env/old-id'],
-    ]);
+    const retained = (result as { owned: typeof owned }).owned;
+    await expect(kit.invokeAction('variables-sync', { ...common, desiredRevision: 3,
+      owned: retained, set: [], remove: retained.filter(row => row.key === 'FOREIGN').map(row => row.key),
+      useOurs: [], keepTheirs: [] })).resolves.toMatchObject({ owned, failures: [] });
     expect(entry.manifest.contributes.deploymentTargets[0]).toMatchObject({ actions: { variables: { read: 'variables-read', sync: 'variables-sync' } } });
   } finally { await kit.dispose(); }
 });
@@ -234,10 +264,10 @@ it.each(['set', 'remove'] as const)('preserves a foreign replacement during %s w
   } finally { await kit.dispose(); }
 });
 
-it('does not send a secret write when invocation custody is unavailable', async () => {
-    let writes = 0;
+it('does not contact Vercel when the only requested variable needs an unavailable Saved Secret', async () => {
+    const requests: string[] = [];
     const http = createPluginHttpFixture({ async request(request) {
-      if (request.method !== 'GET') writes++;
+      requests.push(request.method ?? 'GET');
       return { status: 200, headers: {}, body: new TextEncoder().encode(JSON.stringify({ envs: [] })) };
     } });
     const kit = await createPluginTestkit({ manifest: entry.manifest, module: entry, services: { http, secrets: unavailableSecretCustody } });
@@ -246,7 +276,7 @@ it('does not send a secret write when invocation custody is unavailable', async 
         set: [createDeploymentVariableBindingV1({ phase: 'runtime', name: 'TOKEN', source: { kind: 'secret',
           ref: 'happier:shared-secret:v1:token', resourceRevision: 3 } })], remove: [], useOurs: [], keepTheirs: [] });
       expect(result).toMatchObject({ owned: [], failures: [{ key: 'TOKEN', code: 'plugin_secret_custody_unavailable' }] });
-      expect(writes).toBe(0);
+      expect(requests).toEqual([]);
       expect(JSON.stringify(result)).not.toContain('happier:shared-secret:');
     } finally { await kit.dispose(); }
 });
@@ -269,15 +299,15 @@ it('returns only masked metadata in the selected scope, and does not invent drif
   } finally { await kit.dispose(); }
 });
 
-it('materializes planned.set secrets concurrently and preserves deterministic index-order failure attribution', async () => {
+it('opens Saved Secrets concurrently and reports ordered refusals without sending resolved siblings', async () => {
   const waitOrTimeout = (gate: Promise<void>) => Promise.race([gate, new Promise<void>(resolve => setTimeout(resolve, 150))]);
   let inFlight = 0;
   let peak = 0;
   let releaseAll!: () => void;
   const gate = new Promise<void>(resolve => { releaseAll = resolve; });
-  let written: Record<string, unknown> | undefined;
+  const requests: string[] = [];
   const http = createPluginHttpFixture({ async request(request) {
-    if (request.method === 'POST') written = JSON.parse(new TextDecoder().decode(request.body));
+    requests.push(request.method ?? 'GET');
     return { status: 200, headers: {}, body: new TextEncoder().encode(JSON.stringify(request.method === 'GET' ? { envs: [] }
       : { created: { id: 'sec-b', key: 'SECRET_B', type: 'sensitive', target: ['production'], updatedAt: 10 }, failed: [] })) };
   } });
@@ -311,9 +341,9 @@ it('materializes planned.set secrets concurrently and preserves deterministic in
       ],
       remove: [], useOurs: [], keepTheirs: [] });
     expect(peak).toBe(3);
-    expect(written).toMatchObject({ key: 'SECRET_B', type: 'sensitive', value: 'secret-b-value' });
+    expect(requests).toEqual([]);
     expect(result).toMatchObject({
-      owned: [{ key: 'SECRET_B', providerId: 'sec-b', desiredRevision: 2, providerRevision: '10' }],
+      owned: [], variables: [],
       failures: [
         { key: 'SECRET_A', code: 'plugin_secret_custody_unavailable' },
         { key: 'SECRET_C', code: 'secret_missing' },

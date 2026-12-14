@@ -13,9 +13,11 @@ import { encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER } from '
 import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import axios from 'axios';
 import type { PluginApi } from '@happier-dev/plugin-sdk';
+import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { createPluginHttpFixture, createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
 import * as cloudflarePlugin from '../../../../packages/plugins/deploy-cloudflare/src/index';
 import * as vercelDomainPlugin from '../../../../packages/plugins/deploy-vercel/src/index';
+import { createVercelPluginTestkit } from '../../../../packages/plugins/deploy-vercel/src/platform/fixtures/connectedTeam';
 import { GIT_PLUGIN } from '../../../../packages/plugins/scm-git/src/manifest';
 import { normalizeGithubWebhookDelivery } from '../../../../packages/plugins/scm-github/src/observations/githubWebhookNormalization';
 import { logger } from '@/ui/logger';
@@ -1586,7 +1588,7 @@ describe('installed deployment storage and target composition', () => {
             }]);
         } finally { await requester.dispose(); }
     });
-    it.each(['controller build failure', 'controller build success', 'controller build log write failure', 'provider teardown Cloudflare absence', 'provider teardown Vercel absence', 'provider teardown changed identity', 'provider teardown preview', 'provider teardown linked default', 'provider teardown created default', 'provider teardown explicit unlink', 'provider teardown', 'provider teardown wrong controller', 'provider teardown wrong key', 'provider teardown stale receipt', 'provider teardown ambiguous', 'provider teardown ambiguous unverified', 'provider teardown Home refusal', 'provider teardown recovery', 'provider teardown queued observation', 'provider teardown review', 'provider teardown confirm re-entry', 'provider teardown with reviewed assigned Domain', 'provider teardown with assigned Domain attached after review', 'provider teardown denied', 'promote retained platform', 'rollback retained platform', 'provider Domain add', 'provider Domain Vercel active add', 'provider Domain verify', 'provider Domain remove', 'provider Domain assigned add', 'provider Domain assigned verify', 'provider Domain retained native teardown', 'variable telemetry remote endpoint', 'variable telemetry managed header cleanup', 'variable Vercel telemetry off', 'variable Vercel telemetry acknowledged', 'variable Vercel telemetry provider refused', 'variable Worker destination off', 'variable Worker destination activate', 'variable Worker destination activation refused', 'variable Worker destination CAS refused', 'variable synchronization', 'variable metadata', 'variable sync storage conflict', 'variable sync storage rollback', 'variable sync transport failure', 'leased target preparation', 'explicit failure policy', 'build logs', 'runtime logs', 'teardown without role', 'teardown without role, descriptor unavailable', 'teardown without role, remove Environment', 'teardown with data target', 'compact repository missing SCM provider', 'reviewed child', 'upload source', 'retained receipt observe', 'background receipt observe', 'settlement observation refused', 'uncertain receipt observe', 'SDK background receipt observe', 'settlement pointer changed', 'provider failure', 'Home source read refusal', 'source admission failure', 'root source custodian', 'root source approval custodian', 'root source approval missing Home', 'root source foreign', 'root source missing proof', 'confirmed repository upload', 'requester revoked', 'receipt Home unavailable', 'receipt source differs', 'admission cause retained approval', 'child policy requires approval', 'qualified child policy requires approval'] as const)(
+    it.each(['controller build failure', 'controller build success', 'controller build log write failure', 'provider teardown Cloudflare absence', 'provider teardown Vercel absence', 'provider teardown changed identity', 'provider teardown preview', 'provider teardown linked default', 'provider teardown created default', 'provider teardown explicit unlink', 'provider teardown', 'provider teardown wrong controller', 'provider teardown wrong key', 'provider teardown stale receipt', 'provider teardown ambiguous', 'provider teardown ambiguous unverified', 'provider teardown Home refusal', 'provider teardown recovery', 'provider teardown queued observation', 'provider teardown review', 'provider teardown confirm re-entry', 'provider teardown with reviewed assigned Domain', 'provider teardown with assigned Domain attached after review', 'provider teardown denied', 'promote retained platform', 'rollback retained platform', 'provider Domain add', 'provider Domain Vercel active add', 'provider Domain verify', 'provider Domain remove', 'provider Domain assigned add', 'provider Domain assigned verify', 'provider Domain retained native teardown', 'variable telemetry remote endpoint', 'variable telemetry managed header cleanup', 'variable Vercel telemetry off', 'variable Vercel telemetry acknowledged', 'variable Vercel telemetry provider refused', 'variable Worker destination off', 'variable Worker destination activate', 'variable Worker destination activation refused', 'variable Worker activation custody refused with saved revision', 'variable Worker destination CAS refused', 'variable synchronization', 'variable metadata', 'variable sync storage conflict', 'variable sync storage rollback', 'variable sync transport failure', 'leased target preparation', 'explicit failure policy', 'build logs', 'runtime logs', 'teardown without role', 'teardown without role, descriptor unavailable', 'teardown without role, remove Environment', 'teardown with data target', 'compact repository missing SCM provider', 'reviewed child', 'upload source', 'retained receipt observe', 'background receipt observe', 'settlement observation refused', 'uncertain receipt observe', 'SDK background receipt observe', 'settlement pointer changed', 'provider failure', 'Home source read refusal', 'source admission failure', 'root source custodian', 'root source approval custodian', 'root source approval missing Home', 'root source foreign', 'root source missing proof', 'confirmed repository upload', 'requester revoked', 'receipt Home unavailable', 'receipt source differs', 'admission cause retained approval', 'child policy requires approval', 'qualified child policy requires approval'] as const)(
     'admits the declared platform target without native history, a builder or an app-host Machine (%s)', async scenario => {
         const pluginId = 'example.platform';
         const receiptId = `platform-receipt-${scenario.replaceAll(' ', '-')}`;
@@ -1610,8 +1612,9 @@ describe('installed deployment storage and target composition', () => {
         const telemetryRemoteEndpoint = scenario === 'variable telemetry remote endpoint' || telemetryManagedCleanup || vercelTelemetryOn;
         const workerDestinationOff = scenario === 'variable Worker destination off';
         const refuseDestinationActivation = scenario === 'variable Worker destination activation refused';
+        const refuseActivationCustody = scenario === 'variable Worker activation custody refused with saved revision';
         const workerAllocation = scenario === 'variable Worker destination activate' || refuseDestinationActivation
-            || scenario === 'variable Worker destination CAS refused';
+            || refuseActivationCustody || scenario === 'variable Worker destination CAS refused';
         const workerDestination = workerDestinationOff || workerAllocation;
         const refuseLinkCas = scenario === 'variable Worker destination CAS refused';
         const publicTelemetrySync = workerAllocation || vercelTelemetryOn;
@@ -1762,6 +1765,7 @@ describe('installed deployment storage and target composition', () => {
                 async readSavedSecret(ref: string) {
                     expect(ref).toBe('happier:shared-secret:v1:collector-secret');
                     providerOrdering.push('read-bearer');
+                    if (refuseActivationCustody) throw new PluginError({ code: 'secret_missing' });
                     return collectorBearer;
                 },
                 saveShared: unsupportedSecretMutation, status: unsupportedSecretMutation, get: unsupportedSecretMutation,
@@ -2771,6 +2775,12 @@ describe('installed deployment storage and target composition', () => {
                     const result = await executor.execute(action, input, confirmed);
                     expect(result, JSON.stringify(result)).toMatchObject(refuseLinkCas
                         ? { ok: false, errorCode: 'deployment_conflict' }
+                        : refuseActivationCustody ? { ok: false, errorCode: 'secret_missing', details: {
+                            revision: environment.environment.revision + 1,
+                            owned: [{ type: 'traces', slug: 'provider-assigned-traces' }, { type: 'logs', slug: 'provider-assigned-logs' }],
+                            configured: [],
+                            failures: [{ type: 'traces', code: 'secret_missing' }, { type: 'logs', code: 'secret_missing' }],
+                        } }
                         : refuseDestinationActivation ? { ok: false }
                         : { ok: true, result: { ok: true, state: 'wrangler_required', destinations: [
                             { type: 'traces', slug: 'provider-assigned-traces', name: providerDestinations.get('provider-assigned-traces')?.name },
@@ -2778,9 +2788,13 @@ describe('installed deployment storage and target composition', () => {
                         ] } });
                     expect(JSON.stringify(result)).not.toContain(collectorBearer);
                     expect(telemetryRuntimeLinkReads).toBe(1);
-                    expect(providerOrdering).toEqual(['POST-traces', 'POST-logs', 'read-bearer-digest', 'home-link-cas',
-                        ...(refuseLinkCas ? [] : ['read-bearer', 'PATCH-traces', 'PATCH-logs',
+                    expect(providerOrdering).toEqual(['read-bearer-digest', 'POST-traces', 'POST-logs', 'home-link-cas',
+                        ...(refuseLinkCas ? [] : ['read-bearer']),
+                        ...(refuseLinkCas || refuseActivationCustody ? [] : ['PATCH-traces', 'PATCH-logs',
                             ...(refuseDestinationActivation ? [] : ['home-assignment-cas'])])]);
+                    if (refuseActivationCustody) {
+                        expect([...providerDestinations.values()].map(row => row.enabled)).toEqual([false, false]);
+                    }
                     return;
                 }
                 if (vercelTelemetryOn) {
@@ -2830,7 +2844,7 @@ describe('installed deployment storage and target composition', () => {
                             },
                         });
                         expect(writes[0]).not.toHaveProperty('telemetrySyncAcknowledgement');
-                        expect(providerOrdering).not.toContain('read-bearer-digest');
+                        expect(providerOrdering[0]).toBe('read-bearer-digest');
 
                         // Retry at the saved revision repairs the missing provider exporter write and commits the ACK.
                         rejectVercelTelemetry = false;
@@ -2858,7 +2872,8 @@ describe('installed deployment storage and target composition', () => {
                                 telemetryTokenHash: createHash('sha256').update(collectorBearer).digest('hex') } });
                         expect(providerOrdering).toContain('POST-OTEL_EXPORTER_OTLP_ENDPOINT');
                         expect(providerOrdering).toContain('POST-OTEL_EXPORTER_OTLP_HEADERS');
-                        expect(providerOrdering.slice(-2)).toEqual(['read-bearer-digest', 'home-link-cas']);
+                        expect(providerOrdering[0]).toBe('read-bearer-digest');
+                        expect(providerOrdering.at(-1)).toBe('home-link-cas');
                     }
                     expect(JSON.stringify(writes)).not.toContain(collectorBearer);
                     expect(JSON.stringify(result)).not.toContain(collectorBearer);
@@ -2889,9 +2904,7 @@ describe('installed deployment storage and target composition', () => {
                     expect(confirmed.presentUserConfirmation).toBeDefined();
                     const result = await executor.execute(action, input, confirmed);
                     expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: {
-                        ok: true, ...(workerDestinationOff
-                            ? { state: 'wrangler_required', destinations: [] }
-                            : { state: 'redeploy_required' }) } });
+                        ok: true, state: 'redeploy_required' } });
                     expect(telemetryRuntimeLinkReads).toBe(1);
                     expect(nativeVariableRequests.filter(request => request.method !== 'GET')).toEqual(workerDestinationOff ? [
                         { method: 'DELETE', path: '/client/v4/accounts/provider-account/workers/observability/destinations/owned-traces' },
