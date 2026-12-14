@@ -11,6 +11,8 @@ import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { AttentionBanner } from '@/components/ui/lists/AttentionBanner';
 import { ItemList } from '@/components/ui/lists/ItemList';
 import { PageHeader } from '@/components/ui/layout/PageHeader';
+import { NavigationBackChromeProvider, useNavigationBackControl } from '@/components/ui/layout/NavigationBackChrome';
+import { usePhoneDestinationBack } from '@/components/ui/layout/usePageBackControl';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { Modal } from '@/modal';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
@@ -37,6 +39,8 @@ import { SettingAnchor, SettingRow } from '@/components/settings/shell/SettingRo
  */
 export function AutomationSettingsScreen(): React.ReactElement {
     const { theme } = useUnistyles();
+    const inheritedBack = useNavigationBackControl();
+    const phoneBack = usePhoneDestinationBack('automation-settings-back', '/workflows');
     // Subscribe through the incumbent storage owner so an Account switch
     // remounts this route-local projection even when the route itself stays put.
     useActiveServerAccountScope();
@@ -156,10 +160,13 @@ export function AutomationSettingsScreen(): React.ReactElement {
     // The page keeps its header through loading and failure, so nothing above the settings moves
     // when they arrive.
     const header = (
-        <PageHeader
-            title={t('workflows.destination.runSettingsPage.title')}
-            description={t('workflows.destination.runSettingsPage.description')}
-        />
+        <NavigationBackChromeProvider control={phoneBack ?? inheritedBack}>
+            <PageHeader
+                alwaysShowBack
+                title={t('workflows.destination.runSettingsPage.title')}
+                description={t('workflows.destination.runSettingsPage.description')}
+            />
+        </NavigationBackChromeProvider>
     );
 
     if (loading && settings === null) {

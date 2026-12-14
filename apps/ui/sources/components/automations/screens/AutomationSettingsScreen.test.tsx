@@ -39,6 +39,10 @@ installAutomationScreensCommonModuleMocks({
 });
 
 installDisconnectedServerSocketBoundary();
+vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeNativeMock(
+    { platformOS: 'ios' },
+    { useWindowDimensions: () => ({ width: 390, height: 844, scale: 2, fontScale: 1 }) },
+));
 vi.mock('@/components/ui/lists/Item', () => createPassThroughModule(['Item']));
 vi.mock('@/components/ui/lists/ItemGroup', () => createPassThroughModule(['ItemGroup']));
 vi.mock('@/components/ui/lists/ItemList', () => createPassThroughModule(['ItemList']));
@@ -104,6 +108,90 @@ describe('AutomationSettingsScreen', () => {
         restoreActionLoader?.();
         restoreActionLoader = null;
         await harness.reset();
+    });
+
+    it('returns from Run settings to Workflows without history through ready, loading and failed states', async () => {
+        const { DestinationInstanceHost } = await import('@/components/appShell/workspace/DestinationInstanceHost');
+        const { createExpoRouterMock } = await import('@/dev/testkit/mocks/router');
+        const { getDeviceType } = await import('@/utils/platform/responsive');
+        expect(getDeviceType()).toBe('phone');
+        for (const state of ['ready', 'loading', 'failed'] as const) {
+            const pending = createDeferred<void>();
+            harness.answer(serverId, '/v3/automations/settings', state === 'failed'
+                ? { status: 503, body: { error: 'unavailable' } }
+                : { select: async () => {
+                    if (state === 'loading') await pending.promise;
+                    return { body: record };
+                } });
+            let arrived: unknown = null;
+            const { module: { router } } = createExpoRouterMock({ router: {
+                canGoBack: () => false,
+                replace: href => { arrived = href; },
+            } });
+            const beforeReads = harness.requestsFor('/v3/automations/settings').length;
+            const screen = await renderScreen(<DestinationInstanceHost tabId="run-settings"
+                ref={{ kind: 'workflows', params: {} }} pathname="/workflows/settings"
+                focused visible phone navigation={router}>
+                <AutomationSettingsScreen />
+            </DestinationInstanceHost>);
+            try {
+                if (state === 'ready') {
+                    // Item's existing pass-through does not mount rightElement; use the real
+                    // FieldValueItem's public saved value to prove the screen loaded its settings.
+                    await waitForHomeGovernance(() => {
+                        const field = screen.root.findAll(node => node.props.testID === 'automation-settings-max-active-runs'
+                            && typeof node.props.value === 'string')[0];
+                        expect(field?.props.value).toBe('4');
+                    });
+                } else if (state === 'failed') {
+                    await waitForHomeGovernance(() => expect(screen.findByTestId('automation-settings-load-error')).not.toBeNull());
+                } else {
+                    await waitForHomeGovernance(() => expect(harness.requestsFor('/v3/automations/settings').length).toBeGreaterThan(beforeReads));
+                }
+                const back = screen.root.findAll(node => typeof node.type === 'string'
+                    && node.props.accessibilityLabel === 'common.back' && typeof node.props.onPress === 'function');
+                expect(back, `${state}: a deep-linked Run settings page keeps its way back to Workflows`).toHaveLength(1);
+                await act(async () => { back[0]!.props.onPress(); });
+                expect(arrived).toBe('/workflows');
+            } finally {
+                await screen.unmount();
+                await act(async () => { pending.resolve(); });
+            }
+        }
+    });
+
+    it('returns from Run settings to Workflows through history with one Back', async () => {
+        const { DestinationInstanceHost } = await import('@/components/appShell/workspace/DestinationInstanceHost');
+        const { createExpoRouterMock } = await import('@/dev/testkit/mocks/router');
+        const { getDeviceType } = await import('@/utils/platform/responsive');
+        expect(getDeviceType()).toBe('phone');
+        const history = ['/workflows', '/workflows/settings'];
+        let replacements = 0;
+        const { module: { router } } = createExpoRouterMock({ router: {
+            canGoBack: () => history.length > 1,
+            back: () => { history.pop(); },
+            replace: () => { replacements += 1; },
+        } });
+        const screen = await renderScreen(<DestinationInstanceHost tabId="run-settings"
+            ref={{ kind: 'workflows', params: {} }} pathname="/workflows/settings"
+            focused visible phone navigation={router}>
+            <AutomationSettingsScreen />
+        </DestinationInstanceHost>);
+        try {
+            await waitForHomeGovernance(() => {
+                const field = screen.root.findAll(node => node.props.testID === 'automation-settings-max-active-runs'
+                    && typeof node.props.value === 'string')[0];
+                expect(field?.props.value).toBe('4');
+            });
+            const back = screen.root.findAll(node => typeof node.type === 'string'
+                && node.props.accessibilityLabel === 'common.back' && typeof node.props.onPress === 'function');
+            expect(back).toHaveLength(1);
+            await act(async () => { back[0]!.props.onPress(); });
+            expect(history).toEqual(['/workflows']);
+            expect(replacements).toBe(0);
+        } finally {
+            await screen.unmount();
+        }
     });
 
     it('loads the settings projection and applies both controls through the real Action and server writer', async () => {
