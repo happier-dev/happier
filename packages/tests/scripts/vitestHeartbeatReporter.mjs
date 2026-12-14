@@ -31,4 +31,27 @@ export default class VitestHeartbeatReporter {
       state: result.state,
     });
   }
+
+  async onTestRunEnd(testModules) {
+    const counts = { passed: 0, expectedFailures: 0, skipped: 0, failed: 0, pending: 0 };
+    const unproven = [];
+    for (const testModule of testModules) {
+      for (const testCase of testModule.children.allTests()) {
+        const { state } = testCase.result();
+        const verdict = state === 'passed' && testCase.options.fails ? 'expectedFailures' : state;
+        counts[verdict] += 1;
+        if (testCase.tags.includes('decisive') && verdict !== 'passed' && verdict !== 'failed') {
+          unproven.push(`${testModule.moduleId} > ${testCase.fullName} (${verdict === 'expectedFailures' ? 'expected failure' : verdict})`);
+        }
+      }
+    }
+    const diagnosticPath = process.env.HAPPIER_CI_DIAGNOSTIC_PATH;
+    if (diagnosticPath) {
+      await appendHeartbeatDiagnostic(diagnosticPath, { event: 'test-run-verdict', ...counts, unproven });
+    }
+    if (unproven.length > 0) {
+      process.stderr.write(`Decisive Vitest scenarios without passing assertions:\n${unproven.join('\n')}\n`);
+      process.exitCode = 1;
+    }
+  }
 }

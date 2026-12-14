@@ -6,6 +6,7 @@ import { createUiProductionHooksVitestConfig } from './vitest.uiProductionHooks'
 export default mergeConfig(createUiProductionHooksVitestConfig(), defineConfig({
   test: {
     environment: 'node',
+    tags: [{ name: 'decisive' }],
     include: ['suites/core-e2e/**/*.slow.e2e.test.ts'],
     globalSetup: ['src/testkit/vitest/globalSetup.coreSlow.ts'],
     testTimeout: 180_000,

@@ -61,7 +61,7 @@ const builder = { rowId: 'builder', as: 'session', label: 'Builder',
 const check = { rowId: 'check', as: 'subagent', label: 'Release check',
   job: 'Check the release evidence', instructions: 'Report the verification result.' };
 
-describe('Crew delegation through a signed Home and native Session Actions', () => {
+describe('Crew delegation through a signed Home and native Session Actions', { tags: ['decisive'] }, () => {
   let fixture: TeamSetupFFixture;
   let owner: Account;
   let requester: Account;
