@@ -1,7 +1,7 @@
-import { createContext, createElement, use, useContext, useEffect, useMemo, useRef, useSyncExternalStore, type ReactNode } from 'react';
+import { createContext, createElement, use, useCallback, useContext, useEffect, useMemo, useRef, useSyncExternalStore, type ReactNode } from 'react';
 
 import { createEntityDragDropRuntime } from './entityDragDropRuntime';
-import type { EntityDragDropRuntime, EntityDragSource, EntityDropTarget } from './entityDragDropTypes';
+import type { EntityDragDropRuntime, EntityDragDropSnapshot, EntityDragSource, EntityDropDestination, EntityDropTarget } from './entityDragDropTypes';
 
 // Every mounted consumer in this UI realm uses this owner, including hosted plugin adapters.
 const realmRuntime = createEntityDragDropRuntime();
@@ -85,9 +85,27 @@ export function useEntityDragDropRuntime(): EntityDragDropRuntime {
     }
 }
 
+const NOOP_UNSUBSCRIBE = () => {};
+const EMPTY_DESTINATIONS: readonly EntityDropDestination[] = Object.freeze([]);
+const IDLE_PHASE: EntityDragDropSnapshot['phase'] = 'idle';
+const getServerEmptyKey = () => '';
+const getServerIdlePhase = (): EntityDragDropSnapshot['phase'] => IDLE_PHASE;
+const getServerNullSnapshot = (): EntityDragDropSnapshot | null => null;
+
+function readSourcePhase(runtime: EntityDragDropRuntime, sourceId: string): EntityDragDropSnapshot['phase'] {
+    const snapshot = runtime.getSnapshot();
+    return snapshot.sourceId === sourceId ? snapshot.phase : IDLE_PHASE;
+}
+
+function readTargetSnapshot(runtime: EntityDragDropRuntime, targetId: string): EntityDragDropSnapshot | null {
+    const snapshot = runtime.getSnapshot();
+    return snapshot.targetId === targetId ? snapshot : null;
+}
+
 /** Subscribe in feedback leaves, never in a virtualized list/screen model. Pointer frames are separate. */
 export function useEntityDragDropSnapshot(runtime: EntityDragDropRuntime = realmRuntime) {
-    return useSyncExternalStore(runtime.subscribe, runtime.getSnapshot, runtime.getSnapshot);
+    const subscribe = runtime.subscribeSnapshot ?? runtime.subscribe;
+    return useSyncExternalStore(subscribe, runtime.getSnapshot, runtime.getSnapshot);
 }
 
 export function useEntityDragPointer(runtime: EntityDragDropRuntime = realmRuntime) {
@@ -96,23 +114,68 @@ export function useEntityDragPointer(runtime: EntityDragDropRuntime = realmRunti
 
 /** Only an open chooser observes destination semantics; pointer frames do not rerender its host. */
 export function useEntityDragDestinations(runtime: EntityDragDropRuntime, sourceId: string, enabled: boolean) {
-    const key = useSyncExternalStore(runtime.subscribe, () => enabled ? JSON.stringify(runtime.getDestinations(sourceId)) : '', () => '');
-    return useMemo(() => enabled ? runtime.getDestinations(sourceId) : [], [runtime, sourceId, enabled, key]);
+    const subscribe = useCallback((listener: () => void) => {
+        if (!enabled) return NOOP_UNSUBSCRIBE;
+        if (!runtime.subscribeDestinations) return runtime.subscribe(listener);
+        const stopDestinations = runtime.subscribeDestinations(listener);
+        if (!runtime.subscribeSource) return stopDestinations;
+        let lastSnapshot = runtime.getSnapshot();
+        const stopSource = runtime.subscribeSource(sourceId, () => {
+            const nextSnapshot = runtime.getSnapshot();
+            // Pointer-hover target/admission changes within the same carry do not alter chooser destinations;
+            // source mount/unmount (same snapshot ref) or phase/source/item transitions still refresh them.
+            if (nextSnapshot !== lastSnapshot
+                && nextSnapshot.phase === lastSnapshot.phase
+                && nextSnapshot.sourceId === lastSnapshot.sourceId
+                && nextSnapshot.item === lastSnapshot.item) {
+                lastSnapshot = nextSnapshot;
+                return;
+            }
+            lastSnapshot = nextSnapshot;
+            listener();
+        });
+        return () => {
+            stopDestinations();
+            stopSource();
+        };
+    }, [runtime, sourceId, enabled]);
+    const getSnapshot = useCallback(
+        () => (enabled ? JSON.stringify(runtime.getDestinations(sourceId)) : ''),
+        [runtime, sourceId, enabled],
+    );
+    const key = useSyncExternalStore(subscribe, getSnapshot, getServerEmptyKey);
+    return useMemo(() => (enabled ? runtime.getDestinations(sourceId) : EMPTY_DESTINATIONS), [runtime, sourceId, enabled, key]);
 }
 
 export function useEntityDragSourceState(runtime: EntityDragDropRuntime, sourceId: string) {
-    const phase = useSyncExternalStore(runtime.subscribe, () => {
-        const snapshot = runtime.getSnapshot();
-        return snapshot.sourceId === sourceId ? snapshot.phase : 'idle';
-    }, () => 'idle' as const);
+    const subscribe = useCallback((listener: () => void) => {
+        if (!runtime.subscribeSource) return runtime.subscribe(listener);
+        let lastPhase = readSourcePhase(runtime, sourceId);
+        return runtime.subscribeSource(sourceId, () => {
+            const nextPhase = readSourcePhase(runtime, sourceId);
+            if (nextPhase === lastPhase) return;
+            lastPhase = nextPhase;
+            listener();
+        });
+    }, [runtime, sourceId]);
+    const getSnapshot = useCallback(() => readSourcePhase(runtime, sourceId), [runtime, sourceId]);
+    const phase = useSyncExternalStore(subscribe, getSnapshot, getServerIdlePhase);
     return useMemo(() => ({ phase, active: phase === 'carrying' || phase === 'pending' }), [phase]);
 }
 
 export function useEntityDropTargetState(runtime: EntityDragDropRuntime, targetId: string) {
-    return useSyncExternalStore(runtime.subscribe, () => {
-        const snapshot = runtime.getSnapshot();
-        return snapshot.targetId === targetId ? snapshot : null;
-    }, () => null);
+    const subscribe = useCallback((listener: () => void) => {
+        if (!runtime.subscribeTarget) return runtime.subscribe(listener);
+        let lastSnapshot = readTargetSnapshot(runtime, targetId);
+        return runtime.subscribeTarget(targetId, () => {
+            const nextSnapshot = readTargetSnapshot(runtime, targetId);
+            if (nextSnapshot === lastSnapshot) return;
+            lastSnapshot = nextSnapshot;
+            listener();
+        });
+    }, [runtime, targetId]);
+    const getSnapshot = useCallback(() => readTargetSnapshot(runtime, targetId), [runtime, targetId]);
+    return useSyncExternalStore(subscribe, getSnapshot, getServerNullSnapshot);
 }
 
 /** Callback refs keep registration stable across row renders while reading current owner data. */
