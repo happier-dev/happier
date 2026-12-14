@@ -5,6 +5,8 @@ import { randomBytes } from 'node:crypto';
 import { deriveAccountMachineKeyFromRecoverySecret } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { signAccountContentKeyBindingV1 } from '@happier-dev/protocol/crypto/accountContentKeyBindingV1';
 import { signInitialAccountMlDsa65Proof } from '@happier-dev/protocol/crypto/accountMlDsa65';
+import { AccountPqEnrollmentMutationResponseV1Schema, enrollAccountFromRecoverySecretV1 } from '@happier-dev/protocol/crypto/accountPqEnrollment';
+import { readAccountIdFromToken } from '../../../../apps/cli/src/cloud/decodeJwtPayload';
 
 import { fetchJson } from './http';
 import { createKeyChallengeProofSigningInputV3, KeyChallengeV2IssueResponseSchema, type KeyChallengeProofSuite } from '@happier-dev/protocol/auth/keyChallenge';
@@ -35,6 +37,33 @@ export async function createTestAccountRecoveryAuth<T extends TestSigningAuth>(
   baseUrl: string, auth: T, proofSuite: KeyChallengeProofSuite = 'ed25519',
 ): Promise<T> {
   return signInTestRecoveryKey(baseUrl, auth, 'account', proofSuite);
+}
+
+/** Enroll a fresh E2EE journey Account through the production recovery path. */
+export async function createPqEnrolledTestAccount(baseUrl: string, homeId: string) {
+  const auth = await createTestAccountRecoveryAuth(baseUrl, await createTestAuth(baseUrl));
+  // Issue the terminal credential before enrollment switches recovery proof suites.
+  const terminal = await createTestTerminalAuth(baseUrl, auth);
+  const accountId = readAccountIdFromToken(auth.token);
+  if (!accountId) throw new Error('Test Account credential omitted its Account ID');
+  await enrollAccountFromRecoverySecretV1({
+    homeId,
+    accountId,
+    recoverySecret: auth.accountSigningSeed,
+    randomBytes: length => new Uint8Array(randomBytes(length)),
+    credentialIsCurrent: async () => true,
+    mutate: async body => {
+      const response = await fetchJson<{ error?: string }>(`${baseUrl}/v1/account/encryption`, {
+        method: 'PATCH',
+        headers: { Authorization: `Bearer ${auth.token}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+      });
+      if (response.status === 409 && response.data?.error === 'account_pq_enrollment_conflict') return null;
+      if (response.status !== 200) throw new Error(`Test Account PQ enrollment failed (${response.status})`);
+      return AccountPqEnrollmentMutationResponseV1Schema.parse(response.data);
+    },
+  });
+  return { auth, terminal };
 }
 
 async function signInTestRecoveryKey<T extends TestSigningAuth>(

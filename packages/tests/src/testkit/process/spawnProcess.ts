@@ -130,6 +130,7 @@ type RunLoggedCommandParams = {
   env?: NodeJS.ProcessEnv;
   stdoutPath: string;
   stderrPath: string;
+  stdin?: string;
   // null lets an enclosing operation or canonical publisher own completion.
   timeoutMs?: number | null;
   abortSignal?: AbortSignal;
@@ -162,7 +163,7 @@ export async function runLoggedCommandWithOutcome(
   const child = spawn(invocation.command, invocation.args, {
     cwd: params.cwd,
     env: params.env,
-    stdio: ['ignore', 'pipe', 'pipe'],
+    stdio: [params.stdin === undefined ? 'ignore' : 'pipe', 'pipe', 'pipe'],
     detached: process.platform !== 'win32',
     ...(invocation.windowsVerbatimArguments
       ? { windowsVerbatimArguments: invocation.windowsVerbatimArguments }
@@ -175,6 +176,9 @@ export async function runLoggedCommandWithOutcome(
 
   child.stdout?.pipe(stdout);
   child.stderr?.pipe(stderr);
+  // The process result owns failures when the child exits before reading stdin.
+  child.stdin?.on('error', () => {});
+  child.stdin?.end(params.stdin);
   if (params.echoStderrLine && child.stderr) echoSelectedLines(child.stderr, params.echoStderrLine);
 
   const timeoutMs = params.timeoutMs === null ? null : params.timeoutMs ?? 120_000;

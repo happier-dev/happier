@@ -111,6 +111,7 @@ export async function runCliJson(params: Readonly<{
   env: NodeJS.ProcessEnv;
   label: string;
   args: string[];
+  stdin?: string;
   timeoutMs?: number | null;
   acceptedExitCodes?: readonly number[];
   echoStderrLine?: (line: string) => boolean;
@@ -164,6 +165,7 @@ export async function runCliJson(params: Readonly<{
       },
       stdoutPath,
       stderrPath,
+      stdin: params.stdin,
       timeoutMs: params.timeoutMs,
       echoStderrLine: params.echoStderrLine,
     });
