@@ -308,3 +308,20 @@ describe('machineServiceLogReadFailureReason (DEPLOY-REACCEPT-1113 D4)', () => {
     expect(machineServiceLogReadFailureReason(undefined, 'build-box')).toBeUndefined();
   });
 });
+
+describe('machineServiceIcon (D5-2)', () => {
+  it('returns only registered ICON_REGISTRY names for infrastructure services', async () => {
+    const { ICON_REGISTRY } = await import('@/components/ui/icons/iconRegistry.generated');
+    const { machineServiceIcon } = await import('./machineServicesPresentation');
+    for (const serviceId of ['caddy', 'tailscaled', 'cloudflared', 'other'] as const) {
+      const name = machineServiceIcon({
+        authority: 'machine',
+        lifecyclePurpose: 'infrastructure',
+        environmentId: null,
+        nativeInstance: null,
+        identity: { kind: 'infrastructure', serviceId },
+      });
+      expect(Object.prototype.hasOwnProperty.call(ICON_REGISTRY, name), `Unregistered icon name: ${name}`).toBe(true);
+    }
+  });
+});

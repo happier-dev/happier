@@ -34,7 +34,7 @@ vi.mock('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc', (
 const home = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(home);
 const actualReact = await vi.importActual<typeof import('react')>('react');
-const { useAgentSignIn, executeAgentSignInLifecycle } = await import('./useAgentSignIn');
+const { useAgentSignIn, useMachineAgentSignInSessions, executeAgentSignInLifecycle } = await import('./useAgentSignIn');
 const { useServerCredentialAccountScopeBinding } = await import('@/sync/domains/scope/useServerCredentialAccountScopes');
 let serverId: string;
 
@@ -361,6 +361,19 @@ describe('shared Agent sign-in', () => {
     disconnected = false;
     await act(async () => { await presenter.getCurrent().cancel(); });
     expect(presenter.getCurrent()).toMatchObject({ phase: 'idle', terminalId: null });
+    await presenter.unmount();
+  });
+
+  it('returns a cached snapshot without looping when agentIds contains duplicate agentId entries (D5-1)', async () => {
+    const presenter = await renderHook(() => useMachineAgentSignInSessions({
+      serverId,
+      machineId: 'dup-agent-ids',
+      agentIds: ['claude', 'customAcp', 'customAcp'],
+    }));
+    const snapshot = presenter.getCurrent();
+    expect(snapshot.size).toBe(2);
+    expect(snapshot.has('claude')).toBe(true);
+    expect(snapshot.has('customAcp')).toBe(true);
     await presenter.unmount();
   });
 });

@@ -78,8 +78,8 @@ export function machineServiceIcon(
   const group = machineServiceGroupOf(row);
   if (group === 'infrastructure') {
     const service = row.identity?.kind === 'infrastructure' ? row.identity.serviceId : null;
-    if (service === 'caddy') return 'shield-checkmark';
-    if (service === 'tailscaled') return 'handoff';
+    if (service === 'caddy') return 'shield-check';
+    if (service === 'tailscaled') return 'share-network';
     if (service === 'cloudflared') return 'cloud';
     return 'hard-drives';
   }

@@ -309,7 +309,7 @@ export function useMachineAgentSignInSessions(target: Readonly<{
 }>): ReadonlyMap<string, MachineAgentSignInSession> {
   const { binding } = useServerCredentialAccountScopeBinding(target.serverId);
   const { machineId } = target;
-  const agentIdsKey = target.agentIds.join('\n');
+  const agentIdsKey = Array.from(new Set(target.agentIds.filter(Boolean))).join('\n');
   const rows = React.useMemo(() => !binding || !machineId || !agentIdsKey ? [] : agentIdsKey.split('\n').map(agentId =>
     [agentId, getEntry(serverAccountScopedResourceKey(binding.scope, 'agent-sign-in', machineId, agentId))] as const),
   [agentIdsKey, binding, machineId]);
