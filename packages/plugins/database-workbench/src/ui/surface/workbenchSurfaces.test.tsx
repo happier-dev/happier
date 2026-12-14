@@ -3591,6 +3591,53 @@ describe('Database workbench surfaces', () => {
     } finally { await fixture.dispose(); }
   });
 
+  it('edits a number, refuses text that is not one, and says which values are only read', async () => {
+    const writable = { ...descriptor, access: { canRead: true, canWrite: true } };
+    const daemon = daemonAnswers([writable], true);
+    const extra = [{ name: 'amount', nativeType: 'int4', semanticType: 'integer', nullable: true }, { name: 'paid', nativeType: 'bool', semanticType: 'boolean', nullable: false },
+      { name: 'metadata', nativeType: 'jsonb', semanticType: 'json', nullable: true }];
+    const fixture = await createPluginUiTestkit({
+      identity: { instanceId: 'typed-values', mountNonce: 'typed-values' },
+      authorPlugin: { id: 'happier.database', version: '0.0.0' }, surface: renderPage,
+      launchInput: projectNativeJsonValueForTransport({ scope, descriptor: writable }), subPath: 'data/public/invoices',
+      surfaceContext: createSurfaceContextFixture({ mount: { kind: 'destination', destination: { pluginId: 'happier.database', localId: 'database-workbench' }, container: 'appPage' }, target: { kind: 'app' } }),
+      adapter: createPluginUiRnwSemanticSurfaceAdapter({ detailsPane: { available: true } }),
+      handlers: { ...connectionResourceHandlers(writable), async executeAction(request) {
+        if (request.action !== databaseActionLocalIdV1(DATABASE_ROWS_READ_ACTION_ID_V1)) return daemon(request);
+        return projectNativeJsonValueForTransport({ ok: true, operation: 'rows.read', result: {
+          columns: [{ name: 'id', nativeType: 'int8', semanticType: 'integer', nullable: false }, ...extra],
+          rows: [{ identity: { key: [{ column: 'id', value: { type: 'integer', value: '48212' } }] }, cells: [
+            { type: 'integer', value: '48212' }, { type: 'integer', value: '49900' }, { type: 'boolean', value: false }, { type: 'json', value: '{}' }] }],
+          estimate: '1', completeness: { complete: true },
+        } });
+      } },
+    });
+    try {
+      await settle(20);
+      await act(async () => { await fixture.press(await fixture.getByRole('button', { name: '48212' })); });
+      await settle(20);
+      const field = document.querySelector<HTMLInputElement>('input[aria-label="amount"]')!;
+      expect(field.value).toBe('49900');
+      const leaveWith = (text: string) => act(async () => {
+        field.focus();
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(field, text);
+        field.dispatchEvent(new Event('input', { bubbles: true }));
+        field.blur();
+      });
+      await leaveWith('lots');
+      expect(await fixture.getByText('Enter a valid int4 value')).toBeTruthy();
+      expect(await fixture.queryByRole('button', { name: 'Review' })).toBeUndefined();
+      await leaveWith('50000');
+      expect(await fixture.queryByText('Enter a valid int4 value')).toBeUndefined();
+      await fixture.press(await fixture.getByRole('radio', { name: 'true' }));
+      expect(document.querySelector('[aria-label="id"]')).toBeNull();
+      expect(document.body.textContent).toContain('jsonb · Read only');
+      await fixture.press(await fixture.findByRole('button', { name: 'Review' }));
+      await settle(10);
+      const review = document.body.textContent ?? '';
+      for (const value of ['49,900', '50,000', 'false', 'true']) expect(review).toContain(value);
+    } finally { await fixture.dispose(); }
+  });
   it('keeps reference navigation beside an editable text foreign-key cell', async () => {
     const writable = { ...descriptor, access: { canRead: true, canWrite: true } };
     const replacePageLocation = vi.fn(async ({ subPath }: { subPath: string }) => subPath);

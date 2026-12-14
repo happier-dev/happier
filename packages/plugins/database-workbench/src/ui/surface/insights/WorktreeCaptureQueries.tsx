@@ -1,14 +1,17 @@
 import * as React from 'react';
 import { databaseActionLocalIdV1 } from '@happier-dev/plugin-sdk/actions';
 import {
+  DATABASE_CAPTURE_CONFIGURE_ACTION_ID_V1,
   DATABASE_CAPTURE_QUERIES_LIST_ACTION_ID_V1,
   DATABASE_CAPTURE_QUERY_GET_ACTION_ID_V1,
   DATABASE_CAPTURE_RESOURCE_REF_V1,
+  DATABASE_CAPTURE_STATUS_ACTION_ID_V1,
   DATABASE_CAPTURE_TRACE_GET_ACTION_ID_V1,
   DatabaseCaptureResourceSnapshotV1Schema,
   type DatabaseCaptureCursorV1,
   type DatabaseCaptureQueriesListResultV1,
   type DatabaseCaptureQueryGetResultV1,
+  type DatabaseCaptureStatusResultV1,
   type DatabaseCaptureSummaryV1,
   type DatabaseCaptureTraceGetResultV1,
   type DatabaseFailureV1,
@@ -22,7 +25,7 @@ import {
   CaptureQueries, CaptureQueryDetail as CapturedQueryDetail, Collection, displayDatabaseStatementShape,
   formatHappierDataValue, formatHappierDuration, useHappierCollection, type CollectionAnatomy,
 } from '@happier-dev/plugin-ui/components';
-import { projectPluginActionRejectionV1, useLivePluginResourceProjection, usePluginHostApi, type PluginUiResourceProjectionSnapshot } from '@happier-dev/plugin-ui/hostApi';
+import { isPluginActionConfirmationDeclined, projectPluginActionControlExecutionV1, projectPluginActionRejectionV1, type PluginActionExecution, useLivePluginResourceProjection, usePluginHostApi, type PluginUiResourceProjectionSnapshot } from '@happier-dev/plugin-ui/hostApi';
 import { workbenchTargetKey } from '../../../targetIdentity.js';
 import { WorkbenchOperationError } from '../../operationError.js';
 import { CaptureFindingBrief } from './FindingBrief.js';
@@ -78,6 +81,7 @@ type CaptureActionResult = {
   [DATABASE_CAPTURE_QUERIES_LIST_ACTION_ID_V1]: DatabaseCaptureQueriesListResultV1;
   [DATABASE_CAPTURE_QUERY_GET_ACTION_ID_V1]: DatabaseCaptureQueryGetResultV1;
   [DATABASE_CAPTURE_TRACE_GET_ACTION_ID_V1]: DatabaseCaptureTraceGetResultV1;
+  [DATABASE_CAPTURE_STATUS_ACTION_ID_V1]: DatabaseCaptureStatusResultV1;
 };
 
 /** Mount a finite read with its demand. Changing the selected item or closing the panel ends that read. */
@@ -130,6 +134,37 @@ function CaptureReadStatus({ state, retry }: Readonly<{
 }
 
 type DetailIsPageChange = (isPage: boolean) => void;
+
+const configureCapture = { pluginId: DATABASE_CAPTURE_RESOURCE_REF_V1.pluginId,
+  localId: databaseActionLocalIdV1(DATABASE_CAPTURE_CONFIGURE_ACTION_ID_V1) } as const;
+
+/** Nothing to list: capture is off for this checkout, which the person can change here, or it has seen no query yet. */
+function NoCapturedQueries({ source }: Readonly<{ source: Selection['source'] }>) {
+  const t = usePluginTranslation();
+  const input = React.useMemo(() => ({ source }), [source]);
+  const { state, retry } = useCaptureRead(DATABASE_CAPTURE_STATUS_ACTION_ID_V1, input);
+  const [execution, setExecution] = React.useState<PluginActionExecution | null>(null);
+  const off = state.kind === 'ready' && state.value.enabled === false;
+  if (!off) return <ContentInset><Text tone="secondary" value={t('plugins.database.capture.noQueries', 'No queries in this window')} /></ContentInset>;
+  const { serverId, machineId, projectId } = source;
+  const configure = projectNativeJsonValueForTransport({ project: { serverId, machineId, projectId }, enabled: true });
+  return <ContentInset>
+    <Stack gap="small">
+      <Row gap="small" align="center" wrap>
+        <Text tone="secondary" value={t('plugins.database.capture.off', 'Capture is off')} />
+        <Action.Control action={configureCapture} variant="secondary" title={t('plugins.database.capture.turnOn', 'Turn on capture')}
+          reviewedInput={configure}
+          controller={{ prepare: () => ({ input: configure }), onSettled: result => {
+            const settled = projectPluginActionControlExecutionV1(result, t);
+            if (isPluginActionConfirmationDeclined(settled)) return;
+            setExecution(settled);
+            if (settled.status === 'success') retry();
+          } }} />
+      </Row>
+      {execution ? <Action.Failure execution={execution} /> : null}
+    </Stack>
+  </ContentInset>;
+}
 
 export function WorktreeCaptureQueries({ target, onDetailIsPageChange }: Readonly<{
   target: DatabaseWorktreeTargetV1;
@@ -263,7 +298,7 @@ function CaptureQueryList({ selection, onDetailIsPageChange }: Readonly<{
       scroll="page"
       collapsedGroups={noCollapsedGroups}
       loading={!baseline}
-      empty={<Text tone="secondary" value={t('plugins.telemetry.capture.noQueries', 'No queries in this window')} />}
+      empty={baseline ? <NoCapturedQueries source={selection.source} /> : null}
       detail="auto"
       detailBackLabel={label}
       detailHeader={key => {

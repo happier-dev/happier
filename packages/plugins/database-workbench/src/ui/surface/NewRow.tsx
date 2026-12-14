@@ -1,7 +1,7 @@
 import * as React from 'react';
 import type { DatabaseColumnV1, DatabaseEditV1, DatabaseRelationV1 } from '@happier-dev/plugin-sdk/database';
 import { Button, Field, Row, Select, SheetMenu, Stack, Text, TextField, usePluginTranslation } from '@happier-dev/plugin-ui';
-import { readConsoleParameter } from '../consoleParameters.js';
+import { readColumnValue } from '../consoleParameters.js';
 import { useWorkbenchInstance } from '../hooks.js';
 
 type Insert = Extract<DatabaseEditV1, { kind: 'insert' }>;
@@ -16,11 +16,7 @@ function readNewRow(columns: readonly DatabaseColumnV1[], fields: ReadonlyMap<st
   for (const column of columns.filter(candidate => !candidate.generated)) {
     const field = fields.get(column.name);
     if (!field || field.mode === 'default') continue;
-    const cell = readConsoleParameter({
-      type: field.mode === 'null' ? 'null' : column.semanticType === 'unknown' ? 'text' : column.semanticType,
-      text: field.text,
-      nativeType: column.nativeType,
-    });
+    const cell = field.mode === 'null' ? { type: 'null' as const } : readColumnValue(column, field.text);
     if (cell) values.push({ column: column.name, value: { kind: 'value', cell } });
     else invalid.add(column.name);
   }
@@ -60,8 +56,10 @@ function NewRowFields(props: Readonly<{
             {...(invalid.has(column.name) ? { issue: translate(
               'plugins.database.row.invalidValue', 'Enter a valid {type} value', { type: column.nativeType },
             ) } : {})}>
-            <Row gap="small" align="flex-end" wrap>
-              <TextField
+            <Row gap="small" align="center">
+              {/* The value takes the line and its mode stands at the end, at every width. */}
+              <Stack grow><TextField
+                presentation="field"
                 label={column.name}
                 value={field.mode === 'value' ? field.text : ''}
                 {...(column.semanticType === 'binary' ? { placeholder: translate('plugins.database.row.base64', 'Base64') } : {})}
@@ -70,7 +68,7 @@ function NewRowFields(props: Readonly<{
                 autoCapitalize="none"
                 onChange={text => setField(column.name, { mode: 'value', text })}
                 onSubmitEditing={stage}
-              />
+              /></Stack>
               <Select
                 label={translate('plugins.database.row.valueMode', '{column} value mode', { column: column.name })}
                 presentation="field"

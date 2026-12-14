@@ -38,7 +38,7 @@ function projectColumnWithIndex(column: DatabaseColumnV1, indexed?: IndexedStruc
     // Arbitrary SELECTs expose labels, while Browse already has the relation's actual constraints.
     const identifierLabel = indexed === undefined && column.semanticType === 'integer'
         && (/(?:^|_)(?:id|key)$/i.test(column.name) || /[a-z0-9](?:Id|ID|Key)$/.test(column.name));
-    return { name: column.name, typeLabel: column.nativeType, kind: cellKinds[column.semanticType],
+    return { name: column.name, typeLabel: column.nativeType, semanticType: column.semanticType, kind: cellKinds[column.semanticType],
         primaryKey: indexed?.primaryKey.has(column.name), identifierLabel, nullable: column.nullable !== false,
         ...(foreign && foreignColumn ? { foreignKey: { ...foreign, schema: foreign.target.schema, table: foreign.target.name, column: foreignColumn } } : {}) };
 }
@@ -47,7 +47,7 @@ export function projectColumn(column: DatabaseColumnV1, structure?: DatabaseRela
     if (!structure) return projectColumnWithIndex(column);
     const foreign = structure.foreignKeys.find(key => key.columns.includes(column.name));
     const foreignColumn = foreign?.targetColumns[foreign.columns.indexOf(column.name)];
-    return { name: column.name, typeLabel: column.nativeType, kind: cellKinds[column.semanticType],
+    return { name: column.name, typeLabel: column.nativeType, semanticType: column.semanticType, kind: cellKinds[column.semanticType],
         primaryKey: structure.primaryKey.includes(column.name), identifierLabel: false, nullable: column.nullable !== false,
         ...(foreign && foreignColumn ? { foreignKey: { ...foreign, schema: foreign.target.schema, table: foreign.target.name, column: foreignColumn } } : {}) };
 }

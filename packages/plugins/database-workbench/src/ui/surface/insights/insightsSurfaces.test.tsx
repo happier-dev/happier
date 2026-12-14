@@ -225,6 +225,46 @@ function pageContext() {
 }
 
 describe('Database Insights surfaces', () => {
+  it('says capture is off and turns it on from Queries', async () => {
+    const { target } = descriptor;
+    if (target.kind !== 'worktree' || target.workspace.kind === 'managed') throw new Error('Expected a local Worktree database');
+    const { serverId, machineId, workspaceId } = target.workspace;
+    const source = { kind: 'worktree', serverId, machineId, workspaceId, projectId: target.projectKey } as const;
+    let enabled = false;
+    const configure = vi.fn<Parameters<typeof createPluginUiActionControlTestHost>[0]>(async () => {
+      enabled = true;
+      return { ok: true, result: { ok: true, enabled } };
+    });
+    const control = createPluginUiActionControlTestHost(configure);
+    const resources = resourceHandlers();
+    const text = JSON.stringify(DatabaseCaptureResourceSnapshotV1Schema.parse({ view: 'queries',
+      result: { ok: true, source, items: [], groups: [] } }));
+    const digest = `sha256:${computeSha256HexDigest(text)}`;
+    const isCapture = (resource: PluginUiResourceWatchReference) => typeof resource !== 'string' && 'hostRead' in resource;
+    const nativeRead = daemon(statements);
+    const page = await createPluginUiTestkit({
+      identity: { instanceId: 'capture-off', mountNonce: 'capture-off' }, authorPlugin: { id: 'happier.database', version: '0.0.0' }, surface: renderPage,
+      launchInput: projectNativeJsonValueForTransport({ scope, descriptor }), subPath: 'insights', surfaceContext: pageContext(),
+      adapter: createPluginUiRnwSemanticSurfaceAdapter(),
+      handlers: { ...resources, actionControl: control.handler, replacePageLocation: async ({ subPath }) => subPath,
+        watchResource: async ({ resource }) => isCapture(resource) ? { digest } : resources.watchResource(),
+        readResource: async ({ resource }) => isCapture(resource) ? { contentType: 'application/json', digest, bytes: new TextEncoder().encode(text) } : resources.readResource(),
+        executeAction: async request => typeof request.action !== 'string' && request.action.pluginId === DATABASE_CAPTURE_RESOURCE_REF_V1.pluginId
+          ? { ok: true, source, enabled, coverage: { lostObservations: 0 } } : nativeRead(request) },
+    });
+    try {
+      await settle();
+      await page.press(await page.getByRole('tab', { name: 'Queries' }));
+      await settle();
+      expect(await page.getByText('Capture is off')).toBeTruthy();
+      expect(await page.queryByText('No queries in this window')).toBeUndefined();
+      await act(async () => { await control.press('Turn on capture'); });
+      await settle();
+      expect(configure.mock.calls[0]?.[0].input).toEqual({ project: { serverId, machineId, projectId: target.projectKey }, enabled: true });
+      expect(await page.getByText('No queries in this window')).toBeTruthy();
+    } finally { await page.dispose(); }
+  });
+
   it('groups the selected Worktree queries and opens their executions and N+1 evidence on demand', async () => {
     const target = descriptor.target;
     if (target.kind !== 'worktree' || target.workspace.kind === 'managed') {

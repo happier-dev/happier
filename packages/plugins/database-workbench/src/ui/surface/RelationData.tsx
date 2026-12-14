@@ -23,6 +23,7 @@ import {
   ItemGroup,
   Row,
   ScrollArea,
+  Select,
   Stack,
   Text,
   TextField,
@@ -51,6 +52,7 @@ import {
   useWorkbenchStagedCell,
   useWorkbenchStagedRow,
 } from '../hooks.js';
+import { parameterInput, readColumnValue } from '../consoleParameters.js';
 import { sameWorkbenchRowQuery } from '../location.js';
 import type { WorkbenchChange, WorkbenchLocation } from '../models.js';
 import { CellText, presentCell } from './cells.js';
@@ -445,17 +447,21 @@ function rowIdentity(
     reviewLabel: [unkeyed, named >= 0 ? title : null].filter(Boolean).join(' · ') };
 }
 
+/** The engine's own words for the two values. */
+const BOOLEAN_OPTIONS = [{ value: 'true', label: 'true' }, { value: 'false', label: 'false' }] as const;
+
 /** The field keeps its own draft until it commits; the row needs only the committed value. */
 const ignoreDraft = () => {};
 
 /** Whether a staged value is the loaded one again: NULL equals only NULL, text only the same text. */
 function sameValue(next: DatabaseValueV1, loaded: DatabaseCellV1 | undefined): boolean {
   if (next.type === 'null') return loaded?.type === 'null';
-  return next.type === 'text' && loaded?.type === 'text' && loaded.value === next.value;
+  return loaded !== undefined && loaded.type === next.type && 'value' in loaded && loaded.value === next.value;
 }
 
-function isTextEditorCell(column: PageColumn | undefined, cell: DatabaseCellV1 | undefined): boolean {
-  return column?.kind === 'text' && (cell?.type === 'text' || cell?.type === 'null');
+/** A whole text, number, true/false or time value edits in its row; JSON, binary and cut values are only read here. */
+function isEditableCell(column: PageColumn | undefined, cell: DatabaseCellV1 | undefined): boolean {
+  return column !== undefined && column.kind !== 'json' && column.kind !== 'bytes' && cell !== undefined && cell.type !== 'partial';
 }
 
 function RowField(
@@ -476,14 +482,15 @@ function RowField(
   }>,
 ) {
   const { state, staged } = useWorkbenchStagedCell(props.reviewKey, props.rowKey, props.column.name);
+  /** The last text left in the field did not read as the column's type; nothing was staged for it. */
+  const [refused, setRefused] = React.useState(false);
   const divider = props.showDivider === undefined ? {} : { showDivider: props.showDivider };
   const shown = presentCell(props.cell, props.translate, { identifier: isIdentifierColumn(props.column) });
-  // Text-like values edit in place; other kinds, cut values and binary stay read-only here.
-  const textual = props.editable && isTextEditorCell(props.column, props.cell);
+  const editable = props.editable && isEditableCell(props.column, props.cell);
   const focusTarget = usePluginUiFocusTarget();
   React.useLayoutEffect(() => {
-    if (textual && props.editRequest !== null) focusTarget.focus();
-  }, [focusTarget, props.editRequest, textual]);
+    if (editable && props.editRequest !== null) focusTarget.focus();
+  }, [focusTarget, props.editRequest, editable]);
   // The field stands for what is staged, else what was loaded. NULL and empty text stay two values: NULL shows as the
   // field's NULL cue, empty text as an empty field, and each is staged by name, never inferred from a blank field.
   const current = state.kind === 'edited' && staged?.kind === 'value' ? staged.cell : props.cell;
@@ -496,11 +503,13 @@ function RowField(
   const typeLine = [
     props.column.typeLabel,
     props.column.primaryKey ? props.translate('plugins.database.column.key', 'key') : null,
+    // In a row that can be edited, a value that can't says so.
+    props.editable && !editable && !props.column.primaryKey ? props.translate('plugins.database.access.readOnly', 'Read only') : null,
   ].filter(Boolean).join(' · ') + (reference ? ` → ${reference.table}` : '');
   const text = shown.incomplete ? `${shown.text}…` : shown.text;
   // One rule places a value: beside its name while it is short, otherwise beneath (and, when editable, a growing field).
   const long = text.length > INLINE_VALUE_MAX_CHARACTERS || text.includes('\n');
-  if (!textual || props.column.primaryKey) {
+  if (!editable || props.column.primaryKey) {
     const json = props.column.kind === 'json' && props.cell?.type !== 'null';
     const partial = props.cell?.type === 'partial';
     const inspect = partial ? props.hasIdentity : json;
@@ -560,6 +569,13 @@ function RowField(
       />
     );
   }
+  const textual = props.column.kind === 'text';
+  const commit = (draft: string) => {
+    const next: DatabaseValueV1 | undefined = textual ? { type: 'text', value: draft }
+      : readColumnValue({ nativeType: props.column.typeLabel, semanticType: props.column.semanticType }, draft.trim());
+    setRefused(next === undefined);
+    if (next !== undefined) stage(next);
+  };
   return (
     <Item
       title={props.column.name}
@@ -570,25 +586,34 @@ function RowField(
       accessoryBelow
       accessory={
         <Stack gap="small">
-          {/* One field edits every text value in place and stages on leaving it (Tab, a click elsewhere) or on
+          {/* One field edits every value in place and stages on leaving it (Tab, a click elsewhere) or on
               submit. A long value is read whole (lab dbBrowse/longValue): the field grows and Return is a new line.
               The stored text is kept exactly, its spaces included. */}
-          <TextField
+          {props.column.kind === 'bool' ? (
+            <Select
+              presentation="segmented"
+              label={props.column.name}
+              options={BOOLEAN_OPTIONS}
+              value={current?.type === 'boolean' ? String(current.value) : ''}
+              onChange={(value) => { if (typeof value === 'string') commit(value); }}
+            />
+          ) : <TextField
             presentation="field"
-            {...(long ? { multiline: true, minLines: 1 } : {})}
+            {...(long && textual ? { multiline: true, minLines: 1 } : {})}
             label={props.column.name}
             focusTarget={focusTarget}
-            value={current?.type === 'text' ? current.value : ''}
+            value={current === undefined || current.type === 'partial' ? '' : parameterInput(current).text}
             {...(isNull ? { placeholder: 'NULL' } : {})}
+            {...(refused ? { error: props.translate('plugins.database.row.invalidValue', 'Enter a valid {type} value', { type: props.column.typeLabel }) } : {})}
             onChange={ignoreDraft}
-            onCommit={(draft) => stage({ type: 'text', value: draft })}
+            onCommit={commit}
             trim={false}
             autoCorrect={false}
             autoCapitalize="none"
-          />
-          {reference || isNull || props.column.nullable ? (
+          />}
+          {reference || (isNull && textual) || (!isNull && props.column.nullable) ? (
             <Row gap="small" wrap>
-              {isNull ? (
+              {isNull ? !textual ? null : (
                 <Button
                   variant="plain"
                   size="small"
@@ -603,7 +628,7 @@ function RowField(
                   size="small"
                   title={props.translate('plugins.database.row.setNull', 'Set to NULL')}
                   accessibilityLabel={props.translate('plugins.database.row.setNullNamed', 'Set {column} to NULL', { column: props.column.name })}
-                  onPress={() => stage({ type: 'null' })}
+                  onPress={() => { setRefused(false); stage({ type: 'null' }); }}
                 />
               ) : null}
               {reference ? (
@@ -657,7 +682,7 @@ export function RelationData(
     if (!page.capabilities.edit) return false;
     const row = rowsByKey.get(rowKey);
     const index = columnKey === null ? 0 : (columnIndexByName.get(columnKey) ?? -1);
-    if (row?.identity === undefined || !isTextEditorCell(page.columns[index], row.cells[index])) return false;
+    if (row?.identity === undefined || !isEditableCell(page.columns[index], row.cells[index])) return false;
     setEditCell({ rowKey, columnKey });
     setOpenKey(rowKey);
     return true;
