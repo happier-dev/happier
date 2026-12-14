@@ -1113,23 +1113,45 @@ test('Git gate client forwards its scratch floor and restores its disk charge on
     }
   });
 
-test('pinned heavyweight admission refuses below the target host memory floor',
-  { skip: process.platform !== 'linux' }, async t => {
+test('pinned heavyweight admission waits at the broker until its host memory floor is available',
+  { skip: process.platform !== 'linux', timeout: 10_000 }, async t => {
     const fixture = await restartFixture(t);
+    let hostAvailableMemoryKiB = 20;
+    const read = fs.readFileSync;
+    t.mock.method(fs, 'readFileSync', (path, ...args) => path === '/proc/meminfo'
+      ? `MemAvailable: ${hostAvailableMemoryKiB} kB\n` : read(path, ...args));
+    syncBuiltinESMExports();
+    t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports(); });
     const broker = createAdmissionBroker({ root: fixture.native.admissionRoot,
-      oldLockPath: join(fixture.root, 'old-admission.lock'),
-      sampleResources: async () => ({ availableMemoryKiB: 100, totalMemoryKiB: 100 }) });
+      oldLockPath: join(fixture.root, 'old-admission.lock'), readCpuPressure: () => 0,
+      sampleResources: async () => ({ availableMemoryKiB: 100, totalMemoryKiB: 100,
+        hostAvailableMemoryKiB, hostTotalMemoryKiB: 128 }) });
     await broker.start();
     t.after(() => broker.close());
-    const messages = t.mock.method(console, 'error', () => {});
-    const options = { root: fixture.native.admissionRoot, className: 'compilation', floorKiB: 1,
+    const queued = Promise.withResolvers();
+    t.mock.method(console, 'error', message => {
+      if (message.includes('waiting for admission')) queued.resolve('queued');
+    });
+    const options = { root: fixture.native.admissionRoot, className: 'validation', floorKiB: 1,
       machine: 'fixture', repoDir: fixture.root, failureId: 'pinned-floor',
       command: process.execPath, args: ['-e', 'process.exit(42)'] };
     const withHostFloor = floor => ({ ...buildNativeAdmissionFixtureEnv(),
       HAPPIER_ADMISSION_PINNED_HOST_MEMORY_FLOOR_KIB: String(floor) });
-    assert.equal(await runAdmissionCommand({ ...options, env: withHostFloor(Number.MAX_SAFE_INTEGER) }), 75);
-    assert.ok(messages.mock.calls.some(call => /host below memory floor.*retry or pick another host/.test(call.arguments[0])));
-    assert.equal(await runAdmissionCommand({ ...options, env: withHostFloor(1) }), 42);
+    const cancel = new AbortController();
+    const pending = runAdmissionCommand({ ...options, signal: cancel.signal, env: withHostFloor(30) });
+    try {
+      assert.equal(await Promise.race([pending, queued.promise]), 'queued');
+      assert.equal((await requestAdmissionSample(fixture.native.admissionRoot)).waitingCount, 1);
+      assert.equal(await runAdmissionCommand({ ...options, env: withHostFloor(10) }), 42,
+        'an unattainable host floor cannot hold a fitting job');
+      hostAvailableMemoryKiB = 30;
+      assert.equal(await pending, 42, 'the original pinned request runs once the floor is available');
+      assert.equal(await runAdmissionCommand({ ...options, env: withHostFloor(129) }), 75,
+        'a floor above physical RAM is still a capacity refusal');
+    } finally {
+      cancel.abort();
+      await pending;
+    }
   });
 
 test('admitted payloads propagate ESBUILD_WORKER_THREADS and Vitest concurrency strictly from the broker slot budget while preserving explicit --maxWorkers',

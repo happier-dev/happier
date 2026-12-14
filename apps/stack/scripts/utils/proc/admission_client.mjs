@@ -156,14 +156,12 @@ export function assertPinnedHostMemoryFloor(floorKiB, { machine, availableMemory
     `host below memory floor${host} (${observed}, ${floor} KiB required), retry or pick another host`);
 }
 
-function resolveWorkerCompilerScopeBudget(className, env) {
+function resolveWorkerCompilerScopeBudget(className, hostFloorKiB) {
   const scope = readOwnJobScopeMemoryMax();
   // Use the measured cold envelope. Learned working-set history sizes broker
   // reservations, but lowering memory.max to that history can kill a valid run.
   const ceiling = HEAVYWEIGHT_COMMAND_RESOURCES[className].memoryKiB * 1024;
   const bytes = scope ? Math.min(scope.bytes, ceiling) : ceiling;
-  const hostFloorKiB = Math.max(Number(env.HAPPIER_ADMISSION_AUTO_HOST_MEMORY_FLOOR_KIB || 0),
-    Number(env.HAPPIER_ADMISSION_PINNED_HOST_MEMORY_FLOOR_KIB || 0));
   return { bytes, requiredHostMemoryFloorKiB: hostFloorKiB + Math.ceil(bytes / 1024) };
 }
 
@@ -336,12 +334,6 @@ export async function runAdmittedTask({ root, className, floorKiB, machine,
       throw Object.assign(new Error('producer requires inherited native admission'),
         { code: 'HSTACK_ADMISSION_INHERITANCE_REQUIRED' });
     }
-    const checkPinnedHost = () => {
-      if (process.platform === 'linux') {
-        assertPinnedHostMemoryFloor(env.HAPPIER_ADMISSION_PINNED_HOST_MEMORY_FLOOR_KIB, { machine });
-      }
-    };
-    checkPinnedHost();
     // A caller retaining publication custody must settle immediately, never
     // retain its lease while joining the host capacity queue.
     if (env.HAPPIER_WORKSPACE_DIST_BUILD_LOCK_HELD || env.HAPPIER_WORKSPACE_DIST_BUILD_LOCK_LEASES) {
@@ -359,10 +351,12 @@ export async function runAdmittedTask({ root, className, floorKiB, machine,
     const arrivedAt = runArrivedAt;
     const ownsScope = !env.HAPPIER_HEAVYWEIGHT_ADMISSION_SLOT && !env.HAPPIER_HEAVYWEIGHT_ADMISSION_TOKEN;
     const ownsWorkerScope = ownsScope && process.platform === 'linux' && env.HAPPIER_DEV_TARGET_EXECUTION === '1';
+    const pinnedHostFloorKiB = process.platform === 'linux'
+      ? Number(env.HAPPIER_ADMISSION_PINNED_HOST_MEMORY_FLOOR_KIB ?? 0) : 0;
+    const hostFloorKiB = Math.max(pinnedHostFloorKiB, Number(env.HAPPIER_ADMISSION_AUTO_HOST_MEMORY_FLOOR_KIB ?? 0));
     const compilerScopeBudget = ownsWorkerScope && isTypeScriptCompilationClass(resourceClass)
-      ? resolveWorkerCompilerScopeBudget(resourceClass, env) : null;
-    const autoHostMemoryFloorKiB = compilerScopeBudget?.requiredHostMemoryFloorKiB
-      ?? Number(env.HAPPIER_ADMISSION_AUTO_HOST_MEMORY_FLOOR_KIB ?? 0);
+      ? resolveWorkerCompilerScopeBudget(resourceClass, hostFloorKiB) : null;
+    const autoHostMemoryFloorKiB = compilerScopeBudget?.requiredHostMemoryFloorKiB ?? hostFloorKiB;
     const diskFloor = env.HAPPIER_ADMISSION_HOST_DISK_FLOOR_BYTES;
     const commandScratch = env.HAPPIER_REMOTE_EXEC_COMMAND_TEMP;
     const effectiveScratch = env.P03_COMMIT_TREE_WORK_DIR || env.TMPDIR;
@@ -431,7 +425,6 @@ export async function runAdmittedTask({ root, className, floorKiB, machine,
           // The releases this waiter holds as the overdue head; resent if the broker is succeeded.
           if (response.kind === 'held') Object.assign(request, { heldKiB: response.memoryKiB, heldCpuCores: response.cpuCores });
           if (response.kind === 'reserved') {
-            if (!compilerScopeBudget) checkPinnedHost();
             if (response.backfill) {
               console.error(`[preferred-execution] admitted as a backfill (class=${className}, floorKiB=${response.floorKiB}, borrowedKiB=${response.backfill.borrowedKiB}, headStartInMs=${response.backfill.headStartInMs})`);
             }
@@ -499,7 +492,7 @@ export async function runAdmittedTask({ root, className, floorKiB, machine,
               slotServer.listen(response.slotAddress, ready);
             });
             control.write(JSON.stringify({ kind: 'ready',
-              ...(compilerScopeBudget ? { recheckHostMemoryFloor: true } : {}) }) + '\n');
+              ...(compilerScopeBudget || pinnedHostFloorKiB > 0 ? { recheckHostMemoryFloor: true } : {}) }) + '\n');
           }
           if (response.kind === 'admitted' && response.inheritedSlot !== undefined) {
             priorityScope?.dispose();
