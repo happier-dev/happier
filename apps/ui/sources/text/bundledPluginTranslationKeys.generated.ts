@@ -1660,7 +1660,9 @@ export type BundledPluginTranslationKey =
     | 'plugins.database.access.agentsRead'
     | 'plugins.database.access.agentsWrite'
     | 'plugins.database.access.byEnvironment'
+    | 'plugins.database.access.canEdit'
     | 'plugins.database.access.canEditLine'
+    | 'plugins.database.access.cancel'
     | 'plugins.database.access.changeFailed'
     | 'plugins.database.access.editing'
     | 'plugins.database.access.editingOff'
@@ -1668,41 +1670,117 @@ export type BundledPluginTranslationKey =
     | 'plugins.database.access.level.none'
     | 'plugins.database.access.level.read'
     | 'plugins.database.access.level.write'
+    | 'plugins.database.access.machineUnavailable'
     | 'plugins.database.access.notEditor'
     | 'plugins.database.access.pending'
+    | 'plugins.database.access.readOnly'
     | 'plugins.database.access.readOnlyLine'
+    | 'plugins.database.access.readUnavailable'
     | 'plugins.database.access.save'
     | 'plugins.database.access.section'
     | 'plugins.database.access.sectionDescription'
+    | 'plugins.database.access.sectionDescriptionEditing'
+    | 'plugins.database.access.setByConnectionOwner'
+    | 'plugins.database.access.setByEnvironment'
+    | 'plugins.database.access.title'
+    | 'plugins.database.access.unavailable'
+    | 'plugins.database.activity.aborted'
+    | 'plugins.database.activity.blocking'
+    | 'plugins.database.activity.blockingOne'
     | 'plugins.database.activity.cancel'
     | 'plugins.database.activity.cancelEnded'
     | 'plugins.database.activity.cancelFailed'
     | 'plugins.database.activity.cancelPending'
     | 'plugins.database.activity.cancelSent'
     | 'plugins.database.activity.cancelUnconfirmed'
+    | 'plugins.database.activity.connections'
+    | 'plugins.database.activity.connectionsSampled'
+    | 'plugins.database.activity.failed'
+    | 'plugins.database.activity.idle'
+    | 'plugins.database.activity.idleInTransaction'
+    | 'plugins.database.activity.instrumentationDisabled'
+    | 'plugins.database.activity.live'
+    | 'plugins.database.activity.lockOn'
+    | 'plugins.database.activity.longest'
+    | 'plugins.database.activity.longestSampled'
+    | 'plugins.database.activity.machineOffline'
+    | 'plugins.database.activity.metadataInstrumentationDisabled'
+    | 'plugins.database.activity.metadataUnavailable'
+    | 'plugins.database.activity.metadataVisibilityRestricted'
+    | 'plugins.database.activity.nIdle'
+    | 'plugins.database.activity.nTransaction'
+    | 'plugins.database.activity.nWaiting'
+    | 'plugins.database.activity.nWorking'
+    | 'plugins.database.activity.none'
+    | 'plugins.database.activity.performanceSchemaDisabled'
     | 'plugins.database.activity.refreshInterval'
     | 'plugins.database.activity.refreshIntervalDescription'
+    | 'plugins.database.activity.runningFor'
+    | 'plugins.database.activity.runningNow'
+    | 'plugins.database.activity.session'
+    | 'plugins.database.activity.stale'
+    | 'plugins.database.activity.unavailable'
+    | 'plugins.database.activity.unknown'
+    | 'plugins.database.activity.unsupported'
+    | 'plugins.database.activity.unsupportedDatabase'
+    | 'plugins.database.activity.visibilityRestricted'
+    | 'plugins.database.activity.waitBuffer'
+    | 'plugins.database.activity.waitClient'
+    | 'plugins.database.activity.waitDisk'
+    | 'plugins.database.activity.waitExtension'
+    | 'plugins.database.activity.waitInternalLock'
+    | 'plugins.database.activity.waitLock'
+    | 'plugins.database.activity.waitProcess'
+    | 'plugins.database.activity.waitRowLock'
+    | 'plugins.database.activity.waitTimer'
+    | 'plugins.database.activity.waiting'
+    | 'plugins.database.activity.waitingOn'
+    | 'plugins.database.activity.waitingOnLocks'
+    | 'plugins.database.activity.waitingOnLocksSampled'
+    | 'plugins.database.activity.working'
+    | 'plugins.database.apply.applied'
+    | 'plugins.database.apply.appliedOne'
+    | 'plugins.database.apply.appliedWhen'
+    | 'plugins.database.apply.conflictChanged'
+    | 'plugins.database.apply.conflictRelation'
+    | 'plugins.database.apply.conflictRemoved'
+    | 'plugins.database.apply.constraint'
+    | 'plugins.database.apply.refused'
+    | 'plugins.database.apply.unknown'
     | 'plugins.database.cancel'
+    | 'plugins.database.capture.backToExecutions'
+    | 'plugins.database.capture.calledFrom'
+    | 'plugins.database.capture.calls'
+    | 'plugins.database.capture.callsValue'
     | 'plugins.database.capture.changeFailed'
     | 'plugins.database.capture.checking'
     | 'plugins.database.capture.clear'
     | 'plugins.database.capture.cleared'
+    | 'plugins.database.capture.exampleRequest'
+    | 'plugins.database.capture.executions'
     | 'plugins.database.capture.incomplete'
     | 'plugins.database.capture.inspectRequest'
     | 'plugins.database.capture.lastGapStoreBusy'
     | 'plugins.database.capture.likelyNPlusOne'
     | 'plugins.database.capture.lost'
+    | 'plugins.database.capture.moreStatements'
     | 'plugins.database.capture.noLikelyNPlusOne'
+    | 'plugins.database.capture.noQueries'
     | 'plugins.database.capture.noStatementDetail'
     | 'plugins.database.capture.off'
     | 'plugins.database.capture.on'
+    | 'plugins.database.capture.p95'
+    | 'plugins.database.capture.p95Value'
     | 'plugins.database.capture.pending'
+    | 'plugins.database.capture.perRequest'
+    | 'plugins.database.capture.perRequestValue'
     | 'plugins.database.capture.preparing'
     | 'plugins.database.capture.queries'
     | 'plugins.database.capture.readFailed'
     | 'plugins.database.capture.reading'
     | 'plugins.database.capture.restartRequired'
     | 'plugins.database.capture.retry'
+    | 'plugins.database.capture.statement'
     | 'plugins.database.capture.status'
     | 'plugins.database.capture.title'
     | 'plugins.database.capture.turnOff'
@@ -1714,13 +1792,22 @@ export type BundledPluginTranslationKey =
     | 'plugins.database.catalogue.emptyDetail'
     | 'plugins.database.catalogue.migrate'
     | 'plugins.database.catalogue.next'
+    | 'plugins.database.catalogue.nextSchemas'
+    | 'plugins.database.catalogue.nextTables'
     | 'plugins.database.catalogue.noQueries'
     | 'plugins.database.catalogue.noTeamQueries'
+    | 'plugins.database.catalogue.previousSchemas'
+    | 'plugins.database.catalogue.previousTables'
     | 'plugins.database.catalogue.queriesDetail'
     | 'plugins.database.catalogue.queriesOf'
     | 'plugins.database.catalogue.teamQueries'
     | 'plugins.database.catalogue.title'
     | 'plugins.database.catalogue.yours'
+    | 'plugins.database.cell.bytes'
+    | 'plugins.database.cell.default'
+    | 'plugins.database.cell.edited'
+    | 'plugins.database.cell.empty'
+    | 'plugins.database.column.key'
     | 'plugins.database.connect.alsoDeleteSecret'
     | 'plugins.database.connect.checkoutUnavailable'
     | 'plugins.database.connect.chooseFile'
@@ -1738,6 +1825,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.database.connect.once'
     | 'plugins.database.connect.onceFootnote'
     | 'plugins.database.connect.oncePlaceholder'
+    | 'plugins.database.connect.open'
     | 'plugins.database.connect.openFile'
     | 'plugins.database.connect.openSavedSecret'
     | 'plugins.database.connect.pending'
@@ -1758,7 +1846,89 @@ export type BundledPluginTranslationKey =
     | 'plugins.database.connect.test'
     | 'plugins.database.connect.unshare'
     | 'plugins.database.connection.unverifiedServer'
+    | 'plugins.database.console.affected'
+    | 'plugins.database.console.affectedOne'
+    | 'plugins.database.console.analyze'
+    | 'plugins.database.console.clearHistory'
+    | 'plugins.database.console.clearHistoryUnavailable'
+    | 'plugins.database.console.copyPlan'
+    | 'plugins.database.console.dismiss'
+    | 'plugins.database.console.done'
+    | 'plugins.database.console.empty'
+    | 'plugins.database.console.errorAtLine'
+    | 'plugins.database.console.explain'
+    | 'plugins.database.console.explainCost'
+    | 'plugins.database.console.explainCostValue'
+    | 'plugins.database.console.explainEstimated'
+    | 'plugins.database.console.explainLead'
+    | 'plugins.database.console.explainLeadLegend'
+    | 'plugins.database.console.explainMeasured'
+    | 'plugins.database.console.explainOneRow'
+    | 'plugins.database.console.explainPlanning'
+    | 'plugins.database.console.explainRows'
+    | 'plugins.database.console.explainRowsTitle'
+    | 'plugins.database.console.explainShare'
+    | 'plugins.database.console.explainShareCost'
+    | 'plugins.database.console.explainShareTime'
+    | 'plugins.database.console.explainStep'
+    | 'plugins.database.console.explainSteps'
+    | 'plugins.database.console.explainTime'
+    | 'plugins.database.console.explainTotalCost'
+    | 'plugins.database.console.explainView'
+    | 'plugins.database.console.explainViewPlan'
+    | 'plugins.database.console.explainViewText'
+    | 'plugins.database.console.history'
+    | 'plugins.database.console.historyFailed'
+    | 'plugins.database.console.historyOneRow'
+    | 'plugins.database.console.historyRows'
+    | 'plugins.database.console.mode'
+    | 'plugins.database.console.mysqlNote'
+    | 'plugins.database.console.noRows'
+    | 'plugins.database.console.nothingChanged'
+    | 'plugins.database.console.oneRow'
+    | 'plugins.database.console.parameterInvalid'
+    | 'plugins.database.console.parameterPlaceholder'
+    | 'plugins.database.console.parameterType'
+    | 'plugins.database.console.parameterValue'
+    | 'plugins.database.console.parametersLead'
+    | 'plugins.database.console.partial'
+    | 'plugins.database.console.read'
+    | 'plugins.database.console.readModeRefusal'
+    | 'plugins.database.console.result'
+    | 'plugins.database.console.rowCount'
+    | 'plugins.database.console.run'
+    | 'plugins.database.console.runsOn'
+    | 'plugins.database.console.stop'
+    | 'plugins.database.console.stopped'
+    | 'plugins.database.console.timedResult'
+    | 'plugins.database.console.title'
+    | 'plugins.database.console.write'
+    | 'plugins.database.directory.data'
+    | 'plugins.database.directory.description'
+    | 'plugins.database.directory.empty'
+    | 'plugins.database.directory.indexes'
+    | 'plugins.database.directory.rows'
+    | 'plugins.database.directory.rowsLine'
+    | 'plugins.database.directory.table'
+    | 'plugins.database.directory.title'
+    | 'plugins.database.directory.total'
+    | 'plugins.database.directory.unmeasured'
     | 'plugins.database.done'
+    | 'plugins.database.export.complete'
+    | 'plugins.database.export.copy'
+    | 'plugins.database.export.cutValues'
+    | 'plugins.database.export.format'
+    | 'plugins.database.export.partial'
+    | 'plugins.database.export.partialOf'
+    | 'plugins.database.export.partialOfTable'
+    | 'plugins.database.export.save'
+    | 'plugins.database.export.scope'
+    | 'plugins.database.export.scopeLoaded'
+    | 'plugins.database.export.scopeSelected'
+    | 'plugins.database.export.selectedAction'
+    | 'plugins.database.export.selectedLine'
+    | 'plugins.database.export.title'
+    | 'plugins.database.export.titleSelected'
     | 'plugins.database.failure.database_cancelled'
     | 'plugins.database.failure.database_connection_unavailable'
     | 'plugins.database.failure.database_outcome_unknown'
@@ -1773,6 +1943,27 @@ export type BundledPluginTranslationKey =
     | 'plugins.database.failure.database_team_login_not_disabled'
     | 'plugins.database.failure.read_role_invalid'
     | 'plugins.database.failure.target_mismatch'
+    | 'plugins.database.file.backToTables'
+    | 'plugins.database.filter.add'
+    | 'plugins.database.filter.after'
+    | 'plugins.database.filter.apply'
+    | 'plugins.database.filter.before'
+    | 'plugins.database.filter.column'
+    | 'plugins.database.filter.contains'
+    | 'plugins.database.filter.custom'
+    | 'plugins.database.filter.empty'
+    | 'plugins.database.filter.is'
+    | 'plugins.database.filter.isNot'
+    | 'plugins.database.filter.notEmpty'
+    | 'plugins.database.filter.remove'
+    | 'plugins.database.filter.value'
+    | 'plugins.database.find.bindingUnavailable'
+    | 'plugins.database.find.looked'
+    | 'plugins.database.find.noAddress'
+    | 'plugins.database.find.noCheckout'
+    | 'plugins.database.find.none'
+    | 'plugins.database.forgotten.body'
+    | 'plugins.database.forgotten.title'
     | 'plugins.database.insights.activity'
     | 'plugins.database.insights.adviceAfter'
     | 'plugins.database.insights.adviceBefore'
@@ -1789,42 +1980,138 @@ export type BundledPluginTranslationKey =
     | 'plugins.database.insights.adviceShape'
     | 'plugins.database.insights.adviceTransport'
     | 'plugins.database.insights.adviceUnavailable'
+    | 'plugins.database.insights.asOf'
     | 'plugins.database.insights.askInvestigation'
     | 'plugins.database.insights.automateStatement'
     | 'plugins.database.insights.briefUnavailable'
+    | 'plugins.database.insights.calls'
+    | 'plugins.database.insights.callsLine'
+    | 'plugins.database.insights.callsSince'
+    | 'plugins.database.insights.comparedWith'
+    | 'plugins.database.insights.comparisonUnavailable'
     | 'plugins.database.insights.composerUnavailable'
+    | 'plugins.database.insights.copied'
+    | 'plugins.database.insights.copyStatement'
     | 'plugins.database.insights.createWorkflow'
+    | 'plugins.database.insights.deadRows'
     | 'plugins.database.insights.dismissFailed'
     | 'plugins.database.insights.dismissFinding'
+    | 'plugins.database.insights.explainHint'
+    | 'plugins.database.insights.failed'
     | 'plugins.database.insights.findingBlockers'
     | 'plugins.database.insights.findingCalls'
     | 'plugins.database.insights.findingExpired'
     | 'plugins.database.insights.findingGroup'
+    | 'plugins.database.insights.findings'
     | 'plugins.database.insights.findingsUnavailable'
+    | 'plugins.database.insights.firstLook'
+    | 'plugins.database.insights.inStatementsShown'
     | 'plugins.database.insights.indexes'
+    | 'plugins.database.insights.lastVacuum'
+    | 'plugins.database.insights.mean'
+    | 'plugins.database.insights.meanSince'
+    | 'plugins.database.insights.meanSinceLine'
+    | 'plugins.database.insights.meanTime'
+    | 'plugins.database.insights.memory'
+    | 'plugins.database.insights.memoryCaption'
+    | 'plugins.database.insights.never'
+    | 'plugins.database.insights.new'
+    | 'plugins.database.insights.newLine'
+    | 'plugins.database.insights.noStatements'
+    | 'plugins.database.insights.noTables'
+    | 'plugins.database.insights.ofShownTime'
+    | 'plugins.database.insights.ofStatementTime'
+    | 'plugins.database.insights.oneCallLine'
+    | 'plugins.database.insights.openConsole'
     | 'plugins.database.insights.prepareBrief'
+    | 'plugins.database.insights.resetSince'
+    | 'plugins.database.insights.rows'
+    | 'plugins.database.insights.rowsApprox'
+    | 'plugins.database.insights.rowsPerCall'
+    | 'plugins.database.insights.schema'
     | 'plugins.database.insights.sendBrief'
+    | 'plugins.database.insights.seqShare'
     | 'plugins.database.insights.setup.addTelemetry'
+    | 'plugins.database.insights.setup.alt'
+    | 'plugins.database.insights.setup.askAgent'
+    | 'plugins.database.insights.setup.askAgentLabel'
+    | 'plugins.database.insights.setup.composePreload'
+    | 'plugins.database.insights.setup.copied'
+    | 'plugins.database.insights.setup.copy'
     | 'plugins.database.insights.setup.enable'
     | 'plugins.database.insights.setup.enableFailed'
+    | 'plugins.database.insights.setup.extension'
+    | 'plugins.database.insights.setup.instrumentation'
     | 'plugins.database.insights.setup.manageRequired'
     | 'plugins.database.insights.setup.pending'
+    | 'plugins.database.insights.setup.preload'
+    | 'plugins.database.insights.setup.providerPreload'
     | 'plugins.database.insights.setup.restartRequired'
     | 'plugins.database.insights.setup.telemetryWhy'
+    | 'plugins.database.insights.setup.title'
+    | 'plugins.database.insights.shapeHidden'
+    | 'plugins.database.insights.shapeHiddenTitle'
+    | 'plugins.database.insights.shareLabel'
+    | 'plugins.database.insights.sinceLastLook'
+    | 'plugins.database.insights.size'
     | 'plugins.database.insights.sourceEmpty'
     | 'plugins.database.insights.sourceLoading'
     | 'plugins.database.insights.sourceRecords'
     | 'plugins.database.insights.sourceUnavailable'
+    | 'plugins.database.insights.sources'
+    | 'plugins.database.insights.stale'
+    | 'plugins.database.insights.statement'
+    | 'plugins.database.insights.statementGone'
+    | 'plugins.database.insights.statementGoneLine'
     | 'plugins.database.insights.statements'
+    | 'plugins.database.insights.table'
     | 'plugins.database.insights.tables'
+    | 'plugins.database.insights.tablesAndIndexes'
+    | 'plugins.database.insights.tablesDescription'
+    | 'plugins.database.insights.tablesFailed'
+    | 'plugins.database.insights.title'
+    | 'plugins.database.insights.topShare'
+    | 'plugins.database.insights.topStatements'
+    | 'plugins.database.insights.totalTime'
+    | 'plugins.database.insights.unavailable.engine'
+    | 'plugins.database.insights.unavailable.other'
+    | 'plugins.database.insights.unavailable.title'
+    | 'plugins.database.insights.unavailable.visibility'
+    | 'plugins.database.insights.unusedIndexes'
+    | 'plugins.database.insights.unusedIndexesLine'
     | 'plugins.database.insights.workflowUnavailable'
+    | 'plugins.database.mode.data'
+    | 'plugins.database.mode.definition'
+    | 'plugins.database.mode.label'
+    | 'plugins.database.mode.structure'
     | 'plugins.database.overview.found'
     | 'plugins.database.overview.foundDescription'
     | 'plugins.database.overview.foundIn'
+    | 'plugins.database.overview.machine'
     | 'plugins.database.overview.off'
     | 'plugins.database.overview.on'
+    | 'plugins.database.overview.size'
     | 'plugins.database.overview.sqlite'
     | 'plugins.database.overview.sqliteReadOnly'
+    | 'plugins.database.overview.statements'
+    | 'plugins.database.overview.statementsSetup'
+    | 'plugins.database.overview.statementsUnavailable'
+    | 'plugins.database.page.description'
+    | 'plugins.database.page.noTarget'
+    | 'plugins.database.page.title'
+    | 'plugins.database.picker.label'
+    | 'plugins.database.rail.chooseTable'
+    | 'plugins.database.rail.console'
+    | 'plugins.database.rail.find'
+    | 'plugins.database.rail.insights'
+    | 'plugins.database.rail.matview'
+    | 'plugins.database.rail.noCheckout'
+    | 'plugins.database.rail.noMatch'
+    | 'plugins.database.rail.noSchemas'
+    | 'plugins.database.rail.none'
+    | 'plugins.database.rail.overview'
+    | 'plugins.database.rail.unnamed'
+    | 'plugins.database.rail.view'
     | 'plugins.database.readSetup.actionUnavailable'
     | 'plugins.database.readSetup.attach'
     | 'plugins.database.readSetup.back'
@@ -1843,9 +2130,77 @@ export type BundledPluginTranslationKey =
     | 'plugins.database.readSetup.savedSecret'
     | 'plugins.database.readSetup.title'
     | 'plugins.database.readSetup.unknown'
+    | 'plugins.database.reference.back'
     | 'plugins.database.refresh'
+    | 'plugins.database.relation.estimatesUnavailable'
+    | 'plugins.database.relation.noKeyNote'
+    | 'plugins.database.relation.noKeyNoteInsert'
+    | 'plugins.database.relation.showDefinition'
+    | 'plugins.database.relation.viewNote'
     | 'plugins.database.retry'
+    | 'plugins.database.review.applyCount'
+    | 'plugins.database.review.applyOne'
+    | 'plugins.database.review.applyProduction'
+    | 'plugins.database.review.changes'
+    | 'plugins.database.review.conflictInsert'
+    | 'plugins.database.review.delete'
+    | 'plugins.database.review.insert'
+    | 'plugins.database.review.oneChange'
+    | 'plugins.database.review.reloadIncomplete'
+    | 'plugins.database.review.reloadMissing'
+    | 'plugins.database.review.reloadRow'
+    | 'plugins.database.review.takeBack'
+    | 'plugins.database.review.takeBackRow'
+    | 'plugins.database.review.titleCount'
+    | 'plugins.database.review.titleOne'
+    | 'plugins.database.review.titleProductionCount'
+    | 'plugins.database.review.titleProductionOne'
+    | 'plugins.database.review.togetherIn'
+    | 'plugins.database.review.togetherInMysql'
+    | 'plugins.database.review.togetherTo'
+    | 'plugins.database.review.togetherToMysql'
+    | 'plugins.database.row.base64'
+    | 'plugins.database.row.characters'
+    | 'plugins.database.row.close'
+    | 'plugins.database.row.copyValue'
+    | 'plugins.database.row.default'
+    | 'plugins.database.row.delete'
+    | 'plugins.database.row.invalidValue'
+    | 'plugins.database.row.jsonIncomplete'
+    | 'plugins.database.row.jsonInvalid'
+    | 'plugins.database.row.new'
+    | 'plugins.database.row.noKey'
+    | 'plugins.database.row.null'
+    | 'plugins.database.row.openIncoming'
+    | 'plugins.database.row.openReference'
+    | 'plugins.database.row.openReferenceValue'
+    | 'plugins.database.row.referencedBy'
+    | 'plugins.database.row.referencedVia'
+    | 'plugins.database.row.removed'
+    | 'plugins.database.row.setEmpty'
+    | 'plugins.database.row.setEmptyNamed'
+    | 'plugins.database.row.setNull'
+    | 'plugins.database.row.setNullNamed'
+    | 'plugins.database.row.stage'
+    | 'plugins.database.row.value'
+    | 'plugins.database.row.valueIncomplete'
+    | 'plugins.database.row.valueMode'
+    | 'plugins.database.rows.empty'
+    | 'plugins.database.rows.failed'
+    | 'plugins.database.rows.match'
+    | 'plugins.database.rows.matchMore'
+    | 'plugins.database.rows.matchOne'
+    | 'plugins.database.rows.matchRange'
+    | 'plugins.database.rows.next'
+    | 'plugins.database.rows.noneMatch'
+    | 'plugins.database.rows.openIncoming'
+    | 'plugins.database.rows.previous'
+    | 'plugins.database.rows.range'
+    | 'plugins.database.rows.rangeOne'
+    | 'plugins.database.rows.rangeOpen'
+    | 'plugins.database.rows.referencedByLead'
     | 'plugins.database.savedQuery.audience'
+    | 'plugins.database.savedQuery.createView'
     | 'plugins.database.savedQuery.day'
     | 'plugins.database.savedQuery.defaultsLead'
     | 'plugins.database.savedQuery.deprecate'
@@ -1888,9 +2243,12 @@ export type BundledPluginTranslationKey =
     | 'plugins.database.savedQuery.teamView'
     | 'plugins.database.savedQuery.teamsUnavailable'
     | 'plugins.database.savedQuery.toDate'
+    | 'plugins.database.savedQuery.trustLine'
     | 'plugins.database.savedQuery.verified'
     | 'plugins.database.savedQuery.verify'
+    | 'plugins.database.savedQuery.viewApprovalPending'
     | 'plugins.database.savedQuery.viewChart'
+    | 'plugins.database.savedQuery.viewCreated'
     | 'plugins.database.savedQuery.viewMappedColumnsMissing'
     | 'plugins.database.savedQuery.viewMeasureNotNumeric'
     | 'plugins.database.savedQuery.viewPeriodStartUnaligned'
@@ -1899,11 +2257,45 @@ export type BundledPluginTranslationKey =
     | 'plugins.database.savedQuery.week'
     | 'plugins.database.savedSecretUnavailable.body'
     | 'plugins.database.savedSecretUnavailable.title'
+    | 'plugins.database.section.description'
+    | 'plugins.database.section.title'
     | 'plugins.database.serviceStopped.bodyUnnamed'
     | 'plugins.database.serviceStopped.titleUnnamed'
     | 'plugins.database.settings.title'
+    | 'plugins.database.sort.ascending'
+    | 'plugins.database.sort.clear'
+    | 'plugins.database.sort.descending'
+    | 'plugins.database.staged.discard'
+    | 'plugins.database.staged.edits'
+    | 'plugins.database.staged.inserts'
+    | 'plugins.database.staged.removals'
+    | 'plugins.database.staged.review'
+    | 'plugins.database.structure.columns'
+    | 'plugins.database.structure.copyDefinition'
+    | 'plugins.database.structure.defaultTitle'
+    | 'plugins.database.structure.defaultValue'
+    | 'plugins.database.structure.empty'
+    | 'plugins.database.structure.failed'
+    | 'plugins.database.structure.indexes'
+    | 'plugins.database.structure.migration'
+    | 'plugins.database.structure.name'
+    | 'plugins.database.structure.nullTitle'
+    | 'plugins.database.structure.nullable'
+    | 'plugins.database.structure.openReference'
+    | 'plugins.database.structure.primaryKey'
+    | 'plugins.database.structure.references'
+    | 'plugins.database.structure.required'
+    | 'plugins.database.structure.type'
+    | 'plugins.database.structure.unique'
+    | 'plugins.database.structure.viewNote'
+    | 'plugins.database.target.connectedBy'
+    | 'plugins.database.target.tables'
     | 'plugins.database.targetUnavailable.body'
     | 'plugins.database.targetUnavailable.title'
+    | 'plugins.database.time.daysAgo'
+    | 'plugins.database.time.hoursAgo'
+    | 'plugins.database.time.justNow'
+    | 'plugins.database.time.minutesAgo'
     | 'plugins.documentPreviews.archive'
     | 'plugins.documentPreviews.archiveContents'
     | 'plugins.documentPreviews.cancelled'
@@ -7031,7 +7423,9 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.database.access.agentsRead",
   "plugins.database.access.agentsWrite",
   "plugins.database.access.byEnvironment",
+  "plugins.database.access.canEdit",
   "plugins.database.access.canEditLine",
+  "plugins.database.access.cancel",
   "plugins.database.access.changeFailed",
   "plugins.database.access.editing",
   "plugins.database.access.editingOff",
@@ -7039,41 +7433,117 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.database.access.level.none",
   "plugins.database.access.level.read",
   "plugins.database.access.level.write",
+  "plugins.database.access.machineUnavailable",
   "plugins.database.access.notEditor",
   "plugins.database.access.pending",
+  "plugins.database.access.readOnly",
   "plugins.database.access.readOnlyLine",
+  "plugins.database.access.readUnavailable",
   "plugins.database.access.save",
   "plugins.database.access.section",
   "plugins.database.access.sectionDescription",
+  "plugins.database.access.sectionDescriptionEditing",
+  "plugins.database.access.setByConnectionOwner",
+  "plugins.database.access.setByEnvironment",
+  "plugins.database.access.title",
+  "plugins.database.access.unavailable",
+  "plugins.database.activity.aborted",
+  "plugins.database.activity.blocking",
+  "plugins.database.activity.blockingOne",
   "plugins.database.activity.cancel",
   "plugins.database.activity.cancelEnded",
   "plugins.database.activity.cancelFailed",
   "plugins.database.activity.cancelPending",
   "plugins.database.activity.cancelSent",
   "plugins.database.activity.cancelUnconfirmed",
+  "plugins.database.activity.connections",
+  "plugins.database.activity.connectionsSampled",
+  "plugins.database.activity.failed",
+  "plugins.database.activity.idle",
+  "plugins.database.activity.idleInTransaction",
+  "plugins.database.activity.instrumentationDisabled",
+  "plugins.database.activity.live",
+  "plugins.database.activity.lockOn",
+  "plugins.database.activity.longest",
+  "plugins.database.activity.longestSampled",
+  "plugins.database.activity.machineOffline",
+  "plugins.database.activity.metadataInstrumentationDisabled",
+  "plugins.database.activity.metadataUnavailable",
+  "plugins.database.activity.metadataVisibilityRestricted",
+  "plugins.database.activity.nIdle",
+  "plugins.database.activity.nTransaction",
+  "plugins.database.activity.nWaiting",
+  "plugins.database.activity.nWorking",
+  "plugins.database.activity.none",
+  "plugins.database.activity.performanceSchemaDisabled",
   "plugins.database.activity.refreshInterval",
   "plugins.database.activity.refreshIntervalDescription",
+  "plugins.database.activity.runningFor",
+  "plugins.database.activity.runningNow",
+  "plugins.database.activity.session",
+  "plugins.database.activity.stale",
+  "plugins.database.activity.unavailable",
+  "plugins.database.activity.unknown",
+  "plugins.database.activity.unsupported",
+  "plugins.database.activity.unsupportedDatabase",
+  "plugins.database.activity.visibilityRestricted",
+  "plugins.database.activity.waitBuffer",
+  "plugins.database.activity.waitClient",
+  "plugins.database.activity.waitDisk",
+  "plugins.database.activity.waitExtension",
+  "plugins.database.activity.waitInternalLock",
+  "plugins.database.activity.waitLock",
+  "plugins.database.activity.waitProcess",
+  "plugins.database.activity.waitRowLock",
+  "plugins.database.activity.waitTimer",
+  "plugins.database.activity.waiting",
+  "plugins.database.activity.waitingOn",
+  "plugins.database.activity.waitingOnLocks",
+  "plugins.database.activity.waitingOnLocksSampled",
+  "plugins.database.activity.working",
+  "plugins.database.apply.applied",
+  "plugins.database.apply.appliedOne",
+  "plugins.database.apply.appliedWhen",
+  "plugins.database.apply.conflictChanged",
+  "plugins.database.apply.conflictRelation",
+  "plugins.database.apply.conflictRemoved",
+  "plugins.database.apply.constraint",
+  "plugins.database.apply.refused",
+  "plugins.database.apply.unknown",
   "plugins.database.cancel",
+  "plugins.database.capture.backToExecutions",
+  "plugins.database.capture.calledFrom",
+  "plugins.database.capture.calls",
+  "plugins.database.capture.callsValue",
   "plugins.database.capture.changeFailed",
   "plugins.database.capture.checking",
   "plugins.database.capture.clear",
   "plugins.database.capture.cleared",
+  "plugins.database.capture.exampleRequest",
+  "plugins.database.capture.executions",
   "plugins.database.capture.incomplete",
   "plugins.database.capture.inspectRequest",
   "plugins.database.capture.lastGapStoreBusy",
   "plugins.database.capture.likelyNPlusOne",
   "plugins.database.capture.lost",
+  "plugins.database.capture.moreStatements",
   "plugins.database.capture.noLikelyNPlusOne",
+  "plugins.database.capture.noQueries",
   "plugins.database.capture.noStatementDetail",
   "plugins.database.capture.off",
   "plugins.database.capture.on",
+  "plugins.database.capture.p95",
+  "plugins.database.capture.p95Value",
   "plugins.database.capture.pending",
+  "plugins.database.capture.perRequest",
+  "plugins.database.capture.perRequestValue",
   "plugins.database.capture.preparing",
   "plugins.database.capture.queries",
   "plugins.database.capture.readFailed",
   "plugins.database.capture.reading",
   "plugins.database.capture.restartRequired",
   "plugins.database.capture.retry",
+  "plugins.database.capture.statement",
   "plugins.database.capture.status",
   "plugins.database.capture.title",
   "plugins.database.capture.turnOff",
@@ -7085,13 +7555,22 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.database.catalogue.emptyDetail",
   "plugins.database.catalogue.migrate",
   "plugins.database.catalogue.next",
+  "plugins.database.catalogue.nextSchemas",
+  "plugins.database.catalogue.nextTables",
   "plugins.database.catalogue.noQueries",
   "plugins.database.catalogue.noTeamQueries",
+  "plugins.database.catalogue.previousSchemas",
+  "plugins.database.catalogue.previousTables",
   "plugins.database.catalogue.queriesDetail",
   "plugins.database.catalogue.queriesOf",
   "plugins.database.catalogue.teamQueries",
   "plugins.database.catalogue.title",
   "plugins.database.catalogue.yours",
+  "plugins.database.cell.bytes",
+  "plugins.database.cell.default",
+  "plugins.database.cell.edited",
+  "plugins.database.cell.empty",
+  "plugins.database.column.key",
   "plugins.database.connect.alsoDeleteSecret",
   "plugins.database.connect.checkoutUnavailable",
   "plugins.database.connect.chooseFile",
@@ -7109,6 +7588,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.database.connect.once",
   "plugins.database.connect.onceFootnote",
   "plugins.database.connect.oncePlaceholder",
+  "plugins.database.connect.open",
   "plugins.database.connect.openFile",
   "plugins.database.connect.openSavedSecret",
   "plugins.database.connect.pending",
@@ -7129,7 +7609,89 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.database.connect.test",
   "plugins.database.connect.unshare",
   "plugins.database.connection.unverifiedServer",
+  "plugins.database.console.affected",
+  "plugins.database.console.affectedOne",
+  "plugins.database.console.analyze",
+  "plugins.database.console.clearHistory",
+  "plugins.database.console.clearHistoryUnavailable",
+  "plugins.database.console.copyPlan",
+  "plugins.database.console.dismiss",
+  "plugins.database.console.done",
+  "plugins.database.console.empty",
+  "plugins.database.console.errorAtLine",
+  "plugins.database.console.explain",
+  "plugins.database.console.explainCost",
+  "plugins.database.console.explainCostValue",
+  "plugins.database.console.explainEstimated",
+  "plugins.database.console.explainLead",
+  "plugins.database.console.explainLeadLegend",
+  "plugins.database.console.explainMeasured",
+  "plugins.database.console.explainOneRow",
+  "plugins.database.console.explainPlanning",
+  "plugins.database.console.explainRows",
+  "plugins.database.console.explainRowsTitle",
+  "plugins.database.console.explainShare",
+  "plugins.database.console.explainShareCost",
+  "plugins.database.console.explainShareTime",
+  "plugins.database.console.explainStep",
+  "plugins.database.console.explainSteps",
+  "plugins.database.console.explainTime",
+  "plugins.database.console.explainTotalCost",
+  "plugins.database.console.explainView",
+  "plugins.database.console.explainViewPlan",
+  "plugins.database.console.explainViewText",
+  "plugins.database.console.history",
+  "plugins.database.console.historyFailed",
+  "plugins.database.console.historyOneRow",
+  "plugins.database.console.historyRows",
+  "plugins.database.console.mode",
+  "plugins.database.console.mysqlNote",
+  "plugins.database.console.noRows",
+  "plugins.database.console.nothingChanged",
+  "plugins.database.console.oneRow",
+  "plugins.database.console.parameterInvalid",
+  "plugins.database.console.parameterPlaceholder",
+  "plugins.database.console.parameterType",
+  "plugins.database.console.parameterValue",
+  "plugins.database.console.parametersLead",
+  "plugins.database.console.partial",
+  "plugins.database.console.read",
+  "plugins.database.console.readModeRefusal",
+  "plugins.database.console.result",
+  "plugins.database.console.rowCount",
+  "plugins.database.console.run",
+  "plugins.database.console.runsOn",
+  "plugins.database.console.stop",
+  "plugins.database.console.stopped",
+  "plugins.database.console.timedResult",
+  "plugins.database.console.title",
+  "plugins.database.console.write",
+  "plugins.database.directory.data",
+  "plugins.database.directory.description",
+  "plugins.database.directory.empty",
+  "plugins.database.directory.indexes",
+  "plugins.database.directory.rows",
+  "plugins.database.directory.rowsLine",
+  "plugins.database.directory.table",
+  "plugins.database.directory.title",
+  "plugins.database.directory.total",
+  "plugins.database.directory.unmeasured",
   "plugins.database.done",
+  "plugins.database.export.complete",
+  "plugins.database.export.copy",
+  "plugins.database.export.cutValues",
+  "plugins.database.export.format",
+  "plugins.database.export.partial",
+  "plugins.database.export.partialOf",
+  "plugins.database.export.partialOfTable",
+  "plugins.database.export.save",
+  "plugins.database.export.scope",
+  "plugins.database.export.scopeLoaded",
+  "plugins.database.export.scopeSelected",
+  "plugins.database.export.selectedAction",
+  "plugins.database.export.selectedLine",
+  "plugins.database.export.title",
+  "plugins.database.export.titleSelected",
   "plugins.database.failure.database_cancelled",
   "plugins.database.failure.database_connection_unavailable",
   "plugins.database.failure.database_outcome_unknown",
@@ -7144,6 +7706,27 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.database.failure.database_team_login_not_disabled",
   "plugins.database.failure.read_role_invalid",
   "plugins.database.failure.target_mismatch",
+  "plugins.database.file.backToTables",
+  "plugins.database.filter.add",
+  "plugins.database.filter.after",
+  "plugins.database.filter.apply",
+  "plugins.database.filter.before",
+  "plugins.database.filter.column",
+  "plugins.database.filter.contains",
+  "plugins.database.filter.custom",
+  "plugins.database.filter.empty",
+  "plugins.database.filter.is",
+  "plugins.database.filter.isNot",
+  "plugins.database.filter.notEmpty",
+  "plugins.database.filter.remove",
+  "plugins.database.filter.value",
+  "plugins.database.find.bindingUnavailable",
+  "plugins.database.find.looked",
+  "plugins.database.find.noAddress",
+  "plugins.database.find.noCheckout",
+  "plugins.database.find.none",
+  "plugins.database.forgotten.body",
+  "plugins.database.forgotten.title",
   "plugins.database.insights.activity",
   "plugins.database.insights.adviceAfter",
   "plugins.database.insights.adviceBefore",
@@ -7160,42 +7743,138 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.database.insights.adviceShape",
   "plugins.database.insights.adviceTransport",
   "plugins.database.insights.adviceUnavailable",
+  "plugins.database.insights.asOf",
   "plugins.database.insights.askInvestigation",
   "plugins.database.insights.automateStatement",
   "plugins.database.insights.briefUnavailable",
+  "plugins.database.insights.calls",
+  "plugins.database.insights.callsLine",
+  "plugins.database.insights.callsSince",
+  "plugins.database.insights.comparedWith",
+  "plugins.database.insights.comparisonUnavailable",
   "plugins.database.insights.composerUnavailable",
+  "plugins.database.insights.copied",
+  "plugins.database.insights.copyStatement",
   "plugins.database.insights.createWorkflow",
+  "plugins.database.insights.deadRows",
   "plugins.database.insights.dismissFailed",
   "plugins.database.insights.dismissFinding",
+  "plugins.database.insights.explainHint",
+  "plugins.database.insights.failed",
   "plugins.database.insights.findingBlockers",
   "plugins.database.insights.findingCalls",
   "plugins.database.insights.findingExpired",
   "plugins.database.insights.findingGroup",
+  "plugins.database.insights.findings",
   "plugins.database.insights.findingsUnavailable",
+  "plugins.database.insights.firstLook",
+  "plugins.database.insights.inStatementsShown",
   "plugins.database.insights.indexes",
+  "plugins.database.insights.lastVacuum",
+  "plugins.database.insights.mean",
+  "plugins.database.insights.meanSince",
+  "plugins.database.insights.meanSinceLine",
+  "plugins.database.insights.meanTime",
+  "plugins.database.insights.memory",
+  "plugins.database.insights.memoryCaption",
+  "plugins.database.insights.never",
+  "plugins.database.insights.new",
+  "plugins.database.insights.newLine",
+  "plugins.database.insights.noStatements",
+  "plugins.database.insights.noTables",
+  "plugins.database.insights.ofShownTime",
+  "plugins.database.insights.ofStatementTime",
+  "plugins.database.insights.oneCallLine",
+  "plugins.database.insights.openConsole",
   "plugins.database.insights.prepareBrief",
+  "plugins.database.insights.resetSince",
+  "plugins.database.insights.rows",
+  "plugins.database.insights.rowsApprox",
+  "plugins.database.insights.rowsPerCall",
+  "plugins.database.insights.schema",
   "plugins.database.insights.sendBrief",
+  "plugins.database.insights.seqShare",
   "plugins.database.insights.setup.addTelemetry",
+  "plugins.database.insights.setup.alt",
+  "plugins.database.insights.setup.askAgent",
+  "plugins.database.insights.setup.askAgentLabel",
+  "plugins.database.insights.setup.composePreload",
+  "plugins.database.insights.setup.copied",
+  "plugins.database.insights.setup.copy",
   "plugins.database.insights.setup.enable",
   "plugins.database.insights.setup.enableFailed",
+  "plugins.database.insights.setup.extension",
+  "plugins.database.insights.setup.instrumentation",
   "plugins.database.insights.setup.manageRequired",
   "plugins.database.insights.setup.pending",
+  "plugins.database.insights.setup.preload",
+  "plugins.database.insights.setup.providerPreload",
   "plugins.database.insights.setup.restartRequired",
   "plugins.database.insights.setup.telemetryWhy",
+  "plugins.database.insights.setup.title",
+  "plugins.database.insights.shapeHidden",
+  "plugins.database.insights.shapeHiddenTitle",
+  "plugins.database.insights.shareLabel",
+  "plugins.database.insights.sinceLastLook",
+  "plugins.database.insights.size",
   "plugins.database.insights.sourceEmpty",
   "plugins.database.insights.sourceLoading",
   "plugins.database.insights.sourceRecords",
   "plugins.database.insights.sourceUnavailable",
+  "plugins.database.insights.sources",
+  "plugins.database.insights.stale",
+  "plugins.database.insights.statement",
+  "plugins.database.insights.statementGone",
+  "plugins.database.insights.statementGoneLine",
   "plugins.database.insights.statements",
+  "plugins.database.insights.table",
   "plugins.database.insights.tables",
+  "plugins.database.insights.tablesAndIndexes",
+  "plugins.database.insights.tablesDescription",
+  "plugins.database.insights.tablesFailed",
+  "plugins.database.insights.title",
+  "plugins.database.insights.topShare",
+  "plugins.database.insights.topStatements",
+  "plugins.database.insights.totalTime",
+  "plugins.database.insights.unavailable.engine",
+  "plugins.database.insights.unavailable.other",
+  "plugins.database.insights.unavailable.title",
+  "plugins.database.insights.unavailable.visibility",
+  "plugins.database.insights.unusedIndexes",
+  "plugins.database.insights.unusedIndexesLine",
   "plugins.database.insights.workflowUnavailable",
+  "plugins.database.mode.data",
+  "plugins.database.mode.definition",
+  "plugins.database.mode.label",
+  "plugins.database.mode.structure",
   "plugins.database.overview.found",
   "plugins.database.overview.foundDescription",
   "plugins.database.overview.foundIn",
+  "plugins.database.overview.machine",
   "plugins.database.overview.off",
   "plugins.database.overview.on",
+  "plugins.database.overview.size",
   "plugins.database.overview.sqlite",
   "plugins.database.overview.sqliteReadOnly",
+  "plugins.database.overview.statements",
+  "plugins.database.overview.statementsSetup",
+  "plugins.database.overview.statementsUnavailable",
+  "plugins.database.page.description",
+  "plugins.database.page.noTarget",
+  "plugins.database.page.title",
+  "plugins.database.picker.label",
+  "plugins.database.rail.chooseTable",
+  "plugins.database.rail.console",
+  "plugins.database.rail.find",
+  "plugins.database.rail.insights",
+  "plugins.database.rail.matview",
+  "plugins.database.rail.noCheckout",
+  "plugins.database.rail.noMatch",
+  "plugins.database.rail.noSchemas",
+  "plugins.database.rail.none",
+  "plugins.database.rail.overview",
+  "plugins.database.rail.unnamed",
+  "plugins.database.rail.view",
   "plugins.database.readSetup.actionUnavailable",
   "plugins.database.readSetup.attach",
   "plugins.database.readSetup.back",
@@ -7214,9 +7893,77 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.database.readSetup.savedSecret",
   "plugins.database.readSetup.title",
   "plugins.database.readSetup.unknown",
+  "plugins.database.reference.back",
   "plugins.database.refresh",
+  "plugins.database.relation.estimatesUnavailable",
+  "plugins.database.relation.noKeyNote",
+  "plugins.database.relation.noKeyNoteInsert",
+  "plugins.database.relation.showDefinition",
+  "plugins.database.relation.viewNote",
   "plugins.database.retry",
+  "plugins.database.review.applyCount",
+  "plugins.database.review.applyOne",
+  "plugins.database.review.applyProduction",
+  "plugins.database.review.changes",
+  "plugins.database.review.conflictInsert",
+  "plugins.database.review.delete",
+  "plugins.database.review.insert",
+  "plugins.database.review.oneChange",
+  "plugins.database.review.reloadIncomplete",
+  "plugins.database.review.reloadMissing",
+  "plugins.database.review.reloadRow",
+  "plugins.database.review.takeBack",
+  "plugins.database.review.takeBackRow",
+  "plugins.database.review.titleCount",
+  "plugins.database.review.titleOne",
+  "plugins.database.review.titleProductionCount",
+  "plugins.database.review.titleProductionOne",
+  "plugins.database.review.togetherIn",
+  "plugins.database.review.togetherInMysql",
+  "plugins.database.review.togetherTo",
+  "plugins.database.review.togetherToMysql",
+  "plugins.database.row.base64",
+  "plugins.database.row.characters",
+  "plugins.database.row.close",
+  "plugins.database.row.copyValue",
+  "plugins.database.row.default",
+  "plugins.database.row.delete",
+  "plugins.database.row.invalidValue",
+  "plugins.database.row.jsonIncomplete",
+  "plugins.database.row.jsonInvalid",
+  "plugins.database.row.new",
+  "plugins.database.row.noKey",
+  "plugins.database.row.null",
+  "plugins.database.row.openIncoming",
+  "plugins.database.row.openReference",
+  "plugins.database.row.openReferenceValue",
+  "plugins.database.row.referencedBy",
+  "plugins.database.row.referencedVia",
+  "plugins.database.row.removed",
+  "plugins.database.row.setEmpty",
+  "plugins.database.row.setEmptyNamed",
+  "plugins.database.row.setNull",
+  "plugins.database.row.setNullNamed",
+  "plugins.database.row.stage",
+  "plugins.database.row.value",
+  "plugins.database.row.valueIncomplete",
+  "plugins.database.row.valueMode",
+  "plugins.database.rows.empty",
+  "plugins.database.rows.failed",
+  "plugins.database.rows.match",
+  "plugins.database.rows.matchMore",
+  "plugins.database.rows.matchOne",
+  "plugins.database.rows.matchRange",
+  "plugins.database.rows.next",
+  "plugins.database.rows.noneMatch",
+  "plugins.database.rows.openIncoming",
+  "plugins.database.rows.previous",
+  "plugins.database.rows.range",
+  "plugins.database.rows.rangeOne",
+  "plugins.database.rows.rangeOpen",
+  "plugins.database.rows.referencedByLead",
   "plugins.database.savedQuery.audience",
+  "plugins.database.savedQuery.createView",
   "plugins.database.savedQuery.day",
   "plugins.database.savedQuery.defaultsLead",
   "plugins.database.savedQuery.deprecate",
@@ -7259,9 +8006,12 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.database.savedQuery.teamView",
   "plugins.database.savedQuery.teamsUnavailable",
   "plugins.database.savedQuery.toDate",
+  "plugins.database.savedQuery.trustLine",
   "plugins.database.savedQuery.verified",
   "plugins.database.savedQuery.verify",
+  "plugins.database.savedQuery.viewApprovalPending",
   "plugins.database.savedQuery.viewChart",
+  "plugins.database.savedQuery.viewCreated",
   "plugins.database.savedQuery.viewMappedColumnsMissing",
   "plugins.database.savedQuery.viewMeasureNotNumeric",
   "plugins.database.savedQuery.viewPeriodStartUnaligned",
@@ -7270,11 +8020,45 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.database.savedQuery.week",
   "plugins.database.savedSecretUnavailable.body",
   "plugins.database.savedSecretUnavailable.title",
+  "plugins.database.section.description",
+  "plugins.database.section.title",
   "plugins.database.serviceStopped.bodyUnnamed",
   "plugins.database.serviceStopped.titleUnnamed",
   "plugins.database.settings.title",
+  "plugins.database.sort.ascending",
+  "plugins.database.sort.clear",
+  "plugins.database.sort.descending",
+  "plugins.database.staged.discard",
+  "plugins.database.staged.edits",
+  "plugins.database.staged.inserts",
+  "plugins.database.staged.removals",
+  "plugins.database.staged.review",
+  "plugins.database.structure.columns",
+  "plugins.database.structure.copyDefinition",
+  "plugins.database.structure.defaultTitle",
+  "plugins.database.structure.defaultValue",
+  "plugins.database.structure.empty",
+  "plugins.database.structure.failed",
+  "plugins.database.structure.indexes",
+  "plugins.database.structure.migration",
+  "plugins.database.structure.name",
+  "plugins.database.structure.nullTitle",
+  "plugins.database.structure.nullable",
+  "plugins.database.structure.openReference",
+  "plugins.database.structure.primaryKey",
+  "plugins.database.structure.references",
+  "plugins.database.structure.required",
+  "plugins.database.structure.type",
+  "plugins.database.structure.unique",
+  "plugins.database.structure.viewNote",
+  "plugins.database.target.connectedBy",
+  "plugins.database.target.tables",
   "plugins.database.targetUnavailable.body",
   "plugins.database.targetUnavailable.title",
+  "plugins.database.time.daysAgo",
+  "plugins.database.time.hoursAgo",
+  "plugins.database.time.justNow",
+  "plugins.database.time.minutesAgo",
   "plugins.documentPreviews.archive",
   "plugins.documentPreviews.archiveContents",
   "plugins.documentPreviews.cancelled",
