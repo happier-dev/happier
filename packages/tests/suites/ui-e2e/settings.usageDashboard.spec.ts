@@ -3,7 +3,17 @@ import { recordCanvasPngText } from '../../src/testkit/uiE2e/recordCanvasPngText
 import { createUsageWidgetPresets, flattenWidgetLayoutWidgetsV1, WidgetAreaPresetV1Schema, type UsageWidgetPresetId } from '@happier-dev/protocol/widgets';
 import { AccountPqEnrollmentMutationResponseV1Schema, enrollAccountFromRecoverySecretV1 } from '@happier-dev/protocol/crypto/accountPqEnrollment';
 import { FeaturesResponseSchema } from '@happier-dev/protocol/features';
-import { randomBytes } from 'node:crypto';
+import { AccountEncryptionModeResponseSchema } from '@happier-dev/protocol/account/encryptionMode';
+import { UsageAnalyticsQueryResponseSchema } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
+import {
+  UsageSourcesActionListV1Schema, UsageSourceResultV1Schema,
+  type UsageSourceActionId, type UsageSourceActionInputById,
+} from '@happier-dev/protocol/usage/usageSources';
+import {
+  USAGE_SOURCE_CONSENT_SET_ACTION_ID, USAGE_SOURCE_DISCOVER_ACTION_ID,
+  USAGE_SOURCE_HISTORY_DELETE_ACTION_ID, USAGE_SOURCE_STOP_ACTION_ID,
+} from '@happier-dev/protocol/usage/usageSourcesActionIdsV1';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { usageViewReadyExpression } from '../../../../apps/stack/scripts/perf/journeys/usage.mjs';
@@ -18,13 +28,19 @@ import {
   normalizeLoopbackBaseUrl,
   waitForAuthenticatedRouteUi,
 } from '../../src/testkit/uiE2e/pageNavigation';
-import { buildAuthBootstrapStorageSnapshot } from '../../src/testkit/uiE2e/buildAuthBootstrapStorageSnapshot';
+import { buildAuthBootstrapStorageSnapshot, buildCredentialsAuthBootstrapStorageSnapshot } from '../../src/testkit/uiE2e/buildAuthBootstrapStorageSnapshot';
 import { installAuthBootstrapStorageSnapshot } from '../../src/testkit/uiE2e/readLegacyAuthSecretFromLocalStorage';
 import { createSession } from '../../src/testkit/sessions';
 import { registerMachineIdentity } from '../../src/testkit/machineIdentity';
-import { seedCliAuthForTestAccount } from '../../src/testkit/cliAuth';
+import { buildTestAccountCliAuthCredentials, seedCliAuthForTestAccount, seedCliTokenOnlyAuthForServer } from '../../src/testkit/cliAuth';
 import { startTestDaemon } from '../../src/testkit/daemon/daemon';
 import { appendBrowserDiagnostics, collectBrowserDiagnostics } from '../../src/testkit/uiE2e/browserDiagnostics';
+import { reserveAvailablePort } from '../../src/testkit/network/reserveAvailablePort';
+import { enrollProjectDaemonHome } from '../../src/testkit/daemon/projectDaemonEnrollment';
+import { runCliJson } from '../../src/testkit/uiE2e/cliJson';
+import { fakeClaudeFixturePath } from '../../src/testkit/fakeClaude';
+import { waitForTerminalConnectReadySurface } from '../../src/testkit/uiE2e/terminalConnectApprovalFlow';
+import { withWorkspaceSourceRuntime } from '../../src/testkit/process/tsxImportHook';
 
 const run = createRunDirs({ runLabel: 'ui-e2e' });
 const storageScope = `e2e-usage-dashboard-${run.runId}`;
@@ -69,16 +85,45 @@ test.describe('ui e2e: usage dashboard', () => {
   const suiteDir = run.testDir('usage-dashboard-suite');
 
   let server: StartedServer | null = null;
+  let plainHome: Promise<StartedServer> | undefined;
   let ui: StartedUiWeb | null = null;
   let uiBaseUrl: string | null = null;
+
+  async function startUsageHome(mode: 'plain' | 'e2ee', testDir: string) {
+    const port = await reserveAvailablePort();
+    return startServerLight({
+      testDir,
+      port,
+      dbProvider: 'sqlite',
+      extraEnv: {
+        HAPPIER_PUBLIC_SERVER_URL: `http://127.0.0.1:${port}`,
+        HAPPIER_FEATURE_AUTH_LOGIN__KEY_CHALLENGE_ENABLED: '1',
+        HAPPIER_FEATURE_E2EE__KEYLESS_ACCOUNTS_ENABLED: '1',
+        HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional',
+        HAPPIER_FEATURE_ENCRYPTION__DEFAULT_ACCOUNT_MODE: mode,
+        HAPPIER_FEATURE_CONNECTED_SERVICES__ENABLED: '1',
+        HAPPIER_FEATURE_CONNECTED_SERVICES_ACCOUNT_GROUPS__ENABLED: '1',
+        HAPPIER_FEATURE_CONNECTED_SERVICES_ACCOUNT_FALLBACK__ENABLED: '1',
+        HAPPIER_FEATURE_CONNECTED_SERVICES_QUOTAS__ENABLED: '1',
+        HAPPIER_FEATURE_SESSIONS_USAGE_LIMIT_RECOVERY__ENABLED: '1',
+      },
+    });
+  }
+
+  function selectUsageHome(mode: 'plain' | 'e2ee') {
+    if (mode === 'e2ee') {
+      if (!server) throw new Error('Missing encrypted Home fixture');
+      return server;
+    }
+    return plainHome ??= startUsageHome('plain', run.testDir('usage-dashboard-plain-home'));
+  }
 
   test.beforeAll(async () => {
     const uiWebEnv = {
       ...process.env,
       EXPO_PUBLIC_DEBUG: '1',
-      EXPO_PUBLIC_HAPPY_SERVER_URL: server?.baseUrl ?? '',
       EXPO_PUBLIC_HAPPY_STORAGE_SCOPE: storageScope,
-      HAPPIER_E2E_UI_WEB_MODE: 'export',
+      HAPPIER_E2E_UI_WEB_MODE: process.env.HAPPIER_E2E_UI_WEB_MODE ?? 'export',
       HAPPIER_E2E_UI_WEB_EXPORT_TIMEOUT_MS: process.env.HAPPIER_E2E_UI_WEB_EXPORT_TIMEOUT_MS ?? '900000',
       HAPPIER_E2E_UI_WEB_EXPORT_STARTUP_STALL_TIMEOUT_MS:
         process.env.HAPPIER_E2E_UI_WEB_EXPORT_STARTUP_STALL_TIMEOUT_MS ?? '600000',
@@ -88,13 +133,7 @@ test.describe('ui e2e: usage dashboard', () => {
     test.setTimeout(resolveUiWebBeforeAllTimeoutMs(uiWebEnv));
     await mkdir(suiteDir, { recursive: true });
 
-    server = await startServerLight({
-      testDir: suiteDir,
-      dbProvider: 'sqlite',
-      extraEnv: {
-        HAPPIER_FEATURE_AUTH_LOGIN__KEY_CHALLENGE_ENABLED: '1',
-      },
-    });
+    server = await startUsageHome('e2ee', suiteDir);
 
     ui = await startUiWeb({
       testDir: suiteDir,
@@ -111,7 +150,92 @@ test.describe('ui e2e: usage dashboard', () => {
     test.setTimeout(120_000);
     await ui?.stop().catch(() => {});
     await server?.stop().catch(() => {});
+    await plainHome?.then(plain => plain.stop()).catch(() => {});
   });
+
+  async function createUsageAccount(serverUrl: string, mode: 'e2ee' | 'plain') {
+    const requestHeaders = (token: string) => ({ Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' });
+    const features = await fetchJson<unknown>(`${serverUrl}/v1/features`);
+    const homeId = FeaturesResponseSchema.parse(features.data).capabilities.serverIdentity.serverIdentityId;
+    if (!homeId) throw new Error('Missing fixture Home identity');
+    if (mode === 'plain') {
+      const signing = await createTestAuth(serverUrl, { allowPlain: true });
+      if ('accountMachineKey' in signing) throw new Error('Plain fixture unexpectedly acquired an Account key');
+      const auth = await createTestAccountRecoveryAuth(serverUrl, signing);
+      const headers = requestHeaders(auth.token);
+      const reply = await fetchJson<unknown>(`${serverUrl}/v1/account/encryption`, {
+        headers,
+      });
+      expect(reply.status).toBe(200);
+      expect(AccountEncryptionModeResponseSchema.parse(reply.data).mode).toBe('plain');
+      const terminal = await createTestTerminalAuth(serverUrl, auth);
+      const authSnapshot = buildCredentialsAuthBootstrapStorageSnapshot({
+        serverUrl, serverIdentityId: homeId, credentials: { token: auth.token }, storageScope,
+      });
+      return { serverUrl, homeId, auth, terminal, headers, authSnapshot, authMode: 'tokenOnly' as const };
+    }
+
+    const signing = await createTestAuth(serverUrl);
+    const enrollment = await createTestAccountRecoveryAuth(serverUrl, signing);
+    const enrollmentHeaders = requestHeaders(enrollment.token);
+    const profile = await fetchJson<{ id: string }>(`${serverUrl}/v1/account/profile`, { headers: enrollmentHeaders });
+    if (profile.status !== 200 || !profile.data?.id) throw new Error('Missing fixture Account identity');
+    await enrollAccountFromRecoverySecretV1({
+      homeId,
+      accountId: profile.data.id,
+      recoverySecret: enrollment.accountSigningSeed,
+      randomBytes,
+      credentialIsCurrent: async () => true,
+      mutate: async body => {
+        const reply = await fetchJson<unknown>(`${serverUrl}/v1/account/encryption`, {
+          method: 'PATCH', headers: enrollmentHeaders, body: JSON.stringify(body),
+        });
+        expect(reply.status).toBe(200);
+        return AccountPqEnrollmentMutationResponseV1Schema.parse(reply.data);
+      },
+    });
+    const auth = await createTestAccountRecoveryAuth(serverUrl, signing, 'ml-dsa-65');
+    const authMode = 'dataKey' as const;
+    const authSnapshot = buildAuthBootstrapStorageSnapshot({
+      serverUrl,
+      serverIdentityId: homeId,
+      auth,
+      mode: authMode,
+      storageScope,
+    });
+    return { serverUrl, homeId, auth, headers: requestHeaders(auth.token), authSnapshot, authMode };
+  }
+
+  function enrollUsageTerminal(page: Page, testDir: string, cliHome: string, account: Awaited<ReturnType<typeof createUsageAccount>>) {
+    if (account.authMode === 'tokenOnly') {
+      return seedCliTokenOnlyAuthForServer({ cliHome, serverUrl: account.serverUrl, token: account.terminal.token });
+    }
+    if (!uiBaseUrl) throw new Error('Missing Web fixture for terminal enrollment');
+    const sourceEnv = withWorkspaceSourceRuntime(process.env);
+    return enrollProjectDaemonHome({
+      testDir, homeDir: cliHome, serverUrl: account.serverUrl, webappUrl: uiBaseUrl, serverId: account.homeId,
+      sourceOptions: sourceEnv.NODE_OPTIONS ?? '',
+      account: { auth: account.auth, uiCredentials: buildTestAccountCliAuthCredentials({ auth: account.auth, mode: account.authMode }) },
+      completeTerminalConnect: async ({ connectUrl, waitForSuccess }) => {
+        await gotoDomContentLoadedWithRetries(page, connectUrl);
+        expect(await waitForTerminalConnectReadySurface(page)).toBe('approve');
+        await page.getByTestId('terminal-connect-approve').click();
+        await waitForSuccess();
+      },
+    });
+  }
+
+  async function invokeNativeUsage<Action extends UsageSourceActionId>(
+    params: Omit<Parameters<typeof runCliJson>[0], 'label' | 'args'>,
+    action: Action, target: UsageSourceActionInputById[Action],
+  ) {
+    const result = await runCliJson({ ...params, label: `usage-native-${action}-${randomUUID()}`,
+      args: ['actions', 'invoke', action, '--machine-id', target.machineId,
+        '--yes', '--json', '--input-json', JSON.stringify(target)],
+    });
+    expect(result.ok, action).toBe(true);
+    return result.data;
+  }
 
   test('reads and customizes Usage, admits an outside source, and saves a private Recap', async ({ page }) => {
     test.setTimeout(540_000);
@@ -495,4 +619,99 @@ test.describe('ui e2e: usage dashboard', () => {
       throw appendBrowserDiagnostics(error, diagnostics());
     }
   });
+
+  for (const mode of ['plain', 'e2ee'] as const) {
+    test(`imports, stops and deletes one source while keeping another (${mode})`, { tag: '@usage' }, async ({ page }) => {
+      test.setTimeout(540_000);
+      if (!uiBaseUrl) throw new Error('missing Web fixture');
+      const { baseUrl: serverUrl } = await selectUsageHome(mode);
+      const webUrl = uiBaseUrl;
+      const testDir = run.testDir(`usage-sources-${mode}`);
+      const now = Date.now();
+      const day = 86_400_000;
+      const account = await createUsageAccount(serverUrl, mode);
+      const { headers, authSnapshot } = account;
+      const cliHome = join(testDir, 'usage-cli');
+      const claudeHome = join(testDir, 'claude-native');
+      const codexHome = join(testDir, 'codex-native');
+      const claudeProject = join(claudeHome, 'projects', 'seeded-project');
+      const codexSessions = join(codexHome, 'sessions');
+      await mkdir(claudeProject, { recursive: true });
+      await mkdir(codexSessions, { recursive: true });
+      const timestamp = new Date(now - 60_000).toISOString();
+      await writeFile(join(claudeProject, 'seeded.jsonl'), `${JSON.stringify({
+        type: 'assistant', timestamp, sessionId: 'claude-native-fixture', uuid: 'claude-native-record',
+        message: { id: 'claude-native-inference', model: 'claude-sonnet-4-20250514',
+          usage: { input_tokens: 10, output_tokens: 5, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 } },
+      })}\n`);
+      const nativeId = 'usage-dashboard-native';
+      const nativeLog = [
+        { type: 'session_meta', timestamp, payload: { id: nativeId } },
+        { type: 'token_usage_record', timestamp, payload: {
+          thread_id: nativeId, response_id: 'usage-dashboard-native-inference', model: 'gpt-5.4',
+          usage: { input_tokens: 41, output_tokens: 23, total_tokens: 64 },
+        } },
+      ].map(record => JSON.stringify(record)).join('\n');
+      await writeFile(join(codexSessions, 'rollout-seeded.jsonl'), `${nativeLog}\n`);
+
+      const totals = async () => {
+        const response = await fetchJson<unknown>(`${serverUrl}/v2/usage/query`, {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({ dateRange: { startMs: now - 30 * day, endMs: Date.now() }, breakdowns: ['source'] }),
+        });
+        expect(response.status).toBe(200);
+        const { totals, breakdowns } = UsageAnalyticsQueryResponseSchema.parse(response.data);
+        const sourceTokens = (source: string) => breakdowns?.source?.find(row => row.key === source)?.tokens.total ?? 0;
+        return {
+          total: totals.tokens.total,
+          claudeNative: sourceTokens('claude-assistant-usage'),
+          codexNative: sourceTokens('codex-native-accounting'),
+        };
+      };
+      const beforeImport = { total: 0, claudeNative: 0, codexNative: 0 };
+      await installAuthBootstrapStorageSnapshot(page, authSnapshot);
+      const enrollment = await enrollUsageTerminal(page, testDir, cliHome, account);
+      const daemonEnv = {
+        ...process.env, CI: '1', HAPPIER_VARIANT: 'dev', HAPPIER_DISABLE_CAFFEINATE: '1',
+        HAPPIER_HOME_DIR: cliHome, HAPPIER_SERVER_URL: serverUrl, HAPPIER_WEBAPP_URL: webUrl,
+        HAPPIER_E2E_PROVIDER_USE_CLI_SOURCE_ENTRYPOINT: '1',
+        HAPPIER_CLAUDE_PATH: fakeClaudeFixturePath(),
+        CLAUDE_CONFIG_DIR: claudeHome, CODEX_HOME: codexHome,
+      };
+      const daemon = await startTestDaemon({
+        testDir, happyHomeDir: cliHome, env: daemonEnv, requireMachineControlReady: true,
+      });
+      try {
+        const cli = {
+          testDir, cliHomeDir: cliHome, serverUrl, webappUrl: webUrl, env: daemonEnv,
+          };
+        const target = { serverId: enrollment.serverId, machineId: enrollment.machineId };
+        const inventory = UsageSourcesActionListV1Schema.parse(await invokeNativeUsage(cli, USAGE_SOURCE_DISCOVER_ACTION_ID, target)).sources;
+        const claudeSource = inventory.find(source => source.accountingSources?.includes('claude-assistant-usage'));
+        const codexSource = inventory.find(source => source.accountingSources?.includes('codex-native-accounting'));
+        if (!claudeSource || !codexSource) throw new Error('The Machine did not discover both native usage sources');
+        expect(claudeSource.discoveredFileCount).toBe(1);
+        expect(codexSource.discoveredFileCount).toBe(1);
+        const codex = { ...target, sourceId: codexSource.sourceId };
+        const claude = { ...target, sourceId: claudeSource.sourceId };
+        expect(await totals()).toEqual(beforeImport);
+        await invokeNativeUsage(cli, USAGE_SOURCE_CONSENT_SET_ACTION_ID, { ...codex, enabled: true });
+        const imported = { ...beforeImport, total: 64, codexNative: 64 };
+        await expect.poll(totals).toEqual(imported);
+        await invokeNativeUsage(cli, USAGE_SOURCE_CONSENT_SET_ACTION_ID, { ...claude, enabled: true });
+        const bothSources = { ...imported, total: 79, claudeNative: 15 };
+        await expect.poll(totals).toEqual(bothSources);
+
+        const stopped = await invokeNativeUsage(cli, USAGE_SOURCE_STOP_ACTION_ID, codex);
+        expect(UsageSourceResultV1Schema.parse(stopped).source.consent).toBe('disabled');
+        expect(await totals()).toEqual(bothSources);
+
+        await invokeNativeUsage(cli, USAGE_SOURCE_HISTORY_DELETE_ACTION_ID, codex);
+        await expect.poll(totals).toEqual({ ...beforeImport, total: 15, claudeNative: 15 });
+      } finally {
+        await daemon.stop();
+      }
+    });
+  }
 });

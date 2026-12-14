@@ -12,7 +12,6 @@ import type { PluginContributionIdentityV1 } from '@happier-dev/protocol/plugins
 import type { AgentExecutionTargetV1 } from '@happier-dev/protocol/agents/executionTargetV1';
 import type { SessionPermissionMode } from '@happier-dev/protocol/sessions/metadata/sessionPermissionModes';
 import { SessionSpawnNewActionResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
-import { HomeConnectionDescriptorV1Schema } from '@happier-dev/protocol/auth/accountDirectory';
 import {
   PROJECT_ACCOUNT_ROWS_ROUTE_V1,
   ProjectAccountRowReadRequestV1Schema,
@@ -21,7 +20,7 @@ import {
 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
 import type { completeTerminalConnectForTest } from '@happier-tests/ui-terminal-enrollment';
 import { readAccountIdFromToken } from '../../../../../apps/cli/src/cloud/decodeJwtPayload';
-import { decodeStoredCredentials, type Settings, type StoredCredentials } from '../../../../../apps/cli/src/persistence';
+import { decodeStoredCredentials, type StoredCredentials } from '../../../../../apps/cli/src/persistence';
 import { createCliActionExecutorFromCredentials } from '../../../../../apps/cli/src/session/actions/createCliActionExecutorFromCredentials';
 import { observeSessionSocketEvents } from '../../../../../apps/cli/src/session/transport/socket/sessionSocketAgentState';
 import { consumeDeferredCliApprovalResult } from '../../../../../apps/cli/src/session/actions/approvals/deferredResult';
@@ -43,15 +42,15 @@ import { claimTestHomeOwner } from '../homeOwner';
 import { fetchSessionMetadataV2 } from '../sessionHandoffMetadata';
 import { replaceTestDaemonWithoutStoppingSessions, startTestDaemon, type StartedDaemon } from './daemon';
 import { resolveCliHomeStoragePaths } from '../../../../../apps/cli/src/configuration/homeStoragePaths';
-import { projectServerProfileObservation, readSavedProfileObservations } from '../../../../../apps/cli/src/server/serverProfileObservationsFile';
-import { readStoredMachineRegistration, resolveMachineRegistrationPath, resolveRegisteredMachineId } from '@happier-dev/cli-common/firstPartyRuntime/cliMachineRegistration';
 import { type CliTestLaunchSpec } from '../process/cliLaunchSpec';
 import { withWorkspaceSourceRuntime } from '../process/tsxImportHook';
 import type { TestAccountCliAuthCredentials } from '../cliAuth';
-import { startCliAuthLoginForTerminalConnect } from '../uiE2e/cliTerminalConnect';
 import { reserveAvailablePort } from '../network/reserveAvailablePort';
 import { waitFor } from '../timing';
 import { createEphemeralTlsServerFixture } from '../tls/ephemeralTlsServerFixture.mjs';
+import { enrollProjectDaemonHome, loadTerminalEnrollmentApprover, readEnrolledProjectDaemonHome } from './projectDaemonEnrollment';
+
+export { enrollProjectDaemonHome, readProjectDaemonHomeProfile } from './projectDaemonEnrollment';
 
 type ExecuteProjectPersonAction = (actionId: ActionId, input: unknown,
   context?: Partial<ActionExecutorContext>) => Promise<ActionExecuteResult>;
@@ -196,7 +195,7 @@ export async function startProjectDaemonFixture(params: Readonly<{
             serverUrl: actionServerApiUrl, scope: 'user' }, { onConnected: resolve, onError: reject });
           disposals.push(() => automationObserver.dispose());
         });
-        async function createCliActions(cliCredentials: StoredCredentials) {
+        const createCliActions = async (cliCredentials: StoredCredentials) => {
           const observation = acquireRequesterAccountEncryptionCurrentness({ accountId,
             token: cliCredentials.token, serverBaseUrl: actionServerApiUrl });
           disposals.push(() => observation.dispose());
@@ -282,7 +281,7 @@ export async function startProjectDaemonFixture(params: Readonly<{
               });
             },
           };
-        }
+        };
         const cliActionsByToken = new Map<string, Promise<Awaited<ReturnType<typeof createCliActions>>>>();
         const account = { name, auth, terminal, credentials,
           ...await createCliActions(credentials),
@@ -544,73 +543,3 @@ export async function startProjectDaemonFixture(params: Readonly<{
 }
 
 export type ProjectDaemonFixture = Awaited<ReturnType<typeof startProjectDaemonFixture>>;
-
-async function loadTerminalEnrollmentApprover(): Promise<typeof completeTerminalConnectForTest> {
-  return (await import('@happier-tests/ui-terminal-enrollment')).completeTerminalConnectForTest;
-}
-
-/** Await real CLI login and its Machine registration before exposing a target. */
-export async function enrollProjectDaemonHome(params: Readonly<{
-  completeTerminalConnect?: typeof completeTerminalConnectForTest;
-  forceLogin?: false;
-  serverUrl: string;
-  serverId: string;
-  sourceOptions: string;
-  account: Readonly<{ uiCredentials: TestAccountCliAuthCredentials; auth: Readonly<{ token: string }> }>;
-  testDir: string;
-  homeDir: string;
-  cliLaunchSpec?: CliTestLaunchSpec;
-  env?: EnvOverrides;
-}>) {
-  const { account, cliLaunchSpec, homeDir } = params;
-  // Load the real UI approver before issuing the expiring pairing request.
-  const completeTerminalConnect = params.completeTerminalConnect ?? await loadTerminalEnrollmentApprover();
-  const login = await startCliAuthLoginForTerminalConnect({ testDir: join(params.testDir, 'login'),
-    cliHomeDir: homeDir, serverUrl: params.serverUrl, webappUrl: params.serverUrl,
-    forceLogin: params.forceLogin,
-    cliLaunchSpec, waitForConnectUrlReady: false, env: { ...process.env, ...params.env, NODE_OPTIONS: params.sourceOptions,
-      HAPPIER_E2E_PROVIDER_USE_CLI_SOURCE_ENTRYPOINT: '1', HAPPIER_E2E_PROVIDER_SKIP_CLI_SHARED_DEPS_BUILD: '1' } });
-  try {
-    await completeTerminalConnect({ connectUrl: login.connectUrl,
-      canonicalServerUrl: params.serverUrl, homeServerIdentityId: params.serverId,
-      credentials: account.uiCredentials, waitForSuccess: () => login.waitForSuccess() });
-  } finally { await login.stop(); }
-  return readEnrolledProjectDaemonHome({ homeDir, serverId: params.serverId, accountToken: account.auth.token });
-}
-
-export async function readProjectDaemonHomeProfile(homeDir: string, cliServerId?: string) {
-  const { settingsFile } = resolveCliHomeStoragePaths(homeDir);
-  const settings = JSON.parse(await readFile(settingsFile, 'utf8')) as Settings;
-  const activeServerId = settings?.activeServerId;
-  const profileId = cliServerId ?? activeServerId;
-  const savedProfile = typeof profileId === 'string' ? settings.servers?.[profileId] : undefined;
-  const profile = savedProfile && projectServerProfileObservation(
-    readSavedProfileObservations(settingsFile)?.[savedProfile.id], savedProfile,
-  );
-  return {
-    activeServerId,
-    profileId: savedProfile?.id,
-    descriptor: HomeConnectionDescriptorV1Schema.safeParse(profile?.homeConnectionDescriptor).data,
-    descriptorAuthority: profile?.homeConnectionDescriptorAuthority,
-  };
-}
-
-async function readEnrolledProjectDaemonHome(params: Readonly<{
-  homeDir: string;
-  serverId: string;
-  accountToken: string;
-}>) {
-  const { homeDir } = params;
-  const { activeServerId, descriptor, descriptorAuthority } = await readProjectDaemonHomeProfile(homeDir);
-  if (typeof activeServerId !== 'string') {
-    throw new Error('Production terminal login did not persist Machine registration');
-  }
-  if (descriptorAuthority !== 'exact' || descriptor?.homeServerIdentityId !== params.serverId) {
-    throw new Error(`Production terminal login did not persist its authenticated Home descriptor in active profile ${activeServerId}`);
-  }
-  const { serversDir } = resolveCliHomeStoragePaths(homeDir);
-  const registration = await readStoredMachineRegistration(resolveMachineRegistrationPath(serversDir, activeServerId));
-  const machineId = registration && resolveRegisteredMachineId(registration, readAccountIdFromToken(params.accountToken));
-  if (!machineId) throw new Error('Production terminal login omitted its Account Machine identity');
-  return { homeDir, serverId: activeServerId, machineId };
-}
