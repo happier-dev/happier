@@ -264,6 +264,12 @@ export type RegistryAppTemplateHintsV1 = Pick<DeploymentTemplateV1, 'data' | 'lo
 const BUILT_IN_APP_TEMPLATE_HINTS_V1: Readonly<Record<string, Readonly<Record<string, RegistryAppTemplateHintsV1>>>> = {
   'builtin:compose-catalog': {
     linkding: {
+      // The upstream Compose file supplies these generated values to the first-admin variables.
+      // https://github.com/coollabsio/coolify/blob/main/templates/compose/linkding.yaml
+      loginFields: { username: 'SERVICE_USER_LINKDING', password: 'SERVICE_PASSWORD_LINKDING' },
+      // Linkding's default SQLite file is inside the catalog's persistent mount.
+      // https://github.com/sissbruecker/linkding/blob/v1.47.0/bookmarks/settings/base.py#L237-L267
+      data: { engine: 'sqlite', service: 'linkding', logicalBackup: { adapter: 'sqlite-v1', path: '/etc/linkding/data/db.sqlite3' } },
       // linkding bookmarks/views/health.py checks its database and returns 200 on success.
       // https://github.com/sissbruecker/linkding/blob/master/bookmarks/views/health.py
       domainHealthChecks: { SERVICE_URL_LINKDING_9090: { path: '/health', expectStatus: 200 } },

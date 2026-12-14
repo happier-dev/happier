@@ -10,7 +10,7 @@ const template = { schemaVersion: 1, title: 'Web', compose: {
 }, variables: [], generatedSecrets: [], domains: [domain], volumes: [] };
 
 describe('template Domain health admission', () => {
-  it('admits the upstream Linkding app with generated credentials, persistent database and its database health endpoint', async () => {
+  it('admits the upstream Linkding app with its generated admin login, persistent database and health endpoint', async () => {
     const source = BUILT_IN_REGISTRY_SOURCES_V1.find(source => source.id === 'builtin:compose-catalog');
     if (!source) throw new Error('Missing built-in catalog');
     // Coolify templates/compose/linkding.yaml, retrieved 2026-11-04.
@@ -39,6 +39,8 @@ services:
       .toMatchObject({ op: 'read', item: { payload: { state: 'ready', app: {
         domains: [{ key: 'SERVICE_URL_LINKDING_9090', healthCheck: { path: '/health', expectStatus: 200 } }],
         generatedSecrets: [{ key: 'SERVICE_USER_LINKDING' }, { key: 'SERVICE_PASSWORD_LINKDING' }],
+        loginFields: { username: 'SERVICE_USER_LINKDING', password: 'SERVICE_PASSWORD_LINKDING' },
+        data: { engine: 'sqlite', service: 'linkding', logicalBackup: { adapter: 'sqlite-v1', path: '/etc/linkding/data/db.sqlite3' } },
         volumes: [{ id: 'linkding_data', target: '/etc/linkding/data', persistent: true }],
       } } } });
   });
@@ -89,10 +91,13 @@ services:
     expect(DeploymentTemplateV1Schema.parse({ ...template, domains: [authored] }).domains).toEqual([authored]);
   });
 
-  it('admits an authored Domain without inventing a probe while rejecting malformed supplied probes', () => {
+  it('allows omitted probes and a root-relative path with default status matching', () => {
     expect(DeploymentTemplateV1Schema.parse(template).domains).toEqual([domain]);
+    const healthCheck = { path: '/ready' };
+    expect(DeploymentTemplateV1Schema.parse({ ...template,
+      domains: [{ ...domain, healthCheck }] }).domains).toEqual([{ ...domain, healthCheck }]);
     expect(DeploymentTemplateV1Schema.safeParse({ ...template,
-      domains: [{ ...domain, healthCheck: { path: '/ready' } }] }).success).toBe(false);
+      domains: [{ ...domain, healthCheck: { path: 'ready' } }] }).success).toBe(false);
   });
 
   it('admits opaque Compose checks without fabricating Domain HTTP health', () => {
