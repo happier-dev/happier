@@ -451,6 +451,7 @@ type SessionIdentityResultSchema<Kind extends string, Fields extends z.core.$Zod
 
 export type AgentRuntimeDaemonServiceSessionIdentityResultSchemas = readonly [
   SessionIdentityResultSchema<'admitted_facts', { facts: typeof AdmittedFactsSchema }>,
+  SessionIdentityResultSchema<'admitted_facts.released'>,
   SessionIdentityResultSchema<'workflow_origin.delivery', { delivery: typeof WorkflowOriginDaemonResultSchema }>,
   SessionIdentityResultSchema<'connected_account.identity.observed'>,
   SessionIdentityResultSchema<'native_realtime.input.admission', { admission: typeof NativeRealtimeInputAdmissionV1Schema }>,
