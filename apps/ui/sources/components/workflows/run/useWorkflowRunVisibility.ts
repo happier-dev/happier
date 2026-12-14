@@ -1,5 +1,7 @@
 import * as React from 'react';
 import { ArtifactAccessGrantsListResponseV1Schema } from '@happier-dev/protocol/artifacts/artifactAccessV1';
+import { workflowDefinitionArtifactSharingAdapterV1 } from '@happier-dev/protocol/artifacts/artifactSharingV1';
+import type { TeamSummaryV1 } from '@happier-dev/protocol/teams';
 import { resolveWorkflowRunVisibleTeamV1 } from '@happier-dev/protocol/workflows';
 import { useActiveServerAccountScopeLifetime } from '@/sync/domains/state/storage';
 import type { ActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
@@ -7,11 +9,14 @@ import { callWorkflowAction } from '@/sync/domains/workflows/callWorkflowAction'
 import { createTeamAddress } from '@/sync/domains/teams/teamAddress';
 import { observeTeam, refreshTeam } from '@/sync/engine/teams/teamsDirectoryEngine';
 import { getTeamSnapshot, subscribeTeamsSnapshots } from '@/sync/store/teams/teamsSnapshots';
-import type { TeamSummaryV1 } from '@happier-dev/protocol/teams';
+import { isArtifactWakeAwaitingClassifiedFeed, readHomeAccountReadRevision, subscribeHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
+import { createScopedResolutionSingleFlight } from '@/sync/runtime/orchestration/serverScopedRpc/scopedResolutionSingleFlight';
 import { useWorkflowAccountLifetime } from '../workflowAccountScope';
 
 type GrantedTeam = Readonly<{ id: string; name: string | null; sessionCreationPolicy: TeamSummaryV1['policy']['sessionCreationPolicy'] }>;
 const EMPTY_TEAMS: readonly GrantedTeam[] = Object.freeze([]);
+const ARTIFACT_KINDS = [workflowDefinitionArtifactSharingAdapterV1.kind];
+const grantReads = createScopedResolutionSingleFlight<Readonly<{ teamIds: readonly string[]; shared: boolean }>>();
 
 /** Artifact grants nominate Teams; the existing Team reader decides which are viewable. */
 export function useWorkflowRunVisibility(sourceArtifactId: string | null | undefined, custody?: Readonly<{
@@ -25,12 +30,28 @@ export function useWorkflowRunVisibility(sourceArtifactId: string | null | undef
     const lifetime = addressedLifetime === undefined ? activeLifetime : addressedLifetime;
     const scope = lifetime?.scope ?? null;
     const identity = JSON.stringify([scope?.serverId, scope?.accountId, sourceArtifactId]);
-    const [attempt, retry] = React.useReducer((value: number) => value + 1, 0);
+    const [reload, refresh] = React.useReducer(
+        (_previous: Readonly<{ kind: 'push' | 'retry'; revision: number }> | null, next: Readonly<{ kind: 'push' | 'retry'; revision: number }>) => next,
+        null,
+    );
+    const retry = React.useCallback(() => {
+        if (lifetime?.isCurrent()) refresh({ kind: 'retry', revision: readHomeAccountReadRevision(lifetime.scope.serverId) });
+    }, [lifetime]);
     const [state, setState] = React.useState<Readonly<{
         identity: string; status: 'ready' | 'loading' | 'failed'; teams: readonly GrantedTeam[]; shared?: boolean; selectedTeamId?: string;
         lifetime: ActiveServerAccountScopeLifetime | null;
         error?: unknown;
     }>>({ identity, lifetime, status: sourceArtifactId ? 'loading' : 'ready', teams: EMPTY_TEAMS });
+    React.useEffect(() => {
+        if (!sourceArtifactId || !lifetime?.isCurrent()) return;
+        const unsubscribe = subscribeHomeAccountChange((event) => {
+            if (!lifetime.isCurrent() || isArtifactWakeAwaitingClassifiedFeed(event)
+                || !event.changeKinds?.includes('artifact') || !event.entityIds?.includes(sourceArtifactId)) return;
+            refresh({ kind: 'push', revision: readHomeAccountReadRevision(lifetime.scope.serverId) });
+        }, { serverIds: [lifetime.scope.serverId], artifactKinds: ARTIFACT_KINDS });
+        const retirement = lifetime.onRetire(unsubscribe);
+        return () => { unsubscribe(); retirement.dispose(); };
+    }, [lifetime, sourceArtifactId]);
     React.useEffect(() => {
         if (!sourceArtifactId) {
             setState({ identity, lifetime, status: 'ready', teams: EMPTY_TEAMS });
@@ -43,16 +64,22 @@ export function useWorkflowRunVisibility(sourceArtifactId: string | null | undef
         const abort = new AbortController();
         const retirement = lifetime.onRetire(() => abort.abort());
         const releases: Array<() => void> = [];
-        setState({ identity, lifetime, status: 'loading', teams: EMPTY_TEAMS });
-        void callWorkflowAction({ actionId: 'artifact.access.grants.list', input: { artifactId: sourceArtifactId },
+        setState(current => current.identity === identity && current.lifetime === lifetime
+            ? { ...current, status: 'loading', error: undefined }
+            : { identity, lifetime, status: 'loading', teams: EMPTY_TEAMS });
+        const revision = reload?.revision ?? readHomeAccountReadRevision(lifetime.scope.serverId);
+        // The trigger section and Run review can be mounted for the same Workflow.
+        // They borrow one pending Action read for the same Account and wake.
+        void grantReads.run(JSON.stringify([sourceArtifactId, revision]), signal => callWorkflowAction({
+            actionId: 'artifact.access.grants.list', input: { artifactId: sourceArtifactId },
             accountLifetime: lifetime,
             parseResult: (value) => {
                 const grants = ArtifactAccessGrantsListResponseV1Schema.parse(value);
                 if (grants.artifactId !== sourceArtifactId) throw new Error('artifact_access_source_mismatch');
                 const teamIds = grants.grants.flatMap((grant) => grant.principal.kind === 'team' ? [grant.principal.teamId] : []);
                 return { teamIds, shared: grants.access !== 'owner' || teamIds.length > 0 };
-            }, signal: abort.signal,
-        }).then((grants) => {
+            }, signal,
+        }), { scope: lifetime, signal: abort.signal, fresh: reload?.kind === 'retry' }).then((grants) => {
             if (abort.signal.aborted || !lifetime.isCurrent()) return;
             const addresses = grants.teamIds.map((teamId) => createTeamAddress(lifetime.scope.serverId, teamId)!);
             const project = () => {
@@ -67,26 +94,33 @@ export function useWorkflowRunVisibility(sourceArtifactId: string | null | undef
                     if (snapshot?.status !== 'ready' || snapshot.stale || !snapshot.data) { status = 'loading'; continue; }
                     teams.push({ id: address.teamId, name: snapshot.data.name, sessionCreationPolicy: snapshot.data.policy.sessionCreationPolicy });
                 }
-                const readyTeams = status === 'ready' ? teams : EMPTY_TEAMS;
                 setState((current) => {
-                    if (current.identity === identity && current.status === status && current.shared === grants.shared
-                        && current.teams.length === readyTeams.length && current.teams.every((team, index) => {
-                            const next = readyTeams[index];
-                            return team.id === next.id && team.name === next.name && team.sessionCreationPolicy === next.sessionCreationPolicy;
-                        })) return current;
-                    return { identity, lifetime, status, teams: readyTeams, shared: grants.shared,
-                        ...(current.identity === identity ? { selectedTeamId: current.selectedTeamId } : {}) };
+                    if (current.identity !== identity || current.lifetime !== lifetime) return current;
+                    const readyTeams = status === 'ready' ? teams : current.teams;
+                    const sameTeams = current.teams.length === readyTeams.length && current.teams.every((team, index) => {
+                        const next = readyTeams[index];
+                        return team.id === next.id && team.name === next.name && team.sessionCreationPolicy === next.sessionCreationPolicy;
+                    });
+                    if (current.status === status && current.shared === grants.shared && sameTeams) return current;
+                    const defaultTeam = status === 'ready' ? resolveWorkflowRunVisibleTeamV1(readyTeams.map(team => team.id)) : null;
+                    // A singleton already shown in this review is an audience choice too.
+                    const selectedTeamId = current.selectedTeamId ?? (defaultTeam?.ok ? defaultTeam.visibleTeamId ?? undefined : undefined);
+                    return { identity, lifetime, status, teams: sameTeams ? current.teams : readyTeams, shared: grants.shared, selectedTeamId };
                 });
             };
             releases.push(subscribeTeamsSnapshots(project, { scopes: [lifetime.scope], slices: ['team'] }));
             for (const address of addresses) releases.push(observeTeam(lifetime.scope, address));
-            if (attempt > 0) for (const address of addresses) void refreshTeam(lifetime.scope, address);
+            if (reload?.kind === 'retry') for (const address of addresses) void refreshTeam(lifetime.scope, address);
             project();
         }, (error: unknown) => {
-            if (!abort.signal.aborted && lifetime.isCurrent()) setState({ identity, lifetime, status: 'failed', teams: EMPTY_TEAMS, error });
+            if (!abort.signal.aborted && lifetime.isCurrent()) {
+                setState(current => current.identity === identity && current.lifetime === lifetime
+                    ? { ...current, status: 'failed', error }
+                    : current);
+            }
         });
         return () => { abort.abort(); releases.forEach((release) => release()); retirement.dispose(); };
-    }, [attempt, identity, lifetime, sourceArtifactId]);
+    }, [reload, identity, lifetime, sourceArtifactId]);
     const onChange = React.useCallback((selectedTeamId: string) => {
         if (!lifetime?.isCurrent()) return;
         if (onChangeRef.current) {
@@ -100,6 +134,9 @@ export function useWorkflowRunVisibility(sourceArtifactId: string | null | undef
     const current = state.identity === identity && state.lifetime === lifetime ? state : {
         status: sourceArtifactId ? 'loading' as const : 'ready' as const, teams: EMPTY_TEAMS, shared: false, selectedTeamId: undefined, error: undefined,
     };
-    const resolution = resolveWorkflowRunVisibleTeamV1(current.teams.map((team) => team.id), custody?.selectedTeamId ?? current.selectedTeamId);
-    return { status: current.status, teams: current.teams, shared: current.shared === true, error: current.error, resolution, onChange, retry };
+    const selectedTeamId = custody?.selectedTeamId ?? current.selectedTeamId;
+    const resolution = resolveWorkflowRunVisibleTeamV1(current.teams.map((team) => team.id), selectedTeamId);
+    const selectionUnavailable = current.status === 'ready' && selectedTeamId !== undefined && !resolution.ok;
+    return { status: current.status, teams: current.teams, shared: current.shared === true, error: current.error,
+        resolution, selectionUnavailable, onChange, retry };
 }

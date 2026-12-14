@@ -773,6 +773,7 @@ function WorkflowTriggerSetRows(props: WorkflowTriggerSectionProps & Readonly<{
                     serverId={props.accountLifetime?.scope.serverId} machineId={props.runsOn?.machineId ?? null}
                     directory={props.runsOn?.directory ?? null} /> : null}
             </> : null}
+            {visibility.selectionUnavailable ? <SurfaceFreshnessLine tone="warning" reason={t('teams.errors.notFound')} /> : null}
             {/* Most workflows are shared with no Team, so the row usually never exists: while the grants load
                 nothing is drawn here rather than a "Loading…" line that leaves (07 §7). */}
             {visibility.status === 'failed' ? <SurfaceFreshnessLine tone="warning"

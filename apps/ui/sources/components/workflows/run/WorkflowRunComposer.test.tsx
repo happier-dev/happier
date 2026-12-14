@@ -448,6 +448,105 @@ describe('workflow composer admission', () => {
         await screen.pressByTestIdAsync('workflow-run-inputs-run');
         expect(onRun).toHaveBeenCalledWith(undefined, [], 'team-a');
     });
+    it('rereads only the mounted Workflow’s classified grant changes, and never starts with a replacement Team', async () => {
+        await offerTeams(['team-a', 'team-b']);
+        const route = '/v1/artifacts/saved-workflow/access/grants';
+        const { publishHomeAccountChange } = await import('@/sync/runtime/orchestration/homeAccountChange');
+        const { workflowDefinitionArtifactSharingAdapterV1 } = await import('@happier-dev/protocol/artifacts/artifactSharingV1');
+        const { act } = await import('react-test-renderer');
+        const answerGrants = (teamIds: readonly string[]) => home.answer(appliedHome.serverId, route, { body: ArtifactAccessGrantsListResponseV1Schema.parse({
+            artifactId: 'saved-workflow', ownerAccountId: 'account-a', access: 'owner',
+            grants: teamIds.map(teamId => ({ principal: { kind: 'team', teamId }, accessLevel: 'edit',
+                createdByAccountId: 'account-a', createdAt: 1, display: { name: teamId } })),
+        }) });
+        const reads = () => home.requests.filter(request => request.path === route).length;
+        const publish = (artifactId: string) => publishHomeAccountChange(appliedHome.serverId, [artifactId], {
+            changeKinds: ['artifact'], artifactKinds: [workflowDefinitionArtifactSharingAdapterV1.kind], feedPageConsumed: true,
+        });
+
+        answerGrants([]);
+        const onRun = vi.fn();
+        const screen = await renderScreen(<WorkflowRunComposer sourceArtifactId="saved-workflow"
+            definition={createWorkflowDefinitionFixture({ inputs: [], defaults: STARTABLE_DEFAULTS })} inputs={[]} values={{}}
+            onChangeValues={() => {}} onRun={onRun} onCancel={() => {}} />);
+        const runButton = 'workflow-run-inputs-run';
+        const rosterChip = 'workflow-run-inputs-visibility-chip';
+        await waitForHomeGovernance(() => expect(screen.findByTestId(runButton)?.props.disabled).toBe(false));
+        expect(screen.findByTestId(rosterChip)).toBeNull();
+        expect(reads()).toBe(1);
+
+        await act(async () => publish('other-workflow'));
+        expect(reads()).toBe(1);
+        answerGrants(['team-a']);
+        await act(async () => publishHomeAccountChange(appliedHome.serverId, ['saved-workflow'], {
+            changeKinds: ['artifact'], source: 'socket', changesCatchUp: true,
+        }));
+        expect(reads()).toBe(1);
+        await act(async () => publish('saved-workflow'));
+        await waitForHomeGovernance(() => expect(screen.findByTestId(rosterChip)).not.toBeNull());
+        expect(reads()).toBe(2);
+
+        answerGrants(['team-b']);
+        await act(async () => publish('saved-workflow'));
+        const reasonText = () => screen.findByTestId('workflow-run-inputs-reason-text')?.props.children;
+        await waitForHomeGovernance(() => expect(reasonText()).toBe('teams.errors.notFound'));
+        expect(screen.findByTestId(runButton)?.props.disabled).toBe(true);
+        await screen.pressByTestIdAsync(runButton);
+        expect(onRun).not.toHaveBeenCalled();
+        expect(reads()).toBe(3);
+
+        await screen.pressByTestIdAsync(rosterChip);
+        const { DropdownMenu } = await import('@/components/ui/forms/dropdown/DropdownMenu');
+        await act(async () => screen.root.findByType(DropdownMenu).props.onSelect('team-b'));
+        await screen.pressByTestIdAsync(runButton);
+        expect(onRun).toHaveBeenCalledWith(undefined, [], 'team-b');
+
+        await screen.unmount();
+        await act(async () => publish('saved-workflow'));
+        expect(reads()).toBe(3);
+    });
+    it('shows a withdrawn Team in trigger settings and shares the grant read with the open Run review', async () => {
+        await offerTeams(['team-a']);
+        const route = '/v1/artifacts/saved-workflow/access/grants';
+        const { WorkflowTriggerSection } = await import('../triggers/WorkflowTriggerSection');
+        const { publishHomeAccountChange } = await import('@/sync/runtime/orchestration/homeAccountChange');
+        const { workflowDefinitionArtifactSharingAdapterV1 } = await import('@happier-dev/protocol/artifacts/artifactSharingV1');
+        const { act } = await import('react-test-renderer');
+        const answerGrants = (granted: boolean) => home.answer(appliedHome.serverId, route, { body: ArtifactAccessGrantsListResponseV1Schema.parse({
+            artifactId: 'saved-workflow', ownerAccountId: 'account-a', access: 'owner',
+            grants: granted ? [{ principal: { kind: 'team', teamId: 'team-a' }, accessLevel: 'edit',
+                createdByAccountId: 'account-a', createdAt: 1, display: { name: 'Builders' } }] : [],
+        }) });
+        answerGrants(true);
+        const onChangeDraft = vi.fn();
+        const screen = await renderScreen(<>
+            <WorkflowRunComposer sourceArtifactId="saved-workflow"
+                definition={createWorkflowDefinitionFixture({ inputs: [], defaults: STARTABLE_DEFAULTS })} inputs={[]} values={{}}
+                onChangeValues={() => {}} onRun={vi.fn()} onCancel={() => {}} />
+            <WorkflowTriggerSection workflowDefinitionId="saved-workflow" set={null} testIDPrefix="saved-workflow"
+                draft={{ adds: [{ clientId: 'folder', trigger: {
+                    kind: 'pluginEvent', enabled: false, eventRef: { pluginId: 'example.events', localId: 'document-added' },
+                    sourceInstanceId: 'folder', sourceContractVersion: 1, sourceConfig: {},
+                    displayLabel: 'Documents', filter: null, maximumObservationAgeMs: null,
+                    observationTransport: { kind: 'socket', watcherMaterializationRef: {
+                        machineId: 'event-machine', pluginId: 'example.events', materializationId: 'document-watcher',
+                    } },
+                } }], updates: {}, removes: [], context: { visibleTeamId: 'team-a' } }}
+                onChangeDraft={onChangeDraft} status="ready" onRetry={() => {}}
+                whereTarget={null} whereSummary={null} inputs={[]} />
+        </>);
+        await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('workflows.triggers.editor.visibleTo'));
+        const reads = home.requests.filter(request => request.path === route).length;
+        answerGrants(false);
+        await act(async () => publishHomeAccountChange(appliedHome.serverId, ['saved-workflow'], {
+            changeKinds: ['artifact'], artifactKinds: [workflowDefinitionArtifactSharingAdapterV1.kind], feedPageConsumed: true,
+        }));
+        await waitForHomeGovernance(() => {
+            expect(screen.getTextContent().split('teams.errors.notFound')).toHaveLength(3);
+        });
+        expect(home.requests.filter(request => request.path === route)).toHaveLength(reads + 1);
+        expect(onChangeDraft).not.toHaveBeenCalled();
+    });
     it('says a Team still to choose in the one readiness row, after a missing input (M2)', async () => {
         await offerTeams(['team-a', 'team-b']);
         home.answer(appliedHome.serverId, '/v1/artifacts/saved-workflow/access/grants', { body: ArtifactAccessGrantsListResponseV1Schema.parse({ artifactId: 'saved-workflow', ownerAccountId: 'account-a', access: 'owner',

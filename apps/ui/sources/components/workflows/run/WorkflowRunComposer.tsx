@@ -567,7 +567,8 @@ export function WorkflowRunComposer(
   }, [disabled, focusRef, hasMainInput, presented, props.autoFocusComposer]);
   // A Team still to choose is one more thing Start needs: it is said in the one readiness line, as "Team needed to
   // start", beside a missing input ("Request and Team needed to start") or once nothing earlier holds Start.
-  const teamMissing = retained === null && visibility.status === 'ready' && !visibility.resolution.ok;
+  const teamUnavailable = retained === null && visibility.selectionUnavailable;
+  const teamMissing = retained === null && visibility.status === 'ready' && !visibility.resolution.ok && !teamUnavailable;
   const teamTitle = teamMissing ? t('workflows.start.visibility.team') : null;
   const missingInput = blocked?.errorCode === 'missing_required_input' ? resolveWorkflowInputTitle(blocked.definition) : null;
   const neededToStart = missingInput !== null
@@ -588,11 +589,13 @@ export function WorkflowRunComposer(
   const reason =
     retained !== null
       ? retainedLine
-      : needed !== null
-        ? t('workflows.start.addToStart', { name: needed })
-        : blocked !== null
-          ? t('workflows.issue.invalid_input')
-          : (earlierReason ?? props.startProblem?.message ?? null);
+      : teamUnavailable
+        ? t('teams.errors.notFound')
+        : needed !== null
+          ? t('workflows.start.addToStart', { name: needed })
+          : blocked !== null
+            ? t('workflows.issue.invalid_input')
+            : (earlierReason ?? props.startProblem?.message ?? null);
   // Hosted in a composer whose chip names the workflow (New, docked or full page): the chips already say the
   // workflow, its Machine, folder and Agent, so this owner adds only what they don't (owner 08).
   const composerHosted = props.workflowChip !== undefined;
@@ -830,7 +833,7 @@ export function WorkflowRunComposer(
               revision: `${visibleTeamId ?? ''}:${locked}`,
               renderContent: (
                 <View style={styles.fields}>
-                  {visibility.teams.length === 1 ? (
+                  {visibility.teams.length === 1 && visibleTeamId !== null ? (
                     <Text style={styles.body}>{visibilityLabel}</Text>
                   ) : (
                     <WorkflowRunVisibilityChoice
