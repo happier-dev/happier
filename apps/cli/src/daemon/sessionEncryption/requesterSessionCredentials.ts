@@ -1,6 +1,7 @@
 import { CustodySchema, WorkspaceSyncManagedTargetCustodySchema, readRequesterCredentialCustodyRecord,
   type RequesterSessionCredentialBinding, type RequesterCredentialCustodyBinding, type ManagedWorkspaceSyncCredentialCustodyBinding,
   requesterSessionCredentialPath, requesterSessionCredentialDirectory, isPublishedRequesterSessionCredentialFileName,
+  readRequesterSessionCredentialFileSessionId,
   type WorkspaceSyncSourceStandingAdmission } from './requesterSessionCustody';
 import type { ReadonlyTrackedSessionMap } from '@/daemon/sessions/sessionTrackingKey';
 export { REQUESTER_SESSION_CREDENTIAL_FILE_ENV, REQUESTER_SESSION_ID_ENV, type RequesterSessionCredentialBinding, requesterSessionCredentialPath, readRequesterSessionCredentialsForChild } from './requesterSessionCustody';
@@ -1028,11 +1029,11 @@ export async function resolveRequesterSessionBootstrapFromCustody(input: Readonl
   } else {
     const existing = await listRequesterSessionCredentialBindings({ happyHomeDir: input.happyHomeDir,
       serverId: input.serverId, machineId: boundary.machineId, installationId: installation.installationId });
-    if (existing.status !== 'ready' || !boundary.isHomeCurrent()
-      || boundary.readInstallation()?.installationId !== installation.installationId) return null;
-    const binding = existing.bindings.find(candidate => candidate.sessionId === input.sessionId);
-    if (binding) {
-      const recovered = await resolveRequesterSessionBootstrap({ ...input, attribution: binding.attribution });
+    const custody = findRequesterSessionCredentialBinding(existing, input.sessionId);
+    if (custody.status === 'unavailable'
+      || !boundary.isHomeCurrent() || boundary.readInstallation()?.installationId !== installation.installationId) return null;
+    if (custody.status === 'bound') {
+      const recovered = await resolveRequesterSessionBootstrap({ ...input, attribution: custody.binding.attribution });
       if (recovered) await consumeRequesterPendingBootstrap(recovered, input.pendingBootstrap);
       return recovered;
     }
@@ -1177,8 +1178,15 @@ type RequesterSessionCredentialReference = Pick<RequesterSessionCredentialBindin
   & Readonly<{ automationId?: string; workspace?: never }>
   | Omit<ManagedWorkspaceSyncCredentialCustodyBinding, 'happyHomeDir'> & Readonly<{ automationId?: never }>;
 
+/** A published custody file this installation cannot use; it stays on disk for repair or re-admission. */
+export type UnreadableRequesterSessionCredentialReference = Readonly<{
+  sessionId: string;
+  reason: 'requester_session_custody_unavailable';
+}>;
+
 export type RequesterSessionCredentialBindingsResult =
-  | Readonly<{ status: 'ready'; bindings: readonly RequesterSessionCredentialReference[] }>
+  | Readonly<{ status: 'ready'; bindings: readonly RequesterSessionCredentialReference[];
+    unreadable?: readonly UnreadableRequesterSessionCredentialReference[] }>
   | Readonly<{ status: 'unavailable'; reason: 'requester_session_custody_unavailable' }>;
 
 /** Discovers existing private custody references only; current Home admission still gates every recovery. */
@@ -1201,8 +1209,23 @@ export async function listRequesterSessionCredentialBindings(input: Readonly<{
     if (error && typeof error === 'object' && 'code' in error && error.code === 'ENOENT') return { status: 'ready', bindings: [] };
     return { status: 'unavailable', reason: 'requester_session_custody_unavailable' };
   }
+  const unavailable = { status: 'unavailable', reason: 'requester_session_custody_unavailable' } as const;
   try {
     const bindings: RequesterSessionCredentialReference[] = [];
+    const unreadable: UnreadableRequesterSessionCredentialReference[] = [];
+    // An exact read still refuses. In an inventory, one file another Workflow left
+    // unreadable stays named and on disk without withdrawing every other scope.
+    const leaveUnreadable = (name: string) => {
+      if (input.sessionId !== undefined) return false;
+      const sessionId = readRequesterSessionCredentialFileSessionId(name, input);
+      unreadable.push({ sessionId, reason: unavailable.reason });
+      const path = join(directory, name);
+      if (!loggedUnreadableCustodyPaths.has(path)) {
+        loggedUnreadableCustodyPaths.add(path);
+        logger.warn('[REQUESTER CUSTODY] Unreadable custody left in place', { scope: input.scope ?? 'session', sessionId });
+      }
+      return true;
+    };
     for (const name of names) {
       if (!isPublishedRequesterSessionCredentialFileName(name, input)) continue;
       const path = join(directory, name);
@@ -1211,9 +1234,12 @@ export async function listRequesterSessionCredentialBindings(input: Readonly<{
         skipRetiredRecoverySecret: input.sessionId === undefined,
       }); }
       catch (error) {
-        if (input.sessionId !== undefined && error && typeof error === 'object' && 'code' in error && error.code === 'ENOENT') {
-          return { status: 'ready', bindings: [] };
+        // A file retired after the directory listing is simply gone.
+        if (error && typeof error === 'object' && 'code' in error && error.code === 'ENOENT') {
+          if (input.sessionId !== undefined) return { status: 'ready', bindings: [] };
+          continue;
         }
+        if (leaveUnreadable(name)) continue;
         throw error;
       }
       if (!value) continue;
@@ -1221,7 +1247,8 @@ export async function listRequesterSessionCredentialBindings(input: Readonly<{
         || path !== requesterSessionCredentialPath({ happyHomeDir: input.happyHomeDir,
           sessionId: value.sessionId, attribution: value.attribution, scope: value.scope, endpointRole: value.endpointRole }) || value.scope !== input.scope
         || !decodeStoredCredentials(value.credentials)) {
-        return { status: 'unavailable', reason: 'requester_session_custody_unavailable' };
+        if (leaveUnreadable(name)) continue;
+        return unavailable;
       }
       if (value.endpointRole !== input.endpointRole) continue;
       if (value.attribution.machineId === input.machineId && value.attribution.installationId === input.installationId) {
@@ -1232,8 +1259,32 @@ export async function listRequesterSessionCredentialBindings(input: Readonly<{
             ...(value.automationId ? { automationId: value.automationId } : {}) });
       }
     }
-    return { status: 'ready', bindings };
-  } catch { return { status: 'unavailable', reason: 'requester_session_custody_unavailable' }; }
+    return unreadable.length > 0 ? { status: 'ready', bindings, unreadable } : { status: 'ready', bindings };
+  } catch { return unavailable; }
+}
+
+/** Each unreadable file is logged once per process, not on every inventory read. */
+const loggedUnreadableCustodyPaths = new Set<string>();
+
+/**
+ * One Session's requester custody in an inventory. `unavailable` (its own file is
+ * unreadable, or the inventory is) means the requester is unknown: that Session's
+ * work waits or is refused and never runs as the Machine custodian. Only `absent`
+ * means the Session has no requester custody here.
+ */
+export type RequesterSessionCredentialLookup =
+  | Readonly<{ status: 'bound'; binding: RequesterSessionCredentialReference }>
+  | Readonly<{ status: 'unavailable' }>
+  | Readonly<{ status: 'absent' }>;
+
+export function findRequesterSessionCredentialBinding(
+  inventory: RequesterSessionCredentialBindingsResult, sessionId: string,
+): RequesterSessionCredentialLookup {
+  if (inventory.status !== 'ready' || inventory.unreadable?.some(entry => entry.sessionId === sessionId)) {
+    return { status: 'unavailable' };
+  }
+  const binding = inventory.bindings.find(candidate => candidate.sessionId === sessionId);
+  return binding ? { status: 'bound', binding } : { status: 'absent' };
 }
 
 let nextBindingDiagnosticId = 0;

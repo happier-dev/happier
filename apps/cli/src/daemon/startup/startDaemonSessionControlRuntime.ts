@@ -198,7 +198,7 @@ import type { AgentRuntimeDaemonServiceRequestV1, AgentRuntimeDaemonServiceRespo
 import { logger } from '@/ui/logger';
 import { createDaemonQualifiedRequestAuthCallbacks } from '../connectedServices/requestAuth/createDaemonQualifiedRequestAuthCallbacks';
 import { resolveRequesterSessionRuntimeDirectories } from '../sessionEncryption/createRequesterSessionRuntimeContext';
-import { assertRequesterSessionAccountContextCurrent, listRequesterSessionCredentialBindings } from "../sessionEncryption/requesterSessionCredentials";
+import { assertRequesterSessionAccountContextCurrent, findRequesterSessionCredentialBinding, listRequesterSessionCredentialBindings } from "../sessionEncryption/requesterSessionCredentials";
 import { captureOrdinaryRequesterSessionAccountCustodyForHost, readOrdinaryRequesterSessionAccountCustodyForHost, readOrdinaryRequesterSessionAccountOperationContextForHost } from '../sessionEncryption/ordinaryRequesterSessionAccountCustody';
 import { resolveRequesterLaunchAdmissionFailure } from '../lifecycle/requesterWorkAttribution';
 import { captureRequesterCurrentnessRefusal, readRequesterHomeActionFailure, readRequesterHomeWithinActionLifetime, readRequesterSessionCustodyRefusalCode,
@@ -10157,10 +10157,9 @@ export async function startDaemonSessionControlRuntime(
           machineId: params.machineId,
           installationId: installation.installationId,
         });
-        if (retained.status !== 'ready') return null;
-        attribution = retained.bindings.find(
-          (binding) => binding.sessionId === parentSessionId,
-        )?.attribution;
+        const custody = findRequesterSessionCredentialBinding(retained, parentSessionId);
+        if (custody.status === 'unavailable') return null;
+        if (custody.status === 'bound') attribution = custody.binding.attribution;
       }
     }
     if (attribution) {

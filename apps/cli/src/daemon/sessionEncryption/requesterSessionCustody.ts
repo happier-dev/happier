@@ -134,6 +134,14 @@ export function isPublishedRequesterSessionCredentialFileName(
     && name.endsWith(REQUESTER_SESSION_CREDENTIAL_FILE_SUFFIX);
 }
 
+/** Names an unreadable published file by its path only; its contents are never trusted. */
+export function readRequesterSessionCredentialFileSessionId(
+  name: string, binding: Pick<RequesterSessionCredentialBinding, 'scope'>,
+): string {
+  const encoded = name.slice(requesterSessionCredentialFilePrefix(binding).length, -REQUESTER_SESSION_CREDENTIAL_FILE_SUFFIX.length);
+  try { return decodeURIComponent(encoded); } catch { return encoded; }
+}
+
 export function requesterSessionCredentialPath(binding: Pick<RequesterCredentialCustodyBinding, 'happyHomeDir' | 'sessionId' | 'scope' | 'endpointRole'>
   & Readonly<{ attribution: Pick<RequesterWorkAttributionV1, 'serverId'> }>): string {
   return join(requesterSessionCredentialDirectory(binding),

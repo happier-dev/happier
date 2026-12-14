@@ -3148,7 +3148,7 @@ describe('requester Session lifecycle custody', () => {
     await recovered?.dispose();
   });
 
-  it('discovers only this Home and installed Machine from existing protected custody, and reports malformed or unsafe state unavailable', async () => {
+  it('discovers only this Home and installed Machine from existing protected custody, and names a malformed or unsafe file unreadable', async () => {
     await home();
     const input = { happyHomeDir: directory!, serverId: attribution.serverId, machineId: attribution.machineId,
       installationId: attribution.installationId };
@@ -3167,16 +3167,22 @@ describe('requester Session lifecycle custody', () => {
     expect(await listRequesterSessionCredentialBindings(input)).toEqual({ status: 'ready', bindings: [{ sessionId: 'session', attribution }] });
     if (process.platform !== 'win32') {
       await chmod(custody.path, 0o644);
-      expect(await listRequesterSessionCredentialBindings(input)).toEqual({ status: 'unavailable', reason: 'requester_session_custody_unavailable' });
+      expect(await listRequesterSessionCredentialBindings(input)).toEqual({ status: 'ready', bindings: [],
+        unreadable: [{ sessionId: 'session', reason: 'requester_session_custody_unavailable' }] });
       await chmod(custody.path, 0o600);
     }
     const malformedPath = requesterSessionCredentialPath({ ...binding, sessionId: 'malformed' });
     await writePrivateOwnerFile({ path: malformedPath, contents: JSON.stringify({ v: 1, sessionId: 'session',
       attribution, credentials: encodeStoredCredentials(credentials) }) });
-    expect(await listRequesterSessionCredentialBindings(input)).toEqual({ status: 'unavailable', reason: 'requester_session_custody_unavailable' });
+    // One bad file is named and skipped; the other bindings stay listed and an exact read still refuses.
+    const namedMalformed = { status: 'ready', bindings: [{ sessionId: 'session', attribution }],
+      unreadable: [{ sessionId: 'malformed', reason: 'requester_session_custody_unavailable' }] };
+    expect(await listRequesterSessionCredentialBindings(input)).toEqual(namedMalformed);
+    expect(await listRequesterSessionCredentialBindings({ ...input, sessionId: 'malformed' }))
+      .toEqual({ status: 'unavailable', reason: 'requester_session_custody_unavailable' });
     await replacePrivateBearerFile({ path: malformedPath, contents: JSON.stringify({ v: 1, sessionId: 'malformed',
       attribution: { ...attribution, serverId: 'another-home' }, credentials: encodeStoredCredentials(credentials) }) });
-    expect(await listRequesterSessionCredentialBindings(input)).toEqual({ status: 'unavailable', reason: 'requester_session_custody_unavailable' });
+    expect(await listRequesterSessionCredentialBindings(input)).toEqual(namedMalformed);
   });
 
   it('retires custody containing a predecessor Account content root and lists the other Sessions', async () => {

@@ -78,8 +78,9 @@ import {
   activateRequesterPendingSession,
   type PendingSessionActivationInput,
 } from '@/daemon/sessions/pendingSessionActivationRecovery';
-import type { RequesterSessionRuntimeContext, ResolveRequesterSessionRuntimeContext, RequesterSessionCredentialBindingsResult,
-  RequesterSessionCredentialBinding, RequesterPendingSessionBootstrapRecovery } from '../sessionEncryption/requesterSessionCredentials';
+import { findRequesterSessionCredentialBinding, type RequesterSessionRuntimeContext, type ResolveRequesterSessionRuntimeContext,
+  type RequesterSessionCredentialBindingsResult, type RequesterSessionCredentialBinding,
+  type RequesterPendingSessionBootstrapRecovery } from '../sessionEncryption/requesterSessionCredentials';
 import { activateInactiveUsageLimitResume } from '@/daemon/sessions/activateInactiveUsageLimitResume';
 import { publishOrphanedStartupSessionEnds } from '@/daemon/sessions/publishOrphanedStartupSessionEnds';
 import { readOrphanedDeadPlainRunnerMarkers, type OrphanedDeadDaemonSession } from '@/daemon/sessions/reattachFromMarkers';
@@ -1971,12 +1972,14 @@ export async function bootstrapMachineSyncRuntime(
         requireCurrent: boolean,
       ): Promise<void> => {
         const discovery = await params.readRequesterSessionCredentialBindings?.();
-        if (discovery && discovery.status !== 'ready') {
+        const custody = discovery ? findRequesterSessionCredentialBinding(discovery, sessionId) : { status: 'absent' } as const;
+        // An unknown requester waits; it never runs as the installed Account.
+        if (custody.status === 'unavailable') {
           if (requireCurrent) throw new Error('manager_notice_requester_bindings_unavailable');
           return;
         }
-        const binding = discovery?.bindings.find(binding => binding.sessionId === sessionId);
-        if (!binding) return reconcile();
+        if (custody.status === 'absent') return reconcile();
+        const binding = custody.binding;
         // A known requester never falls back to the Machine custodian's Account.
         if (binding.attribution.machineId !== params.machineId) return;
         const context = await params.resolveRequesterSessionRuntimeContext?.(sessionId, binding.attribution);

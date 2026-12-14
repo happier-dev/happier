@@ -92,7 +92,9 @@ import { createDirectTransferServerLifecycle } from '@/machines/transfer/directT
 import { reserveEphemeralPort } from '@/testkit/http/portUtils';
 import { withConfiguredDaemonTestHome } from '../testkit/fakeDaemonLifecycle.testkit';
 import { readSessionMarker, writeSessionMarker } from '../sessionRegistry';
-import { createRequesterSessionCredentialCustody, type RequesterSessionRuntimeContext } from '../sessionEncryption/requesterSessionCredentials';
+import { createRequesterSessionCredentialCustody, listRequesterSessionCredentialBindings, type RequesterSessionRuntimeContext } from '../sessionEncryption/requesterSessionCredentials';
+import { requesterSessionCredentialPath } from '../sessionEncryption/requesterSessionCustody';
+import { writePrivateOwnerFile } from '../privateBearerFile';
 import { readAccountChangesCursor } from '@/persistence';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { buildSessionMetadataEnvelopeFields } from '@/session/metadata/buildSessionMetadataEnvelopeCreateFields';
@@ -695,6 +697,7 @@ describe('bootstrapMachineSyncRuntime', () => {
                     destination = { ...destination, active: false };
                     let running = false;
                     let requesterState: 'unavailable' | 'ready' | 'retired' | undefined;
+                    let custodyFromDisk = false;
                     const accountSettingsVersions: (number | null)[] = [];
                     let changedSession: Parameters<ConnectedApiMachineForBootstrap['onSessionChanged']>[0] | undefined;
                     let followChanged: Parameters<ConnectedApiMachineForBootstrap['onSessionFollowRulesChanged']>[0] | undefined;
@@ -763,7 +766,9 @@ describe('bootstrapMachineSyncRuntime', () => {
                             if ('accountFollowSourcesChanged' in request) return dispatcher.dispatchAccountSourceRange(request.accountFollowSourcesChanged);
                             throw new Error('Unexpected Follow request in receiver recovery');
                         },
-                        readRequesterSessionCredentialBindings: async () => ({ status: 'ready', bindings: requesterState ? [{
+                        readRequesterSessionCredentialBindings: async () => custodyFromDisk
+                            ? await listRequesterSessionCredentialBindings({ happyHomeDir: homeDir, serverId: target.homeId, machineId, installationId })
+                            : ({ status: 'ready', bindings: requesterState ? [{
                             sessionId: requesterSessionId, attribution: requesterAttribution,
                         }] : [] }),
                         // Stand in for the admitted requester Home with the ports this feed uses.
@@ -896,6 +901,23 @@ describe('bootstrapMachineSyncRuntime', () => {
                             return;
                         }
                         if (daemonAttempt === 0) {
+                            // A crash left the requester Session's custody file empty, so its requester is
+                            // unknown: its notice and Follow wait and never read as the installed Account.
+                            const damagedCustodyPath = requesterSessionCredentialPath({ happyHomeDir: homeDir,
+                                sessionId: requesterSessionId, attribution: requesterAttribution });
+                            await writePrivateOwnerFile({ path: damagedCustodyPath, contents: '' });
+                            custodyFromDisk = true;
+                            noticeHint = 'alone';
+                            const followReadsBeforeDamagedCustody = requesterFollowReads.length;
+                            await expect(pushFollowChange(), 'an unreadable requester file does not refuse the Account page').resolves.toBeUndefined();
+                            expect(await readAccountChangesCursor(accountId)).toBe(receiverHintBase + 1);
+                            expect(noticeReads, 'an unknown requester never reads its notice as the installed Account').toEqual([]);
+                            expect(requesterFollowReads, 'an unknown requester never reads its Follow as the installed Account')
+                                .toHaveLength(followReadsBeforeDamagedCustody);
+                            expect(noticePending).toBe(true);
+                            expect(await readFile(damagedCustodyPath, 'utf8')).toBe('');
+                            custodyFromDisk = false;
+                            await rm(damagedCustodyPath);
                             requesterState = 'unavailable';
                             noticeHint = 'with-other-work';
                             const observationsBeforeNotice = observationReads.length;

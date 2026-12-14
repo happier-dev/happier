@@ -1,8 +1,8 @@
-import { chmod, mkdtemp, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises';
+import { chmod, mkdtemp, open, readdir, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import {
   hashPrivateBearer,
@@ -56,6 +56,25 @@ describe('private bearer file primitives', () => {
       await expect(readPrivateOwnerFile(path)).rejects.toThrow('private_owner_file_unsafe');
     },
   );
+
+  it('never exposes the final owner-file name before its bytes are written', async () => {
+    const root = await createTempDir();
+    const path = join(root, 'private', 'owner.json');
+    // A process killed between create and write is the OS boundary here: the write never finishes.
+    const probe = await open(join(root, 'probe'), 'w');
+    const handlePrototype = Object.getPrototypeOf(probe) as { writeFile: (...args: unknown[]) => Promise<void> };
+    await probe.close();
+    const stalled = vi.spyOn(handlePrototype, 'writeFile').mockImplementation(() => new Promise<void>(() => {}));
+    try {
+      void writePrivateOwnerFile({ path, contents: '{"v":1}\n' });
+      await vi.waitFor(() => expect(stalled).toHaveBeenCalled());
+      expect(await readdir(join(root, 'private'))).not.toContain('owner.json');
+    } finally { stalled.mockRestore(); }
+    await writePrivateOwnerFile({ path, contents: '{"v":2}\n' });
+    await expect(readPrivateOwnerFile(path)).resolves.toBe('{"v":2}\n');
+    await expect(writePrivateOwnerFile({ path, contents: '{"v":3}\n' })).rejects.toMatchObject({ code: 'EEXIST' });
+    await expect(readPrivateOwnerFile(path)).resolves.toBe('{"v":2}\n');
+  });
 
   it('hashes and verifies bearer values without exposing timing-sensitive equality', () => {
     const expectedHash = hashPrivateBearer('secret-a');

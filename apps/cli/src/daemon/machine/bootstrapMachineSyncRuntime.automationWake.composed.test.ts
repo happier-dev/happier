@@ -3,6 +3,10 @@ import { updateMachineRegistration } from '@/daemon/machineIdentity/machineRegis
 import fastify from 'fastify';
 import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
+import { readFile } from 'node:fs/promises';
+import { writePrivateOwnerFile } from '@/daemon/privateBearerFile';
+import { requesterSessionCredentialPath } from '@/daemon/sessionEncryption/requesterSessionCustody';
+import { listWorkflowRequesterCredentialScopes } from '@/daemon/workflows/requesterCustody';
 import { expect, it, vi } from 'vitest';
 import { AUTOMATION_EVENT_STORED_DEFINITIONS_READ_HTTP_PATH_V1, AutomationEventSourcesListInputV1Schema, AutomationEventStoredDefinitionsReadResultV1Schema, DEFAULT_AUTOMATION_V3_MAX_ACTIVE_RUNS_PER_MACHINE, FeaturesResponseSchema, sealAutomationTriggerDefinitionStoredEnvelopeV1 } from '@happier-dev/protocol';
 
@@ -41,7 +45,7 @@ const socketIo = vi.hoisted(() => vi.fn());
 // Home's Socket.IO transport is the boundary. Every owner beneath it stays real.
 vi.mock('socket.io-client', () => ({ io: socketIo }));
 
-it.each(['startup', 'reconnect', 'resume', 'automation changes', 'workflow-run changes', 'interrupted workflow-run changes', 'cursor-gone', 'heartbeat receipt', 'source invalidation', 'ownership conflict', 'machine replaced'] as const)(
+it.each(['startup', 'reconnect', 'resume', 'automation changes', 'workflow-run changes', 'interrupted workflow-run changes', 'cursor-gone', 'heartbeat receipt', 'source invalidation', 'ownership conflict', 'machine replaced', 'unreadable Workflow custody'] as const)(
     'catches up queued work through the composed Machine transport with empty assignments (%s)', async mode => {
         await withConfiguredDaemonTestHome({ prefix: 'automation-wake-machine-' }, async ({ homeDir }) => {
             const previousSettings = getActiveAccountSettingsSnapshot();
@@ -60,6 +64,7 @@ it.each(['startup', 'reconnect', 'resume', 'automation changes', 'workflow-run c
             const origin = new URL(resolveServerHttpBaseUrl()).origin;
             const requests: string[] = [];
             let feedCursor = 0;
+            const unrelatedSessionId = 'c223456789012345678901234';
             let cursorGone = false;
             let claims = 0;
             let workflowChanges = false;
@@ -109,6 +114,10 @@ it.each(['startup', 'reconnect', 'resume', 'automation changes', 'workflow-run c
             app.get('/v1/machines/:machineId', async () => ({ machine }));
             app.get('/v2/sessions', async () => createSessionListResponseFixture([]));
             app.get('/v2/changes', async (request, reply) => {
+                if (mode === 'unreadable Workflow custody' && feedCursor > Number(new URL(request.url, origin).searchParams.get('after'))) {
+                    return { changes: [{ kind: 'account', entityId: 'workflow-run:retained-run', cursor: 1, changedAt: 1 },
+                        { kind: 'session', entityId: unrelatedSessionId, cursor: 2, changedAt: 2 }], nextCursor: 2 };
+                }
                 if (cursorGone) return reply.code(410).send({ error: 'cursor-gone', currentCursor: feedCursor });
                 const after = Number(new URL(request.url, origin).searchParams.get('after'));
                 if (mode === 'interrupted workflow-run changes' && workflowChanges && after >= 200) {
@@ -204,7 +213,7 @@ it.each(['startup', 'reconnect', 'resume', 'automation changes', 'workflow-run c
                     startAutomationWorkerForMachine: machineId => {
                         const worker = startAutomationWorker({
                             token, credentials: { token, encryption: null }, machineId, env: { NODE_ENV: 'test' },
-                            ...(mode === 'startup' ? { requesterWorkAttributionV1: {
+                            ...(mode === 'startup' || mode === 'unreadable Workflow custody' ? { requesterWorkAttributionV1: {
                                 serverId: configuration.activeServerId, accountId, machineId, installationId: installation.installationId,
                             } } : {}),
                         });
@@ -254,6 +263,28 @@ it.each(['startup', 'reconnect', 'resume', 'automation changes', 'workflow-run c
                 await waitForAccountChangesObserver();
                 await vi.waitFor(() => expect(claims).toBe(1));
                 await activeWorker.liveWorkProducer.read();
+                if (mode === 'unreadable Workflow custody') {
+                    // A crash during the first custody write left another Workflow's file empty.
+                    const damagedPath = requesterSessionCredentialPath({ happyHomeDir: homeDir, sessionId: 'interrupted-run',
+                        scope: 'workflow_trigger', attribution: { serverId: configuration.activeServerId } });
+                    await writePrivateOwnerFile({ path: damagedPath, contents: '' });
+                    const unrelatedRows: string[] = [];
+                    const stopWitness = client.onSessionChanged(change => {
+                        if (change.sessionId === unrelatedSessionId) unrelatedRows.push(change.sessionId);
+                    });
+                    try {
+                        feedCursor = 2;
+                        await (client as unknown as { syncChangesOnConnect(options: { reason: 'live' }): Promise<void> })
+                            .syncChangesOnConnect({ reason: 'live' });
+                        expect(await readAccountChangesCursor(accountId)).toBe(2);
+                        expect(unrelatedRows).toEqual([unrelatedSessionId]);
+                        expect(await readFile(damagedPath, 'utf8')).toBe('');
+                        expect(await listWorkflowRequesterCredentialScopes({ happyHomeDir: homeDir, serverId: configuration.activeServerId,
+                            machineId: machine.id, installationId: installation.installationId })).toMatchObject({ status: 'ready',
+                            unreadable: [{ sessionId: 'interrupted-run', reason: 'requester_session_custody_unavailable' }] });
+                    } finally { stopWitness(); }
+                    return;
+                }
                 if (mode === 'source invalidation') {
                     expect(await readActiveMachineId()).toBe(machine.id);
                     const broker = admittedRuntime?.registry.stableEventsBroker;

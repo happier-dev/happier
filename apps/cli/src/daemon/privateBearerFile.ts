@@ -4,7 +4,6 @@ import { lstat, rm } from 'node:fs/promises';
 import { dirname } from 'node:path';
 
 import {
-  createProtectedLocalStateFileExclusive,
   ensureProtectedLocalStateDirectory,
   ensureProtectedLocalStateFileParentDirectory,
   publishProtectedLocalStateFileIfAbsent,
@@ -108,7 +107,11 @@ export async function writePrivateOwnerFile(input: Readonly<{
   contents: string | Uint8Array;
 }>): Promise<void> {
   await ensureProtectedBearerDirectory(dirname(input.path), 'private_bearer_parent_unsafe', 'file-parent');
-  await createProtectedLocalStateFileExclusive(input.path, input.contents, BEARER_STATE);
+  // The final name appears only with complete bytes; a crash mid-write leaves a
+  // `.tmp` scratch sibling, never an empty owner file that readers must refuse.
+  if (!await publishProtectedLocalStateFileIfAbsent(input.path, input.contents, BEARER_STATE)) {
+    throw Object.assign(new Error(`Private owner file already exists: ${input.path}`), { code: 'EEXIST' });
+  }
 }
 
 export async function writePrivateBearerFile(input: Readonly<{
