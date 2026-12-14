@@ -448,7 +448,7 @@ describe('session.handoff managed-wake authorization (composed)', () => {
             expect(strictParse.success && strictParse.data.role).toBe('use');
             expect(emitted.machineAdmission).not.toHaveProperty('accessClass');
 
-            // 6. Cross-person handoff refusal (AG G2): reuse the exact admitted broker envelope with ONLY the bearer swapped.
+            // 6. Cross-person handoff refusal (AG G2 + AH H2): reuse the exact admitted broker envelope with ONLY the bearer swapped.
             const crossPersonHandoff = await app.inject({
                 method: 'POST',
                 url: bindExternalActionExecutionAuthorizationHttpPathV1('session.handoff'),
@@ -460,9 +460,46 @@ describe('session.handoff managed-wake authorization (composed)', () => {
                 },
             });
             expect(crossPersonHandoff.statusCode, crossPersonHandoff.body).toBe(403);
-            expect(crossPersonHandoff.json()).toMatchObject({ error: expect.any(String) });
+            expect(crossPersonHandoff.json()).toMatchObject({ error: 'credential_scope_denied' });
             expect(crossPersonHandoff.json()).not.toHaveProperty('token');
             expect(crossPersonHandoff.json()).not.toHaveProperty('binding');
+
+            // 7. Cross-person Session ownership refusal (AH H2): stranger uses their own admitted Machines
+            // with the broker's sessionId, exercising the Session ownership check specifically.
+            const strangerOwnMachinesBrokerSessionEnvelope = ExternalActionRequestEnvelopeV1Schema.parse({
+                v: 1,
+                requestId: randomUUID(),
+                target: { kind: 'machine', machineId: strangerSource.machineId },
+                handoffAdmission: {
+                    sessionId: handoffEnvelope.handoffAdmission!.sessionId,
+                    sourceMachineId: strangerSource.machineId,
+                    targetMachineId: strangerTarget.machineId,
+                },
+                input: {
+                    sessionId: handoffEnvelope.handoffAdmission!.sessionId,
+                    targetMachineId: strangerTarget.machineId,
+                    targetPath: '/tmp/stranger-target',
+                    accountServerId: homeId,
+                    workspaceAction: {
+                        kind: 'copy_once',
+                        contentPolicy: createDefaultWorkspaceContentPolicyV1(),
+                    },
+                },
+            });
+            const crossPersonSessionHandoff = await app.inject({
+                method: 'POST',
+                url: bindExternalActionExecutionAuthorizationHttpPathV1('session.handoff'),
+                headers: { authorization: `Bearer ${strangerToken}` },
+                payload: {
+                    v: 1,
+                    machineId: strangerSource.machineId,
+                    envelope: strangerOwnMachinesBrokerSessionEnvelope,
+                },
+            });
+            expect(crossPersonSessionHandoff.statusCode, crossPersonSessionHandoff.body).toBe(403);
+            expect(crossPersonSessionHandoff.json()).toMatchObject({ error: 'credential_scope_denied' });
+            expect(crossPersonSessionHandoff.json()).not.toHaveProperty('token');
+            expect(crossPersonSessionHandoff.json()).not.toHaveProperty('binding');
         } finally {
             await app.close();
         }
