@@ -3552,6 +3552,7 @@ parent id even when ready. New schema-only creates atomically attach the exact
 source branch to their existing private correlation annotation. Recovery can
 use that annotation when the native parent is absent; an explicit conflicting
 parent still refuses adoption.
+When Create also saves the connection, Neon resets the new branch’s role password; saving a connection for an existing branch leaves its password unchanged.
 Connection saves return opaque references for pooled
 `DATABASE_URL` and migration-safe `DIRECT_URL`; Supabase uses its provider-returned
 session pooler for the latter. The normal Environment binding owner binds both.

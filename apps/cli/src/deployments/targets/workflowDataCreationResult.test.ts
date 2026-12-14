@@ -1,5 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createPluginHttpFixture, createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
+import type { SecretsService } from '@happier-dev/plugin-sdk/secrets';
 import { DeploymentTargetPreparationBaseV1ProtocolSchema } from '@happier-dev/plugin-sdk';
 import * as neon from '../../../../../packages/plugins/deployment-neon/src/index';
 import { mutationResult } from '../../../../../packages/plugins/deployment-neon/src/data/schemas';
@@ -53,17 +54,37 @@ describe('Workflow data creation result projection', () => {
         const branch = { id: 'branch-preview', project_id: 'project-A', parent_id: 'branch-main', name: 'Preview 17',
             current_state: 'ready', default: false, protected: false };
         const requests: { method?: string; pathname: string; body?: unknown }[] = [];
+        const stored: string[] = [];
+        async function unusedSecretCall(): Promise<never> { throw new Error('Unexpected secret operation'); }
+        const secrets: SecretsService = {
+            async saveShared(_id, input) {
+                stored.push(new URL(new TextDecoder().decode(input.bytes)).password);
+                return { ref: `opaque-${stored.length}`, resourceRevision: 1 };
+            },
+            readSavedSecret: unusedSecretCall, get: unusedSecretCall, set: unusedSecretCall,
+            delete: unusedSecretCall, status: unusedSecretCall,
+        };
         const kit = await createPluginTestkit({ manifest: neon.manifest, module: neon, services: {
+            secrets,
             http: createPluginHttpFixture({ async request(request) {
                 const pathname = new URL(request.url).pathname;
                 requests.push({ method: request.method, pathname,
                     ...(request.body ? { body: JSON.parse(new TextDecoder().decode(request.body)) } : {}) });
-                if (mode === 'recovered' && request.method === 'POST') throw new Error('constructed lost response');
                 const nativeAnnotation = { object: { type: 'branch', id: branch.id }, value: annotation };
-                const result = request.method === 'DELETE' ? { operations: [] }
-                    : pathname.endsWith('/branches') && request.method === 'GET'
-                        ? { branches: [branch], annotations: { [branch.id]: nativeAnnotation } }
-                        : { branch, annotation: nativeAnnotation };
+                const result = (() => {
+                    if (request.method === 'DELETE') return { operations: [] };
+                    if (pathname.endsWith('/branches')) {
+                        if (request.method === 'GET') return mode === 'recovered'
+                            ? { branches: [branch], annotations: { [branch.id]: nativeAnnotation } } : { branches: [] };
+                        if (mode === 'recovered') throw new Error('constructed lost response');
+                        return { branch, endpoints: [{ id: 'preview-endpoint', branch_id: branch.id, type: 'read_write' }] };
+                    }
+                    if (pathname.endsWith(`/branches/${branch.id}/roles/owner/reset_password`)) {
+                        return { role: { branch_id: branch.id, name: 'owner', password: 'synthetic-child-password' } };
+                    }
+                    if (pathname.endsWith('/connection_uri')) return { uri: 'postgresql://owner:synthetic-child-password@example/app' };
+                    return { branch, annotation: nativeAnnotation };
+                })();
                 return { status: request.method === 'POST' ? 201 : 200, headers: {},
                     body: new TextEncoder().encode(JSON.stringify(result)) };
             } }),
@@ -80,12 +101,14 @@ describe('Workflow data creation result projection', () => {
             const output = await kit.invokeAction('branches-create', { ...input, name: branch.name, correlation, initialization: 'parent-schema',
                 ...(mode === 'reviewed-save' ? { id: 'database', purpose: 'data.connection', database: 'app', role: 'owner', audience: { accountGrants: ['account-A'] },
                     labels: { DATABASE_URL: 'Application database', DIRECT_URL: 'Migration database' }, rolePasswordLabel: 'Generated password' } : {}) });
+            if (mode === 'reviewed-save') expect(output).toMatchObject({ connectionSave: { status: 'complete' } });
+            expect(stored).toEqual(mode === 'reviewed-save' ? ['synthetic-child-password', 'synthetic-child-password'] : []);
             const captured = WorkflowDataCreationResultSchema.parse(prepare(neon.manifest.id)(output));
             expect(captured.operands).toEqual({ branchId: branch.id, correlation });
             expect(await kit.invokeAction(captured.deleteAction.localId, { ...input,
                 providerIdentity: captured.providerIdentity, providerEnvironment: captured.providerEnvironment, ...captured.operands }))
                 .toMatchObject({ status: 'deleted', branchId: branch.id, ready: true });
-            expect(requests[0]?.body).toEqual({ branch: { name: branch.name, parent_id: 'branch-main', init_source: 'parent-schema' },
+            expect(requests.find(request => request.method === 'POST')?.body).toEqual({ branch: { name: branch.name, parent_id: 'branch-main', init_source: 'parent-schema' },
                 endpoints: [{ type: 'read_write' }], annotation_value: annotation });
             expect(requests.filter(request => request.method === 'DELETE').map(request => request.pathname))
                 .toEqual(['/api/v2/projects/project-A/branches/branch-preview']);

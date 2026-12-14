@@ -1,3 +1,4 @@
+import { sleepWithSignal } from '@happier-dev/plugin-sdk/async';
 import { PluginError, isPluginError, type DeploymentTargetPreparationBaseV1 } from '@happier-dev/plugin-sdk';
 import { isDeploymentCredentialRefusalV1 } from '@happier-dev/deployment-protocol/v1';
 import { projectActionFailureCauseV1 } from '@happier-dev/plugin-sdk/errors';
@@ -113,6 +114,27 @@ function branch(value: unknown, projectId: string, operations: readonly { status
 function operations(body: RecordValue) {
   return list(body.operations ?? []).map(value => { const operation = record(value); return { id: text(operation.id), status: text(operation.status) }; });
 }
+const operationFinished = ({ status }: { status: string }) => status === 'finished' || status === 'skipped';
+async function readOperation(projectId: string, branchId: string, id: string, context: Context) {
+  const body = await request(context, `${projectPath(projectId)}/operations/${segment(id)}`);
+  const value = record(body.operation);
+  if (value.id !== id || value.project_id !== projectId || value.branch_id !== branchId) {
+    throw new PluginError({ code: 'deployment_conflict' });
+  }
+  return { id, status: text(value.status) };
+}
+async function waitForBranchOperations(projectId: string, branchId: string, pending: ReturnType<typeof operations>, context: Context) {
+  while (pending.some(operation => !operationFinished(operation))) {
+    if (pending.some(({ status }) => !['finished', 'skipped', 'running', 'scheduling', 'cancelling'].includes(status))) {
+      throw new PluginError({ code: 'neon_branch_operation_failed' });
+    }
+    pending = await Promise.all(pending.map(operation => operationFinished(operation) ? operation : readOperation(projectId, branchId, operation.id, context)));
+    if (pending.some(({ status }) => ['running', 'scheduling', 'cancelling'].includes(status))) {
+      // Neon recommends five seconds between reads. The invoking Action owns cancellation.
+      await sleepWithSignal(5_000, context.signal);
+    }
+  }
+}
 export async function projects(input: Input & { cursor?: string; search?: string; projectId?: string; includeBranches?: boolean }, context: Context) {
   if (input.projectId) {
     const projectId = input.projectId;
@@ -225,20 +247,18 @@ function uri(value: unknown): string {
   if (parsed.protocol !== 'postgresql:' && parsed.protocol !== 'postgres:') throw new PluginError({ code: 'provider_response_invalid' });
   return result;
 }
-export async function saveConnections(input: Input & SaveIntent & { endpointId: string; previous?: ConnectionResult }, context: Context) {
-  const resource = { ...selection(input), endpointId: input.endpointId, database: input.database, role: input.role };
-  const previous = input.previous;
-  if (previous && (Object.entries(resource).some(([key, value]) => previous[key as keyof ConnectionResource] !== value)
-    || previous.secretId !== input.id || JSON.stringify(previous.audience) !== JSON.stringify(input.audience))) {
-    throw new PluginError({ code: 'deployment_conflict' });
-  }
-  const previousRefs = previous?.connections;
+type ConnectionName = 'DATABASE_URL' | 'DIRECT_URL';
+async function readConnection(resource: ConnectionResource, name: ConnectionName, context: Context) {
+  const query = new URLSearchParams({ branch_id: resource.branchId, endpoint_id: resource.endpointId,
+    database_name: resource.database, role_name: resource.role, pooled: String(name === 'DATABASE_URL') });
+  const body = await request(context, `${projectPath(resource.providerProjectId)}/connection_uri?${query}`);
+  return uri(body.uri);
+}
+async function saveConnectionPair(resource: ConnectionResource, input: SaveIntent, context: Context,
+  previousRefs?: ConnectionResult['connections'], verified?: Readonly<Record<ConnectionName, string>>) {
   const pendingNames = (['DATABASE_URL', 'DIRECT_URL'] as const).filter(name => !previousRefs?.[name]);
   const settled = await Promise.allSettled(pendingNames.map(async name => {
-    const query = new URLSearchParams({ branch_id: resource.branchId, endpoint_id: resource.endpointId,
-      database_name: resource.database, role_name: resource.role, pooled: String(name === 'DATABASE_URL') });
-    const body = await request(context, `${projectPath(resource.providerProjectId)}/connection_uri?${query}`);
-    const bytes = UTF8_ENCODER.encode(uri(body.uri));
+    const bytes = UTF8_ENCODER.encode(verified?.[name] ?? await readConnection(resource, name, context));
     try {
       context.signal.throwIfAborted();
       return await secrets(context).saveShared(input.id, { label: input.labels[name], bytes, audience: sharedAudience(input.audience) }, { signal: context.signal });
@@ -267,6 +287,15 @@ export async function saveConnections(input: Input & SaveIntent & { endpointId: 
     return savedResult(resource, input, refs, context.signal.aborted ? 'cancelled' : isPluginError(firstError) ? firstError.code : 'plugin_secret_custody_unavailable');
   }
   return savedResult(resource, input, refs);
+}
+export async function saveConnections(input: Input & SaveIntent & { endpointId: string; previous?: ConnectionResult }, context: Context) {
+  const resource = { ...selection(input), endpointId: input.endpointId, database: input.database, role: input.role };
+  const previous = input.previous;
+  if (previous && (Object.entries(resource).some(([key, value]) => previous[key as keyof ConnectionResource] !== value)
+    || previous.secretId !== input.id || JSON.stringify(previous.audience) !== JSON.stringify(input.audience))) {
+    throw new PluginError({ code: 'deployment_conflict' });
+  }
+  return saveConnectionPair(resource, input, context, previous?.connections);
 }
 async function captureCreated(body: RecordValue, projectId: string, branchId: string, input: CreatedSaveIntent, context: Context) {
   let endpointId: string | undefined;
@@ -351,7 +380,11 @@ function sameKnownNative(known: { providerProjectId?: string; branchId?: string 
   return (known.providerProjectId === undefined || known.providerProjectId === recovered.providerProjectId)
     && (known.branchId === undefined || known.branchId === recovered.branchId);
 }
-async function recoverBranch(input: Input & CreateBranchInput, context: Context) {
+function recoverBranch(input: Input & CreateBranchInput, context: Context): Promise<CreatedBranch | BranchRecoveryUnknown>;
+function recoverBranch(input: Input & CreateBranchInput, context: Context, checkAbsence: true):
+  Promise<CreatedBranch | BranchRecoveryUnknown | { status: 'absent' }>;
+type BranchRecoveryUnknown = { status: 'outcome_unknown'; code: string; nextCursor?: string };
+async function recoverBranch(input: Input & CreateBranchInput, context: Context, checkAbsence = false) {
   const selected = input.parentBranchRef ?? selection(input);
   const query = new URLSearchParams({ search: input.name });
   if (input.cursor) query.set('cursor', input.cursor);
@@ -363,7 +396,7 @@ async function recoverBranch(input: Input & CreateBranchInput, context: Context)
     : null;
   const annotations = record(body.annotations ?? {});
   const candidates = list(body.branches).map(record).filter(item => {
-    if (item.project_id !== selected.providerProjectId
+    if (item.project_id !== selected.providerProjectId || item.name !== input.name || item.default !== false || item.protected !== false
       || item.init_source !== undefined && item.init_source !== input.initialization) return false;
     const id = text(item.id);
     // Neon can omit parent_id from a schema copy. Its atomic create annotation
@@ -373,6 +406,7 @@ async function recoverBranch(input: Input & CreateBranchInput, context: Context)
         && matchesEntries(annotations[id], id, schemaExpectedEntries));
   });
   const page = next(body, 'branches');
+  if (checkAbsence && !input.cursor && !page.nextCursor && !candidates.length) return { status: 'absent' as const };
   if (input.cursor || candidates.length !== 1 || page.nextCursor) return { status: 'outcome_unknown' as const, code: 'outcome_unknown', ...page };
   return { ...configured(input, selected.providerProjectId, text(candidates[0]!.id), { branch: candidates[0], operations: [] }, true),
     correlation: input.correlation };
@@ -381,29 +415,119 @@ async function recoverBranch(input: Input & CreateBranchInput, context: Context)
 function hasCreatedSaveIntent(input: CreateBranchInput): input is CreateBranchInput & CreatedSaveIntent {
   return 'id' in input;
 }
+type CreatedBranch = ReturnType<typeof configured> & { correlation: Correlation };
+
+async function prepareBranchConnections(created: CreatedBranch, body: RecordValue | undefined, input: CreatedSaveIntent, context: Context) {
+  const { providerProjectId, branchId } = created;
+  const path = `${projectPath(providerProjectId)}/branches/${segment(branchId)}`;
+  if (body) {
+    const child = branch(body.branch, providerProjectId);
+    if (child.isDefault || child.protected) throw new PluginError({ code: 'deployment_conflict' });
+  }
+  if (body) {
+    await waitForBranchOperations(providerProjectId, branchId, operations(body), context);
+  } else if (!created.ready) {
+    // Recovery has no operation IDs from the lost reply. Read the exact branch's state.
+    for (;;) {
+      const current = branch((await request(context, path)).branch, providerProjectId);
+      if (current.branchId !== branchId || current.isDefault || current.protected) throw new PluginError({ code: 'deployment_conflict' });
+      if (current.ready) break;
+      if (current.status !== 'init' && current.status !== 'ready') throw new PluginError({ code: 'neon_branch_operation_failed' });
+      await sleepWithSignal(5_000, context.signal);
+    }
+  }
+  const endpointBody = body ?? await request(context, `${path}/endpoints`);
+  const endpoints = list(endpointBody.endpoints).map(record)
+    .filter(endpoint => endpoint.branch_id === branchId && endpoint.type === 'read_write');
+  if (endpoints.length !== 1) throw new PluginError({ code: 'provider_response_invalid' });
+  const resource = { providerProjectId, branchId, endpointId: text(endpoints[0]!.id), database: input.database, role: input.role };
+  const reset = await request(context, `${path}/roles/${segment(input.role)}/reset_password`, 'POST');
+  const password = mutationResponse(() => {
+    const role = record(reset.role);
+    if (role.branch_id !== branchId || role.name !== input.role) throw new PluginError({ code: 'deployment_conflict' });
+    return text(role.password);
+  });
+  await waitForBranchOperations(providerProjectId, branchId, mutationResponse(() => operations(reset)), context);
+
+  const [pooled, direct] = await Promise.all([
+    readConnection(resource, 'DATABASE_URL', context), readConnection(resource, 'DIRECT_URL', context),
+  ]);
+  if ([pooled, direct].some(value => decodeURIComponent(new URL(value).password) !== password)) {
+    throw new PluginError({ code: 'neon_branch_reset_password_unconfirmed' });
+  }
+  return { resource, verified: { DATABASE_URL: pooled, DIRECT_URL: direct } };
+}
+
+async function cleanUpBranchAfterPasswordFailure(input: Input, created: CreatedBranch, error: unknown, context: Context): Promise<never> {
+  const { providerProjectId, branchId, correlation } = created;
+  const cause = isPluginError(error) ? error :
+    new PluginError({ code: context.signal.aborted ? 'cancelled' : 'provider_response_invalid' });
+  let cleanupCode: string | undefined;
+  try {
+    const deleted = await deleteBranch({ ...input, branchId, correlation,
+      providerIdentity: created.providerIdentity, providerEnvironment: created.providerEnvironment }, context);
+    if (deleted.status === 'outcome_unknown') cleanupCode = deleted.code;
+    else await waitForBranchOperations(providerProjectId, branchId,
+      deleted.operationIds.map(id => ({ id, status: deleted.ready ? 'finished' : 'running' })), context);
+  } catch (cleanupError) {
+    cleanupCode = isPluginError(cleanupError) ? cleanupError.code : context.signal.aborted ? 'cancelled' : 'provider_request_failed';
+  }
+  if (!cleanupCode) throw cause;
+  const details = cause.details && typeof cause.details === 'object' && !Array.isArray(cause.details) ? cause.details : {};
+  throw new PluginError({ ...cause.data, details: { ...details,
+    remedy: `Branch ${branchId} may still exist without a confirmed independent password (cleanup: ${cleanupCode}); delete this branch at Neon if it is still present.`,
+  } });
+}
+
 export async function createBranch(input: Input & CreateBranchInput, context: Context) {
+  // A later observation cannot establish that this Action created the branch or that a prior Save did not finish.
   if (input.recover) return recoverBranch(input, context);
   const selected = input.parentBranchRef ?? selection(input);
+  const save = hasCreatedSaveIntent(input) ? input : undefined;
+  // A lost POST reply must never turn a matching pre-existing branch into a reset or cleanup target.
+  const before = save && await recoverBranch(input, context, true);
+  if (before && before.status === 'provisioned') throw new PluginError({ code: 'deployment_conflict' });
   const known: { providerProjectId: string; branchId?: string } = { providerProjectId: selected.providerProjectId };
-  let captured: Awaited<ReturnType<typeof captureCreated>> = {};
+  let body: RecordValue | undefined;
+  let created: CreatedBranch;
   try {
-    const body = await request(context, `${projectPath(selected.providerProjectId)}/branches`, 'POST', {
+    body = await request(context, `${projectPath(selected.providerProjectId)}/branches`, 'POST', {
       branch: { name: input.name, parent_id: selected.branchId, init_source: input.initialization },
       endpoints: [{ type: 'read_write' }], annotation_value: { ...annotation(input, input.correlation),
         ...(input.initialization === 'parent-schema' ? { 'happier.sourceBranch': selected.branchId } : {}) } });
-    const branchId = mutationResponse(() => branchIdentity(record(body.branch), selected.providerProjectId));
+    const branchId = mutationResponse(() => branchIdentity(record(body!.branch), selected.providerProjectId));
     known.branchId = branchId;
-    if (hasCreatedSaveIntent(input)) captured = await captureCreated(body, selected.providerProjectId, branchId, input, context);
-    return { ...mutationResponse(() => configured(input, selected.providerProjectId, branchId, body)), correlation: input.correlation, ...captured };
+    created = { ...mutationResponse(() => configured(input, selected.providerProjectId, branchId, body!)), correlation: input.correlation };
   } catch (error) {
     if (!isPluginError(error) || error.code !== 'outcome_unknown') throw error;
-    if (context.signal.aborted) return { status: 'outcome_unknown' as const, ...known, ...captured, code: unknownCode(error) };
+    if (context.signal.aborted) return { status: 'outcome_unknown' as const, ...known, code: unknownCode(error) };
     try {
       const recovered = await recoverBranch(input, context);
-      if (recovered.status === 'outcome_unknown') return { ...known, ...recovered, ...captured, code: unknownCode(error) };
-      if (!sameKnownNative(known, recovered)) return { status: 'outcome_unknown' as const, ...known, ...captured, code: unknownCode(error) };
-      return { ...recovered, ...captured };
-    } catch { return { status: 'outcome_unknown' as const, ...known, ...captured, code: unknownCode(error) }; }
+      if (recovered.status === 'outcome_unknown') return { ...known, ...recovered, code: unknownCode(error) };
+      if (!sameKnownNative(known, recovered) || before && before.status !== 'absent') {
+        return { status: 'outcome_unknown' as const, ...known, code: unknownCode(error) };
+      }
+      body = undefined;
+      created = recovered;
+    } catch { return { status: 'outcome_unknown' as const, ...known, code: unknownCode(error) }; }
+  }
+  if (!save) return created;
+  if (created.branchId === selected.branchId || created.branchId === selection(input).branchId) {
+    return { status: 'outcome_unknown' as const, ...known, code: 'deployment_conflict' };
+  }
+
+  let prepared: Awaited<ReturnType<typeof prepareBranchConnections>>;
+  try {
+    prepared = await prepareBranchConnections(created, body, save, context);
+  } catch (error) {
+    return cleanUpBranchAfterPasswordFailure(input, created, error, context);
+  }
+  const endpointId = prepared.resource.endpointId;
+  try {
+    return { ...created, endpointId, connectionSave: await saveConnectionPair(prepared.resource, save, context, undefined, prepared.verified) };
+  } catch (error) {
+    const code = context.signal.aborted ? 'cancelled' : isPluginError(error) ? error.code : 'plugin_secret_custody_unavailable';
+    return { ...created, endpointId, code, connectionSave: savedResult(prepared.resource, save, {}, code) };
   }
 }
 export async function deleteBranch(input: Input & { branchId: string; correlation: Correlation }, context: Context) {

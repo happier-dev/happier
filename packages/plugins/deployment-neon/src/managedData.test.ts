@@ -372,22 +372,47 @@ describe('activated Neon managed data target', () => {
     } finally { await h.kit.dispose(); }
   });
 
-  it('creates a schema-only preview with atomic neutral SCM correlation and observes operations before ready', async () => {
-    const h = await host(request => request.method === 'POST'
-      ? { branch, operations: [nativeOperation(branchOperationId)], endpoints: [endpoint('ep-preview', branch.id)],
-        connection_uris: [{ connection_uri: 'postgresql://owner:branch-private@example/neondb',
-          connection_parameters: { database: 'neondb', role: 'owner', password: 'branch-private', host: 'example', pooler_host: 'example-pooler' } }],
-        roles: [{ branch_id: branch.id, name: 'owner', password: 'branch-private', created_at: timestamp, updated_at: timestamp }],
-        databases: [{ name: 'neondb', owner_name: 'owner', branch_id: branch.id, created_at: timestamp, updated_at: timestamp }] }
-      : { branch, annotation: { object: { type: 'branch', id: branch.id }, value: annotation } });
+  it.each(['parent-schema', 'parent-data'] as const)('saves only the reset child role password for %s', async initialization => {
+    const child = endpoint('ep-preview', branch.id);
+    const resetOperation = nativeOperation('00000000-0000-4000-8000-000000000004', branch.id, 'apply_config');
+    let createFinished = false;
+    let resetFinished = false;
+    const h = await host(request => {
+      const url = new URL(request.url);
+      if (url.pathname.endsWith('/branches')) {
+        if (request.method === 'GET') return { branches: [] };
+        expect(JSON.parse(new TextDecoder().decode(request.body))).toEqual({
+          branch: { name: branch.name, parent_id: 'br-main', init_source: initialization },
+          endpoints: [{ type: 'read_write' }],
+          annotation_value: { ...annotation, ...(initialization === 'parent-schema' ? { 'happier.sourceBranch': 'br-main' } : {}) },
+        });
+        return { branch, operations: [nativeOperation(branchOperationId)], endpoints: [child], connection_uris: [{
+          connection_uri: 'postgresql://owner:copied-password@example/neondb',
+          connection_parameters: { database: 'neondb', role: 'owner', host: 'example', pooler_host: 'pooler.example' },
+        }] };
+      }
+      if (url.pathname.endsWith(`/operations/${branchOperationId}`)) {
+        createFinished = true;
+        return { operation: { ...nativeOperation(branchOperationId), status: 'finished' } };
+      }
+      if (url.pathname.endsWith(`/branches/${branch.id}/roles/owner/reset_password`)) {
+        expect(createFinished).toBe(true);
+        return { role: { branch_id: branch.id, name: 'owner', password: 'child-password' }, operations: [resetOperation] };
+      }
+      if (url.pathname.endsWith(`/operations/${resetOperation.id}`)) {
+        resetFinished = true;
+        return { operation: { ...resetOperation, status: 'finished' } };
+      }
+      expect(url.pathname.endsWith('/connection_uri')).toBe(true);
+      expect(url.searchParams.get('branch_id')).toBe(branch.id);
+      expect(url.searchParams.get('endpoint_id')).toBe(child.id);
+      return { uri: `postgresql://owner:${resetFinished ? 'child-password' : 'copied-password'}@example/neondb` };
+    });
     try {
-      const result = await h.kit.invokeAction('branches-create', { ...linked, ...createPair, name: 'Preview 17', correlation, initialization: 'parent-schema' });
-      expect(result).toMatchObject({ status: 'provisioned', ready: false, branchId: 'br-preview', operationIds: [branchOperationId] });
-      const request = h.requests.find(item => item.method === 'POST');
-      expect(JSON.parse(new TextDecoder().decode(request?.body))).toEqual({ branch: { name: 'Preview 17', parent_id: 'br-main', init_source: 'parent-schema' }, endpoints: [{ type: 'read_write' }], annotation_value: { ...annotation, 'happier.sourceBranch': 'br-main' } });
-      expect(h.requests.filter(item => item.method === 'POST')).toHaveLength(1);
-      expect(h.saved).toHaveLength(1);
-      expect(JSON.stringify(result)).not.toMatch(/branch-private|postgresql/u);
+      const result = await h.kit.invokeAction('branches-create', { ...linked, ...createPair, name: branch.name, correlation, initialization });
+      expect(h.saved.map(item => new URL(item.value).password)).toEqual(['child-password', 'child-password']);
+      expect(result).toMatchObject({ status: 'provisioned', branchId: branch.id, connectionSave: { status: 'complete' } });
+      expect(JSON.stringify(result)).not.toMatch(/copied-password|child-password|postgresql/u);
     } finally { await h.kit.dispose(); }
   });
 
@@ -417,15 +442,63 @@ describe('activated Neon managed data target', () => {
     } finally { await h.kit.dispose(); }
   });
 
-  it('re-observes a lost branch create without replaying POST and adopts only exact annotation', async () => {
+  it('saves a reset password after recovering an unacknowledged branch from the same Create', async () => {
+    const child = endpoint('ep-preview', branch.id);
+    const ready = { ...branch, current_state: 'ready', pending_state: undefined };
+    let createdAnnotation: unknown;
     const h = await host(request => {
-      if (request.method === 'POST') throw new Error('response lost');
-      return { branches: [branch], annotations: { [branch.id]: { object: { type: 'branch', id: branch.id }, value: annotation } }, pagination: {} };
+      const path = new URL(request.url).pathname;
+      if (path.endsWith('/branches') && request.method === 'POST') {
+        createdAnnotation = JSON.parse(new TextDecoder().decode(request.body)).annotation_value;
+        throw new Error('response lost');
+      }
+      if (path.endsWith('/branches')) return { branches: createdAnnotation ? [ready] : [], annotations: {
+        [branch.id]: { object: { type: 'branch', id: branch.id }, value: createdAnnotation },
+      } };
+      if (path.endsWith(`/branches/${branch.id}/endpoints`)) return { endpoints: [child] };
+      if (path.endsWith(`/branches/${branch.id}/roles/owner/reset_password`)) {
+        return { role: { branch_id: branch.id, name: 'owner', password: 'child-password' } };
+      }
+      expect(path.endsWith('/connection_uri')).toBe(true);
+      return { uri: 'postgresql://owner:child-password@example/neondb' };
     });
     try {
-      expect(await h.kit.invokeAction('branches-create', { ...linked, ...createPair, name: branch.name, correlation, initialization: 'parent-schema' }))
+      const input = { ...linked, ...createPair, name: branch.name, correlation, initialization: 'parent-schema' };
+      expect(await h.kit.invokeAction('branches-create', input))
+        .toMatchObject({ status: 'provisioned', branchId: branch.id, recovered: true, connectionSave: { status: 'complete' } });
+      expect(h.saved.map(item => new URL(item.value).password)).toEqual(['child-password', 'child-password']);
+      expect(await h.kit.invokeAction('branches-create', { ...input, recover: true }))
         .toMatchObject({ status: 'provisioned', branchId: branch.id, recovered: true });
-      expect(h.requests.filter(item => item.method === 'POST')).toHaveLength(1);
+      expect(h.requests.filter(item => item.method === 'POST')).toHaveLength(2);
+      expect(h.saved).toHaveLength(2);
+    } finally { await h.kit.dispose(); }
+  });
+
+  it('refuses a second Create with the same name without touching the existing branch', async () => {
+    let createdAnnotation: unknown;
+    const h = await host(request => {
+      const path = new URL(request.url).pathname;
+      if (path.endsWith('/branches') && request.method === 'POST') {
+        expect(createdAnnotation).toBeUndefined();
+        createdAnnotation = JSON.parse(new TextDecoder().decode(request.body)).annotation_value;
+        return { branch, endpoints: [endpoint('ep-preview', branch.id)] };
+      }
+      if (path.endsWith('/branches')) return { branches: createdAnnotation ? [branch] : [], annotations: {
+        [branch.id]: { object: { type: 'branch', id: branch.id }, value: createdAnnotation },
+      } };
+      if (path.endsWith(`/branches/${branch.id}/roles/owner/reset_password`)) {
+        return { role: { branch_id: branch.id, name: 'owner', password: 'child-password' } };
+      }
+      expect(path.endsWith('/connection_uri')).toBe(true);
+      return { uri: 'postgresql://owner:child-password@example/neondb' };
+    });
+    try {
+      const input = { ...linked, ...createPair, name: branch.name, correlation, initialization: 'parent-schema' };
+      await expect(h.kit.invokeAction('branches-create', input)).resolves.toMatchObject({ connectionSave: { status: 'complete' } });
+      await expect(h.kit.invokeAction('branches-create', input)).rejects.toMatchObject({ code: 'deployment_conflict' });
+      expect(h.requests.filter(request => request.method !== 'GET').map(request => new URL(request.url).pathname))
+        .toEqual([`/api/v2/projects/${project.id}/branches`, `/api/v2/projects/${project.id}/branches/${branch.id}/roles/owner/reset_password`]);
+      expect(h.saved).toHaveLength(2);
     } finally { await h.kit.dispose(); }
   });
 
@@ -532,77 +605,86 @@ describe('activated Neon managed data target', () => {
     } finally { await h.kit.dispose(); }
   });
 
-  it('retains created resource identity and completed secret refs when custody fails mid-create', async () => {
-    const h = await host(request => request.method === 'POST' ? { branch, endpoints: [endpoint('ep-preview', branch.id)],
-      operations: [nativeOperation(branchOperationId)], roles: [], databases: [], connection_uris: [
-        { connection_uri: 'postgresql://owner:private@example-pooler/neondb', connection_parameters: {
-          database: 'neondb', role: 'owner', password: 'private', host: 'example', pooler_host: 'example-pooler' } },
-        { connection_uri: 'postgresql://owner:private@example/neondb', connection_parameters: {
-          database: 'neondb', role: 'owner', password: 'private', host: 'example', pooler_host: 'example-pooler' } },
-      ] } : {}, 2);
-    try {
-      expect(await h.kit.invokeAction('branches-create', { ...linked, ...createPair, name: branch.name, correlation, initialization: 'parent-schema' }))
-        .toMatchObject({ status: 'provisioned', providerProjectId: project.id, branchId: branch.id,
-          connectionSave: { status: 'partial', connections: { DATABASE_URL: { ref: 'saved:1' } }, incomplete: ['DIRECT_URL'] } });
-      expect(h.requests).toHaveLength(1);
-      expect(h.saved).toHaveLength(1);
-    } finally { await h.kit.dispose(); }
-  });
-
-  it.each(['wrong-role', 'duplicate-mode'])('keeps native recovery without transferring ambiguous created credentials (%s)', async kind => {
-    const connection = { connection_uri: `postgresql://${kind === 'wrong-role' ? 'foreign-owner' : 'owner'}:private@example/neondb`, connection_parameters: {
-      database: 'neondb', role: kind === 'wrong-role' ? 'foreign-owner' : 'owner', password: 'private', host: 'example', pooler_host: 'example-pooler' } };
-    const h = await host(() => ({ branch, endpoints: [endpoint('ep-preview', branch.id)], roles: [], databases: [],
-      operations: [nativeOperation(branchOperationId)], connection_uris: kind === 'duplicate-mode' ? [connection, connection] : [connection] }));
-    try {
-      expect(await h.kit.invokeAction('branches-create', { ...linked, ...createPair, name: branch.name, correlation, initialization: 'parent-schema' }))
-        .toMatchObject({ status: 'provisioned', providerProjectId: project.id, branchId: branch.id,
-          connectionSave: { status: 'partial', connections: {}, code: 'provider_response_invalid' } });
-      expect(h.saved).toHaveLength(0);
-      expect(h.requests).toHaveLength(1);
-    } finally { await h.kit.dispose(); }
-  });
-
-  it.each([false, true])('preserves a selected roles-only credential through existing custody before projection (refused=%s)', async refused => {
-    const h = await host(() => ({ branch, endpoints: [endpoint('ep-preview', branch.id)],
-      operations: [nativeOperation(branchOperationId)], roles: [
-        { branch_id: branch.id, name: 'unrelated-role', password: 'unrelated-private', created_at: '2026-10-30T00:00:00Z', updated_at: '2026-10-30T00:00:00Z' },
-        { branch_id: branch.id, name: 'owner', password: 'selected-private', created_at: '2026-10-30T00:00:00Z', updated_at: '2026-10-30T00:00:00Z' },
-      ], databases: [{ name: 'neondb', owner_name: 'owner', branch_id: branch.id, created_at: timestamp, updated_at: timestamp }] }), refused ? 1 : undefined);
-    try {
-      const result = await h.kit.invokeAction('branches-create', { ...linked, ...createPair, rolePasswordLabel: 'Generated Neon role password',
-        name: branch.name, correlation, initialization: 'parent-schema' });
-      expect(result).toMatchObject({ status: 'provisioned', providerProjectId: project.id, branchId: branch.id,
-        connectionSave: { status: 'partial', connections: {}, incomplete: ['DATABASE_URL', 'DIRECT_URL'] } });
-      if (refused) {
-        expect(result).toMatchObject({ code: 'plugin_secret_custody_unavailable' });
-        expect(result).not.toHaveProperty('rolePassword');
-        expect(h.saved).toHaveLength(0);
-      } else {
-        expect(result).toMatchObject({ rolePassword: { role: 'owner', ref: 'saved:1', resourceRevision: 1 } });
-        expect(h.saved).toEqual([{ id: 'database', value: 'selected-private', audience: pair.audience }]);
+  it.each([
+    { resetStatus: 403, deleteStatus: 200, code: 'deployment_access_denied' },
+    { resetStatus: 500, deleteStatus: 403, code: 'outcome_unknown' },
+    { resetStatus: 200, deleteStatus: 200, code: 'neon_branch_reset_password_unconfirmed' },
+  ])('does not save when child password preparation fails ($code)', async ({ resetStatus, deleteStatus, code }) => {
+    const child = endpoint('ep-preview', branch.id);
+    const reset = `/branches/${branch.id}/roles/owner/reset_password`;
+    let createdAnnotation: unknown;
+    const h = await host(request => {
+      const url = new URL(request.url);
+      if (url.pathname.endsWith(reset)) return { role: { branch_id: branch.id, name: 'owner', password: 'child-password' } };
+      if (url.pathname.endsWith('/connection_uri')) {
+        const password = url.searchParams.get('pooled') === 'true' ? 'child-password' : 'copied-password';
+        return { uri: `postgresql://owner:${password}@example/neondb` };
       }
-      expect(JSON.stringify(result)).not.toMatch(/selected-private|unrelated-private/u);
-      expect(h.requests).toHaveLength(1);
+      if (url.pathname.endsWith(`/branches/${branch.id}`)) {
+        return { branch, annotation: { object: { type: 'branch', id: branch.id }, value: createdAnnotation } };
+      }
+      if (request.method === 'GET') return { branches: [] };
+      createdAnnotation = JSON.parse(new TextDecoder().decode(request.body)).annotation_value;
+      return { branch, endpoints: [child], connection_uris: [
+        { connection_uri: 'postgresql://owner:copied-password@example/neondb', connection_parameters: {
+          database: 'neondb', role: 'owner', host: 'example', pooler_host: 'pooler.example' } },
+      ] };
+    }, undefined, request => request.url.endsWith(reset) ? resetStatus : request.method === 'DELETE' ? deleteStatus : 200);
+    try {
+      await expect(h.kit.invokeAction('branches-create', { ...linked, ...createPair, name: branch.name, correlation, initialization: 'parent-schema' }))
+        .rejects.toMatchObject({ code, ...(resetStatus >= 400 ? { details: { httpStatus: resetStatus,
+          ...(deleteStatus >= 400 ? { remedy: expect.stringMatching(new RegExp(`${branch.id}.*deployment_access_denied.*delete this branch at Neon`)) } : {}),
+        } } : {}) });
+      expect(h.saved).toEqual([]);
+      expect(h.requests.filter(request => request.method === 'DELETE').map(request => new URL(request.url).pathname))
+        .toEqual([`/api/v2/projects/${project.id}/branches/${branch.id}`]);
     } finally { await h.kit.dispose(); }
   });
 
-  it('preserves the selected role password when returned connection URIs belong only to another role', async () => {
-    const h = await host(() => ({ branch, endpoints: [endpoint('ep-preview', branch.id)], operations: [nativeOperation(branchOperationId)],
-      connection_uris: [{ connection_uri: 'postgresql://other-role:unrelated-private@example/neondb', connection_parameters: {
-        database: 'neondb', role: 'other-role', password: 'unrelated-private', host: 'example', pooler_host: 'example-pooler' } }],
-      roles: [{ branch_id: branch.id, name: 'owner', password: 'selected-private', created_at: timestamp, updated_at: timestamp }],
-      databases: [{ name: 'neondb', owner_name: 'owner', branch_id: branch.id, created_at: timestamp, updated_at: timestamp }] }));
+  it.each(['cancelled', 'failed'] as const)('saves nothing when the child password operation is %s', async mode => {
+    const controller = new AbortController();
+    const resetOperation = nativeOperation('00000000-0000-4000-8000-000000000004', branch.id, 'apply_config');
+    let createdAnnotation: unknown;
+    const h = await host(request => {
+      const path = new URL(request.url).pathname;
+      if (path.endsWith(`/operations/${resetOperation.id}`)) {
+        if (mode === 'cancelled') controller.abort();
+        return { operation: { ...resetOperation, status: mode === 'failed' ? 'failed' : 'running' } };
+      }
+      if (path.endsWith(`/branches/${branch.id}/roles/owner/reset_password`)) {
+        return { role: { branch_id: branch.id, name: 'owner', password: 'child-password' }, operations: [resetOperation] };
+      }
+      if (path.endsWith(`/branches/${branch.id}`)) {
+        return { branch, annotation: { object: { type: 'branch', id: branch.id }, value: createdAnnotation } };
+      }
+      expect(path.endsWith('/branches')).toBe(true);
+      if (request.method === 'GET') return { branches: [] };
+      createdAnnotation = JSON.parse(new TextDecoder().decode(request.body)).annotation_value;
+      return { branch, endpoints: [endpoint('ep-preview', branch.id)] };
+    });
     try {
-      const result = await h.kit.invokeAction('branches-create', { ...linked, ...createPair,
-        name: branch.name, correlation, initialization: 'parent-schema' });
-      expect(result).toMatchObject({ status: 'provisioned', providerProjectId: project.id, branchId: branch.id,
-        rolePassword: { role: 'owner', ref: 'saved:1', resourceRevision: 1 },
-        connectionSave: { status: 'partial', connections: {}, incomplete: ['DATABASE_URL', 'DIRECT_URL'] } });
-      expect(result).not.toHaveProperty('code');
-      expect(h.saved).toEqual([{ id: 'database', value: 'selected-private', audience: pair.audience }]);
-      expect(h.requests).toHaveLength(1);
-      expect(JSON.stringify(result)).not.toMatch(/selected-private|unrelated-private|postgresql/u);
+      await expect(h.kit.invokeAction('branches-create', { ...linked, ...createPair, name: branch.name, correlation, initialization: 'parent-schema' },
+        { signal: controller.signal })).rejects.toMatchObject({ code: mode === 'failed' ? 'neon_branch_operation_failed' : 'cancelled' });
+      expect(h.saved).toEqual([]);
+      expect(h.requests.some(request => request.url.includes('/connection_uri'))).toBe(false);
+      expect(h.requests.filter(request => request.method === 'DELETE')).toHaveLength(mode === 'failed' ? 1 : 0);
+    } finally { await h.kit.dispose(); }
+  });
+
+  it('retains the saved child ref when custody fails after both passwords were verified', async () => {
+    const h = await host(request => {
+      const path = new URL(request.url).pathname;
+      if (path.endsWith('/reset_password')) return { role: { branch_id: branch.id, name: 'owner', password: 'child-password' } };
+      if (request.method === 'POST') return { branch, endpoints: [endpoint('ep-preview', branch.id)] };
+      if (path.endsWith('/branches')) return { branches: [] };
+      return { uri: 'postgresql://owner:child-password@example/neondb' };
+    }, 2);
+    try {
+      expect(await h.kit.invokeAction('branches-create', { ...linked, ...createPair, name: branch.name, correlation, initialization: 'parent-schema' }))
+        .toMatchObject({ status: 'provisioned', branchId: branch.id,
+          connectionSave: { status: 'partial', connections: { DATABASE_URL: { ref: 'saved:1' } }, incomplete: ['DIRECT_URL'] } });
+      expect(h.saved.map(item => new URL(item.value).password)).toEqual(['child-password']);
+      expect(h.requests.some(request => request.method === 'DELETE')).toBe(false);
     } finally { await h.kit.dispose(); }
   });
 
@@ -724,7 +806,7 @@ describe('activated Neon managed data target', () => {
       return { branches: [], annotations: {}, pagination: {} };
     });
     try {
-      const input = { ...linked, ...createPair, name: branch.name, correlation, initialization: 'parent-schema' };
+      const input = { ...linked, name: branch.name, correlation, initialization: 'parent-schema' };
       expect(await h.kit.invokeAction('branches-create', input))
         .toMatchObject({ status: 'outcome_unknown', code: 'plugin_fetch_response_too_large' });
       expect(h.requests.filter(request => request.method === 'POST')).toHaveLength(1);
@@ -738,7 +820,7 @@ describe('activated Neon managed data target', () => {
     let status = 500;
     const h = await host(request => request.method === 'POST' ? { code: 'provider-error', message: 'Constructed provider failure' }
       : { branches: [], annotations: {}, pagination: {} }, undefined, request => request.method === 'POST' ? status : 200);
-    const input = { ...linked, ...createPair, name: branch.name, correlation, initialization: 'parent-schema' };
+    const input = { ...linked, name: branch.name, correlation, initialization: 'parent-schema' };
     try {
       expect(await h.kit.invokeAction('branches-create', input)).toMatchObject({ status: 'outcome_unknown' });
       expect(h.requests.filter(request => request.method === 'POST')).toHaveLength(1);
@@ -751,26 +833,31 @@ describe('activated Neon managed data target', () => {
     } finally { await h.kit.dispose(); }
   });
 
-  it.each([false, true])('keeps malformed successful create metadata unknown with retained custody while malformed reads remain definite failures (different recovery=%s)', async differentRecovery => {
+  it.each([false, true])('keeps malformed successful create metadata unknown without custody while malformed reads remain definite failures (different recovery=%s)', async differentRecovery => {
     const malformed = { ...nativeOperation(branchOperationId), status: 42 };
-    const h = await host(request => request.method === 'POST' ? { branch, operations: [malformed],
+    let created = false;
+    const h = await host(request => {
+      if (request.method === 'POST') {
+        created = true;
+        return { branch, operations: [malformed],
       endpoints: [endpoint('ep-preview', branch.id)], roles: [], databases: [],
       connection_uris: [{ connection_uri: 'postgresql://owner:created-private@example/neondb', connection_parameters: {
-        database: 'neondb', role: 'owner', password: 'created-private', host: 'example', pooler_host: 'example-pooler' } }] }
-      : request.url.includes('/operations/') ? { operation: { ...malformed, branch_id: 'br-main' } }
-      : { branches: differentRecovery ? [{ ...branch, id: 'br-unrelated' }] : [],
-        annotations: differentRecovery ? { 'br-unrelated': { object: { type: 'branch', id: 'br-unrelated' }, value: annotation } } : {}, pagination: {} });
+        database: 'neondb', role: 'owner', password: 'created-private', host: 'example', pooler_host: 'example-pooler' } }] };
+      }
+      if (request.url.includes('/operations/')) return { operation: { ...malformed, branch_id: 'br-main' } };
+      return { branches: created && differentRecovery ? [{ ...branch, id: 'br-unrelated' }] : [],
+        annotations: created && differentRecovery ? { 'br-unrelated': { object: { type: 'branch', id: 'br-unrelated' }, value: annotation } } : {}, pagination: {} };
+    });
     try {
       expect(await h.kit.invokeAction('branches-create', { ...linked, ...createPair,
         name: branch.name, correlation, initialization: 'parent-schema' }))
-        .toMatchObject({ status: 'outcome_unknown', providerProjectId: project.id, branchId: branch.id, code: 'provider_response_invalid',
-          connectionSave: { status: 'partial', connections: { DIRECT_URL: { ref: 'saved:1', resourceRevision: 1 } } } });
-      expect(h.saved).toHaveLength(1);
+        .toMatchObject({ status: 'outcome_unknown', providerProjectId: project.id, branchId: branch.id, code: 'provider_response_invalid' });
+      expect(h.saved).toHaveLength(0);
       expect(h.requests.filter(request => request.method === 'POST')).toHaveLength(1);
-      expect(h.requests.filter(request => request.method === 'GET')).toHaveLength(1);
+      expect(h.requests.filter(request => request.method === 'GET')).toHaveLength(2);
       await expect(h.kit.invokeAction('branches-list-read', { ...linked, operationIds: [branchOperationId] }))
         .rejects.toMatchObject({ code: 'provider_response_invalid' });
-      expect(h.saved).toHaveLength(1);
+      expect(h.saved).toHaveLength(0);
     } finally { await h.kit.dispose(); }
   });
 
