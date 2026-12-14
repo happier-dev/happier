@@ -3980,10 +3980,67 @@ test('discounts only disk blocks already written in the running job scratch', li
   assert.ok(written >= bytes);
   // Free space between observations also gained one scratch-sized deletion by a third job.
   available = capacity - written + bytes;
-  const next = await acquire(root, 10, t, { noWait: true });
+  const next = await acquire(root, 10, t);
   const started = await next.admit();
   await started.release();
   await holder.release();
+});
+
+test('a running disk scan leaves broker status responsive and wakes its disk waiter', { ...linux, timeout: 5000 }, async t => {
+  const bytes = 128 * 1024;
+  const diskBudget = ({ reservations = new Map(), repoDir, className }) => {
+    if (className === 'compilation') return { admitted: true, requiredAdditionalBytes: 0, filesystems: [] };
+    const device = String(fs.statSync(repoDir).dev);
+    const admitted = (reservations.get(device) ?? 0) < bytes / 2;
+    return { admitted, waitingForReservations: !admitted, requiredAdditionalBytes: bytes,
+      filesystems: [{ device, path: repoDir }] };
+  };
+  const { root } = await fixture(t, { admitDisk: () => ({ admitted: true }), checkDisk: diskBudget, readCpuPressure: () => 0 });
+  const scratch = join(root, 'scratch');
+  await mkdir(scratch, { mode: 0o700 });
+  const started = join(root, 'disk-scan-started');
+  const release = join(root, 'disk-scan-release');
+  await writeFile(join(root, 'du'), [
+    '#!/bin/sh', `touch "${started}"`,
+    `for i in $(seq 1 150); do [ ! -f "${release}" ] && [ -d "${root}" ] || break; sleep 0.02; done`,
+    'exec /usr/bin/du "$@"', '',
+  ].join('\n'), { mode: 0o700 });
+  const path = process.env.PATH;
+  process.env.PATH = `${root}:${path}`;
+  t.after(() => { process.env.PATH = path; });
+  const holder = await (await acquire(root, 10, t, { diskScratch: scratch })).admit();
+  const waiting = await acquire(root, 10, t);
+  while (!fs.existsSync(started)) {
+    t.signal.throwIfAborted();
+    await new Promise(resolve => setTimeout(resolve, 10));
+  }
+  let timeout;
+  let observed;
+  const observe = async () => {
+    const sample = await requestAdmissionSample(root);
+    const unrelated = await acquire(root, 10, t, { className: 'compilation', noWait: true });
+    const running = await unrelated.admit();
+    await running.release();
+    return sample;
+  };
+  const observations = observe();
+  try {
+    try {
+      observed = await Promise.race([
+        observations, new Promise(resolve => { timeout = setTimeout(resolve, 700, null); }),
+      ]);
+      await writeFile(join(scratch, 'new-bytes'), Buffer.alloc(bytes));
+    } finally {
+      clearTimeout(timeout);
+      await writeFile(release, '');
+    }
+    await observations;
+    assert.equal(observed?.waitingCount, 1, 'status and new admission must answer while du is still held');
+    await (await waiting.admit()).release();
+  } finally {
+    waiting.socket.destroy();
+    await holder.release();
+  }
 });
 
 test('disk waiters share one scratch scan until the next disk retry', { ...linux, timeout: 5000 }, async t => {
@@ -3991,9 +4048,12 @@ test('disk waiters share one scratch scan until the next disk retry', { ...linux
   t.mock.method(Date, 'now', () => now);
   const clock = captureRecoveryClock(t);
   const bytes = 128 * 1024;
+  const firstCredit = Promise.withResolvers();
   const diskBudget = ({ reservations = new Map(), repoDir }) => {
     const device = String(fs.statSync(repoDir).dev);
-    const admitted = (reservations.get(device) ?? 0) < bytes / 2;
+    const reserved = reservations.get(device) ?? 0;
+    if (reserved > bytes / 2 && reserved < bytes) firstCredit.resolve();
+    const admitted = reserved < bytes / 2;
     return { admitted, waitingForReservations: !admitted, requiredAdditionalBytes: bytes,
       filesystems: [{ device, path: repoDir }] };
   };
@@ -4007,9 +4067,10 @@ test('disk waiters share one scratch scan until the next disk retry', { ...linux
   t.after(() => { process.env.PATH = path; delete process.env.ADMISSION_TEST_DISK_SCANS; });
   const scratch = join(root, 'scratch');
   await mkdir(scratch, { mode: 0o700 });
+  await writeFile(join(scratch, 'initial'), Buffer.alloc(16 * 1024));
   const holder = await (await acquire(root, 10, t, { diskScratch: scratch })).admit();
   const waiting = await acquire(root, 10, t);
-  await requestAdmissionSample(root);
+  await firstCredit.promise;
   for (let i = 0; i < 3; i++) {
     await clock.tick();
     assert.equal((await requestAdmissionSample(root)).waitingCount, 1);

@@ -380,6 +380,7 @@ export function createAdmissionBroker({ root,
   let resourceCatchUp;
   let nextDiskScratchScanAt = 0;
   let diskScratchCredits = new WeakMap();
+  let diskScratchScan;
   let rootWatcher;
   // Backfills admitted since this broker started (published in status).
   let backfillCount = 0;
@@ -1056,7 +1057,7 @@ export function createAdmissionBroker({ root,
   }
   const coherenceRunning = () => [...slots.values()].some(slot => slot.admitted && isCoherence(slot));
   const memoryWaiting = () => waiting.some(item => !item.slot && !item.blocked && item.waitingForMemory !== false);
-  const diskRetryDue = () => Date.now() >= nextDiskScratchScanAt && waiting.some(item => !item.slot && item.waitingForDisk);
+  const diskRetryDue = () => !diskScratchScan && Date.now() >= nextDiskScratchScanAt && waiting.some(item => !item.slot && item.waitingForDisk);
   const needsResourceCatchUp = () => waiting.some(item => item.blocked) || diskRetryDue() || memoryWaiting() || hasCpuWait() || coherenceRunning();
   function refreshResourceCatchUp() {
     // External RAM or CPU recovery, process death and expired leases need not emit
@@ -1176,6 +1177,38 @@ export function createAdmissionBroker({ root,
     }
     return true;
   }
+  async function scanDiskScratch(running) {
+    const scan = { abort: new AbortController(), invalidated: new WeakSet() };
+    diskScratchScan = scan;
+    const { signal } = scan.abort;
+    const credits = new WeakMap();
+    let failure;
+    // Keep serving decisions with the previous credits while du walks the
+    // running scratch paths. Publish a complete observation on the broker queue.
+    for (const [path, slot] of running) {
+      if (signal.aborted) return;
+      try {
+        const info = privateDiskScratch(path);
+        if (!info) continue;
+        const device = String(info.dev);
+        const held = slot.diskReservations.find(reservation => reservation.device === device);
+        if (!held) continue;
+        const { stdout } = await execFileAsync('du', ['-skx', '--', path], { signal });
+        const bytes = Number(stdout.split(/\s/u, 1)[0]) * 1024;
+        if (Number.isSafeInteger(bytes) && bytes > 0) credits.set(slot, { device, bytes: Math.min(bytes, held.bytes) });
+      } catch (error) {
+        if (error.code !== 'ENOENT') failure = error;
+      }
+    }
+    await enqueue(async () => {
+      for (const slot of running.values()) if (scan.invalidated.has(slot)) credits.delete(slot);
+      if (failure) recordFailure(failure);
+      diskScratchCredits = credits;
+      nextDiskScratchScanAt = Date.now() + DISK_SCRATCH_SCAN_INTERVAL_MS;
+      diskScratchScan = undefined;
+      await drain();
+    });
+  }
   async function observeDiskAtOffer(item) {
     const reservations = new Map();
     const running = new Map();
@@ -1191,27 +1224,10 @@ export function createAdmissionBroker({ root,
     }
     let disk = await checkDisk({ ...item, reservations });
     if (disk.waitingForReservations && running.size) {
-      // Reuse measured writes across grants until the next scan. Only slots
-      // still charging their scratch reservation can contribute a credit.
-      if (Date.now() >= nextDiskScratchScanAt) {
-        const credits = new WeakMap();
-        for (const [path, slot] of running) {
-          try {
-            const info = privateDiskScratch(path);
-            if (!info) continue;
-            const device = String(info.dev);
-            const held = slot.diskReservations.find(reservation => reservation.device === device);
-            if (!held) continue;
-            const { stdout } = await execFileAsync('du', ['-skx', '--', path]);
-            const bytes = Number(stdout.split(/\s/u, 1)[0]) * 1024;
-            if (Number.isSafeInteger(bytes) && bytes > 0) credits.set(slot, { device, bytes: Math.min(bytes, held.bytes) });
-          } catch (error) {
-            // A disappearing or unreadable scratch directory supplies no credit.
-            if (error.code !== 'ENOENT') recordFailure(error);
-          }
-        }
-        nextDiskScratchScanAt = Date.now() + DISK_SCRATCH_SCAN_INTERVAL_MS;
-        diskScratchCredits = credits;
+      if (!diskScratchScan && Date.now() >= nextDiskScratchScanAt
+        && [...running.values()].some(slot => slot.diskReservations.some(reservation =>
+          disk.filesystems.some(filesystem => filesystem.device === reservation.device)))) {
+        void scanDiskScratch(running);
       }
       let credited = false;
       for (const slot of running.values()) {
@@ -1742,6 +1758,7 @@ export function createAdmissionBroker({ root,
             if (!slot.diskIdle) writeFileSync(diskIdlePath(slot), '', { flag: 'wx', mode: 0o600 });
             slot.diskIdle = true;
             diskScratchCredits.delete(slot);
+            diskScratchScan?.invalidated.add(slot);
             send(socket, { kind: 'admitted' });
             await drain();
           } else {
@@ -2065,6 +2082,7 @@ export function createAdmissionBroker({ root,
     async close() {
       if (closing) return;
       closing = true;
+      diskScratchScan?.abort.abort();
       rootWatcher?.close();
       clearTimeout(overrunWake);
       clearInterval(stallObservation);
