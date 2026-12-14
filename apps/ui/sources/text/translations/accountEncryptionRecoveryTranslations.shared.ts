@@ -26,7 +26,7 @@ export const en = {
     keepEncryptionKeyDescription: 'Keep this device\'s keys for your older encrypted history and continue unencrypted. If no one on your account made this change, don\'t continue.',
     keepEncryptionKeyAction: 'Keep keys and continue',
     keepEncryptionKeyFailed: 'Could not update this device. Try again.',
-    rotateRecoveryKey: "Rotate my recovery key",
+    rotateRecoveryKey: "Replace key",
     rotateRecoveryKeyDescription: "Save the new recovery key before you finish. Every device will need to sign in again. Anyone who already has copies of your data can still access them. Rotation revokes API tokens, so automation that uses them needs new tokens. You’ll need to pair your terminals again.",
     rotateRecoveryKeyFailed: "Could not rotate your recovery key.",
     rotateRecoveryKeyBackupInvalid: "Check the format of your current recovery key and try again.",

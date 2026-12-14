@@ -11,6 +11,7 @@ import { ACCOUNT_SETTINGS } from './accountSettings';
 import { buildSettingHref } from '@/components/settings/catalog/settingDeclarations';
 import { SETTINGS_ROUTES } from '@/components/settings/catalog/routes';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
+import { Icon } from '@/components/ui/icons/Icon';
 import { Modal } from '@/modal';
 import { t } from '@/text';
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
@@ -117,6 +118,7 @@ export const AccountSessionSecuritySection = React.memo(function AccountSessionS
                     description={t('settingsAccount.deviceSignIns.description')}>
                     <SettingRow
                         setting={ACCOUNT_SECURITY_SETTINGS.settings.signedInDevices}
+                        icon={<Icon name="laptop" />}
                         onPress={() => router.push(buildSettingHref(SETTINGS_ROUTES.account, ACCOUNT_SETTINGS.settings.devices))}
                     />
                 </ItemGroup>

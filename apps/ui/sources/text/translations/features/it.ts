@@ -3123,7 +3123,7 @@ const it: Copy = {
     keepEncryptionKeyDescription: 'Conserva le chiavi di questo dispositivo per la cronologia crittografata precedente e continua senza crittografia. Se nessuno nel tuo account ha fatto questa modifica, non continuare.',
     keepEncryptionKeyAction: 'Conserva le chiavi e continua',
     keepEncryptionKeyFailed: 'Impossibile aggiornare questo dispositivo. Riprova.',
-    rotateRecoveryKey: "Cambia la mia chiave di recupero",
+    rotateRecoveryKey: "Sostituisci la chiave",
     rotateRecoveryKeyDescription: "Salva la nuova chiave di recupero prima di terminare. Dovrai accedere di nuovo su tutti i dispositivi. Chi possiede già copie dei tuoi dati potrà ancora accedervi. La rotazione revoca i token API. Le automazioni che li usano avranno bisogno di nuovi token. Dovrai associare di nuovo i terminali.",
     rotateRecoveryKeyFailed: "Impossibile cambiare la chiave di recupero.",
     rotateRecoveryKeyBackupInvalid: "Controlla il formato della chiave di recupero attuale e riprova.",

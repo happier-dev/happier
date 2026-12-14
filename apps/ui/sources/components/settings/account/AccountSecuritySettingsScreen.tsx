@@ -272,6 +272,7 @@ export const AccountSecuritySettingsScreen = React.memo(function AccountSecurity
                     {canRotateRecoveryKey ? (
                         <Item testID="settings-account-rotate-recovery-key"
                             title={t('settingsAccount.rotateRecoveryKey')}
+                            icon={<Icon name="arrow-clockwise" />}
                             onPress={onRotateRecoveryKey}
                         />
                     ) : null}
