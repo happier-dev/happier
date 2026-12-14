@@ -18,6 +18,41 @@ import { runNodeCapture } from '../../testkit/core/run_node_capture.mjs';
 import { withJsonOwnerFileLock } from '../../utils/proc/jsonOwnerFileLock.mjs';
 import { withDependencyRefresh } from '../../utils/proc/dependency_refresh.mjs';
 
+for (const superseded of [false, true]) {
+  test(`a ${superseded ? 'superseded' : 'failed'} source start reclaims its abandoned preparation`, async t => {
+    const fixture = await createTempFixture(t, { prefix: 'hstack-abandoned-start-', registerCleanup: false });
+    const stackBaseDir = fixture.path('stacks', 'qa');
+    const abandoned = fixture.path('stacks', 'source-bundles', `runtime-${'a'.repeat(64)}-abandoned`);
+    const retained = fixture.path('stacks', 'source-bundles', `runtime-${'b'.repeat(64)}-successor`);
+    const options = { stackBaseDir, repoDir: fixture.root };
+    let start;
+    let successor;
+    t.after(async () => { await start?.dispose(); await successor?.dispose(); await fixture.cleanup(); });
+    await mkdir(abandoned, { recursive: true });
+    await writeFile(join(abandoned, 'payload'), 'abandoned');
+    start = await beginPendingSourceStart(options);
+    await start.retainPreparation(abandoned);
+
+    if (superseded) {
+      await mkdir(retained, { recursive: true });
+      await writeFile(join(retained, 'payload'), 'successor');
+      successor = await beginPendingSourceStart(options);
+      await successor.retainPreparation(retained);
+      await assert.rejects(start.publish(() => assert.fail('superseded start published')), { code: 'ESOURCESTARTSUPERSEDED' });
+    } else {
+      await assert.rejects(start.publish(() => { throw new Error('startup failed'); }), /startup failed/);
+    }
+
+    await start.dispose();
+    await assert.rejects(readFile(join(abandoned, 'payload')), { code: 'ENOENT' });
+    if (successor) {
+      assert.equal(await readFile(join(retained, 'payload'), 'utf8'), 'successor');
+      assert.equal(JSON.parse(await readFile(join(stackBaseDir, 'source-runtime/start.pending.json'), 'utf8')).requestId,
+        successor.requestId);
+    }
+  });
+}
+
 test('source preparation can register after a failed install so its producer can repair it', async t => {
   const fixture = await createTempFixture(t, { prefix: 'hstack-pending-install-retry-', registerCleanup: false });
   const repoDir = fixture.path('repo');

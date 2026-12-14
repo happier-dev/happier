@@ -304,6 +304,18 @@ function sameSourceRevision(capture, revision) {
   return capture?.revision === revision.revision && (capture.overlayDigest ?? null) === (revision.overlayDigest ?? null);
 }
 
+function sourceRuntimeRevisionAlias(record, candidate) {
+  const alias = candidate?.alias;
+  return record?.inputIdentity && alias?.inputIdentity === record.inputIdentity
+    && candidate.reuseFingerprint === record.reuseFingerprint ? alias : null;
+}
+
+function sourceRuntimeCandidateCapture(record, candidate) {
+  const alias = sourceRuntimeRevisionAlias(record, candidate);
+  return alias ? { ...record.sourceCapture, revision: alias.revision, overlayDigest: alias.overlayDigest ?? null }
+    : record?.sourceCapture;
+}
+
 /** The controller resolves `--rev`/`--overlay` (default: the latest built HEAD)
  * from its Git checkout; an execution host receives the controller's
  * descriptor. A mirror without either keeps the checkout capture. */
@@ -336,8 +348,8 @@ export async function readLatestBuiltSourceRevision({ repoDir, stackBaseDir }) {
     const candidate = await readOptionalJson(join(bundleRoot, name));
     if (!/^(?:bundle|runtime)-[^\\/\0]+$/.test(candidate?.outputName ?? '')) continue;
     const record = await readOptionalJson(join(bundleRoot, candidate.outputName, 'source-bundle.json'));
-    const capture = record?.sourceCapture;
-    if (record?.inputIdentity !== candidate.inputIdentity || !record.cliDir || !capture?.revision || capture.overlayDigest) continue;
+    const capture = sourceRuntimeCandidateCapture(record, candidate);
+    if (!record || record.inputIdentity !== candidate.inputIdentity || !record.cliDir || !capture?.revision || capture.overlayDigest) continue;
     if (match[1] !== sourceRuntimeRevisionCandidateKey({ repoDir: repo, component: 'daemon', serverComponent: 'happier-server-light',
       dbProvider: undefined, revisionKey: capture.revision })) continue;
     if (!latest || Date.parse(capture.capturedAt) > Date.parse(latest.capturedAt)) latest = capture;
@@ -679,7 +691,18 @@ async function retainSourceBundles({ stacksRoot, repoDir, bundleRoot, newest, dr
   // Completion and selection share publication custody. Allocation names bind
   // unfinished graphs to existing fingerprint custody, so cancellation leaves
   // no new ledger and a later publication can reclaim an abandoned allocation.
-  for (const entry of await readdir(bundleRoot, {withFileTypes:true}).catch(error => error.code === 'ENOENT' ? [] : Promise.reject(error))) {
+  const entries = await readdir(bundleRoot, { withFileTypes: true })
+    .catch(error => error.code === 'ENOENT' ? [] : Promise.reject(error));
+  const revisionCandidates = new Map();
+  for (const entry of entries) {
+    if (!entry.isFile() || !/^candidate-rev-[a-f0-9]{64}\.json$/.test(entry.name)) continue;
+    const candidate = await readOptionalJson(join(bundleRoot, entry.name));
+    if (!candidate?.alias?.revision || candidate.alias.overlayDigest) continue;
+    const aliases = revisionCandidates.get(candidate.outputName) ?? [];
+    aliases.push(candidate);
+    revisionCandidates.set(candidate.outputName, aliases);
+  }
+  for (const entry of entries) {
     if (!entry.isDirectory() || !/^(?:\.retired-)?(?:bundle|runtime|web)-/.test(entry.name)) continue;
     const directory = join(bundleRoot, entry.name);
     const info = sourceRetentionStat(directory);
@@ -701,8 +724,10 @@ async function retainSourceBundles({ stacksRoot, repoDir, bundleRoot, newest, dr
     // Completion is immutable; allocation-directory metadata can change
     // independently and must not make an older product the newest fallback.
     const createdMs = completion.mtimeMs;
-    if (!entry.name.startsWith('.retired-') && !record.sourceCapture?.overlayDigest
-      && namedCuts.has(record.sourceCapture?.revision)) references.push(directory);
+    const retainedAliasRevisions = (revisionCandidates.get(entry.name) ?? [])
+      .map(candidate => sourceRuntimeRevisionAlias(record, candidate)?.revision).filter(Boolean);
+    if (!entry.name.startsWith('.retired-') && (retainedAliasRevisions.some(revision => namedCuts.has(revision))
+      || (!record.sourceCapture?.overlayDigest && namedCuts.has(record.sourceCapture?.revision)))) references.push(directory);
     const component = record.component ?? (record.cliDir ? 'daemon' : 'server');
     // Interrupted retirement remains ordinary cleanup input, never a reusable
     // product or a replacement for the newest completed fallback.
@@ -713,7 +738,8 @@ async function retainSourceBundles({ stacksRoot, repoDir, bundleRoot, newest, dr
       const key = JSON.stringify([component, record.serverComponent, record.dbProvider]);
       const products = completedByService.get(key) ?? [];
       products.push({ directory, createdMs,
-        committedRuntime: (component === 'daemon' || component === 'server') && Boolean(record.sourceCapture?.revision) });
+        committedRuntime: (component === 'daemon' || component === 'server')
+          && Boolean(record.sourceCapture?.revision || retainedAliasRevisions.length) });
       completedByService.set(key, products);
     }
     if (fingerprint && isWorkspaceBundleLockActive(sourceBundleBuildLockPath(bundleRoot, fingerprint), {staleAfterMs:Infinity})) continue;
@@ -1173,7 +1199,17 @@ async function readCompletedProducerComponents({ repoDir, stackBaseDir, componen
       return groups.filter(group => keys.every(key => group.candidates.has(key)))
         .map(group => keys.map(key => group.candidates.get(key)));
     }
-    return [await Promise.all(keys.map(candidateKey => readOptionalJson(sourceBundleCandidatePath({ bundleRoot, candidateKey }))))];
+    const readCandidates = candidateKeys => Promise.all(candidateKeys.map(candidateKey =>
+      readOptionalJson(sourceBundleCandidatePath({ bundleRoot, candidateKey }))));
+    const matched = await readCandidates(keys);
+    if (!revision || !captureFingerprints) return [matched];
+    // The full capture locator includes source the compiler may never consume.
+    // Compare the current products against the immutable revision as well.
+    const current = await readCandidates(components.map(descriptor => sourceRuntimeCandidateKey({ repoDir, ...descriptor })));
+    const mixed = matched.map((candidate, index) => candidate ?? current[index]);
+    const distinct = (left, right) => left.some((candidate, index) => candidate?.outputName !== right[index]?.outputName);
+    return [matched, ...(distinct(mixed, matched) && distinct(mixed, current) ? [mixed] : []),
+      ...(distinct(current, matched) ? [current] : [])];
   });
   for (const candidates of candidateSets) {
     if (candidates.some(candidate => !candidate?.reuseFingerprint)) continue;
@@ -1189,17 +1225,20 @@ async function readCompletedProducerComponents({ repoDir, stackBaseDir, componen
       // its authored revision is equal. The producer must materialize it once.
       if (descriptor.component === 'daemon' && (revision || pinCheckout || env.HAPPIER_STACK_RUNTIME_MODE === 'source-snapshot')
         && record.runtimeDependencyClosure?.captured !== true) break;
-      // Revision builds never adopt a dirty-checkout capture; the latest built
-      // revision is never an overlay build.
-      if (revision && !captureFingerprints && (exactRevision ? !sameSourceRevision(record.sourceCapture, revision)
-        : !record.sourceCapture?.revision || record.sourceCapture.overlayDigest)) break;
+      // Without immutable revision inputs, require the original revision or
+      // the alias already proved by a previous comparison.
+      const capture = sourceRuntimeCandidateCapture(record, candidate);
+      if (revision && !captureFingerprints && (exactRevision ? !sameSourceRevision(capture, revision)
+        : !capture?.revision || capture.overlayDigest)) break;
       const reusable = await readReusableSourceBundle({ outputDir, record, repoDir, env, serverComponent: 'happier-server-light',
         // Every component, single or paired (Systemic ruling 2026-11-13 12:43Z).
         ...descriptor, sharedSourceInputs, sourceCapturedAfter,
         newestCompleted: revision && !captureFingerprints ? true : !requireCurrentSource });
       if (!reusable) break;
       await probePreparedSourceRuntimeBundle({ built: reusable.built, component: descriptor.component, repoDir, env, signal });
-      prepared[descriptor.component] = reusable.built;
+      prepared[descriptor.component] = revision && captureFingerprints
+        ? { ...reusable.built, sourceCapture: { ...capture, revision: revision.revision, overlayDigest: revision.overlayDigest ?? null } }
+        : { ...reusable.built, sourceCapture: capture };
       records[descriptor.component] = record;
     }
     if (Object.keys(prepared).length !== components.length) continue;
@@ -1211,8 +1250,12 @@ async function readCompletedProducerComponents({ repoDir, stackBaseDir, componen
       if (captureFingerprints) for (const [index, descriptor] of components.entries()) {
         const outputDir = resolve(prepared[descriptor.component].runtimeDir, '../..');
         // A content-equal capture also serves this revision from now on.
-        if (revision) await publishSourceBundleCandidate({ bundleRoot, outputDir, record: records[descriptor.component],
-          candidateKey: sourceRuntimeRevisionCandidateKey({ repoDir, ...descriptor, revisionKey: revision.key }) });
+        if (revision) {
+          const record = records[descriptor.component];
+          await publishSourceBundleCandidate({ bundleRoot, outputDir, record,
+            candidateKey: sourceRuntimeRevisionCandidateKey({ repoDir, ...descriptor, revisionKey: revision.key }),
+            alias: { revision: revision.revision, overlayDigest: revision.overlayDigest, inputIdentity: record.inputIdentity } });
+        }
         if (!revision?.overlayDigest && !records[descriptor.component].sourceCapture?.overlayDigest) await publishSourceBundleCandidate({ bundleRoot, outputDir, record: records[descriptor.component],
           candidateKey: sourceRuntimeCandidateKey({ repoDir, ...descriptor }),
           producerCompletedAt: candidates[index].producerCompletedAt,

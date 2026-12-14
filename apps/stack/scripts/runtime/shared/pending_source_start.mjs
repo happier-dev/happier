@@ -254,16 +254,19 @@ export async function beginPendingSourceStart({ stackBaseDir, onPhase, requestId
     }
     return await fn();
   }, { lockPath, signal: controller.signal });
-  const publishFinal = async fn => {
-    const result = await publishCurrent(fn);
-    // The marker and serving references are committed. Reclaim after releasing
-    // the pending-start lock, since retention can scan other Stack references.
+  // Retention scans Stack references after custody changes and outside the
+  // pending-start lock.
+  const retainSettledBundles = async signal => {
     try {
       const { retainAfterSourcePublication } = await import('../../build/build_source_runtime.mjs');
-      await retainAfterSourcePublication({ stackBaseDir, repoDir, signal: controller.signal });
+      await retainAfterSourcePublication({ stackBaseDir, repoDir, signal });
     } catch (error) {
-      console.error(`[source-bundle] published graph retained; reclamation could not load (${error.code ?? error.message})`);
+      console.error(`[source-bundle] source start settled; reclamation could not load (${error.code ?? error.message})`);
     }
+  };
+  const publishFinal = async fn => {
+    const result = await publishCurrent(fn);
+    await retainSettledBundles(controller.signal);
     return result;
   };
   return {
@@ -285,6 +288,7 @@ export async function beginPendingSourceStart({ stackBaseDir, onPhase, requestId
         const result = await fn();
         close();
         await removeOwnMarker();
+        ownsMarker = false;
         return result;
       });
     },
@@ -301,7 +305,13 @@ export async function beginPendingSourceStart({ stackBaseDir, onPhase, requestId
     },
     async dispose() {
       close();
-      await withJsonOwnerFileLock(removeOwnMarker, { lockPath });
+      const settled = await withJsonOwnerFileLock(async () => {
+        if (!ownsMarker) return false;
+        await removeOwnMarker();
+        ownsMarker = false;
+        return true;
+      }, { lockPath });
+      if (settled) await retainSettledBundles();
     },
   };
 }

@@ -902,8 +902,13 @@ values as `sourceTimes` and `sourceCaptures` (including `revision` and `overlayD
 loaded components' times; JSON includes each available time under
 `runtime.sourceRuntimeIdentities.<component>.sourceTime`. Split runtimes keep
 their own times. The capture time is recorded when the authored input copy finishes,
-before compilation; reuse preserves that original time and identity. Later source
-edits belong to the next reload and do not invalidate the captured build. Installed
+before compilation; reuse preserves that original time and identity. A revision
+can adopt a checkout bundle once its compiler inputs and dependencies match.
+The reload reports the requested revision with the original capture time.
+When a source start fails or is superseded, bundle retention runs after it
+releases its preparation pins. Live processes and successor starts keep their
+references. Later source edits belong to the next reload and do not invalidate
+the captured build. Installed
 dependencies remain shared and retain their dependency-publication checks. Older
 completion records without capture metadata show an unknown capture time.
 Retained remote observations produced by older tooling can still carry completion

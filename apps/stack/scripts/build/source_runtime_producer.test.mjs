@@ -966,6 +966,36 @@ test('QA stacks run the committed revision plus only their declared overlay, bui
     'a revision built for consumers is never selected into the source-dev Stack');
 });
 
+test('an exact daemon revision adopts the identical checkout capture', { skip: process.platform !== 'linux' }, async t => {
+  const { native, repoDir, entry, compilers, env, stacks } = await createProducerFixture(t);
+  const gitIn = (...args) => execFileSync('git', ['-C', repoDir, '-c', 'user.name=t', '-c', 'user.email=t@t', ...args]);
+  gitIn('init', '--quiet');
+  await writeFile(join(repoDir, '.gitignore'), 'node_modules/\n');
+  const unused = join(dirname(entry), 'unused.ts');
+  await writeFile(unused, 'export const unused = 1;');
+  gitIn('add', '-A');
+  gitIn('commit', '--quiet', '-m', 'one');
+  const rev = gitIn('rev-parse', 'HEAD').toString().trim();
+  const options = { repoDir, component: 'daemon', env: { ...env, HAPPIER_STACK_RUNTIME_MODE: 'source-snapshot' } };
+  // The full capture locator differs, but the revision consumes the same bytes.
+  await writeFile(unused, 'export const unused = 2;');
+  const checkout = await native.build({ ...options, stackBaseDir: join(dirname(stacks[0]), 'repo-producer') });
+  assert.equal(checkout.sourceCapture.revision, undefined);
+
+  const exact = { ...options, stackBaseDir: stacks[0], sourceRevision: { rev } };
+  const adopted = await native.build(exact);
+  assert.equal(adopted.entrypoint, checkout.entrypoint, 'the revision does not emit another daemon');
+  assert.equal(adopted.sourceCapture.revision, rev);
+  assert.equal((await readFile(compilers, 'utf8')).trim().split('\n').length, 1);
+
+  const { readLatestBuiltSourceRevision } = await import('./build_source_runtime.mjs');
+  assert.equal(await readLatestBuiltSourceRevision({ repoDir, stackBaseDir: stacks[0] }), rev);
+  await writeFile(entry, 'export const value = 2;');
+  const repeated = await native.build(exact);
+  assert.equal(repeated.entrypoint, checkout.entrypoint);
+  assert.equal(repeated.sourceCapture.revision, rev);
+});
+
 test('a plain reload adopts the latest built revision after HEAD moves; --rev=HEAD builds the new commit once', { skip: process.platform !== 'linux' }, async t => {
   const { native, repoDir, entry, compilers, env, stacks } = await createProducerFixture(t);
   const gitIn = (...args) => execFileSync('git', ['-C', repoDir, '-c', 'user.name=t', '-c', 'user.email=t@t', ...args]);
