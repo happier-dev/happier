@@ -363,14 +363,24 @@ describe('claudeRemoteAgentSdk stream events', () => {
     it('interrupts the active Agent SDK turn before streaming an exact interrupt-and-send action', async () => {
         let nextMessageCall = 0;
         let didInterrupt = false;
+        let noteInterrupt!: () => void;
+        const interrupted = new Promise<void>((resolve) => { noteInterrupt = resolve; });
         let interruptObservedBeforeSecondPrompt = false;
         const interrupt = vi.fn(async () => {
             didInterrupt = true;
+            noteInterrupt();
         });
         const createQuery = vi.fn((params: any) => ({
             async *[Symbol.asyncIterator]() {
                 const promptIterator = (params.prompt as AsyncIterable<unknown>)[Symbol.asyncIterator]();
                 await promptIterator.next();
+                await interrupted;
+                yield {
+                    type: 'result',
+                    subtype: 'error_during_execution',
+                    is_error: true,
+                    result: 'Request interrupted by user',
+                } as any;
                 const timeout = Symbol('timeout');
                 const second = await Promise.race([
                     promptIterator.next(),
@@ -379,12 +389,6 @@ describe('claudeRemoteAgentSdk stream events', () => {
                 if (second !== timeout && !second.done) {
                     interruptObservedBeforeSecondPrompt = didInterrupt;
                 }
-                yield {
-                    type: 'result',
-                    subtype: 'error_during_execution',
-                    is_error: true,
-                    result: 'Request interrupted by user',
-                } as any;
                 yield { type: 'result' } as any;
             },
             interrupt,

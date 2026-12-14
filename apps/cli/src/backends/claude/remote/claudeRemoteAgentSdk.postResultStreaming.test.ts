@@ -552,11 +552,6 @@ describe('claudeRemoteAgentSdk post-result streaming', () => {
     });
 
     it('re-arms turn finalization for the next queued prompt so later results can release another turn', async () => {
-        let releaseSecondTurnPrompt!: () => void;
-        const secondTurnPromptReady = new Promise<void>((resolve) => {
-            releaseSecondTurnPrompt = resolve;
-        });
-
         let releaseClosed!: () => void;
         const responseClosed = new Promise<void>((resolve) => {
             releaseClosed = resolve;
@@ -567,7 +562,8 @@ describe('claudeRemoteAgentSdk post-result streaming', () => {
             finishInput = resolve;
         });
 
-        const createQuery = vi.fn((_params: any) => {
+        const createQuery = vi.fn(({ prompt }: { prompt: AsyncIterable<unknown> }) => {
+            const providerInput = prompt[Symbol.asyncIterator]();
             let closed = false;
             const iterator = {
                 [Symbol.asyncIterator]() {
@@ -579,12 +575,13 @@ describe('claudeRemoteAgentSdk post-result streaming', () => {
                     }
 
                     if (!this.sentFirstResult) {
+                        await providerInput.next();
                         this.sentFirstResult = true;
                         return { done: false, value: { type: 'result' } as any };
                     }
 
                     if (!this.sentSecondPrompt) {
-                        await secondTurnPromptReady;
+                        await providerInput.next();
                         this.sentSecondPrompt = true;
                         return {
                             done: false,
@@ -628,7 +625,6 @@ describe('claudeRemoteAgentSdk post-result streaming', () => {
                 return { message: 'first', mode: makeMode({ claudeRemoteAgentSdkEnabled: true }) };
             }
             if (callCount === 2) {
-                releaseSecondTurnPrompt();
                 return { message: 'second', mode: makeMode({ claudeRemoteAgentSdkEnabled: true }) };
             }
             await inputFinished;
@@ -667,11 +663,6 @@ describe('claudeRemoteAgentSdk post-result streaming', () => {
     });
 
     it('treats a result-only queued turn as a new turn so a second result can release the queue', async () => {
-        let releaseSecondTurnPrompt!: () => void;
-        const secondTurnPromptReady = new Promise<void>((resolve) => {
-            releaseSecondTurnPrompt = resolve;
-        });
-
         let releaseClosed!: () => void;
         const responseClosed = new Promise<void>((resolve) => {
             releaseClosed = resolve;
@@ -682,7 +673,8 @@ describe('claudeRemoteAgentSdk post-result streaming', () => {
             finishInput = resolve;
         });
 
-        const createQuery = vi.fn((_params: any) => {
+        const createQuery = vi.fn(({ prompt }: { prompt: AsyncIterable<unknown> }) => {
+            const providerInput = prompt[Symbol.asyncIterator]();
             let closed = false;
             const iterator = {
                 [Symbol.asyncIterator]() {
@@ -694,12 +686,13 @@ describe('claudeRemoteAgentSdk post-result streaming', () => {
                     }
 
                     if (!this.sentFirstResult) {
+                        await providerInput.next();
                         this.sentFirstResult = true;
                         return { done: false, value: { type: 'result', result: 'first-result' } as any };
                     }
 
                     if (!this.sentSecondPrompt) {
-                        await secondTurnPromptReady;
+                        await providerInput.next();
                         this.sentSecondPrompt = true;
                         return { done: false, value: { type: 'result', result: 'second-result-only-turn' } as any };
                     }
@@ -731,7 +724,6 @@ describe('claudeRemoteAgentSdk post-result streaming', () => {
                 return { message: 'first', mode: makeMode({ claudeRemoteAgentSdkEnabled: true }) };
             }
             if (callCount === 2) {
-                releaseSecondTurnPrompt();
                 return { message: 'second', mode: makeMode({ claudeRemoteAgentSdkEnabled: true }) };
             }
             await inputFinished;
@@ -770,11 +762,6 @@ describe('claudeRemoteAgentSdk post-result streaming', () => {
     });
 
     it('treats a queued non-text user message as a new turn so the trailing result can release the queue', async () => {
-        let releaseSecondTurnPrompt!: () => void;
-        const secondTurnPromptReady = new Promise<void>((resolve) => {
-            releaseSecondTurnPrompt = resolve;
-        });
-
         let releaseClosed!: () => void;
         const responseClosed = new Promise<void>((resolve) => {
             releaseClosed = resolve;
@@ -785,7 +772,8 @@ describe('claudeRemoteAgentSdk post-result streaming', () => {
             finishInput = resolve;
         });
 
-        const createQuery = vi.fn((_params: any) => {
+        const createQuery = vi.fn(({ prompt }: { prompt: AsyncIterable<unknown> }) => {
+            const providerInput = prompt[Symbol.asyncIterator]();
             let closed = false;
             const iterator = {
                 [Symbol.asyncIterator]() {
@@ -797,12 +785,13 @@ describe('claudeRemoteAgentSdk post-result streaming', () => {
                     }
 
                     if (!this.sentFirstResult) {
+                        await providerInput.next();
                         this.sentFirstResult = true;
                         return { done: false, value: { type: 'result', result: 'first-result' } as any };
                     }
 
                     if (!this.sentSecondPrompt) {
-                        await secondTurnPromptReady;
+                        await providerInput.next();
                         this.sentSecondPrompt = true;
                         return {
                             done: false,
@@ -849,7 +838,6 @@ describe('claudeRemoteAgentSdk post-result streaming', () => {
                 return { message: 'first', mode: makeMode({ claudeRemoteAgentSdkEnabled: true }) };
             }
             if (callCount === 2) {
-                releaseSecondTurnPrompt();
                 return { message: 'second', mode: makeMode({ claudeRemoteAgentSdkEnabled: true }) };
             }
             await inputFinished;

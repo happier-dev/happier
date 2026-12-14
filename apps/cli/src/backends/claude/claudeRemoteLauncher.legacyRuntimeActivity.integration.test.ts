@@ -637,7 +637,7 @@ describe.sequential('claudeRemoteLauncher legacy Runtime Activity subscriber', (
     await expect(session.closeProviderInputAdmissionAndWaitForDispatches()).resolves.toBeUndefined();
   });
 
-  it('keeps the turn the runner reopened while Abort waited for a rejected interrupt (#1211)', async () => {
+  it('keeps the foreground turn active when Claude rejects Abort (#1211)', async () => {
     const { session } = createHarness(undefined, { providerSessionId: null });
     Object.assign(session.client, {
       getStoredContentEncryptionContext: () => ({ mode: 'plain' }),
@@ -648,12 +648,8 @@ describe.sequential('claudeRemoteLauncher legacy Runtime Activity subscriber', (
       handlers.set(method, handler);
     });
     const turnRunning = createDeferred<void>();
-    const turnReleased = createDeferred<void>();
     const finishQuery = createDeferred<void>();
     const sendAgentMessage = vi.mocked(session.client.sendAgentMessage);
-    sendAgentMessage.mockImplementation((_provider: ACPProvider, body: ACPMessageData) => {
-      if (body.type === 'task_complete') turnReleased.resolve();
-    });
     const createQuery: NonNullable<Parameters<typeof actualClaudeRemoteAgentSdk.claudeRemoteAgentSdk>[0]['createQuery']> = ({ prompt }) => ({
       async *[Symbol.asyncIterator]() {
         if (typeof prompt === 'string') throw new Error('Expected SDK prompt stream');
@@ -667,10 +663,6 @@ describe.sequential('claudeRemoteLauncher legacy Runtime Activity subscriber', (
           { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: 'Working on it' } },
         ]) yield { type: 'stream_event', session_id: 'sess_reopen', parent_tool_use_id: null, event };
         turnRunning.resolve();
-        // The rejected interrupt released the turn, but Claude keeps working on it.
-        await turnReleased.promise;
-        yield { type: 'stream_event', session_id: 'sess_reopen', parent_tool_use_id: null,
-          event: { type: 'content_block_start', index: 1, content_block: { type: 'text', text: '' } } };
         await finishQuery.promise;
         yield { type: 'result', subtype: 'success', session_id: 'sess_reopen', result: 'done', is_error: false,
           user_message_uuid: first.value?.uuid };
@@ -697,9 +689,92 @@ describe.sequential('claudeRemoteLauncher legacy Runtime Activity subscriber', (
 
       await vi.waitFor(() => expect(session.thinking).toBe(true));
       const lifecycle = sendAgentMessage.mock.calls.map(([, body]) => body.type);
-      // Abort may land before or after the reopen; either way the open task is Claude's live turn.
-      expect(lifecycle.at(-1)).toBe('task_started');
+      expect(lifecycle.filter((type) => type === 'task_started' || type === 'task_complete' || type === 'turn_aborted'))
+        .toEqual(['task_started']);
     } finally {
+      finishQuery.resolve();
+      termination.abort('test-finished');
+      await launcher;
+    }
+  });
+
+
+  it('admits exact interrupt-and-send ahead of retained ordinary input (#1211)', async () => {
+    const { session } = createHarness(undefined, { providerSessionId: null });
+    Object.assign(session.client, {
+      getStoredContentEncryptionContext: () => ({ mode: 'plain' }),
+      upsertSessionSystemRecord: async () => {},
+    });
+    const firstStarted = createDeferred<void>();
+    const finishFirst = createDeferred<void>();
+    const finishReplacement = createDeferred<void>();
+    const finishQuery = createDeferred<void>();
+    const interrupt = vi.fn(async () => {});
+    const received: unknown[] = [];
+    const createQuery: NonNullable<Parameters<typeof actualClaudeRemoteAgentSdk.claudeRemoteAgentSdk>[0]['createQuery']> = ({ prompt }) => ({
+      async *[Symbol.asyncIterator]() {
+        if (typeof prompt === 'string') throw new Error('Expected SDK prompt stream');
+        const input = prompt[Symbol.asyncIterator]();
+        const readPrompt = async (after?: () => void) => {
+          const message = (await input.next()).value;
+          received.push(message?.message.content);
+          after?.();
+          return message;
+        };
+        const first = await readPrompt(() => firstStarted.resolve());
+        yield { type: 'system', subtype: 'init', session_id: 'sess_exact' };
+        yield { type: 'system', subtype: 'task_started', session_id: 'sess_exact', task_id: 'shell', task_type: 'local_bash' };
+        const replacementInput = readPrompt();
+        await finishFirst.promise;
+        yield {
+          type: 'user', session_id: 'sess_exact',
+          message: { role: 'user', content: [{ type: 'text', text: '[Request interrupted by user]' }] },
+        };
+        yield {
+          type: 'result', subtype: 'error_during_execution', session_id: 'sess_exact', is_error: true,
+          user_message_uuid: first?.uuid, errors: ['[ede_diagnostic] result_type=user last_content_type=n/a stop_reason=null'],
+        };
+        const replacement = await replacementInput;
+        const ordinaryInput = readPrompt();
+        await finishReplacement.promise;
+        yield { type: 'result', subtype: 'success', session_id: 'sess_exact', result: 'Replaced', is_error: false,
+          user_message_uuid: replacement?.uuid };
+        await ordinaryInput;
+        await finishQuery.promise;
+      },
+      interrupt,
+      stopTask: vi.fn(),
+      close: () => {},
+      setPermissionMode: async () => {}, setModel: async () => {}, setMaxThinkingTokens: async () => {},
+      supportedCommands: async () => [], supportedModels: async () => [],
+    } as unknown as Query);
+    mockClaudeRemoteAgentSdk.mockImplementation((opts: Parameters<typeof actualClaudeRemoteAgentSdk.claudeRemoteAgentSdk>[0]) => (
+      actualClaudeRemoteAgentSdk.claudeRemoteAgentSdk({ ...opts, claudeExecutablePath: '/tmp/claude', createQuery })
+    ));
+    const mode = { permissionMode: 'default', claudeRemoteAgentSdkEnabled: true, claudeUnifiedTerminalEnabled: false } as const;
+    session.queue.push('first', mode, { userMessageLocalId: 'first' });
+    const termination = new AbortController();
+    const launcher = claudeRemoteLauncher(session, { signal: termination.signal });
+    try {
+      await firstStarted.promise;
+      session.queue.push('ordinary', mode, { userMessageLocalId: 'ordinary', pendingProviderAction: 'send' });
+      await vi.waitFor(() => expect(session.queue.size()).toBe(1));
+      session.queue.push('replacement', mode, { userMessageLocalId: 'replacement', pendingProviderAction: 'interrupt_and_send' });
+      await vi.waitFor(() => expect(interrupt).toHaveBeenCalledTimes(1));
+      expect(received).toHaveLength(1);
+      expect(session.queue.size()).toBe(1);
+      finishFirst.resolve();
+      await vi.waitFor(() => expect(received).toHaveLength(2));
+      expect(received[1]).toEqual([{ type: 'text', text: 'replacement' }]);
+      const lifecycle = vi.mocked(session.client.sendAgentMessage).mock.calls
+        .map(([, body]) => body.type)
+        .filter((type) => type === 'task_started' || type === 'task_complete' || type === 'turn_aborted');
+      expect(lifecycle).toEqual(['task_started', 'turn_aborted', 'task_started']);
+      finishReplacement.resolve();
+      await vi.waitFor(() => expect(received[2]).toEqual([{ type: 'text', text: 'ordinary' }]));
+    } finally {
+      finishFirst.resolve();
+      finishReplacement.resolve();
       finishQuery.resolve();
       termination.abort('test-finished');
       await launcher;

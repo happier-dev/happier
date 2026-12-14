@@ -20,6 +20,11 @@ export type ClaudeRemoteProviderAcceptedPrompt<Mode = EnhancedMode> = Readonly<{
     pendingRequestedAction?: import('@happier-dev/protocol').PendingRequestedActionV1;
 }>;
 
+/** A dequeued prompt still in launcher custody until the SDK admits its provider action. */
+export type ClaudeRemoteProviderInput = ClaudeRemoteProviderAcceptedPrompt & Readonly<{
+    prepareForProvider?: () => Promise<ClaudeRemoteProviderAcceptedPrompt | null>;
+}>;
+
 export type ClaudeRemoteProviderPromptAttribution = Readonly<{
     maxUserMessageSeq: number | null;
     userMessageLocalIds: readonly string[];

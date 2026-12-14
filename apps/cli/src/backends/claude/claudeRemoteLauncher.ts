@@ -70,6 +70,7 @@ import { syncClaudePermissionModeFromMetadata } from "./utils/syncPermissionMode
 import { resolveClaudeSdkPermissionModeFromEnhancedMode } from "./utils/permissionMode";
 import { readClaudeActiveTerminalMode } from './utils/readClaudeActiveTerminalMode';
 import { formatErrorForUi } from '@/ui/formatErrorForUi';
+import type { PendingInputSelection } from '@/agent/runtime/sessionInput/types';
 import { createClaudePendingAwareInputConsumer } from './createClaudePendingAwareInputConsumer';
 import type { MessageBatch } from '@/agent/runtime/sessionInput/types';
 import { readDaemonInitialGoalFromEnv } from '@/agent/runtime/sessionInitialGoal';
@@ -527,9 +528,15 @@ export async function claudeRemoteLauncher(
 	        logger.debug('[remote]: doAbort');
             session.noteUserAbortRequested();
             didUserAbortThisLaunch = true;
+            // Capture the SDK's current turn before the permission flush yields to the stream.
+            if (activeRemoteRunnerKind === 'agentSdk' && turnInterrupt) {
+                const requestedInterrupt = turnInterrupt();
+                await permissionHandler?.abortPendingRequestsAndFlush('Aborted by user');
+                await requestedInterrupt;
+                return;
+            }
             await permissionHandler?.abortPendingRequestsAndFlush('Aborted by user');
 	        if (turnInterrupt) {
-                const interruptedTaskTurnId = session.currentTaskTurnId;
 	            try {
 	                await turnInterrupt();
             } catch (error) {
@@ -541,9 +548,7 @@ export async function claudeRemoteLauncher(
                 return;
             }
             await recordUnifiedPromptTurnCancelled?.();
-            // Claude kept working and the runner reopened the turn while Abort waited: keep it open.
-            const reopenedTaskTurnId = session.currentTaskTurnId;
-            if (reopenedTaskTurnId === null || reopenedTaskTurnId === interruptedTaskTurnId) session.abortCurrentTaskTurn();
+            session.abortCurrentTaskTurn();
             session.client.sendSessionEvent({ type: 'message', message: 'Aborted by user' });
             return;
         }
@@ -1495,8 +1500,11 @@ export async function claudeRemoteLauncher(
                 options?: Readonly<{ deferAmbiguousRuntimeIssue?: boolean | undefined }>,
             ) => Promise<ClaudeUnifiedTerminalRuntimeIssueSurfaceResult> = async () => false;
             try {
-                const waitForNextBatch = async (): Promise<MessageBatch<EnhancedMode, string> | null> => {
-                    const batch = await inputConsumer.waitForNextInput({ abortSignal: controller.signal });
+                const waitForNextBatch = async (selection?: PendingInputSelection): Promise<MessageBatch<EnhancedMode, string> | null> => {
+                    const batch = await inputConsumer.waitForNextInput({
+                        abortSignal: controller.signal,
+                        ...(selection ? { selection } : {}),
+                    });
                     if (!batch) return null;
                     const localId = readSinglePendingDeliveryLocalId(batch.userMessageLocalIds);
                     if (!localId) {
@@ -1530,8 +1538,8 @@ export async function claudeRemoteLauncher(
                 // Stops an idle provider child (and the MCP servers it spawned) by ending its prompt
                 // stream, the same clean path as a mode-change relaunch. The next launch spawns lazily
                 // on the next prompt and resumes the same Claude session.
-                const waitForNextBatchOrIdleExit = async (): Promise<MessageBatch<EnhancedMode, string> | null> => {
-                    const next = waitForNextBatch();
+                const waitForNextBatchOrIdleExit = async (selection?: PendingInputSelection): Promise<MessageBatch<EnhancedMode, string> | null> => {
+                    const next = waitForNextBatch(selection);
                     if (mode?.claudeRemoteIdleReclaimEnabled !== true) return next;
                     const appTimeoutMinutes = CLAUDE_REMOTE_PROVIDER_FIELDS.claudeRemoteIdleReclaimTimeoutMinutes.schema
                         .safeParse(mode.claudeRemoteIdleReclaimTimeoutMinutes).data
@@ -1752,70 +1760,57 @@ export async function claudeRemoteLauncher(
                             logPrefix: '[remote]',
                         });
                     },
-                    nextMessage: async () => {
+                    nextMessage: async (selection?: PendingInputSelection) => {
                         await session.connectedServiceAuthGroupRequestFence?.waitUntilAvailable(controller.signal);
-                        if (pending) {
-                            const p = pending;
-                            pending = null;
-                            mode = p.mode;
-                            unifiedTerminalLaunchOptionsHash = p.mode.claudeUnifiedTerminalEnabled === true
-                                ? hashClaudeUnifiedTerminalLaunchOptionsForQueue(p.mode)
+                        const fromPending = pending !== null;
+                        const msg = pending ?? await waitForNextBatchOrIdleExit(selection);
+                        if (!msg) return null;
+                        if (fromPending) pending = null;
+
+                        const prepareForProvider = async () => {
+                            // Check if mode has changed
+                            const hashChanged = mode !== null
+                                && hashClaudeEnhancedModeForLaunch(msg.mode) !== hashClaudeEnhancedModeForLaunch(mode);
+                            if (!fromPending && shouldTreatModeChangeAsRelaunchBoundary(mode, msg.mode, hashChanged, msg.isolate)) {
+                                logger.debug('[remote]: mode has changed, pending message');
+                                pending = msg;
+                                return null;
+                            }
+                            const nextUnifiedTerminalLaunchOptionsHash = msg.mode.claudeUnifiedTerminalEnabled === true
+                                ? hashClaudeUnifiedTerminalLaunchOptionsForQueue(msg.mode)
                                 : null;
-                            permissionHandler.admitPromptPermissionMode(p.mode.permissionMode);
-                            const providerMessage = await resolveQueuedPromptForProvider(p);
-                            if (p.pendingProviderAction !== 'steer' && !shouldDeferTurnStartUntilTerminalInjection(p.mode)) {
+                            const unifiedTerminalLaunchOptionsChanged = Boolean(
+                                unifiedTerminalLaunchOptionsHash
+                                && nextUnifiedTerminalLaunchOptionsHash
+                                && nextUnifiedTerminalLaunchOptionsHash !== unifiedTerminalLaunchOptionsHash,
+                            );
+                            if (!fromPending && shouldSurfaceUnifiedTerminalRestartOnlyOptionsNotice(mode, msg.mode, unifiedTerminalLaunchOptionsChanged)) {
+                                surfaceUnifiedTerminalRestartOnlyOptionsNotice(mode, msg.mode, nextUnifiedTerminalLaunchOptionsHash ?? msg.hash);
+                            }
+                            const nextMode = msg.mode;
+                            mode = nextMode;
+                            unifiedTerminalLaunchOptionsHash = nextUnifiedTerminalLaunchOptionsHash;
+                            permissionHandler.admitPromptPermissionMode(nextMode.permissionMode);
+                            const providerMessage = await resolveQueuedPromptForProvider(msg);
+                            if (msg.pendingProviderAction !== 'steer' && !shouldDeferTurnStartUntilTerminalInjection(nextMode)) {
                                 await beginPromptTurn();
                             } else {
                                 unifiedBinding.noteNextInjectedPromptShouldSuppressEcho();
                             }
+
                             launchDeliveredPrompt = true;
                             return {
                                 message: providerMessage,
-                                mode: p.mode,
-                                ...takeBatchDeliveryAttributionForProvider(p),
+                                mode: msg.mode,
+                                ...takeBatchDeliveryAttributionForProvider(msg),
                             };
-                        }
-
-                        const msg = await waitForNextBatchOrIdleExit();
-                        if (!msg) {
-                            return null;
-                        }
-
-                        // Check if mode has changed
-                        const hashChanged = mode !== null
-                            && hashClaudeEnhancedModeForLaunch(msg.mode) !== hashClaudeEnhancedModeForLaunch(mode);
-                        if (shouldTreatModeChangeAsRelaunchBoundary(mode, msg.mode, hashChanged, msg.isolate)) {
-                            logger.debug('[remote]: mode has changed, pending message');
-                            pending = msg;
-                            return null;
-                        }
-                        const nextUnifiedTerminalLaunchOptionsHash = msg.mode.claudeUnifiedTerminalEnabled === true
-                            ? hashClaudeUnifiedTerminalLaunchOptionsForQueue(msg.mode)
-                            : null;
-                        const unifiedTerminalLaunchOptionsChanged = Boolean(
-                            unifiedTerminalLaunchOptionsHash
-                            && nextUnifiedTerminalLaunchOptionsHash
-                            && nextUnifiedTerminalLaunchOptionsHash !== unifiedTerminalLaunchOptionsHash,
-                        );
-                        if (shouldSurfaceUnifiedTerminalRestartOnlyOptionsNotice(mode, msg.mode, unifiedTerminalLaunchOptionsChanged)) {
-                            surfaceUnifiedTerminalRestartOnlyOptionsNotice(mode, msg.mode, nextUnifiedTerminalLaunchOptionsHash ?? msg.hash);
-                        }
-                        const nextMode = msg.mode;
-                        mode = nextMode;
-                        unifiedTerminalLaunchOptionsHash = nextUnifiedTerminalLaunchOptionsHash;
-                        permissionHandler.admitPromptPermissionMode(nextMode.permissionMode);
-                        const providerMessage = await resolveQueuedPromptForProvider(msg);
-                        if (msg.pendingProviderAction !== 'steer' && !shouldDeferTurnStartUntilTerminalInjection(nextMode)) {
-                            await beginPromptTurn();
-                        } else {
-                            unifiedBinding.noteNextInjectedPromptShouldSuppressEcho();
-                        }
-
-                        launchDeliveredPrompt = true;
+                        };
+                        if (!selection) return await prepareForProvider();
                         return {
-                            message: providerMessage,
+                            message: msg.message,
                             mode: msg.mode,
                             ...takeBatchDeliveryAttributionForProvider(msg),
+                            prepareForProvider,
                         };
                     },
                     onSessionFound: (sessionId: string, data: unknown) => {
@@ -1975,16 +1970,19 @@ export async function claudeRemoteLauncher(
                         forceNewSession = true;
                         session.clearSessionId();
                     },
-                    onReady: async () => {
+                    onReady: async (outcome?: 'interrupted') => {
+                        if (outcome === 'interrupted') session.abortCurrentTaskTurn();
                         await messageQueue.flush();
                         if (isUnifiedTerminalTranscriptActive()) {
                             await unifiedBinding.sessionOptions.onReady?.();
                             return;
                         }
-                        try {
-                            await session.client.sessionTurnLifecycle?.completeTurn({ provider: 'claude' });
-                        } catch (error) {
-                            logger.debug('[remote]: Failed to record Claude remote turn completion (non-fatal)', error);
+                        if (outcome !== 'interrupted') {
+                            try {
+                                await session.client.sessionTurnLifecycle?.completeTurn({ provider: 'claude' });
+                            } catch (error) {
+                                logger.debug('[remote]: Failed to record Claude remote turn completion (non-fatal)', error);
+                            }
                         }
                         readyHandler(readyTurnContext);
                     },

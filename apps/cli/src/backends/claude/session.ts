@@ -848,11 +848,6 @@ export class Session {
         this.client.sendAgentMessage('claude', { type: 'task_complete', id });
     }
 
-    /** The open task turn, so Abort can tell a turn the runner reopened from the one it interrupted. */
-    get currentTaskTurnId(): string | null {
-        return this.currentTaskId;
-    }
-
     abortCurrentTaskTurn = () => {
         const id = this.currentTaskId ?? randomUUID();
         this.currentTaskId = null;

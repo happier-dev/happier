@@ -536,7 +536,7 @@ describe('claudeRemoteAgentSdk options and hooks', () => {
         expect(capturedOptions.effort).toBe('low');
     });
 
-    it('suppresses the requested interrupt error while the replacement prompt awaits its own result', async () => {
+    it('publishes the interrupted turn before the replacement prompt can settle', async () => {
         type CreateQuery = NonNullable<Parameters<typeof claudeRemoteAgentSdk>[0]['createQuery']>;
         let finishInput!: () => void;
         const inputFinished = new Promise<void>((resolve) => { finishInput = resolve; });
@@ -552,11 +552,10 @@ describe('claudeRemoteAgentSdk options and hooks', () => {
                 const first = await input.next();
                 if (first.done) throw new Error('Expected initial prompt');
                 yield { type: 'system', subtype: 'init', session_id: 'interrupted-session' };
-                const replacement = await input.next();
-                if (replacement.done) throw new Error('Expected replacement prompt');
-                // This older result's queue snapshot predates the replacement's submission.
                 yield { type: 'result', subtype: 'error_during_execution', session_id: 'interrupted-session',
                     errors: ['Interrupted by user'], user_message_uuid: first.value.uuid, queued_turn_count: 0 };
+                const replacement = await input.next();
+                if (replacement.done) throw new Error('Expected replacement prompt');
                 reachedInterruptedResult = true;
                 await replacementResultReady;
                 yield { type: 'result', subtype: 'success', session_id: 'interrupted-session',
@@ -587,10 +586,10 @@ describe('claudeRemoteAgentSdk options and hooks', () => {
         try {
             await vi.waitFor(() => { expect(reachedInterruptedResult).toBe(true); });
             expect(interrupt).toHaveBeenCalledOnce();
-            expect(onReady).not.toHaveBeenCalled();
+            expect(onReady.mock.calls).toEqual([['interrupted']]);
             expect(onCompletionEvent.mock.calls.flat()).not.toContainEqual(expect.stringContaining('error_during_execution'));
             releaseReplacementResult();
-            await vi.waitFor(() => { expect(onReady).toHaveBeenCalledOnce(); });
+            await vi.waitFor(() => { expect(onReady.mock.calls).toEqual([['interrupted'], []]); });
         } finally {
             releaseReplacementResult();
             finishInput();
@@ -598,8 +597,9 @@ describe('claudeRemoteAgentSdk options and hooks', () => {
         }
     });
 
-    it('exposes a turn interrupt handler that stops the active task via query.stopTask()', async () => {
+    it('targets a background task by ID while no foreground turn is active', async () => {
         const stopTask = vi.fn(async (_taskId: string) => {});
+        const onReady = vi.fn();
         let capturedTurnInterrupt: null | (() => Promise<void>) = null;
         let resolveFinish: (() => void) | null = null;
         const finish = new Promise<void>((resolve) => {
@@ -609,9 +609,10 @@ describe('claudeRemoteAgentSdk options and hooks', () => {
         const createQuery = vi.fn((_params: any) => {
             return {
                 async *[Symbol.asyncIterator]() {
-                    yield { type: 'system', subtype: 'task_started', task_id: 'task_1', session_id: 'sess_1' } as any;
+                    yield { type: 'system', subtype: 'init', session_id: 'sess_1' };
+                    yield { type: 'system', subtype: 'task_started', task_id: 'task_1', task_type: 'local_bash', session_id: 'sess_1' };
+                    yield { type: 'result', subtype: 'success', session_id: 'sess_1' };
                     await finish;
-                    yield { type: 'result' } as any;
                 },
                 stopTask,
                 close: vi.fn(),
@@ -625,7 +626,7 @@ describe('claudeRemoteAgentSdk options and hooks', () => {
 
         let didSendFirst = false;
         const nextMessage = vi.fn(async () => {
-            if (didSendFirst) return null;
+            if (didSendFirst) { await finish; return null; }
             didSendFirst = true;
             return { message: 'hello', mode: makeMode({ permissionMode: 'default' } as any) };
         });
@@ -639,7 +640,7 @@ describe('claudeRemoteAgentSdk options and hooks', () => {
             canCallTool: async () => ({ behavior: 'allow', updatedInput: {} }),
             isAborted: () => false,
             nextMessage,
-            onReady: () => {},
+            onReady,
             onSessionFound: () => {},
             onMessage: () => {},
             setTurnInterrupt: (next: (() => Promise<void>) | null) => {
@@ -654,6 +655,7 @@ describe('claudeRemoteAgentSdk options and hooks', () => {
         }
         if (!capturedTurnInterrupt) throw new Error('Expected claudeRemoteAgentSdk to register a turn interrupt handler');
 
+        await vi.waitFor(() => expect(onReady).toHaveBeenCalledOnce());
         await (capturedTurnInterrupt as unknown as () => Promise<void>)();
         expect(stopTask).toHaveBeenCalledWith('task_1');
         (resolveFinish as unknown as (() => void) | null)?.();
@@ -736,8 +738,8 @@ describe('claudeRemoteAgentSdk options and hooks', () => {
         await runnerPromise;
     });
 
-    it('does not emit duplicate assistant text after stopTask interrupt when streamed text already covered it', async () => {
-        const stopTask = vi.fn(async (_taskId: string) => {});
+    it('does not emit duplicate assistant text after a foreground interrupt when streamed text already covered it', async () => {
+        const interrupt = vi.fn(async () => {});
         let capturedTurnInterrupt: null | (() => Promise<void>) = null;
 
         const assistantText = 'hello';
@@ -792,9 +794,9 @@ describe('claudeRemoteAgentSdk options and hooks', () => {
                         patch: { status: 'killed' },
                         session_id: 'sess_1',
                     } as any;
-                    yield { type: 'result' } as any;
+                    yield { type: 'result', subtype: 'error_during_execution', errors: ['Interrupted by user'] };
                 },
-                stopTask,
+                interrupt,
                 close: vi.fn(),
                 setPermissionMode: vi.fn(),
                 setModel: vi.fn(),
@@ -838,7 +840,7 @@ describe('claudeRemoteAgentSdk options and hooks', () => {
 
         await afterTaskStarted;
         await (capturedTurnInterrupt as unknown as () => Promise<void>)();
-        expect(stopTask).toHaveBeenCalledWith('task_1');
+        expect(interrupt).toHaveBeenCalledOnce();
 
         (resolveContinue as unknown as (() => void) | null)?.();
         await runnerPromise;
@@ -1247,7 +1249,7 @@ describe('claudeRemoteAgentSdk options and hooks', () => {
             'utf8',
         );
 
-        const stopTask = vi.fn(async (_taskId: string) => {});
+        const interrupt = vi.fn(async () => {});
         let capturedTurnInterrupt: null | (() => Promise<void>) = null;
         let resolveFinish: (() => void) | null = null;
         const finish = new Promise<void>((resolve) => {
@@ -1260,9 +1262,9 @@ describe('claudeRemoteAgentSdk options and hooks', () => {
                     yield { type: 'system', subtype: 'init', session_id: 'sess_1' } as any;
                     yield { type: 'system', subtype: 'task_started', task_id: 'task_1', session_id: 'sess_1' } as any;
                     await finish;
-                    yield { type: 'result' } as any;
+                    yield { type: 'result', subtype: 'error_during_execution', errors: ['Interrupted by user'] };
                 },
-                stopTask,
+                interrupt,
                 close: vi.fn(),
                 setPermissionMode: vi.fn(),
                 setModel: vi.fn(),
@@ -1304,7 +1306,7 @@ describe('claudeRemoteAgentSdk options and hooks', () => {
         if (!capturedTurnInterrupt) throw new Error('Expected claudeRemoteAgentSdk to register a turn interrupt handler');
 
         await (capturedTurnInterrupt as unknown as () => Promise<void>)();
-        expect(stopTask).toHaveBeenCalledWith('task_1');
+        expect(interrupt).toHaveBeenCalledOnce();
         (resolveFinish as unknown as (() => void) | null)?.();
         await runnerPromise;
 

@@ -8,6 +8,7 @@ import type { SessionRuntimeActivitySnapshot } from '@happier-dev/protocol';
 import { claudeRemoteAgentSdk } from './claudeRemoteAgentSdk';
 import { makeMode } from './claudeRemoteAgentSdk.testkit';
 import { createClaudeRuntimeActivityEvidence } from './runtimeActivityEvidence';
+import { createStreamedTranscriptWriter } from '@/api/session/streamedTranscriptWriter';
 import { createClaudeProviderRuntimeActivityAdapter } from '@/backends/claude/providerActivity/createClaudeProviderRuntimeActivityAdapter';
 
 type RunnerOptions = Parameters<typeof claudeRemoteAgentSdk>[0];
@@ -96,11 +97,13 @@ describe('claudeRemoteAgentSdk abort during Claude background tasks (#1211)', ()
                     parent_tool_use_id: null,
                     event: { type: 'content_block_start', index: 1, content_block: { type: 'text', text: '' } },
                 } as any;
+                yield { type: 'user', session_id: 'sess_fix_b', parent_tool_use_id: null,
+                    message: { role: 'user', content: [{ type: 'text', text: '[Request interrupted by user]' }] } } as any;
                 yield {
                     type: 'result',
                     subtype: 'error_during_execution',
                     session_id: 'sess_fix_b',
-                    errors: ['Interrupted by user'],
+                    errors: ['[ede_diagnostic] result_type=user last_content_type=n/a stop_reason=null'],
                     user_message_uuid: first.value?.uuid,
                 } as any;
                 await finishAll.promise;
@@ -156,7 +159,7 @@ describe('claudeRemoteAgentSdk abort during Claude background tasks (#1211)', ()
         expect(interrupt).toHaveBeenCalledTimes(1);
         expect(stopTask).not.toHaveBeenCalled();
         await vi.waitFor(() => {
-            expect(onReady).toHaveBeenCalledTimes(1);
+            expect(onReady).toHaveBeenCalledExactlyOnceWith('interrupted');
         });
         expect(thinkingEvents).toEqual([true, false]);
 
@@ -164,7 +167,7 @@ describe('claudeRemoteAgentSdk abort during Claude background tasks (#1211)', ()
         await runPromise;
     });
 
-    it('restores thinking=true when foreground turn continues after abort or reopens via post-result tool_use reaction', async () => {
+    it('opens a new turn when Claude reacts to a background result with root tool use', async () => {
         const dir = await mkdtemp(join(tmpdir(), 'happier-bg-fix-d-'));
         const transcriptPath = join(dir, 'sess_fix_d.jsonl');
         await writeFile(transcriptPath, '', 'utf8');
@@ -172,9 +175,8 @@ describe('claudeRemoteAgentSdk abort during Claude background tasks (#1211)', ()
         const { evidence, adapter } = makeRuntimeActivityTracker();
         const thinkingEvents: boolean[] = [];
         const promptStarted = vi.fn();
-        let interruptHandler: (() => Promise<void>) | null = null;
         const firstTaskStarted = createDeferred<void>();
-        const emitPostAbortContinuation = createDeferred<void>();
+        const completeForegroundTurn = createDeferred<void>();
         const emitPostResultToolReaction = createDeferred<void>();
         const finishAll = createDeferred<void>();
 
@@ -187,8 +189,7 @@ describe('claudeRemoteAgentSdk abort during Claude background tasks (#1211)', ()
                 yield { type: 'system', subtype: 'task_started', task_id: 'task_sub_1', session_id: 'sess_fix_d' } as any;
                 firstTaskStarted.resolve(undefined);
 
-                await emitPostAbortContinuation.promise;
-                // Foreground turn did NOT finish after stopTask; it kept streaming a new tool call!
+                await completeForegroundTurn.promise;
                 yield {
                     type: 'stream_event',
                     session_id: 'sess_fix_d',
@@ -261,9 +262,6 @@ describe('claudeRemoteAgentSdk abort during Claude background tasks (#1211)', ()
             onThinkingChange: (thinking: boolean) => {
                 thinkingEvents.push(thinking);
             },
-            setTurnInterrupt: (handler: (() => Promise<void>) | null) => {
-                interruptHandler = handler;
-            },
             providerRuntimeActivityEvidence: evidence,
             runtimeActivityAdapter: adapter,
             createQuery,
@@ -272,16 +270,11 @@ describe('claudeRemoteAgentSdk abort during Claude background tasks (#1211)', ()
         await firstTaskStarted.promise;
         await new Promise((resolve) => setTimeout(resolve, 0));
 
-        const handler = await waitForInterruptHandler(() => interruptHandler);
-        await handler();
-        expect(thinkingEvents).toEqual([true, false]);
-
-        // Foreground continues after partial abort -> thinking must flip back to true so UI shows Abort again!
-        emitPostAbortContinuation.resolve(undefined);
+        completeForegroundTurn.resolve(undefined);
         await vi.waitFor(() => {
-            expect(thinkingEvents).toEqual([true, false, true, false]);
+            expect(thinkingEvents).toEqual([true, false]);
         });
-        expect(promptStarted).toHaveBeenCalled();
+        expect(promptStarted).not.toHaveBeenCalled();
 
         // Post-result task_notification reaction invokes tool_use -> thinking reopens to true!
         const eventsBeforeReaction = thinkingEvents.length;
@@ -302,7 +295,7 @@ describe('claudeRemoteAgentSdk abort during Claude background tasks (#1211)', ()
         expect(reactionTextEmissions).toHaveLength(1);
     });
 
-    it('escalates a subsequent interruptTurn() to response.interrupt() if an already-stopped foreground task keeps running', async () => {
+    it('interrupts the foreground on the first Abort when a local agent is running', async () => {
         const dir = await mkdtemp(join(tmpdir(), 'happier-bg-fix-f-'));
         const transcriptPath = join(dir, 'sess_fix_f.jsonl');
         await writeFile(transcriptPath, '', 'utf8');
@@ -389,25 +382,16 @@ describe('claudeRemoteAgentSdk abort during Claude background tasks (#1211)', ()
         await new Promise((resolve) => setTimeout(resolve, 0));
 
         const handler = await waitForInterruptHandler(() => interruptHandler);
-        // 1st abort calls stopTask('task_sub_1') without interrupt().
         await handler();
-        expect(stopTask).toHaveBeenCalledTimes(1);
-        expect(interrupt).not.toHaveBeenCalled();
-
-        // Turn keeps streaming -> thinking restores to true so UI re-exposes Abort.
+        const initialCalls = interrupt.mock.calls.length;
         releaseSecondStreamEvent.resolve(undefined);
-        await vi.waitFor(() => {
-            expect(thinkingEvents).toEqual([true, false, true]);
-        });
-
-        // 2nd abort sees 'task_sub_1' already had stopTask requested -> escalates to response.interrupt()!
-        await handler();
-        expect(interrupt).toHaveBeenCalledTimes(1);
-
+        releaseResult.resolve(undefined);
         await runPromise;
+        expect(initialCalls).toBe(1);
+        expect(stopTask).not.toHaveBeenCalled();
     });
 
-    it('keeps Abort restorable when response.interrupt() rejects and Claude keeps working', async () => {
+    it('keeps Abort active when the interrupt rejects and Claude sends no more output', async () => {
         const dir = await mkdtemp(join(tmpdir(), 'happier-bg-fix-e-'));
         const transcriptPath = join(dir, 'sess_fix_e.jsonl');
         await mkdir(dir, { recursive: true });
@@ -496,18 +480,14 @@ describe('claudeRemoteAgentSdk abort during Claude background tasks (#1211)', ()
         const handler = await waitForInterruptHandler(() => interruptHandler);
         await handler();
         expect(interrupt).toHaveBeenCalledTimes(1);
-        expect(thinkingEvents).toEqual([true, false]);
-
+        const thinkingBeforeMoreOutput = [...thinkingEvents];
         continueAfterFailedInterrupt.resolve(undefined);
-        await vi.waitFor(() => {
-            expect(thinkingEvents).toEqual([true, false, true]);
-        });
-
         finishAll.resolve(undefined);
         await runPromise;
+        expect(thinkingBeforeMoreOutput).toEqual([true]);
     });
 
-    it('keeps the next turn restorable when an earlier interrupt resolves after that turn started', async () => {
+    it('does not mark a successor transcript as interrupted when an older interrupt resolves', async () => {
         const dir = await mkdtemp(join(tmpdir(), 'happier-bg-fix-f-'));
         const transcriptPath = join(dir, 'sess_fix_f.jsonl');
         await mkdir(dir, { recursive: true });
@@ -519,7 +499,7 @@ describe('claudeRemoteAgentSdk abort during Claude background tasks (#1211)', ()
         const interruptRequested = createDeferred<void>();
         const interruptAccepted = createDeferred<void>();
         const secondTurnStarted = createDeferred<void>();
-        const continueSecondTurn = createDeferred<void>();
+        const successorTextProcessed = createDeferred<void>();
         const finishAll = createDeferred<void>();
 
         const interrupt = vi.fn(async () => {
@@ -545,14 +525,13 @@ describe('claudeRemoteAgentSdk abort during Claude background tasks (#1211)', ()
                 } as any;
                 const second = await input.next();
                 secondTurnStarted.resolve(undefined);
-                await continueSecondTurn.promise;
-                // Claude is still working on the second turn.
                 yield {
                     type: 'stream_event',
                     session_id: 'sess_fix_f',
                     parent_tool_use_id: null,
-                    event: { type: 'content_block_start', index: 0, content_block: { type: 'text', text: '' } },
+                    event: { type: 'content_block_start', index: 0, content_block: { type: 'text', text: 'Successor is still working' } },
                 } as any;
+                successorTextProcessed.resolve(undefined);
                 await finishAll.promise;
                 yield {
                     type: 'result',
@@ -573,6 +552,9 @@ describe('claudeRemoteAgentSdk abort during Claude background tasks (#1211)', ()
 
         let sentMessages = 0;
         const thinkingEvents: boolean[] = [];
+        type Commit = NonNullable<Parameters<typeof createStreamedTranscriptWriter>[0]['session']['sendAgentMessageCommitted']>;
+        const sendAgentMessageCommitted = vi.fn<Commit>(async () => {});
+        const writer = createStreamedTranscriptWriter({ provider: 'claude', session: { sendAgentMessageCommitted } });
         const runPromise = claudeRemoteAgentSdk({
             sessionId: null,
             transcriptPath,
@@ -591,6 +573,7 @@ describe('claudeRemoteAgentSdk abort during Claude background tasks (#1211)', ()
                 await finishAll.promise;
                 return null;
             },
+            streamedTranscriptWriter: writer,
             onReady: () => {},
             onSessionFound: () => {},
             onMessage: () => {},
@@ -611,61 +594,61 @@ describe('claudeRemoteAgentSdk abort during Claude background tasks (#1211)', ()
         });
         const secondTurnThinkingEvents = thinkingEvents.length;
 
+        await successorTextProcessed.promise;
         interruptAccepted.resolve(undefined);
         await pendingInterrupt;
         // The late acknowledgement belongs to the first turn and must not release the second.
         expect(thinkingEvents.slice(secondTurnThinkingEvents)).toEqual([]);
 
-        continueSecondTurn.resolve(undefined);
-        await vi.waitFor(() => {
-            expect(thinkingEvents.at(-1)).toBe(true);
-        });
-
+        expect(sendAgentMessageCommitted).not.toHaveBeenCalledWith(
+            'claude',
+            expect.objectContaining({ type: 'message', message: 'Successor is still working' }),
+            expect.objectContaining({ meta: expect.objectContaining({
+                happierStreamSegmentV1: expect.objectContaining({ segmentState: 'interrupted' }),
+            }) }),
+        );
         finishAll.resolve(undefined);
         await runPromise;
+        expect(sendAgentMessageCommitted).toHaveBeenCalledWith(
+            'claude',
+            expect.objectContaining({ type: 'message', message: 'Successor is still working' }),
+            expect.objectContaining({ meta: expect.objectContaining({
+                happierStreamSegmentV1: expect.objectContaining({ segmentState: 'complete' }),
+            }) }),
+        );
     });
 
-    it('does not restore a turn whose interrupt was accepted while the restore callback ran', async () => {
-        const dir = await mkdtemp(join(tmpdir(), 'happier-bg-fix-g-'));
-        const transcriptPath = join(dir, 'sess_fix_g.jsonl');
+    it('shares one provider interrupt across overlapping Aborts', async () => {
+        const dir = await mkdtemp(join(tmpdir(), 'happier-bg-fix-e-'));
+        const transcriptPath = join(dir, 'sess_fix_e.jsonl');
         await mkdir(dir, { recursive: true });
         await writeFile(transcriptPath, '', 'utf8');
 
         const { evidence, adapter } = makeRuntimeActivityTracker();
         let interruptHandler: (() => Promise<void>) | null = null;
-        const turnRunning = createDeferred<void>();
+        const taskStarted = createDeferred<void>();
         const continueAfterFailedInterrupt = createDeferred<void>();
-        const restoreStarted = createDeferred<void>();
-        const releaseRestore = createDeferred<void>();
         const finishAll = createDeferred<void>();
 
-        let interruptCalls = 0;
-        const interrupt = vi.fn(async () => {
-            interruptCalls += 1;
-            if (interruptCalls === 1) throw new Error('interrupt transport failed');
-        });
+        const requestedInterrupt = createDeferred<void>();
+        const interrupt = vi.fn(() => requestedInterrupt.promise);
 
         // Fake SDK query boundary: implements only the members this runner calls.
         const createQuery = vi.fn<QueryFactory>((params) => ({
             async *[Symbol.asyncIterator]() {
                 const input = (params.prompt as AsyncIterable<any>)[Symbol.asyncIterator]();
                 const first = await input.next();
-                yield { type: 'system', subtype: 'init', session_id: 'sess_fix_g' } as any;
-                turnRunning.resolve(undefined);
+                yield { type: 'system', subtype: 'init', session_id: 'sess_fix_e' } as any;
+                yield { type: 'system', subtype: 'task_started', task_id: 'task_1', task_type: 'local_bash', session_id: 'sess_fix_e' } as any;
+                taskStarted.resolve(undefined);
+
                 await continueAfterFailedInterrupt.promise;
-                // Claude keeps working after the rejected interrupt, which restores the turn.
-                yield {
-                    type: 'stream_event',
-                    session_id: 'sess_fix_g',
-                    parent_tool_use_id: null,
-                    event: { type: 'content_block_start', index: 1, content_block: { type: 'text', text: '' } },
-                } as any;
-                await finishAll.promise;
                 yield {
                     type: 'result',
                     subtype: 'error_during_execution',
-                    session_id: 'sess_fix_g',
+                    session_id: 'sess_fix_e',
                     errors: ['Interrupted by user'],
+                    is_error: true,
                     user_message_uuid: first.value?.uuid,
                 } as any;
             },
@@ -678,7 +661,6 @@ describe('claudeRemoteAgentSdk abort during Claude background tasks (#1211)', ()
         }) as unknown as Query);
 
         let sentInitial = false;
-        let holdRestore = false;
         const thinkingEvents: boolean[] = [];
         const runPromise = claudeRemoteAgentSdk({
             sessionId: null,
@@ -686,11 +668,6 @@ describe('claudeRemoteAgentSdk abort during Claude background tasks (#1211)', ()
             path: dir,
             onThinkingChange: (thinking: boolean) => {
                 thinkingEvents.push(thinking);
-            },
-            onProviderPromptStarted: async () => {
-                if (!holdRestore) return;
-                restoreStarted.resolve(undefined);
-                await releaseRestore.promise;
             },
             claudeArgs: [],
             claudeExecutablePath: '/tmp/claude',
@@ -715,23 +692,18 @@ describe('claudeRemoteAgentSdk abort during Claude background tasks (#1211)', ()
             createQuery,
         });
 
-        await turnRunning.promise;
+        await taskStarted.promise;
+        await new Promise((resolve) => setTimeout(resolve, 0));
+
         const handler = await waitForInterruptHandler(() => interruptHandler);
-        await handler();
-        expect(thinkingEvents).toEqual([true, false]);
-
-        holdRestore = true;
+        const firstAbort = handler();
+        const secondAbort = handler();
+        requestedInterrupt.resolve(undefined);
+        await Promise.all([firstAbort, secondAbort]);
         continueAfterFailedInterrupt.resolve(undefined);
-        await restoreStarted.promise;
-
-        // A second Abort is accepted while the restore is still waiting on its callback.
-        await handler();
-        expect(interrupt).toHaveBeenCalledTimes(2);
-        releaseRestore.resolve(undefined);
-        await new Promise((resolve) => setTimeout(resolve, 20));
-        expect(thinkingEvents).toEqual([true, false]);
-
         finishAll.resolve(undefined);
-        await runPromise;
+        await expect(runPromise).resolves.toBeUndefined();
+        expect(interrupt).toHaveBeenCalledOnce();
     });
+
 });

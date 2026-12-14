@@ -34,6 +34,45 @@ function createDrainConsumer(
   }) as ConsumerWithDrain;
 }
 
+it('admits an interrupt-and-send past ordinary input and leaves ordinary input queued', async () => {
+  const queue = new MessageQueue2<TestMode>(() => 'hash');
+  const mode = { id: 'foreground' };
+  const consumer = createSessionProviderInputConsumer({
+    messageQueue: queue,
+    session: {
+      materializeNextPendingMessageSafely: async () => ({ type: 'no_pending' }),
+      waitForPendingEligibilityUpdate: async () => false,
+    },
+  });
+  const lifetime = new AbortController();
+  const foreground = new AbortController();
+  queue.push('ordinary', mode, { userMessageLocalId: 'ordinary' });
+  const readOptions = {
+    abortSignal: lifetime.signal,
+    selection: {
+      signal: foreground.signal,
+      accepts: (action: unknown) => action === 'interrupt_and_send',
+    },
+  };
+  const exact = consumer.waitForNextInput(readOptions);
+  queue.push('interrupt', mode, { userMessageLocalId: 'exact', pendingProviderAction: 'interrupt_and_send' });
+  try {
+    await expect(exact).resolves.toMatchObject({
+      message: 'interrupt',
+      userMessageLocalIds: ['exact'],
+    });
+    const stillWaiting = consumer.waitForNextInput(readOptions);
+    foreground.abort();
+    await expect(stillWaiting).resolves.toBeNull();
+    await expect(consumer.waitForNextInput({ abortSignal: lifetime.signal })).resolves.toMatchObject({
+      message: 'ordinary',
+      userMessageLocalIds: ['ordinary'],
+    });
+  } finally {
+    lifetime.abort();
+  }
+});
+
 describe('SessionProviderInputConsumer drainPending', () => {
   it('arms the Pending wake before an active-turn pass and drains once for the wake without polling', async () => {
     const metadataWakes: Array<(updated: boolean) => void> = [];
