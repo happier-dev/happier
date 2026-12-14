@@ -403,3 +403,33 @@ test('a resumed release still deploys the server when an earlier attempt already
   assert.equal(evaluate(deployServer.if, context), true, 'a newly verified immutable runtime can deploy independently of rolling promotion');
   assert.equal(evaluate(deployServer.with.server_version, context), '1.2.3');
 });
+
+test('a resumed dev release rebuilds only the candidates its origin run did not finish', async () => {
+  // The publishers reject a resumed version together with a prepared one, so rebuilding a resumed
+  // product makes every dev resume fail.
+  const { validatePublisherPhaseInputs } = await import('../pipeline/release/lib/release-arguments.mjs');
+  const { jobs } = workflow('release.yml');
+  const channelJobs = workflow('release-channel.yml').jobs;
+  const products = {
+    cli: 'publish_cli_binaries_needed', stack: 'publish_stack', server: 'publish_server_runtime_needed', ui_web: 'publish_ui_web_needed',
+  };
+  const github = { event_name: 'workflow_dispatch' };
+  const inputs = { channel: 'dev', resume_run_id: '123', dry_run: false };
+  for (const resumed of Object.keys(products)) {
+    const plan = { reuse_ui_web_version: '' };
+    for (const [product, selected] of Object.entries(products)) {
+      plan[selected] = 'true';
+      plan[`resume_${product}_version`] = product === resumed ? '0.2.1-dev.1' : '';
+    }
+    const jobNeeds = { plan_dev: { result: 'success', outputs: { plan_json: JSON.stringify(plan) } } };
+    for (const product of Object.keys(products)) {
+      const prepared = evaluate(jobs[`prepare_${product}_production`].if, { inputs, github, needs: jobNeeds });
+      assert.equal(Boolean(prepared), product !== resumed, `${product} while ${resumed} is resumed`);
+      const publisher = Object.values(channelJobs).find(job => job.with?.prepared_version === `\${{ inputs.shared_prepared_${product}_version }}`);
+      const resumeVersion = evaluate(publisher.with.resume_version, { needs: { plan: { outputs: { value: JSON.stringify(plan) } } } });
+      assert.doesNotThrow(() => validatePublisherPhaseInputs({
+        preparedVersion: prepared ? '0.2.1-dev.2' : '', resumeVersion, authorizedSha: 'a'.repeat(40), channel: 'dev',
+      }));
+    }
+  }
+});
