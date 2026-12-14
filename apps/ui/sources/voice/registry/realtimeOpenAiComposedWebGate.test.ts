@@ -494,6 +494,7 @@ describe('realtime_openai source-composed WebRTC gate', () => {
   afterEach(async () => { await environment?.dispose(); });
 
   it('connects to the selected custom Provider origin with only its bound bearer', async () => {
+    hostedVadBoundary.start.mockClear();
     const [{ once }, { WebSocket, WebSocketServer }, { TestVoiceAudioContext },
       { createAccountProviderActionExecuteV1 }, { DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1, PROVIDER_CONNECTIONS_ROWS_ROUTE_V1 },
       { createPlainAccountEncryptionCurrentnessFixture }, { formatSharedSavedSecretRefV1 },
@@ -566,6 +567,7 @@ describe('realtime_openai source-composed WebRTC gate', () => {
       await composed.runtime.adapter.start({ sessionId: '', requestedTargetSessionAddress: null, initialContext: '' });
       expect(composed.runtime.adapter.getSnapshot()).toMatchObject({ status: 'connected' });
       expect(handshakes).toEqual([{ url: '/voice/realtime?model=gpt-realtime', protocol: `realtime,openai-insecure-api-key.${bearer}` }]);
+      expect(hostedVadBoundary.start).not.toHaveBeenCalled();
       await composed.runtime.adapter.stop({ sessionId: composed.controlSessionId });
       expect(voiceRequest).not.toHaveBeenCalledWith('/v1/voice/token');
       voiceRequest.mockClear();

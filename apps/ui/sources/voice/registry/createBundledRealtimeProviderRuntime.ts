@@ -9,7 +9,6 @@ import type {
 import { readVoiceProviderCredentialRemediationCode } from '@happier-dev/protocol/voice/providerOperations';
 import { hostedVoiceDeadlineCauseSchema, type HostedVoiceDeadlineCause } from '@happier-dev/protocol/voice/hostedVoice';
 import type { VoiceRealtimeJsonValue } from '@happier-dev/protocol/voice/realtime/events';
-import { HAPPIER_HOSTED_VOICE_PROVIDER_ID } from '@happier-dev/protocol/voice/settings/providerSettings';
 import type {
   PluginVoiceAgentSessionRealtimeService,
   VoiceProviderExecutionAuthority,
@@ -507,28 +506,26 @@ export function createBundledRealtimeProviderRuntime(
     });
   };
 
-  const getInterruptionPolicy = () => {
-    const capabilities = config.resolveSurfaceCapabilities(host.getSettings());
+  const getInterruptionPolicy = (capabilities = config.resolveSurfaceCapabilities(host.getSettings())) => {
     if (capabilities?.interruptionPolicy === 'provider_immediate') return 'provider_immediate';
     return capabilities?.bargeInEnabled === true
       ? capabilities.interruptionPolicy ?? 'client_two_stage'
       : 'disabled';
   };
   const isClientBargeInEnabled = () => getInterruptionPolicy() === 'client_two_stage';
-  const endHostedSpeechCandidate = ({ sessionId }: { sessionId: string }): void => {
+  const endLocalSpeechCandidate = ({ sessionId }: { sessionId: string }): void => {
     if (sessionId === String(runtime?.getOwnedAttemptId())) bargeInCoordinator?.onLocalSpeechEnded();
   };
-  const hostedWebVad = providerId === HAPPIER_HOSTED_VOICE_PROVIDER_ID && host.getPlatform() === 'web'
-    ? createWebVadController({
-        onSpeechCandidateStart: ({ sessionId }) => {
-          if (sessionId === String(runtime?.getOwnedAttemptId()) && !mic.isMuted()) {
-            bargeInCoordinator?.onLocalSpeechStarted();
-          }
-        },
-        onEndpointSignal: endHostedSpeechCandidate,
-        onSpeechCandidateFalseAlarm: endHostedSpeechCandidate,
-      })
-    : null;
+  let webVad: ReturnType<typeof createWebVadController> | null = null;
+  const getWebVad = () => webVad ??= createWebVadController({
+    onSpeechCandidateStart: ({ sessionId }) => {
+      if (sessionId === String(runtime?.getOwnedAttemptId()) && !mic.isMuted()) {
+        bargeInCoordinator?.onLocalSpeechStarted();
+      }
+    },
+    onEndpointSignal: endLocalSpeechCandidate,
+    onSpeechCandidateFalseAlarm: endLocalSpeechCandidate,
+  });
   const resources = Object.freeze({
     async preflight(input: Readonly<{
       controlSessionId: string; attemptId: number; request: VoiceRealtimeJsonValue; signal: AbortSignal;
@@ -700,14 +697,17 @@ export function createBundledRealtimeProviderRuntime(
             settledMuted,
           );
         }
-        if (hostedWebVad && usesHostPcmCapture && readRequest(input.request).textOnly !== true && isClientBargeInEnabled()) {
-          const { confirmMs, silenceMs } = VOICE_RUNTIME_CONFIG_DEFAULTS.turnTaking.endpointHysteresis;
-          fireAndForget(hostedWebVad.startSession({
-            sessionId: String(input.attemptId),
-            minSpeechMs: confirmMs,
-            redemptionMs: silenceMs,
-            micSession: mic,
-          }), { tag: 'VoiceConversation.hostedWebVad' });
+        if (usesHostPcmCapture && readRequest(input.request).textOnly !== true) {
+          const capabilities = config.resolveSurfaceCapabilities(host.getSettings());
+          if (capabilities?.localSpeechDetector === 'web_vad' && getInterruptionPolicy(capabilities) === 'client_two_stage') {
+            const { confirmMs, silenceMs } = VOICE_RUNTIME_CONFIG_DEFAULTS.turnTaking.endpointHysteresis;
+            fireAndForget(getWebVad().startSession({
+              sessionId: String(input.attemptId),
+              minSpeechMs: confirmMs,
+              redemptionMs: silenceMs,
+              micSession: mic,
+            }), { tag: 'VoiceConversation.webVad' });
+          }
         }
       })();
       attempt.preparePromise = prepare;
@@ -736,7 +736,7 @@ export function createBundledRealtimeProviderRuntime(
         // Teardown precedes the preparation join. Teardown is what invalidates
         // an unsettled acquisition, so joining first makes Stop wait for a
         // `getUserMedia` that only this teardown can release.
-        if (hostedWebVad) await hostedWebVad.stopSession(String(input.attemptId));
+        if (webVad) await webVad.stopSession(String(input.attemptId));
         await releaseAttemptMic();
         await attempt.preparePromise?.catch(() => {});
         await attempt.transcriptCarrierRebindPromise?.catch(() => {});

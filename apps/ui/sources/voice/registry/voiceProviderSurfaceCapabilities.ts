@@ -50,6 +50,7 @@ export function projectDeclaredVoiceSurfaceCapabilities(input: Readonly<{
   pluginId?: string;
   declaration: Extract<VoiceProviderContribution, Readonly<{ kind: 'conversation' }>>;
   providerSettings: ExternalVoiceProviderSettingsDescriptor;
+  localSpeechDetector?: VoiceAdapterSurfaceCapabilities['localSpeechDetector'];
 }>, settings: unknown): VoiceAdapterSurfaceCapabilities | null {
   const voice = voiceSettingsParse(readVoiceSettingsInput(settings));
   const projection = projectExternalVoiceProviderSettings(voice.providers[input.providerId] ?? null, input.providerSettings);
@@ -62,6 +63,7 @@ export function projectDeclaredVoiceSurfaceCapabilities(input: Readonly<{
     allowsGlobalStart: true, controlSessionScope: 'global', requiresVoiceAgentFeature: false,
     bargeInEnabled: turn.bargeIn, cancelResponse: turn.cancelResponse ? 'immediate' : 'unsupported',
     interruptionPolicy: turn.interruptionPolicy ?? (turn.bargeIn ? 'client_two_stage' : 'disabled'),
+    ...(input.localSpeechDetector ? { localSpeechDetector: input.localSpeechDetector } : {}),
     ...(agentRuntime ? { agentRuntime } : {}),
   });
 }

@@ -39,6 +39,8 @@ export type VoiceAdapterSurfaceCapabilities = Readonly<{
   /** Omission is treated as unsupported by the host projection. */
   cancelResponse?: 'unsupported' | 'immediate';
   interruptionPolicy?: VoiceInterruptionPolicy;
+  /** Browser detector provided by the trusted host for this runtime. */
+  localSpeechDetector?: 'web_vad';
   /** Qualified Agent runtime required by runtime-install recovery, when applicable. */
   agentRuntime?: Readonly<{ pluginId: string; localId: string }>;
 }>;

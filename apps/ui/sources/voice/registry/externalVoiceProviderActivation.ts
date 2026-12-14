@@ -1001,7 +1001,12 @@ export function createExternalVoiceProviderRuntimeContribution(input: Readonly<{
       : {}),
     resolveSurfaceCapabilities: input.resolveSurfaceCapabilities ?? ((settings) =>
       projectDeclaredVoiceSurfaceCapabilities({ providerId, declaration, providerSettings,
-        pluginId: input.providerRef?.pluginId }, settings)),
+        pluginId: input.providerRef?.pluginId,
+        // The authorized bundled Hosted binding is the only sender of this service.
+        ...(input.platform === 'web' && input.createInvocationHostedConversation
+          ? { localSpeechDetector: 'web_vad' as const }
+          : {}),
+      }, settings)),
     ...(runtime.outputLevelMeter ? { outputLevelMeter: runtime.outputLevelMeter } : {}),
   });
   const contribution = createBundledRealtimeProviderRuntime(input.host, config);
