@@ -76,6 +76,41 @@ describe('initializeBackendRunSession', () => {
   beforeEach(() => vi.stubEnv(HAPPIER_DAEMON_PENDING_FIRST_INPUT_ENV_KEY, undefined))
   afterEach(() => vi.unstubAllEnvs())
 
+  it('lets consumers created against the offline placeholder follow the reconnected session', async () => {
+    const offlineSession = createSessionStub({ sessionId: 'offline-tag', updateMetadata: vi.fn(async () => {}) })
+    const onlineSession = createSessionStub({ sessionId: 'online-session', updateMetadata: vi.fn(async () => {}) })
+    let swapSession: ((session: ApiSessionClient) => void | Promise<void>) | undefined
+    const result = await initializeBackendRunSession({
+      api: { getOrCreateSession: async () => null, sessionSyncClient: () => offlineSession },
+      sessionTag: 'tag-offline-consumer',
+      metadata: {} as Metadata,
+      state: { controlledByUser: false },
+      uiLogPrefix: '[test]',
+      startupMetadataOverrides: { permissionModeOverride: { mode: 'default', updatedAt: 1 } },
+      allowOfflineStub: true,
+    }, {
+      setupOfflineReconnectionFn: (opts) => {
+        swapSession = opts.onSessionSwap
+        return { session: offlineSession, reconnectionHandle: null, isOffline: true }
+      },
+      primeAgentStateForUiFn: () => {},
+      reportSessionToDaemonIfRunningFn: async () => {},
+      persistTerminalAttachmentInfoIfNeededFn: async () => {},
+      sendTerminalFallbackMessageIfNeededFn: () => {},
+    })
+    // A runtime keeps the session it was created with for the whole run.
+    const capturedByRuntime = result.session
+    Object.assign(capturedByRuntime, { getPermissionMode: () => 'default' })
+
+    await swapSession?.(onlineSession)
+    await capturedByRuntime.updateMetadata((metadata) => metadata)
+
+    expect(capturedByRuntime.sessionId).toBe('online-session')
+    expect(onlineSession.updateMetadata).toHaveBeenCalledTimes(1)
+    expect(offlineSession.updateMetadata).not.toHaveBeenCalled()
+    expect((capturedByRuntime as { getPermissionMode?: () => string }).getPermissionMode?.()).toBe('default')
+  })
+
   it('configures an attached session before reporting it to the daemon', async () => {
     const metadata = { terminal: { mode: 'tmux' } } as unknown as Metadata
     const state = { controlledByUser: false } as AgentState
@@ -1279,7 +1314,7 @@ describe('initializeBackendRunSession', () => {
 
     expect(result.attachedToExistingSession).toBe(false)
     expect(result.reportedSessionId).toBeNull()
-    expect(result.session).toBe(offlineSession)
+    expect(result.session.sessionId).toBe('offline-tag')
     expect(primed).toEqual(['offline-tag'])
     expect(daemonReports).toEqual([])
     expect(persisted).toEqual([])

@@ -58,7 +58,6 @@ import {
 import { connectionState } from '@/api/offline/serverConnectionErrors';
 import type { ApiSessionClient } from '@/api/session/sessionClient';
 import { createCurrentSessionTranscriptPort } from '@/api/session/createCurrentSessionTranscriptPort';
-import { createCurrentSessionView } from '@/api/session/createCurrentSessionView';
 import {
     DeferredApiSessionClient,
     type DeferredApiSessionTarget,
@@ -919,8 +918,6 @@ export async function runCodex(opts: {
     });
     stopRunSessionSpan();
     session = initializedSession.session;
-    // Long-lived runtimes read the runner's current session, so an offline start follows onSessionSwap.
-    const currentSessionView = createCurrentSessionView(() => session);
     if (useCodexAppServer) {
         codexAppServerProviderInputOutcomes = createCodexAppServerProviderInputOutcomeBridge(session, {
             isCurrentRuntimeMode: () => useCodexAppServer,
@@ -1938,7 +1935,7 @@ export async function runCodex(opts: {
             directory,
             reasoningSummary,
             processEnv: codexProviderProcessEnv,
-            session: currentSessionView,
+            session,
             messageBuffer,
             mcpServers,
             permissionHandler,
@@ -1994,7 +1991,7 @@ export async function runCodex(opts: {
                     : {}),
             initialConnectedServiceRuntimeIdentity,
             initializeChatGptAuthTokens: !useCodexAppServerDaemonProxy,
-            session: currentSessionView,
+            session,
             transcriptSession: createCurrentSessionTranscriptPort(() => session),
             onThinkingChange: (value) => { thinking = value; },
             permissionHandler,
@@ -2175,7 +2172,7 @@ export async function runCodex(opts: {
 
         const handleMcpMessage = createCodexMcpMessageHandler({
             logger,
-            session: currentSessionView,
+            session,
             messageBuffer,
             sendReady,
             publishCodexThreadIdToMetadata,

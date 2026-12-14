@@ -38,6 +38,7 @@ import {
   createPendingFirstInputCommitter,
 } from '@/daemon/spawn/pendingFirstInput'
 import { logger } from '@/ui/logger'
+import { createCurrentSessionView } from '@/api/session/createCurrentSessionView'
 
 export interface InitializeBackendRunSessionOptions {
   api: Pick<ApiClient, 'getOrCreateSession' | 'sessionSyncClient'>
@@ -441,7 +442,8 @@ export async function initializeBackendRunSession(
     )
   }
 
-  const { session, reconnectionHandle } = setupOfflineReconnectionFn({
+  let offlineRunSession: ApiSessionClient | null = null
+  const { session, reconnectionHandle, isOffline } = setupOfflineReconnectionFn({
     api: opts.api as ApiClient,
     sessionTag: opts.sessionTag,
     metadata,
@@ -451,6 +453,7 @@ export async function initializeBackendRunSession(
     configureSessionClient: opts.configureSessionClient,
     onNotify: opts.offlineNotify,
     onSessionSwap: async (newSession) => {
+      offlineRunSession = newSession
       await preparedRuntimeActivity.attachSession(newSession)
       if (opts.onSessionSwap) {
         try {
@@ -499,7 +502,8 @@ export async function initializeBackendRunSession(
   }
 
   return {
-    session,
+    // Consumers created during an offline start keep this object for the whole run; it follows the swap.
+    session: isOffline ? createCurrentSessionView(() => offlineRunSession ?? session) : session,
     reconnectionHandle,
     reportedSessionId,
     attachedToExistingSession: false,
