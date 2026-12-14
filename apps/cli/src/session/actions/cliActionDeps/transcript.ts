@@ -1,7 +1,20 @@
 import type { CliActionDepsParams } from './types';
 import type { ActionExecutorDeps, ActionExecutorContext } from '@happier-dev/protocol';
+import { SignedHomeAuthorizationHttpError } from '@/api/client/homeAuthorizationHttpFailure';
+import { readHomeRefusalCode } from '@/api/client/httpStatusError';
 import type { getSessionEvents } from '@/session/services/getSessionEvents';
 import type { getSessionTranscript } from '@/session/services/getSessionTranscript';
+
+/**
+ * The Home's typed refusal of this read is the read's result; any other failure still throws. So does a signed
+ * request's refusal, which is already a complete Action failure with its request id, phase and remedy.
+ */
+function homeRefusalResult(error: unknown): Readonly<{ ok: false; errorCode: string; errorMessage: string }> {
+  const code = error instanceof SignedHomeAuthorizationHttpError ? null : readHomeRefusalCode(error);
+  if (code === null) throw error;
+  return { ok: false, errorCode: code, errorMessage: code };
+}
+
 export function createCliTranscriptActionDeps(
   params: Pick<CliActionDepsParams, 'credentials' | 'resolveServerFeaturesSnapshot'>,
   { resolveServerRequestHeaders }: Readonly<{
@@ -28,7 +41,7 @@ export function createCliTranscriptActionDeps(
 	        format: normalizedFormat,
 	        includeMeta: includeMeta === true,
 	        includeStructuredPayload: includeStructuredPayload === true,
-	      });
+	      }).catch(homeRefusalResult);
 	    },
 
     sessionInputResultGet: async ({ context, sessionId, localId, projection, callerPluginId, serverId, signal }) => {
@@ -100,7 +113,7 @@ export function createCliTranscriptActionDeps(
         ...(maxCharsPerMessage !== undefined ? { maxCharsPerMessage } : {}),
         ...(maxRawPayloadChars !== undefined ? { maxRawPayloadChars } : {}),
         ...(signal ? { signal } : {}),
-      });
+      }).catch(homeRefusalResult);
     },
 
     sessionEventsGet: async ({
@@ -140,7 +153,7 @@ export function createCliTranscriptActionDeps(
         ...(typeof includeStructuredPayload === 'boolean' ? { includeStructuredPayload } : {}),
         ...(typeof maxTextChars === 'number' ? { maxTextChars } : {}),
         ...(typeof maxPayloadChars === 'number' ? { maxPayloadChars } : {}),
-      });
+      }).catch(homeRefusalResult);
     },
 
     sessionRecentMessagesGet: async ({ sessionId, limit, cursor, includeUser, includeAssistant, maxCharsPerMessage }) => {
@@ -159,7 +172,7 @@ export function createCliTranscriptActionDeps(
           ...(includeAssistant === false ? [] : ['assistant' as const]),
         ],
         ...(Object.prototype.hasOwnProperty.call({ maxCharsPerMessage }, 'maxCharsPerMessage') ? { maxCharsPerMessage: maxCharsPerMessage ?? null } : {}),
-      });
+      }).catch(homeRefusalResult);
     },
   };
 }

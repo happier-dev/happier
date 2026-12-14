@@ -59,3 +59,12 @@ export function createAuthenticationHttpStatusError(
   if (refusalCode) return createHttpStatusError(status, `Happier server refused this request: ${refusalCode}`, refusalCode);
   return createHttpStatusError(status, message, 'not_authenticated');
 }
+
+/**
+ * The Home's typed refusal carried by an HTTP failure, at any status (Team sign-in refuses with 403 and 503),
+ * or null. `not_authenticated` is a sign-in failure, not a refusal.
+ */
+export function readHomeRefusalCode(error: unknown): string | null {
+  if (!(error instanceof HttpStatusError) || !('code' in error)) return null;
+  return typeof error.code === 'string' && error.code !== 'not_authenticated' ? error.code : null;
+}

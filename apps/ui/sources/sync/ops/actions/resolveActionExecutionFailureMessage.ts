@@ -375,6 +375,8 @@ function readFailureFallbackMessage(record: Record<string, unknown>, options?: F
     if (code === 'approval_required') return options?.notAppliedMessage ?? t('notifications.activity.permissionFallbackBody');
     if (code === 'approval_stale') return t('approvals.staleFailure');
     if (code === 'present_user_required') return t('settingsActions.reasons.presentUserRequired');
+    if (code === 'team_authentication_required') return t('session.access.authenticationRequired');
+    if (code === 'team_authentication_unavailable') return t('session.access.authenticationUnavailable');
     if (code === 'approval_canceled' || code === 'plugin_action_current_intent_rejected') {
         return options?.notAppliedMessage ?? t('voiceSurface.actionCanceled');
     }

@@ -1,7 +1,7 @@
 import { readActionErrorCodeV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { SessionControlErrorCodeSchema } from '@happier-dev/protocol/sessions/control/errorCode';
 import { TailscaleCommandError } from '@happier-dev/cli-common/tailscale';
-import { HttpStatusError, readHttpStatus } from '@/api/client/httpStatusError';
+import { readHomeRefusalCode } from '@/api/client/httpStatusError';
 
 export type ControlCliMappedError = Readonly<{ code: string; unexpected: boolean; message?: string }>;
 
@@ -56,10 +56,10 @@ export function mapUnknownErrorToControlError(
     return { code: rawCode, unexpected: false, ...(error instanceof Error && error.message ? { message: error.message } : {}) };
   }
 
-  // A typed server 403 is a refusal with its own reason (httpStatusError owner), not a sign-in failure.
-  if (rawCode && rawCode !== 'not_authenticated' && (messageFallback === 'legacy' || error instanceof HttpStatusError)
-    && readHttpStatus(error) === 403) {
-    return { code: rawCode, unexpected: false, ...(error instanceof Error && error.message ? { message: error.message } : {}) };
+  // The Home's typed refusal is its own reason, not a sign-in failure.
+  const homeRefusal = readHomeRefusalCode(error);
+  if (homeRefusal) {
+    return { code: homeRefusal, unexpected: false, ...(error instanceof Error && error.message ? { message: error.message } : {}) };
   }
 
   if (errorRecord && 'name' in errorRecord && errorRecord.name === 'HappierTransportError') {

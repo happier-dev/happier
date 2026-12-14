@@ -640,6 +640,14 @@ describe('Action failure presentation', () => {
             expect(resolveActionExecutionErrorMessage({ code: errorCode }, 'Operation failed')).toBe(t(key));
         }
     });
+    it('asks for the Team sign-in when the Home refuses a Session read for it, never the raw code', () => {
+        const failure = { ok: false, errorCode: 'team_authentication_required', error: 'team_authentication_required' };
+        expect(resolveActionExecutionFailureMessage(failure, 'fallback')).toBe(t('session.access.authenticationRequired'));
+        expect(presentActionExecutionFailure(failure, 'Request failed', { closedCodesOnly: true }).reason)
+            .toBe(t('session.access.authenticationRequired'));
+        expect(resolveActionExecutionFailureMessage({ ok: false, errorCode: 'team_authentication_unavailable',
+            error: 'team_authentication_unavailable' }, 'fallback')).toBe(t('session.access.authenticationUnavailable'));
+    });
     it('says that a reply Happier could not read was unreadable, never the raw code', () => {
         // The exact-Home Session reader's typed cause reaches the person as the Action's own code.
         const failure = { ok: false, errorCode: 'invalid_response', error: 'invalid_response' };

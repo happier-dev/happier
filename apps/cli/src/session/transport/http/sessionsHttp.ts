@@ -47,7 +47,7 @@ import type { SessionTeamCredentialBindingIntentListV1, SessionTeamCredentialBin
 
 import { resolveCliFeatureDecision } from '@/features/featureDecisionService';
 import type { CliServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
-import { createAuthenticationHttpStatusError, createHttpStatusError, HttpStatusError, isAuthenticationStatus } from '@/api/client/httpStatusError';
+import { createAuthenticationHttpStatusError, createHttpStatusError, HttpStatusError, isAuthenticationStatus, readServerRefusalCode } from '@/api/client/httpStatusError';
 import { SignedHomeAuthorizationHttpError } from '@/api/client/homeAuthorizationHttpFailure';
 import {
   buildCurrentAccountStoredContentCompatibilityHttpHeaders,
@@ -219,8 +219,8 @@ function throwAuthenticationStatusError(status: 401 | 403, body: unknown): never
   throw createAuthenticationHttpStatusError(status, `Unauthorized (${status})`, body);
 }
 
-function throwUnexpectedStatusError(path: string, status: number): never {
-  throw createHttpStatusError(status, `Unexpected status from ${path}: ${status}`);
+function throwUnexpectedStatusError(path: string, status: number, body?: unknown): never {
+  throw createHttpStatusError(status, `Unexpected status from ${path}: ${status}`, readServerRefusalCode(body) ?? undefined);
 }
 
 class SessionListQueryHttpError extends HttpStatusError {
@@ -487,7 +487,7 @@ async function readSessionByIdPayload(params: SessionByIdRequest) {
     }
   }
   if (response.status !== 200) {
-    throwUnexpectedStatusError(`/v2/sessions/${params.sessionId}`, response.status);
+    throwUnexpectedStatusError(`/v2/sessions/${params.sessionId}`, response.status, response.data);
   }
 
   return parseSessionByIdResponse(response.data, params.sessionId, accessProjectionVersion);
