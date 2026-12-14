@@ -32,7 +32,7 @@ import { createServer } from 'node:http';
 import { afterEach, describe, expect, it, onTestFailed, onTestFinished, vi } from 'vitest';
 import { encodePlainArtifactStoredContent, decodePlainArtifactStoredContent, ARTIFACT_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { createDeploymentEnvironmentDetailV1, createDeploymentReceiptDetailV1 } from '@happier-dev/deployments/testing/v1';
-import { createDeploymentReceiptHeaderV1, createDeploymentVariableBindingV1 } from '@happier-dev/deployment-protocol/testing/v1';
+import { createDeploymentEnvironmentHeaderV1, createDeploymentReceiptHeaderV1, createDeploymentVariableBindingV1 } from '@happier-dev/deployment-protocol/testing/v1';
 import { ActionExecuteFailureSchema, createActionExecuteFailureError, createActionExecuteResultSchema, isActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { settleActionOutput } from '@happier-dev/protocol/actions/executor/resultProjection';
 import { ACTION_IDS } from '@happier-dev/protocol/actions/actionIds';
@@ -753,7 +753,9 @@ describe('installed deployment storage and target composition', () => {
             v: 1, homeServerIdentityId: 'srv_keyless_home', canonicalServerUrl: profile.serverUrl, revision: 1,
             endpoints: [{ kind: 'https', url: profile.serverUrl }],
         } });
-        const detail = createDeploymentEnvironmentDetailV1();
+        const detail = createDeploymentEnvironmentDetailV1({
+            environment: createDeploymentEnvironmentHeaderV1({ controllerMachineId: null }),
+        });
         const receipt = createDeploymentReceiptDetailV1();
         const link = detail.targetLinks[0]!.targetLink;
         detail.environment.controllerMachineId = 'machine-a';
