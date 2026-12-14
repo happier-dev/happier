@@ -1998,7 +1998,10 @@ export function buildRemoteExecCommand(
     if (policy.admissionScript && ['sh', 'bash'].includes(commandBasename(args[0])) && args.length === 3) {
       args = [args[0], args[1], policy.admissionScript];
     }
-    const body = ['set -euo pipefail', `cd -- ${posixQuote(repoDir)}`];
+    // The run's one arrival covers its preparation and its payload admission.
+    const runArrival = environment.HAPPIER_COMMIT_GATE_ARRIVED_AT || String(Date.now());
+    const body = ['set -euo pipefail', `cd -- ${posixQuote(repoDir)}`,
+      `export HAPPIER_COMMIT_GATE_ARRIVED_AT=${posixQuote(runArrival)}`];
     const defaultBuildMode = environment.HAPPIER_WORKSPACE_BUILD_MODE ?? preparation?.defaultBuildMode
       ?? policy.preparationBuildMode;
     body.push(`export HAPPIER_WORKSPACE_BUILD_MODE=${posixQuote(defaultBuildMode)}`);

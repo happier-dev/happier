@@ -603,10 +603,11 @@ test('a replayed commit retains its original arrival in each gate class', { ...l
   }
 });
 
-test('a run\'s preparation step queues at the run\'s carried arrival', { ...linux, timeout: 6000 }, async t => {
+test('every admission of a run queues at the run\'s carried arrival', { ...linux, timeout: 6000 }, async t => {
   // nl1 2026-12-14 19:41 UTC: a placed compile run's dependency install queued at
   // position 138 as a fresh arrival, and its compile would queue again after it.
-  for (const className of ['dependency-install', 'package-dist']) {
+  // P03 ruling 2026-12-14: the run's one arrival holds for every class it takes.
+  for (const className of ['dependency-install', 'package-dist', 'validation', 'compilation']) {
     await t.test(className, async t => {
       const chargeKiB = HEAVYWEIGHT_COMMAND_RESOURCES[className].memoryKiB;
       const totalMemoryKiB = chargeKiB + 100;
@@ -629,6 +630,18 @@ test('a run\'s preparation step queues at the run\'s carried arrival', { ...linu
       assert.deepEqual(order, ['run preparation', 'newcomer']);
     });
   }
+});
+
+test('an admitted command hands its run arrival to the commands it starts', linux, async t => {
+  const { root } = await fixture(t);
+  const before = Date.now();
+  const output = join(root, 'payload-arrival');
+  const status = await runAdmissionCommand({ root, className: 'validation', floorKiB: 1, machine: 'fixture',
+    repoDir: root, cacheBaseDir: root, env: {}, command: process.execPath,
+    args: ['-e', `require('node:fs').writeFileSync(${JSON.stringify(output)}, process.env.HAPPIER_COMMIT_GATE_ARRIVED_AT ?? '')`] });
+  assert.equal(status, 0);
+  const arrival = Number(await readFile(output, 'utf8'));
+  assert.ok(arrival >= before && arrival <= Date.now(), `the payload names its run's arrival (${arrival})`);
 });
 
 test('an overdue head keeps its held memory across a broker succession (nl1/controller 2026-11-18)', linux, async t => {

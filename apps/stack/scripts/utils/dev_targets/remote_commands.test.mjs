@@ -3478,6 +3478,19 @@ esac
   await assert.rejects(access(trace), { code: 'ENOENT' });
 });
 
+test('a prepared remote run exports one arrival for its preparation and its payload', () => {
+  // nl1 2026-12-14: a run's dependency bootstrap and its main command queued as two arrivals.
+  const target = { ...posix, repoDir: 'happier', cliHomeDir: '/fixture/home' };
+  const dispatch = environment => buildRemoteExecCommand(target, { executionId, commandArgs: ['/usr/bin/true'], environment,
+    admissionClass: 'targeted-validation', preparation: { bootstrap: true, validationKind: 'source-test' } });
+  // The script is shell-quoted several times inside the SSH command.
+  const arrival = command => /export HAPPIER_COMMIT_GATE_ARRIVED_AT=\D{0,200}?(\d+)/u.exec(command)?.[1];
+  const before = Date.now();
+  const fresh = Number(arrival(dispatch({})));
+  assert.ok(fresh >= before && fresh <= Date.now(), 'the dispatch names the run arrival');
+  assert.equal(arrival(dispatch({ HAPPIER_COMMIT_GATE_ARRIVED_AT: '1797232500000' })), '1797232500000');
+});
+
 test('preparation precedes payload admission, preserves cwd/env and stops on preparation failure', async (t) => {
   const { root } = await createTempFixture(t, { prefix: 'hstack-whole-operation-' });
   const { launcher } = await installNativeAdmissionFixture({ root });

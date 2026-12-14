@@ -234,6 +234,14 @@ export async function runAdmittedTask({ root, className, floorKiB, machine,
       queueFirst = env.HAPPIER_ADMISSION_PREPARATION_QUEUE_FIRST === '1';
     }
   }
+  // A run keeps one arrival across every admission it takes: its preparation,
+  // its main step and the commands it starts (P03 ruling 2026-12-14). A commit
+  // packet's original arrival, a worker dispatch's or this first admission's
+  // travels in the environment under the packet's historical name.
+  const carriedArrival = Number(env.HAPPIER_COMMIT_GATE_ARRIVED_AT);
+  const runArrivedAt = Number.isSafeInteger(carriedArrival) && carriedArrival > 0
+    ? Math.min(Date.now(), carriedArrival) : Date.now();
+  env = { ...env, HAPPIER_COMMIT_GATE_ARRIVED_AT: String(runArrivedAt) };
   // Acquire the selected host-global coherence slot jointly with memory. A queued
   // checkout holds neither resource. A nested API must inherit the same lease.
   const coherence = className === COMMIT_TYPE_COHERENCE_ADMISSION_CLASS
@@ -348,14 +356,7 @@ export async function runAdmittedTask({ root, className, floorKiB, machine,
     let admittedDuration;
     const judgment = await admissionJudgment({ repoDir, component, commandArgs, selectedFiles, treeIds, projects,
       env, signal: cancellation.signal });
-    const now = Date.now();
-    // Gate writers provide the original arrival only after a passed packet replays.
-    // A worker run carries its dispatch arrival the same way, so its preparation
-    // and its gate step keep one queue position instead of queueing twice.
-    const gateArrival = className?.startsWith('gate-') || PREPARATION_ADMISSION_CLASSES.has(className)
-      ? Number(env.HAPPIER_COMMIT_GATE_ARRIVED_AT) : NaN;
-    const arrivedAt = Number.isSafeInteger(gateArrival) && gateArrival > 0
-      ? Math.min(now, gateArrival) : now;
+    const arrivedAt = runArrivedAt;
     const ownsScope = !env.HAPPIER_HEAVYWEIGHT_ADMISSION_SLOT && !env.HAPPIER_HEAVYWEIGHT_ADMISSION_TOKEN;
     const ownsWorkerScope = ownsScope && process.platform === 'linux' && env.HAPPIER_DEV_TARGET_EXECUTION === '1';
     const compilerScopeBudget = ownsWorkerScope && isTypeScriptCompilationClass(resourceClass)
@@ -805,6 +806,9 @@ function applyWorkerLimitToArgs(command, args, env) {
 }
 
 export async function runAdmissionCommand({ command, args = [], authoredArgs, validationPreparation, ...options } = {}) {
+  // This command's first arrival also covers its native preparation and readmission.
+  const runEnv = options.env ?? process.env;
+  if (!runEnv.HAPPIER_COMMIT_GATE_ARRIVED_AT) options.env = { ...runEnv, HAPPIER_COMMIT_GATE_ARRIVED_AT: String(Date.now()) };
   let payloadStarted = false;
   let payloadStartedAt;
   try {
