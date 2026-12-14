@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act } from 'react-test-renderer';
+import { ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1 } from '@happier-dev/protocol/account/encryptionMode';
 import {
     ApprovalRequestV1Schema,
     ApprovalRequestV2Schema} from '@happier-dev/protocol/approvals/approvalRequestV1';
@@ -15,6 +16,7 @@ import { TargetActionApprovalRequestV1Schema } from '@happier-dev/protocol/appro
 // reaches modules imported afterwards (see `installHomeGovernanceBoundaries`).
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 import { decideApprovalAsInbox } from '@/dev/testkit/harness/approvalInbox';
+import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { teamSummaryFixture } from '@/dev/testkit/fixtures/teamFixtures';
 import {
     createHomeGovernanceHarness,
@@ -353,12 +355,14 @@ describe('useApprovalArtifact', () => {
     it('requests the approval actor grants while Account encryption mode is unresolved', async () => {
         const serverId = await addHome(HOME_IDENTITY);
         const artifactId = await openPresentUserApproval(serverId);
-        const encryptionPath = '/v1/account/encryption';
+        const encryptionPath = ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1;
         const grantsPath = `/v1/artifacts/${artifactId}/access/grants`;
         const earlierModeReads = harness.requestsFor(encryptionPath).length;
         let release!: () => void;
         const held = new Promise<void>(resolve => { release = resolve; });
-        harness.answer(serverId, encryptionPath, { respondAfter: held, body: { mode: 'plain', updatedAt: 0 } });
+        harness.answer(serverId, `GET ${encryptionPath}`, {
+            respondAfter: held, body: createPlainAccountEncryptionCurrentnessFixture(),
+        });
         harness.answer(serverId, grantsPath, { status: 404 });
         const hook = await renderHook(() => useApprovalArtifact({ artifactId, serverId, includeAccountActorRoster: true }));
         try {
