@@ -3875,6 +3875,7 @@ export function HostCollection<Item>(props: HostCollectionProps<Item>): ReactEle
       height={metrics.tableRow}
       fields={anatomy.fields ?? NO_FIELDS}
       pageRowInsetPx={pageSections && rowGeometry === 'list' ? pageRowInsetPx : null}
+      pageRowSlotPx={rowAccessoryWidth}
     />
   );
 
@@ -4476,6 +4477,8 @@ function CollectionSummaryRows(props: Readonly<{
   fields: readonly Readonly<{ key: string; priority: number }>[];
   /** A page list's row inset: the title then stands where the rows' titles do, after their leading column. */
   pageRowInsetPx: number | null;
+  /** A page list's row control slot: its totals' figures end where its rows' figures do, before that slot. */
+  pageRowSlotPx: number;
   /** A table in a flat section: the rules run between the section's text edges, not across the rows' bleed. */
   onSectionTextEdges?: boolean;
 }>): ReactElement {
@@ -4490,7 +4493,9 @@ function CollectionSummaryRows(props: Readonly<{
           key={row.key}
           {...(row.testID === undefined ? {} : { testID: row.testID })}
           style={[tableRowContentStyle, { minHeight: props.height - 2, borderTopWidth: 1, borderTopColor: palette.rowDivider },
-            props.geometry === 'table' ? { paddingRight: props.paddingEnd } : { paddingRight: TABLE.insetTrailing },
+            props.geometry === 'table' ? { paddingRight: props.paddingEnd }
+              : props.pageRowInsetPx !== null ? { paddingRight: props.pageRowInsetPx - 1 + props.pageRowSlotPx }
+              : { paddingRight: TABLE.insetTrailing },
             props.geometry === 'table' && props.onSectionTextEdges === true
               ? [flatSectionTableRuleStyle, { paddingLeft: 0, paddingRight: props.paddingEnd - TABLE.insetEnd }] : null,
             // A page list's totals start their hairline where its rows' hairlines do, at the title edge after the

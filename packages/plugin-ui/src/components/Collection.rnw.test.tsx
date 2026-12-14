@@ -5106,6 +5106,8 @@ describe('the table sheet', () => {
     });
     try {
       view.measure(360);
+      const totalPaddingEnd = () => Number.parseFloat(getComputedStyle(view.query('total')!).paddingRight || '0');
+      const totalBefore = totalPaddingEnd();
       const row = view.query('row:a')!.closest('[role="row"]') ?? view.query('row:a')!.parentElement!;
       let cell: HTMLElement | null = view.query('menu:a')!;
       while (cell !== null && cell !== row && Reflect.get(cell, '__reactLayoutHandler') === undefined) cell = cell.parentElement;
@@ -5115,6 +5117,8 @@ describe('the table sheet', () => {
       const rowB = view.query('row:b')!.closest('[role="row"]') ?? view.query('row:b')!.parentElement!;
       const holdsSlot = [...rowB.querySelectorAll<HTMLElement>('*')].some((node) => getComputedStyle(node).minWidth === '28px');
       expect(holdsSlot).toBe(true);
+      // Its totals stand on that same edge: they end past the slot as its rows' figures and its sort header do.
+      expect(totalPaddingEnd() - totalBefore).toBeGreaterThanOrEqual(28);
     } finally {
       view.unmount();
     }
