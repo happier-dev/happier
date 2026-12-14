@@ -550,13 +550,18 @@ export async function runTriageConfiguredHandoffV1(
                 (repository === undefined || link.provider === repository.kind)
                 && (sourceUrl === undefined || link.url === sourceUrl));
             if (matchingBindings.length > 1 || (sourceUrl === undefined && matchingBindings.length > 0)) throw unavailableFix();
-            const binding = matchingBindings[0];
+            const relation = matchingBindings[0];
+            const mode = relation?.watch.policy.mode;
+            // A paused or exhausted fixing Watch still owns its delivery decision.
+            // Retained Watch sends must also reach their original owner after a policy change.
+            const legacyWatchRetry = configuredFixWatchBindingId === undefined && retained?.state.uncertainPhase === 'send';
+            const binding = mode === 'address' || mode === 'autoFix'
+                || typeof configuredFixWatchBindingId === 'string' || legacyWatchRetry ? relation : undefined;
             if (!binding && !verifiedReviewWorkspace && retainedDirectFix === undefined) throw unavailableFix();
             const bindingId = binding?.bindingId ?? null;
             // A retry must stay with the owner that may already have accepted the input.
-            // Older uncertain PR Fix receipts could only have dispatched through Watch.
             if (configuredFixWatchBindingId !== undefined ? configuredFixWatchBindingId !== bindingId
-                : retained?.state.uncertainPhase === 'send' && bindingId === null) throw unavailableFix();
+                : legacyWatchRetry && bindingId === null) throw unavailableFix();
 
             configuredFixWatchBindingId = bindingId;
             if (!binding) result = await dispatchSessionAction();

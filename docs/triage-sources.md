@@ -1671,6 +1671,8 @@ the person. The former `stopWhenMerged` setting had no effect on Watch
 admission and is no longer offered or written. Existing stored bindings and
 Account settings remain readable; the retired field is ignored.
 
+### Configured pull request Fix
+
 In 0.3 development, a headless configured PR Fix can start a new Session
 when its launch Profile and a matching Project resolve the Agent and checkout.
 The starting Workflow runs under its starter’s Action authority. Triage carries
@@ -1681,10 +1683,12 @@ starts continue to use the host's selected-input flow.
 
 In 0.3 development, an existing-Session configured PR Fix uses the selected
 source's checkout verification and Triage's existing link and delivery phases.
-Without a matching PR Watch, it sends through the ordinary Session input Action.
-An exact Watch match delegates delivery to Channels' `deliverConfiguredFix`
-with the verified head and prepared Session attachments. Channels checks the
-native head and owns Watch send and start accounting. The host's
+With no matching PR Watch, or with a matching link in Off, Notify or Analyse
+mode, it sends through the ordinary Session input Action. A matching Address
+or Auto-fix Watch owns delivery, including a refusal when its binding is paused or a hold
+when exhausted. Triage delegates to Channels' `deliverConfiguredFix` with
+the verified head and prepared Session attachments. Channels checks the native
+head and owns Watch send and start accounting. The host's
 immediate-caller attachment rule preserves Triage's declaring-plugin identity.
 A retry of an uncertain send stays with its original delivery owner. When the
 ordinary Session input Action took the dispatch, the retry uses the retained

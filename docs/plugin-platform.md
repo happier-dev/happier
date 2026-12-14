@@ -10153,10 +10153,10 @@ publication and composed runtime validation remain integration boundaries;
 this describes development source, not a released availability claim.
 
 In 0.3 development, an existing-Session configured PR Fix verifies the selected
-source's PR and checkout. When the Session has no matching Watch binding, Triage
-uses the ordinary Session input Action. A matching binding sends through the
-Channels Watch Action's `deliverConfiguredFix` arm. Triage supplies the exact
-Session, binding revision, PR, head, attachments and delivery idempotency key.
+source's PR and checkout. [Triage selects the delivery owner](triage-sources.md#configured-pull-request-fix).
+When Triage delegates to the Channels Watch Action's `deliverConfiguredFix` arm,
+it supplies the exact Session, binding revision, PR, head, attachments and
+delivery idempotency key.
 Channels checks the current native PR head, retains the configured cause on its
 existing input obligation, and reserves the same binding `activeRound` used by
 ingress. Channels sends and reads its own original input result; only an exact

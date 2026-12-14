@@ -35,7 +35,19 @@ import { createActionExecutorBoundaryFixture } from '../../../../tests/src/testk
 import { PLUGIN_MANIFEST } from '../manifest.js';
 import { TRIAGE_RUN_CONFIGURED_ACTION_LOCAL_ID_V1 } from '../actions/configuredActionRunProtocol.js';
 import { buildAgentTargetKeyV2, type AgentExecutionTargetV1 } from '@happier-dev/plugin-sdk/agents';
-import { SessionPullRequestWatchReadResultV1Schema, SessionPullRequestWatchInputV1Schema } from '@happier-dev/channels-protocol/v1';
+import {
+    CONVERSATION_MANAGEMENT_ACTION_IDS_V1, SESSION_PULL_REQUEST_BINDING_ACTION_ID_V1, SESSION_PULL_REQUEST_WATCH_ACTION_ID_V1,
+    SESSION_PULL_REQUEST_LINK_COMPLETIONS_CONTRIBUTION_POINT_REF_V1,
+    SessionPullRequestBindingResultV1Schema, SessionPullRequestWatchReadResultV1Schema, SessionPullRequestWatchInputV1Schema,
+} from '@happier-dev/channels-protocol/v1';
+import { createPluginHttpFixture, createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
+import type { TargetedContributionPointRef } from '@happier-dev/plugin-sdk/contributions';
+import { CHANNELS_PLUGIN, CHANNELS_PROVIDER_POINT_REF } from '../../../channels/src/manifest.js';
+import { activate as activateChannelsAccount } from '../../../channels/src/accountRuntime.js';
+import { CHANNEL_STATE_FIXED_ROW_ID, CHANNEL_STATE_RECORD_KIND } from '../../../channels/src/collections.js';
+import { MemoryCollection } from '../../../channels/src/testkit/memoryCollection.js';
+import { channelsOperationOnlyTargetedContributionsFixture } from '../../../channels/src/testkit/operationOnlyTargetedContributionsFixture.js';
+import { GITHUB_PLUGIN } from '../../../scm-github/src/manifest.js';
 import { requestTriageSessionHandoffV1 } from '@happier-dev/triage-sources/runtime';
 import { createPluginActionInvocation } from '@happier-dev/protocol/plugins/actions/invocation';
 import { TriageLinkEntryToSessionInputV1Schema } from '../actions/sessionLinksProtocol.js';
@@ -85,6 +97,88 @@ const settlement = {
 const repository = { kind: 'github', deployment: 'https://github.com', repository: 'example/repository' } as const;
 const acceptedWorkspace = { checkout: { serverId: 'server-a', workspaceId: 'workspace-a', machineId: 'machine-a',
     rootPath: '/workspaces/example' }, repository };
+
+async function createLinkedPrFixFixture() {
+    const credentialRef = { service: { pluginId: GITHUB_PLUGIN.manifest.id, localId: 'github-account' }, accountId: '99' };
+    const http = createPluginHttpFixture({ async request(request) {
+        const path = new URL(request.url).pathname;
+        const responses: Record<string, unknown> = {
+            '/repos/example/repository': { id: 77, name: 'repository', full_name: 'example/repository', owner: { login: 'example' } },
+            '/user': { id: 99, login: 'native-user' },
+            '/repos/example/repository/issues/comments': [],
+            '/repos/example/repository/issues/17': { id: 305, number: 17, title: 'Existing PR', pull_request: {} },
+            '/search/users': { items: [{ id: 99, login: 'native-user', type: 'User' }] },
+        };
+        if (!(path in responses)) throw new Error(`Unexpected GitHub request ${path}`);
+        return { status: 200, headers: {}, body: new TextEncoder().encode(JSON.stringify(responses[path])) };
+    } });
+    const provider = await createPluginTestkit({ manifest: GITHUB_PLUGIN.manifest, module: GITHUB_PLUGIN,
+        resolveCurrentPluginMaterializationRef: () => ({ pluginId: GITHUB_PLUGIN.manifest.id, machineId: 'machine-a', materializationId: 'github-native-provider' }),
+        services: { http: { ...http, async openWebSocket() { throw new Error('Unexpected socket'); } }, connectedAccounts: {
+            materialize: async () => ({ kind: 'httpHeaders', headers: { authorization: 'Bearer fixture-token' } }),
+        } as unknown as PluginServices['connectedAccounts'] } });
+    const state = new MemoryCollection<Record<string, JsonValue>>();
+    await state.put({ id: CHANNEL_STATE_FIXED_ROW_ID.connectionIdentityKey, 'record-kind': CHANNEL_STATE_RECORD_KIND.connectionIdentityKey, v: 1,
+        payload: { connectionIdentityKey: 'A'.repeat(43) } }, { expectedRevision: 'absent' });
+    const watchSends: JsonValue[] = [];
+    const channels = await createPluginTestkit({ manifest: CHANNELS_PLUGIN.manifest,
+        module: { activate: CHANNELS_PLUGIN.activate, activateAccount: activateChannelsAccount },
+        targetedContributionContributors: [provider],
+        services: {
+            storage: { account: { collection: () => state } } as unknown as PluginServices['storage'],
+            settings: { forScope: () => ({ get: async <T extends JsonValue>() => 3 as T,
+                snapshot: async () => ({ scope: { kind: 'account' as const }, revision: '1', values: {} }),
+                describe: () => [], watch: () => ({ dispose() {} }),
+                set: async () => { throw new Error('Read only'); }, reset: async () => { throw new Error('Read only'); } }) },
+            actions: { execute: async (id: string, value: JsonValue) => {
+                if (id === 'session.targets.resolve') return { coverage: 'complete', addresses: [{ serverId: 'server-a', sessionId: 'session-a' }], error: null };
+                if (id === 'session.status.get') return { session: { id: 'session-a' }, acceptedWorkspace };
+                if (id === 'session.transcript.get') return { ok: true, sessionId: 'session-a', projection: 'externalShareableV1', items: [], scannedThroughSeq: 0, hasMore: false };
+                if (id === 'plugins.settings.list') return { ok: true, kind: id, data: { scope: { kind: 'account' }, target: { kind: 'account' }, revision: '1', fields: [] } };
+                if (id === 'scm.pullRequest.get') return { success: true, pullRequest: {
+                    provider: { id: 'github', kind: 'github', displayName: 'GitHub' }, number: 17, title: 'Existing PR',
+                    url: 'https://github.com/example/repository/pull/17', baseBranch: 'main', headBranch: 'feature',
+                    headRepositoryNameWithOwner: repository.repository, headSha: TESTKIT_OBSERVED_REVISION.headSha, state: 'open',
+                } };
+                if (id === 'session.message.send') {
+                    watchSends.push(value);
+                    return { status: 'accepted', localId: 'watch-input' };
+                }
+                if (id === 'session.input.result.get') return { ok: true, sessionId: 'session-a', localId: 'watch-input', result: { kind: 'pending' } };
+                throw new Error(`Unexpected Channels host Action ${id}`);
+            } } as unknown as PluginServices['actions'],
+        },
+    });
+    const services = { targetedContributions: {
+        observeForSelf<T>(ref: TargetedContributionPointRef<T>, options: { onInvalidated: () => void }) {
+            const point = ref.id === CHANNELS_PROVIDER_POINT_REF.id ? CHANNELS_PROVIDER_POINT_REF
+                : SESSION_PULL_REQUEST_LINK_COMPLETIONS_CONTRIBUTION_POINT_REF_V1;
+            return channelsOperationOnlyTargetedContributionsFixture(channels, point, [GITHUB_PLUGIN.manifest]).observeForSelf(ref, options);
+        },
+    } };
+    const watch = (input: JsonValue) => channels.invokeAction(SESSION_PULL_REQUEST_WATCH_ACTION_ID_V1, input, { surface: 'ui', services });
+    return {
+        watch, watchSends, dispose: async () => { await channels.dispose(); await provider.dispose(); },
+        async link() {
+            const result = SessionPullRequestBindingResultV1Schema.parse(await channels.invokeAction(SESSION_PULL_REQUEST_BINDING_ACTION_ID_V1, {
+                kind: 'attach', sessionId: 'session-a', credentialRef, pullRequest: { repository: repository.repository, number: 17 }, expectedRepositoryId: '77',
+            }, { surface: 'plugin', services }));
+            expect(result.kind).toBe('attached');
+        },
+        async configure(mode: 'notify' | 'address', paused: boolean) {
+            const result = SessionPullRequestWatchReadResultV1Schema.parse(await watch({ kind: 'get', sessionId: 'session-a' }));
+            const binding = result.kind === 'ready' ? result.bindings[0] : undefined;
+            if (!binding) throw new Error('Missing attached pull request');
+            const configured = await watch({ kind: 'configure', sessionId: 'session-a', bindingId: binding.bindingId,
+                expectedRevision: binding.revision, policy: { mode, archiveAfterMerge: false } });
+            if (paused) {
+                const { revision } = configured as { revision: number };
+                await channels.invokeAction(CONVERSATION_MANAGEMENT_ACTION_IDS_V1.bindingSetEnabled,
+                    { bindingId: binding.bindingId, expectedRevision: revision, enabled: false }, { surface: 'ui', services });
+            }
+        },
+    };
+}
 function projectOperation(sourceWorkspace = acceptedWorkspace.checkout) {
     return { kind: 'found', operation: { version: 1, operationId: 'operation-a', revision: 1,
         actionId: 'projects.compute.exec', state: 'succeeded',
@@ -1763,7 +1857,11 @@ describe('configured action execution through the shared Session owner', () => {
         { delivery: 'send', exhausted: false, outcome: 'uncertain', noWatch: true },
         { delivery: 'send', exhausted: false, outcome: 'uncertain', noWatch: true, sourceWithdrawn: true },
         { delivery: 'send', exhausted: false, outcome: 'held', noWatch: true, otherForge: true, requester: 'agent' },
-    ] as const)('verifies an existing PR checkout before $delivery ($requester $exhausted $outcome, no Watch: $noWatch, withdrawn source: $sourceWithdrawn)', async (scenario) => {
+        { delivery: 'send', exhausted: false, outcome: 'uncertain', linkedMode: 'off' },
+        { delivery: 'send', exhausted: false, outcome: 'accepted', linkedMode: 'notify' },
+        { delivery: 'send', exhausted: false, outcome: 'accepted', linkedMode: 'address' },
+        { delivery: 'send', exhausted: false, outcome: 'held', linkedMode: 'address', paused: true },
+    ] as const)('verifies an existing PR checkout before $delivery ($requester $exhausted $outcome, no Watch: $noWatch, withdrawn source: $sourceWithdrawn, linked mode: $linkedMode, paused: $paused)', async (scenario) => {
         const { delivery, exhausted, outcome } = scenario;
         const fromAgent = 'requester' in scenario;
         const noWatch = 'noWatch' in scenario;
@@ -1779,6 +1877,8 @@ describe('configured action execution through the shared Session owner', () => {
         let watchReadUnavailable = 'watchReadUnavailable' in scenario;
         let sourceWithdrawn = false;
         const directRequests: JsonValue[] = [];
+        const linkedMode = 'linkedMode' in scenario ? scenario.linkedMode : undefined;
+        const linkedPr = linkedMode === undefined ? undefined : await createLinkedPrFixFixture();
         const boundaryFailures: unknown[] = [];
         const protocol = { id: TRIAGE_SOURCES_CONTRIBUTION_PROTOCOL_ID_V1, version: TRIAGE_SOURCES_CONTRIBUTION_PROTOCOL_VERSION_V1 };
         const contributor = { pluginId: selected.entryRef.source.pluginId, contributionId: selected.entryRef.source.localId,
@@ -1807,8 +1907,9 @@ describe('configured action execution through the shared Session owner', () => {
             applyComposer: async () => { effects.push('applyComposer'); return { status: 'applied' }; },
             executeAction: async (id: string | Readonly<{ pluginId: string; localId: string }>, value: JsonValue, options?: PluginUiActionExecutionOptions) => {
                 if (typeof id !== 'string' && id.pluginId !== 'happier.triage') {
-                    if (id.pluginId === 'happier.channels' && id.localId === 'session-pull-request-watch-v1') {
+                    if (id.pluginId === 'happier.channels' && id.localId === SESSION_PULL_REQUEST_WATCH_ACTION_ID_V1) {
                         watchRequests.push(value);
+                        if (linkedPr) return linkedPr.watch(value);
                         try {
                             const request = SessionPullRequestWatchInputV1Schema.parse(value);
                             if (request.kind === 'get') {
@@ -1851,7 +1952,13 @@ describe('configured action execution through the shared Session owner', () => {
                     expect(value).toMatchObject({ session: { serverId: 'server-a', sessionId: 'session-a' }, entryRef: selected.entryRef });
                     return sourceWithdrawn ? { kind: 'unavailable' } : { kind: 'verified', checkout: acceptedWorkspace.checkout };
                 }
-                if (triageBoundaryActionId(id) === 'sessions/link-entry-v1') return { v: 1, status: 'linked' };
+                if (triageBoundaryActionId(id) === 'sessions/link-entry-v1') {
+                    if (linkedPr && linkedMode !== undefined) {
+                        await linkedPr.link();
+                        if (linkedMode !== 'off') await linkedPr.configure(linkedMode, 'paused' in scenario);
+                    }
+                    return { v: 1, status: 'linked' };
+                }
                 if (id === 'session.message.send') {
                     expect(options?.sessionAddress).toEqual({ serverId: 'server-a', sessionId: 'session-a' });
                     expect(value).toMatchObject({ sessionId: 'session-a', idempotencyKey: expect.any(String),
@@ -1920,6 +2027,43 @@ describe('configured action execution through the shared Session owner', () => {
             if (!result.ok) throw new Error(JSON.stringify(result));
             return TriagePublicHandoffActionResultV1Schema.parse(result.result);
         };
+        if (linkedPr) {
+            const run = (request = input) => handler(request, { ui: host, signal, sessionTargetsV1: { targets: [address] } } as unknown as TestAccountActionContext);
+            try {
+                expect(await linkedPr.watch({ kind: 'get', sessionId: 'session-a' })).toMatchObject({ kind: 'ready', bindings: [] });
+                const initial = await run();
+                expect(await linkedPr.watch({ kind: 'get', sessionId: 'session-a' })).toMatchObject({
+                    kind: 'ready', bindings: [{ link: { repository: repository.repository, number: 17 },
+                        watch: { policy: { mode: linkedMode }, reason: 'paused' in scenario ? 'paused' : null } }],
+                });
+                if (linkedMode === 'off') {
+                    expect(initial).toMatchObject({ handoff: { kind: 'uncertain', phase: 'send' },
+                        recovery: { state: { configuredFixWatchBindingId: null } } });
+                    expect(directRequests).toHaveLength(1);
+                    if (!initial.recovery) throw new Error('Missing direct send receipt');
+                    const retry = parseHandoffInput({ ...input, resumeStart: initial.recovery });
+                    await linkedPr.configure('address', false);
+                    expect(await run(retry)).toMatchObject({ handoff: { kind: 'uncertain', phase: 'send' },
+                        recovery: { state: { configuredFixWatchBindingId: null } } });
+                    expect(directRequests).toHaveLength(1);
+                    expect(linkedPr.watchSends).toHaveLength(0);
+                } else if (linkedMode === 'notify') {
+                    expect(initial).toMatchObject({ handoff: { kind: 'sendResult', result: { status: 'accepted' } } });
+                    expect(directRequests).toHaveLength(1);
+                    expect(linkedPr.watchSends).toHaveLength(0);
+                } else if ('paused' in scenario) {
+                    expect(initial).toMatchObject({ handoff: { kind: 'uncertain', phase: 'send' },
+                        recovery: { state: { detail: { errorCode: 'channels_pr_watch_not_fixing' } } } });
+                    expect(directRequests).toHaveLength(0);
+                    expect(linkedPr.watchSends).toHaveLength(0);
+                } else {
+                    expect(initial).toMatchObject({ handoff: { kind: 'sendResult', result: { status: 'accepted', localId: 'watch-input' } } });
+                    expect(directRequests).toHaveLength(0);
+                    expect(linkedPr.watchSends).toHaveLength(1);
+                }
+            } finally { await linkedPr.dispose(); }
+            return;
+        }
         const result = fromAgent ? await runAsAgent() : await handler(input, {
             ui: host, signal, sessionTargetsV1: { targets: [address] },
         } as unknown as TestAccountActionContext);
