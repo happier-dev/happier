@@ -1954,3 +1954,62 @@ test('an exclusive holder is visible and a blocked writer reports its wait once'
   assert.equal(output.match(/Waiting for commit publication lock/g)?.length, 1);
   assert.equal(existsSync(marker), false);
 });
+
+test('after two moved parents a rendering packet prepares and publishes in its next turn', async t => {
+  allowFixtureCapture(t);
+  const input = 'packages/protocol/src/actions/specs/example.ts';
+  const dto = 'packages/plugin-sdk/src/actions/dtos/example.generated.ts';
+  const map = 'packages/plugin-sdk/src/actions/actionTypeMap.generated.ts';
+  const source = value => 'export type Example = ' + JSON.stringify(value) + ';';
+  const { repo, git, base, commit } = fixture(t, {
+    [input]: source('before'),
+    [dto]: source('before'),
+    [map]: source('before'),
+    'packages/cli-common/package.json': '{"name":"@happier-dev/cli-common"}',
+    'packages/cli-common/registerSourceRuntime.mjs': 'export {};',
+    'packages/protocol/package.json': '{"name":"@happier-dev/protocol"}',
+    'packages/protocol/scripts/generate-embedded-feature-policies.mjs': 'export function writeEmbeddedFeaturePolicies() {}',
+    'packages/plugin-sdk/package.json': '{"name":"@happier-dev/plugin-sdk"}',
+    'packages/plugin-sdk/scripts/generateActionTypeMap.mjs': `
+      import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+      import { resolve } from 'node:path';
+      const outputs = [${JSON.stringify(dto)}, ${JSON.stringify(map)}].map(path => resolve('..', '..', path));
+      for (const file of outputs) writeFileSync(file, readFileSync('../../${input}'));
+      mkdirSync('node_modules/.cache', { recursive: true });
+      writeFileSync('node_modules/.cache/happier-action-type-map.json',
+        JSON.stringify({ version: 1, outputPath: outputs[1], outputDigests: outputs.map(path => [path, 'fixture']) }));
+    `,
+  });
+  const candidate = commit(input, source('after'));
+  git('read-tree', base);
+  const ref = 'refs/heads/v0.3';
+  const parents = [];
+  let parent = base;
+  for (let round = 1; round <= 3; round++) {
+    const tree = git('rev-parse', commit('tsconfig.json', '{}'+ '\n'.repeat(round)) + '^{tree}');
+    parent = git('commit-tree', tree, '-p', parent, '-m', 'Competing writer ' + round);
+    parents.push(parent);
+  }
+  git('update-ref', ref, base);
+  let turns = 0;
+  let protectedChecks;
+  const logs = [];
+  const report = t.mock.method(console, 'error', line => logs.push(String(line)));
+  const result = await finalizeFrozenCommit({ repo, candidate, ref }, undefined, (options, run) => {
+    const competing = parents[turns++];
+    if (competing) git('update-ref', ref, competing);
+    return withCommitLock(options, async () => {
+      const start = logs.length;
+      const result = await run();
+      if (turns === 3) protectedChecks = logs.slice(start);
+      return result;
+    });
+  });
+  report.mock.restore();
+  assert.ok(result.commit, JSON.stringify(result));
+  assert.equal(turns, 3);
+  assert.equal(git('rev-parse', result.commit + '^'), parents[2]);
+  assert.equal(git('show', result.commit + ':' + dto), source('after'));
+  assert.ok(protectedChecks.some(line => line.includes('"segment":"progress-turn"')));
+  assert.ok(protectedChecks.every(line => !line.includes('"check":"syntax"')));
+});

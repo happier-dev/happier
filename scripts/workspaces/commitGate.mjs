@@ -283,7 +283,7 @@ export async function finalizeFrozenCommit(options, beforePublish, withPublicati
 
 async function finalizeAdmittedCommit({
   repo, candidate, label = 'commit-partial', ref = 'HEAD', dry = false, sign = false, verifyTooling,
-  rollingGeneratedOutputs = false, rollingGeneratedInputs,
+  rollingGeneratedOutputs = false, rollingGeneratedInputs, publication = {},
 }, beforePublish, withPublicationLock = withCommitLock) {
   const runGit = gitIn(repo);
   let replayDeadline;
@@ -595,8 +595,9 @@ async function finalizeAdmittedCommit({
       });
     };
     let previous;
-    do {
-      const head = readHead();
+    publication.lostWriterTurns ??= 0;
+    const prepareHead = async head => {
+      const started = performance.now();
       let runtime;
       if (previous?.runtime) {
         const moved = commitChangedPaths({ repo, base: previous.head, tree: head }).map(({ path }) => path);
@@ -608,7 +609,50 @@ async function finalizeAdmittedCommit({
         }
       }
       const prepared = await prepare(head, [], undefined, runtime).then(value => ({ value }), error => ({ error }));
-      if (prepared.value?.commit) previous = prepared.value;
+      if (prepared.value?.commit) {
+        previous = prepared.value;
+        publication.preparationMs = Math.max(publication.preparationMs ?? 0, performance.now() - started);
+      }
+      return prepared;
+    };
+    do {
+      if (!dry && publication.lostWriterTurns >= 2 && publication.preparationMs > 0) {
+        publication.lostWriterTurns = 0;
+        const budgetMs = Math.ceil(2 * publication.preparationMs);
+        let pending;
+        result = await finalize(async () => {
+          const head = readHead();
+          const started = performance.now();
+          reportCommitPublicationSegment('lock-step-start', { candidate, head, step: 'protected preparation' });
+          let timer;
+          try {
+            // Keep the historical two-preparation budget for a protected turn.
+            // Only completed validation of the current head can publish.
+            pending = prepareHead(head);
+            const prepared = await Promise.race([
+              pending, new Promise(resolve => { timer = setTimeout(resolve, budgetMs); }),
+            ]);
+            if (!prepared || performance.now() - started >= budgetMs) {
+              reportCommitPublicationSegment('lock-yield', { candidate, head, reason: 'protected-preparation-budget-exceeded' });
+              return { retryOrigin: true };
+            }
+            if (readHead() !== head) return { retryOrigin: true };
+            if ('error' in prepared) throw prepared.error;
+            return publish(prepared.value);
+          } finally {
+            clearTimeout(timer);
+            reportCommitPublicationSegment('progress-turn', {
+              candidate, head, budgetMs, elapsedMs: Math.round(performance.now() - started),
+            });
+          }
+        });
+        // Once the lock is free, drain any in-flight use of the private index
+        // before starting another replay.
+        await pending;
+        continue;
+      }
+      const head = readHead();
+      const prepared = await prepareHead(head);
       let indexInterrupted = false;
       result = await finalize(async () => {
         reportCommitPublicationSegment('lock-step-start', { candidate, head, step: 'read current ref' });
@@ -638,8 +682,10 @@ async function finalizeAdmittedCommit({
               return published;
             }
           }
+          publication.lostWriterTurns++;
           reportCommitPublicationSegment('prepare-retry', {
-            candidate, head, currentHead, reason: 'parent-moved-after-prepare',
+            candidate, head, currentHead, lostWriterTurns: publication.lostWriterTurns,
+            reason: 'parent-moved-after-prepare',
           });
           return { retryOrigin: true };
         }
