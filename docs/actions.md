@@ -4471,8 +4471,8 @@ Undo, dismiss, snooze and restoration do not acquire analytics; they reach their
 existing mutation owners directly. Their approval, target admission and atomic
 receipt/settings-version checks remain in force. `usage.calendar.export` admits
 only its retained quota read.
-The `usage.recap.private.*` roots consume the same query and quota reads for
-private composition. The Home purpose owner admits those exact routes and
+The `usage.recap.private.*` roots acquire accounting and other evidence for the
+selected private Recap fields. The Home purpose owner admits those exact routes and
 schemas under the original Action root; it
 does not grant Account mutations, broaden public-source recap access or substitute
 the daemon's bearer. Session-source currentness and ordinary route-level Account

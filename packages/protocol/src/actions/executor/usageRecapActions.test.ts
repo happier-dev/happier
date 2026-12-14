@@ -12,6 +12,7 @@ import { projectPublicProfile } from '../../account/projectPublicProfile.js';
 import { DEFAULT_PUBLIC_PROFILE_POLICY_V1 } from '../../account/publicProfile.js';
 import { PublicProfileReadResultV1Schema } from '../../account/publicProfilePublication.js';
 import { UsageRecapDeliveryResultSchema, UsageRecapExportResultSchema } from '../../usage/usageRecap.js';
+import { USAGE_PRIVATE_RECAP_ACTION_IDS } from '../../usage/usageActionIdsV1.js';
 import { projectUsageAnalyticsSummary } from '../../usage/usageSummary.js';
 import { normalizeActionsSettingsV1 } from '../actionSettings.js';
 
@@ -67,6 +68,25 @@ describe('usage recap Action composition', () => {
         accounting: [{ query: demanded, value: response, status: 'available' }] }, bundledUsageModelPriceCatalog);
     } }, {});
     expect(result).toMatchObject({ ok: true, result: { kind: 'composed', facts: { tokens: { total: 12 } } } });
+  });
+  it('settles private recap preview, export and delivery while unrelated quota is pending', async () => {
+    const ports: NonNullable<ActionExecutorDeps['usageActions']> = {
+      query: async ({ queries }) => resolveUsagePageAggregation({ queries,
+        accounting: queries.map(query => ({ query, status: 'available', value: response })),
+        quota: { status: 'pending' },
+      }, bundledUsageModelPriceCatalog),
+      renderRecap: async () => ({ kind: 'rendered', base64: 'iVBORw==' }),
+      deliverRecap: async () => ({ kind: 'delivered' }),
+    };
+    const input = { query, selectedFields: ['tokens'] };
+    const withQuota = { ...input, query: { ...query, includeQuota: true, includeQuotaHistory: true, includeQuotaExactHistory: true } };
+    const preview = { kind: 'composed', facts: { tokens: { total: 12 } }, coverage: { pending: false } };
+    expect(await executeUsageAction(USAGE_PRIVATE_RECAP_ACTION_IDS.compose, input, ports, {}))
+      .toMatchObject({ ok: true, result: preview });
+    expect(await executeUsageAction(USAGE_PRIVATE_RECAP_ACTION_IDS.export, withQuota, ports, {}))
+      .toMatchObject({ ok: true, result: { kind: 'exported', compose: preview } });
+    expect(await executeUsageAction(USAGE_PRIVATE_RECAP_ACTION_IDS.deliver, { ...withQuota, intent: 'save' }, ports, {}))
+      .toMatchObject({ ok: true, result: { kind: 'delivered', compose: preview } });
   });
   it.each(['tokens', 'parallel', 'night'] as const)('does not acquire unselected Coach evidence for a %s recap', async field => {
     const privateDetail = field !== 'tokens';
