@@ -7,6 +7,8 @@ import { AUTOMATION_ACTION_INDEX_HTTP_PATH_V1 } from '@happier-dev/protocol/acti
 import { FeaturesResponseSchema } from '@happier-dev/protocol/features/payload/featuresResponseSchema';
 import { RPC_ERROR_CODES, RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { createRpcCallError } from '@happier-dev/protocol/rpcErrors';
+import { readRpcRequestDisposition } from '@happier-dev/sync-client/rpc/rpcDisposition';
+import { socketRpcCodec } from '@happier-dev/sync-client/rpc/socketRpcCodec';
 import { ExternalActionMachineBootstrapV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import type {
   ActionApprovalRequestCreatedResult,
@@ -1900,22 +1902,29 @@ describe('createCliActionDeps execution-run plugin bindings', () => {
   it.each([
     ['notSent', 'noRunCreated'],
     ['outcomeUnknown', 'outcomeUnknown'],
+    ['receivedForbidden', 'noRunCreated'],
   ] as const)('projects a %s detached start transport failure as %s', async (disposition, runCreation) => {
     const credentials = {
       token: serveEmptyExecutionRunAutomationIndex(),
-      encryption: { type: 'legacy' as const, secret: new Uint8Array(32).fill(1) },
+      encryption: null,
     };
     const startError = new Error(`start ${disposition}`);
+    const failureCause = { phase: 'rpc.admission.machine', errorClass: 'RpcError', errorCode: RPC_ERROR_CODES.FORBIDDEN, httpStatus: 403 };
     callMachineRpc.mockImplementation(async ({ method }) => {
       if (method === RPC_METHODS.CAPABILITIES_DESCRIBE) {
         return runProtocolDescribeResponse({ version: 2, features: { detachedScope: true, startAndWait: true } });
       }
       if (method === RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE) return null;
-      if (method === SESSION_RPC_METHODS.EXECUTION_RUN_START) throw startError;
+      if (method === SESSION_RPC_METHODS.EXECUTION_RUN_START) {
+        if (disposition === 'receivedForbidden') return socketRpcCodec.decodeResult({ mode: 'plain' }, {
+          ok: false, errorCode: RPC_ERROR_CODES.FORBIDDEN, error: 'PRIVATE_REFUSAL_DETAIL', failureCause,
+        }, '0'.repeat(32));
+        throw startError;
+      }
       throw new Error(`Unexpected machine RPC ${method}`);
     });
     readMachineRpcRequestDisposition.mockImplementation((error) => (
-      error === startError ? disposition : null
+      error === startError && disposition !== 'receivedForbidden' ? disposition : readRpcRequestDisposition(error)
     ));
     const deps = createCliActionDeps({
       token: credentials.token,
@@ -1946,10 +1955,12 @@ describe('createCliActionDeps execution-run plugin bindings', () => {
       executionRunTargetMachineId: 'machine-admitted',
     })).resolves.toEqual({
       ok: false,
-      errorCode: 'execution_run_target_unavailable',
-      error: 'execution_run_target_unavailable',
+      errorCode: disposition === 'receivedForbidden' ? RPC_ERROR_CODES.FORBIDDEN : 'execution_run_target_unavailable',
+      error: disposition === 'receivedForbidden' ? RPC_ERROR_CODES.FORBIDDEN : 'execution_run_target_unavailable',
+      ...(disposition === 'receivedForbidden' ? { effectAttempted: false } : {}),
       details: { executionRunStart: { v: 1, runCreation } },
-      failureCause: { phase: SESSION_RPC_METHODS.EXECUTION_RUN_START, errorClass: 'Error', errorCode: null, httpStatus: null },
+      failureCause: disposition === 'receivedForbidden' ? failureCause
+        : { phase: SESSION_RPC_METHODS.EXECUTION_RUN_START, errorClass: 'Error', errorCode: null, httpStatus: null },
     });
   });
 });

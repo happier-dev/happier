@@ -20,7 +20,7 @@ import type { callExactMachineRpc, callMachineRpc, readMachineRpcRequestDisposit
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { describeExecutionRunProtocolV2 } from './preflight';
-import { readActionFailureEnvelope, readMachineActionRpcResult } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
+import { readActionFailureEnvelope, readConfirmedRpcForbiddenFailure, readMachineActionRpcResult } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
 import { projectActionFailureCauseV1, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 
 import type { CliMachineActionCall, CliMachineActionServerScopeCurrent } from './machineTransport';
@@ -268,9 +268,14 @@ export function createCliExecutionRunActionDeps(params: CliActionDepsParams, hos
       }
     } catch (error) {
       const refusal = readActionFailureEnvelope(error);
-      if (refusal) return refusal;
+      if (refusal && !isStart) return refusal;
       const { readMachineRpcRequestDisposition } = await import("@/session/transport/rpc/machineRpc");
       const requestDisposition = readMachineRpcRequestDisposition(error);
+      if (isStart && requestDisposition === 'notSent') {
+        const forbidden = readConfirmedRpcForbiddenFailure(error, requestDisposition);
+        if (forbidden) return { ...forbidden, details: withExecutionRunStartFailureDetails(forbidden.details, 'noRunCreated') };
+      }
+      if (refusal) return refusal;
       const runCreation = requestDisposition === 'notSent'
         ? 'noRunCreated'
         : 'outcomeUnknown';
@@ -294,6 +299,10 @@ export function createCliExecutionRunActionDeps(params: CliActionDepsParams, hos
     }
     // A received refusal is not a lost acknowledgement. Keep it outside the
     // transport uncertainty handler and ahead of any successful Run schema.
+    if (isStart) {
+      const forbidden = readConfirmedRpcForbiddenFailure(result, 'handlerReply');
+      if (forbidden) return { ...forbidden, details: withExecutionRunStartFailureDetails(forbidden.details, 'noRunCreated') };
+    }
     return readMachineActionRpcResult(result);
   };
 

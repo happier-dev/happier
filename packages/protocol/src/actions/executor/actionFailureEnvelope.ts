@@ -2,7 +2,7 @@ import type { ParsedActionSpec } from '../specs/definition.js';
 import { normalizeSpawnSessionErrorDetail, SpawnSessionErrorCodeSchema } from '../../sessions/spawnSession.js';
 import { SessionGoalControlFailureV1Schema } from '../../sessions/work/state/sessionWorkStateRpc.js';
 import type { ActionExecuteFailure } from './types.js';
-import { RpcError } from '../../rpc/errors.js';
+import { isRpcError, RpcError, RPC_ERROR_CODES } from '../../rpc/errors.js';
 import { ActionExecuteFailureSchema, readActionFailureCauseV1 } from '../actionExecutionResult.js';
 import { carryActionFailureDiagnostic } from './actionFailureDiagnostic.js';
 import { readHomeDomainConfirmedRollbackV1 } from '../homeDomainHttpBinding.js';
@@ -49,17 +49,37 @@ export function projectConfirmedActionHttpRefusal<T>(result: T, status: number, 
  * remain the domain owner's, including their strict success/failure schemas.
  */
 export function readMachineActionRpcResult<T>(result: T): T {
-  if (!result || typeof result !== 'object' || Array.isArray(result)) return result;
-  const record = result as Readonly<Record<string, unknown>>;
-  if (typeof record.error !== 'string'
-    || Object.keys(record).some(key => key !== 'error' && key !== 'errorCode' && key !== 'details' && key !== 'effectAttempted' && key !== 'failureCause')) return result;
-  if ('effectAttempted' in record && typeof record.effectAttempted !== 'boolean') return result;
-  if ('errorCode' in record && (typeof record.errorCode !== 'string' || !record.errorCode.trim())) return result;
-  // cli-v0.2.16 serializes untyped handler exceptions as { error } only.
-  const failure = readActionFailureEnvelope({ ...record, ok: false, errorCode: record.errorCode ?? 'action_failed' })!;
+  const failure = readMachineActionRpcFailure(result);
+  if (!failure) return result;
   // Throw at this boundary so a typed adapter cannot parse the refusal as its
   // successful payload. The Action executor already preserves RpcError codes.
   throw Object.assign(new RpcError(failure.error, failure.errorCode, failure.failureCause), failure);
+}
+
+function readMachineActionRpcFailure(result: unknown): ActionExecuteFailure | null {
+  if (!result || typeof result !== 'object' || Array.isArray(result)) return null;
+  const record = result as Readonly<Record<string, unknown>>;
+  if (typeof record.error !== 'string'
+    || Object.keys(record).some(key => key !== 'error' && key !== 'errorCode' && key !== 'details'
+      && key !== 'requestId' && key !== 'effectAttempted' && key !== 'failureCause')) return null;
+  if ('requestId' in record && typeof record.requestId !== 'string') return null;
+  if ('effectAttempted' in record && typeof record.effectAttempted !== 'boolean') return null;
+  if ('errorCode' in record && (typeof record.errorCode !== 'string' || !record.errorCode.trim())) return null;
+  // cli-v0.2.16 serializes untyped handler exceptions as { error } only.
+  return readActionFailureEnvelope({ ...record, ok: false, errorCode: record.errorCode ?? 'action_failed' });
+}
+
+/** Use the received handler envelope or the transport's positive pre-effect disposition. */
+export function readConfirmedRpcForbiddenFailure(
+  value: unknown, evidence: 'handlerReply' | 'notSent',
+): ActionExecuteFailure | null {
+  const failure = evidence === 'handlerReply'
+    ? readMachineActionRpcFailure(value)
+    : isRpcError(value) && value.rpcErrorCode === RPC_ERROR_CODES.FORBIDDEN
+      ? readActionFailureEnvelope({ ...value, ok: false, errorCode: value.rpcErrorCode })
+      : null;
+  if (failure?.errorCode !== RPC_ERROR_CODES.FORBIDDEN || failure.effectAttempted === true) return null;
+  return { ...failure, error: failure.errorCode, effectAttempted: false };
 }
 
 export function readFailureEnvelopeDetails(record: Readonly<Record<string, unknown>>): unknown | undefined {

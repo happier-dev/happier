@@ -2,6 +2,8 @@ import { ExecutionRunListRequestSchema, ExecutionRunGetRequestSchema, ExecutionR
 import { executionRunAttentionWaitEndsAtTerminal, normalizeExecutionRunWaitTimeoutMs, isExecutionRunTerminalStatus } from '@happier-dev/protocol/execution/runs/waitForTerminal';
 import type { ExecutionRunListRequest, ExecutionRunPublicState, ExecutionRunStartFailureDetailsV1, ExecutionRunStartRunCreation, ExecutionRunTerminalStatus as ProtocolExecutionRunTerminalStatus, ExecutionRunWaitLoopResult, ExecutionRunWaitCondition, ExecutionRunGetResponse } from '@happier-dev/protocol';
 import { SIDE_QUESTION_PROMOTE_ACTION_ID } from '@happier-dev/protocol/actions/actionIds';
+import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { readConfirmedRpcForbiddenFailure } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
 import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
 import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { readRpcErrorCode, RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
@@ -37,7 +39,7 @@ type ExecutionRunRpcContext = Readonly<{
 }> & SessionStoredContentCryptoContext;
 
 export type ExecutionRunTerminalStatus = ProtocolExecutionRunTerminalStatus;
-type ExecutionRunServiceFailure = Readonly<{
+type ExecutionRunServiceFailure = Readonly<Pick<ActionExecuteFailure, 'requestId' | 'failureCause' | 'effectAttempted'> & {
     ok: false;
     code: string;
     message?: string;
@@ -371,6 +373,19 @@ function normalizeExecutionRunStartFailureDetails(
     );
 }
 
+function projectExecutionRunStartRpcRefusal(failure: ActionExecuteFailure): ExecutionRunServiceFailure {
+    const { errorCode: code, error: message, details, requestId, failureCause, effectAttempted } = failure;
+    return {
+        ok: false,
+        code,
+        message,
+        details: withExecutionRunStartFailureDetails(details, 'noRunCreated'),
+        ...(requestId !== undefined ? { requestId } : {}),
+        ...(failureCause !== undefined ? { failureCause } : {}),
+        effectAttempted,
+    };
+}
+
 export function normalizeExecutionRunRpcPayload<T>(
     payload: unknown,
     options: Readonly<{ executionRunStart?: boolean }> = {},
@@ -380,6 +395,11 @@ export function normalizeExecutionRunRpcPayload<T>(
             ok: true,
             data: payload as T,
         };
+    }
+
+    if (options.executionRunStart === true) {
+        const refusal = readConfirmedRpcForbiddenFailure(payload, 'handlerReply');
+        if (refusal) return projectExecutionRunStartRpcRefusal(refusal);
     }
 
     if (typeof payload.ok !== 'boolean') {
@@ -536,7 +556,12 @@ export async function startExecutionRun(
             classifyExecutionRunServiceFallback(result) ?? 'execution_run_not_allowed',
         );
     } catch (error) {
-        const runCreation = readRpcRequestDisposition(error) === 'notSent'
+        const disposition = readRpcRequestDisposition(error);
+        if (disposition === 'notSent') {
+            const refusal = readConfirmedRpcForbiddenFailure(error, disposition);
+            if (refusal) return projectExecutionRunStartRpcRefusal(refusal);
+        }
+        const runCreation = disposition === 'notSent'
             ? 'noRunCreated'
             : 'outcomeUnknown';
         if (runCreation === 'outcomeUnknown' && isExecutionRunStartResponseTimeout(error)) {

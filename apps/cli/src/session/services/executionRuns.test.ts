@@ -1,6 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { BackendTargetRefV2Input } from '@happier-dev/protocol';
 import { markRpcRequestDisposition } from '@happier-dev/sync-client';
+import { socketRpcCodec, type SocketRpcContent } from '@happier-dev/sync-client/rpc/socketRpcCodec';
+import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
+import { readFanoutStartError } from '@happier-dev/protocol/actions/executor/executionRuns';
 import { projectExecutionRunChildChoiceV1, ExecutionRunStartFailureDetailsV1Schema } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { createSessionClientExecutionRunService } from '@/api/session/client/executionRuns/createSessionClientExecutionRunService';
@@ -1063,6 +1066,31 @@ describe('normalizeExecutionRunRpcPayload', () => {
 });
 
 describe('startExecutionRun', () => {
+    it.each(['plain', 'e2ee', 'outer acknowledgement'] as const)('preserves a received Session handler refusal in the reviewer launch result (%s)', async (mode) => {
+        const failureCause = { phase: 'rpc.admission.session', errorClass: 'RpcError',
+            errorCode: RPC_ERROR_CODES.FORBIDDEN, httpStatus: 403 };
+        const reply = { error: 'PRIVATE_REFUSAL_DETAIL', errorCode: RPC_ERROR_CODES.FORBIDDEN, failureCause };
+        const requestId = 'refused-reviewer-start';
+        const handlerReply = { ...reply, requestId };
+        const callId = '0'.repeat(32);
+        const content: SocketRpcContent = mode === 'e2ee' ? { mode, cipher: {
+            encryptRaw: async () => 'response-ciphertext',
+            decryptRaw: async () => ({ v: 2, k: 'res', c: callId, r: handlerReply }),
+        } } : { mode: 'plain' };
+        callSessionRpc.mockImplementationOnce(() => socketRpcCodec.decodeResult(content,
+            mode === 'outer acknowledgement' ? { ok: false, ...reply }
+                : { ok: true, result: content.mode === 'e2ee' ? 'response-ciphertext' : handlerReply }, callId));
+
+        const crypto = mode === 'e2ee'
+            ? { mode, ctx: { encryptionKey: new Uint8Array(32), encryptionVariant: 'legacy' as const } }
+            : { mode: 'plain' as const, ctx: null };
+        const result = await startExecutionRun({ token: 'token', sessionId: 'parent-session', ...crypto,
+            request: { intent: 'review' } });
+        expect(readFanoutStartError(result)).toMatchObject({ errorCode: RPC_ERROR_CODES.FORBIDDEN, effectAttempted: false,
+            ...(mode === 'outer acknowledgement' ? {} : { requestId }),
+            details: { executionRunStart: { runCreation: 'noRunCreated' } }, failureCause });
+        expect(JSON.stringify(result)).not.toContain('PRIVATE_REFUSAL_DETAIL');
+    });
     beforeEach(() => {
         callSessionRpc.mockReset();
         listExecutionRunMarkers.mockReset();
