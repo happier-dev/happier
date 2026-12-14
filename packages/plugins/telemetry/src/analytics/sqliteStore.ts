@@ -73,37 +73,44 @@ type Counts = { events: number; actors: number };
 const counts = 'COUNT(*) AS events, COUNT(DISTINCT actorId) AS actors';
 const distinctActors = (actors: number) => actors || null;
 
+async function readTimeBucketPages<Row extends { at: number }>(
+    input: AnalyticsWindow & { bucketMs: number },
+    read: (since: number) => Promise<readonly Row[]>,
+): Promise<Row[]> {
+    const buckets: Row[] = [];
+    let since = input.since;
+    while (since < input.until) {
+        const page = await read(since);
+        buckets.push(...page);
+        if (page.length < limits.maximumResultRows) break;
+        since = page[page.length - 1]!.at + input.bucketMs;
+    }
+    return buckets;
+}
+
 export function createSqliteAnalyticsStore(database: DaemonDatabase, publish: (partition: string) => void): AnalyticsStore {
     async function queryVisits(input: Parameters<AnalyticsStore['queryVisits']>[0]) {
-        const { where, params } = selection({ ...visitPageviewWindow(input), event: pageview });
-        const sql = visitMetricsSql(`
-            SELECT at AS sampledAt, LAG(at) OVER pages AS previousAt, LEAD(at) OVER pages AS nextAt
-            FROM analyticsEvents WHERE ${where} AND actorId != ''
-            WINDOW pages AS (PARTITION BY actorId ORDER BY at, rowid)`, '?', 'CAST(sampledAt / ? AS INTEGER) * ?');
-        const buckets: AnalyticsVisitMetrics['buckets'] = [];
-        for (;;) {
-            const rows = await database.query<AnalyticsVisitMetrics['buckets'][number]>(`${sql} LIMIT ? OFFSET ?`,
-                [input.bucketMs, input.bucketMs, ...params, input.since, limits.maximumResultRows, buckets.length]);
-            buckets.push(...rows);
-            if (rows.length < limits.maximumResultRows) return projectVisits(buckets);
-        }
+        const buckets = await readTimeBucketPages(input, since => {
+            const { where, params } = selection({ ...visitPageviewWindow({ ...input, since }), event: pageview });
+            const sql = visitMetricsSql(`
+                SELECT at AS sampledAt, LAG(at) OVER pages AS previousAt, LEAD(at) OVER pages AS nextAt
+                FROM analyticsEvents WHERE ${where} AND actorId != ''
+                WINDOW pages AS (PARTITION BY actorId ORDER BY at, rowid)`, '?', 'CAST(sampledAt / ? AS INTEGER) * ?');
+            return database.query<AnalyticsVisitMetrics['buckets'][number]>(`${sql} LIMIT ?`,
+                [input.bucketMs, input.bucketMs, ...params, since, limits.maximumResultRows]);
+        });
+        return projectVisits(buckets);
     }
 
     async function readTrendBuckets(input: AnalyticsWindow & { bucketMs: number }, selected: ReturnType<typeof selection>) {
         const { where, params } = selected;
-        const buckets: { at: number; events: number; uniqueActors: number | null }[] = [];
-        let since = input.since;
-        while (since < input.until) {
-            const rows = await database.query<Counts & { bucket: number }>(`
-                SELECT CAST(at / ? AS INTEGER) * ? AS bucket, ${counts}
+        const buckets = await readTimeBucketPages(input, since =>
+            database.query<Counts & { at: number }>(`
+                SELECT CAST(at / ? AS INTEGER) * ? AS at, ${counts}
                 FROM analyticsEvents WHERE ${where} AND at >= ?
-                GROUP BY bucket ORDER BY bucket LIMIT ?`,
-            [input.bucketMs, input.bucketMs, ...params, since, limits.maximumResultRows]);
-            for (const row of rows) buckets.push({ at: row.bucket, events: row.events, uniqueActors: distinctActors(row.actors) });
-            if (rows.length < limits.maximumResultRows) break;
-            since = rows[rows.length - 1]!.bucket + input.bucketMs;
-        }
-        return buckets;
+                GROUP BY 1 ORDER BY 1 LIMIT ?`,
+            [input.bucketMs, input.bucketMs, ...params, since, limits.maximumResultRows]));
+        return buckets.map(row => ({ at: row.at, events: row.events, uniqueActors: distinctActors(row.actors) }));
     }
 
     const breakdown = async (input: Parameters<AnalyticsStore['queryBreakdown']>[0]) => {
@@ -264,18 +271,15 @@ export function createSqliteAnalyticsStore(database: DaemonDatabase, publish: (p
                     )
                 )`;
             if (bucketMs !== undefined) {
-                const conversionBuckets: { at: number; conversionFromStart: number }[] = [];
                 const sql = `${progress}
                     SELECT bucket AS at,
                         SUM(CASE WHEN step = ? THEN 1 ELSE 0 END) * 1.0 / SUM(CASE WHEN step = 0 THEN 1 ELSE 0 END) AS conversionFromStart
-                    FROM progress GROUP BY bucket ORDER BY bucket LIMIT ? OFFSET ?`;
-                for (;;) {
-                    const rows = await database.query<(typeof conversionBuckets)[number]>(sql, [
-                        ...matchesParams, input.steps.length - 1, limits.maximumResultRows, conversionBuckets.length,
-                    ]);
-                    conversionBuckets.push(...rows);
-                    if (rows.length < limits.maximumResultRows) break;
-                }
+                    FROM progress GROUP BY bucket ORDER BY bucket LIMIT ?`;
+                const conversionBuckets = await readTimeBucketPages({ ...input, bucketMs }, since =>
+                    database.query<{ at: number; conversionFromStart: number }>(sql, [
+                        JSON.stringify(input.steps), bucketMs, bucketMs, ...selection({ ...input, since }).params,
+                        input.steps.length - 1, limits.maximumResultRows,
+                    ]));
                 return { steps: [], medianSecondsToConvert: null, conversionBuckets };
             }
             const sql = `${progress},

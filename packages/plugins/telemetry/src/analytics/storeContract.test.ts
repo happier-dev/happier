@@ -157,6 +157,40 @@ function storeContract(open: () => Promise<StoreFixture>) {
         ]);
     });
 
+    it('preserves event totals, visits and ordered conversion across a Product Week of occupied buckets', async () => {
+        const { store } = fixture;
+        const hour = 60 * minute;
+        const boundary = now - (7 * 24 - 100) * hour;
+        const first = now - 7 * dayMs;
+        const buckets = Array.from({ length: 169 }, (_, index) => {
+            const at = first + index * hour;
+            const actorId = `visit-${index}`;
+            const sampledAt = at + (index === 99 ? 55 : index === 168 ? 1 : 5) * minute;
+            return { at, events: [
+                { id: `${actorId}:page`, at: sampledAt, name: '$pageview', actorId },
+                { id: `${actorId}:select`, at: sampledAt + 1, name: 'select', actorId },
+                { id: `${actorId}:buy`, at: sampledAt + 2, name: 'buy', actorId },
+            ] };
+        });
+        await store.ingest(partition, [
+            ...buckets.flatMap(bucket => bucket.events),
+            { id: 'continued-visit', at: boundary + minute, name: '$pageview', actorId: 'visit-99' },
+        ]);
+        const input = { partition, since: first + 3 * minute, until: now + 3 * minute, bucketMs: hour };
+        expect(await store.queryTrend(input)).toEqual({
+            totalEvents: 508, uniqueActors: 169,
+            buckets: buckets.map(({ at }, index) => ({ at, events: index === 100 ? 4 : 3, uniqueActors: index === 100 ? 2 : 1 })),
+        });
+        const visits = await store.queryVisits(input);
+        expect(visits).toEqual({ visits: 169, bounces: 168, buckets: buckets.map(({ at }, index) =>
+            ({ at, visits: 1, bounces: index === 99 ? 0 : 1 })) });
+        const funnel = await store.queryFunnel({ ...input, steps: [
+            { event: '$pageview' }, { event: 'select' }, { event: 'buy' },
+        ] });
+        expect(funnel.conversionBuckets).toEqual(buckets.map(({ at }, index) =>
+            ({ at, conversionFromStart: index === 100 ? 0.5 : 1 })));
+    });
+
     it('computes interpolated p75 over deduplicated samples within each metric, bucket, path and deployment', async () => {
         const { store } = fixture;
         const sample = (id: string, value: number, patch: Partial<AnalyticsEventV1> = {}, metric = 'LCP', deploymentId = 'blue'): AnalyticsEventV1 =>
