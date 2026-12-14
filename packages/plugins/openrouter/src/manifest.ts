@@ -33,6 +33,7 @@ export const { manifest: PLUGIN_MANIFEST, activate } = definePlugin({
   brand: { iconResourceId: 'brand-icon', monochrome: true },
   resources: {
     'brand-icon': { kind: 'asset', path: 'assets/brand.png', contentType: 'image/png' },
+    'service-mark': { kind: 'asset', path: 'assets/brand.svg', contentType: 'image/svg+xml' },
   },
   entrypoints: { daemon: './.happier-plugin-build/daemon.js' },
   hostAccess: { required: [{
@@ -43,7 +44,7 @@ export const { manifest: PLUGIN_MANIFEST, activate } = definePlugin({
     'openrouter-api-key': {
       declaration: {
         title: 'OpenRouter API key',
-        ui: { iconResourceId: 'brand-icon', shortName: 'OpenRouter' },
+        ui: { iconResourceId: 'service-mark', shortName: 'OpenRouter' },
         authentication: { defaultModeId: 'token', modes: [{
           id: 'token', kind: 'manual', apiKey: true, outcomeReconciliation: 'none',
           directExport: { contractVersion: CONNECTED_ACCOUNT_DIRECT_EXPORT_CONTRACT_V1 },
