@@ -184,7 +184,7 @@ it.each([
     await screen.update(<><StorageCommands /></>);
     expect((await actions.read()).some(candidate => candidate.id === command!.id)).toBe(false);
     router.push.mockClear();
-    expect(await actions.invoke(command!.id)).toMatchObject({ ok: false, errorCode: 'unavailable' });
+    expect(await actions.invoke(command!.id)).toMatchObject({ ok: false, errorCode: 'unsupported_action' });
     expect(router.push).not.toHaveBeenCalled();
     await screen.unmount();
 });

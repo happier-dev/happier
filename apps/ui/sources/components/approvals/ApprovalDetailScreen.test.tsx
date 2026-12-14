@@ -3733,7 +3733,7 @@ describe('ApprovalDetailScreen', () => {
       summary: 'Resolve src/tool',
       actionArgs: {
         strategy: 'use_source',
-        controllerMachineId: 'machine-a',
+        controllerMachineId: 'machine-exact',
         hubWorkspaceRefId: 'workspace-a',
         path: 'src/tool',
         source: {
