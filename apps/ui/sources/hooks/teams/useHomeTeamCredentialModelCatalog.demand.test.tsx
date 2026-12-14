@@ -101,7 +101,6 @@ describe('Account-scoped Team credential catalog demand', () => {
         expect(settled.resources[0]).toMatchObject({ readiness: { kind: 'broker_unavailable', reason: 'catalog_empty' }, recoveryAction: 'retry' });
         expect(catalog.getCurrent().generic.resources[0]?.readiness.kind).toBe('available');
         const options = buildTeamCredentialModelPickerSections({ declarationContext: { kind: 'account' }, agentTargetKey,
-            nativeModels: [], providerGroups: [], hiddenNativeModelKeys: new Set<string>(), providerProjectionAuthoritative: true,
             teamCredentialResources: settled.resources, teamCredentialResourceStatusByKey: settled.resourceStatusByKey,
             teamNameById: settled.teamNameById, homeNameByTeamId: settled.homeNameByTeamId })[0]?.options;
         expect(options?.[0]).toMatchObject({ availability: 'unavailable',
@@ -178,7 +177,7 @@ describe('Account-scoped Team credential catalog demand', () => {
         answerCatalog(1);
         const catalog = await renderHook(({ machineId }: { machineId: string | null }) => useHomeTeamCredentialModelCatalog({
             serverId, enabled: true, machineId, managedPresetCatalogControllerId: 'preset-controller',
-        }), { initialProps: { machineId: 'machine-a' } });
+        }), { initialProps: { machineId: 'machine-a' } as { machineId: string | null } });
         await waitForHomeGovernance(() => expect(catalog.getCurrent().current).toBe(true));
         expect(catalog.getCurrent().resources).toMatchObject([{ id: resource.id, resourceRevision: 1 }]);
 
