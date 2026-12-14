@@ -1,3 +1,4 @@
+import { createPlainProjectAccountRowsSnapshotFixture } from '@/workspaces/projectAccountRowsFixture.testkit';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -25,10 +26,10 @@ describe('optional Workspace Sync startup', () => {
         await artifact;
         if (settledState === 'unavailable') throw new Error('Release artifact is unavailable');
       } });
-      const snapshot: ActiveProjectAccountRowsSnapshot = {
-        source: 'network', graphRevision: 1, loadedAtMs: 1, scopeKey: 'optional-start',
+      const snapshot: ActiveProjectAccountRowsSnapshot = createPlainProjectAccountRowsSnapshotFixture({
+        graphRevision: 1, loadedAtMs: 1, scopeKey: 'optional-start',
         workspaceRefs: [], relationships: [], organizations: [], rows: [],
-      };
+      });
       const observations: WorkspaceSyncRuntimeReadinessV1[] = [];
       let markSettled!: () => void;
       const settled = new Promise<void>(resolve => { markSettled = resolve; });
@@ -114,8 +115,8 @@ describe('optional Workspace Sync startup', () => {
           readInstallation: () => ({ installationId: 'installation', privateKey: new Uint8Array(64) }) },
         privateCheckout: { prepareNativeOperation: async () => { preparedNative = true; throw new Error('Unexpected native checkout'); } },
         onReadinessPublished: state => { observations.push(state); },
-      }, { ...native.factories, getProjectSnapshot: () => ({ source: 'network', graphRevision: 1, loadedAtMs: 1,
-        scopeKey: 'custodian', workspaceRefs: [], relationships: [], organizations: [], rows: [] }),
+      }, { ...native.factories, getProjectSnapshot: () => (createPlainProjectAccountRowsSnapshotFixture({ graphRevision: 1, loadedAtMs: 1,
+        scopeKey: 'custodian', workspaceRefs: [], relationships: [], organizations: [], rows: [] })),
         subscribeProjectSnapshot: () => () => {}, refreshProjectRows: readProjectAccountRows,
         warn: () => {} }).then(runtime => { composed = true; return runtime; });
       await acquiring;

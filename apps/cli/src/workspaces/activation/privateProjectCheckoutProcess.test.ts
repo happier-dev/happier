@@ -1,3 +1,4 @@
+import { createPlainProjectAccountRowsSnapshotFixture } from '@/workspaces/projectAccountRowsFixture.testkit';
 import { chmod, lstat, mkdir, readFile, realpath, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { connect } from 'node:net';
@@ -72,10 +73,10 @@ it.skipIf(process.platform !== 'linux').each(['empty', 'same_machine', 'local_gi
     const relationship = { v: 1 as const, relationshipId: 'sync-op', controllerMachineId: sourceMachineId,
       alphaWorkspaceRefId: 'source', betaWorkspaceRefId: 'accepted-checkout', mode: 'keep_both_in_sync' as const,
       contentPolicy, enabled: true, createdAtMs: 1, updatedAtMs: 1 };
-    const rows: ActiveProjectAccountRowsSnapshot = { source: 'network', workspaceRefs: [
+    const rows: ActiveProjectAccountRowsSnapshot = createPlainProjectAccountRowsSnapshotFixture({ workspaceRefs: [
       { id: sourceId, serverId: 'canonical-home', machineId: sourceMachineId, rootPath: sourceRoot, createdAtMs: 1 },
       { id: 'accepted-checkout', serverId: 'canonical-home', machineId: 'machine', rootPath, createdAtMs: 1 }],
-      relationships: mode === 'linked_loan' ? [relationship] : [], organizations: [], rows: [], graphRevision: 'absent', loadedAtMs: 1, scopeKey: 'requester' };
+      relationships: mode === 'linked_loan' ? [relationship] : [], organizations: [], rows: [], graphRevision: 'absent', loadedAtMs: 1, scopeKey: 'requester' });
     let sourceRegistry: Awaited<ReturnType<typeof createWorkspaceEffectScmRegistry>> | undefined;
     const transfers = mode === 'remote_git' ? createDirectTransferServerLifecycle({ bindPort: 0, listenerClasses: ['loopback_http'] }) : null;
     const sourceRefusal = { phase: 'workspace.seed.export', errorClass: 'RpcError', errorCode: 'relationship_not_ready', httpStatus: null } as const;

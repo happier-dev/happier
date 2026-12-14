@@ -1,3 +1,4 @@
+import { createPlainProjectAccountRowsSnapshotFixture } from '@/workspaces/projectAccountRowsFixture.testkit';
 import { describe, expect, it } from 'vitest';
 import { computeWorkspaceSyncPolicyDigest } from '@happier-dev/protocol';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
@@ -28,8 +29,8 @@ async function networkBoundary(openCarrier: boolean, nativeMachineId?: string) {
       sourceRootPath: '/source', targetRootPath: '/member/checkouts/target',
       action: { kind: 'relationship', relationshipId: 'relationship', flushBeforeCommit: false } },
     accountRowsCustody: { serverId: 'home', accountId: 'requester', serverHttpBaseUrl: 'https://home.invalid', isCurrent: async () => true },
-    snapshot: { source: 'network', workspaceRefs: [], relationships: [], organizations: [], rows: [],
-      graphRevision: 'absent', loadedAtMs: 0, scopeKey: 'requester' },
+    snapshot: createPlainProjectAccountRowsSnapshotFixture({ workspaceRefs: [], relationships: [], organizations: [], rows: [],
+      graphRevision: 'absent', loadedAtMs: 0, scopeKey: 'requester' }),
     assertTransferCurrent: async () => {},
     ...(nativeMachineId ? { executionIdentity: { kind: 'isolated' as const, separationRequired: true,
       requester: { serverId: 'profile', accountId: 'requester', machineId: nativeMachineId, installationId: 'installation' } } } : {}),
@@ -89,8 +90,8 @@ describe('private Workspace Sync source network boundary', () => {
         sourceRootPath: '/source', targetRootPath: '/srv/happier/members/member/copy',
         action: { kind: 'copy_once', contentPolicy } },
       accountRowsCustody: { serverId: 'home', accountId: 'requester', serverHttpBaseUrl: 'https://home.invalid', isCurrent: async () => true },
-      snapshot: { source: 'network', workspaceRefs: [], relationships: [], organizations: [], rows: [],
-        graphRevision: 'absent', loadedAtMs: 0, scopeKey: 'requester' },
+      snapshot: createPlainProjectAccountRowsSnapshotFixture({ workspaceRefs: [], relationships: [], organizations: [], rows: [],
+        graphRevision: 'absent', loadedAtMs: 0, scopeKey: 'requester' }),
       assertTransferCurrent: async () => {},
       executionIdentity: { kind: 'isolated', separationRequired: true,
         requester: { serverId: 'profile', accountId: 'requester', machineId: 'target', installationId: 'installation' } },
@@ -118,8 +119,8 @@ describe('private Workspace Sync source network boundary', () => {
         sourceRootPath: '/source', targetRootPath: '/srv/happier/members/member/copy',
         action: { kind: 'copy_once' as const, contentPolicy } },
       accountRowsCustody: { serverId: 'home', accountId: 'requester', serverHttpBaseUrl: 'https://home.invalid', isCurrent: async () => true },
-      snapshot: { source: 'network' as const, workspaceRefs: [], relationships: [], organizations: [], rows: [],
-        graphRevision: 'absent' as const, loadedAtMs: 0, scopeKey: 'requester' },
+      snapshot: createPlainProjectAccountRowsSnapshotFixture({ workspaceRefs: [], relationships: [], organizations: [], rows: [],
+        graphRevision: 'absent' as const, loadedAtMs: 0, scopeKey: 'requester' }),
       assertTransferCurrent: async () => {},
       release: async () => {},
       context: { signal: new AbortController().signal },

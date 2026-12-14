@@ -1,3 +1,4 @@
+import { createPlainProjectAccountRowsSnapshotFixture } from '@/workspaces/projectAccountRowsFixture.testkit';
 import { chmod, lstat, mkdir, readFile, writeFile } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
 import { join } from 'node:path';
@@ -141,9 +142,9 @@ it.each([false, true])('retains signed native target admission at the carrier wh
       contentPolicy, enabled: false, createdAtMs: 1, updatedAtMs: 1 };
     const target = { id: 'guest', v: 2 as const, kind: 'managed' as const, managedId: 'managed-target', controller,
       serverId: 'home', rootPath: root, createdAtMs: 1 };
-    const snapshot: ActiveProjectAccountRowsSnapshot = { source: 'network', workspaceRefs: [target,
+    const snapshot: ActiveProjectAccountRowsSnapshot = createPlainProjectAccountRowsSnapshotFixture({ workspaceRefs: [target,
       { id: 'source', serverId: 'home', machineId: 'source-machine', rootPath: '/source/root', createdAtMs: 1 }],
-      relationships: [relationship], rows: [], organizations: [], graphRevision: 1, loadedAtMs: 1, scopeKey: 'owner' };
+      relationships: [relationship], rows: [], organizations: [], graphRevision: 1, loadedAtMs: 1, scopeKey: 'owner' });
     const registration = createGitScmBackendRuntimeRegistration();
     const registry = createScmBackendRegistry([createRegisteredScmBackendAdapter({ definition: { id: 'git', kind: 'git' },
       qualifiedId: 'happier.scm.git/git', executableDefinition: registration.runtime!, registration })]);
@@ -412,13 +413,13 @@ it.each(['keep_both_in_sync', 'mirror_exactly'] as const)('bootstraps a managed 
     await writeFile(join(root, 'reviewed.txt'), 'native bytes');
     const policy = { v: 1 as const, selection: 'all_files' as const, extraIncludePatterns: [], extraIgnorePatterns: [] };
     const controller = { machineId: 'controller', installationId: 'controller-installation' };
-    const snapshot: ActiveProjectAccountRowsSnapshot = { source: 'network', workspaceRefs: [
+    const snapshot: ActiveProjectAccountRowsSnapshot = createPlainProjectAccountRowsSnapshotFixture({ workspaceRefs: [
       { id: 'host', serverId: 'home', machineId: 'controller', rootPath: root, createdAtMs: 1 },
       { id: 'native', serverId: 'home', v: 2, kind: 'managed', managedId: 'guest', controller, rootPath: root, createdAtMs: 1 },
     ], relationships: [{ v: 1, relationshipId, controllerMachineId: 'controller', alphaWorkspaceRefId: 'host',
       betaWorkspaceRefId: 'native', mode, enabled: true,
       contentPolicy: { ...policy, policyDigest: computeWorkspaceSyncPolicyDigest(policy) }, createdAtMs: 1, updatedAtMs: 1 }],
-    organizations: [], rows: [], graphRevision: 1, loadedAtMs: 1, scopeKey: 'owner' };
+    organizations: [], rows: [], graphRevision: 1, loadedAtMs: 1, scopeKey: 'owner' });
     const authority = createWorkspaceSyncTargetAuthority({ localServerId: 'home', localMachineId: controller.machineId,
       localManagedTarget: { managedId: 'guest', controller }, getProjectSnapshot: () => snapshot,
       resolutionMaterialDirectory: join(fixture, 'resolution'),
@@ -484,7 +485,7 @@ it('reconciles only the host-selected endpoint while preserving another local ro
     await mkdir(alpha); await mkdir(beta);
     await writeFile(join(alpha, 'owned.txt'), 'other owner');
     const policy = { v: 1 as const, selection: 'all_files' as const, extraIncludePatterns: [], extraIgnorePatterns: [] };
-    const snapshot: ActiveProjectAccountRowsSnapshot = { source: 'network', workspaceRefs: [
+    const snapshot: ActiveProjectAccountRowsSnapshot = createPlainProjectAccountRowsSnapshotFixture({ workspaceRefs: [
       { id: 'alpha', serverId: 'home', machineId: 'local', rootPath: alpha, createdAtMs: 1 },
       { id: 'beta', serverId: 'home', machineId: 'local', rootPath: beta, createdAtMs: 1 },
       { id: 'source', serverId: 'home', machineId: 'remote', rootPath: '/remote/source', createdAtMs: 1 },
@@ -494,7 +495,7 @@ it('reconciles only the host-selected endpoint while preserving another local ro
     { v: 1, relationshipId: 'other-relationship', controllerMachineId: 'remote', alphaWorkspaceRefId: 'source',
       betaWorkspaceRefId: 'alpha', mode: 'keep_both_in_sync', enabled: true,
       contentPolicy: { ...policy, policyDigest: computeWorkspaceSyncPolicyDigest(policy) }, createdAtMs: 1, updatedAtMs: 1 }],
-    organizations: [], rows: [], graphRevision: 1, loadedAtMs: 1, scopeKey: 'requester' };
+    organizations: [], rows: [], graphRevision: 1, loadedAtMs: 1, scopeKey: 'requester' });
     const rootOwnershipManager = createWorkspaceRootOwnershipManager({ lockDirectory: join(fixture, 'locks') });
     const otherOwner = await rootOwnershipManager.tryAcquire({ ownerId: 'other-owner', canonicalRoot: alpha, operation: 'sync' });
     if ('kind' in otherOwner) throw new Error('Fixture root is already owned');
@@ -547,10 +548,10 @@ it.skipIf(process.platform !== 'linux')('settles a requester source journal with
     const relationship = { v: 1 as const, relationshipId: 'requester-relationship', controllerMachineId: 'local',
       alphaWorkspaceRefId: 'source', betaWorkspaceRefId: 'target', mode: 'keep_both_in_sync' as const, enabled: false,
       contentPolicy: { ...policy, policyDigest: computeWorkspaceSyncPolicyDigest(policy) }, createdAtMs: 1, updatedAtMs: 1 };
-    let requesterRows: ActiveProjectAccountRowsSnapshot | null = { source: 'network', workspaceRefs: [
+    let requesterRows: ActiveProjectAccountRowsSnapshot | null = createPlainProjectAccountRowsSnapshotFixture({ workspaceRefs: [
       { id: 'source', serverId: 'home', machineId: 'local', rootPath: sourceRoot, createdAtMs: 1 },
       { id: 'target', serverId: 'home', machineId: 'remote', rootPath: '/remote/target', createdAtMs: 1 },
-    ], relationships: [relationship], organizations: [], rows: [], graphRevision: 1, loadedAtMs: 1, scopeKey: 'requester' };
+    ], relationships: [relationship], organizations: [], rows: [], graphRevision: 1, loadedAtMs: 1, scopeKey: 'requester' });
     const otherAccountRows: ActiveProjectAccountRowsSnapshot = { ...requesterRows, workspaceRefs: [], relationships: [], scopeKey: 'installed' };
     let installedRows: ActiveProjectAccountRowsSnapshot | null = null;
     const roots = createWorkspaceRootOwnershipManager({ lockDirectory: join(fixture, 'locks') });

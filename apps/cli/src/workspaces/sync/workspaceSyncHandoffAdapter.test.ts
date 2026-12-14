@@ -1,3 +1,4 @@
+import { createPlainProjectAccountRowsSnapshotFixture } from '@/workspaces/projectAccountRowsFixture.testkit';
 import { describe, expect, it, vi } from 'vitest';
 import { lstat, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -146,8 +147,8 @@ describe('WorkspaceSyncHandoffAdapter', () => {
     const adapter = handoffAdapter(managedSync());
     const workspace = { id: 'shared-source', serverId: 'server-a', machineId: 'machine-a', rootPath: '/src', createdAtMs: 1 };
     const retain = (operationId: string, accountId: string, rootPath = workspace.rootPath) => {
-      const snapshot: ActiveProjectAccountRowsSnapshot = { source: 'network', workspaceRefs: [{ ...workspace, rootPath }],
-        relationships: [], graphRevision: 'absent', organizations: [], rows: [], loadedAtMs: 1, scopeKey: accountId };
+      const snapshot: ActiveProjectAccountRowsSnapshot = createPlainProjectAccountRowsSnapshotFixture({ workspaceRefs: [{ ...workspace, rootPath }],
+        relationships: [], graphRevision: 'absent', organizations: [], rows: [], loadedAtMs: 1, scopeKey: accountId });
       adapter.retainPrivateExecution!({ input: { ...relationshipInput(), operationId }, execution: {
         credentials: { token: 'requester-token', encryption: null },
         accountRowsCustody: { serverId: 'server-a', accountId, serverHttpBaseUrl: 'https://home.invalid', isCurrent: async () => true },

@@ -1,3 +1,4 @@
+import { createPlainProjectAccountRowsSnapshotFixture } from '@/workspaces/projectAccountRowsFixture.testkit';
 import { describe, expect, it } from 'vitest';
 import { access, mkdir, mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -114,8 +115,8 @@ describe('native Workspace Sync handoff', () => {
     const workspace = { v: 2 as const, kind: 'managed' as const, id: 'native', serverId: 'home', managedId: 'guest',
       controller: { machineId: 'controller', installationId: 'installation' }, rootPath: '/same/root', createdAtMs: 1 };
     const retain = (operationId: string, ref: typeof workspace) => {
-      const snapshot: ActiveProjectAccountRowsSnapshot = { source: 'network', workspaceRefs: [ref], relationships: [],
-        organizations: [], rows: [], graphRevision: 'absent', loadedAtMs: 1, scopeKey: 'reader' };
+      const snapshot: ActiveProjectAccountRowsSnapshot = createPlainProjectAccountRowsSnapshotFixture({ workspaceRefs: [ref], relationships: [],
+        organizations: [], rows: [], graphRevision: 'absent', loadedAtMs: 1, scopeKey: 'reader' });
       adapter.retainPrivateExecution!({ input: { operationId, action: { kind: 'none' }, sourceMachineId: 'controller',
         sourceRootPath: ref.rootPath, targetMachineId: 'controller', targetRootPath: ref.rootPath }, execution: {
         credentials: { token: 'reader', encryption: null }, accountRowsCustody: { serverId: 'home', accountId: 'reader',

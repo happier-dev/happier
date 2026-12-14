@@ -1,3 +1,4 @@
+import { createPlainProjectAccountRowsSnapshotFixture } from '@/workspaces/projectAccountRowsFixture.testkit';
 import { MUTAGEN_ENGINE_VERSION } from '@happier-dev/cli-common/firstPartyRuntime';
 import type { ActiveProjectAccountRowsSnapshot } from '@/workspaces/projectAccountRows';
 import { MachineWorkSummaryV1Schema } from '@happier-dev/protocol/machines/machineWorkSummaryV1';
@@ -58,8 +59,7 @@ function snapshot(
   relationships: WorkspaceSyncRelationshipV1[] = [relationship],
   graphRevision: number | 'absent' = 1,
 ): ActiveProjectAccountRowsSnapshot {
-  return {
-    source: 'network' as const,
+  return createPlainProjectAccountRowsSnapshotFixture({
     workspaceRefs: [
         { id: 'alpha-ref', serverId: 'server-1', machineId: 'machine-1', rootPath: '/canonical/alpha', createdAtMs: 1 },
         { id: 'beta-ref', serverId: 'server-1', machineId: 'machine-2', rootPath: '/canonical/beta', createdAtMs: 1 },
@@ -70,7 +70,7 @@ function snapshot(
     rows: [],
     loadedAtMs: 1,
     scopeKey: 'account-1',
-  };
+  });
 }
 
 function boundaries(options: Readonly<{

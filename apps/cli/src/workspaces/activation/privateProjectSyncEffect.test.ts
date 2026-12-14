@@ -1,3 +1,4 @@
+import { createPlainProjectAccountRowsSnapshotFixture } from '@/workspaces/projectAccountRowsFixture.testkit';
 import { mkdir, readFile, readdir, realpath, writeFile } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
 import { join } from 'node:path';
@@ -53,10 +54,10 @@ it.each([
     const operation = { v: 1 as const, operationId: 'finite-native-seed', controllerMachineId: 'remote',
       alphaWorkspaceRefId: 'source', betaWorkspaceRefId: 'native', contentPolicy,
       ...(git ? { exclusionCandidates: ['ignored.env'] } : {}) };
-    const snapshot: ActiveProjectAccountRowsSnapshot = { source: 'network', workspaceRefs: [
+    const snapshot: ActiveProjectAccountRowsSnapshot = createPlainProjectAccountRowsSnapshotFixture({ workspaceRefs: [
       { id: 'source', serverId: 'home', machineId: 'remote', rootPath: '/remote/source', createdAtMs: 1 },
       { id: 'native', serverId: 'home', v: 2, kind: 'managed', managedId: 'guest', controller, rootPath: root, createdAtMs: 1 },
-    ], relationships: [], organizations: [], rows: [], graphRevision: 1, loadedAtMs: 1, scopeKey: 'owner' };
+    ], relationships: [], organizations: [], rows: [], graphRevision: 1, loadedAtMs: 1, scopeKey: 'owner' });
     const timing = vi.spyOn(logger, 'infoFile');
     onTestFinished(() => { timing.mockRestore(); });
     const registryCreations = () => timing.mock.calls.filter(([label, fields]) =>
@@ -193,13 +194,13 @@ it.each([false, true])('inspects the admitted managed root independently of its 
     await writeFile(hostMaterial, 'selected');
     const controller = { machineId: 'host', installationId: 'host-installation' };
     const policy = { v: 1 as const, selection: git ? 'git_worktree' as const : 'all_files' as const, extraIncludePatterns: [], extraIgnorePatterns: [] };
-    const snapshot: ActiveProjectAccountRowsSnapshot = { source: 'network', workspaceRefs: [
+    const snapshot: ActiveProjectAccountRowsSnapshot = createPlainProjectAccountRowsSnapshotFixture({ workspaceRefs: [
       { id: 'host-ref', serverId: 'home', machineId: 'host', rootPath: '/host/source', createdAtMs: 1 },
       { id: 'graph-native-ref', serverId: 'home', v: 2, kind: 'managed', managedId: 'guest', controller, rootPath: root, createdAtMs: 1 },
     ], relationships: [{ v: 1, relationshipId: 'relationship', controllerMachineId: 'host', alphaWorkspaceRefId: 'host-ref',
       betaWorkspaceRefId: 'graph-native-ref', mode: 'keep_both_in_sync', enabled: true,
       contentPolicy: { ...policy, policyDigest: computeWorkspaceSyncPolicyDigest(policy) }, createdAtMs: 1, updatedAtMs: 1 }],
-    organizations: [], rows: [], graphRevision: 1, loadedAtMs: 1, scopeKey: 'owner' };
+    organizations: [], rows: [], graphRevision: 1, loadedAtMs: 1, scopeKey: 'owner' });
     const port = await executePrivateProjectSyncEffect({ kind: 'native_sync', memberHome: parent, checkout: {
       workspaceRefId: 'graph-native-ref', workspaceRoot: parent, existingRootPath: root, generation: 1, plugins: [], contributions: {},
       request: { serverId: 'home', machineId: 'host', source: { kind: 'workspace', workspaceId: 'host-ref' },
@@ -277,10 +278,10 @@ it('captures a private host SOURCE through the controller loan and refuses new c
     const relationship = { v: 1 as const, relationshipId: 'relationship', controllerMachineId: 'host',
       alphaWorkspaceRefId: 'source', betaWorkspaceRefId: 'target', mode: 'keep_both_in_sync' as const,
       contentPolicy, enabled: true, createdAtMs: 1, updatedAtMs: 1 };
-    const snapshot: ActiveProjectAccountRowsSnapshot = { source: 'network', workspaceRefs: [
+    const snapshot: ActiveProjectAccountRowsSnapshot = createPlainProjectAccountRowsSnapshotFixture({ workspaceRefs: [
       { id: 'source', serverId: 'home', machineId: 'host', rootPath: root, createdAtMs: 1 },
       { id: 'target', serverId: 'home', machineId: 'remote', rootPath: '/remote/target', createdAtMs: 1 },
-    ], relationships: [relationship], organizations: [], rows: [], graphRevision: 1, loadedAtMs: 1, scopeKey: 'owner' };
+    ], relationships: [relationship], organizations: [], rows: [], graphRevision: 1, loadedAtMs: 1, scopeKey: 'owner' });
     const port = await executePrivateProjectSyncEffect({ kind: 'native_sync', memberHome: parent, checkout: {
       workspaceRefId: 'source', workspaceRoot: parent, generation: 1, plugins: [], contributions: {},
       request: { serverId: 'home', machineId: 'host', source: { kind: 'workspace', workspaceId: 'source' },
@@ -317,9 +318,9 @@ it('releases prepared source seeds on explicit releaseSourceSeedExport and on po
     await writeFile(join(root, 'a.txt'), 'seed payload');
     const policy = { v: 1 as const, selection: 'all_files' as const, extraIncludePatterns: [], extraIgnorePatterns: [] };
     const contentPolicy = { ...policy, policyDigest: computeWorkspaceSyncPolicyDigest(policy) };
-    const snapshot: ActiveProjectAccountRowsSnapshot = { source: 'network', workspaceRefs: [
+    const snapshot: ActiveProjectAccountRowsSnapshot = createPlainProjectAccountRowsSnapshotFixture({ workspaceRefs: [
       { id: 'source', serverId: 'home', machineId: 'host', rootPath: root, createdAtMs: 1 },
-    ], relationships: [], organizations: [], rows: [], graphRevision: 1, loadedAtMs: 1, scopeKey: 'owner' };
+    ], relationships: [], organizations: [], rows: [], graphRevision: 1, loadedAtMs: 1, scopeKey: 'owner' });
     const port = await executePrivateProjectSyncEffect({ kind: 'native_sync', memberHome: parent, checkout: {
       workspaceRefId: 'source', workspaceRoot: parent, generation: 1, plugins: [], contributions: {},
       request: { serverId: 'home', machineId: 'host', source: { kind: 'workspace', workspaceId: 'source' },

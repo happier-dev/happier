@@ -1,3 +1,4 @@
+import { createPlainProjectAccountRowsSnapshotFixture } from '@/workspaces/projectAccountRowsFixture.testkit';
 import { join } from 'node:path';
 import { copyFile, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -367,11 +368,11 @@ export async function composeBindChildSourcePhaseTestRuntime(options: Readonly<{
     resource: { ...managedChild.resource!, devcontainerObservation: targetProjection.observation },
     enrolledMachineId: targetChildRef.machineId,
   };
-  const snapshot: ActiveProjectAccountRowsSnapshot = {
-    source: 'network', workspaceRefs: [...new Map([sourceRef, childRef, targetRef,
+  const snapshot: ActiveProjectAccountRowsSnapshot = createPlainProjectAccountRowsSnapshotFixture({
+    workspaceRefs: [...new Map([sourceRef, childRef, targetRef,
       ...(options.separateTargetParent ? [targetChildRef] : [])].map(ref => [ref.id, ref])).values()], relationships: [],
     graphRevision: 1, loadedAtMs: 1, organizations: [], rows: [], scopeKey: 'scope-1',
-  };
+  });
   const handlers = new Map<string, (raw: unknown, context?: RpcHandlerContext) => unknown>();
   const seedExportFailures: string[] = [];
   const targetParentHandlers = new Map<string, (raw: unknown, context?: RpcHandlerContext) => unknown>();

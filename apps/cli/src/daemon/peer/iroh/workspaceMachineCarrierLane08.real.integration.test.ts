@@ -1,3 +1,4 @@
+import { createPlainProjectAccountRowsSnapshotFixture } from '@/workspaces/projectAccountRowsFixture.testkit';
 import { createDirectRouteGrantSigningInputV2, computeWorkspaceSyncPolicyDigest, type DirectRouteGrantRequestV2 } from '@happier-dev/protocol';
 import { parseProjectAccountSnapshotV1 } from '@happier-dev/protocol/projects/projectAccountSnapshotV1';
 import { createIrohNodeNativeModule, loadIrohNodeNativeAddon } from '@happier-dev/iroh-native/node';
@@ -55,8 +56,7 @@ function projectSnapshot(sourceRoot: string, targetRoot: string): ActiveProjectA
     ...policyInput,
     policyDigest: computeWorkspaceSyncPolicyDigest(policyInput),
   };
-  return {
-    source: 'network',
+  return createPlainProjectAccountRowsSnapshotFixture({
     ...parseProjectAccountSnapshotV1({
       workspaceRefs: [
         { id: sourceWorkspaceRefId, serverId: 'server-1', machineId: sourceMachineId, rootPath: sourceRoot, createdAtMs: 1 },
@@ -67,7 +67,7 @@ function projectSnapshot(sourceRoot: string, targetRoot: string): ActiveProjectA
     organizations: [], rows: [], graphRevision: 1,
     loadedAtMs: 1,
     scopeKey: accountId,
-  };
+  });
 }
 
 function createGrantMint(

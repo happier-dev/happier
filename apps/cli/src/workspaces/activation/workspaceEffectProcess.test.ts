@@ -1,3 +1,4 @@
+import { createPlainProjectAccountRowsSnapshotFixture } from '@/workspaces/projectAccountRowsFixture.testkit';
 import { Duplex, PassThrough } from 'node:stream';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -48,9 +49,9 @@ it.each(['keep_synced', 'keep_both_in_sync'] as const)('keeps native bootstrap a
     const contentPolicy = { ...policyInput, policyDigest: computeWorkspaceSyncPolicyDigest(policyInput) };
     const relationship = { v: 1 as const, relationshipId: 'native-relationship', controllerMachineId: controller.machineId,
       alphaWorkspaceRefId: 'host', betaWorkspaceRefId: target.id, mode, contentPolicy, enabled: true, createdAtMs: 1, updatedAtMs: 1 };
-    const snapshot: ActiveProjectAccountRowsSnapshot = { source: 'network', workspaceRefs: [
+    const snapshot: ActiveProjectAccountRowsSnapshot = createPlainProjectAccountRowsSnapshotFixture({ workspaceRefs: [
       { id: 'host', serverId: 'home', machineId: controller.machineId, rootPath: targetRoot, createdAtMs: 1 }, target],
-      relationships: [relationship], organizations: [], rows: [], graphRevision: 'absent', loadedAtMs: 1, scopeKey: 'requester' };
+      relationships: [relationship], organizations: [], rows: [], graphRevision: 'absent', loadedAtMs: 1, scopeKey: 'requester' });
     const input = new PassThrough(), output = new PassThrough();
     const channel = Duplex.from({ readable: output, writable: input });
     const lifetime = new AbortController();

@@ -1,3 +1,4 @@
+import { createPlainProjectAccountRowsSnapshotFixture } from '@/workspaces/projectAccountRowsFixture.testkit';
 import { createHash } from 'node:crypto';
 import { chmod, copyFile, mkdir, mkdtemp, readdir, readFile, realpath, rename, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import * as fileSystem from 'node:fs/promises';
@@ -1103,8 +1104,7 @@ function snapshot(
 ): ActiveProjectAccountRowsSnapshot {
   const relationshipEnabled = options.relationshipEnabled ?? true;
   const includeRelationship = options.includeRelationship ?? true;
-  return {
-    source: 'network',
+  return createPlainProjectAccountRowsSnapshotFixture({
     workspaceRefs: [
         { id: 'workspace-alpha', serverId: 'server-1', machineId: 'machine-a', rootPath: alphaRoot, createdAtMs: 1 },
         { id: 'workspace-beta', serverId: options.betaServerId ?? 'server-1', machineId: options.betaMachineId ?? 'machine-b', rootPath: betaRoot, createdAtMs: 1 },
@@ -1127,7 +1127,7 @@ function snapshot(
     rows: [],
     loadedAtMs: 1,
     scopeKey: 'account-1',
-  };
+  });
 }
 
 type AuthorityHarness = Readonly<{
@@ -6159,7 +6159,7 @@ describe('replaceRelationshipId custody security, target snapshot refresh, and r
       loadedAtMs: 1,
       scopeKey: 'owner',
     };
-    let childSnapshot: ActiveProjectAccountRowsSnapshot = currentSnapshot;
+    let childSnapshot: ActiveProjectAccountRowsSnapshot | null = currentSnapshot;
     const childMaterializationDirectory = join(fixture, 'child-materialization');
     const childRootOwnership = createWorkspaceRootOwnershipManager({ lockDirectory: join(fixture, 'child-locks') });
     const nativeChild = createWorkspaceSyncTargetAuthority({

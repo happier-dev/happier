@@ -1,3 +1,4 @@
+import { createPlainProjectAccountRowsSnapshotFixture } from '@/workspaces/projectAccountRowsFixture.testkit';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { BrokerProtocolError } from '@/workspaces/sync/transport/workspaceSyncBrokerProtocol';
 import { join } from 'node:path';
@@ -107,8 +108,7 @@ const contentPolicy = {
 await import('@/api/api');
 
 function settingsSnapshot(): ActiveProjectAccountRowsSnapshot {
-  return {
-    source: 'network',
+  return createPlainProjectAccountRowsSnapshotFixture({
     ...parseProjectAccountSnapshotV1({
       workspaceRefs: [
         {
@@ -144,7 +144,7 @@ function settingsSnapshot(): ActiveProjectAccountRowsSnapshot {
     organizations: [],
     rows: [],
     scopeKey: 'scope-1',
-  };
+  });
 }
 
 describe('createProductionDaemonWorkspaceSyncRuntime', () => {
@@ -3981,8 +3981,7 @@ describe('recovered requester cleanup target phase routing', () => {
       createdAtMs: 1,
       updatedAtMs: 1,
     };
-    const snapshot: ActiveProjectAccountRowsSnapshot = {
-      source: 'network',
+    const snapshot: ActiveProjectAccountRowsSnapshot = createPlainProjectAccountRowsSnapshotFixture({
       ...parseProjectAccountSnapshotV1({
         workspaceRefs: [
           { id: 'workspace-alpha', serverId, machineId: 'machine-a', rootPath: '/work/alpha', createdAtMs: 1 },
@@ -3995,7 +3994,7 @@ describe('recovered requester cleanup target phase routing', () => {
       organizations: [],
       rows: [],
       scopeKey: 'scope-y02',
-    };
+    });
     const boundary: RequesterSessionMachineAdmissionBoundary = {
       machineId: 'machine-a',
       daemonToken: custodianCredentials.token,
@@ -4397,8 +4396,7 @@ describe('recovered requester cleanup target phase routing', () => {
       createdAtMs: 2,
       updatedAtMs: 2,
     };
-    const snapshot: ActiveProjectAccountRowsSnapshot = {
-      source: 'network',
+    const snapshot: ActiveProjectAccountRowsSnapshot = createPlainProjectAccountRowsSnapshotFixture({
       ...parseProjectAccountSnapshotV1({
         workspaceRefs: [
           { id: 'workspace-alpha', serverId, machineId: 'machine-a', rootPath: '/work/alpha', createdAtMs: 1 },
@@ -4411,7 +4409,7 @@ describe('recovered requester cleanup target phase routing', () => {
       organizations: [],
       rows: [],
       scopeKey: 'scope-y02-same-machine',
-    };
+    });
     const boundary: RequesterSessionMachineAdmissionBoundary = {
       machineId: 'machine-a',
       daemonToken: custodianCredentials.token,
@@ -4694,8 +4692,7 @@ describe('recovered requester cleanup target phase routing', () => {
       createdAtMs: 1,
       updatedAtMs: 1,
     };
-    const snapshot: ActiveProjectAccountRowsSnapshot = {
-      source: 'network',
+    const snapshot: ActiveProjectAccountRowsSnapshot = createPlainProjectAccountRowsSnapshotFixture({
       ...parseProjectAccountSnapshotV1({
         workspaceRefs: [
           { id: 'workspace-alpha', serverId, machineId: 'machine-a', rootPath: '/work/alpha', createdAtMs: 1 },
@@ -4708,7 +4705,7 @@ describe('recovered requester cleanup target phase routing', () => {
       organizations: [],
       rows: [],
       scopeKey: 'scope-y02-remote-create',
-    };
+    });
     const boundary: RequesterSessionMachineAdmissionBoundary = {
       machineId: 'machine-a',
       daemonToken: custodianCredentials.token,
