@@ -2,7 +2,7 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { createEmptyAccountBootstrapHttpResponse } from '@/dev/testkit/fixtures/accountBootstrapHttpBoundary';
-import { configureConnectedServerSocketBoundary, installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
+import { configureConnectedServerSocketBoundary, installDisconnectedServerSocketBoundary, restoreServerAccountForTest, setSocketInitialCurrentnessBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 
 vi.mock('socket.io-client', async importOriginal =>
@@ -10,11 +10,16 @@ vi.mock('socket.io-client', async importOriginal =>
 installDisconnectedServerSocketBoundary();
 await loadSyncSingletonForTests();
 let disposeHome: (() => Promise<void>) | undefined;
-afterEach(async () => { await disposeHome?.(); disposeHome = undefined; });
+afterEach(async () => {
+    await disposeHome?.(); disposeHome = undefined;
+    setSocketInitialCurrentnessBoundary(() => null);
+});
 
 it('shares Account facts during cold restore while preserving a fresh authority admission', async () => {
     const accountId = 'cold-start-reads';
     const counts = new Map<string, number>();
+    // The Home pushes the same Account currentness over the socket that it serves over HTTP.
+    setSocketInitialCurrentnessBoundary(() => createPlainAccountEncryptionCurrentnessFixture());
     const { profileDefaults } = await import('@/sync/domains/profiles/profile');
     const restored = await restoreServerAccountForTest({ serverUrl: 'https://cold-start-reads.test', accountId,
         configureSocket: configureConnectedServerSocketBoundary,
@@ -54,6 +59,10 @@ it('shares Account facts during cold restore while preserving a fresh authority 
         await fetchAccountEncryptionIdentity(context.credentials, { request: context.request, usage: 'fresh-authority' });
         expect(counts.get('/v1/account/encryption/currentness')).toBe(beforeAuthority + 1);
         await context.resolveAccountMode();
+        // The Home socket admits its currentness observation asynchronously after bootstrap; bound identity
+        // reads borrow it only once it is admitted, which is the state this block asserts.
+        const { readAccountEncryptionObservationBinding } = await import('@/sync/http/accountEncryptionObservationBinding');
+        await vi.waitFor(() => expect(readAccountEncryptionObservationBinding(context.request, context.credentials)).not.toBeNull());
         const beforeBoundReads = {
             mode: counts.get('/v1/account/encryption') ?? 0,
             currentness: counts.get('/v1/account/encryption/currentness') ?? 0,
