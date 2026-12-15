@@ -13,7 +13,7 @@ import { installSourceAdmissionFixture, installSourcePreparationInputs } from '.
 import { once } from 'node:events';
 import { readFileSync, readdirSync, watch } from 'node:fs';
 import { createTempFixture } from './testkit/core/temp_fixture.mjs';
-import { runNodeCapture } from './testkit/core/run_node_capture.mjs';
+import { runCommandCapture, runNodeCapture } from './testkit/core/run_node_capture.mjs';
 import { withPatchedProcessEnv } from './testkit/core/env_scope.mjs';
 import { resolveDevTargetMutagenRuntime } from './utils/dev_targets/mutagen_runtime.mjs';
 import { pickNextFreeTcpPort } from './utils/net/ports.mjs';
@@ -1055,10 +1055,14 @@ test('a source reload waits for an active dependency refresh before any retireme
 
 for (const [outcome, title] of [
   ['failed', 'failed source activation restores the incumbent HTTP service and export'],
+  ['unit-failed', 'rollback keeps serving after the transient reload unit exits'],
   ['retired', 'explicit stop during prepared source activation retires it without restoration'],
   ['ready', 'two prepared source activations overlap on one host and both serve the shared export'],
 ]) {
-  test(title, async t => {
+  const managedUnit = outcome === 'unit-failed';
+  const activationFails = outcome === 'failed' || managedUnit;
+  test(title, { skip: managedUnit && (process.platform !== 'linux'
+    || process.env.HAPPIER_STACK_RUN_REAL_INTEGRATION_TESTS !== '1') }, async t => {
     const { rootDir, stackName, runtimeStatePath, incumbent } = await createRestartPreflightFixture(t, 'run.mjs');
     const stacksRoot = dirname(dirname(runtimeStatePath));
     const { recordSourceSelectionRollback } = await import('./runtime/shared/source_selection_rollback.mjs');
@@ -1098,7 +1102,7 @@ for (const [outcome, title] of [
       const baseDir = dirname(statePath);
       const selected = JSON.parse(await readFile(join(baseDir, 'source-runtime', 'selected-ui.json'), 'utf8'));
       if (selected.uiDir === ${JSON.stringify(sharedExport)}) {
-        if (${JSON.stringify(outcome)} === 'failed') process.exit(1);
+        if (${activationFails}) process.exit(1);
         if (${JSON.stringify(outcome)} === 'retired') {
           console.log('[remote:nl3] [local] shutdown request: requestedBy=stack stop reason=explicit stack stop requestedAt=2026-12-13T14:49:25.308Z');
           process.exit(0);
@@ -1125,11 +1129,34 @@ for (const [outcome, title] of [
         await recordStackRuntimeUpdate(statePath, { processes: { serverPid: process.pid } });
       });
     `);
-    const launch = ({ name }, restart) => stackEnvRunner.runStackScriptWithStackEnv({
-      rootDir, stackName: name, scriptPath: 'run.mjs', background: true,
-      args: [...(restart ? ['--restart'] : []), '--reuse-source-runtime', '--no-dev-targets', '--no-daemon', '--no-browser', '--ui=export'],
-      extraEnv: { ...(restart ? { HAPPIER_STACK_PREPARED_SOURCE_RELOAD: '1' } : {}), HAPPIER_STACK_STOP_AUTO_SWEEP: '0' },
-    });
+    const launch = async ({ name }, restart) => {
+      const input = {
+        rootDir, stackName: name, scriptPath: 'run.mjs', background: true,
+        args: [...(restart ? ['--restart'] : []), '--reuse-source-runtime', '--no-dev-targets', '--no-daemon', '--no-browser', '--ui=export'],
+        extraEnv: { ...(restart ? { HAPPIER_STACK_PREPARED_SOURCE_RELOAD: '1' } : {}), HAPPIER_STACK_STOP_AUTO_SWEEP: '0' },
+      };
+      if (!restart || !managedUnit) return await stackEnvRunner.runStackScriptWithStackEnv(input);
+
+      const unit = `happier-test-reload-${randomBytes(8).toString('hex')}.service`;
+      const env = Object.fromEntries(Object.entries(process.env)
+        .filter(([name]) => ['HOME', 'USERPROFILE'].includes(name) || name.startsWith('HAPPIER_STACK_')));
+      const result = await runCommandCapture(fileURLToPath(new URL('../bin/hstack-run-stack-unit', import.meta.url)), [
+        '--user', '--quiet', '--pipe', '--wait', '--collect',
+        `--unit=${unit}`, '--property=ExitType=main', '--property=KillMode=control-group',
+        '--', process.execPath, '--conditions=happier-source',
+        '--import', new URL('../../../packages/cli-common/registerSourceRuntime.mjs', import.meta.url).href,
+        '--input-type=module', '--eval', `
+          Object.assign(process.env, ${JSON.stringify(env)});
+          const { runStackScriptWithStackEnv } = await import(${JSON.stringify(new URL('./stack/run_script_with_stack_env.mjs', import.meta.url).href)});
+          try { await runStackScriptWithStackEnv(${JSON.stringify(input)}); }
+          catch (error) {
+            console.error(error);
+            process.exitCode = error.code === 'ESOURCERELOADROLLEDBACK' ? 42 : 1;
+          }
+        `,
+      ]);
+      assert.equal(result.code, 42, result.stderr);
+    };
     const readIndex = async ({ port }) => {
       const response = await fetch(`http://127.0.0.1:${port}/index.html`);
       assert.equal(response.status, 200);
@@ -1148,10 +1175,11 @@ for (const [outcome, title] of [
         await assert.rejects(fetch(`http://127.0.0.1:${first.port}/health`));
         return;
       }
-      if (outcome === 'failed') await assert.rejects(launch(first, true), { code: 'ESOURCERELOADROLLEDBACK' });
+      if (managedUnit) await launch(first, true);
+      else if (activationFails) await assert.rejects(launch(first, true), { code: 'ESOURCERELOADROLLEDBACK' });
       else assert.deepEqual(await Promise.all(stacks.map(stack => launch(stack, true))), [{ readiness: 'ready' }, { readiness: 'ready' }]);
       for (const stack of stacks) {
-        assert.equal(await readIndex(stack), outcome === 'failed' ? stack.name : 'shared export');
+        assert.equal(await readIndex(stack), activationFails ? stack.name : 'shared export');
         await assert.rejects(readFile(join(stack.baseDir, 'source-runtime', 'rollback.json')), { code: 'ENOENT' });
       }
     } finally {

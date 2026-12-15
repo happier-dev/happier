@@ -16,9 +16,9 @@ function withLauncherLifeline(command, args, options = {}) {
   };
 }
 
-export function spawnChildWithLauncherLifeline(command, args, options) {
+export function spawnChildWithLauncherLifeline(command, args, options, spawnProcess = spawn) {
   const launched = withLauncherLifeline(command, args, options);
-  return spawn(command, launched.args, launched.options);
+  return spawnProcess(command, launched.args, launched.options);
 }
 
 export function releaseChildFromLauncher(child) {
