@@ -1,4 +1,5 @@
 """Exercise the real shell writer, private Git index, gate, flock and CAS."""
+import json
 import os
 from pathlib import Path
 import subprocess
@@ -91,11 +92,12 @@ def run_case(kind):
             assert git("show", "HEAD:peer.txt") == "after\n", details
             if kind == "conflict":
                 assert tracked.read_text() == "overlapping foreign edit\nkeep\nmore\nlast\n" + new_tail, details
-                post = board.read_text()
-                assert "→ FIXTURE-WRITER, P03 ORCH — URGENT" in post, details
-                assert git("rev-parse", "HEAD").strip() in post, post
-                assert "packet.txt" in post and "1 missing hunk" in post, post
-                assert "peer.txt" not in post, post
+                # The shared writer records dirty overlaps locally. Only a
+                # proven missing addition escalates to the board.
+                drift = json.loads((repo / ".git/checkout-drift.jsonl").read_text())
+                assert drift["commit"] == git("rev-parse", "HEAD").strip(), details
+                assert (drift["path"], drift["reason"], drift["count"]) == ("packet.txt", "unproven-preimage", 1), drift
+                assert board.read_text() == "# Fixture board\n", details
             else:
                 last = "foreign" if kind in ("foreign", "materialized") else "last"
                 assert tracked.read_text() == f"landed\nkeep\nmore\n{last}\n", details

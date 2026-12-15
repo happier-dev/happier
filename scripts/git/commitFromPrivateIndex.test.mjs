@@ -32,6 +32,50 @@ function fixture(t) {
   return { cwd, git, write, messageFile: path.join(cwd, 'message') };
 }
 
+test('the partial CLI replays ordered patches and whole additions and deletions as one packet', t => {
+  const f = fixture(t);
+  const base = f.git('rev-parse', 'HEAD').trim();
+  f.write('unrelated', 'intervening commit\n');
+  f.write(' owned', 'another lane\n');
+  f.git('add', '--', ' owned');
+  f.git('commit', '-qam', 'test: advance');
+  const head = f.git('rev-parse', 'HEAD').trim();
+  f.write('added', 'new\n');
+  fs.unlinkSync(path.join(f.cwd, 'deleted'));
+  f.write('list', 'added\ndeleted\n');
+  f.write('changed', 'first\n');
+  const first = f.git('diff', '--', 'changed');
+  f.write('first.patch', first);
+  f.write('second.patch', first.replace('-base\n+first', '-first\n+last'));
+  const invoke = (list, patches, dry) => spawnSync(process.execPath, [
+    fileURLToPath(new URL('./commitFromPrivateIndex.mjs', import.meta.url)), '--partial', 'message', list, ...patches,
+  ], { cwd: f.cwd, encoding: 'utf8', env: { ...process.env, DRY: dry, P03_CP_PACKET_BASE: base, P03_COMMIT_KICK: 'true' } });
+  f.write('foreign-list', 'changed\n');
+  assert.match(invoke('foreign-list', [], '').stderr, /tracked file changed/);
+  f.write('foreign-list', ' owned\n');
+  assert.match(invoke('foreign-list', [], '').stderr, /tracked file  owned/);
+  const reversed = invoke('list', ['second.patch', 'first.patch'], '');
+  assert.equal(reversed.status, 1);
+  assert.equal(f.git('rev-parse', 'HEAD').trim(), head);
+  for (const dry of ['1', '']) {
+    const result = invoke('list', ['first.patch', 'second.patch'], dry);
+    assert.equal(result.status, 0, result.stderr);
+    const [, sha, parent] = /^(?:DRY candidate|COMMITTED) (\w+) parent (\w+)$/m.exec(result.stdout);
+    assert.equal(parent, head);
+    assert.equal(f.git('rev-parse', 'HEAD').trim(), dry ? head : sha);
+    assert.equal(f.git('show', sha + ':changed'), 'last\n');
+    assert.equal(f.git('show', sha + ':unrelated'), 'intervening commit\n');
+    assert.equal(f.git('show', sha + ':added'), 'new\n');
+    assert.equal(f.git('ls-tree', sha, '--', 'deleted'), '');
+  }
+  const published = f.git('rev-parse', 'HEAD').trim();
+  f.git('update-ref', '--no-deref', 'HEAD', published);
+  f.write('another', 'another file\n');
+  f.write('list', 'another\n');
+  assert.equal(invoke('list', [], '1').status, 1);
+  assert.equal(f.git('rev-parse', 'HEAD').trim(), published);
+});
+
 test('syncs additions, deletions and unusual filenames without changing other staging or disk', async (t) => {
   const f = fixture(t);
   f.write('unrelated', 'foreign staging\n');

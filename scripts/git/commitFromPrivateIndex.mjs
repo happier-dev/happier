@@ -7,6 +7,7 @@ import { BOARD_PATH, commitLane, defaultBoard } from '../board/postBoardEntry.mj
 import { allocateRegisteredScratch } from '../../apps/stack/scripts/utils/dev_targets/registered_scratch.mjs';
 import { commitGateScratchRoot, installCommitIndexExitSignals, registerCommitIndexScratch } from '../workspaces/commitGateScratch.mjs';
 import { syncPublishedIndex } from '../workspaces/commitSharedIndex.mjs';
+import { COMMIT_GATE_EXIT } from '../workspaces/commitGateStatus.mjs';
 
 function gitAt(cwd, env) {
   return (...args) => runGit(cwd, env, args);
@@ -343,8 +344,29 @@ export async function reconcileExactTreeCheckout({ repo, commit }) {
   }
 }
 
+// Temporary positional interface for commit-partial.sh. Only the argument
+// format and legacy diagnostics differ. All packets use the same private index.
+function partialOptions([message, list, ...patches]) {
+  if (!message || !list) throw new Error('Usage: commit-partial.sh <msgfile> <wholefilelist|-> <patch>...');
+  const { APPLY_FLAGS, P03_CP_FROZEN, DRY } = process.env;
+  if (APPLY_FLAGS?.includes('--unidiff-zero')) throw new Error('Context patches required, --unidiff-zero is forbidden');
+  const frozen = P03_CP_FROZEN && fs.statSync(P03_CP_FROZEN, { throwIfNoEntry: false })?.size;
+  const paths = frozen || list === '-' ? [] : fs.readFileSync(list, 'utf8').split(/\r?\n/).filter(Boolean);
+  const files = (frozen ? [P03_CP_FROZEN] : patches).map(file => path.resolve(file));
+  const expected = new Set(paths);
+  for (const file of files) {
+    const text = fs.readFileSync(file, 'utf8');
+    if (!/^diff --git /m.test(text)) {
+      throw new Error(file + ': patch has no `diff --git` header; generate it with `git diff`');
+    }
+    for (const [, name] of text.matchAll(/^diff --git a\/(.*) b\//gm)) expected.add(name);
+  }
+  const flags = !frozen && APPLY_FLAGS?.trim() ? APPLY_FLAGS.trim().split(/\s+/) : [];
+  return { messageFile: path.resolve(message), paths, dry: Boolean(DRY), partial: { files, flags, expected } };
+}
+
 export async function commitFromPrivateIndex({
-  cwd = process.cwd(), paths = [], messageFile, patchFile, syncCommit, dry = false, laneBase = process.env.P03_CP_PACKET_BASE,
+  cwd = process.cwd(), paths = [], messageFile, patchFile, partial, syncCommit, dry = false, laneBase = process.env.P03_CP_PACKET_BASE,
 }) {
   if (patchFile && paths.length) throw new Error('Use either --patch-file or working-tree paths');
   if (dry && syncCommit) throw new Error('--dry cannot be combined with --sync-commit');
@@ -366,17 +388,28 @@ export async function commitFromPrivateIndex({
       }
       return commit;
     }
-    if (!messageFile || (!paths.length && !patchFile)) throw new Error('Provide a message file and exact paths or a patch');
+    const patches = partial?.files ?? (patchFile ? [patchFile] : []);
+    if (!messageFile || (!paths.length && !patches.length)) throw new Error('Provide a message file and exact paths or a patch');
     for (const name of paths) {
-      if (path.isAbsolute(name) || name.split(/[\\/]/).some((part) => part === '..') || name === '.project' || name.startsWith('.project/')) throw new Error('Use exact repository-relative files outside .project');
+      if (name === '.project' || name.startsWith('.project/')) throw new Error('Never stage .project paths. Use exact repository-relative files outside .project');
+      if (path.isAbsolute(name) || name.split(/[\\/]/).some((part) => part === '..')) throw new Error('Use exact repository-relative files outside .project');
       if (fs.existsSync(path.join(cwd, name)) && fs.lstatSync(path.join(cwd, name)).isDirectory()) throw new Error('Expand directories to exact files');
     }
     for (const key of ['user.name', 'user.email']) {
       if (!git('config', '--get', key)) throw new Error(`Missing Git ${key}`);
     }
-    const head = git('rev-parse', 'HEAD');
+    const ref = partial ? git('symbolic-ref', 'HEAD') : 'HEAD';
+    const head = git('rev-parse', ref);
+    if (partial && paths.length) {
+      const tracked = gitAt(cwd, env)('ls-tree', '--name-only', '-z', head, '--', ...paths);
+      for (const name of tracked.split('\0').filter(Boolean)) {
+        if (fs.lstatSync(path.join(cwd, name), { throwIfNoEntry: false })) {
+          throw new Error(`Refused whole-file entry for tracked file ${name}. Supply only your hunks by patch.`);
+        }
+      }
+    }
     const authoredAt = laneBase ? git('rev-parse', '--verify', '--end-of-options', `${laneBase}^{commit}`) : head;
-    const base = patchFile ? authoredAt : head;
+    const base = patches.length || partial ? authoredAt : head;
     git('read-tree', base);
     if (authoredAt !== head) {
       try {
@@ -395,33 +428,57 @@ export async function commitFromPrivateIndex({
       }
     }
     if (paths.length) git('add', '--', ...paths);
-    if (patchFile) git('apply', '--cached', '--check', patchFile);
-    if (patchFile) git('apply', '--cached', patchFile);
-    git('diff', '--cached', '--check', base);
+    for (const file of patches) {
+      const flags = partial ? ['--recount', ...partial.flags] : [];
+      git('apply', '--cached', '--check', ...flags, '--', file);
+      git('apply', '--cached', ...flags, '--', file);
+    }
+    if (partial) gitAt(cwd, { ...env, GIT_LITERAL_PATHSPECS: '0' })('diff', '--cached', '--check', base, '--', '.', ':(exclude)patches/*.patch');
+    else git('diff', '--cached', '--check', base);
     const committed = gitAt(cwd, env)('diff', '--cached', '--name-only', '--no-renames', '-z', base).split('\0').filter(Boolean);
     if (!committed.length) throw new Error('Refusing an empty commit');
     if (committed.some((name) => name === '.project' || name.startsWith('.project/'))) throw new Error('Never stage .project paths');
+    if (partial && (partial.expected.size !== committed.length || committed.some(name => !partial.expected.has(name)))) {
+      throw new Error('Unexpected paths in partial packet');
+    }
 
     const packet = { base, tree: git('write-tree') };
     const commitPacket = (base, tree) => gitAt(cwd, env)('commit-tree', tree, '-p', base, '-F', messageFile).trim();
     const candidate = commitPacket(packet.base, packet.tree);
     const { withCommittedCommitGate } = await import('../workspaces/commitGateBootstrap.mjs');
     let tooling;
-    const result = await withCommittedCommitGate({ repo: cwd }, (loaded, verifyTooling, publication) => {
+    const revision = partial ? gitAt(fileURLToPath(new URL('../..', import.meta.url)), process.env)('rev-parse', 'HEAD').trim() : undefined;
+    const result = await withCommittedCommitGate({ repo: cwd, ref, revision }, (loaded, verifyTooling, publication) => {
       tooling = loaded;
-      return tooling.finalizeFrozenCommit({ repo: cwd, candidate, label: 'commitFromPrivateIndex', dry, verifyTooling, publication });
+      return tooling.finalizeFrozenCommit({ repo: cwd, ref, candidate, label: partial ? 'commit-partial' : 'commitFromPrivateIndex', dry, verifyTooling, publication });
+    }).catch(error => {
+      if (partial) error.exitCode ??= COMMIT_GATE_EXIT.unavailable;
+      throw error;
     });
     if (result.gate?.verdict === 'incomplete') {
       throw Object.assign(new Error(tooling.formatCommitGateIncomplete(result.gate)), { exitCode: tooling.COMMIT_GATE_EXIT.incomplete });
     }
     if (result.gate) throw new Error(tooling.formatCommitGateRefusal(result.gate));
     const { commit } = result;
+    if (partial) tooling.reportCommitGateCandidate(result, dry);
     if (dry) return commit;
     console.error(`Committed ${commit}`);
-    await reconcilePublishedCheckout(cwd, env, commit, { patchPaths: patchFile ? new Set(committed) : undefined });
+    await reconcilePublishedCheckout(cwd, env, commit, partial
+      ? { exactTree: process.env.P03_CP_EXACT_PREIMAGE === '1' }
+      : { patchPaths: patchFile ? new Set(committed) : undefined }
+    ).catch(error => console.error(`ERROR HSTACK_COMMITTED_CHECKOUT_REPORT_FAILED ${commit}: ${error.message}`));
     // HEAD moved: the rolling HEAD typecheck (owner ruling 2026-11-15) covers this commit; it never waits.
-    const { kickRollingHeadTypecheck } = await import('../workspaces/commitPackageTypecheck.mjs');
-    console.error(kickRollingHeadTypecheck({ repo: cwd }));
+    try {
+      if (partial && process.env.P03_COMMIT_KICK?.trim()) {
+        const [command, ...args] = process.env.P03_COMMIT_KICK.trim().split(/\s+/);
+        execFileSync(command, args, { cwd, stdio: 'inherit' });
+      } else {
+        const { kickRollingHeadTypecheck } = await import('../workspaces/commitPackageTypecheck.mjs');
+        console.error(kickRollingHeadTypecheck({ repo: cwd }));
+      }
+    } catch (error) {
+      console.error(`rolling HEAD typecheck kick failed for ${commit}: ${error.message}`);
+    }
     return commit;
   } finally {
     removeScratch();
@@ -440,7 +497,9 @@ if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.ar
     await reconcilePublishedCheckout(cwd, env, commit, { exactTree: exactPreimage });
   } else {
     const options = { paths: [] };
-    for (let i = 0; i < args.length; i += 1) {
+    const partial = args[0] === '--partial';
+    if (partial) process.stdout.on('error', error => { if (error.code !== 'EPIPE') throw error; });
+    else for (let i = 0; i < args.length; i += 1) {
       if (args[i] === '--message-file') options.messageFile = path.resolve(args[++i]);
       else if (args[i] === '--patch-file') options.patchFile = path.resolve(args[++i]);
       else if (args[i] === '--base') options.laneBase = args[++i];
@@ -451,7 +510,8 @@ if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.ar
     }
     installCommitIndexExitSignals();
     try {
-      console.log(await commitFromPrivateIndex(options));
+      const commit = await commitFromPrivateIndex(partial ? partialOptions(args.slice(1)) : options);
+      if (!partial) console.log(commit);
     } catch (error) {
       console.error(error.message);
       process.exitCode = error.exitCode ?? 1;
