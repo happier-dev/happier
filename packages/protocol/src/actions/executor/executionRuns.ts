@@ -166,6 +166,7 @@ export function buildExecutionRunCallOptions(
   if (!targetServerId && !signal && !origin && !target
     && permissionRequestStore === undefined && workflowObservationSink === undefined
     && !actionContext?.admittedHostWorkflowRequester && !actionRequestId && !actionCaller && !authority && !requesterWorkAttributionV1 && !reviewedChildActionContext && !actionContext?.onTransportIssued
+    && actionContext?.actionsSettings === undefined
     && actionContext?.approvalProfileId === undefined && actionContext?.approvalProfileTeamOrGroupDerived === undefined) return undefined;
   return {
     ...(actionContext ? { runtimeAccountContext: actionContext } : {}),
