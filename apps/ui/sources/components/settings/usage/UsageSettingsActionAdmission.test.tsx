@@ -1024,9 +1024,11 @@ describe('Usage settings UI Action admission', () => {
         });
         const response = (selectedId: string, otherId: string, remainingPercent: number | null) => {
             const selected = member(selectedId, 1);
+            const sticky = remainingPercent === null;
             return ConnectedServicePoolSelectionGetResponseV1Schema.parse({ group, observedAtMs: remainingPercent ?? 1,
                 selection: { selected, reason: 'selected', excluded: [], decisionTrace: {
-                    activeProfileId: selectedId, reason: 'selected', strategy: 'least_limited', selectionBasis: 'preference', sticky: false,
+                    activeProfileId: selectedId, reason: 'selected', strategy: 'least_limited',
+                    selectionBasis: sticky ? 'active_stickiness' : 'preference', sticky,
                     orderedEligibleCandidates: [selected, member(otherId, 2)], candidates: [
                         { profileId: selectedId, decision: 'selected', quotaEvidence: remainingPercent === null
                             ? { status: 'stale_or_missing' } : { status: 'fresh', remainingPercent } },
@@ -1056,9 +1058,11 @@ describe('Usage settings UI Action admission', () => {
             </InjectedAuthProvider>;
             const screen = await renderScreen(picker('first-model'));
             const matchingReading = (percent: string) => screen.findAllByProps({ children: t('usage.board.plans.cellLeft', { percent }) });
-            const missingReading = () => screen.findAllByProps({ children: t('usage.board.plans.whyEvidenceMissing') });
+            const staleStickyReading = [t('usage.board.plans.whyEvidenceMissing'), t('usage.board.plans.hintSticky')].join(' · ');
+            const missingReading = () => screen.findAllByProps({ children: staleStickyReading });
             try {
                 await waitForHomeGovernance(() => expect(missingReading().length).toBeGreaterThan(0));
+                expect(missingReading().every(text => text.props.numberOfLines === undefined)).toBe(true);
                 selection = response('first-member', 'second-member', 75);
                 await act(async () => { publishQuotaChange(); });
                 await waitForHomeGovernance(() => expect(matchingReading('75%').length).toBeGreaterThan(0));

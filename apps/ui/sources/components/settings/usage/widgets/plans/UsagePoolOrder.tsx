@@ -43,6 +43,7 @@ import {
   usePlanText,
 } from './UsagePlanParts';
 import { formatMoment } from '@/utils/datetime/formatMoment';
+import { formatPoolQuotaEvidence } from './formatPoolQuotaEvidence';
 
 type Selection = ConnectedServicePoolSelectionV1;
 type Trace = Selection['decisionTrace'];
@@ -938,15 +939,7 @@ function WhyRow(
   const quota = member.evidence?.quotaEvidence ?? null;
   const deadline = member.candidate?.preferenceDeadlineMs ?? null;
   const evidence = [
-    quota === null
-      ? null
-      : quota.status === 'stale_or_missing'
-        ? t('usage.board.plans.whyEvidenceMissing')
-        : quota.remainingPercent != null
-          ? t('usage.board.plans.cellLeft', {
-              percent: `${Math.round(quota.remainingPercent)}%`,
-            })
-          : null,
+    formatPoolQuotaEvidence(quota?.status, quota?.remainingPercent),
     quota?.capturedAtMs !== undefined
       ? t('usage.board.plans.whyChecked', {
           time: formatMoment(quota.capturedAtMs, props.nowMs),

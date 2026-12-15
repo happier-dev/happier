@@ -8,6 +8,7 @@ import { useAuth } from '@/auth/context/AuthContext';
 import { ConnectedAccountIdentityText } from '@/components/settings/connectedServices/ConnectedAccountIdentityText';
 import { USAGE_POOLED_UNUSED_VALUE_UNAVAILABLE } from '@happier-dev/protocol/usage/resolveUsagePageAggregation';
 import { UsagePooledValueDetails } from '@/components/settings/usage/widgets/plans/UsagePooledValueDetails';
+import { formatPoolQuotaEvidence } from '@/components/settings/usage/widgets/plans/formatPoolQuotaEvidence';
 import { HAPPIER_MENU_ROW_METRICS, HappierPressable } from '@happier-dev/plugin-ui/presentation';
 import { TechnicalDetailsDisclosure } from '@/components/ui/lists/TechnicalDetailsDisclosure';
 import { Text } from '@/components/ui/text/Text';
@@ -238,15 +239,9 @@ function RoutingHintBody(props: RoutingHintPresentationProps & Readonly<{
                   style={styles.selected}
                   numberOfLines={1}
                 />
-                <Text style={styles.quiet} numberOfLines={1}>
+                <Text style={[styles.quiet, styles.selectedEvidence]}>
                   {[
-                    pool.selected.quotaEvidenceStatus === 'stale_or_missing'
-                      ? t('usage.board.plans.whyEvidenceMissing')
-                      : pool.selected.remainingPercent !== null
-                        ? t('usage.board.plans.cellLeft', {
-                            percent: `${Math.round(pool.selected.remainingPercent)}%`,
-                          })
-                        : null,
+                    formatPoolQuotaEvidence(pool.selected.quotaEvidenceStatus, pool.selected.remainingPercent),
                     pool.selected.sticky
                       ? t('usage.board.plans.hintSticky')
                       : null,
@@ -314,6 +309,7 @@ const styles = StyleSheet.create((theme) => ({
     ...Typography.variant('body', 'medium'),
     color: theme.colors.text.primary,
   },
+  selectedEvidence: { maxWidth: '100%' },
   quiet: {
     ...Typography.variant('meta'),
     color: theme.colors.text.tertiary,
