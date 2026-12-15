@@ -11,7 +11,8 @@ export type DesktopPetOverlayVisibilityMode = z.infer<typeof AccountPetDesktopOv
 export type DesktopPetOverlayAnchor = z.infer<typeof DesktopPetOverlayAnchorSchema>;
 
 export type DesktopPetOverlayPolicyInput = Readonly<{
-    companionFeatureState: DesktopPetOverlayFeatureState;
+    /** Retained for callers that report server feature visibility; local overlays are not server-gated. */
+    companionFeatureState?: DesktopPetOverlayFeatureState;
     accountSettings?: Readonly<Record<string, unknown>>;
     localSettings?: Readonly<Record<string, unknown>>;
 }>;
@@ -82,7 +83,7 @@ export function resolveDesktopPetOverlayPolicy(
         : localVisibilityModeOverride;
 
     return {
-        enabled: input.companionFeatureState === 'enabled' && petsEnabled && overlayEnabled,
+        enabled: petsEnabled && overlayEnabled,
         visibilityMode,
         alwaysOnTop: true,
         inputLocked: readBoolean(localSettings.desktopPetOverlayLocked, false),

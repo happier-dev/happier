@@ -17,7 +17,6 @@ import {
     type PetCompanionActivityState,
 } from '@/components/pets/state/usePetCompanionActivityState';
 import { useSelectedPetPackage } from '@/components/pets/source/useSelectedPetPackage';
-import { useFeatureEnabled } from '@/hooks/server/useFeatureEnabled';
 import { useNavigateToSession } from '@/hooks/session/useNavigateToSession';
 import { createDefaultActionExecutor } from '@/sync/ops/actions/defaultActionExecutor';
 import { resolveServerIdForSessionIdFromLocalCache } from '@/sync/runtime/orchestration/serverScopedRpc/resolveServerIdForSessionIdFromLocalCache';
@@ -100,13 +99,11 @@ export function DesktopPetOverlayRuntimeMount(): React.ReactElement | null {
 function TauriDesktopPetOverlayRuntimeMount(): React.ReactElement {
     const settings = useSettings();
     const localSettings = useLocalSettings();
-    const companionEnabled = useFeatureEnabled('pets.companion');
     const selectedPetPackage = useSelectedPetPackage();
     const policy = React.useMemo(() => resolveDesktopPetOverlayPolicy({
-        companionFeatureState: companionEnabled ? 'enabled' : 'disabled',
         accountSettings: settings,
         localSettings,
-    }), [companionEnabled, localSettings, settings]);
+    }), [localSettings, settings]);
     const compactGeometry = React.useMemo(
         () => resolveDesktopPetOverlayGeometry(localSettings.petsCompanionSizeScale),
         [localSettings.petsCompanionSizeScale],

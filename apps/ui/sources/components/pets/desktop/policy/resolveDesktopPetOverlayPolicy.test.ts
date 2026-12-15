@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { resolveDesktopPetOverlayPolicy } from './resolveDesktopPetOverlayPolicy';
 
 describe('resolveDesktopPetOverlayPolicy', () => {
-    it('fails closed when the companion feature decision is not enabled', () => {
+    it('keeps local overlays available when the companion feature decision is not enabled', () => {
         const policy = resolveDesktopPetOverlayPolicy({
             companionFeatureState: 'disabled',
             accountSettings: {
@@ -15,7 +15,7 @@ describe('resolveDesktopPetOverlayPolicy', () => {
             },
         });
 
-        expect(policy.enabled).toBe(false);
+        expect(policy.enabled).toBe(true);
     });
 
     it('keeps the overlay hidden when pets are disabled by user policy', () => {

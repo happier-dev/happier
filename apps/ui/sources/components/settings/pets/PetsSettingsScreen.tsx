@@ -96,19 +96,17 @@ export function PetsSettingsScreen() {
 
     const companionDecision = useFeatureDecision('pets.companion');
     const companionEnabled = companionDecision?.state === 'enabled';
-    const companionDisabledByServer = companionDecision?.state === 'disabled'
-        && companionDecision.blockedBy === 'server';
+    const syncEnabled = useFeatureEnabled('pets.sync');
+    const accountPetsEnabled = companionEnabled && syncEnabled;
     const desktopOverlayPolicy = React.useMemo(() => resolveDesktopPetOverlayPolicy({
-        companionFeatureState: companionEnabled ? 'enabled' : 'disabled',
         accountSettings: settings,
         localSettings,
-    }), [companionEnabled, localSettings, settings]);
+    }), [localSettings, settings]);
     const effectivePetsEnabled = localSettings.petsEnabledOverride === 'enabled'
         ? true
         : localSettings.petsEnabledOverride === 'disabled'
             ? false
             : settings.petsEnabled;
-    const syncEnabled = useFeatureEnabled('pets.sync');
     const [deviceOverrideOpen, setDeviceOverrideOpen] = React.useState(false);
     const [desktopOverlayOverrideOpen, setDesktopOverlayOverrideOpen] = React.useState(false);
     const [desktopOverlayVisibilityModeOpen, setDesktopOverlayVisibilityModeOpen] = React.useState(false);
@@ -333,7 +331,7 @@ export function PetsSettingsScreen() {
     }, [applyLocalSettings, targetMachineId, targetServerId]);
 
     const importAccountPet = React.useCallback(async (candidate: DiscoveredPetPackageV1) => {
-        if (!syncEnabled || !targetMachineId || !targetServerId) return;
+        if (!accountPetsEnabled || !targetMachineId || !targetServerId) return;
         const importPayload = buildImportPayload(candidate);
         if (!importPayload) return;
         const importKey = importPayload.sourceKey;
@@ -363,7 +361,7 @@ export function PetsSettingsScreen() {
         } finally {
             importingAccountPetKeysRef.current.delete(importKey);
         }
-    }, [applySettings, syncEnabled, targetMachineId, targetServerId]);
+    }, [accountPetsEnabled, applySettings, targetMachineId, targetServerId]);
 
     const removeLocalPet = React.useCallback(async (pet: LocalDevicePetRow) => {
         if (removingLocalPetSourceKeysRef.current.has(pet.sourceKey)) return;
@@ -463,30 +461,10 @@ export function PetsSettingsScreen() {
         localPetRows,
         petsSelectedPetOverride: localSettings.petsSelectedPetOverride,
         removeLocalPet,
-        syncEnabled,
+        syncEnabled: accountPetsEnabled,
         targetMachineId,
         targetServerId,
     });
-
-    if (!companionEnabled) {
-        return (
-            <ItemList style={{ paddingTop: 0 }}>
-                <ItemGroup>
-                    <Item
-                        testID="settings-pets-disabled"
-                        title={t(companionDisabledByServer
-                            ? 'settingsPets.disabledByServerTitle'
-                            : 'settingsPets.disabledTitle')}
-                        subtitle={t(companionDisabledByServer
-                            ? 'settingsPets.disabledByServerSubtitle'
-                            : 'settingsPets.disabledSubtitle')}
-                        icon={<Icon name="paw-print" size={24} color={theme.colors.text.secondary} />}
-                        mode="info"
-                    />
-                </ItemGroup>
-            </ItemList>
-        );
-    }
 
     return (
         <ItemList ref={itemListRef} style={{ paddingTop: 0 }}>
@@ -532,7 +510,7 @@ export function PetsSettingsScreen() {
                 onAnimationSpeedChange={handleAnimationSpeedChange}
             />
 
-            {syncEnabled ? (
+            {accountPetsEnabled ? (
                 <PetsAccountLibrarySection
                     accountPets={accountPets}
                     companionSizeScale={localSettings.petsCompanionSizeScale}

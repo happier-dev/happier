@@ -140,7 +140,7 @@ export function buildCommandPaletteCommands(params: Readonly<{
     });
   }
 
-  if (features.petsCompanionEnabled === true) {
+  {
     const petCategory = t('commandPalette.pets.category');
     const petControls = params.petControls;
     if (petControls && petControls.surface !== 'none') {

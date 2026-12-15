@@ -482,7 +482,7 @@ describe('buildCommandPaletteCommands', () => {
     expect(cmds.some((command) => command.id === 'pet-refresh-codex')).toBe(false);
   });
 
-  it('omits pet commands when the companion feature is disabled', async () => {
+  it('keeps pet commands available when the companion feature decision is unavailable', async () => {
     mockedState = { createSessionActionDraft: createSessionActionDraftSpy, settings: {} };
 
     const cmds = buildCommandPaletteCommands({
@@ -512,6 +512,8 @@ describe('buildCommandPaletteCommands', () => {
       alert: async () => {},
     });
 
-    expect(cmds.some((command) => command.id.startsWith('pet-'))).toBe(false);
+    expect(cmds.some((command) => command.id === 'pet-wake')).toBe(true);
+    expect(cmds.some((command) => command.id === 'pet-tuck')).toBe(true);
+    expect(cmds.some((command) => command.id === 'ui.pet.choose')).toBe(true);
   });
 });

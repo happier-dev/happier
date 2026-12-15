@@ -104,7 +104,7 @@ describe('resolveSelectedPetPackage', () => {
         });
     });
 
-    it('disables rendering when the companion feature decision is denied', () => {
+    it('keeps built-in local pets available when the companion feature decision is denied', () => {
         expect(resolveSelectedPetPackage({
             companionDecision: { state: 'disabled' },
             syncDecision: syncEnabled,
@@ -123,10 +123,71 @@ describe('resolveSelectedPetPackage', () => {
                 happierManagedLocalBySourceKey: new Map(),
             },
         })).toEqual({
-            enabled: false,
-            source: null,
+            enabled: true,
+            source: { kind: 'builtIn', petId: 'blink' },
+            fallback: null,
+        });
+    });
+
+    it('uses local managed pets without a server feature decision', () => {
+        const localSource = {
+            kind: 'happierManagedLocal',
+            sourceKey: 'local:offline',
+        } as const;
+        expect(resolveSelectedPetPackage({
+            companionDecision: { state: 'disabled' },
+            syncDecision: syncDisabled,
+            accountSettings: {
+                petsEnabled: false,
+                petsSelectedPetRef: { kind: 'builtIn', petId: 'blink' },
+            },
+            localSettings: {
+                petsEnabledOverride: 'enabled',
+                petsSelectedPetOverride: { kind: 'happierManagedLocal', sourceKey: localSource.sourceKey },
+            },
+            sources: {
+                accountPetsById: new Map(),
+                builtInFallbackPetId: 'blink',
+                builtInPetIds: ['blink'],
+                happierManagedLocalBySourceKey: new Map([[localSource.sourceKey, localSource]]),
+            },
+        })).toEqual({
+            enabled: true,
+            source: localSource,
+            fallback: null,
+        });
+    });
+
+    it('never uses a cached account pet when the companion feature decision is denied', () => {
+        const accountRef = { kind: 'accountPet', accountPetId: 'acct_pet_1' } as const;
+        const accountSource = {
+            kind: 'accountPet',
+            accountPetId: 'acct_pet_1',
+            sourceKey: 'acct_pet_1',
+        } as const;
+        expect(resolveSelectedPetPackage({
+            companionDecision: { state: 'disabled' },
+            syncDecision: syncEnabled,
+            accountSettings: {
+                petsEnabled: true,
+                petsSelectedPetRef: accountRef,
+            },
+            localSettings: {
+                petsEnabledOverride: 'inherit',
+                petsSelectedPetOverride: { kind: 'inherit' },
+            },
+            sources: {
+                accountPetsById: new Map([[accountRef.accountPetId, accountSource]]),
+                builtInFallbackPetId: 'blink',
+                builtInPetIds: ['blink'],
+                happierManagedLocalBySourceKey: new Map(),
+            },
+        })).toEqual({
+            enabled: true,
+            source: { kind: 'builtIn', petId: 'blink' },
             fallback: {
-                reason: 'companion_feature_disabled',
+                reason: 'account_pet_sync_unavailable',
+                originalRef: accountRef,
                 shouldPersist: false,
             },
         });

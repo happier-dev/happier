@@ -81,17 +81,11 @@ function resolveBuiltInSource(
 }
 
 export function resolveSelectedPetPackage(input: ResolveSelectedPetPackageInput): ResolveSelectedPetPackageResult {
-    if (input.companionDecision?.state !== 'enabled') {
-        return {
-            enabled: false,
-            source: null,
-            fallback: {
-                reason: 'companion_feature_disabled',
-                shouldPersist: false,
-            },
-        };
-    }
+    const companionAllowed = input.companionDecision?.state === 'enabled';
 
+    // Local pets (built-in assets and device-managed packages) do not require a
+    // server feature decision. Account pets still require both the companion and
+    // sync decisions so offline/logged-out accounts never leak stale account art.
     const enabled =
         input.localSettings.petsEnabledOverride === 'enabled'
             ? true
@@ -143,7 +137,7 @@ export function resolveSelectedPetPackage(input: ResolveSelectedPetPackageInput)
         };
     }
 
-    if (input.syncDecision?.state !== 'enabled') {
+    if (!companionAllowed || input.syncDecision?.state !== 'enabled') {
         return {
             enabled: true,
             source: builtInFallbackSource(input.sources.builtInFallbackPetId),

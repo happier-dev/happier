@@ -192,13 +192,13 @@ describe('SettingsView pets entry', () => {
         shared.petsSyncEnabled = false;
     });
 
-    it('hides the Pets row when the companion feature is denied', async () => {
+    it('keeps the Pets row available when the companion feature is denied', async () => {
         shared.petsCompanionEnabled = false;
 
         const { SettingsView } = await import('./SettingsView');
         const screen = await renderSettingsView(<SettingsView />);
 
-        expect(screen.findRow('settings-pets-row')).toBeNull();
+        expect(screen.findRow('settings-pets-row')).not.toBeNull();
     });
 
     it('shows the Pets row when the companion feature is enabled', async () => {

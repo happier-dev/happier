@@ -1005,7 +1005,7 @@ describe('PetsSettingsScreen', () => {
         }));
     });
 
-    it('hides pet library controls when the companion feature is denied even if sync is enabled', async () => {
+    it('keeps local pet controls available when the companion feature is denied and hides account library controls', async () => {
         featureState.companionEnabled = false;
         featureState.companionBlockedBy = 'server';
         featureState.syncEnabled = true;
@@ -1013,24 +1013,22 @@ describe('PetsSettingsScreen', () => {
         const { PetsSettingsScreen } = await import('./PetsSettingsScreen');
         const screen = await renderScreen(<PetsSettingsScreen />);
 
-        expect(screen.findByTestId('settings-pets-disabled')).not.toBeNull();
+        expect(screen.findByTestId('settings-pets-disabled')).toBeNull();
         expect(screen.findByTestId('settings-pets-account-library-list')).toBeNull();
-        expect(screen.findByTestId('settings-pets-local-library-list')).toBeNull();
-        expect(screen.findByTestId('settings-pets-import-to-account')).toBeNull();
-        expect(screen.getTextContent()).toContain('Pets are disabled by this server');
-        expect(screen.getTextContent()).toContain('Your administrator has turned off pet companions for this server.');
+        expect(screen.findByTestId('settings-pets-local-library-list')).not.toBeNull();
+        expect(screen.findByTestId('settings-pets-overview')).not.toBeNull();
+        expect(screen.getTextContent()).not.toContain('Pets are disabled by this server');
     });
 
-    it('uses the feature-toggle disabled copy when pets are locally disabled', async () => {
+    it('keeps local pet controls available when the companion feature is locally denied', async () => {
         featureState.companionEnabled = false;
         featureState.companionBlockedBy = 'local_policy';
 
         const { PetsSettingsScreen } = await import('./PetsSettingsScreen');
         const screen = await renderScreen(<PetsSettingsScreen />);
 
-        expect(screen.findByTestId('settings-pets-disabled')).not.toBeNull();
-        expect(screen.getTextContent()).toContain('Pets are disabled');
-        expect(screen.getTextContent()).toContain('Enable Pets in Features to use companions on this device.');
+        expect(screen.findByTestId('settings-pets-disabled')).toBeNull();
+        expect(screen.findByTestId('settings-pets-local-library-list')).not.toBeNull();
         expect(screen.getTextContent()).not.toContain('Pets are disabled by this server');
     });
 

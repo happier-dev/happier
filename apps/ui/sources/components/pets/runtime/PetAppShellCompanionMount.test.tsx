@@ -247,14 +247,14 @@ describe('PetAppShellCompanionMount', () => {
         expect(usePetCompanionActivityModelMock).not.toHaveBeenCalled();
     });
 
-    it('does not invoke companion activity when the companion feature is disabled', async () => {
+    it('keeps local companion activity available when the companion feature decision is unavailable', async () => {
         featureState.companion = { state: 'disabled' };
         const { PetAppShellCompanionMount } = await import('./PetAppShellCompanionMount');
 
         const screen = await renderScreen(<PetAppShellCompanionMount />);
 
-        expect(screen.findByTestId('pet-app-shell-companion-root')).toBeNull();
-        expect(usePetCompanionActivityModelMock).not.toHaveBeenCalled();
+        expect(screen.findByTestId('pet-app-shell-companion-root')).not.toBeNull();
+        expect(usePetCompanionActivityModelMock).toHaveBeenCalled();
     });
 
     it('does not invoke companion activity on unsupported platforms', async () => {

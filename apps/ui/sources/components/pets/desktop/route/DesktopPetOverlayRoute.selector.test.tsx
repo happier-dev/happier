@@ -481,15 +481,15 @@ describe('DesktopPetOverlayRoute selectors', () => {
         expect(screen.findByTestId('desktop-pet-overlay-sprite')).not.toBeNull();
     });
 
-    it('does not render fallback art when the companion selection is disabled', async () => {
+    it('keeps rendering local pet art when the companion feature decision is unavailable', async () => {
         featureDecisionState.companion = { state: 'disabled' };
         const { DesktopPetOverlayRoute } = await import('./DesktopPetOverlayRoute');
 
         const screen = await renderScreen(<DesktopPetOverlayRoute />);
 
         expect(screen.findByTestId('desktop-pet-overlay-root')).not.toBeNull();
-        expect(screen.findByTestId('desktop-pet-overlay-sprite')).toBeNull();
-        expect(screen.root.findAllByType('Image')).toHaveLength(0);
+        expect(screen.findByTestId('desktop-pet-overlay-sprite')).not.toBeNull();
+        expect(screen.root.findAllByType('Image').length).toBeGreaterThan(0);
     });
 
     it('renders the desktop overlay sprite inside visible mascot bounds', async () => {
