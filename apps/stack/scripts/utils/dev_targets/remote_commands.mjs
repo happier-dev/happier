@@ -768,6 +768,46 @@ export async function isSelfDispatchingPackageCommand(commandArgs, { repoRoot = 
   const match = /^\s*(\S+)\s+--script=\S+(?:\s+[^;&|<>`$\n\r]*)?\s*$/u.exec(script);
   return Boolean(match && resolve(packageDir, match[1]) === resolve(repoRoot, 'apps/stack/bin/hstack-exec'));
 }
+function staticDirectoryCommand(sequence, options) {
+  const directories = sequence?.commands.slice(0, -1);
+  if (!directories?.length || !sequence.operators.every(operator => operator === '&&')
+    || !directories.every(args => args[0] === 'cd' && args.length === 2 && !/^[-~/]/u.test(args[1]))) return;
+  const repoRoot = resolve(options.repoRoot ?? COMMAND_REPO_ROOT);
+  const cwd = resolve(repoRoot, options.cwd ?? '.', ...directories.map(args => args[1]));
+  const fromRoot = relative(repoRoot, cwd);
+  const args = sequence.commands.at(-1);
+  if (isAbsolute(fromRoot) || fromRoot === '..' || fromRoot.startsWith(`..${sep}`)
+    || ['sh', 'bash'].includes(commandBasename(args[0]))) return;
+  return { args, cwd, repoRoot };
+}
+
+function initialCommandPolicy(facts) {
+  return applyCommandRules(facts, COMMAND_RULES, { ...DEFAULT_COMMAND_POLICY });
+}
+
+export function resolveExactTreeRunnerTools(commandArgs, options) {
+  let args = commandArgs;
+  if (['sh', 'bash'].includes(commandBasename(args[0])) && args[1] === '-c') {
+    // The Today contract passes its file as a final positional argument. Only
+    // inspect the literal command prefix for placement, never expand the shell.
+    const script = args[2]?.replace(/\s+"\$[1-9]"\s*$/u, '');
+    const sequence = script && workspaceBuildSequence(script);
+    if (!sequence) return '';
+    if (sequence.commands.length === 1) args = sequence.commands[0];
+    else {
+      const payload = staticDirectoryCommand(sequence, options);
+      if (!payload) return '';
+      args = payload.args;
+      options = payload;
+    }
+  }
+  if (!['node', 'nodejs'].includes(commandBasename(args[0]))) return '';
+  // Exact placement precedes dependency preparation. Compiler and Vitest
+  // refinements belong to the judged tree, not the controller checkout.
+  const facts = normalizeCommandArguments(args, options.cwd, options.repoRoot);
+  return initialCommandPolicy(facts).requiredTools;
+}
+
 export function resolveRemoteCommandPolicy(commandArgs, { cwd = '.', repoRoot = COMMAND_REPO_ROOT, env = process.env, packageDir } = {}) {
   return resolveCommandPolicyContext(commandArgs, { cwd, repoRoot, env, packageDir }).policy;
 }
@@ -782,7 +822,7 @@ function resolveCommandPolicyContext(commandArgs, { cwd = '.', repoRoot = COMMAN
     const compilerArgs = resolveWorkspaceTypeScriptCompilerArgs({ compilerArgs: commandArgs.slice(entryIndex + 1), env });
     facts = normalizeCommandArguments([...commandArgs.slice(0, entryIndex + 1), ...compilerArgs], cwd, repoRoot);
   }
-  const policy = applyCommandRules(facts, COMMAND_RULES, { ...DEFAULT_COMMAND_POLICY });
+  const policy = initialCommandPolicy(facts);
   if (policy.compilerLeaf === '1' && !facts.project && facts.entryArguments.includes('--noEmit')) {
     // The compiler owns option arity: an option value ending in .ts is not a
     // source root. Load its retained parsing API only for explicit leaf checks.
@@ -1256,19 +1296,10 @@ export async function resolvePackageCommandPolicy(commandArgs, options = {}) {
   // A static `cd … && <payload>` retains the payload's preparation and
   // admission. Keep the shell argv intact when dispatching it.
   if (['sh', 'bash'].includes(facts.command) && commandArgs.length === 3 && /^-[a-z]*c[a-z]*$/u.test(commandArgs[1])) {
-    const sequence = workspaceBuildSequence(commandArgs[2]);
-    const directories = sequence?.commands.slice(0, -1);
-    if (directories?.length && sequence.operators.every(operator => operator === '&&')
-      && directories.every(args => args[0] === 'cd' && args.length === 2 && !/^[-~/]/u.test(args[1]))) {
-      const repoRoot = resolve(options.repoRoot ?? COMMAND_REPO_ROOT);
-      const cwd = resolve(repoRoot, options.cwd ?? '.', ...directories.map(args => args[1]));
-      const fromRoot = relative(repoRoot, cwd);
-      const args = sequence.commands.at(-1);
-      if (!isAbsolute(fromRoot) && fromRoot !== '..' && !fromRoot.startsWith(`..${sep}`)
-        && !['sh', 'bash'].includes(commandBasename(args[0]))) {
-        const child = await resolvePackageCommandPolicy(args, { ...options, repoRoot, cwd });
-        if (child.commandClass !== 'unclassified') return { ...child, workerTool: '', workerArguments: '0' };
-      }
+    const payload = staticDirectoryCommand(workspaceBuildSequence(commandArgs[2]), options);
+    if (payload) {
+      const child = await resolvePackageCommandPolicy(payload.args, { ...options, repoRoot: payload.repoRoot, cwd: payload.cwd });
+      if (child.commandClass !== 'unclassified') return { ...child, workerTool: '', workerArguments: '0' };
     }
   }
   // Reuse manifest sequence parsing for direct shell chains. Public phases

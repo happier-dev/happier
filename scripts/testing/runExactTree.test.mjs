@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { registerHooks } from 'node:module';
 import { homedir, tmpdir } from 'node:os';
 import { join, relative } from 'node:path';
 import { test } from 'node:test';
@@ -156,6 +157,43 @@ function prepareServerProviderFixture(repo) {
   mkdirSync(proc, { recursive: true });
   writeFileSync(join(proc, 'pm.mjs'), 'export async function ensureServerGeneratedProviderOutputs() {}');
 }
+
+test('exact placement accepts a compiler command before controller dependencies are installed', t => {
+  const { repo, baseTree } = fixture(t);
+  const command = ['node', 'scripts/workspaces/runTypeScriptCli.mjs', '--noEmit', 'foo.ts'];
+  // Keep the controller cold even when the checkout running this test has TypeScript.
+  const hooks = registerHooks({ resolve(specifier, context, next) {
+    if (specifier === 'typescript') throw Object.assign(new Error('TypeScript is not installed'), { code: 'MODULE_NOT_FOUND' });
+    return next(specifier, context);
+  } });
+  t.after(() => hooks.deregister());
+  const request = prepareExactTreeInput(repo, ['--base', baseTree, '--component', '.', '--', ...command]);
+  assert.deepEqual(request.command, command);
+  assert.equal(request.requiredTools, undefined);
+});
+
+test('exact placement carries the Today PostgreSQL runner through its component shell without changing argv', t => {
+  const component = 'apps/server';
+  const { repo, baseTree } = fixture(t, { component });
+  const command = ['bash', '-c',
+    'cd ../.. && node packages/tests/scripts/run-extended-db-docker.mjs --db postgres --mode contract --contract-workspace server --contract-file "$1"',
+    'bash', 'today.test.ts'];
+  const request = prepareExactTreeInput(repo, ['--base', baseTree, '--component', component, '--', ...command]);
+  assert.deepEqual(request.command, command);
+  assert.equal(request.requiredTools, 'docker');
+  assert.equal(request.resourceClass, 'focused-validation');
+});
+
+test('exact placement combines a direct database runner with CLI Go without treating data as a command', t => {
+  const component = 'apps/cli';
+  const { repo, baseTree } = fixture(t, { component });
+  const input = args => prepareExactTreeInput(repo, ['--base', baseTree, '--component', component, '--', ...args]);
+  const runner = '../../packages/tests/scripts/run-extended-db-docker.mjs';
+  assert.equal(input(['env', 'MODE=test', 'node', runner, '--db', 'mysql']).requiredTools, 'go,docker');
+  assert.equal(input(['sh', '-c', `node ${runner} --db postgres`]).requiredTools, 'go,docker');
+  assert.equal(input(['bash', '-c', 'echo "$1"', 'bash', runner]).requiredTools, 'go');
+  assert.equal(input(['node', 'other.mjs', runner]).requiredTools, 'go');
+});
 
 test('reserves Go only for the effective core-slow config on the composed Vitest route', t => {
   const component = 'packages/tests';
