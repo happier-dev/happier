@@ -81,6 +81,10 @@ function deploymentTargets(context: Pick<PluginInvocationContext['services'], 'd
 const admitDatabaseOperation: DatabaseOperationAdmission = async ({ input, context, access }) => {
     if (isDeploymentTarget(input.target)) return deploymentTargets(context.services).admit(input, access);
     if (input.target.kind === 'worktree') return worktreeTargets.admit({ input, access, ...worktreeRequest(context) });
+    // The host binds a held demand to its admitted Account and the producer binds its exact target.
+    // Agents and Team grantees still need their own admission before using the connection.
+    if (access === 'read' && input.subscriptionId && input.target.ownerAccountId === context.requesterAccount?.accountId
+        && resolveDatabaseRequesterKindV1(context) === 'person') return undefined;
     const admitted = await admitConnection(input.target, access, connectionActionContext(context));
     return { access: summarizeDatabaseAccessV1(admitted.facts) };
 };

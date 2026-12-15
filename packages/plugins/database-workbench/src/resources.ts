@@ -75,6 +75,7 @@ export function createDatabaseConnectionResourceRuntime(options: Readonly<{
             // an ended session refuses before sending anything. A demand then runs on a fresh one.
             let session = opening;
             let disposed = false;
+            let primaryOperations = 0;
             let statisticsConnection: ReturnType<typeof open> | undefined;
             function openStatisticsConnection() {
                 // Activity reads lock waits while the primary connection is busy.
@@ -113,44 +114,52 @@ export function createDatabaseConnectionResourceRuntime(options: Readonly<{
                         throw new PluginError({ code: 'database_demand_target_mismatch' });
                     }
                     const { descriptor } = await opening;
-                    const statistics = operation.operation === 'stats.read' && descriptor.engine !== 'sqlite'
-                        && (operation.request.group === 'activity' || operation.request.group === 'indexAdvice')
-                        ? openStatisticsConnection() : undefined;
-                    const held = statistics ? undefined : session;
-                    const executionConnection = statistics ? (await statistics).connection : (await held!).connection;
                     const { serverId, machineId } = descriptor.placement;
-                    let result = operation.operation === 'describe'
-                        ? { ok: true as const, operation: 'describe' as const, descriptor }
-                        : await executionConnection.execute(operation, invocation.signal);
-                    let cleanupFailureCode: string | undefined;
-                    if (held && !disposed && !result.ok && result.code === 'database_connection_unavailable') {
-                        if (session === held) {
-                            session = open();
-                            void session.catch(() => {});
+                    const sourceScope = { serverId, machineId };
+                    if (operation.operation === 'describe') {
+                        return { result: { ok: true, operation: 'describe', descriptor }, sourceScope } satisfies DatabaseOperationExecution;
+                    }
+                    const statistics = operation.operation === 'stats.read' && descriptor.engine !== 'sqlite'
+                        && (operation.request.group === 'indexAdvice'
+                            || (operation.request.group === 'activity' && primaryOperations > 0))
+                        ? openStatisticsConnection() : undefined;
+                    const held = session;
+                    if (!statistics) primaryOperations++;
+                    try {
+                        const { connection: executionConnection } = await (statistics ?? held);
+                        let result = await executionConnection.execute(operation, invocation.signal);
+                        let cleanupFailureCode: string | undefined;
+                        if (!statistics && !disposed && !result.ok && result.code === 'database_connection_unavailable') {
+                            if (session === held) {
+                                session = open();
+                                void session.catch(() => {});
+                                try { await executionConnection.close(); }
+                                catch (error) { cleanupFailureCode = readUnexpectedActionErrorDiagnosticV1(error).errorCode ?? 'action_failed'; }
+                            }
+                            const replacement = session;
+                            // Keep the ended session available for another reopen, but surface this attempt's owner refusal.
+                            const fresh = await replacement.catch(error => {
+                                if (session === replacement) session = held;
+                                if (!isPluginError(error)) return undefined;
+                                if (!cleanupFailureCode) throw error;
+                                throw new PluginError({ ...error.data, diagnostics: [
+                                    ...(error.data.diagnostics ?? []),
+                                    { code: cleanupFailureCode, severity: 'warning', message: 'Database connection cleanup failed' },
+                                ] });
+                            });
+                            if (fresh && !disposed) result = await fresh.connection.execute(operation, invocation.signal);
+                        }
+                        if (statistics && statisticsConnection === statistics && !result.ok && result.code === 'database_connection_unavailable') {
+                            // This driver session has ended. The next demand can open a fresh one.
+                            statisticsConnection = undefined;
                             try { await executionConnection.close(); }
                             catch (error) { cleanupFailureCode = readUnexpectedActionErrorDiagnosticV1(error).errorCode ?? 'action_failed'; }
                         }
-                        const replacement = session;
-                        // Keep the ended session available for another reopen, but surface this attempt's owner refusal.
-                        const fresh = await replacement.catch(error => {
-                            if (session === replacement) session = held;
-                            if (!isPluginError(error)) return undefined;
-                            if (!cleanupFailureCode) throw error;
-                            throw new PluginError({ ...error.data, diagnostics: [
-                                ...(error.data.diagnostics ?? []),
-                                { code: cleanupFailureCode, severity: 'warning', message: 'Database connection cleanup failed' },
-                            ] });
-                        });
-                        if (fresh && !disposed) result = await fresh.connection.execute(operation, invocation.signal);
+                        return { result, sourceScope,
+                            ...(cleanupFailureCode ? { cleanupFailureCode } : {}) } satisfies DatabaseOperationExecution;
+                    } finally {
+                        if (!statistics) primaryOperations--;
                     }
-                    if (statistics && statisticsConnection === statistics && !result.ok && result.code === 'database_connection_unavailable') {
-                        // This driver session has ended. The next demand can open a fresh one.
-                        statisticsConnection = undefined;
-                        try { await executionConnection.close(); }
-                        catch (error) { cleanupFailureCode = readUnexpectedActionErrorDiagnosticV1(error).errorCode ?? 'action_failed'; }
-                    }
-                    return { result, sourceScope: { serverId, machineId },
-                        ...(cleanupFailureCode ? { cleanupFailureCode } : {}) } satisfies DatabaseOperationExecution;
                 },
                 notify(operand: JsonValue) {
                     // Same-plugin notifications carry the admitted target and the result of the write.

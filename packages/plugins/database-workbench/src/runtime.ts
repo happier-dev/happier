@@ -35,7 +35,7 @@ export type DatabaseOperationAdmission = (request: Readonly<{
     input: DatabaseOperationInputV1;
     context: PluginInvocationContext;
     access: DatabaseOperationClassV1;
-}>) => Promise<Readonly<{ access: DatabaseAccessSummaryV1 }>>;
+}>) => Promise<Readonly<{ access: DatabaseAccessSummaryV1 }> | undefined>;
 
 type CompletedOperation = Readonly<{
     result: DatabaseOperationResultV1;
@@ -63,7 +63,7 @@ export function createDatabaseRuntime(options: Readonly<{
         let sourceScope: DatabaseOperationExecution['sourceScope'];
         let writeAudit: Readonly<Record<string, JsonValue>> | undefined;
         if (access === 'read' && input.subscriptionId) {
-            // The demand was opened for whoever subscribed; this request is admitted for its own requester first.
+            // The target owner decides whether this requester needs a separate admission.
             const admitted = await options.admit({ input, context, access });
             // A host-owned demand validates its captured target and keeps its existing connection.
             // The same plugin's producer returns the result and placement of the held connection.
@@ -71,7 +71,7 @@ export function createDatabaseRuntime(options: Readonly<{
                 subscriptionId: input.subscriptionId, resourceId: DATABASE_CONNECTION_RESOURCE_ID_V1, input,
             }, { signal: context.signal }) as DatabaseOperationExecution;
             ({ result, sourceScope } = execution);
-            if (result.ok && result.operation === 'describe') {
+            if (admitted && result.ok && result.operation === 'describe') {
                 result = { ...result, descriptor: { ...result.descriptor, access: admitted.access } };
             }
             if (execution.cleanupFailureCode) {

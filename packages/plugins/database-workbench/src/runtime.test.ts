@@ -485,8 +485,12 @@ describe('semantic database Action runtime', () => {
                 expect(await kit.invokeAction(databaseActionLocalIdV1(DATABASE_DESCRIBE_ACTION_ID_V1), describe,
                     { ...invocation, agentCaller: true, sessionId: 'database-session' }))
                     .toMatchObject({ ok: true, descriptor: { access: agentReadOnly } });
+                const beforeHeldReads = control.getCallCount();
                 expect(await kit.invokeAction(runId, read, invocation)).toMatchObject({ ok: true, results: [{ rows: [{ cells: [{ value: 'before' }] }] }] });
                 expect(await kit.invokeAction(runId, read, invocation)).toMatchObject({ ok: true });
+                expect(control.getCallCount()).toBe(beforeHeldReads);
+                await expect(kit.invokeAction(runId, read, { ...invocation, requesterAccount: { accountId: 'visitor' } }))
+                    .rejects.toMatchObject({ code: 'collection_content_unavailable' });
                 expect(acquisitions).toBe(heldAcquisitions);
                 expect(await kit.invokeAction(runId, { operation: 'statement.run', target: connection, mode: 'write', executionMode: 'transaction',
                     statements: [{ sql: "UPDATE selected SET label='committed' WHERE label=? /* audit-private-comment */",
@@ -656,6 +660,12 @@ describe('semantic database Action runtime', () => {
                 expect(await kit.invokeAction(catalogueId, catalogueInput, invocation)).toMatchObject({
                     ok: true, relations: [{ relation: { name: 'selected' } }],
                 });
+                const readActivity = () => kit.invokeAction(databaseActionLocalIdV1(DATABASE_STATS_READ_ACTION_ID_V1), {
+                    operation: 'stats.read', target, subscriptionId: 'open-pane',
+                    request: { kind: 'stats.read', group: 'activity', selection: { page: { rows: 20 } } },
+                }, invocation);
+                expect(await readActivity()).toMatchObject({ ok: true, observation: { group: 'activity', status: 'available' } });
+                expect({ heldOpenings, standaloneOpenings }).toEqual({ heldOpenings: 1, standaloneOpenings: 0 });
                 await holder.query('BEGIN');
                 await holder.query('LOCK TABLE selected IN ACCESS EXCLUSIVE MODE');
                 pending.push(kit.invokeAction(runId, { operation: 'statement.run', target, subscriptionId: 'open-pane',
@@ -666,10 +676,6 @@ describe('semantic database Action runtime', () => {
                 `)).rows[0]!.count;
                 await expect.poll(workbenchWaits).toBe(1);
                 pending.push(kit.invokeAction(catalogueId, catalogueInput, invocation));
-                const readActivity = () => kit.invokeAction(databaseActionLocalIdV1(DATABASE_STATS_READ_ACTION_ID_V1), {
-                    operation: 'stats.read', target, subscriptionId: 'open-pane',
-                    request: { kind: 'stats.read', group: 'activity', selection: { page: { rows: 20 } } },
-                }, invocation);
                 const sessionPids = async () => {
                     await holder.query('SELECT pg_stat_clear_snapshot()');
                     return (await holder.query<{ pid: number }>(
