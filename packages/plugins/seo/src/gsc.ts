@@ -125,7 +125,7 @@ export async function inspectUrl(input: ReturnType<typeof gscInspectInput.parse>
     } catch {
         throw new PluginError({ code: 'gsc_invalid_response' });
     }
-    const inspectionResult = result && typeof result === 'object' && !Array.isArray(result)
+    const inspectionResult = result && typeof result === 'object' && !Array.isArray(result) && 'inspectionResult' in result
         ? result.inspectionResult : undefined;
     if (!inspectionResult || typeof inspectionResult !== 'object' || Array.isArray(inspectionResult)) {
         throw new PluginError({ code: 'gsc_invalid_response' });
