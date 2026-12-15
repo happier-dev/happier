@@ -21,7 +21,7 @@ import { DEPLOYMENT_BACKUP_CONFIGURE_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_CREATE
 /** Stored review facts are closed; they never create a host invocation port. */
 export function readHostReviewedChildrenPlanV1(value: unknown): HostReviewedChildrenPlanV1 | undefined {
   const parsed = HostReviewedChildrenPlanV1Schema.safeParse(value);
-  return parsed.success && parsed.data.children.length > 0 ? parsed.data : undefined;
+  return parsed.success ? parsed.data : undefined;
 }
 /** Resolve demanded child policy once at the parent's natural preparation boundary. */
 export function prepareHostReviewedChildPolicyV1(child: HostReviewedChildrenPlanV1['children'][number],
@@ -167,8 +167,10 @@ export async function prepareHostReviewedChildrenV1(params: Readonly<{
   const declarations = prepared || projectFiles || params.declaredChildren ? {
     children: [...(prepared?.children ?? []), ...(projectFiles?.children ?? []), ...(params.declaredChildren ?? [])],
   } : undefined;
-  const plan = declarations ? readHostReviewedChildrenPlanV1(declarations) : undefined;
-  if (declarations && declarations.children.length > 0 && !plan) return { ok: false, errorCode: 'admission_unavailable', error: 'admission_unavailable' };
+  // A required parent review is still an approval subject when there are no child effects.
+  const requiresPlan = declarations && (declarations.children.length > 0 || prepared?.requiredByPolicy === true);
+  const plan = requiresPlan ? readHostReviewedChildrenPlanV1(declarations) : undefined;
+  if (requiresPlan && !plan) return { ok: false, errorCode: 'admission_unavailable', error: 'admission_unavailable' };
   const witness = context.presentUserApproval;
   const retained = params.approvalReplay || witness?.actionId === actionId
     ? context.approvedActionReplay?.hostReviewedChildren : undefined;
@@ -233,7 +235,7 @@ export async function prepareHostReviewedChildrenV1(params: Readonly<{
   const prepareProjectFilesExecution = projectFiles?.prepareExecutionContext;
   const prepareExecutionContext = prepareProjectFilesExecution ? async (execution: ActionExecutorContext) =>
     prepareProjectFilesExecution(await prepared?.prepareExecutionContext?.(execution) ?? execution) : prepared?.prepareExecutionContext;
-  return { ...(plan ? { plan, policies } : {}),
+  return { ...(plan ? { plan } : {}), ...(policies.length ? { policies } : {}),
     ...(admittedChild && !personReviewRequired ? { admittedReviewedChild: true as const } : {}),
     ...(personReviewRequired ? { requiredByPolicy: true as const } : {}),
     ...(prepared?.deciderRequirement && !reviewAccepted ? { deciderRequirement: prepared.deciderRequirement } : {}),

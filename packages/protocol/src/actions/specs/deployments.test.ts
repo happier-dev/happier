@@ -10,7 +10,8 @@ import { formatSharedSavedSecretRefV1 } from '../../account/settings/savedSecret
 import tweetnacl from 'tweetnacl';
 import { ApprovalRequestV2Schema, StoredApprovalRequestSchema,
   type ApprovalRequestV2 } from '../../approvals/approvalRequestV1.js';
-import { decideApprovalRequestTransition, settleApprovalRequestReplayInputs } from '../../approvals/approvalRequestTransition.js';
+import { buildApprovalRequestArtifactHeaderV1 } from '../../approvals/approvalArtifactHeaderV1.js';
+import { createApprovalRequestArtifact, decideApprovalRequestTransition, settleApprovalRequestReplayInputs } from '../../approvals/approvalRequestTransition.js';
 import { resolveApprovalExecutor } from '../../approvals/resolveApprovalExecutor.js';
 import { ExternalActionExecutionAuthorizationV1Schema, createDeploymentCandidatePublicationV1, projectDeploymentNativeAdmissionV1 } from '../externalActionApi.js';
 import { computeExternalActionRequestEnvelopeDigestV1, isExternalActionAuthorizationBoundToEnvelope,
@@ -148,16 +149,27 @@ describe('Deployment Action front door', () => {
     expect(resolveActionApprovalRouting({ actionId, spec, input: { ...input, providerRemoval: 'delete' },
       context: { surface: 'agent' } }).required).toBe(true);
   });
-  it('approves retained Domain removal through durable review without prepared-content input', async () => {
-    const input = { serverId: 'home', environmentId: 'production', domainId: 'domain',
-      expectedRevision: 4, expectedDomainRevision: 2, requestKey: 'remove-domain' };
-    const removed = { ok: true, environmentId: 'production', revision: 5, domain: {
+  it.each(['retained removal', 'temporary Add'] as const)('executes a Domain %s once after durable approval', async (scenario) => {
+    const adding = scenario === 'temporary Add';
+    const actionId = adding ? 'deployments.domains.add' : 'deployments.domains.remove';
+    const address = { serverId: 'home', environmentId: 'production', domainId: 'domain',
+      expectedRevision: 4, requestKey: 'domain-change' };
+    const input = adding ? { ...address, targetLinkId: 'runtime', expectedTargetLinkRevision: 1,
+      content: { hostname: null, target: { service: 'app', containerPort: 8080 },
+        ingress: { provider: { kind: 'builtin', id: 'cloudflareQuick' }, config: { machineId: 'controller' }, credentialRefs: [] } } }
+      : { ...address, expectedDomainRevision: 2 };
+    const settled = { ok: true, environmentId: 'production', revision: 5, domain: {
       v: 1, id: 'domain', environmentId: 'production', targetLinkId: 'runtime', revision: 3,
-      state: 'removing', contentArtifactId: 'retained-domain-content', contentHeaderVersion: 1,
+      state: adding ? 'active' : 'removing', contentArtifactId: 'retained-domain-content', contentHeaderVersion: 1,
       contentBodyVersion: 1, createdByAccountId: 'owner', createdAtMs: 1, updatedAtMs: 2,
     } };
-    let stored: ApprovalRequestV2 | null = null;
+    const artifacts = new Map<string, { header: Record<string, unknown>; body: string; access: 'owner' }>();
+    const readApproval = (artifactId: string) => {
+      const artifact = artifacts.get(artifactId);
+      return artifact ? ApprovalRequestV2Schema.parse(JSON.parse(artifact.body)) : null;
+    };
     const effects: unknown[] = [];
+    let approvalAttempts = 0;
     const executor = createActionExecutor({
       // Artifact storage and the installed host are external boundaries. Review,
       // decision, transition and replay run through the real Action owners.
@@ -171,37 +183,53 @@ describe('Deployment Action front door', () => {
             manageBindings: true, manageTargets: true, delete: true },
           createdByAccountId: 'owner', createdAtMs: 1, updatedAtMs: 1 }, targetLinks: [],
       })),
-      deploymentAction: async (actionId, admitted) => { effects.push({ actionId, input: admitted }); return removed; },
+      prepareHostReviewedChildren: async ({ actionId }) => actionId === 'deployments.domains.add' ? {
+        children: [], requiredByPolicy: true,
+        approvalPreview: { deploymentReview: { temporaryDomain: { machineId: 'controller', audience: 'public', testOnly: true } } },
+      } : null,
+      deploymentAction: async (actionId, admitted) => { effects.push({ actionId, input: admitted }); return settled; },
       approvalsCreate: async ({ request }) => {
-        stored = ApprovalRequestV2Schema.parse(structuredClone(request));
-        return { artifactId: 'domain-removal-review' };
+        approvalAttempts += 1;
+        return createApprovalRequestArtifact({ request, accountId: 'owner',
+          newId: () => { throw new Error('Expected the signed request identity'); },
+          read: async artifactId => artifacts.get(artifactId) ?? null,
+          create: async (artifactId, header, body) => {
+            if (!artifacts.has(artifactId)) artifacts.set(artifactId, { header, body, access: 'owner' });
+          },
+        });
       },
-      approvalsGet: async () => structuredClone(stored),
-      approvalsUpdate: async ({ request, expectedStatus }) => {
-        if (!stored) throw new Error('Missing stored Domain removal review');
+      approvalsGet: async ({ artifactId }) => readApproval(artifactId),
+      approvalsUpdate: async ({ artifactId, request, expectedStatus }) => {
+        const stored = readApproval(artifactId);
+        if (!stored) throw new Error('Missing stored Domain review');
         const next = ApprovalRequestV2Schema.parse(request);
         const transition = decideApprovalRequestTransition(stored, next, { expectedStatus });
         if (!transition.ok) return transition;
-        stored = structuredClone(next);
+        artifacts.set(artifactId, { header: buildApprovalRequestArtifactHeaderV1(next), body: JSON.stringify(next), access: 'owner' });
         return { ok: true };
       },
       isApprovalExecutionOriginCurrent: async () => true,
     });
     const context = { surface: 'cli', authority: 'account_automation', actionCaller: { kind: 'host' },
-      serverId: 'home', serverIdentityId: 'srv_home', runtimeAccountId: 'owner', actionRequestId: 'remove-domain',
+      serverId: 'home', serverIdentityId: 'srv_home', runtimeAccountId: 'owner', actionRequestId: 'domain-change',
       defaultSessionMachineId: 'controller' } as const;
-    expect(await executor.execute('deployments.domains.remove', input, context)).toMatchObject({
+    expect(await executor.execute(actionId, input, context)).toMatchObject({
       ok: true, result: { kind: 'approval_request_created' },
     });
-    expect(ApprovalRequestV2Schema.parse(stored).actionArgs).toEqual({ ...input, serverId: context.serverIdentityId });
+    const [artifactId] = artifacts.keys();
+    if (!artifactId) throw new Error('Missing created Domain review');
+    expect(readApproval(artifactId)?.actionArgs).toEqual({ ...input, serverId: context.serverIdentityId });
     expect(effects).toEqual([]);
     const decided = await executor.execute('approval.request.decide', {
-      artifactId: 'domain-removal-review', decision: 'approve',
+      artifactId, decision: 'approve',
     }, { ...context, surface: 'ui', authority: 'present_user' });
     expect(decided, JSON.stringify(decided)).toMatchObject({ ok: true,
-      result: { status: 'executed', execution: { ok: true, result: removed } },
+      result: { status: 'executed', execution: { ok: true, result: settled } },
     });
-    expect(effects).toEqual([{ actionId: 'deployments.domains.remove', input: { ...input, serverId: context.serverIdentityId } }]);
+    expect(effects).toEqual([{ actionId, input: { ...input, serverId: context.serverIdentityId } }]);
+    expect(approvalAttempts).toBe(1);
+  });
+  it('keeps content references for deployment Environment updates', () => {
     expect(getActionSpec('deployments.environments.update').inputHints?.fields).toEqual(expect.arrayContaining([
       expect.objectContaining({ path: 'contentArtifactId', required: true }),
       expect.objectContaining({ path: 'contentHeaderVersion', required: true }),
