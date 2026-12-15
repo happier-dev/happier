@@ -65,17 +65,24 @@ function withTranscriptExport<T>(options: ExportOptions, work: (read: {
                     for (const id of retrySessionIds) yield { id, read: () => transcript(id) };
                     return;
                 }
-                let cursor: string | null = null;
-                for (;;) {
-                    const page = await fetchSessionListPageCompat({ request, token, cursor, limit: 50 });
-                    check();
-                    if (page.metadataUpgradeRequiredCount > 0) throw new Error('Session metadata upgrade required for export');
-                    for (const row of page.sessions) {
-                        yield { id: row.id, read: () => row.currentStorageState === 'machine_only' ? Promise.resolve(null) : transcript(row.id) };
+                // Everything means archived Sessions too: the default list never holds them.
+                const seen = new Set<string>();
+                for (const sessionListPath of ['/v2/sessions', '/v2/sessions/archived']) {
+                    let cursor: string | null = null;
+                    for (;;) {
+                        const page = await fetchSessionListPageCompat({ request, token, sessionListPath, cursor, limit: 50 });
+                        check();
+                        if (page.metadataUpgradeRequiredCount > 0) throw new Error('Session metadata upgrade required for export');
+                        for (const row of page.sessions) {
+                            // A Session archived between two pages appears in both lists; it is saved once.
+                            if (seen.has(row.id)) continue;
+                            seen.add(row.id);
+                            yield { id: row.id, read: () => row.currentStorageState === 'machine_only' ? Promise.resolve(null) : transcript(row.id) };
+                        }
+                        if (!page.hasNext) break;
+                        if (!page.nextCursor || page.nextCursor === cursor) throw new Error('Session list paging did not advance');
+                        cursor = page.nextCursor;
                     }
-                    if (!page.hasNext) break;
-                    if (!page.nextCursor || page.nextCursor === cursor) throw new Error('Session list paging did not advance');
-                    cursor = page.nextCursor;
                 }
             }
             return await work({ transcript, accountSessions, check });

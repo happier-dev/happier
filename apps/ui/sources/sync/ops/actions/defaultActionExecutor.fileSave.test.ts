@@ -8,6 +8,7 @@ import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { createPlainSessionByIdResponseFixture, createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { createSessionListSourceFixture } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
 import { buildSessionMessagesPath } from '@happier-dev/protocol/sessions/messages/sessionMessagesPageV1';
 
 const native = vi.hoisted(() => ({
@@ -127,6 +128,42 @@ describe('file exports through answering-client Action composition', () => {
     expect(Object.keys(saved)).toEqual(['leaving-open.md', 'leaving-archived.md', 'README.txt']);
     expect(saved['leaving-archived.md']).toContain('said in leaving-archived');
     expect(progress).toEqual([{ phase: 'reading', current: 0 }, { phase: 'reading', current: 1 }, { phase: 'reading', current: 2 }, { phase: 'saving' }]);
+  });
+
+  it('exports every session, the archived ones included', async () => {
+    const accountId = 'everything-owner';
+    const serverId = await homes.addHome({ name: 'Everything', serverUrl: 'https://export-everything.test',
+      accountId, currentAccount: true, accountEncryptionMode: 'plain' });
+    const open = createSessionFixture({ id: 'still-open', encryptionMode: 'plain', currentStorageState: 'hosted', archivedAt: null });
+    const archived = createSessionFixture({ id: 'put-away', encryptionMode: 'plain', currentStorageState: 'hosted', archivedAt: 1 });
+    const listPage = (session: typeof open) => ({ body: createSessionListSourceFixture({
+      sessions: [createPlainSessionByIdResponseFixture(session).session],
+      nextCursor: null, hasNext: false, attentionNextCursor: null, attentionHasNext: false,
+    }) });
+    // The Home keeps archived sessions on their own list, as the server does.
+    homes.answer(serverId, 'GET /v2/sessions', listPage(open));
+    homes.answer(serverId, 'GET /v2/sessions/archived', listPage(archived));
+    for (const session of [open, archived]) {
+      homes.answer(serverId, `GET /v2/sessions/${session.id}`, { body: createPlainSessionByIdResponseFixture(session) });
+      homes.answer(serverId, `GET ${buildSessionMessagesPath({ sessionId: session.id, scope: 'all' })}`, {
+        body: { messages: [{ id: `message-${session.id}`, seq: 1, localId: null, sidechainId: null, createdAt: 1, updatedAt: 1,
+          content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: `said in ${session.id}` } } } }], nextBeforeSeq: null, hasMore: false },
+      });
+    }
+    let archive: Uint8Array<ArrayBuffer> | null = null;
+    native.handoff.mockImplementation(async ({ fileUri }) => {
+      archive = Uint8Array.from(native.fileSystem!.files.get(fileUri)!);
+      return { canceled: false };
+    });
+    const result = await createDefaultActionExecutor().execute('session.export', { all: true, format: 'markdown' },
+      { surface: 'ui', serverId, expectedAccountId: accountId });
+    expect(result).toMatchObject({ ok: true, result: { saved: true, failedSessionIds: [] } });
+    const reader = new ZipReader(new BlobReader(new Blob([archive!])), { useWebWorkers: false, useCompressionStream: false });
+    const saved: Record<string, string> = {};
+    for (const entry of await reader.getEntries()) if (!entry.directory) saved[entry.filename] = await entry.getData(new TextWriter());
+    await reader.close();
+    expect(Object.keys(saved)).toEqual(['still-open.md', 'put-away.md', 'README.txt']);
+    expect(saved['put-away.md']).toContain('said in put-away');
   });
 
   it('refuses disabled UI file exports before writing any native file', async () => {
