@@ -1,0 +1,315 @@
+import * as React from 'react';
+import { act } from 'react-test-renderer';
+import { expect, it } from 'vitest';
+import { AccountSettingsV2GetResponseSchema } from '@happier-dev/protocol/account/settings/accountSettingsApiV2';
+import { SessionListQueryV1Schema } from '@happier-dev/protocol/sessions/listing/query';
+import { encodeV2SessionListCursorV2 } from '@happier-dev/protocol/sessions/listing/cursor';
+import { WORKFLOW_RUN_STORAGE_HTTP_PATH } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
+import { addSessionPersonalAttentionReasonV1, QUIET_SESSION_PERSONAL_ATTENTION_V1 } from '@happier-dev/protocol/sessions/personal/attention';
+
+import { createDeferred, measureMountedCollections, renderHook, standardCleanup } from '@/dev/testkit';
+import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
+import { createPlainSessionCurrentProjectionRecordFixture, createSessionViewerFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { createServedHomeAccountToken, installRealActionExecutorModuleLoader } from '@/dev/testkit/harness/actionHomesHttpHarness';
+import { waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
+import { createEmptyAccountBootstrapHttpResponse } from '@/dev/testkit/fixtures/accountBootstrapHttpBoundary';
+import { createSessionListSourceFixture } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
+import { configureConnectedServerSocketBoundary, installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
+import { initializeRealAppRuntimeForTests } from '@/dev/testkit/harness/realAppRuntimeHarness';
+import { serveSessionActionHome } from '@/dev/testkit/harness/sessionActionHome';
+
+installDisconnectedServerSocketBoundary(configureConnectedServerSocketBoundary);
+await initializeRealAppRuntimeForTests();
+
+const cursor = encodeV2SessionListCursorV2({ sessionId: 'earlier', meaningfulActivityAt: 1 });
+const view = { kind: 'sessionsLibrary' } as const;
+const features = () => createRootLayoutFeaturesResponse({ features: { sessions: { enabled: true, filteredListing: { enabled: true } } } });
+
+function record(id: string, active: boolean, manager?: { sessionId: string }) {
+    return { ...createPlainSessionCurrentProjectionRecordFixture({
+        id, active, activeAt: Date.now(), manager,
+        metadata: { name: id, path: '/repo', homeDir: '/home/dev', host: 'dev' },
+    }), viewer: id === 'earlier' ? createSessionViewerFixture({ attention:
+        addSessionPersonalAttentionReasonV1(QUIET_SESSION_PERSONAL_ATTENTION_V1, 'manual'),
+    }) : createSessionViewerFixture() };
+}
+
+it('operates the real Sessions destination independently of My work, with qualified continuation and retained Home recovery', async () => {
+    let failBeta = true;
+    const homes = await serveSessionActionHome({
+        homes: [
+            { key: 'alpha', serverUrl: 'https://sessions-page-alpha.test', accountId: 'alpha' },
+            { key: 'beta', serverUrl: 'https://sessions-page-beta.test', accountId: 'beta', currentAccount: true,
+                settings: { sessionSpacesEnabled: false } },
+        ],
+        route(request) {
+            if (request.path === '/v1/features' || request.path === '/v1/features/authenticated') {
+                return Response.json(features());
+            }
+            if (request.path !== '/v2/sessions/query') return createEmptyAccountBootstrapHttpResponse(
+                request.url.pathname + request.url.search, { method: request.method, headers: request.headers },
+            ) ?? undefined;
+            expect(request.accountId).toBe(request.home);
+            const query = SessionListQueryV1Schema.parse(request.body);
+            if (request.home === 'beta' && query.cursor && failBeta) return Response.json({ error: 'unavailable' }, { status: 503 });
+            const sessions = query.storage === 'archived' ? []
+                : query.cursor && request.home === 'beta' ? [record('lead', true), record('report', true, { sessionId: 'lead' })]
+                : [record(request.home === 'beta' ? 'earlier' : 'retained-alpha', false)];
+            const hasNext = query.storage === 'active' && request.home === 'beta' && !query.cursor;
+            return Response.json(createSessionListSourceFixture({
+                sessions, hasNext, nextCursor: hasNext ? cursor : null, attentionNextCursor: null, attentionHasNext: false,
+            }));
+        },
+    });
+    let leaveHomeView: (() => Promise<unknown>) | undefined;
+    let disposeExecutor: (() => void) | undefined;
+    let stopConcurrentCache: (() => void) | undefined;
+    try {
+        disposeExecutor = await installRealActionExecutorModuleLoader();
+        const { updateEffectiveHomeViewState, loadEffectiveHomeViewState } = await import('@/sync/domains/server/selection/homeViewSelectionState');
+        const { useSessionListViewFilterController } = await import('../shell/search/useSessionListViewFilterController');
+        const { clearSessionListViewFilterRetentionForTests } = await import('../shell/search/useSessionListViewFilters');
+        const { DestinationInstanceHost } = await import('@/components/appShell/workspace/DestinationInstanceHost');
+        const { CorePluginUiPresentationScope } = await import('@/components/plugins/surfaces/CorePluginUiPresentationScope');
+        const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
+        const { renderMountedCurrentUiContext } = await import('@/dev/testkit/harness/mountedCurrentUiContext');
+        const { default: SessionsRoute } = await import('@/app/(app)/sessions');
+        const { alpha, beta } = homes.homes;
+        if (!alpha || !beta) throw new Error('Both F4 fixture Homes must be available');
+        const previousHomeView = loadEffectiveHomeViewState();
+        leaveHomeView = () => updateEffectiveHomeViewState(current => previousHomeView ?? {
+            ...current, activeTargetKind: null, activeTargetId: null,
+            groups: current.groups.filter(group => group.id !== 'both-homes'),
+        }, { scope: 'tab' });
+        await updateEffectiveHomeViewState(current => ({
+            ...current, activeTargetKind: 'group', activeTargetId: 'both-homes',
+            groups: [{ id: 'both-homes', name: 'Both homes', serverIds: [alpha.profileId, beta.profileId], presentation: 'grouped' }],
+        }), { scope: 'tab' });
+
+        const { startConcurrentSessionCacheSync, stopConcurrentSessionCacheSync } = await import('@/sync/runtime/orchestration/concurrentSessionCache');
+        startConcurrentSessionCacheSync();
+        stopConcurrentCache = stopConcurrentSessionCacheSync;
+
+        const myWork = await renderHook(() => useSessionListViewFilterController());
+        await expect.poll(() => myWork.getCurrent().spacesEnabled).toBe(false);
+        await act(async () => myWork.getCurrent().setSearchQuery('only in My work'));
+        expect(myWork.getCurrent().filters.searchQuery).toBe('only in My work');
+        await myWork.unmount();
+
+        const { useCurrentUiContextComposedCommands } = await import('@/components/appShell/currentUiContext/CurrentUiContextCommands');
+        const { useOptionalCurrentUiContextReader, usePublishCurrentUiContext } = await import('@/components/appShell/currentUiContext/CurrentUiContextProvider');
+        const { collapsedGroupsState } = await import('@/sync/domains/state/disclosureUiState');
+        const { buildSessionListBranchCollapseContextKey, buildSessionListCollapseKey } =
+            await import('@/sync/domains/session/listing/sessionListCollapseState');
+        const { buildSessionListIndexNodeId } = await import('@/sync/domains/sessionList/sessionListIndex');
+        let reader: ReturnType<typeof useOptionalCurrentUiContextReader> = null;
+        function PublishCommands() {
+            reader = useOptionalCurrentUiContextReader();
+            const commands = useCurrentUiContextComposedCommands();
+            usePublishCurrentUiContext(React.useMemo(() => ({ commands }), [commands]));
+            return null;
+        }
+
+        const target = { kind: 'sessionsLibrary', params: {} } as const;
+        const screen = await renderMountedCurrentUiContext(<DestinationInstanceHost tabId="sessions-f4" ref={target}
+            pathname="/sessions" focused visible stackOwned>
+            <CorePluginUiPresentationScope><PublishCommands /><SessionsRoute /></CorePluginUiPresentationScope>
+        </DestinationInstanceHost>, { withModalProvider: true });
+        const executor = createDefaultActionExecutor();
+        const context = { surface: 'ui', serverId: beta.id, expectedAccountId: 'beta' } as const;
+        const get = () => executor.execute('session.list.view.get', { view }, context);
+        const set = (input: { tab?: 'active' | 'all' | 'archived'; operation?: 'continue' | 'retry'; filters?: { searchQuery: string } }) =>
+            executor.execute('session.list.view.set', { view, ...input }, context);
+        const reads = () => homes.httpRequests.filter(request => request.path === '/v2/sessions/query').map(request => {
+            const query = SessionListQueryV1Schema.parse(request.body);
+            const { cursor, ...intent } = query;
+            return { home: request.home, query: intent, cursor: cursor ?? null };
+        });
+        const pages = () => reads().map(read => [read.home, read.query.storage, read.cursor]);
+        const renderedRow = (serverId: string, sessionId: string) => screen.findHostByTestId(
+            'sessions-library-row:' + buildSessionListIndexNodeId({ type: 'session', serverId, sessionId }),
+        );
+        try {
+            await waitForHomeGovernance(async () => expect(await get()).toMatchObject({
+                ok: true, result: { tab: 'active', filters: { searchQuery: '' }, operations: expect.arrayContaining(['continue']) },
+            }));
+            expect(screen.findHostByTestId('sessions-library:active-empty')).toBeNull();
+            expect(screen.findHostByTestId('sessions-library:first-run')).toBeNull();
+            expect(pages()).toEqual(expect.arrayContaining([['alpha', 'active', null], ['beta', 'active', null]]));
+            const initialReads = reads();
+            expect(initialReads).toHaveLength(2);
+            expect(initialReads.every(read => read.query.includeInactive)).toBe(true);
+            expect(renderedRow(beta.id, 'earlier')).toBeNull();
+
+            await act(async () => { expect(await set({ tab: 'all' })).toMatchObject({ ok: true }); });
+            await waitForHomeGovernance(async () => expect(await get()).toMatchObject({
+                ok: true, result: { tab: 'all', operations: expect.arrayContaining(['continue']) },
+            }));
+            await measureMountedCollections(screen);
+            await expect.poll(() => renderedRow(alpha.id, 'retained-alpha')).not.toBeNull();
+            expect(reads()).toEqual(initialReads);
+            await act(async () => { expect(await set({ tab: 'active' })).toMatchObject({ ok: true }); });
+            await act(async () => { expect(await set({ operation: 'continue' })).toMatchObject({ ok: true }); });
+            await waitForHomeGovernance(async () => {
+                expect(pages().slice(2)).toEqual([['beta', 'active', cursor]]);
+                expect(await get()).toMatchObject({ ok: true, result: { operations: expect.arrayContaining(['retry']) } });
+            });
+            expect(screen.findHostByTestId('sessions-library:first-run')).toBeNull();
+            expect(screen.findHostByTestId('sessions-library:active-empty')).toBeNull();
+            await act(async () => { expect(await set({ tab: 'all' })).toMatchObject({ ok: true }); });
+            await measureMountedCollections(screen);
+            await expect.poll(() => renderedRow(beta.id, 'earlier')).not.toBeNull();
+            expect(renderedRow(alpha.id, 'retained-alpha')).not.toBeNull();
+            expect(pages().slice(2)).toEqual([['beta', 'active', cursor]]);
+            await act(async () => { expect(await set({ tab: 'active' })).toMatchObject({ ok: true }); });
+
+            failBeta = false;
+            await act(async () => { expect(await set({ operation: 'retry' })).toMatchObject({ ok: true }); });
+            await waitForHomeGovernance(() => {
+                expect(pages().slice(2)).toEqual([['beta', 'active', cursor], ['beta', 'active', cursor]]);
+                expect(screen.findHostByTestId('sessions-library:continue')).toBeNull();
+            });
+            const betaInitial = initialReads.find(read => read.home === 'beta');
+            expect(reads().slice(2).map(read => read.query)).toEqual([betaInitial?.query, betaInitial?.query]);
+            expect(screen.findHostByTestId('sessions-library:active-empty')).toBeNull();
+
+            await measureMountedCollections(screen);
+            await expect.poll(() => renderedRow(beta.id, 'lead')).not.toBeNull();
+            const leadNode = buildSessionListIndexNodeId({ type: 'session', serverId: beta.id, sessionId: 'lead' });
+            const leadChoice = buildSessionListCollapseKey(buildSessionListBranchCollapseContextKey(beta.id, 'beta'), leadNode);
+            const nextFold = () => reader?.readCurrentUiContext()?.commands.find(command => command.title.endsWith(' · lead'));
+            await expect.poll(nextFold).toBeDefined();
+            const changedKeys: string[] = [];
+            let previousChoices = collapsedGroupsState.readAll();
+            const stopObserving = collapsedGroupsState.subscribe(() => {
+                const current = collapsedGroupsState.readAll();
+                changedKeys.push(...Object.keys({ ...previousChoices, ...current }).filter(key => current[key] !== previousChoices[key]));
+                previousChoices = current;
+            });
+            try {
+                await act(async () => {
+                    expect(await executor.execute('ui.current_context.command.invoke', { commandId: nextFold()!.id }, context))
+                        .toMatchObject({ ok: true });
+                });
+                expect(changedKeys).toEqual([leadChoice]);
+            } finally {
+                stopObserving();
+                collapsedGroupsState.remove(leadChoice);
+            }
+
+            const settingsVersion = async () => {
+                const response = await homes.fetch(beta.serverUrl + '/v2/account/settings', {
+                    headers: { Authorization: 'Bearer ' + createServedHomeAccountToken('beta', true) },
+                });
+                if (!response?.ok) throw new Error('F4 Settings snapshot unavailable');
+                return AccountSettingsV2GetResponseSchema.parse(await response.json()).version;
+            };
+            const writes = [
+                { anchor: 'appearance.collectionColumns', value: { collectionId: 'happier.sessions',
+                    preferences: { orderedIds: ['branch'], placements: { branch: 'pinned' } } } },
+                { anchor: 'appearance.collectionDisplay', value: { kind: 'sessions', groupBy: 'sectionsAndFolders' } },
+            ];
+            for (const write of writes) {
+                const previousVersion = await settingsVersion();
+                const save = async () => act(async () => {
+                    expect(await executor.execute('settings.set', write, context)).toMatchObject({ ok: true });
+                });
+                await save();
+                await expect.poll(settingsVersion).toBe(previousVersion + 1);
+                await save();
+                expect(await settingsVersion()).toBe(previousVersion + 1);
+            }
+
+            const beforeArchive = reads().length;
+            await act(async () => { expect(await set({ tab: 'archived' })).toMatchObject({ ok: true }); });
+            await expect.poll(() => screen.findHostByTestId('sessions-library:archive-empty')).not.toBeNull();
+            expect(pages().slice(beforeArchive)).toHaveLength(2);
+            expect(pages().slice(beforeArchive)).toEqual(expect.arrayContaining([['alpha', 'archived', null], ['beta', 'archived', null]]));
+
+            await act(async () => { expect(await set({ filters: { searchQuery: 'absent' } })).toMatchObject({ ok: true }); });
+            await expect.poll(() => screen.findHostByTestId('sessions-library:no-match')).not.toBeNull();
+            await act(async () => {
+                expect(await executor.execute('session.list.view.reset', { view }, context)).toMatchObject({ ok: true });
+            });
+            await expect.poll(() => screen.findHostByTestId('sessions-library:archive-empty')).not.toBeNull();
+            expect(reads()).toHaveLength(beforeArchive + 2);
+            expect(await executor.execute('session.list.view.get', { view }, { ...context, expectedAccountId: 'alpha' }))
+                .toMatchObject({ ok: false, errorCode: 'action_account_scope_changed' });
+            expect(await executor.execute('session.list.view.get', { view }, { ...context, serverId: alpha.id, expectedAccountId: 'alpha' }))
+                .toMatchObject({ ok: false, errorCode: 'client_surface_unavailable' });
+        } finally {
+            await screen.unmount();
+            clearSessionListViewFilterRetentionForTests();
+        }
+    } finally {
+        disposeExecutor?.();
+        stopConcurrentCache?.();
+        standardCleanup();
+        await leaveHomeView?.();
+        await homes.dispose();
+    }
+});
+
+it.each([{ session: null, scene: 'first-run' }, { session: 'finished', scene: 'active-empty' }] as const)(
+    'shows $scene only after the new Account’s Active query settles', async ({ session, scene }) => {
+        const response = createDeferred<void>();
+        const accountId = 'fresh-' + scene;
+        const homes = await serveSessionActionHome({
+            homes: [{ key: 'fresh', serverUrl: 'https://sessions-' + scene + '.test', accountId, currentAccount: true }],
+            route(request) {
+                if (request.path === '/v1/features' || request.path === '/v1/features/authenticated') {
+                    return Response.json(features());
+                }
+                if (request.path === '/v2/sessions/query') return response.promise.then(() => Response.json(createSessionListSourceFixture({
+                    sessions: session === null ? [] : [record(session, false)],
+                    hasNext: false, nextCursor: null, attentionNextCursor: null, attentionHasNext: false,
+                })));
+                if (request.path === WORKFLOW_RUN_STORAGE_HTTP_PATH && request.method === 'POST') {
+                    expect(request.accountId).toBe(accountId);
+                    expect(request.body).toMatchObject({ operation: 'list' });
+                    return Response.json({ runs: [], acceptedEnvelopesByRunId: {}, keyCensusByRunId: {} });
+                }
+                return createEmptyAccountBootstrapHttpResponse(request.url.pathname + request.url.search,
+                    { method: request.method, headers: request.headers }) ?? undefined;
+            },
+        });
+        try {
+            const { DestinationInstanceHost } = await import('@/components/appShell/workspace/DestinationInstanceHost');
+            const { CorePluginUiPresentationScope } = await import('@/components/plugins/surfaces/CorePluginUiPresentationScope');
+            const { renderMountedCurrentUiContext } = await import('@/dev/testkit/harness/mountedCurrentUiContext');
+            const { default: SessionsRoute } = await import('@/app/(app)/sessions');
+            const { buildSessionListIndexNodeId } = await import('@/sync/domains/sessionList/sessionListIndex');
+            const screen = await renderMountedCurrentUiContext(
+                <DestinationInstanceHost tabId="sessions-fresh" ref={{ kind: 'sessionsLibrary', params: {} }}
+                    pathname="/sessions" focused visible stackOwned>
+                    <CorePluginUiPresentationScope><SessionsRoute /></CorePluginUiPresentationScope>
+                </DestinationInstanceHost>,
+            );
+            try {
+                const reads = () => homes.httpRequests.filter(request => request.path === '/v2/sessions/query');
+                await expect.poll(() => reads().length).toBe(1);
+                expect(reads()[0]?.accountId).toBe(accountId);
+                expect(SessionListQueryV1Schema.parse(reads()[0]?.body)).toMatchObject({ storage: 'active', includeInactive: true });
+                expect(screen.findHostByTestId('sessions-library:first-run')).toBeNull();
+                expect(screen.findHostByTestId('sessions-library:active-empty')).toBeNull();
+                await act(async () => { response.resolve(); });
+                await waitForHomeGovernance(() => {
+                    expect(screen.findHostByTestId('sessions-library:' + scene), screen.getTextContent()).not.toBeNull();
+                });
+                if (session !== null) {
+                    await screen.pressByTestIdAsync('sessions-library:show-all');
+                    await measureMountedCollections(screen);
+                    const row = buildSessionListIndexNodeId({ type: 'session', serverId: homes.homes.fresh!.id, sessionId: session });
+                    await expect.poll(() => screen.findHostByTestId('sessions-library-row:' + row)).not.toBeNull();
+                }
+                expect(reads()).toHaveLength(1);
+            } finally {
+                response.resolve();
+                await screen.unmount();
+            }
+        } finally {
+            standardCleanup();
+            await homes.dispose();
+        }
+    },
+);

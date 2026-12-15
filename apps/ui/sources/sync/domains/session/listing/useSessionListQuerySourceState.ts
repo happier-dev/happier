@@ -657,19 +657,19 @@ function useSessionListQueryHomeStatesLayer(input: SessionListQueryInput): Sessi
         )));
     }, [readableHomes, managedOrdinaryHomes]);
     const recover = React.useCallback(async (retryFailedOperation: boolean) => {
-        const retryableHomes = readableHomes.filter((home) => {
+        const attempts = readableHomes.flatMap(home => {
             const state = readHomeState(home);
-            return state?.phase === 'offline'
-                || (state?.phase === 'error' && state.failureReason === 'network'
-                    && (!retryFailedOperation || state.failedOperation === undefined || state.failedOperation === 'replace'));
+            const failed = state?.phase === 'error' || state?.phase === 'offline';
+            return retryFailedOperation && !failed ? [] : [{ home, state }];
         });
+        const reconnecting = attempts.filter(({ state }) => state?.phase === 'offline'
+            || (state?.phase === 'error' && state.failureReason === 'network'
+                && (!retryFailedOperation || state.failedOperation === undefined || state.failedOperation === 'replace')));
         // Replacement recovery re-arms unavailable Homes through their transport owner.
         // An admitted continuation failure keeps its cursor and retries directly; reconnecting
         // a still-online Home could replace that request with a first-page read.
-        await Promise.allSettled(retryableHomes.map((home) => (
-            retrySessionListQueryHome(home.serverId)
-        )));
-        await Promise.all(readableHomes.map((home) => (
+        await Promise.allSettled(reconnecting.map(({ home }) => retrySessionListQueryHome(home.serverId)));
+        await Promise.all(attempts.map(({ home }) => (
             managedOrdinaryHomes.has(home.serverId)
                 ? refreshOrdinarySessionList(home.serverId)
                 : retryFailedOperation

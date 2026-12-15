@@ -311,6 +311,30 @@ describe('useSessionListQuerySourceState committed controller lifecycle', () => 
         } finally { await screen.unmount(); }
     });
 
+    it('retries the failed Home at its retained cursor and leaves the settled Home untouched', async () => {
+        const [healthy, failing] = boundary.serverIds as [string, string, string];
+        const screen = await mount(homes(healthy, failing));
+        const failedCursor = 'cursor:' + boundary.accountId(failing);
+        try {
+            await screen.ready(healthy, failing);
+            boundary.failQueries(failing, 'nextPage');
+            await act(async () => { await screen.state.current?.loadNext(); });
+            await waitForSessionListQueryState(() => expect(screen.state.current?.statesByServerId[failing]).toMatchObject({
+                phase: 'error', failedOperation: 'ordinary', nextCursor: failedCursor,
+                addresses: [{ serverId: failing, sessionId: boundary.accountId(failing) + '-row' }],
+            }));
+            await screen.ready(healthy);
+            const first = boundary.queryRequests.length;
+            boundary.failQueries(failing, null);
+            await act(async () => { await screen.state.current?.retry(); });
+            await screen.ready(healthy, failing);
+            expect(boundary.queryRequests.slice(first).map(({ serverId, cursor }) => ({ serverId, cursor })))
+                .toEqual([{ serverId: failing, cursor: failedCursor }]);
+            expect(screen.state.current?.statesByServerId[failing]?.addresses.map(address => address.sessionId))
+                .toEqual([boundary.accountId(failing) + '-row', boundary.accountId(failing) + '-page-2']);
+        } finally { await screen.unmount(); }
+    });
+
     it('retries every offline Home before refreshing the selected query controllers', async () => {
         const [homeA, homeB] = boundary.serverIds as [string, string, string];
         const screen = await mount(homes(homeA, homeB));
