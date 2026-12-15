@@ -24,3 +24,4 @@ export * from './opencodeLive';
 export * from './opencodeDebug';
 export * from './hookConfig';
 export * from './coworkPlugin';
+export * from './hookBridge';
