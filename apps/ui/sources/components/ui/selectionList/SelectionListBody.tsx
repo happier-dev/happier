@@ -170,7 +170,7 @@ export type SelectionListBodyProps = Readonly<{
      */
     optionPresentation?: SelectionListOptionPresentation;
     /** See `SelectionListProps.selectionMark`. */
-    selectionMark?: 'check' | 'enter' | 'none';
+    selectionMark?: 'check' | 'enter' | 'checkbox' | 'none';
     /** See `SelectionListProps.bodyHeader`. Ignored by the measure mirror. */
     bodyHeader?: React.ReactNode;
     /** See `SelectionListProps.bodyFooter`. Ignored by the measure mirror. */
@@ -209,7 +209,7 @@ export function SelectionListBody(props: SelectionListBodyProps): React.ReactEle
                         // Every chosen row of a multiple-choice list carries the same check (a fill alone reads as hover).
                         || props.optionPresentation === 'card'
                         ? null
-                        : props.selectionMark === 'enter' ? 'enter' : 'check'}
+                        : props.selectionMark ?? 'check'}
                 >
                     <SelectionListSelectedFillContext.Provider value={props.multiselectable !== true}>
                         <SelectionListMenuTitleOneLineContext.Provider value={props.optionPresentation === 'menu' && deviceType !== 'phone'}>

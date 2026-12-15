@@ -15,6 +15,7 @@
 import * as React from 'react';
 import { Typography } from '@/constants/Typography';
 import {
+  HappierControlsInTabOrderContext,
   HappierListRowFollowedContext,
   HappierListRowPrecedesSelectedContext,
   resolveThemeSurfaceAddress,
@@ -34,6 +35,7 @@ import { MENU_ROW_METRICS } from '@/components/ui/lists/itemDensityMetrics';
 import { resolveItemGroupContentHorizontalInsetPx } from '@/components/ui/lists/itemGroupSpacing';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { SlideTransitionSwitch } from '@/components/ui/motion/SlideTransitionSwitch';
+import { SelectionCheckGlyph } from '@/components/ui/selection/SelectionCheckGlyph';
 
 import { activateSelectionListRow } from './SelectionListRowActivation';
 import { SelectionListActivationCommandContext } from './SelectionListCommandHost';
@@ -71,11 +73,13 @@ import { SelectionListInputAttentionContext } from './SelectionListInputAttentio
 import { SelectionListPointerFocusContext } from './SelectionListPointerFocusContext';
 import {
   SelectionListExplicitRowFocusContext,
+  SelectionListHostsRowControlsContext,
   SelectionListLabelHighlightQueryContext,
   SelectionListOptionStateContext,
   isSelectionListRowReached,
 } from './SelectionListOptionStateContext';
 import { useHoverCapablePrimaryPointer } from '@/utils/platform/webMobileHeuristics';
+import { selectionListRowButtonDomId } from './selectionListRowControlKeys';
 import { SelectionListScrollIntoViewContext } from './SelectionListScrollIntoViewContext';
 import { selectionListTestId } from './_shared';
 import { sectionReservesLeadingSlot, type SectionRenderPlan } from './SelectionListRenderPlan';
@@ -296,7 +300,11 @@ export const PlanOptionRow = React.memo(function PlanOptionRow(
   const titleAccessory = renderSelectionListAccessory(
     props.option.titleAccessory,
   );
-  const icon = renderSelectionListAccessory(props.option.icon)
+  // How the body asks a row to mark itself (see the presentation context). Custom `content` rows draw their own tree.
+  const rowMark = React.useContext(SelectionListSelectedMarkContext);
+  const isCheckbox = rowMark === 'checkbox' && props.option.content === undefined;
+  const icon = isCheckbox ? <SelectionCheckGlyph state={isSelected ? 'checked' : 'unchecked'} />
+    : renderSelectionListAccessory(props.option.icon)
     ?? (props.reservesLeadingSlot === true ? <View style={leadingSlotStyles.slot} /> : undefined);
   const visualState = { selected: isSelected };
   const rightAccessory = renderSelectionListAccessory(
@@ -407,7 +415,11 @@ export const PlanOptionRow = React.memo(function PlanOptionRow(
   const cellDisabled = props.option.disabled === true
     && expandedVisual == null
     && !(rightAccessoryOutsidePressable && rightAccessory !== undefined);
+  const rowButtonId = selectionListRowButtonDomId(optionTestId);
+  // A checkbox row's cell also holds its control and details button; the row is named by its own words alone.
+  const cellName = isCheckbox ? { labelledById: rowButtonId } : {};
   const wrapperCellAria = buildSelectionListGridCellWrapperA11yProps({
+    ...cellName,
     pattern: a11yPattern,
     placement: cellPlacement,
     optionDomId: optionTestId,
@@ -425,6 +437,7 @@ export const PlanOptionRow = React.memo(function PlanOptionRow(
     rowAria === null
       ? null
       : buildSelectionListGridCellWrapperA11yProps({
+          ...cellName,
           pattern: a11yPattern,
           placement: SELECTION_LIST_SINGLE_COLUMN_CELL_PLACEMENT,
           optionDomId: optionTestId,
@@ -514,7 +527,6 @@ export const PlanOptionRow = React.memo(function PlanOptionRow(
   // The picker anatomy marks the ONE current choice of a single-choice list with a trailing check
   // after any accessory the option brings (the body publishes whether this list wants it). Custom
   // `content` rows draw their own tree, so they are left alone.
-  const rowMark = React.useContext(SelectionListSelectedMarkContext);
   const marksRow =
     !isCard &&
     props.option.content === undefined &&
@@ -821,13 +833,13 @@ export const PlanOptionRow = React.memo(function PlanOptionRow(
         keepChevronWithRightElement={
           props.option.keepChevronWithAccessory === true || disclosureExpanded !== undefined
         }
-        accessibilityRole="button"
+        accessibilityRole={isCheckbox ? 'checkbox' : 'button'}
         accessibilityLabel={optionAria.accessibilityLabel}
         webTabIndex={optionAria.tabIndex}
         webRole={
-          isGridCell ? 'button' : selectionListOptionWebRole(a11yPattern)
+          isGridCell ? (isCheckbox ? 'checkbox' : 'button') : selectionListOptionWebRole(a11yPattern)
         }
-        webId={isGridCell ? undefined : optionAria.id}
+        webId={isGridCell ? rowButtonId : optionAria.id}
         accessibilityPositionInSet={
           optionAria.role === 'option' && !listPublishesPosition ? optionAria['aria-posinset'] : undefined
         }
@@ -842,20 +854,25 @@ export const PlanOptionRow = React.memo(function PlanOptionRow(
   // Everything the option owns, in reading order. In `listbox` mode these are
   // the wrapper's direct children exactly as they have always been; in `grid`
   // mode they are the contents of the option's one cell.
+  // A checkbox row is a record of a list, parted by the rule at its text edge, though it sits in a grid cell.
   // A single-column row states its place in its section; the row's anatomy (`Item`) decides whether it draws.
   // A menu's rows part by space alone, its active row the one fill (lab workflow-canvas-v2-1205 canvas-palette).
-  const orderedRow = props.followed === undefined || isCard || isGridCell || optionPresentation === 'menu' ? row : (
+  const orderedRow = props.followed === undefined || isCard || (isGridCell && !isCheckbox) || optionPresentation === 'menu' ? row : (
     <HappierListRowFollowedContext.Provider value={props.followed}>
       <HappierListRowPrecedesSelectedContext.Provider value={props.nextFocused === true || (selectionTakesFill && props.nextSelected === true)}>
         {row}
       </HappierListRowPrecedesSelectedContext.Provider>
     </HappierListRowFollowedContext.Provider>
   );
+  // The cursor skips a row that cannot be chosen, so Tab is the only way to that row's controls (its details).
+  const controlsInTabOrder = !React.useContext(SelectionListHostsRowControlsContext) || props.isFocused || props.option.disabled === true;
   const optionOwnedContent = (
     <SelectionListOptionStateContext.Provider value={optionState}>
-      {orderedRow}
-      {renderCardAccessoryOverlay(true)}
-      {expandedContent}
+      <HappierControlsInTabOrderContext.Provider value={controlsInTabOrder}>
+        {orderedRow}
+        {renderCardAccessoryOverlay(true)}
+        {expandedContent}
+      </HappierControlsInTabOrderContext.Provider>
     </SelectionListOptionStateContext.Provider>
   );
   return (

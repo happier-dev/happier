@@ -10,12 +10,14 @@ import { Text } from '@/components/ui/text/Text';
 import { ICON_SIZE } from '@/components/ui/icons/Icon';
 import { Typography } from '@/constants/Typography';
 import { resolveItemGroupHeaderHorizontalInsetPx } from '@/components/ui/lists/itemGroupSpacing';
-import { MENU_ROW_METRICS } from '@/components/ui/lists/itemDensityMetrics';
+import { ITEM_ICON_BOX_SIZE, ITEM_ICON_MARGIN_RIGHT, ITEM_ROW_PADDING_HORIZONTAL, MENU_ROW_METRICS, resolveItemTextColumnInset } from '@/components/ui/lists/itemDensityMetrics';
+import { useResolvedItemDensity } from '@/components/ui/lists/useResolvedItemDensity';
 import { MenuGroupSeparator } from '@/components/ui/lists/MenuGroupSeparator';
+import { SelectionCheckGlyph } from '@/components/ui/selection/SelectionCheckGlyph';
 
 import { buildSelectionListSectionHeaderGridA11yProps } from './buildSelectionListOptionA11yProps';
 import { SELECTION_LIST_CARD_CONTENT_INSET_PX } from './_constants';
-import { SELECTION_LIST_SELECTED_MARK_GAP_PX, SelectionListOptionPresentationContext, SelectionListRosterContext } from './SelectionListOptionPresentationContext';
+import { SELECTION_LIST_SELECTED_MARK_GAP_PX, SelectionListOptionPresentationContext, SelectionListRosterContext, SelectionListSelectedMarkContext } from './SelectionListOptionPresentationContext';
 import type { SelectionListSectionAction } from './_types';
 import { HappierPressable } from '@happier-dev/plugin-ui/presentation';
 
@@ -54,6 +56,8 @@ export type SelectionListSectionHeaderProps = Readonly<{
     rightAccessory?: React.ReactNode;
     /** The section's one quiet destination, drawn as a text link at the trailing edge. */
     action?: SelectionListSectionAction;
+    /** In the hidden copy that measures the list: the same height, with nothing to press or name. */
+    measureMode?: boolean;
     /** Stable testID anchor (e.g. `<sectionTestId>:header`). */
     testID?: string;
     /** A section is drawn before this one: in a {@link SelectionListRosterContext} roster it opens with the rule. */
@@ -130,6 +134,15 @@ const stylesheet = StyleSheet.create((theme) => ({
     sectionDescription: {
         ...Typography.variant('body'),
     },
+    // A heading with a box leads its rows: the label role in full ink, its box in the rows' own leading column
+    // (`Item`'s padding, glyph box and gap at the person's density).
+    checkboxLabel: {
+        color: theme.colors.text.primary,
+        ...Typography.variant('label', 'semiBold'),
+    },
+    checkbox: {
+        alignItems: 'center',
+    },
     // Paths are mono (DESIGN.md), one step quieter than the proportional label.
     monoLabel: {
         ...Typography.mono(),
@@ -192,6 +205,7 @@ export function SelectionListSectionHeader(
     const surface = React.useContext(SelectionListThemeSurfaceContext)?.sectionTitle;
     const themeSurfaceEnabled = useHappierThemeSurfaceOverridesEnabled();
     const isCard = presentation === 'card';
+    const density = useResolvedItemDensity();
     const roster = React.useContext(SelectionListRosterContext);
     // A menu's untitled group after another (its operations after its choices) starts with the menu's group
     // separator, as `SelectableMenuResults` draws it, so it never reads as the group above. A roster keeps its rule.
@@ -204,14 +218,18 @@ export function SelectionListSectionHeader(
     const title = props.title;
     // A header with trailing context (a list's column names) keeps its count and action beside its title, "Presets 5 ·
     // Manage", and gives the trailing edge to that context; otherwise the action holds the trailing edge.
+    const selectionState = props.action?.selectionState;
+    // In a checkbox list a heading stands on its rows' columns: its box over their boxes, or, without one (a subgroup),
+    // its words over their words. Every "Select all" says which section it selects.
+    const inCheckboxList = React.useContext(SelectionListSelectedMarkContext) === 'checkbox';
     const trailing = props.rightAccessory != null && props.rightAccessory !== false;
-    const action = props.action ? (
+    const action = props.action && !props.measureMode ? (
         <>
             {trailing ? <Text style={[styles.count, styles.actionSeparator]}>·</Text> : null}
             <HappierPressable
                 testID={props.action.testID}
                 accessibilityRole="link"
-                accessibilityLabel={props.action.label}
+                accessibilityLabel={inCheckboxList ? `${props.action.label}, ${title}` : props.action.label}
                 onPress={props.action.onPress}
             >
                 <Text style={styles.action}>{props.action.label}</Text>
@@ -229,15 +247,31 @@ export function SelectionListSectionHeader(
             rowIndex: props.gridRow.rowIndex,
             columnCount: props.gridRow.columnCount,
         });
+    const boxStyle = [styles.checkbox, { width: ITEM_ICON_BOX_SIZE[density], marginRight: ITEM_ICON_MARGIN_RIGHT[density] }];
+    const boxGlyph = <SelectionCheckGlyph state={selectionState === 'some' ? 'mixed' : selectionState === 'all' ? 'checked' : 'unchecked'} />;
     const header = (
         <View
             testID={props.testID}
-            style={[styles.container, isCard ? styles.cardContainer : null, presentation === 'menu' ? styles.menuContainer : null, presentation === 'section' ? styles.sectionContainer : null, roster ? styles.rosterContainer : null, props.containerStyle]}
+            style={[styles.container, isCard ? styles.cardContainer : null, presentation === 'menu' ? styles.menuContainer : null, presentation === 'section' ? styles.sectionContainer : null, roster ? styles.rosterContainer : null, inCheckboxList ? { paddingLeft: selectionState === undefined ? resolveItemTextColumnInset(density) : ITEM_ROW_PADDING_HORIZONTAL[density], paddingRight: ITEM_ROW_PADDING_HORIZONTAL[density] } : null, props.containerStyle]}
             {...(gridAria === null ? {} : (gridAria.cell as unknown as Record<string, never>))}
         >
+            {props.action && selectionState !== undefined ? (
+                props.measureMode ? <View style={boxStyle}>{boxGlyph}</View> : (
+                    <HappierPressable
+                        testID={props.testID === undefined ? undefined : `${props.testID}:selection`}
+                        accessibilityRole="checkbox"
+                        accessibilityLabel={title}
+                        checked={selectionState === 'some' ? 'mixed' : selectionState === 'all'}
+                        onPress={props.action.onPress}
+                        style={boxStyle}
+                    >
+                        {boxGlyph}
+                    </HappierPressable>
+                )
+            ) : null}
             <Text
                 {...(surface ? { dataSet: { ...surface, state: surface.state ?? 'default' } } : {})}
-                style={[styles.label, trailing || props.description ? styles.labelBesideTrailing : null, presentation === 'section' ? styles.sectionLabel : null, props.monoTitle ? styles.monoLabel : null, themeSurfaceStyles.surface(themeSurfaceEnabled ? surface : undefined)]}
+                style={[styles.label, trailing || props.description ? styles.labelBesideTrailing : null, presentation === 'section' ? styles.sectionLabel : null, selectionState === undefined ? null : styles.checkboxLabel, props.monoTitle ? styles.monoLabel : null, themeSurfaceStyles.surface(themeSurfaceEnabled ? surface : undefined)]}
             >{title}</Text>
             {typeof props.count === 'number' ? (
                 <Text style={[styles.count, Typography.tabular()]}>{String(props.count)}</Text>

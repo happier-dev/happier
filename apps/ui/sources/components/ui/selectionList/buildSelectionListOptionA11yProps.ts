@@ -101,7 +101,7 @@ export function resolveSelectionListA11yPattern(source: Readonly<{
  * forwards `role` verbatim to the DOM, so the value is correct where it is
  * read; the cast is the type model catching up, not a behavior claim.
  */
-const GRID_CELL_ROLE = 'gridcell' as unknown as NonNullable<ViewProps['role']>;
+export const GRID_CELL_ROLE = 'gridcell' as unknown as NonNullable<ViewProps['role']>;
 
 export function selectionListOptionWebRole(
     pattern: SelectionListA11yPattern,
@@ -298,6 +298,7 @@ export type SelectionListGridCellWrapperA11yProps = Readonly<{
     'aria-colspan'?: number;
     'aria-selected': boolean;
     'aria-disabled'?: true;
+    'aria-labelledby'?: string;
 }>;
 
 /**
@@ -329,6 +330,8 @@ export function buildSelectionListGridCellWrapperA11yProps(params: Readonly<{
     optionDomId: string;
     isSelected: boolean;
     disabled: boolean;
+    /** The row's own button, when the cell is named by it alone and not by the controls beside it. */
+    labelledById?: string;
 }>): SelectionListGridCellWrapperA11yProps | null {
     if (params.pattern !== 'grid') return null;
     const placement = params.placement;
@@ -340,6 +343,7 @@ export function buildSelectionListGridCellWrapperA11yProps(params: Readonly<{
         ...(placement.columnSpan > 1 ? { 'aria-colspan': placement.columnSpan } : {}),
         'aria-selected': params.isSelected,
         ...(params.disabled ? { 'aria-disabled': true as const } : {}),
+        ...(params.labelledById === undefined ? {} : { 'aria-labelledby': params.labelledById }),
     };
 }
 

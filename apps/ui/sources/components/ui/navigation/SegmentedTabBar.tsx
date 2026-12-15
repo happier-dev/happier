@@ -17,6 +17,7 @@ import {
     HAPPIER_FOCUS_RING_DELEGATED_STYLE,
     resolveHappierThemeSurfaceStyle,
     happierFocusRingStyle,
+    HappierControlsInTabOrderContext,
     isHappierFocusVisible,
     HAPPIER_COLLECTION_SPACES_STRIP_METRICS,
     HAPPIER_SEGMENTED_METRICS,
@@ -713,6 +714,7 @@ function SegmentedTabBarInner<T extends string>(controlled: SegmentedTabBarProps
         };
     }, [compact, iconGlyphPx]);
     const disabled = props.disabled === true;
+    const inTabOrder = React.useContext(HappierControlsInTabOrderContext);
     // A bar drawn in a read-only field (R4-2) shows its choice at full ink, announces read-only, and takes no press,
     // key or focus. Disabled keeps its own meaning and wins.
     const readOnly = useHappierFieldReadOnly() && !disabled;
@@ -1033,7 +1035,7 @@ function SegmentedTabBarInner<T extends string>(controlled: SegmentedTabBarProps
                                 : { selected: active, disabled: tabDisabled }}
                             {...(valueChoice ? { 'aria-checked': active } : { 'aria-selected': active })}
                             aria-disabled={tabDisabled || undefined}
-                            tabIndex={Platform.OS === 'web' ? (disabled || readOnly || tabIndex !== focusableIndex ? -1 : 0) : undefined}
+                            tabIndex={Platform.OS === 'web' ? (disabled || readOnly || !inTabOrder || tabIndex !== focusableIndex ? -1 : 0) : undefined}
                         >
                             <View
                                 {...{ dataSet: themeSurfaceDataSet('tab-bar', 'tab', surfaceState) }}

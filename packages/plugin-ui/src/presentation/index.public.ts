@@ -1068,6 +1068,7 @@ export {
   resolveHappierFocusRingVisible,
   type HappierFocusRingPlacement,
 } from './interaction/focusVisible.js';
+export { HappierControlsInTabOrderContext } from './interaction/hostedControlTabStop.js';
 export { isEligibleFocusTarget, listWebFocusableElements } from './interaction/webFocusableElements.js';
 export {
   resolveHappierMenuKeyAction,

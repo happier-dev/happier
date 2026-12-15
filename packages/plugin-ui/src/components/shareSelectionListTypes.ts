@@ -308,6 +308,11 @@ export type SelectionListSectionAction = Readonly<{
     label: string;
     onPress: () => void;
     testID?: string;
+    /**
+     * For the action that selects the whole section ("Select all"): how much of the section is selected. The heading
+     * then opens with a checkbox for it, mixed while some rows are, and pressing the box runs this same action.
+     */
+    selectionState?: 'none' | 'some' | 'all';
 }>;
 
 export type SelectionListSection<TInvocation = unknown, TContext = unknown> = Readonly<{

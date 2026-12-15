@@ -64,6 +64,11 @@ export type SelectionListRovingFocusParams = Readonly<{
      */
     preferredFocusedOptionId?: string | null;
     autoFocusFirstOption?: boolean;
+    /**
+     * The rows are toggled in place (a multiple selection). Where the list opens still follows the selection, but a
+     * toggle never moves the cursor: only new results, input or a new step seat it again.
+     */
+    togglesInPlace?: boolean;
     inputValue: string;
     /** Phase 2.5: 'search' (default) or 'value' (typed input is the commit value). */
     inputMode?: SelectionListInputMode;
@@ -295,6 +300,7 @@ export function useSelectionListRovingFocus(
         flatVisibleOptionIds,
         preferredFocusedOptionId,
         autoFocusFirstOption,
+        togglesInPlace,
         inputMode,
         inputValue,
         virtualizedOptionSource,
@@ -311,14 +317,15 @@ export function useSelectionListRovingFocus(
         () => [
             optionIdentity,
             inputMode ?? '',
-            preferredFocusedOptionId ?? '',
-            String(autoFocusFirstOption !== false),
+            togglesInPlace === true ? '' : preferredFocusedOptionId ?? '',
+            togglesInPlace === true ? '' : String(autoFocusFirstOption !== false),
             effectiveInputValue,
         ].join(FOCUS_SEED_FIELD_SEPARATOR),
         [
             optionIdentity,
             preferredFocusedOptionId,
             autoFocusFirstOption,
+            togglesInPlace,
             inputMode,
             effectiveInputValue,
         ],

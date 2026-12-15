@@ -160,11 +160,14 @@ describe('SelectionList inline row controls require the grid ARIA pattern', () =
         expect(cellsA[0]?.props['aria-selected']).toBe(false);
 
         // The activatable control inside the cell is a WIDGET, not a second
-        // cell: a gridcell within a gridcell is invalid, and the id would be a
-        // duplicate.
+        // cell: a gridcell within a gridcell is invalid. Its own id is never the
+        // cell's: a duplicate would leave `aria-activedescendant` ambiguous.
         const optB = screen.findByTestId('sl:root:option:opt-b');
         expect(optB?.props.role).toBe('button');
-        expect(optB?.props.id).toBeUndefined();
+        const buttonId: unknown = optB?.props.id;
+        expect(buttonId).toEqual(expect.stringMatching(/./));
+        expect(buttonId).not.toBe(cellsB[0]?.props.id);
+        expect(findAllHostTestInstances(screen.root, (node) => node.props?.id === buttonId)).toHaveLength(1);
         expect(optB?.props['aria-posinset']).toBeUndefined();
         expect(optB?.props['aria-setsize']).toBeUndefined();
 

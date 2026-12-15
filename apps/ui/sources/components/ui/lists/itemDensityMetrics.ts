@@ -80,7 +80,7 @@ export const ITEM_ICON_GLYPH_SIZE: Record<ResolvedItemDensity, number> = {
 
 export const ITEM_ICON_MARGIN_RIGHT: Record<ResolvedItemDensity, number> = {
     comfortable: 12,
-    cozy: 14,
+    cozy: 12,
     compact: HAPPIER_COLLECTION_LIST_METRICS.rowGlyphGap,
     tight: 8,
 };

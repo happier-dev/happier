@@ -25,7 +25,7 @@ import { SelectionListBody } from './SelectionListBody';
 import { SelectionListFooter } from './SelectionListFooter';
 import { SelectionListInputAttentionContext } from './SelectionListInputAttentionContext';
 import { SelectionListPointerFocusContext } from './SelectionListPointerFocusContext';
-import { SelectionListExplicitRowFocusContext, SelectionListLabelHighlightQueryContext } from './SelectionListOptionStateContext';
+import { SelectionListExplicitRowFocusContext, SelectionListHostsRowControlsContext, SelectionListLabelHighlightQueryContext } from './SelectionListOptionStateContext';
 import { SelectionListRosterContext } from './SelectionListOptionPresentationContext';
 import { SelectionListOptionTabBehaviorContext } from './SelectionListOptionTabBehaviorContext';
 import { createSelectionListKeyPressHandler } from './SelectionListKeyboardInput';
@@ -33,6 +33,7 @@ import { SelectionListMeasureHost } from './SelectionListMeasureHost';
 import { synthesizeSelectionListRenderPlan, type SectionRenderPlan } from './SelectionListRenderPlan';
 import { useSelectionListSectionDisclosures } from './selectionListSectionDisclosure';
 import { activateSelectionListRow } from './SelectionListRowActivation';
+import { handleSelectionListRowControlKey, resolveSelectionListRowControlCell, selectionListRowButtonDomId } from './selectionListRowControlKeys';
 import { SelectionListSearchHeader } from './SelectionListSearchHeader';
 import { resolveSelectionListA11yPattern } from './buildSelectionListOptionA11yProps';
 import {
@@ -69,7 +70,7 @@ import { useSelectionListMeasuredPopoverHeight } from './useSelectionListMeasure
 import { useSelectionListStepStack } from './useSelectionListStepStack';
 import { useHardwareKeyboard } from './useHardwareKeyboard';
 import { ListPresentationProvider } from '@/components/ui/lists/listPresentation';
-import { HAPPIER_PAGE_METRICS, isHappierPageRowNarrow } from '@happier-dev/plugin-ui/presentation';
+import { HAPPIER_PAGE_METRICS, isHappierFocusVisible, isHappierPageRowNarrow } from '@happier-dev/plugin-ui/presentation';
 import { usePageContentBackgroundColor } from '@/components/ui/lists/usePageContentBackgroundColor';
 import { SelectionListFilterChips } from './SelectionListFilterChips';
 import { SelectionListDetailPaneContext } from './SelectionListDetailPaneContext';
@@ -338,9 +339,11 @@ export function SelectionList(props: SelectionListProps): React.ReactElement {
         kind: 'single' as const,
         selectedId: props.selectedOptionId ?? null,
     };
-    // An invalid configuration fails before any hook runs, so the contract error is the one reported.
+    const hostsRowControls = selection.kind === 'multiple' && props.optionsHostInlineControls === true;
+    // An invalid configuration fails before any hook runs, so the contract error is the one reported. Rows that are
+    // toggled may open content of their own only in the grid a list declares for it.
     if (
-        selection.kind === 'multiple'
+        selection.kind === 'multiple' && !hostsRowControls
         && (
             stepContainsExpandedContent(props.rootStep)
             || (props.syncActiveStep != null && stepContainsExpandedContent(props.syncActiveStep))
@@ -573,7 +576,7 @@ export function SelectionList(props: SelectionListProps): React.ReactElement {
         [currentStep.sections, currentStep.disableInputFilter, currentStep.searchAcrossSections, currentStep.emptyStateForQuery, currentStep.emptyStateLabel, buildInputRow, dynamicSectionStates, inputValue, filterQuery, sectionDisclosures],
     );
     if (
-        selection.kind === 'multiple'
+        selection.kind === 'multiple' && !hostsRowControls
         && renderPlan.some((section) => section.options.some((option) => option.expandedContent !== undefined))
     ) {
         throw new Error('SelectionList multiple selection cannot be combined with expandedContent');
@@ -732,6 +735,7 @@ export function SelectionList(props: SelectionListProps): React.ReactElement {
         ...(virtualizedOptionSource === undefined ? {} : { virtualizedOptionSource }),
         preferredFocusedOptionId,
         autoFocusFirstOption: showSearchHeader && inputValue === '' && !opensOnUsableRow ? false : currentStep.autoFocusFirstOption,
+        togglesInPlace: selection.kind === 'multiple',
         inputValue,
         inputMode,
     });
@@ -1396,6 +1400,8 @@ export function SelectionList(props: SelectionListProps): React.ReactElement {
         // headerless list instead moves its existing DOM focus with the roving row.
         if (!focusLeftWithStep && !listbox?.contains(document.activeElement)) return;
         const row = document.getElementById(activeDescendantId);
+        // Focus already stands in this row (its control took it): the row became active because of it.
+        if (row?.contains(document.activeElement)) return;
         const target = row && (row.tabIndex >= 0 ? row : row.querySelector<HTMLElement>('[tabindex="0"]'));
         target?.focus({ preventScroll: true });
     }, [activeDescendantId, listboxId, showSearchHeader]);
@@ -1496,7 +1502,56 @@ export function SelectionList(props: SelectionListProps): React.ReactElement {
     // Native (iOS/Android) does not need this — there is no hardware keyboard
     // hierarchy to bind to and the visual surface relies on row taps. The
     // prop is silently ignored by the native View renderer.
-    const listKeyHandler: Record<string, unknown> = !showSearchHeader
+    // Rows that are toggled and host controls: the keys between the list and a row's control (`selectionListRowControlKeys`).
+    const rowControlKeys = IS_WEB && hostsRowControls;
+    const handleListKeyPress: typeof handleKeyPress = !rowControlKeys ? handleKeyPress : (event) => {
+        // Only a row the keyboard is on takes Space and Tab: one under a resting pointer leaves both to the field.
+        const onKeyboardRow = !isComposing && activeDescendantId !== undefined && focusedOptionId !== null
+            && focus.hasExplicitRowFocus && pointerFocusedOptionIdRef.current !== focusedOptionId;
+        if (onKeyboardRow && handleSelectionListRowControlKey(event, {
+            optionDomId: activeDescendantId,
+            arrowEntersControl: columns === undefined,
+            ...(showSearchHeader ? { onSpace: () => handleUiActivate(focusedOptionId) } : {}),
+        })) return;
+        handleKeyPress(event);
+    };
+    const rowControlHandlers: Record<string, unknown> | null = rowControlKeys ? {
+        onKeyDown: (event: React.KeyboardEvent<HTMLElement>) => {
+            if (event.defaultPrevented || event.nativeEvent?.isComposing) return;
+            // React also delivers the keys of a menu opened from a row's control; those belong to the menu.
+            if (!(event.target instanceof Node) || !event.currentTarget.contains(event.target)) return;
+            const cell = resolveSelectionListRowControlCell(event.currentTarget, event.target);
+            // Without a search field the active row holds the list's focus. A heading's own controls keep their keys.
+            if (cell === null && !showSearchHeader && event.target instanceof Element
+                && (event.target === event.currentTarget || event.target.closest('[role="gridcell"]') !== null)) {
+                handleListKeyPress(event);
+                return;
+            }
+            if (cell !== null && event.key === 'Escape') {
+                event.preventDefault();
+                event.stopPropagation();
+                pointerFocusedOptionIdRef.current = null;
+                if (showSearchHeader) searchInputRef.current?.focus?.();
+                else document.getElementById(selectionListRowButtonDomId(cell.id))?.focus();
+                return;
+            }
+            keyboard.handleQuickAction(event);
+        },
+        // The row whose control takes focus, by Tab or by a press, is the list's active row.
+        onFocus: (event: React.FocusEvent<HTMLElement>) => {
+            const cell = resolveSelectionListRowControlCell(event.currentTarget, event.target);
+            if (cell === null) return;
+            for (const [optionId, index] of optionIndex.visibleIndexById) {
+                const option = optionIndex.optionById.get(optionId);
+                if (!option || resolveSelectionListOptionDomId({ option, rootTestID: resolvedTestId, stepId: currentStep.id }) !== cell.id) continue;
+                // A press leaves Space and Tab to the search field, as a hover does; the keyboard brings its row along.
+                pointerFocusedOptionIdRef.current = isHappierFocusVisible(event.target) ? null : optionId;
+                focus.setFocusedIndex(index);
+                return;
+            }
+        },
+    } : null;
+    const listKeyHandler: Record<string, unknown> = rowControlHandlers !== null ? rowControlHandlers : !showSearchHeader
         ? { onKeyDown: handleKeyPress }
         : IS_WEB && hasQuickActions ? {
             // The input consumes its handled events. An event bubbling from a focused row
@@ -1539,7 +1594,7 @@ export function SelectionList(props: SelectionListProps): React.ReactElement {
                 canPop={stack.canPop}
                 backLabel={currentStep.backLabel ?? props.rootStep.title}
                 onPopStep={popUiStep}
-                onKeyPress={handleKeyPress}
+                onKeyPress={handleListKeyPress}
                 // Native soft-keyboard return commits the value when this
                 // step is in value mode (web commits via the keydown
                 // listener instead; the header guards against double-fire).
@@ -1701,6 +1756,7 @@ export function SelectionList(props: SelectionListProps): React.ReactElement {
         <SelectionListInputAttentionContext.Provider value={requestInputAttention}>
         <SelectionListPointerFocusContext.Provider value={focusOptionFromPointer}>
         <SelectionListExplicitRowFocusContext.Provider value={focus.hasExplicitRowFocus || searchCursorStepId === currentStep.id || cursorShownAtRest}>
+        <SelectionListHostsRowControlsContext.Provider value={rowControlKeys}>
         <SelectionListLabelHighlightQueryContext.Provider value={
             props.highlightLabelQueryMatches === true && currentStep.disableInputFilter !== true
                 ? (filterQuery.trim() || undefined)
@@ -1748,6 +1804,7 @@ export function SelectionList(props: SelectionListProps): React.ReactElement {
         </View>
         </SelectionListOptionTabBehaviorContext.Provider>
         </SelectionListLabelHighlightQueryContext.Provider>
+        </SelectionListHostsRowControlsContext.Provider>
         </SelectionListExplicitRowFocusContext.Provider>
         </SelectionListPointerFocusContext.Provider>
         </SelectionListInputAttentionContext.Provider>

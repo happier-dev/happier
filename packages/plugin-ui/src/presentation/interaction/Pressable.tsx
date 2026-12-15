@@ -1,6 +1,6 @@
 import type { SurfaceAddress } from '../themeSurface.js';
 import { resolveThemeSurfaceAddress, useThemeSurfaceBinding } from '../themeSurfaceBinding.js';
-import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
 import {
   Platform,
   Pressable as ReactNativePressable,
@@ -16,6 +16,7 @@ import { useOptionalHappierUiAccessibility } from '../../environment/context.js'
 import { happierHoverPaintTransitionStyle } from './pressFeedback.js';
 import { isHappierFocusVisible } from './focusVisible.js';
 import { useHappierFocusableRef } from './focusRef.js';
+import { HappierControlsInTabOrderContext } from './hostedControlTabStop.js';
 import { HAPPIER_READ_ONLY_WEB_CURSOR_STYLE } from '../form/fieldReadOnly.js';
 import type {
   HappierFocusable,
@@ -327,6 +328,7 @@ export function HappierPressable({
   const [hovered, setHovered] = useState(false);
   const reducedMotion = useOptionalHappierUiAccessibility()?.reducedMotion ?? false;
   const [focused, setFocused] = useState(false);
+  const inTabOrder = useContext(HappierControlsInTabOrderContext);
   // Web: losing focus commits after the focus move has settled. A focus-dependent overlay (a
   // tooltip, its anchor) that unmounted inside the blur event removed nodes while the document's
   // active element was briefly <body>; a trapped focus scope (the web modal's) reads that as "the
@@ -586,7 +588,7 @@ export function HappierPressable({
       // Enter, Space and the D-pad centre fire. Native has no roving arrow keys (they are web key handlers), while
       // Android Tab still reaches the control through `accessible`; so a roving `-1` stays on the web and a native
       // control drops out of the keyboard only while it is disabled.
-      tabIndex={(isDisabled && !keepsDisabledReachable) || readOnly === true ? -1 : Platform.OS === 'web' ? tabIndex : undefined}
+      tabIndex={(isDisabled && !keepsDisabledReachable) || readOnly === true ? -1 : Platform.OS === 'web' ? (inTabOrder ? tabIndex : -1) : undefined}
       disabled={isDisabled && !keepsDisabledReachable}
       // A touch target is a hit area, never a drawn size: native reaches it with hitSlop, the web
       // (whose Pressable ignores hitSlop) with the invisible frame above, and the box keeps its size.

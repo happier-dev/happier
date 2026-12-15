@@ -27,6 +27,8 @@ installPopoverCommonModuleMocks({
 });
 
 const { Popover } = await import('./Popover');
+const { HappierControlsInTabOrderContext } = await import('@happier-dev/plugin-ui/presentation');
+const { IconButton } = await import('@/components/ui/buttons/IconButton');
 const { TextInput } = await import('@/components/ui/text/Text');
 const { View, Pressable, Text } = await import('react-native');
 const { FollowEditorPanel } = await import('@/components/sessions/follow/FollowEditorPanel');
@@ -65,6 +67,30 @@ describe('Popover phone-sheet focus return', () => {
             completeSearch = false;
             await act(async () => { search.dispatchEvent(tab()); });
             expect(document.activeElement).toBe(close);
+        } finally {
+            await act(async () => root.unmount());
+            container.remove();
+        }
+    });
+
+    it('keeps the sheet and its header in the Tab order when it opens from a list row that is out of it', async () => {
+        const container = document.createElement('div');
+        document.body.append(container);
+        const root = createRoot(container);
+        try {
+            await act(async () => root.render(
+                <HappierControlsInTabOrderContext.Provider value={false}>
+                    <IconButton testID="row-control" accessibilityLabel="Row control" iconName="check" onPress={() => {}} />
+                    <Popover open phonePresentation="sheet" accessibilityLabel="Actions" onRequestClose={() => {}}
+                        sheetHeaderAction={<IconButton testID="sheet-done" accessibilityLabel="Done" iconName="check" onPress={() => {}} />}>
+                        {() => <IconButton testID="sheet-control" accessibilityLabel="Sheet control" iconName="check" onPress={() => {}} />}
+                    </Popover>
+                </HappierControlsInTabOrderContext.Provider>,
+            ));
+            const tabIndex = (id: string) => document.querySelector(`[data-testid="${id}"]`)!.getAttribute('tabindex');
+            expect(tabIndex('row-control')).toBe('-1');
+            expect(tabIndex('sheet-control')).toBe('0');
+            expect(tabIndex('sheet-done')).toBe('0');
         } finally {
             await act(async () => root.unmount());
             container.remove();

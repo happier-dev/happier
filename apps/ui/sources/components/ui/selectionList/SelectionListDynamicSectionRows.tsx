@@ -330,7 +330,8 @@ function renderSelectionListSectionElement(
             description={sectionPlan.description}
             rightAccessory={renderSelectionListAccessory(sectionPlan.rightAccessory)}
             count={sectionPlan.count}
-            action={measureMode ? undefined : sectionPlan.action}
+            action={sectionPlan.action}
+            measureMode={measureMode}
             followsSection={followsSection}
             {...(headerRowIndex === undefined
                 ? {}

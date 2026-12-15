@@ -46,6 +46,7 @@ import { SelectionListA11yPatternContext } from './SelectionListA11yPatternConte
 import { SelectionListScrollIntoViewContext, type SelectionListRegisterScrollItemLayout } from './SelectionListScrollIntoViewContext';
 import {
     buildSelectionListGridRowModel,
+    retainSelectionListGridRowModel,
     type SelectionListGridRowModel,
 } from './selectionListGridRowModel';
 import { SelectionListSectionHeader } from './SelectionListSectionHeader';
@@ -384,6 +385,11 @@ export function retainVirtualizedItems(
             candidate = held?.kind === 'option-row' && sameCells && retainShallow(held, { ...item, options: held.options }) === held
                 ? held
                 : cells.every((cell, cellIndex) => cell === item.options[cellIndex]) ? item : { ...item, options: cells };
+        } else if (item.kind === 'section-header' && item.action !== undefined) {
+            // A heading's action says how much of its section is selected, so a step rebuilds it on every toggle.
+            const held = previousByKey.get(item.rowKey);
+            const action = retainShallow(held?.kind === 'section-header' ? held.action : undefined, item.action);
+            candidate = retainShallow(held, { ...item, action });
         } else {
             candidate = retainShallow(previousByKey.get(item.rowKey), item);
         }
@@ -578,7 +584,8 @@ function renderVirtualizedListRow(
                     description={item.description}
                     rightAccessory={renderSelectionListAccessory(item.rightAccessory)}
                     count={item.count}
-                    action={measureMode ? undefined : item.action}
+                    action={item.action}
+                    measureMode={measureMode}
                     followsSection={item.followsSection}
                     {...(measureMode || headerRowIndex === undefined
                         ? {}
@@ -797,8 +804,10 @@ function SelectionListBodyFlattenedVirtualized(props: SelectionListBodyVirtualiz
     // also decides whether flat section rows become listbox groups, so this
     // renderer cannot disagree with the container's role.
     const a11yPattern = React.useContext(SelectionListA11yPatternContext);
+    const gridRowModelRef = React.useRef<SelectionListGridRowModel | null>(null);
     const gridRowModel = React.useMemo(
-        () => (a11yPattern === 'grid' ? buildSelectionListGridRowModel(flatItems) : null),
+        () => (gridRowModelRef.current = a11yPattern === 'grid'
+            ? retainSelectionListGridRowModel(gridRowModelRef.current, buildSelectionListGridRowModel(flatItems)) : null),
         [a11yPattern, flatItems],
     );
     const optionPositions = React.useMemo(() => {

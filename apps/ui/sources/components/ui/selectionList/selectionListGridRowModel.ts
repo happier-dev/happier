@@ -68,6 +68,35 @@ export type SelectionListGridRowModel = Readonly<{
     optionRowOffsetBySectionId: ReadonlyMap<string, SelectionListGridRowPlacement>;
 }>;
 
+function samePlacements(
+    a: ReadonlyMap<string, SelectionListGridRowPlacement>,
+    b: ReadonlyMap<string, SelectionListGridRowPlacement>,
+): boolean {
+    if (a.size !== b.size) return false;
+    for (const [key, at] of a) {
+        const other = b.get(key);
+        if (other?.rowIndex !== at.rowIndex || other.optionRowIndex !== at.optionRowIndex) return false;
+    }
+    return true;
+}
+
+/**
+ * Keeps the published model while its numbers hold. The recycler redraws every mounted cell when this identity moves,
+ * and a heading's count ("4 of 213") changes on every toggle without renumbering a row. A section's offset follows
+ * from its rows' placements, so it needs no comparison of its own.
+ */
+export function retainSelectionListGridRowModel(
+    previous: SelectionListGridRowModel | null,
+    next: SelectionListGridRowModel,
+): SelectionListGridRowModel {
+    if (previous === null || previous.rowCount !== next.rowCount) return next;
+    if (previous.headerRowIndexBySectionId.size !== next.headerRowIndexBySectionId.size) return next;
+    for (const [sectionId, rowIndex] of previous.headerRowIndexBySectionId) {
+        if (next.headerRowIndexBySectionId.get(sectionId) !== rowIndex) return next;
+    }
+    return samePlacements(previous.optionRowPlacementByRowKey, next.optionRowPlacementByRowKey) ? previous : next;
+}
+
 export function buildSelectionListGridRowModel(
     items: ReadonlyArray<SelectionListBodyVirtualizedItem>,
 ): SelectionListGridRowModel {

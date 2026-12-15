@@ -204,7 +204,8 @@ export function SelectionListVirtualizedSection(
                 description={props.section.description}
                 rightAccessory={renderSelectionListAccessory(props.section.rightAccessory)}
                 count={props.section.count}
-                action={measureMode ? undefined : props.section.action}
+                action={props.section.action}
+                measureMode={measureMode}
                 followsSection={props.followsSection}
                 {...(measureMode || headerGridRow === undefined ? {} : { gridRow: headerGridRow })}
             />

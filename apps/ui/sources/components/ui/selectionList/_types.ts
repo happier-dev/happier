@@ -390,8 +390,11 @@ export type SelectionListProps = Readonly<{
      * radios (one choice per connected service) whose `selectedOptionId` only seeds focus.
      * `'enter'`: the rows are commands, not choices (the ⌘K palette). The row the keyboard is on
      * shows the ↵ it runs with, only while a hardware keyboard is present (`keyboardHintsEnabled`).
+     * `'checkbox'`: a multiple selection of records whose rows also host controls of their own
+     * (`optionsHostInlineControls`): every row opens with its box, announced as a checkbox, in place of the
+     * option's `icon`, and has no trailing check.
      */
-    selectionMark?: 'check' | 'enter' | 'none';
+    selectionMark?: 'check' | 'enter' | 'checkbox' | 'none';
     /**
      * Content a picker shows above its rows (a pane title, a status line, a notice) that must scroll
      * WITH the rows. It renders inside the body's one scroll owner, before the first section, and
@@ -553,6 +556,12 @@ export type SelectionListProps = Readonly<{
      * without ever rendering `expandedContent` is safe (a one-column grid);
      * rendering `expandedContent` without declaring it is not, and is the one
      * shape this contract asks callers to avoid.
+     *
+     * With a multiple selection (web) Space toggles the row the keyboard is on, Tab or → enters its controls and
+     * Escape returns to the list; the controls keep their own keys. Put a control beside the row's words through
+     * `rightAccessory` with `rightAccessoryOutsidePressable`, or beneath them through `expandedContent`: pressing it
+     * never toggles the row. Only the active row's controls are Tab stops. The shared controls follow that by
+     * themselves (`HappierControlsInTabOrderContext`); a control built on a bare `Pressable` has to read it.
      */
     optionsHostInlineControls?: boolean;
 }>;

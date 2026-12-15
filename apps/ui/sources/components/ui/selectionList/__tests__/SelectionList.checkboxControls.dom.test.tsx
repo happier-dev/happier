@@ -1,0 +1,425 @@
+// @vitest-environment jsdom
+import * as React from 'react';
+import { act } from 'react';
+import { createRoot } from 'react-dom/client';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+
+import { installWebLayoutBridge } from '@/dev/testkit/render/measureWebLayout';
+
+// Real React Native Web in a DOM: focus, key propagation and the press responder are what these tests are about.
+vi.mock('react-native', async () => (await import('@/dev/testkit/render/measureWebLayout')).createReactNativeWebLayoutMock());
+vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
+vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock().module);
+vi.mock('react-native-reanimated', async () => {
+    const { createReanimatedModuleMock } = await import('@/dev/testkit/mocks/reanimated');
+    const native = await import('react-native');
+    const mock = createReanimatedModuleMock();
+    const Animated = { ...mock.default, View: native.View, ScrollView: native.ScrollView, Text: native.Text };
+    return { ...mock, ...Animated, default: Animated };
+});
+const legend = vi.hoisted(() => ({ scrollToIndex: null as null | { mock: { calls: unknown[][] }; mockClear: () => void } }));
+vi.mock('@legendapp/list/react-native', async () =>
+    (await import('@/dev/testkit/mocks/legendList')).createLegendListModuleMock({ renderItems: true, memoizeItems: true }, (state) => {
+        legend.scrollToIndex = state.refHandle.scrollToIndex;
+    }));
+
+installWebLayoutBridge();
+const { ACTION_FAMILIES, ActionPickerConsumer, EMPTY_DRAFT, familyTitle, isGrantable } = await import('./actionPickerConsumer.testSupport');
+const { SelectionList } = await import('../SelectionList');
+const { View } = await import('react-native');
+const { GRID_CELL_ROLE } = await import('../buildSelectionListOptionA11yProps');
+const { IconButton } = await import('@/components/ui/buttons/IconButton');
+const { RoundButton } = await import('@/components/ui/buttons/RoundButton');
+const { TextLinkButton } = await import('@/components/ui/buttons/TextLinkButton');
+const { Switch } = await import('@/components/ui/forms/Switch.web');
+const { SegmentedTabBar } = await import('@/components/ui/navigation/SegmentedTabBar');
+const { Popover } = await import('@/components/ui/popover/Popover');
+
+const PER_FAMILY = 6;
+const shown = ACTION_FAMILIES.map((family) => ({ ...family, entries: family.entries.slice(0, PER_FAMILY) }));
+const usable = shown.flatMap((family) => family.entries).filter(isGrantable).map((entry) => entry.actionId as string);
+const blocked = shown.flatMap((family) => family.entries).find((entry) => !isGrantable(entry))!.actionId as string;
+const [first, second, third] = usable as [string, string, string];
+
+const unmounts: Array<() => void> = [];
+afterEach(() => { for (const unmount of unmounts.splice(0)) unmount(); });
+
+function mount(element: React.ReactElement) {
+    const host = document.createElement('div');
+    document.body.append(host);
+    const root = createRoot(host);
+    act(() => root.render(element));
+    unmounts.push(() => { act(() => root.unmount()); host.remove(); });
+    const get = (testId: string) => host.querySelector<HTMLElement>(`[data-testid="${testId}"]`);
+    const must = (testId: string) => {
+        const node = get(testId);
+        if (!node) throw new Error(`missing ${testId}`);
+        return node;
+    };
+    const key = (target: Element, name: string, init: KeyboardEventInit = {}) => {
+        const event = new KeyboardEvent('keydown', { key: name, bubbles: true, cancelable: true, ...init });
+        act(() => { target.dispatchEvent(event); });
+        act(() => { target.dispatchEvent(new KeyboardEvent('keyup', { key: name, bubbles: true, cancelable: true, ...init })); });
+        return event;
+    };
+    // A mouse press on a control: the press is the last input, and the browser focuses the control.
+    const press = (target: HTMLElement) => act(() => {
+        target.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true }));
+        target.focus();
+        target.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, cancelable: true }));
+        target.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
+    });
+    const click = (target: Element) => act(() => { target.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true })); });
+    return { host, get, must, key, press, click, render: (next: React.ReactElement) => act(() => root.render(next)) };
+}
+
+type HostApi = Readonly<{ setOpen: (open: boolean) => void; setNarrow: (narrow: boolean) => void }>;
+
+function mountPicker(options: Readonly<{ searchable?: boolean; draft?: typeof EMPTY_DRAFT }> = {}) {
+    const onOpenDetails = vi.fn();
+    const onRequestClose = vi.fn();
+    let api!: HostApi;
+    let latest = options.draft ?? EMPTY_DRAFT;
+    function Host() {
+        const [draft, setDraft] = React.useState(latest);
+        const [open, setOpen] = React.useState(true);
+        const [narrow, setNarrow] = React.useState(false);
+        latest = draft;
+        api = { setOpen, setNarrow };
+        return open ? (
+            <ActionPickerConsumer draft={draft} onDraft={setDraft} narrow={narrow} entriesPerFamily={PER_FAMILY}
+                searchable={options.searchable} onOpenDetails={onOpenDetails} onRequestClose={onRequestClose} />
+        ) : null;
+    }
+    const dom = mount(<Host />);
+    const row = (id: string) => dom.must(`picker:root:option:${id}`);
+    const cell = (id: string) => dom.must(`picker:root:option-wrapper:${id}`).querySelector<HTMLElement>('[role="gridcell"]')!;
+    const input = () => dom.must('picker:header:input');
+    const active = () => document.getElementById(input().getAttribute('aria-activedescendant') ?? '');
+    const segment = (id: string, value: string) => dom.must(`control:${id}:mode:${value}`);
+    return { ...dom, row, cell, input, active, segment, onOpenDetails, onRequestClose, selected: () => [...latest.selectedIds],
+        host: (change: (api: HostApi) => void) => act(() => change(api)) };
+}
+
+describe('SelectionList rows with a checkbox and an inline control', () => {
+    it('toggles the row the keyboard is on with Space, twice on the same row, and types a space before any row is chosen', () => {
+        const picker = mountPicker();
+        picker.input().focus();
+        expect(picker.key(picker.input(), ' ').defaultPrevented).toBe(false);
+        expect(picker.selected()).toEqual([]);
+
+        picker.key(picker.input(), 'ArrowDown');
+        picker.key(picker.input(), 'ArrowDown');
+        const at = picker.active()!;
+        expect(picker.key(picker.input(), ' ').defaultPrevented).toBe(true);
+        const [toggled] = picker.selected();
+        expect(picker.cell(toggled!)).toBe(at);
+        expect(picker.row(toggled!).getAttribute('aria-checked')).toBe('true');
+
+        // The second input lands on the same row: a toggle never moves the cursor.
+        picker.key(picker.input(), ' ');
+        expect(picker.selected()).toEqual([]);
+        expect(picker.active()).toBe(at);
+    });
+
+    it('keeps the cursor on its row when an earlier row is already selected', () => {
+        const picker = mountPicker({ draft: { ...EMPTY_DRAFT, selectedIds: new Set([first]) } });
+        picker.input().focus();
+        expect(picker.active()).toBe(picker.cell(first));
+        picker.key(picker.input(), 'ArrowDown');
+        picker.key(picker.input(), 'ArrowDown');
+        expect(picker.active()).toBe(picker.cell(third));
+        // Turning the first selected row off changes which row opened the list; the cursor is elsewhere and stays there.
+        picker.click(picker.row(first));
+        expect(picker.active()).toBe(picker.cell(third));
+        picker.key(picker.input(), ' ');
+        expect(picker.selected()).toEqual([third]);
+        expect(picker.active()).toBe(picker.cell(third));
+    });
+
+    it('does not scroll the list to the first selected row when a heading selects its section', () => {
+        const picker = mountPicker({ draft: { ...EMPTY_DRAFT, selectedIds: new Set([usable.at(-1)!]) } });
+        const family = shown.find((candidate) => candidate.entries.some(isGrantable))!;
+        legend.scrollToIndex!.mockClear();
+        picker.click(picker.must(`select-all:${family.key}`));
+        expect(picker.selected()).toContain(first);
+        expect(legend.scrollToIndex!.mock.calls).toEqual([]);
+    });
+
+    it.each(['Tab', 'ArrowRight'])('%s enters the row\'s control, whose own keys stay with it, and Escape returns without closing', (enter) => {
+        const picker = mountPicker({ draft: { ...EMPTY_DRAFT, selectedIds: new Set([first, second]) } });
+        picker.input().focus();
+        picker.key(picker.input(), 'ArrowDown');
+        expect(picker.active()).toBe(picker.cell(second));
+        expect(picker.key(picker.input(), enter).defaultPrevented).toBe(true);
+        const focused = document.activeElement as HTMLElement;
+        expect(picker.must(`control:${second}:mode`).contains(focused)).toBe(true);
+
+        const before = picker.selected();
+        for (const name of ['ArrowDown', 'ArrowRight', ' ', 'Enter']) {
+            picker.key(document.activeElement!, name);
+            expect(picker.must(`control:${second}:mode`).contains(document.activeElement)).toBe(true);
+            expect(picker.active()).toBe(picker.cell(second));
+            expect(picker.selected()).toEqual(before);
+        }
+        picker.key(document.activeElement!, 'Escape');
+        expect(document.activeElement).toBe(picker.input());
+        expect(picker.onRequestClose).not.toHaveBeenCalled();
+        picker.key(picker.input(), ' ');
+        expect(picker.selected()).toEqual([first]);
+    });
+
+    it('never toggles a row through Tab, and gives the cursor to the row whose control took focus', () => {
+        const picker = mountPicker({ draft: { ...EMPTY_DRAFT, selectedIds: new Set([first, third]) } });
+        picker.input().focus();
+        picker.key(picker.input(), 'ArrowDown');
+        picker.key(picker.input(), 'Tab');
+        expect(picker.selected()).toEqual([first, third]);
+        // Native Tab order moved on to another row's control.
+        act(() => picker.segment(third, 'allowed').focus());
+        expect(picker.active()).toBe(picker.cell(third));
+    });
+
+    it('leaves Space to the search field after a control was used with the mouse', () => {
+        const picker = mountPicker({ draft: { ...EMPTY_DRAFT, selectedIds: new Set([first, second]) } });
+        picker.press(picker.segment(second, 'ask_first'));
+        expect(picker.segment(second, 'ask_first').getAttribute('aria-checked')).toBe('true');
+        expect(picker.active()).toBe(picker.cell(second));
+        picker.press(picker.input());
+        expect(picker.key(picker.input(), ' ').defaultPrevented).toBe(false);
+        expect(picker.selected()).toEqual([first, second]);
+        // The keyboard takes the cursor back from there.
+        picker.key(picker.input(), 'ArrowUp');
+        expect(picker.active()).toBe(picker.cell(first));
+        picker.key(picker.input(), ' ');
+        expect(picker.selected()).toEqual([second]);
+    });
+
+    it('is one Tab stop: only the active row\'s controls, and those of rows the cursor skips, are in the Tab order', () => {
+        const picker = mountPicker({ draft: { ...EMPTY_DRAFT, selectedIds: new Set([first, second, third]) } });
+        const skipped = shown.flatMap((family) => family.entries).filter((entry) => !isGrantable(entry)).map((entry) => entry.actionId as string);
+        const stops = () => [...picker.must('picker:body').querySelectorAll<HTMLElement>('[role="gridcell"] [tabindex="0"]')]
+            .map((node) => node.closest('[data-testid^="picker:root:option-wrapper:"]')!.getAttribute('data-testid')!.slice('picker:root:option-wrapper:'.length));
+        const rowsWithStops = () => new Set(stops().filter((id) => !skipped.includes(id)));
+        // With its own value set, the row's control also offers the way back to the default. Choosing the answer it
+        // inherits restores inheritance, so the row takes whichever of Ask first and Allowed it does not inherit.
+        const own = picker.segment(second, 'ask_first').getAttribute('aria-checked') === 'true' ? 'allowed' : 'ask_first';
+        picker.click(picker.segment(second, own));
+        expect(picker.get(`control:${second}:mode:useDefault`)).not.toBeNull();
+        picker.input().focus();
+        expect(rowsWithStops()).toEqual(new Set([first]));
+        picker.key(picker.input(), 'ArrowDown');
+        expect(rowsWithStops()).toEqual(new Set([second]));
+        // The way back to the default, the chosen segment and the details: the active row's controls all stay reachable.
+        expect(stops().filter((id) => id === second)).toHaveLength(3);
+        expect(new Set(stops())).toEqual(new Set([second, ...skipped]));
+    });
+
+    it('changes only the setting when the control is pressed, and opens details without toggling', () => {
+        const picker = mountPicker({ draft: { ...EMPTY_DRAFT, selectedIds: new Set([first]) } });
+        picker.click(picker.segment(first, 'ask_first'));
+        expect(picker.segment(first, 'ask_first').getAttribute('aria-checked')).toBe('true');
+        picker.click(picker.must(`details:${first}`));
+        picker.click(picker.must(`details:${blocked}`));
+        expect(picker.onOpenDetails.mock.calls).toEqual([[first], [blocked]]);
+        expect(picker.selected()).toEqual([first]);
+        expect(picker.row(first).contains(picker.segment(first, 'ask_first'))).toBe(false);
+        // A row that cannot be chosen keeps its details but never toggles.
+        picker.click(picker.row(blocked));
+        expect(picker.selected()).toEqual([first]);
+    });
+
+    it('names a row by its own words and announces it as a checkbox inside one grid cell', () => {
+        const picker = mountPicker({ draft: { ...EMPTY_DRAFT, selectedIds: new Set([first]) } });
+        const entry = ACTION_FAMILIES.flatMap((family) => family.entries).find((candidate) => candidate.actionId === first)!;
+        const row = picker.row(first);
+        expect(row.getAttribute('role')).toBe('checkbox');
+        expect(row.getAttribute('aria-checked')).toBe('true');
+        expect(picker.row(second).getAttribute('aria-checked')).toBe('false');
+        const name = document.getElementById(picker.cell(first).getAttribute('aria-labelledby') ?? '')?.getAttribute('aria-label') ?? '';
+        expect(name).toContain(entry.title);
+        expect(name).not.toContain('Details');
+        expect(picker.must('picker:body').getAttribute('role')).toBe('grid');
+        expect(picker.must('picker:body').getAttribute('aria-multiselectable')).toBe('true');
+    });
+
+    it('draws a heading\'s partial selection as a mixed checkbox that runs the section\'s one action', () => {
+        const family = shown.find((candidate) => candidate.entries.filter(isGrantable).length > 1)!;
+        const ids = family.entries.filter(isGrantable).map((entry) => entry.actionId as string);
+        const picker = mountPicker({ draft: { ...EMPTY_DRAFT, selectedIds: new Set([ids[0]!]) } });
+        const box = () => picker.must(`picker:section:${family.key}:header:selection`);
+        expect(box().getAttribute('role')).toBe('checkbox');
+        expect(box().getAttribute('aria-checked')).toBe('mixed');
+        expect(box().getAttribute('aria-label')).toBe(familyTitle(family));
+        expect(picker.must(`select-all:${family.key}`).getAttribute('aria-label')).toContain(familyTitle(family));
+        picker.click(box());
+        expect(new Set(picker.selected())).toEqual(new Set(ids));
+        expect(box().getAttribute('aria-checked')).toBe('true');
+        picker.click(box());
+        expect(picker.selected()).toEqual([]);
+        expect(box().getAttribute('aria-checked')).toBe('false');
+        // From the keyboard the box answers Space and Enter itself, once per key.
+        act(() => box().focus());
+        picker.key(box(), ' ');
+        expect(new Set(picker.selected())).toEqual(new Set(ids));
+        picker.key(box(), 'Enter');
+        expect(picker.selected()).toEqual([]);
+    });
+
+    it('leaves the keys of a heading\'s box to the box when the list has no search field', () => {
+        const family = shown.find((candidate) => candidate.entries.some(isGrantable))!;
+        const ids = family.entries.filter(isGrantable).map((entry) => entry.actionId as string);
+        const picker = mountPicker({ searchable: false });
+        act(() => picker.row(first).focus());
+        picker.key(document.activeElement!, 'ArrowDown');
+        const box = picker.must(`picker:section:${family.key}:header:selection`);
+        act(() => box.focus());
+        picker.key(box, 'Enter');
+        expect(new Set(picker.selected())).toEqual(new Set(ids));
+        expect(picker.key(box, 'Tab').defaultPrevented).toBe(false);
+        expect(document.activeElement).toBe(box);
+    });
+
+    it('opens again with the host\'s search, filter and selection, and toggles on from there', () => {
+        const picker = mountPicker({ draft: { ...EMPTY_DRAFT, query: first, onlySelected: true, selectedIds: new Set([first, third]) } });
+        const visible = () => [...document.querySelectorAll('[data-testid^="picker:root:option:"]')].map((node) => node.getAttribute('data-testid'));
+        const before = visible();
+        expect(before).toEqual([`picker:root:option:${first}`]);
+        picker.host((api) => api.setOpen(false));
+        expect(visible()).toEqual([]);
+        picker.host((api) => api.setOpen(true));
+        expect(visible()).toEqual(before);
+        expect((picker.input() as HTMLInputElement).value).toBe(first);
+        expect(picker.row(first).getAttribute('aria-checked')).toBe('true');
+        picker.click(picker.row(first));
+        expect(picker.selected()).toEqual([third]);
+    });
+
+    it('keeps the selection, the setting, the search and the cursor when the host goes from wide to narrow', () => {
+        const picker = mountPicker({ draft: { ...EMPTY_DRAFT, selectedIds: new Set([first, second]) } });
+        picker.input().focus();
+        picker.click(picker.segment(second, 'ask_first'));
+        picker.key(picker.input(), 'ArrowDown');
+        picker.host((api) => api.setNarrow(true));
+        expect(picker.active()).toBe(picker.cell(second));
+        expect(picker.segment(second, 'ask_first').getAttribute('aria-checked')).toBe('true');
+        // The stacked control lives in the row's cell, outside its press target, and is still reached from the row.
+        expect(picker.cell(second).contains(picker.segment(second, 'ask_first'))).toBe(true);
+        picker.click(picker.segment(second, 'allowed'));
+        expect(picker.selected()).toEqual([first, second]);
+        picker.key(picker.input(), 'Tab');
+        expect(picker.cell(second).contains(document.activeElement)).toBe(true);
+        expect(document.activeElement).not.toBe(picker.row(second));
+    });
+
+    it('runs one toggle per key when the list has no search field', () => {
+        const picker = mountPicker({ searchable: false });
+        act(() => picker.row(first).focus());
+        picker.key(document.activeElement!, 'ArrowDown');
+        expect(document.activeElement).toBe(picker.row(second));
+        picker.key(document.activeElement!, ' ');
+        expect(picker.selected()).toEqual([second]);
+        picker.key(document.activeElement!, 'Enter');
+        expect(picker.selected()).toEqual([]);
+        picker.key(document.activeElement!, ' ');
+        picker.key(document.activeElement!, 'ArrowRight');
+        expect(picker.must(`control:${second}:mode`).contains(document.activeElement)).toBe(true);
+        picker.key(document.activeElement!, 'ArrowDown');
+        expect(picker.must(`control:${second}:mode`).contains(document.activeElement)).toBe(true);
+        picker.key(document.activeElement!, 'Escape');
+        expect(document.activeElement).toBe(picker.row(second));
+        expect(picker.onRequestClose).not.toHaveBeenCalled();
+    });
+});
+
+// A control that a later host puts in a row: none of them is told about the list's Tab order.
+it.each([
+    ['IconButton', () => <IconButton accessibilityLabel="Open" iconName="caret-right" onPress={() => {}} />],
+    ['TextLinkButton', () => <TextLinkButton label="Reset" onPress={() => {}} />],
+    ['RoundButton', () => <RoundButton title="Connect" size="small" onPress={() => {}} />],
+    ['Switch', () => <Switch accessibilityLabel="On" value onValueChange={() => {}} />],
+    ['SegmentedTabBar', () => <SegmentedTabBar role="radiogroup" accessibilityLabel="Mode" activeTabId="a" onSelectTab={() => {}}
+        tabs={[{ id: 'a', label: 'A' }, { id: 'b', label: 'B' }]} />],
+])('%s in a row is a Tab stop only while its row is the active one', (_name, control) => {
+    const options = ['a', 'b'].map((id) => ({ id, label: id, rightAccessory: control, rightAccessoryOutsidePressable: true }));
+    const dom = mount(<SelectionList testID="plain" rootStep={{ id: 'root', inputPlaceholder: 'Search', sections: [{ kind: 'static', id: 's', options }] }}
+        selection={{ kind: 'multiple', selectedIds: new Set(['a']) }} selectionMark="checkbox" optionsHostInlineControls
+        onSelect={() => {}} onRequestClose={() => {}} keyboardHintsEnabled={false} disableTransitions />);
+    const stops = () => ['a', 'b'].map((id) => dom.must(`plain:root:option-wrapper:${id}`).querySelectorAll('[tabindex="0"]').length);
+    expect(stops()).toEqual([1, 0]);
+    dom.key(dom.must('plain:header:input'), 'ArrowDown');
+    expect(stops()).toEqual([0, 1]);
+});
+
+// React passes both context and key events through a portal, so what a row's control opens must be cut off from the row.
+describe.each([['a search field', 'Search'], ['no search field', undefined]])('a menu opened from a row\'s control, in a list with %s', (_name, inputPlaceholder) => {
+    function MenuButton(props: Readonly<{ id: string }>) {
+        const anchorRef = React.useRef<React.ComponentRef<typeof View>>(null);
+        const [open, setOpen] = React.useState(false);
+        return <View ref={anchorRef}>
+            <IconButton testID={`menu:${props.id}`} accessibilityLabel={`Menu ${props.id}`} iconName="dots-three" onPress={() => setOpen(true)} />
+            <Popover open={open} anchorRef={anchorRef} portal={{ web: { target: 'body' } }} onRequestClose={() => setOpen(false)}>
+                {() => <View role={GRID_CELL_ROLE}>
+                    <IconButton testID="inside:first" accessibilityLabel="First" iconName="check" onPress={() => {}} />
+                    <TextLinkButton testID="inside:second" label="Second" onPress={() => {}} />
+                </View>}
+            </Popover>
+        </View>;
+    }
+
+    it('keeps its controls in the Tab order and its keys, also after another row becomes the active one', () => {
+        const options = ['a', 'b', 'c'].map((id) => ({ id, label: id, rightAccessory: () => <MenuButton id={id} />, rightAccessoryOutsidePressable: true }));
+        const dom = mount(<SelectionList testID="plain" rootStep={{ id: 'root', inputPlaceholder, sections: [{ kind: 'static', id: 's', options }] }}
+            selection={{ kind: 'multiple', selectedIds: new Set(['a']) }} selectionMark="checkbox" optionsHostInlineControls
+            onSelect={() => {}} onRequestClose={() => {}} keyboardHintsEnabled={false} disableTransitions />);
+        const button = (id: string) => dom.must(`menu:${id}`).getAttribute('tabindex');
+        const inside = () => ['first', 'second'].map((id) => document.querySelector<HTMLElement>(`[data-testid="inside:${id}"]`)!);
+        expect([button('a'), button('b')]).toEqual(['0', '-1']);
+
+        // The press makes the menu's own row the active one, and the menu opens.
+        dom.press(dom.must('menu:b'));
+        expect([button('a'), button('b')]).toEqual(['-1', '0']);
+        expect(inside().map((node) => node.getAttribute('tabindex'))).toEqual(['0', '0']);
+        expect(dom.host.contains(inside()[0]!)).toBe(false);
+
+        // The menu's keys are its own: the list neither takes them nor moves.
+        act(() => inside()[0]!.focus());
+        for (const name of ['ArrowDown', 'Tab']) expect(dom.key(inside()[0]!, name).defaultPrevented).toBe(false);
+        expect([button('b'), button('c')]).toEqual(['0', '-1']);
+
+        // Another row becomes active while the menu is open.
+        act(() => dom.must('menu:c').focus());
+        expect([button('b'), button('c')]).toEqual(['-1', '0']);
+        expect(inside().map((node) => node.getAttribute('tabindex'))).toEqual(['0', '0']);
+    });
+});
+
+describe('SelectionList multiple selection without inline controls', () => {
+    const options = [{ id: 'a', label: 'Alpha', disabled: true }, { id: 'b', label: 'Bravo' }, { id: 'c', label: 'Charlie' }];
+    const list = (selectedIds: ReadonlySet<string>, onSelect: (id: string) => void) => (
+        <SelectionList testID="plain" rootStep={{ id: 'root', inputPlaceholder: 'Search', sections: [{ kind: 'static', id: 's', options }] }}
+            selection={{ kind: 'multiple', selectedIds }} onSelect={onSelect} onRequestClose={() => {}} keyboardHintsEnabled={false} disableTransitions />
+    );
+
+    it('opens with no active row when the first cannot be used, also after a row is chosen with the mouse (D6-5)', () => {
+        const onSelect = vi.fn();
+        const dom = mount(list(new Set(), onSelect));
+        const active = () => dom.must('plain:header:input').getAttribute('aria-activedescendant');
+        expect(active()).toBeNull();
+        dom.key(dom.must('plain:header:input'), 'Enter');
+        expect(onSelect).not.toHaveBeenCalled();
+        dom.render(list(new Set(['c']), onSelect));
+        expect(active()).toBeNull();
+    });
+
+    it('leaves Space to the search field and Enter to the row', () => {
+        const onSelect = vi.fn();
+        const dom = mount(list(new Set(), onSelect));
+        const input = dom.must('plain:header:input');
+        dom.key(input, 'ArrowDown');
+        expect(dom.key(input, ' ').defaultPrevented).toBe(false);
+        expect(onSelect).not.toHaveBeenCalled();
+        dom.key(input, 'Enter');
+        expect(onSelect.mock.calls.map(([id]) => id)).toEqual(['b']);
+    });
+});

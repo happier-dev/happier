@@ -50,7 +50,7 @@ import {
     useFocusReturnFallbackRef,
     type FocusReturnTarget,
 } from '@/keyboard/focusReturn';
-import { resolveHappierPopoverPlacement } from '@happier-dev/plugin-ui/presentation';
+import { HappierControlsInTabOrderContext, resolveHappierPopoverPlacement } from '@happier-dev/plugin-ui/presentation';
 import { resolvePopoverSideMaxHeight } from './resolvePopoverHeightStyle';
 import { useDeviceType, usePresentationWindowDimensions } from '@/utils/platform/responsive';
 import { useChromeSafeAreaInsets } from '@/components/ui/layout/useChromeSafeAreaInsets';
@@ -539,14 +539,16 @@ function PopoverPresentation(requested: PopoverProps & Readonly<{ onPresentation
     // Placement measurements belong to the anchored presentation's mounted tree. A sheet
     // replaces that tree, so returning to desktop measures its new anchor and content afresh.
     // A menu's or picker's own scroll never drives the shade under the pane header it opens from.
-    return <PaneHeaderScrollIsolation>
+    // Nor does that row's place in the Tab order reach the surface: a list takes an inactive row's controls out of it,
+    // while what opened from one, its sheet's own header included, stays reachable.
+    return <HappierControlsInTabOrderContext.Provider value><PaneHeaderScrollIsolation>
         {phone && pushStack && props.phonePresentation
             ? <PushedPhonePopover {...shellProps} stack={pushStack} />
             : phone && props.phonePresentation === 'sheet'
                 ? <PhonePopoverSheet {...shellProps} />
                 : <AnchoredPopoverPresence {...shellProps} />}
         {retained.body}
-    </PaneHeaderScrollIsolation>;
+    </PaneHeaderScrollIsolation></HappierControlsInTabOrderContext.Provider>;
 }
 
 const RETIRE_WITHOUT_SHELL = { retireWithoutShell: true } as const;
