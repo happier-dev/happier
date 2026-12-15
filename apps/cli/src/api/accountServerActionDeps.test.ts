@@ -46,10 +46,14 @@ import { encrypt, getRandomBytes } from './encryption';
 import { installAxiosFastifyAdapter } from '@/testkit/http/axiosAdapter';
 import {
   createAccountEncryptionCurrentnessFixture,
+  createAccountEncryptionCurrentnessRequestFixture,
   createCurrentSessionProjectionRecordFixture,
   createSessionRecordFixture,
 } from '@/testkit/backends/sessionFixtures';
 import { createAccountServerActionDeps } from './accountServerActionDeps';
+import { createCliPrivateLabelActionOpener } from './privateLabels';
+import { createArtifactOwnerRecipientFixture } from './artifacts/accountArtifactStore.testkit';
+import { PRIVATE_LABEL_RECIPIENT_CENSUS_PATH } from '@happier-dev/protocol/crypto/privateLabelRecipientCensusV1';
 import * as machineRpcTransport from '@/session/transport/rpc/machineRpc';
 import { computeWorkspaceSyncPolicyDigest } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
 import { discoverLocalServiceRunTargets } from '@/daemon/local/services/launch/runTargets';
@@ -1317,6 +1321,53 @@ describe('Account API token HTTP adapter', () => {
     await expect(prepare('someone-else')).rejects.toMatchObject({ ok: false, effectAttempted: false,
       details: { authorizationRefusalReason: 'requester_account_custody_mismatch' } });
     expect(reads).toEqual(['/v1/account/encryption/currentness', '/v1/account/private-labels/recipient-census']);
+  });
+
+  it('seals an E2EE Agent Pool label to the requester whose content root differs from the installed Account', async () => {
+    const accountId = 'pool-requester';
+    const jwt = (sub: string) => `fixture.${Buffer.from(JSON.stringify({ sub })).toString('base64url')}.fixture`;
+    const serverId = 'home-a';
+    const serverIdentityId = 'srv_12345678901234567890123456789012';
+    const serverHttpBaseUrl = 'http://account.test';
+    const target = { kind: 'machine', machineId: 'worker' } as const;
+    const actionId = 'machines.pools.create';
+    const installed = { type: 'legacy', secret: new Uint8Array(32).fill(41) } as const;
+    const requesterSecret = new Uint8Array(32).fill(42);
+    const requester = { token: jwt(accountId), encryption: { type: 'legacy', secret: requesterSecret } } as const;
+    const installedToken = jwt('installed-custodian');
+    const deps = createAccountServerActionDeps({ token: installedToken, credentials: { token: installedToken, encryption: installed },
+      serverId, serverIdentityId, serverHttpBaseUrl, externalActionMachineInstallationId: 'installation-1',
+      externalActionMachineRequestPrivateKey: tweetnacl.sign.keyPair().secretKey });
+    const authorization: ExternalActionExecutionAuthorizationV1 = { v: 1, token: 'signed-root', binding: {
+      accountId, custodianAccountId: 'installed-custodian', serverIdentityId, machineId: target.machineId,
+      installationId: 'installation-1', actionId, target, requestId: 'agent-pool-label-e2ee', requestEnvelopeDigest: 'A'.repeat(43),
+      principalId: 'principal', credentialId: 'credential', grant: API_TOKEN_FULL_GRANT_V1,
+    } };
+    const custody: RequesterAccountActionTransportContext = { authorization, credentials: requester,
+      serverHttpBaseUrl, isCurrent: async () => true, resolveEncryption: async () => null };
+    Object.defineProperty(authorization, 'requesterAccountProjection', { value: { [requesterActionContext]: custody } });
+    const currentness = (await createAccountEncryptionCurrentnessRequestFixture(requester)()).data;
+    const ownRecipient = await createArtifactOwnerRecipientFixture({ homeId: serverIdentityId, accountId, accountSecret: requesterSecret });
+    app.post('/v1/account/encryption/currentness', async () => currentness);
+    app.post(PRIVATE_LABEL_RECIPIENT_CENSUS_PATH, async () => ({
+      contentEncryptionMode: 'e2ee',
+      recipients: [{
+        account: { kind: 'account', accountId, firstName: null, lastName: null, username: null, avatarUrl: null },
+        readiness: { status: 'unavailable', reason: 'encryption_setup_required' },
+        envelopeStatus: 'missing', ...ownRecipient,
+      }],
+    }));
+    const binding = { entity: 'machine_pool', field: 'name', id: '99d55938-f860-4af8-8023-01fecec86f35' } as const;
+    const [stored] = await deps.privateLabelPrepare!({ actionId, owner: { kind: 'account', accountId },
+      labels: [{ binding, value: 'Requester pool' }],
+    }, { surface: 'agent', authority: 'account_automation', serverId, runtimeAccountId: accountId,
+      externalActionTarget: target, externalActionExecutionAuthorization: authorization });
+    expect(JSON.stringify(stored)).not.toContain('Requester pool');
+    const label = projectPrivateLabelForRecipientV1({ stored: stored!, recipientAccountId: accountId });
+    const open = (encryption: typeof installed | typeof requester.encryption) => createCliPrivateLabelActionOpener(encryption)(
+      { binding, label, readPolicy: { kind: 'team-resource' } }, { surface: 'cli' }).catch(() => null);
+    await expect(open(requester.encryption)).resolves.toBe('Requester pool');
+    await expect(open(installed)).resolves.toBeNull();
   });
 
   it('preserves Pool CAS/current data, non-disclosing not-found, and old-Home unsupported errors', async () => {
