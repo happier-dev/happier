@@ -11,12 +11,11 @@ import { PRIVATE_LABEL_SEAL_RECIPIENT_CENSUS_PATH } from '@happier-dev/protocol/
 import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { sealAccountRecipientDataKey } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 
-import { createAccountTokenForTests } from '@/dev/testkit/harness/homeGovernanceHarness';
+import { makeSignedAccountResourceRecipient } from '@/dev/testkit/harness/accountResourceRecipient';
 import { renderHook } from '@/dev/testkit';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
-import { createEncryptionFromAuthCredentials } from '@/auth/encryption/createEncryptionFromAuthCredentials';
 import { Encryption } from '@/sync/encryption/encryption';
 
 const {
@@ -130,33 +129,51 @@ function recipient(accountId: string, contentPublicKey: Uint8Array) {
     };
 }
 
+const HOME_ID = 'srv_12345678901234567890123456789012';
+
+/** An enrolled Account: the Home's signed X-Wing census row and the device Encryption that opens what is sealed to it. */
+async function signedAccount(accountId: string, seed: number) {
+    const recoverySecret = new Uint8Array(32).fill(seed);
+    const { projection } = await makeSignedAccountResourceRecipient({ homeId: HOME_ID, accountId, recoverySecret });
+    const encryption = Encryption.createForRotatedAccount({
+        readContentRoot: async () => deriveAccountContentRootV2(recoverySecret),
+        readHistory: { readContent: async () => null },
+    });
+    return { encryption, row: { ...recipient(accountId, tweetnacl.box.keyPair().publicKey), ...projection } };
+}
+
+/** A captured Account context whose census is the given rows and whose keys are the enrolled Account's own. */
+function signedContext(accountId: string, encryption: Encryption, rows: () => readonly unknown[]) {
+    return {
+        accountId, homeId: HOME_ID, isCurrent: () => true,
+        resolveContentEncryptionMode: async () => 'e2ee' as const,
+        request: async () => ({ ok: true, body: { contentEncryptionMode: 'e2ee', recipients: rows() } }),
+        readXWingPublicKey: async () => encryption.readOwnAccountXWingPublicKey(),
+        decryptEncryptionKey: async (encryptedDataKey: string) => await encryption.decryptEncryptionKey(encryptedDataKey,
+            { serverId: HOME_ID, accountId, dataKeyPurpose: 'private-label', workClass: 'interactive' }),
+    } satisfies Parameters<typeof createPrivateLabelClientForAccountContext>[0];
+}
+
 afterEach(async () => {
     standardCleanup();
 });
 
 describe('private label client', () => {
     it('rewraps a saved Team label for a later member without rewriting ciphertext or adding removed members', async () => {
-        const encryption = await createEncryptionFromAuthCredentials({ token: createAccountTokenForTests('owner'),
-            secret: encodeBase64(new Uint8Array(32).fill(61), 'base64url') });
-        const newcomer = await createEncryptionFromAuthCredentials({ token: createAccountTokenForTests('new'),
-            secret: encodeBase64(new Uint8Array(32).fill(62), 'base64url') });
-        const audience = [recipient('owner', encryption.contentDataKey)];
-        const client = createPrivateLabelClientForAccountContext({ accountId: 'owner', isCurrent: () => true,
-            resolveContentEncryptionMode: async () => 'e2ee',
-            request: async () => ({ ok: true, body: { contentEncryptionMode: 'e2ee', recipients: audience } }),
-            decryptEncryptionKey: async key => await encryption.decryptEncryptionKey(key),
-        });
+        const owner = await signedAccount('owner', 61);
+        const newcomer = await signedAccount('new', 62);
+        const audience = [owner.row];
+        const client = createPrivateLabelClientForAccountContext(signedContext('owner', owner.encryption, () => audience));
         const binding = { entity: 'team_group', field: 'description', id: 'group' };
         const stored = await client.seal({ owner: { kind: 'team', teamId: 'team' }, binding, value: 'Before join' });
         if (!stored) throw new Error('Fixture seal failed');
-        audience.push(recipient('new', newcomer.contentDataKey));
+        audience.push(newcomer.row);
         const repaired = await client.rewrap({ binding, label: { content: stored.content,
             recipientEnvelope: stored.recipients[0]!.envelope }, recipients: audience });
         expect(repaired?.content).toEqual(stored.content);
         expect(repaired?.recipients.map(row => row.accountId)).toEqual(['owner', 'new']);
-        const reader = createPrivateLabelClientForAccountContext({ accountId: 'new', isCurrent: () => true,
-            resolveContentEncryptionMode: async () => 'plain', request: async () => null,
-            decryptEncryptionKey: async key => await newcomer.decryptEncryptionKey(key),
+        const reader = createPrivateLabelClientForAccountContext({
+            ...signedContext('new', newcomer.encryption, () => []), resolveContentEncryptionMode: async () => 'plain',
         });
         expect(await reader.open({ binding, readPolicy: { kind: 'team-resource' }, label: {
             content: repaired!.content, recipientEnvelope: repaired!.recipients[1]!.envelope,
@@ -389,27 +406,14 @@ describe('private label client', () => {
     });
 
     it('uses a captured account context for a Directory-held credential and content key', async () => {
-        const contentKey = new Uint8Array(32).fill(59);
-        const encryption = await createEncryptionFromAuthCredentials({
-            token: createAccountTokenForTests('directory-owner'),
-            secret: encodeBase64(contentKey, 'base64url'),
-        });
+        const directoryOwner = await signedAccount('directory-owner', 59);
         const context = {
-            accountId: 'directory-owner',
-            isCurrent: () => true,
-            resolveContentEncryptionMode: async () => 'e2ee',
+            ...signedContext('directory-owner', directoryOwner.encryption, () => [directoryOwner.row]),
             request: async (path: string, init: RequestInit) => {
                 expect(path).toBe(PRIVATE_LABEL_SEAL_RECIPIENT_CENSUS_PATH);
                 expect(init.method).toBe('POST');
-                return {
-                    ok: true,
-                    body: {
-                        contentEncryptionMode: 'e2ee',
-                        recipients: [recipient('directory-owner', encryption.contentDataKey)],
-                    },
-                };
+                return { ok: true, body: { contentEncryptionMode: 'e2ee', recipients: [directoryOwner.row] } };
             },
-            decryptEncryptionKey: async (encryptedDataKey: string) => await encryption.decryptEncryptionKey(encryptedDataKey),
         } satisfies Parameters<typeof createPrivateLabelClientForAccountContext>[0];
         const client = createPrivateLabelClientForAccountContext(context);
         const binding = { entity: 'account_home', field: 'label', id: 'home-1' } as const;
@@ -469,20 +473,8 @@ describe('private label client', () => {
     });
 
     it('seals for the server census and opens only the caller recipient envelope in E2EE mode', async () => {
-        const credentials = {
-            token: createAccountTokenForTests('owner', { currentAccount: true }),
-            secret: encodeBase64(new Uint8Array(32).fill(61), 'base64url'),
-        };
-        const encryption = await createEncryptionFromAuthCredentials(credentials);
-        const client = createPrivateLabelClientForAccountContext({
-            accountId: 'owner', isCurrent: () => true,
-            resolveContentEncryptionMode: async () => 'e2ee',
-            request: async () => ({
-                ok: true,
-                body: { contentEncryptionMode: 'e2ee', recipients: [recipient('owner', encryption.contentDataKey)] },
-            }),
-            decryptEncryptionKey: async encryptedDataKey => await encryption.decryptEncryptionKey(encryptedDataKey),
-        });
+        const owner = await signedAccount('owner', 61);
+        const client = createPrivateLabelClientForAccountContext(signedContext('owner', owner.encryption, () => [owner.row]));
         const binding = { entity: 'team_credential_resource', field: 'displayName', id: 'resource-1' } as const;
 
         const label = await client.seal({ owner: { kind: 'team', teamId: 'team-1' }, binding, value: 'Production deploy' });
@@ -501,14 +493,9 @@ describe('private label client', () => {
 
 describe('captured Action private-label opener', () => {
     it('opens an encrypted credential through its captured Account key and preserves retirement', async () => {
-        const encryption = await createEncryptionFromAuthCredentials({
-            token: createAccountTokenForTests('owner'), secret: encodeBase64(new Uint8Array(32).fill(66), 'base64url'),
-        });
+        const { encryption, row } = await signedAccount('owner', 66);
         const binding = { entity: 'team_credential_resource', field: 'displayName', id: 'resource-1' } as const;
-        const author = createPrivateLabelClientForAccountContext({ accountId: 'owner', isCurrent: () => true,
-            resolveContentEncryptionMode: async () => 'e2ee', request: async () => ({ ok: true,
-                body: { contentEncryptionMode: 'e2ee', recipients: [recipient('owner', encryption.contentDataKey)] } }),
-        });
+        const author = createPrivateLabelClientForAccountContext(signedContext('owner', encryption, () => [row]));
         const sealed = await author.seal({ owner: { kind: 'team', teamId: 'team-1' }, binding, value: 'Work credential' });
         if (!sealed) throw new Error('test author must seal');
         const label = { content: sealed.content, recipientEnvelope: sealed.recipients[0]?.envelope ?? null };
