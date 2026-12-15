@@ -126,10 +126,12 @@ const isFullCoherence = item => isCoherence(item) && !isScopedCoherence(item);
 const identityProjects = item => isScopedCoherence(item)
   ? item.projects.filter(project => project !== COMMIT_TYPE_COHERENCE_SCOPED_PROJECT) : item.projects;
 
+const retainsCompilerMemoryFloor = item => isFullCoherence(item) || item.compilerMemoryMeasurement === true;
+
 function slotMemoryChargeKiB(slot) {
-  // Full comparisons can reach their peak in a late project. Credit the
+  // A measured compiler can reach its peak in a late stage. Credit the
   // memory already resident without releasing the rest of the reservation.
-  return isFullCoherence(slot) ? Math.max(slot.floorKiB, slot.peakWorkingSetKiB ?? 0)
+  return retainsCompilerMemoryFloor(slot) ? Math.max(slot.floorKiB, slot.peakWorkingSetKiB ?? 0)
     : slot.workingSetKiB ?? slot.floorKiB;
 }
 
@@ -512,6 +514,7 @@ export function createAdmissionBroker({ root,
     return item.floorKiB;
   }
   function recordedIdentityFloorKiB(item, peak = recordedIdentityPeakKiB(item)) {
+    if (item.compilerMemoryMeasurement === true) return item.requestedFloorKiB ?? item.floorKiB;
     const floor = peak === undefined ? requestedColdFloorKiB(item) : roundPeak(peak);
     if (isCoherence(item)) {
       if (isScopedCoherence(item)) {
@@ -721,10 +724,10 @@ export function createAdmissionBroker({ root,
   function hostMemoryFloorFits(item, availableKiB = sample.hostAvailableMemoryKiB ?? 0, activeSlots = slots.values()) {
     const requiredKiB = item.autoHostMemoryFloorKiB ?? 0;
     if (requiredKiB <= 0) return true;
-    if (isFullCoherence(item)) {
+    if (retainsCompilerMemoryFloor(item)) {
       for (const slot of activeSlots) {
         // The incoming host floor already includes its own compiler budget.
-        if (slot !== item.slot && isFullCoherence(slot)) {
+        if (slot !== item.slot && retainsCompilerMemoryFloor(slot)) {
           availableKiB -= Math.max(0, slotMemoryChargeKiB(slot) - (slot.workingSetKiB ?? 0));
         }
       }
@@ -1015,7 +1018,7 @@ export function createAdmissionBroker({ root,
     const memorySlots = [...slots.values()].map(slot => {
       const warmupMs = slot.memoryWarmupMs ?? slot.p99DurationMs;
       const warmed = warmupMs > 0 && now - slot.admittedAt > warmupMs;
-      const fullCoherence = isFullCoherence(slot);
+      const retainsFloor = retainsCompilerMemoryFloor(slot);
       const hasPayload = Boolean(slot.admitted || slot.recovered);
       const measured = hasPayload ? readSlotWorkingSetKiB(slot.pid) : null;
       const workingSetKiB = Number.isSafeInteger(measured) && measured > 0 ? measured : undefined;
@@ -1025,7 +1028,7 @@ export function createAdmissionBroker({ root,
       // Protect the expected peak through the identity's median run time.
       // Without identity history, use the request's p99, if available. After
       // warm-up only a measured working set can replace the original charge.
-      slot.workingSetKiB = warmed || fullCoherence ? workingSetKiB : undefined;
+      slot.workingSetKiB = warmed || retainsFloor ? workingSetKiB : undefined;
       return { address: slot.address, pid: slot.pid, floorKiB: slot.floorKiB, workingSetKiB: slot.workingSetKiB,
         scopeWorkingSetKiB: workingSetKiB, hasPayload, reservedMemoryKiB: slotMemoryChargeKiB(slot) };
     });
@@ -1619,6 +1622,7 @@ export function createAdmissionBroker({ root,
       const key = item.identityKey;
       const slot = { address, pid: item.pid, className: item.className, resourceClass: item.resourceClass, projects: item.projects, floorKiB, cpuCores, workers: cpuCores, control: item.socket,
         slotId, durationClass, p99DurationMs, identityKey: key,
+        compilerMemoryMeasurement: item.compilerMemoryMeasurement,
         identityDuration: item.identityDuration,
         memoryWarmupMs: recordedMemoryWarmupMs(key), pressureExempt,
         arrivedAt: item.arrivedAt, arrivalOrder: item.arrivalOrder, judgment: item.judgment };
@@ -1634,6 +1638,7 @@ export function createAdmissionBroker({ root,
       if (headPledge?.item === item) reserveHead();
       item.resourceSnapshot = resources.snapshot;
       send(item.socket, { kind: 'reserved', slotAddress: address, floorKiB, cpuCores, workers: slot.workers,
+        ...(slot.compilerMemoryMeasurement ? { compilerMemoryMeasurement: true } : {}),
         ...(slot.diskReservations ? { diskReservations: slot.diskReservations,
           ...(slot.resourceClass === 'gate-entry-loads' && slot.diskRequest.diskScratch ? { diskPhase: true } : {}) } : {}),
         ...(backfill ? { backfill } : {}) });
@@ -1735,14 +1740,17 @@ export function createAdmissionBroker({ root,
             slot.className = metadata.className;
             slot.resourceClass = metadata.resourceClass;
             slot.projects = metadata.projects;
+            slot.compilerMemoryMeasurement = metadata.compilerMemoryMeasurement === true;
             slot.memoryWarmupMs = recordedMemoryWarmupMs(key);
             slot.identityDuration = recordedIdentityDuration(key);
           }
           const peaks = recordedIdentityPeaks().get(key);
           const peak = peaks && nearestRank(peaks, 0.95);
-          if (slot.recovered && isCoherence(metadata)) {
-            slot.floorKiB = Math.max(slot.floorKiB, recordedIdentityFloorKiB({ ...metadata, floorKiB: slot.floorKiB }, peak));
-          } else if (peak !== undefined) slot.floorKiB = Math.max(slot.floorKiB, roundPeak(peak));
+          if (!slot.compilerMemoryMeasurement) {
+            if (slot.recovered && isCoherence(metadata)) {
+              slot.floorKiB = Math.max(slot.floorKiB, recordedIdentityFloorKiB({ ...metadata, floorKiB: slot.floorKiB }, peak));
+            } else if (peak !== undefined) slot.floorKiB = Math.max(slot.floorKiB, roundPeak(peak));
+          }
           if (slot.missingCpuCharge && Object.hasOwn(COLD_ADMISSION_CPU_CORES, metadata.resourceClass ?? metadata.className)) {
             slot.cpuCores = hostCpuCores(metadata);
             slot.missingCpuCharge = false;
@@ -1950,6 +1958,8 @@ export function createAdmissionBroker({ root,
       }
       if (!validCpuRequest(request) || !validDuration(request)
         || request.kind !== 'acquire' || item || !Number.isSafeInteger(request.floorKiB) || request.floorKiB <= 0
+        || (request.compilerMemoryMeasurement !== undefined && (request.compilerMemoryMeasurement !== true
+          || !isTypeScriptCompilationClass(request.resourceClass ?? request.className)))
         || (request.queueFirst !== undefined && typeof request.queueFirst !== 'boolean')
         || (request.arrivedAt !== undefined && (!Number.isSafeInteger(request.arrivedAt) || request.arrivedAt < 0))
         || (request.autoHostMemoryFloorKiB !== undefined

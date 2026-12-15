@@ -1307,7 +1307,11 @@ test('worker compiler sends its compiler-scope host memory floor so the broker q
     const gib = 1024 * 1024;
     const measuredIdentity = { component: '.', entry: 'node scripts/workspaces/checkCommitTypeCoherence.mjs', projects: ['apps/server'] };
     const measuredKey = JSON.stringify(['gate-type-coherence', measuredIdentity.component, measuredIdentity.entry, measuredIdentity.projects]);
-    await writeFile(join(fixture.native.admissionRoot, 'identity-kernel-peaks.json'), JSON.stringify({ [measuredKey]: [37_739_112] }));
+    const cliIdentity = { component: 'apps/cli', entry: 'pnpm exec vitest', projects: ['.'] };
+    const cliKey = JSON.stringify(['compilation-cli', cliIdentity.component, cliIdentity.entry, cliIdentity.projects]);
+    await writeFile(join(fixture.native.admissionRoot, 'identity-kernel-peaks.json'), JSON.stringify({
+      [measuredKey]: [37_739_112], [cliKey]: [15 * gib - 128],
+    }));
     let hostAvailable = 54 * gib;
     let onSample;
     const broker = createAdmissionBroker({
@@ -1536,4 +1540,25 @@ printf '%s' "\${5#MemoryMax=}" > "${limitFile}"
     const measurement = JSON.parse(stderrLines.find(line => line.startsWith(measurementPrefix)).slice(measurementPrefix.length));
     assert.equal(measurement.peakBytes, 43 * gib * 1024);
     assert.deepEqual(measurement.events, { max: 0, oom: 0, oom_kill: 0 });
+
+    await writeFile(limitFile, 'max');
+    hostAvailable = 50 * gib;
+    const cliMeasurementStatus = await runAdmissionCommand({
+      root: fixture.native.admissionRoot,
+      className: 'compilation-cli',
+      floorKiB: 15 * gib,
+      ...cliIdentity,
+      measureCompilerMemory: true,
+      machine: 'fixture',
+      repoDir: fixture.root,
+      cacheBaseDir: fixture.root,
+      readJobPeakKiB: () => null,
+      env: workerEnv({ HAPPIER_ADMISSION_AUTO_HOST_MEMORY_FLOOR_KIB: String(25 * gib) }),
+      command: process.execPath,
+      args: ['-e', 'process.exit(0)'],
+    });
+    assert.equal(cliMeasurementStatus, 0);
+    assert.equal(Number(await readFile(limitFile, 'utf8')), 24 * gib * 1024, 'apply the one-run CLI cap');
+    assert.equal(acquires.at(-1)?.autoHostMemoryFloorKiB, 49 * gib);
+    assert.equal(admittedMessages.at(-1)?.floorKiB, 24 * gib, 'reserve the whole budget despite the censored CLI run');
   });

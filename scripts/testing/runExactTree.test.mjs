@@ -184,6 +184,18 @@ test('exact placement carries the Today PostgreSQL runner through its component 
   assert.equal(request.resourceClass, 'focused-validation');
 });
 
+test('CLI compiler measurement submits only one exact compilation phase', t => {
+  const component = 'apps/cli';
+  const { repo, baseTree } = fixture(t, { component });
+  const input = (resourceClass, ...phaseArgs) => prepareExactTreeInput(repo, ['--base', baseTree,
+    '--component', component, '--class', resourceClass, '--measure-cli-compiler-memory', ...phaseArgs, ...command]);
+  const request = input('compilation-cli');
+  assert.equal(request.measureCliCompilerMemory, true);
+  assert.equal(request.green, baseTree);
+  assert.throws(() => input('compilation-cli', '--red'), { code: 'exact-tree-invalid-measurement' });
+  assert.throws(() => input('focused-validation-cli'), { code: 'exact-tree-invalid-measurement' });
+});
+
 test('exact placement combines a direct database runner with CLI Go without treating data as a command', t => {
   const component = 'apps/cli';
   const { repo, baseTree } = fixture(t, { component });

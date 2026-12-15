@@ -9,6 +9,7 @@ const options = {
   component: { type: 'string' },
   class: { type: 'string' },
   'queue-first': { type: 'boolean' },
+  'measure-cli-compiler-memory': { type: 'boolean' },
   patch: { type: 'string', multiple: true, default: [] },
   'red-patch': { type: 'string', multiple: true, default: [] },
   red: { type: 'boolean' },
@@ -62,6 +63,12 @@ export function prepareExactTreeInput(cwd, argv) {
   const component = values.component;
   if (component !== '.' && !relativePath(component)) {
     throw Object.assign(new Error('Provide --component as a repository-relative directory'), { code: 'exact-tree-invalid-component' });
+  }
+  const measureCliCompilerMemory = values['measure-cli-compiler-memory'];
+  if (measureCliCompilerMemory && (component !== 'apps/cli' || values.class !== 'compilation-cli'
+    || values.red || values['red-patch'].length)) {
+    throw Object.assign(new Error('CLI compiler measurement requires apps/cli, compilation-cli and one GREEN phase'),
+      { code: 'exact-tree-invalid-measurement' });
   }
   const env = { ...process.env };
   for (const name of ['GIT_INDEX_FILE', 'GIT_DIR', 'GIT_WORK_TREE', 'GIT_COMMON_DIR']) delete env[name];
@@ -117,5 +124,6 @@ export function prepareExactTreeInput(cwd, argv) {
   return { repo, base, red, green, component, preparationComponent, resourceClass, requiredTools, tests,
     ...(coreSlow ? { preparationScope: 'host-native' } : {}),
     ...(values['queue-first'] ? { queueFirst: true } : {}),
+    ...(measureCliCompilerMemory ? { measureCliCompilerMemory: true } : {}),
     command: command.length ? command : ['pnpm', 'exec', 'vitest', 'run', '--maxWorkers=1', ...tests] };
 }
