@@ -7,7 +7,12 @@ import {
   type HappierReplayStrategy,
   type HappierReplayDialogItem,
 } from '@happier-dev/agents';
-import type { LlmTaskRunnerConfigV1, SessionWorkStateV1 } from '@happier-dev/protocol';
+import type {
+  LlmTaskRunnerConfigV1,
+  SessionHandoffContextV1,
+  SessionWorkStateV1,
+  WorkspaceHandoffFactsV1,
+} from '@happier-dev/protocol';
 
 import { isAuthenticationError } from '@/api/client/httpStatusError';
 import type { Credentials } from '@/persistence';
@@ -144,6 +149,8 @@ export async function resolveReplaySeedDraft(params: Readonly<{
    * The framing owner beneath bounds and escapes it inside the same total cap as the transcript.
    */
   workState?: SessionWorkStateV1 | null;
+  handoffContext?: SessionHandoffContextV1 | null;
+  workspaceFacts?: WorkspaceHandoffFactsV1 | null;
   /**
    * How the target Agent reaches the history this bounded seed cannot inline.
    *
@@ -197,6 +204,8 @@ export async function resolveReplaySeedDraft(params: Readonly<{
             sessionTitle,
             historyIncomplete: true,
             workState: params.workState ?? null,
+            handoffContext: params.handoffContext ?? null,
+            workspaceFacts: params.workspaceFacts ?? null,
             retrieval: params.retrieval ?? null,
             // The native-return boundary is FRAME text (the departure head and
             // the gap it names), so a plan that omits it under-measures the
@@ -277,6 +286,8 @@ export async function resolveReplaySeedDraft(params: Readonly<{
     summaryText,
     dialog: hydrated.dialog,
     workState: params.workState ?? null,
+    handoffContext: params.handoffContext ?? null,
+    workspaceFacts: params.workspaceFacts ?? null,
     retrieval: params.retrieval ?? null,
     sessionTitle: readHydratedSourceTitleText(hydrated),
     sourceAgentLabel: params.sourceAgentLabel ?? null,

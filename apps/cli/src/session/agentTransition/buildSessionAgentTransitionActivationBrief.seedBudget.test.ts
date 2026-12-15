@@ -93,4 +93,36 @@ describe('buildSessionAgentTransitionActivationBrief — replay seed budget', ()
 
     expect(await buildAndReadSeedBudget()).toBe(96_000);
   });
+
+  it('forwards structured handoff context and workspace facts into the replay seed owner', async () => {
+    const handoffContext = {
+      v: 1 as const,
+      constraints: [{ text: 'Do not touch production credentials', source: 'user' as const }],
+    };
+    const workspaceFacts = {
+      v: 1 as const,
+      status: 'ok' as const,
+      head: 'abc123',
+      staged: { count: 0, files: [] },
+      unstaged: { count: 1, files: ['src/a.ts'] },
+      untracked: { count: 0, files: [] },
+      truncated: false,
+      baseline: { available: false },
+    };
+    await buildSessionAgentTransitionActivationBrief({
+      credentials: { token: 't' } as never,
+      sessionId: 'sess_1',
+      sourceAgentId: 'claude',
+      targetAgentId: 'codex',
+      workspacePath: '/home/u/project',
+      departingAgentCurrentView: { path: '/home/u/project' },
+      transcriptHeadSeqInclusive: 42,
+      handoffContext,
+      workspaceFacts,
+    });
+    expect(mocks.resolveReplaySeedDraft).toHaveBeenCalledWith(expect.objectContaining({
+      handoffContext,
+      workspaceFacts,
+    }));
+  });
 });

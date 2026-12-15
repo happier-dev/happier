@@ -107,6 +107,8 @@ export function AgentTransitionDividerRow(props: Readonly<{
             targetAgentId: props.divider.toAgentId,
             ...(props.divider.fromBackendTarget ? { sourceBackendTarget: props.divider.fromBackendTarget } : {}),
             ...(props.divider.toBackendTarget ? { targetBackendTarget: props.divider.toBackendTarget } : {}),
+            ...(props.divider.handoffContext ? { handoffContext: props.divider.handoffContext } : {}),
+            ...(props.divider.workspaceFacts ? { workspaceFacts: props.divider.workspaceFacts } : {}),
             boundaryTitle: title,
             // Same-Session boundary, so the jump target is this transcript. The
             // fork divider pushes its PARENT Session's route because its source
@@ -122,7 +124,9 @@ export function AgentTransitionDividerRow(props: Readonly<{
         machineId,
         props.divider.fromAgentId,
         props.divider.fromBackendTarget,
+        props.divider.handoffContext,
         props.divider.returningAgentLastSeenSeqInclusive,
+        props.divider.workspaceFacts,
         props.divider.toAgentId,
         props.divider.toBackendTarget,
         router,

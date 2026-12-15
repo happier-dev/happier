@@ -79,6 +79,10 @@ import {
 } from './agentNativeReturn';
 import { buildSessionAgentTransitionActivationBrief } from './buildSessionAgentTransitionActivationBrief';
 import {
+  collectWorkspaceHandoffFacts,
+  readWorkspaceGitBaselineV1,
+} from './workspaceHandoffFacts';
+import {
   hasCanonicalHostedTranscript,
   resolveSessionContinuationTargetAgent,
 } from './sessionContinuationInspection';
@@ -201,6 +205,8 @@ function buildDividerContent(params: Readonly<{
    * fact is a state every reader would have to collapse.
    */
   returningAgentLastSeenSeqInclusive: number | null;
+  handoffContext?: SessionAgentTransitionRequestV1['handoffContext'];
+  workspaceFacts?: import('@happier-dev/protocol').WorkspaceHandoffFactsV1;
 }>): SessionStoredMessageContent {
   // The sidecar goes through the contract owner's schema and key on the way OUT,
   // not only on the way in. The schema trims and bounds both ids, and the single
@@ -218,6 +224,8 @@ function buildDividerContent(params: Readonly<{
     ...(params.returningAgentLastSeenSeqInclusive === null
       ? {}
       : { returningAgentLastSeenSeqInclusive: params.returningAgentLastSeenSeqInclusive }),
+    ...(params.handoffContext ? { handoffContext: params.handoffContext } : {}),
+    ...(params.workspaceFacts ? { workspaceFacts: params.workspaceFacts } : {}),
   });
   const payload = {
     role: 'agent',
@@ -861,6 +869,10 @@ export async function runSessionAgentTransition(params: Readonly<{
   // read AFTER the confirmed stop, so a late source row remains canonical
   // history even when it missed this brief.
   const transcriptHeadSeq = readTranscriptHeadSeq(stoppedSession);
+  const workspaceFacts = await collectWorkspaceHandoffFacts({
+    workspacePath,
+    baseline: readWorkspaceGitBaselineV1(stoppedMetadata.workspaceGitBaselineV1),
+  });
   const seed = await buildSessionAgentTransitionActivationBrief({
     credentials: params.credentials,
     sessionId: request.sessionId,
@@ -882,6 +894,8 @@ export async function runSessionAgentTransition(params: Readonly<{
     // FULL replay — a fresh target can never be starved to an away-delta,
     // because there is no bound to starve it with.
     returningAgentLastSeenSeq: nativeReturn?.departureSeqInclusive ?? null,
+    handoffContext: request.handoffContext ?? null,
+    workspaceFacts,
   });
   // Only a genuinely failed bounded retrieval may fail a transition whose
   // source is already stopped. An EMPTY source — a fresh Session where the user
@@ -917,6 +931,8 @@ export async function runSessionAgentTransition(params: Readonly<{
       // actually sent, and the read-only rebuild silently shows the full prefix
       // instead. `null` is the fresh target, which had no lower bound at all.
       returningAgentLastSeenSeqInclusive: nativeReturn?.departureSeqInclusive ?? null,
+      ...(request.handoffContext ? { handoffContext: request.handoffContext } : {}),
+      ...(workspaceFacts.status === 'ok' ? { workspaceFacts } : {}),
     }),
   };
 

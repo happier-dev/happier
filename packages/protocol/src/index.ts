@@ -1,5 +1,17 @@
 export const HAPPY_PROTOCOL_PACKAGE = '@happier-dev/protocol';
 export {
+  SessionHandoffContextV1Schema,
+  SessionHandoffContextEntryV1Schema,
+  SessionHandoffEntrySourceV1Schema,
+  WorkspaceGitBaselineV1Schema,
+  WorkspaceHandoffFactsV1Schema,
+  type SessionHandoffContextV1,
+  type SessionHandoffContextEntryV1,
+  type SessionHandoffEntrySourceV1,
+  type WorkspaceGitBaselineV1,
+  type WorkspaceHandoffFactsV1,
+} from './sessionHandoffContext.js';
+export {
   createSessionRepositoryV1Schema,
   SessionRepositoryV1Schema,
   readSessionRepositoryV1FromMetadata,

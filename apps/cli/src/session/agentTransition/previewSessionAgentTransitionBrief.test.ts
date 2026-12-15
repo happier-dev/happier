@@ -99,6 +99,33 @@ describe('previewSessionAgentTransitionBrief', () => {
     }));
   });
 
+  it('passes the divider structured handoff context and workspace facts to the same brief owner', async () => {
+    const deps = buildDeps();
+    const handoffContext = {
+      v: 1 as const,
+      constraints: [{ text: 'Do not touch secrets', source: 'user' as const }],
+    };
+    const workspaceFacts = {
+      v: 1 as const,
+      status: 'ok' as const,
+      head: 'abc123',
+      staged: { count: 0, files: [] },
+      unstaged: { count: 1, files: ['a.ts'] },
+      untracked: { count: 0, files: [] },
+      truncated: false,
+      baseline: { available: false },
+    };
+    await previewSessionAgentTransitionBrief({
+      credentials: CREDENTIALS,
+      request: { ...REQUEST, handoffContext, workspaceFacts },
+      deps,
+    });
+    expect(deps.buildActivationBrief).toHaveBeenCalledWith(expect.objectContaining({
+      handoffContext,
+      workspaceFacts,
+    }));
+  });
+
   it('reports an empty source as empty, not as a rebuilt brief', async () => {
     const preview = await previewSessionAgentTransitionBrief({
       credentials: CREDENTIALS,

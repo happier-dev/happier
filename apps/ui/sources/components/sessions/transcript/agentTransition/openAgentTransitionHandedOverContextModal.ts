@@ -1,4 +1,8 @@
-import type { BackendTargetRefV1 } from '@happier-dev/protocol';
+import type {
+    BackendTargetRefV1,
+    SessionHandoffContextV1,
+    WorkspaceHandoffFactsV1,
+} from '@happier-dev/protocol';
 import { Modal } from '@/modal';
 import { t } from '@/text';
 
@@ -20,6 +24,8 @@ export type OpenAgentTransitionHandedOverContextModalParams = Readonly<{
     targetAgentId: string;
     sourceBackendTarget?: BackendTargetRefV1;
     targetBackendTarget?: BackendTargetRefV1;
+    handoffContext?: SessionHandoffContextV1;
+    workspaceFacts?: WorkspaceHandoffFactsV1;
     /** Names both Agents, so the card says which boundary it is explaining. */
     boundaryTitle: string;
     onJumpToCutoff: (() => void) | null;
@@ -47,6 +53,8 @@ export function openAgentTransitionHandedOverContextModal(
             targetAgentId: params.targetAgentId,
             ...(params.sourceBackendTarget ? { sourceBackendTarget: params.sourceBackendTarget } : {}),
             ...(params.targetBackendTarget ? { targetBackendTarget: params.targetBackendTarget } : {}),
+            ...(params.handoffContext ? { handoffContext: params.handoffContext } : {}),
+            ...(params.workspaceFacts ? { workspaceFacts: params.workspaceFacts } : {}),
             onJumpToCutoff: params.onJumpToCutoff,
         },
         chrome: {

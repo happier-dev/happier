@@ -300,4 +300,40 @@ describe('Agent transition divider', () => {
         expect(screen.findByTestId('transcript-agent-transition-divider-chip')?.props.accessibilityRole)
             .not.toBe('button');
     });
+
+    it('carries structured handoff notes and workspace facts from the divider into the card', async () => {
+        modalMock.show.mockClear();
+        const handoffContext = {
+            v: 1 as const,
+            goals: [{ text: 'Ship the merge', source: 'user' as const }],
+        };
+        const workspaceFacts = {
+            v: 1 as const,
+            status: 'ok' as const,
+            head: 'abc123',
+            staged: { count: 0, files: [] },
+            unstaged: { count: 1, files: ['a.ts'] },
+            untracked: { count: 0, files: [] },
+            truncated: false,
+            baseline: { available: false },
+        };
+        const screen = await renderScreen(
+            <TranscriptEventRow
+                sessionId="sess-1"
+                localId={DIVIDER_LOCAL_ID}
+                event={dividerEvent({
+                    v: 1,
+                    fromAgentId: 'claude',
+                    toAgentId: 'codex',
+                    sourceCutoffSeqInclusive: 29_979,
+                    handoffContext,
+                    workspaceFacts,
+                })}
+            />,
+        );
+        screen.pressByTestId('transcript-agent-transition-divider-chip');
+        const shown = shownModals()[0];
+        expect(shown?.props.handoffContext).toEqual(handoffContext);
+        expect(shown?.props.workspaceFacts).toEqual(workspaceFacts);
+    });
 });

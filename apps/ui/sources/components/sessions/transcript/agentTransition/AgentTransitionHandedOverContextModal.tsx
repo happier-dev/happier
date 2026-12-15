@@ -2,7 +2,12 @@ import * as React from 'react';
 import { Pressable, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
-import type { BackendTargetRefV1, SessionAgentTransitionBriefPreviewV1 } from '@happier-dev/protocol';
+import type {
+    BackendTargetRefV1,
+    SessionAgentTransitionBriefPreviewV1,
+    SessionHandoffContextV1,
+    WorkspaceHandoffFactsV1,
+} from '@happier-dev/protocol';
 
 import { announceAccessibilityMessage } from '@/components/ui/accessibility/announceAccessibilityMessage';
 import { ActivitySpinner } from '@/components/ui/feedback/ActivitySpinner';
@@ -43,6 +48,8 @@ export type AgentTransitionHandedOverContextModalProps = CustomModalInjectedProp
     targetAgentId: string;
     sourceBackendTarget?: BackendTargetRefV1;
     targetBackendTarget?: BackendTargetRefV1;
+    handoffContext?: SessionHandoffContextV1;
+    workspaceFacts?: WorkspaceHandoffFactsV1;
     /** Scrolls this Session's transcript to the last message the brief could include. */
     onJumpToCutoff: (() => void) | null;
 }>;
@@ -77,6 +84,8 @@ export function AgentTransitionHandedOverContextModal(
         targetAgentId,
         sourceBackendTarget,
         targetBackendTarget,
+        handoffContext,
+        workspaceFacts,
     } = props;
     const [attempt, setAttempt] = React.useState(0);
     const [state, setState] = React.useState<HandedOverContextState>({ kind: 'loading' });
@@ -100,6 +109,8 @@ export function AgentTransitionHandedOverContextModal(
             targetAgentId,
             ...(sourceBackendTarget ? { sourceBackendTarget } : {}),
             ...(targetBackendTarget ? { targetBackendTarget } : {}),
+            ...(handoffContext ? { handoffContext } : {}),
+            ...(workspaceFacts ? { workspaceFacts } : {}),
         })
             .catch((): SessionAgentTransitionBriefPreviewQueryV1 => ({ status: 'indeterminate' }))
             .then((query) => {
@@ -120,6 +131,8 @@ export function AgentTransitionHandedOverContextModal(
         targetAgentId,
         sourceBackendTarget,
         targetBackendTarget,
+        handoffContext,
+        workspaceFacts,
     ]);
 
     const retry = React.useCallback(() => setAttempt((value) => value + 1), []);

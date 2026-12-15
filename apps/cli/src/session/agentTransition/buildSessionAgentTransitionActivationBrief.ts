@@ -3,6 +3,8 @@ import { stat } from 'node:fs/promises';
 import {
   HappierReplayWritableMaxSeedCharsSchema,
   readDisplayableSessionWorkStateV1,
+  type SessionHandoffContextV1,
+  type WorkspaceHandoffFactsV1,
 } from '@happier-dev/protocol';
 import {
   AGENT_IDS,
@@ -158,6 +160,10 @@ export async function buildSessionAgentTransitionActivationBrief(params: Readonl
    * the Agent pair, never what the target already held.
    */
   returningAgentLastSeenSeq?: number | null;
+  /** Optional structured handoff context. When absent the replay is unchanged. */
+  handoffContext?: SessionHandoffContextV1 | null;
+  /** Optional workspace facts captured for this handoff boundary. */
+  workspaceFacts?: WorkspaceHandoffFactsV1 | null;
 }>): Promise<ReplaySeedDraftResolution> {
   /**
    * How the target reaches the history this bounded seed cannot inline.
@@ -238,6 +244,8 @@ export async function buildSessionAgentTransitionActivationBrief(params: Readonl
     workState: departingAgentCurrentView === null
       ? null
       : readDisplayableSessionWorkStateV1(departingAgentCurrentView.sessionWorkStateV1),
+    handoffContext: params.handoffContext ?? null,
+    workspaceFacts: params.workspaceFacts ?? null,
     retrieval,
   }).catch((error: unknown): ReplaySeedDraftResolution => {
     if (isAuthenticationError(error)) throw error;

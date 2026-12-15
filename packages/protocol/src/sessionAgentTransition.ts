@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { SessionHandoffContextV1Schema, WorkspaceHandoffFactsV1Schema } from './sessionHandoffContext.js';
 import { BackendTargetRefSchema, matchesBackendTargetAgentId } from './backendTargets/backendTargetRef.js';
 
 import { ConnectedServiceBindingsV1Schema } from './connect/connectedServiceBindings.js';
@@ -141,6 +142,11 @@ export const SessionAgentTransitionRequestV1Schema = lazySchema(() => z
     expectedCurrentBackendTarget: BackendTargetRefSchema.optional(),
     selection: SessionAgentTransitionSelectionV1Schema,
     input: SessionAgentTransitionInputV1Schema,
+    /**
+     * Optional user-confirmed/agent-suggested structured handoff context.
+     * Absent means the existing transcript-only replay is used unchanged.
+     */
+    handoffContext: SessionHandoffContextV1Schema.optional(),
   })
   .strict().superRefine((request, ctx) => {
     if (request.expectedCurrentBackendTarget && !matchesBackendTargetAgentId(request.expectedCurrentBackendTarget, request.expectedCurrentAgentId)) {
@@ -514,6 +520,10 @@ export const SessionAgentTransitionBriefPreviewRequestV1Schema = lazySchema(() =
     targetAgentId: z.string().trim().min(1).max(128),
     sourceBackendTarget: BackendTargetRefSchema.optional(),
     targetBackendTarget: BackendTargetRefSchema.optional(),
+    /** Structured handoff context recorded on the divider for exact preview rebuilds. */
+    handoffContext: SessionHandoffContextV1Schema.optional(),
+    /** Read-only workspace facts captured for the transition. */
+    workspaceFacts: WorkspaceHandoffFactsV1Schema.optional(),
   })
   .strict().superRefine((request, ctx) => {
     if (request.sourceBackendTarget && !matchesBackendTargetAgentId(request.sourceBackendTarget, request.sourceAgentId)) {

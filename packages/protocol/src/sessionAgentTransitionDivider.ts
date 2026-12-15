@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { BackendTargetRefSchema, buildBackendTargetKey, matchesBackendTargetAgentId, type BackendTargetRefV1 } from './backendTargets/backendTargetRef.js';
+import { SessionHandoffContextV1Schema, WorkspaceHandoffFactsV1Schema } from './sessionHandoffContext.js';
 import { lazySchema } from './lazySchema.js';
 
 /**
@@ -87,6 +88,10 @@ export const SessionAgentTransitionDividerV1Schema = lazySchema(() => z
      * required nullable third state every reader would have to model.
      */
     returningAgentLastSeenSeqInclusive: z.number().int().nonnegative().optional(),
+    /** Structured handoff context supplied to the activation brief, if any. */
+    handoffContext: SessionHandoffContextV1Schema.optional(),
+    /** Workspace facts captured for the activation brief, if any. */
+    workspaceFacts: WorkspaceHandoffFactsV1Schema.optional(),
   })
   .strict().superRefine((divider, ctx) => {
     if (divider.fromBackendTarget && !matchesBackendTargetAgentId(divider.fromBackendTarget, divider.fromAgentId)) {
@@ -115,7 +120,9 @@ export function isSameSessionAgentTransitionDividerV1(
     && sameBackendTarget(left.fromBackendTarget, right.fromBackendTarget)
     && sameBackendTarget(left.toBackendTarget, right.toBackendTarget)
     && left.sourceCutoffSeqInclusive === right.sourceCutoffSeqInclusive
-    && left.returningAgentLastSeenSeqInclusive === right.returningAgentLastSeenSeqInclusive;
+    && left.returningAgentLastSeenSeqInclusive === right.returningAgentLastSeenSeqInclusive
+    && JSON.stringify(left.handoffContext ?? null) === JSON.stringify(right.handoffContext ?? null)
+    && JSON.stringify(left.workspaceFacts ?? null) === JSON.stringify(right.workspaceFacts ?? null);
 }
 
 function sameBackendTarget(left: BackendTargetRefV1 | undefined, right: BackendTargetRefV1 | undefined): boolean {

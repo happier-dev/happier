@@ -130,6 +130,8 @@ export async function previewSessionAgentTransitionBrief(params: Readonly<{
         ...(typeof params.request.returningAgentLastSeenSeqInclusive === 'number'
           ? { returningAgentLastSeenSeq: params.request.returningAgentLastSeenSeqInclusive }
           : {}),
+        ...(params.request.handoffContext ? { handoffContext: params.request.handoffContext } : {}),
+        ...(params.request.workspaceFacts ? { workspaceFacts: params.request.workspaceFacts } : {}),
       });
     } catch {
       return { status: 'unavailable' } as const;
