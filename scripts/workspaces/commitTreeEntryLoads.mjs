@@ -1266,7 +1266,7 @@ const publicProfileFontsOutput = 'apps/server/sources/app/account/profile/render
 
 const standaloneProductProjections = [
   { ...SERVER_SCHEMA_SYNC, args: ['--quiet'] },
-  { entry: sdkActionsEntry, args: ['--write'], outputs: [sdkActionsOutput],
+  { entry: sdkActionsEntry, args: ['--write'], outputs: [sdkActionsOutput], requiresFeaturePolicies: true,
     inputs: ['packages/protocol/src/actions'], capture: ['packages/sdk', 'scripts/workspaces'] },
   { entry: artifactViewersEntry, args: [], outputs: artifactViewersOutputs,
     inputs: ['apps/cli/assets/bundled-plugin-manifests', 'packages/protocol/src/plugins/openableContentViewerV1.ts',
@@ -1282,8 +1282,9 @@ const standaloneProductProjections = [
 ];
 
 function selectStandaloneProductProjections(git, tree, paths) {
+  const sources = paths.filter(path => !TEST_OR_DOC.test(path));
   return standaloneProductProjections.filter(({ entry, inputs, outputs }) =>
-    paths.some(path => [entry, ...inputs, ...outputs].some(input => path === input || path.startsWith(input + '/')))
+    sources.some(path => [entry, ...inputs, ...outputs].some(input => path === input || path.startsWith(input + '/')))
       && git(['ls-tree', '--name-only', tree, '--', entry]).length > 0);
 }
 

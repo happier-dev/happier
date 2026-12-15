@@ -1257,6 +1257,33 @@ test('verified graph inputs skip repeat probes across unrelated commits and inva
   assert.equal(probes, 3);
 });
 
+test('SDK Action publication skips specification tests and prepares policy for a standalone writer', async t => {
+  const entry = 'packages/sdk/scripts/generateActions.ts';
+  const output = 'packages/sdk/src/actions/generated.ts';
+  const spec = 'packages/protocol/src/actions/specs/deployments.test.ts';
+  const writer = 'packages/protocol/scripts/generate-embedded-feature-policies.mjs';
+  const { repo, tree } = miniatureRevision(t, {
+    'packages/cli-common/package.json': '{"name":"@happier-dev/cli-common"}',
+    'packages/cli-common/registerSourceRuntime.mjs': 'export {};',
+    'packages/protocol/package.json': '{"name":"@happier-dev/protocol"}',
+    [writer]: fs.readFileSync(path.join(real, writer), 'utf8'),
+    '.github/feature-policy/preview.json': '{"buildPolicy":{"allow":["candidate.feature"]}}',
+    '.github/feature-policy/production.json': '{"buildPolicy":{"allow":["candidate.feature"]}}',
+    [spec]: 'export {};',
+    [entry]: `
+      import { copyFileSync } from 'node:fs';
+      copyFileSync('packages/protocol/src/features/embeddedFeaturePolicies.generated.ts', ${JSON.stringify(output)});
+    `,
+    [output]: 'stale',
+  });
+  const { renderRuntimeGeneratedOutputs, runtimeGeneratedInputsChanged } = await import('./commitTreeEntryLoads.mjs');
+  const options = { repo, base: tree, tree, env: process.env };
+  assert.equal(runtimeGeneratedInputsChanged({ ...options, paths: [spec] }), false);
+  const result = await renderRuntimeGeneratedOutputs({ ...options, paths: [entry, spec] });
+  assert.equal(result.files[0]?.[0], output);
+  assert.match(result.files[0][1], /candidate\.feature/u);
+});
+
 test('the Settings English projection prepares embedded feature policy on a Settings-only commit', async t => {
   const producer = 'apps/ui/scripts/generateSettingsDiscoveryEnglish.ts';
   const input = 'apps/ui/sources/text/translations/en.ts';
