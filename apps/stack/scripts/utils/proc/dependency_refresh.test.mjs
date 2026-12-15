@@ -241,6 +241,20 @@ test('fresh provisioner adoption removes installation quarantine while warm and 
   }
 });
 
+test('first adoption refuses a previously adopted installation changed outside the owner', async t => {
+  const fixture = await createTempFixture(t, { prefix: 'hstack-adopted-install-mutation-' });
+  const options = { installDir: fixture.root, env: { ...process.env, HAPPIER_STACK_HOME_DIR: fixture.root,
+    HAPPIER_STACK_SKIP_REFRESH_DEPS: '0', HAPPIER_STACK_DISABLE_REFRESH_DEPS: '0' } };
+  await writeFile(fixture.path('package.json'), '{"private":true}');
+  await mkdir(fixture.path('node_modules'));
+  const modules = fixture.path('node_modules', '.modules.yaml');
+  await writeFile(modules, 'storeDir: /happier/store\n');
+  await adoptDependencyInstallation(options);
+  assert.equal((await inspectDependencyRefresh(options)).admitted, true);
+  await writeFile(modules, 'storeDir: /default/store\n');
+  await assert.rejects(adoptDependencyInstallation(options), { code: 'HAPPIER_DEPENDENCIES_NEED_REFRESH' });
+});
+
 async function borrowedTree(t, { matching = false, scopeLinked = false } = {}) {
   const fixture = await createTempFixture(t, { prefix: 'hstack-borrowed-dependencies-' });
   const owner = fixture.path('owner');

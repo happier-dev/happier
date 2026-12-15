@@ -19,7 +19,7 @@ import { inspectPatchHashDrift, relockPatchHashes, validateRegisteredPatches } f
 import { createWorkspaceBuildWaitNotifier } from './workspaceBuildWaitNotifier.mjs';
 import { reapHistoricalTempRoots } from '../dev_targets/historical_temp_roots.mjs';
 import { admitDependencyReaders, closeDependencyReaderAdmission, DEPENDENCY_LOCK_STALE_AFTER_MS, dependencyWriterEnv, hasDependencyReadLock, inheritedDependencyWriter, waitForDependencyReaders, withDependencyReadLock } from './dependency_consumption.mjs';
-import { assertDependencyGenerationInstalled, createDependencyGeneration, flipDependencyGeneration, newDependencyGenerationName, resolveDependencyGenerationContainer, isDependencyGenerationManaged, moveInPlaceInstallationIntoGeneration, pruneDependencyGenerations, readCurrentDependencyGeneration, readRegisteredDependencyProcesses, retainDependencyGeneration, retargetGenerationWorkspaceLinks } from './dependency_generations.mjs';
+import { assertDependencyGenerationInstalled, createDependencyGeneration, CURRENT_GENERATION_LINK, flipDependencyGeneration, newDependencyGenerationName, resolveDependencyGenerationContainer, isDependencyGenerationManaged, moveInPlaceInstallationIntoGeneration, pruneDependencyGenerations, readCurrentDependencyGeneration, readRegisteredDependencyProcesses, retainDependencyGeneration, retargetGenerationWorkspaceLinks } from './dependency_generations.mjs';
 
 const REFRESH_STATE_VERSION = 7;
 const REFRESH_MARKER = '.happier-stack-dependencies-ready';
@@ -505,6 +505,19 @@ export async function inspectDependencyInputs({ installDir, componentDir = insta
   return { inputPaths, inputSnapshot, dependencyIdentity, installIdentity };
 }
 
+/** pnpm rewrites the installed tree's `.modules.yaml` on every install it runs.
+ * The publication records its digest, so a tree an install outside this owner
+ * changed (2026-12-14: a scratch's `pnpm exec` auto-installed through its
+ * linked node_modules into mac-host's current generation, pruning it to one
+ * project) is no longer admitted and the next consumer refreshes it. */
+async function readInstalledModulesDigest(installDir) {
+  const modules = join(installDir, 'node_modules');
+  const generation = join(modules, CURRENT_GENERATION_LINK);
+  const path = join(existsSync(generation) ? generation : modules, '.modules.yaml');
+  try { return createHash('sha256').update(await readFile(path)).digest('hex'); }
+  catch (error) { if (error.code === 'ENOENT') return null; throw error; }
+}
+
 export async function inspectDependencyRefresh({ installDir, componentDir = installDir, runtimeIdentity, env = process.env }) {
   const borrowedNodeModulesTarget = await inspectBorrowedNodeModulesLink(installDir);
   const commandScratch = env.HAPPIER_REMOTE_EXEC_COMMAND_TEMP;
@@ -538,8 +551,11 @@ export async function inspectDependencyRefresh({ installDir, componentDir = inst
     && generation.generation !== generation.completedGeneration && !currentWriterAttempt;
   const selfReferentialNodeModulesLinkPath = await inspectSelfReferentialNodeModulesLink(installDir);
   const installedIdentity = marker?.version === REFRESH_STATE_VERSION && typeof marker.identity === 'string' ? marker.identity : null;
+  // Publications recorded before this digest existed stay admitted by identity.
+  const modulesChangedOutsideOwner = typeof marker?.modulesDigest === 'string' && !mountedPublication
+    && await readInstalledModulesDigest(captureSource || installDir) !== marker.modulesDigest;
   const admitted = await pathExists(join(installDir, 'node_modules'))
-    && installedIdentity !== null
+    && installedIdentity !== null && !modulesChangedOutsideOwner
     && selfReferentialNodeModulesLinkPath === null && !unfinishedMutation;
   const required = !admitted || (!captureSource && marker.identity !== installIdentity);
   if (required && (borrowedNodeModulesTarget !== null || routedBorrowedView)) {
@@ -547,7 +563,7 @@ export async function inspectDependencyRefresh({ installDir, componentDir = inst
   }
   // A failed generation install never switched generations: the live tree is
   // complete, yet the same inputs must not be retried by every consumer.
-  return { admitted, required, installedIdentity, routedBorrowedView,
+  return { admitted, required, installedIdentity, routedBorrowedView, modulesChangedOutsideOwner,
     failedInstallIdentity: unfinishedMutation || generation?.installationFailure?.liveTreeIntact
       ? generation?.installationFailure?.inputIdentity ?? null : null,
     inputPaths, inputSnapshot, dependencyIdentity, installIdentity, markerPath, selfReferentialNodeModulesLinkPath };
@@ -717,11 +733,14 @@ async function recordDependencyRegeneration({ lockPath, before, force }) {
     const changedIdentity = Object.fromEntries(Object.entries(before.dependencyIdentity)
       .filter(([key, value]) => marker?.dependencyIdentity && marker.dependencyIdentity[key] !== value)
       .map(([key, value]) => [key, { from: marker.dependencyIdentity[key] ?? null, to: value }]));
-    const reason = force ? 'forced' : !before.admitted
+    const reason = force ? 'forced' : before.modulesChangedOutsideOwner
+      ? 'installed-modules-changed-outside-owner' : !before.admitted
       ? before.installedIdentity === null ? 'no-admitted-publication' : 'unfinished-mutation-or-missing-tree'
       : 'inputs-changed';
-    await appendFile(`${lockPath}.history`, `${JSON.stringify({ at: new Date().toISOString(), pid: process.pid, reason,
-      from: before.installedIdentity, to: before.installIdentity, changedInputs, changedIdentity })}\n`);
+    const record = JSON.stringify({ at: new Date().toISOString(), pid: process.pid, reason,
+      from: before.installedIdentity, to: before.installIdentity, changedInputs, changedIdentity, runtime: before.dependencyIdentity });
+    await appendFile(`${lockPath}.history`, `${record}\n`);
+    return record;
   } catch (error) {
     console.error(`[local] could not record dependency regeneration: ${error.message}`);
   }
@@ -781,7 +800,7 @@ export async function withDependencyRefresh({
     const willInstall = canInstall && (force || before.required);
     const willRepairLink = before.selfReferentialNodeModulesLinkPath !== null;
     if (!willInstall && !willRepairLink) return { refreshed: false, reason: before.required ? 'refresh-disabled' : 'up-to-date' };
-    if (willInstall) await recordDependencyRegeneration({ lockPath: context.lockPath, before, force });
+    const regeneration = willInstall ? await recordDependencyRegeneration({ lockPath: context.lockPath, before, force }) : undefined;
     const { stacksNeedingRestart } = willInstall
       ? await prepareDependencyConsumersForRefresh({ installDir, env }) : { stacksNeedingRestart: [] };
     // Cold installation/link repair retains its publication boundary. Warm
@@ -901,9 +920,10 @@ export async function withDependencyRefresh({
     // Only successful installation publishes. The captured identity deliberately
     // precedes installation; a concurrent source edit is the next caller's work.
     await writeJsonAtomic(before.markerPath, { version: REFRESH_STATE_VERSION,
-      identity: before.installIdentity, stacksNeedingRestart,
+      identity: before.installIdentity, stacksNeedingRestart, modulesDigest: await readInstalledModulesDigest(installDir),
       dependencyIdentity: before.dependencyIdentity, inputs: installInputFingerprints(before.inputSnapshot) });
     dependencyWriters.getStore().get(resolveDependencyRefreshLockPath(installDir, env)).installationPublished = true;
+    if (regeneration) console.error(`[dependency-refresh] ${force ? 'forced' : 'refreshed'} ${regeneration}`);
     if (stacksNeedingRestart.length) console.log(`[local] Stacks running on pre-refresh dependencies; restart at the next owner boundary: ${stacksNeedingRestart.join(', ')}`);
     return { refreshed: true, reason: force ? 'forced-refresh' : 'stale-inputs', stacksNeedingRestart };
   });
@@ -947,7 +967,9 @@ export async function adoptDependencyInstallation({ installDir, componentDir = i
     signal?.throwIfAborted();
     if (!marker && !isDependencyRefreshDisabled(env)) await removeInstalledDependencyQuarantine(installDir);
     if (!marker) await writeJsonAtomic(before.markerPath, { version: REFRESH_STATE_VERSION,
-      identity: before.installIdentity, stacksNeedingRestart: [] });
+      identity: before.installIdentity, stacksNeedingRestart: [],
+      modulesDigest: await readInstalledModulesDigest(installDir),
+      dependencyIdentity: before.dependencyIdentity, inputs: installInputFingerprints(before.inputSnapshot) });
     return { refreshed: false, reason: marker ? 'up-to-date' : 'adopted-installation' };
   });
 }

@@ -469,3 +469,38 @@ test('each regeneration records why it ran: the install inputs and toolchain ide
   assert.deepEqual(history[2].changedInputs, []);
   assert.deepEqual(history[2].changedIdentity, { nodeAbi: { from: process.versions.modules, to: '999' } });
 });
+
+test('a generation an install outside the owner changed is not admitted, and the next refresh replaces it', async t => {
+  // 2026-12-14 mac-host: a scratch's `pnpm exec` auto-installed through its linked
+  // node_modules into the current generation (default store, pruned to one
+  // project) and the unchanged marker kept admitting the damaged tree.
+  const { env, installDir } = await setup(t);
+  await moveInPlaceInstallationIntoGeneration(installDir);
+  const install = (version, options = {}) => dependencies.withDependencyRefresh({ installDir, env, generationInstall: true, ...options },
+    async ({ installCwd, publishInstallation }) => {
+      await fakeInstall(installCwd, version);
+      // pnpm records the install it ran in the tree it installed.
+      await writeFile(join(installCwd, 'node_modules', '.modules.yaml'), `storeDir: /happier/store\nversion: ${version}\n`);
+      await publishInstallation();
+    });
+  await install('v2', { force: true });
+  assert.equal((await dependencies.inspectDependencyRefresh({ installDir, env })).admitted, true);
+
+  const generation = join(installDir, 'node_modules', '.happier-dependency-generation');
+  await writeFile(join(generation, '.modules.yaml'), 'storeDir: /default/store\nversion: stray\n');
+  const damaged = await dependencies.inspectDependencyRefresh({ installDir, env });
+  assert.deepEqual({ admitted: damaged.admitted, required: damaged.required, changed: damaged.modulesChangedOutsideOwner },
+    { admitted: false, required: true, changed: true });
+
+  const logs = [];
+  t.mock.method(console, 'error', line => logs.push(String(line)));
+  const repaired = await install('v3');
+  assert.equal(repaired.refreshed, true, 'an ordinary refresh repairs it without force');
+  const history = readFileSync(`${dependencies.resolveDependencyRefreshLockPath(installDir, env)}.history`, 'utf8')
+    .trim().split('\n').map(line => JSON.parse(line));
+  assert.equal(history.at(-1).reason, 'installed-modules-changed-outside-owner');
+  const logged = logs.find(line => line.startsWith('[dependency-refresh] refreshed '));
+  assert.deepEqual(JSON.parse(logged.slice('[dependency-refresh] refreshed '.length)), history.at(-1));
+  assert.equal((await dependencies.inspectDependencyRefresh({ installDir, env })).admitted, true);
+  assert.equal(readInstalled(installDir)[0], 'module.exports = "v3";\n');
+});
