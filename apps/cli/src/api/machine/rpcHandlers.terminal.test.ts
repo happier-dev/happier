@@ -230,7 +230,7 @@ describe('registerMachineTerminalRpcHandlers', () => {
       const command = 'echo recorded-program\n';
       const launchProcess = await resolveDaemonTerminalLaunch({ kind: 'shell_command', command }, { env, platform: 'linux' });
       const program = await manager.ensure({ terminalKey: 'program', sessionId: 'session', cwd,
-        launchProcess });
+        requesterAccountId: 'owner', launchProcess });
       const raw = await manager.ensure({ terminalKey: 'raw', sessionId: 'session', cwd });
       const foreign = await manager.ensure({ terminalKey: 'foreign', sessionId: 'another-session', cwd,
         launchProcess });
@@ -251,6 +251,22 @@ describe('registerMachineTerminalRpcHandlers', () => {
       expect(manager.get(program.terminalId)).toBeUndefined();
       expect(provider.spawned.at(-1)?.params.options).toMatchObject({ cwd, env: { HAPPIER_TEST_RESTART_ENV: 'at-launch' } });
       expect(write.mock.calls.filter(([data]) => data === command)).toHaveLength(3);
+
+      provider.spawned.at(-1)!.pty.exit(7);
+      provider.spawned[2]!.pty.exit(7);
+      expect(manager.readRecordedProgramFailures('owner')).toEqual([
+        expect.objectContaining({ terminalId: restarted.terminalId, terminalKey: 'program', sessionId: 'session',
+          ended: true, exit: { exitCode: 7, signal: null } }),
+      ]);
+      await expect(restartRecorded('wrong-key', restarted.terminalId)).resolves.toMatchObject({ ok: false, errorCode: 'terminal_not_found' });
+      await expect(restartRecorded('foreign', foreign.terminalId)).resolves.toMatchObject({ ok: false, errorCode: 'terminal_forbidden' });
+      const restartedAfterExit = DaemonTerminalEnsureResponseSchema.parse(await restartRecorded('program', restarted.terminalId));
+      expect(restartedAfterExit).toMatchObject({ ok: true, reused: false });
+      if (!restartedAfterExit.ok) throw new Error('Exited recorded program did not restart');
+      expect(manager.get(restartedAfterExit.terminalId)).toMatchObject({ terminalKey: 'program', sessionId: 'session', cwd });
+      expect(manager.get(restarted.terminalId)).toBeUndefined();
+      expect(provider.spawned.at(-1)?.params.options).toMatchObject({ cwd, env: { HAPPIER_TEST_RESTART_ENV: 'at-launch' } });
+      expect(write.mock.calls.filter(([data]) => data === command)).toHaveLength(4);
     } finally {
       write.mockRestore();
       registration.dispose();

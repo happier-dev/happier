@@ -222,9 +222,6 @@ import {
 } from '@/daemon/actionOperations';
 import type { WorkspaceSyncHandoffAdapter } from '@/workspaces/sync/workspaceSyncHandoffAdapter';
 import {
-    registerDaemonLocalServicePreviewSnapshotHandler,
-} from '@/rpc/handlers/daemonLocalServicePreviewSnapshot';
-import {
     registerDaemonLocalServicesMachineRpcHandlers,
     type DaemonLocalServicesMachineRpcRoutes,
 } from '@/rpc/handlers/daemonLocalServices';
@@ -367,7 +364,6 @@ import {
 } from '@/api/clientCompatibility/sessionSyncPendingInputServerContract';
 import { MACHINE_HEARTBEAT_INTERVAL_MS } from '@happier-dev/protocol/machines/machineReachabilityV1';
 import { createTransientSessionMediaReadAllowance } from '@/session/media/readAllowance';
-import type { LocalServicePreviewRoutes } from '@/daemon/local/services/preview/routes';
 import type { DevicesRoleMachineRoutes } from '@/daemon/roles/devices/types';
 import type { ConnectedAccountDaemonRuntime } from '@/daemon/connectedServices/ConnectedAccountDaemonRuntime';
 import type { DaemonConnectedAccountPurposeBindingRuntime } from '@/daemon/connectedServices/purposeBindings/createDaemonConnectedAccountPurposeBindingRuntime';
@@ -3719,12 +3715,6 @@ export class ApiMachineClient {
                             : { executionRunWorkflowObservationSink: options.executionRunWorkflowObservationSink }),
                     },
                 }),
-        });
-    }
-
-    registerLocalServicesPreviewRoutes(localServicesPreview: LocalServicePreviewRoutes): void {
-        registerDaemonLocalServicePreviewSnapshotHandler(this.rpcHandlerManager, {
-            localServicesPreview,
         });
     }
 

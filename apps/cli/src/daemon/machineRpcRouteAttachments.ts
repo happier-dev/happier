@@ -11,14 +11,12 @@ import type { DaemonMachineReachabilityRoutes } from '@/machines/reachability/cr
 import type { AgentIsolationEffectDependencies } from './agentIsolation/agentIsolationProvisioner';
 import type { DaemonMachineGuardRoutes } from '@/rpc/handlers/daemonMachineGuard';
 import type { DaemonStorageRoutes } from '@/rpc/handlers/storage';
-import type { LocalServicePreviewRoutes } from './local/services/preview/routes';
 import type { ConnectedAccountDaemonRuntime } from './connectedServices/ConnectedAccountDaemonRuntime';
 import type { ConnectedServicePoolSelectionRead } from '@/api/machine/rpcHandlers.connectedAccounts';
 import type { DevicesRoleMachineRoutes } from './roles/devices/types';
 
 export type DaemonMachineRpcRouteRegistrar = Pick<
   ApiMachineClient,
-  | 'registerLocalServicesPreviewRoutes'
   | 'registerLocalServicesRoutes'
   | 'registerMachineAccessLossReceiver'
   | 'registerMachineVitalsRoutes'
@@ -45,7 +43,6 @@ type MachineAccessLossReceiverOptions = Parameters<ApiMachineClient['registerMac
 
 export type DaemonMachineRpcRouteAttachmentCache = Readonly<{
   attachMachineAccessLossReceiver(options: MachineAccessLossReceiverOptions): void;
-  attachLocalServicesPreviewRoutes(routes: LocalServicePreviewRoutes): void;
   attachLocalServicesRoutes(routes: DaemonLocalServicesMachineRpcRoutes): void;
   attachMachineVitalsRoutes(routes: DaemonMachineVitalsRoutes): void;
   attachMachineProcessesRoutes(routes: DaemonProcessesRoutes): void;
@@ -75,7 +72,6 @@ export function createDaemonMachineRpcRouteAttachmentCache(input: Readonly<{
   getApiMachineForSessions: () => DaemonMachineRpcRouteRegistrar | null;
   readTeamCredentialQuota?: Parameters<ApiMachineClient['registerTeamCredentialQuotaRead']>[0];
 }>): DaemonMachineRpcRouteAttachmentCache {
-  let localServicesPreviewRoutes: LocalServicePreviewRoutes | null = null;
   let machineAccessLossReceiver: MachineAccessLossReceiverOptions | null = null;
   let localServicesRoutes: DaemonLocalServicesMachineRpcRoutes | null = null;
   let machineVitalsRoutes: DaemonMachineVitalsRoutes | null = null;
@@ -136,21 +132,6 @@ export function createDaemonMachineRpcRouteAttachmentCache(input: Readonly<{
     );
   }
 
-  function localServicesRoutesForCombinedRegistration(): DaemonLocalServicesMachineRpcRoutes | null {
-    if (!localServicesRoutes) return null;
-    if (
-      localServicesPreviewRoutes
-      && localServicesRoutes.localServicesPreview === localServicesPreviewRoutes
-    ) {
-      const {
-        localServicesPreview: _localServicesPreview,
-        ...routesWithoutPreview
-      } = localServicesRoutes;
-      return routesWithoutPreview;
-    }
-    return localServicesRoutes;
-  }
-
   function registerMachineSetupRoutes(registrar: DaemonMachineRpcRouteRegistrar): void {
     if (machineRolesRoutes) registrar.registerMachineRolesRoutes(machineRolesRoutes);
     if (machineIsolationRoutes) registrar.registerMachineIsolationRoutes(machineIsolationRoutes);
@@ -209,18 +190,9 @@ export function createDaemonMachineRpcRouteAttachmentCache(input: Readonly<{
       machineProcessesRoutes = routes;
       input.getApiMachineForSessions()?.registerMachineProcessesRoutes(routes);
     },
-    attachLocalServicesPreviewRoutes(routes) {
-      localServicesPreviewRoutes = routes;
-      if (localServicesRoutes?.localServicesPreview === routes) return;
-      input.getApiMachineForSessions()?.registerLocalServicesPreviewRoutes(routes);
-    },
-
     attachLocalServicesRoutes(routes) {
       localServicesRoutes = routes;
-      const registrationRoutes = localServicesRoutesForCombinedRegistration();
-      if (registrationRoutes) {
-        input.getApiMachineForSessions()?.registerLocalServicesRoutes(registrationRoutes);
-      }
+      input.getApiMachineForSessions()?.registerLocalServicesRoutes(routes);
     },
 
     attachConnectedAccountDaemonRuntime(runtime) {
@@ -266,12 +238,8 @@ export function createDaemonMachineRpcRouteAttachmentCache(input: Readonly<{
       // delay or prevent this canonical command owner from being reattached.
       registerConnectedAccountRuntime(apiMachineForSessions);
       registerConnectedAccountPurposeRuntime(apiMachineForSessions);
-      if (localServicesPreviewRoutes) {
-        apiMachineForSessions.registerLocalServicesPreviewRoutes(localServicesPreviewRoutes);
-      }
-      const registrationRoutes = localServicesRoutesForCombinedRegistration();
-      if (registrationRoutes) {
-        apiMachineForSessions.registerLocalServicesRoutes(registrationRoutes);
+      if (localServicesRoutes) {
+        apiMachineForSessions.registerLocalServicesRoutes(localServicesRoutes);
       }
       if (machineVitalsRoutes) {
         apiMachineForSessions.registerMachineVitalsRoutes(machineVitalsRoutes);

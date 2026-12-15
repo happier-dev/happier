@@ -83,7 +83,6 @@ const harness = vi.hoisted(() => {
     getPeerMediationMachineRpcHandlerManager: vi.fn(() => ({
       invokeLocal: vi.fn(async () => ({ ok: true })),
     })),
-    registerLocalServicesPreviewRoutes: vi.fn(),
     registerLocalServicesRoutes: vi.fn(),
     registerBrowserControlRoutes: vi.fn(),
     registerBrowserContextRoutes: vi.fn(),

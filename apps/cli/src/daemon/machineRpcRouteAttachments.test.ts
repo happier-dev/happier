@@ -218,7 +218,6 @@ describe('daemon machine RPC route attachments', () => {
     };
     const simulatorPreview = { getSnapshot: vi.fn(), dispatchAction: vi.fn() };
     let apiMachineForSessions: null | {
-      registerLocalServicesPreviewRoutes: ReturnType<typeof vi.fn>;
       registerLocalServicesRoutes: ReturnType<typeof vi.fn>;
       replaceDevicesRoleRoutes: ReturnType<typeof vi.fn>;
     } = null;
@@ -226,23 +225,16 @@ describe('daemon machine RPC route attachments', () => {
       getApiMachineForSessions: () => apiMachineForSessions as never,
     });
 
-    cache.attachLocalServicesPreviewRoutes(localServicesPreview as never);
     cache.attachLocalServicesRoutes(localServices as never);
     cache.attachDevicesRoleRoutes({ simulatorPreview: simulatorPreview as never });
 
     apiMachineForSessions = {
-      registerLocalServicesPreviewRoutes: vi.fn(),
       registerLocalServicesRoutes: vi.fn(),
       replaceDevicesRoleRoutes: vi.fn(),
     };
     cache.attachApiMachineForSessions(apiMachineForSessions as never);
 
-    expect(apiMachineForSessions.registerLocalServicesPreviewRoutes).toHaveBeenCalledWith(localServicesPreview);
-    expect(apiMachineForSessions.registerLocalServicesRoutes).toHaveBeenCalledWith({
-      localServicesInventory: localServices.localServicesInventory,
-      localServicesLauncher: localServices.localServicesLauncher,
-      localServicesActions: localServices.localServicesActions,
-    });
+    expect(apiMachineForSessions.registerLocalServicesRoutes).toHaveBeenCalledWith(localServices);
     expect(apiMachineForSessions.replaceDevicesRoleRoutes).toHaveBeenCalledWith({ simulatorPreview });
   });
 
@@ -304,28 +296,5 @@ describe('daemon machine RPC route attachments', () => {
       .toHaveBeenCalledWith(runtime);
   });
 
-  it('lets the combined local-services route family own preview when it arrives first', async () => {
-    const { createDaemonMachineRpcRouteAttachmentCache } = await import('./machineRpcRouteAttachments');
-    const apiMachineForSessions = {
-      registerLocalServicesPreviewRoutes: vi.fn(),
-      registerLocalServicesRoutes: vi.fn(),
-      replaceDevicesRoleRoutes: vi.fn(),
-    };
-    const cache = createDaemonMachineRpcRouteAttachmentCache({
-      getApiMachineForSessions: () => apiMachineForSessions as never,
-    });
-    const preview = { getSnapshot: vi.fn() };
-    const localServices = {
-      localServicesInventory: { getSnapshot: vi.fn(), refreshSnapshot: vi.fn() },
-      localServicesLauncher: { getSnapshot: vi.fn(), startTarget: vi.fn() },
-      localServicesPreview: preview,
-      localServicesActions: { execute: vi.fn() },
-    };
 
-    cache.attachLocalServicesRoutes(localServices as never);
-    cache.attachLocalServicesPreviewRoutes(preview as never);
-
-    expect(apiMachineForSessions.registerLocalServicesRoutes).toHaveBeenCalledWith(localServices);
-    expect(apiMachineForSessions.registerLocalServicesPreviewRoutes).not.toHaveBeenCalled();
-  });
 });

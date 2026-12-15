@@ -15373,7 +15373,6 @@ describe('startDaemonSessionControlRuntime', () => {
 
     it('wires daemon local-service, browser diagnostics, browser recording, and simulator preview routes into machine RPC', async () => {
         vi.mocked(startDaemonControlServer).mockClear();
-        const registerLocalServicesPreviewRoutes = vi.fn();
         const registerLocalServicesRoutes = vi.fn();
         const registerComputerRoutes = vi.fn();
         const registerMachineAccessLossReceiver = vi.fn();
@@ -15401,7 +15400,6 @@ describe('startDaemonSessionControlRuntime', () => {
             spawnResultResolverByKey: new Map(),
             spawnWebhookTimeoutByKey: new Map(),
             getApiMachineForSessions: () => ({
-                registerLocalServicesPreviewRoutes,
                 registerLocalServicesRoutes,
                 registerMachineAccessLossReceiver,
             }) as never,
@@ -15466,7 +15464,6 @@ describe('startDaemonSessionControlRuntime', () => {
             getSnapshot: expect.any(Function),
             startTarget: expect.any(Function),
         }));
-        expect(registerLocalServicesPreviewRoutes).not.toHaveBeenCalled();
         expect(registerLocalServicesRoutes).toHaveBeenCalledWith(expect.objectContaining({
             localServicesInventory: controlServerInput?.localServicesInventory,
             localServicesLauncher: controlServerInput?.localServicesLauncher,
@@ -16916,7 +16913,6 @@ describe('startDaemonSessionControlRuntime', () => {
             spawnResultResolverByKey: new Map(),
             spawnWebhookTimeoutByKey: new Map(),
             getApiMachineForSessions: () => ({
-                registerLocalServicesPreviewRoutes: vi.fn(),
                 registerLocalServicesRoutes: vi.fn(),
             }) as never,
             onBrowserRecordingRoutesReady: registerBrowserRecordingRoutes,
@@ -17120,7 +17116,6 @@ describe('startDaemonSessionControlRuntime', () => {
             spawnResultResolverByKey: new Map(),
             spawnWebhookTimeoutByKey: new Map(),
             getApiMachineForSessions: () => ({
-                registerLocalServicesPreviewRoutes: vi.fn(),
                 registerLocalServicesRoutes: vi.fn(),
                 hasConnectedClientRpcHandler: vi.fn(() => false),
             }) as never,
@@ -17299,7 +17294,6 @@ describe('startDaemonSessionControlRuntime', () => {
                 hasConnectedClientRpcHandler,
                 callConnectedClientRpc,
                 registerMachineAccessLossReceiver: vi.fn(),
-                registerLocalServicesPreviewRoutes: vi.fn(),
                 registerLocalServicesRoutes: vi.fn(),
             }) as never,
             onBrowserRecordingRoutesReady: registerBrowserRecordingRoutes,
@@ -17389,7 +17383,6 @@ describe('startDaemonSessionControlRuntime', () => {
                 hasConnectedClientRpcHandler,
                 callConnectedClientRpc,
                 registerMachineAccessLossReceiver: vi.fn(),
-                registerLocalServicesPreviewRoutes: vi.fn(),
                 registerLocalServicesRoutes: vi.fn(),
             }) as never,
             onBrowserRecordingRoutesReady: registerBrowserRecordingRoutes,

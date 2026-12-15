@@ -3084,7 +3084,6 @@ export async function startDaemon(
         managedServiceSessionClientAccessResolver = resolver;
       },
       onLocalServicesPreviewRoutesReady: (routes) => {
-        machineRpcRouteAttachments.attachLocalServicesPreviewRoutes(routes);
         acquireLocalServicePreviewApplication = routes.acquireNativeApplication;
         resolveLocalServicePreviewApplication = routes.resolveApplication;
       },

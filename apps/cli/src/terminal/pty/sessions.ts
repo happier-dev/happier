@@ -1646,7 +1646,7 @@ export function createTerminalPtySessionManager(params: Readonly<{
     },
     ensure,
     getRecordedRestartInput: terminalId => {
-      const terminal = sessionsById.get(terminalId);
+      const terminal = getSession(terminalId);
       return terminal?.recordedRestart && { ...terminal.recordedRestart, cols: terminal.cols, rows: terminal.rows };
     },
     readRecordedProgramFailures: accountId => allSessions()
