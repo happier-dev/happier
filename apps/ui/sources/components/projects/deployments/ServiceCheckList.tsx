@@ -69,12 +69,7 @@ export function useServiceCheckSelection(active: boolean) {
     React.useState<ManagedConfiguredCheckRow | null>(null);
   const openCheckPage = React.useCallback(
     (row: ManagedConfiguredCheckRow) => {
-      router.push(
-        buildServiceCheckHref({
-          automationId: row.automationId,
-          triggerId: row.triggerId,
-        }) as never,
-      );
+      router.push(buildServiceCheckHref(row) as never);
     },
     [router],
   );
@@ -119,7 +114,7 @@ export function useServiceCheckSelection(active: boolean) {
             },
             content: (
               <ItemList testID="services.checks.detail">
-                <ServiceCheckDetail row={shown} metaInHeader />
+                <ServiceCheckDetail key={shown.key} row={shown} {...(shown.checkId === undefined ? {} : { checkId: shown.checkId })} metaInHeader />
               </ItemList>
             ),
           }
@@ -258,7 +253,7 @@ function ServiceCheckListBody(
     return {
       // The Check's own page, which a narrow press and the pane's Open as page open: open-in-tab/split and drag carry it.
       destination: (row) => ({
-        href: buildServiceCheckHref({ automationId: row.automationId, triggerId: row.triggerId }),
+        href: buildServiceCheckHref(row),
       }),
       glyph: (row) => (
         <RowMark row={row} title={row.native.name} input={input} />
@@ -347,7 +342,7 @@ function ServiceCheckListBody(
         return [title, serviceCheckStatusWord(status), valueText, ruleText].filter(Boolean).join(', ');
       },
       testID: (row) =>
-        `services.checks.row.${row.automationId}.${row.triggerId}`,
+        `services.checks.row.${row.automationId}.${row.triggerId}${row.checkId === undefined ? '' : `.${row.checkId}`}`,
       columnTitles: { title: t(`${k}.columnCheck`) },
     };
   }, [facts, input, scope, offlineObservers, settling]);

@@ -4,6 +4,7 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1 } from '@happier-dev/deployment-protocol/v1';
 import { createDeploymentEnvironmentHeaderV1 } from '@happier-dev/deployment-protocol/testing/v1';
 import { createDeploymentEnvironmentDetailV1 } from '@happier-dev/deployments/testing/v1';
+import type { HealthCheckSourceConfigV1 } from '@happier-dev/protocol/deployments/healthCheckSourceV1';
 
 import { act, renderScreen, standardCleanup } from '@/dev/testkit';
 import {
@@ -39,7 +40,10 @@ const healthCheckSummary = (id: string) => createAutomationDefinitionSummary({ i
 const checkRowId = (id: string) => `services.checks.row.${id}.${healthCheckSummary(id).triggers[0]!.id}`;
 
 /** The saved Check's private definition as the Home answers it (managedOperationalInventory.test's fixture shape). */
-async function healthCheckDetail(id: string, endpoint = 'https://shop.example/ready') {
+async function healthCheckDetail(id: string, endpoint = 'https://shop.example/ready',
+  checks: HealthCheckSourceConfigV1['checks'] = [{ checkId: 'readiness',
+    kind: { pluginId: HEALTH_CHECK_BUILTIN_PLUGIN_ID_V1, localId: 'http' }, binding: { kind: 'healthCheck' },
+    config: { endpoint, expectStatus: 204 }, periodMs: 300_000, consecutiveFailuresBeforeAlerting: 1 }]) {
   const { sealAutomationTriggerDefinitionStoredEnvelopeV1 } = await import('@happier-dev/protocol/automations/automationTriggerDefinitionStoredContent');
   const { AutomationDefinitionDetailSchema } = await import('@happier-dev/protocol/automations/automationApiV3');
   const { AutomationSourceSelectorIdV1Schema } = await import('@happier-dev/protocol/automations/automationEventDeclarationV1');
@@ -54,17 +58,90 @@ async function healthCheckDetail(id: string, endpoint = 'https://shop.example/re
       binding: { v: 1, automationId: summary.id, triggerId: trigger.id, triggerRevision: trigger.revision,
         triggerKind: 'pluginEvent', eventRef: trigger.eventRef, sourceSelectorId: AutomationSourceSelectorIdV1Schema.parse(trigger.sourceSelectorId) },
       definition: { v: 1, sourceInstanceId: `health:shop:${id}`, displayLabel: `Check ${id}`,
-        sourceConfig: { v: 1, subject: { kind: 'environment', environmentId: 'shop' }, checks: [{ checkId: 'readiness',
-          kind: { pluginId: HEALTH_CHECK_BUILTIN_PLUGIN_ID_V1, localId: 'http' }, binding: { kind: 'healthCheck' },
-          config: { endpoint, expectStatus: 204 }, periodMs: 300_000, consecutiveFailuresBeforeAlerting: 1 }] },
+        sourceConfig: { v: 1, subject: { kind: 'environment', environmentId: 'shop' }, checks },
         filter: null, maximumObservationAgeMs: null },
     })) }] });
 }
 
+it('lists each saved Environment check with its own status, measurement and rule', async () => {
+  const { createEmptyPluginAccountKvRowV1, setPluginAccountKvEntryV1 } = await import('@happier-dev/protocol/plugins/data/accountKvV1');
+  const { healthResultCheckpointKey, healthResultProjectionSchema, healthResultSourceSchema } = await import('@happier-dev/plugins-machine-services/health-results');
+  const { plugin } = await import('../../../../../packages/plugins/machine-services/src/manifest');
+  const { ingestPluginManifestV2 } = await import('@happier-dev/protocol/plugins/manifest/ingest');
+  const { PluginAccountAvailabilityIntentReadResponseV1Schema, createPackageAssetArchiveV1 } = await import('@happier-dev/protocol/plugins/availability');
+  const { replacePluginAccountAvailabilityProjection } = await import('@/sync/domains/plugins/availability/projection');
+  const checks = [
+    { checkId: 'dispatch', name: 'Dispatch latency', route: '/shipments', threshold: 1_000, value: 9, status: 'up' },
+    { checkId: 'arrival', name: 'Arrival latency', route: '/arrival-estimate', threshold: 100, value: 222, status: 'degraded' },
+  ] as const;
+  const detail = await healthCheckDetail('1', undefined, checks.map(check => ({
+    checkId: check.checkId, kind: { pluginId: 'happier.telemetry', localId: 'key-flow' }, binding: { kind: 'healthCheck' },
+    config: { name: check.name, environmentId: 'shop', serviceName: 'app',
+      measure: { kind: 'route', routes: [{ method: 'GET', route: check.route }], statistic: 'p95' },
+      windowMs: 86_400_000, threshold: { operator: 'above', value: check.threshold } },
+    periodMs: 300_000, consecutiveFailuresBeforeAlerting: 1,
+  })));
+  const trigger = detail.triggers[0]!;
+  if (trigger.kind !== 'pluginEvent') throw new Error('Expected saved Check trigger');
+  const sourceInstanceId = 'health:shop:1';
+  const checkpoint = createEmptyPluginAccountKvRowV1();
+  const observedAt = Date.now();
+  setPluginAccountKvEntryV1(checkpoint, healthResultCheckpointKey(sourceInstanceId), {
+    source: healthResultSourceSchema.parse({ sourceInstanceId, subject: { kind: 'environment', environmentId: 'shop' } }),
+    current: healthResultProjectionSchema.parse({ v: 1,
+      members: [{ automationId: detail.id, triggerId: trigger.id, triggerRevision: trigger.revision, sourceSelectorId: trigger.sourceSelectorId }],
+      checks: checks.map(check => ({ checkId: check.checkId, result: { status: check.status, observedAt,
+        evidence: { v: 1, items: [{ source: { kind: 'alert', label: check.name }, author: { kind: 'process' },
+          text: `Observed ${check.value} ms` }] },
+        measurements: { measure: 'p95', value: check.value, unit: 'ms', basis: 'metric_points', producers: [],
+          window: { since: observedAt - 86_400_000, until: observedAt }, completeness: 'complete', reasons: [] },
+      } })),
+    }),
+  }, undefined);
+  const parsed = ingestPluginManifestV2(plugin.manifest);
+  if (!parsed.ok) throw new Error('Expected bundled Health Checks manifest');
+  const archive = createPackageAssetArchiveV1({ manifest: parsed.manifest,
+    files: parsed.manifest.contributes.resources.flatMap(resource => resource.source !== 'dynamic' && resource.kind === 'asset'
+      ? [{ path: resource.path, bytes: new TextEncoder().encode('{}') }] : []) });
+  if (!archive) throw new Error('Expected bundled Health Checks archive');
+  const availability = PluginAccountAvailabilityIntentReadResponseV1Schema.parse({ availabilityCursor: 1,
+    hostingCapability: { enabled: false },
+    intent: { pluginId: plugin.manifest.id, desiredVersion: plugin.manifest.version, enabled: true,
+      offlineUiHosting: 'disabled', writableCollections: [], revision: 'health-kinds' },
+    release: { ref: { pluginId: plugin.manifest.id, version: plugin.manifest.version },
+      archiveDigestSha256: `sha256:${'a'.repeat(64)}`, normalizedManifest: plugin.manifest, collectionContracts: [], uiSlots: [],
+      packageAssetArchive: archive.descriptor },
+    packageAssets: [], uiArtifacts: [] });
+  await account.restore({ serverIdentityId: 'srv_monitoring_individual_checks', machines: [], httpAnswers: {
+    'POST /v3/automations/query': { body: { automations: [detail], nextCursor: null } },
+    [`GET /v1/account/plugin-storage/${HEALTH_CHECK_BUILTIN_PLUGIN_ID_V1}`]:
+      { body: { status: 'present', revision: 1, content: { t: 'plain', v: checkpoint } } },
+  } });
+  await act(async () => {
+    const scope = storage.getState().settingsScope!;
+    replacePluginAccountAvailabilityProjection({ scope, snapshot: { availabilityCursor: 1,
+      intentReads: [{ pluginId: plugin.manifest.id, response: availability }], materializations: [], snapshots: [] } });
+    storage.setState({ automations: { '1': healthCheckSummary('1') }, isDataReady: true, automationDefinitionNextCursor: null });
+  });
+  const screen = await renderScreen(<InboxArtifactSourceBoundary>
+    <AppPaneProvider><MonitoringScreen /></AppPaneProvider>
+  </InboxArtifactSourceBoundary>);
+  const rowLabels = () => screen.tree.root.findAll(node => typeof node.type === 'string'
+    && node.props.testID?.startsWith(checkRowId('1')) && typeof node.props.accessibilityLabel === 'string')
+    .map(node => node.props.accessibilityLabel as string);
+  await vi.waitFor(() => expect(rowLabels()).toEqual(expect.arrayContaining([expect.stringMatching(/222 ms.*100 ms/)])));
+  const distinctRows = [...new Set(rowLabels())];
+  expect(distinctRows).toHaveLength(2);
+  expect(distinctRows).toEqual(expect.arrayContaining([
+    expect.stringMatching(/^Dispatch latency, Passing, 9 ms, .*limit 1\.00 (?:s|sec)\b/),
+    expect.stringMatching(/^Arrival latency, Failing, 222 ms, .*limit 100 ms/),
+  ]));
+});
+
 // Partly read results (a Check's health history) are facts of listed rows, not missing rows: no "haven't loaded" line.
 it('lists saved Checks without a "haven\'t loaded" line while only their results are partly read', async () => {
   await account.restore({ serverIdentityId: 'srv_monitoring_checks_results', machines: [], httpAnswers: {
-    'POST /v3/automations/query': { body: { automations: await Promise.all(['1', '2'].map(healthCheckDetail)), nextCursor: null } } } });
+    'POST /v3/automations/query': { body: { automations: await Promise.all(['1', '2'].map(id => healthCheckDetail(id))), nextCursor: null } } } });
   await act(async () => { storage.setState({ automations: { '1': healthCheckSummary('1'), '2': healthCheckSummary('2') }, isDataReady: true, automationDefinitionNextCursor: null }); });
   const screen = await renderScreen(<InboxArtifactSourceBoundary>
     <AppPaneProvider><MonitoringScreen /></AppPaneProvider>
@@ -74,7 +151,7 @@ it('lists saved Checks without a "haven\'t loaded" line while only their results
 });
 
 it('shows saved Checks from the next Automation page without requiring Show more', async () => {
-  const [first, second] = await Promise.all(['1', '2'].map(healthCheckDetail));
+  const [first, second] = await Promise.all(['1', '2'].map(id => healthCheckDetail(id)));
   const nextPage = createDeferred<void>();
   await account.restore({ serverIdentityId: 'srv_monitoring_checks_paged', machines: [], httpAnswers: {
     'POST /v3/automations/query': { select: input => {

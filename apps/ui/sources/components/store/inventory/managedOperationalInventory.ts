@@ -19,6 +19,7 @@ import { t } from '@/text';
 import type { InstalledAppRow, InstalledAppsResult } from '../catalog/storeApps';
 import { buildDeploymentEnvironmentHref } from '@/components/projects/deployments/deploymentNavigation';
 import { readServerAccountScopeOwnerLifetime } from '@/sync/domains/scope/serverAccountScope';
+import { retainDeep } from '@/sync/domains/state/structuralSharing';
 import { useConfiguredCheckDefinitions, configuredCheckDefinitionKey, CONFIGURED_CHECK_DEFINITION_LOADING, type ConfiguredCheckDefinitionFacts, type ConfiguredCheckSelection } from './useConfiguredCheckDefinitions';
 
 /** Saved backup configuration, independent of whether a backup has ever run. */
@@ -77,6 +78,7 @@ const NO_SERVER_IDS: readonly string[] = Object.freeze([]);
 /** A saved Check, known from its Automation summary alone, so one that has never run is still listed. */
 export type ManagedConfiguredCheckRow = Readonly<{
     kind: 'configuredCheck'; key: string; scope: ServerAccountScope; automationId: string; triggerId: string; native: AutomationDefinition;
+    checkId?: string;
     lastResults: ConfiguredHealthResultsState;
     definitionFacts: ConfiguredCheckDefinitionFacts;
 }>;
@@ -231,6 +233,7 @@ export function useManagedConfiguredChecks(input: StoreInstalledInput, demand: S
     const scope = admitted.scope;
     const listed = demand.presented && !!scope && !input.projectKey && !input.machine;
     const triggerId = selection?.triggerId;
+    const addressed = selection !== undefined;
     const ready = useStorage(state => listed && state.isDataReady);
     const lifetime = React.useMemo(() => admitted.binding ? readServerAccountScopeOwnerLifetime(admitted.binding) : null, [admitted.binding]);
     const complete = completeCoverage && !selection;
@@ -245,18 +248,35 @@ export function useManagedConfiguredChecks(input: StoreInstalledInput, demand: S
         const byKey = new Map(previous.current.map(row => [row.key, row]));
         const next = automations.flatMap(native => native.triggers.flatMap((trigger): ManagedConfiguredCheckRow[] => {
             if ((triggerId !== undefined && trigger.id !== triggerId) || !isPluginEventAutomationTrigger(trigger) || !isHealthCheckEventSourceV1(trigger)) return [];
-            const key = serverAccountScopedResourceKey(scope, 'configured-check', native.id, trigger.id);
-            const retained = byKey.get(key);
             const lastResults = !healthResults ? CONFIGURED_HEALTH_LOADING : 'kind' in healthResults.value ? healthResults.value
                 : configuredHealthResultsForTrigger(healthResults.value, native.id, trigger);
             const definitionFacts = definitions.byTrigger.get(configuredCheckDefinitionKey(native.id, trigger.id)) ?? CONFIGURED_CHECK_DEFINITION_LOADING;
-            if (definitionFacts.kind === 'available' && definitionFacts.checks.length === 0) return [];
-            return [retained?.native === native && retained.lastResults === lastResults && retained.definitionFacts === definitionFacts ? retained
-                : { kind: 'configuredCheck', key, scope, automationId: native.id, triggerId: trigger.id, native, lastResults, definitionFacts }];
+            const makeRow = (facts: ConfiguredCheckDefinitionFacts, results: ConfiguredHealthResultsState, checkId?: string): ManagedConfiguredCheckRow => {
+                const key = serverAccountScopedResourceKey(scope, 'configured-check', native.id, trigger.id, ...(checkId === undefined ? [] : [checkId]));
+                const retained = byKey.get(key);
+                const keptFacts = retainDeep(retained?.definitionFacts, facts);
+                const keptResults = retainDeep(retained?.lastResults, results);
+                if (retained?.native === native && retained.lastResults === keptResults && retained.definitionFacts === keptFacts) return retained;
+                return { kind: 'configuredCheck', key, scope, automationId: native.id, triggerId: trigger.id, native,
+                    ...(checkId === undefined ? {} : { checkId }), lastResults: keptResults, definitionFacts: keptFacts };
+            };
+            if (definitionFacts.kind !== 'available') return [makeRow(definitionFacts, lastResults)];
+            if (definitionFacts.checks.length === 0) return [];
+            // An addressed trigger still serves its existing detail consumers. Collections list individual saved checks.
+            if (addressed) return [makeRow(definitionFacts, lastResults)];
+            const resultsByCheckId = lastResults.kind === 'available'
+                ? new Map(lastResults.checks.map(check => [check.checkId, check])) : null;
+            const multiple = definitionFacts.checks.length > 1;
+            return definitionFacts.checks.map(check => {
+                const result = resultsByCheckId?.get(check.checkId);
+                const ownResults = lastResults.kind === 'available' && (lastResults.checks.length !== (result ? 1 : 0))
+                    ? { ...lastResults, checks: result ? [result] : [] } : lastResults;
+                return makeRow(multiple ? { ...definitionFacts, checks: [check] } : definitionFacts, ownResults, multiple ? check.checkId : undefined);
+            });
         }));
         if (next.length !== previous.current.length || next.some((row, index) => row !== previous.current[index])) previous.current = next.length === 0 ? EMPTY_CHECK_ROWS : next;
         return previous.current;
-    }, [automations, listed, scope, healthResults, definitions.byTrigger, definitions.read, triggerId]);
+    }, [automations, listed, scope, healthResults, definitions.byTrigger, definitions.read, triggerId, addressed]);
     return React.useMemo<ConfiguredCheckResult>(() => {
         if (!scope) return { rows: EMPTY_CHECK_ROWS, coverage: admitted.coverage };
         if (input.projectKey || input.machine) return { rows: EMPTY_CHECK_ROWS, coverage: 'available' };
