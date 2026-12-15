@@ -1070,6 +1070,7 @@ if [ "$list_execution_workers" = 0 ]; then
 fi
 # Stamp the run before routing or control-scope re-entry. Sibling worker
 # preparations and the payload will all inherit this same arrival.
+placement_carried_arrival=$admission_arrived_at
 if [ "$select_git_worker" = 0 ] && [ "$list_execution_workers" = 0 ]; then
   if [ -z "$admission_arrived_at" ]; then
     admission_arrived_at=$(date +%s%3N 2>/dev/null) || admission_arrived_at=
@@ -1741,7 +1742,7 @@ identity_capacity=unknown"
   if [ "$heavyweight_placement_required" -eq 1 ]; then
     probe="$probe
 if [ \"\$platform\" = linux ]; then
-  budget=\$(HAPPIER_ADMISSION_SAMPLE_HOST_RESERVE_KIB=$(quote_remote "$sample_host_reserve") $(quote_remote "$remote_executor_repo/apps/stack/bin/hstack-exec") --heavyweight-memory-sample$placement_identity_sample_options) || exit 1
+  budget=\$(HAPPIER_ADMISSION_SAMPLE_HOST_RESERVE_KIB=$(quote_remote "$sample_host_reserve") HAPPIER_COMMIT_GATE_ARRIVED_AT=$(quote_remote "$admission_arrived_at") HAPPIER_ADMISSION_SAMPLE_QUEUE_FIRST=${queue_first_option:+1} $(quote_remote "$remote_executor_repo/apps/stack/bin/hstack-exec") --heavyweight-memory-sample$placement_identity_sample_options) || exit 1
   achievable_memory=\$(printf '%s\\n' \"\$budget\" | sed -n 's/.*\"achievableMemoryKiB\":\([0-9][0-9]*\).*/\1/p')
   [ -n \"\$achievable_memory\" ] || achievable_memory=unknown
   unreserved_memory=\$(printf '%s\\n' \"\$budget\" | sed -n 's/.*\"unreservedMemoryKiB\":\(-\{0,1\}[0-9][0-9]*\).*/\1/p')
@@ -1847,6 +1848,7 @@ read_fresh_cache() {
     cached_sample=$(printf '%s\n' "$cached_sample" | awk -v key="$placement_identity_key" '{
       split($27, floor, ":")
       matches = key != "" && floor[2] == key && floor[1] ~ /^[0-9]+$/
+      if (key != "" && !matches) $26 = "unknown"
       $27 = matches ? floor[1] : "unknown"
       if (NF >= 31 && !matches) $29 = "unknown"
       print
@@ -1914,7 +1916,9 @@ probe_target() {
   sample_host_reserve=
   if [ -n "$placement_identity_key" ]; then
     sample_host_reserve=$(execution_target_host_memory_floor_kib "$number")
-    command_key="$command_key:reserve:$sample_host_reserve"
+    # Queue position affects expected start. Fresh arrivals may share the
+    # short-lived probe, a carried arrival keeps its own place within its tier.
+    command_key="$command_key:reserve:$sample_host_reserve:rank:${queue_first_option:+1}:$placement_carried_arrival"
   fi
   cache_path="$cache_dir/$name.cache"
   now=$(date +%s)

@@ -950,6 +950,7 @@ process.exitCode = 37;`);
 
 test('native worker grants use the original arrival before running the payload', { skip: process.platform !== 'linux', timeout: 60_000 }, async t => {
   const fixture = await runtimeAdmissionTransportFixture(t, { rawTransport: true });
+  const controller = await isolatedRoutingController(fixture);
   const worker = fixture.workers.starved;
   await worker.pressure.release();
   await waitForRuntime(async () => (await worker.brokerStatus()).activeCount === 0, () => 'fixture pressure slot was not released');
@@ -963,7 +964,7 @@ test('native worker grants use the original arrival before running the payload',
   for (const [options, arrivedAt] of [[['--queue-first'], originalArrival], [[], originalArrival + 1000]]) {
     const inherited = options.length > 0;
     const remoteOptions = inherited ? options : [`--env=HAPPIER_COMMIT_GATE_ARRIVED_AT=${arrivedAt}`];
-    const result = spawnSync('/bin/sh', [launcher, '--allow-target', '--target=starved', ...remoteOptions,
+    const result = spawnSync('/bin/sh', [controller, '--allow-target', '--target=starved', ...remoteOptions,
       '--', 'node', '--test', 'focused.test.mjs'], {
       ...fixture.invocation,
       env: { ...fixture.invocation.env, HAPPIER_COMMIT_GATE_ARRIVED_AT: String(originalArrival) },
@@ -2655,6 +2656,13 @@ case "$*" in
   *getconf*)
     printf '%s\\n' "$*" >> "$FIXTURE_TRACE"
     case "$*" in
+      *HAPPIER_COMMIT_GATE_ARRIVED_AT=*1700000*HAPPIER_ADMISSION_SAMPLE_QUEUE_FIRST=*--identity-arg=vitest*)
+        delay=60000
+        case "$*" in
+          *linux1-host*1700000000000*HAPPIER_ADMISSION_SAMPLE_QUEUE_FIRST=1*) delay=1000 ;;
+          *linux1-host*) delay=900000 ;;
+        esac
+        printf '%s\\n' "${placementSample({ ceilingKiB: gibKiB(8), achievableKiB: gibKiB(8), expectedStartMs: '$delay', identityFloorKiB: gibKiB(2) })}"; exit 0 ;;
       *linux1-host*--class=compilation*--identity-cwd=.*--projects=.*--identity-arg=node*--identity-arg=scripts/workspaces/commitPackageTypecheck.mjs*)
         printf '%s\\n' '${placementSample({ ceilingKiB: gibKiB(20), identityFloorKiB: gibKiB(25) })}'; exit 0 ;;
       *linux1-host*--class=compilation*)
@@ -2681,6 +2689,22 @@ exec "${ssh}.fixture" "$@"
   const probes = await readFile(fixture.invocation.env.FIXTURE_TRACE, 'utf8');
   assert.doesNotMatch(probes, /private-file|another-file/);
   assert.equal(probes.match(/--heavyweight-memory-sample/g)?.length, 4, 'one observation per worker for each distinct identity');
+
+  // Same suite, same warm probe cache. Only the older priority arrival beats nl3.
+  for (const [arrival, queueFirst, worker] of [
+    ['1700000000000', false, 'nl3'], ['1700000000000', true, 'linux1'], ['1700000001000', true, 'nl3'],
+  ]) {
+    await writeFile(fixture.invocation.env.DISPATCHES, '');
+    const result = await runExactTreeValidation({ repo, toolingTree: tree,
+      env: { ...fixture.invocation.env, HAPPIER_COMMIT_TYPECHECK_DIR: state,
+        HAPPIER_COMMIT_TYPECHECK_WORKERS: 'linux1 nl3', HAPPIER_COMMIT_GATE_ARRIVED_AT: arrival },
+      request: { green: tree, component: 'apps/ui/sources', resourceClass: 'focused-validation-ui',
+        queueFirst, command: ['pnpm', 'exec', 'vitest', 'run', 'private-file.test.ts'] } });
+    // Both transfers fail before the payload. The last fallback is not the first choice.
+    assert.equal(result.code, 'worker-git-push-failed');
+    const first = (await readFile(fixture.invocation.env.DISPATCHES, 'utf8')).split('\n', 1)[0];
+    assert.match(first, new RegExp(worker + '-host'));
+  }
 
   // The generic compiler fits linux1 cold, but this package worker's measured peak exceeds its ceiling.
   await writeFile(fixture.invocation.env.DISPATCHES, '');
@@ -2878,9 +2902,24 @@ test('AUTO ranks waiting workers by projected start, not by memory waves', { ski
     nl3: placementSample({ achievableKiB: gibKiB(16), ceilingKiB: gibKiB(200), queuedKiB: gibKiB(8), expectedStartMs: 900_000 }),
     nl1: placementSample({ achievableKiB: gibKiB(16), ceilingKiB: gibKiB(100), queuedKiB: gibKiB(32), expectedStartMs: 60_000 }),
   });
-  const result = spawnSync('/bin/sh', [launcher, '--', 'node', '--test', 'focused.test.mjs'], fixture.invocation);
+  const controller = await isolatedRoutingController(fixture);
+  const result = spawnSync('/bin/sh', [controller, '--', 'node', '--test', 'focused.test.mjs'], fixture.invocation);
   assert.equal(result.status, 0, result.stderr);
   assert.equal(result.stdout, 'remote:nl1\n', 'the shortest projected start wins');
+});
+
+test('a warm unnamed web export probe keeps the broker queue projection', { skip: process.platform !== 'linux' }, async t => {
+  const capacity = { totalKiB: gibKiB(128), achievableKiB: gibKiB(64), ceilingKiB: gibKiB(100) };
+  const fixture = await placementFleet(t, {
+    nl3: placementSample({ ...capacity, queuedKiB: gibKiB(8), expectedStartMs: 900_000 }),
+    nl1: placementSample({ ...capacity, queuedKiB: gibKiB(32), expectedStartMs: 60_000 }),
+  });
+  for (const phase of ['cold', 'warm']) {
+    const result = spawnSync('/bin/sh', [launcher, '--select-git-worker', '--',
+      'node', 'apps/stack/scripts/build/build_source_web_ui.mjs', '{}'], fixture.invocation);
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(result.stdout, 'nl1\n', phase);
+  }
 });
 
 test('AUTO ranks workers that can start now by current headroom despite different recorded run times', { skip: process.platform !== 'linux' }, async t => {
@@ -2920,7 +2959,8 @@ test('AUTO ranks waiting workers by projected finish: queue start plus that work
   await mkdir(join(fixture.stackDir, 'dev-target-command-load-native'), { recursive: true });
   await writeFile(join(fixture.stackDir, 'dev-target-command-load-native', 'duration-projection.json'),
     JSON.stringify({ schemaVersion: 1, durations: {}, targets: { slow: own, fast: quick } }));
-  const result = spawnSync('/bin/sh', [launcher, '--', 'node', '--test', 'focused.test.mjs'], fixture.invocation);
+  const controller = await isolatedRoutingController(fixture);
+  const result = spawnSync('/bin/sh', [controller, '--', 'node', '--test', 'focused.test.mjs'], fixture.invocation);
   assert.equal(result.status, 0, result.stderr);
   assert.equal(result.stdout, 'remote:fast\n', 'a short queue on a slow worker finishes later');
 });

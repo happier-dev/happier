@@ -710,6 +710,10 @@ export function createAdmissionBroker({ root,
   function accountedCpuCores(item, workers) {
     return workers ?? item.workerCeiling;
   }
+  function validQueuePosition(request) {
+    return (request.queueFirst === undefined || typeof request.queueFirst === 'boolean')
+      && (request.arrivedAt === undefined || (Number.isSafeInteger(request.arrivedAt) && request.arrivedAt >= 0));
+  }
   function validCpuRequest(request) {
     return request.cpuCost === undefined || request.cpuCost === 'host' || request.cpuCost === 'workers'
       || (Number.isSafeInteger(request.cpuCost) && request.cpuCost > 0);
@@ -1941,7 +1945,7 @@ export function createAdmissionBroker({ root,
         const valid = identity && typeof identity.resourceClass === 'string' && typeof identity.component === 'string'
           && typeof identity.entry === 'string' && Number.isSafeInteger(identity.floorKiB) && identity.floorKiB > 0
           && Array.isArray(identity.projects) && identity.projects.every(project => typeof project === 'string')
-          && validCompilerBudget(identity) && validHostMemoryFloor(identity);
+          && validCompilerBudget(identity) && validHostMemoryFloor(identity) && validQueuePosition(request);
         const snapshot = observedStatus();
         const named = valid ? { resourceClass: identity.resourceClass, className: identity.resourceClass,
           component: identity.component, entry: identity.entry, projects: identity.projects, floorKiB: identity.floorKiB,
@@ -1959,7 +1963,8 @@ export function createAdmissionBroker({ root,
           placement = { identityFloorKiB, identityMemoryCapacityFits,
             expectedStartMs: identityMemoryCapacityFits ? projectedArrivalStartMs(now, { ...named, floorKiB: identityFloorKiB,
               cores: hasWorkerPolicy ? minimumCpuCores(named) : HEAVYWEIGHT_COMMAND_RESOURCES[identity.resourceClass]?.cpuCores ?? 1,
-              arrivedAt: now, arrivalOrder: Infinity, queueFirst: false, ownPriority: rank, headPriority: rank }) : null };
+              arrivedAt: request.arrivedAt ?? now, arrivalOrder: Infinity, queueFirst: request.queueFirst === true,
+              ownPriority: rank, headPriority: rank }) : null };
         }
         send(socket, { kind: 'sample', ...(request.includeQueue === true ? { queue: queueSnapshot() } : {}), ...placement }, snapshot);
         socket.end(); return;
@@ -2065,8 +2070,7 @@ export function createAdmissionBroker({ root,
         || !validCompilerBudget(request)
         || (request.compilerMemoryMeasurement !== undefined && (request.compilerMemoryMeasurement !== true
           || !isTypeScriptCompilationClass(request.resourceClass ?? request.className)))
-        || (request.queueFirst !== undefined && typeof request.queueFirst !== 'boolean')
-        || (request.arrivedAt !== undefined && (!Number.isSafeInteger(request.arrivedAt) || request.arrivedAt < 0))
+        || !validQueuePosition(request)
         || !validHostMemoryFloor(request)
         || (request.minimumFreeBytes !== undefined
           && (!Number.isSafeInteger(request.minimumFreeBytes) || request.minimumFreeBytes < 0))

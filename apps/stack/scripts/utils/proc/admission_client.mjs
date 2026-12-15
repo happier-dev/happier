@@ -263,6 +263,12 @@ async function runPayload({ command, args, env, signal, onProgress }) {
   });
 }
 
+function admissionArrival(env) {
+  const carriedArrival = Number(env.HAPPIER_COMMIT_GATE_ARRIVED_AT);
+  const now = Date.now();
+  return Number.isSafeInteger(carriedArrival) && carriedArrival > 0 ? Math.min(now, carriedArrival) : now;
+}
+
 /** The client retains canonical filesystem custody until the payload finishes.
  * Its kernel slot can be released at the end of source compilation. Broker
  * loss only reconnects control, never the payload.
@@ -294,9 +300,7 @@ export async function runAdmittedTask({ root, className, floorKiB, machine,
   // its main step and the commands it starts (P03 ruling 2026-12-14). A commit
   // packet's original arrival, a worker dispatch's or this first admission's
   // travels in the environment under the packet's historical name.
-  const carriedArrival = Number(env.HAPPIER_COMMIT_GATE_ARRIVED_AT);
-  const runArrivedAt = Number.isSafeInteger(carriedArrival) && carriedArrival > 0
-    ? Math.min(Date.now(), carriedArrival) : Date.now();
+  const runArrivedAt = admissionArrival(env);
   env = { ...env, HAPPIER_COMMIT_GATE_ARRIVED_AT: String(runArrivedAt) };
   // Acquire the selected host-global coherence slot jointly with memory. A queued
   // checkout holds neither resource. A nested API must inherit the same lease.
@@ -1042,8 +1046,11 @@ export async function runAdmissionClient(argv = process.argv.slice(2)) {
         cpuCost: resolveAdmissionCpuCost(value('class')) }
       // Placement's sample for a routed command: the broker answers the floor it would reserve for this identity.
       : { kind: 'sample', ...(options.includes('--queue-snapshot') ? { includeQueue: true } : {}),
-        ...(identity.entry !== undefined && resourceClass ? { identity: { ...identity, ...workerMemoryPolicy,
-          resourceClass, floorKiB: Number(value('floor-kib')), projects: projects ?? [] } } : {}) });
+        ...(identity.entry !== undefined && resourceClass ? {
+          arrivedAt: admissionArrival(process.env),
+          queueFirst: process.env.HAPPIER_ADMISSION_SAMPLE_QUEUE_FIRST === '1',
+          identity: { ...identity, ...workerMemoryPolicy, resourceClass, floorKiB: Number(value('floor-kib')), projects: projects ?? [] },
+        } : {}) });
     if (options.includes('--check')) process.exitCode = sample.kind === 'admitted' ? 0 : 1;
     else {
       const selected = options.includes('--active-count') ? sample.activeCount

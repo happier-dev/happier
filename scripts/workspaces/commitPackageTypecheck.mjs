@@ -2167,7 +2167,7 @@ async function typecheckWorkerConnections(primary, env, resourceClass, includeDi
   return { connections, resourceClass };
 }
 
-function selectGitTypecheckWorker(primary, env, scope, candidates, excluded, log, resourceClass, lockScope, exact, entry, projects) {
+function selectGitTypecheckWorker(primary, env, scope, candidates, excluded, log, resourceClass, lockScope, exact, entry, projects, queueFirst) {
   const launcher = join(primary, 'apps/stack/bin/hstack-exec');
   // Rank the remote admission envelope. The direct coherence command owns a
   // private index on the primary checkout and has a different placement policy.
@@ -2182,7 +2182,7 @@ function selectGitTypecheckWorker(primary, env, scope, candidates, excluded, log
         ? ['--identity-cwd=.', `--projects=${projects}`, '--identity-arg=node', `--identity-arg=${entry}`] : []),
       '--', 'node', entry, '--compiler-admitted'];
   const blocked = [env.HSTACK_EXEC_PRE_DISPATCH_EXCLUDED_TARGETS, ...excluded].filter(Boolean).join(' ');
-  const selected = spawnSync(launcher, ['--select-git-worker', ...argv], {
+  const selected = spawnSync(launcher, ['--select-git-worker', ...(queueFirst ? ['--queue-first'] : []), ...argv], {
     cwd: primary, env: { ...env, HSTACK_EXEC_PRE_DISPATCH_EXCLUDED_TARGETS: blocked,
       HSTACK_EXEC_GIT_WORKER_LOCK_SCOPE: lockScope ?? '' }, encoding: 'utf8',
   });
@@ -2452,7 +2452,8 @@ function gitTreeWorker({ repo, state, env, log, workers, lane = '', entry, trans
       exact = { component: request.component, requiredTools: request.requiredTools, entry: requester.entry?.split(' ') ?? [] };
     }
     const select = transport?.selectWorker ?? ((eligible, excluded) =>
-      selectGitTypecheckWorker(primary, env, rankingScope, eligible, excluded, log, placement.resourceClass, lockScope, exact, entry, projects));
+      selectGitTypecheckWorker(primary, env, rankingScope, eligible, excluded, log, placement.resourceClass, lockScope, exact, entry, projects,
+        exactTests ? request.queueFirst : args.includes('--queue-first')));
     let lastFailure = unavailable('worker-unavailable');
     while (remaining.size) {
       signal?.throwIfAborted();

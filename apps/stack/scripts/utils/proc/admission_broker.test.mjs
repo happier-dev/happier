@@ -3715,6 +3715,41 @@ test('a placement probe projects its own start after only the waiters its servic
   await held.release();
 });
 
+async function samplePlacement(root, identity, env) {
+  const client = spawn(process.execPath, [fileURLToPath(new URL('./admission_client.mjs', import.meta.url)),
+    '--sample', `--root=${root}`, `--class=${identity.resourceClass}`, `--floor-kib=${identity.floorKiB}`,
+    '--identity-arg=node', '--identity-arg=compiler.mjs', '--projects=.'],
+  { env: { ...process.env, ...env }, stdio: ['ignore', 'pipe', 'inherit'] });
+  const close = once(client, 'close');
+  const chunks = [];
+  for await (const chunk of client.stdout) chunks.push(chunk);
+  assert.equal((await close)[0], 0);
+  return JSON.parse(Buffer.concat(chunks).toString());
+}
+
+test('a named placement sample carries arrival and queue-first through the admission client', linux, async t => {
+  const now = Date.now();
+  t.mock.method(Date, 'now', () => now);
+  const { root } = await fixture(t);
+  const duration = { durationClass: 'targeted-validation', p99DurationMs: 1_000 };
+  const held = await (await acquire(root, 80, t, duration)).admit();
+  const earlier = now - 60 * 60 * 1_000;
+  await acquire(root, 80, t, { ...duration, arrivedAt: earlier + 1_000 });
+  await acquire(root, 80, t, { ...duration, arrivedAt: earlier + 2_000, queueFirst: true });
+  const probe = async (arrival, first) => (await samplePlacement(root, { resourceClass: 'validation', floorKiB: 80 }, {
+    HAPPIER_COMMIT_GATE_ARRIVED_AT: String(arrival),
+    HAPPIER_ADMISSION_SAMPLE_QUEUE_FIRST: first,
+  })).expectedStartMs;
+  // Only one job fits. Carried age wins within a tier, never across queue-first.
+  assert.deepEqual([
+    await probe(now, '0'), await probe(earlier, '0'),
+    await probe(now, '1'), await probe(earlier, '1'),
+    await probe('invalid', 'true'),
+  ], [3_000, 2_000, 2_000, 1_000, 3_000]);
+  assert.equal((await requestAdmissionSample(root)).waitingCount, 2);
+  await held.release();
+});
+
 test('a placement probe projects its start after CPU frees, not only memory', linux, async t => {
   // nl1 2026-12-14 20:10 UTC: 48 cores, 421 queued cores and 57 GiB achievable
   // projected about the same start as nl3 (128 cores, 124 GiB): the simulation
@@ -5572,17 +5607,7 @@ test('named compiler placement uses the same hard capacity as acquire and keeps 
   const identity = { resourceClass: 'compilation', component: '.', entry: 'node compiler.mjs',
     projects: ['.'], floorKiB: 17 * gib };
   const input = reserveKiB => ({ ...identity, compilerBudget: { reserveKiB } });
-  const sample = async reserveKiB => {
-    const client = spawn(process.execPath, [fileURLToPath(new URL('./admission_client.mjs', import.meta.url)),
-      '--sample', `--root=${root}`, `--class=${identity.resourceClass}`, `--floor-kib=${identity.floorKiB}`,
-      '--identity-arg=node', '--identity-arg=compiler.mjs', '--projects=.'],
-    { env: { ...process.env, HAPPIER_ADMISSION_SAMPLE_HOST_RESERVE_KIB: String(reserveKiB) }, stdio: ['ignore', 'pipe', 'inherit'] });
-    const close = once(client, 'close');
-    const chunks = [];
-    for await (const chunk of client.stdout) chunks.push(chunk);
-    assert.equal((await close)[0], 0);
-    return JSON.parse(Buffer.concat(chunks).toString());
-  };
+  const sample = reserveKiB => samplePlacement(root, identity, { HAPPIER_ADMISSION_SAMPLE_HOST_RESERVE_KIB: String(reserveKiB) });
   const ask = (reserveKiB, options = {}) => acquire(root, identity.floorKiB, t,
     { ...input(reserveKiB), className: 'compilation', ...options });
 
