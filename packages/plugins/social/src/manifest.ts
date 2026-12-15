@@ -164,7 +164,7 @@ export const actions = {
         ...safe, hostAccess: [storage], title: 'List scheduled social posts',
         inputSchema: defineProtocolObject({ cursor: text.optional(), campaign: text.optional(), summary: defineProtocolLiteral(true).optional(),
             calendar: scheduledCalendarRange.optional() }, closed),
-        inputHints: { fields: [{ path: 'calendar', title: 'Publication range', widget: 'json',
+        inputHints: { fields: [{ path: 'calendar', title: 'Publication range', widget: 'json' as const,
             description: 'Publications whose receipt falls in this range. Omit calendar to list queued posts.' }] },
         run: listScheduled,
     },

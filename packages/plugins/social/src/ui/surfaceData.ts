@@ -52,8 +52,10 @@ async function readHistory(host: PluginUiHostApi, signal: AbortSignal, calendar?
   let cursor: string | null = null;
   do {
     signal.throwIfAborted();
-    const result: JsonValue = await host.executeAction(socialRef(SOCIAL_ACTIONS.scheduledList),
-      { ...(cursor ? { cursor } : {}), ...(calendar ? { calendar } : {}) }, { signal });
+    const pageInput: Record<string, JsonValue> = {};
+    if (cursor) pageInput.cursor = cursor;
+    if (calendar) pageInput.calendar = calendar;
+    const result: JsonValue = await host.executeAction(socialRef(SOCIAL_ACTIONS.scheduledList), pageInput, { signal });
     if (!result || typeof result !== 'object' || !('items' in result) || !('nextCursor' in result) || !Array.isArray(result.items)
       || (result.nextCursor !== null && typeof result.nextCursor !== 'string')) {
       throw new PluginError({ code: 'social_history_unavailable' });

@@ -772,7 +772,7 @@ export async function nextSlot(request: ReturnType<typeof nextSlotInput.parse>, 
         }
     }
     const preview = await services.actions.execute(AUTOMATION_PREFERRED_SLOT_ACTION_ID_V1, {
-        timeZone: request.timeZone, preferredTimes: request.preferredTimes, occupied: [...occupied],
+        timeZone: request.timeZone, preferredTimes: [...request.preferredTimes], occupied: [...occupied],
     }, { signal });
     if (isPluginActionApprovalRequestCreated(preview)) return preview;
     if (preview.status !== 'ready') throw refusal('invalid_schedule');
