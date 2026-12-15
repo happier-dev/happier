@@ -84,6 +84,8 @@ export async function renewStoredCredentialsForServerId(serverId: string, input:
   if (!current) return null;
   if (input.signal?.aborted) return current;
   if (readRestrictedMachineCredentialScope(current.token) !== undefined) return current;
+  // The requester's own app renews their sign-in; the daemon then rewrites this Session's private file.
+  if (current.requesterSessionCredentialScope) return current;
   const refreshCredential = current.refreshCredential;
   if (refreshCredential && !tokenExpiresSoon(current.token)) return current;
   const serverHttpBaseUrl = input.serverHttpBaseUrl ?? resolveServerHttpBaseUrl();

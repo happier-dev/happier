@@ -2028,7 +2028,7 @@ export class ApiClient {
           restrictedSessionExecution: restrictedRuntime.proof });
       },
       resolveToken: async () => null,
-    } : createAccountSessionClientTransport(token, { requesterCustody: this.credential.requesterSessionCredentialScope !== undefined });
+    } : createAccountSessionClientTransport(token);
     const requesterScope = this.credential.requesterSessionCredentialScope;
     const requester = requesterScope?.requesterSession;
     const authenticatedAccountId = requester?.sessionId === session.id && requesterScope?.serverId === serverId

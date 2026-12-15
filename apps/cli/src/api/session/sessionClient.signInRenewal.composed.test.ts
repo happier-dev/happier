@@ -1,6 +1,6 @@
 import { createServer, type Server as HttpServer } from 'node:http';
 import { createSocketTransportAdapter } from '@happier-dev/sync-client';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { applyEnvValues, restoreEnvValues, snapshotEnvValues } from '@/testkit/env/envSnapshot';
 import { createTempDir, removeTempDir } from '@/testkit/fs/tempDir';
 import { createPlainSessionFixture } from '@/testkit/backends/sessionFixtures';
@@ -68,6 +68,12 @@ describe('a Session that outlives its launch token', () => {
   let home: Awaited<ReturnType<typeof startHome>>;
   const closing: Array<() => Promise<void>> = [];
 
+  // Compile the Session client once, so the first case measures renewal, not a cold source transform.
+  beforeAll(async () => {
+    await Promise.all([import('./sessionClient'), import('@/testkit/backends/createTestApiSessionClient'),
+      import('@/api/client/createAccountSessionClientTransport'), import('@/api/client/credentialAxios'), import('@/persistence')]);
+  }, 120_000);
+
   beforeEach(async () => {
     home = await startHome();
     homeDir = await createTempDir('happier-session-renewal-');
@@ -84,12 +90,12 @@ describe('a Session that outlives its launch token', () => {
     await removeTempDir(homeDir);
   });
 
-  async function startSession(token: string, options: { requesterCustody?: boolean } = {}) {
+  async function startSession(token: string) {
     const { ApiSessionClient } = await import('./sessionClient');
     const { createTestApiSessionClient } = await import('@/testkit/backends/createTestApiSessionClient');
     const { createApiSessionSocketStub } = await import('@/testkit/backends/apiSessionSocketHarness');
     const { createAccountSessionClientTransport } = await import('@/api/client/createAccountSessionClientTransport');
-    const transport = createAccountSessionClientTransport(token, options);
+    const transport = createAccountSessionClientTransport(token);
     const socket = createApiSessionSocketStub({ connected: true });
     const client = createTestApiSessionClient(ApiSessionClient, token, createPlainSessionFixture({ id: SESSION_ID }), {
       durableMutationDeliveryInitiallyActive: false,
@@ -163,14 +169,49 @@ describe('a Session that outlives its launch token', () => {
     await expect(client.listPendingMessageQueueV2LocalIds()).rejects.toBeDefined();
   });
 
-  it('sends a requester Session’s requests with exactly the token it was given', async () => {
+  /** A Session started for another person, with someone else signed in on this Machine. */
+  async function startRequesterSession() {
+    const { createRequesterSessionCredentialCustody } = await import('@/daemon/sessionEncryption/requesterSessionCredentials');
+    const { runInHostedSessionScope } = await import('@/agent/runtime/lifecycle/hostedSessionScope');
+    const { configuration } = await import('@/configuration');
+    const machineOwner = issue({ account: 'account-b', signInId: 'sign-in-b' }, 0);
+    await signIn(machineOwner, 'hpr1.machine-owner.0');
+    // The daemon writes this file at birth and again when the person sends their sign-in again.
+    const deliver = (token: string) => createRequesterSessionCredentialCustody({ happyHomeDir: configuration.happyHomeDir,
+      sessionId: SESSION_ID, credentials: { token, encryption: null }, attribution: { serverId: configuration.activeServerId,
+        accountId: owner.account, machineId: 'machine-b', installationId: 'installation-b' } });
     const launch = issue(owner, 0);
-    await signIn(launch, 'hpr1.sign-in-a.0');
-    const { client } = await startSession(launch, { requesterCustody: true });
+    const { path } = await deliver(launch);
+    const inSession = <T>(work: () => Promise<T>) => runInHostedSessionScope({ environment: {
+      HAPPIER_SESSION_REQUESTER_CREDENTIAL_FILE: path, HAPPIER_SESSION_REQUESTER_SESSION_ID: SESSION_ID } }, work);
+    const { client } = await inSession(() => startSession(launch));
+    const neverBorrowed = () => {
+      expect(home.requests.some(request => request.token === machineOwner)).toBe(false);
+      expect(home.requests.filter(request => request.path.startsWith('/v1/auth/'))).toEqual([]);
+    };
+    return { launch, deliver, call: () => inSession(() => client.listPendingMessageQueueV2LocalIds()), neverBorrowed };
+  }
+
+  it('sends a requester Session the renewed sign-in its own private file holds', async () => {
+    const { deliver, call, neverBorrowed } = await startRequesterSession();
+    const renewed = issue(owner, 1, Date.now() + 2 * DAY_MS);
+    await deliver(renewed);
     advanceOneDay();
-    await expect(client.listPendingMessageQueueV2LocalIds()).rejects.toBeDefined();
-    expect(home.sent('/refresh-credential')).toHaveLength(0);
+
+    await expect(call()).resolves.toEqual(['queued-1']);
+    expect(home.sent('/pending').at(-1)?.token).toBe(renewed);
+    neverBorrowed();
+  });
+
+  it('never sends a requester Session another sign-in, nor the Machine’s', async () => {
+    const { launch, deliver, call, neverBorrowed } = await startRequesterSession();
+    await deliver(issue({ ...owner, signInId: 'later-sign-in' }, 0, Date.now() + 2 * DAY_MS));
+    advanceOneDay();
+
+    await expect(call()).rejects.toBeDefined();
+    expect(home.sent('/pending').length).toBeGreaterThan(0);
     expect(home.sent('/pending').every(request => request.token === launch)).toBe(true);
+    neverBorrowed();
   });
 
   it('swaps only for its own Home, and only while one of its Sessions is open', async () => {

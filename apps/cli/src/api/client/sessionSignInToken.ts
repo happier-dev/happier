@@ -4,6 +4,7 @@ import { normalizeServerHttpBaseUrl } from './serverHttpBaseUrl';
 type HeldSignIn = {
     /** One Home address reader per open Session that launched with this token. */
     readonly homes: Set<() => string>;
+    /** Reads the calling Session's own custody, so Sessions that share a launch token can share it. */
     readonly resolveToken: () => Promise<string>;
     current: string;
     renewal: Promise<string> | null;
@@ -14,8 +15,7 @@ const heldSignIns = new Map<string, HeldSignIn>();
 /**
  * A Session keeps its launch token for life, as the name of its sign-in: its clients, Runs and catalogs
  * hold and compare it. While the Session is open, requests to its Home send that sign-in's renewed token.
- * Never called for requester custody or a restricted Runner: their requests send exactly the token they
- * were given.
+ * Never called for a restricted Runner, whose requests send exactly the token they were given.
  */
 export function holdSessionSignIn(input: Readonly<{
     token: string;
