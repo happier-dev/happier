@@ -533,7 +533,15 @@ test('hosted node ingress admits exact source and supplies the placement contrac
   }
   await writeFile(join(root, 'apps/ui/eas.json'), '{"fixture":"admitted"}');
   git('add', 'apps/ui/eas.json');
-  git('commit', '-m', 'fixture');
+  const cargoLock = 'apps/ui/src-tauri/Cargo.lock';
+  await mkdir(join(root, 'apps/ui/src-tauri'));
+  await writeFile(join(root, cargoLock), 'version = 3\n');
+  git('add', cargoLock);
+  git('commit', '-m', 'control fixture');
+  const controlSha = git('rev-parse', 'HEAD');
+  git('branch', 'workflow-control');
+  await writeFile(join(root, cargoLock), 'version = 4\n');
+  git('commit', '-am', 'candidate fixture');
   git('remote', 'add', 'origin', root);
   const sha = git('rev-parse', 'HEAD');
   const repository = 'happier-dev/happier';
@@ -577,10 +585,10 @@ else writeFileSync(join(process.argv.at(-1), 'ci-summary.json'), JSON.stringify(
   });
 
   const workflow = parse(await readFile(join(repoRoot, '.github/workflows/release.yml'), 'utf8'));
-  async function admitPlacement(inputs) {
+  async function admitPlacement(inputs, checkout = root) {
     await writeFile(githubOutput, '');
-    const request = await nodeRequestFromWorkflow(workflow, inputs, repository, root);
-    await admitHostedNodes(request, { repoRoot: root, output });
+    const request = await nodeRequestFromWorkflow(workflow, inputs, repository);
+    await admitHostedNodes(request, { repoRoot: checkout, output });
     const steps = { admit: { outputs: await readOutputs() } };
     return steps;
   }
@@ -601,6 +609,39 @@ else writeFileSync(join(process.argv.at(-1), 'ci-summary.json'), JSON.stringify(
     const steps = await admitPlacement(inputs);
     const output = workflow.jobs.admit_release_node.outputs.native_cache_digest;
     assert.equal(evaluate(output ?? '${{ undefined }}', inputs, {}, {}, steps), digest);
+  });
+  await t.test('desktop Cargo cache keys use the admitted candidate lockfile', async () => {
+    const expectedBlob = git('rev-parse', `${sha}:${cargoLock}`);
+    assert.notEqual(expectedBlob, git('rev-parse', `${controlSha}:${cargoLock}`));
+    const controlCheckout = join(root, 'control-checkout');
+    git('clone', '--branch', 'workflow-control', root, controlCheckout);
+    assert.equal(execFileSync('git', ['rev-parse', 'HEAD'], { cwd: controlCheckout, encoding: 'utf8' }).trim(), controlSha);
+    const job = workflow.jobs.release_node_linux_untrusted;
+    const cache = job.steps.find(({ with: inputs }) => inputs?.path?.includes('~/.cargo/registry'));
+    assert.equal(job.steps.find(({ name }) => name === 'Checkout workflow control').with.ref,
+      '${{ needs.admit_release_node.outputs.control_sha }}');
+
+    for (const [platform, os, arch] of [
+      ['darwin-aarch64', 'macOS', 'ARM64'],
+      ['linux-x86_64', 'Linux', 'X64'],
+      ['windows-x86_64', 'Windows', 'X64'],
+    ]) {
+      const inputs = projectHostedReleaseNodeInputs([RELEASE_NODES.find(({ id }) => id === `desktop:build-${platform}`)], {
+        repository, environment: 'production', profile: 'hotfix', sourceSha: sha, controlSha,
+        ciRunId: '21', operationId: 'rel_cargo_cache_fixture', versions: { desktop: '1.2.3' },
+      }, () => undefined);
+      const steps = await admitPlacement(inputs, controlCheckout);
+      const cacheOutput = workflow.jobs.admit_release_node.outputs.cargo_lock_blob;
+      const blob = evaluate(cacheOutput ?? '${{ undefined }}', inputs, {}, {}, steps);
+      assert.equal(blob, expectedBlob);
+      const needs = { admit_release_node: { outputs: { cargo_lock_blob: blob } } };
+      const key = cache.with.key.replace(/\$\{\{.*?\}\}/gu, (expression) => {
+        if (expression === '${{ runner.os }}') return os;
+        if (expression === '${{ runner.arch }}') return arch;
+        return evaluate(expression, inputs, needs);
+      });
+      assert.equal(key, `tauri-cargo-downloads-${os}-${arch}-${inputs.placement}-${expectedBlob}`);
+    }
   });
   await t.test('Docker dispatch and ingress carry only the selected binary version', async () => {
     const admitted = {

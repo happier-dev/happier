@@ -302,6 +302,7 @@ jobs:
       apple_store: ${{ steps.admit.outputs.apple_store }}
       google_play: ${{ steps.admit.outputs.google_play }}
       native_cache_digest: ${{ steps.admit.outputs.digest }}
+      cargo_lock_blob: ${{ steps.admit.outputs.cargo_lock_blob }}
       desktop_darwin: ${{ steps.admit.outputs.desktop_darwin }}
     steps:
       - &node_control
@@ -387,7 +388,7 @@ jobs:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
-          key: tauri-cargo-downloads-${{ runner.os }}-${{ runner.arch }}-${{ inputs.placement }}-${{ hashFiles('apps/ui/src-tauri/Cargo.lock') }}
+          key: tauri-cargo-downloads-${{ runner.os }}-${{ runner.arch }}-${{ inputs.placement }}-${{ needs.admit_release_node.outputs.cargo_lock_blob }}
           restore-keys: tauri-cargo-downloads-${{ runner.os }}-${{ runner.arch }}-${{ inputs.placement }}-
       - uses: ./.github/actions/install-tauri-linux-dependencies
         if: inputs.placement == 'desktop-linux-build'

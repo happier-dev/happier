@@ -632,6 +632,10 @@ export async function admitHostedNodes(input, { repoRoot, output }) {
         cwd: repoRoot, stdio: 'pipe',
       });
     }
+    if (selected.some(({ id }) => id.startsWith('desktop:build-'))) {
+      const cargoLockBlob = git(repoRoot, 'rev-parse', `${admitted.sourceSha}:apps/ui/src-tauri/Cargo.lock`);
+      await appendFile(process.env.GITHUB_OUTPUT, `cargo_lock_blob=${cargoLockBlob}\n`);
+    }
     const runner = selected.find((node) => node.runner)?.runner;
     if (runner) await appendFile(process.env.GITHUB_OUTPUT, `runner=${runner}\n`);
     if (placement === 'npm-oidc') await appendFile(process.env.GITHUB_OUTPUT,
