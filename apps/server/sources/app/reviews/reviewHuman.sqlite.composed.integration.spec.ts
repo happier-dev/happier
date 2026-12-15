@@ -427,11 +427,13 @@ describe('Review requested-person HTTP flow', () => {
             const identicalRequest = await post(editor.id, 'reviewers', { ...reviewers, reviewers: [...reviewers.reviewers].reverse() });
             expect(identicalRequest.json().requests).toEqual(requested.json().requests);
             expect(await changes()).toEqual(requestedChanges);
-            expect(requested.json().requests).toEqual(expect.arrayContaining([expect.objectContaining({
-                principal: { kind: 'account', accountId: outsider.id }, needsAccess: true,
-            }), expect.objectContaining({
-                principal: { kind: 'account', accountId: person.id }, needsAccess: false,
-            })]));
+            expect(requested.json().requests).toEqual([
+                expect.objectContaining({ principal: { kind: 'account', accountId: person.id }, needsAccess: false }),
+                expect.objectContaining({ principal: { kind: 'account', accountId: outsider.id }, needsAccess: true }),
+            ]);
+            const reopened = await app.inject({ method: 'GET', url: `/v1/reviews/${reviewId}/human`, headers: headers(person.id) });
+            expect(reopened.statusCode).toBe(200);
+            expect(reopened.json().requests).toEqual(requested.json().requests);
             expect(requested.json().requests.every((request: Record<string, unknown>) => !('eligibleAccountIds' in request))).toBe(true);
             expect(requested.json().needsYou).toMatchObject({ requestedVerdict: false, reason: 'review_needs_you' });
             const listFor = async (accountId: string) => app.inject({ method: 'POST',
@@ -449,6 +451,7 @@ describe('Review requested-person HTTP flow', () => {
             expect((await post(person.id, 'verdicts', { roundOrdinal: 1, verdict: 'approve', accountId: outsider.id })).statusCode).toBe(400);
             const submitted = await post(person.id, 'verdicts', { roundOrdinal: 1, verdict: 'approve' });
             expect(submitted.statusCode).toBe(200);
+            expect(submitted.json().requests).toEqual(requested.json().requests);
             expect(submitted.json()).toMatchObject({ verdicts: [{ accountId: person.id, roundOrdinal: 1, verdict: 'approve', revision: 1 }],
                 needsYou: { needsYou: false, canSubmitVerdict: true } });
             expect((await listFor(person.id)).json().items[0].needsYou).toMatchObject({ needsYou: false, requestedVerdict: false });
@@ -498,12 +501,10 @@ describe('Review requested-person HTTP flow', () => {
                 subjectKind: 'comparison', sourceKind: 'direct', state: 'running', currentRoundOrdinal: 2, startedAt: 3, finishedAt: null } }));
             const renewed = await app.inject({ method: 'GET', url: `/v1/reviews/${reviewId}/human`, headers: headers(person.id) });
             expect(renewed.json()).toMatchObject({ roundOrdinal: 2, needsYou: { requestedVerdict: true, reason: 'review_needs_you' } });
-            expect(renewed.json().requests).toHaveLength(2);
-            expect(renewed.json().requests.filter((request: { roundOrdinal: number }) => request.roundOrdinal === 2))
-                .toEqual(expect.arrayContaining([
-                    expect.objectContaining({ principal: { kind: 'account', accountId: person.id }, required: true }),
-                    expect.objectContaining({ principal: { kind: 'account', accountId: outsider.id }, required: false, needsAccess: true }),
-                ]));
+            expect(renewed.json().requests).toEqual([
+                expect.objectContaining({ roundOrdinal: 2, principal: { kind: 'account', accountId: person.id }, required: true }),
+                expect.objectContaining({ roundOrdinal: 2, principal: { kind: 'account', accountId: outsider.id }, required: false, needsAccess: true }),
+            ]);
             const renewedRows = await db.reviewRequestedReviewer.findMany({ where: { reviewId, roundOrdinal: 2 },
                 select: { principal: true, required: true, eligibleAccounts: { select: { accountId: true } } } });
             expect(renewedRows).toHaveLength(2);

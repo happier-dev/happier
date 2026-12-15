@@ -16,7 +16,7 @@ import type { Tx } from '@/storage/inTx';
 import type { ReviewReviewersSetInputV1, ReviewVerdictSubmitInputV1 } from '@happier-dev/protocol/reviews/reviewHumanV1';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { resolveArtifactAudiencesInTx } from '@/app/artifacts/artifactAccessService';
-import { admitReviewRequestedReviewersInTx, reviewReviewerPrincipalKey } from './reviewReviewerAdmission';
+import { admitReviewRequestedReviewersInTx, reviewRequestedReviewerAdmissionOrder, reviewReviewerPrincipalKey } from './reviewReviewerAdmission';
 import { publishReviewChangeInTx } from './comments/store';
 import { prismaRuntime } from '@/storage/prisma';
 import { storageSql } from '@/storage/storageSql';
@@ -176,7 +176,7 @@ async function readHumanRowsInTx(tx: Tx, input: HumanReadInput): Promise<Readonl
             where: currentRounds === undefined
                 ? { reviewId: { in: reviewIds } }
                 : currentRounds.length === 1 ? currentRounds[0] : { OR: currentRounds },
-            orderBy: [{ roundOrdinal: 'asc' }, { createdAt: 'asc' }, { id: 'asc' }],
+            orderBy: [{ roundOrdinal: 'asc' }, ...reviewRequestedReviewerAdmissionOrder],
             select: { reviewId: true, id: true, roundOrdinal: true, principal: true, required: true,
                 eligibleAccounts: { select: { accountId: true } } },
         });
@@ -311,7 +311,7 @@ export async function setAdmittedReviewersInTx(tx: Tx, input: Readonly<{
         : await tx.reviewMetadata.findUnique({ where: { artifactId: input.access.reviewId }, select: { currentRoundOrdinal: true } });
     const previous = await tx.reviewRequestedReviewer.findMany({
         where: { reviewId: input.access.reviewId, roundOrdinal: input.request.roundOrdinal },
-        orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+        orderBy: reviewRequestedReviewerAdmissionOrder,
         select: { id: true, reviewId: true, roundOrdinal: true, principalKey: true, principal: true, required: true,
             eligibleAccounts: { select: { accountId: true } } },
     });
@@ -383,7 +383,7 @@ export async function submitAdmittedReviewVerdictInTx(tx: Tx, input: Readonly<{
         : await tx.reviewMetadata.findUnique({ where: { artifactId: input.request.reviewId }, select: { currentRoundOrdinal: true } });
     const requestRows = await tx.reviewRequestedReviewer.findMany({
         where: { reviewId: input.request.reviewId, roundOrdinal: input.request.roundOrdinal },
-        orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+        orderBy: reviewRequestedReviewerAdmissionOrder,
         select: { reviewId: true, id: true, roundOrdinal: true, principal: true, required: true,
             eligibleAccounts: { select: { accountId: true } } },
     });

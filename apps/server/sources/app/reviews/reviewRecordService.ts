@@ -2,7 +2,7 @@ import type { ReviewMetadataWriteV1, ReviewRoundStartMetadataV1, ReviewRoundBind
 import type { Tx } from '@/storage/inTx';
 import { db } from '@/storage/db';
 import { PrincipalRefV1Schema } from '@happier-dev/protocol/teams/principal';
-import { admitReviewRequestedReviewersInTx } from './reviewReviewerAdmission';
+import { admitReviewRequestedReviewersInTx, reviewRequestedReviewerAdmissionOrder } from './reviewReviewerAdmission';
 import { buildSessionAccessWhere } from '@/app/session/access/sessionAccessWhere';
 import type { SessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication';
 
@@ -69,6 +69,7 @@ export async function writeReviewRoundState(tx: Tx, input: Readonly<{ isCreate?:
             // Eligibility stays frozen within each round, not across rounds.
             const requests = await tx.reviewRequestedReviewer.findMany({
                 where: { reviewId, roundOrdinal: current.currentRoundOrdinal },
+                orderBy: reviewRequestedReviewerAdmissionOrder,
                 select: { principal: true, required: true },
             });
             await admitReviewRequestedReviewersInTx(tx, { reviewId, roundOrdinal: metadata.currentRoundOrdinal,

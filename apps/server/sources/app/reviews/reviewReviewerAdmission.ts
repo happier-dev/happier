@@ -4,6 +4,11 @@ import { randomUUID } from 'node:crypto';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import type { Prisma } from '@prisma/client';
 
+export const reviewRequestedReviewerAdmissionOrder = [
+    { createdAt: 'asc' },
+    { id: 'asc' },
+] satisfies Prisma.ReviewRequestedReviewerOrderByWithRelationInput[];
+
 export function reviewReviewerPrincipalKey(principal: PrincipalRefV1): string {
     return principal.kind === 'account' ? `account:${principal.accountId}`
         : principal.kind === 'team' ? `team:${principal.teamId}` : `group:${principal.teamId}:${principal.groupId}`;
@@ -48,7 +53,9 @@ export async function admitReviewRequestedReviewersInTx(tx: Tx, input: Readonly<
             groupAccounts.set(row.teamGroupId, accounts);
         }
     }
-    const requests = input.reviewers.map(reviewer => ({ id: randomUUID(), reviewId: input.reviewId, roundOrdinal: input.roundOrdinal,
+    // Assign UUIDs in sort order so createdAt ties preserve the admitted input order.
+    const requestIds = input.reviewers.map(() => randomUUID()).sort();
+    const requests = input.reviewers.map((reviewer, index) => ({ id: requestIds[index]!, reviewId: input.reviewId, roundOrdinal: input.roundOrdinal,
         principalKey: reviewReviewerPrincipalKey(reviewer.principal), principal: reviewer.principal, required: reviewer.required }));
     for (const chunk of portableQueryChunks({ values: requests, bindingsPerValue: 7 })) {
         await tx.reviewRequestedReviewer.createMany({ data: [...chunk] });
