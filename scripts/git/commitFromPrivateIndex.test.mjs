@@ -579,6 +579,47 @@ function checkoutDrift(stderr) {
   return JSON.parse(diagnostic.slice(prefix.length));
 }
 
+test('published Action help reaches a checkout with a different command draft and holds a competing edit', async t => {
+  const f = fixture(t);
+  // The actual generator uses the CLI package's source aliases, unlike this Git test.
+  const output = path.join(f.cwd, 'disjoint.ts');
+  execFileSync(process.execPath, ['--conditions=happier-source', '--import', '../../packages/cli-common/registerSourceRuntime.mjs',
+    '--input-type=module', '-e', `
+      import { writeFileSync } from 'node:fs';
+      import { renderCliBundledActionCliHelpAssets } from './scripts/build-owned/bundledPlugins/registry.ts';
+      const help = renderCliBundledActionCliHelpAssets({ pluginPackages: [] })
+        .find(asset => asset.relativePath.endsWith('/generatedBundledActionCliHelp.ts'));
+      writeFileSync(process.argv[1], help.out);
+    `, output], { cwd: new URL('../../apps/cli/', import.meta.url) });
+  const help = fs.readFileSync(output, 'utf8');
+  const titles = [...help.matchAll(/"title":"/gu)];
+  assert.ok(titles.length > 1);
+  const edit = (source, match, prefix) => {
+    const at = match.index + match[0].length;
+    return source.slice(0, at) + prefix + source.slice(at);
+  };
+  const published = edit(help, titles[0], 'published ');
+  const draft = edit(help, titles.at(-1), 'draft ');
+  const competing = edit(help, titles[0], 'draft ');
+  f.write('overlap.ts', help);
+  f.git('add', '--', 'disjoint.ts', 'overlap.ts');
+  f.git('commit', '-qm', 'test: generated help');
+  for (const name of ['disjoint.ts', 'overlap.ts']) f.write(name, published);
+  f.git('commit', '-qam', 'test: publish changed help');
+  f.write('disjoint.ts', draft);
+  f.write('overlap.ts', competing);
+  const child = spawn(process.execPath, [fileURLToPath(new URL('./commitFromPrivateIndex.mjs', import.meta.url)),
+    '--reconcile-commit', 'HEAD', path.join(f.cwd, '.git')], { cwd: f.cwd, stdio: ['ignore', 'ignore', 'pipe'] });
+  let stderr = '';
+  child.stderr.setEncoding('utf8').on('data', data => { stderr += data; });
+  const [code] = await once(child, 'close');
+  assert.equal(code, 0, stderr);
+  const matches = (name, expected) => fs.readFileSync(path.join(f.cwd, name), 'utf8') === expected;
+  assert.ok(matches('disjoint.ts', edit(draft, titles[0], 'published ')), 'independent published command was lost');
+  assert.ok(matches('overlap.ts', competing), 'competing draft was overwritten');
+  assert.equal(checkoutDrift(stderr).path, 'overlap.ts');
+});
+
 test('held daemon database changes reach the landing lane without replacing local declaration edits', async t => {
   const { renderIndexedBundledDeclaration } = await import('../../apps/cli/src/plugins/projection/registry/builtIn/declarationAssetFormat.mjs');
   const f = fixture(t);
@@ -702,6 +743,7 @@ test('reports a conflicting checkout hunk without overwriting it or failing the 
   assert.equal(result.path, 'changed');
   assert.equal(result.reason, 'unproven-preimage');
   assert.deepEqual(result.hunks, [{ oldLine: 1, oldCount: 1, newLine: 1, newCount: 1 }]);
+  assert.equal(result.detail.includes('selected'), false, 'drift reports must not copy whole source lines');
   assert.equal(fs.readFileSync(path.join(f.cwd, 'changed'), 'utf8'), 'conflicting foreign edit\n');
 });
 

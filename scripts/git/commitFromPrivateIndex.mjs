@@ -55,7 +55,7 @@ function missingTextHunk(hunk, checkoutHunks) {
   for (const edit of checkoutHunks) {
     const line = Math.max(hunk.newLine, edit.oldLine);
     if (hunk.newCount && edit.oldCount && line < Math.min(hunk.newLine + hunk.newCount, edit.oldLine + edit.oldCount)) {
-      return `${line}: missing landed hunk ${hunk.added[line - hunk.newLine]}`;
+      return `${line}: missing landed hunk`;
     }
     if (!hunk.newCount && edit.oldLine === hunk.newLine && edit.added.some(line => hunk.removed.includes(line))) {
       return `${hunk.newLine}: restored text removed by the landed hunk`;

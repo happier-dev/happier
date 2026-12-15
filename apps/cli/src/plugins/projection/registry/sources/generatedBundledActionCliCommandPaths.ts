@@ -1143,5 +1143,5 @@ export const BUNDLED_ACTION_CLI_COMMAND_PATHS: readonly ActionCliCommandPathDecl
   {"actionId":"scm.diffSummary.discuss","path":["scm","diff-summary","discuss"],"visibility":"canonical","pattern":["scm","diff-summary","discuss"]},
   {"actionId":"ui.command_palette.list","path":["ui","command-palette","list"],"visibility":"canonical","pattern":["ui","command-palette","list"]},
   {"actionId":"ui.command_palette.invoke","path":["ui","command-palette","invoke"],"visibility":"canonical","pattern":["ui","command-palette","invoke"]},
-  {"actionId":"ui.find","path":["ui","find"],"visibility":"canonical","pattern":["ui","find"]},
+  {"actionId":"ui.find","path":["ui","find"],"visibility":"canonical","pattern":["ui","find"]}
 ]);
