@@ -389,6 +389,9 @@ function resolveWorkflowProblemCopy(
         }
         return describeWorkflowTargetUnavailableProblem(failure.details);
     }
+    if (failure?.errorCode === 'recipient_key_unavailable' && failure.details?.reason === 'plain_account') {
+        return present(code, { ...workflowProblemShape('recipient_key_unavailable'), messageKey: 'workflows.problem.encryptedWorkflowPlainAccount' });
+    }
     if (failure?.errorCode === 'content_unavailable' && failure.details !== undefined) {
         if (failure.details.reason === 'not_found') {
             return { ...present(code, { ...workflowProblemShape('content_unavailable'),

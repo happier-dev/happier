@@ -37,7 +37,7 @@ import { isHostedDeploymentArtifactKindV1 } from '@happier-dev/protocol/artifact
 import { PrivateBinaryStorageUnavailableResponseV1Schema } from '@happier-dev/protocol/storage/binaryBlobV1';
 import { createResourceDataKey, openResourceDataKey, readOwnAccountXWingPublicKey, requireOwnAccountSealRecipient,
   ResourceDataKeyUnavailableError } from '@/api/encryption/resourceDataKey';
-import { ArtifactAccessGrantsListResponseV1Schema, ArtifactAccessGrantMutationResponseV1Schema, ArtifactAccessRecipientCensusResponseV1Schema, ArtifactRecipientKeyEnvelopeCommitResponseV1Schema, ArtifactReadBatchInputV1Schema, ArtifactReadBatchResponseV1Schema, ArtifactReadHeadersBatchInputV1Schema, ArtifactReadHeadersBatchResponseV1Schema, ArtifactHttpReadV1Schema, ArtifactHttpLockedListItemV1Schema, ArtifactStoredSizeBytesV1Schema, type ArtifactLockedAvailabilityV1 } from '@happier-dev/protocol/artifacts/artifactAccessV1';
+import { ArtifactAccessGrantsListResponseV1Schema, ArtifactAccessGrantMutationResponseV1Schema, ArtifactAccessRecipientCensusResponseV1Schema, ArtifactRecipientKeyEnvelopeCommitResponseV1Schema, ArtifactReadBatchInputV1Schema, ArtifactReadBatchResponseV1Schema, ArtifactReadHeadersBatchInputV1Schema, ArtifactReadHeadersBatchResponseV1Schema, ArtifactHttpReadV1Schema, ArtifactPlainRecipientReadRefusalV1Schema, ArtifactHttpLockedListItemV1Schema, ArtifactStoredSizeBytesV1Schema, type ArtifactLockedAvailabilityV1 } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 import { completeArtifactAccessMutationPreparationV1, runArtifactRecipientKeyPreparationV1, sealArtifactRecipientKeyEnvelopesV1 } from '@happier-dev/protocol/artifacts/artifactRecipientKeyPreparationV1';
 import type { ProjectSourceArtifactReadOptionsV1 } from '@happier-dev/protocol/projects/sources/projectSourceAttachmentAdmissionV1';
 import type { ArtifactCallerAccessV1, ArtifactAccessGrantSetInputV1, ArtifactAccessGrantRemoveInputV1, ArtifactPublicLinkActionIdV1, ArtifactPublicLinkIssuedV1, ArtifactSavedByV1, ArtifactWorkspaceSourceV1, ArtifactRevisionProvenanceV1, ArtifactBodyV1, ArtifactBlobWriteV1, ArtifactListSelectionOptionsV1 } from '@happier-dev/protocol';
@@ -655,10 +655,16 @@ export function createAccountArtifactStore(params: Readonly<{
     const response = await axios.get<unknown>(`${resolveServerHttpBaseUrl()}${path}`, config);
     signal?.throwIfAborted();
     if (response.status === 404) return null;
-    if (response.status === 409 && response.data && typeof response.data === 'object'
-      && Reflect.get(response.data, 'error') === PROJECT_SETUP_REVIEW_UNAVAILABLE_V1) {
-      const code = PROJECT_SETUP_REVIEW_UNAVAILABLE_V1;
-      throw Object.assign(createActionExecuteFailureError({ ok: false, errorCode: code, error: code }), { status: response.status });
+    if (response.status === 409) {
+      const refusal = ArtifactPlainRecipientReadRefusalV1Schema.safeParse(response.data);
+      if (refusal.success) {
+        const { error, reason } = refusal.data;
+        throw Object.assign(createActionExecuteFailureError({ ok: false, errorCode: error, error, details: { reason } }), { status: response.status });
+      }
+      if (response.data && typeof response.data === 'object' && Reflect.get(response.data, 'error') === PROJECT_SETUP_REVIEW_UNAVAILABLE_V1) {
+        const code = PROJECT_SETUP_REVIEW_UNAVAILABLE_V1;
+        throw Object.assign(createActionExecuteFailureError({ ok: false, errorCode: code, error: code }), { status: response.status });
+      }
     }
     if (response.data && typeof response.data === 'object' && Reflect.get(response.data, 'error') === 'artifact_content_unavailable') {
       throw new ArtifactEncryptionMaterialUnavailableError();

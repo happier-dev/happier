@@ -25,7 +25,7 @@ import { ArtifactPublicAudienceV1ReadSchema, ArtifactRevisionHeadersResponseV1Sc
     createStorageInventoryQueryV1, parseStorageInventoryResultV1, readArtifactRevisionTrimHttpFailureV1, readStorageInventoryHttpRefusalV1, storageInventoryAcceptV1,
     type StorageInventoryInputV1, type ArtifactRevisionV1 } from '@happier-dev/protocol/artifacts/artifactActionsV1';
 import { ArtifactBlobReadResponseV1Schema, ArtifactBlobAccountEncryptionStageV1Schema, type ArtifactBlobStoredContentV1, type ArtifactBlobAccountEncryptionStageV1 } from '@happier-dev/protocol/artifacts/artifactBinaryV1';
-import { ArtifactCreateHttpResponseV1Schema, ArtifactHttpLockedListItemV1Schema, ArtifactHttpReadV1Schema, ArtifactReadBatchInputV1Schema, ArtifactReadBatchResponseV1Schema, ArtifactStoredSizeBytesV1Schema,
+import { ArtifactCreateHttpResponseV1Schema, ArtifactHttpLockedListItemV1Schema, ArtifactHttpReadV1Schema, ArtifactPlainRecipientReadRefusalV1Schema, ArtifactReadBatchInputV1Schema, ArtifactReadBatchResponseV1Schema, ArtifactStoredSizeBytesV1Schema,
     ArtifactReadHeadersBatchResponseV1Schema, type ArtifactReadBatchResponseV1,
     type ArtifactReadHeadersBatchResponseV1 } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 import { createServerHttpRequestBodyItemBudgetV1 } from '@happier-dev/protocol/server/http/requestBodyBoundsV1';
@@ -285,8 +285,15 @@ function captureArtifactReadBinding(opts: Pick<ArtifactApiOptions, 'request' | '
 async function artifactHttpReadError(response: Response, fallback: string, code?: string): Promise<HappyError> {
     const payload: unknown = await response.json().catch(() => null);
     const errorCode = payload && typeof payload === 'object' ? Reflect.get(payload, 'error') : undefined;
-    if (response.status === 409 && errorCode === PROJECT_SETUP_REVIEW_UNAVAILABLE_V1) {
-        return new HappyError(errorCode, false, { code: errorCode, status: response.status });
+    if (response.status === 409) {
+        const refusal = ArtifactPlainRecipientReadRefusalV1Schema.safeParse(payload);
+        if (refusal.success) {
+            const { error, reason } = refusal.data;
+            return new HappyError(error, false, { code: error, status: response.status, details: { reason } });
+        }
+        if (errorCode === PROJECT_SETUP_REVIEW_UNAVAILABLE_V1) {
+            return new HappyError(errorCode, false, { code: errorCode, status: response.status });
+        }
     }
     const transient = readTransientAvailabilityFailure(errorCode);
     if (transient) {

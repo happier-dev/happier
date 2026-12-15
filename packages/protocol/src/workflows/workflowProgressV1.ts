@@ -1,3 +1,4 @@
+import { AccountRecipientEnvelopeUnavailableReasonSchema } from '../account/encryptionMode.js';
 import * as zMini from '../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { WorkflowTargetUnavailableReasonV1Schema } from './workflowTargetUnavailableReasonV1.js';
@@ -1041,7 +1042,7 @@ const WORKFLOW_OPERATION_ERROR_CODES_WITHOUT_DETAILS_V1 = [
   'automation_hosted_escrow_not_enabled', 'automation_hosted_escrow_unavailable',
   // This Home has no storage sealing keyring, so it cannot hold encrypted Workflows for anyone.
   'automation_hosted_escrow_not_supported',
-  'ineligible_state', 'custody_pending', 'requester_custody_unavailable', 'recipient_key_unavailable',
+  'ineligible_state', 'custody_pending', 'requester_custody_unavailable',
   'access_denied',
   'source_unavailable',
   'github_webhook_home_unreachable',
@@ -1053,6 +1054,7 @@ const WORKFLOW_OPERATION_ERROR_CODES_WITHOUT_DETAILS_V1 = [
 ] as const;
 
 export const WORKFLOW_OPERATION_ERROR_CODES_V1 = [
+  'recipient_key_unavailable',
   ...WORKFLOW_OPERATION_ERROR_CODES_WITHOUT_DETAILS_V1,
   ...AGENT_START_REFUSAL_CODES_V1,
   'invalid_input', 'currentness_conflict', 'workflow_http_error',
@@ -1245,6 +1247,10 @@ export const WorkflowActionFailureV1Schema = lazyZodSchema(() => {
   z.extend(envelope, {
     errorCode: z.literal('workflow_conversation_unavailable'),
     details: z.optional(WorkflowConversationUnavailableDetailsV1Schema),
+  }),
+  z.extend(envelope, {
+    errorCode: z.literal('recipient_key_unavailable'),
+    details: z.optional(z.strictObject({ reason: AccountRecipientEnvelopeUnavailableReasonSchema })),
   }),
   z.extend(envelope, {
     errorCode: z.literal('content_unavailable'),

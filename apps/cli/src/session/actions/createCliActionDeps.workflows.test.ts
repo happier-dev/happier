@@ -2501,6 +2501,30 @@ describe('createCliActionDeps workflow boundary', () => {
     }
   });
 
+  it.each(['plain', 'e2ee'] as const)('reads a shared %s Workflow as a Plain CLI requester', async mode => {
+    const definition = { version: 1, inputs: [], defaults: {}, blocks: [{ kind: 'wait', id: 'check',
+      document: { text: 'Review the draft', references: [], attachments: [] } }] };
+    const artifactRead = http.get.getMockImplementation();
+    http.get.mockImplementation(async (url: string, ...args: unknown[]) => {
+      if (!url.endsWith('/v1/artifacts/definition-1')) return artifactRead!(url, ...args);
+      if (mode === 'e2ee') return { status: 409, data: { error: 'recipient_key_unavailable', reason: 'plain_account' } };
+      return { status: 200, data: { id: 'definition-1', ownerAccountId: 'other-account', access: 'view', encryptionMode: 'plain',
+        header: encodePlainArtifactStoredContent({ kind: 'workflow-definition.v1', definitionId: 'definition-1',
+          revision: { headerVersion: 1, bodyVersion: 1 }, metadata: { title: 'Review' } }),
+        body: encodePlainArtifactStoredContent({ body: JSON.stringify({ kind: 'workflow-definition.v1', definition }) }),
+        dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER, headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 } };
+    });
+    const deps = createCliActionDeps({ token: workflowAccountPersonToken, credentials: { token: workflowAccountPersonToken, encryption: null },
+      resolveServerFeaturesSnapshot: () => enabledFeatures, sessionId: 'cli-global', mode: 'plain', ctx: null });
+    const result = await deps.workflowAction!({ actionId: 'workflow.definition.get', input: { definitionId: 'definition-1' },
+      context: { surface: 'cli', authority: 'present_user', actionCaller: { kind: 'host' } } });
+    if (mode === 'e2ee') {
+      expect(result).toMatchObject({ ok: false, errorCode: 'recipient_key_unavailable', details: { reason: 'plain_account' } });
+    } else {
+      expect(result).toMatchObject({ definition, metadata: { title: 'Review' } });
+    }
+  });
+
   it('shares an opened plain Workflow through the credentialed Action host with a key-free storage write', async () => {
     const grants = { artifactId: 'definition-1', ownerAccountId: 'account-1', access: 'owner', grants: [], changed: true };
     http.get.mockImplementation(async (url: string) => {

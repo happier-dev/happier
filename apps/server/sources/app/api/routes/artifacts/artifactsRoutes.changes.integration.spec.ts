@@ -268,6 +268,41 @@ describe("artifactsRoutes (AccountChange integration)", () => {
         });
     });
 
+    it.each(['plain', 'e2ee'] as const)('opens a shared %s Workflow for a Plain Account only when its content is readable', async mode => {
+        const owner = await db.account.create({ data: { encryptionMode: mode,
+            ...(mode === 'e2ee' ? createSignedAccountContentBinding() : {}) } });
+        const recipient = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const id = crypto.randomUUID();
+        const header = { kind: 'workflow-definition.v1', definitionId: id,
+            revision: { headerVersion: 1, bodyVersion: 1 }, metadata: { title: 'Review' } };
+        const body = { kind: header.kind, definition: { version: 1, inputs: [], defaults: {}, blocks: [{
+            kind: 'wait', id: 'review', document: { text: 'Review the draft', references: [], attachments: [] },
+        }] } };
+        const data = (value: unknown) => mode === 'plain' ? Buffer.from(encodePlainArtifactStoredContent(value), 'base64') : Buffer.from('opaque');
+        await db.artifact.create({ data: { id, accountId: owner.id, kind: deriveArtifactStoredKindV1(header),
+            header: data(header), body: data({ body: JSON.stringify(body) }), dataEncryptionKey: mode === 'plain'
+                ? Buffer.from(ARTIFACT_PLAIN_DATA_KEY_MARKER, 'base64')
+                : new Uint8Array(sealEncryptedDataKeyEnvelopeV1({ purpose: 'artifact', suite: 'legacy', dataKey: tweetnacl.randomBytes(32),
+                    recipientPublicKey: owner.contentPublicKey!, randomBytes: tweetnacl.randomBytes })),
+            headerVersion: 1, bodyVersion: 1, seq: 1 } });
+        await db.artifactGrant.create({ data: { principalKind: 'account', artifactId: id, accountId: recipient.id,
+            accessLevel: 'view', createdByAccountId: owner.id } });
+        await withAuthenticatedTestApp(artifactsRoutes, async app => {
+            const read = () => app.inject({ method: 'GET', url: `/v1/artifacts/${id}`, headers: { 'x-test-user-id': recipient.id } });
+            const response = await read();
+            if (mode === 'plain') {
+                expect(response.statusCode).toBe(200);
+                expect(response.json()).toMatchObject({ encryptionMode: 'plain', ownerAccountId: owner.id, access: 'view',
+                    header: data(header).toString('base64'), body: data({ body: JSON.stringify(body) }).toString('base64') });
+            } else {
+                expect(response.statusCode).toBe(409);
+                expect(response.json()).toEqual({ error: 'recipient_key_unavailable', reason: 'plain_account' });
+            }
+            await db.artifactGrant.deleteMany({ where: { artifactId: id } });
+            expect((await read()).statusCode).toBe(404);
+        });
+    });
+
     async function assertArtifactChange(accountId: string, artifactId: string, deleted = false, artifactKind?: string) {
         const [account, change] = await Promise.all([
             db.account.findUniqueOrThrow({ where: { id: accountId }, select: { seq: true } }),

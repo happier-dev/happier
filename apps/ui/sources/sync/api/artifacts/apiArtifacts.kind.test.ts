@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/storage/artifactStoredContent';
-import { createArtifact, fetchArtifactListPage, restoreArtifactRevision, updateArtifact } from './apiArtifacts';
+import { createArtifact, fetchArtifact, fetchArtifactListPage, restoreArtifactRevision, updateArtifact } from './apiArtifacts';
 import { decodeArtifactUploadMetadataV1 } from '@happier-dev/transfers';
 
 // This HTTP boundary consumes browser Blob bodies, not native file-URI bodies.
@@ -14,6 +14,12 @@ const row = { id: 'skill', ownerAccountId: 'account', access: 'owner', encryptio
     dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER, seq: 0, createdAt: 1, updatedAt: 1 } as const;
 
 describe('Artifact coarse-kind transport', () => {
+    it('passes through the exact Artifact read refusal for a Plain recipient', async () => {
+        await expect(fetchArtifact({ token: 'plain-recipient' }, 'shared-workflow', {
+            retry: 'none', request: async () => Response.json({ error: 'recipient_key_unavailable', reason: 'plain_account' }, { status: 409 }),
+        })).rejects.toMatchObject({ code: 'recipient_key_unavailable', details: { reason: 'plain_account' }, canTryAgain: false });
+    });
+
     it('preserves the typed Team classification refusal and generic server retryability', async () => {
         const options = { sharedWithTeamId: 'team-selected', teamResourceKind: 'projectDocuments' as const, retry: 'none' as const };
         await expect(fetchArtifactListPage({ token: 'team-classification-unavailable' }, { ...options,

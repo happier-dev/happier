@@ -7795,6 +7795,11 @@ the same Artifact access Action owner and workflow, role and Launch Profile kind
 adapters. The UI's captured Account context supplies the grant HTTP transport;
 its Artifact sync opener runs recipient preparation on encrypted grant-aware
 opens and after grant list/set/remove. Plain documents do no recipient-key work.
+An exact read of a granted encrypted Artifact by a Plain Account returns
+`recipient_key_unavailable` with reason `plain_account` when content cannot be
+opened. Home classifies this from the persisted recipient Account mode after
+grant admission. A Plain Account can read a granted Plain Artifact without
+client key material.
 A signed Session's grant set or remove carries the requesting Account through
 the Artifact read, grant write and recipient-key preparation. Home checks the
 requester's Artifact grant-management access and, for a Deployment Link, the

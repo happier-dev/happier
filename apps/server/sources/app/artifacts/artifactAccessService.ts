@@ -428,7 +428,7 @@ export interface ArtifactForCaller {
 
 type ArtifactReadFailure = Readonly<{
     ok: false; error: "artifact_not_found" | "artifact_content_unavailable"; ownerAccountId?: string;
-    reason?: typeof PROJECT_SETUP_REVIEW_UNAVAILABLE_V1;
+    reason?: typeof PROJECT_SETUP_REVIEW_UNAVAILABLE_V1 | 'plain_account';
 }>;
 export type ArtifactReadResult = Readonly<{ ok: true; artifact: ArtifactForCaller }> | ArtifactReadFailure;
 export type ArtifactFullReadResult = Readonly<{ ok: true; artifact: ArtifactForCaller & { publicAudience: 'retained' | 'none' } }> | ArtifactReadFailure;
@@ -594,8 +594,19 @@ function readArtifactAdmittedRowForCallerInTx(tx: Tx, input: Readonly<{
 async function readArtifactAdmittedRowForCallerInTx(tx: Tx, input: Readonly<{
     actorAccountId: string; artifactId: string; projection?: 'headers'; pinnedContent?: DeploymentArtifactContentReferenceV1;
 }>, row: ArtifactPageReadRow & Readonly<{ projectSourceContentReference?: ProjectSourceContentReference }>, access?: ArtifactAccess): Promise<Readonly<{ ok: true; artifact: ArtifactListItemForCaller }> | ArtifactReadFailure> {
-    const header = projectArtifactAdmittedHeader(row, input.actorAccountId, undefined, access);
-    if (!header.ok) return header;
+    const admittedAccess = access ?? resolveArtifactAccessFromFacts(row, input.actorAccountId);
+    if (!admittedAccess) return { ok: false, error: 'artifact_not_found' };
+    const header = projectArtifactAdmittedHeader(row, input.actorAccountId, undefined, admittedAccess);
+    if (!header.ok) {
+        if (header.reason === undefined && admittedAccess.level !== 'owner' && admittedAccess.encryptionMode === 'e2ee') {
+            // Existing recipient-ready reads already have a usable envelope. A refused exact read
+            // may lack the envelope row entirely, so classify it using the recipient's persisted mode.
+            const recipient = await tx.account.findUnique({ where: { id: input.actorAccountId }, select: { encryptionMode: true } });
+            const mode = recipient && resolveEffectiveAccountEncryptionModeFromAccountRow(recipient);
+            if (mode?.status === 'ready' && mode.mode === 'plain') return { ...header, reason: 'plain_account' };
+        }
+        return header;
+    }
     if (row.projectSourceContentReference && row.projectSourceContentReference.contentBodyVersion !== row.bodyVersion) {
         return { ok: false, error: 'artifact_content_unavailable', reason: PROJECT_SETUP_REVIEW_UNAVAILABLE_V1, ownerAccountId: row.accountId };
     }

@@ -36,6 +36,17 @@ function actionError(rawCode: string | null, message = 'server-internal reason')
  * never reach a person as prose the server chose or as the identifier itself.
  */
 describe('workflowProblemPresentation', () => {
+    it('explains why a Plain Account cannot open an encrypted Workflow', () => {
+        const failure = normalizeWorkflowActionThrownError(Object.assign(new Error('recipient_key_unavailable'), {
+            code: 'recipient_key_unavailable', details: { reason: 'plain_account' },
+        }), undefined, true, 'workflow.definition.get');
+        const presentation = resolveWorkflowProblemPresentation(new WorkflowActionError({
+            message: failure.error, rawCode: failure.errorCode, failure,
+        }));
+        expect(presentation).toMatchObject({ code: 'recipient_key_unavailable',
+            message: 'workflows.problem.encryptedWorkflowPlainAccount', repair: 'none' });
+    });
+
     it('shows the MCP sign-in prerequisite when a webhook subscription is refused', () => {
         const presentation = resolveWorkflowProblemPresentation(actionError('mcp_sign_in_required'));
         expect(presentation.message).toBe('workflows.problem.mcpWebhookSignInRequired');

@@ -149,6 +149,12 @@ export const ArtifactAccessErrorCodeV1Schema = lazyZodSchema(() => z.enum([
 ]));
 export type ArtifactAccessErrorCodeV1 = z.infer<typeof ArtifactAccessErrorCodeV1Schema>;
 
+/** An authorized Plain recipient cannot open an encrypted Artifact. */
+export const ArtifactPlainRecipientReadRefusalV1Schema = lazyZodSchema(() => z.strictObject({
+  error: z.literal('recipient_key_unavailable'),
+  reason: z.literal('plain_account'),
+}));
+
 /** Exact authenticated HTTP read, shared by single and selected batch reads. Closed V1 objects;
  * header/body/provenance strings remain opaque content owned by their existing codecs. */
 export const ArtifactHttpReadV1Schema = lazyZodSchema(() => z.strictObject({
