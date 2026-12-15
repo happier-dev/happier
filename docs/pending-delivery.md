@@ -262,10 +262,12 @@ runs outside the queue. While it waits, a re-offer after reconnection skips it. 
 reads its session and runtime authority when it starts; if the connection has dropped
 by then, it gives up its place and the next reconnection re-offers it. If the runtime
 is terminating by then, it does not start either, and close keeps the accepted
-delivery for exact reconciliation, as it does when termination cancels a settlement in
-flight. Claude's Agent SDK and legacy remote runners pass the launcher message queue;
-its unified terminal runner does not. A producer without an order, and any other
-settlement re-offered after reconnection, commits as soon as it can.
+delivery for exact reconciliation. Termination ends the client's authority over
+settlements; it does not cancel a settlement request already sent, which can still
+commit on the server while the client no longer acts on its result. Claude's Agent SDK
+and legacy remote runners pass the launcher message queue; its unified terminal runner
+does not. A producer without an order, and any other settlement re-offered after
+reconnection, commits as soon as it can.
 
 The session runner records each scheduled retry in its file log. When an accepted
 row remains unresolved after a non-retryable outcome, it records a file-only info
