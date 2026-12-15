@@ -472,10 +472,6 @@ const BoardBody = React.memo(function BoardBody(props: Readonly<{ board: WorkBoa
                             <RoundButton testID="board-header.ask-agent" title={t('sideChat.new')}
                                 size="small" display="secondary" onPress={askAgent} />
                         ) : null}
-                        {boardContext ? (
-                            <RoundButton testID="board-header.schedule-digest" title={t('workflows.bi.digestSchedule')}
-                                size="small" display="secondary" onPress={scheduleDigest} />
-                        ) : null}
                         <BoardSettingsButton
                             board={board}
                             homes={homes}
@@ -486,6 +482,7 @@ const BoardBody = React.memo(function BoardBody(props: Readonly<{ board: WorkBoa
                             open={settingsOpen}
                             onOpenChange={setSettingsOpen}
                             onAddByHand={() => setAddOpen(true)}
+                            onScheduleDigest={boardContext ? scheduleDigest : undefined}
                             onDeleted={() => router.replace(BOARDS_ROUTE as never)}
                         />
                     </View>

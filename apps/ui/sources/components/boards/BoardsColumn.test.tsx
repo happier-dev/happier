@@ -172,7 +172,11 @@ describe('BoardsColumn collection search', () => {
         const serverId = home!.homes.boards!.id;
         const screen = await renderMountedCurrentUiContext(<BoardScreen boardId="alpha" />);
         await vi.waitFor(() => expect(screen.findByTestId('board-empty')).not.toBeNull());
-        await screen.pressByTestIdAsync('board-header.schedule-digest');
+        // The digest lives in the Board's ⋯ menu, not as another header button (data-views v4, boards B1–B5).
+        expect(screen.findByTestId('board-header.schedule-digest')).toBeNull();
+        await screen.pressByTestIdAsync('board-header.settings');
+        await vi.waitFor(() => expect(screen.findByTestId('board-settings.schedule-digest')).not.toBeNull());
+        await screen.pressByTestIdAsync('board-settings.schedule-digest');
         const destination = vi.mocked(router.push).mock.lastCall?.[0];
         expect(destination).toMatchObject({ pathname: '/workflows/new',
             params: { serverId, definitionDraftSeedId: expect.any(String) } });

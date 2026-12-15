@@ -53,6 +53,8 @@ export const BoardSettingsButton = Object.assign(React.memo(function BoardSettin
     open: boolean;
     onOpenChange: (open: boolean) => void;
     onAddByHand: () => void;
+    /** Present only on a Board with a context to digest; the header keeps its lab actions (boards B1–B5, data-views v4). */
+    onScheduleDigest?: () => void;
 }>) {
     const anchorRef = React.useRef<View>(null);
     const { onOpenChange } = props;
@@ -105,6 +107,7 @@ export const BoardSettingsButton = Object.assign(React.memo(function BoardSettin
                                     dispatch={props.dispatch}
                                     onRemoveItem={props.onRemoveItem}
                                     onAddByHand={() => { close(); props.onAddByHand(); }}
+                                    onScheduleDigest={props.onScheduleDigest ? () => { close(); props.onScheduleDigest?.(); } : undefined}
                                     onDelete={async () => {
                                         const confirmed = await Modal.confirm(
                                             t('boards.settings.deleteConfirmTitle'),
@@ -149,6 +152,7 @@ const BoardSettingsContent = React.memo(function BoardSettingsContent(props: Rea
     dispatch: (intent: WorkBoardIntentV1) => void;
     onRemoveItem: (ref: BoardItemRefV1) => void;
     onAddByHand: () => void;
+    onScheduleDigest: (() => void) | undefined;
     onDelete: () => void;
 }>) {
     const { board, dispatch } = props;
@@ -337,6 +341,15 @@ const BoardSettingsContent = React.memo(function BoardSettingsContent(props: Rea
                     )}
                 />
             </ItemGroup>
+            {props.onScheduleDigest ? (
+                <ItemGroup surface="none">
+                    <Item
+                        testID="board-settings.schedule-digest"
+                        title={t('workflows.bi.digestSchedule')}
+                        onPress={props.onScheduleDigest}
+                    />
+                </ItemGroup>
+            ) : null}
             <ItemGroup surface="none">
                 <Item
                     testID="board-settings.delete"
