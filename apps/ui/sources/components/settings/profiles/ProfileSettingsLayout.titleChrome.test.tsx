@@ -77,12 +77,13 @@ describe('Profiles phone title ownership', () => {
         expect(screen.findByTestId('profiles-list-add-profile')).toBeNull();
     });
 
-    it('titles the active child through the collection chrome even when profiles are disabled', async () => {
+    it('hands the active child the phone bar, whose title stays empty because the page names itself, even when profiles are disabled', async () => {
         const screen = await renderScreen(<ProfileSettingsLayout />);
         const activeHeader = screen.root.findAll((node) =>
             node.type === ('StackScreen' as never) && node.props.options !== undefined,
         )[0];
-        expect(activeHeader?.props.options).toMatchObject({ headerTitle: 'profiles.noProfile' });
+        // One rule for every settings subpage on a phone (0053000135b): the bar names the parent, the page names itself.
+        expect(activeHeader?.props.options).toMatchObject({ headerTitle: '', headerShown: true });
     });
 
     it('keeps the default-environment purpose and controls while navigation owns its title', async () => {
