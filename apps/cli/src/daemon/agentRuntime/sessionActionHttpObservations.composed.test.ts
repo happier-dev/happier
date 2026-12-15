@@ -2761,6 +2761,31 @@ it.each(['installed Account', 'independently admitted requester'] as const)(
     const list = await f.execute(f.operation('session.list', { query }), authority);
     expect.soft(list, JSON.stringify({ list, observations: f.observations })).toMatchObject({ ok: true });
     if (list.ok) expect(parseSessionListQueryActionResultV1(list.result)?.sessions.map(item => item.id)).toEqual([childId]);
+    // The Agent's own host holds neither credentials nor a Session reader. Its
+    // list reaches the daemon, which answers as the requester.
+    const daemon = await createSessionDaemonAuthorityFixture({ sessionId, execute: request => f.execute(request, authority) });
+    const { witness } = f.operation('session.list', {});
+    const host = createHappierMcpServer({ sessionId, getServerBinding: () => ({ serverId, serverUrl: serverHttpBaseUrl }),
+      rpcHandlerManager: new RpcHandlerManager({ scopePrefix: sessionId, encryptionMode: 'plain' }),
+      updateMetadata() {}, getActiveTurnAdmissionWitness: () => witness,
+    }, { authorityScope: 'session', actionsSettingsProvider: f.actionsSettingsProvider });
+    const agentClient = new Client({ name: 'agent-session-list', version: '1' });
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    try {
+      await host.mcp.connect(serverTransport);
+      await agentClient.connect(clientTransport);
+      const reply = CallToolResultSchema.parse(await agentClient.callTool({ name: 'action_execute',
+        arguments: { actionId: 'session.list', input: { query } } }));
+      const content = reply.content[0];
+      expect.soft(reply.isError, JSON.stringify(reply)).not.toBe(true);
+      if (!reply.isError && content?.type === 'text') {
+        expect.soft(parseSessionListQueryActionResultV1(JSON.parse(content.text))?.sessions.map(item => item.id)).toEqual([childId]);
+      }
+    } finally {
+      await agentClient.close();
+      await host.mcp.close();
+      await daemon.close();
+    }
     const beforeLifecycle = f.observations.length;
     const mutate = (action: 'session.stop' | 'session.archive', target: string) =>
       f.execute(f.operation(action, { sessionId: target }), authority);
@@ -2788,8 +2813,10 @@ it.each(['installed Account', 'independently admitted requester'] as const)(
 });
 
 it('keeps the original custody refusal when the Agent requester uses an installed Account’s Machine', async () => {
+  const installedOnlyId = 'c123456789012345678901238';
   const requester = storage.otherAccount;
-  const f = await fixture(1, undefined, false, false, true, undefined, undefined, undefined, undefined, { requesterAccountId: requester.id });
+  const f = await fixture(1, undefined, false, false, true, undefined, undefined, undefined, undefined,
+    { requesterAccountId: requester.id, checkSessionAccess: true });
   const previousMetadata = storage.state.metadata;
   storage.state.metadata = encodePlainMachineStoredContent({ host: 'fixture', platform: 'linux', happyCliVersion: 'test',
     homeDir: '/home/fixture', happyHomeDir: '/home/fixture/.happier' });
@@ -2809,8 +2836,17 @@ it('keeps the original custody refusal when the Agent requester uses an installe
     }
     expect(f.observations.filter(item => item.path.endsWith('/execution-authorization')))
       .toEqual(Array.from({ length: 3 }, () => expect.objectContaining({ status: 409 })));
+    // The list still answers as the requester, never as the Machine's installed Account.
+    storage.state.sessionOwners.set(installedOnlyId, storage.account.id);
+    storage.state.sessionIds.add(installedOnlyId);
+    const query = SessionListQueryV1Schema.parse({ v: 1, storage: 'active', includeInactive: true,
+      scope: 'all_accessible', attention: 'any', audiences: { include: [], exclude: [] }, tagIds: { include: [], exclude: [] } });
+    const listed = await f.execute(f.operation('session.list', { query }), { sessionId, isCurrent: async () => true });
+    expect(listed, JSON.stringify(f.observations.slice(-6))).toMatchObject({ ok: true });
+    if (listed.ok) expect(parseSessionListQueryActionResultV1(listed.result)?.sessions.map(item => item.id)).toEqual([childId]);
     expect(f.lifecycleEffects).toEqual([]);
   } finally {
+    storage.state.sessionOwners.delete(installedOnlyId);
     storage.state.metadata = previousMetadata;
     storage.state.accountGrants.pop();
     storage.state.sessionOwners.delete(sessionId);

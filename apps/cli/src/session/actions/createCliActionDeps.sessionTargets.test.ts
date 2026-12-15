@@ -107,7 +107,7 @@ describe('CLI Session target composition', () => {
       getCurrentSessionMetadata: () => ({ machineId: 'machine', path: '/repo' }),
       getCurrentSessionBackendTarget: () => ({ kind: 'backend', backendId: 'codex', sourceKind: 'built_in' }),
     }, { sessionList });
-    const executor = createSessionAccountActionExecutor({ base: harness.executor, client: {
+    const executor = createSessionAccountActionExecutor({ base: harness.executor, hasSessionReader: true, client: {
       sessionId, getServerBinding: () => ({ serverId: context.serverId, serverUrl: home }), updateMetadata() {},
       rpcHandlerManager: { invokeLocal: async () => null, registerHandler() {} },
     } });

@@ -7938,6 +7938,10 @@ list through `session.list`. The mounted host stamps the list-only
 `sessionListAccess: 'mounted_ui'` context; it retains plugin automation authority
 and does not accept this scope from Action input. Autonomous plugin Actions do
 not inherit it. Signed Agent callers list what their requester can view at Home.
+An Agent host without a Session reader sends `session.list` and
+`session.targets.resolve` to its daemon, which answers as the Session's requester.
+If the daemon can't load that sign-in, the Action returns the cause, such as
+`requester_session_not_current`. It never lists the installed Account's Sessions.
 A restricted runtime credential retains its host-admitted Session corpus.
 Durable list approvals preserve
 the scoped plugin contribution and source custody for currentness checks.

@@ -74,3 +74,32 @@ it.each(['exception', 'database', 'carried refusal'] as const)(
     expect(h.nativeEffects()).toBe(0);
   }, 120_000,
 );
+
+it('names the lost requester sign-in of another person’s Session instead of listing the installed Account’s Sessions', async () => {
+  const home = 'srv_session_action_lost_requester';
+  // The daemon restarted: the Session keeps its requester, whose retained sign-in no longer loads.
+  const h = await createInstalledProjectAgentDaemonFixture(() => boundary.control, undefined, true, undefined, undefined, {
+    homeServerIdentityId: home, retainIncompleteRequesterCustody: true,
+    credentials: { token: `e30.${Buffer.from(JSON.stringify({ sub: 'custodian' })).toString('base64url')}.signature`, encryption: null },
+    resolveCurrentMachineExecutionOriginContext: async () => ({ serverIdentityId: home, machineId: 'machine' }),
+    agentIsolation: { read: () => ({ enabled: false, status: { kind: 'disabled' }, workspaceRoots: [] }) },
+  });
+  expect(h.tracked.requesterWorkAttributionV1?.accountId).toBe('requester');
+  const homePaths: string[] = [];
+  for (const method of ['get', 'post'] as const) {
+    const original = vi.mocked(axios[method]).getMockImplementation()!;
+    vi.mocked(axios[method]).mockImplementation(async (...args: Parameters<typeof original>) => {
+      homePaths.push(new URL(String(args[0])).pathname);
+      return await original(...args);
+    });
+  }
+  const response = await h.dispatch({ kind: 'action.execute', surface: 'agent', actionId: 'session.list',
+    requestId: h.operationBase().requestId, input: { limit: 10, includeRows: true },
+    witness: { turnId: 'list-turn', inputId: 'list-input', userMessageSeq: 1, userMessageSeqs: [1], workDepth: 0,
+      agentStartCaller: { kind: 'session', sessionId: h.sessionId, starterDepth: 0, turnDepth: 0 }, callerPermissionMode: 'default' },
+  });
+  expect(response, JSON.stringify(response)).toMatchObject({ ok: true, result: { kind: 'action.execution', outcome: {
+    ok: false, errorCode: expect.stringMatching(/^requester_session_/u), failureCause: { phase: 'session_account.requester_runtime' },
+  } } });
+  expect(homePaths.filter(path => /^\/v[12]\/sessions(?:\/|$)|^\/v1\/actions\//u.test(path))).toEqual([]);
+}, 120_000);

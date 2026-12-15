@@ -12702,6 +12702,10 @@ export async function startDaemonSessionControlRuntime(
           logger.warnLocalFile('[Session Account Action] Failed', {
             actionId: operation.actionId, failureCause: failure.failureCause,
           });
+          // Requester custody names why this Session's sign-in is unavailable.
+          if (!requesterResolved && isPluginError(error)) {
+            return { ok: false, errorCode: failure.errorCode, error: failure.errorCode, failureCause: failure.failureCause };
+          }
           return { ok: false, errorCode: 'internal_error', error: 'internal_error', failureCause: failure.failureCause };
         } finally {
           await releaseSessionAccountContext(requesterRuntime);

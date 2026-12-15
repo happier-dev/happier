@@ -55,6 +55,8 @@ export function createSessionAccountActionExecutor(params: Readonly<{
   client: HappyMcpSessionClient;
   /** Local Account ports do not replace the Session's daemon admission. */
   hasAccountAuthority?: boolean;
+  /** The host was lent a reader for its admitted Session corpus, as Runs are. */
+  hasSessionReader?: boolean;
   executeInCurrentProcess?(actionId: ActionId, input: unknown, context?: ActionExecutorContext): Promise<CurrentProcessPluginActionExecutionAttempt>;
 }>): ActionExecutor {
   const execute = async (actionId: ActionId, input: unknown, context?: OccurrenceBoundActionExecutorContext,
@@ -74,7 +76,8 @@ export function createSessionAccountActionExecutor(params: Readonly<{
       }
       // Restricted child reads use the bound Session's admitted corpus reader.
       // Account forwarding would replace that authority with the daemon's scope.
-      if (!voiceRun && (actionId === 'session.list' || actionId === 'session.targets.resolve') && context?.sessionListAccess === 'current_session') {
+      // A host without a reader asks the daemon, which answers as the requester.
+      if (!voiceRun && params.hasSessionReader && (actionId === 'session.list' || actionId === 'session.targets.resolve') && context?.sessionListAccess === 'current_session') {
         return await params.base.execute(actionId, input, context);
       }
       // Contributed ids remain with the existing plugin catalog/execution owner.

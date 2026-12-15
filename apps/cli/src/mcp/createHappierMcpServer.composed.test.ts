@@ -247,7 +247,8 @@ async function withTitleHost(
     daemonOperations: () => readonly Parameters<Parameters<typeof createSessionDaemonAuthorityFixture>[0]['execute']>[0][];
   }>) => Promise<void>,
   clientOverrides: Partial<HappyMcpSessionClient> = {},
-  authority: 'session' | 'account' = 'session',
+  /** `protected` is a native Session's own host: no credentials and no lent Session reader. */
+  authority: 'session' | 'account' | 'protected' = 'session',
   clientActionExecute?: import('@happier-dev/protocol').ActionExecutorDeps['clientActionExecute'],
 ) {
   const credentials = { token: `header.${Buffer.from(JSON.stringify({ sub: 'account-1' })).toString('base64url')}.signature`, encryption: null };
@@ -415,6 +416,20 @@ describe('createHappierMcpServer real host admission', () => {
         }, authority, reverse);
       } finally { unsubscribe(); lifetime.abort(); await native.resetOrDisposeRuntime(); }
     });
+  });
+
+  it('lists Sessions through the daemon when the native host holds neither credentials nor a Session reader', async () => {
+    await withTitleHost('c777777777777777777777779', () => accountSettingsParse({}), async fixture => withMcpClient(fixture.runtime, async client => {
+      for (const request of [
+        { actionId: 'session.list', input: { limit: 10, includeRows: true } },
+        { actionId: 'session.targets.resolve', input: { target: { selector: 'self' }, actionId: 'session.status.get' } },
+      ]) {
+        const result = CallToolResultSchema.parse(await client.callTool({ name: 'action_execute', arguments: request }));
+        expect.soft(JSON.stringify(result)).not.toContain('not_authenticated');
+        expect.soft(fixture.daemonOperations().filter(operation => operation.actionId === request.actionId),
+          JSON.stringify(result)).toEqual([expect.objectContaining({ input: request.input, surface: 'agent' })]);
+      }
+    }), {}, 'protected');
   });
 
   it('executes a Happier Action during an ordinary native Codex turn without Realtime admission', async () => {

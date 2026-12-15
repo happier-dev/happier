@@ -912,6 +912,7 @@ function createHappierMcpToolRuntime(
     controlCommand: (...args) => readAdmittedAuthenticationHost().controlCommand(...args),
   }));
   const accountExecutor = createSessionAccountActionExecutor({ base: localExecutor, client, hasAccountAuthority: credentials !== null,
+    hasSessionReader: Boolean(opts?.sessionList),
     ...(authenticationHost ? { executeInCurrentProcess: (actionId: ActionId, input: unknown, context?: ActionExecutorContext) =>
       authenticationHost.executeAction(actionId, input, context, async (id, operands, admittedContext, host) => {
         const admission = resolveInitiatingActionCaller();
