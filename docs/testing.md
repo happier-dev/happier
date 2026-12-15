@@ -2240,8 +2240,10 @@ preparation and the remaining bodies is still required.
 
 The exact commit type-coherence worker acquires a warm worktree with its host
 admission. Dependency installation and comparison take separate admissions
-and release their worktrees between phases. The comparison checks the
-dependency generation under the worktree lease before running the compiler.
+and release their worktrees between phases. Worker typechecks and comparisons
+check the dependency generation under the compiler's worktree lease. If another
+job replaced it, the admitted step reinstalls the exact tree's dependencies
+under that same compiler grant and then compiles.
 
 Run this from your lane worktree. Use the launcher from the coordinating
 checkout by absolute path so sparse worktrees can use its tooling. Name the

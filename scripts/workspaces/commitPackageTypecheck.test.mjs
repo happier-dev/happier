@@ -4373,7 +4373,7 @@ test('gate compiler waits for its occupied worktree before preparing the request
   }
 });
 
-test('a queued replay compiler leaves the shared worktree available to a second replay', {
+test('a queued replay compiler repairs a different lockfile under its original grant', {
   skip: process.platform === 'win32', timeout: 15_000,
 }, async t => {
   const { commitPackageTypecheckMain } = await import('./commitPackageTypecheck.mjs');
@@ -4387,14 +4387,20 @@ test('a queued replay compiler leaves the shared worktree available to a second 
   await write('scripts/workspaces/resolveTypeScriptCliInvocation.mjs',
     'export const resolveTypeScriptCliInvocation = () => ({ admissionClass: "compilation-server" });');
   await write('apps/stack/scripts/utils/dev_targets/remote_dependency_bootstrap.mjs', `
-    import { mkdirSync } from 'node:fs';
+    import { mkdirSync, copyFileSync } from 'node:fs';
     mkdirSync('node_modules', { recursive: true });
+    copyFileSync('pnpm-lock.yaml', 'node_modules/installed-lock.yaml');
   `);
   await write('scripts/workspaces/runTypeScriptCli.mjs', `
     import { appendFileSync, readFileSync } from 'node:fs';
+    import assert from 'node:assert/strict';
+    assert.equal(readFileSync('../../node_modules/installed-lock.yaml', 'utf8'),
+      readFileSync('../../pnpm-lock.yaml', 'utf8'));
     appendFileSync(process.env.REPLAY_FIXTURE_COMPILES, readFileSync('source.txt', 'utf8'));
   `);
+  await write('pnpm-lock.yaml', 'generation: first\n');
   const first = await commit(scope + '/source.txt', 'first\n');
+  await write('pnpm-lock.yaml', 'generation: second\n');
   const second = await commit(scope + '/source.txt', 'second\n');
   const home = await mkdtemp(join(tmpdir(), 'replay-admission-'));
   t.after(() => rm(home, { recursive: true, force: true }));
@@ -4411,6 +4417,7 @@ test('a queued replay compiler leaves the shared worktree available to a second 
   treeDependencyPreparer({ repo: bare, state })(firstTree);
   const pending = Promise.withResolvers();
   const grant = Promise.withResolvers();
+  const firstGrants = [];
   const originalSpawn = childProcess.spawn;
   const admission = t.mock.method(childProcess, 'spawn', (launcher, args, options) => {
     if (!launcher.endsWith('/hstack-exec') || !args.includes('--heavyweight-admission')) return originalSpawn(launcher, args, options);
@@ -4418,6 +4425,7 @@ test('a queued replay compiler leaves the shared worktree available to a second 
     child.stdout = new PassThrough();
     const [executable, ...argv] = args.slice(args.indexOf('--') + 1);
     const request = JSON.parse(options.env.HAPPIER_COMMIT_TYPECHECK_WORKER_REQUEST);
+    if (request.trees[0] === firstTree) firstGrants.push(args.find(arg => arg.startsWith('--class=')));
     const locks = JSON.parse(args.find(arg => arg.startsWith('--workspace-locks='))?.split('=')[1] ?? '[]');
     void (async () => {
       if (request.trees[0] === firstTree && args.includes('--class=compilation-server')) {
@@ -4451,6 +4459,7 @@ test('a queued replay compiler leaves the shared worktree available to a second 
     grant.resolve();
     assert.equal(await queued, 0);
     assert.equal(await readFile(compiles, 'utf8'), 'second\nfirst\n');
+    assert.deepEqual(firstGrants, ['--class=compilation-server']);
   } finally {
     grant.resolve();
     try { await queued; } finally {
@@ -4464,7 +4473,7 @@ test('a queued replay compiler leaves the shared worktree available to a second 
   }
 });
 
-test('a queued coherence compiler leaves the last worktree available to a second exact comparison', {
+test('a queued coherence compiler repairs a different lockfile in the last worktree under its original grant', {
   skip: process.platform === 'win32', timeout: 15_000,
 }, async t => {
   const { commitPackageTypecheckMain } = await import('./commitPackageTypecheck.mjs');
@@ -4472,11 +4481,13 @@ test('a queued coherence compiler leaves the last worktree available to a second
   const { tryWorkspaceBuildResources } = await import('../../apps/stack/scripts/utils/proc/workspace_build_admission.mjs');
   const { repo, write, commit } = await workspace(t);
   await write('apps/stack/scripts/utils/dev_targets/remote_dependency_bootstrap.mjs', `
-    import { mkdirSync } from 'node:fs';
+    import { mkdirSync, copyFileSync } from 'node:fs';
     mkdirSync('node_modules', { recursive: true });
+    copyFileSync('pnpm-lock.yaml', 'node_modules/installed-lock.yaml');
   `);
+  await write('pnpm-lock.yaml', 'generation: first\n');
   const first = await commit('source.txt', 'first\n');
-  await write('package.json', '{"name":"second-generation"}');
+  await write('pnpm-lock.yaml', 'generation: second\n');
   const second = await commit('source.txt', 'second\n');
   const home = await mkdtemp(join(tmpdir(), 'coherence-pool-admission-'));
   t.after(() => rm(home, { recursive: true, force: true }));
@@ -4506,6 +4517,7 @@ test('a queued coherence compiler leaves the last worktree available to a second
       import { execFileSync } from 'node:child_process';
       const head = execFileSync('git', ['rev-parse', 'HEAD^{tree}'], { encoding: 'utf8' }).trim();
       assert.ok(process.argv.includes('--tree=' + head));
+      assert.equal(readFileSync('node_modules/installed-lock.yaml', 'utf8'), readFileSync('pnpm-lock.yaml', 'utf8'));
       appendFileSync(process.env.COHERENCE_FIXTURE_COMPILERS, readFileSync('source.txt', 'utf8'));
     `);
     return entry;
@@ -4513,11 +4525,13 @@ test('a queued coherence compiler leaves the last worktree available to a second
   const [firstRunner, secondRunner] = await Promise.all(['first', 'second'].map(makeRunner));
   const queued = Promise.withResolvers();
   const release = Promise.withResolvers();
+  const firstGrants = [];
   const originalSpawn = childProcess.spawn;
   const admission = t.mock.method(childProcess, 'spawn', (launcher, args, options) => {
     if (!launcher.endsWith('/hstack-exec') || !args.includes('--heavyweight-admission')) return originalSpawn(launcher, args, options);
     const child = new EventEmitter();
     const [executable, ...argv] = args.slice(args.indexOf('--') + 1);
+    if (argv.includes(`--tree=${firstTree}`)) firstGrants.push(args.find(arg => arg.startsWith('--class=')));
     const locks = JSON.parse(args.find(arg => arg.startsWith('--workspace-locks='))?.slice('--workspace-locks='.length) ?? '[]');
     void (async () => {
       if (argv.includes(`--tree=${firstTree}`) && args.includes('--class=gate-type-coherence')) {
@@ -4556,6 +4570,7 @@ test('a queued coherence compiler leaves the last worktree available to a second
         release.resolve();
         assert.equal(await firstJob, 0);
         assert.equal(await readFile(compiles, 'utf8'), 'second\nfirst\n');
+        assert.deepEqual(firstGrants, ['--class=gate-type-coherence']);
       } finally {
         release.resolve();
         await firstJob;
