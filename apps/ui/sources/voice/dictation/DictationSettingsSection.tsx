@@ -360,8 +360,11 @@ export function DictationSettingsSection(props: Parameters<typeof useVoiceDictat
   }), [executionMachine.machineLabel, executionMachine.selectedMachineId, pipelineStt.localNeuralExecution, pipelineStt.providerId, pipelineStt.title, readiness]);
   // Read minutes while this page is presented. A confirmed zero can offer more minutes on the chosen row.
   const hostedOffered = engineOptions.some((option) => option.id === 'hosted');
-  const minutes = useHappierVoiceMinutes(useLayoutPresentationActive() && hostedOffered);
-  const planName = useHappierVoicePlanName();
+  const hostedPresented = useLayoutPresentationActive() && hostedOffered;
+  const minutes = useHappierVoiceMinutes(hostedPresented);
+  const usesPlanName = minutes !== null && minutes.sessionLimitMinutes === undefined
+    && (minutes.leftMinutes === 0 || minutes.monthlyLeftMinutes > 0);
+  const planName = useHappierVoicePlanName(hostedPresented && usesPlanName);
   const planIncludesVoice = useAccountPlanValue(selectPlanIncludesVoice);
   const hostedHasMinutes = minutes === null ? null : minutes.sessionLimitMinutes !== undefined || minutes.leftMinutes > 0;
   let hostedSubtitle = t('settingsVoice.pages.minutes.managed');
