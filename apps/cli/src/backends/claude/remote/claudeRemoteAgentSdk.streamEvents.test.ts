@@ -2920,6 +2920,7 @@ describe('claudeRemoteAgentSdk transcript order at turn boundaries', () => {
         writer: StreamedTranscriptWriter;
         onMessage: (message: any) => void;
         setTurnInterrupt?: (next: (() => Promise<void>) | null) => void;
+        onReady?: (outcome?: 'interrupted') => void;
     }) => {
         let didSendPrompt = false;
         // The external Agent SDK query is the boundary; the runner, writer and queue are real.
@@ -2945,7 +2946,7 @@ describe('claudeRemoteAgentSdk transcript order at turn boundaries', () => {
                 didSendPrompt = true;
                 return { message: 'hello', mode: makeMode({ claudeRemoteAgentSdkEnabled: true }) };
             },
-            onReady: () => {},
+            onReady: params.onReady ?? (() => {}),
             onSessionFound: () => {},
             onMessage: params.onMessage,
             setTurnInterrupt: params.setTurnInterrupt,
@@ -3001,43 +3002,55 @@ describe('claudeRemoteAgentSdk transcript order at turn boundaries', () => {
         expect(lane.relayOrder.slice(0, 3)).toEqual(['sdk:earlier-row', 'text:I will inspect that.', 'sdk:tool-row']);
     });
 
-    it('returns from a turn interrupt while the interrupted text waits behind earlier rows', async () => {
+    it('keeps interrupted text ahead of the interruption and settles the turn while it waits behind earlier rows', async () => {
         const lane = createHeldCommitLane();
         const { messageQueue, writer } = createClaudeTranscript(lane);
         const turnInterrupt: { current: (() => Promise<void>) | null } = { current: null };
         const textConsumed = createGate();
+        const interruptRequested = createGate();
         const streamEnd = createGate();
+        let settledOutcome: string | null = null;
         const run = runClaude({
             writer,
             onMessage: (message) => messageQueue.enqueue(message),
             setTurnInterrupt: (next) => {
                 if (next) turnInterrupt.current = next;
             },
+            onReady: (outcome) => {
+                settledOutcome = outcome ?? 'ready';
+            },
             stream: async function* () {
                 yield rootTextDelta('Partial answer');
                 textConsumed.open();
-                await streamEnd.opened;
+                await interruptRequested.opened;
+                // Claude answers an accepted interrupt with this row and an error result.
+                yield {
+                    type: 'user',
+                    uuid: 'interrupt-marker',
+                    session_id: 'sess_1',
+                    parent_tool_use_id: null,
+                    message: { role: 'user', content: [{ type: 'text', text: '[Request interrupted by user]' }] },
+                };
                 yield { type: 'result', subtype: 'error_during_execution', is_error: true, session_id: 'sess_1' };
+                await streamEnd.opened;
             },
         });
         try {
             await textConsumed.opened;
             const interrupt = turnInterrupt.current;
             if (!interrupt) throw new Error('Expected the runner to register its turn interrupt');
-            let interruptReturned = false;
-            void interrupt().then(() => {
-                interruptReturned = true;
-            });
-            await vi.waitFor(() => expect(interruptReturned).toBe(true), { timeout: 1_000 });
-            // The launcher queues its abort notice once the interrupt returns.
-            void messageQueue.runInOrder(() => lane.enter('abort-notice'));
+            await interrupt();
+            interruptRequested.open();
+            // The earlier row still waits for its acknowledgement; the interrupted turn settles anyway.
+            await vi.waitFor(() => expect(settledOutcome).toBe('interrupted'), { timeout: 1_000 });
+            expect(lane.relayOrder).toEqual(['sdk:earlier-row']);
         } finally {
             streamEnd.open();
             // The launcher drains its queue after the runner returns.
             await lane.acknowledgeUntilSettled(run.finally(() => messageQueue.flush()));
         }
 
-        expect(lane.relayOrder.slice(0, 3)).toEqual(['sdk:earlier-row', 'text:Partial answer', 'abort-notice']);
+        expect(lane.relayOrder.slice(0, 3)).toEqual(['sdk:earlier-row', 'text:Partial answer', 'sdk:interrupt-marker']);
     });
 
     it.each([

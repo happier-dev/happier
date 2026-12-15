@@ -242,10 +242,11 @@ same queue and holds the notice's place until the relay acknowledges it, because
 effort session events are not ordered with transcript rows; a notice that cannot commit
 there is sent best-effort under the same id. Tool boundaries, turn interrupts, and
 results that leave queued prompts running wait only until the text is queued, because
-its acknowledgement waits for every earlier row. Other turn-end flushes and the teardown
-flush still wait for acknowledgement. Reconnection starts the text commits still waiting
-in the queue, ahead of earlier queued rows, because pending input waits for the writer's
-replay.
+its acknowledgement waits for every earlier row. Text cut short by an interrupt is
+queued when Claude's interruption marker arrives, so it commits ahead of that marker.
+Other turn-end flushes and the teardown flush still wait for acknowledgement.
+Reconnection starts the text commits still waiting in the queue, ahead of earlier queued
+rows, because pending input waits for the writer's replay.
 
 In development source, ACP output observations enter the existing session mutation
 journal with explicit external provenance. Assistant and thinking snapshots,

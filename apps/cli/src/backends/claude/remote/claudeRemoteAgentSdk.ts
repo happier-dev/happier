@@ -1949,6 +1949,8 @@ Current model: ${lastAppliedRuntimeSettings.model ?? 'provider default'}.${messa
                 && isClaudeRequestInterruptedMessage(message)
             ) {
                 foregroundTurn.interrupt.observedInterruption = true;
+                // The text this interrupt cut short precedes the marker, so queue it first.
+                await flushStreamedTranscriptWriter('abort', foregroundTurn.interrupt.reason, 'admission');
             }
             shapeLogger.log(`inbound:${inboundType}`, message);
             if (inboundType === 'stream_event') {
