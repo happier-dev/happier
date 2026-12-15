@@ -9,6 +9,7 @@ import { pathToFileURL } from 'node:url';
 
 import { CONTROLLER_DISK_FLOOR_BYTES } from './commitGateDiskFloor.mjs';
 import { runLaneWorktreeCommand } from './laneWorktree.mjs';
+import { readWorkspacePackages, workspaceSourcePackageClosure } from '../../packages/cli-common/sourceRuntimeEntries.mjs';
 
 async function fixture(t) {
   const parent = await mkdtemp(join(tmpdir(), 'happier-lane-worktree-test-'));
@@ -151,6 +152,25 @@ test('sparse lanes carry the tracked install inputs alongside selected source', 
   await assert.rejects(readFile(join(lane.path, 'omitted', 'source.txt')), { code: 'ENOENT' });
   assert.deepEqual(await run('list'), [lane]);
   assert.equal(await readFile(join(arbitrary, 'source.txt'), 'utf8'), 'base\n');
+});
+
+test('a sparse server replica carries the source for its unscoped frozen workspace link', async t => {
+  const repo = await fixture(t);
+  const files = {
+    'apps/server/package.json': JSON.stringify({ name: 'server', dependencies: { 'privacy-kit': '^0.0.25' } }),
+    'packages/privacy-kit/package.json': JSON.stringify({ name: 'privacy-kit', version: '0.0.25' }),
+    'packages/privacy-kit/src/index.ts': 'export const present = true;',
+  };
+  for (const [file, contents] of Object.entries(files)) {
+    await mkdir(dirname(join(repo.repo, file)), { recursive: true });
+    await writeFile(join(repo.repo, file), contents);
+  }
+  repo.git('add', '--', ...Object.keys(files));
+  repo.git('-c', 'user.name=Lane Fixture', '-c', 'user.email=lane-fixture@example.invalid', 'commit', '-qm', 'server dependency');
+  const lane = await runLaneWorktreeCommand({ ...repo, args: ['create', 'LANE-SERVER', '--sparse=apps/server'], write() {} });
+  const packages = await readWorkspacePackages(lane.path);
+  assert.ok(workspaceSourcePackageClosure(packages, ['server']).has('privacy-kit'));
+  assert.equal(await readFile(join(packages.get('privacy-kit').root, 'src/index.ts'), 'utf8'), files['packages/privacy-kit/src/index.ts']);
 });
 
 test('a sparse exact-testing lane includes cross-app tools without expanding the selected app sources', async t => {

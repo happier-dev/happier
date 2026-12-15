@@ -45,6 +45,9 @@ const sparseInstallDirectories = [
   'scripts/postinstall',
   'scripts/workspaces',
   'packages/cli-common',
+  // pnpm retains this unscoped link for Server and the test harness.
+  // The replica must supply its real target at install and mount.
+  'packages/privacy-kit',
 ];
 // The exact runner and its Git transport load tooling across these workspaces.
 const exactTestingDirectories = [
