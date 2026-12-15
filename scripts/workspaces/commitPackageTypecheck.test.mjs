@@ -1533,6 +1533,54 @@ test('report mode records failed declaration preparation as incomplete without n
 
 // P03 ORCH 2026-11-18: the worker's dependency install ran inside the admitted compile, so the gate identity recorded a
 // 15.26 GiB kernel peak for a 1-6 GiB compile. The install is its own step, once per dependency generation.
+test('a borrowed replica cannot certify an empty private compiler worktree', async t => {
+  const { repo, commit, write } = await workspace(t);
+  const state = join(repo, '.typecheck-state');
+  const bootstrap = 'apps/stack/scripts/utils/dev_targets/remote_dependency_bootstrap.mjs';
+  await write('package.json', JSON.stringify({ private: true, packageManager: 'pnpm@12.14.0' }));
+  await write('pnpm-lock.yaml', '# installed inputs\n');
+  // Keep the real bootstrap and its refresh policy. Stop at package installation.
+  await commit(bootstrap, `
+    import { bootstrapRemoteDependencies } from ${JSON.stringify(new URL('../../' + bootstrap, import.meta.url).href)};
+    try {
+      await bootstrapRemoteDependencies({ validationKind: 'typecheck', componentRelativeDir: '',
+        installInitialDependencies: async () => { process.exit(42); } });
+    } catch (error) {
+      if (error.code !== 'HAPPIER_DEPENDENCIES_NEED_REFRESH') throw error;
+      process.exitCode = 43;
+    }
+  `);
+  await write('node_modules/@fixture/tool.cjs', 'module.exports = 42;');
+  const tree = execFileSync('git', ['rev-parse', 'HEAD^{tree}'], { cwd: repo, encoding: 'utf8' }).trim();
+  const env = { ...process.env, HAPPIER_STACK_HOME_DIR: join(repo, '.home'), HAPPIER_STACK_REPO_DIR: repo,
+    HAPPIER_WORKSPACE_CAPTURE_SOURCE_REPO_DIR: repo, HAPPIER_ROUTED_VALIDATION_BORROWED: '1',
+    HAPPIER_STACK_SKIP_REFRESH_DEPS: '1', HAPPIER_STACK_DISABLE_REFRESH_DEPS: '' };
+  const prepare = treeDependencyPreparer({ repo, state, env });
+  assert.throws(() => prepare(tree), { status: 43 }, 'a cold private tree respects the no-refresh policy');
+  assert.equal(existsSync(join(state, 'dependencies-generation')), false);
+  env.HAPPIER_STACK_SKIP_REFRESH_DEPS = '';
+  assert.throws(() => prepare(tree), { status: 42 }, 'refresh-enabled preparation reaches the private installer');
+});
+
+test('only an explicitly mounted compiler capture inherits the borrowed publication', async t => {
+  const { repo } = await workspace(t);
+  const tree = execFileSync('git', ['rev-parse', 'HEAD^{tree}'], { cwd: repo, encoding: 'utf8' }).trim();
+  const env = { ...process.env, HAPPIER_STACK_REPO_DIR: repo, HAPPIER_WORKSPACE_CAPTURE_SOURCE_REPO_DIR: repo,
+    HAPPIER_ROUTED_VALIDATION_BORROWED: '1', HAPPIER_STACK_SKIP_REFRESH_DEPS: '1' };
+  for (const capturedWorktree of [undefined, repo]) {
+    const state = join(repo, capturedWorktree ? '.capture' : '.private');
+    const checker = treeTypechecker({ repo, state, env, capturedWorktree, log: () => {}, bootstrap: () => {},
+      compile(worktree, dir, childEnv) {
+        assert.equal(childEnv.HAPPIER_STACK_REPO_DIR, worktree);
+        assert.equal(childEnv.HAPPIER_WORKSPACE_CAPTURE_SOURCE_REPO_DIR, capturedWorktree);
+        assert.equal(childEnv.HAPPIER_ROUTED_VALIDATION_BORROWED, capturedWorktree ? '1' : undefined);
+        assert.equal(childEnv.HAPPIER_STACK_SKIP_REFRESH_DEPS, '1');
+        return fakeCompiler([])(worktree, dir);
+      } });
+    assert.deepEqual(checker.rowsAt(tree, ['packages/leaf'], 'head').get('packages/leaf'), []);
+  }
+});
+
 test('dependencies are prepared once per dependency generation, outside the compile', async t => {
   const { repo, commit } = await workspace(t);
   const state = await mkdtemp(join(tmpdir(), 'happier-commit-typecheck-deps-'));

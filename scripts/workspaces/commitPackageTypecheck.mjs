@@ -441,8 +441,16 @@ function manifestInstallSignature(raw, isRoot) {
   if (Object.keys(scripts).length) inputs.scripts = scripts;
   return createHash('sha256').update(JSON.stringify(stableManifestJson(inputs))).digest('hex');
 }
-const compileEnvOf = env => {
+const compileEnvOf = (env, privateWorktree) => {
   const compileEnv = { ...env };
+  // The replica's mounted dependencies and custody end at its checkout.
+  // A separate Git worktree owns its installation under the same refresh policy.
+  if (privateWorktree) {
+    compileEnv.HAPPIER_STACK_REPO_DIR = privateWorktree;
+    delete compileEnv.HAPPIER_WORKSPACE_CAPTURE_SOURCE_REPO_DIR;
+    delete compileEnv.HAPPIER_ROUTED_VALIDATION_BORROWED;
+    delete compileEnv.HAPPIER_BUILD_DEPENDENCY_CUSTODY;
+  }
   delete compileEnv.HAPPIER_TYPECHECK_REPORT_DIR;
   for (const name of ['GIT_INDEX_FILE', 'GIT_DIR', 'GIT_WORK_TREE', 'GIT_COMMON_DIR']) delete compileEnv[name];
   return compileEnv;
@@ -483,7 +491,7 @@ export function treeDependencyPreparer({ repo, state, env = process.env, log = (
   const worktree = join(state, 'worktree');
   const install = bootstrap ?? (() => execFileSync(process.execPath, [join(worktree, 'apps/stack/scripts/utils/dev_targets/remote_dependency_bootstrap.mjs'),
     '--validation-kind=typecheck', '--component-relative-dir=', `--repo-dir=${worktree}`, '--execution-placement=local'],
-  { cwd: worktree, env: compileEnvOf(env), stdio: ['ignore', 'ignore', 'inherit'] }));
+  { cwd: worktree, env: compileEnvOf(env, worktree), stdio: ['ignore', 'ignore', 'inherit'] }));
   const generationPath = join(state, 'dependencies-generation');
   const manifestDigestCache = new Map();
   const generation = treeId => {
@@ -662,7 +670,7 @@ function prepareExactTreeFeaturePolicies(worktree, env, stateDir = existsSync(jo
 
 export function treeTypechecker({ repo, state, env, log, compile = compileScope, bootstrap, remote = null, worktreeRev = 'HEAD', capturedWorktree, worktreeState = state, onCompilePackage }) {
   const worktree = capturedWorktree ?? join(worktreeState, 'worktree');
-  const compileEnv = compileEnvOf(env);
+  const compileEnv = compileEnvOf(env, capturedWorktree ? undefined : worktree);
   const prepareDependencies = treeDependencyPreparer({ repo, state: worktreeState, env, log, bootstrap, worktreeRev });
   const timings = [];
   const judgeRows = (treeId, rows, side, dir) => {
