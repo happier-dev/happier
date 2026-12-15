@@ -17,6 +17,7 @@ import { resolveRollingPublishVersion, validateExactRollingPublishVersion } from
 import { getPublicReleaseRingEntry, normalizePublicReleaseChannel, resolveEmbeddedPolicyForChannel, resolveUiWebBuildEnvForChannel } from './lib/public-release-rings.mjs';
 import { devIosNodeIds, npmCandidateNodes, npmProductsForNode, releaseNodeVersion, RELEASE_NODES, RELEASE_PRODUCT_MANIFESTS } from './release-graph.mjs';
 import { createReleaseNodeExecutor, nodeArtifact, rollingProductsForVerification, runReleaseProcess } from './release-node.mjs';
+import { signingDependencyProfile } from './install-signing-dependencies.mjs';
 import { runRelease } from './release-runner.mjs';
 import { readHostedReleaseOperationStatus, readHostedReleaseResume, resolveReleaseResume } from './resolve-release-resume.mjs';
 import { resolvePublishedCandidate } from './verify-release-candidate-identity.mjs';
@@ -61,7 +62,7 @@ export async function materialize(root, sha, directory, env, withGit) {
 function executor({ root, operationDir, admitted, env, secrets, artifactDir, readAppKeys }) {
   let candidate;
   let candidateArchive;
-  let control;
+  const controls = new Map();
   let otaControl;
   const ring = normalizePublicReleaseChannel(admitted.environment);
   async function checkout({ name, sha, buildEnv, install, withGit }) {
@@ -93,8 +94,8 @@ function executor({ root, operationDir, admitted, env, secrets, artifactDir, rea
       });
       return candidate;
     },
-    trustedRoot({ ota = false } = {}) {
-      if (ota) {
+    trustedRoot(nodeId) {
+      if (nodeId === 'mobile:publish-ota') {
         otaControl ??= checkout({
           name: 'ota-control', sha: admitted.controlSha, buildEnv: allowlistReleaseBuildEnv(env), withGit: true,
           install: (directory, env) => runReleaseProcess('bash', ['scripts/ci/yarn-install-with-retry.sh',
@@ -106,13 +107,16 @@ function executor({ root, operationDir, admitted, env, secrets, artifactDir, rea
         });
         return otaControl;
       }
-      control ??= checkout({
-        name: 'control', sha: admitted.controlSha, buildEnv: allowlistReleaseBuildEnv(env),
-        install: (directory, env) => runReleaseProcess(process.execPath, ['scripts/pipeline/release/install-signing-dependencies.mjs'], {
-          cwd: directory, env,
-        }),
-      });
-      return control;
+      const profile = signingDependencyProfile(nodeId);
+      if (!controls.has(profile)) {
+        controls.set(profile, checkout({
+          name: 'control', sha: admitted.controlSha, buildEnv: allowlistReleaseBuildEnv(env),
+          install: profile && ((directory, env) => runReleaseProcess(process.execPath, [
+            'scripts/pipeline/release/install-signing-dependencies.mjs', profile,
+          ], { cwd: directory, env })),
+        }));
+      }
+      return controls.get(profile);
     },
   });
 }

@@ -17,6 +17,8 @@ import {
   resolveRollingReleaseLabel,
   resolveRollingReleaseTagSuffix,
 } from './lib/public-release-rings.mjs';
+import { maybeSignFile } from './lib/minisign-signing.mjs';
+import { writeChecksumsFile } from './lib/release-files.mjs';
 import { withCurrentVersionLine } from './lib/rolling-release-notes.mjs';
 import {
   normalizeRollingBaseVersion,
@@ -145,7 +147,6 @@ async function finalizePreparedUiWebArtifact({ artifactsDir, version, dryRun }) 
   if (names.length !== 1 || names[0] !== archiveName) {
     fail(`Prepared UI-web candidate must contain exactly ${archiveName} (found: ${names.join(', ') || '<empty>'}).`);
   }
-  const { maybeSignFile, writeChecksumsFile } = await import('./lib/binary-release.mjs');
   await writeChecksumsFile({
     product: 'happier-ui-web',
     version,

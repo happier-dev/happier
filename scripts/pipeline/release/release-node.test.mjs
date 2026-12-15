@@ -185,7 +185,12 @@ test('the HStack build reads the shared launcher and produces an opaque candidat
   assert.equal(await readFile(join(artifactDir('stack:build'), 'hstack-v4.5.6-dev.7-windows-x64.tar.gz'), 'utf8'), 'shared-launcher');
 });
 
-test('the trusted install adds the UI-pinned Sentry uploader without workspace lifecycle scripts', async (t) => {
+for (const [profile, expectedWorkspaces, includeUploader] of [
+  ['binary', ['packages/cli-common', 'packages/release-runtime'], false],
+  ['runtime', ['packages/release-runtime'], false],
+  ['web-publish', ['packages/release-runtime'], true],
+  ['', ['packages/cli-common', 'packages/release-runtime'], false],
+]) test(`the trusted ${profile || 'verification'} install uses only its selected workspaces and skips lifecycle scripts`, async (t) => {
   const operationDir = await mkdtemp(join(tmpdir(), 'happier-isolated-sentry-'));
   t.after(() => rm(operationDir, { recursive: true, force: true }));
   const root = join(operationDir, 'control');
@@ -197,7 +202,8 @@ test('the trusted install adds the UI-pinned Sentry uploader without workspace l
     await copyFile(join(repoRoot, file), join(root, file));
   }
   for (const name of ['release-runtime', 'cli-common']) {
-    await writeFile(join(root, 'packages', name, 'package.json'), JSON.stringify({ name: `@happier-dev/${name}`, version: '1.2.3' }));
+    const manifest = join('packages', name, 'package.json');
+    await copyFile(join(repoRoot, manifest), join(root, manifest));
   }
   await writeFile(join(root, 'scripts/workspaces/ensureWorkspacePackagesBuiltCli.mjs'), '');
   // Yarn is the system boundary. Record the install plan and materialize the workspace links Yarn would create.
@@ -210,17 +216,18 @@ assert.ok(args.includes('--frozen-lockfile'));
 assert.ok(args.includes('--ignore-scripts'));
 const isolated = args[args.indexOf('--cwd') + 1];
 const manifest = JSON.parse(readFileSync(join(isolated, 'package.json'), 'utf8'));
-assert.deepEqual(manifest.workspaces.sort(), ['packages/cli-common', 'packages/release-runtime']);
 const modules = join(isolated, 'node_modules', '@happier-dev');
 mkdirSync(modules, { recursive: true });
-for (const name of ['cli-common', 'release-runtime']) symlinkSync(join(isolated, 'packages', name), join(modules, name));
-writeFileSync(join(process.cwd(), 'install-plan.json'), JSON.stringify(manifest.dependencies ?? {}));
+for (const workspace of manifest.workspaces) symlinkSync(join(isolated, workspace), join(modules, workspace.split('/').at(-1)));
+writeFileSync(join(process.cwd(), 'install-plan.json'), JSON.stringify(manifest));
 `, { mode: 0o755 });
-  execFileSync(process.execPath, [join(repoRoot, 'scripts/pipeline/release/install-signing-dependencies.mjs')], {
+  execFileSync(process.execPath, [join(repoRoot, 'scripts/pipeline/release/install-signing-dependencies.mjs'), ...(profile ? [profile] : [])], {
     cwd: root, env: { ...process.env, RUNNER_TEMP: operationDir, PATH: `${operationDir}:${process.env.PATH}` },
   });
   const expected = JSON.parse(await readFile(join(root, 'apps/ui/package.json'), 'utf8')).dependencies['@sentry/react-native'];
-  assert.deepEqual(JSON.parse(await readFile(join(root, 'install-plan.json'), 'utf8')), { '@sentry/react-native': expected });
+  const plan = JSON.parse(await readFile(join(root, 'install-plan.json'), 'utf8'));
+  assert.deepEqual(plan.workspaces.sort(), expectedWorkspaces);
+  assert.deepEqual(plan.dependencies ?? {}, includeUploader ? { '@sentry/react-native': expected } : {});
 });
 
 test('web publish hands the candidate source maps to the trusted uploader', async (t) => {

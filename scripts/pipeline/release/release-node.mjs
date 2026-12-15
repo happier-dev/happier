@@ -127,7 +127,7 @@ export function createReleaseNodeExecutor({
     await mkdir(dir, { recursive: true });
     const buildEnv = allowlistReleaseBuildEnv(nodeEnv);
     const trusted = async () => {
-      const root = await trustedRoot({ ota: node.id === 'mobile:publish-ota' });
+      const root = await trustedRoot(node.id);
       return { ...await secrets(), root };
     };
     const { id } = node;
