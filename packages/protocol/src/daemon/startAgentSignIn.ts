@@ -1,4 +1,4 @@
-import { AgentSignInPrepareResponseSchema, isSharedAgentSignInScope, machineAgentSignInTerminalKey, type AgentSignInPrepareRequest, type AgentSignInScope, type MachinesAgentsSignInStartOutput, type MachinesAgentsSignInCancelInput, type MachinesAgentsSignInCancelOutput } from './agentSignIn.js';
+import { AgentSignInPrepareResponseSchema, isSharedAgentSignInScope, machineAgentSignInTerminalKey, type AgentSignInPrepareRequest, type AgentSignInScope, type MachinesAgentsSignInStartOutput, type MachinesAgentsSignInCancelInput, type MachinesAgentsSignInRestartInput, type MachinesAgentsSignInCancelOutput } from './agentSignIn.js';
 import type { ConnectedAccountAttemptResponse, ConnectedAccountDaemonCommand } from '../connect/connectedAccountDaemonRpcV1.js';
 import type { DaemonTerminalEnsureRequest, DaemonTerminalEnsureResponse, DaemonTerminalCloseResponse, DaemonTerminalListResponseV1 } from './terminal.js';
 
@@ -45,7 +45,14 @@ export async function startMachineAgentSignIn(
   // Acquisition must retain its response even after cancellation: only that
   // response identifies the process that needs closing. The daemon owns reuse
   // and initial dimensions; visual attachment is not launch admission.
-  const ensured = await operations.ensureTerminal({ terminalKey, launch: prepared.launch });
+  let ensured = await operations.ensureTerminal({ terminalKey, launch: prepared.launch });
+  // One terminal serves every way into this agent's sign-in, so the daemon hands back whichever is still open. A launch
+  // asked for by name has to be the one that runs: the person's other, unfinished sign-in gives way to it.
+  if (ensured.ok && ensured.reused && request.launchId && !operations.signal?.aborted) {
+    const closed = await operations.closeTerminal(ensured.terminalId);
+    if (!closed.ok) return closed;
+    ensured = await operations.ensureTerminal({ terminalKey, launch: prepared.launch });
+  }
   if (!ensured.ok) return ensured;
   if (operations.signal?.aborted) {
     const closed = await operations.closeTerminal(ensured.terminalId);
@@ -76,10 +83,11 @@ export async function cancelMachineAgentSignIn(
 }
 
 export async function restartMachineAgentSignIn(
-  input: MachinesAgentsSignInCancelInput,
+  input: MachinesAgentsSignInRestartInput,
   operations: Parameters<typeof startMachineAgentSignIn>[1] & Parameters<typeof cancelMachineAgentSignIn>[1],
 ): Promise<MachinesAgentsSignInStartOutput> {
   const closed = await cancelMachineAgentSignIn(input, operations);
   if (!closed.ok) return closed;
-  return await startMachineAgentSignIn({ machineId: input.machineId, agentId: input.agentId, method: 'native' }, operations);
+  return await startMachineAgentSignIn({ machineId: input.machineId, agentId: input.agentId, method: 'native',
+    ...(input.launchId ? { launchId: input.launchId } : {}) }, operations);
 }

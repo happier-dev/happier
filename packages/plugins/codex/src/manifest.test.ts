@@ -17,6 +17,14 @@ import { CODEX_ACCOUNT_USAGE_PLAN_METADATA } from './connectedAccounts/planLabel
 import { CODEX_PLUGIN, PLUGIN_MANIFEST } from './manifest.js';
 
 describe('Codex plugin manifest', () => {
+  it('declares native device-code sign-in alongside the primary launch', () => {
+    const result = ingestPluginManifestV2(PLUGIN_MANIFEST);
+    if (!result.ok) throw new Error(JSON.stringify(result.diagnostics));
+    expect(result.manifest.contributes.agents[0]?.cli?.auth.loginLaunches).toEqual([
+      { kind: 'primary', args: ['login'] },
+      { kind: 'device_code', args: ['login', '--device-auth'] },
+    ]);
+  });
   it('serializes the managed Muse Responses binding with only the local credential', async () => {
     const { CODEX_PROVIDER_BINDING_ADAPTER_V1 } = await import('./agent/providerBinding/adapter.js');
     const agentTargetKey = 'backend:codex:built_in';

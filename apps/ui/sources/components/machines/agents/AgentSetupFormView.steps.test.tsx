@@ -189,6 +189,23 @@ describe('agent setup steps', () => {
     }
   });
 
+  it('starts the contributed device-code login through the native sign-in choice', async () => {
+    const onOpenNativeSignIn = vi.fn();
+    const agent = { ...pi({ installed: true, signIn: 'signedOut' }), supportsDeviceCodeSignIn: true };
+    const screen = await renderScreen(<AgentSetupFormView testID="setup" agent={agent}
+      machineName="devbox" layout="full" handlers={{ ...HANDLERS, onOpenNativeSignIn }} />);
+    expect(screen.getTextContent()).toContain(t('machineAgents.useDeviceCodeDetail', { machine: 'devbox' }));
+    await screen.pressByTestIdAsync('setup.useDeviceCode');
+    expect(onOpenNativeSignIn).toHaveBeenCalledWith('device_code');
+    await screen.unmount();
+    const primaryOnly = await renderScreen(<AgentSetupFormView testID="setup" agent={pi({ installed: true, signIn: 'signedOut' })}
+      machineName="devbox" layout="full" handlers={HANDLERS} />);
+    expect(primaryOnly.findByTestId('setup.openTerminal')).not.toBeNull();
+    expect(primaryOnly.findByTestId('setup.useDeviceCode')).toBeNull();
+    expect(primaryOnly.getTextContent()).not.toContain(t('machineAgents.useDeviceCodeDetail', { machine: 'devbox' }));
+    await primaryOnly.unmount();
+  });
+
   // Lab ST "service not connected yet": the one way in is selected and the primary connects it.
   it('starts sign-in on Connect when the only way in is a service with no account yet', async () => {
     const onConnectService = vi.fn();

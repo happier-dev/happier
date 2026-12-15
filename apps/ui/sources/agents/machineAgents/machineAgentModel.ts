@@ -166,6 +166,7 @@ export function projectMachineAgent(input: Readonly<{
     definitionId?: string;
     title: string;
     facts: MachineAgentInventoryItem | null;
+    supportsDeviceCodeSignIn?: boolean;
     /** Machine-published installation is useful independently of requester probe facts. */
     installed?: boolean;
     checking: boolean;
@@ -197,6 +198,7 @@ export function projectMachineAgent(input: Readonly<{
         update: facts?.update ?? null,
         // An absent probe must remain absent; the fallback only supplies display defaults.
         signIn: { ...resolveMachineAgentSignIn({ native: facts?.signIn ?? { status: 'unknown', loginSupport: 'unsupported' }, connectedServices: input.connectedServices }), native: facts?.signIn },
+        ...(input.supportsDeviceCodeSignIn ? { supportsDeviceCodeSignIn: true } : {}),
         platform: facts?.platform ?? { supported: true as const },
         install: { ...(facts?.install ?? { available: false, mode: 'none' as const, sizeBytes: null, guideUrl: null }), requiresVendorConsent: facts?.install.mode === 'vendor_recipe' },
         dependencies: (facts?.dependencies ?? []).map((dependency) => ({ ...dependency, title: input.dependencyTitlesByKey?.[dependency.key] ?? dependency.key })),

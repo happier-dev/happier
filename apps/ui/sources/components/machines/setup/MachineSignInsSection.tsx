@@ -7,6 +7,7 @@ import {
   type MachineCliConnectedLaunch,
   type MachineCliSignInRow,
 } from '@/agents/machineAgents/signIn/useAgentSignIn';
+import type { AgentSignInLaunchId } from '@happier-dev/protocol/daemon/agentSignIn';
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { SETTINGS_ROUTES } from '@/components/settings/catalog/routes';
@@ -147,7 +148,7 @@ export const MachineSignInsSection = React.memo(function MachineSignInsSection(
   const router = useRouter();
   const hostUser = useMachineField(props.machineId, 'metadata', 'username', { serverId: props.serverId }) ?? null;
   const open = React.useCallback(
-    (row: MachineCliSignInRow) => {
+    (row: MachineCliSignInRow, launchId?: AgentSignInLaunchId) => {
       const target = {
         serverId: props.serverId,
         machineId: props.machineId,
@@ -164,7 +165,7 @@ export const MachineSignInsSection = React.memo(function MachineSignInsSection(
           if (terminalHost) terminalHost.open(target);
           else showAgentSignInTerminalSheet(target);
         } });
-      fireAndForget(start(row.id, { method: 'native' }, review), { tag: 'MachineSignIns.startNative' });
+      fireAndForget(start(row.id, { method: 'native', ...(launchId ? { launchId } : {}) }, review), { tag: 'MachineSignIns.startNative' });
     },
     [hostUser, isCurrent, props.machineId, props.machineName, props.serverId, start, terminalHost],
   );
@@ -223,7 +224,7 @@ export const MachineSignInsList = React.memo(function MachineSignInsList(
     /** The Machine is offline: with nothing read, the section keeps its place and says when its sign-ins show. */
     offline?: boolean;
     editable: boolean;
-    onSignIn: (row: MachineCliSignInRow) => void;
+    onSignIn: (row: MachineCliSignInRow, launchId?: AgentSignInLaunchId) => void;
     onUseConnected: (row: MachineCliSignInRow, serviceId: string) => void;
   }>,
 ) {
@@ -284,6 +285,16 @@ export const MachineSignInsList = React.memo(function MachineSignInsList(
                   title={t('machinePresets.setup.tab.signInAction')}
                   onPress={() => props.onSignIn(row)}
                 /> : null}
+                {canStartNativeSignIn(row) && row.supportsDeviceCodeSignIn ? (
+                  <RoundButton
+                    testID={`machine-setup-sign-in-device-code:${row.id}`}
+                    size="small"
+                    display="inverted"
+                    accessibilityLabel={`${t('machineAgents.useDeviceCode')}, ${row.title}`}
+                    title={t('machineAgents.useDeviceCode')}
+                    onPress={() => props.onSignIn(row, 'device_code')}
+                  />
+                ) : null}
               </View>
             ) : undefined
           }
@@ -294,5 +305,5 @@ export const MachineSignInsList = React.memo(function MachineSignInsList(
 });
 
 const styles = StyleSheet.create((theme) => ({
-  action: { alignSelf: 'flex-start', flexDirection: 'row', alignItems: 'center', gap: theme.space.s8 },
+  action: { alignSelf: 'flex-start', flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: theme.space.s8 },
 }));

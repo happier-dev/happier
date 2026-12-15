@@ -40,6 +40,7 @@ function row(
     id: 'happier.scm.forge.github/gh',
     title: 'GitHub CLI',
     kind: 'systemTool',
+    supportsDeviceCodeSignIn: false,
     connectedLaunch: {
       purpose: { consumer: { pluginId: 'happier.scm.forge.github', localId: 'gh' }, purpose: 'github.cli' },
       service: { pluginId: 'happier.scm.forge.github', localId: 'github-account' },
@@ -268,8 +269,15 @@ describe('Machine sign-ins (E U4)', () => {
 describe('Machine sign-ins: Agents keep their own connected-account chooser (live L10, 1120)', () => {
   it('offers the connected account only on a CLI that declares a connected launch, never on Agent rows', async () => {
     const agent: MachineCliSignInRow = { ...row(), id: 'codex', title: 'Codex', kind: 'agent', connectedLaunch: undefined };
+    const deviceCodeAgent: MachineCliSignInRow = { ...agent, id: 'grok', title: 'Grok', supportsDeviceCodeSignIn: true };
+    const onSignIn = vi.fn();
     const screen = await renderScreen(<MachineSignInsList serverId="home" machineId="devbox" machineName="devbox"
-      rows={[agent]} editable onSignIn={vi.fn()} onUseConnected={vi.fn()} />);
+      rows={[agent, deviceCodeAgent]} editable onSignIn={onSignIn} onUseConnected={vi.fn()} />);
+    expect(screen.findByTestId('machine-setup-sign-in-device-code:codex')).toBeNull();
+    // The button's words repeat down the list, so its name says which CLI it signs in.
+    expect(screen.findHostByTestId('machine-setup-sign-in-device-code:grok')?.props.accessibilityLabel).toContain('Grok');
+    await screen.pressByTestIdAsync('machine-setup-sign-in-device-code:grok');
+    expect(onSignIn).toHaveBeenCalledWith(deviceCodeAgent, 'device_code');
     expect(screen.findByTestId('machine-setup-sign-in-connected:codex')).toBeNull();
     expect(screen.findByTestId('machine-setup-sign-in-start:codex')).not.toBeNull();
     await screen.unmount();

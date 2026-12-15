@@ -2,7 +2,7 @@ import * as React from 'react';
 import { Platform } from 'react-native';
 import { machineAgentSignInTerminalKey } from '@happier-dev/protocol/daemon/agentSignIn';
 
-import { readAgentSignInDeviceCode } from '@/agents/catalog/localAuth/agentLocalAuthCatalog';
+import { canReadAgentSignInDeviceCode, readAgentSignInDeviceCode } from '@/agents/catalog/localAuth/agentLocalAuthCatalog';
 import { useAgentSignIn } from '@/agents/machineAgents/signIn/useAgentSignIn';
 import { EmbeddedTerminalPane } from '@/components/terminal/embedded/EmbeddedTerminalPane';
 import type { EmbeddedTerminalRendererHandle } from '@/components/terminal/embedded/embeddedTerminalRendererHandle';
@@ -108,6 +108,7 @@ export const AgentSignInTerminal = React.memo(function AgentSignInTerminal(props
             accountLabel={signIn.accountLabel}
             sharedUserWarning={describeMachineSignInScope({ scope: signIn.signInScope, account: props.agentTitle, hostUser })}
             deviceCode={signIn.phase === 'waiting' && deviceCode?.terminalId === signIn.terminalId ? deviceCode.code : null}
+            codeInTerminal={signIn.state.launchId === 'device_code' && !canReadAgentSignInDeviceCode(props.agentId)}
             terminal={terminal}
             handlers={{
                 onOpenUrl: () => {

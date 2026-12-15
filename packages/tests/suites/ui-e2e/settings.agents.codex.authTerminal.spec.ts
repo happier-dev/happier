@@ -76,7 +76,7 @@ test.describe('ui e2e: Codex Agent settings auth status', () => {
     await server?.stop().catch(() => {});
   });
 
-  test('shows provider auth status in web settings and refreshes auth state', async ({ page }) => {
+  test('signs in with a device code from the Codex machine row', async ({ page }) => {
     test.setTimeout(420_000);
     if (!server || !uiBaseUrl) throw new Error('missing fixtures');
     await page.setViewportSize({ width: 1440, height: 900 });
@@ -123,6 +123,7 @@ test.describe('ui e2e: Codex Agent settings auth status', () => {
           ...process.env,
           CI: '1',
           HOME: cliHomeDir,
+          USERPROFILE: cliHomeDir,
           HAPPIER_HOME_DIR: cliHomeDir,
           HAPPIER_SERVER_URL: server.baseUrl,
           HAPPIER_WEBAPP_URL: uiBaseUrl,
@@ -147,16 +148,15 @@ test.describe('ui e2e: Codex Agent settings auth status', () => {
         .toBe(true);
 
       await gotoDomContentLoadedWithRetries(page, `${uiBaseUrl}/settings/agents/codex`);
-      await expect(page.getByTestId('settings-provider-detected-cli')).not.toContainText('Unknown', { timeout: 120_000 });
-      const authStatus = page.getByTestId('settings-provider-auth-status');
-      await expect(authStatus).toHaveCount(1, { timeout: 60_000 });
-      await expect
-        .poll(async () => (await authStatus.textContent()) ?? '', { timeout: 120_000 })
-        .toMatch(/Unknown|Logged out/);
-      await expect(page.getByTestId('settings-provider-auth-check-now')).toHaveCount(0, { timeout: 60_000 });
-      await expect(page.getByTestId('settings-provider-auth-login')).toHaveCount(0, { timeout: 60_000 });
-      await expect(page.getByTestId('provider-auth-terminal-root')).toHaveCount(0, { timeout: 30_000 });
-      await expect(page.getByTestId('settings-provider-auth-reason')).toContainText('Missing credentials', { timeout: 60_000 });
+      const signIn = page.getByTestId(/^settings\.agents\.detail\.machines:machine:[^:]+:action:signIn$/);
+      await signIn.click({ timeout: 120_000 });
+      await page.getByTestId(/:setup\.way\.native$/).click();
+      await page.getByTestId(/:setup\.useDeviceCode$/).click();
+      const terminal = page.getByTestId('agent-sign-in');
+      await expect(terminal.getByTestId('agent-sign-in.copyCode')).toBeVisible({ timeout: 60_000 });
+      await expect(terminal.getByTestId('agent-sign-in.openUrl')).toBeVisible();
+      await page.getByTestId('agent-sign-in-terminal-xterm').locator('.xterm-helper-textarea').press('Enter');
+      await expect(terminal.getByText(/^Codex is ready on /)).toBeVisible({ timeout: 60_000 });
     } finally {
       await cliLogin?.stop().catch(() => {});
     }

@@ -54,6 +54,7 @@ describe('shared Agent sign-in', () => {
     clearDaemonMergedProjectionCacheForTests();
     const { PLUGIN_MANIFEST: github } = await import('../../../../../../packages/plugins/scm-github/src/manifest');
     const { PLUGIN_MANIFEST: onepassword } = await import('../../../../../../packages/plugins/onepassword/src/manifest');
+    const { PLUGIN_MANIFEST: grok } = await import('../../../../../../packages/plugins/grok/src/manifest');
     const tools = [github, onepassword].flatMap(manifest => manifest.contributes?.systemTools?.map(definition => ({
       id: `${manifest.id}/${definition.id}`, pluginId: manifest.id, pluginVersion: manifest.version, definition,
     })) ?? []);
@@ -67,7 +68,7 @@ describe('shared Agent sign-in', () => {
             id: manifest.id, displayName: manifest.displayName, version: manifest.version, enabled: true,
             source: { kind: 'path', locator: `/plugins/${manifest.id}` }, occurrenceId: manifest.id,
           }])),
-          agentsById: { 'acme/helper': { id: 'helper', title: 'Helper' },
+          agentsById: { 'acme/helper': { id: 'helper', title: 'Helper', cli: grok.contributes?.agents?.[0]?.cli },
             'acme/absent': { id: 'absent', title: 'Absent' }, 'acme/unknown': { id: 'unknown', title: 'Unknown authentication' },
             'acme/legacy': { id: 'legacy', title: 'Older peer without presence' } },
           familiesById: { systemTools: { family: 'systemTools', entriesById: Object.fromEntries(tools.map(tool => [tool.id, tool])) } },
@@ -91,6 +92,8 @@ describe('shared Agent sign-in', () => {
     allAbsent = true;
     const { useMachineCliSignIns } = await import('./useAgentSignIn');
     const { flushHookEffects } = await import('@/dev/testkit');
+    // The first Action loads its executor on demand; loading it here keeps that import out of the bounded wait below.
+    await import('@/sync/ops/actions/defaultActionExecutor');
     const mounted = await renderHook((props: { presented: boolean }) => useMachineCliSignIns({
       serverId, machineId: 'cli-list', presented: props.presented,
     }), { initialProps: { presented: false } });
@@ -106,6 +109,9 @@ describe('shared Agent sign-in', () => {
         expect.objectContaining({ id: toolId, kind: 'systemTool', authentication: expect.objectContaining({ status: 'signedIn', accountLabel: 'GitHub work', credentialSource: 'connectedAccount' }) }),
         expect.objectContaining({ id: 'happier.secret-source.onepassword/op', kind: 'systemTool', authentication: expect.objectContaining({ status: 'signedOut' }) }),
       ]) });
+      // Offered where the CLI declares its own device-code login. GitHub CLI's two declared launches run the same
+      // command, so its Sign in already is the device-code login and a second button would do the same thing.
+      expect(mounted.getCurrent().items.filter(row => row.supportsDeviceCodeSignIn).map(row => row.id)).toEqual(['acme/helper']);
       expect(mounted.getCurrent().items.map(row => row.id)).not.toContain('acme/absent');
       expect(mounted.getCurrent().items.map(row => row.id)).not.toContain('acme/legacy');
       expect(mounted.getCurrent().items).toContainEqual(expect.objectContaining({ id: 'acme/unknown',
@@ -115,6 +121,10 @@ describe('shared Agent sign-in', () => {
       await act(async () => { await mounted.getCurrent().start(toolId, { method: 'connected', serviceId: `${github.id}/github-account` }); });
       expect(boundary.rpc.mock.calls.map(([request]) => request)).toContainEqual(expect.objectContaining({
         method: 'daemon.agents.signIn.prepare', payload: { agentId: toolId, method: 'connected', serviceId: `${github.id}/github-account` },
+      }));
+      await act(async () => { await mounted.getCurrent().start('acme/helper', { method: 'native', launchId: 'device_code' }); });
+      expect(boundary.rpc.mock.calls.map(([request]) => request)).toContainEqual(expect.objectContaining({
+        method: 'daemon.agents.signIn.prepare', payload: { agentId: 'acme/helper', method: 'native', launchId: 'device_code' },
       }));
       const beforeHide = boundary.rpc.mock.calls.length;
       await mounted.rerender({ presented: false });
@@ -292,8 +302,12 @@ describe('shared Agent sign-in', () => {
     vi.useFakeTimers();
     let process = 'first-login';
     const closed: string[] = [];
-    boundary.rpc.mockImplementation(async ({ method, payload }: { method: string; payload: { terminalId?: string } }) => {
-      if (method === 'daemon.agents.signIn.prepare') return { method: 'native', launch: { kind: 'agent_login', agentId: 'codex' } };
+    const prepared: Array<{ launchId?: string; method?: string }> = [];
+    boundary.rpc.mockImplementation(async ({ method, payload }: { method: string; payload: { terminalId?: string; launchId?: string; method?: string } }) => {
+      if (method === 'daemon.agents.signIn.prepare') {
+        prepared.push(payload);
+        return { method: 'native', launch: { kind: 'agent_login', agentId: 'codex', launchId: payload.launchId } };
+      }
       if (method === 'daemon.terminal.ensure') return { ok: true, terminalId: process, reused: false };
       if (method === 'daemon.terminal.list') return { ok: true, terminals: [{ terminalId: process, terminalKey: 'provider-login:action-lifecycle:codex', cwd: '/fixture', ended: false, exit: null }] };
       if (method === 'daemon.terminal.close') { closed.push(payload.terminalId!); process = 'second-login'; return { ok: true }; }
@@ -301,11 +315,12 @@ describe('shared Agent sign-in', () => {
     });
     const target = { serverId, machineId: 'action-lifecycle', agentId: 'codex' };
     const presenter = await renderHook(() => useAgentSignIn(target));
-    await act(async () => { await presenter.getCurrent().start(); });
+    await act(async () => { await presenter.getCurrent().start('device_code'); });
     const account = await renderHook(() => useServerCredentialAccountScopeBinding(serverId));
     const lifetime = account.getCurrent().binding!;
     await act(async () => { expect(await executeAgentSignInLifecycle({ ...target, lifetime }, 'restart', 'first-login')).toMatchObject({ terminalId: 'second-login' }); });
     expect(presenter.getCurrent()).toMatchObject({ phase: 'waiting', terminalId: 'second-login' });
+    expect(prepared).toEqual([0, 1].map(() => ({ agentId: 'codex', method: 'native', launchId: 'device_code' })));
     await act(async () => { expect(await executeAgentSignInLifecycle({ ...target, lifetime }, 'cancel', 'first-login')).toMatchObject({ ok: false, errorCode: 'sign_in_terminal_changed' }); });
     expect(presenter.getCurrent().phase).toBe('waiting');
     expect(closed).toEqual(['first-login']);
@@ -317,6 +332,69 @@ describe('shared Agent sign-in', () => {
     await presenter.unmount();
   });
 
+  it('starts the device-code login in place of an ordinary one that is still waiting, and only then', async () => {
+    let opened = 0;
+    let open: string | null = null;
+    const closed: string[] = [];
+    const launches: unknown[] = [];
+    boundary.rpc.mockImplementation(async ({ method, payload }: { method: string; payload: { terminalId?: string; launchId?: string } }) => {
+      if (method === 'daemon.agents.signIn.prepare') {
+        launches.push(payload.launchId);
+        return { method: 'native', launch: { kind: 'agent_login', agentId: 'codex', ...(payload.launchId ? { launchId: payload.launchId } : {}) } };
+      }
+      // The daemon keeps one terminal per agent and hands back the open one, whichever login runs in it.
+      if (method === 'daemon.terminal.ensure') {
+        const reused = open !== null;
+        open ??= `login-${++opened}`;
+        return { ok: true, terminalId: open, reused };
+      }
+      if (method === 'daemon.terminal.close') { closed.push(payload.terminalId!); open = null; return { ok: true }; }
+      return { status: 'signedOut', accountLabel: null, checkedAt: Date.now(), nativeLogin: 'login_terminal', connectedServices: [] };
+    });
+    const presenter = await renderHook(() => useAgentSignIn({ serverId, machineId: 'launch-switch', agentId: 'codex' }));
+    try {
+      await act(async () => { await presenter.getCurrent().start(); });
+      expect(presenter.getCurrent()).toMatchObject({ phase: 'waiting', terminalId: 'login-1' });
+      expect(presenter.getCurrent().state.launchId).toBeUndefined();
+      // Saying no to the new login leaves the one that waits as it was.
+      const account = await renderHook(() => useServerCredentialAccountScopeBinding(serverId));
+      const target = { serverId, machineId: 'launch-switch', agentId: 'codex', lifetime: account.getCurrent().binding! };
+      await act(async () => {
+        expect(await executeAgentSignInLifecycle({ ...target, launchId: 'device_code', reviewNativeSignInLaunch: async () => false }, 'start'))
+          .toMatchObject({ ok: false, errorCode: 'approval_canceled' });
+      });
+      await account.unmount();
+      expect(presenter.getCurrent()).toMatchObject({ phase: 'waiting', terminalId: 'login-1' });
+      expect(presenter.getCurrent().state.launchId).toBeUndefined();
+      expect(closed).toEqual([]);
+      launches.length = 0;
+      await act(async () => { await presenter.getCurrent().start('device_code'); });
+      expect(presenter.getCurrent()).toMatchObject({ phase: 'waiting', terminalId: 'login-2', state: { launchId: 'device_code' } });
+      await act(async () => { await presenter.getCurrent().start('device_code'); });
+      expect(presenter.getCurrent()).toMatchObject({ phase: 'waiting', terminalId: 'login-2' });
+      expect([closed, launches]).toEqual([['login-1'], ['device_code']]);
+    } finally { await presenter.unmount(); }
+  });
+  it('closes a sign-in another device already replaced', async () => {
+    const closed: string[] = [];
+    boundary.rpc.mockImplementation(async ({ method, payload }: { method: string; payload: { terminalId?: string } }) => {
+      if (method === 'daemon.agents.signIn.prepare') return { method: 'native', launch: { kind: 'agent_login', agentId: 'codex' } };
+      if (method === 'daemon.terminal.ensure') return { ok: true, terminalId: 'replaced-login', reused: false };
+      // The other device's login runs under the same key now.
+      if (method === 'daemon.terminal.list') return { ok: true, terminals: [{ terminalId: 'other-device-login',
+        terminalKey: 'provider-login:replaced-elsewhere:codex', cwd: '/fixture', ended: false, exit: null }] };
+      if (method === 'daemon.terminal.close') { closed.push(payload.terminalId!); return { ok: true }; }
+      return { status: 'signedOut', accountLabel: null, checkedAt: Date.now(), nativeLogin: 'login_terminal', connectedServices: [] };
+    });
+    const presenter = await renderHook(() => useAgentSignIn({ serverId, machineId: 'replaced-elsewhere', agentId: 'codex' }));
+    try {
+      await act(async () => { await presenter.getCurrent().start(); });
+      expect(presenter.getCurrent()).toMatchObject({ phase: 'waiting', terminalId: 'replaced-login' });
+      await act(async () => { expect(await presenter.getCurrent().cancel()).toMatchObject({ ok: true }); });
+      expect(presenter.getCurrent()).toMatchObject({ phase: 'idle', terminalId: null });
+      expect(closed).toEqual([]);
+    } finally { await presenter.unmount(); }
+  });
   it('keeps acquired custody visible after cleanup transport fails and lets Cancel retry', async () => {
     vi.useFakeTimers();
     let disconnected = true;

@@ -33,6 +33,8 @@ export type AgentSignInTerminalViewProps = Readonly<{
     accountLabel: string | null;
     sharedUserWarning?: string | null;
     deviceCode?: string | null;
+    /** The one-time code can only be read in the terminal: a phone opens it at once instead of hiding the code. */
+    codeInTerminal?: boolean;
     /** The live machine terminal running the agent's own login (the container mounts it). */
     terminal: React.ReactNode;
     /** `pane`: the bottom pane beside the terminal (wide). `sheet`: a phone sheet, the link first and the terminal behind a disclosure. */
@@ -89,7 +91,7 @@ function SidePanel(props: AgentSignInTerminalViewProps) {
                 <Text style={styles.title}>{t('machineAgents.signInTitle', { agent: props.agentTitle })}</Text>
             </View>
             {/* A failed start opened no browser; a failed check after one did. */}
-            {session.phase !== 'failed' || session.authUrl ? <Text style={styles.lead}>{t('machineAgents.panelLead')}</Text> : null}
+            {session.phase !== 'failed' || session.authUrl ? <Text style={styles.lead}>{session.launchId === 'device_code' ? t('machineAgents.deviceCodeLead') : t('machineAgents.panelLead')}</Text> : null}
             <SharedUserWarning warning={props.sharedUserWarning} testID={testID} />
             <DeviceCode value={props.deviceCode} onCopy={handlers.onCopyDeviceCode} testID={testID} />
             {session.authUrl ? <AuthUrl url={session.authUrl} onOpen={handlers.onOpenUrl} testID={testID} /> : null}
@@ -112,7 +114,8 @@ function SidePanel(props: AgentSignInTerminalViewProps) {
 function SignInSheet(props: AgentSignInTerminalViewProps) {
     const { theme } = useUnistyles();
     const { session, handlers, testID } = props;
-    const [terminalShown, setTerminalShown] = React.useState(false);
+    const [chosen, setTerminalShown] = React.useState<boolean | null>(null);
+    const terminalShown = chosen ?? props.codeInTerminal === true;
     return (
         <View testID={testID} style={styles.sheet} accessibilityLiveRegion="polite">
             <View style={styles.head}>
@@ -134,7 +137,8 @@ function SignInSheet(props: AgentSignInTerminalViewProps) {
                 </>
             ) : (
                 <>
-                    {session.phase !== 'failed' || session.authUrl ? <Text style={styles.sheetLead}>{t('machineAgents.phoneLead', { agent: props.agentTitle, machine: props.machineName })}</Text> : null}
+                    {session.phase !== 'failed' || session.authUrl ? <Text style={styles.sheetLead}>{session.launchId === 'device_code' ? t('machineAgents.deviceCodeLead')
+                        : t('machineAgents.phoneLead', { agent: props.agentTitle, machine: props.machineName })}</Text> : null}
                     <SharedUserWarning warning={props.sharedUserWarning} testID={testID} />
                     <DeviceCode value={props.deviceCode} onCopy={handlers.onCopyDeviceCode} testID={testID} />
                     {session.authUrl ? (

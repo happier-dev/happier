@@ -92,7 +92,7 @@ import type { WidgetActionSurfacePortV1, WidgetActionInputResolverV1, WidgetCata
 import type { WidgetInstanceRefV1, WidgetSurfaceRefV1 } from '../../widgets/widgetInstanceV1.js';
 import type { WidgetDefinitionActionDepsV1 } from '../../widgets/definitionActionsV1.js';
 import type { WidgetLayoutFragmentActionDepsV1 } from '../../widgets/fragmentActionsV1.js';
-import type { MachinesAgentsSignInStartInput, MachinesAgentsSignInStatusInput, MachinesAgentsSignInStartOutput, AgentSignInStatusResponse, MachinesAgentsSignInCancelInput, MachinesAgentsSignInCancelOutput } from '../../daemon/agentSignIn.js';
+import type { MachinesAgentsSignInStartInput, MachinesAgentsSignInStatusInput, MachinesAgentsSignInStartOutput, AgentSignInStatusResponse, MachinesAgentsSignInCancelInput, MachinesAgentsSignInRestartInput, MachinesAgentsSignInCancelOutput } from '../../daemon/agentSignIn.js';
 import type { z } from '../../zodRuntimePolicy.js';
 import type { ProjectsListInputSchema } from '../specs/projects.js';
 import type { AccountHomeContinuationInputV1 } from '../accountHomeContinuationV1.js';
@@ -2750,7 +2750,7 @@ export type ActionExecutorDeps = Readonly<{
   machineAgentSignInStart?: (args: MachinesAgentsSignInStartInput & { serverId?: string; signal?: AbortSignal }, context: ActionExecutorContext) => Promise<MachinesAgentsSignInStartOutput>;
   machineAgentSignInStatus?: (args: MachinesAgentsSignInStatusInput & { serverId?: string; signal?: AbortSignal }, context: ActionExecutorContext) => Promise<AgentSignInStatusResponse>;
   machineAgentSignInCancel?: (args: MachinesAgentsSignInCancelInput & { serverId?: string; signal?: AbortSignal }, context: ActionExecutorContext) => Promise<MachinesAgentsSignInCancelOutput>;
-  machineAgentSignInRestart?: (args: MachinesAgentsSignInCancelInput & { serverId?: string; signal?: AbortSignal }, context: ActionExecutorContext) => Promise<MachinesAgentsSignInStartOutput>;
+  machineAgentSignInRestart?: (args: MachinesAgentsSignInRestartInput & { serverId?: string; signal?: AbortSignal }, context: ActionExecutorContext) => Promise<MachinesAgentsSignInStartOutput>;
   machinesAgentsList?: (args: MachinesAgentsListInput & Readonly<{ draftDefinitions?: readonly MachineAcpInventoryDefinition[] }>, context: ActionExecutorContext) => Promise<MachinesAgentsListOutput | ActionExecuteFailure>;
   workflowEventsList?: (args: WorkflowEventsListInputV1, context: ActionExecutorContext) => Promise<WorkflowEventsListOutputV1 | ActionExecuteFailure>;
   organizationPolicy?: OrganizationPolicyLoadResult;

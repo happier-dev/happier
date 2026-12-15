@@ -1,3 +1,4 @@
+import { offersPluginCliDeviceCodeLogin } from '../plugins/contributions/agentCliMetadata.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
 
@@ -205,7 +206,7 @@ export const MachinesAgentsListOutputSchema = lazyZodSchema(() => z.strictObject
 }));
 export type MachinesAgentsListOutput = z.output<typeof MachinesAgentsListOutputSchema>;
 
-export type MachineAgentInventoryDescriptor = Readonly<{ agentId: string; definitionId?: string; title: string }>;
+export type MachineAgentInventoryDescriptor = Readonly<{ agentId: string; definitionId?: string; title: string; supportsDeviceCodeSignIn?: boolean }>;
 
 /** The target Machine's projected registry owns its executable Agent roster. */
 export function buildMachineAgentInventoryDescriptors(
@@ -214,7 +215,8 @@ export function buildMachineAgentInventoryDescriptors(
 ): readonly MachineAgentInventoryDescriptor[] {
   return [...Object.entries(projection.agentsById)
     .filter(([, agent]) => Boolean(agent.capabilities?.sessions || agent.capabilities?.executionRuns))
-    .map(([agentId, agent]) => ({ agentId, title: agent.title?.trim() || agentId })),
+    .map(([agentId, agent]) => ({ agentId, title: agent.title?.trim() || agentId,
+      ...(offersPluginCliDeviceCodeLogin(agent.cli?.auth.loginLaunches) ? { supportsDeviceCodeSignIn: true } : {}) })),
     ...definitions.map(definition => ({ agentId: buildConfiguredAcpAgentSelectionV1(definition.definitionId).agentId,
       definitionId: definition.definitionId, title: definition.title }))];
 }

@@ -55,11 +55,15 @@ async function main() {
   }
 
   if (argv[0] === 'login') {
-    process.stdout.write('Open this URL to authenticate:\n');
-    process.stdout.write('https://example.test/fake-codex-auth\n');
-    // Keep the login terminal alive long enough for the browser e2e to observe
-    // the pane before the fake CLI exits and the UI closes it.
-    await new Promise((resolve) => setTimeout(resolve, 5000));
+    if (argv[1] === '--device-auth') {
+      process.stdout.write('Open this URL to authenticate:\nhttps://auth.openai.com/codex/device\n');
+      process.stdout.write('2. Enter this one-time code (expires in 15 minutes)\n   AB12-CD34\n');
+      await new Promise((resolve) => process.stdin.once('data', resolve));
+      process.stdin.pause();
+    } else {
+      process.stdout.write('Open this URL to authenticate:\nhttps://example.test/fake-codex-auth\n');
+      await new Promise((resolve) => setTimeout(resolve, 5000));
+    }
     await writeAuthFile();
     process.stdout.write('Authentication complete\n');
     process.exit(0);

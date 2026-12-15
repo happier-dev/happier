@@ -5,6 +5,8 @@ import { join } from 'node:path';
 
 import { deriveAgentIsolationMemberIdentity } from '@/daemon/agentIsolation/provisioning';
 
+import { prepareAgentSignIn } from '@/capabilities/cliAuth/agentSignIn';
+
 import { resolveDaemonTerminalLaunch } from './launch';
 
 describe('resolveDaemonTerminalLaunch', () => {
@@ -22,6 +24,12 @@ describe('resolveDaemonTerminalLaunch', () => {
       expect(launch.file).toBe(file);
       expect(launch.args).toEqual(agentId === 'codex' ? ['login'] : []);
       expect(launch.initialInput).toBe(agentId === 'claude' ? '/login\r' : undefined);
+      if (agentId !== 'codex') continue;
+      // The launch the sign-in's own Prepare returns is the one the terminal runs.
+      const prepared = prepareAgentSignIn({ agentId, method: 'native', launchId: 'device_code' });
+      if ('ok' in prepared || prepared.method !== 'native') throw new Error('Expected a native launch');
+      expect(await resolveDaemonTerminalLaunch(prepared.launch, { env: { ...process.env, HAPPIER_CODEX_PATH: file } }))
+        .toMatchObject({ file, args: ['login', '--device-auth'] });
     }
     } finally {
       await rm(dir, { recursive: true, force: true });

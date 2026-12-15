@@ -22,6 +22,11 @@ const deviceCodePrompts = [
     ['copilot', /^! (?:First copy your one-time code: ([A-Z0-9]+-[A-Z0-9]+)|One-time code \(([A-Z0-9]+-[A-Z0-9]+)\) copied to clipboard)\r?\n/m],
 ] as const satisfies readonly (readonly [BundledAgentId, RegExp])[];
 
+/** Whether Happier knows how this agent's CLI prints its one-time code. */
+export function canReadAgentSignInDeviceCode(agentId: string): boolean {
+    return deviceCodePrompts.some(([id]) => areSameAgentRoutingIdentity(id, agentId));
+}
+
 export function readAgentSignInDeviceCode(agentId: string, preview: string): string | null {
     const prompt = deviceCodePrompts.find(([id]) => areSameAgentRoutingIdentity(id, agentId));
     if (!prompt) return null;

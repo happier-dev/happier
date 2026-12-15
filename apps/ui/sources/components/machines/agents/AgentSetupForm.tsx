@@ -135,10 +135,10 @@ export const AgentSetupForm = React.memo(function AgentSetupForm(props: AgentSet
                 }
             }
         },
-        onOpenNativeSignIn: () => {
+        onOpenNativeSignIn: (launchId) => {
             fireAndForget((async () => {
                 if (!await selectCredential(null)) return;
-                fireAndForget(signIn.start(), { tag: 'AgentSetupForm.signIn' });
+                fireAndForget(signIn.start(launchId), { tag: 'AgentSetupForm.signIn' });
             })(), { tag: 'AgentSetupForm.selectNativeCredential', onError: credentialFailure });
         },
         onShowTerminal: openTerminal,

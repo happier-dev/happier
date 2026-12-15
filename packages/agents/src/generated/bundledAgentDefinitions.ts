@@ -1554,6 +1554,13 @@ const _BUNDLED_AGENT_DEFINITIONS_BY_ID = ({
             "login"
           ],
           "kind": "primary"
+        },
+        {
+          "args": [
+            "login",
+            "--device-auth"
+          ],
+          "kind": "device_code"
         }
       ],
       "nonInteractiveStatusProbe": true,

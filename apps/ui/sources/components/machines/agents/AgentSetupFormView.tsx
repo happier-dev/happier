@@ -2,6 +2,7 @@ import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { happierPageTextMetrics } from '@happier-dev/plugin-ui/presentation';
+import type { AgentSignInLaunchId } from '@happier-dev/protocol/daemon/agentSignIn';
 import type { ConnectedServiceSessionSelection } from '@happier-dev/agents';
 import type { SelectionListOption } from '@/components/ui/selectionList';
 import { buildNewSessionConnectedServicesSelectionListModel, createConnectServiceOptionId } from '@/components/sessions/new/components/buildNewSessionConnectedServicesSelectionListModel';
@@ -40,7 +41,7 @@ export type AgentSetupFormHandlers = Readonly<{
     onOpenGuide: (url: string) => void;
     onUseService: (serviceId: string, selection: ConnectedServiceSessionSelection & { source: 'connected' }) => void;
     onConnectService: (serviceId: string) => void;
-    onOpenNativeSignIn: () => void;
+    onOpenNativeSignIn: (launchId?: AgentSignInLaunchId) => void;
     onShowTerminal: () => void;
     onCancelSignIn: () => void;
     /** Ready: start a session with this agent here (omitted where the surface has its own next step). */
@@ -427,8 +428,9 @@ function SignInChoices(props: AgentSetupFormViewProps & Readonly<{ compact: bool
             testID: `${testID}.way.${choice.option.id}`,
         };
     });
+    const offersDeviceCode = selected?.kind === 'native' && agent.supportsDeviceCodeSignIn === true;
     const primary = selected?.kind === 'native'
-        ? { title: t('machineAgents.openSignInTerminal'), onPress: handlers.onOpenNativeSignIn, id: 'openTerminal' }
+        ? { title: t('machineAgents.openSignInTerminal'), onPress: () => handlers.onOpenNativeSignIn(), id: 'openTerminal' }
         : selected?.kind === 'service'
             ? { title: selected.option.id === createConnectServiceOptionId(selected.serviceId)
                 ? t('machineAgents.connect') : t('machineAgents.useConnectedAccount', { account: selected.option.label }),
@@ -450,8 +452,13 @@ function SignInChoices(props: AgentSetupFormViewProps & Readonly<{ compact: bool
                 onChange={(next) => { if (next) setSelectedKey(next); }}
             />
             {agent.signIn.nativeLogin === 'unsupported' ? <Lead text={t('machineAgents.noNativeLogin', { agent: agent.title })} /> : null}
+            {offersDeviceCode ? <Lead text={t('machineAgents.useDeviceCodeDetail', { machine })} /> : null}
             <Actions>
                 <RoundButton testID={`${testID}.${primary.id}`} size="small" title={primary.title} onPress={primary.onPress} disabled={!selected || (selected.kind === 'service' && selected.option.disabled)} />
+                {offersDeviceCode ? (
+                    <RoundButton testID={`${testID}.useDeviceCode`} size="small" display="secondary"
+                        title={t('machineAgents.useDeviceCode')} onPress={() => handlers.onOpenNativeSignIn('device_code')} />
+                ) : null}
             </Actions>
         </>
     );

@@ -63,6 +63,8 @@ export type MachineAgentsTranslation = Readonly<{
     signInOnDetail: (params: Readonly<{ agent: string }>) => string;
     noNativeLogin: (params: Readonly<{ agent: string }>) => string;
     openSignInTerminal: string;
+    useDeviceCode: string;
+    useDeviceCodeDetail: (params: Readonly<{ machine: string }>) => string;
     useThisAccount: string;
     waitingLead: (params: Readonly<{ agent: string; machine: string }>) => string;
     readyLine: (params: Readonly<{ agent: string; machine: string }>) => string;
@@ -81,6 +83,7 @@ export type MachineAgentsTranslation = Readonly<{
 
     terminalTab: (params: Readonly<{ agent: string }>) => string;
     panelLead: string;
+    deviceCodeLead: string;
     open: string;
     openSignInPage: string;
     waitingEllipsis: string;
@@ -200,6 +203,8 @@ export const en: MachineAgentsTranslation = {
     signInOnDetail: ({ agent }) => `Runs ${agent}’s own sign-in in a terminal there. Only this machine uses it.`,
     noNativeLogin: ({ agent }) => `${agent} has no sign-in of its own: it uses an API key or a connected account. Connect one once and every machine can use it.`,
     openSignInTerminal: 'Open sign-in in terminal',
+    useDeviceCode: 'Use device code',
+    useDeviceCodeDetail: ({ machine }) => `Not at ${machine}? Use a device code: open a link on any device and enter the code.`,
     useThisAccount: 'Use this account',
     waitingLead: ({ agent, machine }) => `${agent}’s own sign-in is open in the terminal on ${machine}. This turns ready as soon as it reports you’re signed in.`,
     readyLine: ({ agent, machine }) => `${agent} is ready on ${machine}`,
@@ -218,6 +223,7 @@ export const en: MachineAgentsTranslation = {
 
     terminalTab: ({ agent }) => `Sign in · ${agent}`,
     panelLead: 'Finish in the browser that opened. On a different device? Open the link from there.',
+    deviceCodeLead: 'Open the link on any device and enter the code.',
     open: 'Open',
     openSignInPage: 'Open the sign-in page',
     waitingEllipsis: 'Waiting for sign-in…',

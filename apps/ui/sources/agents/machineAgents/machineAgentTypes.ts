@@ -8,6 +8,7 @@
  * sign-in client (`signIn/`) all live in this folder and produce these shapes.
  */
 
+import type { AgentSignInLaunchId } from '@happier-dev/protocol/daemon/agentSignIn';
 import type { AgentId, ConnectedServicesAccountGroupOption } from '@happier-dev/agents';
 import type { MachineAgentInventoryItem, MachineAgentInventoryUnavailable } from '@happier-dev/protocol/capabilities';
 import type { AgentInstallJob, AgentInstallJobFailureCode, AgentInstallJobIntent, AgentInstallJobOutcome } from '@happier-dev/protocol/daemon/agent-install-jobs';
@@ -118,6 +119,8 @@ export type MachineAgentJob = Readonly<{
 }>;
 
 export type MachineAgent = Readonly<{
+    /** The CLI declares a device-code login of its own, so it is offered beside the ordinary sign-in. */
+    supportsDeviceCodeSignIn?: boolean;
     agentId: AgentId;
     definitionId?: string;
     managed?: boolean;
@@ -155,4 +158,6 @@ export type MachineAgentSignInSession = Readonly<{
     authUrl: string | null;
     startedAtMs: number | null;
     failure: string | null;
+    /** The login this sign-in started, when one was asked for by name. */
+    launchId?: AgentSignInLaunchId;
 }>;

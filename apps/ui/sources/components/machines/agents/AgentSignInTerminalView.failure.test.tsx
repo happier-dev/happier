@@ -35,6 +35,24 @@ it.each(['pane', 'sheet'] as const)('presents a dedicated device-code Copy besid
     } finally { await screen.unmount(); }
 });
 
+it.each(['pane', 'sheet'] as const)('says what to do with a device code, and shows the terminal at once where only it has the code (%s)', async layout => {
+    const draw = (codeInTerminal: boolean) => <AgentSignInTerminalView testID="sign-in" layout={layout} agentTitle="Grok" mark={null}
+        machineName="devbox" accountLabel={null} terminal={<React.Fragment>one-time code in the terminal</React.Fragment>} codeInTerminal={codeInTerminal} handlers={handlers}
+        session={{ phase: 'waiting', failure: null, terminalKey: 'login', authUrl: null, startedAtMs: null, launchId: 'device_code' }} />;
+    const screen = await renderScreen(draw(true));
+    try {
+        expect(screen.getTextContent()).toContain(t('machineAgents.deviceCodeLead'));
+        expect(screen.getTextContent()).not.toContain(t('machineAgents.panelLead'));
+        expect(screen.getTextContent()).not.toContain(t('machineAgents.phoneLead', { agent: 'Grok', machine: 'devbox' }));
+        expect(screen.getTextContent()).toContain('one-time code in the terminal');
+    } finally { await screen.unmount(); }
+    const readable = await renderScreen(draw(false));
+    try {
+        // A code Happier reads stands beside the link, so a phone keeps the terminal behind its own row.
+        expect(readable.getTextContent().includes('one-time code in the terminal')).toBe(layout === 'pane');
+    } finally { await readable.unmount(); }
+});
+
 function view(layout: 'pane' | 'sheet', failure = 'Machine is unreachable.') {
     return (
         <AgentSignInTerminalView

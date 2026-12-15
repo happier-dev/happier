@@ -49,6 +49,23 @@ describe('native machine Agent sign-in execution', () => {
     }
   });
 
+  it('replaces an open sign-in when a launch is asked for by name, since the daemon would hand back the one already running', async () => {
+    const operations = boundary();
+    operations.ensureTerminal.mockResolvedValueOnce({ ok: true, terminalId: 'browser-login', reused: true })
+      .mockResolvedValueOnce({ ok: true, terminalId: 'device-login', reused: false });
+    const request = { machineId: 'machine', agentId: 'fixture/agent', method: 'native', launchId: 'device_code' } as const;
+    expect(await startMachineAgentSignIn(request, operations)).toMatchObject({ terminalId: 'device-login' });
+    expect(operations.closeTerminal.mock.calls).toEqual([['browser-login']]);
+    expect(operations.ensureTerminal).toHaveBeenCalledTimes(2);
+    // A terminal that can't be closed is still the old sign-in: say so instead of passing it off as the new one.
+    const stuck = boundary();
+    const refused = { ok: false as const, errorCode: 'terminal_busy' as const, error: 'terminal_busy' };
+    stuck.ensureTerminal.mockResolvedValueOnce({ ok: true, terminalId: 'browser-login', reused: true });
+    stuck.closeTerminal.mockResolvedValueOnce(refused as never);
+    expect(await startMachineAgentSignIn(request, stuck)).toEqual(refused);
+    expect(stuck.ensureTerminal).toHaveBeenCalledTimes(1);
+  });
+
   it('returns terminal launch failure instead of a prepared key', async () => {
     const operations = boundary();
     const failure = { ok: false as const, errorCode: 'terminal_spawn_failed' as const, error: 'Fixture spawn failed' };

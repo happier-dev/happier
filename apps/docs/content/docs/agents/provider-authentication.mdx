@@ -17,6 +17,8 @@ Custom ACP works differently from built-in Agents: each ACP backend definition c
 
 In 0.3 development, open **Settings → Agents**, choose an Agent, and expand the target under **Machines**. For an Agent with native terminal sign-in, choose **Sign-in → Change**, then **Sign in on [machine] → Open sign-in in terminal**. The machine's **Setup** tab also offers native-only sign-in where supported.
 
+When an Agent's CLI has a device-code login of its own, such as Codex, Grok or Kiro, choose **Use device code** to sign in on a remote or headless machine. Open the verification link in a browser and enter the code from Happier’s sign-in terminal. For Codex, enable device-code authorization in ChatGPT security settings. A managed ChatGPT workspace may require an admin to enable it. See [OpenAI’s Codex authentication guide](https://learn.chatgpt.com/docs/auth).
+
 In released 0.2, choose the target machine in the Agent's context bar and open **Authentication**. Switching machines checks the Agent CLI on the newly selected machine.
 
 ## What Happier shows

@@ -16,7 +16,9 @@ import { installOwnMachineApprovalReplayBoundary } from '@/dev/testkit/harness/a
 import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
 import { createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createServerScopedMachineRpcBoundaryMock } from '@/dev/testkit/mocks/serverScopedRpc';
-import type { MachineAgentInventoryItem } from '@happier-dev/protocol/capabilities';
+import { buildMachineAgentInventoryDescriptors, type MachineAgentInventoryItem } from '@happier-dev/protocol/capabilities';
+import { PluginProjectionV2Schema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
+import { PLUGIN_MANIFEST as CODEX_MANIFEST } from '../../../../../../packages/plugins/codex/src/manifest';
 
 vi.mock('react-native-unistyles', async () =>
   (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock(),
@@ -64,10 +66,16 @@ const installed: MachineAgentInventoryItem = {
   dependencies: [],
 };
 
+// What a daemon projects for the installed Codex plugin: its own manifest, so the launches are the ones it declares.
+const projection = PluginProjectionV2Schema.parse({ v: 2, generation: 1, familiesById: {}, agentsById: { codex: {
+  id: 'codex', title: 'Codex', cli: CODEX_MANIFEST.contributes?.agents?.[0]?.cli,
+  capabilities: { sessions: { open: ['create'], delivery: ['newTurn'], cancel: true } },
+} } });
+
 afterEach(() => standardCleanup());
 
 /** Agent Setup on one Machine whose daemon Prepare places the Codex login in `signInScope`. */
-async function renderAgentSetup(signInScope: 'sharedAgent' | 'member') {
+async function renderAgentSetup(signInScope: 'sharedAgent' | 'member', machineId = `${signInScope}-devbox`) {
   await home.reset();
   boundary.rpc.mockReset();
   boundary.confirm.mockReset();
@@ -77,7 +85,6 @@ async function renderAgentSetup(signInScope: 'sharedAgent' | 'member') {
     accountId: 'fixture-account',
   });
   // One Machine per case: the sign-in owner keeps each (Account, Machine, Agent) state across mounts.
-  const machineId = `${signInScope}-devbox`;
   const machine = createMachineFixture({ id: machineId, activeAt: Date.now() });
   const fixture = createPlainMachineRowFixture({
     id: machineId,
@@ -98,11 +105,11 @@ async function renderAgentSetup(signInScope: 'sharedAgent' | 'member') {
     accountId: 'fixture-account',
     machineId,
   });
-  boundary.rpc.mockImplementation(async ({ method }: { method: string }) => {
+  boundary.rpc.mockImplementation(async ({ method, payload }: { method: string; payload?: { launchId?: string } }) => {
     if (method === 'daemon.agents.signIn.prepare')
       return {
         method: 'native',
-        launch: { kind: 'agent_login', agentId: 'codex' },
+        launch: { kind: 'agent_login', agentId: 'codex', ...(payload?.launchId ? { launchId: payload.launchId } : {}) },
         signInScope,
       };
     if (method === 'daemon.terminal.ensure')
@@ -140,6 +147,7 @@ async function renderAgentSetup(signInScope: 'sharedAgent' | 'member') {
       {
         status: 'ready',
         items: [installed],
+        descriptors: buildMachineAgentInventoryDescriptors(projection),
         lastCheckedAt: 1,
         connectedServicesByAgentId: { codex: [] },
       },
@@ -202,6 +210,46 @@ describe('Agent Setup native sign-in into a shared OS user', () => {
         expect(methods()).toContain('daemon.terminal.ensure'),
       );
       expect(boundary.confirm).not.toHaveBeenCalled();
+      expect(terminalSheets()).toHaveLength(1);
+    } finally {
+      await screen.unmount();
+      await binding.unmount();
+    }
+  });
+
+  it('comes back to the sign-in that was open before a reload when the ordinary button is pressed', async () => {
+    const { screen, binding, terminalSheets } = await renderAgentSetup('member', 'reloaded-devbox');
+    // The app starts empty while the daemon still holds the login; it hands that one back until somebody closes it.
+    const answer = boundary.rpc.getMockImplementation()!;
+    const closed: unknown[] = [];
+    boundary.rpc.mockImplementation(async (request: { method: string; payload?: { launchId?: string } }) => {
+      if (request.method === 'daemon.terminal.ensure') return closed.length
+        ? { ok: true, terminalId: 'another-login', reused: false } : { ok: true, terminalId: 'open-login', reused: true };
+      if (request.method === 'daemon.terminal.close') { closed.push(request.payload); return { ok: true }; }
+      return await answer(request);
+    });
+    try {
+      await screen.pressByTestIdAsync('agent-setup.openTerminal');
+      await waitForHomeGovernance(() => expect(terminalSheets()).toHaveLength(1));
+      await waitForHomeGovernance(() => expect(boundary.rpc.mock.calls.map(([request]) => (request as { method: string }).method))
+        .toContain('daemon.agents.signIn.status'));
+      expect(closed).toEqual([]);
+    } finally {
+      await screen.unmount();
+      await binding.unmount();
+    }
+  });
+
+  it("starts the device-code login Codex's own manifest declares, through to the terminal launch", async () => {
+    const { screen, binding, terminalSheets } = await renderAgentSetup('member', 'device-code-devbox');
+    const payloads = (method: string) => boundary.rpc.mock.calls.map(([request]) => request as { method: string; payload: unknown })
+      .filter(request => request.method === method).map(request => request.payload);
+    try {
+      await screen.pressByTestIdAsync('agent-setup.useDeviceCode');
+      await waitForHomeGovernance(() => expect(payloads('daemon.terminal.ensure')).toHaveLength(1));
+      expect(payloads('daemon.agents.signIn.prepare')).toEqual([{ agentId: 'codex', method: 'native', launchId: 'device_code' }]);
+      expect(payloads('daemon.terminal.ensure')[0]).toMatchObject({
+        launch: { kind: 'agent_login', agentId: 'codex', launchId: 'device_code' } });
       expect(terminalSheets()).toHaveLength(1);
     } finally {
       await screen.unmount();

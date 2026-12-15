@@ -316,6 +316,7 @@ function StatesBoard() {
         ['Install failed', failedGemini()],
         ['Sign in: connected service first', justInstalledGemini()],
         ['Sign in: service not connected yet', { ...FIXTURE_AGENTS.opencode, signIn: { ...FIXTURE_AGENTS.opencode.signIn, connectedServices: [{ serviceId: 'openai-codex', title: 'ChatGPT subscription', connected: false, healthy: false, profileLabel: null }] } }],
+        ['Sign in: device code offered', { ...FIXTURE_AGENTS.codex, state: 'needsSignIn', supportsDeviceCodeSignIn: true, signIn: { status: 'signedOut', via: null, nativeLogin: 'terminal', connectedServices: [] } }],
         ['Unsupported on this machine', { ...FIXTURE_AGENTS.antigravity, state: 'unsupported', platform: { supported: false, reason: 'arch' } }],
     ];
     return (

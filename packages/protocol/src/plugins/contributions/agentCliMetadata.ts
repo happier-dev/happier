@@ -165,6 +165,26 @@ export const PluginAgentCliLoginLaunchSchema = lazyZodSchema(() => z.strictObjec
 })));
 export type PluginAgentCliLoginLaunch = z.infer<typeof PluginAgentCliLoginLaunchSchema>;
 
+export function findPluginCliLoginLaunch<T extends Pick<PluginAgentCliLoginLaunch, 'kind'>>(
+  launches: readonly T[] | undefined,
+  kind: PluginAgentCliLoginLaunch['kind'] = 'primary',
+): T | undefined {
+  return launches?.find(launch => launch.kind === kind);
+}
+
+/**
+ * Whether device-code sign-in is a choice of its own: the CLI declares that login and it runs something else than the
+ * primary one. GitHub CLI's two declarations are one command, so its primary login already is the device-code login.
+ */
+export function offersPluginCliDeviceCodeLogin(
+  launches: readonly Pick<PluginAgentCliLoginLaunch, 'kind' | 'args' | 'initialInput'>[] | undefined,
+): boolean {
+  const deviceCode = findPluginCliLoginLaunch(launches, 'device_code');
+  const primary = findPluginCliLoginLaunch(launches);
+  return deviceCode !== undefined && !(primary !== undefined && primary.initialInput === deviceCode.initialInput
+    && primary.args.length === deviceCode.args.length && primary.args.every((arg, index) => arg === deviceCode.args[index]));
+}
+
 export const PluginAgentCliAuthMetadataSchema = lazyZodSchema(() => z.strictObject({
   support: z.enum(['login_terminal', 'status_only', 'manual_only', 'unsupported']),
   machineLoginKey: z.optional(NonEmptyStringSchema),
@@ -202,7 +222,7 @@ export const PluginAgentCliAuthMetadataSchema = lazyZodSchema(() => z.strictObje
   missingCredentialState: z.optional(z.enum(['logged_out', 'unknown'])),
   loginLaunches: z.array(PluginAgentCliLoginLaunchSchema).check(z.maxLength(2), z.refine((launches) => new Set(launches.map((launch) => launch.kind)).size === launches.length, 'Login launch kinds must be unique.')),
 }).check(z.superRefine((value, ctx) => {
-  if (value.support === 'login_terminal' && !value.loginLaunches.some((launch) => launch.kind === 'primary')) {
+  if (value.support === 'login_terminal' && !findPluginCliLoginLaunch(value.loginLaunches)) {
     ctx.addIssue({
       code: "custom",
       path: ['loginLaunches'],

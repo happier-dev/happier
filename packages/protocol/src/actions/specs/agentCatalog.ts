@@ -8,7 +8,7 @@ import { readRegistryAgentCliLocatorV1 } from './registries.js';
 import { AgentsAcpBackendsInstallFromRegistryInputV1Schema, AgentsAcpBackendsInstallFromRegistryOutputV1Schema } from '../../acp/catalog/registry/registryInstallActionV1.js';
 import { AgentsAcpBackendsDeleteInputV1Schema, AgentsAcpBackendsDeleteOutputV1Schema, AgentsAcpBackendsGetInputV1Schema, AgentsAcpBackendsGetOutputV1Schema, AgentsAcpBackendsUpsertInputV1Schema, AgentsAcpBackendsUpsertOutputV1Schema } from '../../acp/catalog/catalogMutationsV1.js';
 import { z } from '../../zodRuntimePolicy.js';
-import { AGENT_SIGN_IN_STATUS_RPC_METHOD, MachinesAgentsSignInStartInputSchema, MachinesAgentsSignInStartOutputSchema, MachinesAgentsSignInStatusInputSchema, AgentSignInStatusResponseSchema, MachinesAgentsSignInCancelInputSchema, MachinesAgentsSignInCancelOutputSchema } from '../../daemon/agentSignIn.js';
+import { AGENT_SIGN_IN_STATUS_RPC_METHOD, MachinesAgentsSignInStartInputSchema, MachinesAgentsSignInStartOutputSchema, MachinesAgentsSignInStatusInputSchema, AgentSignInStatusResponseSchema, MachinesAgentsSignInCancelInputSchema, MachinesAgentsSignInRestartInputSchema, MachinesAgentsSignInCancelOutputSchema } from '../../daemon/agentSignIn.js';
 import { MachinesAgentsListInputSchema, MachinesAgentsListOutputSchema } from '../../capabilities/machineAgentInventory.js';
 import { AgentAcquireJobIntentSchema, MachinesAgentsInstallInputSchema, DaemonAgentInstallStartRequestSchema, DaemonAgentInstallStartResponseSchema, DaemonAgentInstallReadRequestSchema, DaemonAgentInstallReadResponseSchema, DaemonAgentInstallCancelRequestSchema, DaemonAgentInstallCancelResponseSchema } from '../../daemon/agentInstallJobs.js';
 import { DaemonAgentInstallListResponseSchema } from '../../daemon/agentInstallJobs.js';
@@ -277,6 +277,7 @@ function createAgentCatalogActionSpecs() {
       { path: 'agentId', title: 'Agent id', widget: 'text' },
       { path: 'method', title: 'Method (connected or native)', widget: 'text' },
       { path: 'serviceId', title: 'Connected service id', widget: 'text' },
+      { path: 'launchId', title: 'Native launch (primary or device_code)', widget: 'text' },
     ] },
   } satisfies PreNormalizedActionSpec,
   {
@@ -308,11 +309,12 @@ function createAgentCatalogActionSpecs() {
     title: 'Restart agent sign-in', sideEffectClass: 'write', safety: 'danger', placements: [],
     bindings: { mcpToolName: 'machines_agents_sign_in_restart', voiceClientToolName: 'machines_agents_sign_in_restart' },
     surfaces: { ui: true, voice: true, agent: true, mcp: true, cli: true, rpc: false },
-    inputSchema: MachinesAgentsSignInCancelInputSchema, outputSchema: MachinesAgentsSignInStartOutputSchema,
+    inputSchema: MachinesAgentsSignInRestartInputSchema, outputSchema: MachinesAgentsSignInStartOutputSchema,
     inputHints: { description: 'Start an agent sign-in over when it stalled or expired.', fields: [
       { path: 'machineId', title: 'Machine id', widget: 'text', required: true },
       { path: 'agentId', title: 'Agent id', widget: 'text', required: true },
       { path: 'terminalId', title: 'Native sign-in terminal id', widget: 'text', required: true },
+      { path: 'launchId', title: 'Native launch (primary or device_code; primary when omitted)', widget: 'text' },
     ] },
   } satisfies PreNormalizedActionSpec,
   {

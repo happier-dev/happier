@@ -22,9 +22,10 @@ const row = (
   title: string,
   kind: MachineCliSignInRow['kind'],
   authentication: MachineCliSignInRow['authentication'],
-): MachineCliSignInRow => ({ id, title, kind, authentication, signIn: IDLE });
+  supportsDeviceCodeSignIn = false,
+): MachineCliSignInRow => ({ id, title, kind, authentication, supportsDeviceCodeSignIn, signIn: IDLE });
 
-/** The lab's devbox: two agents signed in, Gemini only through a connected account, GitHub CLI and 1Password CLI signed out. */
+/** The lab's devbox: two agents signed in, Grok offering its device-code login, Gemini only through a connected account, GitHub CLI and 1Password CLI signed out. */
 const ROWS: readonly MachineCliSignInRow[] = [
   row('claude', 'Claude', 'agent', {
     status: 'signedIn',
@@ -40,6 +41,12 @@ const ROWS: readonly MachineCliSignInRow[] = [
     connectedServices: [],
     signInScope: 'member',
   }),
+  row('grok', 'Grok', 'agent', {
+    status: 'signedOut',
+    nativeLogin: 'login_terminal',
+    connectedServices: [],
+    signInScope: 'member',
+  }, true),
   row('gemini', 'Gemini', 'agent', {
     status: 'unknown',
     nativeLogin: 'unsupported',
@@ -82,7 +89,7 @@ export function MachineSignInsSpecimen(
       confirmationRequired: true });
   }, []);
   React.useEffect(() => {
-    if (props.state === 'warning') warn(ROWS[3]!);
+    if (props.state === 'warning') warn(ROWS.find(item => item.id === 'happier.scm.forge.github/gh')!);
   }, [props.state, warn]);
   return (
     <ItemList>

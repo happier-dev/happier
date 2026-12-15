@@ -115,7 +115,9 @@ raw installer, shell, credential store, or login-command registry:
 - `auth.environmentVariables` and `auth.credentialPaths` declare host-checked
   credential-presence facts; `auth.nonInteractiveStatusProbe` says only that a
   focused status command is safe to schedule in the background;
-- `auth.loginLaunches` supplies arguments for the already resolved executable.
+- `auth.loginLaunches` supplies arguments for the already resolved executable. Add a second launch with
+  `"kind": "device_code"` when the CLI has a separate device-code login; Happier then offers **Use device code**
+  beside the primary sign-in. A device-code launch with the same arguments as the primary one is not offered twice.
 
 When credential presence cannot determine status, the code-defined Agent entry
 may add `cliAuth.detectAuthStatus`. That callback receives only the host's

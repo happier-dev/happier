@@ -4746,7 +4746,7 @@ function deferActionPort<T>(create: () => T): () => T {
       }
       const { executeAgentSignInLifecycle } = await import('@/agents/machineAgents/signIn/useAgentSignIn');
       return await executeAgentSignInLifecycle({ machineId, serverId: accountContext.serverId, agentId: request.agentId,
-        lifetime: accountContext.accountLifetime, signal, ...(reviewNativeSignInLaunch ? { reviewNativeSignInLaunch } : {}) }, 'start');
+        lifetime: accountContext.accountLifetime, launchId: request.launchId, signal, ...(reviewNativeSignInLaunch ? { reviewNativeSignInLaunch } : {}) }, 'start');
     },
     machineAgentSignInStatus: async ({ machineId, serverId, signal, agentId }) => {
       if (!accountContext) return await checkAgentSignInRpc({ machineId, serverId, signal }, agentId);
@@ -4760,12 +4760,12 @@ function deferActionPort<T>(create: () => T): () => T {
       return await executeAgentSignInLifecycle({ machineId, serverId: accountContext.serverId, agentId,
         lifetime: accountContext.accountLifetime, signal }, 'cancel', terminalId);
     },
-    machineAgentSignInRestart: async ({ machineId, signal, agentId, terminalId }, context) => {
+    machineAgentSignInRestart: async ({ machineId, signal, agentId, terminalId, launchId }, context) => {
       if (!accountContext) return { ok: false, errorCode: 'sign_in_unavailable', error: 'An exact Home Account is required.' };
       const { reviewNativeSignInLaunch } = context;
       const { executeAgentSignInLifecycle } = await import('@/agents/machineAgents/signIn/useAgentSignIn');
       return await executeAgentSignInLifecycle({ machineId, serverId: accountContext.serverId, agentId,
-        lifetime: accountContext.accountLifetime, signal, ...(reviewNativeSignInLaunch ? { reviewNativeSignInLaunch } : {}) }, 'restart', terminalId);
+        lifetime: accountContext.accountLifetime, launchId, signal, ...(reviewNativeSignInLaunch ? { reviewNativeSignInLaunch } : {}) }, 'restart', terminalId);
     },
     machineAgentInstallStart: async ({ machineId, signal, context, ...request }) => {
       if (!accountContext) return { ok: false, errorCode: 'not_authenticated', error: 'not_authenticated' };

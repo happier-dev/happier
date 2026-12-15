@@ -33,3 +33,19 @@ it('includes execution-only Agents in Machine readiness without excluding Sessio
   expect(readiness).toEqual(['notInstalled', 'notInstalled', 'ready', undefined]);
   expect(agents.map(agent => agent.agentId)).toEqual(['reviewer', 'panel', 'session']);
 });
+
+it('offers device-code sign-in only where it runs a different login from the primary one', () => {
+  const agent = (id: string, loginLaunches: readonly Readonly<{ kind: 'primary' | 'device_code'; args: readonly string[] }>[]) => ({
+    id, title: id, capabilities: { sessions: { open: ['create'], delivery: ['newTurn'], cancel: true } },
+    cli: { executable: { binaryName: id, sourcePreference: 'system-first' }, install: { manual: { kind: 'none' } },
+      auth: { support: 'login_terminal', loginLaunches } },
+  });
+  const primary = { kind: 'primary' as const, args: ['login'] };
+  const projection = PluginProjectionV2Schema.parse({ v: 2, generation: 1, familiesById: {}, agentsById: {
+    distinct: agent('distinct', [primary, { kind: 'device_code', args: ['login', '--device-auth'] }]),
+    same: agent('same', [primary, { kind: 'device_code', args: ['login'] }]),
+    primary: agent('primary', [primary]),
+  } });
+  expect(buildMachineAgentInventoryDescriptors(projection).filter(row => row.supportsDeviceCodeSignIn).map(row => row.agentId))
+    .toEqual(['distinct']);
+});

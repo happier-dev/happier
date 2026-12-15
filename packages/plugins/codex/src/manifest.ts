@@ -303,7 +303,10 @@ export const CODEX_PLUGIN = definePlugin({
             support: 'login_terminal',
             environmentVariables: ['OPENAI_API_KEY', 'CODEX_API_KEY'],
             nonInteractiveStatusProbe: true,
-            loginLaunches: [{ kind: 'primary', args: ['login'] }],
+            loginLaunches: [
+              { kind: 'primary', args: ['login'] },
+              { kind: 'device_code', args: ['login', '--device-auth'] },
+            ],
           },
           commandPolicy: AGENT_DEFINITION.commandPolicy,
         },
