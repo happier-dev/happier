@@ -65,26 +65,30 @@ export const telemetryRegressionActions = {
             if (isPluginActionApprovalRequestCreated(tasks)) throw new PluginError({ code: 'approval_required' });
             if (tasks.status !== 'ok') throw new PluginError({ code: 'reason' in tasks ? tasks.reason : 'task_storage_unavailable' });
 
-            const incidents: Array<ProtocolSchemaOutput<typeof settleIncidentsResultSchema>['incidents'][number]> = [];
             const claim = { kind: 'deployment' as const, deploymentId, comparison };
-            for (const task of tasks.todos) {
+            const transitions = tasks.todos.flatMap(task => {
                 const handoff = task.handoff;
                 if (!handoff?.sentryIssueId || handoff.deployTo?.environmentId !== environmentId
-                    || handoff.deployTo.projectSourceId !== projectSourceId || task.version === undefined) continue;
-                const settled = await context.services.actions.execute('tasks.internal.transition', {
-                    taskId: task.id, ownerAccountId: task.ownerAccountId, expectedVersion: task.version,
-                    state: comparison === 'clean' ? 'completed' : 'unstarted', claim,
-                }, options);
-                if (isPluginActionApprovalRequestCreated(settled)) throw new PluginError({ code: 'approval_required' });
-                if (settled.status === 'applied') {
-                    incidents.push({ taskId: task.id, sentryIssueId: handoff.sentryIssueId, prRef: handoff.prRef });
-                } else if (settled.status === 'refused'
-                    && (settled.reason === 'task_pr_not_merged' || settled.reason === 'task_deployment_mismatch')) {
-                    continue;
-                } else {
-                    throw new PluginError({ code: 'reason' in settled ? settled.reason : 'task_storage_unavailable' });
-                }
-            }
+                    || handoff.deployTo.projectSourceId !== projectSourceId || task.version === undefined) return [];
+                return [{
+                    incident: { taskId: task.id, sentryIssueId: handoff.sentryIssueId, prRef: handoff.prRef },
+                    result: context.services.actions.execute('tasks.internal.transition', {
+                        taskId: task.id, ownerAccountId: task.ownerAccountId, expectedVersion: task.version,
+                        state: comparison === 'clean' ? 'completed' : 'unstarted', claim,
+                    }, options),
+                }];
+            });
+            // Wait for the whole admitted wave before returning a refusal and retiring its Action context.
+            const settled = await Promise.allSettled(transitions.map(transition => transition.result));
+            const incidents = settled.flatMap((outcome, index) => {
+                if (outcome.status === 'rejected') throw outcome.reason;
+                const result = outcome.value;
+                if (isPluginActionApprovalRequestCreated(result)) throw new PluginError({ code: 'approval_required' });
+                if (result.status === 'applied') return [transitions[index]!.incident];
+                if (result.status === 'refused'
+                    && (result.reason === 'task_pr_not_merged' || result.reason === 'task_deployment_mismatch')) return [];
+                throw new PluginError({ code: 'reason' in result ? result.reason : 'task_storage_unavailable' });
+            });
             return { incidents };
         },
     },

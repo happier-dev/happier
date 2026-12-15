@@ -20,7 +20,7 @@ import {
 import { projectUsagePageCost } from '@happier-dev/plugin-sdk/usage';
 import { localCaptureBackground } from './background.js';
 import type { CaptureRuntime } from './runtime.js';
-import type { CaptureSummary } from './store/capture.js';
+import type { CaptureHttpSpanSummary, CaptureSummary } from './store/capture.js';
 import { telemetryPartition } from './telemetry/assignments.js';
 import { analyzeKeyFlow, analyzeKeyFlowEvidence, evaluateKeyFlow, keyFlowRouteKey, selectKeyFlowHttpHistogram, type KeyFlowMeasurements } from './analysis/keyFlows.js';
 import type { MetricInterval } from './analysis/metrics.js';
@@ -70,26 +70,34 @@ async function projectKeyFlowTraffic(runtime: CaptureRuntime, input: TrafficRead
     const selectedPoints = wanted ? points.filter(point => wanted.has(keyFlowRouteKey(
         point.dimensions['http.request.method'] ?? point.dimensions['http.method'], point.dimensions['http.route']))) : points;
     const spans: CaptureSummary[] = [];
-    if (input.measure.kind !== 'runtime' && (selectedPoints.length === 0
-        || input.serviceName === undefined && input.measure.kind === 'http' && input.measure.statistic === 'requests')) {
-        const excludeServiceNames = new Set(selectKeyFlowHttpHistogram({ ...input, points: selectedPoints }).map(point => point.serviceName));
-        let before: Readonly<{ at: number; id: string }> | undefined;
-        do {
-            const page = await runtime.store.listPage({ worktree, kind: 'span', spanKind: 2,
-                serviceName: input.serviceName, serviceVersion: input.serviceVersion, excludeServiceNames,
+    let spanSummary: CaptureHttpSpanSummary | null | undefined;
+    if (input.measure.kind !== 'runtime') {
+        const histogram = selectKeyFlowHttpHistogram({ ...input, points: selectedPoints });
+        const mixTraffic = input.serviceName === undefined && input.measure.kind === 'http' && input.measure.statistic === 'requests';
+        if (selectedPoints.length === 0 || mixTraffic) {
+            const selection = { worktree, serviceName: input.serviceName, serviceVersion: input.serviceVersion,
+                excludeServiceNames: new Set(histogram.map(point => point.serviceName)),
                 endpoints: input.measure.kind === 'route' ? input.measure.routes : undefined,
-                since: input.since, until: input.until,
-                limit: PLUGIN_DAEMON_DATABASE_DEFAULT_LIMITS_V1.maximumResultRows, before });
-            spans.push(...page.items);
-            before = page.nextCursor;
-        } while (before !== undefined);
+                since: input.since, until: input.until };
+            // A chart of sampled spans still needs the individual observations. A mixed population has no comparable trend.
+            if (!includeTrend || histogram.length > 0) spanSummary = await runtime.store.summarizeHttpSpans(selection);
+            if (spanSummary === undefined) {
+                let before: Readonly<{ at: number; id: string }> | undefined;
+                do {
+                    const page = await runtime.store.listPage({ ...selection, kind: 'span', spanKind: 2,
+                        limit: PLUGIN_DAEMON_DATABASE_DEFAULT_LIMITS_V1.maximumResultRows, before });
+                    spans.push(...page.items);
+                    before = page.nextCursor;
+                } while (before !== undefined);
+            }
+        }
     }
     const window = { since: input.since, until: input.until };
     const selection = { serviceName: input.serviceName, serviceVersion: input.serviceVersion, measure: input.measure, window };
     const coverage = await runtime.ingest.readCoverage(worktree);
     const withCoverage = (measurement: KeyFlowMeasurements): KeyFlowMeasurements => coverage.lostObservations > 0
         ? { ...measurement, completeness: 'unknown', reasons: ['capture_coverage_lost', ...measurement.reasons] } : measurement;
-    const analyzed = analyzeKeyFlowEvidence({ ...selection, points: selectedPoints, spans });
+    const analyzed = analyzeKeyFlowEvidence({ ...selection, points: selectedPoints, spans, spanSummary });
     const measurements = withCoverage(analyzed.measurements);
     const routes: Array<{ method: string; route: string; measurements: KeyFlowMeasurements }> = [];
     const intervalDurationMs = analyzed.metric?.summary.intervalDurationMs;

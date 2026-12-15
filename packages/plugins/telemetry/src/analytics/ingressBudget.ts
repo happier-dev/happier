@@ -46,6 +46,13 @@ export function createAnalyticsIngressBudget(env: NodeJS.ProcessEnv, { enforceMo
                 const date = new Date(now);
                 nextMonth = Date.UTC(date.getUTCFullYear(), date.getUTCMonth() + 1, 1);
                 partitions.clear();
+                // Refilled IPs have no retained debt. A balance still refilling crosses the quota boundary unchanged.
+                for (const [environment, balances] of noOriginIps) {
+                    for (const [ip, balance] of balances) {
+                        if (availableTokens(balance, now, noOriginIpBurst, noOriginIpPerSecond) === noOriginIpBurst) balances.delete(ip);
+                    }
+                    if (balances.size === 0) noOriginIps.delete(environment);
+                }
             }
             // Even an empty batch consumes one token for parsing and admission work.
             const cost = Math.max(events, 1);

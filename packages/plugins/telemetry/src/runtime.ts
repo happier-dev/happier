@@ -100,6 +100,7 @@ export async function createCaptureRuntime(input: {
      await store.clear(partition);
      await ingest.clearCoverage(partition, before);
      await store.forgetWorktree(partition);
+     ingest.forgetWorktreeCoverage(partition);
     }
    });
   },

@@ -54,6 +54,40 @@ describe('retained regression Actions', () => {
         } finally { await host.dispose(); }
     });
 
+    it('settles matching incidents in one wave', async () => {
+        const incidents = Array.from({ length: 5 }, (_, index) => {
+            const id = `incident-${index}`;
+            return { id, ownerAccountId: 'owner', version: 7, handoff: {
+                taskId: id, sentryIssueId: `sentry-${index}`, prRef: { url: 'https://github.com/journey/app/pull/53' },
+                deployTo: { environmentId: 'env', projectSourceId: 'source' },
+            } };
+        });
+        let active = 0;
+        let concurrent = 0;
+        const execute = vi.fn(async (id: string, input: unknown) => {
+            if (id === 'tasks.internal.list') return { status: 'ok', todos: incidents };
+            if (id !== 'tasks.internal.transition') throw new Error(`Unexpected host Action ${id}`);
+            active++;
+            concurrent = Math.max(concurrent, active);
+            await Promise.resolve();
+            active--;
+            const task = incidents.find(incident => incident.id === (input as { taskId: string }).taskId);
+            if (!task) throw new Error('Unlinked incident was transitioned');
+            return { status: 'applied', todo: task };
+        });
+        const host = await createPluginTestkit({ manifest: DATABASE_CAPTURE_PLUGIN.manifest, module: DATABASE_CAPTURE_PLUGIN,
+            services: { actions: { execute } as unknown as PluginServices['actions'] } });
+        try {
+            const result = await host.invokeAction(SETTLE_INCIDENTS_LOCAL_ID, {
+                environmentId: 'env', projectSourceId: 'source', deploymentId: 'live', comparison: 'clean',
+            });
+            expect(result).toEqual({ incidents: incidents.map(({ id, handoff }) => ({
+                taskId: id, sentryIssueId: handoff.sentryIssueId, prRef: handoff.prRef,
+            })) });
+            expect(concurrent).toBe(incidents.length);
+        } finally { await host.dispose(); }
+    });
+
     it('schedules from the admitted input without parsing it again in the handler', async () => {
         const execute = vi.fn(async () => ({ ok: true, deployment: {
             environmentId: 'env', state: 'succeeded', settledAtMs: 2000,

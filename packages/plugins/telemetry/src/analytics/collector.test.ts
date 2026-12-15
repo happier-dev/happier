@@ -381,6 +381,29 @@ it('keeps 60 new Origin-less IPs independently tracked in another Environment du
     expect(accepted).toBe(60);
 });
 
+it('reclaims only refilled Origin-less balances on UTC rollover', () => {
+    const budget = createAnalyticsIngressBudget({
+        HAPPIER_TELEMETRY_ANALYTICS_NO_ORIGIN_IP_EVENTS_PER_SECOND: '1',
+        HAPPIER_TELEMETRY_ANALYTICS_NO_ORIGIN_IP_BURST: '1',
+    });
+    const rollover = Date.UTC(2027, 0, 1);
+    const consume = (partition: string, ip: string, now: number) => budget.consume(partition, 1, 1, now, { publicNoOriginIp: ip });
+    expect(consume('environment:former', '198.51.100.1', rollover - 2000)).toBeUndefined();
+    expect(consume('environment:current', '198.51.100.2', rollover - 2000)).toBeUndefined();
+    expect(consume('environment:current', '198.51.100.3', rollover - 500)).toBeUndefined();
+
+    // Observe the actual discarded entries and the emptied Environment without replacing Map behavior.
+    const deletions = vi.spyOn(Map.prototype, 'delete');
+    try {
+        expect(budget.consume('environment:current', 1, 1, rollover)).toBeUndefined();
+        const removed = deletions.mock.calls.map(([key]) => key).filter(key =>
+            typeof key === 'string' && (key.startsWith('198.51.100.') || key === 'environment:former'));
+        expect(removed).toEqual(['198.51.100.1', 'environment:former', '198.51.100.2']);
+    } finally { deletions.mockRestore(); }
+    expect(consume('environment:current', '198.51.100.3', rollover)).toMatchObject({ code: 'rate_limited' });
+    expect(consume('environment:current', '198.51.100.2', rollover)).toBeUndefined();
+});
+
 it('admits overflow IPs without refunding spent IP balances, including across UTC rollover', () => {
     const budget = createAnalyticsIngressBudget({
         HAPPIER_TELEMETRY_ANALYTICS_RATE_BURST: '10010',

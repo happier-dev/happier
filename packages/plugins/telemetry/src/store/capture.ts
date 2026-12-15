@@ -170,6 +170,17 @@ type CapturePartitionChange = {
 };
 export type CapturePublish = (keys: readonly string[], changes?: ReadonlyMap<string, Readonly<CapturePartitionChange>>) => void;
 
+export type CaptureHttpSpanSummary = Readonly<{
+ requestCount: number;
+ errorRate: number;
+ p50Ms: number;
+ p95Ms: number;
+ serviceNames: readonly (string | null)[];
+}>;
+
+type CaptureHttpSpanSelection = Pick<CaptureListInput, 'worktree' | 'serviceName' | 'serviceVersion' | 'endpoints' | 'excludeServiceNames'>
+ & Readonly<{ since: number; until: number }>;
+
 export function createCaptureStore(db: DaemonDatabase, publish: CapturePublish) {
  const metricStore = createMetricStore(queryPage);
  async function queryPage<T extends DaemonDatabaseRow>(statement: string, params: readonly DaemonDatabaseValue[],
@@ -187,9 +198,7 @@ export function createCaptureStore(db: DaemonDatabase, publish: CapturePublish) 
    }
   }
  }
- async function listPage(input: CaptureListInput): Promise<{
-  items: readonly CaptureSummary[]; nextCursor: CaptureListInput['before'];
- }> {
+ function captureSummarySelection(input: Omit<CaptureListInput, 'limit'>) {
   const predicates = ['worktree = ?'];
   const params: (string | number)[] = [input.worktree];
   if (input.kind && input.kind !== 'databaseActivity') { predicates.push('kind = ?'); params.push(input.kind); }
@@ -222,6 +231,13 @@ export function createCaptureStore(db: DaemonDatabase, publish: CapturePublish) 
   if (input.since !== undefined) { predicates.push('at >= ?'); params.push(input.since); }
   if (input.until !== undefined) { predicates.push('at < ?'); params.push(input.until); }
   if (input.before) { predicates.push('(at,id) < (?,?)'); params.push(input.before.at, input.before.id); }
+  return { predicates, params };
+ }
+ const excludedServices = 'NOT EXISTS (SELECT 1 FROM json_each(?) excluded WHERE excluded.value IS captureSummaries.serviceName)';
+ async function listPage(input: CaptureListInput): Promise<{
+  items: readonly CaptureSummary[]; nextCursor: CaptureListInput['before'];
+ }> {
+  const { predicates, params } = captureSummarySelection(input);
   const requested = Math.min(input.limit, limits.maximumResultRows);
   const includeLogs = (input.kind === undefined || input.kind === 'log')
    && input.spanKind === undefined;
@@ -230,7 +246,7 @@ export function createCaptureStore(db: DaemonDatabase, publish: CapturePublish) 
   const statementFor = (excludeServices: boolean) => {
   const pageLimit = `?${params.length + (excludeServices ? 2 : 1)}`;
   const exclusion = excludeServices
-   ? ' AND NOT EXISTS (SELECT 1 FROM json_each(?) excluded WHERE excluded.value IS captureSummaries.serviceName)' : '';
+   ? ` AND ${excludedServices}` : '';
   const scoped = `SELECT ${fields.join(',')} FROM captureSummaries WHERE ${predicates.join(' AND ')}${exclusion}`;
   const newest = `ORDER BY at DESC,id DESC LIMIT (${pageLimit} + 1)`;
   // Keep the kind index for each stream so recent spans cannot make a database page scan the worktree.
@@ -474,6 +490,40 @@ SELECT ${summaryFields.join(',')},hasOlder,bodyPrefix,
    return [...(changedTraceIds ?? [])];
   },
   listPage,
+  async summarizeHttpSpans(input: CaptureHttpSpanSelection): Promise<CaptureHttpSpanSummary | null | undefined> {
+   const { predicates, params } = captureSummarySelection({ ...input, kind: 'span', spanKind: 2 });
+   predicates.push('durationMs IS NOT NULL');
+   if (input.excludeServiceNames?.size) {
+    predicates.push(excludedServices);
+    params.push(JSON.stringify([...input.excludeServiceNames]));
+   }
+   const statement = `WITH selected AS MATERIALIZED (
+ SELECT id,at,serviceName,durationMs,CASE WHEN outcome = 'error' OR httpStatusCode >= 500 THEN 1 ELSE 0 END AS error
+ FROM captureSummaries WHERE ${predicates.join(' AND ')}
+), ranked AS (
+ SELECT durationMs,error,ROW_NUMBER() OVER (ORDER BY durationMs) AS rank,COUNT(*) OVER () AS total FROM selected
+), producerReads AS (
+ SELECT serviceName,at,id,ROW_NUMBER() OVER (PARTITION BY serviceName ORDER BY at DESC,id DESC) AS position FROM selected
+)
+SELECT COUNT(*) AS requestCount,AVG(error) AS errorRate,
+ MAX(CASE WHEN rank = (total + 1) / 2 THEN durationMs END) AS p50Ms,
+ MAX(CASE WHEN rank = (total * 95 + 99) / 100 THEN durationMs END) AS p95Ms,
+ (SELECT json_group_array(serviceName ORDER BY at DESC,id DESC) FROM producerReads WHERE position = 1) AS producers
+FROM ranked HAVING COUNT(*) > 0`;
+   // Preserve the existing paged read when the combined producer list cannot fit the host database envelope.
+   const inputBytes = params.reduce<number>((bytes, value) => bytes + (typeof value === 'string' ? Buffer.byteLength(value) : 8),
+    Buffer.byteLength(statement));
+   if (inputBytes > limits.maximumInputBytes) return undefined;
+   try {
+    const [row] = await db.query<Omit<CaptureHttpSpanSummary, 'serviceNames'> & { producers: string }>(statement, params);
+    if (!row) return null;
+    const { producers, ...stats } = row;
+    return { ...stats, serviceNames: JSON.parse(producers) as (string | null)[] };
+   } catch (error) {
+    if (error === null || typeof error !== 'object' || !('code' in error) || error.code !== 'daemon_database_result_too_large') throw error;
+    return undefined;
+   }
+  },
   groupedQueries: readCaptureQueryPage.bind(undefined, db),
   async list(input: CaptureListInput): Promise<readonly CaptureSummary[]> {
    const rows: CaptureSummary[] = [];

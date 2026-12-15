@@ -287,6 +287,34 @@ describe('published selected key-flow reads', () => {
             expect(windows).toEqual([{ measurements: chart.measurements, routes: [], trend: [] }]);
         } finally { await lease.release(); fixture.close(); }
     });
+    it('summarizes selected server spans using a single SQL result row across capture pages', async () => {
+        const fixture = createCaptureSqliteFixture();
+        for (const migration of captureMigrations) await migration.up(fixture.db);
+        const storage = { daemon: { database: async () => fixture.db } } as unknown as PluginServices['storage'];
+        const lease = await localCaptureBackground.acquireRuntime({ signal: new AbortController().signal, services: { storage } });
+        const span = { worktree: 'environment:env', kind: 'span', source: 'otlp',
+            serviceName: 'checkout', serviceVersion: 'v2', spanKind: 2, endpointMethod: 'POST', endpointRoute: '/returns' } as const;
+        try {
+            await lease.runtime.store.write(Array.from({ length: 225 }, (_, index) => ({
+                ...span, id: `selected-${index}`, at: 1000 + index, durationMs: index + 1,
+                httpStatusCode: index % 5 === 0 ? 500 : 200,
+            })));
+            await lease.runtime.store.write([
+                { ...span, id: 'outside-route', endpointRoute: '/orders', at: 1550, durationMs: 2000 },
+                { ...span, id: 'outside-version', serviceVersion: 'v1', at: 1550, durationMs: 2000 },
+            ]);
+            const start = fixture.statements.length;
+            const queryStart = fixture.queryRows.length;
+            const result = await readKeyFlowWindow(lease.runtime, { environmentId: 'env', serviceName: 'checkout', serviceVersion: 'v2',
+                since: 1000, until: 2000, measure: { kind: 'route', routes: [{ method: 'POST', route: '/returns' }], statistic: 'p95' } }, false);
+            expect(result).toMatchObject({ measurements: { value: 214, p50Ms: 113, p95Ms: 214, errorRate: 0.2,
+                requestCount: 225, basis: 'sampled_spans', producers: [{ serviceName: 'checkout' }] }, trend: [] });
+            const rows = fixture.statements.slice(start).flatMap((statement, index) => statement.includes('spanKind = ?')
+                ? [fixture.queryRows[queryStart + index]] : []);
+            expect(rows).toEqual([1]);
+        } finally { await lease.release(); fixture.close(); }
+    });
+
     it('reads only sampled spans for the selected service version and routes', async () => {
         const fixture = createCaptureSqliteFixture();
         for (const migration of captureMigrations) await migration.up(fixture.db);

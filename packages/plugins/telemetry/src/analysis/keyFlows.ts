@@ -1,6 +1,6 @@
 import type { HealthCheckResultV1 } from '@happier-dev/plugin-sdk';
 import type { NormalizedMetricPoint } from '../otlp/types.js';
-import type { CaptureSummary } from '../store/capture.js';
+import type { CaptureHttpSpanSummary, CaptureSummary } from '../store/capture.js';
 import type { KeyFlowConfig, KeyFlowReadInput } from '../healthSchemas.js';
 import { analyzeMetricWindow, type MetricWindowAnalysis } from './metrics.js';
 
@@ -10,7 +10,7 @@ export type KeyFlowSelection = Readonly<{ serviceName?: string; serviceVersion?:
 export type KeyFlowWindowInput = KeyFlowSelection & Readonly<{ window: Readonly<{ since: number; until: number }>;
     points: readonly NormalizedMetricPoint[];
     // The capture query scopes spans to the selected version.
-    spans: readonly CaptureSummary[] }>;
+    spans: readonly CaptureSummary[]; spanSummary?: CaptureHttpSpanSummary | null }>;
 const kind = { pluginId: 'happier.telemetry', localId: 'key-flow' } as const;
 export const keyFlowRouteKey = (method: unknown, route: unknown): string => JSON.stringify([method, route]);
 
@@ -95,7 +95,7 @@ export function analyzeKeyFlowEvidence(input: KeyFlowWindowInput): {
             reasons,
             ...(p50Ms === undefined ? {} : { p50Ms }), ...(p95Ms === undefined ? {} : { p95Ms }),
             ...(errorRate === undefined ? {} : { errorRate }), ...(summary.count === undefined ? {} : { requestCount: summary.count }) };
-        if (input.serviceName === undefined && measure.kind === 'http' && measure.statistic === 'requests' && spans.length) {
+        if (input.serviceName === undefined && measure.kind === 'http' && measure.statistic === 'requests' && (input.spanSummary || spans.length)) {
             const sampled = analyzeKeyFlow({ ...input, points: [], spans });
             const total = value === undefined || sampled.value === undefined ? undefined : value + sampled.value;
             return { measurements: { ...measurement, ...(total === undefined ? {} : { value: total, requestCount: total }),
@@ -106,21 +106,24 @@ export function analyzeKeyFlowEvidence(input: KeyFlowWindowInput): {
         return { measurements: measurement, metric: { summary, failed, hasStatuses, scale } };
     }
     // Trace samples are observed traffic, never a claim about the full request population.
-    if (!spans.length) return { measurements: empty(input, ['no_traffic']) };
-    const durations = spans.map(span => span.durationMs!).sort((left, right) => left - right);
-    const percentile = (quantile: number) => durations[Math.max(0, Math.ceil(durations.length * quantile) - 1)]!;
-    const p50Ms = percentile(0.5), p95Ms = percentile(0.95);
-    const errorRate = spans.filter(span => span.outcome === 'error' || (span.httpStatusCode ?? 0) >= 500).length / spans.length;
-    const producers = new Map(spans.map(span => {
-        const serviceName = span.serviceName ?? undefined;
-        return [serviceName, serviceName === undefined ? {} : { serviceName }] as const;
-    }));
-    return { measurements: { measure: measure.statistic, value: measure.statistic === 'requests' ? spans.length
+    const sample = input.spanSummary === undefined ? summarizeSampledSpans(spans) : input.spanSummary;
+    if (!sample) return { measurements: empty(input, ['no_traffic']) };
+    const { requestCount, p50Ms, p95Ms, errorRate, serviceNames } = sample;
+    return { measurements: { measure: measure.statistic, value: measure.statistic === 'requests' ? requestCount
         : measure.statistic === 'errorRate' ? errorRate : measure.statistic === 'p50' ? p50Ms : p95Ms,
         unit: measure.statistic === 'requests' ? '{request}' : measure.statistic === 'errorRate' ? '1' : 'ms',
-        p50Ms, p95Ms, errorRate, requestCount: spans.length,
-        basis: 'sampled_spans', producers: [...producers.values()], window: input.window,
+        p50Ms, p95Ms, errorRate, requestCount,
+        basis: 'sampled_spans', producers: serviceNames.map(serviceName => serviceName === null ? {} : { serviceName }), window: input.window,
         completeness: 'partial', reasons: ['sampled_traffic'] } };
+}
+
+function summarizeSampledSpans(spans: readonly CaptureSummary[]): CaptureHttpSpanSummary | null {
+    if (!spans.length) return null;
+    const durations = spans.map(span => span.durationMs!).sort((left, right) => left - right);
+    const percentile = (quantile: number) => durations[Math.ceil(durations.length * quantile) - 1]!;
+    return { requestCount: spans.length, p50Ms: percentile(0.5), p95Ms: percentile(0.95),
+        errorRate: spans.filter(span => span.outcome === 'error' || (span.httpStatusCode ?? 0) >= 500).length / spans.length,
+        serviceNames: [...new Set(spans.map(span => span.serviceName ?? null))] };
 }
 
 /** Existing saved health lifecycle consumes this finite summary without telemetry-specific notices or state. */

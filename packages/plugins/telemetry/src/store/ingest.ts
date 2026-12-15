@@ -285,6 +285,7 @@ export function createCaptureIngest(
    }
    return [...keys];
   },
+  forgetWorktreeCoverage(partition: string) { coverageLoads.delete(partition); },
   /** Called after the owner's successful scoped clear, with its pre-clear snapshot. */
   async clearCoverage(partition: string, previousLostCount: number) {
    if (quotaCoverage) await quotaCoverage.discard([partition]);
