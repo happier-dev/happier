@@ -404,6 +404,46 @@ describe('createAccountArtifactStore', () => {
       savedBy: { kind: 'person', accountId: 'owner' } })).resolves.toMatchObject({ artifactId: 'created-artifact' });
     expect(currentnessRequests).toEqual(['/v1/account/encryption/currentness?recipient=seal']);
   });
+  it('seals each e2ee write to the Home it goes to, asking that Home its id once per store', async () => {
+    const token = `header.${Buffer.from(JSON.stringify({ sub: 'owner' })).toString('base64url')}.signature`;
+    const secret = randomBytes(32);
+    const credentials = { token, encryption: { type: 'dataKey' as const, publicKey: x25519.getPublicKey(secret), machineKey: secret,
+      contentRoot: deriveAccountContentRootV2(secret) } };
+    const first = 'http://127.0.0.1:24599';
+    const second = 'http://127.0.0.1:24598';
+    const homeIds: Record<string, string> = { [first]: 'srv_first_home', [second]: 'srv_second_home' };
+    const currentness: Record<string, unknown> = {
+      [first]: await createAccountSealCurrentnessFixture(credentials, homeIds[first]!),
+      [second]: await createAccountSealCurrentnessFixture(credentials, homeIds[second]!),
+    };
+    // Neither Home has a saved descriptor; each names itself to the person's own credential.
+    const featureReads: string[] = [];
+    vi.stubGlobal('fetch', vi.fn<typeof fetch>(async input => {
+      const target = new URL(String(input));
+      featureReads.push(`${target.origin}${target.pathname}`);
+      return Response.json({ features: {}, capabilities: { serverIdentity: { serverIdentityId: homeIds[target.origin] } } });
+    }));
+    mockGet.mockImplementation(async (url: string) => {
+      const target = new URL(url);
+      if (target.pathname === '/v1/account/encryption/currentness') return { status: 200, data: currentness[target.origin] };
+      throw new Error(`Unexpected Artifact GET: ${target.pathname}`);
+    });
+    mockPost.mockImplementation(async (_url: string, input: Record<string, unknown>) => ({ status: 200, data: {
+      id: input.id, headerVersion: 1, bodyVersion: 1,
+    } }));
+    const store = createAccountArtifactStore({ credentials, getAccountEncryptionMode: async () => 'e2ee' });
+    try {
+      await expect(store.create({ artifactId: 'first-home', header: { title: 'First' }, body: 'first' }))
+        .resolves.toMatchObject({ artifactId: 'first-home' });
+      await expect(runWithServerHttpBaseUrl(second, () => store.create({ artifactId: 'second-home', header: { title: 'Second' }, body: 'second' })))
+        .resolves.toMatchObject({ artifactId: 'second-home' });
+      await expect(store.create({ artifactId: 'first-home-again', header: { title: 'Again' }, body: 'again' }))
+        .resolves.toMatchObject({ artifactId: 'first-home-again' });
+      expect(featureReads).toEqual([`${first}/v1/features/authenticated`, `${second}/v1/features/authenticated`]);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
   it.each(['plain', 'e2ee'] as const)('preserves a health notice and recovery choices across conversion from %s', async fromMode => {
     const token = `header.${Buffer.from(JSON.stringify({ sub: 'owner' })).toString('base64url')}.signature`;
     const machineKey = new Uint8Array(randomBytes(32));

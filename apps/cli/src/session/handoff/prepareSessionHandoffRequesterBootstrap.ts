@@ -10,7 +10,7 @@ import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { decodeBase64, encodeBase64, getRandomBytes } from '@/api/encryption';
 import { readExternalActionInstalledMachine, readOwnInstalledExecutorKeyPin } from '@/api/externalActionExecutionAuthorization';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
-import { fetchServerFeaturesSnapshot, readAuthenticatedServerIdentityIdFromFeaturesSnapshot } from '@/features/serverFeaturesClient';
+import { readAuthenticatedHomeServerIdentityId } from '@/features/authenticatedHomeServerIdentity';
 import { encodeRequesterCredentials, readAccountE2eeCustody, type StoredCredentials } from '@/persistence';
 import type { RpcActionExecutorContext } from '@/rpc/handlers/_actionDispatchAdapter';
 
@@ -58,8 +58,7 @@ async function sealRotatedRequesterBootstrap(input: BootstrapInput) {
     || binding.handoffAdmission.targetInstallationId !== installed.installationId)) throw refuseKey('installation_key_mismatch');
   const installationPublicKey = decodeBase64(installed.installationPublicKey, 'base64');
   if (encodeBase64(installationPublicKey, 'base64') !== installed.installationPublicKey) throw refuseKey('installation_key_mismatch');
-  const homeId = binding?.serverIdentityId ?? readAuthenticatedServerIdentityIdFromFeaturesSnapshot(
-    await fetchServerFeaturesSnapshot({ serverUrl, token: credentials.token, signal }));
+  const homeId = binding?.serverIdentityId ?? await readAuthenticatedHomeServerIdentityId({ serverUrl, token: credentials.token, signal });
   if (!homeId) throw refuseKey('installation_key_unbound');
   const pin = await readOwnInstalledExecutorKeyPin(installed, credentials, 'e2ee', {
     homeId, accountId: requesterAccountId, machineId, installationId: installed.installationId, installationPublicKey,

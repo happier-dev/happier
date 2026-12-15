@@ -7,7 +7,10 @@ import {
 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
 import { ARTIFACT_UPLOAD_CONTENT_TYPE_V1, ARTIFACT_UPLOAD_PATH_V1 } from '@happier-dev/transfers';
 import { ApprovalRequestV1Schema } from '@happier-dev/protocol/approvals/approvalRequestV1';
-import { expect, it, onTestFinished } from 'vitest';
+import { expect, it, onTestFinished, vi } from 'vitest';
+import { createAccountSessionClientTransport } from '@/api/client/createAccountSessionClientTransport';
+import { withConfiguredDaemonTestHome } from '@/daemon/testkit/fakeDaemonLifecycle.testkit';
+import { writeCredentialsLegacy } from '@/persistence';
 import { encodePlainArtifactStoredContent, ARTIFACT_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { acquireRequesterAccountEncryptionCurrentness } from '@/api/client/accountEncryptionCurrentnessObservation';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
@@ -19,14 +22,23 @@ import { createCliActionDeps } from '@/session/actions/createCliActionDeps';
 import { createArtifactOwnerRecipientFixture } from './accountArtifactStore.testkit';
 import { createCredentialedAccountArtifactStore } from './accountArtifactStore';
 
-async function fixture(initialMode: 'plain' | 'e2ee' = 'plain') {
+function pairedToken(sub: string, exp: number) {
+  return `e30.${Buffer.from(JSON.stringify({ sub, sid: 'artifact-sign-in', session: 'paired-terminal', exp })).toString('base64url')}.signature`;
+}
+
+async function fixture(initialMode: 'plain' | 'e2ee' = 'plain', paired = false) {
   const app = fastify();
   const channel = await createRequesterCurrentnessSocketHarness();
   const accountId = 'artifact-sealing-owner';
   const homeId = 'srv_artifact_sealing_home';
   const accountSecret = new Uint8Array(32).fill(17);
   const currentRecipient = initialMode === 'e2ee' ? await createArtifactOwnerRecipientFixture({ homeId, accountId, accountSecret }) : undefined;
-  const token = `header.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature`;
+  const token = paired ? pairedToken(accountId, Math.floor(Date.now() / 1000) + 3600)
+    : `header.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature`;
+  app.get('/v1/features/authenticated', async (request, reply) => {
+    if (request.headers.authorization !== `Bearer ${token}`) return reply.code(401).send({ error: 'unauthorized' });
+    return { features: {}, capabilities: { serverIdentity: { serverIdentityId: homeId } } };
+  });
   let mode = initialMode;
   let revoked = false;
   let modeReads = 0;
@@ -97,6 +109,52 @@ async function fixture(initialMode: 'plain' | 'e2ee' = 'plain') {
     created: () => created,
   };
 }
+
+it('uses the renewed paired sign-in for the first encrypted Artifact on a Home without a descriptor', async () => {
+  const f = await fixture('e2ee', true);
+  const launch = pairedToken(f.stored.ownerAccountId, 1);
+  await withConfiguredDaemonTestHome({ prefix: 'artifact-renewal-',
+    env: { HAPPIER_SERVER_URL: f.serverBaseUrl, HAPPIER_PUBLIC_SERVER_URL: f.serverBaseUrl },
+  }, () => f.run(async () => {
+    if (!f.credentials.encryption) throw new Error('Expected encrypted Account');
+    await writeCredentialsLegacy({ secret: f.credentials.encryption.secret, token: f.credentials.token,
+      refreshCredential: `hpr1.artifact-sign-in.${'a'.repeat(43)}` });
+    const release = createAccountSessionClientTransport(launch).holdSignIn!();
+    try {
+      const store = createCredentialedAccountArtifactStore({ ...f.credentials, token: launch });
+      await store.create({ header: f.header, body: 'private document' });
+      expect(f.storedWrites()).toBe(1);
+    } finally {
+      release();
+    }
+  }));
+});
+
+it('cancels the authenticated Home lookup before sealing and retries on the same Artifact store', async () => {
+  const f = await fixture('e2ee');
+  const store = createCredentialedAccountArtifactStore(f.credentials);
+  const controller = new AbortController();
+  const cancelled = new Error('Artifact cancelled');
+  const started = Promise.withResolvers<AbortSignal | null | undefined>();
+  const response = Promise.withResolvers<Response>();
+  const network = vi.spyOn(globalThis, 'fetch').mockImplementationOnce(async (_url, init) => {
+    started.resolve(init?.signal);
+    init?.signal?.addEventListener('abort', () => response.reject(init.signal?.reason), { once: true });
+    return await response.promise;
+  });
+  onTestFinished(() => { network.mockRestore(); });
+  const write = (signal?: AbortSignal) => f.run(() => store.create({ header: f.header, body: 'private document', signal }));
+  const pending = write(controller.signal);
+  const requestSignal = await started.promise;
+  controller.abort(cancelled);
+  response.resolve(new Response(null, { status: 503 }));
+  await expect(pending).rejects.toBe(cancelled);
+  expect(String(network.mock.calls[0]?.[0])).toBe(`${f.serverBaseUrl}/v1/features/authenticated`);
+  expect(requestSignal?.aborted).toBe(true);
+  expect(f.counts()).toMatchObject({ identityReads: 1, writes: 0 });
+  await write();
+  expect(f.storedWrites()).toBe(1);
+});
 
 it('keeps ordinary Artifact opening on the connected observed identity', async () => {
   const f = await fixture();

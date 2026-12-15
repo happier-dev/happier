@@ -505,9 +505,24 @@ export function createAccountArtifactStore(params: Readonly<{
   // manufacture or fall back to an Account/daemon Authorization credential.
   const contentCredentials: ContentEncryption = params.accountContent ?? params.credentials;
   const contentAccountId = params.accountContent?.accountId ?? readAccountIdFromToken(params.credentials!.token);
-  const resolveHomeId = async () => params.serverIdentityId ?? await resolveServerProfileHomeIdentityId(configuration.activeServerId);
+  // A saved profile holds the Home id only once the Home published its connection descriptor, so the Home
+  // names itself to this Account's own credential, as for the Account's other sealed records;
+  // requireOwnAccountSealRecipient still verifies the recipient signed with the Account's own key.
+  const authenticatedHomeIds = new Map<string, string>();
+  const resolveHomeId = async (signal?: AbortSignal) => {
+    if (params.serverIdentityId !== undefined) return params.serverIdentityId;
+    if (!params.credentials) return resolveServerProfileHomeIdentityId(configuration.activeServerId);
+    // A store can serve different invocation URLs. Use the held Session sign-in for this Home only.
+    const serverUrl = resolveServerHttpBaseUrl().replace(/\/+$/, '');
+    const known = authenticatedHomeIds.get(serverUrl);
+    if (known) return known;
+    const { readAuthenticatedHomeServerIdentityId } = await import('@/features/authenticatedHomeServerIdentity');
+    const homeId = await readAuthenticatedHomeServerIdentityId({ serverUrl, token: params.credentials.token, signal });
+    if (homeId) authenticatedHomeIds.set(serverUrl, homeId);
+    return homeId;
+  };
   const readOwnerSealRecipient = async (signal?: AbortSignal, authorizationHeaders?: ArtifactRequestAuthorizationHeaders) => {
-    const homeId = await resolveHomeId();
+    const homeId = await resolveHomeId(signal);
     if (!homeId || !contentAccountId) throw new AccountRecipientKeyUnavailableError('encryption_inconsistent');
     const serverBaseUrl = resolveServerHttpBaseUrl().replace(/\/+$/, '');
     const url = `${serverBaseUrl}${ACCOUNT_ENCRYPTION_SEAL_CURRENTNESS_PATH_V1}`;
@@ -714,7 +729,7 @@ export function createAccountArtifactStore(params: Readonly<{
     }
     const recipientsLeaf = `recipients${sourceQuery.size ? `?${sourceQuery}` : ''}`;
     await runArtifactRecipientKeyPreparationV1({
-      homeId: await resolveHomeId() ?? undefined, artifactId: stored.id, dataKey: codec.dataKey,
+      homeId: await resolveHomeId(signal) ?? undefined, artifactId: stored.id, dataKey: codec.dataKey,
       provenanceDataKey: provenanceCodec?.dataKey, openedProvenanceDataEncryptionKey: stored.provenanceDataEncryptionKey,
       openedDataEncryptionKey: stored.dataEncryptionKey, randomBytes: getRandomBytes, ...(signal ? { signal } : {}),
       readCensus: async () => ArtifactAccessRecipientCensusResponseV1Schema.parse(requireAccessResponse(
@@ -831,7 +846,7 @@ export function createAccountArtifactStore(params: Readonly<{
         throw new ArtifactEncryptionMaterialUnavailableError();
       }
       if (stored.access !== 'owner') {
-        const owner = (await sealArtifactRecipientKeyEnvelopesV1({ homeId: await resolveHomeId() ?? undefined, dataKey: contentDataKey, provenanceDataKey: codec.dataKey,
+        const owner = (await sealArtifactRecipientKeyEnvelopesV1({ homeId: await resolveHomeId(input.signal) ?? undefined, dataKey: contentDataKey, provenanceDataKey: codec.dataKey,
           recipients: census.recipients.filter(recipient => recipient.recipientAccountId === stored.ownerAccountId), randomBytes: getRandomBytes,
           replaceExisting: true }))[0];
         if (!owner?.encryptedProvenanceDataKey) throw new ArtifactEncryptionMaterialUnavailableError();
@@ -846,7 +861,7 @@ export function createAccountArtifactStore(params: Readonly<{
           || current.provenanceDataEncryptionKey !== expectedOwnerEnvelope || !current.dataEncryptionKey) {
           throw new ArtifactEncryptionMaterialUnavailableError();
         }
-        const recipientKeyEnvelopes = await sealArtifactRecipientKeyEnvelopesV1({ homeId: await resolveHomeId() ?? undefined, dataKey: contentDataKey, provenanceDataKey: codec.dataKey,
+        const recipientKeyEnvelopes = await sealArtifactRecipientKeyEnvelopesV1({ homeId: await resolveHomeId(input.signal) ?? undefined, dataKey: contentDataKey, provenanceDataKey: codec.dataKey,
           recipients: current.recipients.filter(recipient => recipient.recipientAccountId !== current.ownerAccountId), randomBytes: getRandomBytes });
         if (!recipientKeyEnvelopes.length) return;
         ArtifactRecipientKeyEnvelopeCommitResponseV1Schema.parse(requireAccessResponse(await axios.post(accessUrl(stored.id, 'key-envelopes'), {
@@ -1607,7 +1622,7 @@ export function createAccountArtifactStore(params: Readonly<{
           if (!contentAccountId || mode !== 'plain' && mode !== 'e2ee') throw new ArtifactEncryptionMaterialUnavailableError();
           if (mode === 'plain') return { accountId: contentAccountId, mode, contentPublicKey: null };
           return { accountId: contentAccountId, mode, contentPublicKey: null,
-            homeId: await resolveHomeId(), xWingPublicKey: await readOwnAccountXWingPublicKey(contentCredentials) };
+            homeId: await resolveHomeId(signal), xWingPublicKey: await readOwnAccountXWingPublicKey(contentCredentials) };
         },
       })(args),
     publicLinks: (() => {

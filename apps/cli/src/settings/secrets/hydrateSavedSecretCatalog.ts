@@ -3,7 +3,7 @@ import { sealSavedSecretResourceRecipientEnvelopesV1 } from '@happier-dev/protoc
 import { AccountRecipientKeyUnavailableError } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import { requestCliPrivateLabelRecipientCensus } from '@/api/privateLabels';
 import { readOwnAccountXWingPublicKey } from '@/api/encryption/resourceDataKey';
-import { fetchServerFeaturesSnapshot, readAuthenticatedServerIdentityIdFromFeaturesSnapshot } from '@/features/serverFeaturesClient';
+import { readAuthenticatedHomeServerIdentityId } from '@/features/authenticatedHomeServerIdentity';
 import type { SavedSecretOperationContextV1 } from './savedSecretOperationContext';
 import {
   acquireSavedSecretMaterializerForOperation,
@@ -612,12 +612,12 @@ export async function prepareSavedSecretResourceCreateForOperation(input: Readon
     let keyEnvelopes;
     {
       const endpoint = input.serverHttpBaseUrl ?? resolveServerHttpBaseUrl();
-      const [census, features] = await Promise.all([
+      const [census, homeId] = await Promise.all([
         requestCliPrivateLabelRecipientCensus({
           endpoint, token: input.credentials.token, owner: { kind: 'account', accountId: input.accountId },
           recipientCensusPath: PRIVATE_LABEL_SEAL_RECIPIENT_CENSUS_PATH, signal: input.signal,
         }),
-        fetchServerFeaturesSnapshot({ serverUrl: endpoint, token: input.credentials.token, signal: input.signal }),
+        readAuthenticatedHomeServerIdentityId({ serverUrl: endpoint, token: input.credentials.token, signal: input.signal }),
       ]);
       if (census.contentEncryptionMode !== 'e2ee' || census.recipients.length !== 1
         || census.recipients[0]?.account.accountId !== input.accountId) {
@@ -625,7 +625,7 @@ export async function prepareSavedSecretResourceCreateForOperation(input: Readon
       }
       keyEnvelopes = await sealSavedSecretResourceRecipientEnvelopesV1({
         recipients: census.recipients, resourceDataKey, purpose: 'saved-secret', randomBytes,
-        homeId: readAuthenticatedServerIdentityIdFromFeaturesSnapshot(features), freshKey: true,
+        homeId, freshKey: true,
         actor: { accountId: input.accountId, readXWingPublicKey: () => readOwnAccountXWingPublicKey(input.credentials) },
       });
     }

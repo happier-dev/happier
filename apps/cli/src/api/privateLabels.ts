@@ -2,7 +2,7 @@ import type { ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/
 import tweetnacl from 'tweetnacl';
 
 import { sealSavedSecretResourceRecipientEnvelopesV1, type AccountResourceSealActorV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
-import { fetchServerFeaturesSnapshot, readAuthenticatedServerIdentityIdFromFeaturesSnapshot } from '@/features/serverFeaturesClient';
+import { readAuthenticatedHomeServerIdentityId } from '@/features/authenticatedHomeServerIdentity';
 import { openResourceDataKeyEnvelope } from '@/api/encryption/resourceDataKey';
 import { ENCRYPTED_DATA_KEY_OTHER_TAG, readEncryptedDataKeyEnvelopeV1Base64Tag } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
 import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
@@ -144,9 +144,7 @@ export async function prepareCliPrivateLabels(input: Omit<PrepareCliPrivateLabel
     if (census.contentEncryptionMode !== input.accountMode) throw new CliPrivateLabelError();
     const homeId = input.accountMode === 'e2ee'
       ? input.homeId ?? (input.recipientCensusPath === PRIVATE_LABEL_RECIPIENT_CENSUS_PATH || input.recipientCensusPath === PRIVATE_LABEL_SEAL_RECIPIENT_CENSUS_PATH
-        ? readAuthenticatedServerIdentityIdFromFeaturesSnapshot(await fetchServerFeaturesSnapshot({
-          serverUrl: input.endpoint, token: input.token, signal: input.signal,
-        }))
+        ? await readAuthenticatedHomeServerIdentityId({ serverUrl: input.endpoint, token: input.token, signal: input.signal })
         : undefined)
       : undefined;
     const labels: PrivateLabelStoredV1[] = [];

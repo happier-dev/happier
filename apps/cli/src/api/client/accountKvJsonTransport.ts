@@ -131,14 +131,13 @@ function makePredecessorHistoryReader(input: Readonly<{
   };
   return async (signal = input.signal) => {
     requireCurrent(signal);
-    const [{ fetchServerFeaturesSnapshot, readAuthenticatedServerIdentityIdFromFeaturesSnapshot },
+    const [{ readAuthenticatedHomeServerIdentityId },
       { readCliAccountRecoveryResealHistory }] = await Promise.all([
-      import('@/features/serverFeaturesClient'), import('@/auth/readCliAccountRecoveryContentHistory'),
+      import('@/features/authenticatedHomeServerIdentity'), import('@/auth/readCliAccountRecoveryContentHistory'),
     ]);
-    const home = await fetchServerFeaturesSnapshot({ serverUrl: input.serverBaseUrl, projection: 'authenticated',
+    const homeId = await readAuthenticatedHomeServerIdentityId({ serverUrl: input.serverBaseUrl,
       resolveAuthorizationHeaders: () => authorizationHeaders, signal });
     requireCurrent(signal);
-    const homeId = readAuthenticatedServerIdentityIdFromFeaturesSnapshot(home);
     if (!homeId) return null;
     const history = await readCliAccountRecoveryResealHistory({ homeId, accountId, locator,
       contentRoot: input.contentRoot, signingKeyFingerprint: input.currentness.signingKeyFingerprint,
