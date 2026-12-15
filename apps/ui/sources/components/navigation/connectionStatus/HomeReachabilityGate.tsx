@@ -54,6 +54,18 @@ export function useActiveHomeUnavailable(): boolean {
         readAppliedHomeUnavailable, readAppliedHomeUnavailable);
 }
 
+/**
+ * The requested Home's own restore verdict and the summary its recovery card shows (null while it is still being
+ * reached). Before a runtime is applied this is the only connection evidence: the cold shell draws its card in place of
+ * loading, and a loading surface behind that card lets the launch curtain go.
+ */
+export function useRequestedHomeAdmission(): Readonly<{ admission: HomeAdmissionSnapshot; summary: HomeConnectionSummary | null }> | null {
+    const requested = useActiveServerSnapshot();
+    const admission = useStorage(state => selectHomeAdmission(state.homeAdmission, requested));
+    return React.useMemo(() => admission
+        ? { admission, summary: resolveHomeAdmissionConnectionSummary(admission.verdict) } : null, [admission]);
+}
+
 function readAppliedHomeUnavailable(): boolean {
     return readAppliedHomeSummaryKind() === 'unavailable';
 }
@@ -183,8 +195,9 @@ export function HomeReachabilityGate(props: Readonly<{
     const requested = useActiveServerSnapshot();
     // A signed-out runtime can be applied after a 401; the first Account still
     // has not admitted, and the exact refusal is the reason this shell is here.
-    const cold = useStorage(state => accountRestoring ? selectHomeAdmission(state.homeAdmission, requested) : null);
-    const summary = cold ? resolveHomeAdmissionConnectionSummary(cold.verdict) : null;
+    const requestedAdmission = useRequestedHomeAdmission();
+    const cold = accountRestoring ? requestedAdmission : null;
+    const summary = cold?.summary ?? null;
     const showAdmission = summary !== null;
     React.useLayoutEffect(() => {
         if ((unavailable || showAdmission) && relevant) onUnavailable?.();
@@ -200,7 +213,7 @@ export function HomeReachabilityGate(props: Readonly<{
     if (relevant && summary && accountRestoring && cold) {
         const requestedProfile = getServerProfileById(requested.serverId);
         const requestedHome = resolveHomeDisplayLabel(requestedProfile, requested.serverId, requested.serverId);
-        const card = <HomeAdmissionRecoveryCard admission={cold} summary={summary} returnTo={accountRestoring.returnTo} home={requestedHome}
+        const card = <HomeAdmissionRecoveryCard admission={cold.admission} summary={summary} returnTo={accountRestoring.returnTo} home={requestedHome}
             unreachableHome={resolveHomeNameOrHost(requestedProfile)} retry={retry} />;
         // While the Account is restored there is no shell around the pane: it is the whole window, so it centres itself.
         return props.variant === 'pane' ? <View style={styles.restoringWindow}>{card}</View> : card;
