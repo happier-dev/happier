@@ -10,6 +10,7 @@ import { resolveAgentIdFromSessionMetadata } from '@happier-dev/agents/runtime/i
 
 import { applySessionOwnerRuntimeFacts, type SessionOwnerRuntimeFacts } from '@/agent/runtime/identity/metadata/ownerRuntimeFacts';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import type { Metadata } from '@/api/types';
 import type { RequesterSessionRuntimeContext } from '@/daemon/sessionEncryption/requesterSessionCredentials';
 import type { AgentSessionRunnerBindingV1 } from '@/plugins/runtime/runner/agentSessionRunnerFactoryBinding';
 import { applyActiveModelFacts } from '@/providers/sessions/applyActiveModelFacts';
@@ -57,7 +58,9 @@ export async function persistProtectedRunnerOwnerMetadata(input: Readonly<{
     if (publication.kind !== 'identity' && readSessionAccessProjectionRoleV1(rawSession) !== 'owner') return true;
     const written = await updateSessionMetadataWithRetry({ credentials, token: credentials.token, sessionId: input.sessionId, rawSession,
       currentness: { signal: input.signal, verifyCurrent },
-      updater: metadata => {
+      // The decrypted record is this Session's metadata; the owner-fact helpers below take it as Metadata.
+      updater: record => {
+        const metadata = record as Metadata;
         const needsProviderIdentity = publication.kind === 'identity' && publication.providerSessionId !== null
           && readProviderSessionIdSessionState(metadata).value === null;
         if (publication.kind === 'identity' && !publication.openedRuntimeDescriptor && !needsProviderIdentity) return metadata;
