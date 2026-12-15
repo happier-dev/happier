@@ -77,7 +77,7 @@ describe('inventory Preview machine attachment', () => {
               verifyMachineAdmissionCurrent: async () => true,
             };
             return handler({ v: 1, kind: 'read', target: selected }, context)
-              .then(result => DaemonLocalServicePreviewAdmissionResponseV1Schema.parse(result));
+              .then((result: unknown) => DaemonLocalServicePreviewAdmissionResponseV1Schema.parse(result));
           };
         };
         for (const phase of ['initial', 'replacement']) {
