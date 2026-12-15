@@ -31,8 +31,7 @@ import { resolveExecutionRunRoleV1 } from '@/agent/executionRuns/profiles/review
 import { readRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import type { AccountSettingsSnapshotResolver } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { prepareActiveAccountRoleOverrides } from '@/settings/prompts/hydratePromptLibraryCatalog';
-import { REQUESTER_ADMITTED_FACTS_UNAVAILABLE } from '@/agent/runtime/session/process/agentRuntimeDaemonServiceProtocol';
-import { logger } from '@/ui/logger';
+import { demandAdmittedRoleOverrides } from '@/session/roles/admittedRoleOverrides';
 import { resolveEffectiveCodingPromptPlan } from '@/agent/prompting/coding/resolveEffectiveCodingPrompt';
 import { resolveAgentToolsDelivery } from '@/agent/tools/happierTools/runtime/resolveAgentToolsDelivery';
 import { readAgentCatalogSnapshot } from '@/agent/catalog/snapshot';
@@ -457,27 +456,6 @@ async function startAdmittedExecutionRun(
       signal: native.signal }),
       () => startAdmittedExecutionRunInWorkspace(args, runId, requestBoundRunId, admittedAuthorization))
     : startAdmittedExecutionRunInWorkspace(args, runId, requestBoundRunId, admittedAuthorization));
-}
-
-/**
- * A protected launch keeps the Account operation in the daemon, which reads the
- * Session requester's overrides; they serve only that requester.
- */
-async function demandAdmittedRoleOverrides(
-  readAdmittedFacts: NonNullable<AccountSettingsSnapshotResolver['readAdmittedFacts']>,
-  requesterAccountId: string | undefined,
-  signal: AbortSignal | undefined,
-): Promise<AccountRoleOverridesReadV1 | undefined> {
-  try {
-    const admitted = await readAdmittedFacts({ kind: 'role_overrides' }, signal);
-    return admitted.kind === 'role_overrides' && admitted.accountId === (requesterAccountId ?? admitted.accountId)
-      ? admitted.overrides : undefined;
-  } catch (error) {
-    if (signal?.aborted) throw error;
-    const code = error instanceof Error && 'code' in error ? error.code : undefined;
-    logger.infoFile('[ExecutionRun] Role overrides demand failed', { code });
-    return { status: 'unavailable', reason: code === REQUESTER_ADMITTED_FACTS_UNAVAILABLE ? 'authority-not-confirmed' : 'unreachable' };
-  }
 }
 
 async function startAdmittedExecutionRunInWorkspace(

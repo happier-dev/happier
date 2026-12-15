@@ -168,6 +168,7 @@ import { readPromptLibraryCatalogRecordV1 } from '@happier-dev/protocol/prompts/
 import { applyRunnerMcpSessionContext } from '@/mcp/runtime/applyRunnerMcpSessionContext';
 import { bindHappierSessionTasks } from '@/agent/runtime/registry/engineRegistry/nativeAgentSessionWorkState';
 import { createSessionRoleContext } from '@/session/roles/sessionRoleContext';
+import { createAdmittedRoleOverridesSource } from '@/session/roles/admittedRoleOverrides';
 import { createWorkspaceWritesPolicyPreparation } from '@/session/roles/workspaceWritesPolicyPreparation';
 import { prepareActiveAccountRoleOverrides } from '@/settings/prompts/hydratePromptLibraryCatalog';
 import { createRoleSourceReader } from '@/session/roles/roleSources';
@@ -2044,6 +2045,9 @@ async function runHostedSessionRuntime(
     );
   });
   const currentLifecycleSession = createCurrentSessionClient(() => session, currentControlRpcRegistrar.registrar);
+  // A protected launch never holds its requester's Account snapshot; its daemon answers these reads.
+  const readProtectedAdmittedFacts = () => protectedRequesterLaunch?.projection.sessionId === currentLifecycleSession.sessionId
+    ? daemonTurnContributionsBridge?.readAdmittedFacts : undefined;
   const presentationHost = createCurrentSessionPresentationHost({
     session: currentLifecycleSession,
     signal: startupRegistrationLifetime.signal,
@@ -2422,17 +2426,26 @@ async function runHostedSessionRuntime(
           return current.rawSettings;
         }, }
     : {});
+  // The last overrides this protected launch's daemon answered for its own requester.
+  const admittedRoleOverrides = protectedRequesterLaunch && daemonTurnContributionsBridge?.readAdmittedFacts
+    ? createAdmittedRoleOverridesSource(daemonTurnContributionsBridge.readAdmittedFacts, protectedRequesterLaunch.projection.accountId)
+    : undefined;
   const sessionRoleContext = createSessionRoleContext({
     readOperationContext: readSessionOpenAccountOperation,
     readMetadata: () => currentLifecycleSession.getMetadataSnapshot?.() ?? runtimeMetadata,
     readRoleSources,
     readAccountRoleOverrides: () => {
       if (runtimeAuthority.scope !== 'account') return { status: 'ready', overrides: {} };
+      if (admittedRoleOverrides && readProtectedAdmittedFacts()) return admittedRoleOverrides.read();
       const snapshot = readRoleAccountSnapshot();
       return snapshot ? readAccountRoleOverridesFromSnapshot(snapshot)
         : { status: 'unavailable', reason: 'source-unavailable' };
     },
     prepareAccountRoleOverrides: async (signal) => {
+      if (runtimeAuthority.scope === 'account' && admittedRoleOverrides && readProtectedAdmittedFacts()) {
+        await admittedRoleOverrides.prepare(signal);
+        return;
+      }
       if (runtimeAuthority.scope === 'account' && roleAccountScopeKey && runtimeAuthority.accountCredentials) {
         await runWithServerHttpBaseUrl(sessionOpenContext.home.serverUrl, () =>
           prepareActiveAccountRoleOverrides({ credentials: runtimeAuthority.accountCredentials!,

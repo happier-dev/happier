@@ -2,6 +2,8 @@ import axios, { AxiosHeaders } from 'axios';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { BUILT_IN_ROLES_V1, accountSettingsParse, buildBackendTargetKeyV2, renderSessionRoleBlockV1, type SessionMetadata, type V2SessionByIdResponse } from '@happier-dev/protocol';
 import { createSessionRoleContext } from './sessionRoleContext';
+import { createAdmittedRoleOverridesSource } from './admittedRoleOverrides';
+import { REQUESTER_ADMITTED_FACTS_UNAVAILABLE, type RunnerAdmittedFacts } from '@/agent/runtime/session/process/agentRuntimeDaemonServiceProtocol';
 import { setActiveAccountSettingsSnapshot, resetActiveAccountSettingsSnapshotForTests, getActiveAccountSettingsSnapshot,
   getActiveAccountSettingsSnapshotLifetimeToken, commitActivePromptLibraryCatalog, beginActivePromptLibraryCatalogRefresh,
   readActiveAccountRoleOverrides } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
@@ -420,6 +422,33 @@ describe('session role prompt-plan context', () => {
     expect(owner.readWorkspaceWrites()).toBe('deny');
     await expect(owner.resolvePromptContext()).rejects.toMatchObject({ code: 'role_overrides_unavailable' });
     resetActiveAccountSettingsSnapshotForTests();
+  });
+  it('takes a protected runner’s Role overrides from the daemon for its requester and keeps refusals typed', async () => {
+    // The protected Session runner never holds an Account snapshot; the daemon request is the process boundary.
+    resetActiveAccountSettingsSnapshotForTests();
+    const demands: string[] = [];
+    let answer: (() => RunnerAdmittedFacts) = () => ({ kind: 'role_overrides', accountId: 'requester', overrides: { status: 'ready', overrides: {
+      builder: { roleId: 'builder', workspaceWrites: 'deny', instructionsOverride: 'REQUESTER_OVERRIDE' } } } });
+    const ownerFor = () => {
+      const source = createAdmittedRoleOverridesSource(async demand => { demands.push(demand.kind); return answer(); }, 'requester');
+      return createSessionRoleContext({ readMetadata: () => ({ work: { sessionRolesV1: { roleId: 'builder', overrides: {}, sessionRoles: {}, notes: '' } } }),
+        readOrganization: async () => ({}), readRoleSources: async () => ({ status: 'ready', entries: [], diagnostics: [] }),
+        readDefaultEngine: () => defaultEngine, readAccountRoleOverrides: source.read, prepareAccountRoleOverrides: source.prepare });
+    };
+    expect(renderSessionRoleBlockV1((await ownerFor().resolvePromptContext())!)).toContain('REQUESTER_OVERRIDE');
+    expect(demands).toEqual(['role_overrides']);
+    expect(getActiveAccountSettingsSnapshot()).toBeNull();
+
+    // Another person's overrides never serve this requester.
+    answer = () => ({ kind: 'role_overrides', accountId: 'someone-else', overrides: { status: 'ready', overrides: {
+      builder: { roleId: 'builder', workspaceWrites: 'deny', instructionsOverride: 'OTHER_OVERRIDE' } } } });
+    await expect(ownerFor().resolvePromptContext()).rejects.toMatchObject({ code: 'role_overrides_unavailable' });
+
+    // A withheld requester keeps the daemon's typed refusal instead of a retired-scope label.
+    answer = () => { throw Object.assign(new Error('withheld'), { code: REQUESTER_ADMITTED_FACTS_UNAVAILABLE }); };
+    const withheld = ownerFor();
+    await expect(withheld.resolvePromptContext()).rejects.toMatchObject({ code: 'role_overrides_unavailable' });
+    expect(await withheld.readAccountOverrides()).toEqual({ status: 'unavailable', reason: 'authority-not-confirmed' });
   });
   it('uses current typed override admission and refuses unavailable catalogs instead of widening deny', async () => {
     let current: AccountRoleOverridesReadV1 = { status: 'ready', overrides: {

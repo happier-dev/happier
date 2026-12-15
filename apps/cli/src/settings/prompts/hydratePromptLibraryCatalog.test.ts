@@ -194,6 +194,22 @@ describe('CLI prompt catalog acknowledged mutation publication', () => {
         libraryServerIdentityId: 'a'.repeat(64) } })).toEqual([]);
   });
 
+  it('names a process that never held the Account apart from a retired Account lifetime', async () => {
+    const credentials = seedAccount('owner');
+    const scopeKey = resolveAccountSettingsScopeKey(credentials);
+    const lifetimeToken = getActiveAccountSettingsSnapshotLifetimeToken();
+    // A protected Session runner holds Account credentials but was never given that Account's snapshot.
+    clearActiveAccountSettingsSnapshot();
+    expect(await prepareActivePromptLibraryRecord({ credentials, scopeKey, lifetimeToken, key: 'role-overrides' }))
+      .toEqual({ status: 'unavailable', reason: 'authority-not-confirmed' });
+    expect(await prepareActiveAccountRoleOverrides({ credentials, scopeKey, lifetimeToken }))
+      .toEqual({ status: 'unavailable', reason: 'authority-not-confirmed' });
+    // A replaced Account lifetime is still retired.
+    seedAccount('other');
+    expect(await prepareActivePromptLibraryRecord({ credentials, scopeKey, lifetimeToken, key: 'role-overrides' }))
+      .toEqual({ status: 'unavailable', reason: 'scope-retired' });
+  });
+
   it('admits captured invocation Role reads without retained-source maintenance', async () => {
     const credentials = seedAccount('captured-role-read');
     const snapshot = getActiveAccountSettingsSnapshot()!;

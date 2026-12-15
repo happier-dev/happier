@@ -110,7 +110,9 @@ async function demandActivePromptLibraryRecord(input: ActivePromptLibraryDemand)
       : { status: 'unavailable', reason: 'catalog-unobserved' };
   }
   const current = getActiveAccountSettingsSnapshot();
-  if (current?.scopeKey !== input.scopeKey || resolveAccountSettingsScopeKey(input.credentials) !== input.scopeKey
+  // This process never held an Account snapshot, e.g. a protected Session runner: nothing was retired.
+  if (!current) return { status: 'unavailable', reason: 'authority-not-confirmed' };
+  if (current.scopeKey !== input.scopeKey || resolveAccountSettingsScopeKey(input.credentials) !== input.scopeKey
     || getActiveAccountSettingsSnapshotLifetimeToken() !== input.lifetimeToken) return { status: 'unavailable', reason: 'scope-retired' };
   const currentRead = current.promptLibraryCatalog ? readPromptLibraryCatalogRecordV1({ catalog: current.promptLibraryCatalog,
     key: input.key, rawSettings: current.source === 'none' ? undefined : current.rawSettings }) : undefined;
