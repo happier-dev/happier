@@ -6,6 +6,8 @@ import { createPluginAccountActionSettingsService } from '@happier-dev/cli-commo
 import { clearActiveAccountSettingsSnapshot, setActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { createAccountPluginSettingsRecordStorage } from '../../context/accountPluginSettingsRecordStorage';
 
+import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
+
 import { createProductionPluginInvocationServiceOwners } from './production';
 
 const accountSettingsDeclaration: PluginSettingsContributionV2 = {
@@ -24,6 +26,34 @@ const accountSettingsDeclaration: PluginSettingsContributionV2 = {
 
 describe('production invocation services for a scoped principal', () => {
     afterEach(() => clearActiveAccountSettingsSnapshot());
+
+    it('constructs Machine services with withheld requester Settings and refuses a private secret read on demand', async () => {
+        setActiveAccountSettingsSnapshot({ source: 'network', settings: accountSettingsParse({}), settingsVersion: 1,
+            loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: 'unrelated-installed-account' });
+        const credentials = { token: 'requester-token', encryption: null };
+        const operationContext = createInvocationSavedSecretOperationContextV1({
+            credentials, snapshot: null, serverHttpBaseUrl: 'https://requester.example', isCurrent: async () => true,
+        });
+        const owners = createProductionPluginInvocationServiceOwners({
+            loggerSink: { write: () => {} },
+            accountCredentialAuthority: {
+                readCredentials: async () => credentials,
+                actionsSettingsProvider: { getActionsSettings: () => normalizeActionsSettingsV1(undefined) },
+                savedSecretOperationContext: operationContext,
+            },
+            secretDeclarations: [{ pluginId: 'acme.plugin', declaration: { id: 'account-token', custody: 'account' } }],
+        });
+        try {
+            const services = owners.createServices({
+                plugin: { id: 'acme.plugin', version: '1.0.0' },
+                contribution: { id: 'status', qualifiedId: 'acme.plugin/actions/status' },
+                occurrenceId: 'member-status', correlationId: 'member-status', surface: 'ui',
+                signal: new AbortController().signal, isOccurrenceCurrent: () => true,
+            }, owners.createOrdinaryServiceBinding('member-status', 'member-status-binding'));
+            await expect(services.secrets.get('account-token'))
+                .rejects.toMatchObject({ code: 'requester_account_material_unavailable' });
+        } finally { await owners.dispose(); }
+    });
 
     it('binds declared Account Settings only through the captured persistence producer', async () => {
         setActiveAccountSettingsSnapshot({ source: 'network', settings: accountSettingsParse({}), settingsVersion: 1,

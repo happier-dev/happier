@@ -410,9 +410,9 @@ export function createProductionPluginInvocationServiceOwners(params?: Readonly<
         ...(accountCredentialAuthority
             ? {
                 readCredentials: accountCredentialAuthority.readCredentials,
-                accountScopeKey: accountCredentialAuthority.savedSecretOperationContext?.readSnapshot()?.scopeKey ?? null,
                 ...(accountCredentialAuthority.savedSecretOperationContext
-                    ? { operationContext: accountCredentialAuthority.savedSecretOperationContext } : {}),
+                    ? { operationContext: accountCredentialAuthority.savedSecretOperationContext }
+                    : { accountScopeKey: null }),
             }
             : {}),
     });

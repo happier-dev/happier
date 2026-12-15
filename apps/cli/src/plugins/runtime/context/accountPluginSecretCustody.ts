@@ -528,6 +528,9 @@ export function createAccountPluginSecretCustodyRouter(params: Readonly<{
     }
 
     function bindAccountSnapshotReader(): (() => AccountSecretSnapshot) | null {
+        // Invocation custody already fixes the Account. Read its private Settings only on demand;
+        // the ambient owner below must still bind its Account before focus can change.
+        if (params.operationContext && !params.owner) return requireSnapshot;
         const boundAccount: AccountSecretSnapshot | null = owner.readSnapshot();
         if (!boundAccount) return null;
         const boundAccountSnapshot: AccountSecretSnapshot = boundAccount;
