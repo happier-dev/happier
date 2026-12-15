@@ -370,7 +370,7 @@ describe("W75-SERVER-P14 Single-Query Read TX, N+1 Write/Read Batching & Portabl
 
         const backfillDb = {
             sessionSystemRecord: db.sessionSystemRecord,
-            $executeRaw: db.$executeRaw.bind(db),
+            $executeRawUnsafe: db.$executeRawUnsafe.bind(db),
             $queryRawUnsafe: async () => seeded,
         };
 

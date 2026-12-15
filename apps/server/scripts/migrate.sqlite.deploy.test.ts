@@ -320,7 +320,7 @@ describe("migrate.sqlite.deploy.ts", () => {
         }
     });
 
-    it("upgrades a real pre-EXPAND legacy record through backfill before CONTRACT", async () => {
+    it("upgrades real pre-EXPAND legacy records through backfill before CONTRACT", async () => {
         const sourceMigrationsDir = resolve(
             fileURLToPath(new URL("../prisma/sqlite/migrations/", import.meta.url)),
         );
@@ -355,19 +355,14 @@ describe("migrate.sqlite.deploy.ts", () => {
                 'INSERT INTO "Session" ("id", "tag", "accountId", "metadata", "updatedAt") '
                 + "VALUES (?, ?, ?, ?, CURRENT_TIMESTAMP)",
             ).run("legacy-session", "legacy", "legacy-account", "{}");
-            legacyDb.prepare(
+            const insertRecord = legacyDb.prepare(
                 'INSERT INTO "SessionSystemRecord" '
                 + '("id", "accountId", "sessionId", "namespace", "kind", "localId", "content", "updatedAt") '
                 + "VALUES (?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)",
-            ).run(
-                "legacy-record",
-                "legacy-account",
-                "legacy-session",
-                "memory",
-                "synopsis.v1",
-                "legacy-local-id",
-                "{}",
             );
+            for (const id of ["legacy-record-a", "legacy-record-b"]) {
+                insertRecord.run(id, "legacy-account", "legacy-session", "memory", "synopsis.v1", id, "{}");
+            }
         } finally {
             legacyDb.close();
         }
@@ -418,16 +413,17 @@ describe("migrate.sqlite.deploy.ts", () => {
         const upgradedDb = new DatabaseSync(databasePath);
         try {
             expect(upgradedDb.prepare(
-                'SELECT "ownerKind", "pluginId", length("namespaceAddressKey") AS namespaceKeyLength, '
+                'SELECT "id", "ownerKind", "pluginId", length("namespaceAddressKey") AS namespaceKeyLength, '
                 + 'length("recordAddressKey") AS recordKeyLength, "version" '
-                + 'FROM "SessionSystemRecord" WHERE "id" = ?',
-            ).get("legacy-record")).toEqual({
+                + 'FROM "SessionSystemRecord" ORDER BY "id"',
+            ).all()).toEqual(["legacy-record-a", "legacy-record-b"].map((id) => ({
+                id,
                 ownerKind: "host",
                 pluginId: null,
                 namespaceKeyLength: 32,
                 recordKeyLength: 32,
                 version: 1,
-            });
+            })));
             const systemRecordLedger = upgradedDb.prepare(
                 'SELECT migration_name, checksum FROM _prisma_migrations '
                 + 'WHERE migration_name IN (?, ?) '

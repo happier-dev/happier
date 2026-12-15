@@ -5,15 +5,18 @@ import { SESSION_SYSTEM_RECORD_VERSION_MAX } from '@happier-dev/protocol/session
 import { deriveSessionSystemRecordAddressKeys } from "./sessionSystemRecordAddressKeys";
 import { portableQueryChunks } from "@/storage/portableQueryChunks";
 import {
-    getActivePrismaRuntime,
     getDbProviderFromEnv,
+    resolveDbSqlDialect,
     type DbProvider,
-} from "@/storage/prisma";
+} from "@/config/databaseProvider";
+import { loadDefaultPrismaClientModule } from "@/storage/prismaClientConstruction";
 
 export const SESSION_SYSTEM_RECORD_BACKFILL_PAGE_MAX = 500;
 
+const sql = loadDefaultPrismaClientModule().Prisma;
+
 type BackfillClient = Pick<Prisma.TransactionClient, "sessionSystemRecord" | "$queryRawUnsafe">
-    & Partial<Pick<Prisma.TransactionClient, "$executeRaw">>;
+    & Partial<Pick<Prisma.TransactionClient, "$executeRawUnsafe">>;
 type SessionSystemRecordAuditClient = Pick<Prisma.TransactionClient, "sessionSystemRecord">;
 
 type ExpandedAddressRow = Readonly<{
@@ -29,7 +32,7 @@ async function readExpandedAddressRows(params: Readonly<{
     limit: number;
 }>): Promise<readonly ExpandedAddressRow[]> {
     const quote = params.provider === "mysql" ? "`" : '"';
-    const bind = params.provider === "postgres" || params.provider === "pglite"
+    const bind = resolveDbSqlDialect(params.provider) === "postgres"
         ? (index: number) => `$${index}`
         : () => "?";
     const afterClause = params.afterId === undefined
@@ -75,7 +78,7 @@ export async function backfillSessionSystemRecordAddressesPage(params: Readonly<
     });
 
     let updated = 0;
-    if (rows.length > 1 && typeof params.db.$executeRaw === "function") {
+    if (rows.length > 1 && typeof params.db.$executeRawUnsafe === "function") {
         const prepared = rows.map((row) => ({
             id: row.id,
             keys: deriveSessionSystemRecordAddressKeys({
@@ -85,8 +88,8 @@ export async function backfillSessionSystemRecordAddressesPage(params: Readonly<
                 localId: row.localId,
             }),
         }));
-        const sql = getActivePrismaRuntime();
         const quote = provider === "mysql" ? "`" : '"';
+        const dialect = resolveDbSqlDialect(provider);
         const identifier = (name: string) => sql.raw(`${quote}${name}${quote}`);
         const table = identifier("SessionSystemRecord");
         const idCol = identifier("id");
@@ -107,7 +110,7 @@ export async function backfillSessionSystemRecordAddressesPage(params: Readonly<
                 " ",
             );
             const idList = sql.join(chunk.map((item) => sql.sql`${item.id}`));
-            updated += Number(await params.db.$executeRaw(sql.sql`
+            const statement = sql.sql`
                 UPDATE ${table}
                 SET ${ownerKindCol} = ${"host"},
                     ${pluginIdCol} = NULL,
@@ -116,7 +119,13 @@ export async function backfillSessionSystemRecordAddressesPage(params: Readonly<
                     ${versionCol} = 1,
                     ${updatedAtCol} = ${now}
                 WHERE ${idCol} IN (${idList})
-            `));
+            `;
+            // Generated clients can use different Sql classes. Send the dialect's
+            // statement and bound values through the transaction we were given.
+            updated += Number(await params.db.$executeRawUnsafe(
+                dialect === "postgres" ? statement.text : statement.sql,
+                ...statement.values,
+            ));
         }
     } else {
         for (const row of rows) {
