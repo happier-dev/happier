@@ -39,7 +39,7 @@ export const NewSessionAutomationStatusLine = React.memo(function NewSessionAuto
         <RoundButtonSizeScope size="small" presentation="uniform">
             <View testID="new-session-automation-status" style={styles.line}
                 accessibilityRole={failed ? 'alert' : undefined} accessibilityLiveRegion="polite">
-                <Icon name={glyph} size={ICON_SIZE.xs} color={failed ? theme.colors.state.danger : theme.colors.text.secondary} />
+                <Icon name={glyph} size={ICON_SIZE.xs} color={failed ? theme.colors.state.danger.foreground : theme.colors.text.secondary} />
                 <Text variant="body" style={styles.text} numberOfLines={2}>{text}</Text>
                 {status.kind === 'created' && props.onOpen ? <RoundButton size="small" display="inverted"
                     testID="new-session-automation-open" title={t('workflows.triggers.composerSentence.open')} onPress={props.onOpen} /> : null}
