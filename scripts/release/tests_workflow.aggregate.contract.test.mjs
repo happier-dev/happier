@@ -6,6 +6,8 @@ import { spawnSync } from 'node:child_process';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import YAML from 'yaml';
+import { validateCiLaneSummary } from '../pipeline/release/verify-existing-ci.mjs';
+import { projectSourceSuiteReuse } from '../pipeline/release/source-suite-evidence.mjs';
 import { resolveVitestIsolationPlan, resolveVitestShardCount, resolveVitestShardRange } from '../../apps/cli/scripts/runVitestShards.mjs';
 
 function jobIds(raw) {
@@ -167,6 +169,59 @@ test('CI summary attributes skipped binary consumers to the failed build while r
     }
   } finally {
     await rm(cwd, { recursive: true, force: true });
+  }
+});
+
+test('release admission requires both selected CLI lanes in the published split summary', async (t) => {
+  const { jobs } = YAML.parse(await readFile(join(process.cwd(), '.github', 'workflows', 'tests.yml'), 'utf8'));
+  const collector = jobs.ci_summary.steps[0].run.match(/<<'NODE'\n([\s\S]*?)\nNODE/)[1];
+  const cwd = await mkdtemp(join(tmpdir(), 'ci-split-cli-summary-'));
+  t.after(() => rm(cwd, { recursive: true, force: true }));
+  const runId = '42';
+  const sourceSha = 'a'.repeat(40);
+  const requiredLanes = ['ci_plan', 'trusted_ref_guard'];
+  const outputs = Object.fromEntries(Object.keys(jobs.ci_plan.outputs)
+    .filter((name) => name.startsWith('run_'))
+    .map((name) => [name, String(name === 'run_cli')]));
+  const result = spawnSync(process.execPath, ['--input-type=module'], {
+    input: collector,
+    cwd,
+    encoding: 'utf8',
+    env: {
+      ...process.env,
+      SELECT_JOBS_EXPLICITLY: 'false',
+      CI_RUN_ID: runId,
+      CI_SOURCE_SHA: sourceSha,
+      NEEDS_JSON: JSON.stringify({
+        ci_plan: { result: 'success', outputs },
+        trusted_ref_guard: { result: 'success' },
+        cli: { result: 'success' },
+        'cli-unit': { result: 'success' },
+        'release-contracts': { result: 'success', outputs: {
+          source_suite: 'release-contracts', source_sha: sourceSha,
+          source_profile: 'integrated', source_policy: 'preview',
+        } },
+      }),
+    },
+  });
+  assert.equal(result.status, 0, result.stderr);
+  const summary = JSON.parse(await readFile(join(cwd, 'ci-summary.json'), 'utf8'));
+  const validate = (value) => validateCiLaneSummary(value, { runId, sourceSha, requiredLanes });
+  assert.doesNotThrow(() => validate(summary));
+  assert.equal(projectSourceSuiteReuse(summary, { runId, sourceSha, profile: 'integrated' }).source_contracts_preview, 'success');
+
+  const historical = structuredClone(summary);
+  delete historical.cliLaneFormat;
+  historical.lanes = historical.lanes.filter((lane) => lane.id !== 'cli-unit');
+  assert.doesNotThrow(() => validate(historical));
+  for (const id of ['cli', 'cli-unit']) {
+    await t.test(id, () => {
+      const missing = { ...summary, lanes: summary.lanes.filter((lane) => lane.id !== id) };
+      const skipped = { ...summary, lanes: summary.lanes.map((lane) => lane.id === id ? { ...lane, result: 'skipped' } : lane) };
+      for (const invalid of [missing, skipped]) {
+        assert.throws(() => validate(invalid), new RegExp(`classifier-selected lane ${id} did not succeed`));
+      }
+    });
   }
 });
 

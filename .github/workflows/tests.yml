@@ -3516,6 +3516,7 @@ jobs:
           for (const lane of lanes) console.log(`${lane.id} => ${lane.result ?? 'unknown'}`);
           const summary = {
             schemaVersion: 1,
+            cliLaneFormat: 'split',
             runId: process.env.CI_RUN_ID ?? null,
             sourceSha: process.env.CI_SOURCE_SHA ?? null,
             workflow: process.env.CI_WORKFLOW ?? null,

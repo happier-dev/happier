@@ -24,7 +24,7 @@ export const DEFAULT_RELEASE_CI_LANES = Object.freeze([
 const CLASSIFIED_CI_LANE_GROUPS = Object.freeze({
   run_ui: ['ui-unit', 'ui-integration', 'ui', 'shared-packages-unit'],
   run_server: ['server'],
-  run_cli: ['cli'],
+  run_cli: ['cli', 'cli-unit'],
   run_stack: ['stack'],
   run_ui_e2e: ['ui-e2e'],
   run_server_db_contract: ['server-db-contract'],
@@ -124,11 +124,14 @@ export function validateCiLaneSummary(summaryValue, expected) {
   }
   if (expected.requiredLanes.includes('ci_plan')) {
     const outputs = requireRecord(lanes.get('ci_plan')?.outputs);
+    // Historical summaries carried both CLI suites in the cli lane.
+    const splitCli = summary.cliLaneFormat === 'split' || lanes.has('cli-unit');
     for (const [selection, laneIds] of Object.entries(CLASSIFIED_CI_LANE_GROUPS)) {
       const selected = outputs[selection];
       if (selected !== 'true' && selected !== 'false') throw new Error(`CI lane summary classifier output ${selection} is invalid`);
       if (selected !== 'true') continue;
       for (const laneId of laneIds) {
+        if (laneId === 'cli-unit' && !splitCli) continue;
         if (lanes.get(laneId)?.result !== 'success') throw new Error(`CI lane summary classifier-selected lane ${laneId} did not succeed`);
       }
     }
