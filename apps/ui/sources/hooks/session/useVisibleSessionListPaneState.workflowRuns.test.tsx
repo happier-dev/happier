@@ -1,6 +1,7 @@
 import React from 'react';
 import 'fake-indexeddb/auto';
 import { act } from 'react-test-renderer';
+import { resolveHref } from 'expo-router/build/link/href';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createWorkBoardV1} from '@happier-dev/protocol/boards/workBoardV1';
 import { normalizeSessionListFilterV1} from '@happier-dev/protocol/sessions/listFilter/sessionListFilterV1';
@@ -54,10 +55,11 @@ const readPage = vi.fn<() => Promise<Readonly<{ runs: readonly WorkflowRunSummar
 // Markdown is a third-party rendering boundary; these hooks never render Markdown.
 vi.mock('react-native-enriched-markdown/lib/module/web/streamingReveal.js', () => ({ splitStreamingRevealTextParts: () => [] }));
 
-vi.mock('expo-router', async () => {
+const { router } = await vi.hoisted(async () => {
     const { createExpoRouterMock } = await import('@/dev/testkit/mocks/router');
-    return createExpoRouterMock({ pathname: '/' }).module;
+    return { router: createExpoRouterMock({ pathname: '/' }) };
 });
+vi.mock('expo-router', () => router.module);
 
 // The composed destination renders through the canonical platform boundary factories; the
 // third-party Legend recycler (every virtualized list's only backend) is the replaced boundary.
@@ -259,6 +261,43 @@ describe('the mounted unified list feed', () => {
             sessionListRuntimeClock.clearWake(rowClock);
             await hook.unmount();
             vi.useRealTimers();
+        }
+    });
+
+    it('opens the managed or occurrence route of the chosen Library Run', async () => {
+        readPage.mockResolvedValue({ runs: [
+            runFixture({ id: 'direct-run', startedBy: 'user' }),
+            runFixture({ id: 'scheduled-run', startedBy: 'trigger' }),
+        ] });
+        const { default: SessionsRoute } = await import('@/app/(app)/sessions');
+        const { DestinationInstanceHost } = await import('@/components/appShell/workspace/DestinationInstanceHost');
+        const { measureMountedCollections, renderScreenWithHappierUi } = await import('@/dev/testkit/render/renderInCollectionLayout');
+        const { buildSessionListIndexNodeId } = await import('@/sync/domains/sessionList/sessionListIndex');
+        await prepareSessionDraftPersistenceStorage();
+        router.spies.push.mockClear();
+        const screen = await renderScreenWithHappierUi(<InjectedAuthProvider credentials={null}>
+            <UniversalSearchRuntimeProvider value={{ open: () => {}, buildCommands: () => [] }}>
+                <DestinationInstanceHost tabId="library-run-route" ref={{ kind: 'sessionsLibrary', params: {} }}
+                    pathname="/sessions" focused visible stackOwned>
+                    <SessionsRoute />
+                </DestinationInstanceHost>
+            </UniversalSearchRuntimeProvider>
+        </InjectedAuthProvider>);
+        for (const [runId, params] of [
+            ['scheduled-run', { serverId, target: 'occurrence', automationId: 'automation-1' }],
+            ['direct-run', { serverId }],
+        ] as const) {
+            const key = buildSessionListIndexNodeId({ type: 'workflow_run', serverId, runId });
+            const testId = `sessions-library-row:${key}`;
+            await measureMountedCollections(screen);
+            await expect.poll(() => screen.findHostByTestId(testId) !== null).toBe(true);
+            router.spies.push.mockClear();
+            await screen.pressByTestIdAsync(testId);
+            const href = router.spies.push.mock.calls[0]?.[0];
+            if (!href) throw new Error('The Library Run did not navigate');
+            const destination = new URL(resolveHref(href as Parameters<typeof resolveHref>[0]), 'https://library-route.test');
+            expect(destination.pathname).toBe(`/workflows/runs/${runId}`);
+            expect(Object.fromEntries(destination.searchParams)).toEqual(params);
         }
     });
 

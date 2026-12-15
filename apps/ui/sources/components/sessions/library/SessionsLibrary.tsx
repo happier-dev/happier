@@ -6,6 +6,7 @@ import { CollectionSessionsGroupingSchema } from '@happier-dev/protocol/account/
 import { useOpenUnscopedExternalSessionsBrowse } from '@/components/appShell/destinations/useCompactAppDestinations';
 import { useDestinationPageTitle } from '@/components/appShell/workspace/DestinationInstanceHost';
 import { useIsFocused, useRouter } from '@/components/appShell/workspace/destinationRoute';
+import { createWorkflowRunListRowRoute } from '@/sync/domains/workflows/workflowRunRoute';
 import { formatElapsedDuration } from '@/components/machines/durationWords';
 import { MainScreenHeader } from '@/components/navigation/shell/MainScreenHeader';
 import { useSessionListViewFilterController } from '@/components/sessions/shell/search/useSessionListViewFilterController';
@@ -143,6 +144,11 @@ export function SessionsLibrary() {
     }, [display.groupBy, projection.groups, pruneForLibraryFilters, tab]);
     const router = useRouter();
     const navigateToSession = useNavigateToSession();
+    const runWindow = pane.workflowRunWindow;
+    const runsById = React.useMemo(() => new Map(runWindow?.rows.map(run => [run.id, run])), [runWindow?.rows]);
+    const runHome = runWindow?.serverId;
+    const runOf = React.useCallback((row: SessionsLibraryRow) => row.item.type === 'workflow_run' && row.item.serverId === runHome
+        ? runsById.get(row.item.runId) : undefined, [runHome, runsById]);
     const open = React.useCallback((key: string | null) => {
         if (key === null) return;
         const row = projection.rowsByKey.get(key);
@@ -150,9 +156,10 @@ export function SessionsLibrary() {
         if (row.item.type === 'session') {
             void navigateToSession(row.item.sessionId, { serverId: row.item.serverId });
         } else {
-            router.push({ pathname: '/workflows/runs/[runId]', params: { runId: row.item.runId, serverId: row.item.serverId } });
+            const run = runOf(row);
+            if (run) router.push(createWorkflowRunListRowRoute(run, row.item.serverId));
         }
-    }, [navigateToSession, projection.rowsByKey, router]);
+    }, [navigateToSession, projection.rowsByKey, router, runOf]);
     const model = useHappierCollection({
         items: projection.rows,
         keyOf: rowKey,
@@ -164,9 +171,6 @@ export function SessionsLibrary() {
         onOpenChange: open,
     });
     const anatomy = React.useMemo((): CollectionAnatomy<SessionsLibraryRow> => {
-        const runById = new Map(pane.workflowRunWindow?.rows.map(run => [run.id, run]));
-        const runOf = (row: SessionsLibraryRow) => row.item.type === 'workflow_run' && row.item.serverId === pane.workflowRunWindow?.serverId
-            ? runById.get(row.item.runId) : undefined;
         const titleOf = (row: SessionsLibraryRow) => row.item.type === 'header' ? row.item.title : row.session ? getSessionName(row.session, row.item.serverId, { snapshotOnly: true })
             : row.item.type === 'workflow_run' ? formatWorkflowRunDisplayName(resolveWorkflowRunDisplayName(runOf(row)?.metadata), runOf(row)?.summary?.state)
             : t('sessionsList.sessionFallbackLabel');
@@ -235,7 +239,7 @@ export function SessionsLibrary() {
             } },
         ],
         };
-    }, [filters.viewerAccountIdByServerId, grouped, language, pane.sessionTags, pane.workflowRunWindow?.rows, pane.workflowRunWindow?.serverId]);
+    }, [filters.viewerAccountIdByServerId, grouped, language, pane.sessionTags, runOf]);
     const foldBranches = React.useMemo(() => {
         const tree = model.tree;
         if (!tree) return undefined;
