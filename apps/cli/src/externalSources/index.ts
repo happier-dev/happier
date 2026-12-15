@@ -30,3 +30,5 @@ export * from './privateFile';
 export * from './opencodePlugins';
 export * from './importInbox';
 export * from './legacyImport';
+export * from './service';
+export * from './rpcHandlers';

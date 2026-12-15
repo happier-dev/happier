@@ -1,5 +1,22 @@
 export const HAPPY_PROTOCOL_PACKAGE = '@happier-dev/protocol';
 export {
+  EXTERNAL_SOURCES_RPC_METHODS,
+  ExternalSourceConfigV1Schema,
+  ExternalSourcePresentationKindV1Schema,
+  ExternalSourceSessionActionRequestV1Schema,
+  ExternalSourceSessionActionResponseV1Schema,
+  ExternalSourceSessionV1Schema,
+  ExternalSourcesSnapshotRequestV1Schema,
+  ExternalSourcesSnapshotResponseV1Schema,
+  type ExternalSourceConfigV1,
+  type ExternalSourcePresentationKindV1,
+  type ExternalSourceSessionActionRequestV1,
+  type ExternalSourceSessionActionResponseV1,
+  type ExternalSourceSessionV1,
+  type ExternalSourcesSnapshotRequestV1,
+  type ExternalSourcesSnapshotResponseV1,
+} from './externalSources.js';
+export {
   SessionHandoffContextV1Schema,
   SessionHandoffContextEntryV1Schema,
   SessionHandoffEntrySourceV1Schema,

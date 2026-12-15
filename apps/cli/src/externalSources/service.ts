@@ -1,0 +1,352 @@
+import { isAbsolute, join } from 'node:path';
+
+import type {
+  ExternalSourceConfigV1,
+  ExternalSourceSessionActionRequestV1,
+  ExternalSourceSessionActionResponseV1,
+  ExternalSourceSessionV1,
+  ExternalSourcesSnapshotResponseV1,
+} from '@happier-dev/protocol';
+
+import {
+  ConfigRepository,
+  type ConfigurationIssue,
+} from './configuration';
+import {
+  CoreStore,
+  displayTitle,
+  establishBaseline,
+  isConversationUnread,
+  isUnread,
+  needsAttention,
+  presentation,
+  validateExperience,
+  validateMonitoring,
+  withManualEnd,
+  withRead,
+  withoutManualEnd,
+  type ExperienceSettings,
+  type MonitoringSettings,
+  type SessionState,
+  type SourceConfig,
+  type SourceConnection,
+} from './index';
+import { importInbox } from './importInbox';
+import { NotificationLedger, type Notice } from './notifications';
+
+export type ExternalSourcesServiceDeps = Readonly<{
+  nowMs?: () => number;
+  deliverNotice?: (notice: Notice) => Promise<boolean>;
+  importIntervalMs?: number;
+}>;
+
+type PreferencesRecord = Record<string, unknown>;
+
+function readRecord(value: unknown): Record<string, unknown> {
+  return value && typeof value === 'object' && !Array.isArray(value)
+    ? value as Record<string, unknown>
+    : {};
+}
+
+function defaultPreferences(): PreferencesRecord {
+  return {};
+}
+
+export class ExternalSourcesService {
+  private readonly config: ConfigRepository;
+  private readonly store: CoreStore;
+  private readonly ledger: NotificationLedger;
+  private readonly inboxCursors = new Map<string, string>();
+  private readonly directoryErrors = new Set<string>();
+  private preferences: PreferencesRecord = defaultPreferences();
+  private sources: SourceConfig[] = [];
+  private monitoring: MonitoringSettings = { staleAfterSeconds: 120, profiles: {}, manualEnds: {} };
+  private experience: ExperienceSettings = validateExperience({});
+  private configurationIssues: ConfigurationIssue[] = [];
+  private initialized = false;
+  private initializedBaseline = false;
+  private queue: Promise<unknown> = Promise.resolve();
+  private lastImportAtMs = 0;
+
+  constructor(
+    readonly root: string,
+    private readonly deps: ExternalSourcesServiceDeps = {},
+  ) {
+    this.config = new ConfigRepository(root);
+    this.store = new CoreStore(root);
+    this.ledger = new NotificationLedger(join(root, 'notifications.json'));
+  }
+
+  private nowMs(): number {
+    return (this.deps.nowMs ?? Date.now)();
+  }
+
+  private nowSec(): number {
+    return this.nowMs() / 1000;
+  }
+
+  private serial<T>(work: () => Promise<T>): Promise<T> {
+    const task = this.queue.then(work);
+    this.queue = task.catch(() => undefined);
+    return task;
+  }
+
+  private async initialize(): Promise<void> {
+    if (this.initialized) return;
+    const loaded = await this.config.initialize();
+    this.preferences = { ...loaded.preferences };
+    this.sources = loaded.sources ?? [];
+    this.configurationIssues = loaded.issues;
+    try {
+      this.monitoring = validateMonitoring(this.preferences.monitoring ?? {});
+    } catch {
+      this.monitoring = { staleAfterSeconds: 120, profiles: {}, manualEnds: {} };
+    }
+    try {
+      this.experience = validateExperience(this.preferences.experience ?? {});
+    } catch {
+      this.experience = validateExperience({});
+    }
+    this.initialized = true;
+  }
+
+  private persistPreferences(): Promise<void> {
+    return this.config.savePreferences(this.preferences);
+  }
+
+  private async pollInboxes(nowMs: number): Promise<void> {
+    const nowSec = nowMs / 1000;
+    const inboxes = readRecord(this.preferences.inboxes);
+    const intervalMs = this.deps.importIntervalMs ?? 0;
+    if (intervalMs > 0 && nowMs - this.lastImportAtMs < intervalMs) return;
+    this.lastImportAtMs = nowMs;
+    for (const [sourceId, rawRoot] of Object.entries(inboxes)) {
+      if (typeof rawRoot !== 'string' || !isAbsolute(rawRoot)) {
+        this.directoryErrors.add(sourceId);
+        continue;
+      }
+      if (!this.sources.some((source) => source.id === sourceId)) continue;
+      const key = `${sourceId}\0${rawRoot}`;
+      try {
+        let cursor = this.inboxCursors.get(key) ?? '';
+        for (let pass = 0; pass < 4; pass += 1) {
+          const result = await importInbox(rawRoot, sourceId, this.root, cursor || undefined);
+          cursor = result.nextCursor ?? '';
+          if (!result.nextCursor) break;
+        }
+        this.inboxCursors.set(key, cursor);
+        this.directoryErrors.delete(sourceId);
+      } catch {
+        this.directoryErrors.add(sourceId);
+      }
+    }
+    // A source removed from configuration should not keep its stale error forever.
+    for (const sourceId of [...this.directoryErrors]) {
+      if (!this.sources.some((source) => source.id === sourceId)) this.directoryErrors.delete(sourceId);
+    }
+    void nowSec;
+  }
+
+  private connections(): Record<string, SourceConnection> {
+    return Object.fromEntries(this.sources.map((source) => [
+      source.id,
+      { directoryError: this.directoryErrors.has(source.id) },
+    ]));
+  }
+
+  private async refresh(nowMs: number): Promise<void> {
+    await this.initialize();
+    await this.pollInboxes(nowMs);
+    await this.store.consumeEvents(this.sources);
+    if (!this.experience.baselineEstablished) {
+      this.experience = establishBaseline(this.experience, this.store.sessions);
+      this.preferences = { ...this.preferences, experience: this.experience };
+      if (!this.initializedBaseline) {
+        this.initializedBaseline = true;
+        await this.persistPreferences().catch(() => undefined);
+      }
+    }
+    const nowSec = nowMs / 1000;
+    const preferences = this.experience.notifications;
+    await this.ledger.observe({
+      sources: this.sources,
+      sessions: this.store.sessions,
+      transitions: this.store.acceptedTransitions,
+      monitoring: this.monitoring,
+      connections: this.connections(),
+      preferences,
+      aliases: this.experience.aliases,
+      nowSec,
+    }, async (notice) => {
+      if (!this.deps.deliverNotice) return false;
+      return await this.deps.deliverNotice(notice);
+    }).catch(() => undefined);
+    await this.store.acknowledgeNotificationTransitions(this.store.notificationTransitions).catch(() => undefined);
+  }
+
+  async getSnapshot(): Promise<ExternalSourcesSnapshotResponseV1> {
+    return this.serial(async () => {
+      const nowMs = this.nowMs();
+      try {
+        await this.refresh(nowMs);
+      } catch {
+        return { ok: false, errorCode: 'internal_error', error: 'External sources snapshot failed.' };
+      }
+      const nowSec = nowMs / 1000;
+      const connections = this.connections();
+      const sourceById = new Map(this.sources.map((source) => [source.id, source]));
+      const sessions: ExternalSourceSessionV1[] = [];
+      for (const session of this.store.sessions) {
+        const source = sourceById.get(session.sourceId);
+        if (!source || !source.enabled) continue;
+        const connection = connections[session.sourceId];
+        const view = presentation(session, this.monitoring, nowSec, connection);
+        if (view.kind === 'tracking-ended') continue;
+        const waiting = needsAttention(session, this.monitoring, nowSec, connection) || view.kind === 'unconfirmed';
+        const conversationUnread = isConversationUnread(session, this.experience, this.monitoring, nowSec, connection);
+        const unread = isUnread(session, this.experience, this.monitoring, nowSec, connection);
+        const title = displayTitle(session, this.experience.aliases);
+        // Capsule-relevant sessions: active work, waiting attention, or unread
+        // terminal results. Read completed sessions remain available in source
+        // settings but do not occupy the pet capsule tray.
+        const active = view.kind === 'started' || view.kind === 'resumed' || view.kind === 'unconfirmed';
+        const terminalUnread = ['completed', 'failed', 'cancelled'].includes(view.kind) && conversationUnread;
+        if (!active && !waiting && !terminalUnread) continue;
+        sessions.push({
+          id: session.id,
+          sourceId: session.sourceId,
+          sourceName: source.name,
+          sourceColor: source.color,
+          sourceAdapter: source.adapter,
+          sessionId: session.sessionId,
+          runId: session.runId,
+          sequence: session.sequence,
+          kind: session.kind,
+          presentation: view.kind,
+          ...(view.reason ? { presentationReason: view.reason } : {}),
+          updatedAtMs: Math.max(0, Number.isFinite(view.lastUpdatedAt) ? view.lastUpdatedAt * 1000 : nowMs),
+          title,
+          unread,
+          waiting,
+        });
+      }
+      sessions.sort((a, b) => b.updatedAtMs - a.updatedAtMs || a.id.localeCompare(b.id));
+      return {
+        ok: true,
+        v: 1,
+        generatedAtMs: nowMs,
+        sources: this.sources.map((source): ExternalSourceConfigV1 => ({
+          id: source.id,
+          name: source.name,
+          color: source.color,
+          adapter: source.adapter,
+          enabled: source.enabled,
+        })),
+        sessions,
+        notifications: { ...this.experience.notifications },
+        configurationIssues: this.configurationIssues.map((issue) => ({
+          file: issue.file,
+          code: issue.code,
+          backups: [...issue.backups],
+        })),
+      };
+    });
+  }
+
+  private findSession(request: ExternalSourceSessionActionRequestV1): SessionState | null {
+    return this.store.sessions.find((session) => (
+      session.sourceId === request.sourceId
+      && session.sessionId === request.sessionId
+      && (request.runId === undefined || session.runId === request.runId)
+    )) ?? null;
+  }
+
+  async markRead(raw: unknown): Promise<ExternalSourceSessionActionResponseV1> {
+    return this.serial(async () => {
+      const parsed = validateActionRequest(raw);
+      if (!parsed) return { ok: false, errorCode: 'invalid_request', error: 'invalid_request' };
+      await this.initialize();
+      const session = this.findSession(parsed);
+      if (!session) return { ok: false, errorCode: 'not_found', error: 'Source session was not found.' };
+      const next = withRead(this.experience, session);
+      const previous = this.experience;
+      this.experience = next;
+      this.preferences = { ...this.preferences, experience: next };
+      try {
+        await this.persistPreferences();
+      } catch {
+        this.experience = previous;
+        this.preferences = { ...this.preferences, experience: previous };
+        return { ok: false, errorCode: 'internal_error', error: 'Unable to persist read state.' };
+      }
+      return { ok: true };
+    });
+  }
+
+  async manualEnd(raw: unknown): Promise<ExternalSourceSessionActionResponseV1> {
+    return this.serial(async () => {
+      const parsed = validateActionRequest(raw);
+      if (!parsed) return { ok: false, errorCode: 'invalid_request', error: 'invalid_request' };
+      await this.initialize();
+      const session = this.findSession(parsed);
+      if (!session) return { ok: false, errorCode: 'not_found', error: 'Source session was not found.' };
+      const nextMonitoring = withManualEnd(this.monitoring, session, this.nowSec());
+      const previousMonitoring = this.monitoring;
+      const previousPreferences = this.preferences;
+      this.monitoring = nextMonitoring;
+      this.preferences = { ...this.preferences, monitoring: nextMonitoring };
+      try {
+        await this.persistPreferences();
+      } catch {
+        this.monitoring = previousMonitoring;
+        this.preferences = previousPreferences;
+        return { ok: false, errorCode: 'internal_error', error: 'Unable to persist tracking state.' };
+      }
+      return { ok: true };
+    });
+  }
+
+  async clearManualEnd(raw: unknown): Promise<ExternalSourceSessionActionResponseV1> {
+    return this.serial(async () => {
+      const parsed = validateActionRequest(raw);
+      if (!parsed) return { ok: false, errorCode: 'invalid_request', error: 'invalid_request' };
+      await this.initialize();
+      const session = this.findSession(parsed);
+      if (!session) return { ok: false, errorCode: 'not_found', error: 'Source session was not found.' };
+      const nextMonitoring = withoutManualEnd(this.monitoring, session.id);
+      const previousMonitoring = this.monitoring;
+      const previousPreferences = this.preferences;
+      this.monitoring = nextMonitoring;
+      this.preferences = { ...this.preferences, monitoring: nextMonitoring };
+      try {
+        await this.persistPreferences();
+      } catch {
+        this.monitoring = previousMonitoring;
+        this.preferences = previousPreferences;
+        return { ok: false, errorCode: 'internal_error', error: 'Unable to persist tracking state.' };
+      }
+      return { ok: true };
+    });
+  }
+}
+
+function validateActionRequest(raw: unknown): ExternalSourceSessionActionRequestV1 | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const record = raw as Record<string, unknown>;
+  if (Object.keys(record).some((key) => !['sourceId', 'sessionId', 'runId'].includes(key))) return null;
+  if (typeof record.sourceId !== 'string' || !record.sourceId || record.sourceId.length > 1024) return null;
+  if (typeof record.sessionId !== 'string' || !record.sessionId || record.sessionId.length > 1024) return null;
+  if (record.runId !== undefined && (typeof record.runId !== 'string' || !record.runId || record.runId.length > 1024)) {
+    return null;
+  }
+  return {
+    sourceId: record.sourceId,
+    sessionId: record.sessionId,
+    ...(typeof record.runId === 'string' ? { runId: record.runId } : {}),
+  };
+}
+
+export function defaultExternalSourcesRoot(happyHomeDir: string): string {
+  return join(happyHomeDir, 'external-sources');
+}
+
