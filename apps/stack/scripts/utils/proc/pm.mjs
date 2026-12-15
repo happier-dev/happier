@@ -484,8 +484,15 @@ export async function ensureServerGeneratedProviderOutputs(componentDir, install
       stdio: check || quiet ? 'ignore' : 'inherit', env: childEnv, signal,
     });
   };
+  // A borrowed view already holds the writer and owns only its private outputs.
+  // generateClients checks schema and freshness itself before generating.
+  if (runLocalOnly && !checkOnly) {
+    return await withDependencyRefreshLock({ installDir, env, signal }, ({ lockPath, owner }) =>
+      invoke(false, resolveLockedInstallEnv(env, { lockPath, owner })));
+  }
   // The server generator owns its output freshness. A starter waits for a
   // currently active installer, then checks without retaining dependency custody.
+  let repairPublication = false;
   try {
     await waitForDependencyRefresh({ installDir, env, signal });
     await invoke(true, env);
@@ -493,17 +500,22 @@ export async function ensureServerGeneratedProviderOutputs(componentDir, install
   } catch (error) {
     signal?.throwIfAborted();
     if (checkOnly) throw error;
+    // A reverted edit may leave current client files but an unfinished
+    // publication. Only the writer can make those files consumable again.
+    repairPublication = error.unfinishedOutput === 'server-generated-client:prisma';
   }
-  await withDependencyRefreshLock({ installDir, env, signal, isRequired: async () => {
+  await withDependencyRefreshLock({ installDir, env, signal, isRequired: repairPublication ? undefined : async () => {
     try { await invoke(true, env); return false; } catch { signal?.throwIfAborted(); return true; }
   } }, async ({ lockPath, owner }) => {
     const writerEnv = resolveLockedInstallEnv(env, { lockPath, owner });
-    try { await invoke(true, writerEnv); return; } catch { signal?.throwIfAborted(); }
-    if (!quiet) console.log('[local] regenerating stale happier-server Prisma provider outputs...');
+    if (!repairPublication) {
+      try { await invoke(true, writerEnv); return; } catch { signal?.throwIfAborted(); }
+    }
+    if (!quiet) console.log('[local] preparing happier-server Prisma provider outputs...');
     // Generation replaces client files, not dependency packages. Loaded servers
     // keep their client. The publication owner keeps this named server output
     // separate from the dependency generation consumed by Expo.
-    if (!runLocalOnly) await markDependencyMutation({ installDir, env, output: 'server-generated-client:prisma' });
+    await markDependencyMutation({ installDir, env, output: 'server-generated-client:prisma' });
     await invoke(false, writerEnv);
   });
 }

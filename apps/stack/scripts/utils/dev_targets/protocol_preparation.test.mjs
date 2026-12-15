@@ -645,6 +645,7 @@ test('borrowed server validation refreshes Prisma from the basis schema before l
     if (process.argv.includes('--version')) { console.log('12.14.0'); process.exit(0); }
     if (!process.argv.includes('generate:providers')) process.exit(24);
     const server = path.resolve('apps/server');
+    fs.appendFileSync(path.join(server, 'launches'), process.argv.includes('--check') ? 'check ' : 'prepare ');
     const output = path.join(server, 'generated/default-client/index.js');
     const bytes = fs.readFileSync(path.join(server, 'schema'), 'utf8');
     if (process.argv.includes('--check')) process.exit(fs.existsSync(output) && fs.readFileSync(output, 'utf8') === bytes ? 0 : 1);
@@ -668,4 +669,6 @@ test('borrowed server validation refreshes Prisma from the basis schema before l
     await assert.rejects(stat(join(repoDir, 'node_modules')), { code: 'ENOENT' });
     assert.equal(await readFile(workerGenerated, 'utf8'), 'worker-model');
   }
+  assert.equal(await readFile(join(repoDir, componentRelativeDir, 'launches'), 'utf8'), 'prepare prepare ',
+    'one generator launch per borrowed basis, including its own freshness decision');
 });

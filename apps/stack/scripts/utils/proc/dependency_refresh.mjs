@@ -157,12 +157,12 @@ export async function withDependencyRefreshLock({ installDir, env = process.env,
       writer.active = false;
       if (admitReaders) closeDependencyReaderAdmission(lockPath);
     }
-    // The root operation, including its nested prerequisite writers, has now
-    // succeeded. A prerequisite repair cannot certify the rest of a tree left
-    // unfinished by an earlier installer; only full installation can do that.
+    // A successful fresh Prisma mutation repairs an interrupted Prisma-only
+    // publication. markDependencyMutation carries forward every unfinished
+    // output, so a failed install or mixed repair still needs its full owner.
     const generation = await readJsonIfExists(generationPath);
     if (generation?.generation && generation.generation !== beforeGeneration
-      && (!unfinishedAtEntry || writer.installationPublished)) {
+      && (!unfinishedAtEntry || writer.installationPublished || isPrismaOnlyPublication(generation))) {
       const outputsChanged = generation.outputsChanged ?? ['install'];
       await writeJsonAtomic(generationPath, { ...generation, completedGeneration: generation.generation,
         completedExpoGeneration: outputsChanged.some(output => dependencyOutputAffectsComponent(output, 'expo'))
@@ -574,10 +574,17 @@ function dependenciesNeedRefresh(installDir, reason, detail = '') {
     { code: 'HAPPIER_DEPENDENCIES_NEED_REFRESH', reason, installDir });
 }
 
+function isPrismaOnlyPublication(publication) {
+  return !publication.installationFailure && publication.outputsChanged?.length === 1
+    && publication.outputsChanged[0] === 'server-generated-client:prisma';
+}
+
 function assertDependencyPublicationComplete(installDir, publication) {
   if (publication?.generation == null || publication.generation === publication.completedGeneration) return;
   if (publication.installationFailure) throw dependencyInstallationFailure(publication.installationFailure);
-  throw dependenciesNeedRefresh(installDir, 'unfinished-installation');
+  const error = dependenciesNeedRefresh(installDir, 'unfinished-installation');
+  if (isPrismaOnlyPublication(publication)) error.unfinishedOutput = publication.outputsChanged[0];
+  throw error;
 }
 
 async function assertMandatoryOutputsReady({ installDir, componentDir, env, signal }) {

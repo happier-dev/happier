@@ -353,19 +353,40 @@ test('cold worker installation prepares generated providers once at producer com
   assert.equal(await readFile(join(server, 'generated-output'), 'utf8'), 'cold worker schema');
 });
 
+test('Prisma repair can publish after a failed schema edit is reverted without reinstalling', async t => {
+  const { root, server, env } = await setupPrismaFreshness(t);
+  const options = { env, quiet: true, signal: t.signal };
+  await writeFile(join(server, 'schema-input'), 'broken');
+  await assert.rejects(ensureServerGeneratedProviderOutputs(server, root, {
+    ...options, env: { ...env, HAPPIER_TEST_PRISMA_GENERATION_FAILURE: '1' },
+  }), { exitCode: 37 });
+  await writeFile(join(server, 'schema-input'), 'old');
+  await assert.rejects(ensureServerGeneratedProviderOutputs(server, root, { ...options, checkOnly: true }),
+    { reason: 'unfinished-installation' });
+  await ensureServerGeneratedProviderOutputs(server, root, options);
+  await assertDependenciesReady({ installDir: root, env });
+});
+
 test('Prisma source preparation repairs schemas before entering compilation; failed repair remains stale', async t => {
   const { root, server, env } = await setupPrismaFreshness(t);
   await writeFile(join(server, 'schema-input'), 'new source');
   const failingEnv = { ...env, HAPPIER_TEST_PRISMA_GENERATION_FAILURE: '1' };
   await assert.rejects(buildSourceRuntimeBundle({ repoDir: root, stackBaseDir: join(root, 'stacks/fixture'),
-    component: 'server', env: failingEnv, signal: t.signal }), { exitCode: 37 });
+    component: 'server', env: failingEnv, signal: t.signal }), {
+    code: 'source_runtime_producer_failed', reason: 'EEXIT', phase: 'source-producer',
+  });
   assert.equal(await readFile(join(server, 'generated-output'), 'utf8'), 'old');
   await assert.rejects(assertDependenciesReady({ installDir: root, env }), { code: 'HAPPIER_DEPENDENCIES_NEED_REFRESH', reason: 'unfinished-installation' });
-  // This fixture deliberately has no compiler: fingerprinting must only reach
-  // that missing boundary after the real source preparation repaired outputs.
+  // Compilation reaches the fixture's missing server entry only once the
+  // retried generator publishes its outputs to dependency consumers.
   await assert.rejects(buildSourceRuntimeBundle({ repoDir: root, stackBaseDir: join(root, 'stacks/fixture'),
-    component: 'server', env, signal: t.signal }), { code: 'MODULE_NOT_FOUND' });
+    component: 'server', env, signal: t.signal }), error => {
+    assert.equal(error.code, 'source_runtime_producer_failed');
+    assert.match(error.cause.diagnostic, /main\.light\.ts/);
+    return true;
+  });
   assert.equal(await readFile(join(server, 'generated-output'), 'utf8'), 'new source');
+  await assertDependenciesReady({ installDir: root, env });
 });
 
 test('remote dev startup refreshes a stale installed tree before publishing readiness', async t => {

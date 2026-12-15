@@ -91,11 +91,15 @@ test('publication retains Expo-consumed changes across server-only repairs and f
   const failed = await readDependencyPublicationState(options);
   assert.equal(failed.completedGeneration, trailingServer.completedGeneration);
   assert.equal(failed.completedExpoGeneration, trailingServer.completedExpoGeneration);
+  await publish('server-generated-client:prisma');
+  const mixed = await readDependencyPublicationState(options);
+  assert.equal(mixed.completedGeneration, failed.completedGeneration, 'Prisma cannot settle unfinished UI work');
+  assert.deepEqual(mixed.outputsChanged, ['ui-dependency-outputs', 'server-generated-client:prisma']);
   await withDependencyRefresh({ ...options, force: true }, async () => {
     await markDependencyMutation({ ...options, output: 'server-generated-client:prisma' });
   });
   const nested = await readDependencyPublicationState(options);
-  assert.deepEqual(nested.outputsChanged, ['install', 'server-generated-client:prisma']);
+  assert.deepEqual(new Set(nested.outputsChanged), new Set(['ui-dependency-outputs', 'install', 'server-generated-client:prisma']));
   assert.equal(nested.completedExpoGeneration, nested.completedGeneration,
     'a nested server repair cannot relabel the containing installation');
 });
