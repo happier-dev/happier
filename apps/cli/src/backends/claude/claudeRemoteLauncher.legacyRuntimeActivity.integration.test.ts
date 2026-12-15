@@ -933,10 +933,30 @@ describe.sequential('claudeRemoteLauncher legacy Runtime Activity subscriber', (
     }
   });
 
-  it('commits the abort notice after the interrupted turn rows still awaiting acknowledgement', async () => {
+  // Only the Claude CLI query is replaced; the legacy runner, launcher queue and abort handler stay real.
+  const useLegacyClaudeQuery = (stream: () => AsyncGenerator<unknown>, onInterrupt: () => void = () => {}) => {
+    mockClaudeRemote.mockImplementation(actualClaudeRemote.claudeRemote);
+    mockQuery.mockImplementation((params: { onMessageReceived?: (row: unknown) => void }) => ({
+      async *[Symbol.asyncIterator]() {
+        for await (const row of stream()) {
+          params.onMessageReceived?.(row);
+          yield row;
+        }
+      },
+      interrupt: async () => onInterrupt(),
+    }));
+  };
+  const assistantRow = (uuid: string, text: string) => ({
+    type: 'assistant', uuid, session_id: 'claude-current', parent_tool_use_id: null,
+    message: { role: 'assistant', content: [{ type: 'text', text }] },
+  });
+
+  it('commits the abort notice after the interrupted turn rows and before the rows that follow it', async () => {
     const { session } = createHarness(undefined, { providerSessionId: null });
     const commits: string[] = [];
     const assistantRowAck = createDeferred<void>();
+    const noticeAck = createDeferred<void>();
+    const lateRowProduced = createDeferred<void>();
     let abortHandler: RpcHandler | undefined;
     vi.mocked(session.client.rpcHandlerManager.registerHandler).mockImplementation((method: string, handler: RpcHandler) => {
       if (method === 'abort') abortHandler = handler;
@@ -944,58 +964,104 @@ describe.sequential('claudeRemoteLauncher legacy Runtime Activity subscriber', (
     Object.assign(session.client, {
       getStoredContentEncryptionContext: () => ({ mode: 'plain' }),
       upsertSessionSystemRecord: async () => {},
-      // The relay commit is the boundary: the assistant row is still waiting for its acknowledgement.
-      sendClaudeSessionMessageCommittedExact: async (row: { type?: unknown }) => {
-        commits.push(`row:${String(row.type)}`);
-        if (row.type === 'assistant') await assistantRowAck.promise;
+      // The relay commit is the boundary: rows and the notice settle when their acknowledgements arrive.
+      sendClaudeSessionMessageCommittedExact: async (row: { uuid?: unknown }) => {
+        commits.push(`row:${String(row.uuid)}`);
+        if (row.uuid === 'assistant-before-abort') await assistantRowAck.promise;
       },
-      sendSessionEvent: (event: { type: string; message?: string }) => {
+      sendSessionEventCommitted: async (event: { type: string; message?: string }) => {
         if (event.type === 'message') commits.push(`notice:${event.message}`);
+        await noticeAck.promise;
       },
+      // An earlier event still waits for its acknowledgement, so nothing sent best-effort reaches the relay yet.
+      sendSessionEvent: () => {},
     });
     const interrupted = createDeferred<void>();
-    const createQuery: NonNullable<Parameters<typeof actualClaudeRemoteAgentSdk.claudeRemoteAgentSdk>[0]['createQuery']> = ({ prompt, options }) => {
-      // Only the external SDK query is replaced; the runner, launcher queue and abort handler stay real.
-      const abortController = options?.abortController;
-      if (!(abortController instanceof AbortController)) throw new Error('SDK query requires an abortController');
-      const abortSignal = abortController.signal;
-      return {
-        async *[Symbol.asyncIterator]() {
-          if (typeof prompt === 'string') throw new Error('Expected SDK prompt stream');
-          const first = await prompt[Symbol.asyncIterator]().next();
-          if (first.done) throw new Error('Expected first queued prompt');
-          yield { type: 'assistant', uuid: 'assistant-before-abort', session_id: 'claude-current', parent_tool_use_id: null,
-            message: { role: 'assistant', content: [{ type: 'text', text: 'Partial answer' }] } };
-          await interrupted.promise;
-          await new Promise<void>((resolve) => {
-            if (abortSignal.aborted) return resolve();
-            abortSignal.addEventListener('abort', () => resolve(), { once: true });
-          });
-        },
-        interrupt: async () => interrupted.resolve(undefined),
-        close: () => {},
-        setPermissionMode: async () => {}, setModel: async () => {}, setMaxThinkingTokens: async () => {},
-        supportedCommands: async () => [], supportedModels: async () => [],
-      } as unknown as Query;
-    };
-    mockClaudeRemoteAgentSdk.mockImplementation((opts: Parameters<typeof actualClaudeRemoteAgentSdk.claudeRemoteAgentSdk>[0]) => (
-      actualClaudeRemoteAgentSdk.claudeRemoteAgentSdk({ ...opts, claudeExecutablePath: '/tmp/claude', createQuery })
-    ));
-    session.queue.push('hello', { permissionMode: 'default', claudeRemoteAgentSdkEnabled: true, claudeUnifiedTerminalEnabled: false },
+    const finishQuery = createDeferred<void>();
+    useLegacyClaudeQuery(async function* () {
+      yield assistantRow('assistant-before-abort', 'Partial answer');
+      await interrupted.promise;
+      await lateRowProduced.promise;
+      yield assistantRow('assistant-after-abort', 'Late output');
+      await finishQuery.promise;
+    }, () => interrupted.resolve(undefined));
+    session.queue.push('hello', { permissionMode: 'default', claudeRemoteAgentSdkEnabled: false, claudeUnifiedTerminalEnabled: false },
       { userMessageLocalId: 'abort-notice-order' });
     const termination = new AbortController();
     const launcher = claudeRemoteLauncher(session, { signal: termination.signal });
     try {
-      await vi.waitFor(() => expect(commits).toContain('row:assistant'));
+      // The legacy runner starts its Claude process before the first row arrives.
+      await vi.waitFor(() => expect(commits).toContain('row:assistant-before-abort'), { timeout: 10_000 });
       if (!abortHandler) throw new Error('the launcher did not register its abort handler');
       await abortHandler();
-      expect(commits).not.toContain('notice:Aborted by user');
+      lateRowProduced.resolve(undefined);
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      expect(commits).toEqual(['row:assistant-before-abort']);
 
       assistantRowAck.resolve(undefined);
       await vi.waitFor(() => expect(commits).toContain('notice:Aborted by user'));
-      expect(commits.indexOf('row:assistant')).toBeLessThan(commits.indexOf('notice:Aborted by user'));
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      expect(commits).toEqual(['row:assistant-before-abort', 'notice:Aborted by user']);
+
+      noticeAck.resolve(undefined);
+      await vi.waitFor(() => expect(commits).toEqual([
+        'row:assistant-before-abort',
+        'notice:Aborted by user',
+        'row:assistant-after-abort',
+      ]));
     } finally {
       assistantRowAck.resolve(undefined);
+      noticeAck.resolve(undefined);
+      lateRowProduced.resolve(undefined);
+      finishQuery.resolve(undefined);
+      termination.abort('test-finished');
+      await launcher;
+    }
+  });
+
+  it('sends the abort notice best-effort under the same id when its commit fails', async () => {
+    const { session } = createHarness(undefined, { providerSessionId: null });
+    const rows: string[] = [];
+    const committedIds: string[] = [];
+    const bestEffortSends: Array<{ message?: string; id?: string }> = [];
+    let abortHandler: RpcHandler | undefined;
+    vi.mocked(session.client.rpcHandlerManager.registerHandler).mockImplementation((method: string, handler: RpcHandler) => {
+      if (method === 'abort') abortHandler = handler;
+    });
+    Object.assign(session.client, {
+      getStoredContentEncryptionContext: () => ({ mode: 'plain' }),
+      upsertSessionSystemRecord: async () => {},
+      sendClaudeSessionMessageCommittedExact: async (row: { uuid?: unknown }) => { rows.push(String(row.uuid)); },
+      // The socket dropped, so a commit that needs an acknowledgement fails at once.
+      sendSessionEventCommitted: async (_event: unknown, opts: { localId: string }) => {
+        committedIds.push(opts.localId);
+        throw new Error('Socket not connected');
+      },
+      sendSessionEvent: (event: { type: string; message?: string }, id?: string) => {
+        if (event.type !== 'message') return;
+        bestEffortSends.push({ message: event.message, id });
+        // Building the payload can fail as well; that failure must not escape the launcher.
+        throw new Error('payload unavailable');
+      },
+    });
+    const finishQuery = createDeferred<void>();
+    useLegacyClaudeQuery(async function* () {
+      yield assistantRow('assistant-before-abort', 'Partial answer');
+      await finishQuery.promise;
+    });
+    session.queue.push('hello', { permissionMode: 'default', claudeRemoteAgentSdkEnabled: false, claudeUnifiedTerminalEnabled: false },
+      { userMessageLocalId: 'abort-notice-fallback' });
+    const termination = new AbortController();
+    const launcher = claudeRemoteLauncher(session, { signal: termination.signal });
+    try {
+      await vi.waitFor(() => expect(rows).toContain('assistant-before-abort'), { timeout: 10_000 });
+      if (!abortHandler) throw new Error('the launcher did not register its abort handler');
+      await abortHandler();
+      await vi.waitFor(() => expect(bestEffortSends).toHaveLength(1));
+      expect(bestEffortSends[0]).toEqual({ message: 'Aborted by user', id: committedIds[0] });
+      expect(committedIds).toHaveLength(1);
+    } finally {
+      finishQuery.resolve(undefined);
       termination.abort('test-finished');
       await launcher;
     }

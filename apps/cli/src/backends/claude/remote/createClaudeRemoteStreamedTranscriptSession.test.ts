@@ -232,6 +232,62 @@ describe('createClaudeRemoteStreamedTranscriptSession', () => {
         await messageQueue.flush();
     });
 
+    it('commits a final snapshot released by a replayed checkpoint without waiting behind old rows', async () => {
+        const relayOrder: string[] = [];
+        const toolCallAck = createDeferred<void>();
+        const messageQueue = new OutgoingMessageQueue(async (message: { uuid: string }) => {
+            relayOrder.push(message.uuid);
+            await toolCallAck.promise;
+        });
+        let replayReady: ((signal: AbortSignal) => Promise<void>) | null = null;
+        let connectionEpoch = 1;
+        const session = createClaudeRemoteStreamedTranscriptSession({
+            sendAgentMessage: vi.fn(),
+            sendAgentMessageCommitted: async (_provider, body) => {
+                relayOrder.push(`text:${body.type === 'message' ? body.message : body.type}`);
+            },
+            sendAgentMessageEphemeral: () => ({ accepted: true, epoch: connectionEpoch }),
+            getEphemeralStreamConnectionEpoch: () => connectionEpoch,
+            subscribeToTranscriptReplayReady: (listener) => {
+                replayReady = listener;
+                return () => {
+                    replayReady = null;
+                };
+            },
+        }, messageQueue);
+        const writer = createStreamedTranscriptWriter({
+            provider: 'claude' as any,
+            session,
+            makeLocalId: () => 'segment-1',
+            initialCheckpointDelayMs: 0,
+            checkpointIntervalMs: 10_000,
+            checkpointMinChars: 999,
+        });
+
+        messageQueue.enqueue({ type: 'assistant', uuid: 'tool-call', message: { role: 'assistant', content: [] } });
+        await vi.waitFor(() => expect(relayOrder).toEqual(['tool-call']));
+        // The checkpoint queues behind the tool call, so the final snapshot waits for the checkpoint.
+        writer.appendAssistantDelta('partial');
+        writer.appendAssistantDelta(' answer');
+        const flush = writer.flushAll({ reason: 'turn-end' });
+        await flushTranscriptCommitMicrotasks();
+        if (!replayReady) throw new Error('the writer did not subscribe to reconnection replay');
+
+        // The tool call's acknowledgement was lost with the old connection.
+        connectionEpoch = 2;
+        const replay = (replayReady as (signal: AbortSignal) => Promise<void>)(new AbortController().signal);
+        const outcome = await Promise.race([
+            replay.then(() => 'replayed'),
+            new Promise((resolve) => setTimeout(resolve, 200, 'waiting behind the tool call')),
+        ]);
+
+        expect(outcome).toBe('replayed');
+        expect(relayOrder).toEqual(['tool-call', 'text:partial', 'text:partial answer']);
+        toolCallAck.resolve();
+        await flush;
+        await messageQueue.flush();
+    });
+
     it('keeps queued text behind earlier rows when readiness is replayed on the same connection', async () => {
         const relayOrder: string[] = [];
         const toolCallAck = createDeferred<void>();

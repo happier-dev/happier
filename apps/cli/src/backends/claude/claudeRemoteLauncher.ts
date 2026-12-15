@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { Session } from "./session";
 import type { Metadata } from '@/api/types';
 import { deriveActivitySummaryFromAgentState } from '@/api/session/deriveActivitySummaryFromAgentState';
@@ -527,11 +528,22 @@ export async function claudeRemoteLauncher(
         await abortFuture?.promise;
     }
 
-    // Rows of the aborted turn can still be queued; the notice commits after them.
+    // Rows of the aborted turn can still be queued; the notice commits after them. It keeps its
+    // place until acknowledged: best-effort events are not ordered with transcript rows.
     function sendAbortNotice(): void {
+        const notice = { type: 'message', message: 'Aborted by user' } as const;
+        const localId = randomUUID();
+        // The best-effort lane holds the notice across a reconnect; the shared id keeps it one row.
+        const sendBestEffort = () => session.client.sendSessionEvent(notice, localId);
         void messageQueue.runInOrder(async () => {
-            session.client.sendSessionEvent({ type: 'message', message: 'Aborted by user' });
-        }).catch((error) => logger.debug('[remote]: failed to send the abort notice (non-fatal)', { error }));
+            if (!session.client.sendSessionEventCommitted) return sendBestEffort();
+            try {
+                await session.client.sendSessionEventCommitted(notice, { localId });
+            } catch (error) {
+                logger.warnFile('[remote]: abort notice lost its transcript place; sending it best-effort', { error });
+                sendBestEffort();
+            }
+        }).catch((error) => logger.warnFile('[remote]: failed to send the abort notice', { error }));
     }
 
 	    async function doAbort() {

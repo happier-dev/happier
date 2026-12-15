@@ -95,6 +95,8 @@ export interface SessionClientPort {
   hasRuntimeTerminationStarted?(): boolean;
 
   sendSessionEvent(event: SessionEventMessage, id?: string): void;
+  /** Commits on the same lane as transcript rows and settles once the relay acknowledges it. */
+  sendSessionEventCommitted?(event: SessionEventMessage, opts: { localId: string }): Promise<unknown>;
   sendClaudeSessionMessage(message: RawJSONLines, meta?: Record<string, unknown>): void;
   sendClaudeSessionMessageCommittedExact?(
     message: RawJSONLines,

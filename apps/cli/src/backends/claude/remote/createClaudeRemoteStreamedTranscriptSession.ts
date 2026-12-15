@@ -1,4 +1,4 @@
-import type { StreamedTranscriptWriterSession } from '@/api/session/streamedTranscriptWriter';
+import { isStreamingSegmentSnapshotMeta, type StreamedTranscriptWriterSession } from '@/api/session/streamedTranscriptWriter';
 import type { ACPMessageData, ACPProvider } from '@/api/session/sessionMessageTypes';
 import type { EphemeralSendResult } from '@/api/session/ephemeralSendOutcome';
 import type { SessionTranscriptCommitOrder } from '@/api/session/sessionClient';
@@ -71,25 +71,28 @@ export function createClaudeRemoteStreamedTranscriptSession(
     const sendEphemeralDelta = client.sendAgentMessageEphemeralDelta?.bind(client);
     const subscribeToReplayReady = client.subscribeToTranscriptReplayReady?.bind(client);
     const readConnectionEpoch = client.getEphemeralStreamConnectionEpoch?.bind(client);
-    // Streamed text is produced after SDK rows already queued, so it commits behind them. A retry
-    // commits at once: its turn has passed, and the rows still queued came after it. The first replay
-    // on a new connection also starts the text still queued: pending input waits for that replay,
-    // and rows sent on the old connection can wait for acknowledgements that never arrive.
+    // Streamed text is produced after SDK rows already queued, so a segment's first commit waits
+    // behind them. Once it settles, the segment's later commits go at once: the relay updates the
+    // row in place, and a retry's turn has passed while the rows still queued came after it. The
+    // first replay on a new connection also starts the text still queued: pending input waits for
+    // that replay, and rows sent on the old connection can wait for acknowledgements that never arrive.
     const queuedTextCommits = new Set<() => void>();
-    // An id stays here until its segment commits, so a segment abandoned after a failure keeps one entry.
-    const failedTextLocalIds = new Set<string>();
+    // An id stays here from when its segment's first commit settles until its final snapshot
+    // commits, so a segment whose final snapshot never commits keeps one entry.
+    const startedTextLocalIds = new Set<string>();
     let replayedConnectionEpoch = readConnectionEpoch?.() ?? null;
     const commitText: NonNullable<StreamedTranscriptWriterSession['sendAgentMessageCommitted']> = (provider, body, opts) => {
         const commit = async () => {
             try {
                 await client.sendAgentMessageCommitted?.(provider, body, opts);
-                failedTextLocalIds.delete(opts.localId);
             } catch (error) {
-                failedTextLocalIds.add(opts.localId);
+                startedTextLocalIds.add(opts.localId);
                 throw error;
             }
+            if (isStreamingSegmentSnapshotMeta(opts.meta)) startedTextLocalIds.add(opts.localId);
+            else startedTextLocalIds.delete(opts.localId);
         };
-        if (failedTextLocalIds.has(opts.localId)) return commit();
+        if (startedTextLocalIds.has(opts.localId)) return commit();
         return new Promise<void>((resolve, reject) => {
             let committed: Promise<void> | null = null;
             const start = () => {

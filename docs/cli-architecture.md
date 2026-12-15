@@ -234,14 +234,18 @@ segments and releases only drained writers. Codex tool boundaries wait for admis
 into the existing session commit queue, while acknowledgement settles in the writer;
 turn-end flushes await settlement and return the durable delivery summaries.
 
-Claude's Agent SDK remote runner commits streamed text through the launcher's message
-queue, behind the SDK rows produced before it, and the launcher sends its abort notices
-through the same queue. Tool boundaries, turn interrupts, and results that leave queued
-prompts running wait only until the text is queued, because its acknowledgement waits
-for every earlier row. Other turn-end flushes and the teardown flush still wait for
-acknowledgement. A text commit that failed retries outside the queue, and reconnection
-starts the text commits still waiting in it, ahead of earlier queued rows, because
-pending input waits for the writer's replay.
+Claude's Agent SDK remote runner commits a streamed text segment's first snapshot
+through the launcher's message queue, behind the SDK rows produced before it. The relay
+updates that row in place, so once that commit settles, the segment's later snapshots
+and retries commit outside the queue. The launcher commits its abort notice through the
+same queue and holds the notice's place until the relay acknowledges it, because best-
+effort session events are not ordered with transcript rows; a notice that cannot commit
+there is sent best-effort under the same id. Tool boundaries, turn interrupts, and
+results that leave queued prompts running wait only until the text is queued, because
+its acknowledgement waits for every earlier row. Other turn-end flushes and the teardown
+flush still wait for acknowledgement. Reconnection starts the text commits still waiting
+in the queue, ahead of earlier queued rows, because pending input waits for the writer's
+replay.
 
 In development source, ACP output observations enter the existing session mutation
 journal with explicit external provenance. Assistant and thinking snapshots,
