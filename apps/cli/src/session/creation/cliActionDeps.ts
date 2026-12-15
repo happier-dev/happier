@@ -635,7 +635,7 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
         // credential key presence. Existing Session sends read their own mode.
         const { buildSessionSpawnInitialInputAdmissionForLocalIdV1, requiresMachineAdmissionForSessionInput } = await import("@/session/services/sessionInputAdmissionIdentity");
         const accountEncryptionMode = restrictedSpawnAuthorization
-          ? restrictedSpawnAuthorization.binding.accountEncryptionMode
+          ? restrictedSpawnAuthorization.binding.accountEncryptionMode === 'plain' ? 'plain' : 'e2ee'
           : (accountEncryptionCurrentness ??= await readSpawnAccountCurrentness({
             credentials: params.credentials, token: params.credentials.token,
             ...(params.serverHttpBaseUrl ? { serverBaseUrl: params.serverHttpBaseUrl } : {}),
