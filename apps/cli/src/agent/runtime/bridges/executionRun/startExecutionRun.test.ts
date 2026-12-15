@@ -1055,6 +1055,79 @@ describe('startExecutionRun', () => {
     }
   });
 
+  it.each([
+    ['guest', { code: 'account_role_overrides_unavailable', details: { reason: 'credentials-unavailable', executionRunStart: { runCreation: 'noRunCreated' } } }],
+    // Past the Role owner: the next check refuses an explicit Role without its start context.
+    ['owner', { code: 'target_unavailable', details: { executionRunStart: { refusal: { code: 'agent_start_context_unavailable' } } } }],
+  ])('uses the protected Session\'s admitted Role overrides only for their own Account (requester %s)', async (requesterAccountId, refusal) => {
+    const runs = new Map<string, ExecutionRunState>();
+    const demands: string[] = [];
+    const voiceAgentManager = new VoiceAgentManager({ createRuntime: () => { throw new Error('unused'); } });
+    try {
+      await expect(startExecutionRun({
+        params: { sessionId: 'parent_session_1', intent: 'task', roleId: 'second_opinion',
+          requesterWorkAttributionV1: { serverId: 'home', accountId: requesterAccountId, machineId: 'machine', installationId: 'installation' },
+          backendTarget: { kind: 'builtInAgent', agentId: TEST_BACKEND_ID }, instructions: 'Review the change.',
+          accountSettings: {}, permissionMode: 'read_only', retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'request_response' },
+        runtimeAccountId: 'owner',
+        resolveAccountSettingsSnapshot: Object.assign(async () => null, {
+          readOperationContext: () => null,
+          readAdmittedFacts: async (demand: { kind: string }) => {
+            demands.push(demand.kind);
+            return { kind: 'role_overrides' as const, accountId: 'owner', overrides: { status: 'ready' as const, overrides: {
+              reviewer: { roleId: 'reviewer', instructionsOverride: 'Owner-only reviewer instructions.' },
+            } } };
+          },
+        }),
+        parentProvider: TEST_BACKEND_ID, sendAcp: async () => {}, streamedTranscriptSession: null,
+        createRuntime: () => { throw new Error('Runtime must not be reached before admission'); },
+        getNowMs: () => 1, budgetRegistry: null, runs, controllers: new Map(),
+        enqueueMarkerWrite: async () => {}, writeActivityMarker: async () => {}, finishRun: async () => {},
+        executeBoundedRun: async () => {}, send: async () => ({ ok: true }), voiceAgentManager,
+      })).rejects.toMatchObject(refusal);
+      // The demand is answered for the owner, so only the Account check separates the two.
+      expect(demands).toEqual(['role_overrides']);
+      expect(runs.size).toBe(0);
+    } finally {
+      await voiceAgentManager.dispose();
+    }
+  });
+
+  it.each([
+    ['requester_admitted_facts_unavailable', 'authority-not-confirmed'],
+    ['ECONNRESET', 'unreachable'],
+    ['aborted', null],
+  ] as const)('keeps the cause when the protected Role overrides demand fails (%s)', async (code, reason) => {
+    const runs = new Map<string, ExecutionRunState>();
+    const abort = new AbortController();
+    const failure = Object.assign(new Error('Demand failed'), { code });
+    const voiceAgentManager = new VoiceAgentManager({ createRuntime: () => { throw new Error('unused'); } });
+    try {
+      const started = startExecutionRun({
+        params: { sessionId: 'parent_session_1', intent: 'task', roleId: 'second_opinion', signal: abort.signal,
+          backendTarget: { kind: 'builtInAgent', agentId: TEST_BACKEND_ID }, instructions: 'Assess this change.',
+          accountSettings: {}, permissionMode: 'read_only', retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'request_response' },
+        resolveAccountSettingsSnapshot: Object.assign(async () => null, {
+          readOperationContext: () => null,
+          readAdmittedFacts: async () => {
+            if (reason === null) abort.abort();
+            throw failure;
+          },
+        }),
+        parentProvider: TEST_BACKEND_ID, sendAcp: async () => {}, streamedTranscriptSession: null,
+        createRuntime: () => { throw new Error('Runtime must not be reached before admission'); },
+        getNowMs: () => 1, budgetRegistry: null, runs, controllers: new Map(),
+        enqueueMarkerWrite: async () => {}, writeActivityMarker: async () => {}, finishRun: async () => {},
+        executeBoundedRun: async () => {}, send: async () => ({ ok: true }), voiceAgentManager,
+      });
+      await expect(started).rejects.toMatchObject(reason === null ? { message: 'Demand failed', code }
+        : { code: 'account_role_overrides_unavailable', details: { reason, executionRunStart: { runCreation: 'noRunCreated' } } });
+      expect(runs.size).toBe(0);
+    } finally {
+      await voiceAgentManager.dispose();
+    }
+  });
+
   it('starts Second opinion with its canonical role plan, read-only ceiling and strict verdict contract', async () => {
     const role = resolveRoleSelectionV1({ roleId: 'second_opinion', defaultEngine: { agentTargetKey: 'agent:happier.agent.codex/codex' } });
     if (!role.ok) throw new Error('Fixture role must resolve');

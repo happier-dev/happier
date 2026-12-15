@@ -770,6 +770,35 @@ describe('createActionExecutor (review.start)', () => {
       reason: { errorCode: 'provider_auth_required' },
     }]);
   });
+  it('keeps the Role owner\'s typed refusal unchanged on the review.start result and its failed round', async () => {
+    let row: Awaited<ReturnType<ReviewArtifactTransportV1['read']>> = null;
+    let reviewId = '';
+    const records = createReviewRecordPortV1({
+      read: async () => row,
+      create: async input => { reviewId = input.artifactId; row = { ...input, revision: { headerVersion: 1, bodyVersion: 1 } }; return row; },
+      update: async input => {
+        const revision = { headerVersion: input.expectedRevision.headerVersion + 1, bodyVersion: input.expectedRevision.bodyVersion + 1 };
+        row = { ...input, revision };
+        return { ok: true, revision };
+      },
+    });
+    // The Session RPC boundary returns what the attached Run owner projects for an unreadable Role source.
+    const refusal = { ok: false, errorCode: 'account_role_overrides_unavailable', error: 'account_role_overrides_unavailable',
+      details: { reason: 'source-unavailable', executionRunStart: { v: 1, runCreation: 'noRunCreated' } } } as const;
+    const executor = createActionExecutor({
+      reviewRecords: () => records,
+      reviewEnginesList: async () => ({ items: [{ value: 'codex', label: 'Codex' }] }),
+      executionRunStart: async () => refusal,
+    } as ActionExecutorDeps);
+    const result = await executor.execute('review.start', { sessionId: 's1', reviewers: [{ kind: 'engine', engineId: 'codex' }],
+      comparisonId, instructions: 'Review.' }, { surface: 'ui' });
+    expect(result).toMatchObject({ ok: true, result: { results: [{ ok: false, errorCode: refusal.errorCode,
+      details: { reason: 'source-unavailable' } }] } });
+    const round = (await records.read(reviewId))?.rounds[0];
+    expect(round?.state).toBe('failed');
+    expect(round?.reviewerOutcomes).toMatchObject([{ outcome: 'failed',
+      reason: { errorCode: refusal.errorCode, details: { reason: 'source-unavailable' } } }]);
+  });
   it('admits a durable Review before starting reviewers, including clean results', async () => {
     let row: Awaited<ReturnType<ReviewArtifactTransportV1['read']>> = null;
     const records = createReviewRecordPortV1({

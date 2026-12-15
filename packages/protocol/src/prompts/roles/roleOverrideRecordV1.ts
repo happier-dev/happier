@@ -4,9 +4,10 @@ import { createStoredReadSchema } from '../../json/storedReadSchema.js';
 import { RoleInstructionsOverrideV1Schema } from './rolesV1.js';
 import { PromptLibraryCatalogUnavailableReasonV1Schema } from '../library/promptLibraryCatalogUnavailableReasonV1.js';
 
+const RoleOverridesByIdV1Schema = lazyZodSchema(() => z.record(z.string().check(z.minLength(1)), RoleInstructionsOverrideV1Schema));
 /** Documents remain Artifacts; this catalog owns only the reader's overrides. */
 export const RoleOverrideCatalogV1Schema = lazyZodSchema(() => z.strictObject({
-  overrides: z.record(z.string().check(z.minLength(1)), RoleInstructionsOverrideV1Schema),
+  overrides: RoleOverridesByIdV1Schema,
 }).check(z.superRefine((value, context) => {
   for (const [roleId, override] of Object.entries(value.overrides)) {
     if (roleId !== override.roleId) context.addIssue({
@@ -27,9 +28,11 @@ export const AccountRoleOverridesUnavailableReasonV1Schema = lazyZodSchema(() =>
 ]));
 
 /** A required empty catalog is ready; unreadable authority is never an empty catalog. */
-export type AccountRoleOverridesReadV1 =
-  | Readonly<{ status: 'ready'; overrides: RoleOverrideCatalogV1['overrides'] }>
-  | Readonly<{ status: 'unavailable'; reason: z.infer<typeof AccountRoleOverridesUnavailableReasonV1Schema> }>;
+export const AccountRoleOverridesReadV1Schema = lazyZodSchema(() => z.discriminatedUnion('status', [
+  z.strictObject({ status: z.literal('ready'), overrides: RoleOverridesByIdV1Schema }),
+  z.strictObject({ status: z.literal('unavailable'), reason: AccountRoleOverridesUnavailableReasonV1Schema }),
+]));
+export type AccountRoleOverridesReadV1 = Readonly<z.infer<typeof AccountRoleOverridesReadV1Schema>>;
 
 export const RoleOverrideMutationV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('set'), override: RoleInstructionsOverrideV1Schema }),

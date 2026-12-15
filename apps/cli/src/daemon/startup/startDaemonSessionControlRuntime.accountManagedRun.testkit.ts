@@ -1,4 +1,6 @@
 import { mkdtemp, rm } from 'node:fs/promises';
+import { emptyPromptLibraryRecordV1 } from '@happier-dev/protocol/prompts/library/promptLibraryCatalogV1';
+import { PROMPT_LIBRARY_ROWS_ROUTE_V1, PromptLibraryCatalogKeyV1Schema } from '@happier-dev/protocol/prompts/library/promptLibraryRowsV1';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createServer } from 'node:http';
@@ -121,6 +123,8 @@ export async function createAttachedManagedRunFixture(input: Readonly<{ director
   materializationFiles?: NonNullable<Parameters<typeof createManagedRunLaunchFixture>[0]>['materializationFiles'];
   resolveRunAuthority?(request: SessionExecutionRunBrokerAuthorityRequestV1, signal?: AbortSignal): SessionExecutionRunBrokerAuthorityResponseV1 | Promise<SessionExecutionRunBrokerAuthorityResponseV1>;
   requesterAccountId?: string;
+  /** The requester's current Role override row; absent, the prompt-library read refuses. */
+  requesterReviewerRole?: () => Readonly<{ revision: number; instructions: string }>;
   requesterSettings?: Partial<ActiveAccountSettingsSnapshot['settings']>;
   providerConnectionsCatalog?: (fixture: ManagedRunLaunchFixture) => NonNullable<ActiveAccountSettingsSnapshot['providerConnectionsCatalog']>;
   requesterInstallationId?: () => Promise<string>;
@@ -196,6 +200,8 @@ export async function createAttachedManagedRunFixture(input: Readonly<{ director
     const connectedServiceRuntimeRegistry = new ConnectedServiceRuntimeRegistry();
     preparationPhase = 'daemon control composition';
     daemon = await startDaemonSessionControlRuntime({ machineId: fixture.machineId, serverId: 'home', serverBaseUrl: 'https://home.test',
+      // The daemon answers admitted facts only for its own Home and Machine.
+      resolveCurrentMachineExecutionOriginContext: async () => ({ serverIdentityId: 'home', machineId: fixture.machineId }),
       ...input.browserStartup,
       externalActionAccountId: 'account', credentials, api: {} as never,
       projectProviderModels: models.projectModels,
@@ -269,6 +275,15 @@ export async function createAttachedManagedRunFixture(input: Readonly<{ director
           status: 'present', revision: 1, content: { t: 'plain', v: catalog?.status === 'ready' ? catalog.catalog : null },
         } };
         if (path === '/v2/account/settings/history') return { status: 200, data: { snapshots: [] } };
+        if (path === PROMPT_LIBRARY_ROWS_ROUTE_V1) {
+          const role = input.requesterReviewerRole?.();
+          if (!role) return { status: 503, data: { error: 'unavailable' } };
+          return { status: 200, data: { status: 'listed', rows: PromptLibraryCatalogKeyV1Schema.options.map(key => ({
+            key, revision: key === 'role-overrides' ? role.revision : 1, content: { t: 'plain', v: key === 'role-overrides'
+              ? { key, value: { v: 1, overrides: { reviewer: { roleId: 'reviewer', instructionsOverride: role.instructions } } } }
+              : emptyPromptLibraryRecordV1(key) },
+          })) } };
+        }
         if (path === '/v4/connect/qualified/accounts') return { status: 200, data: {
           service, accounts: [{ ref, ...authentication, status: 'connected', configurationReady: true, scopes: [], displayName: 'Fixture account' }],
         } };

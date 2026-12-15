@@ -118,3 +118,37 @@ it.each(['account', 'guest'])('admits a cold captured Account (%s) through the R
     await fixture.cleanup();
   }
 });
+
+it.each(['account', 'guest'])('answers each Role overrides demand with the bound requester (%s) own current Account Role', async (requesterAccountId) => {
+  // 'account' is the protected own-Machine launch (custodian == requester). For
+  // 'guest', the fixture Home refuses any bearer but the guest's, so the
+  // installed Account's catalog is never read or returned.
+  let role = { revision: 1, instructions: `Reviewer instructions for ${requesterAccountId}.` };
+  const fixture = await createAttachedManagedRunFixture({ issuedRequester: true, requesterAccountId,
+    requesterReviewerRole: () => role });
+  try {
+    const readOverrides = async () => AgentRuntimeDaemonServiceResponseV1Schema.parse(await fixture.dispatch({
+      kind: 'admitted_facts.read', demand: { kind: 'role_overrides' },
+    }));
+    const current = () => ({ ok: true, result: { kind: 'admitted_facts', facts: {
+      kind: 'role_overrides', accountId: requesterAccountId,
+      overrides: { status: 'ready', overrides: { reviewer: { roleId: 'reviewer', instructionsOverride: role.instructions } } },
+    } } });
+    expect(await readOverrides()).toEqual(current());
+    // The person edits the Role while the Session stays tracked; the next Run must use it.
+    role = { revision: 2, instructions: `Edited Reviewer instructions for ${requesterAccountId}.` };
+    expect(await readOverrides()).toEqual(current());
+  } finally { await fixture.cleanup(); }
+});
+
+it('refuses the Role overrides demand for a Session without an admitted requester', async () => {
+  let roleReads = 0;
+  const fixture = await createAttachedManagedRunFixture({ issuedRequester: false,
+    requesterReviewerRole: () => { roleReads += 1; return { revision: 1, instructions: 'Installed Account instructions.' }; } });
+  try {
+    roleReads = 0;
+    expect(await fixture.dispatch({ kind: 'admitted_facts.read', demand: { kind: 'role_overrides' } }))
+      .toMatchObject({ ok: false, error: { code: 'requester_admitted_facts_unavailable' } });
+    expect(roleReads).toBe(0);
+  } finally { await fixture.cleanup(); }
+});

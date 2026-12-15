@@ -1,6 +1,7 @@
 import { WorkflowOriginDaemonDemandSchema, WorkflowOriginDaemonResultSchema } from './workflowOriginDaemonProtocol';
 import { lazyZodSchema } from '@happier-dev/protocol/lazyZodSchema';
 import { SelectedMcpFactsSchema } from './selectedSessionMcpFacts';
+import { AccountRoleOverridesReadV1Schema } from '@happier-dev/protocol/prompts/roles/roleOverrideRecordV1';
 import { z } from 'zod/mini';
 import { SessionOwnerRuntimeFactsSchema } from '@/agent/runtime/identity/metadata/ownerRuntimeFacts';
 import { CapabilitySelectionOwnerMetadataSchema } from '@/agent/runtime/capabilitySelectionApply';
@@ -191,6 +192,7 @@ const AdmittedFactsDemandSchema = z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('execution_run_settings') }),
   /** The tracked Session's capability selection and its apply and restart markers. */
   z.strictObject({ kind: z.literal('capability_selection') }),
+  z.strictObject({ kind: z.literal('role_overrides') }),
 ]);
 const AdmittedFactsSchema = z.discriminatedUnion('kind', [
   SelectedMcpFactsSchema,
@@ -202,6 +204,9 @@ const AdmittedFactsSchema = z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('session_settings'), settings: ProtectedSessionLiveSettingsSchema }),
   z.strictObject({ kind: z.literal('execution_run_settings'), settings: ProtectedSessionRunSettingsSchema }),
   z.strictObject({ kind: z.literal('capability_selection'), metadata: CapabilitySelectionOwnerMetadataSchema }),
+  // Names whose Role overrides these are, so a Run for another requester cannot consume them.
+  z.strictObject({ kind: z.literal('role_overrides'), accountId: z.string().check(z.minLength(1)),
+    overrides: AccountRoleOverridesReadV1Schema }),
 ]);
 export type RunnerAdmittedFactsDemand = z.infer<typeof AdmittedFactsDemandSchema>;
 export type RunnerAdmittedFacts = z.infer<typeof AdmittedFactsSchema>;

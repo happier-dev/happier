@@ -28,14 +28,27 @@ import { createContinueWithReplayLifecycleActionHandler } from '@/session/action
 import { createMachineSessionStopLifecycleActionExecutor } from '@/session/actions/lifecycle/createStopSessionLifecycleActionExecutor';
 import { loadSessionHandoffRemoteMetadata, registerMachineSessionHandoffRpcHandlers } from '@/api/machine/sessionHandoff/handlers';
 import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
+import { createEncryptedRpcTestClient } from '@/rpc/handlers/encryptedRpc.testkit';
+import { registerExecutionRunRpcHandlers } from '@/rpc/handlers/executionRuns/registerExecutionRunRpcHandlers';
+import { buildExecutionRunProfileCatalog } from '@/agent/executionRuns/profiles/intentRegistry';
+import { createTestExecutionRunHostRuntime } from '@/agent/runtime/bridges/executionRun/testkit';
+import * as daemonControlHttp from '@/daemon/controlHttp';
+import { EXECUTION_RUN_ADMISSION_PATH } from '@/daemon/lifecycle/admissionDrain';
+import { resolveReviewScmScope } from '@/agent/reviews/scope/resolve';
+import { createScmBackendRegistry } from '@/scm/registry';
+import { prepareActiveAccountRoleOverrides } from '@/settings/prompts/hydratePromptLibraryCatalog';
+import { readAdmittedRoleOverrides } from '@/daemon/agentRuntime/readAdmittedRoleOverrides';
+import { getAgentStaticModels } from '@happier-dev/agents';
+import { emptyPromptLibraryRecordV1 } from '@happier-dev/protocol/prompts/library/promptLibraryCatalogV1';
+import { PROMPT_LIBRARY_ROWS_ROUTE_V1, PromptLibraryCatalogKeyV1Schema, sealPromptLibraryContentV1 } from '@happier-dev/protocol/prompts/library/promptLibraryRowsV1';
 import { authorizeMachineRpcRequest, verifyMachineRpcAdmissionCurrent } from '@/api/machine/machineRpcAuthorization';
 import { PRIVATE_SPAWN_SESSION_RPC_METHODS } from '@/rpc/handlers/spawnSessionOptionsContract';
 import type { RpcHandler } from '@/api/rpc/types';
-import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
+import { RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { createDeferred } from '@/testkit/async/deferred';
 import { captureRequesterCurrentnessRefusal } from './requesterCurrentness';
 import { installAxiosFastifyAdapter } from '@/testkit/http/axiosAdapter';
-import { createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
+import { createAccountEncryptionCurrentnessRequestFixture, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 import { getActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { createSavedSecretMaterializerFromSnapshotV1 } from '@/settings/secrets/savedSecretCatalog';
 import { acquireSavedSecretMaterializerForOperation } from '@/settings/secrets/savedSecretCatalogRead';
@@ -136,6 +149,14 @@ import { resolveRequesterSessionRuntimeDirectories } from './requesterSessionRun
 
 // Genuine socket boundary: these custody tests do not establish runner availability.
 vi.mock('socket.io-client', () => ({ io: () => { throw new Error('Runner socket unavailable'); } }));
+// Substitute native execution only. No configured provider is contacted.
+const reviewerInputs = vi.hoisted(() => [] as string[]);
+vi.mock('@/agent/runtime/bridges/executionRun/createExecutionRunBridgeRuntime', () => ({
+  createExecutionRunBridgeRuntime: () => createTestExecutionRunHostRuntime({
+    onProvisionRuntime: opts => { reviewerInputs.push(JSON.stringify(opts)); },
+    onSendPrompt: (_runtimeId, prompt) => { reviewerInputs.push(prompt); },
+  }),
+}));
 
 const attribution = { serverId: 'bob-home', accountId: 'bob', machineId: 'machine', installationId: 'installation' };
 // Home HTTP is the authentication boundary; real requester owners inspect the subject.
@@ -427,7 +448,7 @@ async function home(options: Readonly<{ sessionId?: string; creationMachineId?: 
   machineGrantCount?: number; pqEnrollmentAvailable?: boolean;
   sessionActive?: boolean; sessionSeq?: number; encryptionSecret?: Uint8Array; beforeProfileRead?: () => Promise<void>;
   transcriptStoredContentUnavailable?: boolean;
-  beforeMachineAccessRead?: () => Promise<void>; beforeSettingsRead?: () => Promise<void>; accountSettingsCiphertext?: string }> = {}) {
+  beforeMachineAccessRead?: () => Promise<void>; beforeSettingsRead?: () => Promise<void>; accountSettingsCiphertext?: string; contentKeyFingerprint?: string; serveEncryptedReviewRole?: Readonly<{ contentRoot: Uint8Array; instructions: string }> }> = {}) {
   const sessionId = options.sessionId ?? 'session';
   const custodianAccountId = options.custodianAccountId ?? 'alice';
   directory = await mkdtemp(join(tmpdir(), 'requester-custody-'));
@@ -490,7 +511,7 @@ async function home(options: Readonly<{ sessionId?: string; creationMachineId?: 
   app.get('/v1/account/encryption/currentness', async () => ({ mode: accountMode, version: 1,
     ...(options.accountSettingsCiphertext ? { settingsVersion: 1, accountScopedWriteV2At: 1 } : {}),
     ...(options.pqEnrollmentAvailable ? { pqEnrollmentAvailable: true } : {}),
-    signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 }));
+    signingKeyFingerprint: null, contentKeyFingerprint: options.contentKeyFingerprint ?? null, updatedAt: 1 }));
   app.post('/v1/actions/session.open/execution-authorization/verify', async () => ({ ok: access }));
   app.post('/v1/actions/session.message.send/execution-authorization/verify', async (_request, reply) =>
     access ? { ok: true } : reply.code(403).send({ error: 'access_denied' }));
@@ -507,6 +528,19 @@ async function home(options: Readonly<{ sessionId?: string; creationMachineId?: 
       : accountMode === 'plain' ? { content: { t: 'plain', v: {} }, version: 1 } : { content: null, version: 0 }
     : reply.code(500).send({ error: 'database_unavailable' }); });
   app.get('/v1/account/entity-rows/acp', async () => ({ status: 'present', revision: 1, content: { t: 'plain', v: acpCatalog } }));
+  const reviewRole = options.serveEncryptedReviewRole;
+  if (reviewRole) app.get(PROMPT_LIBRARY_ROWS_ROUTE_V1, async (request, reply) => {
+    if (request.headers.authorization !== `Bearer ${credentials.token}`) return reply.code(403).send();
+    return { status: 'listed', rows: PromptLibraryCatalogKeyV1Schema.options.map(key => ({
+      key, revision: 1, content: sealPromptLibraryContentV1({
+        record: key === 'role-overrides' ? { key, value: { v: 1, overrides: { reviewer: {
+          roleId: 'reviewer', instructionsOverride: reviewRole.instructions,
+        } } } } : emptyPromptLibraryRecordV1(key),
+        mode: 'e2ee', material: { type: 'contentRoot', contentRoot: reviewRole.contentRoot },
+        writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 1 }),
+      }),
+    })) };
+  });
   app.get('/v1/machines/machine/access', async (_request, reply) => {
     await options.beforeMachineAccessRead?.();
     if (access) grantRowsReturned += options.machineGrantCount ?? 0;
@@ -1714,6 +1748,106 @@ describe('requester Session lifecycle custody', () => {
         ...installed.encryption, machineKey: new Uint8Array(32).fill(25),
       } }),
     })).toBeNull();
+  });
+
+  it('starts an implicit attached Review for the own-Machine E2EE Session requester', async () => {
+    vi.stubEnv('HAPPIER_FEATURE_EXECUTION_RUNS__ENABLED', '1');
+    const secret = new Uint8Array(32).fill(23);
+    const keyPair = tweetnacl.box.keyPair.fromSecretKey(secret);
+    const contentRoot = new Uint8Array(32).fill(24);
+    const instructions = 'Use the encrypted Account reviewer instructions.';
+    const ciphertext = sealAccountScopedBlobCiphertext({
+      writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 1 }),
+      kind: 'account_settings', material: { type: 'contentRoot', contentRoot },
+      payload: { workDepthLimit: 5 }, randomBytes: tweetnacl.randomBytes,
+    });
+    const stored = { token: credentials.token, encryption: {
+      type: 'dataKey' as const, publicKey: keyPair.publicKey, machineKey: keyPair.secretKey, contentRoot,
+    } };
+    // The Home attests the Account's current content key, as a real E2EE Home does.
+    const { contentKeyFingerprint } = (await createAccountEncryptionCurrentnessRequestFixture(stored)()).data;
+    const host = await home({ encryptionSecret: secret, custodianAccountId: attribution.accountId,
+      accountSettingsCiphertext: ciphertext, machineGrantCount: 1, contentKeyFingerprint: contentKeyFingerprint ?? undefined,
+      serveEncryptedReviewRole: { contentRoot, instructions } });
+    const binding = { happyHomeDir: directory!, sessionId: 'session', attribution };
+    await createRequesterSessionCredentialCustody({ ...binding, credentials: stored,
+      homeServerIdentityId: 'srv_original_home' });
+    const bootstrap = await requesterCredentialOwner.resolveRequesterSessionBootstrapFromCustody({
+      ...binding, serverId: attribution.serverId, expectedAttribution: attribution, serverHttpBaseUrl: origin,
+      machineAdmissionBoundary: { ...host.boundary, getObservedServerIdentityId: () => 'srv_original_home' },
+      readInstalledAccountCredentials: async () => ({ ...stored, token: 'installed-session', credentialProvenance: 'stored_session' }),
+    });
+    if (!bootstrap) throw new Error('Own-Machine Session could not reopen');
+    let registration: ReturnType<typeof registerExecutionRunRpcHandlers> | undefined;
+    const daemonAdmission = vi.spyOn(daemonControlHttp, 'daemonPost').mockImplementation(async path => {
+      expect(path).toBe(EXECUTION_RUN_ADMISSION_PATH);
+      return { admitted: true };
+    });
+    try {
+      expect(bootstrap.settingsWithheld).toBeUndefined();
+      expect(bootstrap.accountSettingsContext.settings.workDepthLimit).toBe(5);
+      const projectDaemonSettings = () => ProtectedSessionRunSettingsSchema.parse(projectProtectedSessionRunSettings({
+        settings: bootstrap.accountSettingsContext.settings,
+      }));
+      projectDaemonSettings();
+      const scope = buildExecutionRunProfileCatalog([], {
+        resolveReviewScmScope: request => resolveReviewScmScope({ ...request, registry: createScmBackendRegistry([]) }),
+      });
+      const client = createEncryptedRpcTestClient({
+        scopePrefix: binding.sessionId, callerAuthority: 'present_user',
+        registerHandlers: rpc => {
+          registration = registerExecutionRunRpcHandlers(rpc, {
+            sessionId: binding.sessionId, cwd: directory!, machineId: attribution.machineId,
+            runtimeAccountId: attribution.accountId, serverId: attribution.serverId, serverUrl: origin,
+            parentProvider: 'claude', sendAcp: async () => {}, executionRunProfileCatalog: scope,
+            resolveRunReportPolicy: async () => ({ preset: 'important' }),
+            // Substitute only the private daemon transport. The runner receives
+            // the daemon's bounded projection and has no Account operation.
+            readProtectedRunSettings: async () => projectDaemonSettings(),
+            // As in the protected launch: no local Account operation, and the
+            // daemon's real Role overrides producer behind the private channel.
+            resolveAccountSettingsSnapshot: Object.assign(async () => null, {
+              readOperationContext: () => null,
+              readAdmittedFacts: async (demand: { kind: string }) => {
+                if (demand.kind !== 'role_overrides') throw new Error('requester_admitted_facts_unavailable');
+                // The daemon dispatch runs this producer under the Session Home URL.
+                const response = await runWithServerHttpBaseUrl(origin, () => readAdmittedRoleOverrides({ bootstrap, isCurrent: async () => true }));
+                if (!response.ok || response.result.kind !== 'admitted_facts') throw new Error(response.ok ? 'unexpected' : response.error.code);
+                return response.result.facts;
+              },
+            }),
+          });
+        },
+      });
+      const before = host.requests.filter(request => request.path === PROMPT_LIBRARY_ROWS_ROUTE_V1).length;
+      const modelId = getAgentStaticModels('claude', { catalogOnly: true })[0]?.id;
+      if (!modelId) throw new Error('Missing fixture Reviewer model');
+      const reply = await client.call(SESSION_RPC_METHODS.EXECUTION_RUN_START, {
+        intent: 'review', modelSelection: null, modelId,
+        backendTarget: { kind: 'builtInAgent', agentId: 'claude' }, instructions: 'Review the change.',
+        permissionMode: 'read_only', retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'request_response',
+      });
+      const after = host.requests.filter(request => request.path === PROMPT_LIBRARY_ROWS_ROUTE_V1).length;
+      // This separate control keeps the operation on the daemon side. It
+      // identifies which branch refused even when the receipt drops diagnostics.
+      const ownerRead = await runWithServerHttpBaseUrl(origin, () => prepareActiveAccountRoleOverrides({ operationContext: bootstrap.savedSecretOperationContext }));
+      expect(ownerRead, JSON.stringify({ ownerRead, paths: host.requests.slice(before).map(request => request.path) })).toMatchObject({ status: 'ready', overrides: { reviewer: { instructionsOverride: instructions } } });
+      expect(reply, JSON.stringify({ reply, catalogReadsDuringStart: after - before }))
+        .toMatchObject({ runId: expect.any(String) });
+      expect((await client.call(SESSION_RPC_METHODS.EXECUTION_RUN_LIST, {}) as { runs: unknown[] }).runs)
+        .toEqual([expect.objectContaining({ intent: 'review' })]);
+      // The bounded Run provisions and prompts its native runtime after the start reply.
+      const runId = (reply as { runId: string }).runId;
+      await vi.waitFor(async () => {
+        const state = await client.call(SESSION_RPC_METHODS.EXECUTION_RUN_GET, { runId });
+        expect(reviewerInputs.join('\n'), JSON.stringify(state).slice(0, 3000)).toContain(instructions);
+      }, { timeout: 20_000 });
+    } finally {
+      registration?.dispose();
+      daemonAdmission.mockRestore();
+      await bootstrap.dispose();
+      vi.unstubAllEnvs();
+    }
   });
 
   it('keeps the exact requester custody refusal cause when a retained Session cannot resume', async () => {

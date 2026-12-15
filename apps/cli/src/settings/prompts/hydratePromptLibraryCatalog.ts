@@ -160,6 +160,7 @@ export async function prepareActivePromptLibraryRecord(input: ActivePromptLibrar
 type RoleOverridesDemand = Omit<ActivePromptLibraryDemand, 'key'> | Readonly<{
   operationContext: SavedSecretOperationContextV1;
   signal?: AbortSignal;
+  refresh?: boolean;
 }>;
 
 /** Role preparation delegates to the same key demand used by Coding and Voice. */

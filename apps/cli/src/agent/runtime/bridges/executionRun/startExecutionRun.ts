@@ -31,6 +31,8 @@ import { resolveExecutionRunRoleV1 } from '@/agent/executionRuns/profiles/review
 import { readRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import type { AccountSettingsSnapshotResolver } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { prepareActiveAccountRoleOverrides } from '@/settings/prompts/hydratePromptLibraryCatalog';
+import { REQUESTER_ADMITTED_FACTS_UNAVAILABLE } from '@/agent/runtime/session/process/agentRuntimeDaemonServiceProtocol';
+import { logger } from '@/ui/logger';
 import { resolveEffectiveCodingPromptPlan } from '@/agent/prompting/coding/resolveEffectiveCodingPrompt';
 import { resolveAgentToolsDelivery } from '@/agent/tools/happierTools/runtime/resolveAgentToolsDelivery';
 import { readAgentCatalogSnapshot } from '@/agent/catalog/snapshot';
@@ -457,6 +459,27 @@ async function startAdmittedExecutionRun(
     : startAdmittedExecutionRunInWorkspace(args, runId, requestBoundRunId, admittedAuthorization));
 }
 
+/**
+ * A protected launch keeps the Account operation in the daemon, which reads the
+ * Session requester's overrides; they serve only that requester.
+ */
+async function demandAdmittedRoleOverrides(
+  readAdmittedFacts: NonNullable<AccountSettingsSnapshotResolver['readAdmittedFacts']>,
+  requesterAccountId: string | undefined,
+  signal: AbortSignal | undefined,
+): Promise<AccountRoleOverridesReadV1 | undefined> {
+  try {
+    const admitted = await readAdmittedFacts({ kind: 'role_overrides' }, signal);
+    return admitted.kind === 'role_overrides' && admitted.accountId === (requesterAccountId ?? admitted.accountId)
+      ? admitted.overrides : undefined;
+  } catch (error) {
+    if (signal?.aborted) throw error;
+    const code = error instanceof Error && 'code' in error ? error.code : undefined;
+    logger.infoFile('[ExecutionRun] Role overrides demand failed', { code });
+    return { status: 'unavailable', reason: code === REQUESTER_ADMITTED_FACTS_UNAVAILABLE ? 'authority-not-confirmed' : 'unreachable' };
+  }
+}
+
 async function startAdmittedExecutionRunInWorkspace(
   args: StartExecutionRunArgs, runId: string, requestBoundRunId: string | null,
   admittedAuthorization?: ExternalActionExecutionAuthorizationV1,
@@ -497,9 +520,12 @@ async function startAdmittedExecutionRunInWorkspace(
         await resolveSnapshot({ signal: args.params.signal });
         operation = resolveSnapshot.readOperationContext() ?? undefined;
       }
+      const readAdmittedFacts = operation ? undefined : resolveSnapshot?.readAdmittedFacts;
+      const admittedOverrides = readAdmittedFacts
+        ? await demandAdmittedRoleOverrides(readAdmittedFacts, requesterAccountId, args.params.signal) : undefined;
       accountRoleOverrides = operation
         ? await prepareActiveAccountRoleOverrides({ operationContext: operation, signal: args.params.signal })
-        : { status: 'unavailable', reason: foreign ? 'credentials-unavailable' : 'source-unavailable' };
+        : admittedOverrides ?? { status: 'unavailable', reason: foreign ? 'credentials-unavailable' : 'source-unavailable' };
     }
     const role = resolveExecutionRunRoleV1({
       roleId,

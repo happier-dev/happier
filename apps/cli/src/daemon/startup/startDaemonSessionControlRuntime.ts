@@ -13698,6 +13698,12 @@ export async function startDaemonSessionControlRuntime(
                 sessionId, bootstrap, signal: context.signal, isCurrent,
               }));
             }
+            if (demand.kind === 'role_overrides') {
+              const { readAdmittedRoleOverrides } = await import('../agentRuntime/readAdmittedRoleOverrides');
+              return await runWithServerHttpBaseUrl(serverHttpBaseUrl, () => readAdmittedRoleOverrides({
+                bootstrap, signal: context.signal, isCurrent,
+              }));
+            }
             if (demand.kind === 'session_project_prompt') {
               const { readAdmittedSessionProjectPrompt } = await import('../agentRuntime/readAdmittedSessionProjectPrompt');
               return await runWithServerHttpBaseUrl(serverHttpBaseUrl, () => readAdmittedSessionProjectPrompt({
