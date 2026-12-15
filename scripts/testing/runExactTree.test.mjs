@@ -170,6 +170,20 @@ test('exact placement accepts a compiler command before controller dependencies 
   const request = prepareExactTreeInput(repo, ['--base', baseTree, '--component', '.', '--', ...command]);
   assert.deepEqual(request.command, command);
   assert.equal(request.requiredTools, undefined);
+  assert.equal(request.resourceClass, 'compilation');
+});
+
+test('exact project compilers reserve their project class while CLI tests keep focused admission', t => {
+  const component = 'apps/cli';
+  const { repo, baseTree } = fixture(t, { component });
+  const input = (...args) => prepareExactTreeInput(repo, ['--base', baseTree, '--component', component, ...args]);
+  const compiler = ['node', '../../scripts/workspaces/runTypeScriptCli.mjs', '--noEmit', '-p', 'tsconfig.json'];
+  assert.equal(input('--', ...compiler).resourceClass, 'compilation-cli');
+  assert.equal(input('--', 'env', 'CI=true', ...compiler.slice(0, -1), '../server/tsconfig.json').resourceClass, 'compilation-server');
+  assert.equal(input('--', 'bash', '-c', 'cd ../.. && node scripts/workspaces/runTypeScriptCli.mjs -p apps/ui/tsconfig.json').resourceClass, 'compilation-ui');
+  assert.equal(input('--class', 'compilation', '--', ...compiler).resourceClass, 'compilation');
+  assert.equal(input('--', 'node', 'other.mjs', ...compiler).resourceClass, 'focused-validation-cli');
+  assert.equal(input('--test', 'foo.test.ts').resourceClass, 'focused-validation-cli');
 });
 
 test('exact placement carries the Today PostgreSQL runner through its component shell without changing argv', t => {

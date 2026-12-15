@@ -2293,11 +2293,14 @@ in place of `--test`. A custom command uses exit 1 for RED and exit 0 for GREEN.
 Named Vitest files must execute at least one test each, and RED must include a
 failed test. An unsuccessful preparation or collection fails the run.
 
-Match a custom command's `--class` to its heaviest step. For example, pass
-`--class compilation-cli` before `--` when a shell script typechecks the full
-CLI, even if it runs focused tests first. The default comes from the component
-and reserves only focused-test capacity. Keep the compiler's diagnostics and
-compare them by file, line and code against the baseline. A wrapper that exits
+Direct typechecks use the command policy's project class for worker selection
+and admission. This happens before installation, so the controller cannot
+refine the class from the candidate's compiler or referenced projects.
+Other commands default to the component's focused-test class. For scripts
+with multiple steps or heavier prerequisites, specify the heaviest step's
+`--class` before `--`. For example, use `--class compilation-cli` when a shell
+script runs focused tests followed by a full CLI typecheck. Keep diagnostics
+and compare them by file, line and code against the baseline. A wrapper that exits
 according to which source it sees cannot establish a RED or GREEN result.
 
 The controller sends Git objects to an eligible Linux worker. It builds patched

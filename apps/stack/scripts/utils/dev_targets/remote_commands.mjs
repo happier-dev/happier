@@ -785,27 +785,52 @@ function initialCommandPolicy(facts) {
   return applyCommandRules(facts, COMMAND_RULES, { ...DEFAULT_COMMAND_POLICY });
 }
 
-export function resolveExactTreeRunnerTools(commandArgs, options) {
+function applyComponentRules(facts, policy, repoRoot, packageDir) {
+  if (facts.managerCwd && !packageDir) {
+    const managerCwd = facts.managerCwd.replaceAll('\\', '/');
+    facts.component = managerCwd.startsWith('/') ? managerCwd : posix.join(facts.component, managerCwd);
+  }
+  else if (policy.kind === 'typecheck' && facts.project) {
+    const projectDir = compilerProjectDirectory(facts.project);
+    facts.component = projectDir.startsWith('/') ? projectDir : posix.join(facts.component, projectDir);
+  }
+  if (policy.componentOverride) facts.component = policy.componentOverride;
+  else if (policy.componentFromNative === '1' && facts.nativeComponent) facts.component = facts.nativeComponent;
+  facts.component = normalizeCommandPath(facts.component);
+  const normalizedRepoRoot = normalizeCommandPath(repoRoot);
+  if (facts.component === normalizedRepoRoot) facts.component = '.';
+  else if (facts.component.startsWith(normalizedRepoRoot + '/')) facts.component = facts.component.slice(normalizedRepoRoot.length + 1);
+  facts.packageComponent = facts.component.startsWith('packages/') ? '1' : '0';
+  applyCommandRules(facts, FINAL_COMMAND_RULES, policy);
+}
+
+export function resolveExactTreeRunnerPlacement(commandArgs, options) {
   let args = commandArgs;
   if (['sh', 'bash'].includes(commandBasename(args[0])) && args[1] === '-c') {
     // The Today contract passes its file as a final positional argument. Only
     // inspect the literal command prefix for placement, never expand the shell.
     const script = args[2]?.replace(/\s+"\$[1-9]"\s*$/u, '');
     const sequence = script && workspaceBuildSequence(script);
-    if (!sequence) return '';
+    if (!sequence) return {};
     if (sequence.commands.length === 1) args = sequence.commands[0];
     else {
       const payload = staticDirectoryCommand(sequence, options);
-      if (!payload) return '';
+      if (!payload) return {};
       args = payload.args;
       options = payload;
     }
   }
-  if (!['node', 'nodejs'].includes(commandBasename(args[0]))) return '';
   // Exact placement precedes dependency preparation. Compiler and Vitest
   // refinements belong to the judged tree, not the controller checkout.
   const facts = normalizeCommandArguments(args, options.cwd, options.repoRoot);
-  return initialCommandPolicy(facts).requiredTools;
+  const policy = initialCommandPolicy(facts);
+  if (policy.kind === 'typecheck') {
+    // Use the ordinary project envelope without loading the local compiler
+    // to refine single-file checks before the judged tree is installed.
+    applyComponentRules(facts, policy, options.repoRoot);
+    return { resourceClass: policy.heavyClass };
+  }
+  return { requiredTools: policy.requiredTools };
 }
 
 export function resolveRemoteCommandPolicy(commandArgs, { cwd = '.', repoRoot = COMMAND_REPO_ROOT, env = process.env, packageDir } = {}) {
@@ -831,22 +856,7 @@ function resolveCommandPolicyContext(commandArgs, { cwd = '.', repoRoot = COMMAN
     facts.singleRootNoEmit = parsed.errors.length === 0 && parsed.options.noEmit === true
       && !parsed.options.project && parsed.fileNames.length === 1 ? '1' : '0';
   }
-  if (facts.managerCwd && !packageDir) {
-    const managerCwd = facts.managerCwd.replaceAll('\\', '/');
-    facts.component = managerCwd.startsWith('/') ? managerCwd : posix.join(facts.component, managerCwd);
-  }
-  else if (policy.kind === 'typecheck' && facts.project) {
-    const projectDir = compilerProjectDirectory(facts.project);
-    facts.component = projectDir.startsWith('/') ? projectDir : posix.join(facts.component, projectDir);
-  }
-  if (policy.componentOverride) facts.component = policy.componentOverride;
-  else if (policy.componentFromNative === '1' && facts.nativeComponent) facts.component = facts.nativeComponent;
-  facts.component = normalizeCommandPath(facts.component);
-  const normalizedRepoRoot = normalizeCommandPath(repoRoot);
-  if (facts.component === normalizedRepoRoot) facts.component = '.';
-  else if (facts.component.startsWith(normalizedRepoRoot + '/')) facts.component = facts.component.slice(normalizedRepoRoot.length + 1);
-  facts.packageComponent = facts.component.startsWith('packages/') ? '1' : '0';
-  applyCommandRules(facts, FINAL_COMMAND_RULES, policy);
+  applyComponentRules(facts, policy, repoRoot, packageDir);
   let skipCompilerSetup = false;
   let preparation;
   if ((facts.component === 'apps/cli' || policy.kind === 'runtime') && policy.workerTool === 'vitest'

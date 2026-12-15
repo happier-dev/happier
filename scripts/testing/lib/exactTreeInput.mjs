@@ -2,7 +2,7 @@ import { execFileSync } from 'node:child_process';
 import { basename, isAbsolute, join, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 import { allocateRegisteredScratch, removeRegisteredScratch } from '../../../apps/stack/scripts/utils/dev_targets/registered_scratch.mjs';
-import { resolveExactTreeRunnerTools } from '../../../apps/stack/scripts/utils/dev_targets/remote_commands.mjs';
+import { resolveExactTreeRunnerPlacement } from '../../../apps/stack/scripts/utils/dev_targets/remote_commands.mjs';
 
 const options = {
   base: { type: 'string' },
@@ -113,13 +113,13 @@ export function prepareExactTreeInput(cwd, argv) {
     }
   }
   const preparationComponent = component.startsWith('apps/') ? component.split('/').slice(0, 2).join('/') : component;
-  const resourceClass = values.class ?? ({ 'apps/ui': 'focused-validation-ui', 'apps/cli': 'focused-validation-cli' }[preparationComponent] ?? 'focused-validation');
+  const placement = command.length
+    ? resolveExactTreeRunnerPlacement(readExactTreeCommand(command).argv, { repoRoot: repo, cwd: component })
+    : {};
+  const resourceClass = values.class ?? placement.resourceClass ?? ({ 'apps/ui': 'focused-validation-ui', 'apps/cli': 'focused-validation-cli' }[preparationComponent] ?? 'focused-validation');
   const coreSlow = component === 'packages/tests' && runsCoreSlow(command, join(repo, component));
   const tools = new Set(preparationComponent === 'apps/cli' || coreSlow ? ['go'] : []);
-  if (command.length) {
-    const required = resolveExactTreeRunnerTools(readExactTreeCommand(command).argv, { repoRoot: repo, cwd: component });
-    for (const tool of required.split(/\s+/u)) if (tool) tools.add(tool);
-  }
+  for (const tool of placement.requiredTools?.split(/\s+/u) ?? []) if (tool) tools.add(tool);
   const requiredTools = [...tools].join(',') || undefined;
   return { repo, base, red, green, component, preparationComponent, resourceClass, requiredTools, tests,
     ...(coreSlow ? { preparationScope: 'host-native' } : {}),
