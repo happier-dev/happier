@@ -1,4 +1,4 @@
-import type { LocalServiceLaunchTarget } from './launch';
+import type { LocalServiceLaunchTarget, LocalServiceLauncherState } from './launch';
 import { hasUncertainLocalServiceNativeCustodyV1, isLocalServiceStateRunningV1, LOCAL_SERVICE_LAUNCH_LISTENERS_LOST_CODE_V1, type LocalServiceEstablishmentFailureV1 } from '@happier-dev/protocol/local/services/launcher/v1';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import { t } from '@/text';
@@ -58,6 +58,16 @@ export function resolveLocalServiceOccurrenceFault(target: LocalServiceLaunchTar
         diagnosticCode: target.diagnostics?.[0]?.code ?? null,
         recovery: resolveLocalServiceOutput(target),
     };
+}
+
+/** The first service in the checkout whose capture needs a restart: the project-wide Logs tab names it (and offers its Restart) instead of claiming "Capture on". */
+export function resolveListenersLostService(state: Pick<LocalServiceLauncherState, 'targetsById'> | null | undefined):
+    Readonly<{ fault: LocalServiceOccurrenceFault; target: LocalServiceLaunchTarget }> | null {
+    for (const target of state?.targetsById.values() ?? []) {
+        const fault = resolveLocalServiceOccurrenceFault(target);
+        if (fault?.state === 'listenersLost') return { fault, target };
+    }
+    return null;
 }
 
 /** A current supervisor failure, never inferred from an absent endpoint or a preview refusal. */

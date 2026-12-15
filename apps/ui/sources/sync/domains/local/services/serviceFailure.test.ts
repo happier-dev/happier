@@ -7,7 +7,7 @@ vi.mock('@/text', async () => {
 });
 
 import { LocalServiceLaunchTargetV1Schema } from '@happier-dev/protocol/local/services/launcher/v1';
-import { resolveLocalServiceOccurrenceFault, resolveLocalServiceOutput } from './serviceFailure';
+import { resolveListenersLostService, resolveLocalServiceOccurrenceFault, resolveLocalServiceOutput } from './serviceFailure';
 
 describe('a failed start\'s output', () => {
     it('names the refused integration in Review output', () => {
@@ -59,6 +59,15 @@ describe('an occurrence\'s own fault', () => {
         expect(resolveLocalServiceOccurrenceFault(managed(state, [
             { code: 'launch_listeners_lost', severity: 'warning', message: 'English message from the daemon.' }])))
             .toEqual({ state: 'listenersLost', serviceName: 'web', diagnosticCode: 'launch_listeners_lost', recovery: null });
+    });
+
+    it('finds the checkout\'s lost-listeners service among its targets, so project-wide Logs cannot say Capture on', () => {
+        const lost = managed('running', [{ code: 'launch_listeners_lost', severity: 'warning', message: 'x' }]);
+        const fine = managed('running');
+        expect(resolveListenersLostService({ targetsById: new Map([['a', fine], ['b', lost]]) }))
+            .toMatchObject({ fault: { state: 'listenersLost', serviceName: 'web' }, target: lost });
+        expect(resolveListenersLostService({ targetsById: new Map([['a', fine]]) })).toBeNull();
+        expect(resolveListenersLostService(null)).toBeNull();
     });
 
     it('reads no fault for no occurrence', () => {

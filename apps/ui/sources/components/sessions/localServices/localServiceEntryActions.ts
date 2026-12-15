@@ -96,6 +96,11 @@ export function formatLocalServiceRowAddress(row: ServiceRow): string | null {
   return `${scheme}${host}${row.portLabel ?? ''}`;
 }
 
+/** Stop and Restart exist only where the supervisor controls the service's lifetime (`manage`). */
+export function isLocalServiceSupervisorControlled(target: Pick<LocalServiceLaunchTarget, 'source' | 'actions'>): boolean {
+  return target.source === 'managed_service' && target.actions.includes('manage');
+}
+
 export function resolveLocalServiceEntryActions(
   row: ServiceRow,
   handlers: LocalServiceEntryHandlers,
@@ -114,16 +119,14 @@ export function resolveLocalServiceEntryActions(
   // Stop and Restart exist only where the supervisor actually controls the lifetime (`manage`), and
   // only while it is live: a settled or never-started declaration has nothing to stop.
   const managedLive =
-    row.target.source === 'managed_service' &&
-    row.target.actions.includes('manage') &&
+    isLocalServiceSupervisorControlled(row.target) &&
     (row.status === 'running' ||
       row.status === 'starting' ||
       row.status === 'stopping' ||
       hasUnsettledLocalServiceCustody(row));
   // Restart also recovers a Failed service the supervisor still holds: the daemon stops the remnant and starts again.
   const restartManaged =
-    row.target.source === 'managed_service' &&
-    row.target.actions.includes('manage') &&
+    isLocalServiceSupervisorControlled(row.target) &&
     (row.status === 'running' || row.status === 'failed') &&
     Boolean(handlers.onRestartManagedService);
   return {

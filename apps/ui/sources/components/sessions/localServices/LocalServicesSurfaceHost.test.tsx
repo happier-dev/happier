@@ -37,6 +37,8 @@ import type { LocalServiceLaunchTarget } from '@/sync/domains/local/services/lau
 import { LocalServiceInventorySnapshotV1Schema } from '@happier-dev/protocol/local/services/inventory/v1';
 import { LocalServiceLaunchTargetV1Schema } from '@happier-dev/protocol/local/services/launcher/v1';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
+import { DATABASE_CAPTURE_RESOURCE_REF_V1 } from '@happier-dev/protocol/databases/databaseResourceIdentityV1';
+import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 
 // Genuine credential/HTTP boundaries are installed before importing the mounted
 // host. Its credential lifetime, row projection and Action admission stay real.
@@ -508,6 +510,47 @@ describe('LocalServicesSurfaceHost', () => {
       container: 'servicesPanel',
       targetKind: 'services',
     });
+  });
+
+  it.each([['workspace', true], ['machine', false]] as const)('project-wide Logs in %s scope shows the lost-listeners notice with its Restart instead of Capture on: %s', async (scopeName, named) => {
+    const homeId = await home.addHome({ localServicesEnabled: true, name: 'Capture Home', serverUrl: `https://capture-notice-${scopeName}.test`,
+      serverIdentityId: `srv_${'6'.repeat(32)}`, accountId: 'capture-account', currentAccount: true });
+    const { resolveServerProfileScopeIdForIdentifier } = await import('@/sync/domains/server/serverProfiles');
+    const serverId = resolveServerProfileScopeIdForIdentifier(homeId);
+    const scope = { serverId, accountId: 'capture-account' };
+    const previous = storage.getState();
+    storage.setState({ profileScope: scope, projectAccountRows: createProjectAccountRowsFixture(scope, { workspaceRefs: [
+      { id: 'accepted', serverId, machineId: 'machine-a', rootPath: '/repo', createdAtMs: 1, projectKey: 'accepted-project' },
+    ] }) });
+    const capture = { pluginId: DATABASE_CAPTURE_RESOURCE_REF_V1.pluginId, id: DATABASE_CAPTURE_RESOURCE_REF_V1.contributionId };
+    pluginProjectionState.scoped = { ...pluginProjectionState.scoped, machineId: 'machine-a', serverId,
+      pluginUiProjection: { resourcesById: { [buildQualifiedPluginContributionKey({ pluginId: capture.pluginId, localId: capture.id })]: capture } } };
+    const lost = LocalServiceLaunchTargetV1Schema.parse({ id: 'project-service:web', source: 'managed_service',
+      sourceClass: { kind: 'managed_service', managedServiceId: 'declared-web' }, machineId: 'machine-a', workspaceId: 'accepted',
+      workspace: { serverId, machineId: 'machine-a', workspaceId: 'accepted', rootPath: '/repo' }, cwd: '/repo',
+      declaration: { workspaceRefId: 'accepted', selection: { kind: 'manifest', name: 'web' } },
+      title: 'web', confidence: 'high', state: 'available', serviceState: 'running', actions: ['manage'],
+      diagnostics: [{ code: 'launch_listeners_lost', severity: 'warning', message: 'x' }] });
+    const requests: Parameters<RuntimeActionExecute>[0][] = [];
+    const runtimeActionExecute: RuntimeActionExecute = async request => { requests.push(request); return { ok: false, errorCode: 'test_boundary', error: 'test_boundary' }; };
+    const screen = await renderScreen(<LocalServicesSurfaceHost machineId="machine-a" serverId={serverId} workspaceRoot="/repo"
+      runtimeActionExecute={createRuntimeBoundary(runtimeActionExecute)}
+      workspaceRefId="accepted" scope={scopeName} inventoryState={buildLocalServiceInventoryState({ rows: [] })}
+      launcherState={applyLocalServiceLauncherSnapshot(createLocalServiceLauncherState(), { v: 1, machineId: 'machine-a', updatedAt: 1, targets: [lost] })}
+      testID="capture-notice" />);
+    try {
+      await flushHookEffects();
+      // Logs mounts a lazy chunk; load it up front so a cold worker's transform time is not charged to the notice wait.
+      await import('./LocalServiceCaptureView');
+      act(() => { screen.pressByTestId('capture-notice-view:logs'); });
+      await waitForHomeGovernance(() => expect(screen.findAllByTestId('capture-notice-capture-listeners-lost').length > 0).toBe(named));
+      expect(screen.getTextContent().includes('Capture on')).toBe(false);
+      expect(screen.findAllByTestId('capture-notice-capture-listeners-lost-action').length > 0).toBe(named);
+      if (named) {
+        act(() => { screen.pressByTestId('capture-notice-capture-listeners-lost-action'); });
+        await waitForHomeGovernance(() => expect(requests.map(value => value.actionId)).toContain('localServices.actions.restartManaged'));
+      }
+    } finally { await screen.unmount(); storage.setState(previous, true); }
   });
 
   it('threads the explicit sessionId into the pane so this-session grouping uses it (§5.6)', async () => {

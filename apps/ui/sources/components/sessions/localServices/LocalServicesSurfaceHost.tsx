@@ -21,8 +21,9 @@ import type { PluginUiProjectionModel } from '@/sync/domains/plugins/ui/projecti
 import { t } from '@/text';
 
 import { DetectedLocalServicesPane } from './DetectedLocalServicesPane';
+import { isLocalServiceSupervisorControlled } from './localServiceEntryActions';
 import { selectLocalServiceOccurrenceTarget, type LocalServiceLogOccurrence } from './localServiceOccurrenceActions';
-import { resolveLocalServiceOccurrenceFault } from '@/sync/domains/local/services/serviceFailure';
+import { resolveListenersLostService, resolveLocalServiceOccurrenceFault } from '@/sync/domains/local/services/serviceFailure';
 import type { DescribeServiceDeclaration, ServiceRow } from '@/sync/domains/local/services/serviceRow';
 import type { ServiceRowOpenHandler } from './ServiceRowView';
 import { useLocalServiceEntryActions } from './useLocalServiceEntryActions';
@@ -199,6 +200,13 @@ export function LocalServicesSurfaceHost(props: LocalServicesSurfaceHostProps): 
         />
     ) : null;
     const showServers = React.useCallback(() => setView('servers'), []);
+    // Capture is not "on" while a service of this checkout was started through listeners an earlier daemon held, and
+    // its Restart is offered here: the Machine scope's feed spans other checkouts, which these capture views are not about.
+    const listenersLost = React.useMemo(() => scope === 'workspace' ? resolveListenersLostService(launcherState) : null, [scope, launcherState]);
+    const restartListenersLost = entryActions.handlers.onRestartManagedService;
+    const restartLostService = React.useMemo(() => listenersLost && restartListenersLost && isLocalServiceSupervisorControlled(listenersLost.target)
+        ? { name: listenersLost.target.title, run: async () => restartListenersLost(listenersLost.target) } : undefined,
+    [listenersLost, restartListenersLost]);
     const viewBody = worktree && shownView !== 'servers' ? (openApp: LocalServiceOpenApp | null) => (
         <React.Suspense fallback={null}>
             <LazyLocalServiceCaptureView
@@ -209,6 +217,8 @@ export function LocalServicesSurfaceHost(props: LocalServicesSurfaceHostProps): 
                 machineName={machine.sentenceName ?? t('machine.thisMachineInSentence')}
                 onShowServers={showServers}
                 openApp={openApp}
+                occurrenceFault={listenersLost?.fault}
+                restartSelectedService={restartLostService}
                 testID={`${props.testID}-capture`}
             />
         </React.Suspense>
