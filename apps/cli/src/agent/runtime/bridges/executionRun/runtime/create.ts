@@ -21,7 +21,6 @@ import {
     buildExecutionRunRuntimeIdentityPublication,
     withExecutionRunRuntimeIdentityPublication,
 } from '@/agent/runtime/identity/executionRunRuntimeIdentityPublication';
-import type { ExecutionRunSessionStateTarget } from '@/agent/runtime/bridges/executionRun/sessionStateDelivery';
 import type { ExecutionRunPermissionRequestStoreProvider } from '@/agent/runtime/bridges/executionRun/executionRunPermissionResponseTarget';
 import type { ExecutionRunRetainedInteractionScope } from '@/agent/runtime/bridges/executionRun/retainedInteractionEligibility';
 import type { ExecutionRunBackendStartContext } from '@/agent/executionRuns/registry/executionRunBackendTypes';
@@ -201,7 +200,6 @@ function createEngineExecutionRunRuntimeShellConfig(opts: Readonly<{
     start?: ExecutionRunBackendStartContext | null;
     happyHomeDir?: string | null;
     engineRegistry?: ResolvedCliEngineRegistry;
-    parentSessionStateTarget?: ExecutionRunSessionStateTarget | null;
     /** Owning Happier Session id when the host scope has one; absent for detached Runs. */
     happierSessionId?: string;
     sessionInteractionHost?: NativeAgentSessionInteractionHostBinding;
@@ -646,7 +644,6 @@ function createEngineExecutionRunRuntimeShellConfig(opts: Readonly<{
                 start: opts.start ?? null,
                 ...(opts.functionTools ? { functionTools: opts.functionTools } : {}),
                 ...(opts.onToolNormalizationSource ? { onToolNormalizationSource: opts.onToolNormalizationSource } : {}),
-                ...(opts.parentSessionStateTarget ? { parentSessionStateTarget: opts.parentSessionStateTarget } : {}),
                 ...(opts.happierSessionId ? { happierSessionId: opts.happierSessionId } : {}),
                 ...(opts.sessionInteractionHost ? { sessionInteractionHost: opts.sessionInteractionHost } : {}),
                 ...(opts.sessionOwnedRunScope ? { sessionOwnedRunScope: opts.sessionOwnedRunScope } : {}),
@@ -800,7 +797,6 @@ export function createExecutionRunRuntime(opts: Readonly<{
     start?: ExecutionRunBackendStartContext | null;
     happyHomeDir?: string | null;
     engineRegistry?: ResolvedCliEngineRegistry;
-    parentSessionStateTarget?: ExecutionRunSessionStateTarget | null;
     /** Owning Happier Session id when the host scope has one; absent for detached Runs. */
     happierSessionId?: string;
     sessionInteractionHost?: NativeAgentSessionInteractionHostBinding;
@@ -907,7 +903,6 @@ export function createExecutionRunRuntime(opts: Readonly<{
             start: opts.start ?? null,
             happyHomeDir: opts.happyHomeDir ?? null,
             ...(opts.engineRegistry ? { engineRegistry: opts.engineRegistry } : {}),
-            parentSessionStateTarget: opts.parentSessionStateTarget ?? null,
             ...(opts.happierSessionId ? { happierSessionId: opts.happierSessionId } : {}),
             ...(opts.sessionInteractionHost ? { sessionInteractionHost: opts.sessionInteractionHost } : {}),
             ...(opts.sessionOwnedRunScope ? { sessionOwnedRunScope: opts.sessionOwnedRunScope } : {}),

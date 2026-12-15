@@ -335,7 +335,6 @@
     "src/agent/runtime/bridges/executionRun/send/backendLongLivedPrompt.resultRedaction.test.ts",
     "src/agent/runtime/bridges/executionRun/send/backendLongLivedPrompt.test.ts",
     "src/agent/runtime/bridges/executionRun/sessionAdapter.test.ts",
-    "src/agent/runtime/bridges/executionRun/sessionStateDelivery.runtimeActivity.test.ts",
     "src/agent/runtime/bridges/executionRun/settleExecutionRunController.test.ts",
     "src/agent/runtime/bridges/executionRun/startExecutionRun.custody.test.ts",
     "src/agent/runtime/bridges/executionRun/startExecutionRun.inputBudget.test.ts",

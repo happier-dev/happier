@@ -15,7 +15,6 @@ import { EXECUTION_RUN_KIND_BY_INTENT } from '@happier-dev/protocol/execution/ru
 import { ExecutionRunHostBridge } from '@/agent/runtime/bridges/executionRun/ExecutionRunHostBridge';
 import type { ExecutionRunRequestBridgeContract } from '@/agent/runtime/bridges/executionRun/executionRunBridgeContract';
 import type { ExecutionRunTranscriptPublisher } from '@/agent/runtime/bridges/executionRun/executionRunTranscriptPublisher';
-import type { ExecutionRunSessionStateTarget } from '@/agent/runtime/bridges/executionRun/sessionStateDelivery';
 import type {
   ExecutionRunProfileContributionCatalog,
 } from '@/agent/executionRuns/profiles/intentRegistry';
@@ -155,7 +154,6 @@ export type ExecutionRunRpcHandlerContext = Readonly<{
   }>;
   budgetRegistry?: ExecutionBudgetRegistry;
   getPermissionRequestStore?: ExecutionRunPermissionRequestStoreProvider | null;
-  parentSessionStateTarget?: ExecutionRunSessionStateTarget | null;
   sessionInteractionHost?: NativeAgentSessionInteractionHostBinding;
   prepareRunTeamCredentialProviderBinding?: ExecutionRunTeamCredentialProviderBindingPreparer;
   onExecutionRunPublicStateUpdated?: (run: ExecutionRunPublicState) => void;
@@ -288,7 +286,6 @@ export function registerExecutionRunRpcHandlers(
     maxTurns: policy.maxTurns ?? undefined,
     budgetRegistry,
     getPermissionRequestStore: ctx.getPermissionRequestStore,
-    parentSessionStateTarget: ctx.parentSessionStateTarget ?? null,
     ...(ctx.sessionInteractionHost
       ? { sessionInteractionHost: ctx.sessionInteractionHost }
       : {}),

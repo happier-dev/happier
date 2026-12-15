@@ -898,7 +898,6 @@ describe('ExecutionRunHostBridge detached task scope', () => {
     const sent = vi.fn(async () => {});
     const committed = vi.fn(async () => ({ persisted: true, delivered: false }));
     const publicRuns: unknown[] = [];
-    const parentSessionMutation = vi.fn(async () => {});
     const createdRuntimeOptions: Array<Record<string, unknown>> = [];
     const prompts: string[] = [];
 
@@ -921,10 +920,6 @@ describe('ExecutionRunHostBridge detached task scope', () => {
       sendAcp: sent,
       streamedTranscriptSession: {
         enqueueAgentMessageCommitted: committed,
-      },
-      parentSessionStateTarget: {
-        sessionId: 'parent_session_1',
-        enqueueRegisteredSessionStateFieldMutation: parentSessionMutation,
       },
       onPublicStateUpdated: (run) => publicRuns.push(run),
       getNowMs: () => 1_700_000_000_000,
@@ -965,11 +960,9 @@ describe('ExecutionRunHostBridge detached task scope', () => {
       ]);
       expect(prompts[0]).toContain('Return only one strict JSON value that satisfies this required result schema:');
       expect(createdRuntimeOptions).toHaveLength(1);
-      expect(createdRuntimeOptions[0]).not.toHaveProperty('parentSessionStateTarget');
       expect(createdRuntimeOptions[0]).not.toHaveProperty('happierSessionId');
       expect(sent).not.toHaveBeenCalled();
       expect(committed).not.toHaveBeenCalled();
-      expect(parentSessionMutation).not.toHaveBeenCalled();
       expect(publicRuns).toEqual([]);
       expect(await listExecutionRunMarkers()).toEqual(expect.arrayContaining([expect.objectContaining({
         runId: started.runId,
@@ -1054,10 +1047,6 @@ describe('ExecutionRunHostBridge detached task scope', () => {
       parentProvider: TEST_BACKEND_ID,
       cwd: process.cwd(),
       sendAcp: sent,
-      parentSessionStateTarget: {
-        sessionId: 'happier_parent_session_1',
-        enqueueRegisteredSessionStateFieldMutation: vi.fn(async () => {}),
-      },
       resolveRunReportPolicy: async () => ({ preset: 'important' }),
       getNowMs: () => 1_700_000_000_000,
     });

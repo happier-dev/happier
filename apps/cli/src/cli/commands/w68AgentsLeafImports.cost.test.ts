@@ -16,7 +16,6 @@ const MIGRATED_CLI_FILES = [
   "src/agent/runtime/bridges/executionRun/ExecutionRunHostBridge.ts",
   "src/agent/runtime/bridges/executionRun/backendTargets.ts",
   "src/agent/runtime/bridges/executionRun/retainedState.ts",
-  "src/agent/runtime/bridges/executionRun/sessionStateDelivery.ts",
   "src/agent/runtime/bridges/executionRun/structuredOutputAdmission.ts",
   "src/agent/runtime/permissions/modeCanonical.ts",
   "src/providers/registry/contributions.ts",

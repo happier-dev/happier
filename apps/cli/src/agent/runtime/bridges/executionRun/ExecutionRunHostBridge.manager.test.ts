@@ -3346,55 +3346,8 @@ describe('ExecutionRunManager (long-lived runs)', () => {
     );
   }
 
-  it('passes the parent session state target through to the execution-run runtime factory', async () => {
-    const enqueueRegisteredSessionStateFieldMutation = vi.fn();
-    const seen: Array<Record<string, unknown>> = [];
-    const manager = createExecutionRunManager({
-      parentProvider: TEST_PRIMARY_BACKEND_ID,
-      cwd: process.cwd(),
-      parentSessionStateTarget: {
-        sessionId: 'parent_session_1',
-        enqueueRegisteredSessionStateFieldMutation,
-      },
-      createRuntime: (opts) => {
-        seen.push(opts);
-        return createPromptEchoRuntime();
-      },
-      sendAcp: async () => {},
-      getNowMs: () => 1_700_000_000_000,
-    });
-
-    await manager.start({
-      sessionId: 'parent_session_1',
-      intent: 'review',
-      backendTarget: { kind: 'builtInAgent', agentId: TEST_SECONDARY_BACKEND_ID },
-      instructions: 'Review this repo.',
-      modelSelection: null,
-      permissionMode: 'read_only',
-      retentionPolicy: 'resumable',
-      runClass: 'long_lived',
-      ioMode: 'streaming',
-    });
-
-    expect(seen).toHaveLength(1);
-    expect(seen[0]).toMatchObject({
-      runId: expect.stringMatching(/^run_/),
-      scope: 'session_owned',
-      backendId: TEST_SECONDARY_BACKEND_ID,
-      permissionMode: 'read_only',
-      parentSessionStateTarget: {
-        sessionId: 'parent_session_1',
-        enqueueRegisteredSessionStateFieldMutation,
-      },
-    });
-  });
-
   it('keeps detached retained Runs run-rooted even when the manager owns a parent Session host', async () => {
     const seen: TestRuntimeFactoryInput[] = [];
-    const parentSessionStateTarget = {
-      sessionId: 'parent_session_1',
-      enqueueRegisteredSessionStateFieldMutation: vi.fn(),
-    };
     const sessionInteractionHost = {
       session: {
         sessionId: 'parent_session_1',
@@ -3409,7 +3362,6 @@ describe('ExecutionRunManager (long-lived runs)', () => {
     const manager = createExecutionRunManager({
       parentProvider: TEST_PRIMARY_BACKEND_ID,
       cwd: process.cwd(),
-      parentSessionStateTarget,
       sessionInteractionHost,
       createRuntime: (opts) => {
         seen.push(opts);
@@ -3432,7 +3384,6 @@ describe('ExecutionRunManager (long-lived runs)', () => {
 
       expect(seen).toHaveLength(1);
       expect(seen[0]).toMatchObject({ scope: 'detached' });
-      expect(seen[0]).not.toHaveProperty('parentSessionStateTarget');
       expect(seen[0]).not.toHaveProperty('happierSessionId');
       expect(seen[0]).not.toHaveProperty('sessionInteractionHost');
       expect(seen[0]).not.toHaveProperty('sessionOwnedRunScope');

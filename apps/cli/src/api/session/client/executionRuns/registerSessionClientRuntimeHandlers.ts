@@ -1402,12 +1402,6 @@ export function registerSessionClientRuntimeHandlers(
         transcriptWriter,
         budgetRegistry: executionBudgetRegistry,
         getPermissionRequestStore: params.getAgentStateRequestStore,
-        parentSessionStateTarget: typeof params.enqueueRegisteredSessionStateFieldMutation === 'function'
-            ? {
-                sessionId: params.sessionId,
-                enqueueRegisteredSessionStateFieldMutation: params.enqueueRegisteredSessionStateFieldMutation,
-            }
-            : null,
         onExecutionRunPublicStateUpdated: (run) => {
             try {
                 params.observeExecutionRunPublicState?.(run);

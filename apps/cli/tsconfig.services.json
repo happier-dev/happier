@@ -48,7 +48,6 @@
     "src/agent/runtime/bridges/executionRun/rolePolicy.ts",
     "src/agent/runtime/bridges/executionRun/runtime/sessionContext.ts",
     "src/agent/runtime/bridges/executionRun/sessionAdapter.ts",
-    "src/agent/runtime/bridges/executionRun/sessionStateDelivery.ts",
     "src/agent/runtime/cleanupBackendRunResources.ts",
     "src/agent/runtime/compat/sessionMetadataOverrides.ts",
     "src/agent/runtime/events/createNormalizedRuntimeEventPublicationHub.ts",

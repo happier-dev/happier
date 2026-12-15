@@ -147,7 +147,6 @@ import { deriveExecutionRunIdFromActionRequestId, omitExecutionRunRoleCompositio
 import { cancelCurrentExecutionRunTurn } from './cancelCurrentExecutionRunTurn';
 import type { ExecutionRunTranscriptPublisher } from './executionRunTranscriptPublisher';
 import { buildExecutionRunTranscriptCall, buildPromotedSideQuestionTranscriptResult } from './executionRunTranscriptPublisher';
-import type { ExecutionRunSessionStateTarget } from './sessionStateDelivery';
 import { enqueueExecutionRunMarkerWrite, writeExecutionRunActivityMarker, type ExecutionRunActivityMarkerOptions } from './activityMarkers';
 import type { ExecutionRunHostBridgeContract, ExecutionRunIngressStartParams, ExecutionRunTaskCallerConstraints } from './executionRunBridgeContract';
 import type { RetainedExecutionRunRecord } from './retainedState';
@@ -452,7 +451,6 @@ export type ExecutionRunHostBridgeOptions = Readonly<{
     | Promise<ExecutionRunProfileCatalogResolution>
     | ExecutionRunProfileCatalogResolution;
   happyHomeDir?: string;
-  parentSessionStateTarget?: ExecutionRunSessionStateTarget | null;
   sessionInteractionHost?: NativeAgentSessionInteractionHostBinding;
   prepareRunTeamCredentialProviderBinding?: ExecutionRunTeamCredentialProviderBindingPreparer;
   materializeReviewHostAction?: (
@@ -529,7 +527,6 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
   private readonly maxTurns: number | null;
   private readonly budgetRegistry: ExecutionBudgetRegistry | null;
   private readonly happyHomeDir: string | null;
-  private readonly parentSessionStateTarget: ExecutionRunSessionStateTarget | null;
   private readonly sessionInteractionHost: NativeAgentSessionInteractionHostBinding | null;
   private readonly readMachineMetadataSnapshot: ExecutionRunHostBridgeOptions['readMachineMetadataSnapshot'];
   private readonly prepareRunTeamCredentialProviderBinding: ExecutionRunTeamCredentialProviderBindingPreparer | null;
@@ -1375,7 +1372,6 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     this.happyHomeDir = typeof opts.happyHomeDir === 'string' && opts.happyHomeDir.trim().length > 0
       ? opts.happyHomeDir.trim()
       : configuration.happyHomeDir;
-    this.parentSessionStateTarget = opts.parentSessionStateTarget ?? null;
     this.sessionInteractionHost = opts.sessionInteractionHost ?? null;
     this.readMachineMetadataSnapshot = opts.readMachineMetadataSnapshot;
     this.prepareRunTeamCredentialProviderBinding = opts.prepareRunTeamCredentialProviderBinding ?? null;
@@ -1648,7 +1644,6 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
       }
       return controller.nativeProcessOwner ??= createNativeProcessCustodyForHost();
     })();
-    const parentSessionStateTarget = scope === 'session_owned' ? this.parentSessionStateTarget : null;
     const happierSessionId = scope === 'session_owned'
       ? (typeof runScope === 'string' && runScope.trim().length > 0
         ? runScope
@@ -1784,7 +1779,6 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
       happyHomeDir: this.happyHomeDir,
       ...(opts.engineRegistry ? { engineRegistry: opts.engineRegistry } : {}),
       ...(opts.providerLaunch ? { providerLaunch: opts.providerLaunch } : {}),
-      ...(parentSessionStateTarget ? { parentSessionStateTarget } : {}),
       ...(scope === 'session_owned' && this.sessionInteractionHost
         ? { sessionInteractionHost: this.sessionInteractionHost }
         : {}),

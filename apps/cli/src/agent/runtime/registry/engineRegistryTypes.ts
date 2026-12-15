@@ -27,7 +27,6 @@ import type {
 import type { EngineAdapter, RuntimeCore } from '@happier-dev/agents';
 import type { ExecutionRunHostRuntime } from '@/agent/runtime/bridges/executionRun/executionRunHostRuntime';
 import type { ExecutionRunRetainedInteractionScope } from '@/agent/runtime/bridges/executionRun/retainedInteractionEligibility';
-import type { ExecutionRunSessionStateTarget } from '@/agent/runtime/bridges/executionRun/sessionStateDelivery';
 import type { ExecutionRunPermissionRequestStoreProvider } from '@/agent/runtime/bridges/executionRun/executionRunPermissionResponseTarget';
 import type { HostSessionRuntimePlan } from '@/agent/runtime/session/loop/plan';
 import type { ApiSessionClient } from '@/api/session/sessionClient';
@@ -272,7 +271,6 @@ export type CreateCliExecutionRunBackendParams = Readonly<{
     resolveAccountSettingsSnapshot?: import('@/settings/accountSettings/activeAccountSettingsSnapshot').AccountSettingsSnapshotResolver;
     start?: ExecutionRunBackendStartContext | null;
     isolation?: ExecutionRunBackendIsolation;
-    parentSessionStateTarget?: ExecutionRunSessionStateTarget | null;
     /** Host-only owning Happier Session id for the Run scope; absent for detached Runs. */
     happierSessionId?: string;
     /** Host-only Session service custody for retained multi-turn Voice. */
