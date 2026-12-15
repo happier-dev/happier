@@ -383,7 +383,7 @@ export function ExportSheet(props: ExportSheetProps) {
       {/* A plain row on the sheet's own inset: an ItemGroup brings its own page margin. */}
       <View style={styles.row} testID="export-subagents">
         <View style={styles.rowText}>
-          <Text variant="reading">{t('transcriptExport.subagents')}</Text>
+          <Text variant="reading" style={styles.label}>{t('transcriptExport.subagents')}</Text>
           <Text variant="meta" style={styles.caption}>
             {t('transcriptExport.subagentsHint')}
           </Text>
@@ -460,6 +460,10 @@ const styles = StyleSheet.create((theme) => ({
   rowText: {
     flex: 1,
     gap: theme.space.s2,
+  },
+  // Type roles carry metrics only; the label takes the sheet's primary ink so it reads in dark.
+  label: {
+    color: theme.colors.text.primary,
   },
   file: {
     flexDirection: 'row',

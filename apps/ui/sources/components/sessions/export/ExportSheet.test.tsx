@@ -176,4 +176,26 @@ describe('ExportSheet', () => {
       'happier-export-session-selection.md',
     );
   });
+
+  it('names the subagent switch in the sheet’s own primary ink, so it reads on a dark sheet', async () => {
+    // Owned audit 13 Dec: with no ink of its own the label fell back to black on the dark sheet (about 1.57:1).
+    const { ExportSheet } = await import('./ExportSheet');
+    const screen = await renderScreen(
+      <ExportSheet onClose={() => {}} initialScope="selection" sessionId="ink-session" selectedSeqs={[1]} />,
+    );
+    const row = screen.root.find((node) => node.props.testID === 'export-subagents');
+    type StyledText = { props: { style?: unknown; children?: unknown } };
+    const texts = (row.findAll((node: StyledText) =>
+      typeof node.props.children === 'string' && node.props.style !== undefined) as StyledText[]);
+    const inkOf = (node: StyledText) =>
+      [node.props.style].flat(Infinity).reduce<unknown>(
+        (ink, entry) => (entry && typeof entry === 'object' && 'color' in entry ? (entry as { color: unknown }).color : ink),
+        undefined,
+      );
+    // Host and adapter nodes both carry the text; the label comes first and the hint last.
+    const label = texts[0];
+    const hint = texts[texts.length - 1];
+    expect(typeof inkOf(label!)).toBe('string');
+    expect(inkOf(label!)).not.toBe(inkOf(hint!));
+  });
 });
