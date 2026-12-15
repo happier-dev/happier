@@ -297,7 +297,7 @@ export MINIMAX_CN_CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC="1"`,
             };
         case 'atlascloud':
             return {
-                setupGuideUrl: 'https://www.atlascloud.ai/docs',
+                setupGuideUrl: 'https://www.atlascloud.ai/docs?utm_source=github&utm_medium=link&utm_campaign=happier',
                 description: 'Atlas Cloud open-weight models (DeepSeek, GLM, Kimi, Qwen, ...) through its Anthropic-compatible endpoint, with a single API key',
                 environmentVariables: [
                     {
@@ -309,7 +309,7 @@ export MINIMAX_CN_CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC="1"`,
                     {
                         name: 'ATLASCLOUD_API_KEY',
                         expectedValue: '',
-                        description: 'Your Atlas Cloud API key (https://console.atlascloud.ai/api-keys)',
+                        description: 'Your Atlas Cloud API key (https://console.atlascloud.ai/api-keys?utm_source=github&utm_medium=link&utm_campaign=happier)',
                         isSecret: true,
                     },
                     {
