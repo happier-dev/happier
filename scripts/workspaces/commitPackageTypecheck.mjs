@@ -759,8 +759,9 @@ export function treeTypechecker({ repo, state, env, log, compile = compileScope,
         if (!(error instanceof CompilerDiagnosticOutsideRepositoryError)) throw error;
         // A diagnostic in a generated config or dependency cannot be attributed
         // to source in this tree. Keep the verdicts for the other workspaces.
+        const detail = redactFailureDiagnostic(`${error.message} at ${error.location}`, env);
         compiled = { rows: null, ms: Date.now() - started, failureCode: 'compiler-diagnostic-outside-repository',
-          failure: error.message, detail: error.message };
+          failure: detail, detail };
       }
       const missingOutput = compiled.rows && missingPublishedDeclaration(repo, treeId, compiled.rows, worktree);
       if (missingOutput) {

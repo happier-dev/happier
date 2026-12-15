@@ -1,4 +1,4 @@
-import { dirname, relative, resolve } from 'node:path';
+import { basename, dirname, relative, resolve } from 'node:path';
 
 const fields = ['package', 'file', 'line', 'column', 'code', 'message'];
 const portable = value => value.replaceAll('\\', '/');
@@ -24,8 +24,10 @@ export function compilerReportPackage(report, rootDir) {
 }
 
 export class CompilerDiagnosticOutsideRepositoryError extends Error {
-  constructor(diagnosticCode) {
+  constructor(diagnosticCode, file, line, column) {
     super(`compiler diagnostic TS${diagnosticCode} is outside repository source`);
+    // Keep host directories and the raw compiler message out of failure reports.
+    this.location = `${basename(file)}:${line}:${column}`;
   }
 }
 
@@ -33,7 +35,7 @@ export function compilerDiagnosticFromLine(line, cwd, rootDir) {
   const match = /^(.+)\((\d+),(\d+)\): error TS(\d+): (.+)$/u.exec(line);
   if (!match) return null;
   const file = portable(relative(rootDir, resolve(cwd, portable(match[1]))));
-  if (!path(file)) throw new CompilerDiagnosticOutsideRepositoryError(Number(match[4]));
+  if (!path(file)) throw new CompilerDiagnosticOutsideRepositoryError(Number(match[4]), file, match[2], match[3]);
   return { file, line: Number(match[2]), column: Number(match[3]), code: Number(match[4]), message: match[5] };
 }
 

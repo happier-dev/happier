@@ -2747,7 +2747,7 @@ if (project !== 'tsconfig.json' && basename(process.cwd()) === 'leaf') {
     process.exitCode = 2;
   }
 } else if (project === 'tsconfig.json' && basename(process.cwd()) === 'protocol') {
-  console.log(process.cwd() + '/../../../external.ts(1,1): error TS2322: External diagnostic');
+  console.log(process.cwd() + '/../../../fixture-private-root/packages/external.ts(12,3): error TS6059: External diagnostic');
   process.exitCode = 2;
 }
 `);
@@ -2761,7 +2761,10 @@ if (project !== 'tsconfig.json' && basename(process.cwd()) === 'leaf') {
   const rows = rowsAt(tree, [protocol, audio], 'head');
   assert.deepEqual([...rows], [[protocol, null], [audio, []]]);
   assert.deepEqual([...rows.failures], [[protocol, 'compiler-diagnostic-outside-repository']]);
-  assert.match(rows.failureDetails.get(protocol), /TS2322/u);
+  const detail = rows.failureDetails.get(protocol);
+  assert.match(detail, /TS6059/u);
+  assert.match(detail, /external\.ts:12:3/u);
+  assert.doesNotMatch(detail, /fixture-private-root|External diagnostic/u);
 });
 
 test('dependency-free archived app workers use prepared compiler admission classes while gates retain their class', { skip: process.platform === 'win32' }, async t => {
