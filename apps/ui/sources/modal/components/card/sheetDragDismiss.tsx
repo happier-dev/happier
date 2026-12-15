@@ -52,8 +52,10 @@ export function resolveSheetDragRelease(input: Readonly<{ translationY: number; 
  * The sheet's drag: the offset that moves the frame, the grabber's handlers and its layout probe.
  * The finger moves the sheet directly; a settle springs back (a cut under reduced motion) and a
  * dismiss hands over to the modal's own exit.
+ * `headAtRest`: a head that scrolls with the body (a phone flow sheet) takes the sheet down from its own words too,
+ * but only a downward drag while the body is at its top (`headPanHandlers`); any other drag there scrolls.
  */
-export function useSheetDrag(onDismiss: (() => void) | null) {
+export function useSheetDrag(onDismiss: (() => void) | null, headAtRest?: () => boolean) {
     const reducedMotion = useReducedMotionPreference();
     const onDismissRef = React.useRef(onDismiss);
     onDismissRef.current = onDismiss;
@@ -67,10 +69,15 @@ export function useSheetDrag(onDismiss: (() => void) | null) {
         settleAnimationRef.current = null;
     }, []);
     const onLayout = React.useCallback((event: LayoutChangeEvent) => { height.current = event.nativeEvent.layout.height; }, []);
-    const handlers = React.useMemo(() => PanResponder.create({
+    const headAtRestRef = React.useRef(headAtRest);
+    headAtRestRef.current = headAtRest;
+    // Only a sheet whose head scrolls (`headAtRest` given) has a second responder; every other sheet keeps the one.
+    const hasScrollingHead = headAtRest !== undefined;
+    const createDrag = React.useCallback((scrolledHead: boolean) => PanResponder.create({
         // Take over only once the pointer starts a drag; tapping the grabber does not dismiss.
         onStartShouldSetPanResponder: () => false,
-        onMoveShouldSetPanResponder: (_event, gesture) => onDismissRef.current !== null && Math.abs(gesture.dy) > Math.abs(gesture.dx),
+        onMoveShouldSetPanResponder: (_event, gesture) => onDismissRef.current !== null && Math.abs(gesture.dy) > Math.abs(gesture.dx)
+            && (!scrolledHead || (gesture.dy > 0 && headAtRestRef.current?.() === true)),
         onPanResponderMove: (_event, gesture) => {
             settleAnimationRef.current?.stop();
             settleAnimationRef.current = null;
@@ -101,7 +108,9 @@ export function useSheetDrag(onDismiss: (() => void) | null) {
             offset.setValue(0);
         },
     }), [offset]);
-    return { offset, panHandlers: handlers.panHandlers, onLayout };
+    const handlers = React.useMemo(() => createDrag(false), [createDrag]);
+    const headHandlers = React.useMemo(() => hasScrollingHead ? createDrag(true) : null, [createDrag, hasScrollingHead]);
+    return { offset, panHandlers: handlers.panHandlers, headPanHandlers: headHandlers?.panHandlers ?? null, onLayout };
 }
 
 type SheetPanHandlers = ReturnType<typeof PanResponder.create>['panHandlers'];

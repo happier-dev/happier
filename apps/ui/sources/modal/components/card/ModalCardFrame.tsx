@@ -261,7 +261,15 @@ export function ModalCardFrame(props: ModalCardFrameProps) {
     // A scrolled body fades into the head and the footer at whichever edge has more to read, as other scrolled
     // surfaces do, so content never meets them with no cue (REREVIEW-C-1207 #10). The mask is a web style.
     const bodyFaded = bodyScroll === 'auto' && Platform.OS === 'web';
-    const bodyFades = useScrollEdgeFades({ enabledEdges: { top: bodyFaded, bottom: bodyFaded } });
+    // A phone flow sheet whose body the frame scrolls carries its question head in that scroll: a tall head (a connect
+    // picture over long names) leaves with the content instead of holding the short screen, and the footer stays pinned.
+    // Its back and close stay pinned beside the grabber (mcp-connect r5 a-phone-summary), so the frame tracks the top
+    // edge on every platform to set them on the sheet's paint once rows pass beneath. A wide card keeps its head in place;
+    // content that owns its own scrolling (`bodyScroll: 'none'`) needs the exact viewport under a fixed head, and a
+    // form's completion keeps the title's row. The grabber stays the drag handle.
+    const headScrolls = sheet && props.header === 'question' && bodyScroll === 'auto' && props.completion == null;
+    const tracksBodyEdges = bodyFaded || headScrolls;
+    const bodyFades = useScrollEdgeFades({ enabledEdges: { top: tracksBodyEdges, bottom: bodyFaded } });
     const bodyMaskStyle = React.useMemo(() => bodyFaded
         ? resolveVerticalScrollEdgeMaskStyle(bodyFades.visibility, { fadeSize: theme.space.s16 }) : null,
     [bodyFaded, bodyFades.visibility, theme.space.s16]);
@@ -289,7 +297,11 @@ export function ModalCardFrame(props: ModalCardFrameProps) {
     // A sheet its modal can dismiss draws the grabber and follows a downward drag (lab A2p).
     const sheetDismiss = useSheetDismiss();
     const dismiss = sheet ? sheetDismiss : null;
-    const drag = useSheetDrag(dismiss);
+    // A head that scrolls with the body still takes the sheet down from its words while the body is at its top.
+    const bodyScrolledRef = React.useRef(false);
+    bodyScrolledRef.current = bodyFades.visibility.top;
+    const headAtRest = React.useCallback(() => !bodyScrolledRef.current, []);
+    const drag = useSheetDrag(dismiss, headScrolls ? headAtRest : undefined);
     // A centred bounded card keeps the tallest height the person has acted on while it is presented, so a pushed child
     // (a folder browser) or a narrowed list never shrinks and re-centres the container under them; it still grows. Other
     // layouts before they act (tiles measuring their width) are not kept: a screen first fits its settled content. A
@@ -404,6 +416,30 @@ export function ModalCardFrame(props: ModalCardFrameProps) {
         || props.completion != null
         || typeof props.onClose === 'function');
 
+    const header = (part?: 'words' | 'controls') => (
+        <ModalCardHeader
+            {...(part ? { part } : {})}
+            {...(part === 'controls' ? { scrolled: bodyFades.visibility.top } : {})}
+            presentation={props.header === 'question' ? 'question' : 'band'}
+            top={props.header === 'question' ? props.headerTop : undefined}
+            leading={props.leading}
+            {...(headBack ? { back: headBack } : {})}
+            leadingPlacement={props.leadingPlacement}
+            title={props.title}
+            subtitle={props.subtitle}
+            subtitleLines={props.subtitleLines}
+            actions={props.actions}
+            actionsFit={props.actionsFit}
+            completion={props.completion}
+            onClose={props.onClose}
+            inset={props.headerInset}
+            titleTestID={props.titleTestID}
+            subtitleTestID={props.subtitleTestID}
+            closeButtonTestID={props.closeButtonTestID}
+            style={props.headerStyle}
+        />
+    );
+
     const body = (
         <PopoverScrollSourceProvider scrollSourceRef={usesScrollView && bodyScroll === 'auto' ? bodyScrollRef : inheritedScrollSource}>
             <ModalCardBody fill={framed && bodyScroll !== 'auto'}
@@ -490,28 +526,8 @@ export function ModalCardFrame(props: ModalCardFrameProps) {
                     // A phone flow's head is measured under the grabber (`HAPPIER_MODAL_HEADER_METRICS.question.compact`).
                     : sheet && hasHeader && props.header === 'question'
                         ? <SheetGrabber panHandlers={null} {...(props.testID ? { testID: `${props.testID}.grabber-room` } : {})} /> : null}
-                {hasHeader ? (
-                    <SheetDragZone>
-                    <ModalCardHeader
-                        presentation={props.header === 'question' ? 'question' : 'band'}
-                        top={props.header === 'question' ? props.headerTop : undefined}
-                        leading={props.leading}
-                        {...(headBack ? { back: headBack } : {})}
-                        leadingPlacement={props.leadingPlacement}
-                        title={props.title}
-                        subtitle={props.subtitle}
-                        subtitleLines={props.subtitleLines}
-                        actions={props.actions}
-                        actionsFit={props.actionsFit}
-                        completion={props.completion}
-                        onClose={props.onClose}
-                        inset={props.headerInset}
-                        titleTestID={props.titleTestID}
-                        subtitleTestID={props.subtitleTestID}
-                        closeButtonTestID={props.closeButtonTestID}
-                        style={props.headerStyle}
-                    />
-                    </SheetDragZone>
+                {hasHeader ? headScrolls ? header('controls') : (
+                    <SheetDragZone>{header()}</SheetDragZone>
                 ) : null}
 
                 {/* A card (not fullscreen) is a contained scope: page lists inside take its width (R-APP-7). */}
@@ -529,8 +545,8 @@ export function ModalCardFrame(props: ModalCardFrameProps) {
                         testID={bodyScroll === 'auto' ? 'modal-card-body-scroll' : boundsContent ? 'modal-card-body-viewport' : undefined}
                         // Raw/overlay bodies keep their parent while publishing scrolling chrome, retaining pending input custody.
                         style={bodyScroll === 'auto' ? [styles.bodyScrollView, bodyMaskStyle] : boundsContent ? styles.bodyBounded : styles.bodyUnscrolled}
-                        onLayout={boundsContent ? onBodyLayout : bodyFaded ? bodyFades.onViewportLayout : undefined}
-                        {...(bodyFaded ? { onContentSizeChange: bodyFades.onContentSizeChange, onScroll: bodyFades.onScroll,
+                        onLayout={boundsContent ? onBodyLayout : tracksBodyEdges ? bodyFades.onViewportLayout : undefined}
+                        {...(tracksBodyEdges ? { onContentSizeChange: bodyFades.onContentSizeChange, onScroll: bodyFades.onScroll,
                             onMomentumScrollEnd: bodyFades.onMomentumScrollEnd, scrollEventThrottle: 16 } : null)}
                         contentContainerStyle={bodyScroll === 'auto' ? [styles.bodyScrollContent, SCROLL_CONTENT_EDGE_CLIP]
                             : boundsContent ? [styles.bodyBounded, bodyHeight > 0 ? (fixedHeight ? { height: bodyHeight } : { maxHeight: bodyCap }) : null] : undefined}
@@ -538,6 +554,9 @@ export function ModalCardFrame(props: ModalCardFrameProps) {
                         keyboardShouldPersistTaps="handled"
                         nestedScrollEnabled={bodyScroll === 'auto'}
                     >
+                        {hasHeader && headScrolls ? (
+                            <View testID={props.testID ? `${props.testID}.head-drag` : undefined} {...(dismiss ? drag.headPanHandlers : null)}>{header('words')}</View>
+                        ) : null}
                         {body}
                     </ScrollView>}
                 </ContainedPageScopeProvider>

@@ -69,6 +69,58 @@ describe('sheet drag to dismiss', () => {
         expect(resolveSheetDragRelease({ translationY: -80, velocityY: 0, sheetHeightPx: sheet })).toBe('settle');
     });
 
+    it('takes a phone flow sheet down from its scrolling head while the body is at its top, and scrolls once it is not', async () => {
+        // PanResponder is the native input boundary; capture its handlers, keeping the frame and sheet logic real.
+        const create = vi.spyOn(PanResponder, 'create');
+        const dismiss = vi.fn();
+        try {
+            const screen = await renderScreen(
+                <SheetDismissProvider isBottomSheet onDismiss={dismiss}>
+                    <ModalCardFrame title="Connect Research assistant?" subtitle="Approve only if you just started this."
+                        header="question" presentation="sheet" bodyScroll="auto" onClose={vi.fn()} testID="flow">
+                        {React.createElement('Child')}
+                    </ModalCardFrame>
+                </SheetDismissProvider>,
+            );
+            expect(screen.findByTestId('flow.head-drag')).not.toBeNull();
+            const gesture: PanResponderGestureState = {
+                stateID: 1, moveX: 0, moveY: 0, x0: 0, y0: 0,
+                dx: 0, dy: 0, vx: 0, vy: 0, numberActiveTouches: 1, _accountsForMovesUpTo: 0,
+            };
+            const event = {} as GestureResponderEvent;
+            // The head's drag is the one that leaves an upward drag to the scroll.
+            const head = create.mock.calls.map(call => call[0]).find(config =>
+                config.onMoveShouldSetPanResponder?.(event, { ...gesture, dy: -60 }) === false
+                && config.onMoveShouldSetPanResponder?.(event, { ...gesture, dy: 60 }) === true);
+            expect(head).toBeDefined();
+            // No round behind the pinned controls while nothing has scrolled under them.
+            expect(screen.findByTestId('modal-card-header-control-ground')).toBeNull();
+
+            await act(async () => {
+                screen.findByTestId('modal-card-body-scroll')!.props.onScroll({ nativeEvent: {
+                    contentOffset: { x: 0, y: 200 }, layoutMeasurement: { width: 390, height: 400 }, contentSize: { width: 390, height: 1200 },
+                } });
+            });
+            // Scrolled: a downward drag on the head scrolls back up instead, and the controls stand on the sheet's paint.
+            expect(head!.onMoveShouldSetPanResponder?.(event, { ...gesture, dy: 60 })).toBe(false);
+            expect(screen.findAllByTestId('modal-card-header-control-ground').length).toBeGreaterThan(0);
+
+            await act(async () => {
+                screen.findByTestId('modal-card-body-scroll')!.props.onScroll({ nativeEvent: {
+                    contentOffset: { x: 0, y: 0 }, layoutMeasurement: { width: 390, height: 400 }, contentSize: { width: 390, height: 1200 },
+                } });
+            });
+            expect(head!.onMoveShouldSetPanResponder?.(event, { ...gesture, dy: 60 })).toBe(true);
+            await act(async () => {
+                head!.onPanResponderMove?.(event, { ...gesture, dy: 240 });
+                head!.onPanResponderRelease?.(event, { ...gesture, dy: 240, vy: 1 });
+            });
+            expect(dismiss).toHaveBeenCalledOnce();
+        } finally {
+            create.mockRestore();
+        }
+    });
+
     it('draws the grabber on a dismissible sheet only', async () => {
         const dismiss = vi.fn();
         const dismissible = await renderScreen(
