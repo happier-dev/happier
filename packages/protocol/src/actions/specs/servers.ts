@@ -2,6 +2,7 @@ import { lazyActionSpecArray } from '../lazyActionSpecValue.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
 import { StrictJsonValueSchema } from '../../json/strictJsonValue.js';
+import { SERVERS_LIST_ACTION_ID_V1 } from '../actionIds.js';
 import type { PreNormalizedActionSpec } from './definition.js';
 
 
@@ -12,7 +13,9 @@ export const ServersListInputSchema = lazyZodSchema(() => z.looseObject({
 function createServerDiscoveryActionSpecs() {
   return Object.freeze([
   {
-    id: 'servers.list', executionPlacement: 'client', approval: {result: 'required'},
+    id: SERVERS_LIST_ACTION_ID_V1, executionPlacement: 'client', approval: {result: 'required'},
+    originalExecution: { daemonIngressSurfaces: [] },
+    cli: { commands: [] },
     title: 'List servers',
     sideEffectClass: 'read',
     description: 'List servers configured in the client.',
@@ -27,7 +30,7 @@ function createServerDiscoveryActionSpecs() {
       voice: true,
       agent: true,
       mcp: false,
-      cli: false,
+      cli: true,
       rpc: false,
       },
     inputHints: {

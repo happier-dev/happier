@@ -198,7 +198,7 @@ import { createInvocationSavedSecretOperationContextV1 } from "@/settings/secret
 import { createCliPersonalSavedSecretActionExecute } from '@/settings/secrets/personalSavedSecretActionHost';
 import { readApprovalRequesterDecisionV1, readLiveCliApprovalOriginScope, resolveApprovalExecutor, type ApprovalRequestV2, type StoredApprovalRequestV2 } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { resolveCliApprovalDecisionPlacement } from './approvals/decisionPlacement';
-import { isCliTerminalAccountLifecycleActionId } from './cliActionDeps/terminalClientActions';
+import { isCliTerminalAccountLifecycleActionId, isOriginalCliActionContext } from './cliActionDeps/terminalClientActions';
 import { ExternalActionExecutionAuthorizationV1Schema, isExternalActionDeploymentWorkflowActionIdV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { isApprovalDecisionReviewerBindingV1 } from '@happier-dev/protocol/actions/externalActionBindingAuthority';
 import { isMachineTerminalActionId } from '@happier-dev/protocol/actions/specs/machineTerminal';
@@ -239,13 +239,6 @@ function readNonEmptyString(value: unknown): string | null {
   if (typeof value !== 'string') return null;
   const normalized = value.trim();
   return normalized ? normalized : null;
-}
-
-function isOriginalCliActionContext(context: ActionExecutorContext): boolean {
-  return (context.surface === undefined || context.surface === 'cli')
-    && (!context.actionCaller || context.actionCaller.kind === 'host')
-    && !context.externalActionCredential && !context.externalActionExecutionAuthorization
-    && !context.rpcSessionAuthorization && !context.causalPermissionAuthority;
 }
 
 function readRecord(value: unknown): Readonly<Record<string, unknown>> | null {

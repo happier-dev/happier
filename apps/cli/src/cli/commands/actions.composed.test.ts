@@ -66,8 +66,40 @@ import { createCliActionDeps } from '@/session/actions/createCliActionDeps';
 import * as machineRpc from '@/session/transport/rpc/machineRpc';
 import { createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 import { ActionsSettingsV1Schema, setScopedActionApprovalPreference } from '@happier-dev/protocol/actions/actionSettings';
+import { reloadConfiguration } from '@/configuration';
+import { withTempDir } from '@/testkit/fs/tempDir';
 
 afterEach(() => { vi.restoreAllMocks(); process.exitCode = undefined; });
+
+it('reads the CLI client’s saved Homes through actions invoke', async () => {
+  await withTempDir('happier-cli-server-inventory-', async (homeDir) => {
+    vi.stubEnv('HAPPIER_HOME_DIR', homeDir);
+    reloadConfiguration();
+    try {
+      const profile = await seedTestServerProfile({ id: 'local-profile', homeId: 'srv_local_fixture',
+        serverUrl: 'https://inventory.example.test' });
+      const auth = credentials('stored_session');
+      const executor = createCliActionExecutor({ credentials: auth, token: auth.token, sessionId: '', mode: 'plain', ctx: null });
+      let output = '';
+      vi.spyOn(process.stdout, 'write').mockImplementation((chunk, ...args) => {
+        output += String(chunk);
+        const callback = args.find(argument => typeof argument === 'function');
+        if (typeof callback === 'function') callback();
+        return true;
+      });
+      await handleActionsCommand(['invoke', 'servers.list', '--input-json', '{}', '--json'], {
+        readCredentialsFn: async () => auth,
+        createExecutorFn: () => executor,
+      });
+      expect(JSON.parse(output), output).toMatchObject({ ok: true, kind: 'actions_invoke', data: { items: expect.arrayContaining([
+        expect.objectContaining({ id: profile.id, value: 'srv_local_fixture', serverUrl: profile.serverUrl }),
+      ]) } });
+    } finally {
+      vi.unstubAllEnvs();
+      reloadConfiguration();
+    }
+  });
+});
 
 it('answers each target in a Session continuation batch through the CLI Action port', async () => {
   const sessionId = 'c111111111111111111111111';
