@@ -1,4 +1,5 @@
 import { vi } from 'vitest';
+import { resolveSocketIoBoundaryHomeUrl } from '../mocks/socketIo';
 import type { RuntimeFetch } from '@/utils/system/runtimeFetch';
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
 import { createCompactSessionListFetchBoundary } from './sessionReadBatchHttpBoundary';
@@ -104,7 +105,7 @@ export async function installSessionOpsNetworkBoundary() {
     // The stub is this fixture's whole external transport; the SDK's Socket type is not reconstructed.
     const socketFactoryBoundary = installSocketIoClientFactoryBoundary((uri, options) =>
         // The SDK dials the endpoint root with a trailing slash; the Home is recorded as configured.
-        createSocket(String(uri).replace(/\/+$/, ''), (options ?? {}) as SessionOpsSocketOptions) as unknown as import('socket.io-client').Socket);
+        createSocket(resolveSocketIoBoundaryHomeUrl(String(uri)), (options ?? {}) as SessionOpsSocketOptions) as unknown as import('socket.io-client').Socket);
 
     // This harness serves scoped saved Homes. It does not fabricate a focused Sync Account.
     const { upsertServerProfile, adoptHomeProfile } = await import('@/sync/domains/server/serverProfiles');

@@ -120,8 +120,9 @@ const boundary = vi.hoisted(() => {
     return { call: vi.fn<(method: string, input: unknown) => Promise<unknown>>(), requests, messages, frames };
 });
 vi.mock('socket.io-client', async () => {
-    const { createSocketIoBoundaryStub } = await import('@/dev/testkit/mocks/socketIo');
-    return { io: (serverUrl: string) => {
+    const { createSocketIoBoundaryStub, resolveSocketIoBoundaryHomeUrl } = await import('@/dev/testkit/mocks/socketIo');
+    return { io: (dialUrl: string) => {
+        const serverUrl = resolveSocketIoBoundaryHomeUrl(dialUrl);
         const { socket } = createSocketIoBoundaryStub();
         socket.emit.mockImplementation((event, payload) => { boundary.frames.push({ serverUrl, event, payload }); });
         socket.emitWithAck.mockImplementation(async (event, raw) => {
@@ -153,7 +154,7 @@ let home: Awaited<ReturnType<typeof serveActionHomes>>;
 let serverId: string;
 let sequence = 0;
 let runState: ExecutionRunPublicState;
-let getReply: () => Promise<unknown>;
+let getReply: (input: ReturnType<typeof ExecutionRunGetRequestSchema.parse>) => Promise<unknown>;
 let stopReply: () => Promise<unknown>;
 let cancelReply: () => Promise<unknown>;
 let resumeReply: () => Promise<unknown>;
@@ -304,7 +305,7 @@ beforeEach(async ({ task }) => {
         } })));
     }));
     boundary.call.mockImplementation(async (method, input) => {
-        if (method === SESSION_RPC_METHODS.EXECUTION_RUN_GET) { ExecutionRunGetRequestSchema.parse(input); return getReply(); }
+        if (method === SESSION_RPC_METHODS.EXECUTION_RUN_GET) return getReply(ExecutionRunGetRequestSchema.parse(input));
         if (method === SESSION_RPC_METHODS.EXECUTION_RUN_STOP) { ExecutionRunStopRequestSchema.parse(input); return stopReply(); }
         if (method === SESSION_RPC_METHODS.EXECUTION_RUN_CANCEL_TURN_V1) { ExecutionRunCancelTurnRequestSchema.parse(input); return cancelReply(); }
         if (method === SESSION_RPC_METHODS.EXECUTION_RUN_ENSURE) { ExecutionRunEnsureRequestSchema.parse(input); return resumeReply(); }
@@ -622,6 +623,65 @@ describe('SessionExecutionRunDetailsView — real Home, transcript and interacti
             .every(request => request.targetId === 'm1')).toBe(true);
         expect(httpReads.filter(request => request.path.includes('/sessions/'))).toEqual([]);
     });
+    it('names the detached Run reply control Send', async () => {
+        runState = liveRun();
+        await mount({ sessionId: null, workspace: { machineId: 'm1' } });
+        await loaded();
+        const submit = screen.findAllHostsByTestId('new-session-composer-send')[0];
+        expect(submit?.props.accessibilityLabel ?? submit?.props['aria-label']).toBe('common.send');
+    });
+
+    it('shows the submitted detached reply when Send is acknowledged before the turn becomes active', async () => {
+        const previousReply = 'The previous reply';
+        const newReply = 'The new reply for the submitted input';
+        const occurrenceId = 'retained-run-occurrence';
+        runState = liveRun({
+            inputTurns: { occurrenceId, last: {
+                turnId: 'previous-turn', inputIds: ['previous-input'], state: 'completed',
+                result: { kind: 'text', value: previousReply },
+            } },
+        });
+        latestToolResult = previousReply;
+        let acceptedInputId: string | undefined;
+        let refreshedAfterSend = false;
+        sendReply = async input => {
+            acceptedInputId = input.localInputId;
+            return { ok: true };
+        };
+        getReply = async request => {
+            if (!acceptedInputId) return wireResult();
+            if (request.waitForInputId !== acceptedInputId) {
+                refreshedAfterSend = true;
+                return wireResult();
+            }
+            return ExecutionRunGetResponseSchema.parse({
+                run: liveRun({
+                    inputTurns: { occurrenceId, last: {
+                        turnId: 'next-turn', inputIds: [acceptedInputId], state: 'completed',
+                        result: { kind: 'text', value: newReply },
+                    } },
+                }),
+                latestToolResult: newReply,
+            });
+        };
+        await mount({ sessionId: null, workspace: { machineId: 'm1' } });
+        await loaded();
+        await screen.pressByTestIdAsync('session-run-details-latest-tool-result-raw-toggle');
+        const displayedResult = () => screen.findByTestId('session-run-details-latest-tool-result-raw')?.props.children;
+        expect(displayedResult()).toBe(JSON.stringify(previousReply));
+
+        const prompt = 'Give me the next reply';
+        await act(async () => {
+            screen.findByType(AgentInput).props.onSend({ inputTextOverride: prompt });
+        });
+        await vi.waitFor(() => {
+            expect(acceptedInputId, 'the Run accepted the submitted input').toBeTruthy();
+            expect(refreshedAfterSend, 'the first read after Send returned the previous reply').toBe(true);
+        }, { timeout: 5_000 });
+        await vi.waitFor(() => expect(displayedResult(), 'the reply displayed in the open Run Details')
+            .toBe(JSON.stringify(newReply)), { timeout: 5_000 });
+    });
+
     it('sends one reply to a busy detached bounded Run while the first Send is pending', async () => {
         runState = liveRun({ runClass: 'bounded', retentionPolicy: 'ephemeral', turnInFlight: true });
         latestToolResult = { text: 'The selected line is safe.' };
@@ -734,7 +794,7 @@ describe('SessionExecutionRunDetailsView — real Home, transcript and interacti
         // The popover fixture supplies measurement, not a browser URL. Install
         // the actual route at the browser boundary before the Provider reads it.
         const events = new EventTarget();
-        Object.assign(window, { location: { pathname: routeBoundary.pathname, search: '', hash: '' },
+        Object.assign(window, { location: new URL(routeBoundary.pathname, 'http://localhost:8081'),
             history: { state: null, pushState: () => {}, replaceState: () => {} }, sessionStorage: { getItem: () => 'main' },
             addEventListener: events.addEventListener.bind(events), removeEventListener: events.removeEventListener.bind(events),
             dispatchEvent: events.dispatchEvent.bind(events) });

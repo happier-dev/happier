@@ -1,6 +1,11 @@
 import { vi } from 'vitest';
 import { SESSION_CONSUMPTION_REPLACE_EVENT, SessionConsumptionReplaceV1Schema } from '@happier-dev/protocol/sessions';
 
+/** Record the Socket.IO dial in the same form as the configured Home. */
+export function resolveSocketIoBoundaryHomeUrl(dialUrl: string): string {
+    return dialUrl.replace(/\/+$/, '');
+}
+
 type SocketListener = (...args: unknown[]) => void;
 
 export interface SocketIoManagerBoundary {

@@ -266,7 +266,7 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
         });
     }, [explicitServerId, hasQualifiedSession, props.runId, props.sessionId]);
 
-    const load = React.useCallback(async () => {
+    const load = React.useCallback(async (submittedInputId?: string) => {
         loadControllerRef.current?.abort();
         const controller = new AbortController();
         loadControllerRef.current = controller;
@@ -386,8 +386,9 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
         });
         if (props.sessionId === null) {
             const currentInput = run.inputTurns?.current;
-            const inputId = currentInput?.state === 'active' ? currentInput.inputIds[0] : undefined;
-            if (inputId) {
+            const inputId = submittedInputId ?? (currentInput?.state === 'active' ? currentInput.inputIds[0] : undefined);
+            // Send can be acknowledged before its turn is visible in this first read.
+            if (inputId && !run.inputTurns?.last?.inputIds.includes(inputId)) {
                 const completed = await getRun({ runId: props.runId, includeStructured: true, waitForInputId: inputId });
                 if (isCurrentRequest() && completed.ok && 'run' in completed) setState({ status: 'loaded', run: completed.run,
                     latestToolResult: completed.latestToolResult, structuredMeta: completed.structuredMeta, source: 'session_rpc' });
@@ -872,7 +873,7 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
         }
         if (props.sessionId === null) retainedDraftAddressRef.current = null;
         submission.onOutboundHandoff();
-        void load();
+        void load(props.sessionId === null && !steerDetachedRun ? submission.localId : undefined);
     }, [actionScopeIsCurrent, executeAction, runOperation, load, promotedSideQuestion, props.runId, props.sessionId, props.workspace, runAddressKey, steerDetachedRun]);
     const submitScmConversationMessage = React.useCallback(async (submission: ParticipantComposerPreparedSubmission) => {
         if (state.status !== 'loaded' || state.run.intent !== 'scm_diff_summary' || !pendingOutboxScope) throw new Error(t('common.unavailable'));
@@ -1225,6 +1226,7 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
                             canSendMessages={props.sessionId === null ? actionScopeIsCurrent() : interaction.canSendMessages}
                             isSendDisabled={!interactionAffordances.canSend || keptDraftRunFinished}
                             lockSendWhilePending={detachedBoundedRun}
+                            submitAccessibilityLabel={props.sessionId === null ? t('common.send') : undefined}
                             recipient={props.sessionId === null ? null : executionRunRecipientState.recipient}
                             submitPreparedMessage={props.sessionId === null || executionRunRecipientState.recipient?.kind === 'execution_run'
                                 && executionRunRecipientState.recipient.runId === props.runId ? submitRunMessage : undefined}

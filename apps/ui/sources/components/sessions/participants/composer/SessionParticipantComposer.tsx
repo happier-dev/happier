@@ -205,6 +205,7 @@ type SessionParticipantComposerProps = Readonly<{
     engine?: ParticipantComposerEngine | null;
     /** What the empty input says ("Reply to GPT-6 Sol…"); the generic prompt otherwise. */
     placeholder?: string;
+    submitAccessibilityLabel?: string;
     /** Who answers, named and not chosen (a walkthrough's model); exclusive with `engine`. */
     fixedEngine?: Readonly<{ label: string; agentId: string | undefined }> | null;
     /**
@@ -1045,6 +1046,7 @@ function SessionParticipantComposerContent(props: SessionParticipantComposerProp
                 sessionId={props.sessionId ?? undefined}
                 sessionAddress={participantSessionAddress}
                 onSend={handleParticipantSend}
+                submitAccessibilityLabel={props.submitAccessibilityLabel}
                 autocompleteKinds={props.sessionId === null ? [] : PARTICIPANT_COMPOSER_SUGGESTION_KINDS}
                 autocompleteSuggestions={(query, signal) => props.sessionId === null ? Promise.resolve([]) : resolveSessionComposerSuggestions(props.sessionId, query, {
                     kinds: PARTICIPANT_COMPOSER_SUGGESTION_KINDS,

@@ -1,4 +1,5 @@
 import { vi } from 'vitest';
+import { resolveSocketIoBoundaryHomeUrl } from '../mocks/socketIo';
 import { parseToken } from '@/utils/auth/parseToken';
 import { UpdateContainerSchema } from '@happier-dev/protocol/updates';
 import type { Socket } from 'socket.io-client';
@@ -201,7 +202,7 @@ async function createSocketIoClientModuleBoundary(
         const socket = actual.io(...args);
         if (!isInstalled()) return socket;
         // The SDK dials the endpoint root with a trailing slash; fixtures see the Home as configured.
-        const homeUrl = typeof args[0] === 'string' ? args[0].replace(/\/+$/, '') : args[0];
+        const homeUrl = typeof args[0] === 'string' ? resolveSocketIoBoundaryHomeUrl(args[0]) : args[0];
         if (typeof homeUrl === 'string') socketBoundary.initialScopes.set(socket, homeUrl);
         if (socketBoundary.realOrigins.size > 0 && typeof args[0] === 'string'
             && socketBoundary.realOrigins.has(new URL(args[0]).origin)) return socket;
