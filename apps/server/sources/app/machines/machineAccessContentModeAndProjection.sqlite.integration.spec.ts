@@ -19,6 +19,7 @@ import { MACHINE_PRESENCE_EVENTS_PROJECTION_V1 } from '@happier-dev/protocol/mac
 import { db } from '@/storage/db';
 import { inReadSnapshot } from '@/storage/inTx';
 import { encodeMachineStoredContent } from '@/storage/sessionMachineStoredContent';
+import { encodeStoredText } from '@/storage/storedContent';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { observeSqliteRequests } from '@/testkit/observeSqliteRequests';
 import { createSignedAccountContentBinding } from '@/testkit/accountEncryption';
@@ -560,6 +561,61 @@ describe('P8c Machine mode-compliance 18-case matrix & projection cost contracts
                         }
                     }
                 }
+            }
+        });
+    });
+
+    it('refuses unpublished byte-stored content to a grantee through admission and host-facts discovery', async () => {
+        const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const grantee = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const outsider = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const metadata = {
+            host: 'shared-bytes', platform: 'linux', happyCliVersion: '0.3.0',
+            homeDir: '/home/owner', happyHomeDir: '/home/owner/.happier',
+        };
+        const storedMetadata = encodeStoredText(encodePlainMachineStoredContent(metadata));
+        const storedState = encodeStoredText(encodePlainMachineStoredContent({ status: 'running' }));
+        const machine = await db.machine.create({ data: {
+            id: randomUUID(), accountId: owner.id, active: true, installationId: randomUUID(),
+            metadata: storedMetadata.value, metadataBytes: storedMetadata.bytes,
+            daemonState: storedState.value, daemonStateBytes: storedState.bytes,
+            dataEncryptionKey: new Uint8Array(PLAIN_DEK_BYTES),
+        } });
+        await db.machineGrant.create({ data: {
+            machineId: machine.id, principalKind: 'account', accountId: grantee.id,
+            accessLevel: 'view', createdByAccountId: owner.id,
+        } });
+        const admissions = () => inReadSnapshot(tx => resolveMachineTargetAdmissionsInTx(tx,
+            [owner.id, grantee.id, outsider.id].map(actorAccountId => ({ actorAccountId, machineId: machine.id })),
+        ));
+        const [ownerControl, granteeControl, outsiderControl] = await admissions();
+        expect(ownerControl).toMatchObject({ kind: 'admitted', actorAccountId: owner.id });
+        expect(granteeControl).toMatchObject({ kind: 'admitted', actorAccountId: grantee.id, custodianAccountId: owner.id });
+        expect(outsiderControl).toMatchObject({ kind: 'denied', code: 'access_denied' });
+
+        await withAuthenticatedTestApp(machinesRoutes, async app => {
+            for (const field of ['metadata', 'daemonState'] as const) {
+                const unpublished = encodeStoredText(encodePlainMachineStoredContent(field === 'metadata'
+                    ? { ...metadata, privateSecret: 'owner-only-metadata' }
+                    : { status: 'running', privateSecret: 'owner-only-state' }));
+                // The physical codec produces real byte-column rows, rather than a pre-decoded facts fixture.
+                await db.machine.update({ where: { id: machine.id }, data: {
+                    metadata: field === 'metadata' ? unpublished.value : storedMetadata.value,
+                    metadataBytes: field === 'metadata' ? unpublished.bytes : storedMetadata.bytes,
+                    daemonState: field === 'daemonState' ? unpublished.value : storedState.value,
+                    daemonStateBytes: field === 'daemonState' ? unpublished.bytes : storedState.bytes,
+                } });
+                const [ownerAdmission, granteeAdmission, outsiderAdmission] = await admissions();
+                expect(ownerAdmission, field).toMatchObject({ kind: 'admitted', actorAccountId: owner.id });
+                expect(granteeAdmission, field).toMatchObject({ kind: 'denied', code: 'content_unpublished' });
+                expect(outsiderAdmission, field).toMatchObject({ kind: 'denied', code: 'access_denied' });
+                const response = await app.inject({ method: 'GET', url: '/v1/machines',
+                    headers: headers(grantee.id, { accept: HOST_FACTS_ACCEPT }) });
+                expect(response.statusCode, response.body).toBe(200);
+                expect(response.json()).toEqual([expect.objectContaining({ id: machine.id,
+                    access: expect.objectContaining({ accessState: 'refused', reason: 'content_unpublished' }) })]);
+                expect(response.json()[0]).not.toHaveProperty('metadata');
+                expect(response.json()[0]).not.toHaveProperty('daemonState');
             }
         });
     });

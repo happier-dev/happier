@@ -661,8 +661,7 @@ export async function reconcileManagedMachine(input: ManagedMachineReconciliatio
         let nativeCause = (error instanceof ManagedMachineControllerError || error instanceof SystemTaskExecutionError)
             && error.details?.kind === 'managedNative'
             ? error.details.nativeCause : undefined;
-        if (error instanceof SystemTaskExecutionError && nativeCause && 'failureCause' in nativeCause
-            && nativeCause.failureCause?.errorCode === 'cli_command_failed') {
+        if (nativeCause && 'localCause' in nativeCause && nativeCause.localCause === 'native_command_failed') {
             const { stderr: _stderr, stderrTruncated: _stderrTruncated, ...closedCause } = nativeCause;
             nativeCause = closedCause;
         }

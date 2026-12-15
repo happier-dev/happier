@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type { JsonValue } from '@happier-dev/protocol';
 import { ManagedMachineFullV1Schema, type ManagedMachineFullV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import { MachineProvisionerContributionV1Schema } from '@happier-dev/protocol/plugins/contributions/machineProvisioners';
-import type { AcquireResultV1, MachineProvisionerNativeCauseV1 } from '@happier-dev/protocol/machines/managed/providerFactsV1';
+import { MACHINE_PROVISIONER_NATIVE_STDERR_MAX_LENGTH_V1, type AcquireResultV1, type MachineProvisionerNativeCauseV1 } from '@happier-dev/protocol/machines/managed/providerFactsV1';
 import type { PluginJsonSchemaV2 } from '@happier-dev/protocol/plugins/contributions/public-types';
 import { bindManagedMachineRoleCredentials, captureManagedPendingNativeIdentity, captureManagedSubmittedNativeIdentity, readManagedIssuedNativeFact,
     reconcileManagedMachine, type ManagedMachineReconciliation } from './reconcile.js';
@@ -12,6 +12,10 @@ import { SystemTaskExecutionError } from '../../systemTasks/runSystemTask.js';
 import { ManagedConfigurationFactsV1Schema } from '@happier-dev/protocol/machines/managed/managedConfigurationV1';
 import { ManagedControllerReportV1Schema, projectManagedEnrollmentCorrelationV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { ManagedMachineControllerError, ManagedMachineNativeRefusal } from './controllerErrors.js';
+import { createManagedNativeBootstrapIO, ensureManagedGuestSessionHolder } from './nativeBootstrap.js';
+import { createHappierJsonExecutorFromTextRunner } from '../../systemTasks/executors/happierJsonExecutorFromTextRunner.js';
+import { parseActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 
 const machine = ManagedMachineFullV1Schema.parse({
     id: 'managed', homeId: 'home', custodianAccountId: 'owner',
@@ -616,35 +620,53 @@ describe('portable managed reconciliation', () => {
         expect(run.read().enrolledMachineId).toBeUndefined();
     });
 
-    it('omits free-form guest command output from the shared bootstrap observation', async () => {
+    it.each(['guest CLI', 'guest-user putFile', 'Session holder projection'] as const)('omits %s output from the shared bootstrap observation while retaining the thrown diagnostic', async producer => {
         const run = boundary({ ...machine, allocation: 'bound', resource });
-        const nativeCause = {
-            localCause: 'native_command_failed' as const,
-            command: 'run' as const,
-            exitCode: 1,
-            failureCause: {
-                phase: 'guest_cli.daemon.start',
-                errorClass: 'Error' as const,
-                errorCode: 'cli_command_failed',
-                nativeErrorCode: 'AUTH_WAIT_FAILED',
-                httpStatus: null,
-            },
-            stderr: 'free-form output',
-            stderrTruncated: true as const,
-        };
-        const failure = new SystemTaskExecutionError('cli_command_failed', 'Guest command failed.', {
-            details: { kind: 'managedNative', nativeCause },
-        });
+        const stderr = 'x'.repeat(MACHINE_PROVISIONER_NATIVE_STDERR_MAX_LENGTH_V1) + '\nprivate guest diagnostic';
+        let failure: unknown;
         await expect(reconcileManagedMachine({ ...run.input, bootstrap: { ...run.input.bootstrap,
-            enroll: async () => { throw failure; },
-        } })).rejects.toBe(failure);
+            enroll: async () => {
+                try {
+                    if (producer === 'guest CLI') {
+                        const executor = createHappierJsonExecutorFromTextRunner(async () => ({ status: 1, stdout: '', stderr }));
+                        await executor.runHappierJson(['daemon', 'start', '--json']);
+                    } else if (producer === 'guest-user putFile') {
+                        const io = createManagedNativeBootstrapIO({ resource }, async () => ({
+                            stdoutBase64: '', stderrBase64: encodeBase64(new TextEncoder().encode(stderr)),
+                            stdoutTruncated: false, stderrTruncated: false,
+                            termination: { requestedBy: { kind: 'none' }, observed: { kind: 'exit', exitCode: 1 } },
+                        }), command => command);
+                        await io.putFile({ path: '/home/guest/private-registration', bytes: new Uint8Array([1]) });
+                    } else {
+                        try {
+                            await ensureManagedGuestSessionHolder({ version: 'test',
+                                platform: { os: 'linux', arch: 'x64', home: '/home/guest' },
+                                io: { exec: async () => ({ status: 1, stdout: '', stderr }),
+                                    putFile: async () => { throw new Error('must not upload after inspection failure'); } },
+                                resolveArtifacts: async () => ({ holder: { bytes: new Uint8Array(), sha256: 'unused' },
+                                    helper: { bytes: new Uint8Array(), sha256: 'unused' } }),
+                            });
+                        } catch (error) {
+                            // The live Session placement caller rethrows this error without a bootstrap report.
+                            // Exercise its real producer through the canonical mapper as a constructed projection case.
+                            const result = parseActionExecuteFailure(error);
+                            if (!result) throw error;
+                            throw ManagedMachineControllerError.fromActionFailure(result, 'machines.managed.acquire');
+                        }
+                    }
+                } catch (error) { failure = error; throw error; }
+                throw new Error('guest command unexpectedly succeeded');
+            },
+        } })).rejects.toMatchObject({ code: producer === 'guest CLI' ? 'cli_command_failed' : 'remote_command_failed' });
+        if (!(failure instanceof ManagedMachineControllerError || failure instanceof SystemTaskExecutionError)
+            || failure.details?.kind !== 'managedNative') throw new Error('missing produced native failure');
+        const nativeCause = failure.details.nativeCause;
+        expect(nativeCause).toMatchObject({ localCause: 'native_command_failed', command: 'run', exitCode: 1,
+            stderr: expect.stringContaining('private guest diagnostic'), stderrTruncated: true });
         expect(run.read().observation?.nativeCause).toEqual({
-            localCause: nativeCause.localCause,
-            command: nativeCause.command,
-            exitCode: nativeCause.exitCode,
-            failureCause: nativeCause.failureCause,
+            localCause: 'native_command_failed', command: 'run', exitCode: 1,
+            ...('failureCause' in nativeCause && nativeCause.failureCause ? { failureCause: nativeCause.failureCause } : {}),
         });
-        expect(failure.details).toEqual({ kind: 'managedNative', nativeCause });
     });
 
     it('retains a SystemTaskExecutionError managedNative cause on the reported bootstrap observation', async () => {
@@ -670,8 +692,11 @@ describe('portable managed reconciliation', () => {
         expect(run.read().observation).toMatchObject({
             availability: 'unavailable',
             reason: 'bootstrap.remote_command_failed',
-            nativeCause,
+            nativeCause: { localCause: nativeCause.localCause, command: nativeCause.command,
+                exitCode: nativeCause.exitCode, failureCause: nativeCause.failureCause },
         });
+        expect(run.read().observation?.nativeCause).not.toHaveProperty('stderr');
+        expect(failure.details).toEqual({ kind: 'managedNative', nativeCause });
     });
 
     it.each<import('@happier-dev/protocol/machines/managed/providerFactsV1').ProviderObservationV1>([

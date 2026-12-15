@@ -380,6 +380,57 @@ describe("P2: Machine WebSocket no-self-echo, slim success ACK, and publish-once
         expect(countUpdateMachine(daemon.emitted)).toBe(1);
     });
 
+    it("delivers shared Machine state and metadata updates to a grantee without sender echo or outsider delivery", async () => {
+        const { account: owner, machine, installationId } = await seedPlainMachine();
+        const grantee = await db.account.create({ data: { encryptionMode: "plain" } });
+        const outsider = await db.account.create({ data: { encryptionMode: "plain" } });
+        // Shared content uses the published schema; private provider settings are not a grant fixture.
+        await db.machine.update({ where: { id: machine.id }, data: {
+            daemonState: encodePlainMachineStoredContent({ status: "running" }),
+        } });
+        await db.machineGrant.create({ data: {
+            machineId: machine.id, principalKind: "account", accountId: grantee.id,
+            accessLevel: "view", createdByAccountId: owner.id,
+        } });
+        const daemon = createTrackedSocket({ id: `shared-daemon-${machine.id}`, userId: owner.id,
+            clientType: "machine-scoped", machineId: machine.id, installationId });
+        const observer = createTrackedSocket({ id: `shared-observer-${grantee.id}`, userId: grantee.id,
+            clientType: "user-scoped" });
+        const unrelated = createTrackedSocket({ id: `unrelated-${outsider.id}`, userId: outsider.id,
+            clientType: "user-scoped" });
+        machineUpdateHandler(owner.id, daemon.socket as unknown as Socket, machineUpdateHandlerOptions);
+        machineUpdateHandler(outsider.id, unrelated.socket as unknown as Socket, machineUpdateHandlerOptions);
+        const machineUpdates = (frames: Array<{ event: string; payload: unknown }>) => frames.filter(
+            frame => frame.event === "update"
+                && (frame.payload as { body?: { t?: string } })?.body?.t === "update-machine",
+        );
+        const metadata = make8KbMetadata("shared-update");
+        const refusedAck = vi.fn();
+        await getSocketHandler(unrelated.socket, "machine-update-metadata")({ machineId: machine.id,
+            metadata, expectedVersion: 0, expectedDataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER }, refusedAck);
+        expect(refusedAck).toHaveBeenCalledWith({ result: "error", message: "Forbidden" });
+
+        for (const update of [
+            { event: "machine-update-state", field: "daemonState", value: encodePlainMachineStoredContent({ status: "running", pid: 4321 }) },
+            { event: "machine-update-metadata", field: "metadata", value: metadata },
+        ] as const) {
+            daemon.emitted.length = 0;
+            observer.emitted.length = 0;
+            unrelated.emitted.length = 0;
+            const ack = vi.fn();
+            await getSocketHandler(daemon.socket, update.event)({ machineId: machine.id,
+                [update.field]: update.value, expectedVersion: 0,
+                expectedDataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER }, ack);
+            expect(ack).toHaveBeenCalledWith({ result: "success", version: 1 });
+            expect(machineUpdates(daemon.emitted)).toHaveLength(0);
+            expect(machineUpdates(observer.emitted)).toHaveLength(1);
+            expect(machineUpdates(observer.emitted)[0]!.payload).toMatchObject({ body: {
+                t: "update-machine", machineId: machine.id, [update.field]: { value: update.value, version: 1 },
+            } });
+            expect(machineUpdates(unrelated.emitted)).toHaveLength(0);
+        }
+    });
+
     it("uses Socket.IO room except(senderSocket.id) in adapter/room fanout mode for both state and metadata updates", async () => {
         const { account, machine, installationId } = await seedPlainMachine();
         const daemon = createTrackedSocket({
