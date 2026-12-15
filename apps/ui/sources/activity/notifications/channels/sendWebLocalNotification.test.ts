@@ -2,7 +2,11 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { installBrowserNotificationApiStub } from '@/dev/testkit/mocks/browserNotification';
 
-import { requestWebLocalNotificationPermission, sendWebLocalNotification } from './sendWebLocalNotification';
+import {
+    readBrowserNotificationPermission,
+    requestWebLocalNotificationPermission,
+    sendWebLocalNotification,
+} from './sendWebLocalNotification';
 
 describe('sendWebLocalNotification', () => {
     afterEach(() => {
@@ -60,5 +64,19 @@ describe('sendWebLocalNotification', () => {
 
         await expect(sendWebLocalNotification({ title: 'Ready session', body: 'Done.' })).resolves.toBe(false);
         await expect(requestWebLocalNotificationPermission()).resolves.toBeUndefined();
+        expect(readBrowserNotificationPermission()).toBeNull();
+    });
+
+    it.each(['granted', 'denied', 'default'] as const)(
+        'reads the current browser notification permission state (%s)',
+        (permission) => {
+            installBrowserNotificationApiStub(permission);
+            expect(readBrowserNotificationPermission()).toBe(permission);
+        },
+    );
+
+    it('returns null when Notification is present on globalThis but not a constructor function', () => {
+        vi.stubGlobal('Notification', { permission: 'granted' });
+        expect(readBrowserNotificationPermission()).toBeNull();
     });
 });

@@ -346,7 +346,7 @@ describe('ActivityLocalNotificationRuntime', () => {
         });
     });
 
-    it('notifies about the open web session only while its tab is not actively viewed', async () => {
+    it('notifies about the open web session while actively viewed according to in-app notification settings', async () => {
         reactNativeRuntime.platformOs = 'web';
         const browser = installBrowserNotificationApiStub('granted');
         const hostDocument = { visibilityState: 'visible', hasFocus: () => true };
@@ -358,15 +358,107 @@ describe('ActivityLocalNotificationRuntime', () => {
         const { tree } = await renderScreen(<ActivityLocalNotificationRuntime />);
 
         await act(async () => {
-            notifyActivityReady('session-1', []);
+            notifyActivityReady('session-1', [], 1);
         });
-        expect(browser.shown).toHaveLength(0);
+        expect(browser.shown).toHaveLength(1);
+        expect(browser.shown[0].options?.silent).toBeUndefined();
+
+        storage.getState().applyLocalSettings({ localNotificationsForegroundBehavior: 'silent' });
+        await act(async () => {
+            notifyActivityReady('session-1', [], 2);
+        });
+        expect(browser.shown).toHaveLength(2);
+        expect(browser.shown[1].options?.silent).toBe(true);
+
+        storage.getState().applyLocalSettings({ localNotificationsForegroundBehavior: 'off' });
+        await act(async () => {
+            notifyActivityReady('session-1', [], 3);
+        });
+        expect(browser.shown).toHaveLength(2);
 
         hostDocument.hasFocus = () => false;
         await act(async () => {
-            notifyActivityReady('session-1', []);
+            notifyActivityReady('session-1', [], 4);
         });
+        expect(browser.shown).toHaveLength(3);
+        expect(browser.shown[2].options?.silent).toBeUndefined();
+
+        await act(async () => {
+            tree.unmount();
+        });
+    });
+
+    it('still suppresses same-session Tauri notifications while the desktop window is actively viewed', async () => {
+        const hostDocument = { visibilityState: 'visible', hasFocus: () => true };
+        vi.stubGlobal('document', hostDocument);
+        reactNativeRuntime.platformOs = 'web';
+        reactNativeRuntime.isTauri = true;
+        invokeTauri.mockImplementation(async (command) => command === 'desktop_show_clickable_notification');
+        setActiveViewingSessionId('session-1');
+
+        const { ActivityLocalNotificationRuntime } = await import('./ActivityLocalNotificationRuntime');
+        const { notifyActivityReady } = await import('./activityLocalNotificationBus');
+        const { tree } = await renderScreen(<ActivityLocalNotificationRuntime />);
+
+        await act(async () => {
+            notifyActivityReady('session-1', [], 1);
+        });
+        expect(invokeTauri).not.toHaveBeenCalledWith('desktop_show_clickable_notification', expect.anything());
+
+        hostDocument.hasFocus = () => false;
+        await act(async () => {
+            notifyActivityReady('session-1', [], 2);
+        });
+        expect(invokeTauri).toHaveBeenCalledWith('desktop_show_clickable_notification', expect.objectContaining({
+            data: expect.objectContaining({ sessionId: 'session-1' }),
+        }));
+
+        await act(async () => {
+            tree.unmount();
+        });
+    });
+
+    it('uses sessionListRenderables metadata title for cache-only background sessions', async () => {
+        reactNativeRuntime.platformOs = 'web';
+        const browser = installBrowserNotificationApiStub('granted');
+        storage.setState({
+            sessionListRenderables: {
+                ...storage.getState().sessionListRenderables,
+                'session-bg': {
+                    id: 'session-bg',
+                    seq: 7,
+                    createdAt: 1,
+                    updatedAt: 2,
+                    active: true,
+                    activeAt: 2,
+                    metadataVersion: 1,
+                    agentStateVersion: 1,
+                    metadata: {
+                        summaryText: 'Background Build',
+                        path: '/tmp/bg',
+                    },
+                    thinking: false,
+                    thinkingAt: 0,
+                    presence: 'online',
+                },
+            },
+        });
+
+        const { ActivityLocalNotificationRuntime } = await import('./ActivityLocalNotificationRuntime');
+        const { notifyActivityReady } = await import('./activityLocalNotificationBus');
+        const { tree } = await renderScreen(<ActivityLocalNotificationRuntime />);
+
+        await act(async () => {
+            notifyActivityReady('session-bg', [], 7);
+        });
+
         expect(browser.shown).toHaveLength(1);
+        expect(browser.shown[0]).toMatchObject({
+            title: 'Background Build',
+            options: expect.objectContaining({
+                body: 'Turn finished. Open the session to continue.',
+            }),
+        });
 
         await act(async () => {
             tree.unmount();

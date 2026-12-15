@@ -9,6 +9,10 @@ function readBrowserNotificationApi(): BrowserNotificationApi | null {
     return typeof api === 'function' ? (api as BrowserNotificationApi) : null;
 }
 
+export function readBrowserNotificationPermission(): NotificationPermission | null {
+    return readBrowserNotificationApi()?.permission ?? null;
+}
+
 /**
  * Shows a browser system notification. It never prompts: a background event is no moment to ask,
  * so permission comes from `requestWebLocalNotificationPermission` on explicit user intent.

@@ -125,19 +125,17 @@ Current settings include:
 - per-type toggles for **Ready**, **Permission requests**, and **User-action requests**
 - **In-app notifications** behavior while the app is open: `Full`, `Silent`, or `Off`
 
-When you are already looking at a given session, Happier suppresses notifications for that same session to avoid duplicate noise while you are actively reading it.
+On mobile and in the desktop app, when you are already looking at a given session, Happier suppresses notifications for that same session to avoid duplicate noise while you are actively reading it. Browser notifications still fire for the session open in the tab, governed by **In-app notifications**.
 
 ### Browser notifications
 
-The web app shows browser system notifications when a turn finishes, and when a session needs a permission decision or your answer. The toggles under **Settings → Notifications → Device notifications** choose which ones appear, and clicking a notification opens its session.
+The web app shows browser system notifications across all of your sessions (both background sessions and the session currently open in the tab) as turns finish live, and when a session needs a permission decision or your answer. Historical turns loaded when you open or catch up a session do not re-notify. The toggles under **Settings → Notifications → Device notifications** choose which ones appear, and clicking a notification opens its session.
 
 Your browser asks for permission when you turn on **Settings → Notifications → Device notifications → Enabled**. If the switch is already on and your browser never asked, turn it off and back on. If you blocked notifications for the site earlier, allow them in your browser's site settings instead; the switch can't bring the prompt back.
 
-A session open in a visible tab that has focus stays quiet. Switch to another app and that session notifies you as usual.
+While the Happier browser tab has focus, **In-app notifications** controls both the open session and background sessions: `Full` shows system notifications normally, `Silent` shows them without sound, and `Off` hides them. Switch to another window, desktop space, or app and notifications use full behavior. In the desktop app, the focused open session stays quiet and `Off` hides other sessions.
 
-While the Happier window has focus, **In-app notifications** applies to other sessions: `Silent` shows them without sound and `Off` hides them. The desktop app hides them with `Off` too.
-
-While the tab is hidden, behind another tab or in a minimized window, the web app pauses its connection and notifications stop. To be notified while you work elsewhere, give Happier its own browser window and keep part of it on screen, or use the desktop app, which stays connected in the background.
+On desktop browsers, when device notifications are enabled and browser notification permission has been granted, Happier keeps its live connection open while the tab is hidden or on another desktop space so background turns can notify as they complete, disconnecting when the tab is closed or frozen. Browser power-saving features (such as tab sleeping, Chrome Memory Saver, or macOS App Nap) can still throttle or freeze long-hidden tabs; mobile browsers continue pausing their connection when hidden to save battery.
 
 ## What you need to configure
 

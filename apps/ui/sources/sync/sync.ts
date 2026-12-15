@@ -117,6 +117,7 @@ import {
 } from './domains/settings/clientEncryptionRequirement';
 import { Profile, profileDefaults } from './domains/profiles/profile';
 import {
+    loadLocalSettings,
     loadSessionMaterializedMaxSeqById,
     saveSessionMaterializedMaxSeqById,
     loadChangesCursor,
@@ -227,6 +228,7 @@ import { initializeTracking, trackLogout } from '@/track';
 import { parseToken } from '@/utils/auth/parseToken';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import { isTauriDesktop } from '@/utils/platform/tauri';
+import { isWebMobileHost } from '@/utils/platform/webMobileHeuristics';
 import { RevenueCat } from './domains/purchases';
 import { getActiveServerSnapshot } from './domains/server/serverRuntime';
 import {
@@ -248,6 +250,7 @@ import { ingestWorkspaceMutationMessages } from '@/scm/refresh/workspaceMutation
 import { projectManager } from './runtime/orchestration/projectManager';
 import { clearMountedSessionRealtimeScmConsumerScopes } from './runtime/sessionRealtimeScmConsumers';
 import { voiceHooks } from '@/voice/context/voiceHooks';
+import { readBrowserNotificationPermission } from '@/activity/notifications/channels/sendWebLocalNotification';
 import { notifyActivityReady } from '@/activity/notifications/runtime/activityLocalNotificationBus';
 import { Message } from './domains/messages/messageTypes';
 import { EncryptionCache } from './encryption/encryptionCache';
@@ -612,6 +615,7 @@ export type SyncMessageTransport = Readonly<{
 type ReadyNotificationProgress = Readonly<{
     seq: number;
     transcriptNotified: boolean;
+    activityNotified: boolean;
 }>;
 
 function createDefaultMessageTransport(): SyncMessageTransport {
@@ -1249,6 +1253,9 @@ class Sync {
         dbgSettings('Sync.constructor: loaded pendingSettings', {
             pendingKeys: Object.keys(this.pendingSettings).sort(),
         });
+        if (this.shouldKeepBackgroundSyncConnected()) {
+            this.isForeground = true;
+        }
         applyInitialAppStateConnectivityGate({
             isForeground: this.isForeground,
             pauseController: this.pauseController,
@@ -1382,11 +1389,14 @@ class Sync {
 
           // Listen for app state changes to pause sync + run a single centralized resume pipeline.
           AppState.addEventListener('change', (nextAppState) => {
-              if (this.usesPersistentDesktopSync && nextAppState !== 'active') {
+              if (nextAppState !== 'active' && this.shouldKeepBackgroundSyncConnected()) {
                   this.clearNativeInactiveCheckpointTimer();
                   this.isForeground = true;
                   setServerReachabilityNetworkAllowed(true);
                   this.pauseController.resume();
+                  if (!this.usesPersistentDesktopSync) {
+                      this.flushBackgroundSyncCheckpointsNow();
+                  }
                   return;
               }
               if (nextAppState === 'active') {
@@ -1465,6 +1475,14 @@ class Sync {
                           }
                       }
                       if (state === 'hidden') {
+                          if (this.shouldKeepBackgroundSyncConnected()) {
+                              this.deferredWebVisibilityTeardown = null;
+                              this.isForeground = true;
+                              setServerReachabilityNetworkAllowed(true);
+                              this.pauseController.resume();
+                              this.flushBackgroundSyncCheckpointsNow();
+                              return;
+                          }
                           pauseForWebBackground('Sync.stopServerReachabilitySupervisors.visibility');
                           return;
                       }
@@ -6040,7 +6058,7 @@ class Sync {
                           this.resetSessionTranscriptState(sid);
                           this.sessionReceivedMessages.set(sid, receivedMessages.get(sid) ?? new Map());
                       }
-                      this.applyMessages(sid, messages);
+                      this.applyMessages(sid, messages, { notifyActivity: false });
                   },
                   onTaskLifecycleEvent: (event) => this.applySessionThinkingFromTaskLifecycle(sessionId, event),
                   markMessagesLoaded: (sid) => {
@@ -6124,7 +6142,7 @@ class Sync {
                       isSessionKnown: (id) => this.isSessionKnownOnResolvedOwnerServer(id),
                       request: requestMessages,
                       sessionReceivedMessages: this.sessionReceivedMessages,
-                      applyMessages: (sid, messages) => this.applyMessages(sid, messages),
+                      applyMessages: (sid, messages) => this.applyMessages(sid, messages, { notifyActivity: false }),
                       onNormalizedMessages: (messages) => ingestWorkspaceMutationMessages(sessionId, messages),
                       onTaskLifecycleEvent: (event) => this.applySessionThinkingFromTaskLifecycle(sessionId, event),
                       onMessagesPage: (page) => {
@@ -6161,7 +6179,7 @@ class Sync {
                       isSessionKnown: (id) => this.isSessionKnownOnResolvedOwnerServer(id),
                       request: requestMessages,
                       sessionReceivedMessages: this.sessionReceivedMessages,
-                      applyMessages: (sid, messages) => this.applyMessages(sid, messages),
+                      applyMessages: (sid, messages) => this.applyMessages(sid, messages, { notifyActivity: false }),
                       onTaskLifecycleEvent: (event) => this.applySessionThinkingFromTaskLifecycle(sessionId, event),
                       markMessagesLoaded: (sid) => {
                           this.publishSessionMessagesHistoryStartCoverage(sid);
@@ -8462,7 +8480,7 @@ class Sync {
               markSessionTranscriptDeferred: (sessionId, marker) => this.markSessionTranscriptDeferred(sessionId, marker),
               markSessionTranscriptStale: (sessionId, marker) => this.markSessionTranscriptStale(sessionId, marker),
               markSessionStateHydrationDeferred: (sessionId) => this.markSessionStateHydrationDeferred(sessionId),
-              onReadyProjectionAdvance: (sessionId, seq) => this.notifyReadyProjectionAdvance(sessionId, seq),
+              onReadyProjectionAdvance: (sessionId, seq) => this.notifyReadyProjectionAdvance(sessionId, seq, sourceServerId),
               assumeUsers: (userIds) => this.assumeUsers(userIds),
               applyTodoSocketUpdates: (changes) => this.applyTodoSocketUpdates(changes),
               invalidateMachines: () => this.machinesSync.invalidate(),
@@ -8577,53 +8595,124 @@ class Sync {
         );
     }
 
-    private shouldNotifyReadyProjectionSeq(sessionId: string, seq: number | null): boolean {
-        if (seq === null) return true;
-        if (!Number.isFinite(seq)) return true;
+    private readLocalNotificationsEnabled(): boolean {
+        try {
+            if (typeof storage !== 'undefined' && typeof storage.getState === 'function') {
+                return storage.getState().localSettings.localNotificationsEnabled !== false;
+            }
+        } catch {
+            // `storage` can still be in module initialization when `new Sync()` runs via a cycle.
+        }
+        return loadLocalSettings().localNotificationsEnabled !== false;
+    }
+
+    private shouldKeepBackgroundSyncConnected(): boolean {
+        if (this.usesPersistentDesktopSync) return true;
+        if (Platform.OS !== 'web') return false;
+        if (isWebMobileHost()) return false;
+        if (!this.readLocalNotificationsEnabled()) return false;
+        return readBrowserNotificationPermission() === 'granted';
+    }
+
+    private canApplyLiveTranscriptReadyForSession(sessionId: string, sourceServerId?: string | null): boolean {
+        const session = storage.getState().sessions[sessionId];
+        if (!session) return false;
+        const canDecrypt = session.encryptionMode === 'plain'
+            || Boolean(this.encryption?.getSessionEncryption(sessionId));
+        if (!canDecrypt) return false;
+        if (this.syncTuning.sessionRealtimeProjectionMode !== 'enabled') {
+            return true;
+        }
+        const consumption = resolveSessionLiveConsumption(sessionId, sourceServerId);
+        return consumption.isVisible || consumption.isFullContentConsumer;
+    }
+
+    private advanceReadyProjectionProgress(
+        sessionId: string,
+        seq: number | null,
+        wantActivity: boolean,
+    ): Readonly<{ notifyVoice: boolean; notifyActivity: boolean }> {
+        if (seq === null || !Number.isFinite(seq)) {
+            return { notifyVoice: true, notifyActivity: wantActivity };
+        }
         const normalizedSeq = Math.trunc(seq);
         const previous = this.readyNotificationProgressBySessionId[sessionId];
-        if (previous && previous.seq >= normalizedSeq) return false;
+        if (previous && previous.seq >= normalizedSeq) {
+            return { notifyVoice: false, notifyActivity: false };
+        }
         this.readyNotificationProgressBySessionId = {
             ...this.readyNotificationProgressBySessionId,
             [sessionId]: {
                 seq: normalizedSeq,
                 transcriptNotified: false,
+                activityNotified: wantActivity,
             },
         };
-        return true;
+        return { notifyVoice: true, notifyActivity: wantActivity };
     }
 
-    private shouldNotifyReadyFromMessages(sessionId: string, seq: number | null): boolean {
-        if (seq === null) return true;
-        if (!Number.isFinite(seq)) return true;
+    private advanceReadyFromMessagesProgress(
+        sessionId: string,
+        seq: number | null,
+        options: Readonly<{ notifyVoice: boolean; notifyActivity: boolean }>,
+    ): Readonly<{ notifyVoice: boolean; notifyActivity: boolean }> {
+        if (seq === null || !Number.isFinite(seq)) {
+            return {
+                notifyVoice: options.notifyVoice,
+                notifyActivity: options.notifyActivity,
+            };
+        }
         const normalizedSeq = Math.trunc(seq);
         const previous = this.readyNotificationProgressBySessionId[sessionId];
+        if (previous && previous.seq > normalizedSeq) {
+            return { notifyVoice: false, notifyActivity: false };
+        }
         if (!previous || previous.seq < normalizedSeq) {
             this.readyNotificationProgressBySessionId = {
                 ...this.readyNotificationProgressBySessionId,
                 [sessionId]: {
                     seq: normalizedSeq,
-                    transcriptNotified: true,
+                    transcriptNotified: options.notifyVoice,
+                    activityNotified: true,
                 },
             };
-            return true;
+            return {
+                notifyVoice: options.notifyVoice,
+                notifyActivity: options.notifyActivity,
+            };
         }
-        if (previous.seq === normalizedSeq && previous.transcriptNotified === false) {
+        const shouldNotifyVoice = options.notifyVoice && previous.transcriptNotified === false;
+        const shouldNotifyActivity = options.notifyActivity && previous.activityNotified === false;
+        const nextTranscriptNotified = previous.transcriptNotified || shouldNotifyVoice;
+        const nextActivityNotified = true;
+        if (
+            nextTranscriptNotified !== previous.transcriptNotified
+            || nextActivityNotified !== previous.activityNotified
+        ) {
             this.readyNotificationProgressBySessionId = {
                 ...this.readyNotificationProgressBySessionId,
                 [sessionId]: {
                     seq: normalizedSeq,
-                    transcriptNotified: true,
+                    transcriptNotified: nextTranscriptNotified,
+                    activityNotified: nextActivityNotified,
                 },
             };
-            return true;
         }
-        return false;
+        return {
+            notifyVoice: shouldNotifyVoice,
+            notifyActivity: shouldNotifyActivity,
+        };
     }
 
-    private notifyReadyProjectionAdvance(sessionId: string, seq: number): void {
-        if (!this.shouldNotifyReadyProjectionSeq(sessionId, seq)) return;
-        voiceHooks.onReady(sessionId, []);
+    private notifyReadyProjectionAdvance(sessionId: string, seq: number, sourceServerId?: string | null): void {
+        const wantActivity = !this.canApplyLiveTranscriptReadyForSession(sessionId, sourceServerId);
+        const decision = this.advanceReadyProjectionProgress(sessionId, seq, wantActivity);
+        if (decision.notifyVoice) {
+            voiceHooks.onReady(sessionId, []);
+        }
+        if (decision.notifyActivity) {
+            notifyActivityReady(sessionId, [], seq);
+        }
     }
 
     private applyMessages = (
@@ -8666,6 +8755,12 @@ class Sync {
         }
         const notifyVoice = options?.notifyVoice !== false;
         const notifyActivity = options?.notifyActivity ?? notifyVoice;
+        const readyDecision = result.hasReadyEvent
+            ? this.advanceReadyFromMessagesProgress(sessionId, result.latestReadyEventSeq, {
+                notifyVoice,
+                notifyActivity,
+            })
+            : { notifyVoice: false, notifyActivity: false };
         if (notifyVoice || notifyActivity) {
             let m: Message[] = [];
             for (let messageId of result.changed) {
@@ -8680,13 +8775,11 @@ class Sync {
             if (notifyVoice && liveEffectMessages.length > 0) {
                 voiceHooks.onMessages(sessionId, liveEffectMessages);
             }
-            if (result.hasReadyEvent && this.shouldNotifyReadyFromMessages(sessionId, result.latestReadyEventSeq)) {
-                if (notifyVoice) {
-                    voiceHooks.onReady(sessionId, liveEffectMessages);
-                }
-                if (notifyActivity) {
-                    notifyActivityReady(sessionId, liveEffectMessages, result.latestReadyEventSeq);
-                }
+            if (readyDecision.notifyVoice) {
+                voiceHooks.onReady(sessionId, liveEffectMessages);
+            }
+            if (readyDecision.notifyActivity) {
+                notifyActivityReady(sessionId, liveEffectMessages, result.latestReadyEventSeq);
             }
         }
         return result;

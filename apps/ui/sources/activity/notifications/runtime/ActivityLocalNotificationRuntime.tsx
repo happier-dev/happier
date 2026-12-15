@@ -81,9 +81,10 @@ function shouldSuppressSameSessionNotification(event: ActivityLocalNotificationE
         return false;
     }
 
-    // A browser tab or the desktop app can keep a session open while the person works elsewhere.
+    // Browser web notifies for the open session too (subject to the in-app notification setting).
+    // The desktop app keeps same-session suppression while its window is actively viewed.
     if (Platform.OS === 'web') {
-        return isHostActivelyViewed();
+        return isTauriDesktop() && isHostActivelyViewed();
     }
 
     return true;
@@ -140,7 +141,8 @@ export function ActivityLocalNotificationRuntime(): React.ReactElement | null {
                 return;
             }
 
-            const session = storage.getState().sessions[event.sessionId];
+            const state = storage.getState();
+            const session = state.sessions[event.sessionId] ?? state.sessionListRenderables[event.sessionId];
             const notification = buildActivityLocalNotificationContent({
                 event,
                 session,

@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('react-native', async () => {
     const { createReactNativeWebMock } = await import('@/dev/testkit/mocks/reactNative');
@@ -19,9 +19,10 @@ vi.mock('@/track', () => ({
     tracking: null,
 }));
 
+const apiRequestMock = vi.hoisted(() => vi.fn());
 vi.mock('@/sync/api/session/apiSocket', () => ({
     apiSocket: {
-        request: vi.fn(),
+        request: apiRequestMock,
         emitWithAck: vi.fn(),
         send: vi.fn(),
         onMessage: vi.fn(),
@@ -64,23 +65,31 @@ vi.mock('@/activity/notifications/runtime/activityLocalNotificationBus', () => (
     notifyActivityReady: (...args: unknown[]) => notifyActivityReadyMock(...args),
 }));
 
+import { clearActiveViewingSessionsForServerScopeReset, markSessionVisible } from './domains/session/activeViewingSession';
 import { storage } from './domains/state/storage';
 import type { Session } from './domains/state/storageTypes';
 import type { NormalizedMessage } from './typesRaw';
 
 const initialStorageState = storage.getState();
 
-type SyncReadyNotificationTestAccess = Readonly<{
-    notifyReadyProjectionAdvance: (sessionId: string, seq: number) => void;
-    applyMessages: (sessionId: string, messages: NormalizedMessage[]) => unknown;
+type SyncReadyNotificationTestAccess = {
+    notifyReadyProjectionAdvance: (sessionId: string, seq: number, sourceServerId?: string | null) => void;
+    applyMessages: (sessionId: string, messages: NormalizedMessage[], options?: { notifyVoice?: boolean; notifyActivity?: boolean }) => unknown;
+    refreshSessionMessages: (sessionId: string) => Promise<void>;
     disconnectServer: () => void;
-}>;
+    encryption: { getSessionEncryption: (sessionId: string) => null };
+    activeServerSessionIds: Set<string>;
+    hasFetchedSessionsSnapshotForActiveServer: boolean;
+    isForeground: boolean;
+    sessionMaterializedMaxSeqById: Record<string, number>;
+};
 
-function createSession(sessionId: string): Session {
+function createSession(sessionId: string, options: Readonly<{ seq?: number }> = {}): Session {
     const now = Date.now();
     return {
         id: sessionId,
-        seq: 0,
+        seq: options.seq ?? 0,
+        encryptionMode: 'plain',
         createdAt: now,
         updatedAt: now,
         active: true,
@@ -120,9 +129,60 @@ function assistantTextMessage(seq: number, text: string): NormalizedMessage {
     };
 }
 
+function plainReadyApiMessage(seq: number) {
+    return {
+        id: `api-ready-${seq}`,
+        seq,
+        localId: null,
+        createdAt: 1_000 + seq,
+        updatedAt: 1_000 + seq,
+        content: {
+            t: 'plain',
+            v: {
+                role: 'agent',
+                content: {
+                    type: 'event',
+                    id: `evt-ready-${seq}`,
+                    data: { type: 'ready' },
+                },
+            },
+        },
+    };
+}
+
+function plainAssistantApiMessage(seq: number, text: string) {
+    return {
+        id: `api-assistant-${seq}`,
+        seq,
+        localId: null,
+        createdAt: 1_000 + seq,
+        updatedAt: 1_000 + seq,
+        content: {
+            t: 'plain',
+            v: {
+                role: 'agent',
+                content: {
+                    type: 'output',
+                    data: {
+                        type: 'assistant',
+                        uuid: `api-assistant-${seq}`,
+                        parentUuid: null,
+                        message: {
+                            role: 'assistant',
+                            content: [{ type: 'text', text }],
+                        },
+                    },
+                },
+            },
+        },
+    };
+}
+
 describe('Sync ready notification dedupe', () => {
     beforeEach(async () => {
+        clearActiveViewingSessionsForServerScopeReset();
         storage.setState(initialStorageState, true);
+        apiRequestMock.mockReset();
         voiceOnReadyMock.mockReset();
         voiceOnMessagesMock.mockReset();
         notifyActivityReadyMock.mockReset();
@@ -131,12 +191,21 @@ describe('Sync ready notification dedupe', () => {
         sync.disconnectServer();
     });
 
-    it('upgrades projection-only ready advancement with the later transcript payload without duplicating activity notifications', async () => {
+    afterEach(() => {
+        clearActiveViewingSessionsForServerScopeReset();
+    });
+
+    it('upgrades projection-only ready advancement with the later live transcript payload for a visible session', async () => {
         const { sync } = await import('./sync');
         const syncForTest = sync as unknown as SyncReadyNotificationTestAccess;
         storage.getState().applySessions([createSession('s1')]);
+        markSessionVisible('s1');
 
         syncForTest.notifyReadyProjectionAdvance('s1', 2);
+        expect(voiceOnReadyMock).toHaveBeenCalledTimes(1);
+        expect(voiceOnReadyMock).toHaveBeenNthCalledWith(1, 's1', []);
+        expect(notifyActivityReadyMock).not.toHaveBeenCalled();
+
         syncForTest.applyMessages('s1', [
             assistantTextMessage(1, 'Ready with transcript context'),
             readyMessage(2),
@@ -147,7 +216,6 @@ describe('Sync ready notification dedupe', () => {
         expect(notifyActivityReadyMock).toHaveBeenCalledTimes(2);
         // Each activity event carries the ready event's own sequence, the identity every tab shares.
         expect(notifyActivityReadyMock.mock.calls.map((call) => call[2])).toEqual([2, 3]);
-        expect(voiceOnReadyMock).toHaveBeenNthCalledWith(1, 's1', []);
         expect(voiceOnReadyMock).toHaveBeenNthCalledWith(
             2,
             's1',
@@ -169,6 +237,102 @@ describe('Sync ready notification dedupe', () => {
             ]),
             2,
         );
+    });
+
+    it('notifies activity immediately when ready projection advances for a hidden session without duplicating on transcript load', async () => {
+        const { sync } = await import('./sync');
+        const syncForTest = sync as unknown as SyncReadyNotificationTestAccess;
+        storage.getState().applySessions([createSession('s1')]);
+
+        syncForTest.notifyReadyProjectionAdvance('s1', 2);
+        expect(voiceOnReadyMock).toHaveBeenCalledTimes(1);
+        expect(notifyActivityReadyMock).toHaveBeenCalledTimes(1);
+        expect(notifyActivityReadyMock).toHaveBeenNthCalledWith(1, 's1', [], 2);
+
+        syncForTest.applyMessages('s1', [
+            assistantTextMessage(1, 'Ready with transcript context'),
+            readyMessage(2),
+        ]);
+        expect(voiceOnReadyMock).toHaveBeenCalledTimes(2);
+        expect(voiceOnReadyMock).toHaveBeenNthCalledWith(
+            2,
+            's1',
+            expect.arrayContaining([
+                expect.objectContaining({
+                    kind: 'agent-text',
+                    text: 'Ready with transcript context',
+                }),
+            ]),
+        );
+        expect(notifyActivityReadyMock).toHaveBeenCalledTimes(1);
+
+        syncForTest.applyMessages('s1', [readyMessage(3)]);
+        expect(voiceOnReadyMock).toHaveBeenCalledTimes(3);
+        expect(notifyActivityReadyMock).toHaveBeenCalledTimes(2);
+        expect(notifyActivityReadyMock).toHaveBeenNthCalledWith(2, 's1', [], 3);
+    });
+
+    it('suppresses activity notifications during historical snapshot, incremental catch-up, and tail-reset fetches while notifying for subsequent live ready turns', async () => {
+        const { sync } = await import('./sync');
+        const syncForTest = sync as unknown as SyncReadyNotificationTestAccess;
+        storage.getState().applySessions([createSession('s-hist', { seq: 2 })]);
+        syncForTest.encryption = { getSessionEncryption: () => null };
+        syncForTest.activeServerSessionIds = new Set(['s-hist']);
+        syncForTest.hasFetchedSessionsSnapshotForActiveServer = true;
+        syncForTest.isForeground = true;
+        markSessionVisible('s-hist');
+
+        apiRequestMock.mockResolvedValueOnce(new Response(
+            JSON.stringify({
+                messages: [
+                    plainAssistantApiMessage(1, 'Earlier answer'),
+                    plainReadyApiMessage(2),
+                ],
+                hasMore: false,
+                nextBeforeSeq: null,
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+        ));
+
+        await syncForTest.refreshSessionMessages('s-hist');
+        expect(notifyActivityReadyMock).not.toHaveBeenCalled();
+
+        // Replaying the same historical ready seq must still stay silent.
+        syncForTest.applyMessages('s-hist', [readyMessage(2)]);
+        expect(notifyActivityReadyMock).not.toHaveBeenCalled();
+
+        // Incremental catch-up (`fetchNewerPage`) for seq 4 must not notify either.
+        syncForTest.sessionMaterializedMaxSeqById['s-hist'] = 2;
+        storage.getState().applySessions([createSession('s-hist', { seq: 4 })]);
+        apiRequestMock.mockResolvedValueOnce(new Response(
+            JSON.stringify({
+                messages: [plainReadyApiMessage(4)],
+                hasMore: false,
+                nextAfterSeq: null,
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+        ));
+        await syncForTest.refreshSessionMessages('s-hist');
+        expect(notifyActivityReadyMock).not.toHaveBeenCalled();
+
+        // Large-gap tail reset (`fetchSnapshotLatestPage`) for seq 600 must not notify either.
+        syncForTest.sessionMaterializedMaxSeqById['s-hist'] = 4;
+        storage.getState().applySessions([createSession('s-hist', { seq: 600 })]);
+        apiRequestMock.mockResolvedValueOnce(new Response(
+            JSON.stringify({
+                messages: [plainReadyApiMessage(600)],
+                hasMore: false,
+                nextBeforeSeq: null,
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+        ));
+        await syncForTest.refreshSessionMessages('s-hist');
+        expect(notifyActivityReadyMock).not.toHaveBeenCalled();
+
+        // A strictly newer live turn DOES notify once.
+        syncForTest.applyMessages('s-hist', [readyMessage(601)]);
+        expect(notifyActivityReadyMock).toHaveBeenCalledTimes(1);
+        expect(notifyActivityReadyMock).toHaveBeenNthCalledWith(1, 's-hist', [], 601);
     });
 
     it('does not send recovered history to live message hooks while queue-dependent output still emits once', async () => {

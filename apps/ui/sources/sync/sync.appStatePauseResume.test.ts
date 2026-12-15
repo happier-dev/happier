@@ -1,6 +1,7 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { PauseController } from '@/utils/timing/pauseController';
+import { installBrowserNotificationApiStub } from '@/dev/testkit/mocks/browserNotification';
 import type { ServerAccountScope } from './domains/scope/serverAccountScope';
 import { createAccountSettingsScope } from './domains/settings/scope/accountSettingsScope';
 import { loadSessionMaterializedMaxSeqById } from './domains/state/persistence';
@@ -10,6 +11,7 @@ const appStateAddListener = vi.hoisted(() => vi.fn((_event: string, handler: (st
     appStateHandlers.add(handler);
     return { remove: vi.fn(() => appStateHandlers.delete(handler)) };
 }));
+const appStateCurrentState = vi.hoisted(() => ({ value: 'active' }));
 const isTauriDesktopState = vi.hoisted(() => ({ value: false }));
 
 vi.mock('react-native', async () => {
@@ -18,7 +20,9 @@ vi.mock('react-native', async () => {
         {
                         Platform: { OS: 'web' },
                         AppState: {
-                            currentState: 'active',
+                            get currentState() {
+                                return appStateCurrentState.value;
+                            },
                             addEventListener: appStateAddListener as any,
                         },
                     }
@@ -82,7 +86,12 @@ describe('sync AppState pause/resume', () => {
         apiSocketConnect.mockClear();
         invalidateAllServerReachabilitySupervisorsMock.mockClear();
         stopServerReachabilitySupervisorsMock.mockClear();
+        appStateCurrentState.value = 'active';
         isTauriDesktopState.value = false;
+    });
+
+    afterEach(() => {
+        vi.unstubAllGlobals();
     });
 
     it('rearms only current-scope durable outbox sessions once without mounting a session route', async () => {
@@ -728,6 +737,170 @@ describe('sync AppState pause/resume', () => {
         } finally {
             globalWithDocument.document = originalDocument;
             vi.useRealTimers();
+        }
+    });
+
+    function installWebBackgroundFixtures(params: Readonly<{
+        initialVisibility?: 'visible' | 'hidden';
+        permission?: NotificationPermission;
+        userAgent?: string;
+    }> = {}) {
+        if (params.permission) {
+            installBrowserNotificationApiStub(params.permission);
+        }
+        vi.stubGlobal('navigator', {
+            userAgent: params.userAgent ?? 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 Chrome/128.0.0.0 Safari/537.36',
+            maxTouchPoints: 0,
+        });
+
+        const documentHandlers = new Map<string, Set<() => void>>();
+        const windowHandlers = new Map<string, Set<() => void>>();
+        const documentStub = {
+            visibilityState: params.initialVisibility ?? 'visible',
+            addEventListener: (event: string, listener: () => void) => {
+                const set = documentHandlers.get(event) ?? new Set<() => void>();
+                set.add(listener);
+                documentHandlers.set(event, set);
+            },
+            removeEventListener: (event: string, listener: () => void) => {
+                documentHandlers.get(event)?.delete(listener);
+            },
+            dispatchEvent: (_event: unknown) => {},
+        };
+        vi.stubGlobal('document', documentStub);
+
+        const originalAddEventListener = globalThis.addEventListener;
+        const originalRemoveEventListener = globalThis.removeEventListener;
+        globalThis.addEventListener = ((event: string, listener: () => void) => {
+            const set = windowHandlers.get(event) ?? new Set<() => void>();
+            set.add(listener);
+            windowHandlers.set(event, set);
+        }) as typeof globalThis.addEventListener;
+        globalThis.removeEventListener = ((event: string, listener: () => void) => {
+            windowHandlers.get(event)?.delete(listener);
+        }) as typeof globalThis.removeEventListener;
+
+        return {
+            documentStub,
+            emitVisibility: (state: 'visible' | 'hidden') => {
+                documentStub.visibilityState = state;
+                for (const handler of documentHandlers.get('visibilitychange') ?? []) {
+                    handler();
+                }
+            },
+            emitWindowEvent: (event: 'pagehide' | 'freeze') => {
+                for (const handler of windowHandlers.get(event) ?? []) {
+                    handler();
+                }
+            },
+            restoreWindowListeners: () => {
+                globalThis.addEventListener = originalAddEventListener;
+                globalThis.removeEventListener = originalRemoveEventListener;
+            },
+        };
+    }
+
+    it('keeps desktop web sync connected while hidden or AppState backgrounded when browser notifications are granted, while flushing checkpoints', async () => {
+        const fixtures = installWebBackgroundFixtures({ initialVisibility: 'visible', permission: 'granted' });
+        try {
+            const { storage } = await import('./domains/state/storage');
+            storage.getState().applyLocalSettings({ localNotificationsEnabled: true });
+            const { sync } = await import('./sync');
+            const { isServerReachabilityNetworkAllowed } = await import('./runtime/connectivity/serverReachabilitySupervisorPool');
+            const scope = resolveTestSettingsScope();
+            const pauseController = (sync as unknown as { pauseController: PauseController }).pauseController;
+
+            (sync as any).pendingSettingsScope = scope;
+            (sync as any).sessionMaterializedMaxSeqById = { s1: 9 };
+            (sync as any).sessionMaterializedMaxSeqDirty = true;
+
+            fixtures.emitVisibility('hidden');
+
+            expect(pauseController.isPaused()).toBe(false);
+            expect(apiSocketDisconnect).not.toHaveBeenCalled();
+            expect(stopServerReachabilitySupervisorsMock).not.toHaveBeenCalled();
+            expect(isServerReachabilityNetworkAllowed()).toBe(true);
+            expect(loadSessionMaterializedMaxSeqById(scope)).toEqual({ s1: 9 });
+
+            (sync as any).sessionMaterializedMaxSeqById = { s1: 11 };
+            (sync as any).sessionMaterializedMaxSeqDirty = true;
+            const appStateHandler = Array.from(appStateHandlers)[0];
+            expect(appStateHandler).toBeTruthy();
+            appStateHandler!('background');
+
+            expect(pauseController.isPaused()).toBe(false);
+            expect(apiSocketDisconnect).not.toHaveBeenCalled();
+            expect(stopServerReachabilitySupervisorsMock).not.toHaveBeenCalled();
+            expect(isServerReachabilityNetworkAllowed()).toBe(true);
+            expect(loadSessionMaterializedMaxSeqById(scope)).toEqual({ s1: 11 });
+        } finally {
+            fixtures.restoreWindowListeners();
+        }
+    });
+
+    it('keeps desktop web sync connected on hidden startup when browser notifications are granted, but disconnects on pagehide and freeze', async () => {
+        appStateCurrentState.value = 'background';
+        const fixtures = installWebBackgroundFixtures({ initialVisibility: 'hidden', permission: 'granted' });
+        try {
+            const { storage } = await import('./domains/state/storage');
+            storage.getState().applyLocalSettings({ localNotificationsEnabled: true });
+            const { sync } = await import('./sync');
+            const { isServerReachabilityNetworkAllowed } = await import('./runtime/connectivity/serverReachabilitySupervisorPool');
+            const pauseController = (sync as unknown as { pauseController: PauseController }).pauseController;
+
+            expect(pauseController.isPaused()).toBe(false);
+            expect(apiSocketDisconnect).not.toHaveBeenCalled();
+            expect(isServerReachabilityNetworkAllowed()).toBe(true);
+
+            fixtures.emitWindowEvent('pagehide');
+            expect(pauseController.isPaused()).toBe(true);
+            expect(apiSocketDisconnect).toHaveBeenCalledTimes(1);
+            expect(isServerReachabilityNetworkAllowed()).toBe(false);
+
+            pauseController.resume();
+            fixtures.emitWindowEvent('freeze');
+            expect(pauseController.isPaused()).toBe(true);
+            expect(apiSocketDisconnect).toHaveBeenCalledTimes(2);
+        } finally {
+            fixtures.restoreWindowListeners();
+        }
+    });
+
+    it('pauses desktop web on visibility hidden when local notifications are disabled even if browser permission is granted', async () => {
+        const fixtures = installWebBackgroundFixtures({ initialVisibility: 'visible', permission: 'granted' });
+        try {
+            const { storage } = await import('./domains/state/storage');
+            storage.getState().applyLocalSettings({ localNotificationsEnabled: false });
+            const { sync } = await import('./sync');
+            const pauseController = (sync as unknown as { pauseController: PauseController }).pauseController;
+
+            fixtures.emitVisibility('hidden');
+
+            expect(pauseController.isPaused()).toBe(true);
+            expect(apiSocketDisconnect).toHaveBeenCalledTimes(1);
+        } finally {
+            fixtures.restoreWindowListeners();
+        }
+    });
+
+    it('pauses mobile web on visibility hidden even when browser notifications are enabled and granted', async () => {
+        const fixtures = installWebBackgroundFixtures({
+            initialVisibility: 'visible',
+            permission: 'granted',
+            userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 Mobile/15E148 Safari/604.1',
+        });
+        try {
+            const { storage } = await import('./domains/state/storage');
+            storage.getState().applyLocalSettings({ localNotificationsEnabled: true });
+            const { sync } = await import('./sync');
+            const pauseController = (sync as unknown as { pauseController: PauseController }).pauseController;
+
+            fixtures.emitVisibility('hidden');
+
+            expect(pauseController.isPaused()).toBe(true);
+            expect(apiSocketDisconnect).toHaveBeenCalledTimes(1);
+        } finally {
+            fixtures.restoreWindowListeners();
         }
     });
 });
