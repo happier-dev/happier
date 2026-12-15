@@ -13,6 +13,7 @@ import { ACTION_TYPE_MAP_ENTRY, ACTION_TYPE_MAP_REPAIR, actionDtoPathsTouched, i
 import { readBundledPluginPublicationFailures } from './bundledPluginPublicationFailure.mjs';
 import { BUNDLED_MANIFEST_ASSET, selectBundledManifestChecks } from './commitPluginManifests.mjs';
 import { COMMIT_GATE_DISK_LOW } from './commitGateScratch.mjs';
+import { projectionInspectionConcurrency } from './commitWriterLock.mjs';
 import { COMMIT_SOURCE_PATH, createRevisionViewReader, rootsDependingOnSources } from './commitProducerClosure.mjs';
 import { parsePnpmWorkspacePackages } from '../../apps/stack/scripts/utils/proc/workspace_package_manifests.mjs';
 import { BUNDLED_MANIFEST_GRAPH, ENTRY_GRAPHS } from '../../apps/stack/scripts/perf/entry-graphs.mjs';
@@ -1503,7 +1504,10 @@ export async function renderBundledProductOutputs({ repo, base, tree, paths, env
       entrypoint: join(dir, BUNDLED_MANIFEST_GRAPH.entry),
       nodeArgs: ['--conditions=happier-source', '--import', join(dir, 'packages/cli-common/registerSourceRuntime.mjs')],
       args: ['--root', dir, '--mode', 'write', ...workspaceArgs], cwd: dir,
-      env: { ...treeEnvironment(dir, env), HAPPIER_WORKSPACE_BUNDLE_PUBLICATION_MODE: 'artifact' },
+      env: { ...treeEnvironment(dir, env), HAPPIER_WORKSPACE_BUNDLE_PUBLICATION_MODE: 'artifact',
+        // Only a regular publication seat can expand. Rolling and borrowed renders keep their normal width.
+        HAPPIER_BUNDLED_PLUGIN_INSPECTORS: scopedOnly === false && (!scoped || publication.selected.size > 1)
+          ? String(projectionInspectionConcurrency()) : '2' },
     });
     const result = scoped && publication.selected.size === 1
       ? await render({ ...env, HAPPIER_SOURCE_RUNTIME_TRANSFORM_DIR: '' })

@@ -4,7 +4,24 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { withCommitPreparation } from './commitWriterLock.mjs';
+import { withCommitPreparation, projectionInspectionConcurrency } from './commitWriterLock.mjs';
+
+test('publication expands isolated inspectors only with both process and shared headroom', () => {
+  const capacity = (cpus, sharedGiB, availableGiB) => projectionInspectionConcurrency({
+    cpus, availableBytes: availableGiB * 1024 ** 3,
+    readMemory: () => ({ availableMemoryKiB: sharedGiB * 1024 ** 2 }),
+  });
+  assert.equal(capacity(32, 24, 8), 4);
+  assert.equal(capacity(32, 20, 8), 3);
+  assert.equal(capacity(32, 24, 3), 1);
+  assert.equal(capacity(32, 0, 8), 1);
+  assert.equal(capacity(8, 24, 8), 2);
+  assert.equal(capacity(1, NaN, 8), 1);
+  assert.equal(capacity(32, 24, NaN), 2);
+  assert.equal(projectionInspectionConcurrency({
+    cpus: 32, availableBytes: 8 * 1024 ** 3, readMemory() { throw new Error('host measurement unavailable'); },
+  }), 2);
+});
 
 test('publication preparation admits four packets and grants the next seat in arrival order', async t => {
   const repo = mkdtempSync(join(tmpdir(), 'happier-commit-preparation-test-'));

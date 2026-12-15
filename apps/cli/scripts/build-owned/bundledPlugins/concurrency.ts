@@ -1,3 +1,7 @@
+export function readProjectionInspectionWidth(raw: string | undefined): number {
+  return raw && /^[1-4]$/.test(raw) ? Number(raw) : 2;
+}
+
 export async function mapWithConcurrency<T, R>(
   values: readonly T[],
   maxConcurrent: number,

@@ -95,7 +95,7 @@ import {
   type GeneratorMode,
   type ProjectionPublicationLease,
 } from './bundledPlugins/outputs.ts';
-import { mapWithConcurrency } from './bundledPlugins/concurrency.ts';
+import { mapWithConcurrency, readProjectionInspectionWidth } from './bundledPlugins/concurrency.ts';
 import { compactActionSchemas } from './bundledPlugins/actionSchemas.ts';
 import {
   prepareCanonicalRuntimeWorkspacePackages,
@@ -3033,7 +3033,8 @@ async function collectBundledPluginSourcePackages(
     ? await collectDaemonSources()
     : params.daemonProjectionsOnly
       ? await withTypescriptModuleInspectionSession(collectDaemonSources)
-      : await mapWithConcurrency(params.bundledPluginPackageNames, 2,
+      : await mapWithConcurrency(params.bundledPluginPackageNames,
+        readProjectionInspectionWidth(process.env.HAPPIER_BUNDLED_PLUGIN_INSPECTORS),
         packageName => withTypescriptModuleInspectionSession(() => collectSource(packageName)));
 
   const sourcePluginPackages = collectedSources.flatMap(

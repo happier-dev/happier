@@ -2,7 +2,9 @@ import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { closeSync, mkdirSync, openSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { availableParallelism } from 'node:os';
 import { join } from 'node:path';
+import { readLinuxAdmissionMemory } from '../../apps/stack/scripts/utils/proc/admission_memory.mjs';
 import { createFileChangeObserver, DEFAULT_FILE_CHANGE_CATCH_UP_MS } from '../../packages/cli-common/fileChangeObserver.mjs';
 import { readProcessInstanceFingerprintSync } from '../../packages/cli-common/processInstance.mjs';
 import { withJsonOwnerFileLock } from '../../apps/stack/scripts/utils/proc/jsonOwnerFileLock.mjs';
@@ -13,6 +15,31 @@ export const PUBLICATION_LOCK_WAIT_NOTICE_MS = 3000;
 
 const MAX_COMMIT_PREPARATIONS = 4;
 const PREPARATIONS_PER_CLASS = MAX_COMMIT_PREPARATIONS / 2;
+
+// The two ordinary seats may overlap one scoped borrower and the rolling writer.
+// These observations size parallel work only. They never hold up a publication.
+export function projectionInspectionConcurrency({
+  cpus = availableParallelism(), availableBytes = process.availableMemory(),
+  readMemory = process.platform === 'linux' ? readLinuxAdmissionMemory : undefined,
+} = {}) {
+  const renders = PREPARATIONS_PER_CLASS + 1 + 1;
+  const cores = Math.max(1, Math.floor(cpus / renders));
+  const fallback = Math.min(cores, 2);
+  if (!readMemory || !Number.isFinite(availableBytes)) return fallback;
+  let shared;
+  try {
+    shared = readMemory().availableMemoryKiB * 1024;
+  } catch {
+    return fallback;
+  }
+  if (!Number.isFinite(shared)) return fallback;
+  // Same four plugins on Linux peaked at 2.82 GiB with two inspectors and
+  // 3.69 GiB with four. Allow 2 GiB for the parent and 1 GiB per inspector,
+  // and stop at the widest measured configuration.
+  const budget = Math.min(availableBytes, shared / renders);
+  return Math.max(1, Math.min(4, cores, Math.floor(budget / 1024 ** 3) - 2));
+}
+
 const preparationOwner = /^active-(\d+)-[a-f0-9-]+$/u;
 const isQuickPreparation = name => name.endsWith('-0');
 

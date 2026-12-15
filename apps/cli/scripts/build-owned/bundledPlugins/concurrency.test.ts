@@ -1,8 +1,15 @@
 import { describe, expect, it, vi } from 'vitest';
 
-import { mapWithConcurrency } from './concurrency.ts';
+import { mapWithConcurrency, readProjectionInspectionWidth } from './concurrency.ts';
 
 describe('bundled Plugin projection concurrency', () => {
+  it('ignores malformed and oversized inspection hints while accepting a bounded publication width', () => {
+    for (const raw of [undefined, '', '-1', '1.5', 'Infinity', '105']) {
+      expect(readProjectionInspectionWidth(raw)).toBe(2);
+    }
+    for (const width of [1, 2, 3, 4]) expect(readProjectionInspectionWidth(String(width))).toBe(width);
+  });
+
   it('overlaps independent work without exceeding the configured bound', async () => {
     const releases: Array<() => void> = [];
     let active = 0;
