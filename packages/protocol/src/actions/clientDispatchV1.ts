@@ -125,13 +125,22 @@ export function currentUiContextReadClientRpcMethod(): string {
 /** The exact opener connection answers this room without native focus selection. */
 export const SIDE_CHAT_CURRENT_UI_CLIENT_RPC_METHOD = `${RPC_METHODS.UI_ACTION_EXECUTE}.current-context.side-chat`;
 
+/** Native Browser capture resolves its destination through an authenticated Machine's App socket. */
+export const BROWSER_CAPTURE_TARGET_CLIENT_RPC_METHOD = `${RPC_METHODS.UI_ACTION_EXECUTE}.current-context.browser-capture`;
+export const BrowserCaptureTargetRequestV1Schema = lazyZodSchema(() => z.strictObject({ v: z.literal(1) }));
+export const BrowserCaptureTargetResultV1Schema = lazyZodSchema(() => z.strictObject({
+  v: z.literal(1),
+  sessionId: z.nullable(z.string().check(z.trim(), z.minLength(1))),
+}));
+
 /** Opaque command ids bind follow-up execution to the App that produced the descriptor. */
 export function currentUiContextCommandClientRpcMethod(commandId: string): string {
   return `${RPC_METHODS.UI_ACTION_EXECUTE}.current-context.command.${encodeURIComponent(JSON.stringify(commandId))}`;
 }
 
 export function isCurrentUiContextClientRpcMethod(method: string): boolean {
-  if (method === currentUiContextReadClientRpcMethod() || method === SIDE_CHAT_CURRENT_UI_CLIENT_RPC_METHOD) return true;
+  if (method === currentUiContextReadClientRpcMethod() || method === SIDE_CHAT_CURRENT_UI_CLIENT_RPC_METHOD
+    || method === BROWSER_CAPTURE_TARGET_CLIENT_RPC_METHOD) return true;
   const prefix = `${RPC_METHODS.UI_ACTION_EXECUTE}.current-context.command.`;
   if (!method.startsWith(prefix)) return false;
   try {

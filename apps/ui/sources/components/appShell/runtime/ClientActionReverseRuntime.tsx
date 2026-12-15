@@ -9,7 +9,8 @@ import { useMachinePresenceMembership } from '@/sync/domains/machines/reachabili
 import { resolveServerScopedMachine } from '@/sync/domains/machines/resolveServerScopedMachine';
 import { isMachineSelectableForFleet } from '@/sync/domains/machines/administration/fleetUnion';
 import { createUiClientActionReverseHandler } from '@/sync/ops/actions/clientActionReverseDispatch';
-import { DESKTOP_UI_ACTION_CLIENT_RPC_METHOD, currentUiContextReadClientRpcMethod, isCurrentUiContextClientRpcMethod,
+import { BROWSER_CAPTURE_TARGET_CLIENT_RPC_METHOD, BrowserCaptureTargetRequestV1Schema,
+    DESKTOP_UI_ACTION_CLIENT_RPC_METHOD, currentUiContextReadClientRpcMethod, isCurrentUiContextClientRpcMethod,
     sessionUiActionClientRpcMethod, SIDE_CHAT_CURRENT_UI_CLIENT_RPC_METHOD } from '@happier-dev/protocol/actions/clientDispatchV1';
 let currentUiContextVoiceToolPortModulePromise: Promise<typeof import('@/components/appShell/currentUiContext/currentUiContextVoiceToolPort')> | null = null;
 function loadCurrentUiContextVoiceToolPortModule(): Promise<typeof import('@/components/appShell/currentUiContext/currentUiContextVoiceToolPort')> {
@@ -25,11 +26,13 @@ import { readPluginUiAccountExecutableOrigin } from '@/sync/domains/plugins/ui/p
 import { useOptionalCurrentUiContextReader } from '@/components/appShell/currentUiContext/CurrentUiContextProvider';
 import { getDesktopAppWindowMountedSurfaces, subscribeDesktopAppWindowMountedSurfaces } from '@/desktop/window/appWindowSurface';
 import { readSessionUiSocketMembership } from '@/sync/domains/session/sessionUiSocketMembership';
-import { desktopHostKind } from '@/utils/platform/desktopHost';
+import { getRouteAnchorSessionAddress } from '@/sync/domains/session/sessionSurfaceVisibility';
+import { desktopHostKind, getDesktopHostWindowLabel } from '@/utils/platform/desktopHost';
 import { useMountedClientActionMethods } from './mountedClientActionAddresses';
 
 function useMachineClientActionBindings({
-    serverId, generation, accountId, machineIds, methods, sessionId, readCurrentSessionId, contributedMachineIds,
+    serverId, generation, accountId, machineIds, methods, sessionId, readCurrentSessionId,
+    readBrowserCaptureSessionId, contributedMachineIds,
 }: Readonly<{
     serverId: string | null;
     generation: number;
@@ -38,6 +41,7 @@ function useMachineClientActionBindings({
     methods: readonly string[];
     sessionId: string | null;
     readCurrentSessionId?: () => string | null;
+    readBrowserCaptureSessionId: () => string | null;
     contributedMachineIds: ReadonlySet<string>;
 }>): void {
     const [bindings] = React.useState(() => ({ current: new Map<string, Map<string, () => void>>() }));
@@ -97,12 +101,19 @@ function useMachineClientActionBindings({
                             },
                         })(params, context);
                     }
-                    : createUiClientActionReverseHandler({ ...binding, machineId });
+                    : method === BROWSER_CAPTURE_TARGET_CLIENT_RPC_METHOD
+                        ? async (params: unknown, context?: Readonly<{ signal: AbortSignal }>) => ({
+                            v: 1,
+                            sessionId: mounted && binding.isCurrent() && context && !context.signal.aborted
+                                && BrowserCaptureTargetRequestV1Schema.safeParse(params).success
+                                ? readBrowserCaptureSessionId() : null,
+                        })
+                        : createUiClientActionReverseHandler({ ...binding, machineId });
                 const unregister = apiSocket.registerMachineScopedRpcHandler(machineId, method, handler, { settleInFlight: true });
                 registered.set(method, () => { mounted = false; unregister(); });
             }
         }
-    }, [serverId, generation, accountId, machineIds, methods, contributedMachineIds]);
+    }, [serverId, generation, accountId, machineIds, methods, readBrowserCaptureSessionId, contributedMachineIds]);
 }
 
 /**
@@ -140,6 +151,19 @@ export function ClientActionReverseRuntime({ sideChatOnly = false }: Readonly<{ 
         getDesktopAppWindowMountedSurfaces, getDesktopAppWindowMountedSurfaces);
     const currentUiReader = useOptionalCurrentUiContextReader();
     const currentSessionId = sideChatOnly ? null : currentUiReader?.readCurrentSessionId?.() ?? null;
+    // A native capture starts on another browser tab. The App's committed route still owns the draft destination.
+    const readBrowserCaptureSessionId = React.useCallback(() => {
+        const address = getRouteAnchorSessionAddress();
+        if (sideChatOnly || !serverId || !accountId || !address
+            || !areServerProfileIdentifiersEquivalent(address.serverId, serverId)) return null;
+        // Native exposes current focus, not last focus after Chrome takes it. Do not silently
+        // choose this route while another desktop window presents a different Session.
+        const windowId = getDesktopHostWindowLabel()?.replace(/^destination_/u, '');
+        const anotherSession = getDesktopAppWindowMountedSurfaces().some(surface =>
+            surface.windowId !== windowId && surface.homeId === serverId && surface.accountId === accountId
+            && surface.sessionId !== null && surface.sessionId !== address.sessionId);
+        return anotherSession ? null : address.sessionId;
+    }, [sideChatOnly, serverId, accountId]);
     // The authenticated Home responder is already elected by the native window owner.
     const desktopMethod = desktopHostKind() === 'tauri' ? DESKTOP_UI_ACTION_CLIENT_RPC_METHOD : null;
     const methods = React.useMemo(() => {
@@ -148,10 +172,11 @@ export function ClientActionReverseRuntime({ sideChatOnly = false }: Readonly<{ 
         return [...new Set([RPC_METHODS.UI_ACTION_EXECUTE, ...(desktopMethod ? [desktopMethod] : []), ...localMethods,
             ...windowSurfaces.flatMap(surface => surface.homeId === serverId && surface.accountId === accountId
                 ? surface.methods ?? [] : []),
-        ])].filter(isSocketRoom).concat(exact);
+        ])].filter(isSocketRoom).concat(exact, [BROWSER_CAPTURE_TARGET_CLIENT_RPC_METHOD]);
     }, [serverId, accountId, desktopMethod, localMethods, windowSurfaces, sideChatOnly]);
     // Registration belongs to the runtime, without one React mount per Machine or method.
     useMachineClientActionBindings({ serverId, generation, accountId, machineIds: selectableMachineIds, methods,
-        sessionId: currentSessionId, readCurrentSessionId: currentUiReader?.readCurrentSessionId, contributedMachineIds });
+        sessionId: currentSessionId, readCurrentSessionId: currentUiReader?.readCurrentSessionId,
+        readBrowserCaptureSessionId, contributedMachineIds });
     return null;
 }

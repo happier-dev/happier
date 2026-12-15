@@ -5,7 +5,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PassThrough } from 'node:stream';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { FeaturesResponseSchema } from '@happier-dev/protocol';
+import { FeaturesResponseSchema, RPC_ERROR_CODES } from '@happier-dev/protocol';
+import { BROWSER_CAPTURE_TARGET_CLIENT_RPC_METHOD, BrowserCaptureTargetResultV1Schema } from '@happier-dev/protocol/actions/clientDispatchV1';
 import { BrowserEventBatchV1Schema } from '@happier-dev/protocol/browser/events/v1';
 import { browserViewKey } from '@happier-dev/protocol/browser/view/key';
 import { MachineLiveStreamStartRequestV1Schema } from '@happier-dev/protocol/machines/peer/mediation/stream/v1';
@@ -640,8 +641,15 @@ describe('daemon live extension bridge wiring (composed)', () => {
     const handedOffTabs: unknown[] = [];
     const fakeMachineClient = {
       hasConnectedClientRpcHandler: () => true,
-      callConnectedClientRpc: async (_method: string, params: unknown) => {
+      callConnectedClientRpc: async (method: string, params: unknown) => {
         const req = params as Record<string, unknown>;
+        if (method === BROWSER_CAPTURE_TARGET_CLIENT_RPC_METHOD) {
+          return {
+            ok: true as const,
+            result: BrowserCaptureTargetResultV1Schema.parse({ v: 1, sessionId: null }),
+            answeringClientId: 'native-host-home-app',
+          };
+        }
         if (req.actionId === 'session.authoring.open') {
           handedOffTabs.push(req.input);
           return { ok: true as const, result: { v: 1, execution: { ok: true, result: { kind: 'browser_tab_handoff_opened' } } } };
@@ -660,7 +668,7 @@ describe('daemon live extension bridge wiring (composed)', () => {
             },
           };
         }
-        return { ok: false as const, errorCode: 'client_not_available' };
+        return { ok: false as const, errorCode: RPC_ERROR_CODES.CLIENT_NOT_AVAILABLE };
       },
     };
 
@@ -985,15 +993,22 @@ describe('daemon live extension bridge wiring (composed)', () => {
       { target: { serverId: 'home-1', sessionId: 'sess-sidechat-1' }, collapsed: false, focused: true },
     ];
     let connectedClient = true;
+    let targetFailure: string | undefined;
 
     const fakeApiMachine = {
       hasConnectedClientRpcHandler: () => connectedClient,
-      callConnectedClientRpc: async (method: string, params: unknown) => {
+      callConnectedClientRpc: async (method: string, params: unknown, options?: { principalAccountId?: string; answeringClient?: { requireSingle?: boolean } }) => {
         if (!connectedClient) {
-          return { ok: false as const, errorCode: 'client_not_available' };
+          return { ok: false as const, errorCode: RPC_ERROR_CODES.CLIENT_NOT_AVAILABLE };
         }
         const req = params as Record<string, unknown>;
         clientRpcCalls.push({ method, params: req });
+        if (method === BROWSER_CAPTURE_TARGET_CLIENT_RPC_METHOD) {
+          if (targetFailure) return { ok: false as const, errorCode: targetFailure };
+          expect(req).toEqual({ v: 1 });
+          expect(options).toMatchObject({ principalAccountId: custodianAccountId, answeringClient: { requireSingle: true } });
+          return { ok: true as const, result: { v: 1, sessionId: currentSessionId }, answeringClientId: 'app-with-session' };
+        }
         const actionId = req.actionId;
         if (actionId === 'ui.current_context.read') {
           return {
@@ -1003,16 +1018,7 @@ describe('daemon live extension bridge wiring (composed)', () => {
               execution: {
                 ok: true,
                 result: {
-                  navigation: { area: 'session', screen: 'session.view' },
-                  ...(currentSessionId
-                    ? {
-                        entity: {
-                          kind: 'session',
-                          label: 'Active Session',
-                          reference: { sessionId: currentSessionId },
-                        },
-                      }
-                    : {}),
+                  navigation: { area: 'session', screen: 'session/:id', presentation: 'screen' },
                   commands: [],
                 },
               },
@@ -1057,7 +1063,8 @@ describe('daemon live extension bridge wiring (composed)', () => {
 
     const publication = createBrowserRoutePublication({
       readSessionAccountId: (sessionId) =>
-        sessionId === 'sess-active-from-ui' || sessionId === 'sess-bound-1' || sessionId === 'sess-sidechat-1'
+        sessionId === 'sess-other-account' ? 'other-account'
+        : sessionId === 'sess-active-from-ui' || sessionId === 'sess-bound-1' || sessionId === 'sess-sidechat-1'
           ? custodianAccountId
           : null,
       params: {
@@ -1087,7 +1094,7 @@ describe('daemon live extension bridge wiring (composed)', () => {
     });
 
     try {
-      // 1. Unbound Active Session capture resolves active session via ui.current_context.read and appends to composer draft via session.draft.append
+      // 1. Native capture appends to the exact App and Session even when its public snapshot has no address.
       const unboundActive = await extensionBridge.handleCaptureSubmit({
         kind: 'capture_submit',
         mode: 'tab',
@@ -1101,6 +1108,7 @@ describe('daemon live extension bridge wiring (composed)', () => {
       const unboundAppend = clientRpcCalls.find((c) => c.params.actionId === 'session.draft.append');
       expect(unboundAppend?.params.input).toMatchObject({
         sessionId: 'sess-active-from-ui',
+        clientId: 'app-with-session',
         browserContext: {
           contexts: expect.arrayContaining([expect.objectContaining({ kind: 'browserPageTextSummary', summary: 'Unbound active capture' })]),
         },
@@ -1167,8 +1175,30 @@ describe('daemon live extension bridge wiring (composed)', () => {
       expect(noOpenSideChat).toMatchObject({ captured: false, errorCode: 'capture_target_unavailable' });
       expect(stagedMessages).toHaveLength(0);
 
-      connectedClient = false;
+      currentSessionId = 'sess-other-account';
+      clientRpcCalls.length = 0;
+      const otherAccount = await extensionBridge.handleCaptureSubmit({
+        kind: 'capture_submit', mode: 'tab', destination: 'active_session',
+        url: 'https://app.example.com/review', title: 'Review', payload: { kind: 'tab', textExcerpt: 'Private capture' },
+      });
+      expect(otherAccount).toMatchObject({ captured: false, errorCode: 'permission_denied' });
+      expect(clientRpcCalls.some(call => call.params.actionId === 'session.draft.append')).toBe(false);
+
       currentSessionId = null;
+      const captureActive = () => extensionBridge.handleCaptureSubmit({
+        kind: 'capture_submit', mode: 'tab', destination: 'active_session',
+        payload: { kind: 'tab', textExcerpt: 'Capture recovery' },
+      });
+      // A settled Home response, an unreachable App and several answering Apps have different recovery.
+      expect(await captureActive()).toMatchObject({ captured: false, errorCode: 'capture_target_unavailable',
+        error: "Open the Session in Happier's main window, close other Session windows, then capture again." });
+      targetFailure = RPC_ERROR_CODES.CLIENT_AMBIGUOUS;
+      expect(await captureActive()).toMatchObject({ captured: false, errorCode: 'capture_target_unavailable',
+        error: 'More than one Happier app can receive this capture. Open the Session in one app, then capture again.' });
+      targetFailure = undefined;
+      connectedClient = false;
+      expect(await captureActive()).toMatchObject({ captured: false, errorCode: 'adapter_unavailable',
+        error: "Happier isn't reachable. Open Happier, then capture again." });
       const offlineActive = await extensionBridge.handleCaptureSubmit({
         kind: 'capture_submit',
         mode: 'tab',
@@ -1181,6 +1211,70 @@ describe('daemon live extension bridge wiring (composed)', () => {
       expect(offlineActive).toMatchObject({ captured: false, errorCode: 'capture_target_unavailable' });
       expect(stagedMessages).toHaveLength(0);
     } finally {
+      await publication.dispose();
+      extensionBridge.dispose();
+    }
+  });
+
+  it.each(['request', 'shutdown'] as const)('settles scoped Browser capture target resolution when %s is cancelled', async cancelled => {
+    const custodianAccountId = 'acct-capture-cancel';
+    const extensionBridge = createExtensionCdpControlTransport({ custodianAccountId });
+    const shutdown = new AbortController();
+    const request = new AbortController();
+    const published: { routes?: BrowserDaemonControlRoutes } = {};
+    let observedSignal: AbortSignal | undefined;
+    let markStarted: (() => void) | undefined;
+    const started = new Promise<void>(resolve => { markStarted = resolve; });
+    // Socket transport waits until its admitted caller cancels; internal capture owners remain real.
+    const fakeApiMachine = {
+      callConnectedClientRpc: async (method: string, _params: unknown, options?: { signal?: AbortSignal }) => {
+        expect(method).toBe(BROWSER_CAPTURE_TARGET_CLIENT_RPC_METHOD);
+        observedSignal = options?.signal;
+        markStarted?.();
+        if (!observedSignal) throw new Error('Expected the capture target cancellation signal');
+        const signal = observedSignal;
+        return await new Promise<{ ok: false; error: string }>(resolve => {
+          const stop = () => resolve({ ok: false, error: 'RPC call failed' });
+          if (signal.aborted) stop();
+          else signal.addEventListener('abort', stop, { once: true });
+        });
+      },
+    };
+    const publication = createBrowserRoutePublication({
+      params: {
+        machineId: 'machine-capture-cancel', serverId: 'home-capture-cancel',
+        credentials: { token: 'test-token', encryption: { type: 'legacy', secret: new Uint8Array(32) } },
+        serverBaseUrl: homeUrl,
+        daemonSessionMutationCustody: {
+          stageTranscriptEvent: async () => ({ persisted: true, delivered: true }),
+          stageTranscriptMessage: async () => {},
+        },
+        getApiMachineForSessions: () => fakeApiMachine as unknown as import('@/api/apiMachine').ApiMachineClient,
+        extensionBridge, extensionBridgeCustodianAccountId: custodianAccountId,
+        browserDaemonFeatureGate: { isEnabled: () => true, refresh: async () => {} },
+        onBrowserControlRoutesReady: value => { published.routes = value; }, processEnv: {},
+      },
+      readSessionAccountId: () => custodianAccountId,
+      runtimeActionRouteProviderTarget: {}, resolveServerFeaturesSnapshot: () => undefined,
+      setGuardBrowserResourceOwner: () => {}, shutdownSignal: shutdown.signal,
+    });
+    publication.publishBrowserRouteOwners();
+    if (!published.routes?.bridge) throw new Error('Expected the production Browser capture Action route');
+    const pending = published.routes.bridge.execute('browser.bridge.captureToTarget', {
+      mode: 'tab', destination: 'active_session', payload: { kind: 'tab', textExcerpt: 'Cancelled capture' },
+    }, { signal: request.signal, authorization: {
+      kind: 'session.browser', actorAccountId: custodianAccountId, custodianAccountId,
+    } });
+    try {
+      await started;
+      expect(observedSignal?.aborted).toBe(false);
+      (cancelled === 'request' ? request : shutdown).abort();
+      expect(observedSignal?.aborted).toBe(true);
+      expect(await pending).toMatchObject({ status: 'failed', message: 'Browser capture was cancelled.' });
+    } finally {
+      request.abort();
+      shutdown.abort();
+      await pending;
       await publication.dispose();
       extensionBridge.dispose();
     }
@@ -1300,16 +1394,12 @@ describe('daemon live extension bridge wiring (composed)', () => {
     }
   });
 
-  it('resolves unbound active_session from pin/target in ui.current_context.read and invokes ui.side_chat.open when no Side Chat is open (AUDIT-W6A)', async () => {
+  it('uses the current App route when Active Session is chosen or the Side Chat host is unavailable', async () => {
     const custodianAccountId = 'acct-w6a-routing';
     const extensionBridge = createExtensionCdpControlTransport({ custodianAccountId });
     const stagedMessages: Array<Record<string, unknown>> = [];
     const clientRpcCalls: Array<{ method: string; params: Record<string, unknown> }> = [];
-    let currentContextSnapshot: Record<string, unknown> = {
-      navigation: { area: 'session', screen: 'session/:id', presentation: 'screen' },
-      detail: { pin: { kind: 'session', id: 'sess-from-pin' } },
-      commands: [],
-    };
+    let activeRouteSessionId: string | null = 'sess-active-route';
     let sideChatOpenStatus: 'applied' | 'unavailable' = 'applied';
     const sideChats: Array<{ focused: boolean; target: { serverId: string; sessionId: string } }> = [];
 
@@ -1319,17 +1409,8 @@ describe('daemon live extension bridge wiring (composed)', () => {
         const req = params as Record<string, unknown>;
         clientRpcCalls.push({ method, params: req });
         const actionId = String(req.actionId ?? '');
-        if (actionId === 'ui.current_context.read') {
-          return {
-            ok: true as const,
-            result: {
-              v: 1,
-              execution: {
-                ok: true,
-                result: currentContextSnapshot,
-              },
-            },
-          };
+        if (method === BROWSER_CAPTURE_TARGET_CLIENT_RPC_METHOD) {
+          return { ok: true as const, result: { v: 1, sessionId: activeRouteSessionId }, answeringClientId: 'app-with-session' };
         }
         if (actionId === 'ui.side_chat.list') {
           return {
@@ -1380,7 +1461,7 @@ describe('daemon live extension bridge wiring (composed)', () => {
 
     const publication = createBrowserRoutePublication({
       readSessionAccountId: (sessionId) =>
-        sessionId === 'sess-from-pin' || sessionId === 'sess-from-target'
+        sessionId === 'sess-active-route' || sessionId === 'sess-next-active-route'
           ? custodianAccountId
           : null,
       params: {
@@ -1410,36 +1491,28 @@ describe('daemon live extension bridge wiring (composed)', () => {
     });
 
     try {
-      // 1. Unbound active_session resolves canonical sessionId from snapshot.pin
-      const pinCapture = await extensionBridge.handleCaptureSubmit({
+      // The route owner supplies the exact Session and answering App.
+      const firstCapture = await extensionBridge.handleCaptureSubmit({
         kind: 'capture_submit',
         mode: 'tab',
         destination: 'active_session',
-        url: 'https://app.example.com/pin',
-        title: 'Pin Session',
-        payload: { kind: 'tab', textExcerpt: 'Pin body' },
+        url: 'https://app.example.com/first',
+        title: 'First Session',
+        payload: { kind: 'tab', textExcerpt: 'First body' },
       });
-      expect(pinCapture).toEqual({ captured: true });
+      expect(firstCapture).toEqual({ captured: true });
       expect(clientRpcCalls).toContainEqual(
         expect.objectContaining({
           params: expect.objectContaining({
             actionId: 'session.draft.append',
-            input: expect.objectContaining({ sessionId: 'sess-from-pin' }),
+            input: expect.objectContaining({ sessionId: 'sess-active-route' }),
           }),
         }),
       );
 
-      // 2. Unbound active_session resolves canonical sessionId from entity.reference.target
+      // Switching the App route supplies the new Session at the next capture.
       clientRpcCalls.length = 0;
-      currentContextSnapshot = {
-        navigation: { area: 'session', screen: 'session/:id', presentation: 'screen' },
-        entity: {
-          kind: 'session',
-          label: 'Target Session',
-          reference: { target: { serverId: 'home-w6a', sessionId: 'sess-from-target' } },
-        },
-        commands: [],
-      };
+      activeRouteSessionId = 'sess-next-active-route';
       const targetCapture = await extensionBridge.handleCaptureSubmit({
         kind: 'capture_submit',
         mode: 'tab',
@@ -1453,7 +1526,7 @@ describe('daemon live extension bridge wiring (composed)', () => {
         expect.objectContaining({
           params: expect.objectContaining({
             actionId: 'session.draft.append',
-            input: expect.objectContaining({ sessionId: 'sess-from-target' }),
+            input: expect.objectContaining({ sessionId: 'sess-next-active-route' }),
           }),
         }),
       );
@@ -1474,7 +1547,8 @@ describe('daemon live extension bridge wiring (composed)', () => {
           params: expect.objectContaining({
             actionId: 'ui.side_chat.open',
             input: {
-              target: { serverId: 'home-w6a', sessionId: 'sess-from-target' },
+              clientId: 'app-with-session',
+              target: { serverId: 'home-w6a', sessionId: 'sess-next-active-route' },
             },
           }),
         }),
@@ -1483,7 +1557,7 @@ describe('daemon live extension bridge wiring (composed)', () => {
         expect.objectContaining({
           params: expect.objectContaining({
             actionId: 'session.draft.append',
-            input: expect.objectContaining({ sessionId: 'sess-from-target' }),
+            input: expect.objectContaining({ sessionId: 'sess-next-active-route' }),
           }),
         }),
       );
@@ -1539,7 +1613,7 @@ describe('daemon live extension bridge wiring (composed)', () => {
       expect(clientRpcCalls).toContainEqual(expect.objectContaining({
         params: expect.objectContaining({
           actionId: 'session.draft.append',
-          input: expect.objectContaining({ sessionId: 'sess-from-target' }),
+          input: expect.objectContaining({ sessionId: 'sess-next-active-route' }),
         }),
       }));
 
@@ -1556,15 +1630,12 @@ describe('daemon live extension bridge wiring (composed)', () => {
       expect(clientRpcCalls).toContainEqual(expect.objectContaining({
         params: expect.objectContaining({
           actionId: 'session.draft.append',
-          input: expect.objectContaining({ sessionId: 'sess-from-target' }),
+          input: expect.objectContaining({ sessionId: 'sess-next-active-route' }),
         }),
       }));
 
-      // 5. Non-session current context fails closed for unbound active_session
-      currentContextSnapshot = {
-        navigation: { area: 'settings', screen: 'settings', presentation: 'screen' },
-        commands: [],
-      };
+      // A route without a Session has no capture target.
+      activeRouteSessionId = null;
       const nonSessionActive = await extensionBridge.handleCaptureSubmit({
         kind: 'capture_submit',
         mode: 'tab',

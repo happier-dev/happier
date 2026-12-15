@@ -9,6 +9,8 @@ import type { Socket } from 'socket.io-client';
 import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
 import { RPC_ERROR_CODES, RPC_METHODS } from '@happier-dev/protocol/rpc';
 import {
+    BROWSER_CAPTURE_TARGET_CLIENT_RPC_METHOD,
+    BrowserCaptureTargetResultV1Schema,
     currentUiContextReadClientRpcMethod,
     sessionUiActionClientRpcMethod,
     SIDE_CHAT_CURRENT_UI_CLIENT_RPC_METHOD,
@@ -561,6 +563,91 @@ describe('AuthenticatedAppRuntimeMounts', () => {
         await screen.unmount();
     });
 
+    it('serves native Browser capture from the committed Home route when no Session has UI focus', async () => {
+        const machineId = 'machine-browser-capture';
+        const screen = await mount({ isAuthenticated: true, isDesktopShell: false }, [machineId]);
+        const method = machineId + ':' + BROWSER_CAPTURE_TARGET_CLIENT_RPC_METHOD;
+        const { getFocusedSessionId, setRouteAnchorSessionId, clearRouteAnchorSessionId } =
+            await import('@/sync/domains/session/sessionSurfaceVisibility');
+        const { waitForHomeGovernance } = await import('@/dev/testkit/harness/homeGovernanceHarness');
+        await waitForHomeGovernance(() => expect(emittedMethods(SOCKET_RPC_EVENTS.REGISTER)).toContain(method));
+        const receive = sockets.find(candidate => candidate.listeners(SOCKET_RPC_EVENTS.REQUEST).length > 0)
+            ?.listeners(SOCKET_RPC_EVENTS.REQUEST)[0];
+        if (!receive) throw new Error('The restored Account has no inbound Socket SDK listener');
+        const invoke = async () => {
+            const callId = '1123456789abcdef0123456789abcdef';
+            const params = await socketRpcCodec.encodeParams({ mode: 'plain' }, { v: 1 }, { method, callId });
+            const ack = await new Promise<unknown>(resolve => { receive({ method, params }, resolve); });
+            return BrowserCaptureTargetResultV1Schema.parse(await socketRpcCodec.decodeResult(
+                { mode: 'plain' }, { ok: true, result: ack }, callId));
+        };
+        expect(getFocusedSessionId()).toBeNull();
+        expect(await invoke()).toEqual({ v: 1, sessionId: null });
+        try {
+            await act(async () => { setRouteAnchorSessionId('route-session', homeId); });
+            expect(await invoke()).toEqual({ v: 1, sessionId: 'route-session' });
+            await act(async () => { setRouteAnchorSessionId('next-route-session', homeId); });
+            expect(await invoke()).toEqual({ v: 1, sessionId: 'next-route-session' });
+            await act(async () => { clearRouteAnchorSessionId('next-route-session'); });
+            expect(await invoke()).toEqual({ v: 1, sessionId: null });
+            expect(emittedMethods(SOCKET_RPC_EVENTS.UNREGISTER)).not.toContain(method);
+        } finally {
+            await act(async () => { clearRouteAnchorSessionId('route-session'); clearRouteAnchorSessionId('next-route-session'); });
+            await screen.unmount();
+        }
+        expect(emittedMethods(SOCKET_RPC_EVENTS.UNREGISTER)).toContain(method);
+    });
+
+    it('excludes the answering desktop window before refusing another Session window for Browser capture', async () => {
+        host.desktop = true;
+        const machineId = 'machine-window-capture';
+        const sessionId = 'main-route-session';
+        const screen = await mount({ isAuthenticated: true, isDesktopShell: true }, [machineId]);
+        const method = machineId + ':' + BROWSER_CAPTURE_TARGET_CLIENT_RPC_METHOD;
+        const { setRouteAnchorSessionId, clearRouteAnchorSessionId } =
+            await import('@/sync/domains/session/sessionSurfaceVisibility');
+        const { observeDesktopAppWindowSurfaces, getDesktopAppWindowMountedSurfaces } = await import('@/desktop/window/appWindowSurface');
+        const stop = await observeDesktopAppWindowSurfaces();
+        const { waitForHomeGovernance } = await import('@/dev/testkit/harness/homeGovernanceHarness');
+        await act(async () => { setRouteAnchorSessionId(sessionId, homeId); });
+        await waitForHomeGovernance(() => expect(emittedMethods(SOCKET_RPC_EVENTS.REGISTER)).toContain(method));
+        const receive = sockets.find(candidate => candidate.listeners(SOCKET_RPC_EVENTS.REQUEST).length > 0)
+            ?.listeners(SOCKET_RPC_EVENTS.REQUEST)[0];
+        if (!receive) throw new Error('The restored Account has no inbound Socket SDK listener');
+        const invoke = async () => {
+            const callId = '1123456789abcdef0123456789abcdef';
+            const params = await socketRpcCodec.encodeParams({ mode: 'plain' }, { v: 1 }, { method, callId });
+            const ack = await new Promise<unknown>(resolve => { receive({ method, params }, resolve); });
+            return BrowserCaptureTargetResultV1Schema.parse(await socketRpcCodec.decodeResult(
+                { mode: 'plain' }, { ok: true, result: ack }, callId));
+        };
+        const presentOtherWindow = async (serverId: string, windowAccountId: string, windowId = 'another-window') => {
+            const surface = { windowId, homeId: serverId, accountId: windowAccountId,
+                sessionId: 'another-window-session', focused: windowId === 'main', methods: [currentUiContextReadClientRpcMethod()] };
+            expect(nativeListeners.get('desktopAppWindow://surface')?.size).toBeGreaterThan(0);
+            await act(async () => {
+                for (const listener of nativeListeners.get('desktopAppWindow://surface') ?? []) listener({ payload: surface });
+            });
+            expect(getDesktopAppWindowMountedSurfaces()).toContainEqual(surface);
+        };
+        try {
+            expect(await invoke()).toEqual({ v: 1, sessionId });
+            // Native reports a focused Side Chat under this same answering window.
+            await presentOtherWindow(connection!.serverId, accountId, 'main');
+            expect(await invoke()).toEqual({ v: 1, sessionId });
+            await presentOtherWindow(connection!.serverId, accountId);
+            expect(await invoke()).toEqual({ v: 1, sessionId: null });
+            await presentOtherWindow('another-home', accountId);
+            expect(await invoke()).toEqual({ v: 1, sessionId });
+            await presentOtherWindow(connection!.serverId, 'another-account');
+            expect(await invoke()).toEqual({ v: 1, sessionId });
+        } finally {
+            stop();
+            await act(async () => { clearRouteAnchorSessionId(sessionId); });
+            await screen.unmount();
+        }
+    });
+
     it('keeps a fixed reverse RPC surface across 690 Machines and Session switches', async () => {
         // Retained Machine count from the QA Account census.
         const machineIds = Array.from({ length: 690 }, (_, index) => 'fanout-machine-' + index);
@@ -575,17 +662,17 @@ describe('AuthenticatedAppRuntimeMounts', () => {
         </RuntimeComposition>;
         const screen = await mount({ isAuthenticated: true, isDesktopShell: false,
             children: <SessionScopeProbe /> }, machineIds);
-        const { setFocusedSessionId } = await import('@/sync/domains/session/sessionSurfaceVisibility');
+        const { setFocusedSessionId, setRouteAnchorSessionId } = await import('@/sync/domains/session/sessionSurfaceVisibility');
         const { flushHookEffects } = await import('@/dev/testkit');
         const methods = (event: string) => emittedMethods(event).filter(method => method.startsWith('fanout-machine-'));
         await flushHookEffects();
         const ownedMethods = new Set([RPC_METHODS.UI_ACTION_EXECUTE,
-            currentUiContextReadClientRpcMethod(), sessionUiActionClientRpcMethod()]);
+            currentUiContextReadClientRpcMethod(), sessionUiActionClientRpcMethod(), BROWSER_CAPTURE_TARGET_CLIENT_RPC_METHOD]);
         const mountFrames = methods(SOCKET_RPC_EVENTS.REGISTER);
         const ownedMountRegistrations = mountFrames.filter(method => ownedMethods.has(method.slice(method.indexOf(':') + 1))).length;
         const select = async (sessionId: string | null) => {
             host.routeSessionId = sessionId ?? '';
-            await act(async () => { setFocusedSessionId(sessionId, homeId); });
+            await act(async () => { setFocusedSessionId(sessionId, homeId); setRouteAnchorSessionId(sessionId, homeId); });
             await screen.update(tree());
             await flushHookEffects();
             expect(currentUiReader?.readCurrentSessionId?.()).toBe(sessionId);
@@ -611,7 +698,7 @@ describe('AuthenticatedAppRuntimeMounts', () => {
         await screen.unmount();
         expect(measured).toEqual({
             machines: 690,
-            ownedMountRegistrations: 3 * machineIds.length,
+            ownedMountRegistrations: 4 * machineIds.length,
             firstSessionRegistrations: 0,
             switchRegistrations: 0,
             switchWithdrawals: 0,
@@ -788,12 +875,10 @@ describe('AuthenticatedAppRuntimeMounts', () => {
         const acquire = serverScopedRpcSocketPool.acquire;
         vi.stubGlobal('__HAPPIER_PERF_DIAGNOSTICS__', true);
         const setupPhases: Array<Readonly<{ phase: string; atMs: number; connectionId: number }>> = [];
-        const performanceApi = (globalThis as typeof globalThis & { __HAPPIER_SYNC_PERFORMANCE__?: {
-            subscribeScopedRpcSetup?: (listener: (event: Readonly<{ phase: string; atMs: number; connectionId: number }>) => void) => () => void;
-        } }).__HAPPIER_SYNC_PERFORMANCE__;
-        const detachSetup = performanceApi?.subscribeScopedRpcSetup?.(event => {
+        const { syncPerformanceTelemetry } = await import('@/sync/runtime/syncPerformanceTelemetry');
+        const detachSetup = syncPerformanceTelemetry.subscribeScopedRpcSetup(event => {
             setupPhases.push({ phase: event.phase, atMs: event.atMs, connectionId: event.connectionId });
-        }) ?? (() => {});
+        });
         const acquisition = vi.spyOn(serverScopedRpcSocketPool, 'acquire').mockImplementation(async params => {
             counts.scopedAcquisitions++;
             return await acquire(params);

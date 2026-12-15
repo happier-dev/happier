@@ -1018,6 +1018,15 @@ existing profiles. List can omit the profile to include all saved profiles. A
 daemon reply without profile inventory reports unavailable choices rather than
 an empty inventory.
 
+In unreleased 0.3 development, the companion extension’s **Active Session**
+capture uses the Session open on Happier’s current route, even while the Browser
+has focus. With no Session open, it asks you to open one in Happier and capture
+again. If another desktop window presents a different Session on the same Home
+and Account, or more than one Happier app answers, capture refuses the ambiguous
+destination. Open the Session in Happier’s main window, close other Session windows, then capture again. An unreachable
+app reports that Happier must be opened before retrying. Capture appends to the
+Session’s composer draft through its existing Action; it does not send a message.
+
 In 0.3 development, the companion extension’s **New group from this tab** opens
 Happier to attach the tab to the selected Session. With no selection, Happier
 offers its existing Session picker or opens the New Session composer if there

@@ -27,10 +27,11 @@ import { SOCKET_RPC_EVENTS } from "@happier-dev/protocol/socketRpc";
 import { Server, type Socket } from "socket.io";
 import { watchSessionScopedMachineAccess } from "../sessionScopedBinding";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { DESKTOP_UI_ACTION_CLIENT_RPC_METHOD } from '@happier-dev/protocol/actions/clientDispatchV1';
+import { BROWSER_CAPTURE_TARGET_CLIENT_RPC_METHOD, DESKTOP_UI_ACTION_CLIENT_RPC_METHOD } from '@happier-dev/protocol/actions/clientDispatchV1';
 import { mountedRenderMethodV1 } from '@happier-dev/protocol/plugins/ui/mountedRenderV1';
 import { createSha256SecretDigest } from "@/app/auth/secretDigest";
 import { auth } from "@/app/auth/auth";
+import type { MachineAdmissionFacts } from '@/app/machines/machineAccess';
 import { createSessionPublisherPresence } from "@/app/presence/sessionPublisherPresence";
 import { computeExternalActionSocketRpcRequestDigestV1, ExternalActionExecutionAuthorizationV1Schema } from "@happier-dev/protocol/actions";
 import { applyEnvValues, restoreEnv, snapshotEnv } from "@/testkit/env";
@@ -114,6 +115,16 @@ function createOwnedSessionAccessRow(sessionId = "sess_1") {
     };
 }
 
+function machineAccountGrantFixture(accountId: string, accessLevel: 'view' | 'admin' = 'view') {
+    return {
+        id: `machine-grant:${accountId}`, principalKind: 'account', accountId,
+        teamId: null, teamGroupId: null, accessLevel, accessClass: 'full',
+        accountSelfRestricted: false, memberRestrictions: [],
+        account: { id: accountId, status: 'active', firstName: null, lastName: null, username: null, avatar: null },
+        team: null, teamGroup: null,
+    } satisfies MachineAdmissionFacts['grants'][number];
+}
+
 async function retainSessionMachineFixture() {
     const target = { accountId: 'session-owner', sessionId: 'sess_1', machineId: 'machine-1',
         homeId: `srv_${'a'.repeat(32)}`, installationId: 'installation-1' };
@@ -127,7 +138,7 @@ async function retainSessionMachineFixture() {
         session: { accountId: target.accountId }, machine: { revokedAt: null, replacedByMachineId: null } });
 }
 
-const machineFindFirstMock = vi.hoisted(() => vi.fn(async (_args?: unknown): Promise<{ revokedAt: Date | null; replacedByMachineId: string | null; installationId?: string; installationPublicKey?: Uint8Array; kind?: string } | null> => ({
+const machineFindFirstMock = vi.hoisted(() => vi.fn(async (_args?: unknown): Promise<{ revokedAt: Date | null; replacedByMachineId: string | null; installationId?: string; installationPublicKey?: Uint8Array; kind?: string; accountId?: string; grants?: MachineAdmissionFacts['grants'] } | null> => ({
     revokedAt: null,
     replacedByMachineId: null,
 })));
@@ -172,6 +183,7 @@ vi.mock("@/app/monitoring/metrics/index", () => rpcMetricsMocks);
 
 vi.mock("@/storage/db", async () => {
     const { inTxPostgresControlStatementMock } = await import('../../testkit/dbMocks');
+    const { getDbProviderFromEnv } = await import('@/config/databaseProvider');
     const readMachine = async (args: Readonly<{ where: { id: string } }>) => {
         const observed = await machineFindFirstMock(args);
         if (!observed) return null;
@@ -182,7 +194,7 @@ vi.mock("@/storage/db", async () => {
             daemonState: null, daemonStateVersion: 0,
             dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64'), installationId: null,
             account: { id: 'user-1', status: 'active', encryptionMode: 'plain', firstName: null,
-                lastName: null, username: null, avatar: null }, accountGrants: [], teamGrants: [], groupGrants: [],
+                lastName: null, username: null, avatar: null }, grants: [],
             ...observed };
     };
     const databaseBoundary = {
@@ -219,7 +231,7 @@ vi.mock("@/storage/db", async () => {
         accountApiToken: { findUnique: apiTokenFindUniqueMock, findFirst: apiTokenFindUniqueMock, updateMany: vi.fn(async () => ({ count: 1 })) },
         simpleCache: { findUnique: vi.fn(async () => ({ value: `srv_${'a'.repeat(32)}` })) },
     };
-    return { db: { ...databaseBoundary,
+    return { getDbProviderFromEnv, db: { ...databaseBoundary,
         $transaction: async (operation: (tx: typeof databaseBoundary) => Promise<unknown>) => operation(databaseBoundary),
     } };
 });
@@ -682,8 +694,7 @@ describe("registerSocketRpcHandlers", () => {
                     replacedByMachineId: scenario === 'replaced' ? 'replacement-machine' : null,
                     ...(scenario === 'uninstalled' ? {} : { installationId: 'installation-1' }),
                     kind: scenario === 'ephemeral' ? 'ephemeral_session_runner' : 'persistent',
-                    ...(scenario === 'shared-use' ? { accountGrants: [{ accountId: 'other-user', accessLevel: 'view',
-                        account: { status: 'active', firstName: null, lastName: null, username: null, avatar: null } }] } : {}),
+                    ...(scenario === 'shared-use' ? { grants: [machineAccountGrantFixture('other-user')] } : {}),
                 };
             });
             sessionFindUniqueMock.mockResolvedValue(null);
@@ -1086,9 +1097,8 @@ describe("registerSocketRpcHandlers", () => {
             const machineId = where && typeof where === 'object' && 'id' in where ? where.id : undefined;
             const machine = await originalMachineRead(args);
             if (!machine) return null;
-            return { ...machine, accountGrants: machineId === routing.sourceMachineId && grantLevel
-                ? [{ accountId: 'requester', accessLevel: grantLevel, account: { id: 'requester', status: 'active',
-                    firstName: null, lastName: null, username: null, avatar: null } }] : [] };
+            return { ...machine, grants: machineId === routing.sourceMachineId && grantLevel
+                ? [machineAccountGrantFixture('requester', grantLevel)] : [] };
         });
         const { resolveMachineAdmission } = await import('@/app/machines/machineAccess');
         expect(await resolveMachineAdmission({ actorAccountId: 'requester', machineId: 'machine-parent',
@@ -1247,9 +1257,8 @@ describe("registerSocketRpcHandlers", () => {
             const machineId = where && typeof where === 'object' && 'id' in where ? where.id : undefined;
             const machine = await originalMachineRead(args);
             if (!machine) return null;
-            return { ...machine, accountGrants: machineId === routing.sourceMachineId
-                ? [{ accountId: 'requester', accessLevel: 'view', account: { id: 'requester', status: 'active',
-                    firstName: null, lastName: null, username: null, avatar: null } }] : [] };
+            return { ...machine, grants: machineId === routing.sourceMachineId
+                ? [machineAccountGrantFixture('requester')] : [] };
         });
         const { resolveMachineAdmission } = await import('@/app/machines/machineAccess');
         expect(await resolveMachineAdmission({ actorAccountId: 'requester', machineId: 'machine-parent',
@@ -1441,7 +1450,8 @@ describe("registerSocketRpcHandlers", () => {
         expect(effect).not.toHaveBeenCalled();
     });
 
-    it.each([RPC_METHODS.UI_ACTION_EXECUTE, DESKTOP_UI_ACTION_CLIENT_RPC_METHOD, mountedRenderMethodV1({
+    it.each([RPC_METHODS.UI_ACTION_EXECUTE, DESKTOP_UI_ACTION_CLIENT_RPC_METHOD,
+        BROWSER_CAPTURE_TARGET_CLIENT_RPC_METHOD, mountedRenderMethodV1({
         requesterAccountId: 'user-1', target: {
             ref: { serverId: 'home', artifactId: 'work' }, revision: { headerVersion: 1, bodyVersion: 2 },
             frameId: 'frame', frameRevision: 3, viewportId: 'phone', modeId: 'light',
@@ -2194,7 +2204,7 @@ expect(socket.emit).toHaveBeenCalledWith(SOCKET_RPC_EVENTS.ERROR, expect.objectC
         registerSocketRpcHandlers({
             userId: "user-1",
             socket: socket as any,
-            io: {} as Server,
+            io: createRoomAwareIo().io,
         });
 
         await triggerSocketHandler(socket, SOCKET_RPC_EVENTS.REGISTER, { method: "agent.run" });
@@ -2237,7 +2247,7 @@ expect(socket.emit).toHaveBeenCalledWith(SOCKET_RPC_EVENTS.ERROR, expect.objectC
         registerSocketRpcHandlers({
             userId: "user-1",
             socket: socket as any,
-            io: {} as Server,
+            io: createRoomAwareIo().io,
             ephemeralRunnerAdmission: admission,
         });
 
@@ -2293,7 +2303,7 @@ expect(socket.emit).toHaveBeenCalledWith(SOCKET_RPC_EVENTS.ERROR, expect.objectC
         registerSocketRpcHandlers({
             userId: principal.accountId,
             socket: socket as any,
-            io: {} as Server,
+            io: createRoomAwareIo().io,
             ephemeralRunnerAdmission: admission,
         });
 
@@ -2578,7 +2588,7 @@ expect(socket.emit).toHaveBeenCalledWith(SOCKET_RPC_EVENTS.ERROR, expect.objectC
         registerSocketRpcHandlers({
             userId: "user-1",
             socket: userSocket as any,
-            io: {} as Server,
+            io: createRoomAwareIo().io,
         });
 
         await triggerSocketHandler(userSocket, SOCKET_RPC_EVENTS.REGISTER, { method });
@@ -2607,7 +2617,7 @@ expect(socket.emit).toHaveBeenCalledWith(SOCKET_RPC_EVENTS.ERROR, expect.objectC
         registerSocketRpcHandlers({
             userId: "user-1",
             socket: machineSocket as any,
-            io: {} as Server,
+            io: createRoomAwareIo().io,
         });
         await triggerSocketHandler(machineSocket, SOCKET_RPC_EVENTS.REGISTER, { method });
         expect(machineJoin).toHaveBeenCalledWith(`rpc:user-1:${method}`);
@@ -2629,7 +2639,7 @@ expect(socket.emit).toHaveBeenCalledWith(SOCKET_RPC_EVENTS.ERROR, expect.objectC
         registerSocketRpcHandlers({
             userId: "user-1",
             socket: userSocket as any,
-            io: {} as Server,
+            io: createRoomAwareIo().io,
         });
 
         await triggerSocketHandler(userSocket, SOCKET_RPC_EVENTS.REGISTER, { method });
@@ -2662,7 +2672,7 @@ expect(userSocket.emit).toHaveBeenCalledWith(SOCKET_RPC_EVENTS.ERROR, expect.obj
                 id: 'invalid-machine-socket', data,
                 join: deniedJoin, leave: vi.fn().mockResolvedValue(undefined),
             });
-            registerSocketRpcHandlers({ userId: 'user-1', socket: deniedSocket as unknown as Socket, io: {} as Server });
+            registerSocketRpcHandlers({ userId: 'user-1', socket: deniedSocket as unknown as Socket, io: createRoomAwareIo().io });
             await triggerSocketHandler(deniedSocket, SOCKET_RPC_EVENTS.REGISTER, { method });
             expect(deniedJoin).not.toHaveBeenCalled();
             expect(deniedSocket.emit).toHaveBeenCalledWith(SOCKET_RPC_EVENTS.ERROR, expect.objectContaining({
@@ -2684,7 +2694,7 @@ expect(userSocket.emit).toHaveBeenCalledWith(SOCKET_RPC_EVENTS.ERROR, expect.obj
         registerSocketRpcHandlers({
             userId: "user-1",
             socket: machineSocket as any,
-            io: {} as Server,
+            io: createRoomAwareIo().io,
         });
         await triggerSocketHandler(machineSocket, SOCKET_RPC_EVENTS.REGISTER, { method });
         expect(machineJoin).toHaveBeenCalledWith(`rpc:user-1:${method}`);
@@ -2704,7 +2714,7 @@ expect(userSocket.emit).toHaveBeenCalledWith(SOCKET_RPC_EVENTS.ERROR, expect.obj
         registerSocketRpcHandlers({
             userId: "user-1",
             socket: userSocket as any,
-            io: {} as Server,
+            io: createRoomAwareIo().io,
         });
 
         await triggerSocketHandler(userSocket, SOCKET_RPC_EVENTS.REGISTER, { method });
@@ -2732,7 +2742,7 @@ expect(userSocket.emit).toHaveBeenCalledWith(SOCKET_RPC_EVENTS.ERROR, expect.obj
         registerSocketRpcHandlers({
             userId: "user-1",
             socket: unverifiedMachineSocket as any,
-            io: {} as Server,
+            io: createRoomAwareIo().io,
         });
 
         await triggerSocketHandler(unverifiedMachineSocket, SOCKET_RPC_EVENTS.REGISTER, { method });
@@ -2756,7 +2766,7 @@ expect(unverifiedMachineSocket.emit).toHaveBeenCalledWith(SOCKET_RPC_EVENTS.ERRO
         registerSocketRpcHandlers({
             userId: "user-1",
             socket: machineSocket as any,
-            io: {} as Server,
+            io: createRoomAwareIo().io,
         });
 
         await triggerSocketHandler(machineSocket, SOCKET_RPC_EVENTS.REGISTER, { method });
@@ -2782,7 +2792,7 @@ expect(unverifiedMachineSocket.emit).toHaveBeenCalledWith(SOCKET_RPC_EVENTS.ERRO
         registerSocketRpcHandlers({
             userId: "user-1",
             socket: socket as any,
-            io: {} as Server,
+            io: createRoomAwareIo().io,
         });
 
         await triggerSocketHandler(socket, SOCKET_RPC_EVENTS.REGISTER, { method: "machine-old:spawn-happy-session" });
@@ -2809,7 +2819,7 @@ expect(unverifiedMachineSocket.emit).toHaveBeenCalledWith(SOCKET_RPC_EVENTS.ERRO
         registerSocketRpcHandlers({
             userId: "user-1",
             socket: socket as any,
-            io: {} as Server,
+            io: createRoomAwareIo().io,
         });
 
         await triggerSocketHandler(socket, SOCKET_RPC_EVENTS.REGISTER, { method });
@@ -2882,7 +2892,7 @@ expect(unverifiedMachineSocket.emit).toHaveBeenCalledWith(SOCKET_RPC_EVENTS.ERRO
         registerSocketRpcHandlers({
             userId: "user-1",
             socket: socket as any,
-            io: {} as Server,
+            io: createRoomAwareIo().io,
         });
 
         await triggerSocketHandler(socket, SOCKET_RPC_EVENTS.REGISTER, {
@@ -2935,7 +2945,7 @@ expect(socket.emit).toHaveBeenCalledWith(SOCKET_RPC_EVENTS.ERROR, expect.objectC
         registerSocketRpcHandlers({
             userId: "user-1",
             socket: socket as any,
-            io: {} as Server,
+            io: createRoomAwareIo().io,
         });
 
         await triggerSocketHandler(socket, SOCKET_RPC_EVENTS.REGISTER, {
@@ -2967,7 +2977,7 @@ expect(socket.emit).toHaveBeenCalledWith(SOCKET_RPC_EVENTS.ERROR, expect.objectC
         registerSocketRpcHandlers({
             userId: "user-1",
             socket: socket as any,
-            io: {} as Server,
+            io: createRoomAwareIo().io,
         });
 
         await triggerSocketHandler(socket, SOCKET_RPC_EVENTS.REGISTER, { method: "sess_1:execution.run.stream.start" });
@@ -2995,7 +3005,7 @@ expect(socket.emit).toHaveBeenCalledWith(SOCKET_RPC_EVENTS.ERROR, expect.objectC
             leave: vi.fn().mockResolvedValue(undefined),
         } as any);
 
-        registerSocketRpcHandlers({ userId: "user-1", socket: socket as any, io: {} as Server });
+        registerSocketRpcHandlers({ userId: "user-1", socket: socket as any, io: createRoomAwareIo().io });
         await triggerSocketHandler(socket, SOCKET_RPC_EVENTS.REGISTER, { method: `sess_1:${unlistedMethod}` });
 
         expect(join).not.toHaveBeenCalled();
@@ -3016,7 +3026,7 @@ expect(socket.emit).toHaveBeenCalledWith(SOCKET_RPC_EVENTS.ERROR, expect.objectC
         } as any);
         const callback = vi.fn();
 
-        registerSocketRpcHandlers({ userId: "user-1", socket: socket as any, io: {} as Server });
+        registerSocketRpcHandlers({ userId: "user-1", socket: socket as any, io: createRoomAwareIo().io });
         await triggerSocketHandler(socket, SOCKET_RPC_EVENTS.CALL, {
             method: `sess_1:${unlistedMethod}`,
             params: {},
@@ -3318,7 +3328,7 @@ expect(socket.emit).toHaveBeenCalledWith(SOCKET_RPC_EVENTS.ERROR, expect.objectC
         registerSocketRpcHandlers({
             userId: "user-1",
             socket: socket as any,
-            io: {} as Server,
+            io: createRoomAwareIo().io,
         });
         withdrawReplacedMachineAccess(socket);
 
@@ -4216,7 +4226,7 @@ expect(socket.emit).toHaveBeenCalledWith(SOCKET_RPC_EVENTS.ERROR, expect.objectC
         registerSocketRpcHandlers({
             userId: "user-1",
             socket: socket as any,
-            io: {} as Server,
+            io: createRoomAwareIo().io,
         });
 
         await triggerSocketHandler(
@@ -4250,7 +4260,7 @@ expect(socket.emit).toHaveBeenCalledWith(SOCKET_RPC_EVENTS.ERROR, expect.objectC
         registerSocketRpcHandlers({
             userId: "user-1",
             socket: socket as any,
-            io: {} as Server,
+            io: createRoomAwareIo().io,
         });
 
         for (const method of [
@@ -4286,7 +4296,7 @@ expect(socket.emit).toHaveBeenCalledWith(SOCKET_RPC_EVENTS.ERROR, expect.objectC
         registerSocketRpcHandlers({
             userId: "user-1",
             socket: socket as any,
-            io: {} as Server,
+            io: createRoomAwareIo().io,
         });
 
         await triggerSocketHandler(
@@ -4319,7 +4329,7 @@ expect(socket.emit).toHaveBeenCalledWith(SOCKET_RPC_EVENTS.ERROR, expect.objectC
         registerSocketRpcHandlers({
             userId: "user-1",
             socket: socket as any,
-            io: {} as Server,
+            io: createRoomAwareIo().io,
         });
 
         await triggerSocketHandler(
@@ -4643,7 +4653,7 @@ expect(socket.emit).toHaveBeenCalledWith(SOCKET_RPC_EVENTS.ERROR, expect.objectC
         registerSocketRpcHandlers({
             userId: "user-1",
             socket: socket as any,
-            io: {} as Server,
+            io: createRoomAwareIo().io,
         });
 
         await triggerSocketHandler(socket, SOCKET_RPC_EVENTS.REGISTER, { method: `sess_1:${SESSION_RPC_METHODS.SESSION_WORK_STATE_GET}` });
@@ -5127,7 +5137,7 @@ expect(socket.emit).toHaveBeenCalledWith(SOCKET_RPC_EVENTS.ERROR, expect.objectC
         }
         const transported: string[] = [];
         const read = io.in.bind(io);
-        vi.spyOn(io, 'in').mockImplementation((room) => {
+        io.in = ((room: string) => {
             const operator = read(room);
             const fetch = operator.fetchSockets.bind(operator);
             operator.fetchSockets = async () => {
@@ -5136,7 +5146,7 @@ expect(socket.emit).toHaveBeenCalledWith(SOCKET_RPC_EVENTS.ERROR, expect.objectC
                 return sockets;
             };
             return operator;
-        });
+        }) as typeof io.in;
         addToRoom("user:user-1", uiSocket);
         addToRoom("machine:machine-1:user-1", daemonSocket);
         registerSocketRpcHandlers({ userId: "user-1", socket: uiSocket as any, io });
@@ -5209,7 +5219,7 @@ expect(socket.emit).toHaveBeenCalledWith(SOCKET_RPC_EVENTS.ERROR, expect.objectC
         registerSocketRpcHandlers({
             userId: "user-1",
             socket: socket as any,
-            io: {} as Server,
+            io: createRoomAwareIo().io,
             sessionPublisherPresence: {
                 captureExplicitMachineStop,
                 finalizeExplicitMachineStop: vi.fn(),
@@ -5241,7 +5251,7 @@ expect(socket.emit).toHaveBeenCalledWith(SOCKET_RPC_EVENTS.ERROR, expect.objectC
     it("diagnoses a creator's Stop with no Session selector before checking access", async () => {
         sessionFindUniqueMock.mockResolvedValue(createOwnedSessionAccessRow());
         const socket = createFakeSocket({ id: "creator", data: { clientType: "user-scoped" } });
-        registerSocketRpcHandlers({ userId: "user-1", socket: socket as unknown as Socket, io: {} as Server });
+        registerSocketRpcHandlers({ userId: "user-1", socket: socket as unknown as Socket, io: createRoomAwareIo().io });
         const callback = vi.fn();
 
         await triggerSocketHandler(socket, SOCKET_RPC_EVENTS.CALL, {
@@ -5267,9 +5277,7 @@ expect(socket.emit).toHaveBeenCalledWith(SOCKET_RPC_EVENTS.ERROR, expect.objectC
             accountId: "custodian", revokedAt: null, replacedByMachineId: null,
             installationId: "installation-1", kind: "persistent",
             account: { id: "custodian", status: "active", encryptionMode: "plain" },
-            accountGrants: [{ accountId: "user-1", accessLevel: "view",
-                account: { id: "user-1", status: "active" } }],
-            teamGrants: [], groupGrants: [],
+            grants: [machineAccountGrantFixture("user-1")],
         };
         machineFindFirstMock.mockResolvedValue(machine);
         // Prisma is the system boundary. The real binding/presence/admission owners

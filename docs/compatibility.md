@@ -1,5 +1,20 @@
 # Compatibility and version skew
 
+## Browser Active Session capture (unreleased 0.3)
+
+The companion extension’s Active Session capture uses the paired CLI and UI
+reverse-RPC method `ui.actions.execute.v1.current-context.browser-capture`.
+Its closed request is `{ v: 1 }`; its reply is `{ v: 1, sessionId: string | null }`.
+The authenticated UI keeps this method registered without an open Session and
+returns the current route’s Session, or null when no unambiguous destination is
+open. Desktop window surfaces remain the existing window owner’s input.
+
+The CLI requires one answering app and delivers the draft Action to that same
+client. It does not derive a Session from a current-context descriptor or fall
+back to a different app. These unreleased 0.3 producers and consumers land
+together; an older UI without the method reports an unavailable target. No
+persisted format changes, title lookup or additional compatibility path is added.
+
 ## PQ Session Machine custody (unreleased 0.3)
 
 Session start and handoff admission refuse a PQ-enrolled or rotated Account's
