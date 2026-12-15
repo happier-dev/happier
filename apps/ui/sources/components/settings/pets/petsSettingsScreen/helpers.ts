@@ -59,7 +59,8 @@ export function upsertByKey<T>(rows: readonly T[], next: T, readKey: (row: T) =>
 
 export const isManagedLocalPet = (pet: ImportedLocalPetPackageV1 | DiscoveredPetPackageV1): pet is ManagedLocalPet =>
     pet.kind === 'happierManagedLocal';
-export const isDetectedPet = (pet: DiscoveredPetPackageV1): pet is DetectedPet => pet.kind === 'detectedCodexHome';
+export const isDetectedPet = (pet: DiscoveredPetPackageV1): pet is DetectedPet =>
+    pet.kind === 'detectedCodexHome' || pet.kind === 'localDirectory';
 
 export function buildImportPayload(
     candidate: DiscoveredPetPackageV1 | null,

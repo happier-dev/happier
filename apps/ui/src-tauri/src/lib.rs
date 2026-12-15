@@ -141,6 +141,7 @@ pub fn run() {
                 app_updates::desktop_download_update,
                 app_updates::desktop_install_update,
                 desktop_dialog::desktop_pick_ssh_identity_file,
+                desktop_dialog::desktop_pick_directory,
                 tray::desktop_set_tray_state,
                 pet_overlay::sync_desktop_pet_overlay_state,
                 pet_overlay::desktop_pet_overlay_read_window_state,
@@ -267,6 +268,18 @@ mod desktop_dialog {
         let (tx, rx) = oneshot::channel::<Option<String>>();
 
         app.dialog().file().pick_file(move |path| {
+            let _ = tx.send(path.map(|p| p.to_string()));
+        });
+
+        rx.await
+            .map_err(|_| "Failed to receive dialog selection".to_string())
+    }
+
+    #[tauri::command]
+    pub async fn desktop_pick_directory(app: AppHandle) -> Result<Option<String>, String> {
+        let (tx, rx) = oneshot::channel::<Option<String>>();
+
+        app.dialog().file().pick_folder(move |path| {
             let _ = tx.send(path.map(|p| p.to_string()));
         });
 

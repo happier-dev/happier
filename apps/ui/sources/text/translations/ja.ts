@@ -4332,6 +4332,8 @@ localTailscale: {
     localLibraryFooter: 'ローカルのペットは、アカウントにインポートしない限りこのデバイスに留まります。',
     helpDocsTitle: 'ペットのヘルプ',
     helpDocsSubtitle: 'セットアップとトラブルシューティング用の Happier ドキュメントを開きます。',
+    chooseLocalDirectoryTitle: 'ローカルのペットフォルダーを選択',
+    chooseLocalDirectorySubtitle: 'このコンピューターの Codex または SourcePet ペットフォルダーをプレビューしてインポートします。元のファイルは保持されます。',
     detectCodexPetsTitle: 'Codex ペットを検出',
     detectCodexPetsSubtitle: 'ローカルの Codex homes から互換ペットを探します。',
     detectedCodexPetsTileSubtitle: 'Codex で見つかり、このデバイスに参加する準備ができています。',

@@ -133,7 +133,7 @@ function BuiltInPetPreview(props: Readonly<{
 
 function DaemonPetPreview(props: Readonly<{
     previewScale: number;
-    source: Extract<SelectedPetPackageSource, { kind: 'accountPet' | 'detectedCodexHome' | 'happierManagedLocal' }>;
+    source: Extract<SelectedPetPackageSource, { kind: 'accountPet' | 'detectedCodexHome' | 'happierManagedLocal' | 'localDirectory' }>;
     testID: string;
 }>): React.ReactElement {
     const { theme } = useUnistyles();

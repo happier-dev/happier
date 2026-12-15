@@ -51,7 +51,7 @@ async function readAccountPetSpritesheetSource(accountPetId: string): Promise<Im
     return toDataUri(mediaType, encodeBase64(bytes, 'base64'));
 }
 
-async function readDaemonPetPreviewSource(source: Extract<SelectedPetPackageSource, { kind: 'detectedCodexHome' | 'happierManagedLocal' }>): Promise<ImageProps['source'] | null> {
+async function readDaemonPetPreviewSource(source: Extract<SelectedPetPackageSource, { kind: 'detectedCodexHome' | 'happierManagedLocal' | 'localDirectory' }>): Promise<ImageProps['source'] | null> {
     const target = source.daemonTarget;
     if (!target?.machineId || !target.serverId) return null;
 

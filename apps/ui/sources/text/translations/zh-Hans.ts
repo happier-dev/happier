@@ -3933,6 +3933,8 @@ export const zhHans: TranslationStructure = {
     localLibraryFooter: '本地宠物会留在此设备上，除非你将它们导入账户。',
     helpDocsTitle: '宠物帮助',
     helpDocsSubtitle: '打开 Happier 文档以查看设置和故障排除。',
+    chooseLocalDirectoryTitle: '选择本机桌宠目录',
+    chooseLocalDirectorySubtitle: '预览并导入这台电脑上的 Codex 或 SourcePet 桌宠目录，保留原始文件。',
     detectCodexPetsTitle: '检测 Codex 宠物',
     detectCodexPetsSubtitle: '在本地 Codex homes 中查找兼容宠物。',
     detectedCodexPetsTileSubtitle: '已在 Codex 中找到，准备加入此设备。',

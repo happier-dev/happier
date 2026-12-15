@@ -65,6 +65,7 @@ const applySettingsSpy = vi.hoisted(() => vi.fn());
 const applyLocalSettingsSpy = vi.hoisted(() => vi.fn());
 const machineRpcWithServerScopeMock = vi.hoisted(() => vi.fn());
 const resetDesktopPetOverlayPositionMock = vi.hoisted(() => vi.fn(async () => {}));
+const pickDesktopPetDirectoryMock = vi.hoisted(() => vi.fn(async (): Promise<string | null> => null));
 const openExternalUrlMock = vi.hoisted(() => vi.fn(async () => true));
 const accountPetsState = vi.hoisted(() => ({
     current: {} as Record<string, AccountPetLibraryEntryV1>,
@@ -265,6 +266,10 @@ vi.mock('@/components/pets/desktop/bridge/desktopPetOverlayBridge', () => ({
     resetDesktopPetOverlayPosition: resetDesktopPetOverlayPositionMock,
 }));
 
+vi.mock('./pickDesktopPetDirectory', () => ({
+    pickDesktopPetDirectory: pickDesktopPetDirectoryMock,
+}));
+
 vi.mock('@/utils/url/openExternalUrl', () => ({
     openExternalUrl: openExternalUrlMock,
 }));
@@ -398,6 +403,8 @@ describe('PetsSettingsScreen', () => {
         applySettingsSpy.mockClear();
         applyLocalSettingsSpy.mockClear();
         machineRpcWithServerScopeMock.mockReset();
+        pickDesktopPetDirectoryMock.mockReset();
+        pickDesktopPetDirectoryMock.mockResolvedValue(null);
         serverFetchMock.mockClear();
         resetDesktopPetOverlayPositionMock.mockClear();
         openExternalUrlMock.mockClear();
@@ -759,6 +766,100 @@ describe('PetsSettingsScreen', () => {
         expect(machineRpcWithServerScopeMock).not.toHaveBeenCalledWith(expect.objectContaining({
             method: PET_DAEMON_RPC_METHODS.IMPORT_LOCAL_PACKAGE,
         }));
+    });
+
+    it('chooses, previews and imports a local pet directory on desktop', async () => {
+        const localDirectoryPet = {
+            ...detectedPet,
+            sourceKey: 'pet:localdirectory001',
+            kind: 'localDirectory',
+            originLabel: 'Selected folder',
+            petId: 'legacy-pet',
+            displayName: 'My SourcePet',
+            manifest: {
+                ...petManifest,
+                id: 'legacy-pet',
+                displayName: 'My SourcePet',
+                description: 'Imported from SourcePet.',
+                spritesheetPath: 'spritesheet.png',
+            },
+            mediaType: 'image/png',
+        } satisfies DiscoveredPetPackageV1;
+        const importedFromDirectory = {
+            ...importedLocalPet,
+            sourceKey: 'managed:legacy-pet',
+            petId: 'legacy-pet',
+            displayName: 'My SourcePet',
+            manifest: localDirectoryPet.manifest,
+            mediaType: 'image/png',
+        } satisfies ImportedLocalPetPackageV1;
+        pickDesktopPetDirectoryMock.mockResolvedValueOnce('/Users/tester/pets/legacy-pet');
+        machineRpcWithServerScopeMock.mockImplementation(({ method }: { method: string; payload?: Record<string, unknown> }) => {
+            if (method === PET_DAEMON_RPC_METHODS.INSPECT_LOCAL_DIRECTORY) {
+                return Promise.resolve({ ok: true, package: localDirectoryPet });
+            }
+            if (method === PET_DAEMON_RPC_METHODS.READ_PREVIEW_ASSET) {
+                return Promise.resolve({
+                    sourceKey: localDirectoryPet.sourceKey,
+                    mediaType: 'image/png',
+                    digest: localDirectoryPet.digest,
+                    dataBase64: 'AQID',
+                    sizeBytes: 3,
+                });
+            }
+            if (method === PET_DAEMON_RPC_METHODS.IMPORT_LOCAL_PACKAGE) {
+                return Promise.resolve({ importedPet: importedFromDirectory });
+            }
+            return Promise.reject(new Error(`Unexpected RPC method ${method}`));
+        });
+
+        const { PetsSettingsScreen } = await import('./PetsSettingsScreen');
+        const screen = await renderScreen(<PetsSettingsScreen />);
+
+        expect(screen.findByTestId('settings-pets-choose-local-directory')).not.toBeNull();
+        await screen.pressByTestIdAsync('settings-pets-choose-local-directory');
+
+        expect(pickDesktopPetDirectoryMock).toHaveBeenCalledTimes(1);
+        expect(machineRpcWithServerScopeMock).toHaveBeenCalledWith({
+            machineId: 'machine-pets',
+            serverId: 'server-pets',
+            method: PET_DAEMON_RPC_METHODS.INSPECT_LOCAL_DIRECTORY,
+            payload: { packagePath: '/Users/tester/pets/legacy-pet' },
+        });
+        expect(screen.findByTestId('settings-pets-detected-tile-pet-localdirectory001')).not.toBeNull();
+        expect(screen.findByTestId('settings-pets-detected-source-pet-localdirectory001')).not.toBeNull();
+        expect(screen.findByTestId('settings-pets-import-to-account-pet-localdirectory001')).toBeNull();
+
+        await screen.pressByTestIdAsync('settings-pets-use-on-this-device-pet-localdirectory001');
+        expect(machineRpcWithServerScopeMock).toHaveBeenCalledWith({
+            machineId: 'machine-pets',
+            serverId: 'server-pets',
+            method: PET_DAEMON_RPC_METHODS.IMPORT_LOCAL_PACKAGE,
+            payload: { sourceKey: localDirectoryPet.sourceKey },
+        });
+        expect(applyLocalSettingsSpy).toHaveBeenCalledWith({
+            petsSelectedPetOverride: {
+                kind: 'happierManagedLocal',
+                sourceKey: importedFromDirectory.sourceKey,
+            },
+        });
+    });
+
+    it('shows a local directory diagnostic when the desktop picker or inspection fails', async () => {
+        pickDesktopPetDirectoryMock.mockResolvedValueOnce('/Users/tester/pets/broken');
+        machineRpcWithServerScopeMock.mockResolvedValueOnce({
+            ok: false,
+            errorCode: 'validation_failed',
+            error: 'Pet package validation failed.',
+        });
+
+        const { PetsSettingsScreen } = await import('./PetsSettingsScreen');
+        const screen = await renderScreen(<PetsSettingsScreen />);
+
+        await screen.pressByTestIdAsync('settings-pets-choose-local-directory');
+
+        expect(screen.findByTestId('settings-pets-local-directory-error')).not.toBeNull();
+        expect(screen.getTextContent()).toContain('validation_failed');
     });
 
     it('shows a progress state while Codex pet detection is running', async () => {

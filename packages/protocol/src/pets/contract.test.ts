@@ -108,6 +108,15 @@ describe('pet protocol contract', () => {
       source: { kind: 'builtIn', petId: 'blink' },
       selectedAtMs: 1,
     });
+
+    expect(pets.PetPackageSourceV1Schema.parse({
+      kind: 'localDirectory',
+      packagePath: '/tmp/local-pet',
+      sourceKey: 'pet:local',
+    })).toMatchObject({
+      kind: 'localDirectory',
+      sourceKey: 'pet:local',
+    });
   });
 
   it('rejects unknown manifest keys and non-canonical spritesheet paths', async () => {
@@ -273,6 +282,7 @@ describe('pet protocol contract', () => {
     if (!pets) throw new Error('expected pets protocol module');
 
     expect(pets.PET_DAEMON_RPC_METHODS).toMatchObject({
+      INSPECT_LOCAL_DIRECTORY: 'pets.inspectLocalDirectory',
       DISCOVER_PACKAGES: 'pets.discoverPackages',
       VALIDATE_PACKAGE: 'pets.validatePackage',
       IMPORT_LOCAL_PACKAGE: 'pets.importLocalPackage',

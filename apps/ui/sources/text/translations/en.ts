@@ -3756,6 +3756,8 @@ export const en = {
         localLibraryFooter: 'Local pets stay on this device unless you import them to your account.',
         helpDocsTitle: 'Pet help',
         helpDocsSubtitle: 'Open the Happier docs for companion setup and troubleshooting.',
+        chooseLocalDirectoryTitle: 'Choose local pet folder',
+        chooseLocalDirectorySubtitle: 'Preview and import a Codex or SourcePet pet folder from this computer. Original files are kept.',
         detectCodexPetsTitle: 'Detect Codex pets',
         detectCodexPetsSubtitle: 'Look for compatible pets in local Codex homes.',
         detectedCodexPetsTileSubtitle: 'Found in Codex and ready to join this device.',

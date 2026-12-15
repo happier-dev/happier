@@ -12,7 +12,7 @@ export type PetPackageDiscoveryCacheEntry = Readonly<{
   displayName: string;
   packageFormat: typeof PET_PACKAGE_FORMAT_CODEX_ATLAS_V1;
   manifest: PetPackageManifestV1;
-  source: Extract<PetPackageSourceV1, { kind: 'detectedCodexHome' | 'happierManagedLocal' }>;
+  source: Extract<PetPackageSourceV1, { kind: 'detectedCodexHome' | 'happierManagedLocal' | 'localDirectory' }>;
   packagePath: string;
   spritesheetPath: string;
   mediaType: PetAssetMediaTypeV1;

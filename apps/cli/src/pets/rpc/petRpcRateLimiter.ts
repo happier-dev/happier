@@ -5,6 +5,7 @@ export type PetRpcRateLimitOperation =
   | 'validatePackage'
   | 'importPackage'
   | 'forgetLocalPackage'
+  | 'inspectLocalDirectory'
   | 'readPreviewAsset';
 
 export type PetRpcRateLimiter = Readonly<{
@@ -16,6 +17,7 @@ const DEFAULT_MIN_INTERVALS_MS: Readonly<Record<PetRpcRateLimitOperation, number
   validatePackage: PET_DAEMON_RPC_DEBOUNCE_LIMITS_V1.validatePackageMinIntervalMs,
   importPackage: PET_DAEMON_RPC_DEBOUNCE_LIMITS_V1.importPackageMinIntervalMs,
   forgetLocalPackage: PET_DAEMON_RPC_DEBOUNCE_LIMITS_V1.forgetLocalPackageMinIntervalMs,
+  inspectLocalDirectory: PET_DAEMON_RPC_DEBOUNCE_LIMITS_V1.inspectLocalDirectoryMinIntervalMs,
   readPreviewAsset: PET_DAEMON_RPC_DEBOUNCE_LIMITS_V1.readPreviewAssetMinIntervalMs,
 };
 

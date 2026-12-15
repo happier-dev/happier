@@ -3756,6 +3756,8 @@ export const de: TranslationStructure = {
         localLibraryFooter: 'Lokale Pets bleiben auf diesem Gerät, solange du sie nicht in dein Konto importierst.',
         helpDocsTitle: 'Pet-Hilfe',
         helpDocsSubtitle: 'Die Happier-Docs zu Einrichtung und Fehlersuche für Begleiter öffnen.',
+        chooseLocalDirectoryTitle: 'Lokalen Haustierordner auswählen',
+        chooseLocalDirectorySubtitle: 'Vorschau und Import eines Codex- oder SourcePet-Haustierordners von diesem Computer. Originaldateien bleiben erhalten.',
         detectCodexPetsTitle: 'Codex-Pets erkennen',
         detectCodexPetsSubtitle: 'In lokalen Codex-Homes nach kompatiblen Pets suchen.',
         detectedCodexPetsTileSubtitle: 'In Codex gefunden und bereit für dieses Gerät.',

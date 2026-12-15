@@ -12,6 +12,7 @@ import { createPetSourceKey } from '../discovery/createPetSourceKey';
 import { validatePetManifestBytes } from '../validation/validatePetManifest';
 import { validatePetPackage } from '../validation/validatePetPackage';
 import { validatePetAtlasBytes } from '../validation/validatePetAtlas';
+import { inspectLocalPetDirectory } from './importLocalPetDirectory';
 
 export type PetAssetReadResult =
   | Readonly<{
@@ -35,6 +36,9 @@ function isExpectedSourceKey(source: PetPackageSourceV1, digest: string): boolea
   if (source.kind === 'happierManagedLocal') {
     return source.sourceKey === createPetSourceKey(['happierManagedLocal', source.packagePath, digest]);
   }
+  if (source.kind === 'localDirectory') {
+    return source.sourceKey === createPetSourceKey(['localDirectory', source.packagePath, digest]);
+  }
   return false;
 }
 
@@ -42,8 +46,35 @@ export async function readPetAsset(input: Readonly<{
   source: PetPackageSourceV1;
   maxBytes?: number;
 }>): Promise<PetAssetReadResult> {
-  if (input.source.kind !== 'detectedCodexHome' && input.source.kind !== 'happierManagedLocal') {
+  if (
+    input.source.kind !== 'detectedCodexHome'
+    && input.source.kind !== 'happierManagedLocal'
+    && input.source.kind !== 'localDirectory'
+  ) {
     return { ok: false, errorCode: 'unsupported_source', error: 'Pet source does not refer to a local package.' };
+  }
+
+  if (input.source.kind === 'localDirectory') {
+    const inspection = await inspectLocalPetDirectory(input.source.packagePath);
+    if (!inspection.ok) {
+      return { ok: false, errorCode: 'validation_failed', error: 'Pet package validation failed.' };
+    }
+    const inspected = inspection.inspection;
+    if (!isExpectedSourceKey(input.source, inspected.digest)) {
+      return { ok: false, errorCode: 'unsupported_source', error: 'Pet source key is not recognized for this package.' };
+    }
+    const maxBytes = input.maxBytes ?? PET_PACKAGE_LIMITS_V1.maxCanonicalSpritesheetBytes;
+    if (inspected.spritesheetBytes.byteLength > maxBytes) {
+      return { ok: false, errorCode: 'payload_too_large', error: 'Pet asset exceeds maximum payload size.' };
+    }
+    return {
+      ok: true,
+      mediaType: inspected.mediaType,
+      encoding: 'base64',
+      data: inspected.spritesheetBytes.toString('base64'),
+      sizeBytes: inspected.spritesheetBytes.byteLength,
+      digest: inspected.digest,
+    };
   }
 
   const validation = await validatePetPackage({ packagePath: input.source.packagePath });

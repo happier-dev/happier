@@ -7,6 +7,7 @@ import {
     DaemonPetForgetLocalPackageResponseV1Schema,
     DaemonPetImportLocalPackageResponseV1Schema,
     DaemonPetImportResponseV1Schema,
+    DaemonPetInspectLocalDirectoryResponseV1Schema,
     PET_DAEMON_RPC_METHODS,
     ImportedLocalPetPackageV1Schema,
     type AccountPetLibraryEntryV1,
@@ -14,6 +15,7 @@ import {
     type DaemonPetForgetLocalPackageRequestV1,
     type DaemonPetImportAccountPackageRequestV1,
     type DaemonPetImportLocalPackageRequestV1,
+    type DaemonPetInspectLocalDirectoryRequestV1,
     type DiscoveredPetPackageV1,
     type ImportedLocalPetPackageV1,
     type PetAnimationStateV1,
@@ -57,6 +59,7 @@ import {
     localPetSourceMatchesDaemonTarget,
     upsertByKey,
 } from './petsSettingsScreen/helpers';
+import { pickDesktopPetDirectory } from './pickDesktopPetDirectory';
 import { usePetSourceActionRows } from './petsSettingsScreen/usePetSourceActionRows';
 import { Icon } from '@/components/ui/icons/Icon';
 import {
@@ -115,6 +118,8 @@ export function PetsSettingsScreen() {
     const [importedLocalPets, setImportedLocalPets] = React.useState<ImportedLocalPetPackageV1[]>([]);
     const [importedAccountPets, setImportedAccountPets] = React.useState<AccountPetLibraryEntryV1[]>([]);
     const [localImportDiagnostic, setLocalImportDiagnostic] = React.useState<LocalPetImportDiagnostic | null>(null);
+    const [localDirectoryDiagnostic, setLocalDirectoryDiagnostic] = React.useState<LocalPetImportDiagnostic | null>(null);
+    const [localDirectoryBusy, setLocalDirectoryBusy] = React.useState(false);
     const [localRemovalDiagnostic, setLocalRemovalDiagnostic] = React.useState<LocalPetRemovalDiagnostic | null>(null);
     const importingLocalPetKeysRef = React.useRef(new Set<string>());
     const importingAccountPetKeysRef = React.useRef(new Set<string>());
@@ -281,6 +286,44 @@ export function PetsSettingsScreen() {
         runPendingRefresh();
         return subscribeCodexPetRefresh(runPendingRefresh);
     }, [discoverPets]);
+
+    const chooseLocalPetDirectory = React.useCallback(async () => {
+        if (localDirectoryBusy) return;
+        if (!targetMachineId || !targetServerId) {
+            setLocalDirectoryDiagnostic({ code: 'no_target' });
+            return;
+        }
+        let packagePath: string | null = null;
+        try {
+            packagePath = await pickDesktopPetDirectory();
+        } catch {
+            setLocalDirectoryDiagnostic({ code: 'directory_picker_unavailable' });
+            return;
+        }
+        if (!packagePath) return;
+        setLocalDirectoryBusy(true);
+        setLocalDirectoryDiagnostic(null);
+        try {
+            const payload: DaemonPetInspectLocalDirectoryRequestV1 = { packagePath };
+            const raw = await machineRpcWithServerScope<unknown, DaemonPetInspectLocalDirectoryRequestV1>({
+                machineId: targetMachineId,
+                serverId: targetServerId,
+                method: PET_DAEMON_RPC_METHODS.INSPECT_LOCAL_DIRECTORY,
+                payload,
+            });
+            const parsed = DaemonPetInspectLocalDirectoryResponseV1Schema.parse(raw);
+            if (!parsed.ok) {
+                setLocalDirectoryDiagnostic({ code: typeof parsed.errorCode === 'string' ? parsed.errorCode : 'inspect_failed' });
+                return;
+            }
+            const inspectedPet = parsed.package;
+            setDiscoveredPets((pets) => upsertByKey(pets, inspectedPet, (pet) => pet.sourceKey));
+        } catch {
+            setLocalDirectoryDiagnostic({ code: 'inspect_failed' });
+        } finally {
+            setLocalDirectoryBusy(false);
+        }
+    }, [localDirectoryBusy, targetMachineId, targetServerId]);
 
     const importLocalPet = React.useCallback(async (candidate: DiscoveredPetPackageV1) => {
         if (!targetMachineId || !targetServerId) return;
@@ -499,6 +542,10 @@ export function PetsSettingsScreen() {
                 localPetRows={localSelectorRows}
                 onDiscoverPets={discoverPets}
                 onSelectBuiltInPet={handleSelectBuiltInPet}
+                showLocalDirectoryPicker={showDesktopOverlaySettings}
+                onChooseLocalDirectory={chooseLocalPetDirectory}
+                localDirectoryBusy={localDirectoryBusy}
+                localDirectoryDiagnostic={localDirectoryDiagnostic}
                 importDiagnostic={localImportDiagnostic}
                 removalDiagnostic={localRemovalDiagnostic}
                 selectedBuiltInPetId={selectedBuiltInPetId}

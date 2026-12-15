@@ -17,9 +17,6 @@ export async function handleReadPetPreviewAsset(
     rateLimiter?: PetRpcRateLimiter;
   }> = {},
 ): Promise<DaemonPetReadPreviewAssetResponseV1> {
-  if (deps.companionFeatureEnabled === false) {
-    return { ok: false, errorCode: 'feature_disabled', error: 'pets.companion is disabled.' };
-  }
   if (deps.rateLimiter?.tryConsume('readPreviewAsset') === false) {
     return { ok: false, errorCode: 'rate_limited', error: 'Pet preview is rate limited.' };
   }

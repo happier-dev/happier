@@ -1,5 +1,6 @@
+import { createHash } from 'node:crypto';
 import { constants } from 'node:fs';
-import { lstat, mkdtemp, open, realpath, rm, stat, writeFile } from 'node:fs/promises';
+import { lstat, mkdtemp, open, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
@@ -228,6 +229,125 @@ async function prepareLegacyS0PetPackage(packageRoot: string): Promise<
   return { ok: true, prepared: { manifest, spritesheetPath, spritesheetBytes: canonicalBytes } };
 }
 
+export type LocalPetDirectoryInspection = Readonly<{
+  packagePath: string;
+  manifest: PetPackageManifestV1;
+  mediaType: PetAssetMediaTypeV1;
+  spritesheetPath: 'spritesheet.png' | 'spritesheet.webp';
+  spritesheetBytes: Buffer;
+  digest: string;
+  sizeBytes: number;
+  isLegacyS0: boolean;
+}>;
+
+export type InspectLocalPetDirectoryResult =
+  | Readonly<{ ok: true; inspection: LocalPetDirectoryInspection }>
+  | Readonly<{ ok: false; issues: PetPackageValidationIssueV1[] }>;
+
+function computeInspectionDigest(
+  manifest: PetPackageManifestV1,
+  spritesheetBytes: Buffer,
+): string {
+  const canonicalManifestBytes = Buffer.from(JSON.stringify({
+    id: manifest.id,
+    displayName: manifest.displayName,
+    description: manifest.description,
+    spritesheetPath: manifest.spritesheetPath,
+  }));
+  return `sha256:${createHash('sha256').update(canonicalManifestBytes).update(spritesheetBytes).digest('hex')}`;
+}
+
+/**
+ * Read and validate a local pet directory without copying or changing its source files.
+ * Standard canonical packages and SourcePet v2 packages are both normalized to a
+ * canonical manifest and a 1536x1872 atlas for preview/import.
+ */
+export async function inspectLocalPetDirectory(packagePathInput: string): Promise<InspectLocalPetDirectoryResult> {
+  const direct = await validatePetPackage({ packagePath: packagePathInput });
+  if (direct.ok) {
+    let packageRoot: string;
+    try {
+      packageRoot = await realpath(packagePathInput);
+    } catch {
+      return { ok: false, issues: [issue('package_path_unsafe', 'Pet package path is not readable.')] };
+    }
+    let spritesheetBytes: Buffer;
+    try {
+      spritesheetBytes = await readFile(direct.spritesheetPath);
+    } catch {
+      return { ok: false, issues: [issue('spritesheet_missing', 'Spritesheet is missing.')] };
+    }
+    const manifest: PetPackageManifestV1 = {
+      id: direct.manifest.id,
+      displayName: direct.manifest.displayName,
+      description: direct.manifest.description,
+      spritesheetPath: direct.manifest.spritesheetPath,
+    };
+    const digest = computeInspectionDigest(manifest, spritesheetBytes);
+    const manifestBytes = Buffer.byteLength(JSON.stringify({
+      id: manifest.id,
+      displayName: manifest.displayName,
+      description: manifest.description,
+      spritesheetPath: manifest.spritesheetPath,
+    }));
+    return {
+      ok: true,
+      inspection: {
+        packagePath: packageRoot,
+        manifest,
+        mediaType: direct.mediaType,
+        spritesheetPath: manifest.spritesheetPath,
+        spritesheetBytes,
+        digest,
+        sizeBytes: manifestBytes + spritesheetBytes.byteLength,
+        isLegacyS0: false,
+      },
+    };
+  }
+
+  let packageRoot: string;
+  try {
+    const resolved = await realpath(packagePathInput);
+    const stats = await stat(resolved);
+    if (!stats.isDirectory()) {
+      return { ok: false, issues: [issue('package_path_unsafe', 'Pet package path must be a directory.')] };
+    }
+    packageRoot = resolved;
+  } catch {
+    return { ok: false, issues: [issue('package_path_unsafe', 'Pet package path is not readable.')] };
+  }
+
+  const prepared = await prepareLegacyS0PetPackage(packageRoot);
+  if (!prepared.ok) {
+    return { ok: false, issues: prepared.legacy ? prepared.issues : direct.issues };
+  }
+  const manifest = prepared.prepared.manifest;
+  const spritesheetBytes = prepared.prepared.spritesheetBytes;
+  const mediaType: PetAssetMediaTypeV1 = prepared.prepared.spritesheetPath === 'spritesheet.png'
+    ? 'image/png'
+    : 'image/webp';
+  const digest = computeInspectionDigest(manifest, spritesheetBytes);
+  const manifestBytes = Buffer.byteLength(JSON.stringify({
+    id: manifest.id,
+    displayName: manifest.displayName,
+    description: manifest.description,
+    spritesheetPath: manifest.spritesheetPath,
+  }));
+  return {
+    ok: true,
+    inspection: {
+      packagePath: packageRoot,
+      manifest,
+      mediaType,
+      spritesheetPath: prepared.prepared.spritesheetPath,
+      spritesheetBytes,
+      digest,
+      sizeBytes: manifestBytes + spritesheetBytes.byteLength,
+      isLegacyS0: true,
+    },
+  };
+}
+
 async function importPreparedLegacyPackage(input: Readonly<{
   prepared: LegacyPetPrepared;
   managedRoot?: string;
@@ -264,31 +384,21 @@ export async function importLocalPetDirectory(input: Readonly<{
   packagePath: string;
   managedRoot?: string;
 }>): Promise<ImportPetPackageResult> {
-  const direct = await validatePetPackage({ packagePath: input.packagePath });
-  if (direct.ok) {
+  const inspected = await inspectLocalPetDirectory(input.packagePath);
+  if (!inspected.ok) return failedValidation(inspected.issues);
+  if (!inspected.inspection.isLegacyS0) {
     return importPetPackage({
       target: 'local',
       packagePath: input.packagePath,
       managedRoot: input.managedRoot,
     });
   }
-
-  let packageRoot: string;
-  try {
-    const resolved = await realpath(input.packagePath);
-    const stats = await stat(resolved);
-    if (!stats.isDirectory()) return failedValidation([issue('package_path_unsafe', 'Pet package path must be a directory.')]);
-    packageRoot = resolved;
-  } catch {
-    return failedValidation([issue('package_path_unsafe', 'Pet package path is not readable.')]);
-  }
-
-  const prepared = await prepareLegacyS0PetPackage(packageRoot);
-  if (!prepared.ok) {
-    return failedValidation(prepared.legacy ? prepared.issues : direct.issues);
-  }
   return importPreparedLegacyPackage({
-    prepared: prepared.prepared,
+    prepared: {
+      manifest: inspected.inspection.manifest,
+      spritesheetPath: inspected.inspection.spritesheetPath,
+      spritesheetBytes: inspected.inspection.spritesheetBytes,
+    },
     managedRoot: input.managedRoot,
   });
 }

@@ -3745,6 +3745,8 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
 		        localLibraryFooter: '本機寵物會留在此裝置，除非你將它們匯入帳戶。',
 		        helpDocsTitle: '寵物說明',
 		        helpDocsSubtitle: '開啟 Happier 文件以查看設定和疑難排解。',
+		        chooseLocalDirectoryTitle: '選擇本機桌寵目錄',
+		        chooseLocalDirectorySubtitle: '預覽並匯入這台電腦上的 Codex 或 SourcePet 桌寵目錄，保留原始檔案。',
 		        detectCodexPetsTitle: '偵測 Codex 寵物',
 		        detectCodexPetsSubtitle: '在本機 Codex homes 中尋找相容寵物。',
 		        detectedCodexPetsTileSubtitle: '已在 Codex 中找到，準備加入此裝置。',

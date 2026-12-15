@@ -3756,6 +3756,8 @@ export const fr: TranslationStructure = {
         localLibraryFooter: 'Les pets locaux restent sur cet appareil, sauf si tu les importes dans ton compte.',
         helpDocsTitle: 'Aide sur les pets',
         helpDocsSubtitle: 'Ouvre la doc Happier pour la configuration et le dépannage des compagnons.',
+        chooseLocalDirectoryTitle: 'Choisir un dossier de compagnon local',
+        chooseLocalDirectorySubtitle: 'Prévisualisez et importez un dossier de compagnon Codex ou SourcePet depuis cet ordinateur. Les fichiers d’origine sont conservés.',
         detectCodexPetsTitle: 'Détecter les pets Codex',
         detectCodexPetsSubtitle: 'Cherche des pets compatibles dans les homes Codex locaux.',
         detectedCodexPetsTileSubtitle: 'Trouvé dans Codex, prêt à rejoindre cet appareil.',

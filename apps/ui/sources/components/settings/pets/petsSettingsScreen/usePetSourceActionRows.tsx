@@ -71,7 +71,7 @@ export function usePetSourceActionRows(params: UsePetSourceActionRowsParams): Re
                 onPress: () => void params.importLocalPet(pet),
             },
         ];
-        if (params.syncEnabled) {
+        if (params.syncEnabled && pet.kind === 'detectedCodexHome') {
             actions.push({
                 id: IMPORT_TO_ACCOUNT_ACTION_ID,
                 title: t('settingsPets.importToAccountTitle'),
@@ -120,7 +120,7 @@ export function usePetSourceActionRows(params: UsePetSourceActionRowsParams): Re
             petId: pet.petId,
             displayName: pet.displayName,
             source: {
-                kind: 'detectedCodexHome' as const,
+                kind: pet.kind,
                 sourceKey: pet.sourceKey,
                 mediaType: pet.mediaType,
                 digest: pet.digest,

@@ -13,6 +13,7 @@ export const PET_DAEMON_RPC_METHODS = Object.freeze({
   IMPORT_LOCAL_PACKAGE: 'pets.importLocalPackage',
   IMPORT_ACCOUNT_PACKAGE: 'pets.importAccountPackage',
   FORGET_LOCAL_PACKAGE: 'pets.forgetLocalPackage',
+  INSPECT_LOCAL_DIRECTORY: 'pets.inspectLocalDirectory',
   READ_PREVIEW_ASSET: 'pets.readPreviewAsset',
 });
 
@@ -296,6 +297,33 @@ export const DaemonPetImportResponseV1Schema = lazySchema(() => z.union([
 ]));
 
 export type DaemonPetImportResponseV1 = z.infer<typeof DaemonPetImportResponseV1Schema>;
+
+export const DaemonPetInspectLocalDirectoryRequestV1Schema = lazySchema(() => z
+  .object({
+    packagePath: z.string().min(1).max(10_000),
+  })
+  .strict());
+
+export type DaemonPetInspectLocalDirectoryRequestV1 = z.infer<typeof DaemonPetInspectLocalDirectoryRequestV1Schema>;
+
+export const DaemonPetInspectLocalDirectoryResponseV1Schema = lazySchema(() => z.union([
+  z
+    .object({
+      ok: z.literal(true),
+      package: DiscoveredPetPackageV1Schema,
+    })
+    .strict(),
+  z
+    .object({
+      ok: z.literal(false),
+      errorCode: z.enum(['invalid_request', 'not_found', 'validation_failed', 'rate_limited', 'internal_error']),
+      error: z.string().min(1),
+      validation: PetPackageValidationResultV1Schema.optional(),
+    })
+    .passthrough(),
+]));
+
+export type DaemonPetInspectLocalDirectoryResponseV1 = z.infer<typeof DaemonPetInspectLocalDirectoryResponseV1Schema>;
 
 export const DaemonPetReadPreviewAssetRequestV1Schema = lazySchema(() => z
   .object({

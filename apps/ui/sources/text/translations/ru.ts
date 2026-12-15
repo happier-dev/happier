@@ -3988,6 +3988,8 @@ export const ru: TranslationStructure = {
     localLibraryFooter: 'Локальные питомцы остаются на этом устройстве, пока вы не импортируете их в аккаунт.',
     helpDocsTitle: 'Справка по питомцам',
     helpDocsSubtitle: 'Открыть документацию Happier по настройке и устранению неполадок.',
+    chooseLocalDirectoryTitle: 'Выбрать локальную папку питомца',
+    chooseLocalDirectorySubtitle: 'Просмотрите и импортируйте папку питомца Codex или SourcePet с этого компьютера. Исходные файлы сохраняются.',
     detectCodexPetsTitle: 'Обнаруживать питомцев Codex',
     detectCodexPetsSubtitle: 'Искать совместимых питомцев в локальных Codex homes.',
     detectedCodexPetsTileSubtitle: 'Найден в Codex и готов присоединиться к этому устройству.',

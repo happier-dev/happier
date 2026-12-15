@@ -333,7 +333,7 @@ describe('handleDiscoverPets', () => {
     expect(discoveryCache.get(imported.importedPet.sourceKey)?.mediaType).toBe('image/webp');
   });
 
-  it('enforces pets.companion inside discover/import/forget/preview handlers', async () => {
+  it('keeps local discover/import/forget/preview handlers usable without a server companion feature decision', async () => {
     const { createPetPackageDiscoveryCache } = await import('../discovery/petPackageDiscoveryCache');
     const { handleImportLocalPetPackage } = await import('./handleImportPetPackage');
     const { handleForgetLocalPetPackage } = await import('./handleForgetLocalPetPackage');
@@ -342,29 +342,28 @@ describe('handleDiscoverPets', () => {
     const discoveryCache = createPetPackageDiscoveryCache();
 
     await expect(mod.handleDiscoverPets({}, { discoveryCache, companionFeatureEnabled: false })).resolves.toMatchObject({
-      ok: false,
-      errorCode: 'feature_disabled',
+      ok: true,
     });
     await expect(handleImportLocalPetPackage({ sourceKey: 'pet:0123456789abcdef0123456789abcdef' }, {
       discoveryCache,
       companionFeatureEnabled: false,
     })).resolves.toMatchObject({
       ok: false,
-      errorCode: 'feature_disabled',
+      errorCode: 'not_found',
     });
     await expect(handleForgetLocalPetPackage({ sourceKey: 'pet:0123456789abcdef0123456789abcdef' }, {
       discoveryCache,
       companionFeatureEnabled: false,
     })).resolves.toMatchObject({
       ok: false,
-      errorCode: 'feature_disabled',
+      errorCode: 'not_found',
     });
     await expect(handleReadPetPreviewAsset({ sourceKey: 'pet:0123456789abcdef0123456789abcdef' }, {
       discoveryCache,
       companionFeatureEnabled: false,
     })).resolves.toMatchObject({
       ok: false,
-      errorCode: 'feature_disabled',
+      errorCode: 'not_found',
     });
   });
 

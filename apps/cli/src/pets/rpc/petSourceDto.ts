@@ -7,6 +7,7 @@ import type { PetPackageDiscoveryCacheEntry } from '../discovery/petPackageDisco
 
 function originLabelForSource(source: PetPackageDiscoveryCacheEntry['source']): string {
   if (source.kind === 'happierManagedLocal') return 'This device';
+  if (source.kind === 'localDirectory') return 'Selected folder';
   if (source.homeKind === 'connectedService') return 'Connected Codex home';
   return 'Codex home';
 }

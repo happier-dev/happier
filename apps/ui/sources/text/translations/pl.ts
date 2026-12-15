@@ -4066,6 +4066,8 @@ export const pl: TranslationStructure = {
     localLibraryFooter: 'Lokalne zwierzaki pozostają na tym urządzeniu, chyba że zaimportujesz je na konto.',
     helpDocsTitle: 'Pomoc zwierzaków',
     helpDocsSubtitle: 'Otwórz dokumentację Happier dotyczącą konfiguracji i rozwiązywania problemów.',
+    chooseLocalDirectoryTitle: 'Wybierz lokalny folder zwierzaka',
+    chooseLocalDirectorySubtitle: 'Podejrzyj i zaimportuj folder zwierzaka Codex lub SourcePet z tego komputera. Oryginalne pliki zostaną zachowane.',
     detectCodexPetsTitle: 'Wykrywaj zwierzaki Codex',
     detectCodexPetsSubtitle: 'Szukaj zgodnych zwierzaków w lokalnych Codex homes.',
     detectedCodexPetsTileSubtitle: 'Znaleziony w Codex i gotowy do dołączenia do tego urządzenia.',

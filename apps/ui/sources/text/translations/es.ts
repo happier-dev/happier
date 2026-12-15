@@ -4031,6 +4031,8 @@ export const es: TranslationStructure = {
     localLibraryFooter: 'Las mascotas locales permanecen en este dispositivo salvo que las importes a tu cuenta.',
     helpDocsTitle: 'Ayuda de mascotas',
     helpDocsSubtitle: 'Abre la documentación de Happier para configuración y solución de problemas.',
+    chooseLocalDirectoryTitle: 'Elegir carpeta de mascota local',
+    chooseLocalDirectorySubtitle: 'Previsualiza e importa una carpeta de mascota de Codex o SourcePet de este ordenador. Los archivos originales se conservan.',
     detectCodexPetsTitle: 'Detectar mascotas de Codex',
     detectCodexPetsSubtitle: 'Busca mascotas compatibles en los Codex homes locales.',
     detectedCodexPetsTileSubtitle: 'Encontrada en Codex y lista para unirse a este dispositivo.',

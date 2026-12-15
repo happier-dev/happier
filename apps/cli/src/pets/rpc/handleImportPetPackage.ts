@@ -11,6 +11,7 @@ import {
 } from '@happier-dev/protocol';
 
 import type { PetPackageDiscoveryCache } from '../discovery/petPackageDiscoveryCache';
+import { importLocalPetDirectory } from '../storage/importLocalPetDirectory';
 import { importPetPackage } from '../storage/importPetPackage';
 import { toImportedLocalPetPackageDto } from './petSourceDto';
 import type { PetRpcRateLimiter } from './petRpcRateLimiter';
@@ -32,6 +33,14 @@ function resolvePackagePath(input: Readonly<{
   return input.discoveryCache?.get(input.sourceKey)?.packagePath ?? null;
 }
 
+function isCachedLocalDirectorySource(input: Readonly<{
+  sourceKey?: string;
+  discoveryCache?: PetPackageDiscoveryCache;
+}>): boolean {
+  if (!input.sourceKey) return false;
+  return input.discoveryCache?.get(input.sourceKey)?.source.kind === 'localDirectory';
+}
+
 function localImportError(input: Readonly<{
   errorCode: string;
   error: string;
@@ -49,9 +58,6 @@ export async function handleImportPetPackage(
   raw: unknown,
   deps: ImportPetPackageDeps = {},
 ): Promise<DaemonPetImportResponseV1> {
-  if (deps.companionFeatureEnabled === false) {
-    return { ok: false, errorCode: 'feature_disabled', error: 'pets.companion is disabled.' };
-  }
   if (deps.rateLimiter?.tryConsume('importPackage') === false) {
     return { ok: false, errorCode: 'rate_limited', error: 'Pet import is rate limited.' };
   }
@@ -59,6 +65,9 @@ export async function handleImportPetPackage(
   const parsed = DaemonPetImportRequestV1Schema.safeParse(raw);
   if (!parsed.success) {
     return { ok: false, errorCode: 'invalid_request', error: 'invalid_request' };
+  }
+  if (parsed.data.target === 'account' && deps.companionFeatureEnabled === false) {
+    return { ok: false, errorCode: 'feature_disabled', error: 'pets.companion is disabled.' };
   }
 
   const packagePath = resolvePackagePath({
@@ -69,12 +78,20 @@ export async function handleImportPetPackage(
     return { ok: false, errorCode: 'invalid_request', error: 'Pet package source was not found.' };
   }
 
-  const imported = await importPetPackage({
-    target: parsed.data.target,
-    packagePath,
-    petsSyncEnabled: parsed.data.petsSyncEnabled,
-    createAccountPet: deps.createAccountPet,
-  });
+  const imported = parsed.data.target === 'local' && isCachedLocalDirectorySource({
+    sourceKey: parsed.data.sourceKey,
+    discoveryCache: deps.discoveryCache,
+  })
+    ? await importLocalPetDirectory({
+      packagePath,
+      managedRoot: deps.managedRoot,
+    })
+    : await importPetPackage({
+      target: parsed.data.target,
+      packagePath,
+      petsSyncEnabled: parsed.data.petsSyncEnabled,
+      createAccountPet: deps.createAccountPet,
+    });
   if (!imported.ok || imported.target === 'account') {
     return imported;
   }
@@ -101,9 +118,6 @@ export async function handleImportLocalPetPackage(
   raw: unknown,
   deps: ImportPetPackageDeps = {},
 ): Promise<DaemonPetImportLocalPackageResponseV1> {
-  if (deps.companionFeatureEnabled === false) {
-    return { ok: false, errorCode: 'feature_disabled', error: 'pets.companion is disabled.' };
-  }
   if (deps.rateLimiter?.tryConsume('importPackage') === false) {
     return { ok: false, errorCode: 'rate_limited', error: 'Pet import is rate limited.' };
   }
@@ -121,11 +135,19 @@ export async function handleImportLocalPetPackage(
     return { ok: false, errorCode: 'not_found', error: 'Pet package source was not found.' };
   }
 
-  const imported = await importPetPackage({
-    target: 'local',
-    packagePath,
-    managedRoot: deps.managedRoot,
-  });
+  const imported = isCachedLocalDirectorySource({
+    sourceKey: parsed.data.sourceKey,
+    discoveryCache: deps.discoveryCache,
+  })
+    ? await importLocalPetDirectory({
+      packagePath,
+      managedRoot: deps.managedRoot,
+    })
+    : await importPetPackage({
+      target: 'local',
+      packagePath,
+      managedRoot: deps.managedRoot,
+    });
   if (!imported.ok) {
     return localImportError({
       errorCode: imported.errorCode,

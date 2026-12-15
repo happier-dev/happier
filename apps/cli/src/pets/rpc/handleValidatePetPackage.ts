@@ -39,9 +39,6 @@ export async function handleValidatePetPackage(
     rateLimiter?: PetRpcRateLimiter;
   }> = {},
 ): Promise<DaemonPetValidatePackageResponseV1> {
-  if (deps.companionFeatureEnabled === false) {
-    return { ok: false, errorCode: 'feature_disabled', error: 'pets.companion is disabled.' };
-  }
   if (deps.rateLimiter?.tryConsume('validatePackage') === false) {
     return { ok: false, errorCode: 'rate_limited', error: 'Pet validation is rate limited.' };
   }

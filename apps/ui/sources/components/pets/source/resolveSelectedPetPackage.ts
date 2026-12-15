@@ -34,6 +34,13 @@ export type SelectedPetPackageSource =
         mediaType?: PetAssetMediaTypeV1;
         digest?: string;
         daemonTarget?: LocalPetDaemonTarget;
+    }>
+    | Readonly<{
+        kind: 'localDirectory';
+        sourceKey: string;
+        mediaType?: PetAssetMediaTypeV1;
+        digest?: string;
+        daemonTarget?: LocalPetDaemonTarget;
     }>;
 
 export type ResolveSelectedPetPackageInput = Readonly<{

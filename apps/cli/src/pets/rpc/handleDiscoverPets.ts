@@ -22,9 +22,6 @@ export async function handleDiscoverPets(
     rateLimiter?: PetRpcRateLimiter;
   }> = {},
 ): Promise<DaemonPetDiscoverResponseV1> {
-  if (deps.companionFeatureEnabled === false) {
-    return { ok: false, errorCode: 'feature_disabled', error: 'pets.companion is disabled.' };
-  }
   if (deps.rateLimiter?.tryConsume('discoverPackages') === false) {
     return { ok: false, errorCode: 'rate_limited', error: 'Pet discovery is rate limited.' };
   }

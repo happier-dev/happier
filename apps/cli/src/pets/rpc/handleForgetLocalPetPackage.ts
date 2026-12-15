@@ -18,9 +18,6 @@ export async function handleForgetLocalPetPackage(
   raw: unknown,
   deps: ForgetLocalPetPackageDeps = {},
 ): Promise<DaemonPetForgetLocalPackageResponseV1> {
-  if (deps.companionFeatureEnabled === false) {
-    return { ok: false, errorCode: 'feature_disabled', error: 'pets.companion is disabled.' };
-  }
   if (deps.rateLimiter?.tryConsume('forgetLocalPackage') === false) {
     return { ok: false, errorCode: 'rate_limited', error: 'Pet removal is rate limited.' };
   }

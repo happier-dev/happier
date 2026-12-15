@@ -19,7 +19,7 @@ export type ManagedLocalPet = (ImportedLocalPetPackageV1 | DiscoveredPetPackageV
 };
 
 export type DetectedPet = DiscoveredPetPackageV1 & {
-    kind: 'detectedCodexHome';
+    kind: 'detectedCodexHome' | 'localDirectory';
 };
 
 export type LocalDevicePetRow = Readonly<{

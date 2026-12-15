@@ -26,6 +26,13 @@ export const PetPackageSourceV1Schema = lazySchema(() => z.discriminatedUnion('k
     .passthrough(),
   z
     .object({
+      kind: z.literal('localDirectory'),
+      packagePath: z.string().min(1).max(10_000),
+      sourceKey: z.string().min(1).max(500),
+    })
+    .passthrough(),
+  z
+    .object({
       kind: z.literal('accountPet'),
       accountPetId: z.string().min(1).max(500),
       sourceKey: z.string().min(1).max(500),
@@ -48,6 +55,7 @@ export const PetSourceUiKindV1Schema = lazySchema(() => z.enum([
   'builtIn',
   'detectedCodexHome',
   'happierManagedLocal',
+  'localDirectory',
   'accountPet',
 ]));
 

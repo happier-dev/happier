@@ -23,6 +23,10 @@ type PetsLocalLibrarySectionProps = Readonly<{
     localPetRows: readonly LocalDevicePetSelectorItem[];
     onDiscoverPets: () => void;
     onSelectBuiltInPet: (petId: string) => void;
+    showLocalDirectoryPicker?: boolean;
+    onChooseLocalDirectory?: () => void;
+    localDirectoryBusy?: boolean;
+    localDirectoryDiagnostic?: LocalPetImportDiagnostic | null;
     importDiagnostic: LocalPetImportDiagnostic | null;
     removalDiagnostic: LocalPetRemovalDiagnostic | null;
     selectedBuiltInPetId: string | null;
@@ -71,6 +75,16 @@ export function PetsLocalLibrarySection(props: PetsLocalLibrarySectionProps): Re
                 <View testID="settings-pets-codex-library-list">
                     <View testID="settings-pets-codex-detect-group">
                         <ItemGroup>
+                            {props.showLocalDirectoryPicker ? (
+                                <Item
+                                    testID="settings-pets-choose-local-directory"
+                                    title={t('settingsPets.chooseLocalDirectoryTitle')}
+                                    subtitle={t('settingsPets.chooseLocalDirectorySubtitle')}
+                                    icon={<Icon name="folder" size={24} color={theme.colors.accent.blue} />}
+                                    loading={props.localDirectoryBusy === true}
+                                    onPress={() => void props.onChooseLocalDirectory?.()}
+                                />
+                            ) : null}
                             <Item
                                 testID="settings-pets-detect-codex-pets"
                                 title={t('settingsPets.detectCodexPetsTitle')}
@@ -82,6 +96,20 @@ export function PetsLocalLibrarySection(props: PetsLocalLibrarySectionProps): Re
                             />
                         </ItemGroup>
                     </View>
+                    {props.localDirectoryDiagnostic ? (
+                        <ItemGroup>
+                            <Item
+                                testID="settings-pets-local-directory-error"
+                                title={t('settingsPets.importToDeviceDaemonErrorTitle')}
+                                subtitle={t('settingsPets.importToDeviceDaemonErrorSubtitle', {
+                                    code: props.localDirectoryDiagnostic.code,
+                                })}
+                                icon={<Icon name="warning" size={24} color={theme.colors.state.danger.foreground} />}
+                                detail={props.localDirectoryDiagnostic.code}
+                                mode="info"
+                            />
+                        </ItemGroup>
+                    ) : null}
                     <PetsDetectedCodexState
                         codexDetectionState={props.codexDetectionState}
                         companionSizeScale={props.companionSizeScale}

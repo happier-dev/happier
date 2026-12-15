@@ -26,6 +26,7 @@
     "allow-desktop-download-update",
     "allow-desktop-install-update",
     "allow-desktop-pick-ssh-identity-file",
+    "allow-desktop-pick-directory",
     "allow-desktop-set-tray-state",
     "allow-desktop-get-app-icon",
     "allow-desktop-set-app-icon",

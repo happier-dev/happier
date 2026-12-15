@@ -4384,6 +4384,8 @@ export const it: TranslationStructure = {
     localLibraryFooter: 'Le mascotte locali restano su questo dispositivo salvo importazione nell’account.',
     helpDocsTitle: 'Aiuto mascotte',
     helpDocsSubtitle: 'Apri la documentazione Happier per configurazione e risoluzione problemi.',
+    chooseLocalDirectoryTitle: 'Scegli cartella animale locale',
+    chooseLocalDirectorySubtitle: 'Anteprima e importa una cartella animale Codex o SourcePet da questo computer. I file originali vengono conservati.',
     detectCodexPetsTitle: 'Rileva mascotte Codex',
     detectCodexPetsSubtitle: 'Cerca mascotte compatibili nelle home Codex locali.',
     detectedCodexPetsTileSubtitle: 'Trovata in Codex e pronta a unirsi a questo dispositivo.',
