@@ -3061,6 +3061,7 @@
 | `./protocol` | `PluginJsonSchema` | type | any |
 | `./protocol` | `PluginUiActionOperationHostReadResultV1` | type | any |
 | `./protocol` | `PluginUiActionOperationHostReadResultV1ProtocolSchema` | value | any |
+| `./protocol` | `PluginUiOpenResourceAnchorV1` | type | any |
 | `./protocol` | `PluginUiOpenResourceIntentV1` | type | any |
 | `./protocol` | `PluginUiOpenResourceIntentV1Schema` | value | any |
 | `./protocol` | `PluginUiResourceIntentV1` | type | any |
@@ -4672,6 +4673,7 @@
 | `./ui` | `PluginListFilterFieldV1` | type | any |
 | `./ui` | `PluginListFilterSelectionV1` | type | any |
 | `./ui` | `PluginLiveStreamReferenceV1` | type | any |
+| `./ui` | `PluginOpenResourceOptions` | type | any |
 | `./ui` | `PluginRightSidebarCountV1` | type | any |
 | `./ui` | `PluginRightSidebarCountV1Schema` | value | any |
 | `./ui` | `PluginRightSidebarDefaultPlacement` | type | any |
