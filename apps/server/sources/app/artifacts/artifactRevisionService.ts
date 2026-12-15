@@ -123,10 +123,10 @@ export async function trimArtifactRevisions(input: Readonly<{ actorAccountId: st
             kind: 'artifact', entityId: artifactId });
         const obsolete = await captureArtifactOrphanBlobsInTx(tx, artifactId);
         const storageUsage = obsolete.length === 0 ? await readArtifactStorageUsageInTx(tx, actorAccountId) : null;
-        return { freedBytes, hasOrphanBlobs: obsolete.length > 0, storageUsage };
+        return { freedBytes, obsolete, storageUsage };
     }, { transactionClass: 'artifact-restore' });
     if (trimmed === null) return null;
-    const removedFiles = trimmed.hasOrphanBlobs ? await cleanupArtifactOrphanBlobsAfterCommit(artifactId) : 0n;
+    const removedFiles = await cleanupArtifactOrphanBlobsAfterCommit(artifactId, trimmed.obsolete);
     const storageUsage = trimmed.storageUsage ?? await inReadSnapshot(tx => readArtifactStorageUsageInTx(tx, actorAccountId));
     return { artifactId, freedBytes: storageSize(trimmed.freedBytes + storageSize(removedFiles)), storageUsage };
 }

@@ -52,9 +52,9 @@ describe('Account storage and admitted Artifact page', () => {
             const token = await auth.createToken(owner.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
             const headers = { authorization: `Bearer ${token}` };
             const encoded = (value: unknown) => privacyKit.decodeBase64(encodePlainArtifactStoredContent(value));
-            const makeArtifact = (accountId: string, title: string) => db.artifact.create({ data: {
+            const makeArtifact = (accountId: string, title: string, bodyVersion = 2) => db.artifact.create({ data: {
                 id: randomUUID(), accountId, header: encoded({ title }), body: encoded({ body: title }),
-                headerVersion: 1, bodyVersion: 2, dataEncryptionKey: privacyKit.decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER),
+                headerVersion: 1, bodyVersion, dataEncryptionKey: privacyKit.decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER),
             } });
             const own = await makeArtifact(owner.id, 'Own');
             const currentBlob = await db.artifactBlob.create({ data: { id: randomUUID(), artifactId: own.id, storedSizeBytes: 13n,
@@ -398,29 +398,49 @@ describe('Account storage and admitted Artifact page', () => {
             await expect(checkArtifactBlobUploadBudgetInSnapshot({ ...budgetInput, artifactId: plugin.id,
                 candidateBlobBytes: projectedBytes })).resolves.toBeNull();
 
-            const failedCleanupArtifact = await makeArtifact(owner.id, 'Trim with unavailable blob storage');
+            const failedCleanupArtifact = await makeArtifact(owner.id, 'Trim with unavailable blob storage', 3);
             const failedBlobId = randomUUID();
             const failedBlobKey = `artifacts/${failedCleanupArtifact.id}/${failedBlobId}`;
             const failedBlobBytes = Buffer.alloc(17, 3);
             await writePrivateFile(failedBlobKey, failedBlobBytes);
             await db.artifactBlob.create({ data: { id: failedBlobId, artifactId: failedCleanupArtifact.id, storedSizeBytes: 17n,
                 storageKey: failedBlobKey, encryptionMode: 'plain' } });
+            const removableBlobId = randomUUID();
+            const removableBlobKey = `artifacts/${failedCleanupArtifact.id}/${removableBlobId}`;
+            const removableBlobBytes = Buffer.alloc(23, 4);
+            await writePrivateFile(removableBlobKey, removableBlobBytes);
+            await db.artifactBlob.create({ data: { id: removableBlobId, artifactId: failedCleanupArtifact.id,
+                storedSizeBytes: BigInt(removableBlobBytes.length), storageKey: removableBlobKey, encryptionMode: 'plain' } });
             const clearedBody = encoded({ body: 'Revision with an orphaned blob' });
-            await db.artifactRevision.create({ data: { artifactId: failedCleanupArtifact.id, bodyVersion: 1,
-                body: clearedBody, blobId: failedBlobId } });
+            const removableBody = encoded({ body: 'Revision with a removable blob' });
+            await db.artifactRevision.createMany({ data: [
+                { artifactId: failedCleanupArtifact.id, bodyVersion: 1, body: clearedBody, blobId: failedBlobId },
+                { artifactId: failedCleanupArtifact.id, bodyVersion: 2, body: removableBody, blobId: removableBlobId },
+            ] });
             const deleteFile = privateFiles.deletePrivateFile;
             const failBlobDelete = vi.spyOn(privateFiles, 'deletePrivateFile').mockImplementation(async key => {
                 if (key === failedBlobKey) throw new Error('simulated trim blob cleanup failure');
                 await deleteFile(key);
             });
+            let orphanScans = 0;
+            const stopObserving = observePrismaRequests(db, { before: ({ model, action, args }) => {
+                if (model === 'ArtifactBlob' && action === 'findMany'
+                    && args && typeof args === 'object' && 'where' in args
+                    && args.where && typeof args.where === 'object' && 'artifactId' in args.where
+                    && args.where.artifactId === failedCleanupArtifact.id && !('id' in args.where)) orphanScans++;
+            } });
             const committedTrim = await app.inject({ method: 'DELETE', url: `/v1/artifacts/${failedCleanupArtifact.id}/revisions`, headers })
-                .finally(() => failBlobDelete.mockRestore());
+                .finally(() => { stopObserving(); failBlobDelete.mockRestore(); });
             expect(await db.artifactRevision.count({ where: { artifactId: failedCleanupArtifact.id } })).toBe(0);
             expect(await db.artifactBlob.findUnique({ where: { id: failedBlobId } })).not.toBeNull();
             expect(Buffer.from(await readPrivateFile(failedBlobKey))).toEqual(failedBlobBytes);
+            expect(await db.artifactBlob.findUnique({ where: { id: removableBlobId } })).toBeNull();
+            await expect(readPrivateFile(removableBlobKey)).rejects.toThrow();
             expect.soft(committedTrim.statusCode, committedTrim.body).toBe(200);
             expect.soft(committedTrim.json()).toMatchObject({ artifactId: failedCleanupArtifact.id,
-                freedBytes: clearedBody.byteLength, storageUsage: { usedBytes: expect.any(Number), limitBytes: null } });
+                freedBytes: clearedBody.byteLength + removableBody.byteLength + removableBlobBytes.length,
+                storageUsage: { usedBytes: expect.any(Number), limitBytes: null } });
+            expect.soft(orphanScans, 'the committed candidate list drives cleanup without a second orphan scan').toBe(1);
 
             const participantDiscussionId = discussionIds[0]!;
             await db.discussionGrant.create({ data: {

@@ -270,12 +270,7 @@ export async function readStorageInventoryInTx(tx: Tx, accountId: string, select
     let readable = sql.empty;
     if (withheldMessageIds.length > 0) {
         // The scope may contain more withheld messages than SQL can bind individually.
-        const ids = JSON.stringify(withheldMessageIds);
-        const provider = getDbProviderFromEnv(process.env, "postgres");
-        const withheld = provider === "sqlite" ? sql.sql`SELECT value FROM json_each(${ids})`
-            : mysql ? sql.sql`SELECT hidden.id COLLATE utf8mb4_unicode_ci
-                FROM JSON_TABLE(${ids}, '$[*]' COLUMNS (id VARCHAR(191) PATH '$')) hidden`
-            : sql.sql`SELECT jsonb_array_elements_text(${ids}::jsonb)`;
+        const withheld = sqlTextSetSubquery(dialect.dialect, withheldMessageIds, 'utf8mb4_unicode_ci');
         readable = sql.sql`AND m.${name("id")} NOT IN (${withheld})`;
     }
     const discussionRows = sql.sql`

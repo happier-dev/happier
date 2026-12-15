@@ -202,14 +202,18 @@ const ARTIFACT_ORPHAN_BLOB_DELETE_CONCURRENCY = 8;
 /** Unreferenced rows retain exact cleanup custody until idempotent storage deletion succeeds. */
 export async function cleanupArtifactOrphanBlobs(artifactId: string): Promise<bigint> {
     const obsolete = await inReadSnapshot(tx => captureArtifactOrphanBlobsInTx(tx, artifactId));
-    return deleteArtifactOrphanBlobs(artifactId, obsolete);
+    const cleanup = await deleteArtifactOrphanBlobs(artifactId, obsolete);
+    if (cleanup.failure) throw cleanup.failure.cause;
+    return cleanup.freedBytes;
 }
 
-async function deleteArtifactOrphanBlobs(artifactId: string, obsolete: readonly ArtifactBlobRow[]): Promise<bigint> {
-    if (obsolete.length === 0) return 0n;
+async function deleteArtifactOrphanBlobs(artifactId: string, obsolete: readonly ArtifactBlobRow[]): Promise<Readonly<{
+    freedBytes: bigint;
+    failure: Readonly<{ cause: unknown }> | null;
+}>> {
+    if (obsolete.length === 0) return { freedBytes: 0n, failure: null };
     const deletedRows: ArtifactBlobRow[] = [];
-    let firstDeleteError: unknown;
-    let hasDeleteFailure = false;
+    let failure: Readonly<{ cause: unknown }> | null = null;
     let nextIndex = 0;
     const workerCount = Math.min(ARTIFACT_ORPHAN_BLOB_DELETE_CONCURRENCY, obsolete.length);
     await Promise.all(Array.from({ length: workerCount }, async () => {
@@ -222,10 +226,7 @@ async function deleteArtifactOrphanBlobs(artifactId: string, obsolete: readonly 
                 await deletePrivateFile(row.storageKey);
                 deletedRows.push(row);
             } catch (error) {
-                if (!hasDeleteFailure) {
-                    hasDeleteFailure = true;
-                    firstDeleteError = error;
-                }
+                failure ??= { cause: error };
             }
         }
     }));
@@ -268,17 +269,20 @@ async function deleteArtifactOrphanBlobs(artifactId: string, obsolete: readonly 
             return total;
         });
     }
-    if (hasDeleteFailure) throw firstDeleteError;
-    return freedBytes;
+    return { freedBytes, failure };
 }
 
 /** A committed update keeps its receipt while blob rows retain cleanup custody. */
 export async function cleanupArtifactOrphanBlobsAfterCommit(artifactId: string, obsolete?: readonly ArtifactBlobRow[]): Promise<bigint> {
+    let freedBytes = 0n;
     try {
-        return await (obsolete === undefined ? cleanupArtifactOrphanBlobs(artifactId) : deleteArtifactOrphanBlobs(artifactId, obsolete));
+        const candidates = obsolete ?? await inReadSnapshot(tx => captureArtifactOrphanBlobsInTx(tx, artifactId));
+        const cleanup = await deleteArtifactOrphanBlobs(artifactId, candidates);
+        if (!cleanup.failure) return cleanup.freedBytes;
+        freedBytes = cleanup.freedBytes;
     } catch {
         // The next operation or Account erasure can resume cleanup from the retained rows.
-        log({ module: 'api', level: 'warn', artifactId }, 'Artifact update committed but orphan blob cleanup failed');
-        return 0n;
     }
+    log({ module: 'api', level: 'warn', artifactId }, 'Artifact update committed but orphan blob cleanup failed');
+    return freedBytes;
 }
