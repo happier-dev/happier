@@ -3766,9 +3766,6 @@ export type ActionDtoShape_0f0200e231d572bd = [
         options?: ActionDtoShape_68af4268233efa69;
     }
 ][0];
-export type ActionDtoShape_0f03cfd1d82ed71c = [
-    undefined | ActionDtoShape_c1503a5897a99e11[]
-][0];
 export type ActionDtoShape_0f0a9c7f8aafc439 = [
     {
         style?: 'breakdowns' | 'crew' | undefined;
@@ -34922,6 +34919,15 @@ export type ActionDtoShape_9365c35e46088372 = [
 export type ActionDtoShape_9368522cbe7f28fc = [
     undefined | ActionDtoShape_86453719ed763513
 ][0];
+export type ActionDtoShape_936ad0a8507c717f = [
+    {
+        templateEnvironmentId: string;
+        repository: ActionDtoShape_1bdf5932940101e7;
+        pullRequestId: string;
+        pullRequestNumber: number;
+        deployedSha: string;
+    }
+][0];
 export type ActionDtoShape_937174fb66d44206 = [
     {
         id: string;
@@ -56105,6 +56111,9 @@ export type ActionDtoShape_f0e361de6bfb8842 = [
 ][0];
 export type ActionDtoShape_f0e68c39a1488de6 = [
     undefined | ActionDtoShape_e911a56ba5c20082 | ActionDtoShape_b56d24a7e7bdbb95
+][0];
+export type ActionDtoShape_f0f739bddad28871 = [
+    undefined | ActionDtoShape_936ad0a8507c717f
 ][0];
 export type ActionDtoShape_f0f812058844c39e = [
     ActionDtoShape_726bb6dfa024294d | ActionDtoShape_dbf286d325fec1cc

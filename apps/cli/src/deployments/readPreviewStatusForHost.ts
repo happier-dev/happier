@@ -1,5 +1,16 @@
 import type { ActionExecutorContext, ActionExecutorDeps } from '@happier-dev/protocol/actions';
-import { DeploymentActionOutputSchemasV1, DeploymentReceiptGetResultV1Schema, hasDeploymentReceiptContentV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
+import {
+    DeploymentActionOutputSchemasV1,
+    DeploymentEnvironmentListResultV1Schema,
+    DeploymentReceiptGetResultV1Schema,
+    hasDeploymentReceiptContentV1,
+} from '@happier-dev/protocol/deployments/deploymentActionsV1';
+import {
+    readDeploymentEnvironmentArtifactV1,
+    type DeploymentArtifactDocumentV1,
+} from '@happier-dev/deployments';
+import { readDeploymentReceiptArtifactV1 } from '@happier-dev/deployment-protocol';
+import { refuseDeploymentArtifactRead } from '@/deployments/deploymentFailure';
 import { readDeploymentDomainArtifactV1, readDeploymentDomainServingUrlV1 } from '@happier-dev/protocol/deployments/deploymentDomainContentV1';
 import { isOwnServerPreviewTargetV1, isReadyDeploymentPreviewDomainV1 } from '@happier-dev/protocol/deployments/deploymentPreviewProvenanceV1';
 import type { z } from 'zod/mini';
@@ -7,6 +18,7 @@ import type { readDeploymentEnvironmentForHost } from './readEnvironmentForHost'
 import { openDeploymentReceiptForHost } from './readReceiptForHost';
 
 type Receipt = Extract<z.infer<typeof DeploymentReceiptGetResultV1Schema>, { ok: true }>;
+type EnvironmentListPage = Extract<z.infer<typeof DeploymentEnvironmentListResultV1Schema>, { ok: true }>;
 type OpenedEnvironment = Awaited<ReturnType<typeof readDeploymentEnvironmentForHost>>;
 
 type PreviewHealth = 'healthy' | 'unhealthy';
@@ -92,6 +104,72 @@ export async function readDeploymentPreviewHeadForHost(
         previewHead: { templateEnvironmentId: preview.templateEnvironmentId, repository: preview.repository,
             pullRequestId: preview.pullRequestId, pullRequestNumber: preview.pullRequestNumber,
             deployedSha: sourceIntent.sha } });
+}
+
+/** Batch-open serving preview heads on the Account host for one `deployments.environments.list` page (0 extra receipt Actions). */
+export async function readDeploymentEnvironmentListPreviewHeadsForHost(
+    page: EnvironmentListPage,
+    context: ActionExecutorContext,
+    host: Parameters<typeof openDeploymentReceiptForHost>[2] & Readonly<{
+        openMany?: (ids: readonly string[], context: ActionExecutorContext) =>
+            Promise<readonly PromiseSettledResult<DeploymentArtifactDocumentV1 | null>[]>;
+    }>,
+) {
+    if (!page.servingDeployments?.length) return page;
+    const environmentsById = new Map(page.items.map(item => [item.id, item]));
+    const runtimeLinksById = new Map(page.runtimeTargetLinks?.map(link => [link.id, link]));
+    const eligible: Array<Readonly<{
+        servingIndex: number;
+        child: EnvironmentListPage['items'][number];
+        serving: Omit<NonNullable<EnvironmentListPage['servingDeployments']>[number], 'contentArtifactId'> & { contentArtifactId: string };
+    }>> = [];
+    for (const [servingIndex, serving] of page.servingDeployments.entries()) {
+        if (serving.state !== 'succeeded' || serving.operation === 'teardown' || !hasDeploymentReceiptContentV1(serving)) continue;
+        const child = environmentsById.get(serving.environmentId);
+        if (!child || child.purpose !== 'preview' || child.deletedAtMs !== undefined || !child.capabilities.read
+            || child.runtimeTargetLinkId !== serving.targetLinkId) continue;
+        const runtimeLink = runtimeLinksById.get(serving.targetLinkId);
+        if (!runtimeLink || runtimeLink.environmentId !== child.id || runtimeLink.activeDeploymentId !== serving.id
+            || !serving.contentArtifactId) continue;
+        eligible.push({ servingIndex, child, serving: { ...serving, contentArtifactId: serving.contentArtifactId } });
+    }
+    if (!eligible.length) return page;
+    const artifactIds = [...new Set(eligible.flatMap(({ child, serving }) => [child.contentArtifactId, serving.contentArtifactId]))];
+    const opened = host.openMany
+        ? await host.openMany(artifactIds, context)
+        : await Promise.allSettled(artifactIds.map(id => host.open(id, context)));
+    await host.assertCurrent(context);
+    const documentsById = new Map<string, DeploymentArtifactDocumentV1 | null>();
+    for (const [index, id] of artifactIds.entries()) {
+        const result = opened[index];
+        if (!result) continue;
+        if (result.status === 'rejected') throw result.reason;
+        documentsById.set(id, result.value);
+    }
+    const servingDeployments = [...page.servingDeployments];
+    for (const { servingIndex, child, serving } of eligible) {
+        const envContent = readDeploymentEnvironmentArtifactV1(child, documentsById.get(child.contentArtifactId) ?? null);
+        if (!envContent.ok) return refuseDeploymentArtifactRead(envContent);
+        const preview = envContent.content.previewProvenance;
+        if (!preview || child.previewTemplateEnvironmentId !== preview.templateEnvironmentId
+            || child.previewPullRequestId !== preview.pullRequestId) continue;
+        const receiptContent = readDeploymentReceiptArtifactV1(serving, documentsById.get(serving.contentArtifactId) ?? null);
+        if (!receiptContent.ok) return refuseDeploymentArtifactRead(receiptContent);
+        const { sourceIntent } = receiptContent.content;
+        if (sourceIntent?.kind !== 'repository' || !sourceIntent.sha
+            || sourceIntent.projectSourceId !== child.projectSourceId) continue;
+        servingDeployments[servingIndex] = {
+            ...serving,
+            previewHead: {
+                templateEnvironmentId: preview.templateEnvironmentId,
+                repository: preview.repository,
+                pullRequestId: preview.pullRequestId,
+                pullRequestNumber: preview.pullRequestNumber,
+                deployedSha: sourceIntent.sha,
+            },
+        };
+    }
+    return DeploymentEnvironmentListResultV1Schema.parse({ ...page, servingDeployments });
 }
 
 /** Native Account storage reads the exact private documents and returns only publication facts. */

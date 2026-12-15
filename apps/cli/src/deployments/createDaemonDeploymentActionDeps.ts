@@ -157,7 +157,11 @@ import type { HostReviewedChildrenPreparationV1 } from '@happier-dev/protocol/ac
 import { readDeploymentTemplateDeployIntentV1 } from '@happier-dev/protocol/deployments/deploymentTemplateInstantiationV1';
 import { openEnvironmentArtifactWithCustodianFallback } from './openEnvironmentArtifactForHost';
 import { readDeploymentEnvironmentForHost, requireOpenedDeploymentEnvironmentForHost, type OpenedDeploymentEnvironmentDetailV1 } from './readEnvironmentForHost';
-import { readDeploymentPreviewHeadForHost, readDeploymentPreviewStatusForHost } from './readPreviewStatusForHost';
+import {
+    readDeploymentEnvironmentListPreviewHeadsForHost,
+    readDeploymentPreviewHeadForHost,
+    readDeploymentPreviewStatusForHost,
+} from './readPreviewStatusForHost';
 import { createPlatformVariablesForHost } from './targets/platformVariablesForHost';
 import { readDeploymentObservationForHost } from './readObservationForHost';
 import { openDeploymentReceiptForHost, readDeploymentReceiptForHost, readDeploymentReceiptHistoryHeadersForHost,
@@ -2342,6 +2346,23 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
             if (actionId === DEPLOYMENT_BACKUP_CONFIGURE_ACTION_ID_V1) {
                 const selected = DeploymentBackupConfigureInputV1Schema.safeParse(input);
                 return selected.success ? deploymentBackupConfigure(selected.data, context) : failure('invalid_parameters');
+            }
+            if (actionId === 'deployments.environments.list' && 'projection' in input && input.projection === 'previewHead') {
+                const selected = DeploymentActionInputSchemasV1[actionId].safeParse(input);
+                if (!selected.success) return failure('invalid_parameters');
+                if (selected.data.serverId !== host.serverId) return failure('server_scope_mismatch');
+                const { projection: _projection, ...requested } = selected.data;
+                try {
+                    const result = await storage(actionId, requested, context);
+                    if ('ok' in result && !result.ok && 'errorCode' in result) return result;
+                    const page = DeploymentActionOutputSchemasV1['deployments.environments.list'].parse(result);
+                    if (!page.ok) return page;
+                    return await readDeploymentEnvironmentListPreviewHeadsForHost(page, context, {
+                        open,
+                        ...(context.externalActionExecutionAuthorization ? {} : { openMany }),
+                        assertCurrent,
+                    });
+                } catch (error) { return failure(context.signal?.aborted ? 'cancelled' : errorCode(error), error); }
             }
             if (actionId === 'deployments.receipts.get') {
                 const selected = DeploymentActionInputSchemasV1[actionId].safeParse(input);

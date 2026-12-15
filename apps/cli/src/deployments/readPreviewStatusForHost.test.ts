@@ -2,12 +2,19 @@ import { describe, expect, it, vi } from 'vitest';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions';
 import {
     DeploymentEnvironmentHeaderV1Schema,
+    DeploymentEnvironmentListResultV1Schema,
     DeploymentReceiptGetResultV1Schema,
     DeploymentReceiptHeaderV1Schema,
     DeploymentTargetLinkHeaderV1Schema,
 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
-import { DEPLOYMENT_RECEIPT_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/deploymentArtifactKindsV1';
-import { readDeploymentPreviewStatusForHost } from './readPreviewStatusForHost';
+import {
+    DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1,
+    DEPLOYMENT_RECEIPT_ARTIFACT_KIND_V1,
+} from '@happier-dev/protocol/artifacts/deploymentArtifactKindsV1';
+import {
+    readDeploymentEnvironmentListPreviewHeadsForHost,
+    readDeploymentPreviewStatusForHost,
+} from './readPreviewStatusForHost';
 
 const SHA = '9f2c1a7d4b6e08f3a5c9d2e1b0847af63d5c1e29';
 const REPOSITORY = { kind: 'github' as const, deployment: 'https://github.com', repository: 'octo-org/example-app' };
@@ -282,5 +289,96 @@ describe('readDeploymentPreviewStatusForHost runtime facts', () => {
             throw new Error('Expected previewStatus');
         }
         expect(result.previewStatus.health).toBeUndefined();
+    });
+});
+
+describe('readDeploymentEnvironmentListPreviewHeadsForHost', () => {
+    const context = {} as ActionExecutorContext;
+
+    it('W97B-7: batch-opens 10 preview environments and serving receipts in 1 openMany call with exact previewHead projection', async () => {
+        const base = makeOpenedEnvironment();
+        const baseReceipt = makeReceiptDetail();
+        if (!baseReceipt.ok) throw new Error('Expected ok receipt');
+        const indices = Array.from({ length: 10 }, (_, i) => i);
+
+        const page = DeploymentEnvironmentListResultV1Schema.parse({
+            ok: true,
+            coverage: 'complete',
+            nextCursor: null,
+            items: indices.map((i) => ({
+                ...base.environment,
+                id: `env-${i}`,
+                runtimeTargetLinkId: `link-${i}`,
+                previewPullRequestId: String(1000 + i),
+                contentArtifactId: `env-art-${i}`,
+            })),
+            runtimeTargetLinks: indices.map((i) => ({
+                ...base.targetLinks[0]!,
+                id: `link-${i}`,
+                environmentId: `env-${i}`,
+                activeDeploymentId: `dep-${i}`,
+                contentArtifactId: `link-art-${i}`,
+            })),
+            servingDeployments: indices.map((i) => ({
+                ...baseReceipt.deployment,
+                id: `dep-${i}`,
+                environmentId: `env-${i}`,
+                targetLinkId: `link-${i}`,
+                contentArtifactId: `dep-art-${i}`,
+            })),
+        });
+        if (!page.ok) throw new Error('Expected ok page');
+
+        const artifacts = new Map<string, unknown>();
+        for (const i of indices) {
+            artifacts.set(`env-art-${i}`, {
+                artifactId: `env-art-${i}`,
+                header: { kind: DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, title: `Preview #${100 + i}` },
+                revision: { headerVersion: 1, bodyVersion: 1 },
+                body: JSON.stringify({
+                    name: `Preview #${100 + i}`,
+                    retainPreviousDeployments: 1,
+                    definition: {
+                        kind: 'repository',
+                        ref: SHA,
+                        compose: { path: 'compose.yaml', services: ['app'], profiles: [] },
+                    },
+                    bindings: [],
+                    previewProvenance: {
+                        ...base.content.previewProvenance,
+                        pullRequestId: String(1000 + i),
+                        pullRequestNumber: 100 + i,
+                    },
+                }),
+            });
+            artifacts.set(`dep-art-${i}`, {
+                ...makeReceiptArtifact(),
+                artifactId: `dep-art-${i}`,
+            });
+        }
+
+        const open = vi.fn(async () => { throw new Error('should not call single open when openMany is available'); });
+        const openMany = vi.fn(async (ids: readonly string[]) =>
+            ids.map((id) => ({ status: 'fulfilled' as const, value: artifacts.get(id) ?? null })),
+        );
+
+        const projected = await readDeploymentEnvironmentListPreviewHeadsForHost(page, context, {
+            open,
+            openMany,
+            assertCurrent: async () => undefined,
+        } as never);
+
+        expect(open).not.toHaveBeenCalled();
+        expect(openMany).toHaveBeenCalledTimes(1);
+        expect(openMany.mock.calls[0]?.[0]).toHaveLength(20);
+        expect(projected.ok).toBe(true);
+        if (!projected.ok) throw new Error('Expected ok projected page');
+        expect(projected.servingDeployments?.map((d) => d.previewHead)).toEqual(indices.map((i) => ({
+            templateEnvironmentId: 'env-template',
+            repository: REPOSITORY,
+            pullRequestId: String(1000 + i),
+            pullRequestNumber: 100 + i,
+            deployedSha: SHA,
+        })));
     });
 });

@@ -1503,7 +1503,7 @@ describe('GitHub Automation Event checkpointed-pull observer', () => {
       if (action === 'automation.event.admit') { admissions.push(AutomationEventAdmitInputV1Schema.parse(input));
         return { results: [{ kind: 'admitted', runId: 'preview-run', checkpointSafe: true }] }; }
       if (action === 'deployments.environments.list') {
-        expect(input).toEqual({ serverId: 'srv_preview', previewTemplateEnvironmentId: 'preview-template' });
+        expect(input).toEqual({ serverId: 'srv_preview', previewTemplateEnvironmentId: 'preview-template', projection: 'previewHead' });
         // The extra child has no serving release. Its private content and PR must stay unread.
         return { ok: true, nextCursor: null, coverage: 'complete',
           items: [...live, liveCount].map(i => ({ id: `env-${i}`, purpose: 'preview', serverId: 'srv_preview',
@@ -1511,7 +1511,9 @@ describe('GitHub Automation Event checkpointed-pull observer', () => {
             runtimeTargetLinkId: `link-${i}`, previewTargetLinkId: 'template-link', projectSourceId: 'source',
             ...reference(`env-${i}`) })),
           servingDeployments: live.map(i => ({ id: `deploy-${i}`, environmentId: `env-${i}`, targetLinkId: `link-${i}`,
-            operation: 'deploy', state: 'succeeded', ...reference(`deploy-${i}`) })) };
+            operation: 'deploy', state: 'succeeded', ...reference(`deploy-${i}`),
+            previewHead: { templateEnvironmentId: 'preview-template', repository: repo,
+              pullRequestId: id(i), pullRequestNumber: number(i), deployedSha: oldSha } })) };
       }
       if (action === 'deployments.receipts.get') {
         const address = input as { deploymentId: string };
@@ -1539,14 +1541,19 @@ describe('GitHub Automation Event checkpointed-pull observer', () => {
           { id: 'old', type: 'OtherEvent', created_at: '1970-01-01T00:00:00.900Z', repo: { id: 77, name: 'acme/widgets' }, payload: {} },
         ])) };
       }
-      const i = Number(path.split('/').at(-1)) - 40;
-      expect(live).toContain(i);
-      if (previewReadUnavailable) return { status: 503, headers: {}, body: new Uint8Array() };
-      return { status: 200, headers: {}, body: new TextEncoder().encode(JSON.stringify({ id: Number(id(i)),
-        number: number(i), state: i === 2 ? 'closed' : 'open', author_association: 'MEMBER',
-        user: { id: 99, login: 'octocat', type: 'User' },
-        head: { sha: !headAdvanced || i === 1 ? oldSha : headSha, ref: 'preview', repo: { id: 77, full_name: 'acme/widgets' } },
-        base: { ref: 'main', repo: { id: 77, full_name: 'acme/widgets' } } })) };
+      if (path.endsWith('/pulls')) {
+        if (previewReadUnavailable) return { status: 503, headers: {}, body: new Uint8Array() };
+        const pullsEtag = headAdvanced ? '"pulls-advanced"' : '"pulls-initial"';
+        if (headers?.['If-None-Match'] === pullsEtag) return { status: 304, headers: {}, body: new Uint8Array() };
+        return { status: 200, headers: { etag: pullsEtag }, body: new TextEncoder().encode(JSON.stringify(
+          live.filter(i => i !== 2).map(i => ({ id: Number(id(i)),
+            number: number(i), state: 'open', author_association: 'MEMBER',
+            user: { id: 99, login: 'octocat', type: 'User' },
+            head: { sha: !headAdvanced || i === 1 ? oldSha : headSha, ref: 'preview', repo: { id: 77, full_name: 'acme/widgets' } },
+            base: { ref: 'main', repo: { id: 77, full_name: 'acme/widgets' } } })),
+        )) };
+      }
+      throw new Error(`Unexpected GitHub read ${path}`);
     }) };
     const observer = createGithubAutomationEventCheckpointedPullObserver({ now: () => now });
     const context = observerBackgroundContext({ actions, collection: checkpoints.collection, http });
@@ -1572,8 +1579,8 @@ describe('GitHub Automation Event checkpointed-pull observer', () => {
     const priorDeploymentReads = deploymentReads().length;
     await observer.runCycle(sourceAttemptContext(observer, context));
     expect(http.request.mock.calls[priorRequests]?.[0].headers?.['If-None-Match']).toBe('prior-etag');
-    expect(paths().slice(priorRequests)).toEqual(['/repos/acme/widgets/events', ...live.map(i => `/repos/acme/widgets/pulls/${number(i)}`)]);
-    expect(deploymentReads().slice(priorDeploymentReads)).toEqual(['deployments.environments.list', ...live.map(() => 'deployments.receipts.get')]);
+    expect(paths().slice(priorRequests)).toEqual(['/repos/acme/widgets/events', ...(live.length ? ['/repos/acme/widgets/pulls'] : [])]);
+    expect(deploymentReads().slice(priorDeploymentReads)).toEqual(['deployments.environments.list']);
     expect(admissions).toHaveLength(liveCount ? 1 : 0);
     if (liveCount) expect(admissions[0]?.payload).toMatchObject({ pullRequest: { action: 'synchronize', headSha } });
   });
@@ -1649,14 +1656,14 @@ describe('GitHub Automation Event checkpointed-pull observer', () => {
     const previewHttp = { request: vi.fn(async ({ url }: { url: string }) => {
       const path = new URL(url).pathname;
       if (path.endsWith('/events')) return { status: 304, headers: {}, body: new Uint8Array() };
-      if (path.endsWith('/pulls/40')) {
+      if (path.endsWith('/pulls')) {
         if (previewReadFails) return { status: 503, headers: {}, body: new Uint8Array() };
-        return { status: 200, headers: {}, body: new TextEncoder().encode(JSON.stringify({
+        return { status: 200, headers: {}, body: new TextEncoder().encode(JSON.stringify([{
           id: 900, number: 40, state: 'open', author_association: 'MEMBER',
           user: { id: 99, login: 'octocat', type: 'User' },
           head: { sha: currentPrHeadSha, ref: 'preview', repo: { id: 77, full_name: 'acme/widgets' } },
           base: { ref: 'main', repo: { id: 77, full_name: 'acme/widgets' } },
-        })) };
+        }])) };
       }
       throw new Error(`Unexpected GitHub read ${path}`);
     }) };
@@ -1913,15 +1920,22 @@ describe('GitHub Automation Event checkpointed-pull observer', () => {
     let pullReadUnavailable = true;
     const http = { request: vi.fn(async ({ url }: { url: string }) => {
       const path = new URL(url).pathname;
-      if (pullReadUnavailable && path.endsWith('/34')) return { status: 503, headers: {}, body: new Uint8Array() };
-      const pr = path.endsWith('/34') ? live.payload.pull_request : stale.payload.pull_request;
-      const body = path.endsWith('/events') ? [closed, live, stale, {
-        id: 'old', type: 'OtherEvent', created_at: '1970-01-01T00:00:00.900Z', repo: stale.repo, payload: {},
-      }] : { ...pr, state: pr.number === 33 ? 'closed' : 'open',
-        user: { id: 99, login: 'fixture-actor', type: 'User' },
-        head: { ...pr.head, repo: { id: 77, full_name: 'acme/widgets' } },
-        base: { ...pr.base, repo: { id: 77, full_name: 'acme/widgets' } } };
-      return { status: 200, headers: {}, body: new TextEncoder().encode(JSON.stringify(body)) };
+      if (path.endsWith('/events')) {
+        return { status: 200, headers: {}, body: new TextEncoder().encode(JSON.stringify([closed, live, stale, {
+          id: 'old', type: 'OtherEvent', created_at: '1970-01-01T00:00:00.900Z', repo: stale.repo, payload: {},
+        }])) };
+      }
+      if (path.endsWith('/pulls')) {
+        if (pullReadUnavailable) return { status: 503, headers: {}, body: new Uint8Array() };
+        const pr = live.payload.pull_request;
+        return { status: 200, headers: {}, body: new TextEncoder().encode(JSON.stringify([{
+          ...pr, state: 'open',
+          user: { id: 99, login: 'fixture-actor', type: 'User' },
+          head: { ...pr.head, repo: { id: 77, full_name: 'acme/widgets' } },
+          base: { ...pr.base, repo: { id: 77, full_name: 'acme/widgets' } },
+        }])) };
+      }
+      throw new Error(`Unexpected GitHub read ${path}`);
     }) };
     const observer = createGithubAutomationEventCheckpointedPullObserver({ now: () => now });
     const context = observerBackgroundContext({ actions, collection: checkpoints.collection, http });

@@ -835,19 +835,21 @@ export const DeploymentEnvironmentGetResultV1Schema = lazyZodSchema(() => z.unio
 ]));
 export const DeploymentEnvironmentGetResultV1ProtocolSchema = lazyDefinition(() => projectZodProtocolSchema(DeploymentEnvironmentGetResultV1Schema));
 export type DeploymentEnvironmentGetResultV1 = z.infer<typeof DeploymentEnvironmentGetResultV1Schema>;
+export const DeploymentPreviewHeadV1Schema = lazyZodSchema(() => z.strictObject({
+  templateEnvironmentId: DeploymentIdentifierV1Schema,
+  repository: ScmHostingRepositoryIdentityV1Schema,
+  pullRequestId: DeploymentIdentifierV1Schema,
+  pullRequestNumber: z.number().check(z.int(), z.positive()),
+  deployedSha: DeploymentRepositorySourceIntentV1Schema.shape.sha,
+}));
+export type DeploymentPreviewHeadV1 = z.infer<typeof DeploymentPreviewHeadV1Schema>;
 export const DeploymentReceiptGetResultV1Schema = lazyZodSchema(() => z.union([
   z.strictObject({ ok: z.literal(true), deployment: DeploymentReceiptHeaderV1Schema,
     failureSummary: z.optional(z.nullable(DeploymentReceiptFailureSummaryV1Schema)),
     /** Account-opened native evidence; absent from server metadata reads. */
     investigation: z.optional(DeploymentReceiptInvestigationV1Schema),
     /** Exact live Preview facts opened by the Account host with its admitted read. */
-    previewHead: z.optional(z.strictObject({
-      templateEnvironmentId: DeploymentIdentifierV1Schema,
-      repository: ScmHostingRepositoryIdentityV1Schema,
-      pullRequestId: DeploymentIdentifierV1Schema,
-      pullRequestNumber: z.number().check(z.int(), z.positive()),
-      deployedSha: DeploymentRepositorySourceIntentV1Schema.shape.sha,
-    })),
+    previewHead: z.optional(DeploymentPreviewHeadV1Schema),
     /** Exact Account-opened publication evidence. Private deployment bodies never leave the host. */
     previewStatus: z.optional(z.strictObject({
       templateEnvironmentId: DeploymentIdentifierV1Schema,
@@ -873,8 +875,8 @@ export const DeploymentEnvironmentListInputV1Schema = lazyZodSchema(() => z.stri
   includeDeleted: z.optional(z.literal(true)),
   /** Explicit full-selection header census; ordinary pages do not request it. */
   includeTotal: z.optional(z.literal(true)),
-  /** Metadata-only Account/Source summary, independent of inventory continuation. */
-  projection: z.optional(z.literal('activity')),
+  /** Metadata-only Account/Source summary ('activity'), or Account-host opened serving preview heads ('previewHead', never forwarded to metadata storage). */
+  projection: z.optional(z.enum(['activity', 'previewHead'])),
   /** Move destination choice: the page's live data links this requester may read, admitted like the exact reader. */
   dataTargetLinks: z.optional(z.literal(true)),
   // Exact visible owner headers, not an inventory crawl. All inventory omits
@@ -899,7 +901,10 @@ export const DeploymentEnvironmentListInputV1Schema = lazyZodSchema(() => z.stri
     && input.previewCompanionOfEnvironmentId === undefined
     && input.cursor === undefined && input.limit === undefined && input.includeDeleted === undefined && input.includeTotal === undefined
     && input.dataTargetLinks === undefined),
-    { message: 'Activity selects one Home or Source, without an inventory page or Machine filter.' })));
+    { message: 'Activity selects one Home or Source, without an inventory page or Machine filter.' }),
+  z.refine(input => input.projection !== 'previewHead' || (input.previewTemplateEnvironmentId !== undefined
+    && input.environmentIds === undefined && input.includeDeleted === undefined),
+    { message: 'Preview head projection selects one preview template inventory page.' })));
 export const DeploymentReceiptListInputV1Schema = lazyZodSchema(() => z.strictObject({
   ...deploymentEnvironmentReadAddress,
   teardownRequestKey: z.optional(DeploymentReceiptMetadataV1Schema.shape.requestKey),
@@ -924,7 +929,9 @@ export const DeploymentEnvironmentListResultV1Schema: z.ZodMiniUnion<readonly [
         totalCount: z.ZodMiniOptional<z.ZodMiniNumber<number>>;
         runtimeTargetLinks: z.ZodMiniOptional<z.ZodMiniArray<typeof DeploymentTargetLinkHeaderV1Schema>>;
         dataTargetLinks: z.ZodMiniOptional<z.ZodMiniArray<typeof DeploymentTargetLinkHeaderV1Schema>>;
-        servingDeployments: z.ZodMiniOptional<z.ZodMiniArray<typeof DeploymentReceiptHeaderV1Schema>>;
+        servingDeployments: z.ZodMiniOptional<z.ZodMiniArray<ReturnType<typeof z.extend<typeof DeploymentReceiptHeaderV1Schema, {
+            previewHead: z.ZodMiniOptional<typeof DeploymentPreviewHeadV1Schema>;
+        }>>>>;
         liveAddressDomains: z.ZodMiniOptional<z.ZodMiniArray<typeof DeploymentDomainHeaderV1Schema>>;
         currentDeployments: z.ZodMiniOptional<z.ZodMiniArray<typeof DeploymentReceiptHeaderV1Schema>>;
         nextCursor: z.ZodMiniNullable<typeof DeploymentIdentifierV1Schema>;
@@ -950,7 +957,10 @@ export const DeploymentEnvironmentListResultV1Schema: z.ZodMiniUnion<readonly [
     /** Present only when demanded: live data links on this page whose content the requester may read. */
     dataTargetLinks: z.optional(z.array(DeploymentTargetLinkHeaderV1Schema)),
     /** Current runtime custody, independent of the latest attempt. Private bytes stay in Artifacts. */
-    servingDeployments: z.optional(z.array(DeploymentReceiptHeaderV1Schema)),
+    servingDeployments: z.optional(z.array(z.extend(DeploymentReceiptHeaderV1Schema, {
+      /** Exact live Preview facts opened by the Account host when projection: 'previewHead' is requested; never plaintext Home metadata. */
+      previewHead: z.optional(DeploymentPreviewHeadV1Schema),
+    }))),
     liveAddressDomains: z.optional(z.array(DeploymentDomainHeaderV1Schema)),
     currentDeployments: z.optional(z.array(DeploymentReceiptHeaderV1Schema)), nextCursor: z.nullable(DeploymentIdentifierV1Schema),
     activity: z.optional(z.strictObject({ running: z.boolean(), failed: z.boolean(),

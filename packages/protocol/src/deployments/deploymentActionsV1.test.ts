@@ -4,7 +4,7 @@ import { computeActionInputApprovalDigestV1 } from '../actions/decisionAuthority
 import { resolveApprovalRequestApproveAdmission } from '../actions/actionApprovalPresentation.js';
 import { ApprovalRequestV2Schema } from '../approvals/approvalRequestV1.js';
 import { describe, expect, it } from 'vitest';
-import { DeploymentEnvironmentListInputV1Schema, DeploymentEnvironmentUpdateInputV1Schema,
+import { DeploymentEnvironmentListInputV1Schema, DeploymentEnvironmentListResultV1Schema, DeploymentEnvironmentUpdateInputV1Schema,
   omitDeploymentEnvironmentPrivateContentPatchV1,
   DeploymentTargetLinkHeaderV1Schema, DeploymentTargetLinkInputV1Schema, DeploymentTargetLinkIntentInputV1Schema, DeploymentTargetLinkResultV1Schema,
   DeploymentTargetLinksListInputV1Schema, DeploymentTargetLinksListResultV1Schema,
@@ -1545,5 +1545,43 @@ describe('deployments.environments.update execution placement parity', () => {
     })).toBe('machine');
     expect(spec.executionPlacementForInput?.({ ...base, patch: { protection: 'production' } })).toBe('account');
     expect(spec.executionPlacementForInput?.({ ...base, patch: { deployerMode: 'anyone' } })).toBe('account');
+  });
+});
+
+describe('deployments.environments.list previewHead projection (W97B-7)', () => {
+  it('requires previewTemplateEnvironmentId without environmentIds or includeDeleted and parses servingDeployments[].previewHead', () => {
+    expect(DeploymentEnvironmentListInputV1Schema.parse({
+      serverId: 'home', previewTemplateEnvironmentId: 'tpl-1', projection: 'previewHead',
+    })).toEqual({ serverId: 'home', previewTemplateEnvironmentId: 'tpl-1', projection: 'previewHead' });
+    expect(DeploymentEnvironmentListInputV1Schema.safeParse({
+      serverId: 'home', projection: 'previewHead',
+    }).success).toBe(false);
+    expect(DeploymentEnvironmentListInputV1Schema.safeParse({
+      serverId: 'home', previewTemplateEnvironmentId: 'tpl-1', environmentIds: ['env-1'], projection: 'previewHead',
+    }).success).toBe(false);
+    expect(DeploymentEnvironmentListInputV1Schema.safeParse({
+      serverId: 'home', previewTemplateEnvironmentId: 'tpl-1', includeDeleted: true, projection: 'previewHead',
+    }).success).toBe(false);
+
+    const previewHead = {
+      templateEnvironmentId: 'tpl-1',
+      repository: { kind: 'github' as const, deployment: 'https://github.com', repository: 'octo-org/example-app' },
+      pullRequestId: '1001',
+      pullRequestNumber: 101,
+      deployedSha: 'a'.repeat(40),
+    };
+    const parsed = DeploymentEnvironmentListResultV1Schema.parse({
+      ok: true,
+      items: [],
+      servingDeployments: [{
+        v: 1, id: 'dep-1', environmentId: 'env-1', targetLinkId: 'link-1', revision: 1,
+        operation: 'deploy', state: 'succeeded', requestKey: 'req-1', requestedByAccountId: 'acct-1',
+        requestedAtMs: 1, contentArtifactId: 'art-1', contentHeaderVersion: 1, contentBodyVersion: 1,
+        previewHead,
+      }],
+      nextCursor: null,
+    });
+    expect(parsed.ok).toBe(true);
+    if (parsed.ok) expect(parsed.servingDeployments?.[0]?.previewHead).toEqual(previewHead);
   });
 });

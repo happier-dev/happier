@@ -2,7 +2,9 @@ import { computeCanonicalDomainSeparatedDigest, PluginError, type PluginInvocati
 import { isPluginActionApprovalRequestCreated } from '@happier-dev/plugin-sdk/actions';
 import { deploymentPreviewHeadNeedsRedeployV1 } from '@happier-dev/plugin-sdk/protocol';
 import { normalizeScmHostingRepositoryIdentity, sameScmHostingRepositoryIdentity } from '@happier-dev/plugin-sdk/scm';
+import { readTriageResponseHeaderV1 } from '@happier-dev/triage-protocol/v1';
 import { GithubCiReadError } from '../actions/reads.js';
+import { readValidatedGithubFollowUpPage } from '../triage/scan/link.js';
 import { decodeGithubJsonResponse, type GithubApiClientV1 } from './githubApiClient.js';
 import type { GithubRepositorySourceConfigV1 } from './githubProviderContracts.js';
 import { githubRepositoryUrl } from './githubRepositoryResolution.js';
@@ -12,35 +14,126 @@ import { normalizeGithubPullRequestLifecycle } from './githubWebhookNormalizatio
 import type { GithubAutomationEventSourceDefinitionV1 } from './githubAutomationEventObserver.js';
 
 type Template = NonNullable<GithubAutomationEventSourceDefinitionV1['deploymentPreview']>;
+type NormalizedPullRequest = NonNullable<ReturnType<typeof normalizeGithubPullRequestLifecycle>>;
 type HeadUpdate = Readonly<{
-  pullRequest: NonNullable<ReturnType<typeof normalizeGithubPullRequestLifecycle>>;
+  pullRequest: NormalizedPullRequest;
   occurrenceId: string;
 }>;
 
-/** One provider read per PR per polling attempt, shared by lifecycle and serving-head reconciliation. */
-export function createGithubOpenPreviewPullRequestReader(client: GithubApiClientV1, repository: GithubRepositorySourceConfigV1) {
+export type GithubOpenPreviewPullRequestCacheV1 = Readonly<{
+  etag: string;
+  pullRequests: ReadonlyMap<number, NormalizedPullRequest>;
+}>;
+
+export type GithubOpenPreviewPullRequestCacheBoxV1 = {
+  current: GithubOpenPreviewPullRequestCacheV1 | null;
+};
+
+const OPEN_PREVIEW_PULL_REQUESTS_PAGE_SIZE = 100;
+
+function openPullRequestsInitialUrl(repository: GithubRepositorySourceConfigV1): string {
+  const url = new URL(`${githubRepositoryUrl(repository)}/pulls`);
+  url.searchParams.set('state', 'open');
+  url.searchParams.set('per_page', String(OPEN_PREVIEW_PULL_REQUESTS_PAGE_SIZE));
+  return url.toString();
+}
+
+/** Single-PR read for explicit enrollment checks (e.g. prepareGithubPreviewSourceRead). */
+export async function readGithubSingleOpenPreviewPullRequest(
+  client: GithubApiClientV1,
+  repository: GithubRepositorySourceConfigV1,
+  number: number,
+  id: string,
+): Promise<NormalizedPullRequest | null> {
   const identity = normalizeScmHostingRepositoryIdentity({
     kind: 'github', deployment: 'https://github.com', repository: repository.nameWithOwner,
   });
-  const requests = new Map<number, ReturnType<typeof readPullRequest>>();
-  async function readPullRequest(number: number) {
-    if (!identity) return null;
-    const response = await client.request({ url: `${githubRepositoryUrl(repository)}/pulls/${number}` });
-    if (response.status !== 200) throw new GithubCiReadError(classifyGithubResponseFailure(response, Date.now()));
-    const value = decodeGithubJsonResponse(response);
-    if (typeof value !== 'object' || value === null || !('state' in value)) {
-      throw new Error('GitHub pull request response is missing its state');
-    }
-    if (value.state === 'closed') return null;
-    if (value.state !== 'open') throw new Error('GitHub pull request response has an unsupported state');
-    const pullRequest = normalizeGithubPullRequestLifecycle(value, 'synchronize');
-    return pullRequest?.number === number && sameScmHostingRepositoryIdentity(pullRequest.baseRepository, identity)
-      ? pullRequest : null;
+  if (!identity) return null;
+  const response = await client.request({ url: `${githubRepositoryUrl(repository)}/pulls/${number}` });
+  if (response.status !== 200) throw new GithubCiReadError(classifyGithubResponseFailure(response, Date.now()));
+  const value = decodeGithubJsonResponse(response);
+  if (typeof value !== 'object' || value === null || !('state' in value)) {
+    throw new Error('GitHub pull request response is missing its state');
   }
+  if (value.state === 'closed') return null;
+  if (value.state !== 'open') throw new Error('GitHub pull request response has an unsupported state');
+  const pullRequest = normalizeGithubPullRequestLifecycle(value, 'synchronize');
+  return pullRequest?.number === number && pullRequest.id === id
+    && sameScmHostingRepositoryIdentity(pullRequest.baseRepository, identity)
+    ? pullRequest : null;
+}
+
+/** One paginated `/pulls?state=open` read per polling attempt (with `If-None-Match` -> `304` on idle), shared by lifecycle and serving-head reconciliation. */
+export function createGithubOpenPreviewPullRequestReader(
+  client: GithubApiClientV1,
+  repository: GithubRepositorySourceConfigV1,
+  options?: Readonly<{ cache?: GithubOpenPreviewPullRequestCacheBoxV1 }>,
+) {
+  const identity = normalizeScmHostingRepositoryIdentity({
+    kind: 'github', deployment: 'https://github.com', repository: repository.nameWithOwner,
+  });
+  let loadPromise: Promise<ReadonlyMap<number, NormalizedPullRequest>> | undefined;
+
+  async function loadOpenPullRequests(): Promise<ReadonlyMap<number, NormalizedPullRequest>> {
+    if (!identity) return new Map();
+    const cache = options?.cache;
+    const cached = cache?.current ?? null;
+    const pullRequests = new Map<number, NormalizedPullRequest>();
+    let url: string | null = openPullRequestsInitialUrl(repository);
+    let pageCount = 0;
+    let firstPageEtag: string | null = null;
+
+    while (url !== null) {
+      const ifNoneMatch = pageCount === 0 ? cached?.etag ?? null : null;
+      const response = await client.request({
+        url,
+        ...(ifNoneMatch === null ? {} : { headers: { 'If-None-Match': ifNoneMatch } }),
+      });
+      if (response.status === 304) {
+        if (ifNoneMatch === null || cached === null) {
+          throw new Error('GitHub open pull requests returned an unvalidated 304');
+        }
+        return cached.pullRequests;
+      }
+      if (response.status !== 200) throw new GithubCiReadError(classifyGithubResponseFailure(response, Date.now()));
+      const payload = decodeGithubJsonResponse(response);
+      if (!Array.isArray(payload)) {
+        throw new Error('GitHub open pull requests response is not an array');
+      }
+      for (const value of payload) {
+        if (typeof value !== 'object' || value === null || !('state' in value)) {
+          throw new Error('GitHub pull request response is missing its state');
+        }
+        if (value.state === 'closed') continue;
+        if (value.state !== 'open') throw new Error('GitHub pull request response has an unsupported state');
+        const pullRequest = normalizeGithubPullRequestLifecycle(value, 'synchronize');
+        if (pullRequest && sameScmHostingRepositoryIdentity(pullRequest.baseRepository, identity)) {
+          pullRequests.set(pullRequest.number, pullRequest);
+        }
+      }
+      if (pageCount === 0) {
+        firstPageEtag = readTriageResponseHeaderV1(response.headers, 'etag');
+      }
+      pageCount += 1;
+      const next = readValidatedGithubFollowUpPage(response.headers, url, repository.repositoryId);
+      if (next.kind === 'invalid') {
+        throw new Error('GitHub open pull requests returned an invalid next page');
+      }
+      url = next.kind === 'next' ? next.url : null;
+    }
+
+    if (cache) {
+      cache.current = pageCount === 1 && firstPageEtag !== null
+        ? Object.freeze({ etag: firstPageEtag, pullRequests })
+        : null;
+    }
+    return pullRequests;
+  }
+
   return async (number: number, id: string) => {
-    const request = requests.get(number) ?? readPullRequest(number);
-    requests.set(number, request);
-    const pullRequest = await request;
+    loadPromise ??= loadOpenPullRequests();
+    const pullRequests = await loadPromise;
+    const pullRequest = pullRequests.get(number);
     return pullRequest?.id === id ? pullRequest : null;
   };
 }
@@ -66,6 +159,7 @@ export async function readGithubPreviewHeadUpdates(input: Readonly<{
     do {
       const page = await context.services.actions.execute('deployments.environments.list', {
         serverId: template.serverId, previewTemplateEnvironmentId: template.environmentId,
+        projection: 'previewHead',
         ...(cursor ? { cursor } : {}),
       }, { signal: context.signal });
       if (isPluginActionApprovalRequestCreated(page)) throw new PluginError({ code: 'deployment_access_denied' });
@@ -82,12 +176,15 @@ export async function readGithubPreviewHeadUpdates(input: Readonly<{
         return [{ child, serving }];
       });
       const pageObservations = await Promise.all(eligible.map(async ({ child, serving }): Promise<HeadUpdate | null> => {
-        const result = await context.services.actions.execute('deployments.receipts.get', {
-          serverId: template.serverId, environmentId: child.id, deploymentId: serving.id, projection: 'previewHead',
-        }, { signal: context.signal });
-        if (isPluginActionApprovalRequestCreated(result)) throw new PluginError({ code: 'deployment_access_denied' });
-        if (!result.ok) throw new PluginError({ code: result.error });
-        const head = result.previewHead;
+        let head = serving.previewHead;
+        if (head === undefined) {
+          const result = await context.services.actions.execute('deployments.receipts.get', {
+            serverId: template.serverId, environmentId: child.id, deploymentId: serving.id, projection: 'previewHead',
+          }, { signal: context.signal });
+          if (isPluginActionApprovalRequestCreated(result)) throw new PluginError({ code: 'deployment_access_denied' });
+          if (!result.ok) throw new PluginError({ code: result.error });
+          head = result.previewHead;
+        }
         if (!head || head.templateEnvironmentId !== template.environmentId || head.pullRequestId !== child.previewPullRequestId
           || !sameScmHostingRepositoryIdentity(head.repository, identity)) return null;
         const pullRequest = await input.readOpenPullRequest(head.pullRequestNumber, head.pullRequestId);

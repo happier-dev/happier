@@ -88,7 +88,12 @@ import { parseGithubDeploymentMonitoringSourceConfig } from './githubProviderCon
 import { publishGithubDeploymentReviewNoticesV1 } from '../actions/deploymentNotices.js';
 import { GithubDeploymentMonitorCursorV1Schema, type GithubDeploymentMonitorCursorV1 } from '../actions/deploymentReviewProtocol.js';
 import { readGithubDeploymentReviewCandidateV1, projectGithubDeploymentReviewCandidateV1, type GithubDeploymentReviewCandidateV1 } from './githubDeploymentMonitor.js';
-import { createGithubOpenPreviewPullRequestReader, readGithubPreviewHeadUpdates } from './githubPreviewHeadUpdates.js';
+import {
+  createGithubOpenPreviewPullRequestReader,
+  readGithubPreviewHeadUpdates,
+  readGithubSingleOpenPreviewPullRequest,
+  type GithubOpenPreviewPullRequestCacheBoxV1,
+} from './githubPreviewHeadUpdates.js';
 import { GithubCiReadError } from '../actions/reads.js';
 import type { GithubDeploymentWebhookWakeV1 } from '../webhookAction.js';
 import {
@@ -353,7 +358,7 @@ export function prepareGithubPreviewSourceRead(definition: GithubAutomationEvent
     async read(context: Parameters<typeof createGithubWatcherApiClient>[0], pullRequest: Readonly<{ id: string; number: number }>) {
       try {
         const client = await createGithubWatcherApiClient(context, source.credentialRef);
-        return await createGithubOpenPreviewPullRequestReader(client, source.repository)(pullRequest.number, pullRequest.id);
+        return await readGithubSingleOpenPreviewPullRequest(client, source.repository, pullRequest.number, pullRequest.id);
       } catch (error) {
         if (error instanceof GithubCiReadError) throw new PluginError({ code: error.failure.code });
         throw error;
@@ -1063,6 +1068,7 @@ async function readGroupProviderCandidate(input: Readonly<{
   isCurrent(): Promise<boolean>;
   now: () => number;
   deliveredRunId?: string;
+  openPreviewPullRequestCache?: GithubOpenPreviewPullRequestCacheBoxV1;
 }>): Promise<GithubGroupProviderCandidateV1 | null> {
   const loaded = await Promise.allSettled(input.members.map(async member => ({
     source: member.source, row: await member.checkpoint,
@@ -1104,7 +1110,11 @@ async function readGroupProviderCandidate(input: Readonly<{
   const polled = await pollRepositoryEvents({ context: input.context, source, cursor: agreed ? cursor : null, client });
   const templates = eligible.flatMap(member => member.row && member.source.previewTemplate ? [member.source.previewTemplate] : []);
   if (polled.kind === 'notModified' && templates.length === 0) return { kind: 'repository', polled, previewHeads: null };
-  const readOpenPreviewPullRequest = createGithubOpenPreviewPullRequestReader(client, source.repository);
+  const readOpenPreviewPullRequest = createGithubOpenPreviewPullRequestReader(
+    client,
+    source.repository,
+    input.openPreviewPullRequestCache ? { cache: input.openPreviewPullRequestCache } : undefined,
+  );
   const [previewHeads] = templates.length === 0
     ? [null]
     : await Promise.allSettled([readGithubPreviewHeadUpdates({
@@ -1641,6 +1651,7 @@ export function createGithubAutomationEventCheckpointedPullObserver(
     isCurrent(): Promise<boolean>;
   }>;
   const activeAttempts = new Map<string, ActiveAttempt>();
+  const openPreviewPullRequestCaches = new Map<string, GithubOpenPreviewPullRequestCacheBoxV1>();
   type PendingDelivery = {
     wake: GithubDeploymentWebhookWakeV1;
     signal: AbortSignal;
@@ -1855,8 +1866,15 @@ export function createGithubAutomationEventCheckpointedPullObserver(
       };
     });
     let candidate: Promise<GithubGroupProviderCandidateV1 | null> | undefined;
+    const openPreviewCacheKey = JSON.stringify([source.repository.repositoryId, source.repository.nameWithOwner, source.credentialRef]);
+    let openPreviewPullRequestCache = openPreviewPullRequestCaches.get(openPreviewCacheKey);
+    if (!openPreviewPullRequestCache) {
+      openPreviewPullRequestCache = { current: null };
+      openPreviewPullRequestCaches.set(openPreviewCacheKey, openPreviewPullRequestCache);
+    }
     const readCandidate = () => candidate ??= readGroupProviderCandidate({ context: actionContext, members: checkpointReads,
-      now, isCurrent: attempt.isCurrent, ...(deliveredRunId === undefined ? {} : { deliveredRunId }),
+      now, isCurrent: attempt.isCurrent, openPreviewPullRequestCache,
+      ...(deliveredRunId === undefined ? {} : { deliveredRunId }),
     });
     const results = await Promise.allSettled(checkpointReads.map(member => runObservedSource({
       context: actionContext, source: member.source, sourceKey: sourceAttemptKey({ kind: 'source', source: member.source }), now,

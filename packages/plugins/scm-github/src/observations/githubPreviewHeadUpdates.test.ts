@@ -20,7 +20,9 @@ async function flushMicrotasks(): Promise<void> {
 }
 
 const REPOSITORY = Object.freeze({
-  repositoryId: 'repo-1',
+  repositoryId: '4210',
+  owner: 'octo-org',
+  name: 'example-app',
   nameWithOwner: 'octo-org/example-app',
   provider: 'github' as const,
 });
@@ -153,12 +155,17 @@ describe('readGithubPreviewHeadUpdates concurrency contracts', () => {
 
     const client: GithubApiClientV1 = {
       async request({ url }) {
-        const prNumber = Number(url.split('/pulls/')[1]);
-        const id = prNumber === 11 ? '101' : prNumber === 12 ? '102' : '201';
+        const parsed = new URL(url);
+        expect(parsed.pathname).toBe('/repos/octo-org/example-app/pulls');
+        expect(parsed.searchParams.get('state')).toBe('open');
         return {
           status: 200,
           headers: { 'content-type': 'application/json' },
-          body: new TextEncoder().encode(JSON.stringify(openPullRequestBody(prNumber, id, 'b'.repeat(40)))),
+          body: new TextEncoder().encode(JSON.stringify([
+            openPullRequestBody(11, '101', 'b'.repeat(40)),
+            openPullRequestBody(12, '102', 'b'.repeat(40)),
+            openPullRequestBody(21, '201', 'b'.repeat(40)),
+          ])),
         };
       },
     } as unknown as GithubApiClientV1;
@@ -196,5 +203,127 @@ describe('readGithubPreviewHeadUpdates concurrency contracts', () => {
     ]);
     expect(updates.get(JSON.stringify(['srv-1', 'tpl-1']))?.map((u) => u.pullRequest.number)).toEqual([11, 12]);
     expect(updates.get(JSON.stringify(['srv-2', 'tpl-2']))?.map((u) => u.pullRequest.number)).toEqual([21]);
+  });
+
+  it('W97B-7: 10 open preview environments use 0 receipts.get calls, 1 paginated /pulls?state=open on first poll, and 304 on unchanged second poll', async () => {
+    const deployedSha = 'a'.repeat(40);
+    const advancedSha = 'b'.repeat(40);
+    const repoIdentity = { kind: 'github', deployment: 'https://github.com', repository: 'octo-org/example-app' };
+    const indices = Array.from({ length: 10 }, (_, i) => i);
+    const listInputs: Record<string, unknown>[] = [];
+    let receiptsGetCount = 0;
+
+    const execute = async (actionId: string, input: Record<string, unknown>) => {
+      if (actionId === 'deployments.environments.list') {
+        listInputs.push(input);
+        return {
+          ok: true,
+          coverage: 'complete',
+          items: indices.map((i) => ({
+            id: `env-${i}`,
+            purpose: 'preview',
+            serverId: 'srv-1',
+            previewTemplateEnvironmentId: 'tpl-1',
+            runtimeTargetLinkId: `link-${i}`,
+            previewPullRequestId: String(1000 + i),
+          })),
+          servingDeployments: indices.map((i) => ({
+            id: `dep-${i}`,
+            environmentId: `env-${i}`,
+            state: 'succeeded',
+            operation: 'deploy',
+            targetLinkId: `link-${i}`,
+            contentArtifactId: `art-${i}`,
+            previewHead: {
+              templateEnvironmentId: 'tpl-1',
+              pullRequestId: String(1000 + i),
+              pullRequestNumber: 100 + i,
+              deployedSha,
+              repository: repoIdentity,
+            },
+          })),
+          nextCursor: null,
+        };
+      }
+      if (actionId === 'deployments.receipts.get') {
+        receiptsGetCount += 1;
+        const envId = String(input.environmentId);
+        const i = Number(envId.split('-')[1]);
+        return {
+          ok: true,
+          previewHead: {
+            templateEnvironmentId: 'tpl-1',
+            pullRequestId: String(1000 + i),
+            pullRequestNumber: 100 + i,
+            deployedSha,
+            repository: repoIdentity,
+          },
+        };
+      }
+      throw new Error(`unexpected action: ${actionId}`);
+    };
+
+    const requests: { url: string; headers?: Record<string, string> }[] = [];
+    const etag = '"open-pulls-etag-1"';
+    const client: GithubApiClientV1 = {
+      async request(req) {
+        requests.push({ url: req.url, headers: req.headers });
+        const parsed = new URL(req.url);
+        if (parsed.pathname === '/repos/octo-org/example-app/pulls') {
+          if (req.headers?.['If-None-Match'] === etag) {
+            return { status: 304, headers: {}, body: new Uint8Array() };
+          }
+          return {
+            status: 200,
+            headers: { 'content-type': 'application/json', etag },
+            body: new TextEncoder().encode(JSON.stringify(
+              indices.map((i) => openPullRequestBody(100 + i, String(1000 + i), i % 2 === 0 ? advancedSha : deployedSha)),
+            )),
+          };
+        }
+        const prNumber = Number(parsed.pathname.split('/pulls/')[1]);
+        const i = prNumber - 100;
+        return {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+          body: new TextEncoder().encode(JSON.stringify(
+            openPullRequestBody(prNumber, String(1000 + i), i % 2 === 0 ? advancedSha : deployedSha),
+          )),
+        };
+      },
+    } as unknown as GithubApiClientV1;
+
+    const context = {
+      signal: new AbortController().signal,
+      services: { actions: { execute } },
+    } as unknown as PluginInvocationContext;
+
+    const cache = { current: null as never };
+    const first = await readGithubPreviewHeadUpdates({
+      context,
+      readOpenPullRequest: createGithubOpenPreviewPullRequestReader(client, REPOSITORY as never, { cache } as never),
+      repository: REPOSITORY as never,
+      templates: [{ serverId: 'srv-1', environmentId: 'tpl-1' }],
+    });
+
+    expect(receiptsGetCount).toBe(0);
+    expect(listInputs[0]).toMatchObject({ serverId: 'srv-1', previewTemplateEnvironmentId: 'tpl-1', projection: 'previewHead' });
+    expect(requests).toHaveLength(1);
+    expect(requests[0]?.url).toBe('https://api.github.com/repos/octo-org/example-app/pulls?state=open&per_page=100');
+    expect(first.get(JSON.stringify(['srv-1', 'tpl-1']))?.map((u) => u.pullRequest.number)).toEqual([100, 102, 104, 106, 108]);
+
+    // Second poll with unchanged open PRs: 1 conditional GET returning 304, 0 receipts.get calls, identical detection.
+    const second = await readGithubPreviewHeadUpdates({
+      context,
+      readOpenPullRequest: createGithubOpenPreviewPullRequestReader(client, REPOSITORY as never, { cache } as never),
+      repository: REPOSITORY as never,
+      templates: [{ serverId: 'srv-1', environmentId: 'tpl-1' }],
+    });
+
+    expect(receiptsGetCount).toBe(0);
+    expect(requests).toHaveLength(2);
+    expect(requests[1]?.url).toBe('https://api.github.com/repos/octo-org/example-app/pulls?state=open&per_page=100');
+    expect(requests[1]?.headers?.['If-None-Match']).toBe(etag);
+    expect(second.get(JSON.stringify(['srv-1', 'tpl-1']))?.map((u) => u.pullRequest.number)).toEqual([100, 102, 104, 106, 108]);
   });
 });
