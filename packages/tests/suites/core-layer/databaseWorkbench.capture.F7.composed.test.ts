@@ -432,6 +432,11 @@ it('P5-F7-known-good-capture records a Happier-started service query and turns r
     const storePath = join(storageDir, pluginId, 'databases', 'capture.sqlite');
     await access(storePath);
     const captureStore = new DatabaseSync(storePath);
+    // The daemon's recorder writes this WAL database in its own transactions (BEGIN IMMEDIATE). A foreign connection
+    // has no busy handler by default, so a DDL statement that lands between two recorder batches fails at once with
+    // "database is locked". Wait for the recorder's write lock like any second writer would.
+    captureStore.exec(`PRAGMA busy_timeout = ${FAKE_CLAUDE_OBSERVATION_TIMEOUT_MS}`);
+    let storeFaultCleanupFailure: unknown;
     try {
       // Fail the real recorder write at SQLite while the launched workload keeps using PostgreSQL.
       captureStore.exec(`CREATE TRIGGER f7_reject_wire BEFORE INSERT ON captureSummaries
@@ -445,9 +450,15 @@ it('P5-F7-known-good-capture records a Happier-started service query and turns r
           && status.coverage.reason !== null && status.coverage.reason !== 'next_batch_overflow';
       }, { context: 'F7 selected Capture reports the failed Store write while still forwarding' });
     } finally {
+      // A failed cleanup is reported beside the step's own failure and never replaces it.
       try { captureStore.exec('DROP TRIGGER IF EXISTS f7_reject_wire'); }
-      finally { captureStore.close(); }
+      catch (error) {
+        storeFaultCleanupFailure = error;
+        console.error('F7 could not remove the injected Store fault', error);
+      }
+      captureStore.close();
     }
+    if (storeFaultCleanupFailure !== undefined) throw storeFaultCleanupFailure;
     const beforeRecovery = await wireRows();
     const recovered = await fetch(workloadUrl);
     expect(recovered.status).toBe(200);
