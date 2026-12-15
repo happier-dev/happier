@@ -113,8 +113,9 @@ describe('browser extension tab groups', () => {
     const ext = await connectExtension();
     try {
       const handle = await ext.open();
-      ext.mock.chrome.debugger.sendCommand.mockImplementation(async (_target, method) =>
-        method === 'Runtime.evaluate' ? { result: { type: 'object', value: { ok: true, target: 'Sign in' } } } : {});
+      const send = ext.mock.chrome.debugger.sendCommand.getMockImplementation()!;
+      ext.mock.chrome.debugger.sendCommand.mockImplementation(async (target, method) =>
+        method === 'Runtime.evaluate' ? { result: { type: 'object', value: { ok: true, target: 'Sign in' } } } : send(target, method));
       const press = { method: 'Input.dispatchMouseEvent', params: { type: 'mousePressed', x: 10, y: 20 } };
       await ext.bridge.dispatchPageCommand({ ...handle, ...press, requester: ext.requester });
       const step = (await ext.daemonGroups())![0]!.lastStep!;
@@ -228,9 +229,18 @@ describe('agent pointer in the page', () => {
     const controller = createExtensionController(mock.chrome);
     await controller.init();
     await controller.handleNativeMessage({ kind: 'open_tab', requestId: 'o', url: 'https://example.test', sessionLabel: 'Auth' });
-    const expressions: string[] = [];
+    const expressions: Array<{ expression: string; uniqueContextId?: string }> = [];
+    let nextContextId = 71;
     mock.chrome.debugger.sendCommand.mockImplementation(async (...args: unknown[]) => {
-      if (args[1] === 'Runtime.evaluate') expressions.push((args[2] as { expression: string }).expression);
+      if (args[1] === 'Page.getFrameTree') return { frameTree: { frame: { id: 'main-frame' } } };
+      if (args[1] === 'Page.createIsolatedWorld') {
+        const id = nextContextId++;
+        mock.emitDebuggerEvent(10, 'Runtime.executionContextCreated', {
+          context: { id, uniqueId: `pointer-world-${id}`, name: 'happier-agent-pointer' },
+        });
+        return { executionContextId: id };
+      }
+      if (args[1] === 'Runtime.evaluate') expressions.push(args[2] as { expression: string; uniqueContextId?: string });
       return { result: { value: { ok: true } } };
     });
     await controller.handleNativeMessage({ kind: 'cdp_command', requestId: 'c', targetId: 'tab-10',
@@ -251,9 +261,34 @@ describe('agent pointer in the page', () => {
       matchMedia: () => ({ matches: reducedMotion }), document: { querySelector: () => null, createElement: element,
         createElementNS: element, documentElement: element(), elementFromPoint: () => button } };
     window.matchMedia = sandbox.matchMedia;
-    const result = JSON.parse(JSON.stringify(vm.runInNewContext(expressions[0]!, sandbox))) as unknown;
-    return { nodes, result, window };
+    const pageWindow: Record<string, unknown> = { matchMedia: sandbox.matchMedia };
+    const evaluate = (params: { expression: string; uniqueContextId?: string }) => vm.runInNewContext(params.expression,
+      params.uniqueContextId === 'pointer-world-71' ? sandbox : { ...sandbox, window: pageWindow });
+    const result = JSON.parse(JSON.stringify(evaluate(expressions[0]!))) as unknown;
+    return { nodes, result, window, pageWindow, expressions, mock, controller, evaluate };
   }
+
+  it('keeps pointer internals out of the page world and reuses only the current document world', async () => {
+    const drawn = await draw(false);
+    try {
+      expect(drawn.result).toEqual({ ok: true, target: 'Sign in' });
+      expect(drawn.pageWindow).not.toHaveProperty('__happierAgentPointerState');
+      expect(drawn.window).toHaveProperty('__happierAgentPointerState');
+      const move = { kind: 'cdp_command', requestId: 'move', targetId: 'tab-10',
+        method: 'Input.dispatchMouseEvent', params: { type: 'mouseMoved', x: 80, y: 90 } };
+      await drawn.controller.handleNativeMessage(move);
+      expect(drawn.expressions.map(expression => expression.uniqueContextId)).toEqual(['pointer-world-71', 'pointer-world-71']);
+      expect(drawn.mock.chrome.debugger.sendCommand.mock.calls.filter(call => call[1] === 'Page.createIsolatedWorld')).toHaveLength(1);
+      // Chrome destroys this document's execution contexts on navigation. A later move must use the successor.
+      drawn.mock.emitDebuggerEvent(10, 'Runtime.executionContextsCleared', {});
+      await drawn.controller.handleNativeMessage(move);
+      expect(drawn.expressions.at(-1)?.uniqueContextId).toBe('pointer-world-72');
+      // Hiding must address that successor world too.
+      await drawn.mock.sendPopupMessage({ kind: 'popup_set_agent_pointer', visible: false });
+      expect(drawn.expressions.at(-1)?.uniqueContextId).toBe('pointer-world-72');
+      expect(drawn.mock.chrome.scripting.executeScript).not.toHaveBeenCalled();
+    } finally { drawn.controller.disconnect(); }
+  });
 
   it('ripples once per click, draws no ripple under reduced motion, and names what was clicked either way', async () => {
     const full = await draw(false);
@@ -262,5 +297,23 @@ describe('agent pointer in the page', () => {
     const reduced = await draw(true);
     expect(reduced.nodes.filter(node => node.className === 'ripple')).toHaveLength(0);
     expect(reduced.result).toEqual({ ok: true, target: 'Sign in' });
+  });
+
+  it('still dispatches input when Chrome cannot supply an isolated world, without evaluating in the page world', async () => {
+    const drawn = await draw(false);
+    try {
+      drawn.mock.emitDebuggerEvent(10, 'Runtime.executionContextsCleared', {});
+      const original = drawn.mock.chrome.debugger.sendCommand.getMockImplementation()!;
+      drawn.mock.chrome.debugger.sendCommand.mockImplementation(async (...args: unknown[]) => {
+        if (args[1] === 'Page.createIsolatedWorld') return {};
+        return original(...args as Parameters<typeof original>);
+      });
+      drawn.mock.chrome.debugger.sendCommand.mockClear();
+      await drawn.controller.handleNativeMessage({ kind: 'cdp_command', requestId: 'without-world', targetId: 'tab-10',
+        method: 'Input.dispatchMouseEvent', params: { type: 'mouseMoved', x: 80, y: 90 } });
+      expect(drawn.mock.chrome.debugger.sendCommand.mock.calls.some(call => call[1] === 'Input.dispatchMouseEvent')).toBe(true);
+      expect(drawn.mock.chrome.debugger.sendCommand.mock.calls.some(call => call[1] === 'Runtime.evaluate')).toBe(false);
+      expect(drawn.mock.postedNativeMessages).toContainEqual(expect.objectContaining({ requestId: 'without-world', ok: true }));
+    } finally { drawn.controller.disconnect(); }
   });
 });

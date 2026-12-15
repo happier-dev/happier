@@ -1,0 +1,116 @@
+// @vitest-environment jsdom
+import { readFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import vm from 'node:vm';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+
+import { createMockChrome } from './extension.testkit';
+
+afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); document.body.replaceChildren(); });
+
+describe('toolbar element capture handoff', () => {
+  it.each([
+    { injection: 'normal', ack: { ok: true } },
+    { injection: 'normal', ack: { ok: false, errorCode: 'capture_target_unavailable', error: 'Choose a running Session.' } },
+    { injection: 'missing', ack: { ok: false, errorCode: 'capture_page_unavailable', error: 'Happier cannot capture this page.' } },
+    { injection: 'rejected', ack: { ok: false, errorCode: 'capture_page_unavailable', error: 'Happier cannot capture this page.' } },
+  ])('closes before picking and presents the actual outcome: $injection / $ack.ok', async ({ ack, injection }) => {
+    const mock = createMockChrome();
+    const tab = { id: 25, url: 'https://example.test', title: 'Example', groupId: -1, windowId: 1 };
+    mock.tabs.set(tab.id, tab);
+    mock.chrome.tabs.query.mockResolvedValue([tab]);
+    // The native host is the process boundary. Withhold its acknowledgement until after the popup closes.
+    mock.nativePort.postMessage.mockImplementation(message => { mock.postedNativeMessages.push(message); });
+    const { createExtensionController } = await import('../../../../../browser-extension/background.js');
+    const controller = createExtensionController(mock.chrome);
+    await controller.init();
+    await mock.sendPopupMessage({ kind: 'popup_connect' });
+    mock.emitNativeMessage({ kind: 'bridge_ready', machineLabel: 'Browser test' });
+    const extensionDir = join(dirname(fileURLToPath(import.meta.url)), '../../../../../browser-extension');
+    document.documentElement.innerHTML = readFileSync(join(extensionDir, 'popup.html'), 'utf8');
+    // A real page realm owns its constructed stylesheets; a detached document cannot adopt the popup's.
+    const pageFrame = document.createElement('iframe');
+    document.body.appendChild(pageFrame);
+    const pageWindow = pageFrame.contentWindow! as Window & typeof globalThis;
+    const pageDocument = pageWindow.document;
+    pageDocument.body.innerHTML = '<button>Save changes</button>';
+    const shadows: ShadowRoot[] = [];
+    const attachShadow = pageWindow.Element.prototype.attachShadow;
+    vi.spyOn(pageWindow.Element.prototype, 'attachShadow').mockImplementation(function (this: Element, init) {
+      const shadow = attachShadow.call(this, init);
+      shadows.push(shadow);
+      return shadow;
+    });
+    const contentListeners = new Set<(message: unknown) => void>();
+    const contentChrome = { runtime: {
+      sendMessage: (message: unknown) => mock.sendPopupMessage(message),
+      onMessage: {
+        addListener: (listener: (message: unknown) => void) => contentListeners.add(listener),
+        removeListener: (listener: (message: unknown) => void) => contentListeners.delete(listener),
+      },
+    } };
+    // Chrome owns serialization, DOM and extension messaging. The real injected capture runs beneath that boundary.
+    const page = vm.createContext({ document: pageDocument, window: pageWindow,
+      location: { href: tab.url }, Element: pageWindow.Element,
+      CSSStyleSheet: pageWindow.CSSStyleSheet, chrome: contentChrome });
+    const injectionErrors: unknown[] = [];
+    mock.chrome.scripting.executeScript.mockImplementation(async (...call: unknown[]) => {
+      const { func, args } = call[0] as { func: (...args: unknown[]) => unknown; args: unknown[] };
+      try {
+        const result = await vm.runInContext(`(${func.toString()})(...${JSON.stringify(args)})`, page);
+        // Chrome may lose the serialized result or reject after the picker has run in the page.
+        if (injection === 'rejected') throw new Error('Chrome lost the script result.');
+        return injection === 'missing' ? [] : [{ result }];
+      } catch (error) {
+        injectionErrors.push(error);
+        throw error;
+      }
+    });
+    const sendToPage = vi.fn(async (_tabId: number, message: unknown) => {
+      for (const listener of [...contentListeners]) listener(message);
+    });
+    Object.assign(mock.chrome.tabs, { sendMessage: sendToPage });
+    let popupListener: (message: unknown) => void = () => {};
+    let closePopup = () => {};
+    const close = vi.spyOn(window, 'close').mockImplementation(() => closePopup());
+    vi.stubGlobal('chrome', { ...mock.chrome, runtime: { ...mock.chrome.runtime,
+      sendMessage: mock.sendPopupMessage,
+      connect: () => {
+        closePopup = mock.openPopup(message => popupListener(message));
+        return { onMessage: { addListener: (listener: typeof popupListener) => { popupListener = listener; } } };
+      },
+    } });
+    await import('../../../../../browser-extension/popup.js');
+    document.dispatchEvent(new Event('DOMContentLoaded'));
+    try {
+      await vi.waitFor(() => expect(document.getElementById('statusText')?.textContent).toContain('Connected'));
+      await vi.waitFor(() => expect(document.getElementById('pickElementBtn')?.hasAttribute('disabled')).toBe(false));
+      document.getElementById('pickElementBtn')!.click();
+      await vi.waitFor(() => expect(close, `Injection errors: ${injectionErrors.map(String).join('; ')}; executions: ${mock.chrome.scripting.executeScript.mock.calls.length}; feedback: ${document.getElementById('feedbackText')?.textContent}`).toHaveBeenCalledOnce());
+      expect(mock.postedNativeMessages).not.toContainEqual(expect.objectContaining({ kind: 'capture_submit' }));
+      pageDocument.querySelector('button')!.click();
+      if (injection === 'normal') {
+        await vi.waitFor(() => expect(mock.postedNativeMessages).toContainEqual(expect.objectContaining({
+          kind: 'capture_submit', payload: expect.objectContaining({ kind: 'element', text: 'Save changes' }),
+        })));
+        const submitted = mock.postedNativeMessages.find(message => (message as { kind?: string }).kind === 'capture_submit') as { requestId: string };
+        expect(shadows.some(shadow => shadow.textContent?.includes('Sent to Happier.'))).toBe(false);
+        mock.emitNativeMessage({ kind: 'capture_ack', requestId: submitted.requestId, ...ack });
+      }
+      await vi.waitFor(() => expect(shadows.some(shadow => shadow.textContent?.includes(
+        ack.ok ? 'Sent to Happier.' : ack.error!,
+      ))).toBe(true));
+      expect(contentListeners.size).toBe(0);
+      expect(sendToPage).toHaveBeenCalledWith(tab.id, expect.objectContaining({ kind: 'capture_result', result: ack }));
+      if (injection !== 'normal') {
+        expect(mock.postedNativeMessages).not.toContainEqual(expect.objectContaining({ kind: 'capture_submit' }));
+      }
+      const result = shadows.find(shadow => shadow.querySelector('[role="status"], [role="alert"]'))!;
+      expect(result.querySelector('[role]')?.getAttribute('role')).toBe(ack.ok ? 'status' : 'alert');
+      (result.querySelector('button') as HTMLButtonElement).click();
+      expect(result.host.isConnected).toBe(false);
+      expect(mock.chrome.scripting.executeScript).toHaveBeenCalledOnce();
+    } finally { closePopup(); controller.disconnect(); }
+  });
+});

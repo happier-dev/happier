@@ -1,1 +1,1 @@
-export function runActiveTabCapture(mode: string): unknown;
+export function runActiveTabCapture(mode: string, requestId?: string): unknown;

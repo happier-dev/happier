@@ -131,6 +131,13 @@ export function createMockChrome() {
       detach: vi.fn(async () => {}),
       sendCommand: vi.fn(async (_target: { tabId: number }, method: string) => {
         if (method === 'Emulation.setFocusEmulationEnabled') return {};
+        if (method === 'Page.getFrameTree') return { frameTree: { frame: { id: 'main-frame' } } };
+        if (method === 'Page.createIsolatedWorld') {
+          debuggerEventListeners.forEach(fn => fn(_target, 'Runtime.executionContextCreated', {
+            context: { id: 71, uniqueId: 'pointer-world-71', name: 'happier-agent-pointer' },
+          }));
+          return { executionContextId: 71 };
+        }
         if (method === 'Runtime.evaluate') return { result: { type: 'string', value: 'ok' } };
         return {};
       }),

@@ -1,5 +1,5 @@
 // The browser serializes this function for activeTab. Keep its page dependencies inside it.
-export function runActiveTabCapture(mode) {
+export function runActiveTabCapture(mode, requestId) {
   const MAX_TEXT_LENGTH = 24_000;
   const SENSITIVE_AUTOCOMPLETE = new Set([
     'current-password',
@@ -267,6 +267,10 @@ export function runActiveTabCapture(mode) {
       const shadow = host.attachShadow({ mode: 'closed' });
       const sheet = new CSSStyleSheet();
       sheet.replaceSync(`
+        :host { --base: #fff; --text: #1e1e1e; --focus: #007aff; --border: rgba(0,0,0,.1); }
+        @media (prefers-color-scheme: dark) {
+          :host { --base: #30302f; --text: #ececec; --focus: #9eb9ff; --border: rgba(255,255,255,.09); }
+        }
         .box {
           position: fixed;
           border: 2px solid #d97706;
@@ -289,6 +293,20 @@ export function runActiveTabCapture(mode) {
           border-radius: 999px;
           box-shadow: 0 4px 16px rgba(0, 0, 0, 0.25);
         }
+        .result {
+          position: fixed; top: 12px; left: 50%; transform: translateX(-50%);
+          box-sizing: border-box; max-width: calc(100vw - 24px); display: flex; align-items: center;
+          gap: 12px; padding: 8px 12px; border: 1px solid var(--border); border-radius: 12px;
+          background: var(--base); color: var(--text); pointer-events: auto;
+          font: 450 13px/20px Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+          box-shadow: 0 8px 24px rgba(0,0,0,.12); overflow-wrap: anywhere;
+        }
+        .result button {
+          flex-shrink: 0; min-height: 32px; border: 0; border-radius: 6px; padding: 4px 8px;
+          background: transparent; color: inherit; font: inherit; cursor: pointer;
+        }
+        .result button:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+        @media (prefers-reduced-motion: reduce) { .box { transition: none; } }
       `);
       shadow.adoptedStyleSheets = [sheet];
       const box = document.createElement('div');
@@ -300,11 +318,32 @@ export function runActiveTabCapture(mode) {
       shadow.appendChild(hint);
       (document.documentElement || document.body).appendChild(host);
 
-      function cleanup() {
+      function onResult(message) {
+        if (message?.kind !== 'capture_result' || message.requestId !== requestId) return false;
+        globalThis.chrome.runtime.onMessage.removeListener(onResult);
+        const result = document.createElement('div');
+        result.className = 'result';
+        const status = document.createElement('span');
+        status.setAttribute('role', message.result?.ok === true ? 'status' : 'alert');
+        status.textContent = message.result?.ok === true ? 'Sent to Happier.'
+          : message.result?.error || 'Could not send to Happier.';
+        const dismiss = document.createElement('button');
+        dismiss.type = 'button';
+        dismiss.textContent = 'Dismiss';
+        dismiss.addEventListener('click', () => host.remove());
+        result.append(status, dismiss);
+        shadow.replaceChildren(result);
+        return false;
+      }
+
+      function cleanup(removeHost = true) {
         document.removeEventListener('mousemove', onMove, true);
         document.removeEventListener('click', onClick, true);
         document.removeEventListener('keydown', onKeyDown, true);
-        host.remove();
+        if (removeHost) {
+          host.remove();
+          if (requestId) globalThis.chrome.runtime.onMessage.removeListener(onResult);
+        }
       }
 
       function onMove(event) {
@@ -321,10 +360,15 @@ export function runActiveTabCapture(mode) {
         event.preventDefault();
         event.stopPropagation();
         const target = event.target instanceof Element ? event.target : null;
-        cleanup();
+        cleanup(!target || !requestId);
         if (!target) {
           resolve({ kind: 'element', cancelled: true });
           return;
+        }
+        if (requestId) {
+          box.remove();
+          hint.textContent = 'Sending to Happier…';
+          hint.setAttribute('role', 'status');
         }
         const sensitiveValues = collectSensitiveFieldValues();
         const sanitizedClone = createSanitizedClone(target, sensitiveValues);
@@ -354,6 +398,10 @@ export function runActiveTabCapture(mode) {
       document.addEventListener('mousemove', onMove, true);
       document.addEventListener('click', onClick, true);
       document.addEventListener('keydown', onKeyDown, true);
+      if (requestId) {
+        globalThis.chrome.runtime.onMessage.addListener(onResult);
+        void globalThis.chrome.runtime.sendMessage({ kind: 'capture_picker_ready', requestId }).catch(() => {});
+      }
     });
   }
 

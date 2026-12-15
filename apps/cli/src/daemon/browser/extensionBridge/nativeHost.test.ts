@@ -1,6 +1,7 @@
 import http from 'node:http';
 import { PassThrough } from 'node:stream';
 import { describe, expect, it, vi } from 'vitest';
+import { createMockChrome } from './extension.testkit';
 
 import {
   connectNativeMessagingHostToDaemon,
@@ -154,7 +155,7 @@ describe('extensionBridge nativeHost framing & chunking', () => {
     }
   });
 
-  it('propagates correlated capture_ack success and typed failure back to stdout for capture_submit (BR-C1 / BR-R2)', async () => {
+  it('delivers real capture_ack success and typed failure through the extension consumer (BR-C1 / BR-R2)', async () => {
     const events: { response?: http.ServerResponse } = {};
     let shouldAccept = false;
 
@@ -195,64 +196,61 @@ describe('extensionBridge nativeHost framing & chunking', () => {
 
     const stdin = new PassThrough();
     const stdout = new PassThrough();
+    const mock = createMockChrome();
+    mock.chrome.tabs.query.mockResolvedValue([{ id: 25, url: 'https://example.test', title: 'Example', groupId: -1, windowId: 1 }]);
+    mock.chrome.scripting.executeScript.mockResolvedValue([{ result: { kind: 'tab', textExcerpt: 'hello' } }]);
+    // Chrome owns the native-messaging pipe. Keep the actual host's framing and acknowledgement producer beneath it.
+    mock.nativePort.postMessage.mockImplementation(message => {
+      mock.postedNativeMessages.push(message);
+      stdin.write(encodeNativeMessageFrame(message));
+    });
+    const { createExtensionController } = await import('../../../../../browser-extension/background.js');
+    const controller = createExtensionController(mock.chrome);
+    await controller.init();
     const outboundMessages: Array<Record<string, unknown>> = [];
     const decoder = createNativeMessageFrameDecoder((msg) => {
       outboundMessages.push(msg as Record<string, unknown>);
+      mock.emitNativeMessage(msg);
     });
     stdout.on('data', (chunk: Buffer) => decoder.push(chunk));
 
+    let session: Awaited<ReturnType<typeof connectNativeMessagingHostToDaemon>> | undefined;
     try {
-      const session = await connectNativeMessagingHostToDaemon({
+      session = await connectNativeMessagingHostToDaemon({
         daemonPort: port,
         controlToken: 'tok-test',
         stdin,
         stdout,
       });
 
-      stdin.write(
-        encodeNativeMessageFrame({
-          kind: 'capture_submit',
-          requestId: 'cap-fail-1',
-          mode: 'tab',
-          destination: 'active_session',
-          payload: { textExcerpt: 'hello' },
-        }),
-      );
-
-      await vi.waitFor(() => {
-        expect(outboundMessages.some((m) => m.kind === 'capture_ack' && m.requestId === 'cap-fail-1')).toBe(true);
+      await expect(controller.triggerActiveTabCapture({ mode: 'tab', destination: 'active_session' })).resolves.toEqual({
+        ok: false, errorCode: 'capture_target_unavailable', error: 'No active session is available.',
       });
-      expect(outboundMessages.find((m) => m.requestId === 'cap-fail-1')).toMatchObject({
+      const failedRequest = mock.postedNativeMessages.find((message) => (message as { kind?: string }).kind === 'capture_submit') as { requestId: string };
+      expect(outboundMessages.find((m) => m.requestId === failedRequest.requestId)).toMatchObject({
         kind: 'capture_ack',
-        requestId: 'cap-fail-1',
+        requestId: failedRequest.requestId,
         ok: false,
         errorCode: 'capture_target_unavailable',
         error: 'No active session is available.',
       });
 
       shouldAccept = true;
-      stdin.write(
-        encodeNativeMessageFrame({
-          kind: 'capture_submit',
-          requestId: 'cap-ok-2',
-          mode: 'tab',
-          destination: 'active_session',
-          payload: { textExcerpt: 'hello' },
-        }),
-      );
-
-      await vi.waitFor(() => {
-        expect(outboundMessages.some((m) => m.kind === 'capture_ack' && m.requestId === 'cap-ok-2')).toBe(true);
-      });
-      expect(outboundMessages.find((m) => m.requestId === 'cap-ok-2')).toMatchObject({
+      await expect(controller.triggerActiveTabCapture({ mode: 'tab', destination: 'active_session' })).resolves.toEqual({ ok: true });
+      const captures = mock.postedNativeMessages.filter((message) => (message as { kind?: string }).kind === 'capture_submit') as Array<{ requestId: string }>;
+      expect(captures[1]!.requestId).not.toBe(failedRequest.requestId);
+      expect(outboundMessages.find((m) => m.requestId === captures[1]!.requestId)).toMatchObject({
         kind: 'capture_ack',
-        requestId: 'cap-ok-2',
+        requestId: captures[1]!.requestId,
         ok: true,
       });
 
       session.close();
       await session.closed;
     } finally {
+      controller.disconnect();
+      session?.close();
+      await session?.closed;
       events.response?.end();
       await new Promise<void>((resolve) => server.close(() => resolve()));
     }

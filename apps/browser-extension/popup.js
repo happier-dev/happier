@@ -614,6 +614,7 @@ async function initPopup() {
     const popupPort = chrome.runtime.connect?.({ name: 'happier-popup' });
     popupPort?.onMessage.addListener((message) => {
       if (message?.kind === 'popup_status_changed') render(message.status);
+      if (message?.kind === 'popup_capture_ready' && uiState.busyMode === 'element') window.close();
     });
   } catch {
     // The status request below renders the offline state if the worker is unavailable.

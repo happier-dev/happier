@@ -4,11 +4,13 @@ Thin, zero-host-permission MV3 browser extension for connecting a user's everyda
 
 Open the capture menu with the toolbar button or its browser shortcut (suggested **Ctrl+Shift+Y**, **Alt+Shift+Y** in Firefox on Linux, **Command+Shift+Y** on macOS). Choose the capture mode and destination in the menu. Console capture includes failed requests visible to the page. It includes earlier console messages only for tabs already attached to a Happier group.
 
+Choosing an element closes the menu once the page picker is ready. After the click, the page shows the daemon's success or failure response in a dismissible status message.
+
 ## Security & Architecture Guarantees
 
 - **Zero host permissions:** Neither `manifest.json` (Chromium) nor `manifest.firefox.json` (Firefox) requests `<all_urls>` or `*://*/*`. No background `content_scripts` are injected into web pages.
 - **Zero E2EE keys in browser storage:** Session encryption stays with Happier. On-demand capture masks sensitive fields before sending the payload to the local daemon. The daemon applies its own egress redaction before delivery.
-- **Per-session tab-group sandbox (`happier · <session>`):** Automated tabs live inside a visible Chromium tab group with Chrome's native debugging infobar and a closed-ShadowRoot `"Happier"` agent pointer (CSP-safe via `adoptedStyleSheets`).
+- **Per-session tab-group sandbox (`happier · <session>`):** Automated tabs live inside a visible Chromium tab group with Chrome's native debugging infobar and a closed-ShadowRoot `"Happier"` agent pointer (CSP-safe via `adoptedStyleSheets`). Pointer internals run in an isolated JavaScript world, separate from the page's scripts.
 - **Tab ownership (`mine`):** Closing a Happier view removes only tabs opened by Happier (`mine = true`). Existing user tabs dragged into the group or attached via `attachTab` (`mine = false`) are only detached and ungrouped—never closed.
 - **Instant revocation:** Clicking Chrome's native **Cancel** debugging bar or dragging a tab out of `happier · <session>` immediately revokes debugger access and settles in-flight daemon commands with typed `user_revoked`. Dragging a tab out clears the pointer. After Chrome’s **Cancel**, the pointer may remain until navigation or reload.
 - **Zero idle cost:** `chrome.alarms` keepalive is registered only while at least one tab has an active debugger attachment and cleared immediately when the last tab detaches.
