@@ -6,6 +6,12 @@ import { createServer } from 'node:http';
 import axios from 'axios';
 import { afterEach, expect, it, vi } from 'vitest';
 import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
+import {
+  PLUGIN_AVAILABILITY_COLLECTION_WRITERS_CLAIM_BATCH_HTTP_PATH_V1,
+  PluginAvailabilityActionHttpPathsV1,
+  PluginAvailabilityCollectionWritersClaimActionInputV1Schema,
+  PluginAvailabilityCollectionWritersClaimBatchInputV1Schema,
+} from '@happier-dev/protocol/plugins/availability/actions';
 
 import { createActiveAccountSettingsConnectedAccountPurposeBindingStore, createConnectedAccountPurposeBindingOwner } from '@/daemon/connectedServices/purposeBindings/ConnectedAccountPurposeBindingOwner';
 import { deriveRegistryConnectedAccountPurposeReconciliationScopes } from '@/daemon/connectedServices/purposeBindings/deriveRegistryConnectedAccountPurposeAuthorizations';
@@ -799,6 +805,67 @@ it.each(['unregistered', 'staleRevision', 'unregisteredAfterReview'] as const)(
         pendingChangeId: retry.pendingChangeId, decision: 'installAndTrust',
       })).resolves.toMatchObject({ kind: 'committed', pluginId });
     }
+  } finally {
+    await runtime.dispose();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+it('claims an Account declaration for an Actions-only development plugin', async () => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'happier-development-action-claim-')));
+  const entryPath = join(root, 'plugin.ts');
+  const pluginId = 'acme.conversation-bridge';
+  const manifest = createPluginManifestV2Fixture({ id: pluginId, entrypoints: undefined,
+    contributes: { actions: [{ id: 'forward', title: 'Forward conversation', scopes: ['global'], surfaces: ['cli'],
+      execution: { target: 'daemon' }, dangerLevel: 'safe' }] },
+  });
+  const credentials = { token: 'development-action-claim', encryption: null };
+  const declaredPluginIds = new Set<string>();
+  const acceptDeclaration = (claim: ReturnType<typeof PluginAvailabilityCollectionWritersClaimActionInputV1Schema.parse>) => {
+    if (!('manifest' in claim)) return { pluginId: claim.pluginId, error: 'plugin_declaration_not_found' };
+    declaredPluginIds.add(claim.manifest.id);
+    return { pluginId: claim.manifest.id };
+  };
+  const runtime = createRuntime(root, pluginId, undefined, undefined, {
+    accountStorageDependencies: {
+      readCredentials: async () => credentials,
+      isCurrentAccount: () => true,
+      resolveAccountScopeKey: () => resolveAccountSettingsScopeKey(credentials),
+      resolveBaseUrl: () => 'https://declarations.example.test',
+      http: {
+        get: async () => { throw new Error('Declaring a plugin does not read Account storage'); },
+        post: async (url, body) => {
+          const endpoint = new URL(url);
+          expect(endpoint.origin).toBe('https://declarations.example.test');
+          if (endpoint.pathname === PLUGIN_AVAILABILITY_COLLECTION_WRITERS_CLAIM_BATCH_HTTP_PATH_V1) {
+            const { claims } = PluginAvailabilityCollectionWritersClaimBatchInputV1Schema.parse(JSON.parse(body));
+            return { status: 200, data: { results: claims.map(acceptDeclaration) } };
+          }
+          expect(endpoint.pathname).toBe(PluginAvailabilityActionHttpPathsV1['account.plugins.availability.collectionWriters.claim']);
+          const result = acceptDeclaration(PluginAvailabilityCollectionWritersClaimActionInputV1Schema.parse(JSON.parse(body)));
+          return result.error ? { status: 404, data: { error: result.error } } : { status: 200, data: {} };
+        },
+      },
+    },
+  });
+  try {
+    await writeFile(entryPath, [
+      `export const manifest = ${JSON.stringify(manifest)};`,
+      "export function activate(api) { api.actions.register('forward', () => ({ forwarded: true })); }",
+    ].join('\n'));
+    const lease = await runtime.reloadController.acquireRuntimeRegistry();
+    await lease.release();
+    const pending = await runtime.owner.changeService.requestPluginChange({ kind: 'development', sourceRootPath: entryPath });
+    if (pending.kind !== 'reviewRequired') throw new Error('Expected development installation review');
+    await expect(runtime.owner.changeService.decidePluginChange({
+      pendingChangeId: pending.pendingChangeId, decision: 'installAndTrust',
+    })).resolves.toMatchObject({ kind: 'committed', pluginId });
+    const registry = runtime.reloadController.getState().activeRegistry!;
+    await expect(registry.targetActionInvocations.invoke({
+      pluginId, localId: 'forward', input: {}, surface: 'cli',
+    })).resolves.toMatchObject({ status: 'executed', value: { forwarded: true } });
+    await registry.claimReleaseLessDeclarations();
+    expect(declaredPluginIds.has(pluginId)).toBe(true);
   } finally {
     await runtime.dispose();
     await rm(root, { recursive: true, force: true });

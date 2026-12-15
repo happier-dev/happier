@@ -7455,7 +7455,9 @@ returns the existing typed mount-unavailable result and a daemon diagnostic,
 rather than publishing its handle with no executable mount.
 A daemon-selected plugin's release-less Account
 declaration supplies server currentness for Collections, webhooks, Events and
-Machine provisioners. In development source, Availability retains these
+Machine provisioners. The daemon also claims this declaration for admitted
+Actions-only sources, so a bridge's contributed Action can use the existing
+Home admission for Automation conversations. In development source, Availability retains these
 declarations per authenticated Machine installation in the existing intent
 record. In unreleased 0.3 source, the host first claims the exact canonical
 manifest digest. The server resolves a held declaration only within that Account

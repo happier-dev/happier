@@ -66,7 +66,8 @@ export type ReleaseLessPluginDeclaration = Readonly<{
  * requesting materialization against this declaration.
  */
 function requiresAccountDeclaration(manifest: CanonicalPluginManifest): boolean {
-    return manifest.contributes.accountCollections.length > 0
+    return manifest.contributes.actions.length > 0
+        || manifest.contributes.accountCollections.length > 0
         || manifest.contributes.webhooks.length > 0
         || manifest.contributes.events.length > 0
         || manifest.contributes.machineProvisioners.length > 0
