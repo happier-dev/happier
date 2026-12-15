@@ -123,8 +123,15 @@ export function ShareSheet<TRow extends ShareGrantRowModel>(props: ShareSheetPro
     // Store is one row under both. Both panes stay mounted once opened, so a half-made link survives a look at People.
     const linkTab = presentation !== 'inline' && adapter.publicLink?.placement === 'tab' && adapter.publicLink.renderContent
         ? adapter.publicLink.renderContent : null;
-    const [tab, setTab] = React.useState<'people' | 'link'>('people');
+    const [tab, setTab] = React.useState<'people' | 'link'>(() => linkTab && props.openRowRequest?.key === 'public-link' ? 'link' : 'people');
     const [linkOpened, setLinkOpened] = React.useState(false);
+    const hasLinkTab = linkTab !== null;
+    React.useEffect(() => {
+        if (hasLinkTab && props.openRowRequest?.key === 'public-link') {
+            setLinkOpened(true);
+            setTab('link');
+        }
+    }, [hasLinkTab, props.openRowRequest]);
     const peopleComposition = presentation !== 'inline' && (linkTab !== null || adapter.composition === 'people');
     const rosterAdapter = React.useMemo(() => peopleComposition ? { ...adapter, publicLink: undefined, publishToStore: undefined, description: undefined }
         : adapter, [adapter, peopleComposition]);

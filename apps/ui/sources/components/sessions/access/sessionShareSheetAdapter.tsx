@@ -208,7 +208,7 @@ export function createSessionShareSheetAdapter(input: Readonly<{
         },
         notes: [t('session.access.steeringScopeNotice')],
         ...(input.linkPath ? { linkPath: input.linkPath } : {}),
-        ...(input.publicLink ? { publicLink: input.publicLink } : {}),
+        ...(input.publicLink ? { publicLink: { ...input.publicLink, placement: 'tab' as const } } : {}),
         principalTags: (principal, row) => {
             // The Session's one responsible person is named where their access is, so the Share
             // panel answers "who is on the hook" without a second list.

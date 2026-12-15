@@ -447,9 +447,20 @@ describe('SessionCollaborationSurface', () => {
         expect(storage.getState().sessionListIndexByServerId[profile.id]).toBe(index);
         await vi.waitFor(() => expect(snapshotRequests(profile.id).length).toBeGreaterThan(0));
         await vi.waitFor(() => expect(screen.findByTestId('session-access-editor:collaboration:session-access-public-link')).not.toBeNull());
+        // OWNER-RULINGS 2026-12-14: Sessions use the document sheet's People / Link composition.
+        const peopleTab = 'session-access-editor:collaboration:session-access-tab:people';
+        expect(screen.findByTestId(peopleTab)).not.toBeNull();
+        expect(screen.findByTestId('session-access-editor:collaboration:session-access-pane:link')).toBeNull();
         expect(screen.findByTestId('session-public-link-card')).toBeNull();
         await screen.pressByTestIdAsync('session-access-editor:collaboration:session-access-public-link');
         await vi.waitFor(() => expect(screen.findByTestId('session-public-link-card')).not.toBeNull());
+        await screen.pressByTestIdAsync('session-public-link-create');
+        await vi.waitFor(() => expect(screen.findByTestId('session-public-link-options')).not.toBeNull());
+        await act(async () => { screen.findByTestId('session-public-link-network-off')!.props.onValueChange(true); });
+        await screen.pressByTestIdAsync(peopleTab);
+        await screen.pressByTestIdAsync('session-access-editor:collaboration:session-access-public-link');
+        expect(screen.findByTestId('session-public-link-options')).not.toBeNull();
+        expect(screen.findByTestId('session-public-link-network-off')?.props.value).toBe(true);
         expect(snapshotRequests(profile.id).every((request) => request.accountId === credentials.accountId)).toBe(true);
         // Publication is read from the bound inactive Home with that Home's own
         // credential, never from whichever Home happens to be active.
@@ -851,6 +862,8 @@ describe('SessionCollaborationSurface', () => {
         await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
         expect(screen.findByTestId('session-collaboration-public-link-anchor')).toBeNull();
         await act(async () => { hydration.resolve(); });
+        await vi.waitFor(() => expect(screen.findByTestId('session-access-editor:collaboration:session-access-tab:people')).not.toBeNull());
+        expect(screen.findByTestId('session-access-editor:collaboration:session-access-pane:link')).not.toBeNull();
         await vi.waitFor(() => expect(screen.findByTestId('session-collaboration-public-link-anchor')).not.toBeNull());
         await vi.waitFor(() => expect(focused).toHaveBeenCalledWith('session-collaboration-public-link-anchor'));
         expect(nativeFocus.setAccessibilityFocus).toHaveBeenLastCalledWith(
@@ -907,6 +920,7 @@ describe('SessionCollaborationSurface', () => {
         await act(async () => {
             publishSessionCollaborationIntent({ serverId: active.id, sessionId: 'same-id' }, 'publicLink');
         });
+        expect(screen.findByTestId('session-access-editor:collaboration:session-access-pane:link')).not.toBeNull();
         await vi.waitFor(() => expect(nativeFocus.setAccessibilityFocus).toHaveBeenLastCalledWith(
             nativeNodes.get('session-collaboration-public-link-anchor')?.id,
         ));
@@ -1038,6 +1052,8 @@ describe('SessionCollaborationSurface', () => {
             if (entry === 'People') await before.pressByTestIdAsync('session-collaboration-access-card');
             const row = 'session-access-editor:collaboration:session-access-candidate-team:team-willow';
             const browseTeams = 'session-access-editor:collaboration:session-access-browse:team';
+            await vi.waitFor(() => expect(before.findByTestId('session-access-editor:collaboration:session-access-invite')).not.toBeNull());
+            await before.pressByTestIdAsync('session-access-editor:collaboration:session-access-invite');
             await vi.waitFor(() => expect(before.findByTestId(browseTeams)).not.toBeNull());
             await before.pressByTestIdAsync(browseTeams);
             const signIn = 'session-access-editor:collaboration:session-access-candidate-action:team:team-willow';

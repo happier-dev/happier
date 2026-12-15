@@ -59,6 +59,18 @@ const ISSUE_ROW_TEST_ID = 'session-access-editor:list:session-access:option:issu
 describe('SessionAccessEditor', () => {
     beforeEach(() => announceAccessibilityMessage.mockClear());
     afterEach(() => vi.useRealTimers());
+    it('reveals Link for initial and later public-link handoffs without losing the mounted editor', async () => {
+        const publicLink = { stateLabel: 'Off', renderContent: () => <React.Fragment>Link editor</React.Fragment> };
+        const intent = actions();
+        const access = model();
+        const screen = await renderScreen(<SessionAccessEditor model={access} actions={intent} presentation="full"
+            publicLink={publicLink} openRowRequest={{ key: 'public-link' }} />);
+        expect(screen.findByTestId('session-access-pane:link')).not.toBeNull();
+        await screen.pressByTestIdAsync('session-access-tab:people');
+        await screen.update(<SessionAccessEditor model={access} actions={intent} presentation="full"
+            publicLink={publicLink} openRowRequest={{ key: 'public-link' }} />);
+        expect(screen.findByTestId('session-access-pane:people')?.props.style).toMatchObject({ display: 'none' });
+    });
     it('offers one independent-copy pointer only for an existing Bot the person can steer', async () => {
         const bot = createSessionFixture({ metadata: { path: '/garden', host: 'home', bot: { kind: 'bot' } } });
         const source = { session: bot, serverId: 'home' };
