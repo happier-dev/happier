@@ -6,7 +6,7 @@ import { AccountRecipientEnvelopeUnavailableReasonSchema } from '../account/encr
 import { ResourceAccessLevelV1Schema, ResourceCallerAccessV1Schema, ResourceAccessGrantRowV1Schema,
   ResourceRecipientKeyEnvelopeInputV1Schema, ResourceRecipientKeyEnvelopesV1Schema,
   ResourceRecipientKeyEnvelopeCommitInputV1Schema, ResourceRecipientKeyEnvelopeCommitResponseV1Schema,
-  ResourceAccessRecipientCensusV1Schema } from '../teams/resourceGrantAccessV1.js';
+  ResourceAccessRecipientCensusV1Schema, ResourceRecipientReadinessSummaryV1Schema } from '../teams/resourceGrantAccessV1.js';
 import { SessionDataKeyEnvelopeBytesV1Schema } from '../sessions/encryption/sessionDataKeyEnvelopes.js';
 import { internalTaskOwnerAccountIdV1, isInternalTaskReferenceV1, type TriageEntryRefV1 } from '../tasks/entryRefV1.js';
 
@@ -87,19 +87,9 @@ export const TaskAccessGrantSetRequestV1Schema = lazyZodSchema(() => z.strictObj
 export type TaskAccessGrantSetRequestV1 = z.infer<typeof TaskAccessGrantSetRequestV1Schema>;
 export const TaskAccessGrantRemoveRequestV1Schema = lazyZodSchema(() => z.strictObject({ principal: PrincipalRefV1Schema }));
 export type TaskAccessGrantRemoveRequestV1 = z.infer<typeof TaskAccessGrantRemoveRequestV1Schema>;
-export const TaskRecipientReadinessV1Schema = lazyZodSchema(() => z.strictObject({
-  readyCount: z.number().check(z.int(), z.nonnegative()),
-  pendingCount: z.number().check(z.int(), z.nonnegative()),
-  unavailableCounts: z.strictObject({
-    plain_account: z.number().check(z.int(), z.nonnegative()),
-    encryption_setup_required: z.number().check(z.int(), z.nonnegative()),
-    encryption_inconsistent: z.number().check(z.int(), z.nonnegative()),
-  }),
-}));
+export const TaskRecipientReadinessV1Schema = ResourceRecipientReadinessSummaryV1Schema;
 export type TaskRecipientReadinessV1 = z.infer<typeof TaskRecipientReadinessV1Schema>;
-export const TaskAccessGrantRowV1Schema = lazyZodSchema(() => z.extend(ResourceAccessGrantRowV1Schema, {
-  readiness: z.optional(TaskRecipientReadinessV1Schema),
-}));
+export const TaskAccessGrantRowV1Schema = ResourceAccessGrantRowV1Schema;
 export type TaskAccessGrantRowV1 = z.infer<typeof TaskAccessGrantRowV1Schema>;
 export const TaskAccessGrantsListResponseV1Schema = lazyZodSchema(() => z.extend(TaskResourceAddressV1Schema, {
   access: ResourceCallerAccessV1Schema, grants: z.array(TaskAccessGrantRowV1Schema), ownerDisplayName,

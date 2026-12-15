@@ -3,7 +3,7 @@ import { readAccountResourceRecipientAdmissionsInTx, readCurrentAccountResourceR
 import * as privacyKit from 'privacy-kit';
 import type { PrincipalRefV1 } from '@happier-dev/protocol/teams/principal';
 import type { ResourceRecipientKeyEnvelopeInputV1 } from '@happier-dev/protocol/teams/resourceGrantAccessV1';
-import { listOwedResourceRecipientsV1, summarizeResourceRecipientReadinessV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
+import { listOwedResourceRecipientsV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import type { TaskAccessGrantSetRequestV1, TaskAccessGrantRemoveRequestV1, TaskAccessGrantsListResponseV1,
     TaskAccessGrantMutationResponseV1, TaskAccessRecipientCensusResponseV1, TaskRecipientKeyEnvelopeCommitInputV1,
     TaskRecipientKeyEnvelopeCommitResponseV1, TaskResourcePromotionV1, TaskAccessGrantRowV1, TaskOwedRecipientCensusPageV1 } from '@happier-dev/protocol/actions/internalTaskActions';
@@ -21,7 +21,7 @@ import { applyResourceRecipientKeyEnvelopesInTx, mayManageResourceGrants, projec
     projectResourceRecipientCensusRow, projectResourceRecipientEnvelope, projectCurrentResourceRecipientEnvelope, readResourceGrantPrincipalAudienceInTx,
     validateResourceGrantPrincipalInTx, validateResourceRecipientEnvelopeCommit, validateResourceRecipientKeyEnvelopes,
     resourceGrantRelationsSelect, projectResourceGrantRows, resolveResourceGrantAudienceFromFacts,
-    type ResourceGrantAccessFacts, type ResourceRecipientEnvelopeStorageAdapter } from '@/app/teams/resourceGrantAccess';
+    projectResourceGrantRecipientReadiness, type ResourceRecipientEnvelopeStorageAdapter } from '@/app/teams/resourceGrantAccess';
 import { resolveTaskGrantAdmissionsForRowsInTx, taskCredentialFactsSelect, taskGrantFacts, taskGrantStorageAdapter, taskRowsWhere } from './taskGrantStorageAdapter';
 import { projectTeamGroupNameForRecipient } from '@/app/teams/groups/privateLabels';
 import { lockTaskMutationDetailsInTx, projectTaskContent, resolveTaskContextInTx, type TaskActorInput, type TaskContext, type TaskResult } from './taskResourceService';
@@ -103,37 +103,21 @@ export async function listTaskGrantsInTx(tx: Tx, input: TaskActorInput): Promise
         team: { select: { ...relations.grants.select.team.select, name: true } },
         teamGroup: { select: { ...relations.grants.select.teamGroup.select, name: true, teamId: true } },
     } });
-    const { accountGrants: accounts, teamGrants: teams, groupGrants: groups } = projectResourceGrantRows(storedGrants);
-    const audienceFor = (facts: Partial<Pick<ResourceGrantAccessFacts, 'accountGrants' | 'teamGrants' | 'groupGrants'>>) =>
-        resolveResourceGrantAudienceFromFacts({ ownerAccountId: context.access.ownerAccountId,
-            encryptionMode: context.access.encryptionMode, accountGrants: [], teamGrants: [], groupGrants: [], ...facts })
-            .filter(accountId => accountId !== context.access.ownerAccountId);
-    const grantRows: Readonly<{ grant: TaskAccessGrantRowV1; audience: string[] }>[] = [
-        ...accounts.map(row => { const profile = projectAccountDisplayProfileV1(row.account); return {
-            grant: { principal: { kind: 'account' as const, accountId: row.accountId }, accessLevel: row.accessLevel,
-                createdByAccountId: row.createdByAccountId, createdAt: row.createdAt.getTime(),
-                display: { name: resolveAccountDisplayLabelV1(profile), username: profile.username } },
-            audience: audienceFor({ accountGrants: [row] }),
+    const facts = { ...context.access, ...projectResourceGrantRows(storedGrants) };
+    const grantRows: TaskAccessGrantRowV1[] = [
+        ...facts.accountGrants.map(row => { const profile = projectAccountDisplayProfileV1(row.account); return {
+            principal: { kind: 'account' as const, accountId: row.accountId }, accessLevel: row.accessLevel,
+            createdByAccountId: row.createdByAccountId, createdAt: row.createdAt.getTime(),
+            display: { name: resolveAccountDisplayLabelV1(profile), username: profile.username },
         }; }),
-        ...teams.map(row => ({ grant: { principal: { kind: 'team' as const, teamId: row.teamId }, accessLevel: row.accessLevel,
-            createdByAccountId: row.createdByAccountId, createdAt: row.createdAt.getTime(), display: { name: row.team.name } },
-            audience: audienceFor({ teamGrants: [row] }) })),
-        ...groups.map(row => ({ grant: { principal: { kind: 'group' as const, teamId: row.teamGroup.teamId, groupId: row.teamGroupId }, accessLevel: row.accessLevel,
-            createdByAccountId: row.createdByAccountId, createdAt: row.createdAt.getTime(), display: { name: null },
-            groupName: projectTeamGroupNameForRecipient({ serialized: row.teamGroup.name, recipientAccountId: input.actorAccountId }) },
-            audience: audienceFor({ groupGrants: [row] }) })),
+        ...facts.teamGrants.map(row => ({ principal: { kind: 'team' as const, teamId: row.teamId }, accessLevel: row.accessLevel,
+            createdByAccountId: row.createdByAccountId, createdAt: row.createdAt.getTime(), display: { name: row.team.name } })),
+        ...facts.groupGrants.map(row => ({ principal: { kind: 'group' as const, teamId: row.teamGroup.teamId, groupId: row.teamGroupId },
+            accessLevel: row.accessLevel, createdByAccountId: row.createdByAccountId, createdAt: row.createdAt.getTime(), display: { name: null },
+            groupName: projectTeamGroupNameForRecipient({ serialized: row.teamGroup.name, recipientAccountId: input.actorAccountId }) })),
     ];
-    const audience = [...new Set(grantRows.flatMap(row => row.audience))];
-    const { projectedAccounts, envelopes } = await readTaskRecipientFactsInTx(tx, taskId, audience);
-    const ownerKey = envelopes.find(envelope => envelope.recipientAccountId === context.access.ownerAccountId)?.encryptedDataKey ?? new Uint8Array();
-    const envelopesByAccountId = new Map(envelopes.map(envelope => [envelope.recipientAccountId, envelope]));
-    const recipientsByAccountId = new Map(projectedAccounts.map(recipient => [recipient.account.id,
-        projectResourceRecipientCensusRow({ ...recipient, access: context.access, ownerDataEncryptionKey: ownerKey,
-            envelope: envelopesByAccountId.get(recipient.account.id) })]));
-    const grants = grantRows.map(({ grant, audience }) => ({ ...grant, ...(context.access.encryptionMode === null ? {} : {
-        // FK-backed grant Accounts and their readiness rows share this read snapshot.
-        readiness: summarizeResourceRecipientReadinessV1(context.access.encryptionMode, audience.map(accountId => recipientsByAccountId.get(accountId)!)),
-    }) }));
+    const grants = await projectResourceGrantRecipientReadiness(context.access, facts, grantRows,
+        audience => readTaskRecipientFactsInTx(tx, taskId, audience));
     return { ok: true, value: { ownerAccountId: input.ownerAccountId, taskId: input.taskId, access: context.access.level,
         ownerDisplayName: resolveAccountDisplayLabelV1(projectAccountDisplayProfileV1(context.row.account)), grants } };
 }

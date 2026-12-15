@@ -7,8 +7,9 @@ import { kvRoutes } from '@/app/api/routes/kv/kvRoutes';
 import { taskRoutes } from '@/app/api/routes/todos/taskRoutes';
 import { makeShareEligibleForTest } from '@/testkit/shareEligibility.testkit';
 import { createSignedAccountContentBinding } from '@/testkit/accountEncryption';
-import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
-import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
+import { projectVerifiedOtherResourceRecipientV1, sealAccountRecipientDataKey } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
+import { readCurrentAccountPqBindingInTx } from '@/app/encryption/accountContentKeyAdmission';
+import { createRotatedE2eeAccount } from '@/testkit/rotatedAccount';
 import * as privacyKit from 'privacy-kit';
 import tweetnacl from 'tweetnacl';
 import { inReadSnapshot } from '@/storage/inTx';
@@ -18,6 +19,13 @@ import { listTaskGrantsInTx } from './taskAccessService';
 
 const plain = (title: string) => ({ t: 'plain' as const, v: { id: 'task', title, done: false, linkedSessions: [] } });
 const routes: Parameters<typeof withAuthenticatedTestApp>[0] = app => { kvRoutes(app); taskRoutes(app); };
+
+async function sealTaskKey(accountId: string, dataKey: Uint8Array) {
+    const proof = await inReadSnapshot(tx => readCurrentAccountPqBindingInTx(tx, accountId));
+    if (!proof) throw new Error('Expected the current Account recipient binding');
+    return sealAccountRecipientDataKey({ recipient: { kind: 'other', recipient: projectVerifiedOtherResourceRecipientV1(proof.binding) },
+        purpose: 'task', dataKey, randomBytes: tweetnacl.randomBytes });
+}
 
 describe('Task resource HTTP authority (native database)', () => {
     beforeAll(async () => {
@@ -191,16 +199,21 @@ describe('Task resource HTTP authority (native database)', () => {
     });
 
     it('summarizes each live grant audience from one captured recipient batch without requiring the caller to hold a task key', async () => {
-        const ownerBinding = createSignedAccountContentBinding();
-        const owner = await db.account.create({ data: { ...ownerBinding, encryptionMode: 'e2ee', name: 'Shared owner' } });
-        const readyBinding = createSignedAccountContentBinding();
-        const rotatedBinding = createSignedAccountContentBinding();
-        const ready = await db.account.create({ data: { ...readyBinding, encryptionMode: 'e2ee' } });
-        const rotated = await db.account.create({ data: { ...rotatedBinding, encryptionMode: 'e2ee' } });
+        const owner = await db.account.create({ data: { encryptionMode: 'e2ee', name: 'Shared owner' } });
+        await createRotatedE2eeAccount({ existingAccountId: owner.id });
+        const { accountId: readyId } = await createRotatedE2eeAccount();
+        const ready = { id: readyId };
+        const dataKey = tweetnacl.randomBytes(32);
+        let retiredEnvelope: Awaited<ReturnType<typeof sealTaskKey>> | undefined;
+        const { accountId: rotatedId } = await createRotatedE2eeAccount({ beforeRotation: async accountId => {
+            retiredEnvelope = await sealTaskKey(accountId, dataKey);
+        } });
+        if (!retiredEnvelope) throw new Error('Expected the Account envelope captured before rotation');
+        const rotated = { id: rotatedId };
         const keyless = await db.account.create({ data: { encryptionMode: 'plain' } });
         const setup = await db.account.create({ data: { publicKey: createSignedAccountContentBinding().publicKey, encryptionMode: 'e2ee' } });
         const inconsistent = await db.account.create({ data: { ...createSignedAccountContentBinding(),
-            contentPublicKeySig: new Uint8Array(64), encryptionMode: 'e2ee' } });
+            pqSigningPublicKey: Buffer.alloc(1952, 1), encryptionMode: 'e2ee' } });
         const team = await db.team.create({ data: { name: randomUUID() } });
         const group = await db.teamGroup.create({ data: { teamId: team.id, name: storedPlainPrivateLabel('Mixed members') } });
         const members = [owner, ready, rotated, keyless, setup, inconsistent];
@@ -214,13 +227,11 @@ describe('Task resource HTTP authority (native database)', () => {
         await db.taskGrant.create({ data: { principalKind: 'account', taskId: row.id, accountId: ready.id, accessLevel: 'view', createdByAccountId: owner.id } });
         await db.taskGrant.create({ data: { principalKind: 'team', taskId: row.id, teamId: team.id, accessLevel: 'view', createdByAccountId: owner.id } });
         await db.taskGrant.create({ data: { principalKind: 'group', taskId: row.id, teamGroupId: group.id, accessLevel: 'edit', createdByAccountId: owner.id } });
-        const dataKey = tweetnacl.randomBytes(32);
-        for (const [account, binding] of [[owner, ownerBinding], [ready, readyBinding], [rotated, rotatedBinding]] as const) {
-            await db.taskKeyEnvelope.create({ data: { taskId: row.id, recipientAccountId: account.id,
-                encryptedDataKey: sealEncryptedDataKeyEnvelopeV1({ purpose: 'task', suite: 'legacy', dataKey, recipientPublicKey: binding.contentPublicKey, randomBytes: tweetnacl.randomBytes }),
-                recipientContentPublicKeyFingerprint: computeContentPublicKeyFingerprint(binding.contentPublicKey) } });
+        for (const envelope of [await sealTaskKey(owner.id, dataKey), await sealTaskKey(ready.id, dataKey), retiredEnvelope]) {
+            await db.taskKeyEnvelope.create({ data: { taskId: row.id, recipientAccountId: envelope.recipientAccountId,
+                encryptedDataKey: privacyKit.decodeBase64(envelope.encryptedDataKey),
+                recipientContentPublicKeyFingerprint: envelope.recipientContentPublicKeyFingerprint } });
         }
-        await db.account.update({ where: { id: rotated.id }, data: createSignedAccountContentBinding() });
         const unavailableCounts = { plain_account: 1, encryption_setup_required: 1, encryption_inconsistent: 1 };
         await withAuthenticatedTestApp(routes, async app => {
             const url = `/v1/tasks/${owner.id}/${taskId}`;
@@ -278,7 +289,9 @@ describe('Task resource HTTP authority (native database)', () => {
         await db.teamMembership.createMany({ data: additional.map(account => ({ teamId: team.id, accountId: account.id, role: 'member' as const })) });
         const next = await capture();
         expect(next.reads).toEqual(first.reads);
-        expect(next.reads).toEqual(['userKVStore.findFirst', 'taskGrant.findMany', 'account.findMany', 'taskKeyEnvelope.findMany']);
+        expect(next.reads).toEqual([
+            'userKVStore.findFirst', 'taskGrant.findMany', 'account.findMany', 'taskKeyEnvelope.findMany', 'account.findMany',
+        ]);
         expect(next.result).toMatchObject({ ok: true, value: { grants: expect.arrayContaining([expect.objectContaining({
             principal: { kind: 'team', teamId: team.id }, readiness: { readyCount: 1, pendingCount: 1,
                 unavailableCounts: { ...unavailableCounts, plain_account: 101 } },
@@ -321,21 +334,18 @@ describe('Task resource HTTP authority (native database)', () => {
     });
 
     it('requires E2EE reseal and a verified owner envelope, leaving stale recipient keys pending without a Plain copy', async () => {
-        const ownerBinding = createSignedAccountContentBinding();
-        const readerBinding = createSignedAccountContentBinding();
-        const owner = await db.account.create({ data: { ...ownerBinding, encryptionMode: 'e2ee' } });
-        const reader = await db.account.create({ data: { ...readerBinding, encryptionMode: 'e2ee' } });
+        const { accountId: ownerId } = await createRotatedE2eeAccount();
+        const { accountId: readerId } = await createRotatedE2eeAccount();
+        const owner = { id: ownerId };
+        const reader = { id: readerId };
         const plainReader = await db.account.create({ data: { encryptionMode: 'plain' } });
         await makeShareEligibleForTest(owner.id, [reader.id, plainReader.id]);
         const taskId = randomUUID();
         const personal = { t: 'encrypted', c: 'personal-account-ciphertext' };
         const row = await db.userKVStore.create({ data: { accountId: owner.id, key: `todo.${taskId}`, value: new TextEncoder().encode(JSON.stringify(personal)), version: 2 } });
         const key = tweetnacl.randomBytes(32);
-        const envelope = (recipientAccountId: string, binding: typeof ownerBinding) => ({ recipientAccountId,
-            encryptedDataKey: privacyKit.encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'task', suite: 'legacy', dataKey: key, recipientPublicKey: binding.contentPublicKey, randomBytes: tweetnacl.randomBytes })),
-            recipientContentPublicKeyFingerprint: computeContentPublicKeyFingerprint(binding.contentPublicKey) });
-        const ownerEnvelope = envelope(owner.id, ownerBinding);
-        const readerEnvelope = envelope(reader.id, readerBinding);
+        const ownerEnvelope = await sealTaskKey(owner.id, key);
+        const readerEnvelope = await sealTaskKey(reader.id, key);
         await withAuthenticatedTestApp(routes, async app => {
             const url = `/v1/tasks/${owner.id}/${taskId}`;
             const headers = { 'x-test-user-id': owner.id };

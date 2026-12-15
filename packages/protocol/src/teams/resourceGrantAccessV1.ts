@@ -30,6 +30,21 @@ export type ResourceTeamShareScopeV1 = z.infer<typeof ResourceTeamShareScopeV1Sc
 export function resourceTeamShareScopeV1(input: Readonly<{ team: boolean; group: boolean }>): ResourceTeamShareScopeV1 | undefined {
   return input.team ? input.group ? 'team_and_group' : 'team' : input.group ? 'group' : undefined;
 }
+/** Readiness for the audience of one admitted grant. */
+export const ResourceRecipientReadinessSummaryV1Schema = lazyZodSchema(() => {
+  const count = z.number().check(z.int(), z.nonnegative());
+  return z.strictObject({
+    readyCount: count,
+    pendingCount: count,
+    unavailableCounts: z.strictObject({
+      plain_account: count,
+      encryption_setup_required: count,
+      encryption_inconsistent: count,
+    }),
+  });
+});
+export type ResourceRecipientReadinessSummaryV1 = z.infer<typeof ResourceRecipientReadinessSummaryV1Schema>;
+
 export const ResourceAccessGrantRowV1Schema = lazyZodSchema(() => z.strictObject({
   principal: PrincipalRefV1Schema,
   accessLevel: ResourceAccessLevelV1Schema,
@@ -38,6 +53,7 @@ export const ResourceAccessGrantRowV1Schema = lazyZodSchema(() => z.strictObject
   display: z.strictObject({ name: z.nullable(z.string()), username: z.optional(z.nullable(z.string())) }),
   /** Present only for Group principals; server text stays sealed in this projection. */
   groupName: z.optional(TeamGroupNameProjectionV1Schema),
+  readiness: z.optional(ResourceRecipientReadinessSummaryV1Schema),
 }));
 export type ResourceAccessGrantRowV1 = z.infer<typeof ResourceAccessGrantRowV1Schema>;
 export const ResourceRecipientKeyEnvelopeInputV1Schema = lazyZodSchema(() => z.strictObject({

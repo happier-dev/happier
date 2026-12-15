@@ -12,6 +12,7 @@ import { classifyAccountActorLabelV1 } from '@happier-dev/protocol/account/accou
 import { sessionAccessSubjectKey } from '@/components/sessions/access/projectSessionAccessEditorSnapshot';
 import { useSessionAccessDirectory } from '@/components/sessions/access/useSessionAccessDirectory';
 import { ShareSheet } from '@happier-dev/plugin-ui/components';
+import { shareRecipientReadinessLabels } from '@/components/sharing/shareRecipientReadinessLabels';
 import { presentSharePrincipal } from '@/components/sharing/sharePrincipalPresentation';
 import { useShareViewerProfile } from '@/components/sharing/useShareViewerProfile';
 import type {
@@ -293,6 +294,10 @@ function useDiscussionInviteController(
       viewerProfile,
     ],
   );
+  const readiness = React.useMemo(
+    () => new Map(response?.grants.map(row => [sessionAccessSubjectKey(row.principal), row.readiness])),
+    [response?.grants],
+  );
   const owner = response
     ? {
         principal: presentDiscussionAccessPrincipal({
@@ -352,6 +357,7 @@ function useDiscussionInviteController(
   return {
     model,
     actions,
+    readiness,
     issue: state.issue,
     notice,
     loading: state.phase === 'initial',
@@ -550,7 +556,10 @@ function DiscussionInviteShareSheet(
     ...(props.agentSections ? { agentSections: props.agentSections } : {}),
     ...(props.offersAgents === false ? { offersAgents: false } : {}),
     ...(props.composition?.afterAccess ? { afterAccess: props.composition.afterAccess } : {}),
-    ...(props.composition?.principalTags ? { principalTags: props.composition.principalTags } : {}),
+    principalTags: principal => [
+      ...(props.composition?.principalTags?.(principal) ?? []),
+      ...shareRecipientReadinessLabels(controller.readiness.get(principal.key), principal.ref.kind !== 'account'),
+    ],
     ...(props.composition?.notes ? { notes: props.composition.notes } : {}),
     ...(inline ? { namespace: 'discussion-participants' } : {}),
   });

@@ -173,6 +173,7 @@ export interface DiscussionContext {
     taskKey?: DiscussionTaskKeyContextV1;
     /** Complete explicit entitlement audience when the response also projects Account actors. */
     audienceAccountIds?: readonly string[];
+    explicitGrantFacts?: ResourceGrantAccessFacts;
     /** Selected Discussion row when the caller requests it alongside access resolution. */
     discussionRow?: DiscussionRow;
 }
@@ -433,11 +434,13 @@ async function resolveDiscussionContextsForViewerInTx(tx: Tx, params: Discussion
         const access = resolveResourceGrantAccessFromFacts(discussionGrantFacts(row, qualified), params.accountId);
         if (!access?.encryptionMode) continue;
         const admittedAccess = principal && access.level !== "view" ? { ...access, level: "edit" as const } : access;
-        const audienceAccountIds = params.includeActorAudience ? projectDiscussionAudienceFromFacts(row) : undefined;
+        const actorAudience = params.includeActorAudience ? {
+            audienceAccountIds: projectDiscussionAudienceFromFacts(row), explicitGrantFacts: discussionGrantFacts(row),
+        } : {};
         if (access.encryptionMode === "plain") {
             if (privacyKit.encodeBase64(new Uint8Array(row.dataEncryptionKey)) !== ARTIFACT_PLAIN_DATA_KEY_MARKER) continue;
             contexts.set(row.id, { discussionId: row.id, ownerAccountId: row.ownerAccountId, storageMode: "plain",
-                access: admittedAccess, keyReadiness: true, dataEncryptionKey: null, ...(audienceAccountIds ? { audienceAccountIds } : {}),
+                access: admittedAccess, keyReadiness: true, dataEncryptionKey: null, ...actorAudience,
                 ...(params.includeDiscussionRow ? { discussionRow: row } : {}) });
             continue;
         }
@@ -451,8 +454,7 @@ async function resolveDiscussionContextsForViewerInTx(tx: Tx, params: Discussion
             recipientContentPublicKeyFingerprint: ownerFingerprint } : row.keyEnvelopes?.[0];
         const key = envelope ? projectResourceRecipientEnvelope(account, envelope, readiness, otherRecipient ?? undefined) : null;
         contexts.set(row.id, { discussionId: row.id, ownerAccountId: row.ownerAccountId, storageMode: "e2ee", access: admittedAccess,
-            keyReadiness: key !== null, dataEncryptionKey: key ? privacyKit.encodeBase64(key) : null,
-            ...(audienceAccountIds ? { audienceAccountIds } : {}),
+            keyReadiness: key !== null, dataEncryptionKey: key ? privacyKit.encodeBase64(key) : null, ...actorAudience,
             ...(params.includeDiscussionRow ? { discussionRow: row } : {}) });
     }
     if (attentionRows) for (const row of rows) {

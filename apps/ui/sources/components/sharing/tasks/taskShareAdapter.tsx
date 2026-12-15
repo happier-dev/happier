@@ -5,6 +5,7 @@ import type { TaskRecipientReadinessV1 } from '@happier-dev/protocol/actions/int
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import type { SelectionListOption } from '@/components/ui/selectionList';
 import { t } from '@/text';
+import { shareRecipientReadinessLabels } from '../shareRecipientReadinessLabels';
 import type {
   ShareSheetAdapter,
   ShareLevelPresentation,
@@ -60,22 +61,6 @@ export function readTaskShareDisclosure(
       .filter(Boolean),
     blockedByCount: task.blockedBy?.length ?? 0,
   };
-}
-
-/** Preserve mixed collective readiness; missing and empty summaries never imply ready. */
-function readinessLabels(
-  state: TaskShareRecipientState,
-  collective: boolean,
-): string[] {
-  const labels: string[] = [];
-  if (state.readyCount > 0) labels.push(t('status.ready'));
-  if (state.pendingCount > 0) labels.push(collective
-    ? t('shareSheet.tasks.readiness.membersKeysPending', { count: state.pendingCount })
-    : t('shareSheet.tasks.readiness.keysPending'));
-  if (state.unavailableCounts.plain_account > 0) labels.push(t('shareSheet.tasks.readiness.homeManaged'));
-  if (state.unavailableCounts.encryption_setup_required > 0) labels.push(t('shareSheet.tasks.readiness.setupRequired'));
-  if (state.unavailableCounts.encryption_inconsistent > 0) labels.push(t('shareSheet.tasks.readiness.repairRequired'));
-  return labels;
 }
 
 function DisclosureIcon(
@@ -195,12 +180,9 @@ export function createTaskShareAdapter(
       t('shareSheet.tasks.notes.linkedAccess'),
       ...(input.encrypted ? [t('shareSheet.tasks.notes.encrypted')] : []),
     ],
-    principalTags: (principal) => {
-      const state = input.readiness.get(principal.key);
-      return state
-        ? readinessLabels(state, principal.ref.kind !== 'account')
-        : [];
-    },
+    principalTags: (principal) => shareRecipientReadinessLabels(
+      input.readiness.get(principal.key), principal.ref.kind !== 'account',
+    ),
     sections: (context) => {
       const options = input.disclosure
         ? disclosureOptions(input.disclosure, context.idPrefix)

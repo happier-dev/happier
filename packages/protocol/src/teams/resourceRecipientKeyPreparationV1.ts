@@ -10,7 +10,7 @@ import type { XWingDraft11Kem } from '../crypto/xWingBoxV1.js';
 import { computeContentPublicKeyFingerprint } from '../machines/identity/contentPublicKeyFingerprint.js';
 import type { ResourceAccessRecipientCensusV1, ResourceCurrentAccountRecipientV1, ResourceRecipientCensusRowV1,
   ResourceRecipientKeyEnvelopeInputV1, ResourceRecipientKeyEnvelopeCommitInputV1,
-  ResourceRecipientKeyEnvelopeCommitResponseV1 } from './resourceGrantAccessV1.js';
+  ResourceRecipientKeyEnvelopeCommitResponseV1, ResourceRecipientReadinessSummaryV1 } from './resourceGrantAccessV1.js';
 import type { AccountEncryptionCurrentnessResponse, AccountRecipientEnvelopeUnavailableReason } from '../account/encryptionMode.js';
 
 export type VerifiedOtherResourceRecipientV1 = Readonly<{
@@ -131,11 +131,7 @@ export async function sealAccountRecipientDataKey(params: Readonly<{
   throw new AccountRecipientKeyUnavailableError('update_required');
 }
 
-export type ResourceRecipientReadinessSummaryV1 = Readonly<{
-  readyCount: number;
-  pendingCount: number;
-  unavailableCounts: Readonly<Record<AccountRecipientEnvelopeUnavailableReason, number>>;
-}>;
+export type { ResourceRecipientReadinessSummaryV1 } from './resourceGrantAccessV1.js';
 
 /** Summarize already projected census facts; the caller selects the audience and excludes its implicit owner. */
 export function summarizeResourceRecipientReadinessV1(encryptionMode: ResourceAccessRecipientCensusV1['encryptionMode'],

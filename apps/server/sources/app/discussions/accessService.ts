@@ -28,9 +28,9 @@ import { readExplicitResourceRecipientAccountsInTx,
     readResourceRecipientEnvelopeRejectionV1 } from "@/app/encryption/savedSecretRecipientEnvelopeCensus";
 import { backgroundDeliveryAuthentication, type SessionAccessAuthentication } from "@/app/session/access/sessionAccessAuthentication";
 import { mayInjectResourceContextInTx } from "@/app/session/access/sessionContextInjection";
-import { RECIPIENT_READINESS_SELECT } from "@/app/session/encryption/sessionDataKeyRecipientProjection";
+import { RECIPIENT_READINESS_SELECT, type RecipientReadinessRow } from "@/app/session/encryption/sessionDataKeyRecipientProjection";
 import { applyResourceRecipientKeyEnvelopesInTx, mayManageResourceGrants, projectResourceCensusAccount, projectResourceRecipientCensus,
-    validateResourceGrantAccountPrincipalsInTx, validateResourceGrantPrincipalInTx,
+    projectResourceGrantRecipientReadiness, validateResourceGrantAccountPrincipalsInTx, validateResourceGrantPrincipalInTx,
     validateResourceRecipientEnvelopeCommit, type ResourceRecipientEnvelopeStorageAdapter } from "@/app/teams/resourceGrantAccess";
 import { inTx, TransactionReplayRequiredError, type Tx } from "@/storage/inTx";
 import { captureReadSnapshot } from "@/storage/captureReadSnapshot";
@@ -146,11 +146,11 @@ export async function listDiscussionGrantsInTx(tx: Tx, input: DiscussionActorInp
     const context = await resolveDiscussionContextInTx(tx, { discussionId: input.discussionId, accountId: input.actorAccountId,
         authentication: input.authentication, includeActorAudience: true });
     if (!context) return discussionFailure("discussion_not_found");
-    const grantRows = await tx.discussionGrant.findMany({ where: { discussionId: input.discussionId }, include: {
+    const storedGrants = await tx.discussionGrant.findMany({ where: { discussionId: input.discussionId }, include: {
         team: { select: { name: true } }, teamGroup: { select: { name: true, teamId: true } },
     } });
     const knownActors = await loadDiscussionKnownAccountActorFactsInTx(tx, [input.discussionId]);
-    const { accountGrants: accounts, teamGrants: teams, groupGrants: groups } = projectResourceGrantRows(grantRows);
+    const { accountGrants: accounts, teamGrants: teams, groupGrants: groups } = projectResourceGrantRows(storedGrants);
     const subjects: DiscussionAccountActorSubject[] = [
         { discussionId: input.discussionId, accountId: context.ownerAccountId },
         ...accounts.map(row => ({ discussionId: input.discussionId, accountId: row.accountId })),
@@ -160,22 +160,26 @@ export async function listDiscussionGrantsInTx(tx: Tx, input: DiscussionActorInp
         new Map([[input.discussionId, context.audienceAccountIds ?? []]]));
     const actorsByAccountId = new Map(projected.participants.flatMap(actor => actor ? [[actor.accountId, actor] as const] : []));
     const accountActors = [...actorsByAccountId.values()];
-    return discussionSuccess({ discussionId: input.discussionId, ownerAccountId: context.ownerAccountId, access: context.access.level,
-        accountActors,
-        grants: [
-            ...accounts.map(row => {
-                const profile = actorsByAccountId.get(row.accountId)?.profile ?? null;
-                return { principal: { kind: "account" as const, accountId: row.accountId }, accessLevel: row.accessLevel,
-                    createdByAccountId: row.createdByAccountId, createdAt: row.createdAt.getTime(), display: {
-                        name: profile ? resolveAccountDisplayLabelV1(profile) : null, username: profile?.username ?? null,
-                    } };
-            }),
-            ...teams.map(row => ({ principal: { kind: "team" as const, teamId: row.teamId }, accessLevel: row.accessLevel,
-                createdByAccountId: row.createdByAccountId, createdAt: row.createdAt.getTime(), display: { name: row.team.name } })),
-            ...groups.map(row => ({ principal: { kind: "group" as const, groupId: row.teamGroupId, teamId: row.teamGroup.teamId }, accessLevel: row.accessLevel,
-                createdByAccountId: row.createdByAccountId, createdAt: row.createdAt.getTime(), display: { name: null },
-                groupName: projectTeamGroupNameForRecipient({ serialized: row.teamGroup.name, recipientAccountId: input.actorAccountId }) })),
-        ] });
+    const grantRows: DiscussionAccessGrantsListResponseV1['grants'] = [
+        ...accounts.map(row => {
+            const profile = actorsByAccountId.get(row.accountId)?.profile ?? null;
+            return { principal: { kind: "account" as const, accountId: row.accountId }, accessLevel: row.accessLevel,
+                createdByAccountId: row.createdByAccountId, createdAt: row.createdAt.getTime(), display: {
+                    name: profile ? resolveAccountDisplayLabelV1(profile) : null, username: profile?.username ?? null,
+                } };
+        }),
+        ...teams.map(row => ({ principal: { kind: "team" as const, teamId: row.teamId }, accessLevel: row.accessLevel,
+            createdByAccountId: row.createdByAccountId, createdAt: row.createdAt.getTime(), display: { name: row.team.name } })),
+        ...groups.map(row => ({ principal: { kind: "group" as const, groupId: row.teamGroupId, teamId: row.teamGroup.teamId }, accessLevel: row.accessLevel,
+            createdByAccountId: row.createdByAccountId, createdAt: row.createdAt.getTime(), display: { name: null },
+            groupName: projectTeamGroupNameForRecipient({ serialized: row.teamGroup.name, recipientAccountId: input.actorAccountId }) })),
+    ];
+    const grants = context.storageMode === 'e2ee' && context.explicitGrantFacts && mayManageResourceGrants(context.access)
+        ? await projectResourceGrantRecipientReadiness(context.access, context.explicitGrantFacts, grantRows,
+            audience => readDiscussionRecipientFactsInTx(tx, input.discussionId, audience))
+        : grantRows;
+    return discussionSuccess({ discussionId: input.discussionId, ownerAccountId: context.ownerAccountId,
+        access: context.access.level, accountActors, grants });
 }
 
 /** Grant-entry and revocation share one private-state baseline and AccountChange publication path. */
@@ -628,6 +632,16 @@ const discussionRecipientEnvelopeStorageAdapter: ResourceRecipientEnvelopeStorag
     },
 };
 
+async function readDiscussionRecipientFactsInTx(tx: Tx, discussionId: string, audience: readonly string[]) {
+    const accounts: RecipientReadinessRow[] = [];
+    for (const ids of portableQueryChunks({ values: [...audience].sort(), bindingsPerValue: 1, fixedBindings: 2 })) {
+        accounts.push(...await tx.account.findMany({ where: { id: { in: [...ids] } }, select: RECIPIENT_READINESS_SELECT, orderBy: { id: "asc" } }));
+    }
+    const envelopes = await tx.discussionKeyEnvelope.findMany({ where: { discussionId } });
+    const admissions = await readAccountResourceRecipientAdmissionsInTx(tx, audience);
+    return { projectedAccounts: accounts.map(account => projectResourceCensusAccount(account, admissions.get(account.id))), envelopes };
+}
+
 /** The census is a projection of real current grant subjects and the existing verified binding owner. */
 export async function readDiscussionRecipientCensusInTx(tx: Tx, input: DiscussionActorInput): Promise<DiscussionResult<DiscussionAccessRecipientCensusResponseV1>> {
     const context = await resolveDiscussionContextInTx(tx, { discussionId: input.discussionId, accountId: input.actorAccountId, authentication: input.authentication });
@@ -636,12 +650,10 @@ export async function readDiscussionRecipientCensusInTx(tx: Tx, input: Discussio
     if (!context.keyReadiness) return discussionFailure("recipient_key_unavailable");
     const audience = await resolveDiscussionAudienceInTx(tx, input.discussionId);
     const row = await tx.discussion.findUniqueOrThrow({ where: { id: input.discussionId }, select: { dataEncryptionKey: true } });
-    const accounts = await tx.account.findMany({ where: { id: { in: audience } }, select: RECIPIENT_READINESS_SELECT, orderBy: { id: "asc" } });
-    const envelopes = await tx.discussionKeyEnvelope.findMany({ where: { discussionId: input.discussionId } });
-    const admissions = await readAccountResourceRecipientAdmissionsInTx(tx, audience);
+    const { projectedAccounts, envelopes } = await readDiscussionRecipientFactsInTx(tx, input.discussionId, audience);
     const census = projectResourceRecipientCensus({ access: context.access, ownerDataEncryptionKey: row.dataEncryptionKey,
         callerDataEncryptionKey: context.dataEncryptionKey ? privacyKit.decodeBase64(context.dataEncryptionKey) : null,
-        accounts: accounts.map(account => projectResourceCensusAccount(account, admissions.get(account.id))), envelopes });
+        accounts: projectedAccounts, envelopes });
     return census.ok ? discussionSuccess({ discussionId: input.discussionId, ...census.value }) : discussionFailure('recipient_key_unavailable');
 }
 

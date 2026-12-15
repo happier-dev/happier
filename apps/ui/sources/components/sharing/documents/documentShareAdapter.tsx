@@ -14,6 +14,7 @@ import { t } from '@/text';
 import type { ShareGrantRowModel, ShareLevelPresentation, ShareSheetAdapter, ShareUiError, ShareUiReason } from '../shareSheetTypes';
 import { ShareRowAction } from '@happier-dev/plugin-ui/components';
 import { sharePrincipalKey } from '../sharePrincipalPresentation';
+import { shareRecipientReadinessLabels } from '../shareRecipientReadinessLabels';
 import type { DocumentLinkedWorkflowOffer } from './useLinkedWorkflowShareOffer';
 import type { DocumentShareIssue } from './useDocumentShareController';
 
@@ -127,6 +128,7 @@ export function createDocumentShareAdapter(input: Readonly<{
             : grant.acceptedVersions.length === 0 ? [t('botTemplates.noVersionReported')]
                 : grant.acceptedVersions.map(report => t('botTemplates.acceptedVersionReport', report))]))
         : null;
+    const readiness = new Map(input.grants.map(grant => [sharePrincipalKey(grant.principal), grant.readiness]));
     const hasGrantDetails = versionReports !== null || input.grantRows?.some(row =>
         row.operation.kind === 'error' && 'actionFailure' in row.operation.error && row.operation.error.actionFailure !== undefined);
     return {
@@ -142,9 +144,10 @@ export function createDocumentShareAdapter(input: Readonly<{
                 ? t('shareSheet.documents.help.reviewAdmin') : t('shareSheet.documents.help.adminOwnerShares') },
         },
         notes: documentShareNotes(input.kind, input.grants),
-        ...(versionReports ? {
-            principalTags: (principal, row) => row ? versionReports.get(principal.key) ?? [] : [],
-        } satisfies Partial<ShareSheetAdapter> : {}),
+        principalTags: (principal, row) => row ? [
+            ...(versionReports?.get(principal.key) ?? []),
+            ...shareRecipientReadinessLabels(readiness.get(principal.key), principal.ref.kind !== 'account'),
+        ] : [],
         ...(hasGrantDetails ? {
             renderGrantDetails: (row, context) => {
                 const details = row.operation.kind === 'error' ? renderDocumentShareFailureDetails(row.operation.error,

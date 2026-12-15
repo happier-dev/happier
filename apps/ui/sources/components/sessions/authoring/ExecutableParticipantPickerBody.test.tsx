@@ -293,6 +293,38 @@ describe('inline executable participant selection', () => {
     expect(choose).not.toHaveBeenCalled();
     await screen.unmount();
   });
+  it('shows when a Discussion reader needs to finish encryption setup', async () => {
+    const accountLifetime = await captureHome();
+    const roster = {
+      discussionId: 'mixed-discussion',
+      ownerAccountId: accountLifetime.scope.accountId,
+      access: 'owner' as const,
+      grants: [{
+        principal: { kind: 'team' as const, teamId: 'mixed-team' },
+        accessLevel: 'view' as const,
+        createdByAccountId: accountLifetime.scope.accountId,
+        createdAt: 1,
+        display: { name: 'Mixed Team' },
+        readiness: {
+          readyCount: 1,
+          pendingCount: 0,
+          unavailableCounts: { plain_account: 0, encryption_setup_required: 1, encryption_inconsistent: 0 },
+        },
+      }],
+      participants: [],
+    };
+    const screen = await renderScreen(<DiscussionInviteButton scope={accountLifetime.scope} accountLifetime={accountLifetime}
+      discussionId={roster.discussionId} discussionTitle="Release review" roster={roster} />);
+    try {
+      await screen.pressByTestIdAsync('session-discussion-invite');
+      await vi.waitFor(() => expect(screen.getTextContent()).toContain('Mixed Team'));
+      const { t } = await import('@/text');
+      expect(screen.getTextContent()).toContain(t('shareSheet.tasks.readiness.setupRequired'));
+    } finally {
+      await screen.unmount();
+    }
+  });
+
   it('demands an existing Session from the real Discussion participant sheet', async () => {
     const accountLifetime = await captureHome();
     const home = accountLifetime.scope.serverId;

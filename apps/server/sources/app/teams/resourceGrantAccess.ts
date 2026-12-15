@@ -1,10 +1,10 @@
 import { isDeepStrictEqual } from 'node:util';
 import * as privacyKit from 'privacy-kit';
 import type { ResourceAccessLevelV1, ResourceCallerAccessV1, ResourceRecipientKeyEnvelopeInputV1,
-    ResourceRecipientCensusRowV1, ResourceRecipientKeyEnvelopeCommitResponseV1 } from '@happier-dev/protocol/teams/resourceGrantAccessV1';
+    ResourceRecipientCensusRowV1, ResourceRecipientKeyEnvelopeCommitResponseV1, ResourceRecipientReadinessSummaryV1 } from '@happier-dev/protocol/teams/resourceGrantAccessV1';
 import { ENCRYPTED_DATA_KEY_LEGACY_TAG, ENCRYPTED_DATA_KEY_OTHER_TAG,
     readEncryptedDataKeyEnvelopeV1Base64Tag, readEncryptedDataKeyEnvelopeV1Tag } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
-import type { VerifiedOtherResourceRecipientV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
+import { summarizeResourceRecipientReadinessV1, type VerifiedOtherResourceRecipientV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import { readCurrentAccountResourceRecipientsInTx, type AccountResourceRecipientAdmission, type AccountResourceRecipientRefusal, type CurrentAccountResourceRecipient } from '@/app/encryption/accountContentKeyAdmission';
 import type { PrincipalRefV1 } from '@happier-dev/protocol/teams/principal';
 import { isTeamPrincipalRoleV1, TEAM_PRINCIPAL_ROLES_V1, type TeamRoleV1 } from '@happier-dev/protocol/teams';
@@ -622,6 +622,38 @@ export function projectResourceRecipientCensusRow(input: ResourceCensusAccount &
             ? ownerTag === ENCRYPTED_DATA_KEY_LEGACY_TAG && !currentRecipient ? classicalFingerprint : null
             : envelope?.recipientContentPublicKeyFingerprint ?? null,
     };
+}
+
+/** Project counts for grants already visible to the caller, without returning recipient keys. */
+export async function projectResourceGrantRecipientReadiness<Grant extends Readonly<{ principal: PrincipalRefV1 }>>(
+    access: ResourceGrantAccess,
+    facts: ResourceGrantAccessFacts,
+    grants: readonly Grant[],
+    readRecipientFacts: (accountIds: readonly string[]) => Promise<Readonly<{
+        projectedAccounts: readonly ResourceCensusAccount[];
+        envelopes: readonly (ResourceStoredRecipientEnvelope & Readonly<{ recipientAccountId: string }>)[];
+    }>>,
+): Promise<(Grant & Readonly<{ readiness?: ResourceRecipientReadinessSummaryV1 }>)[]> {
+    const mode = access.encryptionMode;
+    if (!mode || grants.length === 0) return [...grants];
+    const audiences = resolveResourceGrantPrincipalAudiencesFromFacts(facts, grants.map(grant => grant.principal))
+        .map(audience => audience.filter(accountId => accountId !== access.ownerAccountId));
+    const accountIds = [...new Set(audiences.flat())];
+    const recipients = new Map<string, ResourceRecipientCensusRowV1>();
+    if (accountIds.length > 0) {
+        const { projectedAccounts, envelopes } = await readRecipientFacts(accountIds);
+        const byAccount = new Map(envelopes.map(envelope => [envelope.recipientAccountId, envelope]));
+        const ownerDataEncryptionKey = new Uint8Array();
+        for (const recipient of projectedAccounts) {
+            recipients.set(recipient.account.id, projectResourceRecipientCensusRow({ ...recipient, access,
+                ownerDataEncryptionKey, envelope: byAccount.get(recipient.account.id) }));
+        }
+    }
+    return grants.map((grant, index) => ({ ...grant, readiness: summarizeResourceRecipientReadinessV1(mode,
+        audiences[index]!.flatMap(accountId => {
+            const recipient = recipients.get(accountId);
+            return recipient ? [recipient] : [];
+        })) }));
 }
 
 /** Address-free census policy shared by resource-specific response adapters. */

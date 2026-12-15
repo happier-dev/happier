@@ -29,6 +29,7 @@ import { resolveResourceGrantAccessFromFacts, resolveResourceGrantAudienceFromFa
     projectCurrentResourceRecipientEnvelope, projectResourceCensusAccount, projectResourceRecipientCensus, validateResourceRecipientEnvelopeCommit, applyResourceRecipientKeyEnvelopesInTx,
     mayManageResourceGrants, isResourceAccessLevelIncrease, validateResourceGrantPrincipalInTx, validateResourceGrantPrincipalsInTx,
     resolveResourceGrantMissingAudienceInTx, readResourceGrantPrincipalAudienceInTx, readResourceGrantPrincipalsAudienceInTx,
+    projectResourceGrantRecipientReadiness, readResourceGrantPrincipalFactsInTx,
     type ResourceStoredRecipientEnvelope, type ResourceRecipientEnvelopeStorageAdapter } from '@/app/teams/resourceGrantAccess';
 import { acquireAccountChangePublicationLocksInTx, assertAccountChangePublicationAudienceInTx, beforeAccountChangePublication, markAccountsChanged } from "@/app/changes/markAccountChanged";
 import { ACCOUNT_DISPLAY_PROFILE_SELECT, resolveAccountDisplayLabelV1 } from "@/app/account/profile/accountDisplayProfile";
@@ -1394,7 +1395,7 @@ export async function listArtifactAccessGrantsInTx(tx: Tx, input: ArtifactAccess
         return { ok: false, error: 'artifact_access_forbidden' };
     }
     const selfAccountId = input.requestedAudience !== undefined || mayInspectArtifactAudience(row.kind, access) ? undefined : input.actorAccountId;
-    const grants = await readArtifactGrantRosterInTx(tx, { ...input, kind: row.kind, selfAccountId });
+    const grants = await readArtifactGrantRosterInTx(tx, { ...input, kind: row.kind, selfAccountId, access });
     if (input.requestedAudience !== undefined) {
         const requested = input.requestedAudience.filter(principal => principal.kind !== 'account' || principal.accountId !== access.ownerAccountId);
         const stored = requested.filter(principal => grants.some(grant => isDeepStrictEqual(grant.principal, principal)));
@@ -1418,11 +1419,22 @@ export async function listArtifactAccessGrantsInTx(tx: Tx, input: ArtifactAccess
 }
 
 async function readArtifactGrantRosterInTx(tx: Tx, input: Readonly<{
-    artifactId: string; actorAccountId: string; kind: string | null; selfAccountId?: string;
+    artifactId: string; actorAccountId: string; kind: string | null; selfAccountId?: string; access: ResourceGrantAccess;
 }>) {
     const grants = await readArtifactAccessGrantsForAdmittedCustodyInTx(tx, input.artifactId, input.selfAccountId, input.actorAccountId);
-    return input.selfAccountId === undefined && decodeArtifactKindV1(input.kind).kindHint === 'bot_template.v1'
-        ? projectAdmittedTemplateAcceptedVersionsInTx(tx, input.artifactId, grants) : grants;
+    const roster = input.selfAccountId === undefined && decodeArtifactKindV1(input.kind).kindHint === 'bot_template.v1'
+        ? await projectAdmittedTemplateAcceptedVersionsInTx(tx, input.artifactId, grants) : grants;
+    if (input.access.encryptionMode !== 'e2ee' || !mayManageResourceGrants(input.access) || roster.length === 0) return roster;
+    const facts = await readResourceGrantPrincipalFactsInTx(tx, {
+        ownerAccountId: input.access.ownerAccountId, principals: roster.map(row => row.principal),
+    });
+    return projectResourceGrantRecipientReadiness(input.access, facts, roster, async audience => {
+        const projectedAccounts = await readArtifactCensusAccountsInTx(tx, audience);
+        const envelopes = await tx.artifactKeyEnvelope.findMany({ where: { artifactId: input.artifactId }, select: {
+            recipientAccountId: true, encryptedDataKey: true, recipientContentPublicKeyFingerprint: true,
+        } });
+        return { projectedAccounts, envelopes };
+    });
 }
 
 /** Apply only this transaction's grant delta to admitted facts; no response re-admission. */
@@ -1443,7 +1455,7 @@ async function readArtifactGrantMutationSnapshotInTx(tx: Tx,
     const access = resolveArtifactAccessFromFacts({ ...admission.admittedRow, grants }, input.actorAccountId);
     if (!access) return { artifactId: input.artifactId, ownerAccountId: admission.access.ownerAccountId, access: null, grants: [] };
     return { artifactId: input.artifactId, ownerAccountId: access.ownerAccountId, access: access.level,
-        grants: await readArtifactGrantRosterInTx(tx, { ...input, kind: admission.row.kind,
+        grants: await readArtifactGrantRosterInTx(tx, { ...input, kind: admission.row.kind, access,
             selfAccountId: mayInspectArtifactAudience(admission.row.kind, access) ? undefined : input.actorAccountId }) };
 }
 

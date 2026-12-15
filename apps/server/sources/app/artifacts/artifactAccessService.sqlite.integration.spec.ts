@@ -2128,6 +2128,63 @@ describe("Artifact document grants (real SQLite)", () => {
         });
     });
 
+    it('reports the scoped readiness of a Team granted an encrypted document', async () => {
+        const owner = await db.account.create({ data: {
+            ...createSignedAccountContentBinding(), encryptionMode: 'e2ee',
+        } });
+        const reader = await artifactRecipient();
+        const awaitingSetup = await db.account.create({ data: {
+            ...createSignedAccountContentBinding(), encryptionMode: 'e2ee',
+        } });
+        const outsider = await plainAccount();
+        const team = await db.team.create({ data: { name: 'Mixed document readers' } });
+        await db.teamMembership.createMany({ data: [owner.id, reader.id, awaitingSetup.id].map(accountId => ({
+            teamId: team.id, accountId, role: 'member',
+        })) });
+        const dataKey = tweetnacl.randomBytes(32);
+        const ownerKey = sealEncryptedDataKeyEnvelopeV1({
+            purpose: 'artifact', suite: 'legacy', dataKey, recipientPublicKey: owner.contentPublicKey!,
+            randomBytes: tweetnacl.randomBytes,
+        });
+        const artifact = await db.artifact.create({ data: {
+            id: crypto.randomUUID(), accountId: owner.id, kind: encodeArtifactKindV1({
+                kind: 'other', kindHint: 'workflow-definition.v1',
+            }),
+            header: new TextEncoder().encode('opaque header'), body: new TextEncoder().encode('opaque body'),
+            dataEncryptionKey: ownerKey, headerVersion: 1, bodyVersion: 1,
+        } });
+        await db.artifactGrant.create({ data: { principalKind: 'team', artifactId: artifact.id,
+            teamId: team.id, accessLevel: 'view', createdByAccountId: owner.id } });
+        await withAuthenticatedTestApp(artifactsRoutes, async app => {
+            const headers = { ...protocolHeaders, 'x-test-user-id': owner.id };
+            const wrapped = await reader.seal(dataKey);
+            const commit = await app.inject({
+                method: 'POST', url: `/v1/artifacts/${artifact.id}/access/key-envelopes`, headers,
+                payload: { artifactId: artifact.id, expectedDataEncryptionKey: privacyKit.encodeBase64(ownerKey),
+                    recipientKeyEnvelopes: [{ recipientAccountId: reader.id, encryptedDataKey: wrapped.encryptedDataKey,
+                        recipientContentPublicKeyFingerprint: wrapped.recipientContentPublicKeyFingerprint }] },
+            });
+            expect(commit.statusCode, commit.body).toBe(200);
+            const route = `/v1/artifacts/${artifact.id}/access/grants`;
+            const granted = await app.inject({ method: 'GET', url: route, headers });
+            expect(granted.statusCode, granted.body).toBe(200);
+            const principal = { kind: 'team', teamId: team.id };
+            const readiness = { readyCount: 1, pendingCount: 0,
+                unavailableCounts: { plain_account: 0, encryption_setup_required: 1, encryption_inconsistent: 0 } };
+            expect(granted.json().grants).toEqual([expect.objectContaining({ principal, readiness })]);
+            const edited = await app.inject({ method: 'PUT', url: route, headers,
+                payload: { artifactId: artifact.id, principal, accessLevel: 'edit' } });
+            expect(edited.statusCode, edited.body).toBe(200);
+            expect(edited.json().grants).toEqual([expect.objectContaining({ principal, accessLevel: 'edit', readiness })]);
+            const readerView = await app.inject({ method: 'GET', url: route,
+                headers: { ...protocolHeaders, 'x-test-user-id': reader.id } });
+            expect(readerView.statusCode, readerView.body).toBe(200);
+            expect(readerView.json().grants.every((row: Record<string, unknown>) => !('readiness' in row))).toBe(true);
+            expect((await app.inject({ method: 'GET', url: route,
+                headers: { ...protocolHeaders, 'x-test-user-id': outsider.id } })).statusCode).toBe(404);
+        });
+    });
+
     it("an editor CAS uses the owner's plain storage path and notifies every current recipient", async () => {
         const owner = await plainAccount();
         const editor = await plainAccount();

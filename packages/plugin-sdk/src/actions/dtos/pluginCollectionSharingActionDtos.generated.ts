@@ -2,7 +2,7 @@
 // Type-only projection of Protocol-owned Action DTO declarations.
 
 import type { JsonValue } from '../../identity.js';
-import type { ActionDtoShape_0209542ace379966, ActionDtoShape_23fc1acfacd95e01, ActionDtoShape_52af4d2c703a287d, ActionDtoShape_b72d4ec032684819 } from './pluginActionDtoShapes.generated.js';
+import type { ActionDtoShape_0209542ace379966, ActionDtoShape_4dddab874a8118f1, ActionDtoShape_52af4d2c703a287d, ActionDtoShape_b72d4ec032684819 } from './pluginActionDtoShapes.generated.js';
 
 export type PluginCollectionSharingActionInputById = {
     readonly "plugins.collections.shared.list": {
@@ -84,7 +84,7 @@ export type PluginCollectionSharingActionResultById = {
     readonly "plugins.collections.shared.get": ActionDtoShape_52af4d2c703a287d;
     readonly "plugins.collections.shared.put": ActionDtoShape_52af4d2c703a287d;
     readonly "plugins.collections.shared.grants.list": {
-        grants: ActionDtoShape_23fc1acfacd95e01[];
+        grants: ActionDtoShape_4dddab874a8118f1[];
         access: 'admin' | 'comment' | 'edit' | 'owner' | 'view';
         ownerAccountId: string;
     };

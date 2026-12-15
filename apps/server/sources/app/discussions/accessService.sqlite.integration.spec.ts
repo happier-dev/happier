@@ -4,8 +4,8 @@ import { computeContentPublicKeyFingerprint } from "@happier-dev/protocol/machin
 import { sealEncryptedDataKeyEnvelopeV1 } from "@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1";
 import { loadXWingDraft11 } from "@happier-dev/protocol/crypto/xWingDraft11";
 import { prepareVerifiedOtherResourceRecipientEnvelopeV1, projectVerifiedOtherResourceRecipientV1, sealResourceRecipientKeyEnvelopesV1, summarizeResourceRecipientReadinessV1 } from "@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1";
-import { DiscussionAccessGrantMutationResponseV1Schema, DiscussionAccessRecipientCensusResponseV1Schema, DiscussionLeaveResponseV1Schema } from "@happier-dev/protocol/discussions/access";
-import { DiscussionListResponseV1Schema } from '@happier-dev/protocol/discussions/api';
+import { DiscussionAccessGrantMutationResponseV1Schema, DiscussionAccessGrantsListResponseV1Schema, DiscussionAccessRecipientCensusResponseV1Schema, DiscussionLeaveResponseV1Schema } from "@happier-dev/protocol/discussions/access";
+import { DISCUSSION_HTTP_PATHS_V1, DiscussionListResponseV1Schema } from '@happier-dev/protocol/discussions/api';
 import * as privacyKit from "privacy-kit";
 import tweetnacl from "tweetnacl";
 import { db } from "@/storage/db";
@@ -13,6 +13,8 @@ import { makeShareEligibleForTest } from "@/testkit/shareEligibility.testkit";
 import { getPublicUrl } from '@/storage/blob/files';
 import { inTx } from "@/storage/inTx";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
+import { withAuthenticatedTestApp } from "@/app/api/testkit/sqliteFastify";
+import { registerDiscussionRoutes } from "@/app/api/routes/discussions/registerDiscussionRoutes";
 import { createPresentUserSessionAccessAuthentication } from "@/app/session/access/sessionAccessAuthentication.testkit";
 import { publishTeamChangedInTx } from "@/app/teams/teamChanges";
 import { createSignedAccountContentBinding } from "@/testkit/accountEncryption";
@@ -125,6 +127,22 @@ describe("Discussion grant service (SQLite)", () => {
             .toMatchObject({ ok: true, value: { discussion: { keyReadiness: false } } });
         expect(await readDiscussionRecipientCensus({ actorAccountId: outsider.accountId, discussionId, authentication }))
             .toEqual({ ok: false, error: 'discussion_not_found' });
+        await withAuthenticatedTestApp(registerDiscussionRoutes, async app => {
+            const readGrants = (accountId: string) => app.inject({ method: "GET", url: DISCUSSION_HTTP_PATHS_V1.grants.replace(":discussionId", discussionId),
+                headers: { "x-test-user-id": accountId, "x-happier-account-stored-content-protocol": "2" } });
+            const result = await readGrants(owner.accountId);
+            expect(result.statusCode, result.body).toBe(200);
+            const grants = DiscussionAccessGrantsListResponseV1Schema.parse(result.json()).grants;
+            expect(grants).toEqual([expect.objectContaining({ principal: { kind: 'team', teamId: team.id }, readiness: {
+                readyCount: 1, pendingCount: 0,
+                unavailableCounts: { plain_account: 0, encryption_setup_required: 1, encryption_inconsistent: 0 },
+            } })]);
+            const readerView = await readGrants(member.accountId);
+            expect(readerView.statusCode, readerView.body).toBe(200);
+            expect(DiscussionAccessGrantsListResponseV1Schema.parse(readerView.json()).grants)
+                .toEqual([expect.not.objectContaining({ readiness: expect.anything() })]);
+            expect((await readGrants(outsider.accountId)).statusCode).toBe(404);
+        });
     });
 
     it('converts an independent Discussion with current owner and participant envelopes', async () => {

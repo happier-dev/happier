@@ -685,16 +685,6 @@ export type ActionDtoShape_02af484df5483cc6 = [
         v: PluginJsonValueV2;
     }
 ][0];
-export type ActionDtoShape_02caf8d0edd68de3 = [
-    {
-        access: 'admin' | 'comment' | 'edit' | 'owner' | 'view' | null;
-        changed: boolean;
-        discussionId: string;
-        ownerAccountId: string;
-        grants: ActionDtoShape_23fc1acfacd95e01[];
-        accountActors?: ActionDtoShape_268d749fc84793cd;
-    }
-][0];
 export type ActionDtoShape_02d674d717b2342c = [
     {
         eventId: '@happier/automation/event-sources-invalidated' | '@happier/automation/run-state-changed';
@@ -8962,16 +8952,6 @@ export type ActionDtoShape_23f8a26a98bbc4a3 = [
         kind: 'surface';
         renderer: ActionDtoShape_62f9688b007a113f;
         sizing: 'compact' | 'content';
-    }
-][0];
-export type ActionDtoShape_23fc1acfacd95e01 = [
-    {
-        principal: ActionDtoShape_b72d4ec032684819;
-        accessLevel: 'admin' | 'edit' | 'view';
-        createdByAccountId: string;
-        createdAt: number;
-        display: ActionDtoShape_4c728c881aebaf0a;
-        groupName?: ActionDtoShape_b998571235b4e742;
     }
 ][0];
 export type ActionDtoShape_2402f203e473da75 = [
@@ -18283,18 +18263,6 @@ export type ActionDtoShape_4d0eb837d916b29c = [
 ][0];
 export type ActionDtoShape_4d24976029ac68f9 = [
     ActionDtoShape_7e7ff90b41a8b7c1 | ActionDtoShape_69b7fa1372cc79a9 | ActionDtoShape_016da42fc1c0e751 | ActionDtoShape_6189e0784319daff | ActionDtoShape_fcb9352548c6e468 | ActionDtoShape_bc7f07146091ab32 | ActionDtoShape_8296fafb5979a7ed | ActionDtoShape_0e0007832b8e196f
-][0];
-export type ActionDtoShape_4d26c7517b600f4e = [
-    {
-        artifactId: string;
-        ownerAccountId: string;
-        grants: ActionDtoShape_99766ec0c9524038[];
-        access: 'admin' | 'comment' | 'edit' | 'owner' | 'view' | null;
-        changed: boolean;
-        preparation?: undefined | {
-            status: 'pending';
-        };
-    }
 ][0];
 export type ActionDtoShape_4d330ef2c12f342c = [
     {
@@ -36153,18 +36121,6 @@ export type ActionDtoShape_996fbd746f291344 = [
         tokensFromParts?: true | undefined;
     }
 ][0];
-export type ActionDtoShape_99766ec0c9524038 = [
-    {
-        principal: ActionDtoShape_b72d4ec032684819;
-        accessLevel: 'admin' | 'edit' | 'view';
-        createdByAccountId: string;
-        createdAt: number;
-        display: ActionDtoShape_4c728c881aebaf0a;
-        groupName?: ActionDtoShape_b998571235b4e742;
-        requiredByTeamPolicy?: boolean | undefined;
-        acceptedVersions?: ActionDtoShape_0d1b9be8f35f0e9e;
-    }
-][0];
 export type ActionDtoShape_998318430de1f6b0 = [
     {
         imageInput?: 'supported' | 'unknown' | 'unsupported' | undefined;
@@ -48125,6 +48081,19 @@ export type ActionDtoShape_cd9ccd92418073b9 = [
         name: ActionDtoShape_fbeeee5e329ed409;
     }
 ][0];
+export type ActionDtoShape_cda4cd1ab2c918ed = [
+    {
+        principal: ActionDtoShape_b72d4ec032684819;
+        accessLevel: 'admin' | 'edit' | 'view';
+        createdByAccountId: string;
+        createdAt: number;
+        display: ActionDtoShape_4c728c881aebaf0a;
+        groupName?: ActionDtoShape_b998571235b4e742;
+        readiness?: ActionDtoShape_475994cd26081350;
+        requiredByTeamPolicy?: boolean | undefined;
+        acceptedVersions?: ActionDtoShape_0d1b9be8f35f0e9e;
+    }
+][0];
 export type ActionDtoShape_cdaa4b242022a25c = [
     {
         kind: 'remap';
@@ -53145,6 +53114,16 @@ export type ActionDtoShape_e4620e33ff4918aa = [
         settingsVersion: number;
     }
 ][0];
+export type ActionDtoShape_e462879c2a5c95b7 = [
+    {
+        access: 'admin' | 'comment' | 'edit' | 'owner' | 'view' | null;
+        changed: boolean;
+        discussionId: string;
+        ownerAccountId: string;
+        grants: ActionDtoShape_4dddab874a8118f1[];
+        accountActors?: ActionDtoShape_268d749fc84793cd;
+    }
+][0];
 export type ActionDtoShape_e46cd10c45835371 = [
     {
         runtimeTargetLinkId?: string | undefined;
@@ -53879,6 +53858,18 @@ export type ActionDtoShape_e789ab2e8ddbef99 = [
     {
         mimeType: 'image/png' | 'image/webp';
         base64: string;
+    }
+][0];
+export type ActionDtoShape_e78a751dbcff7276 = [
+    {
+        artifactId: string;
+        ownerAccountId: string;
+        grants: ActionDtoShape_cda4cd1ab2c918ed[];
+        access: 'admin' | 'comment' | 'edit' | 'owner' | 'view' | null;
+        changed: boolean;
+        preparation?: undefined | {
+            status: 'pending';
+        };
     }
 ][0];
 export type ActionDtoShape_e78b48443c043590 = [

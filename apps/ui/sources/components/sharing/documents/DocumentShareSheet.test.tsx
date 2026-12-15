@@ -1759,6 +1759,22 @@ describe('DocumentShareSheet', () => {
         expect(screen.getTextContent()).toContain('The team sees every run');
     });
 
+    it('shows when a shared document reader needs to finish encryption setup', async () => {
+        host.grants = [ana, { ...studio, readiness: {
+            readyCount: 1,
+            pendingCount: 0,
+            unavailableCounts: { plain_account: 0, encryption_setup_required: 1, encryption_inconsistent: 0 },
+        } }];
+        const screen = await renderScreen(<DocumentShareSheet artifactId="wf-1" kind="workflow-definition.v1" />);
+        try {
+            await settle();
+            expect(screen.findByTestId('document-share-grant-team:studio')).not.toBeNull();
+            expect(screen.getTextContent()).toContain(t('shareSheet.tasks.readiness.setupRequired'));
+        } finally {
+            await screen.unmount();
+        }
+    });
+
     it('changes, adds and removes access only through the Artifact grant Actions', async () => {
         const screen = await renderScreen(<DocumentShareSheet artifactId="wf-1" kind="workflow-definition.v1" />);
         await settle();
