@@ -503,7 +503,7 @@ export function createAdmissionBroker({ root,
     // Retained clients can resend an earlier catalog default during succession.
     // Translate those specific defaults and preserve an explicit request.
     const resourceClass = item.resourceClass ?? item.className;
-    if (resourceClass === 'compilation' && item.floorKiB === 38 * 1024 * 1024) {
+    if (item.resourceClass === 'compilation' && item.floorKiB === 38 * 1024 * 1024) {
       return HEAVYWEIGHT_COMMAND_RESOURCES.compilation.memoryKiB;
     }
     if (resourceClass === 'package-dist' && item.floorKiB === 5.5 * 1024 * 1024) {
