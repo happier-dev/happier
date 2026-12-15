@@ -1,16 +1,18 @@
 import { describe, expect, it } from 'vitest';
-import tweetnacl from 'tweetnacl';
-import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { createFirstAccountPqEnrollmentFromRecoverySecretV1 } from '@happier-dev/protocol/crypto/accountPqEnrollment';
+import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { openEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
-import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
+import { deriveAccountContentRootV2, deriveAccountXWingSeedV1 } from '@happier-dev/protocol/crypto/keyDerivation';
+import { createXWingDraft11Recipient, loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { SavedSecretResourceEnvelopeCensusRecipientV1Schema } from '@happier-dev/protocol/account/settings/savedSecretCatalogV1';
 import {
   ManagedMachinePresetV1Schema,
 } from '@happier-dev/protocol/machines/managed/managedMachinePresetV1';
 import {
   ManagedMachinePresetContentV1Schema,
-  openManagedMachinePresetContentV1,
   openManagedMachinePresetRecipientProjectionV1,
+  openManagedMachinePresetRecipientProjectionWithDataKeyV1,
+  projectManagedMachinePresetForRecipientV1,
   replaceManagedMachinePresetPreparationV1,
   sealManagedMachinePresetContentV1,
 } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
@@ -25,14 +27,22 @@ import {
 
 const rewrites = [{ personalSecretId: 'personal-token', resourceId: 'shared-token', resourceRevision: 1 }] as const;
 
-function recipientCensus(accountId: string, secret: Uint8Array, envelopeStatus: 'missing' | 'prepared' = 'missing') {
-  const publicKey = tweetnacl.box.keyPair.fromSecretKey(secret).publicKey;
-  return SavedSecretResourceEnvelopeCensusRecipientV1Schema.parse({
-    account: { kind: 'account', accountId, firstName: accountId, lastName: null, username: accountId, avatarUrl: null },
-    readiness: { status: 'available', contentPublicKey: encodeBase64(publicKey, 'base64'),
-      contentPublicKeyFingerprint: computeContentPublicKeyFingerprint(publicKey) },
-    envelopeStatus,
+async function enrollRecipient(homeId: string, accountId: string, seed: number) {
+  const recoverySecret = new Uint8Array(32).fill(seed);
+  const signedXWingRecipient = await createFirstAccountPqEnrollmentFromRecoverySecretV1({
+    homeId, accountId, recoverySecret, randomBytes: length => new Uint8Array(length).fill(seed),
   });
+  const recipient = await createXWingDraft11Recipient(deriveAccountXWingSeedV1(deriveAccountContentRootV2(recoverySecret)));
+  const kem = await loadXWingDraft11();
+  const census = SavedSecretResourceEnvelopeCensusRecipientV1Schema.parse({
+    account: { kind: 'account', accountId, firstName: accountId, lastName: null, username: accountId, avatarUrl: null },
+    readiness: { status: 'unavailable', reason: 'encryption_setup_required' },
+    envelopeStatus: 'missing', signedXWingRecipient, recipientEd25519Pk: signedXWingRecipient.binding.ed25519Pk,
+  });
+  return { accountId, census, readXWingPublicKey: async () => recipient.publicKey,
+    openDataKey: async (envelope: string) => openEncryptedDataKeyEnvelopeV1({
+      envelope: decodeBase64(envelope), recipient, kem, purpose: 'machine-preset',
+    }) };
 }
 
 function presetContent(name: string, ref = 'personal-token') {
@@ -206,18 +216,19 @@ describe('managed preset Saved Secret promotion capture', () => {
   });
 
   it('fresh-seals a prepared E2EE source for the current census without exposing the old DEK', async () => {
-    const ownerSecret = new Uint8Array(32).fill(31);
-    const formerSecret = new Uint8Array(32).fill(32);
-    const newSecret = new Uint8Array(32).fill(33);
+    const homeId = 'srv_12345678901234567890123456789012';
+    const [owner, former, joined] = await Promise.all([
+      enrollRecipient(homeId, 'owner', 31), enrollRecipient(homeId, 'former', 32), enrollRecipient(homeId, 'new', 33),
+    ]);
     const launch = { provider: { pluginId: 'test.compute', localId: 'guest' }, schemaVersion: 1,
       name: 'Guest', choices: { image: 'ubuntu' } } as const;
     const preparation = { enabled: true as const };
     const authored = { ...presetContent('Prepared source'), launch, preparation };
     let nonce = 40;
     const randomBytes = (length: number) => new Uint8Array(length).fill(nonce++);
-    const sealed = sealManagedMachinePresetContentV1({
+    const sealed = await sealManagedMachinePresetContentV1({
       presetId: 'preset-source', mode: 'e2ee', content: authored, randomBytes,
-      recipientCensus: [recipientCensus('owner', ownerSecret), recipientCensus('former', formerSecret)],
+      homeId, actor: owner, recipientCensus: [owner.census, former.census],
     });
     const prepared = {
       operationId: 'prepare-promotion',
@@ -226,26 +237,36 @@ describe('managed preset Saved Secret promotion capture', () => {
         machineId: 'prepare-host', cliIdentity: 'home-payload:0.3:promotion', credentialConfigurations: [] },
       status: 'building' as const,
     };
+    const oldOwner = sealed.recipients.find(recipient => recipient.accountId === owner.accountId);
+    if (!oldOwner) throw new Error('Expected original owner envelope');
+    const oldKey = await owner.openDataKey(oldOwner.envelope.encryptedDataKey);
+    if (!oldKey) throw new Error('Expected readable original owner envelope');
     const preparedWrite = replaceManagedMachinePresetPreparationV1({
-      presetId: 'preset-source', mode: 'e2ee', content: sealed.content, recipients: sealed.recipients,
-      accountId: 'owner', accountKey: ownerSecret, randomBytes, expectedOperationId: null, prepared,
+      presetId: 'preset-source', mode: 'e2ee', content: sealed.content, dataKey: oldKey, randomBytes, expectedOperationId: null, prepared,
     });
     if (!preparedWrite) throw new Error('Expected prepared source fixture');
     const source = ManagedMachinePresetV1Schema.parse({
-      ...sourcePreset(), contentEncryptionMode: 'e2ee', content: preparedWrite.content, recipients: sealed.recipients,
+      ...sourcePreset(), homeId, contentEncryptionMode: 'e2ee', content: preparedWrite.content, recipients: sealed.recipients,
     });
 
+    const open = (reader: typeof owner, content: typeof source.content, recipients: typeof source.recipients) =>
+      openManagedMachinePresetRecipientProjectionWithDataKeyV1({
+        presetId: source.id, openDataKey: reader.openDataKey,
+        projection: projectManagedMachinePresetForRecipientV1({ content, recipients, recipientAccountId: reader.accountId }),
+      });
+    await expect(open(former, source.content, source.recipients)).resolves.toEqual({ ...authored, prepared });
     const result = await prepareManagedMachinePresetSavedSecretPromotionRewritesV1({
-      homeId: 'home', rewrites, randomBytes,
+      homeId, rewrites, randomBytes,
       reader: {
-        accountId: 'owner',
+        accountId: owner.accountId,
         listPresets: async () => ({ presets: [source] }),
         listManaged: async () => [],
         readRecipientCensus: async () => ({ kind: 'ready', contentEncryptionMode: 'e2ee',
-          recipients: [recipientCensus('owner', ownerSecret, 'prepared'), recipientCensus('new', newSecret)] }),
-        open: input => openManagedMachinePresetRecipientProjectionV1({ ...input,
-          accountId: 'owner', accountKey: ownerSecret }),
-        withE2eeAccountKey: operation => operation({ accountId: 'owner', accountKey: ownerSecret }),
+          recipients: [{ ...owner.census, envelopeStatus: 'prepared' }, joined.census] }),
+        open: input => openManagedMachinePresetRecipientProjectionWithDataKeyV1({ ...input, openDataKey: owner.openDataKey }),
+        readXWingPublicKey: owner.readXWingPublicKey,
+        openE2eeDataKey: owner.openDataKey,
+        withE2eeAccountKey: () => null,
       },
     });
 
@@ -255,19 +276,15 @@ describe('managed preset Saved Secret promotion capture', () => {
     if (!replacement) throw new Error('Expected source replacement');
     const expected = { ...authored, setup: { secretRefs: { v: 1 as const,
       bindings: { TOKEN: { ref: 'happier:shared-secret:v1:shared-token', revision: 1 } } } }, prepared };
-    expect(openManagedMachinePresetContentV1({ presetId: source.id, mode: 'e2ee', content: replacement.content,
-      recipients: replacement.recipients, accountId: 'owner', accountKey: ownerSecret })).toEqual(expected);
-    expect(openManagedMachinePresetContentV1({ presetId: source.id, mode: 'e2ee', content: replacement.content,
-      recipients: replacement.recipients, accountId: 'new', accountKey: newSecret })).toEqual(expected);
-    expect(openManagedMachinePresetContentV1({ presetId: source.id, mode: 'e2ee', content: replacement.content,
-      recipients: sealed.recipients, accountId: 'former', accountKey: formerSecret })).toBeNull();
-    const oldOwner = sealed.recipients.find(recipient => recipient.accountId === 'owner');
-    const newOwner = replacement.recipients.find(recipient => recipient.accountId === 'owner');
-    if (!oldOwner || !newOwner) throw new Error('Expected owner envelopes');
-    expect(openEncryptedDataKeyEnvelopeV1({ envelope: decodeBase64(newOwner.envelope.encryptedDataKey),
-      recipientSecretKeyOrSeed: ownerSecret })).not.toEqual(openEncryptedDataKeyEnvelopeV1({
-      envelope: decodeBase64(oldOwner.envelope.encryptedDataKey), recipientSecretKeyOrSeed: ownerSecret,
-    }));
+    await expect(open(owner, replacement.content, replacement.recipients)).resolves.toEqual(expected);
+    await expect(open(joined, replacement.content, replacement.recipients)).resolves.toEqual(expected);
+    expect(replacement.recipients.map(recipient => recipient.accountId)).not.toContain(former.accountId);
+    await expect(open(former, replacement.content, source.recipients)).resolves.toBeNull();
+    const newOwner = replacement.recipients.find(recipient => recipient.accountId === owner.accountId);
+    if (!newOwner) throw new Error('Expected replacement owner envelope');
+    const newKey = await owner.openDataKey(newOwner.envelope.encryptedDataKey);
+    if (!newKey) throw new Error('Expected readable replacement owner envelope');
+    expect(newKey).not.toEqual(oldKey);
   });
 
   it('returns unavailable rather than dispatching a partial directive when any visible opaque snapshot cannot open', async () => {
