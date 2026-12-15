@@ -809,8 +809,10 @@ export async function finalizeCommitTypeCoherence({ repo, checked, message, ref 
   return { commit: result.commit, checked: { ...checked, base: result.head ?? original.base, tree: result.tree ?? original.tree, gate: result.gate } };
 }
 
-function hasScopedCoherenceFloor(launcher, admission, checker) {
-  const sample = spawnSync(launcher, ['--heavyweight-memory-sample', ...admission,
+function hasScopedCoherenceFloor(launcher, projects, checker) {
+  // The controller eligibility test still consumes its original scoped history.
+  const identity = [COMMIT_TYPE_COHERENCE_SCOPED_PROJECT, ...projects].join('\n');
+  const sample = spawnSync(launcher, ['--heavyweight-memory-sample', `--class=${COMMIT_TYPE_COHERENCE_ADMISSION_CLASS}`, `--projects=${identity}`,
     `--identity-arg=${process.execPath}`, `--identity-arg=${checker}`], { encoding: 'utf8' });
   if (sample.status !== 0) return false;
   try {
@@ -917,15 +919,16 @@ async function main(argv) {
     let result;
     const needsAdmission = request.scope && (request.scope !== 'tooling' || request.projects.length);
     if (needsAdmission && process.platform !== 'win32' && !compilerAdmitted) {
-      const admissionProjects = request.scope === 'scoped'
-        ? [COMMIT_TYPE_COHERENCE_SCOPED_PROJECT, ...request.projects] : request.projects;
-      const admissionClass = request.scope === 'tooling' ? 'compilation' : COMMIT_TYPE_COHERENCE_ADMISSION_CLASS;
-      const admission = [`--class=${admissionClass}`, `--projects=${admissionProjects.join('\n')}`];
+      const { resolveCoherenceCompilerClass } = await import('../../apps/stack/scripts/utils/dev_targets/remote_commands.mjs');
+      const scope = !measureFullCoherenceMemory && !bundledPluginSources && rootPaths?.length && request.scope !== 'tooling'
+        ? 'scoped' : request.scope;
+      const compilerClass = resolveCoherenceCompilerClass(request.projects, { repoRoot: repo, scope });
+      const admission = [`--class=${compilerClass}`, `--projects=${request.projects.join('\n')}`];
       const controller = process.platform === 'linux' && !onWorker && existsSync(join(repo, 'apps/stack/bin/hstack-exec'));
-      const measuredScope = !queueFirst && controller && request.scope === 'scoped' && hasScopedCoherenceFloor(launcher, admission, checker);
+      const measuredScope = !queueFirst && controller && request.scope === 'scoped' && hasScopedCoherenceFloor(launcher, request.projects, checker);
       if (controller && request.scope !== 'tooling' && !measuredScope) {
         const compare = workerCommitTypeCoherence({ repo, state: commitPackageTypecheckStateDir(repo), measureFullCoherenceMemory });
-        result = await compare({ base: request.result.base, tree: request.result.tree, rootPaths, bundledPluginSources, projects: request.projects, queueFirst,
+        result = await compare({ base: request.result.base, tree: request.result.tree, rootPaths, bundledPluginSources, projects: request.projects, compilerClass, queueFirst,
           followHead: argv.includes('--follow-head') });
       } else {
         if (queueFirst && !onWorker) throw new Error('--queue-first requires a Linux worker');

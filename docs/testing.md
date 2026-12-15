@@ -2269,6 +2269,9 @@ and release their worktrees between phases. Worker typechecks and comparisons
 check the dependency generation under the compiler's worktree lease. If another
 job replaced it, the admitted step reinstalls the exact tree's dependencies
 under that same compiler grant and then compiles.
+A comparison scoped to one named compiler project uses that project's compiler
+class for placement and admission. Full comparisons and explicit full-memory
+measurements use `gate-type-coherence`. Tooling-only comparisons use `compilation`.
 Only the publication gate's comparison follows HEAD: when a landing changes
 its compiler inputs, it stops so the packet can move to the new parent. A direct
 `checkCommitTypeCoherence.mjs --base=<rev> --tree=<tree>` run judges the named

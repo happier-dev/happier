@@ -60,6 +60,8 @@ case "$1" in
     printf '%s\\000' mac-host fixture-unranked /dev/null /tmp /usr/bin 0 windows2-linux fixture-app /dev/null /tmp /usr/bin 0 ;;
   --select-git-worker)
     case "$*" in
+      *'--class=compilation-cli --identity-cwd=. --projects=apps/cli --identity-arg=node --identity-arg=scripts/workspaces/checkCommitTypeCoherence.mjs '*)
+        printf 'windows2-linux\\n'; exit 0 ;;
       *'--class=compilation-cli --identity-cwd=. --projects=apps/cli --identity-arg=node --identity-arg=scripts/workspaces/commitPackageTypecheck.mjs '*|*'--class=compilation-server --identity-cwd=. --projects=apps/server --identity-arg=node --identity-arg=scripts/workspaces/commitPackageTypecheck.mjs '*)
         printf 'windows2-linux\\n'; exit 0 ;;
       *'--class=compilation --identity-cwd=. --projects=packages/a
@@ -91,6 +93,17 @@ esac
   await assert.rejects(() => compare({ base: 'HEAD', tree: git('rev-parse', 'HEAD^{tree}') }),
     /Full coherence unavailable on nl1 \(worker-git-push-failed\)/u);
   assert.match((await readFile(sshAttempts, 'utf8')).split('\n', 1)[0], /fixture-worker-b/u);
+  const scopedCompare = workerCommitTypeCoherence({ repo: linked, state: join(root, 'state'),
+    workers: ['nl3', 'nl1', 'windows2-linux'],
+    env: { ...process.env, HAPPIER_COMMIT_TYPECHECK_WORKERS: '' } });
+  await writeFile(sshAttempts, '');
+  await assert.rejects(() => scopedCompare({ base: 'HEAD', tree: git('rev-parse', 'HEAD^{tree}'), projects: ['apps/cli'] }),
+    /Full coherence unavailable on windows2-linux \(worker-git-push-failed\)/u);
+  assert.match(await readFile(sshAttempts, 'utf8'), /fixture-app/u);
+  for (const projects of [['.'], ['apps/cli', 'apps/server']]) {
+    await assert.rejects(() => scopedCompare({ base: 'HEAD', tree: git('rev-parse', 'HEAD^{tree}'), projects }),
+      /Full coherence unavailable on nl1 \(worker-git-push-failed\)/u);
+  }
   const tree = git('rev-parse', 'HEAD^{tree}');
   for (const [scope, lane, expected, entry] of [
     ['apps/cli', '', 'fixture-app'],
@@ -4541,16 +4554,17 @@ test('a queued coherence compiler repairs a different lockfile in the last workt
   const [firstRunner, secondRunner] = await Promise.all(['first', 'second'].map(makeRunner));
   const queued = Promise.withResolvers();
   const release = Promise.withResolvers();
-  const firstGrants = [];
+  const compilerGrants = [];
   const originalSpawn = childProcess.spawn;
   const admission = t.mock.method(childProcess, 'spawn', (launcher, args, options) => {
     if (!launcher.endsWith('/hstack-exec') || !args.includes('--heavyweight-admission')) return originalSpawn(launcher, args, options);
     const child = new EventEmitter();
     const [executable, ...argv] = args.slice(args.indexOf('--') + 1);
-    if (argv.includes(`--tree=${firstTree}`)) firstGrants.push(args.find(arg => arg.startsWith('--class=')));
+    const compiling = argv.includes('--worker-coherence-slot=execute');
+    if (compiling) compilerGrants.push(args.find(arg => arg.startsWith('--class=')));
     const locks = JSON.parse(args.find(arg => arg.startsWith('--workspace-locks='))?.slice('--workspace-locks='.length) ?? '[]');
     void (async () => {
-      if (argv.includes(`--tree=${firstTree}`) && args.includes('--class=gate-type-coherence')) {
+      if (compiling && argv.includes(`--tree=${firstTree}`)) {
         queued.resolve();
         await release.promise;
       }
@@ -4569,14 +4583,14 @@ test('a queued coherence compiler repairs a different lockfile in the last workt
   const env = { HOME: home, HAPPIER_DEV_TARGET_EXECUTION: '1', COHERENCE_FIXTURE_COMPILERS: compiles };
   const previous = Object.fromEntries(Object.keys(env).map(key => [key, process.env[key]]));
   Object.assign(process.env, env);
-  const run = (tree, runner) => commitPackageTypecheckMain(['--worker-coherence', '--slug=fixture',
-    '--ref=rolling-coherence', `--base=${firstTree}`, `--tree=${tree}`], runner);
+  const run = (tree, runner, ...admission) => commitPackageTypecheckMain(['--worker-coherence', '--slug=fixture',
+    '--ref=rolling-coherence', `--base=${firstTree}`, `--tree=${tree}`, ...admission], runner);
   const occupy = (slot, observe) => slot === 4 ? observe() : withWorkspaceBundleLock(() => occupy(slot + 1, observe), {
     lockPath: join(pool, slot === 1 ? 'worktree.lock' : `worktree-${slot}.lock`), wait: false,
   });
   try {
     await occupy(1, async () => {
-      const firstJob = run(firstTree, firstRunner);
+      const firstJob = run(firstTree, firstRunner, '--projects=apps/cli', '--compiler-admission-class=compilation-cli');
       try {
         assert.equal(await Promise.race([queued.promise.then(() => true), firstJob.then(() => false)]), true);
         assert.equal(isWorkspaceBundleLockActive(lastSlot), false, 'a capacity waiter owns the last coherence worktree');
@@ -4586,7 +4600,7 @@ test('a queued coherence compiler repairs a different lockfile in the last workt
         release.resolve();
         assert.equal(await firstJob, 0);
         assert.equal(await readFile(compiles, 'utf8'), 'second\nfirst\n');
-        assert.deepEqual(firstGrants, ['--class=gate-type-coherence']);
+        assert.deepEqual(compilerGrants, ['--class=compilation-cli', '--class=gate-type-coherence']);
       } finally {
         release.resolve();
         await firstJob;

@@ -390,6 +390,7 @@ test('full coherence transfers both unpublished trees and rejects a verdict for 
       calls.push(worker);
       assert.ok(args.includes('--base=' + base));
       assert.ok(args.includes('--tree=' + tree));
+      assert.ok(args.includes('--compiler-admission-class=gate-type-coherence'));
       const result = { base, tree: worker === 'nl3' ? base : tree, changed: 1, roots: 1,
         fresh: [diagnostic], resolved: [], unowned: [], ms: 1 };
       return { status: 0, stdout: 'HAPPIER_COMMIT_COHERENCE ' + JSON.stringify(result) + '\n' };
@@ -404,7 +405,7 @@ test('full coherence transfers both unpublished trees and rejects a verdict for 
 
   calls.length = 0;
   const measure = workerCommitTypeCoherence({ repo, state, transport, log: () => {}, measureFullCoherenceMemory: true });
-  await assert.rejects(() => measure({ base, tree }), /Full coherence unavailable on nl3/u);
+  await assert.rejects(() => measure({ base, tree, projects: ['apps/cli'] }), /Full coherence unavailable on nl3/u);
   assert.deepEqual(calls, ['nl3'], 'a measurement with no exact verdict does not try a second worker');
 });
 

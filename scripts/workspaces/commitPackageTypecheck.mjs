@@ -41,7 +41,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { CompilerDiagnosticOutsideRepositoryError, compilerDiagnosticFromLine } from '../testing/lib/compilerBaseline.mjs';
 import { TEST_FILE_RE } from '../testing/lib/testFileNames.mjs';
-import { COMMIT_TYPE_COHERENCE_ADMISSION_CLASS, COMMIT_TYPE_COHERENCE_WORKTREE_SLOTS as EXACT_GATE_WORKTREE_SLOTS } from '../../apps/stack/scripts/utils/dev_targets/command_resources.mjs';
+import { COMMIT_TYPE_COHERENCE_ADMISSION_CLASS, COMMIT_TYPE_COHERENCE_WORKTREE_SLOTS as EXACT_GATE_WORKTREE_SLOTS, isTypeScriptCompilationClass } from '../../apps/stack/scripts/utils/dev_targets/command_resources.mjs';
 import { redactFailureDiagnostic, runCaptureResult } from '../../apps/stack/scripts/utils/proc/proc.mjs';
 import { classifyDevTargetSshDiagnostic } from '../../apps/stack/scripts/utils/dev_targets/ssh_transport.mjs';
 import { diagnosticHunks, newDiagnostics } from './commitTypeCoherenceDiagnostics.mjs';
@@ -2410,7 +2410,8 @@ function gitTreeWorker({ repo, state, env, log, workers, lane = '', entry, trans
       exact = { component: request.component, requiredTools: request.requiredTools, entry: requester.entry?.split(' ') ?? [] };
     }
     const select = transport?.selectWorker ?? ((eligible, excluded) =>
-      selectGitTypecheckWorker(primary, env, rankingScope, eligible, excluded, log, placement.resourceClass, lockScope, exact, entry, projects,
+      selectGitTypecheckWorker(primary, env, rankingScope, eligible, excluded, log, placement.resourceClass, lockScope, exact,
+        lane === COHERENCE_LANE ? COHERENCE_CHECKER : entry, projects,
         exactTests ? request.queueFirst : args.includes('--queue-first')));
     let lastFailure = unavailable('worker-unavailable');
     while (remaining.size) {
@@ -2579,16 +2580,19 @@ export function affectsCoherenceProjects({ closureRoots, packetPaths, paths }) {
   return false;
 }
 
-/** Run full coherence on a worker against both unpublished Git trees. */
+/** Run coherence on a worker against both unpublished Git trees. */
 export function workerCommitTypeCoherence({ repo, state, env = process.env,
   workers = ['nl3', 'nl1'], transport, log = console.error, measureFullCoherenceMemory = false }) {
-  const dispatch = gitTreeWorker({ repo, state, env, log, workers: measureFullCoherenceMemory ? ['nl3'] : workers, transport,
-    lane: COHERENCE_LANE, entry: 'scripts/workspaces/commitPackageTypecheck.mjs',
-    resourceClass: COMMIT_TYPE_COHERENCE_ADMISSION_CLASS,
-    rankingScope: 'packages',
-    toolPaths: [...GIT_WORKER_TOOL_PATHS, ...COHERENCE_TOOL_PATHS] });
   const git = gitAt(repo);
-  return async ({ base, tree, rootPaths, bundledPluginSources, projects = [], toolingTree, signal, queueFirst, followHead = false }) => {
+  return async ({ base, tree, rootPaths, bundledPluginSources, projects = [], compilerClass, toolingTree, signal, queueFirst, followHead = false }) => {
+    if (measureFullCoherenceMemory) compilerClass = COMMIT_TYPE_COHERENCE_ADMISSION_CLASS;
+    if (compilerClass === undefined) {
+      const { resolveCoherenceCompilerClass } = await import('../../apps/stack/scripts/utils/dev_targets/remote_commands.mjs');
+      compilerClass = resolveCoherenceCompilerClass(projects, { repoRoot: repo, scope: bundledPluginSources ? 'full' : 'scoped' });
+    }
+    const dispatch = gitTreeWorker({ repo, state, env, log, workers: measureFullCoherenceMemory ? ['nl3'] : workers, transport,
+      lane: COHERENCE_LANE, entry: 'scripts/workspaces/commitPackageTypecheck.mjs', resourceClass: compilerClass,
+      rankingScope: 'packages', toolPaths: [...GIT_WORKER_TOOL_PATHS, ...COHERENCE_TOOL_PATHS] });
     const baseTree = git(['rev-parse', '--verify', base + '^{tree}']).trim();
     mkdirSync(state, { recursive: true });
     const readVerdict = run => {
@@ -2604,9 +2608,9 @@ export function workerCommitTypeCoherence({ repo, state, env = process.env,
         // A missing or malformed worker verdict is incomplete.
       }
     };
-    const compare = turn => dispatch([baseTree, tree], { label: 'commit coherence ' + tree, toolingTree, signal: turn,
+    const compare = turn => dispatch([baseTree, tree], { label: 'commit coherence ' + tree, toolingTree, signal: turn, projects: projects.join('\n'),
       unavailable: (code, worker) => ({ failure: { code }, worker }),
-      args: ['--worker-coherence', `--base=${baseTree}`, `--tree=${tree}`, `--projects=${projects.join('\n')}`,
+      args: ['--worker-coherence', `--base=${baseTree}`, `--tree=${tree}`, `--projects=${projects.join('\n')}`, `--compiler-admission-class=${compilerClass}`,
         ...(queueFirst ? ['--queue-first'] : []),
         ...(measureFullCoherenceMemory ? ['--measure-full-coherence-memory'] : []),
         ...(rootPaths === undefined ? [] : [`--diagnostic-roots=${JSON.stringify(rootPaths)}`]),
@@ -3119,6 +3123,9 @@ async function workerCoherence(argv, entry) {
   const queueFirst = argv.includes('--queue-first');
   const measureFullCoherenceMemory = argv.includes('--measure-full-coherence-memory');
   const projects = option('projects') ?? '';
+  const compilerClass = option('compiler-admission-class') ?? COMMIT_TYPE_COHERENCE_ADMISSION_CLASS;
+  if (!isTypeScriptCompilationClass(compilerClass)
+    || (measureFullCoherenceMemory && compilerClass !== COMMIT_TYPE_COHERENCE_ADMISSION_CLASS)) return 75;
   if (!slug || !/^[A-Za-z0-9._-]+$/u.test(slug) || slug === '.' || slug === '..' || !acceptsExactWorkerRef(ref, COHERENCE_LANE)
     || ![base, tree].every(value => /^[a-f0-9]{40,64}$/u.test(value ?? ''))) return 75;
   if (roots !== undefined) {
@@ -3166,7 +3173,7 @@ async function workerCoherence(argv, entry) {
   const runStage = async (step, candidates) => {
     const compiling = step === 'execute';
     const command = admittedCommand(pool, [process.execPath, entry, ...argv, `--worker-coherence-slot=${step}`],
-      false, compiling ? projects : undefined, compiling ? COMMIT_TYPE_COHERENCE_ADMISSION_CLASS : 'dependency-install',
+      false, compiling ? projects : undefined, compiling ? compilerClass : 'dependency-install',
       undefined, launcher, [exactGateWorktreeAdmissionLocks(candidates),
         ...(queueFirst ? ['--queue-first'] : []),
         ...(compiling && measureFullCoherenceMemory ? ['--measure-full-coherence-memory', `--judged-trees=${base},${tree}`] : []),
