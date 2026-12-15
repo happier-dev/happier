@@ -2263,6 +2263,15 @@ requesting a slot for the next phase. Output includes the worker, tree IDs and
 timings for transfer, admission wait, checkout and tests. The worker's scratch
 owner also reclaims the checkout if the run is killed.
 
+
+When an exact Linux payload launches a separate systemd user service for a
+Stack component, invoke `apps/stack/bin/hstack-run-stack-unit` from that
+payload with the existing service arguments and command after `--`. The
+launcher passes the exact payload's dependency custody so the service can
+consume the view while the payload waits for readiness. The payload must
+stay alive until the service is finished with the borrowed view. Separate
+services continue to own their finite memory admission.
+
 ## TypeScript toolchain
 
 For ad hoc development dist refreshes, use `HAPPIER_WORKSPACE_BUILD_MODE=source-dev ./apps/stack/bin/hstack-exec -- node scripts/workspaces/ensureWorkspacePackagesBuiltCli.mjs <workspace-package>`; CI and publication retain strict checking.

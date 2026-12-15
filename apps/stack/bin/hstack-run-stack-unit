@@ -1,0 +1,10 @@
+#!/bin/sh
+
+# The user manager is outside the exact payload’s process tree. Forward the
+# existing dependency writer grant across that boundary without forwarding its
+# finite admission. The dependency reader still validates the grant on use.
+if [ -n "${HAPPIER_BUILD_DEPENDENCY_CUSTODY-}" ]; then
+  set -- --setenv=HAPPIER_BUILD_DEPENDENCY_CUSTODY "$@"
+fi
+exec systemd-run --user --expand-environment=no \
+  '--property=UnsetEnvironment=HAPPIER_HEAVYWEIGHT_ADMISSION_SLOT HAPPIER_HEAVYWEIGHT_ADMISSION_TOKEN' "$@"
