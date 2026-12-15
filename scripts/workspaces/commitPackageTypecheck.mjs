@@ -3393,8 +3393,8 @@ async function workerRows(argv, entry) {
     }
   } finally {
     stopProgress();
-    // Rolling and commit-gate worktrees serve future jobs. Retire only while
-    // holding the same worktree lock the admitted phases use.
+    // A successor may already own the shared replay worktree. Leave retirement
+    // to it or the retention scan instead of holding completed rows behind it.
     if (retireOnFinish) await withWorkspaceBundleLock(({ assertOwned }) => {
       assertOwned();
       const worktree = join(state, 'worktree');
@@ -3404,7 +3404,11 @@ async function workerRows(argv, entry) {
       for (const name of ['declarations', 'results', 'dependencies-generation', 'worktree-tree']) {
         rmSync(join(state, name), { recursive: true, force: true });
       }
-    }, lockOptions);
+    }, { ...lockOptions, wait: false }).catch(error => {
+      if (error?.code !== WORKSPACE_BUNDLE_LOCK_BUSY_ERROR_CODE) {
+        console.error(`[rolling-head-typecheck] worktree retirement failed: ${redactFailureDiagnostic(error?.message ?? String(error), process.env)}`);
+      }
+    });
   }
   process.stdout.write(`${WORKER_ROWS}${JSON.stringify(rows)}\n`);
   return 0;

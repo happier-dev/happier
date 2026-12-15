@@ -4457,6 +4457,75 @@ test('gate compiler waits for its occupied worktree before preparing the request
   }
 });
 
+for (const retirement of ['busy', 'failed']) test(`replay returns completed rows when worktree retirement is ${retirement}`, {
+  skip: process.platform === 'win32', timeout: 15_000,
+}, async t => {
+  const { commitPackageTypecheckMain } = await import('./commitPackageTypecheck.mjs');
+  const home = await mkdtemp(join(tmpdir(), 'replay-retirement-'));
+  t.after(() => rm(home, { recursive: true, force: true }));
+  const state = join(home, '.happier-stack/cache/commit-typecheck-worker/fixture/lane-replay');
+  const repo = join(state, '..', 'repo.git');
+  const { tree, worktree } = prepareWorkerFixture(repo, state);
+  const lockPath = join(state, 'worktree.lock');
+  const rows = { [tree]: { 'packages/fixture': [{ file: 'src/index.ts', line: 1, column: 1, code: 2304, text: 'Missing name' }] } };
+  // Hold the admitted process's close event until the successor owns the real lease.
+  const admitted = Promise.withResolvers();
+  const child = new EventEmitter();
+  child.stdout = new PassThrough();
+  const admission = t.mock.method(childProcess, 'spawn', (launcher, args) => {
+    assert.ok(launcher.endsWith('/hstack-exec') && args.includes('--compiler-admitted'));
+    admitted.resolve();
+    return child;
+  });
+  syncBuiltinESMExports();
+  const previous = { ...process.env };
+  Object.assign(process.env, { HOME: home, HAPPIER_DEV_TARGET_EXECUTION: '1' });
+  delete process.env.HAPPIER_WORKSPACE_DIST_BUILD_LOCK_WAIT_ALLOWED;
+  t.after(() => {
+    for (const key of ['HOME', 'HAPPIER_DEV_TARGET_EXECUTION', 'HAPPIER_WORKSPACE_DIST_BUILD_LOCK_WAIT_ALLOWED']) {
+      if (previous[key] === undefined) delete process.env[key];
+      else process.env[key] = previous[key];
+    }
+    admission.mock.restore();
+    syncBuiltinESMExports();
+  });
+  let output = '';
+  let diagnostic = '';
+  t.mock.method(process.stdout, 'write', chunk => { output += chunk; return true; });
+  t.mock.method(process.stderr, 'write', chunk => { diagnostic += chunk; return true; });
+  const run = commitPackageTypecheckMain(['--worker-rows', '--slug=fixture', '--lane=replay',
+    '--packages=packages/fixture', '--tree=' + tree, '--side=replay']);
+  await Promise.race([admitted.promise, run.then(() => assert.fail('compiler did not start'))]);
+  const finish = () => {
+    child.stdout.end('HAPPIER_ROLLING_ROWS ' + JSON.stringify(rows) + '\n');
+    child.emit('close', 0);
+  };
+  if (retirement === 'busy') {
+    const events = watch(state, { signal: t.signal });
+    try {
+      await withWorkspaceBundleLock(async () => {
+        const waiting = (async () => {
+          for await (const event of events) if (event.filename === 'worktree.lock.priority-claim') return 'queued';
+        })();
+        finish();
+        assert.equal(await Promise.race([waiting, run]), 0, 'retirement queued behind the successor');
+        assert.ok(existsSync(join(worktree, '.git')));
+        assert.ok(existsSync(join(state, 'dependencies-generation')));
+      }, { lockPath });
+    } finally {
+      await events.return();
+      await run;
+    }
+  } else {
+    // The Git store disappears after compilation but before worktree removal.
+    fs.renameSync(repo, repo + '.unavailable');
+    finish();
+    assert.equal(await run, 0);
+    assert.match(diagnostic, /retir.*(?:fail|error)/iu);
+  }
+  assert.deepEqual(JSON.parse(output.slice('HAPPIER_ROLLING_ROWS '.length)), rows);
+});
+
 test('a queued replay compiler repairs a different lockfile under its original grant', {
   skip: process.platform === 'win32', timeout: 15_000,
 }, async t => {
