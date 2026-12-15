@@ -3767,6 +3767,42 @@ async function samplePlacement(root, identity, env) {
   return JSON.parse(Buffer.concat(chunks).toString());
 }
 
+test('a named placement sample does not wait behind a workspace-blocked job', { ...linux, timeout: 5_000 }, async t => {
+  const { root } = await fixture(t);
+  const locks = [{ path: join(root, 'placement-publication.lock'), kind: 'workspace' }];
+  const publication = await tryWorkspaceBuildResources({ locks });
+  assert.equal(publication.acquired, true);
+  const stop = new AbortController();
+  const signal = AbortSignal.any([stop.signal, t.signal]);
+  const watch = watchAdmissionSamples(root, { signal });
+  let settledWaiter;
+  try {
+    assert.equal((await watch.next()).value.waitingCount, 0);
+    const policy = { root, repoDir: root, className: 'validation', cacheBaseDir: '', signal };
+    const arrivedAt = Date.now() - 1_000;
+    const waitingJob = runAdmittedTask({ ...policy, locks, floorKiB: 90,
+      env: { HAPPIER_COMMIT_GATE_ARRIVED_AT: String(arrivedAt) } }, async () => 11);
+    settledWaiter = waitingJob.then(status => ({ status }), error => ({ error }));
+    let sample;
+    do { sample = (await watch.next()).value; } while (sample.waitingCount !== 1 || sample.activeCount !== 0);
+    const placement = await samplePlacement(root, { resourceClass: 'validation', floorKiB: 20 }, {
+      HAPPIER_COMMIT_GATE_ARRIVED_AT: String(arrivedAt + 1),
+      HAPPIER_ADMISSION_SAMPLE_QUEUE_FIRST: '0',
+      HAPPIER_ADMISSION_SAMPLE_HOST_RESERVE_KIB: undefined,
+    });
+    assert.equal(placement.waitingCount, 1, 'the blocked job keeps its queue entry');
+    assert.equal(placement.expectedStartMs, 0, 'the blocked job cannot take a slot before this arrival');
+    assert.equal(await runAdmittedTask({ ...policy, floorKiB: 20, env: {} }, async () => 12), 12);
+    await publication.release();
+    assert.deepEqual(await settledWaiter, { status: 11 });
+  } finally {
+    stop.abort();
+    await watch.return();
+    await publication.release();
+    await settledWaiter;
+  }
+});
+
 test('a named placement sample carries arrival and queue-first through the admission client', linux, async t => {
   const now = Date.now();
   t.mock.method(Date, 'now', () => now);

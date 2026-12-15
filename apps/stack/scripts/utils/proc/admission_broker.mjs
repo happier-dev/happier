@@ -782,8 +782,9 @@ export function createAdmissionBroker({ root,
   function hasCommitEntry() {
     return [...slots.values()].some(isCommitEntry);
   }
+  const canEnterServiceOrder = item => !item.blocked && !item.settled && !item.socket.destroyed;
   function ordinaryCapacityWaiter(item) {
-    return !isCommitEntry(item) && !item.slot && !item.blocked && !item.socket.destroyed && hostMemoryFloorFits(item)
+    return !isCommitEntry(item) && !item.slot && canEnterServiceOrder(item) && hostMemoryFloorFits(item)
       && memoryCapacityFits(item) && minimumCpuCores(item) <= totalCpuCores;
   }
   // Admission can reclaim at most every admitted slot's memory. A floor above
@@ -795,7 +796,7 @@ export function createAdmissionBroker({ root,
     return minimumFloor(item) <= (sample.achievableMemoryKiB ?? sample.availableMemoryKiB);
   }
   function canHoldHead(item, now) {
-    return !item.blocked && !item.settled && !item.socket.destroyed && memoryCapacityFits(item)
+    return canEnterServiceOrder(item) && memoryCapacityFits(item)
       && minimumCpuCores(item) <= totalCpuCores && slotMemoryAchievable(item)
       // An existing offer retains its turn through the ready handshake. Shared
       // producers retain priority while they wait for outside host pressure.
@@ -1406,8 +1407,8 @@ export function createAdmissionBroker({ root,
    * The arrival starts once every waiter ahead has started and the memory and
    * cores left fit its floor and CPU grant, else at the next release (nl1
    * 2026-12-14: 48 cores and 421 queued cores projected like nl3's 128). Without a named arrival every
-   * waiter is ahead and the smallest floor ahead stands in (any memory when none
-   * waits). A named arrival has only the waiters its service order puts ahead
+   * eligible waiter is ahead and the smallest floor ahead stands in (any memory
+   * when none waits). A named arrival has only the eligible waiters its service order puts ahead
    * of it, by the same comparison drain uses. A slot or waiter without a recorded
    * p99 takes the mean recorded p99; with none recorded, or no achievable
    * memory, there is no projection (null). */
@@ -1415,7 +1416,8 @@ export function createAdmissionBroker({ root,
     if (hostMemoryStalled()) return null;
     if (arrival) orderWaiting();
     const serviceComparison = compareService(now);
-    const queued = waiting.filter(item => !item.slot && (!arrival || serviceComparison(item, arrival) < 0))
+    const queued = waiting.filter(item => !item.slot && canEnterServiceOrder(item)
+      && (!arrival || serviceComparison(item, arrival) < 0))
       .map(item => ({ floorKiB: minimumFloor(item),
         // A release can clear a host floor only if the running slots hold enough resident memory.
         hostRequest: hostMemoryFloorAchievable(item) ? item : undefined,
