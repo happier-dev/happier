@@ -258,8 +258,9 @@ describe('Settings > Plugins information architecture', () => {
         // The column is hidden: the page offers the choice itself.
         expect(await readManagementSegmentIds(inShell(false))).toEqual(['installed', 'discover']);
         standardCleanup();
-        // Settings is management only; discovery lives in the app host.
+        // Settings is management only; discovery lives in the app host. One added plugin keeps the header Add.
         mocks.pathname = '/settings/plugins';
+        mocks.installedPlugins = [{ pluginId: 'acme.alpha', title: 'Alpha', description: null, version: '1', enabled: true, source: { kind: 'npm', locator: 'a' }, install: { mode: 'copy', manifestVersion: '1' }, compatibility: { status: 'compatible', diagnostics: [] }, diagnostics: [] }];
         expect(await readManagementSegmentIds(inShell(true))).toEqual([]);
         standardCleanup();
         const screen = await renderInAppPanes(inShell(false)(React.createElement(PluginSettingsHomeScreen)));
@@ -270,6 +271,29 @@ describe('Settings > Plugins information architecture', () => {
         expect(routerMock.value?.spies.push).toHaveBeenCalledWith('/plugins?view=browse');
         expect(screen.findAll(node => String(node.type) === 'InstalledPluginsSection')).toHaveLength(1);
         expect(screen.findAll(node => String(node.type) === 'DiscoverListingsSection')).toHaveLength(0);
+    });
+
+    it.each(['/settings/plugins', '/plugins'] as const)('moves the one Add into the body while %s has nothing installed, and back to the header once it has', async (pathname) => {
+        mocks.pathname = pathname;
+        const empty = await renderInAppPanes(React.createElement(PluginSettingsHomeScreen));
+        expect(empty.findByTestId('settings.plugins.add')).toBeNull();
+        const emptySection = empty.findAll(node => String(node.type) === 'InstalledPluginsSection')[0];
+        expect(emptySection?.props.collectionState).toBe('empty');
+        const { Modal } = await import('@/modal');
+        vi.mocked(Modal.show).mockClear();
+        await act(async () => { emptySection?.props.onAdd(); });
+        expect((vi.mocked(Modal.show).mock.calls.at(-1)?.[0] as { chrome?: { testID?: string } } | undefined)?.chrome?.testID).toBe('plugins.add');
+        standardCleanup();
+        mocks.installedPlugins = [{ pluginId: 'acme.alpha', title: 'Alpha', description: null, version: '1', enabled: true, source: { kind: 'npm', locator: 'a' }, install: { mode: 'copy', manifestVersion: '1' }, compatibility: { status: 'compatible', diagnostics: [] }, diagnostics: [] }];
+        const populated = await renderInAppPanes(React.createElement(PluginSettingsHomeScreen));
+        expect(populated.findByTestId('settings.plugins.add')).not.toBeNull();
+    });
+
+    it('keeps the header Add on Browse while nothing is installed, where the body has no Add', async () => {
+        mocks.pathname = '/plugins';
+        mocks.activeView = 'discover';
+        const screen = await renderInAppPanes(React.createElement(PluginSettingsHomeScreen));
+        expect(screen.findByTestId('settings.plugins.add')).not.toBeNull();
     });
 
     it('opens the Store Plugins kind page (view=kind&kind=plugin) on Browse, as view=browse does', async () => {

@@ -58,7 +58,7 @@ async function renderInstalled(params: Readonly<{
         projectionByPluginId={params.projectionByPluginId as never}
         onClearSearch={params.onClearSearch ?? (() => {})}
         onRetry={params.onRetry ?? (() => {})}
-        onDiscover={() => {}}
+        onAdd={() => {}}
         canRunActions
         isPluginActionInFlight={() => false}
         onNavigateToPlugin={params.onNavigateToPlugin ?? (() => {})}
@@ -407,13 +407,14 @@ describe('Installed plugins collection', () => {
         expect(text).not.toContain('Ollama');
     });
 
-    it('invites a first plugin when none was added, and still keeps the included ones one press away', async () => {
+    it('says quietly that none was added, and still keeps the included ones one press away', async () => {
         const screen = await renderInstalled({
             collectionState: 'ready',
             includedClosed: true,
             plugins: [installed('claude', { source: { kind: 'bundled', locator: 'claude' } })],
         });
-        expect(screen.findByTestId('settings.plugins.marketplace.installed.empty')).not.toBeNull();
+        expect(screen.findByTestId('settings.plugins.marketplace.installed.nothingAdded')).not.toBeNull();
+        expect(screen.findByTestId('settings.plugins.marketplace.installed.empty')).toBeNull();
         expect(screen.findByTestId('settings.plugins.marketplace.installed.claude')).toBeNull();
         await screen.pressByTestIdAsync(INCLUDED_ACTION);
         await measureMountedCollections(screen);
@@ -426,7 +427,7 @@ describe('Installed plugins collection', () => {
             includedClosed: true,
             plugins: [installed('claude', { source: { kind: 'bundled', locator: 'claude' } })],
         });
-        expect(screen.findByTestId('settings.plugins.marketplace.installed.empty')).toBeNull();
+        expect(screen.findByTestId('settings.plugins.marketplace.installed.nothingAdded')).toBeNull();
     });
 
     it('never claims nothing was added when the machine could not describe its plugins', async () => {
@@ -436,7 +437,7 @@ describe('Installed plugins collection', () => {
             machineAnswered: false,
             plugins: [installed('claude', { source: { kind: 'bundled', locator: 'claude' } })],
         });
-        expect(screen.findByTestId('settings.plugins.marketplace.installed.empty')).toBeNull();
+        expect(screen.findByTestId('settings.plugins.marketplace.installed.nothingAdded')).toBeNull();
     });
 
     it('leads each included shelf with the plugins that say what they are for, so tiles share rows', async () => {
@@ -468,7 +469,7 @@ describe('Installed plugins collection', () => {
             plugins: [installed('claude', { source: { kind: 'bundled', locator: 'claude' } })],
         });
         expect(screen.findByTestId('settings.plugins.marketplace.installed.claude')).not.toBeNull();
-        expect(screen.findByTestId('settings.plugins.marketplace.installed.empty')).toBeNull();
+        expect(screen.findByTestId('settings.plugins.marketplace.installed.nothingAdded')).toBeNull();
     });
 
     it('retains installed row and selection identities across unrelated parent re-renders', async () => {
@@ -490,7 +491,7 @@ describe('Installed plugins collection', () => {
                         filtering={false}
                         onClearSearch={noop}
                         onRetry={noop}
-                        onDiscover={noop}
+                        onAdd={noop}
                         canRunActions
                         isPluginActionInFlight={isInFlight}
                         onNavigateToPlugin={noop}

@@ -713,9 +713,29 @@ describe('PluginSettingsHomeScreen', () => {
             expect(screen.findByTestId('settings.plugins.marketplace.installed:skeleton-row')).toBeFalsy();
             expect(screen.findRow('settings.plugins.marketplace.installed.empty')).toBeTruthy();
         });
-        await act(async () => { screen.pressRow('settings.plugins.marketplace.installed.empty.browse'); });
+        // Nothing installed and nothing included: one Add, in the body; the header has none.
+        expect(screen.findByTestId('settings.plugins.add')).toBeNull();
+        await act(async () => { screen.pressByTestId('settings.plugins.marketplace.installed.empty.add'); });
         expect(modalShowMock.mock.calls.at(-1)?.[0]?.chrome?.testID).toBe('plugins.add');
         expect(screen.findByTestId('settings.plugins.management.view:discover')).toBeNull();
+    });
+
+    it('keeps the header Add and says quietly that nothing was added when only included plugins are listed', async () => {
+        machineCapabilityDetectRpc.mockResolvedValue(createCapabilitiesResponse([createInstalledPlugin({
+            pluginId: 'happier.agent.claude', title: 'Claude', version: '1.0.0',
+            source: { kind: 'bundled', locator: 'claude' } as InstalledPluginEntry['source'],
+        })]));
+        const screen = await renderInAppPanes(React.createElement(PluginSettingsHomeScreen));
+        // Settled first: once the machine answered, the page says that nothing was added, as an invitation or a line.
+        await waitForHomeGovernance(() => {
+            expect(screen.findByTestId('settings.plugins.marketplace.installed.nothingAdded')
+                ?? screen.findByTestId('settings.plugins.marketplace.installed.empty')).toBeTruthy();
+        });
+        expect(screen.findByTestId('settings.plugins.marketplace.installed.nothingAdded')).toBeTruthy();
+        expect(screen.findByTestId('settings.plugins.marketplace.installed.empty.add')).toBeNull();
+        expect(screen.findByTestId('settings.plugins.marketplace.installed.empty')).toBeNull();
+        await act(async () => { screen.pressByTestId('settings.plugins.add'); });
+        expect(modalShowMock.mock.calls.at(-1)?.[0]?.chrome?.testID).toBe('plugins.add');
     });
 
     it.each(['unselected', 'offline', 'missing'] as const)('only describes a disconnected machine when a target is selected: %s', async (kind) => {

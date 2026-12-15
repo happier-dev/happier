@@ -44,7 +44,7 @@ describe('Plugins page without a chosen machine', () => {
         const { InstalledPluginsSection } = await import('./PluginMarketplaceSections');
         const screen = await renderScreen(<InstalledPluginsSection collectionState="noTarget" installedPlugins={[]}
             presentation="grid" searchText="" onClearSearch={() => {}} onRetry={() => {}}
-            onDiscover={() => {}} canRunActions={false} isPluginActionInFlight={() => false}
+            onAdd={() => {}} canRunActions={false} isPluginActionInFlight={() => false}
             onNavigateToPlugin={() => {}} onRunAction={() => {}} />);
         expect(screen.findByTestId('settings.plugins.marketplace.installed.noTarget')).not.toBeNull();
         expect(screen.findByTestId('settings.plugins.marketplace.installed.loading')).toBeNull();

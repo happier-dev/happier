@@ -226,6 +226,9 @@ export const PluginSettingsHomeScreen = React.memo(function PluginSettingsHomeSc
         visibleCount: visibleInstalledPlugins.length,
         filtering: installedQuery.trim().length > 0 || installedFilter.active,
     });
+    // An empty Installed page offers its one Add in the body, so the header withholds its own (DESIGN "Emptiness is designed").
+    const addInBody = activeView === 'installed' && installedCollectionState === 'empty';
+    const openAdd = () => openPluginAddModal({ host, onInstallGit: state.runGitSourceInstall, onPreviewGit: state.previewGitSource });
     // Where each plugin runs across the Account, from the one plugin/machine matrix owner.
     const installedPresented = isFocused && layoutPresented && !legacyDiscoveryHandoff && activeView === 'installed';
     const machineMatrix = usePluginMachineMatrix({ enabled: installedPresented });
@@ -310,9 +313,8 @@ export const PluginSettingsHomeScreen = React.memo(function PluginSettingsHomeSc
                     />
                 )}
                 {/* Adding installs on the chosen Machine: until one is chosen the chip is the page's one ask. */}
-                {noTarget ? null : <RoundButton testID="settings.plugins.add" title={t('common.add')}
-                    leading={<AddGlyph />}
-                    onPress={() => openPluginAddModal({ host, onInstallGit: state.runGitSourceInstall, onPreviewGit: state.previewGitSource })} />}
+                {noTarget || addInBody ? null : <RoundButton testID="settings.plugins.add" title={t('common.add')}
+                    leading={<AddGlyph />} onPress={openAdd} />}
                 </>
             )}
         />
@@ -476,7 +478,7 @@ export const PluginSettingsHomeScreen = React.memo(function PluginSettingsHomeSc
                         serverId={state.executionServerId}
                         machineCoverageByPluginId={machineCoverageByPluginId}
                         onClearSearch={clearInstalledFilters}
-                        onDiscover={() => settingsHost ? openPluginAddModal({ host, onInstallGit: state.runGitSourceInstall, onPreviewGit: state.previewGitSource }) : state.setActiveView('discover')}
+                        onAdd={openAdd}
                         onRetry={state.refreshPluginTruth}
                         canRunActions={state.canRefreshInstalledPlugins}
                         isPluginActionInFlight={state.isPluginActionInFlight}
@@ -700,7 +702,7 @@ function PluginsToolbar(props: Readonly<{
                         testID="settings.plugins.browseInStore"
                         size="normal"
                         display="secondary"
-                        title={t(pluginsHomeTitleKey('app'))}
+                        title={t('settingsPlugins.surfaces.findInStore')}
                         leading={<Icon name={PLUGINS_SURFACE_ICON} size={14} color={theme.colors.text.secondary} />}
                         onPress={props.store}
                     />

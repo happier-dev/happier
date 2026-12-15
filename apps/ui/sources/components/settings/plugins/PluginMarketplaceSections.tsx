@@ -115,7 +115,8 @@ export function InstalledPluginsSection(props: Readonly<{
     /** The chosen machine described its plugins (no registry or snapshot notice). Default: true. */
     machineAnswered?: boolean;
     onClearSearch: () => void;
-    onDiscover: () => void;
+    /** Opens Add: the empty page's one way in, while the header withholds its own. */
+    onAdd: () => void;
     onRetry: () => void;
     canRunActions: boolean;
     isPluginActionInFlight: (pluginId: string) => boolean;
@@ -252,7 +253,18 @@ export function InstalledPluginsSection(props: Readonly<{
                     </View>
                 );
             case 'empty':
-                return installedInvite(props.onDiscover, maxWidthStyle);
+                return (
+                    <View style={[styles.stateFrame, maxWidthStyle]}>
+                        <EmptyState
+                            testID="settings.plugins.marketplace.installed.empty"
+                            scene="noPlugins"
+                            title={t('settingsPlugins.surfaces.emptyTitle')}
+                            subtitle={t('settingsPlugins.surfaces.emptyBody')}
+                            primaryAction={{ label: t('common.add'), onPress: props.onAdd,
+                                testID: 'settings.plugins.marketplace.installed.empty.add' }}
+                        />
+                    </View>
+                );
             case 'noMatch':
                 return (
                     <PluginsNoMatch
@@ -286,8 +298,11 @@ export function InstalledPluginsSection(props: Readonly<{
                 anatomy={anatomy}
                 presentation={props.presentation}
                 accessibilityLabel={t('settingsPlugins.surfaces.navigationTitle')}
-                // Nothing added yet: the invitation leads, above the line that holds what ships with Happier.
-                header={nothingAdded && !filtering ? <>{props.header}{installedInvite(props.onDiscover, maxWidthStyle, true)}</> : props.header}
+                // Nothing added yet: one quiet line above what ships with Happier; the header's Add is the way in.
+                header={nothingAdded && !filtering ? <>{props.header}<ItemGroup>
+                    <EmptyState testID="settings.plugins.marketplace.installed.nothingAdded" layout="line"
+                        title={t('settingsPlugins.surfaces.nothingAddedTitle')} />
+                </ItemGroup></> : props.header}
                 footer={<>
                     <StoreInstalledPluginSelection key={`${props.serverId}:${props.machineId}`} store={model.selectionStore!}
                         plugins={props.installedPlugins} enabled={props.canRunActions && ready && !offline}
@@ -302,31 +317,6 @@ export function InstalledPluginsSection(props: Readonly<{
                 useRowActions={props.presentation === 'list' ? useInstalledPluginRowActions : undefined}
             />
         </InstalledPluginControlsContext.Provider>
-    );
-}
-
-/** The first-plugin invitation: what plugins are for, and the one way to get one. */
-function installedInvite(onDiscover: () => void, maxWidthStyle: ReturnType<typeof useLayoutMaxWidthStyle>, nothingAdded = false) {
-    return (
-        <View style={[sectionStylesheet.stateFrame, maxWidthStyle]}>
-            <EmptyState
-                testID="settings.plugins.marketplace.installed.empty"
-                scene="noPlugins"
-                // With included plugins present, the truthful fact is that nothing was added yet.
-                title={nothingAdded ? t('settingsPlugins.surfaces.nothingAddedTitle') : t('settingsPlugins.surfaces.emptyTitle')}
-                subtitle={t('settingsPlugins.surfaces.emptyBody')}
-                action={(
-                    // The page header's Add is the page's one primary; the invitation's way in stays secondary.
-                    <RoundButton
-                        testID="settings.plugins.marketplace.installed.empty.browse"
-                        size="normal"
-                        display="secondary"
-                        title={t('settingsPlugins.surfaces.browsePlugins')}
-                        onPress={onDiscover}
-                    />
-                )}
-            />
-        </View>
     );
 }
 
