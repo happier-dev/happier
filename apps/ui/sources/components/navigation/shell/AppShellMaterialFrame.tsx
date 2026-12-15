@@ -41,8 +41,8 @@ const CONTENT_SHEET_WINDOW_INSET_PX = APP_SHELL_SHEET_INSET_PX;
 const WEB_NO_STACKING_CONTEXT = Platform.OS === 'web' ? { zIndex: 'auto' as unknown as number } : null;
 
 /**
- * The line between the rail and the open column (owner 2026-12-10): one pixel in the border role on the rail's
- * trailing edge, faded out toward both ends so it reads as a seam, not a frame. Web and desktop only: on native the
+ * The line between the rail and the open column (owner 2026-12-10): a hairline in the seam border role (`border.subtle`,
+ * half of `border.default`; owner 2026-12-12) on the rail's trailing edge, faded out toward both ends so it reads as a seam, not a frame. Web and desktop only: on native the
  * column's own plane already parts the two.
  */
 const RAIL_COLUMN_DIVIDER_FADE_PX = 48;
@@ -57,8 +57,9 @@ const stylesheet = StyleSheet.create((theme) => ({
         top: 0,
         bottom: 0,
         right: 0,
-        width: 1,
-        backgroundColor: theme.colors.border.default,
+        // Half a CSS pixel: one device pixel on the 2x screens the shell is designed at, like the page sheet's ring.
+        width: 0.5,
+        backgroundColor: theme.colors.border.subtle,
     },
     // Armed to hide: the rows step back so the capsule's sentence leads (lab D2).
     columnArmed: { opacity: 0.38 },
