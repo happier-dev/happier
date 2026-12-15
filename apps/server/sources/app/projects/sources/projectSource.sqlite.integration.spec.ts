@@ -452,6 +452,61 @@ describe('Source catalog real SQLite owner', () => {
         if (!page.ok || !page.coverage.nextCursor) return;
         expect(await inTx(tx => listProjectSourcesInTx(tx, member.id, { serverId, query: 'acme/repo', limit: 1, cursor: page.coverage.nextCursor }))).toMatchObject({ ok: true, sources: [expect.objectContaining({ id: [first.id, second.id].sort()[1] })], coverage: { complete: true, nextCursor: null } });
     });
+    it('limits a Team Source page to its addressed Team admission and consumes the actual continuation', async () => {
+        const [owner, member, guest] = await Promise.all([account(), account(), account()]);
+        const team = await db.team.create({ data: { name: 'Addressed Source Team', memberships: { create: [
+            { accountId: owner.id, role: 'owner' }, { accountId: member.id, role: 'member' }, { accountId: guest.id, role: 'guest' },
+        ] } } });
+        const other = await db.team.create({ data: { name: 'Unrelated Source Team', memberships: { create: [
+            { accountId: owner.id, role: 'owner' }, { accountId: member.id, role: 'member' }, { accountId: guest.id, role: 'member' },
+        ] } } });
+        const memberRecord = await db.teamMembership.findFirstOrThrow({ where: { accountId: member.id, teamId: other.id } });
+        const unrelatedGroup = await db.teamGroup.create({ data: { name: storedPlainPrivateLabel('Unrelated Group'), teamId: other.id } });
+        await db.teamGroupMembership.create({ data: { teamId: other.id, teamGroupId: unrelatedGroup.id,
+            teamMembershipId: memberRecord.id, nativeContribution: true } });
+        const share = (teamId: string) => ({ principal: { kind: 'team', teamId }, level: 'view' });
+        const first = await source(owner.id, [share(team.id)]);
+        const second = await source(owner.id, [share(team.id), share(other.id)]);
+        await source(owner.id, [share(other.id)]);
+        const [lower, higher] = [first.id, second.id].sort();
+
+        await withAuthenticatedTestApp(projectSourceRoutes, async app => {
+            const read = async (accountId: string, cursor?: string) => {
+                const query = new URLSearchParams({ serverId, sharedWithTeamId: team.id, limit: '1' });
+                if (cursor) query.set('cursor', cursor);
+                return app.inject({ method: 'GET', url: `/v1/projects/sources?${query}`, headers: { 'x-test-user-id': accountId } });
+            };
+            const membershipReads: string[] = [];
+            const unrelatedReads: string[] = [];
+            const stop = observeSqliteRequests({ before: request => {
+                if (request.model === 'TeamMembership' && request.action === 'findMany') {
+                    membershipReads.push(request.model);
+                }
+                if ((request.model === 'Team' || request.model === 'TeamMembership' || request.model === 'TeamGroupMembership')
+                    && (JSON.stringify(request.args) ?? '').includes(other.id)) unrelatedReads.push(request.model);
+            } });
+            try {
+                const response = await read(member.id);
+                expect(response.statusCode, response.body).toBe(200);
+                const page = response.json();
+                expect(page).toMatchObject({ ok: true, sources: [{ id: lower }], coverage: { complete: false, nextCursor: lower } });
+                const continuation = await read(member.id, page.coverage.nextCursor);
+                expect(continuation.statusCode, continuation.body).toBe(200);
+                expect(continuation.json()).toMatchObject({
+                    ok: true, sources: [{ id: higher }], coverage: { complete: true, nextCursor: null },
+                });
+            } finally { stop(); }
+            const guestPage = await read(guest.id);
+            expect(guestPage.statusCode, guestPage.body).toBe(200);
+            expect(guestPage.json()).toMatchObject({
+                ok: true, sources: [{ id: second.id }], coverage: { complete: true, nextCursor: null },
+            });
+            console.info('Two addressed Source pages', { membershipReads: membershipReads.length, unrelatedReads });
+            expect.soft(membershipReads).toHaveLength(2);
+            expect(unrelatedReads).toEqual([]);
+        });
+    });
+
     it('attaches independent exact documents under CAS without granting rights; detach and delete retain document bytes and grants', async () => {
         const [owner, recipient] = await Promise.all([account(), account()]);
         await makeShareEligibleForTest(owner.id, recipient.id);

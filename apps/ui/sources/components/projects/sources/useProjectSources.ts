@@ -29,6 +29,7 @@ export function useProjectSources(scope: ServerAccountScope, options: Readonly<{
     enabled?: boolean; repositoryFacts?: boolean;
     /** The Source query owner applies Team ownership and the viewer's Team/Group audience before paging. */
     sharedWithTeamId?: string;
+    limit?: number;
     /** Explicit-link readers consume the named Home's credential lifetime rather than focus. */
     lifetime?: ServerAccountScopeLifetime | null;
     /** A portable setup link demands only its selected Source, never the Source inventory. */
@@ -42,8 +43,8 @@ export function useProjectSources(scope: ServerAccountScope, options: Readonly<{
     const inventoryStatus = useMachineListStatusForServer(scope.serverId);
     const catalog = lifetime ? readProjectSourcesCatalog(lifetime, execute) : null;
     const controller = React.useMemo(() => createProjectSourcesController({ serverId: scope.serverId, accountId: scope.accountId }, execute,
-        () => readProjectSourceAddressMachines(scope.serverId), catalog?.read, options.sharedWithTeamId),
-        [scope.serverId, scope.accountId, execute, catalog, options.sharedWithTeamId]);
+        () => readProjectSourceAddressMachines(scope.serverId), catalog?.read, options.sharedWithTeamId, options.limit),
+        [scope.serverId, scope.accountId, execute, catalog, options.sharedWithTeamId, options.limit]);
     const state = React.useSyncExternalStore(controller.subscribe, controller.getSnapshot, controller.getSnapshot);
     const wantsRepositoryFacts = options.enabled !== false && options.repositoryFacts === true;
     const workspaceRefs = useProjectAccountWorkspaceRefs(wantsRepositoryFacts && lifetime !== null);

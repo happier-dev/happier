@@ -68,7 +68,7 @@ export type ProjectSourcesCatalog = Readonly<{
     acknowledgeCatalog(source: ProjectSourceV1, created?: boolean): void;
     removeCatalogSource(sourceId: string, issue: string): void;
 }>;
-export type ReadProjectSourcesCatalog = (query: string, audience: ProjectSourcesListInputV1['audience'], sharedWithTeamId?: string) => ProjectSourcesCatalog;
+export type ReadProjectSourcesCatalog = (query: string, audience: ProjectSourcesListInputV1['audience'], sharedWithTeamId?: string, limit?: number) => ProjectSourcesCatalog;
 
 function catalogFields(state: ProjectSourcesState) {
     return { rows: state.rows, coverage: state.coverage, catalogQuery: state.catalogQuery,
@@ -120,11 +120,11 @@ function carryDraft(draft: ProjectSourceDraft, basis: ProjectSourceDraft, source
 /** One demanded catalog/editor, captured under one authenticated Home/Account. */
 export function createProjectSourcesController(scope: ServerAccountScope, execute: Execute,
     readAddressMachines: () => ProjectSourceAddressMachines = () => ({ machines: [], inventoryStatus: 'loading' }),
-    readCatalog?: ReadProjectSourcesCatalog, sharedWithTeamId?: string) {
+    readCatalog?: ReadProjectSourcesCatalog, sharedWithTeamId?: string, limit?: number) {
     let state: ProjectSourcesState = { rows: [], hasLoaded: false, query: '', audience: undefined, catalogQuery: '', catalogAudience: undefined, coverage: { complete: false, nextCursor: null }, status: 'initial',
         selectedId: null, current: null, canManage: false, setupLink: null, detailStatus: 'initial', draft: null, creationDraft: null, conflict: null,
         mutation: 'idle', issue: null, uncertainCreate: false, addressResolution: { kind: 'idle' }, addressSaveDisabledReason: null };
-    let catalog = readCatalog?.('', undefined, sharedWithTeamId);
+    let catalog = readCatalog?.('', undefined, sharedWithTeamId, limit);
     if (catalog) state = { ...state, ...catalogFields(catalog.getSnapshot()) };
     let stopCatalog: (() => void) | null = null;
     const listeners = new Set<() => void>();
@@ -318,7 +318,7 @@ export function createProjectSourcesController(scope: ServerAccountScope, execut
             if (uncertainDraft) { createRetryConfirmed = false; inspectedCreateAbsence = false; publish({ uncertainCreate: true }); }
             if (readCatalog) {
                 publish({ query, audience });
-                const next = readCatalog(query, audience, sharedWithTeamId);
+                const next = readCatalog(query, audience, sharedWithTeamId, limit);
                 if (next !== catalog) { stopCatalog?.(); stopCatalog = null; catalog = next; }
                 connectCatalog();
                 await catalog.load(query, cursor, audience, uncertainDraft ? undefined : readMode);
@@ -337,7 +337,7 @@ export function createProjectSourcesController(scope: ServerAccountScope, execut
             publish({ status: 'loading', query, audience, ...(uncertainDraft ? { uncertainCreate: true } : {}),
                 ...(!append && changedFilter ? { coverage: { complete: false, nextCursor: null } } : {}) });
             listSettlement = (async () => { try {
-                const result = ProjectSourcesListOutputV1Schema.parse(await invoke('projects.sources.list', { serverId: scope.serverId, query, ...(cursor ? { cursor } : {}), ...(audience ? { audience } : {}), ...(sharedWithTeamId ? { sharedWithTeamId } : {}) }, request.signal));
+                const result = ProjectSourcesListOutputV1Schema.parse(await invoke('projects.sources.list', { serverId: scope.serverId, query, ...(cursor ? { cursor } : {}), ...(audience ? { audience } : {}), ...(sharedWithTeamId ? { sharedWithTeamId } : {}), ...(limit === undefined ? {} : { limit }) }, request.signal));
                 if (disposed || listRequest !== request || request.signal.aborted) return;
                 if (result.ok) {
                     const rows = reconcileRows(result.sources, append);

@@ -365,6 +365,7 @@ function MachinePresetsList({ context, icon, scrollContinuation, besideOverview 
 function ProjectSourcesList({ context, icon }: ListProps) {
   const { state, controller } = useProjectSources(context.scope, {
     sharedWithTeamId: context.address.teamId,
+    limit: PAGE_SIZE,
     repositoryFacts: false,
   });
   const rows = React.useMemo(

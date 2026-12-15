@@ -1,8 +1,9 @@
 import type { Prisma } from '@prisma/client';
+import { isTeamPrincipalRoleV1 } from '@happier-dev/protocol/teams';
 import type { PrincipalRefV1 } from '@happier-dev/protocol/teams/principal';
 import type { ProjectSourcesFailureV1, ProjectSourcesListInputV1 } from '@happier-dev/protocol/projects/sources/projectSourceV1';
-import type { TeamActorContext, TeamOperationAuthenticationContext } from '@/app/teams/actorContext';
-import { EFFECTIVE_TEAM_MEMBERSHIP_WHERE } from '@/app/teams/memberships/effectiveMembership';
+import { resolveTeamActorContextsInTx, type TeamActorContext, type TeamOperationAuthenticationContext } from '@/app/teams/actorContext';
+import { EFFECTIVE_TEAM_MEMBERSHIP_WHERE, isEffectiveTeamMembership } from '@/app/teams/memberships/effectiveMembership';
 import { resourceGrantMembershipSqlPredicate } from '@/app/teams/resourceGrantAccess';
 import type { Tx } from '@/storage/inTx';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
@@ -58,17 +59,19 @@ async function resolveSourceVisibilityInTx(tx: Tx, input: Readonly<{
     actorAccountId: string;
     authentication?: Partial<TeamOperationAuthenticationContext>;
     admittedTeamActors?: readonly TeamActorContext[];
+    membershipTeamIds?: readonly string[];
 }>) {
-    const memberships = await tx.teamMembership.findMany({ where: { ...EFFECTIVE_TEAM_MEMBERSHIP_WHERE,
-        accountId: input.actorAccountId }, select: { teamId: true } });
-    const grants = memberships.map(({ teamId }) => ({ principal: { kind: 'team' as const, teamId }, level: 'view' as const }));
+    const teamIds = input.membershipTeamIds ?? (await tx.teamMembership.findMany({ where: {
+        ...EFFECTIVE_TEAM_MEMBERSHIP_WHERE, accountId: input.actorAccountId,
+    }, select: { teamId: true } })).map(({ teamId }) => teamId);
+    const grants = teamIds.map(teamId => ({ principal: { kind: 'team' as const, teamId }, level: 'view' as const }));
     const owner = { kind: 'account' as const, accountId: input.actorAccountId };
     const admission = await resolveProjectSourceAdmissionInTx(tx, input.actorAccountId, grants, input.authentication ?? {}, [owner], input.admittedTeamActors);
     if (!admission.active) return null;
     const principals = admission.effectivePrincipals(owner, grants);
     const readable = either(principals.flatMap(principal => principal.kind === 'group'
         ? [contains('audience', principal)] : [contains('owner', principal), contains('audience', principal)]));
-    const membershipTeamIds = new Set(memberships.map(({ teamId }) => teamId));
+    const membershipTeamIds = new Set(teamIds);
     const groupsByTeam = new Map<string, Extract<PrincipalRefV1, { kind: 'group' }>[]>();
     for (const principal of principals) {
         if (principal.kind !== 'group') continue;
@@ -78,7 +81,6 @@ async function resolveSourceVisibilityInTx(tx: Tx, input: Readonly<{
     }
     return {
         readable,
-        principals,
         selectTeam(teamId: string) {
             if (!admission.admittedTeam(teamId)) {
                 return membershipTeamIds.has(teamId) ? { kind: 'unavailable' } as const : { kind: 'empty' } as const;
@@ -103,17 +105,29 @@ export async function resolveProjectSourceQueryScopeInTx(tx: Tx, input: Readonly
     authentication?: Partial<TeamOperationAuthenticationContext>;
     /** The summary's same-transaction structural admission; Source qualification remains native. */
     admittedTeamActor?: TeamActorContext;
-}>): Promise<Readonly<{ ok: true; where: Prisma.Sql; sharedWithTeamGroupIds: ReadonlySet<string>; principals: readonly PrincipalRefV1[] }> | Readonly<{ ok: false; error: ProjectSourcesFailureV1['error'] }>> {
+}>): Promise<Readonly<{ ok: true; where: Prisma.Sql; sharedWithTeamGroupIds: ReadonlySet<string> }> | Readonly<{ ok: false; error: ProjectSourcesFailureV1['error'] }>> {
+    const teamId = input.sharedWithTeamId;
+    const context = teamId === undefined ? undefined
+        : input.admittedTeamActor ?? (await resolveTeamActorContextsInTx(tx, {
+            teamIds: [teamId], actorAccountId: input.actorAccountId,
+        })).get(teamId);
+    const membership = context?.membership && isEffectiveTeamMembership({ accountStatus: context.accountStatus,
+        membershipStatus: context.membership.status, teamArchivedAt: context.team.archivedAt })
+        ? context.membership : null;
+    // A guest may discover a matching Source through an independent grant.
+    // For ordinary members, the selected Team and its own Groups cover the
+    // entire selected slice. A missing membership has no selected slice.
+    const membershipTeamIds = teamId === undefined ? undefined
+        : !membership ? [] : isTeamPrincipalRoleV1(membership.role) ? [teamId] : undefined;
     const visibility = await resolveSourceVisibilityInTx(tx, {
-        ...input, admittedTeamActors: input.admittedTeamActor ? [input.admittedTeamActor] : undefined,
+        ...input, admittedTeamActors: context ? [context] : undefined, membershipTeamIds,
     });
     const selection = input.sharedWithTeamId ? visibility?.selectTeam(input.sharedWithTeamId) : undefined;
     if (!visibility || selection?.kind === 'unavailable') return { ok: false, error: 'source_unavailable' };
     const selected = selection?.kind === 'selected' ? selection.where : selection?.kind === 'empty'
         ? prismaRuntime.sql`1 = 0` : prismaRuntime.sql`1 = 1`;
     return { ok: true, where: prismaRuntime.sql`${input.includeDeleted ? prismaRuntime.empty : prismaRuntime.sql`${column('deletedAt')} IS NULL AND `}${visibility.readable} AND ${selected}`,
-        sharedWithTeamGroupIds: new Set(selection?.kind === 'selected' ? selection.groupIds : []),
-        principals: visibility.principals };
+        sharedWithTeamGroupIds: new Set(selection?.kind === 'selected' ? selection.groupIds : []) };
 }
 
 /** Single-statement PostgreSQL CTE + WHERE projection of the canonical ProjectSource visibility rule.

@@ -151,6 +151,47 @@ describe('Team shared Artifact rows', () => {
     expect(destination.searchParams.get('serverId'), 'Team Source row carries its Home to the ordinary editor').toBe(serverId);
   });
 
+  it('requests one existing Team-list page at a time and opens a Source from the next page', async () => {
+    const serverId = await addHome();
+    const rows = Array.from({ length: 51 }, (_, index) => ({
+      id: `source-${index}`, revision: 1, name: `Source ${index}`,
+      owner: { kind: 'team', teamId: 'team-1' }, audience: [], createdByAccountId: 'account-ada',
+    }));
+    const path = '/v1/projects/sources';
+    const requests: { limit: string | null; cursor: string | null; team: string | null }[] = [];
+    harness.answer(serverId, path, {
+      select: (_input, request) => {
+        const query = new URL(request.url).searchParams;
+        const cursor = query.get('cursor');
+        const limit = query.get('limit');
+        requests.push({ limit, cursor, team: query.get('sharedWithTeamId') });
+        const start = cursor === null ? 0 : rows.findIndex(row => row.id === cursor) + 1;
+        const sources = rows.slice(start, start + (limit === null ? rows.length : Number(limit)));
+        const complete = start + sources.length === rows.length;
+        return { body: { ok: true, sources, coverage: { complete, nextCursor: complete ? null : sources.at(-1)?.id } } };
+      },
+    });
+    const screen = await renderScreen(<TeamSharedKindScreen serverId={serverId} teamId="team-1" kind="projectSources" />);
+    await waitForHomeGovernance(() => expect(screen.findHostByTestId('team-shared-kind-row:source-0')).toBeTruthy());
+    expect(requests, 'initial open fetches only the first Team-list page').toEqual([
+      { limit: '50', cursor: null, team: 'team-1' },
+    ]);
+    expect(screen.findHostByTestId('team-shared-kind-row:source-50')).toBeFalsy();
+
+    await screen.pressByTestIdAsync('team-shared-kind-more');
+    await waitForHomeGovernance(() => expect(screen.findHostByTestId('team-shared-kind-row:source-50')).toBeTruthy());
+    expect(requests).toEqual([
+      { limit: '50', cursor: null, team: 'team-1' },
+      { limit: '50', cursor: 'source-49', team: 'team-1' },
+    ]);
+    expect(screen.findHostByTestId('team-shared-kind-row:source-0')).toBeTruthy();
+    expect(screen.findHostByTestId('team-shared-kind-more')).toBeFalsy();
+    await screen.pressByTestIdAsync('team-shared-kind-row:source-50');
+    const destination = new URL(push.mock.calls[0]![0], HOME_URL);
+    expect(destination.searchParams.get('source')).toBe('source-50');
+    expect(destination.searchParams.get('serverId')).toBe(serverId);
+  });
+
   it.each([
     ['projectDocuments', { kind: 'markdown', title: 'Selected notes' }],
     ['prompts', { kind: PROMPT_DOC_ARTIFACT_KIND_V2, title: 'Selected prompt' }],

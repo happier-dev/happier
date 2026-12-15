@@ -42,11 +42,11 @@ export function createProjectSourcesCatalog(lifetime: ServerAccountScopeLifetime
         for (const source of sources.values()) source.dispose();
         sources.clear();
     }
-    const read: ReadProjectSourcesCatalog = (query, audience, sharedWithTeamId) => {
-        const key = JSON.stringify([query, audience ?? null, sharedWithTeamId ?? null]);
+    const read: ReadProjectSourcesCatalog = (query, audience, sharedWithTeamId, limit) => {
+        const key = JSON.stringify([query, audience ?? null, sharedWithTeamId ?? null, limit ?? null]);
         const existing = queries.get(key);
         if (existing) return existing.catalog;
-        const owner = createProjectSourcesController(lifetime.scope, execute, undefined, undefined, sharedWithTeamId);
+        const owner = createProjectSourcesController(lifetime.scope, execute, undefined, undefined, sharedWithTeamId, limit);
         const catalog: ProjectSourcesCatalog = {
             getSnapshot: owner.getSnapshot,
             subscribe(listener) {
@@ -68,7 +68,7 @@ export function createProjectSourcesCatalog(lifetime: ServerAccountScopeLifetime
             },
             async load(nextQuery = query, cursor, nextAudience = audience, readMode) {
                 if (!lifetime.isCurrent()) return;
-                const focusedHome = query === '' && audience === undefined && sharedWithTeamId === undefined && !cursor
+                const focusedHome = query === '' && audience === undefined && sharedWithTeamId === undefined && limit === undefined && !cursor
                     ? getActiveServerSnapshot() : null;
                 const generation = focusedHome && areServerProfileIdentifiersEquivalent(focusedHome.serverId, lifetime.scope.serverId)
                     ? focusedHome.generation : undefined;
@@ -88,7 +88,7 @@ export function createProjectSourcesCatalog(lifetime: ServerAccountScopeLifetime
         };
         const stopChanges = owner.subscribe(() => {
             const state = owner.getSnapshot();
-            if (sharedWithTeamId !== undefined || state.status !== 'ready' || !state.coverage.complete || state.catalogQuery !== '' || state.catalogAudience !== undefined) return;
+            if (sharedWithTeamId !== undefined || limit !== undefined || state.status !== 'ready' || !state.coverage.complete || state.catalogQuery !== '' || state.catalogAudience !== undefined) return;
             const visible = new Map(state.rows.map(source => [source.id, source]));
             // A full authorized inventory settles absence for every filtered projection too.
             for (const query of queries.values()) if (query.controller !== owner) {
