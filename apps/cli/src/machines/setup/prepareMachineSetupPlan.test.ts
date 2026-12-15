@@ -1,11 +1,11 @@
 import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
 import { describe, expect, it, vi } from 'vitest';
-import type { ActionOperationOwnerUpdate } from '@/daemon/actionOperations/actionOperationTypes';
+import axios from 'axios';
 import { createActionExecutor, createEmptyMachineSetupDesiredV1, getMachineSetupDesiredV1, mutateMachineSetupDesiredV1,
   type MachineMetadataFieldPortV1, type MachineSetupDesiredV1 } from '@happier-dev/protocol';
 import { createMachineSetupPlanAction } from './machineSetupAction';
 import { createCombinedMachineSetupActionDeps } from './composeMachineSetup';
-import { prepareMachineSetupPlanV1 } from './prepareMachineSetupPlan';
+import { MachineSetupLocalPlanInputV1Schema, prepareMachineSetupPlanV1 } from './prepareMachineSetupPlan';
 import { normalizePluginManifestV2 } from '@/plugins/manifest/normalize';
 import { projectLoadedPluginContributes } from '@/plugins/projection/registry/fullProjection';
 import { createResolvedContributionRegistry } from '@/plugins/projection/registry/createResolvedContributionRegistry';
@@ -17,7 +17,11 @@ import { machineRecipesProjectionFamily } from '@/plugins/projection/registry/ma
 import { createPluginRuntimeOccurrenceId } from '@/plugins/runtime/runtimeSlots';
 import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
-import { prepareManagedMachineSetupApplyInput } from '@happier-dev/cli-common/machines/managed';
+import { prepareManagedMachineSetupApplyInput, projectManagedOpaqueSetupSourcesV1 } from '@happier-dev/cli-common/machines/managed';
+import { createCliActionDeps } from '@/session/actions/createCliActionDeps';
+import { API_TOKEN_FULL_GRANT_V1 } from '@happier-dev/protocol/auth/apiTokenGrant';
+import { createNativeSoftwareInstallFixture } from '@/testkit/machines/nativeSoftwareInstall';
+import type { ActionOperationOwnerUpdate } from '@/daemon/actionOperations/actionOperationTypes';
 
 function recipeCatalog(recipeId = 'fonts') {
   const pluginId = 'com.example.machine-tools';
@@ -39,17 +43,35 @@ describe('Machine setup current-copy plan entry', () => {
       homeId: 'home', machineId: 'guest', desiredRevision: 0, sources: [{ kind: 'direct', setup: {} }],
       recipePlans: [], exclusions: [],
     }] });
-    const deps = createCombinedMachineSetupActionDeps({ readDeps: createUnavailableActionTransportDeps,
-      targetPlan: async () => { throw new Error('Prepared plan needs no second target read'); },
-      readHostFacts: async () => { throw Object.assign(new Error('api_token_encryption_access_unavailable'),
-        { code: 'content_unavailable' }); },
-      orchestrationDirectory: '/review',
-      startCombined: async () => { throw new Error('Preparation must not start work'); },
-      waitForRun: async () => { throw new Error('Preparation must not wait for work'); },
-      readInvocations: async () => { throw new Error('Preparation must not read child results'); },
-    });
-    expect(await deps.prepareMachineSetupApply!({ input, context: { actionRequestId: 'keyless-setup' } }))
-      .toMatchObject({ ok: false, errorCode: 'content_unavailable' });
+    const token = `header.${Buffer.from(JSON.stringify({ sub: 'actor' })).toString('base64url')}.signature`;
+    const machine = { id: 'guest', kind: 'persistent', active: true, activeAt: Date.now(),
+      revokedAt: null, replacedByMachineId: null, storageMode: 'plain', metadata: '',
+      access: { custodian: { accountId: 'actor', displayName: 'Owner' }, role: 'manage',
+        resourceMode: 'plain', accessState: 'ready' } };
+    // Home HTTP is the boundary; host selection, requester material and Setup preparation stay real.
+    const http = vi.spyOn(axios, 'get').mockImplementation(async url => ({ status: 200,
+      data: String(url).endsWith('/v1/machines/guest') ? { machine } : [machine] }));
+    try {
+      const deps = createCliActionDeps({ token, credentials: { token, encryption: {
+        type: 'legacy', secret: new Uint8Array(32).fill(7) } }, sessionId: 'setup', mode: 'plain', ctx: null,
+        serverId: 'home', serverHttpBaseUrl: 'https://setup-home.test' });
+      const context = { surface: 'cli' as const, authority: 'present_user' as const,
+        actionRequestId: 'keyless-setup', serverId: 'home', runtimeAccountId: 'actor',
+        actionCaller: { kind: 'host' as const } };
+      expect(await deps.prepareMachineSetupApply!({ input, context })).toMatchObject({ input });
+      http.mockClear();
+      const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'keyless-api-proof', binding: {
+        accountId: 'actor', principalId: 'actor', credentialId: 'keyless-api', grant: API_TOKEN_FULL_GRANT_V1,
+        custodianAccountId: 'actor', serverIdentityId: 'home', machineId: 'guest', installationId: 'installation',
+        actionId: 'machines.setup.apply', requestId: 'keyless-setup', requestEnvelopeDigest: 'a'.repeat(43),
+        target: { kind: 'machine', machineId: 'guest' }, accountEncryptionMode: 'e2ee',
+      } });
+      expect(await deps.prepareMachineSetupApply!({ input, context: {
+        ...context, authority: 'account_automation', externalActionExecutionAuthorization: authorization,
+      } })).toMatchObject({ ok: false, errorCode: 'client_required',
+        details: { requiredFact: 'api_token_encryption_access' } });
+      expect(http).not.toHaveBeenCalled();
+    } finally { http.mockRestore(); }
   });
   it.each(['admitted', 'unapproved'] as const)('keeps omitted exclusions at the %s native-leaf boundary without changing ordinary Plan', async admission => {
     let snapshotReads = 0;
@@ -175,30 +197,40 @@ describe('Machine setup current-copy plan entry', () => {
     expect(snapshotReads).toEqual(['b', 'c', 'b', 'c']);
   });
   it('retains target-owned sibling facts through Plan without copying them into managed creation input', async () => {
+    const fixture = await createNativeSoftwareInstallFixture({ scenario: 'apt', accountEncryptionMode: 'plain' });
     const ref = { pluginId: 'com.example.machine-tools', recipeId: 'unavailable', revision: '1' };
     const item = { kind: 'softwareRecipe' as const, selection: { ref, inputs: {} } };
     const setup = { items: [item] };
     const key = createCanonicalJsonSigningInput(item);
-    const creation = { preset: { id: 'preset', revision: 1 }, setup };
-    const sources = [{ kind: 'accountPreset' as const, presetId: 'preset', presetRevision: 1, setup }, { kind: 'direct' as const, setup: {} }];
+    const creation = { preset: { id: 'preset', revision: 1, contentEncryptionMode: 'plain' as const }, setup };
+    const sources = [{ kind: 'accountPreset' as const, presetId: 'preset', presetRevision: 1,
+      contentEncryptionMode: 'plain' as const, setup }, { kind: 'direct' as const, setup: {} }];
     const sourceFacts = { 'account:preset': { firstPresence: { [key]: 'absent' as const } } };
     const exclusions = [{ ref, reason: 'not_selected' as const }];
-    const current = await getMachineSetupDesiredV1({
-      read: async () => ({ status: 'ready', metadata: { setup: { version: 1, revision: 2, sources, exclusions, sourceFacts } }, metadataVersion: 2 }),
-      compareAndSwap: async () => { throw new Error('Preparation cannot publish'); },
-    });
-    const target = { homeId: 'home', machineId: 'guest' };
-    const readPlan: Parameters<typeof prepareManagedMachineSetupApplyInput>[0]['readPlan'] = async input => {
-      const result = await prepareMachineSetupPlanV1({ input, current,
-        readRecipes: async () => { throw new Error('Excluded current copies cannot demand catalog access'); } });
-      expect(result).toMatchObject({ sourceFacts });
-      return 'ok' in result ? result : { ok: true, result };
-    };
-    const prepared = await prepareManagedMachineSetupApplyInput({ target, creation, readPlan });
-    expect(prepared).toMatchObject({ targets: [{ ...target, sources, desiredRevision: 2, recipePlans: [], exclusions }] });
-    expect(prepared).not.toHaveProperty('targets.0.sourceFacts');
-    expect(await prepareManagedMachineSetupApplyInput({ target, creation: { ...creation, setup: {} }, readPlan }))
-      .toMatchObject({ ok: false, errorCode: 'plan_changed' });
+    await fixture.client.updateMachineMetadata(metadata => ({ ...metadata,
+      setup: { version: 1, revision: 2, sources, exclusions, sourceFacts },
+    }));
+    const target = { homeId: 'srv_home', machineId: fixture.machine.id };
+    const opaqueSources = projectManagedOpaqueSetupSourcesV1(sources);
+    // The admitted local copy survives loss of its preset authority.
+    const post = vi.spyOn(axios, 'post').mockRejectedValue(new Error('Preset authority is unavailable'));
+    try {
+      const readPlan: Parameters<typeof prepareManagedMachineSetupApplyInput>[0]['readPlan'] = async input => {
+        const result = await fixture.createExecutor(fixture.credentials).execute('machines.setup.plan', input,
+          fixture.context('machines.setup.plan'));
+        expect(result).toMatchObject({ ok: true, result: { sourceFacts } });
+        return result;
+      };
+      const prepared = await prepareManagedMachineSetupApplyInput({ target, creation, readPlan });
+      expect(prepared).toMatchObject({ targets: [{ ...target, sources: opaqueSources,
+        desiredRevision: 2, recipePlans: [], exclusions }] });
+      expect(prepared).not.toHaveProperty('targets.0.sourceFacts');
+      expect(await prepareManagedMachineSetupApplyInput({ target, creation: {
+        ...creation, preset: { ...creation.preset, revision: 2 },
+      }, readPlan })).toMatchObject({ ok: false, errorCode: 'plan_changed' });
+      expect(post).not.toHaveBeenCalled();
+      expect(fixture.rootLaunches).toEqual([]);
+    } finally { post.mockRestore(); }
   });
   it('keeps the full copied Preset while planning only the reviewed recipe slice at its original coordinates', async () => {
     const unavailableRef = { pluginId: 'com.example.machine-tools', recipeId: 'unavailable', revision: '1' };
@@ -535,9 +567,11 @@ describe('Machine setup current-copy plan entry', () => {
     const input = { homeId: 'home', machineId: 'guest' };
     expect(await plan({ input: { ...input, sources: createEmptyMachineSetupDesiredV1().sources }, context }))
       .toMatchObject({ ok: false, errorCode: 'admission_unavailable' });
-    expect(reads).toBe(0);
-    expect(await plan({ input, context })).toMatchObject({ desiredRevision: 0 });
+    // Each request captures the target-owned saved copy once; a rejected proposal
+    // still cannot resolve or execute new setup without effects prerequisites.
     expect(reads).toBe(1);
+    expect(await plan({ input, context })).toMatchObject({ desiredRevision: 0 });
+    expect(reads).toBe(2);
   });
   it('refuses a declared recipe whose physical source is not admitted by the receiving runtime', async () => {
     const source = await createAuthoredAdmittedPluginRuntimeFixture({ coldStart: true, plugins: [{ files: {},
@@ -583,7 +617,7 @@ describe('Machine setup current-copy plan entry', () => {
       read: async () => ({ status: 'ready', metadata: { setup: createEmptyMachineSetupDesiredV1() }, metadataVersion: 0 }),
       compareAndSwap: async () => { throw new Error('Planning cannot publish'); },
     });
-    const input = (revision: string, inputs: unknown) => MachineSetupPlanInputV1Schema.parse({ homeId: 'home', machineId: 'guest',
+    const input = (revision: string, inputs: unknown) => MachineSetupLocalPlanInputV1Schema.parse({ homeId: 'home', machineId: 'guest',
       sources: [{ kind: 'direct', setup: { items: [{ kind: 'softwareRecipe', selection: {
         ref: { pluginId, recipeId: 'fonts', revision }, inputs,
       } }] } }],
@@ -610,7 +644,7 @@ describe('Machine setup current-copy plan entry', () => {
       ] } }, metadataVersion: 2 }),
       compareAndSwap: async () => { throw new Error('Planning cannot publish'); },
     });
-    const input = MachineSetupPlanInputV1Schema.parse({ homeId: 'home', machineId: 'guest', sources: [
+    const input = MachineSetupLocalPlanInputV1Schema.parse({ homeId: 'home', machineId: 'guest', sources: [
       { kind: 'direct', setup: { items: [retained, added] } },
     ] });
     const registry = recipeCatalog('other-fonts');
@@ -618,11 +652,11 @@ describe('Machine setup current-copy plan entry', () => {
     expect(await prepareMachineSetupPlanV1({ input, current, readRecipes })).toMatchObject({ sources: input.sources });
     // The copy cannot be transferred to a different source identity to bypass admission.
     expect(await prepareMachineSetupPlanV1({ current, readRecipes, input: { ...input, sources: [
-      { kind: 'accountPreset', presetId: 'different-authority', presetRevision: 1, setup: { items: [retained] } },
+      { kind: 'accountPreset', presetId: 'different-authority', presetRevision: 1, contentEncryptionMode: 'plain', setup: { items: [retained] } },
       { kind: 'direct', setup: {} },
     ] } })).toMatchObject({ ok: false, errorCode: 'machine_recipe_unavailable' });
     const transfer = { ...input, removeItemKeys: [], sources: [
-      { kind: 'accountPreset' as const, presetId: 'different-authority', presetRevision: 1, setup: { items: [retained] } },
+      { kind: 'accountPreset' as const, presetId: 'different-authority', presetRevision: 1, contentEncryptionMode: 'plain' as const, setup: { items: [retained] } },
       { kind: 'direct' as const, setup: {} },
     ] };
     expect(await prepareMachineSetupPlanV1({ current, readRecipes, input: transfer }))
@@ -641,7 +675,7 @@ describe('Machine setup current-copy plan entry', () => {
       ] } }, metadataVersion: 2 }),
       compareAndSwap: async () => { throw new Error('Planning cannot publish'); },
     });
-    const input = MachineSetupPlanInputV1Schema.parse({ homeId: 'home', machineId: 'guest', sources: [
+    const input = MachineSetupLocalPlanInputV1Schema.parse({ homeId: 'home', machineId: 'guest', sources: [
       { kind: 'direct', setup: { items: [added] } },
     ] });
     const registry = recipeCatalog();
@@ -664,7 +698,7 @@ describe('Machine setup current-copy plan entry', () => {
     expect(reads).toBe(0);
     expect(input.sources?.[0]?.setup.items).toEqual([added]);
     expect(await prepareMachineSetupPlanV1({ current, readRecipes, input: { ...input, sources: [
-      { kind: 'accountPreset', presetId: 'different-authority', presetRevision: 1, setup: { items: [oldItem] } },
+      { kind: 'accountPreset', presetId: 'different-authority', presetRevision: 1, contentEncryptionMode: 'plain', setup: { items: [oldItem] } },
       { kind: 'direct', setup: { items: [added] } },
     ] } })).toMatchObject({ ok: false, errorCode: 'machine_recipe_unavailable' });
   });
@@ -789,7 +823,7 @@ describe('Machine setup current-copy plan entry', () => {
 
   it('reads exact saved copies through the real Action entry without any publication or native work', async () => {
     const desired: MachineSetupDesiredV1 = { version: 1, revision: 2, exclusions: [], sources: [
-      { kind: 'accountPreset', presetId: 'retained', presetRevision: 1,
+      { kind: 'accountPreset', presetId: 'retained', presetRevision: 1, contentEncryptionMode: 'plain',
         setup: { scripts: [{ body: '\r\necho retained\r\n', affects: 'none' }],  } },
       { kind: 'direct', setup: { items: [{ kind: 'softwareRecipe', selection: {
         ref: { pluginId: 'example.machine', recipeId: 'fonts', revision: '1' }, inputs: {} } }] } },
@@ -805,19 +839,21 @@ describe('Machine setup current-copy plan entry', () => {
       apiMachine: { getMachineSetupDesiredSnapshot: () => getMachineSetupDesiredV1(port) },
       runNative: async () => { nativeReads++; throw new Error('Saved-copy reads cannot demand native facts'); },
     }) });
-    expect(await executor.execute('machines.setup.plan', { homeId: 'home', machineId: 'guest' },
-      { surface: 'cli', authority: 'present_user' })).toMatchObject({ ok: true, result: {
-      desiredRevision: 2, sources: desired.sources, exclusions: [],
+    const observed = await executor.execute('machines.setup.plan', { homeId: 'home', machineId: 'guest' },
+      { surface: 'cli', authority: 'present_user' });
+    expect(observed).toMatchObject({ ok: true, result: {
+      desiredRevision: 2, sources: projectManagedOpaqueSetupSourcesV1(desired.sources), exclusions: [],
       support: [{ sourceIndex: 1, itemIndex: 0, status: 'unverifiable', reason: 'required_fact_unavailable' }],
     } });
+    expect(JSON.stringify(observed)).not.toContain('echo retained');
     expect(reads).toBe(1);
     expect(writes).toBe(0);
     expect(await executor.execute('machines.setup.plan', { homeId: 'home', machineId: 'guest', sources: desired.sources },
-      { surface: 'cli', authority: 'present_user' })).toMatchObject({ ok: true, result: { sources: desired.sources } });
-    expect(reads).toBe(2);
+      { surface: 'cli', authority: 'present_user' })).toMatchObject({ ok: false, errorCode: 'invalid_parameters' });
+    expect(reads).toBe(1);
     expect(await executor.execute('machines.setup.plan', { homeId: 'other', machineId: 'guest' },
       { surface: 'cli', authority: 'present_user' })).toMatchObject({ ok: false, errorCode: 'target_mismatch' });
-    expect(reads).toBe(2);
+    expect(reads).toBe(1);
     expect(await executor.execute('machines.setup.plan', { homeId: 'home', machineId: 'guest',
       sources: createEmptyMachineSetupDesiredV1().sources }, { surface: 'cli', authority: 'present_user' }))
       .toMatchObject({ ok: true, result: { desiredRevision: 2, sources: createEmptyMachineSetupDesiredV1().sources } });
@@ -851,7 +887,7 @@ describe('Machine setup current-copy plan entry', () => {
     let nativeCalls = 0;
     const absentResult = await prepareMachineSetupPlanV1({
       current: empty,
-      input: MachineSetupPlanInputV1Schema.parse({
+      input: MachineSetupLocalPlanInputV1Schema.parse({
         homeId: 'home',
         machineId: 'guest',
         candidateCheckRecipes: [candidateSelection],
@@ -892,7 +928,7 @@ describe('Machine setup current-copy plan entry', () => {
     let savedNativeCalls = 0;
     const presentResult = await prepareMachineSetupPlanV1({
       current: saved,
-      input: MachineSetupPlanInputV1Schema.parse({
+      input: MachineSetupLocalPlanInputV1Schema.parse({
         homeId: 'home',
         machineId: 'guest',
         candidateCheckRecipes: [candidateSelection],
