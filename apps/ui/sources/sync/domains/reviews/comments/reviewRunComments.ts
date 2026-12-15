@@ -161,19 +161,36 @@ function upsert(entry: Entry, comment: ReviewCommentV1): void {
 
 /** Reconciles confirmed server revisions across loaded runs holding the same canonical comment. */
 export function recordReviewCommentReads(comments: readonly ReviewCommentV1[], scope: ServerAccountScope): void {
+    if (comments.length === 0) return;
+
+    // Comment IDs are Home-local. Stage the whole batch against current rows before publishing any window.
+    const windows = [...entries.values()]
+        .filter(entry => areServerAccountScopesEqual(entry.target.scope, scope) && entry.snapshot.status !== 'idle')
+        .map(entry => ({
+            entry,
+            byId: new Map(entry.snapshot.comments.map(item => [item.id, item])),
+            filters: { ...queryOf(entry.target), states: [], includeHistory: true, limit: REVIEW_COMMENT_LIST_PAGE_LIMIT_MAX_V1 },
+            changed: false,
+        }));
+    if (windows.length === 0) return;
+
     for (const comment of comments) {
-        // A comment id is Home-local, even when both Homes sign in as the same Account.
-        const holding: Entry[] = [];
         let latest = comment;
-        for (const entry of entries.values()) {
-            const { target } = entry;
-            if (!areServerAccountScopesEqual(target.scope, scope) || entry.snapshot.status === 'idle') continue;
-            const held = entry.snapshot.comments.find(item => item.id === comment.id);
-            if (!held && !matchesReviewCommentListFilters(comment, { ...queryOf(target), states: [], includeHistory: true, limit: REVIEW_COMMENT_LIST_PAGE_LIMIT_MAX_V1 })) continue;
-            holding.push(entry);
+        const matching = [];
+        for (const window of windows) {
+            const held = window.byId.get(comment.id);
+            if (!held && !matchesReviewCommentListFilters(comment, window.filters)) continue;
+            matching.push(window);
             if (held && held.serverRevision > latest.serverRevision) latest = held;
         }
-        for (const entry of holding) upsert(entry, latest);
+        for (const window of matching) {
+            if (window.byId.get(latest.id) === latest) continue;
+            window.byId.set(latest.id, latest);
+            window.changed = true;
+        }
+    }
+    for (const { entry, byId, changed } of windows) {
+        if (changed) publish(entry, { ...entry.snapshot, comments: [...byId.values()] });
     }
 }
 

@@ -283,8 +283,11 @@ function ScopedReviewCommentsSessionSurface(props: ReviewCommentsSessionSurfaceP
         upsertUpdatedComments([response.comment]);
     }, [actions, upsertUpdatedComments]);
 
+    const commentsById = React.useRef(commentsState.byId);
+    commentsById.current = commentsState.byId;
+
     const replyToComment = React.useCallback(async (input: Readonly<{ parentCommentId: string }>) => {
-        const parent = commentsState.byId[input.parentCommentId];
+        const parent = commentsById.current[input.parentCommentId];
         if (!parent) return;
         const body = trimPromptValue(await Modal.prompt(
             t('files.reviewComments.durable.replyPromptTitle'),
@@ -305,12 +308,12 @@ function ScopedReviewCommentsSessionSurface(props: ReviewCommentsSessionSurfaceP
             clientMutationId: createReviewCommentClientMutationId('reply'),
         }) as ReviewCommentReplyResponseV1;
         upsertUpdatedComments([response.parent, response.comment]);
-    }, [actions, commentsState.byId, upsertUpdatedComments]);
+    }, [actions, upsertUpdatedComments]);
 
     const bulkTransition = React.useCallback(async (input: ReviewCommentBulkTransitionInput) => {
         const groups = new Map<string, ReviewCommentV1[]>();
         for (const id of input.commentIds) {
-            const comment = commentsState.byId[id];
+            const comment = commentsById.current[id];
             if (!comment) continue;
             const key = JSON.stringify([comment.reviewId, comment.projectId, comment.workspace, comment.state]);
             const group = groups.get(key) ?? [];
@@ -336,10 +339,7 @@ function ScopedReviewCommentsSessionSurface(props: ReviewCommentsSessionSurfaceP
             failed.push(...response.failed.map((failure) => ({ commentId: failure.commentId, errorCode: failure.errorCode })));
         }
         if (bulkActionId) setBulkTransitionResult({ bulkActionId, failed });
-    }, [actions, commentsState.byId, upsertUpdatedComments]);
-
-    const commentsById = React.useRef(commentsState.byId);
-    commentsById.current = commentsState.byId;
+    }, [actions, upsertUpdatedComments]);
     const runMutation = React.useCallback(async function runMutation(operation: () => Promise<void>, commentId: string | null = null) {
         setMutationFailure(null);
         try {

@@ -3,6 +3,7 @@ import * as React from 'react';
 import { useListMultiSelectionController, type ListMultiSelectionStore } from '@happier-dev/plugin-ui/components';
 import { useListSelectionBarPresence } from '@happier-dev/plugin-ui/advanced';
 import { View } from 'react-native';
+import { retainKeyedRows } from '@/sync/domains/state/structuralSharing';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import {
   openReviewArtifactV1,
@@ -215,17 +216,48 @@ function reviewFindingFixedWords(fixCommit: string | null): string {
 
 type DetailFindingRow = ReturnType<typeof useReviewFindingsModel>['rows'][number];
 type FindingRowProps = React.ComponentProps<typeof ReviewFindingRow>;
+type FindingHistory = NonNullable<FindingRowProps['seenBefore']>;
+
+function createFindingExpansion(openRowId: string | null, history: FindingHistory) {
+  const listeners = new Map<string, Set<() => void>>();
+  return {
+    subscribe(rowId: string, listener: () => void) {
+      const rowListeners = listeners.get(rowId) ?? new Set<() => void>();
+      rowListeners.add(listener);
+      listeners.set(rowId, rowListeners);
+      return () => {
+        rowListeners.delete(listener);
+        if (rowListeners.size === 0) listeners.delete(rowId);
+      };
+    },
+    get(rowId: string) {
+      return openRowId === rowId ? history : undefined;
+    },
+    update(rowId: string | null, nextHistory: FindingHistory) {
+      if (rowId === openRowId && nextHistory === history) return;
+      const previous = openRowId;
+      openRowId = rowId;
+      history = nextHistory;
+      if (previous !== null && previous !== rowId) {
+        for (const listener of listeners.get(previous) ?? []) listener();
+      }
+      if (rowId !== null) {
+        for (const listener of listeners.get(rowId) ?? []) listener();
+      }
+    },
+  };
+}
+
 const NO_FINDING_FACTS: readonly string[] = Object.freeze([]);
 const ReviewDetailFindingRow = React.memo(function ReviewDetailFindingRow(props: Readonly<{
   row: DetailFindingRow;
   reviewId: string;
   serverId: string | null;
   divided: boolean;
-  expanded: boolean;
   roundOrdinal: number;
   scopeAttribution: Parameters<typeof reviewFindingFacts>[0]['scopeAttribution'];
   historyFacts: readonly string[];
-  seenBefore: FindingRowProps['seenBefore'];
+  expansion: ReturnType<typeof createFindingExpansion>;
   /** Who decided it and when ("by you, 4m ago"), said once the finding is open (lab detail-finding-vB). */
   decidedNote: string | null;
   pendingQuestion: string | null;
@@ -235,7 +267,11 @@ const ReviewDetailFindingRow = React.memo(function ReviewDetailFindingRow(props:
   onCreateTask: FindingRowProps['onCreateTask'];
   onToggleExpanded: FindingRowProps['onToggleExpanded'];
 }>) {
-  const { row } = props;
+  const { row, expansion } = props;
+  const subscribe = React.useCallback((listener: () => void) => expansion.subscribe(row.rowId, listener), [expansion, row.rowId]);
+  const getSnapshot = React.useCallback(() => expansion.get(row.rowId), [expansion, row.rowId]);
+  const seenBefore = React.useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
+  const expanded = seenBefore !== undefined;
   const context = React.useMemo(() => props.serverId
     ? { reviewId: props.reviewId, commentId: row.rowId, serverId: props.serverId } : undefined,
   [props.reviewId, props.serverId, row.rowId]);
@@ -243,12 +279,12 @@ const ReviewDetailFindingRow = React.memo(function ReviewDetailFindingRow(props:
     roundOrdinal: props.roundOrdinal, scopeAttribution: props.scopeAttribution }), ...props.historyFacts],
   [row.appearance, props.roundOrdinal, props.scopeAttribution, props.historyFacts]);
   return <ReviewFindingRow rowId={row.rowId} finding={row.finding} currentBodyMarkdown={row.currentBodyMarkdown}
-    reviewContext={context} seenBefore={props.seenBefore} attribution={row.attribution} reviewers={row.reviewers}
+    reviewContext={context} seenBefore={seenBefore} attribution={row.attribution} reviewers={row.reviewers}
     original={row.original} density="page" divided={props.divided} decision={row.decision}
-    decisionEditable={row.decisionEditable} decisionDisabled={!row.decidable} decisionNote={props.expanded ? props.decidedNote : null}
+    decisionEditable={row.decisionEditable} decisionDisabled={!row.decidable} decisionNote={expanded ? props.decidedNote : null}
     resolution={row.fixed ? reviewFindingFixedWords(row.fixCommit) : null} onDecide={props.onDecide}
     followUp={row.followUp} threadEntries={row.threadEntries} pendingQuestion={props.pendingQuestion}
-    expanded={props.expanded} onToggleExpanded={props.onToggleExpanded} askContext={row.askContext}
+    expanded={expanded} onToggleExpanded={props.onToggleExpanded} askContext={row.askContext}
     onAsk={props.onAsk} onCreateTask={props.onCreateTask} facts={facts} selection={props.selection} />;
 });
 
@@ -539,14 +575,29 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
     diagnosticDetail={findingsFailurePresentation?.technicalDetails.filter(detail => detail.key !== 'code')
       .map(detail => `${detail.label}: ${detail.value}`).join('\n') || undefined} /> : null;
   const findingById = React.useMemo(() => new Map(findings.rows.map(row => [row.rowId, row])), [findings.rows]);
-  const findingListRows = React.useMemo(() => findings.rows.map(row => ({ rowId: row.rowId, title: row.finding.title,
-    severity: row.finding.severity, decision: row.decision, fixed: row.fixed })), [findings.rows]);
+  const previousFindingListRows = React.useRef<React.ComponentProps<typeof ReviewFindingsList>['rows']>([]);
+  const findingListRows = React.useMemo(() => {
+    const next = findings.rows.map(row => ({ rowId: row.rowId, title: row.finding.title,
+      severity: row.finding.severity, decision: row.decision, fixed: row.fixed }));
+    const rows = retainKeyedRows(previousFindingListRows.current, next, row => row.rowId);
+    previousFindingListRows.current = rows;
+    return rows;
+  }, [findings.rows]);
   const fixedCount = React.useMemo(() => findings.rows.filter(row => row.fixed).length, [findings.rows]);
   const commentById = React.useMemo(() => new Map(comments.comments.map(comment => [comment.id, comment])), [comments.comments]);
   const openedFindingComment = openFinding && findingById.has(openFinding) ? commentById.get(openFinding) : undefined;
   const seenBefore = useReviewHistory({ reviewId: record?.reviewId ?? artifact.id,
     findingIdentity: openedFindingComment?.findingIdentity ?? '' },
   { scope, enabled: presented && activeTab === 'findings' && openedFindingComment !== undefined });
+  const { status: seenBeforeStatus, error: seenBeforeError, data: seenBeforeData, refresh: refreshSeenBefore } = seenBefore;
+  const findingHistory = React.useMemo<FindingHistory>(() => ({
+    history: { status: seenBeforeStatus, error: seenBeforeError, data: seenBeforeData },
+    onRetry: () => void refreshSeenBefore(),
+    href: match => artifactViewRoute(match.reviewId, { thread: match.commentId }),
+  }), [refreshSeenBefore, seenBeforeData, seenBeforeError, seenBeforeStatus]);
+  // The host still owns which finding is open. Only that row observes inline history.
+  const [expansion] = React.useState(() => createFindingExpansion(openFinding, findingHistory));
+  React.useLayoutEffect(() => expansion.update(openFinding, findingHistory), [expansion, findingHistory, openFinding]);
   // A Hunt finding's standing across runs ("also in 4 earlier runs") is a fact on its row, read with the Findings.
   const history = useReviewHistory({ reviewId: record?.reviewId ?? artifact.id, workflowId: review?.workflowId },
     { scope, enabled: presented && activeTab === 'findings' && Boolean(review?.workflowId) });
@@ -655,6 +706,27 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
     [fixedCount, human?.needsYou, human?.roundOrdinal, record, review, round, selectedRoundProjection?.reviewers],
   );
 
+  const listSelection = React.useMemo(
+    () => canEdit ? { store: selectionStore, pending: comments.pending } : undefined,
+    [canEdit, comments.pending, selectionStore],
+  );
+  const reviewId = record?.reviewId ?? artifact.id;
+  const serverIdForRow = scope?.serverId ?? null;
+  const viewerAccountId = scope?.accountId ?? null;
+  const { onAsk, onCreateTask, onDecide, pendingQuestionByRowId } = findings;
+  const renderFindingRow = React.useCallback((rowId: string, divided: boolean, selection?: ReviewFindingsRowSelection) => {
+    const row = findingById.get(rowId);
+    const comment = commentById.get(rowId);
+    return row ? <ReviewDetailFindingRow row={row} reviewId={reviewId} serverId={serverIdForRow}
+      divided={divided} expansion={expansion} onDecide={onDecide} pendingQuestion={pendingQuestionByRowId[row.rowId] ?? null}
+      onToggleExpanded={toggleFinding} onAsk={onAsk} onCreateTask={canEdit ? onCreateTask : undefined}
+      roundOrdinal={selectedRound} scopeAttribution={comment?.scopeAttribution}
+      decidedNote={comment ? reviewFindingDecidedNote(comment, viewerAccountId) : null}
+      historyFacts={comment?.findingIdentity ? historyFactsByIdentity.get(comment.findingIdentity) ?? NO_FINDING_FACTS : NO_FINDING_FACTS}
+      selection={selection} /> : null;
+  }, [canEdit, commentById, expansion, findingById, historyFactsByIdentity, onAsk, onCreateTask, onDecide,
+    pendingQuestionByRowId, reviewId, selectedRound, serverIdForRow, toggleFinding, viewerAccountId]);
+
   if (!record) {
     // The row is known, its body is not (yet): the chrome keeps the Artifact's own title through these states, never the
     // route's "Artifacts" (G3b); the page header takes over once the record opens.
@@ -689,20 +761,6 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
     return [...reviewFindingFacts({ appearance: row.appearance, roundOrdinal: selectedRound, scopeAttribution: comment?.scopeAttribution }),
       ...(comment?.findingIdentity ? historyFactsByIdentity.get(comment.findingIdentity) ?? [] : [])];
   };
-  const renderFindingRow = (rowId: string, divided: boolean, selection?: ReviewFindingsRowSelection) => {
-    const row = findingById.get(rowId);
-    const comment = commentById.get(rowId);
-    return row ? <ReviewDetailFindingRow row={row} reviewId={record.reviewId} serverId={scope?.serverId ?? null}
-      seenBefore={openFinding === row.rowId ? { history: seenBefore, onRetry: () => void seenBefore.refresh(),
-        href: match => artifactViewRoute(match.reviewId, { thread: match.commentId }) } : undefined}
-      divided={divided} onDecide={findings.onDecide} pendingQuestion={findings.pendingQuestionByRowId[row.rowId] ?? null}
-      expanded={openFinding === row.rowId} onToggleExpanded={toggleFinding}
-      onAsk={findings.onAsk} onCreateTask={canEdit ? findings.onCreateTask : undefined}
-      roundOrdinal={selectedRound} scopeAttribution={comment?.scopeAttribution}
-      decidedNote={comment ? reviewFindingDecidedNote(comment, scope?.accountId ?? null) : null}
-      historyFacts={comment?.findingIdentity ? historyFactsByIdentity.get(comment.findingIdentity) ?? NO_FINDING_FACTS : NO_FINDING_FACTS}
-      selection={selection} /> : null;
-  };
   if (pushedFindingId) {
     const index = findings.rows.findIndex(row => row.rowId === pushedFindingId);
     const row = findings.rows[index]!;
@@ -729,8 +787,7 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
           <ItemGroup surface="none">
             <ReviewFindingPageBody rowId={row.rowId} finding={row.finding} currentBodyMarkdown={row.currentBodyMarkdown}
               reviewContext={scope ? { reviewId: record.reviewId, commentId: row.rowId, serverId: scope.serverId } : undefined}
-              seenBefore={{ history: seenBefore, onRetry: () => void seenBefore.refresh(),
-                href: match => artifactViewRoute(match.reviewId, { thread: match.commentId }) }}
+              seenBefore={findingHistory}
               attribution={row.attribution} reviewers={row.reviewers} original={row.original} density="page" divided={false}
               decision={row.decision} decisionEditable={row.decisionEditable} decisionDisabled={!row.decidable}
               decisionNote={commentById.get(row.rowId) ? reviewFindingDecidedNote(commentById.get(row.rowId)!, scope?.accountId ?? null) : null}
@@ -863,7 +920,7 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
         </ItemGroup> : null}
         {comments.status === 'idle' || comments.status === 'loading' ? <ReviewFindingsLoading followsSection={findingsFollowOverview || findings.questions.length > 0} />
           : findings.rows.length > 0 ? <ReviewFindingsList rows={findingListRows} followsSection={findingsFollowOverview || findings.questions.length > 0} hasMore={comments.cursor != null}
-              selection={canEdit ? { store: selectionStore, pending: comments.pending } : undefined}
+              selection={listSelection}
               renderRow={renderFindingRow} />
             // A settled round that found nothing says so in one line (the glance already says "Nothing to fix").
             // A running round that found nothing yet says so too (U8 R6 RN2).

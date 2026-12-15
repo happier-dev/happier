@@ -20,6 +20,7 @@ import {
 
 import { ReviewCommentsSessionSurface } from './ReviewCommentsSessionSurface';
 import { ReviewCommentsList } from './ReviewCommentsList';
+import { ReviewCommentsPanel } from './ReviewCommentsPanel';
 
 // The native recycler is the physical layout boundary; list/card behavior stays real.
 vi.mock('@legendapp/list/react-native', async () => {
@@ -118,18 +119,33 @@ describe('ReviewCommentsSessionSurface', () => {
         const surface = () => <ReviewCommentsSessionSurface scope={RUN.scope} projectId="project-1" execute={execute} testID="comments" />;
         const screen = await renderScreen(surface());
         await flushHookEffects();
-        const inputs = () => screen.root.findByType(ReviewCommentsList).props;
+        const inputs = () => screen.findByType<typeof ReviewCommentsList>(ReviewCommentsList).props;
         const active = inputs();
         await screen.update(surface());
         expect(inputs().comments).toBe(active.comments);
         expect(inputs().cardActions).toBe(active.cardActions);
+
+        const panel = () => screen.findByType<typeof ReviewCommentsPanel>(ReviewCommentsPanel).props;
+        const { onReply, onBulkTransition } = panel();
+        expect(onReply).toBeTypeOf('function');
+        expect(onBulkTransition).toBeTypeOf('function');
+        const updated = { ...original, body: 'comment changed in the active window', serverRevision: 2 };
+        await act(async () => recordReviewCommentWrites([updated], RUN.scope));
+        expect(panel().comments).toMatchObject([{ id: original.id, body: updated.body, serverRevision: 2 }]);
+        const stableHandlers = {
+            onReply: panel().onReply === onReply,
+            onBulkTransition: panel().onBulkTransition === onBulkTransition,
+        };
+        console.info('Review comment handler identities retained after a write', stableHandlers);
+        expect(stableHandlers).toEqual({ onReply: true, onBulkTransition: true });
+
         await screen.pressByTestIdAsync('comments-show-history');
         const history = inputs();
         await screen.update(surface());
         expect(inputs().comments).toBe(history.comments);
         expect(inputs().cardActions).toBe(history.cardActions);
-        await act(async () => recordReviewCommentWrites([{ ...original, state: 'resolved', serverRevision: 2 }], RUN.scope));
-        expect(screen.getTextContent()).toContain('body');
+        await act(async () => recordReviewCommentWrites([{ ...updated, state: 'resolved', serverRevision: 3 }], RUN.scope));
+        expect(inputs().comments[0]).toMatchObject({ id: original.id, state: 'resolved', serverRevision: 3 });
         expect(inputs().comments).not.toBe(history.comments);
         expect(execute).toHaveBeenCalledTimes(1);
     });
@@ -207,18 +223,33 @@ describe('ReviewCommentsSessionSurface', () => {
     });
 
     it('refreshes a comment window after its last placement closes and reopens', async () => {
-        let current = comment({ body: 'Before closing' });
-        const execute = vi.fn(async () => ({ items: [current], cursor: null }));
+        let current = comment({ state: 'open', body: 'Before closing' });
+        const execute = vi.fn(async (action: ActionId, _input: unknown) => {
+            if (action === 'reviews.comments.list') return { items: [current], cursor: null };
+            if (action === 'reviews.comments.reply') return {
+                parent: current,
+                comment: comment({ id: 'reopened-reply', parentCommentId: current.id, threadId: current.threadId, body: 'Reply after reopening' }),
+            };
+            throw new Error(`Unexpected comment operation ${action}`);
+        });
         const surface = (open: boolean) => <ReviewCommentsSessionSurface scope={RUN.scope} projectId="project-1"
             header="external" open={open} execute={execute} />;
         const screen = await renderScreen(surface(true));
         await flushHookEffects();
+        expect(screen.getTextContent()).toContain('Before closing');
         await screen.update(surface(false));
-        current = comment({ body: 'Written while closed', serverRevision: 2 });
+        current = { ...current, body: 'Written while closed', serverRevision: 7 };
         await screen.update(surface(true));
         await flushHookEffects();
         expect(screen.getTextContent()).toContain('Written while closed');
+        expect(screen.getTextContent()).not.toContain('Before closing');
         expect(execute).toHaveBeenCalledTimes(2);
+        modalMock.prompt.mockResolvedValue('Reply after reopening');
+        await screen.pressByTestIdAsync('review-comment-comment-1-reply');
+        await flushHookEffects();
+        expect(execute).toHaveBeenLastCalledWith('reviews.comments.reply', expect.objectContaining({
+            parentCommentId: current.id, expectedParentServerRevision: 7, body: 'Reply after reopening',
+        }));
     });
 
     let initialLanguage: ReturnType<typeof getPreferredLanguage>;

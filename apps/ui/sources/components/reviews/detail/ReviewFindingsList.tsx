@@ -76,7 +76,7 @@ const FindingRow = React.memo(function FindingRow(props: Readonly<{
  * then one section per severity holding the rows. Each row is the shared finding row the Run page, PR and
  * Inbox draw (`renderRow`); this owner only filters and groups them.
  */
-export function ReviewFindingsList(
+export const ReviewFindingsList = React.memo(function ReviewFindingsList(
   props: Readonly<{
     rows: readonly ReviewFindingsListRow[];
     /** `selection` is set while selecting: the row draws its check in its glyph's place and pressing it selects. */
@@ -212,7 +212,7 @@ export function ReviewFindingsList(
       {props.after ?? null}
     </View>
   );
-}
+});
 
 const FINDINGS_LOADING: ItemLoadState = Object.freeze({ kind: 'loading' });
 
