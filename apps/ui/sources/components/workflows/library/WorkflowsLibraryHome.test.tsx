@@ -126,14 +126,32 @@ let previousAppliedSnapshot = getAppliedActiveServerSnapshot();
 let previousRuntimeAvailable = isAppliedActiveServerRuntimeAvailable();
 let singleton: Awaited<ReturnType<typeof loadSyncSingletonForTests>> | undefined;
 let fixtureHome = 0;
-it('offers a checkout before discovering repository workflows', async () => {
+it('offers a checkout, a Machine first, before discovering repository workflows', async () => {
+    const { createMachineFixture, createPlainMachineRowFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
+    const { sync } = await import('@/sync/sync');
     execute.mockImplementation(async (actionId: string) => {
         if (actionId === 'workflow.definition.list') return { ok: true, result: { definitions: [] } };
         if (actionId === 'workflow.run.list') return { ok: true, result: { runs: [] } };
         throw new Error(`Unexpected Action ${actionId}`);
     });
     const screen = await renderScreen(<WorkflowsLibraryHome />, { wrapper: Wrapper });
-    expect(screen.findHostByTestId('workflow-repository:choose')).not.toBeNull();
+    // No Machine holds a checkout yet: one line leads to adding one, and no picker stands empty.
+    await vi.waitFor(() => expect(screen.findHostByTestId('workflow-repository:choose:needs-machine')).not.toBeNull(), { timeout: 3000 });
+    expect(screen.findHostByTestId('agent-input-machine-chip')).toBeNull();
+    expect(screen.findHostByTestId('agent-input-path-chip')).toBeNull();
+    await screen.pressByTestIdAsync('workflow-repository:choose:needs-machine:action');
+    expect(routerPush).toHaveBeenCalledWith('/settings/machines/add');
+    // The Machine arrives while the page is open; the folder waits, disabled, until it is chosen.
+    const machine = createMachineFixture({ id: 'm1', activeAt: Date.now() });
+    machineRows = [createPlainMachineRowFixture({ id: machine.id, accountId: 'account-a', machine })];
+    await act(async () => { await sync.refreshMachines(); });
+    await vi.waitFor(() => expect(screen.findHostByTestId('agent-input-machine-chip')).not.toBeNull(), { timeout: 3000 });
+    expect(screen.findHostByTestId('workflow-repository:choose:needs-machine')).toBeNull();
+    const folder = () => screen.findAllByTestId('agent-input-path-chip').find((node) => typeof node.props.accessibilityLabel === 'string');
+    expect(folder()?.props.disabled).toBe(true);
+    const { WorkflowProjectTargetControl } = await import('../editor/WorkflowProjectTargetControl');
+    await act(async () => { screen.findByType(WorkflowProjectTargetControl).props.onChange({ machineId: machine.id, directory: '' }); });
+    expect(folder()?.props.disabled).toBe(false);
     expect(execute.mock.calls.some(([, input]) => input?.includeRepo === true)).toBe(false);
     await screen.unmount();
 });

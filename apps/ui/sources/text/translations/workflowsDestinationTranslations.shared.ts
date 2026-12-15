@@ -9,6 +9,7 @@ export const en = {
         title: "Repository workflows",
         checkout: "Repository checkout",
         machineCheckoutRequired: "Repository workflows require a checkout on a Machine. This Session uses a managed workspace.",
+        needsMachine: "A repository checkout lives on one of your machines.",
         empty: "No workflows in this checkout",
         invalid: "Invalid YAML",
         trusted: "Trusted",

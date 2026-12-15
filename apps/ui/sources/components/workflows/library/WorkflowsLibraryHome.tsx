@@ -441,6 +441,8 @@ export function WorkflowsLibraryHome(): React.ReactElement {
                                 presentation={display.presentation}
                                 detail="none"
                                 scroll={display.presentation === 'grid' ? 'page' : 'page-virtualized'}
+                                // The toolbar is the page's own line above the table.
+                                sheetAfter="line"
                                 // The column binding stays fixed for the mounted Collection (its column hook is chosen once):
                                 // toggling it with the presentation crashed the Table ⇄ Cards switch. Cards declare no fields.
                                 columns={columns}

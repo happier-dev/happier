@@ -131,7 +131,7 @@ function WorkflowRepositoryCopySheet({ definitionId, lifetime, onRemove, onClose
     </View>;
     return <ScrollView contentContainerStyle={styles.sheet} keyboardShouldPersistTaps="handled" testID="workflow-repository-copy">
         {exported ? <>
-            <WorkflowRepositoryTarget testID="workflow-repository-copy:checkout" target={target} lifetime={lifetime}
+            <WorkflowRepositoryTarget testID="workflow-repository-copy:checkout" target={target} lifetime={lifetime} onLeave={onClose}
                 onChange={value => { if (!operation.current) { setTarget(value); setReplacement(null); setFailure(null); } }} />
             {/* The file name continues the repository's workflow folder, drawn in the field before the text. */}
             <FieldTextInput testID="workflow-repository-copy:path" accessibilityLabel={t('common.path')}

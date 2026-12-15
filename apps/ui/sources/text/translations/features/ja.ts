@@ -22155,6 +22155,7 @@ const ja: WorkflowsDestinationTranslations = {
         title: "リポジトリのワークフロー",
         checkout: "リポジトリのチェックアウト",
         machineCheckoutRequired: "リポジトリワークフローにはマシン上のチェックアウトが必要です。このセッションではマネージドワークスペースを使用しています。",
+        needsMachine: "リポジトリのチェックアウトは、お使いのマシン上にあります。",
         empty: "このチェックアウトにワークフローはありません",
         invalid: "無効な YAML",
         trusted: "信頼済み",

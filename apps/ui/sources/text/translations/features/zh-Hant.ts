@@ -22115,6 +22115,7 @@ const zhHant: WorkflowsDestinationTranslations = {
         title: "儲存庫工作流程",
         checkout: "儲存庫工作副本",
         machineCheckoutRequired: "儲存庫工作流程需要機器上的簽出目錄。此工作階段使用受管理的工作區。",
+        needsMachine: "儲存庫的簽出目錄位於你的某台機器上。",
         empty: "此工作副本沒有工作流程",
         invalid: "無效的 YAML",
         trusted: "受信任",

@@ -22237,6 +22237,7 @@ const ca: WorkflowsDestinationTranslations = {
         title: "Fluxos de treball del repositori",
         checkout: "Còpia de treball del repositori",
         machineCheckoutRequired: "Els fluxos de treball del repositori requereixen una còpia de treball en una màquina. Aquesta sessió utilitza un espai de treball gestionat.",
+        needsMachine: "Una còpia de treball del repositori és en una de les teves màquines.",
         empty: "No hi ha fluxos de treball en aquesta còpia",
         invalid: "YAML no vàlid",
         trusted: "De confiança",

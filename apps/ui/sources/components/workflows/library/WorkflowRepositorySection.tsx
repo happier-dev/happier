@@ -5,6 +5,7 @@ import { StyleSheet } from 'react-native-unistyles';
 import { HostCollection as Collection, useHappierCollection, type CollectionAnatomy } from '@happier-dev/plugin-ui';
 import { WORKFLOW_REPOSITORY_DIRECTORY_V1 } from '@happier-dev/protocol/workflows/workflowDefinitionRefV1';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
+import { useAddMachineAction } from '@/components/settings/machines/collection/useAddMachineAction';
 import { CoreCollectionScope } from '@/components/ui/lists/collection/CoreCollectionScope';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
@@ -15,7 +16,7 @@ import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAcco
 import { createRepositoryWorkflowEditorRoute } from '@/sync/domains/workflows/workflowRepositoryEditorSeed';
 import type { RepositoryWorkflowRow } from '@/sync/domains/workflows/workflowRepositoryActions';
 import { isWorkflowProjectTarget, type WorkflowAuthoringTarget } from '@/sync/domains/workflows/workflowProjectTarget';
-import { useServerScopedMachine } from '@/sync/store/hooks';
+import { useIsMachineListSettled, useMachineListForServerSelection, useServerScopedMachine } from '@/sync/store/hooks';
 import type { Machine } from '@/sync/domains/state/storageTypes';
 
 const selectMachineDisplayName = (machine: Machine | null): string | null => (machine ? getMachineDisplayName(machine) : null);
@@ -52,13 +53,22 @@ const anatomy: CollectionAnatomy<RepositoryWorkflowRow> = {
     columnTitles: { title: t('workflows.destination.columns.workflow') },
 };
 
+const hasNoMachine = (machines: readonly unknown[]): boolean => machines.length === 0;
+
+/** The checkout whose workflows are shown or written. Without any Machine there is none to choose: one line adds the first. */
 export function WorkflowRepositoryTarget(props: Readonly<{
     target: WorkflowAuthoringTarget | null;
     onChange: (target: WorkflowAuthoringTarget) => void;
     lifetime: ServerAccountScopeLifetime | null;
     testID: string;
+    /** Closes a sheet this stands in, so the person lands on the page that adds a Machine. */
+    onLeave?: () => void;
 }>) {
+    const addMachine = useAddMachineAction(useRouter());
     const serverId = props.lifetime?.scope.serverId;
+    // A Machine on another Home holds no checkout this section can read.
+    const machineListSettled = useIsMachineListSettled(serverId);
+    const homeHasNoMachine = useMachineListForServerSelection(serverId ?? null, hasNoMachine) && machineListSettled;
     const machineName = useServerScopedMachine(serverId, props.target?.machineId, selectMachineDisplayName);
     const machineHomeDir = useServerScopedMachine(serverId, props.target?.machineId, selectMachineHomeDir);
     const project = props.target && isWorkflowProjectTarget(props.target) ? props.target : null;
@@ -68,6 +78,12 @@ export function WorkflowRepositoryTarget(props: Readonly<{
     const repoRoot = scm?.repo.rootPath;
     const subtitle = [repoRoot && repoRoot !== scope?.rootPath ? formatPathRelativeToHome(repoRoot, machineHomeDir) : null,
         scm?.branch.head].filter(Boolean).join(' · ');
+    if (homeHasNoMachine && props.target === null) return <SectionContentRow showDivider={false}>
+        <SurfaceStateCard testID={`${props.testID}:needs-machine`} size="line" kind="empty"
+            title={t('workflows.destination.repository.needsMachine')}
+            action={{ label: addMachine.label, testID: `${props.testID}:needs-machine:action`,
+                onPress: () => { props.onLeave?.(); addMachine.onPress(); } }} />
+    </SectionContentRow>;
     return <View testID={props.testID}>
         <WorkflowProjectTargetControl testIDPrefix={props.testID} presentation="field"
             title={t('workflows.destination.repository.checkout')} subtitle={subtitle || undefined} target={props.target}

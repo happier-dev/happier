@@ -22299,6 +22299,7 @@ const fr: WorkflowsDestinationTranslations = {
         title: "Flux de travail du dépôt",
         checkout: "Copie de travail du dépôt",
         machineCheckoutRequired: "Les flux de travail du dépôt nécessitent une copie de travail sur une machine. Cette session utilise un espace de travail géré.",
+        needsMachine: "Une copie de travail du dépôt se trouve sur l’une de tes machines.",
         empty: "Aucun flux de travail dans cette copie",
         invalid: "YAML non valide",
         trusted: "Approuvé",

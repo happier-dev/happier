@@ -22095,6 +22095,7 @@ const zhHans: WorkflowsDestinationTranslations = {
         title: "仓库工作流",
         checkout: "仓库工作副本",
         machineCheckoutRequired: "仓库工作流需要机器上的检出目录。此会话使用托管工作区。",
+        needsMachine: "仓库的检出目录位于你的某台机器上。",
         empty: "此工作副本没有工作流",
         invalid: "无效的 YAML",
         trusted: "受信任",
