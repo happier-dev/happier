@@ -24,8 +24,8 @@ test('the configured stable Homebrew publication follows its own verified CLI an
   assert.match(channelPlan.outputs.publish_homebrew_tap_needed, /vars\.HOMEBREW_TAP_REPO_NAME != ''/);
   assert.match(job.if, /inputs\.dry_run != true/);
   assert.match(job.if, /fromJSON\(needs\.plan\.outputs\.value \|\| '\{\}'\)\.publish_homebrew_tap_needed == 'true'/);
-  assert.match(job.if, /needs\.publish_cli_binaries\.outputs\.version != ''/);
-  assert.ok(job.needs.includes('publish_cli_binaries'));
+  assert.match(job.if, /needs\.release_graph\.outputs\.version != ''/);
+  assert.ok(job.needs.includes('release_graph'));
   assert.ok(!job.needs.includes('release_verify'));
   assert.ok(jobs.release_verify.needs.includes('publish_homebrew_tap'));
   const projection = jobs.release_status.steps.find((step) => step.name === 'Project release status facts');
@@ -39,10 +39,10 @@ test('a resumed release whose CLI promotion already completed still publishes th
   assert.ok(job.needs.includes('plan'), 'the job consumes the admitted plan and its resume results');
   assert.match(
     condition,
-    /\(needs\.publish_cli_binaries\.outputs\.rolling_result == 'success' \|\| fromJSON\(needs\.plan\.outputs\.value \|\| '\{\}'\)\.resume_cli_rolling_complete == 'true'\)/,
+    /\(needs\.release_graph\.outputs\.rolling_result == 'success' \|\| fromJSON\(needs\.plan\.outputs\.value \|\| '\{\}'\)\.resume_cli_rolling_complete == 'true'\)/,
     'CLI promotion in this run or a verified completed promotion in the resumed origin run',
   );
-  const version = "needs.publish_cli_binaries.outputs.version";
+  const version = "needs.release_graph.outputs.version";
   assert.ok(condition.includes(`${version} != ''`), 'a published or resumed CLI version is required');
   for (const step of job.steps.filter((candidate) => candidate.env?.CLI_VERSION !== undefined)) {
     assert.equal(step.env.CLI_VERSION, `\${{ ${version} }}`, `${step.name} renders/commits the published or resumed version`);

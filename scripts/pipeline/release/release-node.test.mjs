@@ -1,11 +1,13 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { createReleaseNodeExecutor } from './release-node.mjs';
+import { RELEASE_NODES } from './release-graph.mjs';
 
 test('CLI verification refuses a published tag whose downloaded assets lack the signed envelope', async (t) => {
   const operationDir = await mkdtemp(join(tmpdir(), 'happier-verify-node-'));
@@ -35,7 +37,7 @@ esac
     artifactDir: () => operationDir,
   });
   await assert.rejects(verify({ id: 'cli:verify' }, { admitted: {
-    sourceSha, repository: 'happier-dev/happier', environment: 'dev', cliVersion: version,
+    sourceSha, repository: 'happier-dev/happier', environment: 'dev', versions: { cli: version },
   } }), /missing checksums-happier-v1\.2\.3-dev\.1\.txt or its Minisign signature/u);
 });
 
@@ -71,7 +73,6 @@ test('one build process produces independently staged Linux-hosted targets witho
     await mkdir(assets, { recursive: true });
     for (const target of targets) await writeFile(join(assets, 'happier-v1.2.3-' + target + '.tar.gz'), target);
   `);
-  const { RELEASE_NODES } = await import('./release-graph.mjs');
   const nodes = RELEASE_NODES.filter((node) => node.target);
   const artifactDir = (id) => join(operationDir, id.replace(/^cli:build-/u, 'build-'));
   const { buildCliTargets } = createReleaseNodeExecutor({
@@ -81,7 +82,7 @@ test('one build process produces independently staged Linux-hosted targets witho
     secrets: () => assert.fail('CLI builds never read Keychain secrets'),
   });
   const sourceSha = 'a'.repeat(40);
-  await buildCliTargets(nodes, { admitted: { sourceSha, repository: 'happier-dev/happier', environment: 'production', cliVersion: '1.2.3' } });
+  await buildCliTargets(nodes, { admitted: { sourceSha, repository: 'happier-dev/happier', environment: 'production', versions: { cli: '1.2.3' } } });
   assert.equal(await readFile(callLog, 'utf8'), JSON.stringify(nodes.map(({ target }) => target)) + '\n');
   for (const { id, target } of nodes) {
     assert.equal(await readFile(join(artifactDir(id), `happier-v1.2.3-${target}.tar.gz`), 'utf8'), target);
@@ -119,7 +120,7 @@ test('concurrent CLI builds stage the first target before starting the second bu
       return candidate;
     },
   });
-  const options = { admitted: { sourceSha: 'a'.repeat(40), environment: 'production', cliVersion: '1.2.3' } };
+  const options = { admitted: { sourceSha: 'a'.repeat(40), environment: 'production', versions: { cli: '1.2.3' } } };
   await Promise.all([buildCliTargets([first], options), buildCliTargets([second], options)]);
 
   assert.deepEqual(stagedAtCandidateAccess, [false, true], 'the second build accessed the candidate before the first archive was staged');
@@ -127,4 +128,210 @@ test('concurrent CLI builds stage the first target before starting the second bu
     'start darwin-arm64\nend darwin-arm64\nstart darwin-x64\nend darwin-x64\n');
   assert.equal(await readFile(firstArchive, 'utf8'), first.target);
   assert.equal(await readFile(secondArchive, 'utf8'), second.target);
+});
+
+test('the HStack build reads the shared launcher and produces an opaque candidate without signing secrets', async (t) => {
+  const operationDir = await mkdtemp(join(tmpdir(), 'happier-stack-build-'));
+  t.after(() => rm(operationDir, { recursive: true, force: true }));
+  const candidate = join(operationDir, 'candidate');
+  const scripts = join(candidate, 'scripts/pipeline/release');
+  const artifactDir = (id) => join(operationDir, id.replace(':', '-'));
+  await mkdir(scripts, { recursive: true });
+  await mkdir(artifactDir('shared:windows-launcher'));
+  await writeFile(join(artifactDir('shared:windows-launcher'), 'happier-service-launcher.exe'), 'shared-launcher');
+  await writeFile(join(scripts, 'build-hstack-binaries.mjs'), `
+    import assert from 'node:assert/strict';
+    import { mkdir, readFile, writeFile } from 'node:fs/promises';
+    assert.equal(process.env.MINISIGN_SECRET_KEY, undefined);
+    const launcher = await readFile('packages/cli-common/native/windows/bin/windows-x64/happier-service-launcher.exe');
+    await mkdir('dist/release-assets/stack', { recursive: true });
+    const version = process.argv[process.argv.indexOf('--version') + 1];
+    await writeFile('dist/release-assets/stack/hstack-v' + version + '-windows-x64.tar.gz', launcher);
+  `);
+  const { execute } = createReleaseNodeExecutor({
+    controlRoot: operationDir, candidateRoot: async () => candidate, artifactDir,
+    env: { ...process.env, MINISIGN_SECRET_KEY: 'secret' },
+    secrets: () => assert.fail('an untrusted build cannot read signing credentials'),
+  });
+  const result = await execute(RELEASE_NODES.find(({ id }) => id === 'stack:build'), { admitted: {
+    environment: 'dev', sourceSha: 'a'.repeat(40), versions: { cli: '1.2.3-dev.1', stack: '4.5.6-dev.7' },
+  } });
+  assert.equal(result.version, '4.5.6-dev.7');
+  assert.equal(await readFile(join(artifactDir('stack:build'), 'hstack-v4.5.6-dev.7-windows-x64.tar.gz'), 'utf8'), 'shared-launcher');
+});
+
+test('the trusted install adds the UI-pinned Sentry uploader without workspace lifecycle scripts', async (t) => {
+  const operationDir = await mkdtemp(join(tmpdir(), 'happier-isolated-sentry-'));
+  t.after(() => rm(operationDir, { recursive: true, force: true }));
+  const root = join(operationDir, 'control');
+  const repoRoot = fileURLToPath(new URL('../../../', import.meta.url));
+  for (const dir of ['apps/ui', 'packages/release-runtime', 'packages/cli-common', 'scripts/workspaces']) {
+    await mkdir(join(root, dir), { recursive: true });
+  }
+  for (const file of ['package.json', 'apps/ui/package.json', 'yarn.lock']) {
+    await copyFile(join(repoRoot, file), join(root, file));
+  }
+  for (const name of ['release-runtime', 'cli-common']) {
+    await writeFile(join(root, 'packages', name, 'package.json'), JSON.stringify({ name: `@happier-dev/${name}`, version: '1.2.3' }));
+  }
+  await writeFile(join(root, 'scripts/workspaces/ensureWorkspacePackagesBuiltCli.mjs'), '');
+  // Yarn is the system boundary. Record the install plan and materialize the workspace links Yarn would create.
+  await writeFile(join(operationDir, 'yarn'), `#!/usr/bin/env node
+const { mkdirSync, readFileSync, symlinkSync, writeFileSync } = require('node:fs');
+const { join } = require('node:path');
+const assert = require('node:assert/strict');
+const args = process.argv.slice(2);
+assert.ok(args.includes('--frozen-lockfile'));
+assert.ok(args.includes('--ignore-scripts'));
+const isolated = args[args.indexOf('--cwd') + 1];
+const manifest = JSON.parse(readFileSync(join(isolated, 'package.json'), 'utf8'));
+assert.deepEqual(manifest.workspaces.sort(), ['packages/cli-common', 'packages/release-runtime']);
+const modules = join(isolated, 'node_modules', '@happier-dev');
+mkdirSync(modules, { recursive: true });
+for (const name of ['cli-common', 'release-runtime']) symlinkSync(join(isolated, 'packages', name), join(modules, name));
+writeFileSync(join(process.cwd(), 'install-plan.json'), JSON.stringify(manifest.dependencies ?? {}));
+`, { mode: 0o755 });
+  execFileSync(process.execPath, [join(repoRoot, 'scripts/pipeline/release/install-signing-dependencies.mjs')], {
+    cwd: root, env: { ...process.env, RUNNER_TEMP: operationDir, PATH: `${operationDir}:${process.env.PATH}` },
+  });
+  const expected = JSON.parse(await readFile(join(root, 'apps/ui/package.json'), 'utf8')).dependencies['@sentry/react-native'];
+  assert.deepEqual(JSON.parse(await readFile(join(root, 'install-plan.json'), 'utf8')), { '@sentry/react-native': expected });
+});
+
+test('web publish hands the candidate source maps to the trusted uploader and publishes its release notes', async (t) => {
+  const operationDir = await mkdtemp(join(tmpdir(), 'happier-web-publish-'));
+  t.after(() => rm(operationDir, { recursive: true, force: true }));
+  const candidate = join(operationDir, 'candidate');
+  const control = join(operationDir, 'control');
+  const candidateScripts = join(candidate, 'scripts/pipeline/release');
+  const controlScripts = join(control, 'scripts/pipeline/release');
+  const uploader = join(control, 'apps/ui/node_modules/@sentry/react-native/scripts');
+  await Promise.all([join(candidateScripts, 'release-notes'), controlScripts, uploader,
+    join(control, 'scripts/pipeline/expo')].map((dir) => mkdir(dir, { recursive: true })));
+  await writeFile(join(operationDir, 'corepack'), `#!/bin/sh
+test -z "$SENTRY_AUTH_TOKEN" && test -z "$MINISIGN_SECRET_KEY" || exit 1
+touch release-notes-parsed
+`, { mode: 0o755 });
+  await writeFile(join(candidateScripts, 'release-notes/build-release-notes-assets.mjs'), `
+    import { access, mkdir, writeFile } from 'node:fs/promises';
+    await access('release-notes-parsed');
+    const dir = process.argv.at(-1);
+    await mkdir(dir, { recursive: true });
+    await writeFile(dir + '/notes.json', 'candidate notes');
+  `);
+  await writeFile(join(candidateScripts, 'build-ui-web-bundle.mjs'), `
+    import assert from 'node:assert/strict';
+    import { execFileSync } from 'node:child_process';
+    import { mkdir, writeFile } from 'node:fs/promises';
+    assert.equal(process.env.SENTRY_AUTH_TOKEN, undefined);
+    assert.equal(process.env.MINISIGN_SECRET_KEY, undefined);
+    const version = process.argv.at(-1);
+    assert.equal(process.env.EXPO_PUBLIC_SENTRY_RELEASE, version);
+    const name = 'happier-ui-web-v' + version + '-web-any';
+    const dir = 'dist/release-assets/ui-web';
+    await mkdir(dir + '/' + name, { recursive: true });
+    await writeFile(dir + '/' + name + '/candidate.js.map', 'candidate source map');
+    execFileSync('tar', ['-czf', dir + '/' + name + '.tar.gz', '-C', dir, name]);
+  `);
+  // The host archive adapter in this fixture uses tar. The Sentry helper still
+  // resolves and spawns the uploader pinned by the trusted UI workspace.
+  await writeFile(join(controlScripts, 'node-archive.mjs'), `
+    import { execFileSync } from 'node:child_process';
+    import { mkdir } from 'node:fs/promises';
+    const [archive, directory] = [process.argv[3], process.argv[5]];
+    await mkdir(directory, { recursive: true });
+    execFileSync('tar', ['-xzf', archive, '-C', directory]);
+  `);
+  await copyFile(fileURLToPath(new URL('../expo/sentry-upload-sourcemaps.mjs', import.meta.url)),
+    join(control, 'scripts/pipeline/expo/sentry-upload-sourcemaps.mjs'));
+  await writeFile(join(control, 'apps/ui/package.json'), '{}');
+  await copyFile(fileURLToPath(new URL('../../../apps/ui/appProjectConfig.cjs', import.meta.url)),
+    join(control, 'apps/ui/appProjectConfig.cjs'));
+  await writeFile(join(uploader, 'expo-upload-sourcemaps.js'), `
+    const assert = require('node:assert/strict');
+    const { readFileSync, writeFileSync } = require('node:fs');
+    assert.equal(process.env.SENTRY_AUTH_TOKEN, 'fixture-sentry');
+    assert.equal(process.env.SENTRY_ORG, 'happier-devs');
+    assert.equal(process.env.SENTRY_PROJECT, 'happier-ui');
+    assert.equal(process.env.SENTRY_URL, 'https://sentry.io/');
+    assert.equal(process.env.MINISIGN_SECRET_KEY, undefined);
+    assert.equal(process.env.GH_TOKEN, undefined);
+    writeFileSync('../../uploaded', process.env.SENTRY_RELEASE + ':' + readFileSync(process.argv[2] + '/candidate.js.map', 'utf8'));
+  `);
+  await writeFile(join(controlScripts, 'publish-ui-web.mjs'), `
+    import assert from 'node:assert/strict';
+    import { readFile, writeFile } from 'node:fs/promises';
+    assert.ok(process.argv.includes('--prepared-artifacts'));
+    assert.equal(process.argv[process.argv.indexOf('--phase') + 1], 'publish-immutable');
+    await writeFile('published', await readFile('dist/release-notes-assets/notes.json'));
+  `);
+
+  const env = { ...process.env, PATH: `${operationDir}:${process.env.PATH}`, SENTRY_AUTH_TOKEN: 'fixture-sentry',
+    MINISIGN_SECRET_KEY: 'fixture-signing', GH_TOKEN: 'fixture-github' };
+  const { execute } = createReleaseNodeExecutor({
+    controlRoot: control, candidateRoot: async () => candidate, trustedRoot: async () => control, env,
+    secrets: async () => ({ env, secretValues: [] }), artifactDir: (id) => join(operationDir, id.replace(':', '-')),
+  });
+  const admitted = { environment: 'dev', sourceSha: 'a'.repeat(40),
+    versions: { 'ui-web': '1.2.3-dev.4' }, baseVersions: { 'ui-web': '1.2.3' } };
+
+  await execute(RELEASE_NODES.find(({ id }) => id === 'ui-web:build'), { admitted });
+  const result = await execute(RELEASE_NODES.find(({ id }) => id === 'ui-web:publish'), { admitted });
+  assert.equal(result.tag, 'ui-web-v1.2.3-dev.4');
+  assert.equal(await readFile(join(control, 'uploaded'), 'utf8'), '1.2.3-dev.4:candidate source map');
+  assert.equal(await readFile(join(control, 'published'), 'utf8'), 'candidate notes');
+});
+
+test('the server candidate rejects mismatched authorized server and relay versions before building', async (t) => {
+  const operationDir = await mkdtemp(join(tmpdir(), 'happier-server-source-'));
+  t.after(() => rm(operationDir, { recursive: true, force: true }));
+  await Promise.all(['apps/server', 'packages/relay-server', 'scripts/pipeline/release'].map((dir) =>
+    mkdir(join(operationDir, dir), { recursive: true })));
+  await writeFile(join(operationDir, 'scripts/pipeline/release/publish-server-runtime.mjs'),
+    "throw new Error('an invalid candidate reached the build process');");
+  await writeFile(join(operationDir, 'apps/server/package.json'), '{"version":"1.2.3"}');
+  await writeFile(join(operationDir, 'packages/relay-server/package.json'), '{"version":"1.2.4"}');
+  const { execute } = createReleaseNodeExecutor({
+    controlRoot: operationDir, candidateRoot: async () => operationDir, env: process.env,
+    artifactDir: () => join(operationDir, 'artifacts'),
+  });
+  const admitted = { environment: 'dev', sourceSha: 'a'.repeat(40),
+    versions: { server: '1.2.3-dev.1' }, baseVersions: { server: '1.2.3' } };
+
+  await assert.rejects(execute(RELEASE_NODES.find(({ id }) => id === 'server:build'), { admitted }),
+    /Authorized server and relay versions must match/u);
+});
+
+test('server rolling promotion retries only exit 75, with a second hosted attempt marked final', async (t) => {
+  const operationDir = await mkdtemp(join(tmpdir(), 'happier-server-retry-'));
+  t.after(() => rm(operationDir, { recursive: true, force: true }));
+  const scripts = join(operationDir, 'scripts/pipeline/release');
+  await mkdir(scripts, { recursive: true });
+  await writeFile(join(scripts, 'publish-server-runtime.mjs'), `
+    import { appendFile, readFile } from 'node:fs/promises';
+    const calls = await readFile('calls', 'utf8').catch(() => '');
+    await appendFile('calls', 'attempt\\n');
+    if (!calls || process.env.KEEP_FAILING) process.exit(Number(process.env.FAILURE));
+  `);
+  const node = RELEASE_NODES.find(({ id }) => id === 'server:promote');
+  const env = { ...process.env, FAILURE: '75' };
+  const { execute } = createReleaseNodeExecutor({
+    controlRoot: operationDir, trustedRoot: async () => operationDir,
+    artifactDir: () => operationDir, env, secrets: async () => ({ env, secretValues: [] }),
+  });
+  const admitted = { environment: 'dev', sourceSha: 'a'.repeat(40),
+    versions: { server: '1.2.3-dev.2' }, baseVersions: { server: '1.2.3' } };
+
+  const local = await execute(node, { admitted });
+  assert.equal(local.tag, 'server-v1.2.3-dev.2');
+  assert.equal(await readFile(join(operationDir, 'calls'), 'utf8'), 'attempt\nattempt\n');
+
+  env.KEEP_FAILING = 'true';
+  const hosted = await execute(node, { admitted: { ...admitted, entry: 'node' } });
+  assert.equal(hosted.retryFreshRunner, true);
+  await assert.rejects(execute(node, { admitted: { ...admitted, entry: 'node', serverPromotionRetry: true } }), { exitCode: 75 });
+
+  env.FAILURE = '1';
+  await assert.rejects(execute(node, { admitted }), { exitCode: 1 });
+  assert.equal(await readFile(join(operationDir, 'calls'), 'utf8'), 'attempt\n'.repeat(5));
 });

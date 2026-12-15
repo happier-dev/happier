@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import YAML from 'yaml';
 const root=new URL('../../',import.meta.url).pathname;
-for(const name of ['publish-hstack-binaries.yml','publish-server-runtime.yml']) test(`${name}: one macOS signing allocation keeps both notarization paths`,()=>{
+for(const name of ['publish-server-runtime.yml']) test(`${name}: one macOS signing allocation keeps both notarization paths`,()=>{
 const job=YAML.parse(readFileSync(`${root}/.github/workflows/${name}`,'utf8')).jobs.finalize_darwin;
 assert.equal(job['runs-on'],'macos-15');assert.equal(job.strategy,undefined);
 assert.ok(job.steps.some(s=>s.uses==='./.github/actions/install-signing-dependencies'));

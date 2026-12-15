@@ -33,10 +33,10 @@ test('channel branches move only after every selected publication and deployment
     assert.ok(!ancestors('plan').has(id), 'candidate publication must precede channel promotion');
     const needs = Object.fromEntries(Object.keys(jobs).map((name) => [name, { result: 'success', outputs: {} }]));
     assert.equal(evaluate(jobs[id].if, needs, environment), true);
-    needs.publish_cli_binaries.result = 'failure';
+    needs.release_graph.result = 'failure';
     needs.release_verify.result = 'skipped';
     assert.equal(evaluate(jobs[id].if, needs, environment), false, 'failed CLI finalization cannot advance the channel');
-    needs.publish_cli_binaries.result = 'success';
+    needs.release_graph.result = 'success';
     needs.release_verify.result = 'success';
     for (const effect of effects) {
       needs[effect].result = 'failure';

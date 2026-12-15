@@ -64,6 +64,24 @@ test('server runtime publisher exposes separate unsigned candidate build and aut
   assert.match(wrapperSource, /publishing\/publish-binary-release\.mjs/);
 });
 
+test('an unsigned server build consumes its admitted version without consulting newer publications', () => {
+  const result = spawnSync(process.execPath, [
+    resolve(repoRoot, 'scripts/pipeline/release/publish-server-runtime.mjs'),
+    '--phase', 'build-candidate', '--channel', 'dev', '--version', '1.2.3-dev.4',
+    '--base-version', '1.2.3', '--authorized-sha', 'a'.repeat(40),
+    '--check-installers', 'false', '--dry-run',
+  ], {
+    cwd: repoRoot,
+    env: { ...process.env, GITHUB_TOKEN: '', GH_TOKEN: '',
+      HAPPIER_RELEASE_PUBLISHED_VERSIONS_JSON: JSON.stringify({ github: { server: ['server-v1.2.3-dev.5'] } }) },
+    encoding: 'utf8',
+  });
+
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /server-runtime: channel=dev tag=server-dev version=1\.2\.3-dev\.4/u);
+  assert.doesNotMatch(result.stdout, /publish-gh-release|promote-rolling-release/u);
+});
+
 test('server runtime publisher preserves exhausted rolling-upload connectivity for the workflow retry boundary', () => {
   const fixtureDir = mkdtempSync(join(tmpdir(), 'happier-server-promotion-exit-'));
   const binDir = join(fixtureDir, 'bin');

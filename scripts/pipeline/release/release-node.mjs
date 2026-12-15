@@ -1,19 +1,25 @@
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { copyFile, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import { cp, copyFile, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { basename, dirname, join } from 'node:path';
 import { pipeline } from 'node:stream/promises';
 import { createReleaseOutputRedactor } from '../lib/release-output-redaction.mjs';
 import { allowlistReleaseBuildEnv } from '../secrets/load-secrets.mjs';
 import { advanceIssueStage, snapshotOpenIssueNumbers } from '../github/reconcile-issue-stage.mjs';
-import { main as bindCandidateSource, resolvePublishedCandidate } from './verify-release-candidate-identity.mjs';
-import { inspectImmutableReleaseCandidate } from './lib/immutable-release-candidate.mjs';
-import { formatPublicReleaseChannel, normalizePublicReleaseChannel } from './lib/public-release-rings.mjs';
+import { resolvePublishedCandidate } from './verify-release-candidate-identity.mjs';
+import { readAuthorizedServerBaseVersion } from './publishing/authorized-server-version.mjs';
+import { releaseNodeVersion, RELEASE_PRODUCT_MANIFESTS } from './release-graph.mjs';
+import { inspectImmutableReleaseCandidate, resolveImmutableCandidateIdentity } from './lib/immutable-release-candidate.mjs';
+import { formatPublicReleaseChannel, getPublicReleaseRingEntry, normalizePublicReleaseChannel, resolveEmbeddedPolicyForChannel, resolveUiWebBuildEnvForChannel } from './lib/public-release-rings.mjs';
 
 export const nodeArtifact = (id) => `release-node-${id.replace(':', '-')}`;
 const launcher = 'happier-service-launcher.exe';
 const launcherPath = join('packages/cli-common/native/windows/bin/windows-x64', launcher);
+const darwinTargets = ['darwin-arm64', 'darwin-x64'];
+const isArchive = (name) => name.endsWith('.tar.gz');
+const productPublishers = { cli: 'publish-cli-binaries', stack: 'publish-hstack-binaries', server: 'publish-server-runtime', 'ui-web': 'publish-ui-web' };
+const releaseNotesAssets = 'dist/release-notes-assets';
 const linuxPtyPath = 'dist/native/node-pty/linux-arm64/pty.node';
 
 export async function runReleaseProcess(command, args, { cwd, env, secretValues = [], stdin = 'inherit' }) {
@@ -24,7 +30,9 @@ export async function runReleaseProcess(command, args, { cwd, env, secretValues 
     pipeline(child.stderr, createReleaseOutputRedactor(secretValues), process.stderr, { end: false }),
   ] : [];
   const [[code, signal]] = await Promise.all([once(child, 'close'), ...streams]);
-  if (code !== 0) throw new Error(`[release] ${basename(command)} failed with ${signal ?? `exit ${code}`}`);
+  if (code !== 0) {
+    throw Object.assign(new Error(`[release] ${basename(command)} failed with ${signal ?? `exit ${code}`}`), { exitCode: code });
+  }
 }
 
 async function stageFile(source, target) {
@@ -39,7 +47,7 @@ async function stageFiles(source, target, predicate) {
 
 export async function stageCliPublicationAssets(deps, artifactDir, assets) {
   await Promise.all(deps.flatMap((dep) => dep === 'cli:sign-darwin'
-    ? ['darwin-arm64', 'darwin-x64'].map((target) => stageFiles(join(artifactDir(dep), target), assets, (name) => !name.endsWith('.notary-log.json')))
+    ? darwinTargets.map((target) => stageFiles(join(artifactDir(dep), target), assets, (name) => !name.endsWith('.notary-log.json')))
     : [stageFiles(artifactDir(dep), assets, (name) => name.endsWith('.tar.gz'))]));
 }
 
@@ -50,13 +58,16 @@ export function createReleaseNodeExecutor({ controlRoot, candidateRoot, trustedR
   });
   const script = (root, name, args, environment, secretValues) => nodeScript(root, `scripts/pipeline/release/${name}.mjs`, args, environment, secretValues);
   const depsDirectory = (id) => artifactDir(id);
+  let candidateLauncher;
+  const stageLauncher = (root) => candidateLauncher ??= stageFile(join(depsDirectory('shared:windows-launcher'), launcher), join(root, launcherPath));
   const buildAndStageCliTargets = async (nodes, { admitted, env: nodeEnv = env }) => {
-    const { cliVersion: version, sourceSha, environment } = admitted;
+    const { sourceSha, environment } = admitted;
+    const version = releaseNodeVersion(admitted, nodes[0].id);
     const channel = formatPublicReleaseChannel(normalizePublicReleaseChannel(environment));
     const buildEnv = allowlistReleaseBuildEnv(nodeEnv);
     const root = await candidate();
     const targets = nodes.map(({ target }) => target);
-    if (targets.includes('windows-x64')) await stageFile(join(depsDirectory('shared:windows-launcher'), launcher), join(root, launcherPath));
+    if (targets.includes('windows-x64')) await stageLauncher(root);
     if (targets.includes('linux-arm64')) await stageFile(join(depsDirectory('cli:linux-arm64-pty'), 'pty.node'), join(root, linuxPtyPath));
     await script(root, 'build-cli-binaries', ['--channel', channel, '--version', version, '--targets', targets.join(',')], {
       ...buildEnv,
@@ -78,16 +89,27 @@ export function createReleaseNodeExecutor({ controlRoot, candidateRoot, trustedR
     cliBuildTail = cliBuildTail.then(build, build);
     return cliBuildTail;
   };
-  const execute = async (node, { admitted, env: nodeEnv = env }) => {
+  const execute = async (node, { admitted, env: nodeEnv = env, out = () => undefined }) => {
     if (node.target) return buildCliTargets([node], { admitted, env: nodeEnv });
-    const { cliVersion: version, baseVersion, sourceSha, repository, environment } = admitted;
-    const channel = formatPublicReleaseChannel(normalizePublicReleaseChannel(environment));
+    const { sourceSha, repository, environment } = admitted;
+    const ring = normalizePublicReleaseChannel(environment);
+    const channel = formatPublicReleaseChannel(ring);
+    const [product, phase] = node.id.split(':');
+    const version = releaseNodeVersion(admitted, node.id);
+    const baseVersion = admitted.baseVersions?.[product];
+    const assetsPath = `dist/release-assets/${product}`;
+    const allowStable = String(environment === 'production');
+    const policyEnv = { HAPPIER_EMBEDDED_POLICY_ENV: resolveEmbeddedPolicyForChannel(ring) };
+    const sourceEvidence = {
+      HAPPIER_RELEASE_SOURCE_CONTRACTS_RESULT: admitted.sourceContractsResult,
+      HAPPIER_RELEASE_TRUST_ROOTS_RESULT: admitted.trustRootsResult,
+    };
     const dir = artifactDir(node.id);
     await mkdir(dir, { recursive: true });
     const buildEnv = allowlistReleaseBuildEnv(nodeEnv);
     const trusted = async () => ({ ...await secrets(), root: await trustedRoot() });
     const { id } = node;
-    let result = { version, sourceSha };
+    let result = { ...(version && { version }), sourceSha };
     if (id === 'shared:windows-launcher') {
       const root = await candidate();
       await script(controlRoot, 'build-windows-service-launcher', ['--source-tree', root, '--out', join(root, launcherPath)], buildEnv);
@@ -99,46 +121,105 @@ export function createReleaseNodeExecutor({ controlRoot, candidateRoot, trustedR
       const require = createRequire(join(root, 'apps/cli/package.json'));
       require('node-pty');
       await copyFile(join(dirname(require.resolve('node-pty/package.json')), 'build/Release/pty.node'), join(dir, 'pty.node'));
-    } else if (id === 'cli:sign-darwin') {
+    } else if (phase === 'build') {
+      const root = await candidate();
+      const buildArgs = ['--channel', channel, '--version', version];
+      const buildPolicy = { ...buildEnv, ...policyEnv };
+      if (product === 'stack') {
+        await stageLauncher(root);
+        await script(root, 'build-hstack-binaries', buildArgs, buildPolicy);
+      } else if (product === 'server') {
+        const authorizedBaseVersion = await readAuthorizedServerBaseVersion(root);
+        await script(root, productPublishers.server, [...buildArgs, '--phase', 'build-candidate', '--base-version', authorizedBaseVersion,
+          '--authorized-sha', sourceSha, '--allow-stable', allowStable, '--run-contracts', 'auto', '--check-installers', 'true',
+          '--candidate-dir', assetsPath], buildPolicy);
+      } else if (product === 'ui-web') {
+        const webEnv = { ...buildPolicy, ...resolveUiWebBuildEnvForChannel(ring, {}),
+          EXPO_APP_SCHEME: getPublicReleaseRingEntry(ring).appScheme, EXPO_PUBLIC_SENTRY_RELEASE: version };
+        await runReleaseProcess('corepack', ['yarn', '--cwd', 'apps/ui', 'tsx', 'sources/scripts/parseReleaseNotes.ts'], { cwd: root, env: webEnv });
+        await nodeScript(root, 'scripts/pipeline/release/release-notes/build-release-notes-assets.mjs', ['--out-dir', releaseNotesAssets], webEnv);
+        await script(root, 'build-ui-web-bundle', buildArgs, webEnv);
+        await cp(join(root, releaseNotesAssets), join(dir, 'release-notes-assets'), { recursive: true });
+      }
+      await stageFiles(join(root, assetsPath), dir, isArchive);
+    } else if (phase === 'sign-darwin') {
       const credentials = await trusted();
       const input = join(dir, 'unsigned');
-      await Promise.all(node.deps.map((dep) => stageFiles(depsDirectory(dep), input, (name) => name.endsWith('.tar.gz'))));
+      await Promise.all(node.deps.map((dep) => stageFiles(depsDirectory(dep), input, isArchive)));
       await nodeScript(credentials.root, 'scripts/pipeline/run.mjs', [
         'release-sign-darwin', '--secrets-source', 'env', '--deploy-environment', environment,
-        '--product', 'cli', '--version', version, '--in', input, '--out', dir,
+        '--product', product === 'stack' ? 'hstack' : product, '--version', version, '--in', input, '--out', dir,
         ...(env.RELEASE_SIGNING_IDENTITY ? ['--identity', env.RELEASE_SIGNING_IDENTITY] : []),
       ], credentials.env, credentials.secretValues);
-    } else if (id === 'cli:publish' || id === 'cli:promote') {
+    } else if (phase === 'publish' || phase === 'promote') {
       const credentials = await trusted();
-      const args = ['--channel', channel, '--allow-stable', String(environment === 'production'), '--version', version,
+      const checkInstallers = product !== 'server' && (product !== 'ui-web' || phase === 'publish');
+      const args = ['--channel', channel, '--allow-stable', allowStable, '--version', version,
         '--base-version', baseVersion, '--authorized-sha', sourceSha, `--release-message=${admitted.releaseMessage ?? ''}`,
-        '--run-contracts', 'false', '--check-installers', 'true'];
-      if (id === 'cli:publish') {
-        const assets = join(credentials.root, 'dist/release-assets/cli');
-        await stageCliPublicationAssets(node.deps, depsDirectory, assets);
-        args.push('--phase', 'publish-immutable', '--prepared-artifacts');
+        '--run-contracts', 'false', '--check-installers', String(checkInstallers)];
+      if (phase === 'publish') {
+        const assets = join(credentials.root, assetsPath);
+        if (product === 'cli') {
+          await stageCliPublicationAssets(node.deps.filter((id) => id.startsWith('cli:')), depsDirectory, assets);
+        } else {
+          const build = depsDirectory(`${product}:build`);
+          await stageFiles(build, assets, (name) => isArchive(name) && (product === 'ui-web' || !name.includes('-darwin-')));
+          if (product !== 'ui-web') {
+            const signed = depsDirectory(`${product}:sign-darwin`);
+            await Promise.all(darwinTargets.map((target) => stageFiles(join(signed, target), assets, (name) => !name.endsWith('.notary-log.json'))));
+          } else {
+            await cp(join(build, 'release-notes-assets'), join(credentials.root, releaseNotesAssets), { recursive: true });
+            const release = `happier-ui-web-v${version}-web-any`;
+            const extractDir = join(dir, 'sourcemaps');
+            try {
+              await script(credentials.root, 'node-archive', [
+                '--extract-archive-path', join(assets, `${release}.tar.gz`), '--extract-dir', extractDir,
+              ], buildEnv);
+              // The isolated install has the pinned uploader. Pass its project
+              // identity directly so it never needs to start Expo configuration.
+              const { SENTRY_PROJECT_CONFIG: project } = createRequire(import.meta.url)(join(credentials.root, 'apps/ui/appProjectConfig.cjs'));
+              await nodeScript(credentials.root, 'scripts/pipeline/expo/sentry-upload-sourcemaps.mjs', [
+                '--ui-dir', join(credentials.root, 'apps/ui'), '--dist-dir', join(extractDir, release),
+              ], {
+                ...buildEnv, SENTRY_AUTH_TOKEN: credentials.env.SENTRY_AUTH_TOKEN, SENTRY_RELEASE: version,
+                SENTRY_ORG: project.organization, SENTRY_PROJECT: project.project, SENTRY_URL: project.url,
+              }, credentials.secretValues);
+            } finally {
+              await rm(extractDir, { recursive: true, force: true }).catch((error) => console.warn(`[release] source-map cleanup: ${error.message}`));
+            }
+          }
+        }
+        args.push('--phase', product === 'server' ? 'finalize-candidate' : 'publish-immutable', '--prepared-artifacts');
+        if (product === 'server') args.push('--publish-rolling', 'false');
       } else {
         args.push('--phase', 'promote-rolling');
       }
-      await script(credentials.root, 'publish-cli-binaries', args, {
-        ...credentials.env, HAPPIER_RELEASE_SOURCE_CONTRACTS_RESULT: admitted.sourceContractsResult,
+      const publish = () => script(credentials.root, productPublishers[product], args, {
+        ...credentials.env, ...policyEnv, ...sourceEvidence,
       }, credentials.secretValues);
-      result = { ...result, tag: `cli-v${version}` };
-    } else if (id === 'cli:verify') {
+      try {
+        await publish();
+      } catch (error) {
+        if (id !== 'server:promote' || error.exitCode !== 75 || admitted.serverPromotionRetry) throw error;
+        if (admitted.entry === 'node') {
+          result.retryFreshRunner = true;
+        } else {
+          console.warn('[release] retrying server rolling promotion after transient upload connectivity failure');
+          await publish();
+        }
+      }
+      result.tag = resolveImmutableCandidateIdentity({ product, version }).sourceTag;
+    } else if (phase === 'verify') {
       const credentials = await trusted();
-      result = await resolvePublishedCandidate({ product: 'cli', repository, channel, version, sourceSha }, credentials.env);
-      if (!result) throw new Error('[release] CLI immutable candidate is missing');
+      result = await resolvePublishedCandidate({ product, repository, channel, version, sourceSha }, credentials.env);
+      if (!result) throw new Error(`[release] ${product} immutable candidate is missing`);
       const downloaded = await mkdtemp(join(dir, 'verify-'));
       try {
         await nodeScript(controlRoot, 'scripts/pipeline/github/download-release-assets.mjs', [
           '--repository', repository, '--tag', result.tag, '--directory', downloaded,
         ], { ...buildEnv, GH_TOKEN: credentials.env.GH_TOKEN }, credentials.secretValues);
-        await bindCandidateSource([
-          '--repository', repository, '--channel', channel, '--candidate-cli-version', version,
-          '--candidate-source-sha', sourceSha,
-        ], credentials.env);
         const { checksumsName } = await inspectImmutableReleaseCandidate({
-          directory: downloaded, sourceTag: result.tag, expectedProduct: 'cli', expectedVersion: version,
+          directory: downloaded, sourceTag: result.tag, expectedProduct: product, expectedVersion: version,
         });
         await script(credentials.root, 'verify-artifacts', [
           '--artifacts-dir', downloaded, '--checksums', join(downloaded, checksumsName),
@@ -169,7 +250,10 @@ export function createReleaseNodeExecutor({ controlRoot, candidateRoot, trustedR
         await nodeScript(controlRoot, 'scripts/pipeline/github/promote-branch.mjs', ['--source', source, '--source-sha', sourceSha, '--target', 'main',
           '--mode', reset ? 'reset' : 'fast_forward', '--allow-reset', String(reset), '--confirm', `${reset ? 'reset' : 'promote'} main from ${source}`], credentials.env, credentials.secretValues);
       } else {
-        await nodeScript(controlRoot, 'scripts/pipeline/github/promote-release-latest.mjs', [], { ...credentials.env, CLI_VERSION: version }, credentials.secretValues);
+        const versions = Object.fromEntries(Object.keys(RELEASE_PRODUCT_MANIFESTS).map((product) => [
+          `${product.toUpperCase().replace('-', '_')}_VERSION`, out(`${product}:verify`)?.version,
+        ]));
+        await nodeScript(controlRoot, 'scripts/pipeline/github/promote-release-latest.mjs', [], { ...credentials.env, ...versions }, credentials.secretValues);
       }
     } else {
       throw new Error(`[release] unsupported node ${id}`);

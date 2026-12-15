@@ -27,6 +27,15 @@ on:
       candidate_cli_version:
         description: "Exact immutable CLI candidate version"
         type: string
+      candidate_stack_version:
+        description: "Exact immutable HStack candidate version"
+        type: string
+      candidate_server_version:
+        description: "Exact immutable server candidate version"
+        type: string
+      candidate_ui_web_version:
+        description: "Exact immutable UI web candidate version"
+        type: string
       source_binary_smoke_validated:
         description: "Whether the exact source already passed binary smoke"
         type: boolean
@@ -360,7 +369,6 @@ jobs:
         id: products
         env:
           VERIFICATION_INPUTS: ${{ toJSON(inputs) }}
-          REQUIRE_CLI_RESULT: ${{ github.event_name == 'workflow_dispatch' && github.workflow_ref == format('{0}/.github/workflows/release-verify.yml@{1}', github.repository, github.ref) && inputs.candidate_cli_version != '' }}
           CANDIDATE_RESULTS: ${{ toJSON(needs.verify_candidate.outputs) }}
           SUITE_RESULTS: ${{ needs.verify.outputs.suite_results || '{}' }}
         run: |
@@ -380,8 +388,13 @@ jobs:
             candidateResults: Object.fromEntries(Object.entries(JSON.parse(process.env.CANDIDATE_RESULTS)).map(([key, value]) => [key.replace(/_verified$/, ''), value])),
             suiteResults: JSON.parse(process.env.SUITE_RESULTS),
           });
-          if (process.env.REQUIRE_CLI_RESULT === 'true' && result.cli !== true) {
-            throw new Error('CLI candidate verification is incomplete.');
-          }
           appendFileSync(process.env.GITHUB_OUTPUT, Object.entries(result).map(([key, value]) => `${key}_verified=${value}\n`).join(''));
+          if (process.env.RUNNER_TEMP) appendFileSync(`${process.env.RUNNER_TEMP}/release-validation-results.json`, JSON.stringify(result));
           NODE
+      - name: Upload independent product verdicts
+        if: ${{ github.event_name == 'workflow_dispatch' && github.workflow_ref == format('{0}/.github/workflows/release-verify.yml@{1}', github.repository, github.ref) }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: release-validation-results
+          path: ${{ runner.temp }}/release-validation-results.json
+          if-no-files-found: error

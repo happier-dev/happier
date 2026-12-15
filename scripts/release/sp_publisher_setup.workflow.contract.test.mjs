@@ -15,9 +15,9 @@ const pnpm = JSON.parse(readFileSync(join(root, 'package.json'))).packageManager
 const workflow = name => YAML.parse(readFileSync(join(root, '.github/workflows', name), 'utf8'));
 const binaryPublishers = ['hstack-binaries', 'server-runtime', ...(pnpm ? ['runner-binaries'] : [])];
 const publishers = [...binaryPublishers, 'ui-web'];
-const promotionJobs = publishers.map(name => [`publish-${name}.yml`, 'promote_existing']);
+const remainingStandalone = binaryPublishers.filter(name => name === 'runner-binaries');
+const promotionJobs = remainingStandalone.map(name => [`publish-${name}.yml`, 'promote_existing']);
 if (pnpm) promotionJobs.push(['build-tauri.yml', 'promote_stable_feed']);
-else promotionJobs.push(['publish-server-runtime.yml', 'promote_existing_fresh_runner_retry']);
 
 function evaluate(expression, inputs = {}, needs = {}) {
   const github = { repository: 'happier-dev/happier', ref: 'refs/heads/main', event_name: 'workflow_dispatch', actor: 'maintainer', triggering_actor: 'maintainer', workflow_ref: 'happier-dev/happier/.github/workflows/release.yml@refs/heads/main' };
@@ -27,13 +27,11 @@ function evaluate(expression, inputs = {}, needs = {}) {
 test('npm launcher admission and its consumer preserve server-only releases', () => {
   const jobs = workflow('release-npm.yml').jobs;
   const admitted = { release_actor_guard: { result: 'success' }, trusted_ref_guard: { result: 'success' } };
-  for (const [publish_cli, publish_stack] of [[false, false], [true, false], [false, true], [true, true]]) {
-    const inputs = { publish_cli, publish_stack, launcher_run: '' };
-    assert.equal(Boolean(evaluate(jobs.build_windows_service_launcher.if, inputs, admitted)), publish_cli || publish_stack);
-    for (const result of ['success', 'skipped', 'failure', 'cancelled']) {
-      assert.equal(Boolean(evaluate(jobs.release.if, inputs, { ...admitted, build_windows_service_launcher: { result } })), result === 'success' || (result === 'skipped' && !publish_cli && !publish_stack), `cli=${publish_cli} stack=${publish_stack} launcher=${result}`);
-    }
-  }
+  assert.equal(jobs.build_windows_service_launcher, undefined);
+  assert.equal(Boolean(evaluate(jobs.release.if, { publish_cli: false, publish_stack: false, publish_server: true }, admitted)), true);
+  const launcher = jobs.release.steps.find(step => step.with?.['run-id'] === '${{ inputs.launcher_run }}');
+  assert.equal(Boolean(evaluate(launcher.if, { publish_cli: false, publish_stack: false }, admitted)), false);
+  assert.equal(Boolean(evaluate(launcher.if, { publish_cli: false, publish_stack: true }, admitted)), true);
 });
 
 test('npm channels serialize their own tag writers across control refs', () => {
@@ -55,7 +53,7 @@ test('npm runners retain Ubuntu 22 only for the existing Sapling job path', () =
 });
 
 test('inert publisher candidates need only their exact tree', () => {
-  for (const name of publishers) {
+  for (const name of remainingStandalone) {
     const step = workflow(`publish-${name}.yml`).jobs.prepare.steps.find(step => ['.candidate-source', 'authorized-source'].includes(step.with?.path));
     assert.ok(step, name);
     assert.equal(step.with['fetch-depth'], 1, name);
@@ -88,7 +86,7 @@ test('promotion jobs install the signing closure through the existing action', (
 });
 
 test('resume-only publisher tooling uses the same signing closure', { skip: !pnpm }, () => {
-  for (const name of publishers) {
+  for (const name of remainingStandalone) {
     const steps = workflow(`publish-${name}.yml`).jobs.prepare.steps;
     assert.ok(steps.some(step => step.uses === './.github/actions/install-signing-dependencies' && step.if?.includes("inputs.resume_version != ''")), name);
     const verify = steps.find(step => step.name?.startsWith('Verify resumed immutable'));

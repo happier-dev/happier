@@ -6,8 +6,10 @@ import { pathToFileURL } from 'node:url';
 import { assertCleanWorktree } from '../git/ensure-clean-worktree.mjs';
 import { resolveAuthorizedReleaseSource } from '../github/resolve-authorized-release-source.mjs';
 import { assertApprovedReleaseIntent } from './approved-release-intent.mjs';
+import { resolveSourceBumpPlan } from './resolve-bump-plan.mjs';
+import { resolveReleaseGraphProducts } from './release-graph.mjs';
 import { resolvePublishedCandidate, validateCandidateVersions } from './verify-release-candidate-identity.mjs';
-import { validateReleaseDispatchFromEnvironment, validateReleaseEntryInputs } from './validate-release-dispatch.mjs';
+import { assertCliCiWaiver, resolveReleaseCiWaiver, validateReleaseDispatchFromEnvironment, validateReleaseEntryInputs, validateReleaseOverrideReason } from './validate-release-dispatch.mjs';
 import { requiredReleaseCiLanes, verifyCanonicalCiEvidence } from './verify-existing-ci.mjs';
 import { classifyReleaseValidationRisks } from '../release-validation/release-risk.mjs';
 import { resolveNormalReleaseProfile } from '../release-validation/resolve-profile.mjs';
@@ -103,34 +105,21 @@ function assertNoHostedCoordinator(repository, environment) {
 }
 
 async function admitExactRelease(input) {
-  const { entry, repository, environment, sourceSha, ciRunId, repoRoot, controlSha } = input;
-  const legacyWaiver = entry === 'hosted' && environment === 'production' && input.legacyTail === true
-    && input.sourceChecksWaived === true && !ciRunId;
-  if (!/^[\w.-]+\/[\w.-]+$/u.test(repository) || !SHA.test(sourceSha)
-      || (!legacyWaiver && !/^[1-9][0-9]*$/u.test(String(ciRunId)))) {
-    throw new Error('[release] admission requires a repository, exact source SHA and canonical CI run ID');
+  const { entry, repository, environment, sourceSha, repoRoot, controlSha } = input;
+  const ciRunId = String(input.ciRunId ?? '');
+  if (!/^[\w.-]+\/[\w.-]+$/u.test(repository) || !SHA.test(sourceSha)) {
+    throw new Error('[release] admission requires a repository and exact source SHA');
   }
   if (!['local', 'hosted', 'node'].includes(entry) || !['dev', 'production'].includes(environment)
       || !(environment === 'dev' ? input.profile === 'integrated' : ['stable', 'hotfix'].includes(input.profile))) {
     throw new Error('[release] unsupported release entry, environment or validation profile');
-  }
-  if (legacyWaiver) {
-    // The existing channel already admitted the exact source. The graph can
-    // consume this projection only when it selects no executable nodes.
-    const { checksProfile } = resolveNormalReleaseProfile(input.profile);
-    admitSourceEvidence({
-      ...input, checksProfile,
-      validatedSourceSha: input.sourceValidation?.validatedSourceSha,
-      gates: input.sourceValidation?.gates,
-    });
-    return { ...input, ci: null };
   }
   const dev = environment === 'dev';
   const nodeIngress = entry === 'node';
   let dispatch;
   if (entry === 'local' && !dev) {
     if (!input.approvedIntent) throw new Error('[release] production requires a hmaint-approved operation');
-    assertApprovedReleaseIntent(input.dispatchPlan, input.approvedIntent, String(ciRunId), input.resumeBindings);
+    assertApprovedReleaseIntent(input.dispatchPlan, input.approvedIntent, ciRunId, input.resumeBindings);
     const approvedTransport = input.dispatchPlan.hostedDispatch;
     const grant = approvedTransport.inputs;
     if (repository !== approvedTransport.repository || environment !== grant.environment
@@ -141,25 +130,45 @@ async function admitExactRelease(input) {
     dispatch = validateReleaseDispatchFromEnvironment(Object.fromEntries(
       Object.entries(grant).map(([key, value]) => [key.toUpperCase(), value]),
     ));
-  } else if (dev && !nodeIngress) {
-    validateReleaseEntryInputs({ channel: 'dev', source_ref: sourceSha, ci_run_id: String(ciRunId) });
+  }
+  const hotfix = input.profile === 'hotfix';
+  const waiveCi = dispatch ? dispatch.overrides.waiveCi : input.sourceChecksWaived === true;
+  const planned = { ...input, dispatch };
+  let selection = nodeIngress || dispatch ? null : resolveReleaseGraphProducts(planned);
+  if (waiveCi && dev) throw new Error('[release] only production releases may waive CI');
+  const resumesCli = input.resumeNodeIds?.some((id) => id.startsWith('cli:')) === true;
+  if (dispatch) assertCliCiWaiver(waiveCi, resumesCli);
+  const ciWaiver = dispatch ? dispatch.ciWaiver : resolveReleaseCiWaiver({
+    waiveCi,
+    publishCli: nodeIngress ? input.publishCliBinariesNeeded
+      : selection.products.cli || selection.npmProducts.cli || resumesCli,
+    validationProfile: input.profile,
+    reason: validateReleaseOverrideReason(input.overrideReason, waiveCi),
+  });
+  if (!ciWaiver && !/^[1-9][0-9]*$/u.test(ciRunId)) {
+    throw new Error('[release] admission requires a canonical CI run ID');
+  }
+  if (dev && !nodeIngress) {
+    validateReleaseEntryInputs({ channel: 'dev', source_ref: sourceSha, ci_run_id: ciRunId });
   }
   const sourceBranch = dispatch?.sourceBranch ?? dispatch?.sourceRef ?? input.sourceBranch ?? 'dev';
-  const hotfix = input.profile === 'hotfix';
   const promotionSourceRef = hotfix ? sourceSha : sourceBranch;
   if (entry === 'local' && !hotfix) assertLocalReleaseControl({ repoRoot, controlSha });
   const source = await resolveAuthorizedReleaseSource({
     repoRoot, remoteUrl: 'origin', sourceRef: hotfix ? promotionSourceRef : `refs/heads/${promotionSourceRef}`,
     authorizedSha: sourceSha, allowSourceAncestor: true,
   });
-  const ci = await verifyCanonicalCiEvidence({
-    repository, sourceSha: source.sha, sourceBranch, runId: String(ciRunId),
+  const ci = ciWaiver ? null : await verifyCanonicalCiEvidence({
+    repository, sourceSha: source.sha, sourceBranch, runId: ciRunId,
     sourceProfile: input.profile, requiredLanes: requiredReleaseCiLanes(input.profile), requiredGates: input.requiredGates,
   });
-  const hotfixBranch = hotfix && ci.head_branch?.startsWith('hotfix/') ? ci.head_branch : undefined;
+  const hotfixBranch = hotfix && ci?.head_branch?.startsWith('hotfix/') ? ci.head_branch : undefined;
   if (entry === 'local') {
     if (hotfix) assertLocalReleaseControl({ repoRoot, controlSha, hotfixBranch });
     assertNoHostedCoordinator(repository, environment);
+    if (dispatch && !input.resumeNodeIds) {
+      Object.assign(planned, resolveSourceBumpPlan({ repoRoot, environment, sourceSha: source.sha, dispatch }));
+    }
   }
   if (nodeIngress) {
     // The guard ran on the protected workflow ref. Execution can use an older
@@ -167,35 +176,49 @@ async function admitExactRelease(input) {
     if (execFileSync('git', ['rev-parse', 'HEAD'], { cwd: repoRoot, encoding: 'utf8' }).trim() !== controlSha) {
       assertPushedReleaseControl({ repoRoot, controlSha, hotfixBranch });
     }
-    return { ...input, sourceSha: source.sha, promotionSourceRef, ci };
+    if (!ciWaiver) return {
+      ...input, sourceSha: source.sha, promotionSourceRef, ci,
+      sourceContractsResult: input.context.sourceContractsResult, trustRootsResult: input.context.trustRootsResult,
+    };
   }
   const policy = dev ? 'preview' : 'production';
   const { checksProfile } = resolveNormalReleaseProfile(input.profile);
-  let risks = input.risks ?? {};
-  if (!input.risks && !dev) {
+  let risks = planned.risks ?? {};
+  if (!planned.risks && !dev) {
     const base = await resolveAuthorizedReleaseSource({ repoRoot, remoteUrl: 'origin', sourceRef: dispatch?.baseRef ?? 'main' });
     execFileSync('git', ['fetch', '--no-tags', 'origin', base.sha], { cwd: repoRoot, stdio: 'pipe' });
     const paths = execFileSync('git', ['diff', '--name-only', base.sha, source.sha], { cwd: repoRoot, encoding: 'utf8' });
     risks = classifyReleaseValidationRisks(paths.split('\n'));
   }
-  const publishCliBinariesNeeded = dev || input.bumpPlan?.publish_cli_binaries === 'true' || (dispatch?.deployTargets ?? input.deployTargets ?? []).includes('cli');
+  if (!nodeIngress) selection ??= resolveReleaseGraphProducts(planned);
+  const products = selection?.products ?? {};
   const evidence = input.sourceValidation;
-  const reuse = ci.sourceSuiteReuse ?? {};
-  const shared = evidence?.validatedSourceSha === source.sha ? evidence : undefined;
-  if (reuse[`source_contracts_${policy}`] !== 'success' && shared?.sourceContractsResult !== 'success') {
-    throw new Error('[release] exact-source release contract evidence is required');
+  if (ciWaiver && entry === 'hosted' && evidence?.validatedSourceSha !== source.sha) {
+    throw new Error('shared source validation must match the exact planned source SHA');
   }
+  const reuse = ci?.sourceSuiteReuse ?? {};
+  const shared = evidence?.validatedSourceSha === source.sha ? evidence : undefined;
+  const checkedContracts = shared?.sourceContractsResult === 'success' ? 'success' : reuse[`source_contracts_${policy}`];
+  const sourceContractsResult = nodeIngress ? input.context.sourceContractsResult : checkedContracts;
+  // A waived node inherits the coordinator's hosted source-validation result.
+  if (sourceContractsResult !== 'success' && !(ciWaiver && nodeIngress)) {
+    throw new Error(`[release] exact-source release contract evidence is required${ciWaiver && entry === 'local' ? '; run a CI-waived release on GitHub, whose source validation runs the release contract suite' : ''}`);
+  }
+  const trustRootsResult = nodeIngress ? input.context.trustRootsResult : shared?.gates?.trustRoots ?? reuse.trust_roots_result;
   admitSourceEvidence({
-    ...input, risks, checksProfile, publishCliBinariesNeeded,
-    validatedSourceSha: source.sha, ciGateResult: 'success',
+    ...input, risks, checksProfile,
+    publishCliBinariesNeeded: products.cli, publishStack: products.stack, publishServerRuntimeNeeded: products.server,
+    validatedSourceSha: source.sha, sourceChecksWaived: Boolean(ciWaiver), ciGateResult: ci ? 'success' : 'WAIVED',
     gates: {
       mysql: shared?.gates?.mysql ?? reuse.mysql_result,
       platform: shared?.gates?.platform ?? reuse.platform_result,
-      trustRoots: shared?.gates?.trustRoots ?? reuse.trust_roots_result,
+      trustRoots: trustRootsResult,
     },
   });
-  return { ...input, dispatch, sourceBranch, sourceSha: source.sha, sourceContractsResult: 'success', risks,
-    sourceBinarySmokeValidated: input.sourceBinarySmokeValidated ?? reuse[`binary_smoke_${policy}`] === 'success', ci };
+  return { ...planned, sourceBranch, sourceSha: source.sha, promotionSourceRef, sourceContractsResult,
+    trustRootsResult, risks,
+    sourceBinarySmokeValidated: !ciWaiver && (input.sourceBinarySmokeValidated ?? reuse[`binary_smoke_${policy}`] === 'success'),
+    ci, ciWaiver, ciRunId: ciWaiver ? undefined : ciRunId };
 }
 
 export async function admitNpmRelease(input, { resolveCandidate = resolvePublishedCandidate } = {}) {

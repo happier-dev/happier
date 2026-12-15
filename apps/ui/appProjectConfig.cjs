@@ -6,4 +6,10 @@ const EXPO_PROJECT_CONFIG = Object.freeze({
     easProjectId: '2a550bd7-e4d2-4f59-ab47-dcb778775cee',
 });
 
-module.exports = { EXPO_PROJECT_CONFIG };
+const SENTRY_PROJECT_CONFIG = Object.freeze({
+    url: 'https://sentry.io/',
+    project: 'happier-ui',
+    organization: 'happier-devs',
+});
+
+module.exports = { EXPO_PROJECT_CONFIG, SENTRY_PROJECT_CONFIG };

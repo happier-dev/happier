@@ -1038,10 +1038,16 @@ async function runReleaseWrappedScript({
   if (subcommand === 'release' && (rest.includes('--run=hosted') || (rest.includes('--run') && rest[rest.indexOf('--run') + 1] === 'hosted'))) {
     const { values } = parseArgs({ args: rest, options: {
       run: { type: 'string' }, request: { type: 'string' }, out: { type: 'string' },
+      resume: { type: 'string' }, nodes: { type: 'string', multiple: true }, 'project-status': { type: 'boolean' },
     } });
-    const { runReleaseOperation } = await import('./release/run-release-operation.mjs');
-    await runReleaseOperation(JSON.parse(fs.readFileSync(values.request, 'utf8')), {
-      repoRoot, mode: 'hosted', operationDir: values.out,
+    const { hostedReleaseRequestFromEnvironment, runReleaseOperation, writeHostedReleaseStatus } = await import('./release/run-release-operation.mjs');
+    if (values['project-status']) {
+      await writeHostedReleaseStatus({ operationDir: values.out, env: process.env });
+      return;
+    }
+    const request = values.request ? JSON.parse(fs.readFileSync(values.request, 'utf8')) : hostedReleaseRequestFromEnvironment(process.env);
+    await runReleaseOperation(request, {
+      repoRoot, mode: 'hosted', operationDir: values.out, resumeOperation: values.resume, nodes: values.nodes,
     });
     return;
   }
@@ -4464,7 +4470,7 @@ async function runReleaseWrappedScript({
           }
 
           const approvedIntentPath = values['approved-intent'];
-          if (approvedIntentPath !== undefined && (!path.isAbsolute(approvedIntentPath) || (!local && (values['dry-run'] !== true || values.json !== true)) || !values['ci-run-id'])) {
+          if (approvedIntentPath !== undefined && (!path.isAbsolute(approvedIntentPath) || (!local && (values['dry-run'] !== true || values.json !== true || !values['ci-run-id'])))) {
             fail('--approved-intent requires an absolute JSON path, --dry-run --json, and --ci-run-id.');
           }
           const approvedIntent = approvedIntentPath === undefined
@@ -4615,7 +4621,7 @@ async function runReleaseWrappedScript({
               allowSourceAncestor: true,
             });
 
-          let publishUiWeb = approvedInputs.hotfix_publish_ui_web === 'true';
+          let publishUiWeb = true;
           const plannedSource = releaseProfile.id === 'hotfix' && !local ? await resolvePromotionSource() : undefined;
           if (plannedSource && approvedIntent === undefined) {
             const analysis = await analyzeHotfixRelease({ repositoryRoot: repoRoot, baseRef: hotfixBaseRef, head: plannedSource.sha, repository });
@@ -4637,7 +4643,7 @@ async function runReleaseWrappedScript({
               ref: 'dev',
               inputs: {
                 validation_profile: releaseProfile.id,
-                ...(hotfixBaseRef ? { hotfix_base_ref: hotfixBaseRef, hotfix_publish_ui_web: String(publishUiWeb) } : {}),
+                ...(hotfixBaseRef ? { hotfix_base_ref: hotfixBaseRef, hotfix_publish_ui_web: approvedIntent === undefined ? String(publishUiWeb) : approvedInputs.hotfix_publish_ui_web } : {}),
                 dry_run: 'false',
                 deploy_targets: deployTargets.join(','),
                 force_deploy: String(forceDeploy),
@@ -4660,7 +4666,7 @@ async function runReleaseWrappedScript({
             };
           };
 
-          if (!resumeRunId && approvedIntent === undefined && shouldPublishUiWeb({
+          if ((!dryRun || jsonOutput) && !resumeRunId && approvedIntent === undefined && shouldPublishUiWeb({
             deployTargets, uiExpoAction, desktopMode,
             publishUiWeb: releaseProfile.id === 'hotfix' ? publishUiWeb : true,
           }) && ['production', 'preview-and-production'].includes(deployEnvironment)) {
@@ -4694,8 +4700,12 @@ async function runReleaseWrappedScript({
                 },
             };
             if (local) {
-              if (deployEnvironment !== 'production' || deployTargets.some((target) => target !== 'cli')) {
-                fail('Local production execution in this release unit requires a CLI-only approved operation.');
+              if (deployEnvironment !== 'production') {
+                fail('Local execution supports dev or an approved production release.');
+              }
+              const unsupportedDeploys = deployTargets.filter((target) => !['cli', 'stack', 'server_runner'].includes(target));
+              if (unsupportedDeploys.length) {
+                fail(`Local production cannot execute deploy targets: ${unsupportedDeploys.join(', ')}. Run this packet on GitHub Actions.`);
               }
               const { runReleaseOperation } = await import('./release/run-release-operation.mjs');
               await runReleaseOperation({
@@ -4754,9 +4764,17 @@ async function runReleaseWrappedScript({
 
           const authorizedSource = plannedSource ?? await resolvePromotionSource();
           const { planGraph } = await import('./release/release-graph.mjs');
-          const cliGraph = planGraph({ environment: deployEnvironment, deployTargets }, { dryRun: true });
+          const { resolveSourceBumpPlan } = await import('./release/resolve-bump-plan.mjs');
+          const planning = deployEnvironment === 'dev' ? {} : resolveSourceBumpPlan({
+            repoRoot, environment: deployEnvironment, sourceSha: authorizedSource.sha,
+            dispatch: {
+              deployTargets, uiExpoAction, desktopMode, forceDeploy, publishUiWeb,
+              baseRef: hotfixBaseRef || (deployEnvironment === 'production' ? 'main' : 'preview'),
+            },
+          });
+          const graph = planGraph({ environment: deployEnvironment, ...planning }, { dryRun: true });
           console.log(`[pipeline] release plan: source=${promotionSourceBranch}@${authorizedSource.sha}`);
-          for (const { id, placement } of cliGraph) console.log(`- ${id} (${placement})`);
+          for (const { id, placement } of graph) console.log(`- ${id} (${placement})`);
 
           if (deployEnvironment === 'dev') {
             console.log('[pipeline] dry-run: hosted dispatch is owned by release.yml');

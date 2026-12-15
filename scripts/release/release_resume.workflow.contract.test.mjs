@@ -129,34 +129,6 @@ test('one trusted reusable workflow resolves prior release candidates by exact r
   }
 });
 
-for (const [name, buildJobs] of [
-  ['publish-hstack-binaries.yml', ['prepare', 'build_candidate', 'finalize_darwin', 'finalize_publish']],
-  ['publish-server-runtime.yml', ['build_candidate', 'finalize_darwin', 'finalize_publish']],
-  ['publish-ui-web.yml', ['prepare', 'build_candidate', 'publish']],
-]) {
-  test(`${name} reuses a verified immutable candidate without rebuilding or promoting it`, () => {
-    const parsed = workflow(name);
-    assert.ok(parsed.on.workflow_dispatch.inputs.resume_version);
-    assert.ok(parsed.on.workflow_call.inputs.resume_version);
-    const guardName = name === 'publish-runner-binaries.yml' ? 'release_actor_guard' : 'prepare';
-    const guard = parsed.jobs[guardName];
-    const guardSource = guard.steps.map((step) => step.run ?? '').join('\n');
-    assert.match(guardSource, /verify-release-candidate-identity\.mjs/);
-    assert.match(guardSource, /RESUME_VERSION/);
-    for (const jobName of buildJobs) {
-      if (jobName === guardName) {
-        const effects = guard.steps.filter((step) => ['source', 'version', 'channel_meta'].includes(step.id));
-        assert.ok(effects.length > 0, 'merged preparation retains guarded build-source effects');
-        for (const step of effects) assert.match(step.if, /inputs\.resume_version == ''/);
-      } else {
-        assert.match(parsed.jobs[jobName].if, /inputs\.resume_version == ''/);
-      }
-    }
-    assert.match(parsed.jobs.promote_existing.if, /inputs\.resume_version == ''/);
-    assert.match(parsed.on.workflow_call.outputs.version.value, new RegExp(`${guardName}\\.outputs\\.(?:resume_version|version)`));
-  });
-}
-
 test('scheduled dev consumes canonical resume source and risk facts and records independent delivery identities', () => {
   const parsed = workflow('release.yml');
   const channel = workflow('release-channel.yml');
@@ -215,20 +187,11 @@ test('full release resume binds the prior run to the same operation and authoriz
   assert.match(bumpPlanStep.run, /--resume-cli-version "\$\{RESUME_CLI_VERSION\}"/);
   assert.match(bumpPlanStep.run, /--resume-stack-version "\$\{RESUME_STACK_VERSION\}"/);
   assert.match(bumpPlanStep.run, /--resume-server-version "\$\{RESUME_SERVER_VERSION\}"/);
-  for (const [jobName, output] of [
-    ['publish_hstack_binaries', 'stack_version'],
-    ['publish_server_runtime', 'server_version'],
-    ['publish_ui_web', 'ui_web_version'],
-  ]) {
-    assert.ok(needs(parsed.jobs[jobName]).includes('plan'));
-    const candidateFallback = jobName === 'publish_ui_web' ? " || fromJSON(needs.plan.outputs.value || '{}').reuse_ui_web_version" : '';
-    assert.equal(parsed.jobs[jobName].with.resume_version, `\${{ fromJSON(needs.plan.outputs.value || '{}').resume_${output}${candidateFallback} }}`);
-  }
   const statusProjection = parsed.jobs.release_status.steps.find((step) => String(step.name).includes('Project release status'));
   assert.match(statusProjection.run, /project-release-status\.mjs/);
-  assert.equal(statusProjection.env.CLI_VERSION, '${{ needs.publish_cli_binaries.outputs.candidate_version || needs.publish_cli_binaries.outputs.version }}');
-  assert.equal(statusProjection.env.CLI_RESUME_VERIFIED, "${{ needs.publish_cli_binaries.outputs.version != '' }}");
-  assert.equal(statusProjection.env.IMMUTABLE_VERIFICATION_RESULT, '${{ needs.verify_release_candidates.result }}');
+  assert.equal(statusProjection.env.CLI_VERSION, '${{ needs.release_graph.outputs.candidate_version || needs.release_graph.outputs.version }}');
+  assert.equal(statusProjection.env.CLI_RESUME_VERIFIED, "${{ needs.release_graph.outputs.version != '' }}");
+  assert.match(statusProjection.env.IMMUTABLE_VERIFICATION_RESULT, /needs\.release_graph\.outputs\.candidates_verified == 'true' && 'success'/u);
   assert.match(String(plan.outputs.publish_docker_needed), /steps\.resolve_resume\.outputs\.docker_requested == 'true'/);
   assert.match(String(plan.outputs.publish_docker_relay_needed), /docker_requested == 'true' && steps\.resolve_resume\.outputs\.server_requested == 'true'/);
   assert.match(String(plan.outputs.publish_docker_dev_box_needed), /docker_requested == 'true' && steps\.resolve_resume\.outputs\.cli_requested == 'true'/);
@@ -237,14 +200,6 @@ test('full release resume binds the prior run to the same operation and authoriz
   assert.match(String(parsed.jobs.publish_docker.with.build_relay), /fromJSON\(needs\.plan\.outputs\.value \|\| '\{\}'\)\.publish_docker_relay_needed == 'true'/);
   assert.match(String(parsed.jobs.publish_docker.with.build_dev_box), /fromJSON\(needs\.plan\.outputs\.value \|\| '\{\}'\)\.publish_docker_dev_box_needed == 'true'/);
   assert.match(String(statusProjection.env.REQUEST_DOCKER), /fromJSON\(needs\.plan\.outputs\.value \|\| '\{\}'\)\.resume_docker_requested == 'true'/);
-  for (const [jobName, output] of [
-    ['promote_hstack_binaries', 'stack_rolling_complete'],
-    ['promote_server_runtime', 'server_rolling_complete'],
-    ['promote_ui_web', 'ui_web_rolling_complete'],
-  ]) {
-    assert.ok(needs(parsed.jobs[jobName]).includes('plan'));
-    assert.match(String(parsed.jobs[jobName].if), new RegExp(`fromJSON\\(needs\\.plan\\.outputs\\.value \\|\\| '\\{\\}'\\)\\.resume_${output} != 'true'`));
-  }
   assert.equal(statusProjection.env.CLI_ROLLING_RESUME_COMPLETE, "${{ fromJSON(needs.plan.outputs.value || '{}').resume_cli_rolling_complete }}");
   assert.ok(needs(parsed.jobs.deploy_ui).includes('plan'));
   assert.match(String(plan.outputs.deploy_ui_requested), /steps\.resolve_resume\.outputs\.deploy_ui_requested == 'true'/);
@@ -287,73 +242,11 @@ test('full release resume binds the prior run to the same operation and authoriz
     assert.match(String(statusProjection.env[requestEnv]), new RegExp(`fromJSON\\(needs\\.plan\\.outputs\\.value \\|\\| '\\{\\}'\\)\\.resume_${outputName} == 'true'`));
   }
   assert.match(String(statusProjection.env.REQUEST_NPM), /fromJSON\(needs\.plan\.outputs\.value \|\| '\{\}'\)\.resume_npm_requested == 'true'/);
-  assert.match(String(parsed.jobs.publish_npm.if), /fromJSON\(needs\.plan\.outputs\.value \|\| '\{\}'\)\.resume_npm_complete != 'true'/);
-  assert.ok(needs(parsed.jobs.publish_npm).includes('publish_cli_binaries'));
-  assert.ok(needs(parsed.jobs.publish_npm).includes('publish_hstack_binaries'));
-  assert.ok(needs(parsed.jobs.publish_npm).includes('publish_server_runtime'));
-  assert.equal(parsed.jobs.publish_npm.with.publish_cli, false);
-  assert.equal(parsed.jobs.publish_npm.with.launcher_run, '${{ needs.publish_cli_binaries.outputs.launcher_run }}');
-  assert.equal(parsed.jobs.publish_npm.with.stack_version, '${{ needs.publish_hstack_binaries.outputs.version }}');
-  assert.equal(parsed.jobs.publish_npm.with.server_version, '${{ needs.publish_server_runtime.outputs.version }}');
   for (const name of ['DEPLOY_SERVER_RESUME_COMPLETE', 'DEPLOY_WEBSITE_RESUME_COMPLETE', 'DEPLOY_DOCS_RESUME_COMPLETE', 'DOCKER_RESUME_COMPLETE', 'NPM_RESUME_COMPLETE']) {
     assert.match(String(statusProjection.env[name]), /fromJSON\(needs\.plan\.outputs\.value \|\| '\{\}'\)\.resume_/, `${name} must preserve accepted resume evidence`);
   }
   assert.match(String(statusProjection.env.DEPLOY_UI_RESUME_COMPLETE), /fromJSON\(needs\.plan\.outputs\.value \|\| '\{\}'\)\.deploy_ui_resume_complete/);
 });
-test('shared candidate verification independently certifies successful immutable siblings for resume', () => {
-  const verifier = workflow('verify-release-resume-candidates.yml');
-  for (const output of ['cli_verified', 'stack_verified', 'server_verified', 'ui_web_verified']) {
-    assert.ok(verifier.on.workflow_call.outputs[output], `missing per-product output ${output}`);
-  }
-  const verifyJob = verifier.jobs.verify;
-  const productSteps = new Map(
-    verifyJob.steps
-      .filter((step) => String(step.id ?? '').startsWith('verify_'))
-      .map((step) => [step.id, step]),
-  );
-  for (const id of ['verify_cli', 'verify_stack', 'verify_server', 'verify_ui_web']) {
-    const step = productSteps.get(id);
-    assert.ok(step, `missing independent ${id} step`);
-    assert.equal(step['continue-on-error'], true);
-    assert.equal(step.uses, './.release-control/.github/actions/verify-immutable-release-candidate');
-    assert.match(step.if, /always\(\)/);
-  }
-
-  const owner = action('verify-immutable-release-candidate');
-  const ownerSource = owner.runs.steps.map((step) => step.run ?? '').join('\n');
-  assert.match(ownerSource, /verify-release-candidate-identity\.mjs/);
-  assert.match(ownerSource, /download-release-assets\.mjs/);
-  assert.doesNotMatch(ownerSource, /gh release download/);
-  assert.match(ownerSource, /verify-artifacts\.mjs/);
-  const downloadStep = owner.runs.steps.find((step) => step.id === 'download');
-  const verifyStep = owner.runs.steps.find((step) => step.id === 'verify');
-  assert.ok(downloadStep?.env.GH_TOKEN);
-  assert.ok(downloadStep?.env.GITHUB_TOKEN);
-  assert.equal('GH_TOKEN' in (verifyStep?.env ?? {}), false);
-  assert.equal('GITHUB_TOKEN' in (verifyStep?.env ?? {}), false);
-
-  const grouped = workflow('release-verify.yml').jobs.verify_candidate;
-  for (const id of ['cli', 'stack', 'server', 'ui_web']) {
-    const step = grouped.steps.find((candidate) => candidate.id === `verify_${id}`);
-    assert.ok(step, `grouped verifier must delegate ${id} to the shared owner`);
-    assert.equal(step.uses, './.release-control/.github/actions/verify-immutable-release-candidate');
-    assert.match(step.if, /always\(\)/);
-  }
-
-  const parsed = workflow('release-channel.yml');
-  const independent = parsed.jobs.verify_candidates;
-  const candidates = ['publish_hstack_binaries', 'publish_server_runtime', 'publish_ui_web'];
-  const results = Object.fromEntries(candidates.map(candidate => [candidate, { result: 'failure', outputs: { version: 'unverified' } }]));
-  for (const [index, input] of ['candidate_stack_version', 'candidate_server_version', 'candidate_ui_web_version'].entries()) {
-    const candidate = candidates[index];
-    assert.ok(needs(independent).includes(candidate));
-    assert.equal(evaluate(independent.with[input], { needs: results }), '');
-    assert.equal(evaluate(independent.with[input], { needs: { ...results, [candidate]: { result: 'success', outputs: { version: '1.2.3-dev.4' } } } }), '1.2.3-dev.4');
-  }
-  assert.match(independent.if, /always\(\)/);
-  assert.ok(needs(parsed.jobs.release_status).includes('verify_candidates'));
-});
-
 test('scheduled idle runs replace the dev status artifact without competing with publish status', () => {
   const idle = workflow('release.yml').jobs.scheduled_idle_status;
   const upload = idle.steps.find((step) => step.with?.name === 'happier-release-status-dev');
@@ -376,58 +269,4 @@ test('release.yml defaults its replaceable status artifact to the canonical name
     ['dev', 'happier-release-status-dev'],
     ['production', 'happier-release-status'],
   ]) assert.equal(evaluate(upload.with.name, { inputs: { environment } }), expected);
-});
-
-test('a resumed release still deploys the server when an earlier attempt already promoted its runtime', () => {
-  // Release rel_6f62b94c (2026-11-26): attempt 2 promoted the server runtime, then deploy_server failed on a transient
-  // GitHub 404. Later attempts skipped promote_server_runtime as complete, and deploy_server required it to succeed in
-  // the same attempt, so it never ran again and production's verification, promotion and Latest stayed skipped.
-  const deployServer = workflow('release-channel.yml').jobs.deploy_server;
-  const plan = { resume_server_rolling_complete: 'true', resume_server_version: '1.2.2', deploy_server_requested: 'true' };
-  const context = {
-    inputs: { dry_run: false },
-    needs: {
-      plan: { result: 'success', outputs: { value: JSON.stringify(plan) } },
-      publish_server_runtime: { result: 'skipped', outputs: {} },
-      verify_candidates: { result: 'skipped', outputs: {} },
-    },
-  };
-  assert.equal(evaluate(deployServer.if, context), true, 'completed rolling evidence admits deployment without rerunning promotion');
-  assert.equal(evaluate(deployServer.with.server_version, context), '1.2.2');
-  context.needs.plan.outputs.value = JSON.stringify({ ...plan, resume_server_rolling_complete: 'false' });
-  assert.equal(evaluate(deployServer.if, context), false, 'a skipped unverified runtime needs completed rolling evidence');
-  context.needs.publish_server_runtime = { result: 'success', outputs: { version: '1.2.3' } };
-  context.needs.verify_candidates = { result: 'success', outputs: { server_verified: 'true' } };
-  assert.equal(evaluate(deployServer.if, context), true, 'a newly verified immutable runtime can deploy independently of rolling promotion');
-  assert.equal(evaluate(deployServer.with.server_version, context), '1.2.3');
-});
-
-test('a resumed dev release rebuilds only the candidates its origin run did not finish', async () => {
-  // The publishers reject a resumed version together with a prepared one, so rebuilding a resumed
-  // product makes every dev resume fail.
-  const { validatePublisherPhaseInputs } = await import('../pipeline/release/lib/release-arguments.mjs');
-  const { jobs } = workflow('release.yml');
-  const channelJobs = workflow('release-channel.yml').jobs;
-  const products = {
-    stack: 'publish_stack', server: 'publish_server_runtime_needed', ui_web: 'publish_ui_web_needed',
-  };
-  const github = { event_name: 'workflow_dispatch' };
-  const inputs = { channel: 'dev', resume_run_id: '123', dry_run: false };
-  for (const resumed of Object.keys(products)) {
-    const plan = { reuse_ui_web_version: '' };
-    for (const [product, selected] of Object.entries(products)) {
-      plan[selected] = 'true';
-      plan[`resume_${product}_version`] = product === resumed ? '0.2.1-dev.1' : '';
-    }
-    const jobNeeds = { plan_dev: { result: 'success', outputs: { plan_json: JSON.stringify(plan) } } };
-    for (const product of Object.keys(products)) {
-      const prepared = evaluate(jobs[`prepare_${product}_production`].if, { inputs, github, needs: jobNeeds });
-      assert.equal(Boolean(prepared), product !== resumed, `${product} while ${resumed} is resumed`);
-      const publisher = Object.values(channelJobs).find(job => job.with?.prepared_version === `\${{ inputs.shared_prepared_${product}_version }}`);
-      const resumeVersion = evaluate(publisher.with.resume_version, { needs: { plan: { outputs: { value: JSON.stringify(plan) } } } });
-      assert.doesNotThrow(() => validatePublisherPhaseInputs({
-        preparedVersion: prepared ? '0.2.1-dev.2' : '', resumeVersion, authorizedSha: 'a'.repeat(40), channel: 'dev',
-      }));
-    }
-  }
 });

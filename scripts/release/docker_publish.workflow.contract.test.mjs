@@ -93,20 +93,10 @@ test('publish-docker supports workflow_call and is wired from release workflow',
   const release = await loadWorkflow('release-channel.yml');
   const releaseWorkflow = YAML.parse(release);
   assert.match(release, /publish_docker:/);
-  assert.match(release, /publish_cli_binaries:/);
-  assert.match(channelPlan.outputs.publish_server_runtime_needed, /steps\.bump_plan\.outputs\.publish_server_runtime == 'true'/);
-  assert.match(releaseWorkflow.jobs.publish_server_runtime.if, /fromJSON\(needs\.plan\.outputs\.value \|\| '\{\}'\)\.publish_server_runtime_needed == 'true'/);
-  assert.match(channelPlan.outputs.publish_ui_web_needed, /steps\.bump_plan\.outputs\.publish_ui_web == 'true'/);
-  assert.match(releaseWorkflow.jobs.publish_ui_web.if, /fromJSON\(needs\.plan\.outputs\.value \|\| '\{\}'\)\.publish_ui_web_needed == 'true'/);
-  assert.match(release, /uses:\s+\.\/\.github\/workflows\/publish-docker\.yml/);
-  assert.deepEqual(releaseWorkflow.jobs.publish_docker.needs, ['plan', 'publish_cli_binaries', 'publish_server_runtime', 'verify_candidates']);
-  assert.match(release, /authorized_sha:\s*\${{\s*fromJSON\(needs\.plan\.outputs\.value \|\| '\{\}'\)\.source_sha\s*}}/);
-  assert.match(release, /server_version:\s*\${{\s*needs\.publish_server_runtime\.outputs\.version\s*}}/);
-  assert.match(release, /cli_version:\s*\${{\s*needs\.publish_cli_binaries\.outputs\.version\s*}}/);
-  assert.match(
-    releaseWorkflow.jobs.publish_docker.if,
-    /needs\.publish_cli_binaries\.result == 'success' && \(fromJSON\(needs\.plan\.outputs\.value \|\| '\{\}'\)\.publish_server_runtime_needed != 'true' \|\| needs\.verify_candidates\.outputs\.server_verified == 'true'\)/,
-  );
+  assert.deepEqual(releaseWorkflow.jobs.publish_docker.needs, ['plan', 'release_graph']);
+  assert.match(releaseWorkflow.jobs.publish_docker.with.authorized_sha, /source_sha/);
+  assert.match(releaseWorkflow.jobs.publish_docker.with.server_version, /outputs\.products.*\.server\.version/);
+  assert.match(releaseWorkflow.jobs.publish_docker.with.cli_version, /outputs\.version/);
   assert.match(release, /build_relay:/);
   assert.match(release, /build_dev_box:/);
   assert.doesNotMatch(release, /build_dev_box:\s*\$\{\{[^\n]*changed_stack/);
@@ -154,12 +144,12 @@ test('shared dev Docker waits for verified artifacts and never moves latest', as
   const release = YAML.parse(await loadWorkflow('release-channel.yml'));
   const docker = release.jobs.publish_docker;
   assert.equal(docker.uses, './.github/workflows/publish-docker.yml');
-  for (const dependency of ['plan', 'publish_cli_binaries', 'publish_server_runtime', 'verify_candidates']) assert.ok(docker.needs.includes(dependency));
-  assert.match(docker.if, /needs\.publish_cli_binaries\.result == 'success'/);
-  assert.match(docker.if, /server_verified == 'true'/);
+  for (const dependency of ['plan', 'release_graph']) assert.ok(docker.needs.includes(dependency));
+  assert.match(docker.if, /needs\.release_graph\.outputs\.cli_complete == 'true'/);
+  assert.match(docker.if, /\.server\.verified == true/);
   assert.match(docker.with.authorized_sha, /source_sha/);
-  assert.equal(docker.with.server_version, '${{ needs.publish_server_runtime.outputs.version }}');
-  assert.equal(docker.with.cli_version, '${{ needs.publish_cli_binaries.outputs.version }}');
+  assert.match(docker.with.server_version, /outputs\.products.*\.server\.version/);
+  assert.equal(docker.with.cli_version, '${{ needs.release_graph.outputs.version }}');
   assert.equal(evaluate(docker.with.channel, { environment: 'dev' }, {}), 'dev');
   assert.equal(evaluate(docker.with.push_latest, { environment: 'dev' }, {}), false);
 });

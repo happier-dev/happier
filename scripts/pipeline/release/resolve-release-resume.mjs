@@ -16,6 +16,7 @@ import { execFileSyncPortable } from '../lib/exec-file-sync-portable.mjs';
 import { downloadReleaseAssetWithRetry } from '../github/lib/release-asset-transfer.mjs';
 import { BUNDLE_CANDIDATE_PLATFORMS } from '../tauri/bundle-candidate.mjs';
 import { resolveImmutableCandidateIdentity } from './lib/immutable-release-candidate.mjs';
+import { normalizeReleaseExecution } from './summarize-release-status.mjs';
 
 const SHA_PATTERN = /^[a-f0-9]{40}$/u;
 const DIGEST_PATTERN = /^sha256:[a-f0-9]{64}$/u;
@@ -336,8 +337,7 @@ function resolveOperationResume({ status: value, expected }) {
   const run = asRecord(status.run, 'local resume origin');
   const operationId = requiredString(status.operationId, 'resume status operation');
   const sourceSha = requiredSha(status.sourceSha, 'resume status source SHA');
-  const controlSha = requiredSha(run.controlSha, 'local resume control SHA');
-  const ciRunId = requiredString(run.ciRunId, 'local resume CI run ID');
+  const { controlSha, ciRunId } = normalizeReleaseExecution(run);
   if ((run.origin === 'local' ? run.name !== operationId : typeof run.id !== 'number') || operationId !== expected.operationId
       || status.channel !== expected.channel || (expected.sourceSha && sourceSha !== expected.sourceSha)
       || (expected.controlSha && controlSha !== expected.controlSha)

@@ -192,7 +192,7 @@ Waivers are deliberately narrow and recorded in the terminal release status:
 
 | Approval | May bypass | Never bypasses |
 | --- | --- | --- |
-| `waive_ci` with a reason, for releases without CLI | exact-SHA source CI plus source-only MySQL and platform-service checks | trust-root checks, candidate identity, signing, artifact verification, binary smoke, or publication authorization |
+| `waive_ci` with a reason, for stable releases that omit CLI, run on GitHub | exact-SHA source CI plus source-only MySQL and platform-service checks | trust-root checks, candidate identity, signing, artifact verification, binary smoke, or publication authorization |
 | `waive_validation_suites` with a reason | selected risk-based suites such as installer, continuity, or Docker compatibility checks | `artifact-verify` and `binary-smoke` |
 | guarded branch reset | fast-forward-only branch topology | release admission, candidate verification, or publication checks |
 | Qualified V4 activation approval | only the separately named irreversible activation | ordinary release approval or any other validation |
@@ -697,7 +697,7 @@ changed-seam planning and `release-validate` runs selected evidence. GitHub YAML
 supplies triggers, permissions, runners, credentials, OIDC, matrices, and job
 wiring.
 
-On the 0.3 development line, CLI releases run the same graph from an
+CLI, HStack, server runtime, and UI web releases run the same graph from an
 owner-controlled Mac or the GitHub coordinator. From a clean, pushed control
 checkout with the release Keychain bundle and Developer ID identity installed,
 run:
@@ -706,7 +706,13 @@ run:
 node scripts/pipeline/run.mjs release --run local --channel dev --source-sha <sha> --ci-run-id <id>
 ```
 
-Local production and hotfix execution takes a CLI-only hmaint-approved intent.
+Local production and hotfix execution takes a hmaint-approved intent. Run
+packets with server, UI, website, or docs deploy targets on GitHub until those
+deploys join the graph. Local runs publish no Docker images or Homebrew
+formula yet; those still run only in the hosted release. A CI-waived stable
+release runs on GitHub, because hosted source validation supplies the release
+contract evidence the waiver does not cover. Hotfix releases require exact-SHA
+CI.
 Use `--dry-run` with that intent to build unsigned candidates. Windows, Linux
 ARM64 PTY, and npm work are dispatched to hosted placement jobs. Dev reports
 the npm run URL when publication continues after the CLI is usable. Stable
@@ -719,10 +725,11 @@ The operation checkpoint is saved at
 `~/.happier/release-operations/<operation>/release-status.json`.
 It records hosted runs by ID so resume can reattach, and a published immutable
 candidate is verified before it is reused. For a hosted release, the coordinator
-reads the CLI operation checkpoint from the original release run.
+reads the graph operation checkpoint from the original release run.
 
-Server, HStack, UI, Docker, Homebrew, and deployment continue through the
-existing hosted channel workflows during the transition.
+The hosted channel consumes verified graph versions for Docker, deploys, mobile, desktop, Homebrew, and the release tail.
+CLI and HStack share one Windows launcher build, also used for their npm packages.
+The npm node publishes the selected CLI, Stack, and server-runner packages through GitHub OIDC.
 
 Immutable candidate verification reads metadata and asset IDs through the shared
 transfer helper, with three attempts by default for transport or parse failures.
@@ -1003,33 +1010,24 @@ and app groups, and an absent group is not silently treated as success. Recover
 an uploaded local IPA with its build number and app version; an EAS submission
 id is not an EAS build id.
 
-If a rolling upload is interrupted after the immutable Release was published,
-rerun the owning publisher with the same `channel` and its version as
-`retry_version`. Leave `source_ref=auto`: recovery derives the exact authorized
-SHA from the product's immutable version tag, so it remains valid after the
-channel branch and current control-checkout package base advance. Recovery
-accepts only the latest published immutable Release for that product and
-channel; it does not permit rollback to an arbitrary older version. The
-supported publishers are:
-
-- **PUBLISH — CLI Binaries (GitHub)** (`publish-cli-binaries.yml`)
-- **PUBLISH — Stack Binaries (GitHub)** (`publish-hstack-binaries.yml`)
-- **PUBLISH — Server Runtime (GitHub)** (`publish-server-runtime.yml`)
-- **PUBLISH — UI Web Bundle (GitHub)** (`publish-ui-web.yml`)
-
-This recovery path copies the existing immutable bytes; it does not rebuild,
-allocate a new version, sign new bytes, or mutate the immutable Release. For
-example:
+If a rolling upload is interrupted after immutable publication, resume the
+original operation on either host. For example, to finish server promotion:
 
 ```bash
-gh workflow run publish-server-runtime.yml \
-  --repo OWNER/REPOSITORY \
-  --ref dev \
-  -f channel=preview \
-  -f source_ref=auto \
-  -f allow_stable=false \
-  -f retry_version=0.2.2-preview.123
+node scripts/pipeline/run.mjs release --resume <operation> --nodes server:promote
 ```
+
+Omit `--nodes` to finish all remaining nodes, or select `cli:promote`,
+`stack:promote`, `server:promote`, or `ui-web:promote` from the saved plan.
+On the Mac, use the saved operation checkpoint and supply the original approved
+intent for production. On GitHub, re-run the failed jobs of the original
+release run, or dispatch `release.yml` again with `resume_run_id` set to that
+run's ID; the coordinator loads the original request and checkpoint and resumes
+the remaining nodes.
+
+The runner verifies and reuses the saved immutable version. It reattaches to any
+running jobs by their recorded IDs and reruns the unfinished promotion from
+existing bytes. Rolling publication still requires a forward version.
 
 ## Deploy branches → production infrastructure
 

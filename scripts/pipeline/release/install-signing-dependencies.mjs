@@ -9,6 +9,8 @@ import path from 'node:path';
 const root = process.cwd();
 const readJson = (file) => JSON.parse(readFileSync(file, 'utf8'));
 const workspace = readJson('package.json');
+const sentryUploader = '@sentry/react-native';
+const uiDependencies = readJson('apps/ui/package.json').dependencies;
 const packages = new Map(readdirSync('packages').filter(name => existsSync(`packages/${name}/package.json`)).map(name => {
   const dir = path.join(root, 'packages', name);
   return [readJson(path.join(dir, 'package.json')).name, dir];
@@ -40,6 +42,7 @@ for (const { dir, manifest } of selected.values()) {
 }
 writeFileSync(path.join(prefix, 'package.json'), JSON.stringify({
   private: true, workspaces: workspacePaths, resolutions: workspace.resolutions,
+  dependencies: { [sentryUploader]: uiDependencies[sentryUploader] },
   devDependencies: Object.fromEntries(['typescript', '@typescript/native'].map(name => [name, workspace.devDependencies[name]])),
 }));
 copyFileSync(path.join(root, 'yarn.lock'), path.join(prefix, 'yarn.lock'));

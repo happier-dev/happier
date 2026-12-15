@@ -140,52 +140,18 @@ esac
 
 test('shared channel verifies exact immutable candidates before rolling promotion and native publication', async () => {
   const channel = await workflow('release-channel.yml');
-  const verify = channel.jobs.verify_candidates;
-  assert.equal(verify.uses, './.github/workflows/release-verify.yml');
-  assert.match(verify.with.candidate_source_sha, /source_sha/);
-  for (const [publish, promote, product] of [
-    ['publish_hstack_binaries', 'promote_hstack_binaries', 'stack'],
-    ['publish_server_runtime', 'promote_server_runtime', 'server'],
-    ['publish_ui_web', 'promote_ui_web', 'ui_web'],
-  ]) {
-    assert.equal(channel.jobs[publish].with.publish_rolling, false);
-    assert.ok(needs(verify).includes(publish));
-    assert.match(verify.with[`candidate_${product}_version`], new RegExp(`needs\\.${publish}\\.outputs\\.version`));
-    assert.ok(needs(channel.jobs[promote]).includes('verify_candidates'));
-    assert.match(channel.jobs[promote].if, new RegExp(`${product}_verified == 'true'`));
-    assert.match(channel.jobs[promote].with.authorized_sha, /source_sha/);
-  }
-  assert.ok(needs(channel.jobs.publish_ui_desktop).includes('publish_cli_binaries'), 'desktop waits for its embedded CLI proof');
-  assert.match(channel.jobs.publish_ui_desktop.if, /publish_cli_binaries\.outputs\.version != ''/);
-  assert.ok(needs(channel.jobs.publish_ui_mobile).includes('verify_release_candidates'), 'dev mobile waits until every selected candidate is verified');
-  assert.match(channel.jobs.publish_ui_mobile.if, /needs\.verify_release_candidates\.result == 'success'/);
+  assert.ok(needs(channel.jobs.publish_ui_desktop).includes('release_graph'), 'desktop waits for its embedded CLI proof');
+  assert.match(channel.jobs.publish_ui_desktop.if, /release_graph\.outputs\.version != ''/);
+  assert.ok(needs(channel.jobs.publish_ui_mobile).includes('release_graph'), 'dev mobile waits until every selected candidate is verified');
+  assert.match(channel.jobs.publish_ui_mobile.if, /needs\.release_graph\.outputs\.candidates_verified == 'true'/);
   for (const native of ['publish_ui_mobile', 'publish_ui_desktop']) {
     assert.ok(needs(channel.jobs[native]).includes('plan'), `${native} consumes the source-admitted channel plan`);
     assert.ok(needs(channel.jobs.release_verify).includes(native));
-  }
-  for (const consumer of ['publish_ui_mobile', 'publish_ui_desktop', 'publish_docker']) {
-    assert.ok(!needs(verify).includes(consumer), 'candidate proof must precede public consumers');
   }
   const referenceProof = channel.jobs.release_verify.steps.find(step => /resolve-authorized-release-source/.test(step.run ?? ''));
   assert.ok(referenceProof);
   assert.match(referenceProof.run, /ui-mobile/);
   assert.match(referenceProof.run, /ui-desktop/);
-});
-
-test('shared npm publication uses dev identity and only selected verified package versions', async () => {
-  const channel = await workflow('release-channel.yml');
-  const npm = channel.jobs.publish_npm;
-  assert.equal(npm.uses, './.github/workflows/release-npm.yml');
-  assert.equal(npm.permissions['id-token'], 'write');
-  assert.ok(needs(npm).includes('verify_candidates'));
-  assert.equal(npm.with.publish_cli, false);
-  const plan = { source_sha: 'a'.repeat(40), source_ref: 'dev', npm_publish_stack_needed: 'true', npm_publish_server_needed: 'false' };
-  const context = { plan: { result: 'success', outputs: { value: JSON.stringify(plan) } } };
-  assert.equal(evaluate(npm.with.npm_tag, { environment: 'dev' }, context), 'dev');
-  assert.equal(evaluate(npm.with.channel, { environment: 'dev' }, context), 'dev');
-  for (const [field, expected] of [['publish_stack', true], ['publish_server', false]]) assert.equal(evaluate(npm.with[field], { environment: 'dev' }, context), expected);
-  assert.equal(evaluate(npm.with.authorized_sha, {}, context), plan.source_sha);
-  assert.equal(evaluate(npm.with.promotion_source_ref, {}, context), 'dev');
 });
 
 test('dev issue advancement consumes the initial source snapshot only after exact rolling reference proof', async () => {

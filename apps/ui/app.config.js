@@ -1,6 +1,6 @@
 // eslint-disable-next-line @typescript-eslint/no-var-requires
 const { getAppEnvironmentConfig } = require('./appVariantConfig.cjs');
-const { EXPO_PROJECT_CONFIG } = require('./appProjectConfig.cjs');
+const { EXPO_PROJECT_CONFIG, SENTRY_PROJECT_CONFIG } = require('./appProjectConfig.cjs');
 
 function normalizeVariantOverride(raw) {
     const value = String(raw ?? '').trim().toLowerCase();
@@ -385,11 +385,7 @@ const baseExpoConfig = {
             ...(androidReleaseShrinkerPlugin ? [androidReleaseShrinkerPlugin] : []),
             [
                 "@sentry/react-native/expo",
-                {
-                    url: "https://sentry.io/",
-                    project: "happier-ui",
-                    organization: "happier-devs"
-                }
+                { ...SENTRY_PROJECT_CONFIG }
             ],
             [
                 "expo-router",

@@ -12,9 +12,6 @@ const repoRoot = resolve(here, '..', '..');
 
 test('rolling-only promotion jobs prepare artifact verifier dependencies before touching releases', async () => {
   for (const [workflowFile, jobIds] of [
-    ['publish-hstack-binaries.yml', ['promote_existing']],
-    ['publish-server-runtime.yml', ['promote_existing', 'promote_existing_fresh_runner_retry']],
-    ['publish-ui-web.yml', ['promote_existing']],
     ['build-tauri.yml', ['promote_stable_feed']],
   ]) {
     const raw = await readFile(join(repoRoot, '.github', 'workflows', workflowFile), 'utf8');

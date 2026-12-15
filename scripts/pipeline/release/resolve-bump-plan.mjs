@@ -5,8 +5,12 @@ import { execFileSync } from 'node:child_process';
 import { resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 import { fileURLToPath } from 'node:url';
-import { releaseTargets } from './component-registry.mjs';
+import { releaseTargets, versionedComponents } from './component-registry.mjs';
 import { shouldPublishUiWeb } from './lib/ui-release-selection.mjs';
+import { computeChangedComponents } from './compute-changed-components.mjs';
+import { computeVersionedComponentChanges } from './compute-versioned-component-changes.mjs';
+import { resolveRemoteReleasePlanningRefs } from './lib/release-planning-remote-refs.mjs';
+import { resolveUiWebCandidate } from './resolve-ui-web-candidate.mjs';
 
 export const MATERIALIZED_RELEASE_BUMP_ADMISSION_MESSAGE =
   'Materialize and commit changelog and version updates, then rerun with --bump none.';
@@ -111,6 +115,145 @@ export function resolvePackagePublicationTargets(deployTargets) {
   };
 }
 
+function resolveBumpPlan({
+  environment, deployTargets, forceDeploy,
+  changedUi, changedCliRaw, changedStackRaw, changedServerRaw, changedWebsite, changedShared,
+  versionedAppChanged, versionedCliChanged, versionedStackChanged, versionedServerChanged,
+  uiExpoAction, desktopMode, webRequested, readCandidateVersion, readMainVersion,
+  bumpPreset = 'none', bumpAppOverride = 'preset', bumpCliOverride = 'preset', bumpStackOverride = 'preset',
+  resumeCliVersion = '', resumeStackVersion = '', resumeServerVersion = '',
+}) {
+  const { publishCli, publishStack, publishServer } = resolvePackagePublicationTargets(deployTargets);
+
+  const changedApp = versionedAppChanged ?? (changedUi || changedShared);
+  const changedCli = versionedCliChanged ?? (changedCliRaw || changedShared);
+  const changedStack = versionedStackChanged ?? (changedStackRaw || changedShared);
+  const changedServer = versionedServerChanged ?? (changedServerRaw || changedShared);
+
+  // Selection bounds publication too; a shared change or force cannot add an excluded product.
+  const publishCliBinaries = publishCli;
+  const publishServerRuntime = publishServer || (deployTargets.includes('server') && (changedServer || forceDeploy));
+  const publishUiWeb = shouldPublishUiWeb({
+    deployTargets,
+    uiExpoAction: uiExpoAction,
+    desktopMode: desktopMode,
+    publishUiWeb: webRequested,
+  });
+  const publishDockerRelay = publishServerRuntime;
+  const publishDockerDevBox = publishCliBinaries;
+
+  const bumpApp = shouldBumpComponent(changedApp, resolveOverride(bumpAppOverride, bumpPreset));
+  const bumpCli = shouldBumpComponent(changedCli, resolveOverride(bumpCliOverride, bumpPreset));
+  const bumpStack = shouldBumpComponent(changedStack, resolveOverride(bumpStackOverride, bumpPreset));
+  const bumpServer = shouldBumpComponent(changedServer, bumpPreset);
+  const bumpWebsite = shouldBumpComponent(changedWebsite, bumpPreset);
+
+  // Production safety: refuse publishing without a version change.
+  if (environment === 'production') {
+    if (publishCli && bumpCli === 'none') {
+      const devVersion = readCandidateVersion('apps/cli/package.json');
+      const mainVersion = readMainVersion('apps/cli/package.json');
+      if (!devVersion || !mainVersion) {
+        throw new Error('Unable to resolve cli versions for production validation.');
+      }
+      if (devVersion === mainVersion && resumeCliVersion !== devVersion) {
+        throw new Error(`Refusing production deploy_targets includes cli without a version change (dev and main both at ${devVersion}). Set bump!=none or bump_cli_override!=none.`);
+      }
+    }
+
+    if (publishStack && bumpStack === 'none') {
+      const devVersion = readCandidateVersion('apps/stack/package.json');
+      const mainVersion = readMainVersion('apps/stack/package.json');
+      if (!devVersion || !mainVersion) {
+        throw new Error('Unable to resolve stack versions for production validation.');
+      }
+      if (devVersion === mainVersion && resumeStackVersion !== devVersion) {
+        throw new Error(`Refusing production deploy_targets includes stack without a version change (dev and main both at ${devVersion}). Set bump!=none or bump_stack_override!=none.`);
+      }
+    }
+
+    if (publishServer && bumpServer === 'none') {
+      const runnerDevPath = 'packages/relay-server/package.json';
+      const devVersion = readCandidateVersion(runnerDevPath);
+
+      let mainVersion = '';
+      try {
+        mainVersion = readMainVersion(runnerDevPath);
+      } catch {
+        mainVersion = '';
+      }
+
+      if (mainVersion && devVersion && devVersion === mainVersion && resumeServerVersion !== devVersion) {
+        throw new Error(`Refusing production deploy_targets includes server without a version change (dev and main both at ${devVersion}). Set bump!=none.`);
+      }
+    }
+  }
+
+  const shouldBump = [bumpApp, bumpCli, bumpStack, bumpServer, bumpWebsite].some((v) => v !== 'none');
+
+  return {
+    publish_cli: publishCli,
+    publish_stack: publishStack,
+    publish_server: publishServer,
+    publish_cli_binaries: publishCliBinaries,
+    publish_server_runtime: publishServerRuntime,
+    publish_ui_web: publishUiWeb,
+    publish_docker_relay: publishDockerRelay,
+    publish_docker_dev_box: publishDockerDevBox,
+    bump_app: bumpApp,
+    bump_cli: bumpCli,
+    bump_stack: bumpStack,
+    bump_server: bumpServer,
+    bump_website: bumpWebsite,
+    should_bump: shouldBump,
+  };
+}
+
+/**
+ * @param {{ repoRoot: string; environment: string; sourceSha: string;
+ * dispatch: { baseRef: string; deployTargets: string[]; forceDeploy: boolean;
+ * uiExpoAction: string; desktopMode: string; publishUiWeb: boolean } }} input
+ */
+export function resolveSourceBumpPlan({ repoRoot, environment, sourceSha, dispatch }) {
+  // Read remote release identities without moving a local checkout, branch or tag.
+  const hotfix = dispatch.baseRef !== 'main' && dispatch.baseRef !== 'preview';
+  const refs = resolveRemoteReleasePlanningRefs({
+    repoRoot, branchNames: [...new Set(['main', ...(hotfix ? [] : [dispatch.baseRef])])],
+    objectIds: [sourceSha],
+    tagPrefixes: Object.values(versionedComponents).map(({ baselineTagPrefix }) => baselineTagPrefix),
+  });
+  const baseSha = hotfix ? refs.tags[dispatch.baseRef] : refs.branches[dispatch.baseRef];
+  if (!baseSha) throw new Error(`[release] planning base ${dispatch.baseRef} is missing on origin`);
+  const { outputs: changed, risks } = computeChangedComponents({ baseRefs: [baseSha], head: sourceSha, repoRoot });
+  const versioned = computeVersionedComponentChanges({ environment, head: sourceSha, remoteTagRefs: refs.tags, repoRoot });
+  const readVersion = (sha, path) => JSON.parse(execFileSync('git', ['show', `${sha}:${path}`], {
+    cwd: repoRoot, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'],
+  })).version;
+  const plan = resolveBumpPlan({
+    environment, deployTargets: dispatch.deployTargets, forceDeploy: dispatch.forceDeploy,
+    uiExpoAction: dispatch.uiExpoAction, desktopMode: dispatch.desktopMode, webRequested: dispatch.publishUiWeb,
+    changedUi: changed.changed_ui === 'true', changedCliRaw: changed.changed_cli === 'true',
+    changedStackRaw: changed.changed_stack === 'true', changedServerRaw: changed.changed_server === 'true',
+    changedWebsite: changed.changed_website === 'true', changedShared: changed.changed_shared === 'true',
+    versionedAppChanged: versioned.changed_app === 'true', versionedCliChanged: versioned.changed_cli === 'true',
+    versionedStackChanged: versioned.changed_stack === 'true', versionedServerChanged: versioned.changed_server === 'true',
+    readCandidateVersion: (path) => readVersion(sourceSha, path),
+    readMainVersion: (path) => readVersion(refs.branches.main, path),
+  });
+  const { reuseVersion } = resolveUiWebCandidate({
+    repoRoot, sourceSha, environment, selected: plan.publish_ui_web,
+  });
+  return {
+    bumpPlan: {
+      publish_cli: plan.publish_cli, publish_cli_binaries: plan.publish_cli_binaries, publish_stack: plan.publish_stack,
+      publish_server_runtime_needed: plan.publish_server_runtime, publish_ui_web_needed: plan.publish_ui_web,
+      npm_publish_stack_needed: plan.publish_stack, npm_publish_server_needed: plan.publish_server,
+    },
+    resumeVersions: reuseVersion ? { 'ui-web': reuseVersion } : {},
+    risks,
+  };
+}
+
 function main() {
   const { values } = parseArgs({
     options: {
@@ -194,121 +337,29 @@ function main() {
   const resumeStackVersion = String(values['resume-stack-version'] ?? '').trim();
   const resumeServerVersion = String(values['resume-server-version'] ?? '').trim();
 
-  const { publishCli, publishStack, publishServer } = resolvePackagePublicationTargets(deployTargets);
-
-  const changedApp = versionedAppChanged ?? (changedUi || changedShared);
-  const changedCli = versionedCliChanged ?? (changedCliRaw || changedShared);
-  const changedStack = versionedStackChanged ?? (changedStackRaw || changedShared);
-  const changedServer = versionedServerChanged ?? (changedServerRaw || changedShared);
-
-  // Selection bounds publication too; a shared change or force cannot add an excluded product.
-  const publishCliBinaries = publishCli;
-  const publishServerRuntime = publishServer || (deployTargets.includes('server') && (changedServer || forceDeploy));
-  const publishUiWeb = shouldPublishUiWeb({
-    deployTargets,
-    uiExpoAction: String(values['ui-expo-action']),
-    desktopMode: String(values['desktop-mode']),
-    publishUiWeb: parseBoolString(values['publish-ui-web'], '--publish-ui-web'),
+  const result = resolveBumpPlan({
+    environment, bumpPreset, bumpAppOverride, bumpCliOverride, bumpStackOverride, deployTargets, forceDeploy,
+    changedUi, changedCliRaw, changedStackRaw, changedServerRaw, changedWebsite, changedShared,
+    versionedAppChanged, versionedCliChanged, versionedStackChanged, versionedServerChanged,
+    resumeCliVersion, resumeStackVersion, resumeServerVersion,
+    uiExpoAction: String(values['ui-expo-action']), desktopMode: String(values['desktop-mode']),
+    webRequested: parseBoolString(values['publish-ui-web'], '--publish-ui-web'),
+    readCandidateVersion: (path) => {
+      if (path === 'packages/relay-server/package.json' && !fs.existsSync(path)) {
+        throw new Error(`Unable to resolve server runner package.json (expected ${path}).`);
+      }
+      return readJsonVersionFromDisk(path);
+    },
+    readMainVersion: readJsonVersionFromGit,
   });
-  const publishDockerRelay = publishServerRuntime;
-  const publishDockerDevBox = publishCliBinaries;
-
-  const bumpApp = shouldBumpComponent(changedApp, resolveOverride(bumpAppOverride, bumpPreset));
-  const bumpCli = shouldBumpComponent(changedCli, resolveOverride(bumpCliOverride, bumpPreset));
-  const bumpStack = shouldBumpComponent(changedStack, resolveOverride(bumpStackOverride, bumpPreset));
-  const bumpServer = shouldBumpComponent(changedServer, bumpPreset);
-  const bumpWebsite = shouldBumpComponent(changedWebsite, bumpPreset);
-
-  // Production safety: refuse publishing without a version change.
-  if (environment === 'production') {
-    if (publishCli && bumpCli === 'none') {
-      const devVersion = readJsonVersionFromDisk('apps/cli/package.json');
-      const mainVersion = readJsonVersionFromGit('apps/cli/package.json');
-      if (!devVersion || !mainVersion) {
-        fail('Unable to resolve cli versions for production validation.');
-      }
-      if (devVersion === mainVersion && resumeCliVersion !== devVersion) {
-        fail(
-          `Refusing production deploy_targets includes cli without a version change (dev and main both at ${devVersion}). Set bump!=none or bump_cli_override!=none.`,
-        );
-      }
-    }
-
-    if (publishStack && bumpStack === 'none') {
-      const devVersion = readJsonVersionFromDisk('apps/stack/package.json');
-      const mainVersion = readJsonVersionFromGit('apps/stack/package.json');
-      if (!devVersion || !mainVersion) {
-        fail('Unable to resolve stack versions for production validation.');
-      }
-      if (devVersion === mainVersion && resumeStackVersion !== devVersion) {
-        fail(
-          `Refusing production deploy_targets includes stack without a version change (dev and main both at ${devVersion}). Set bump!=none or bump_stack_override!=none.`,
-        );
-      }
-    }
-
-    if (publishServer && bumpServer === 'none') {
-      const runnerDevPath = 'packages/relay-server/package.json';
-      if (!fs.existsSync(runnerDevPath)) {
-        fail(`Unable to resolve server runner package.json (expected ${runnerDevPath}).`);
-      }
-      const devVersion = readJsonVersionFromDisk(runnerDevPath);
-
-      let mainVersion = '';
-      try {
-        mainVersion = readJsonVersionFromGit(runnerDevPath);
-      } catch {
-        mainVersion = '';
-      }
-
-      if (mainVersion && devVersion && devVersion === mainVersion && resumeServerVersion !== devVersion) {
-        fail(
-          `Refusing production deploy_targets includes server without a version change (dev and main both at ${devVersion}). Set bump!=none.`,
-        );
-      }
-    }
-  }
-
-  const shouldBump = [bumpApp, bumpCli, bumpStack, bumpServer, bumpWebsite].some((v) => v !== 'none');
-
-  const result = {
-    publish_cli: publishCli,
-    publish_stack: publishStack,
-    publish_server: publishServer,
-    publish_cli_binaries: publishCliBinaries,
-    publish_server_runtime: publishServerRuntime,
-    publish_ui_web: publishUiWeb,
-    publish_docker_relay: publishDockerRelay,
-    publish_docker_dev_box: publishDockerDevBox,
-    bump_app: bumpApp,
-    bump_cli: bumpCli,
-    bump_stack: bumpStack,
-    bump_server: bumpServer,
-    bump_website: bumpWebsite,
-    should_bump: shouldBump,
-  };
-
-  writeGithubOutput(String(values['github-output'] ?? '').trim(), {
-    publish_cli: publishCli ? 'true' : 'false',
-    publish_stack: publishStack ? 'true' : 'false',
-    publish_server: publishServer ? 'true' : 'false',
-    publish_cli_binaries: publishCliBinaries ? 'true' : 'false',
-    publish_server_runtime: publishServerRuntime ? 'true' : 'false',
-    publish_ui_web: publishUiWeb ? 'true' : 'false',
-    publish_docker_relay: publishDockerRelay ? 'true' : 'false',
-    publish_docker_dev_box: publishDockerDevBox ? 'true' : 'false',
-    bump_app: bumpApp,
-    bump_cli: bumpCli,
-    bump_stack: bumpStack,
-    bump_server: bumpServer,
-    bump_website: bumpWebsite,
-    should_bump: shouldBump ? 'true' : 'false',
-  });
+  writeGithubOutput(String(values['github-output'] ?? '').trim(), Object.fromEntries(
+    Object.entries(result).map(([key, value]) => [key, String(value)]),
+  ));
 
   process.stdout.write(`${JSON.stringify(result)}\n`);
 }
 
 const isDirectEntry = process.argv[1] && resolve(process.argv[1]) === resolve(fileURLToPath(import.meta.url));
 if (isDirectEntry) {
-  main();
+  try { main(); } catch (error) { fail(error instanceof Error ? error.message : String(error)); }
 }

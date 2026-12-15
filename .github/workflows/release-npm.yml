@@ -130,58 +130,10 @@ jobs:
           app_id: ${{ secrets.RELEASE_BOT_APP_ID }}
           private_key: ${{ secrets.RELEASE_BOT_PRIVATE_KEY }}
 
-  build_windows_service_launcher:
-    if: ${{ inputs.launcher_run == '' && (inputs.publish_cli || inputs.publish_stack) && !cancelled() && (needs.release_actor_guard.result == 'success' || (needs.release_actor_guard.result == 'skipped' && (github.repository == 'happier-dev/happier' && ((github.event_name == 'workflow_dispatch' && contains(fromJSON('["refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)) || (github.event_name == 'schedule' && github.ref == 'refs/heads/dev')) && github.triggering_actor == github.actor && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref)))) && (needs.trusted_ref_guard.result == 'success' || (needs.trusted_ref_guard.result == 'skipped' && (github.repository == 'happier-dev/happier' && ((github.event_name == 'workflow_dispatch' && contains(fromJSON('["refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)) || (github.event_name == 'schedule' && github.ref == 'refs/heads/dev')) && github.triggering_actor == github.actor && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref)))) }}
-    name: Build Windows service launcher for npm packages
-    needs:
-      - release_actor_guard
-      - trusted_ref_guard
-    runs-on: windows-2022
-    timeout-minutes: 20
-    permissions:
-      contents: read
-    outputs:
-      source_sha: ${{ steps.source.outputs.sha }}
-    steps:
-      - name: Checkout exact npm source
-        if: inputs.publish_cli || inputs.publish_stack
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
-        with:
-          ref: ${{ inputs.authorized_sha != '' && inputs.authorized_sha || (inputs.source_ref != 'auto' && inputs.source_ref || (inputs.channel == 'preview' && 'preview' || 'main')) }}
-          fetch-depth: 1
-          persist-credentials: false
-      - name: Record launcher source
-        if: inputs.publish_cli || inputs.publish_stack
-        id: source
-        shell: pwsh
-        run: Add-Content -LiteralPath $env:GITHUB_OUTPUT -Value ('sha=' + (git rev-parse HEAD))
-      - name: Setup Node
-        if: inputs.publish_cli || inputs.publish_stack
-        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
-        with:
-          node-version-file: .node-version
-      - name: Compile x64 GUI launcher with the installed MSVC toolchain
-        if: inputs.publish_cli || inputs.publish_stack
-        shell: cmd
-        run: call "%ProgramFiles%\Microsoft Visual Studio\2022\Enterprise\Common7\Tools\VsDevCmd.bat" -arch=x64 && node scripts\pipeline\release\build-windows-service-launcher.mjs
-      - name: Test launcher lifecycle in an isolated fixture
-        if: inputs.publish_cli || inputs.publish_stack
-        shell: pwsh
-        run: powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File packages/cli-common/native/windows/service-launcher.test.ps1
-      - name: Upload launcher for npm packaging
-        if: inputs.publish_cli || inputs.publish_stack
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-        with:
-          name: windows-service-launcher-npm
-          path: packages/cli-common/native/windows/bin/windows-x64/happier-service-launcher.exe
-          if-no-files-found: error
-          retention-days: 2
-
   release:
-    if: ${{ !cancelled() && (needs.release_actor_guard.result == 'success' || (needs.release_actor_guard.result == 'skipped' && (github.repository == 'happier-dev/happier' && ((github.event_name == 'workflow_dispatch' && contains(fromJSON('["refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)) || (github.event_name == 'schedule' && github.ref == 'refs/heads/dev')) && github.triggering_actor == github.actor && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref)))) && (needs.build_windows_service_launcher.result == 'success' || (needs.build_windows_service_launcher.result == 'skipped' && (inputs.launcher_run != '' || (!inputs.publish_cli && !inputs.publish_stack)))) && (needs.trusted_ref_guard.result == 'success' || (needs.trusted_ref_guard.result == 'skipped' && (github.repository == 'happier-dev/happier' && ((github.event_name == 'workflow_dispatch' && contains(fromJSON('["refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)) || (github.event_name == 'schedule' && github.ref == 'refs/heads/dev')) && github.triggering_actor == github.actor && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref)))) }}
+    if: ${{ !cancelled() && (needs.release_actor_guard.result == 'success' || (needs.release_actor_guard.result == 'skipped' && (github.repository == 'happier-dev/happier' && ((github.event_name == 'workflow_dispatch' && contains(fromJSON('["refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)) || (github.event_name == 'schedule' && github.ref == 'refs/heads/dev')) && github.triggering_actor == github.actor && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref)))) && (needs.trusted_ref_guard.result == 'success' || (needs.trusted_ref_guard.result == 'skipped' && (github.repository == 'happier-dev/happier' && ((github.event_name == 'workflow_dispatch' && contains(fromJSON('["refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)) || (github.event_name == 'schedule' && github.ref == 'refs/heads/dev')) && github.triggering_actor == github.actor && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref)))) }}
     needs:
       - release_actor_guard
-      - build_windows_service_launcher
       - trusted_ref_guard
     permissions:
       contents: read
@@ -285,22 +237,8 @@ jobs:
           ref: ${{ steps.resolve_source.outputs.ref }}
           fetch-depth: 0
           persist-credentials: false
-      - name: Verify launcher source matches npm source
-        if: (inputs.publish_cli || inputs.publish_stack) && inputs.launcher_run == ''
-        env:
-          LAUNCHER_SOURCE_SHA: ${{ needs.build_windows_service_launcher.outputs.source_sha }}
-        run: |
-          set -euo pipefail
-          test -n "$LAUNCHER_SOURCE_SHA"
-          test "$(git rev-parse HEAD)" = "$LAUNCHER_SOURCE_SHA"
-      - name: Download validated Windows service launcher
-        if: (inputs.publish_cli || inputs.publish_stack) && inputs.launcher_run == ''
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
-        with:
-          name: windows-service-launcher-npm
-          path: packages/cli-common/native/windows/bin/windows-x64
       - name: Download the shared launcher by release node run ID
-        if: (inputs.publish_cli || inputs.publish_stack) && inputs.launcher_run != ''
+        if: inputs.publish_cli || inputs.publish_stack
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
           name: release-node-results
@@ -308,7 +246,7 @@ jobs:
           github-token: ${{ github.token }}
           path: ${{ runner.temp }}/release-launcher
       - name: Stage shared launcher from the exact npm source
-        if: (inputs.publish_cli || inputs.publish_stack) && inputs.launcher_run != ''
+        if: inputs.publish_cli || inputs.publish_stack
         run: |
           set -euo pipefail
           leaf="$RUNNER_TEMP/release-launcher/release-node-shared-windows-launcher"
@@ -595,7 +533,7 @@ jobs:
             echo "### GitHub Releases (mirror)"
             echo ""
             if [ "${INPUT_CHANNEL}" = "preview" ]; then
-              if [ "${INPUT_PUBLISH_CLI}" = "true" ]; then echo "- CLI npm package (GitHub binary Releases remain owned by publish-cli-binaries.yml)"; fi
+              if [ "${INPUT_PUBLISH_CLI}" = "true" ]; then echo "- CLI npm package (GitHub binary Releases remain owned by the release graph)"; fi
             else
               if [ "${INPUT_PUBLISH_CLI}" = "true" ]; then echo "- \`cli-v${cli_version}\`"; fi
             fi

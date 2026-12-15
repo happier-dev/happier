@@ -119,21 +119,17 @@ test('publisher proof is available only to reusable calls and is projected by ch
   const { parse } = await import('yaml');
   const workflows = join(root, '.github/workflows');
   const channel = parse(readFileSync(join(workflows, 'release-channel.yml'), 'utf8'));
-  for (const job of Object.values(channel.jobs)) {
-    if (/workflows\/(publish-(cli-binaries|hstack-binaries|server-runtime|runner-binaries|ui-web)|release-npm)\.yml$/.test(job.uses ?? '')) {
-      for (const environment of ['dev', 'preview', 'production']) {
-        const inputs = { environment, shared_source_contracts_dev: 'dev-proof', shared_source_contracts_preview: 'preview-proof', shared_source_contracts_production: 'production-proof' };
-        assert.equal(evaluate(job.with.source_contracts_result, inputs, {}), `${environment}-proof`);
-        inputs[`shared_source_contracts_${environment}`] = '';
-        assert.equal(evaluate(job.with.source_contracts_result, inputs, {}), '', 'a missing policy proof cannot fall back to another channel');
-      }
-    }
+  for (const environment of ['dev', 'preview', 'production']) {
+    const inputs = { environment, shared_source_contracts_dev: 'dev-proof', shared_source_contracts_preview: 'preview-proof', shared_source_contracts_production: 'production-proof' };
+    const proof = channel.jobs.release_graph.with.source_contracts_result;
+    assert.equal(evaluate(proof, inputs, {}), `${environment}-proof`);
+    inputs[`shared_source_contracts_${environment}`] = '';
+    assert.equal(evaluate(proof, inputs, {}), '', 'a missing policy proof cannot fall back to another channel');
   }
   for (const name of readdirSync(workflows).filter((name) => /^publish-(cli-binaries|hstack-binaries|server-runtime|runner-binaries|ui-web)\.yml$/.test(name))) {
     const workflow = parse(readFileSync(join(workflows, name), 'utf8'));
     assert.equal(workflow.on.workflow_dispatch?.inputs.source_contracts_result, undefined);
-    if (name === 'publish-cli-binaries.yml') assert.equal(workflow.on.workflow_call.inputs.source_contracts_result.required, true);
-    else assert.equal(workflow.on.workflow_call.inputs.source_contracts_result.default, '');
+    assert.equal(workflow.on.workflow_call.inputs.source_contracts_result.default, '');
   }
 });
 
@@ -190,25 +186,12 @@ test('publisher trust-root admission follows the exact admitted source through r
   const workflows = join(root, '.github/workflows');
   const publisher = /^publish-(cli-binaries|hstack-binaries|server-runtime|runner-binaries|ui-web)\.yml$/;
   const channel = parse(readFileSync(join(workflows, 'release-channel.yml'), 'utf8'));
-  for (const job of Object.values(channel.jobs)) {
-    if (!publisher.test((job.uses ?? '').split('/').at(-1))) continue;
-    assert.equal(job.with.trust_roots_result, '${{ inputs.shared_trust_roots_result }}');
-    if (job === channel.jobs.publish_cli_binaries) {
-      assert.equal(job.with.request, '${{ needs.plan.outputs.value }}');
-    } else {
-      assert.equal(job.with.authorized_sha, "${{ fromJSON(needs.plan.outputs.value || '{}').source_sha }}");
-    }
-  }
+  assert.equal(channel.jobs.release_graph.with.trust_roots_result, '${{ inputs.shared_trust_roots_result }}');
+  assert.equal(channel.jobs.release_graph.with.request, '${{ needs.plan.outputs.value }}');
   for (const name of readdirSync(workflows).filter(name => publisher.test(name))) {
     const workflow = parse(readFileSync(join(workflows, name), 'utf8'));
     assert.equal(workflow.on.workflow_dispatch?.inputs.trust_roots_result, undefined);
-    if (name === 'publish-cli-binaries.yml') {
-      const invokeRunner = workflow.jobs.coordinator.steps.find(({ id }) => id === 'run');
-      assert.equal(invokeRunner.env.TRUST_ROOTS_RESULT, '${{ inputs.trust_roots_result }}');
-      assert.match(invokeRunner.run, /sourceSha: p.source_sha/u);
-    } else {
-      assert.equal(workflow.on.workflow_call.inputs.trust_roots_result.default, '');
-      assert.equal(workflow.env.HAPPIER_RELEASE_TRUST_ROOTS_RESULT, '${{ inputs.trust_roots_result }}');
-    }
+    assert.equal(workflow.on.workflow_call.inputs.trust_roots_result.default, '');
+    assert.equal(workflow.env.HAPPIER_RELEASE_TRUST_ROOTS_RESULT, '${{ inputs.trust_roots_result }}');
   }
 });

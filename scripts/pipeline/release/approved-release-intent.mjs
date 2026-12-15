@@ -41,7 +41,7 @@ export function assertApprovedReleaseIntent(current, approved, ciRunId, resumeBi
       ...approved.hostedDispatch,
       inputs: {
         ...approved.hostedDispatch.inputs,
-        ci_run_id: ciRunId,
+        ...(ciRunId ? { ci_run_id: ciRunId } : {}),
         ...(nextResume ? {
           resume_run_id: nextResume.resumeRunId,
           hmaint_attempt_id: nextResume.attemptId,

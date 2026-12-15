@@ -70,7 +70,7 @@ test('server schema and OTA hotfixes traverse dispatch, canonical CI, missing se
     assert.equal(plan.publishUiWeb, fixture.target === 'ui');
     assert.equal(plan.desktopMode, 'none');
     const channel = await workflow('release-channel.yml');
-    const smokeValidated = evaluate(channel.jobs.verify_candidates.with.source_binary_smoke_validated,
+    const smokeValidated = evaluate(channel.jobs.release_graph.with.source_binary_smoke_validated,
       {environment: 'production', shared_binary_smoke_production: proof.binary_smoke_production}, {});
     const validationInput = {profileId: 'hotfix', hasCliCandidate: false, hasServerCandidate: fixture.target === 'server',
       hasPublishedRelayPredecessor: true, risks: analysis.risks};

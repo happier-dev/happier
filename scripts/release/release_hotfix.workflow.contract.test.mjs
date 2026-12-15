@@ -39,7 +39,7 @@ test('native store and APK publication start from their own candidate while web 
  });
 
 
-test('CLI and plugin artifact publishers consume admitted hotfix contracts while release source jobs are skipped', async () => {
+test('graph artifact publishers consume admitted hotfix contracts while release source jobs are skipped', async () => {
   const evaluate = (expression, inputs, needs = {}) => Function('inputs', 'needs', 'format',
     `return (${expression.replace(/^\$\{\{\s*|\s*\}\}$/gu, '')});`)(inputs, needs,
       (template, ...values) => template.replace(/\{(\d+)\}/gu, (_, index) => values[Number(index)]));
@@ -53,7 +53,7 @@ test('CLI and plugin artifact publishers consume admitted hotfix contracts while
   const channel = await workflow('release-channel.yml');
   const release = Object.values(root.jobs).find(job => job.uses === './.github/workflows/release-channel.yml');
   const forwarded = evaluate(release.with.shared_source_contracts_production, {}, {source_validation: {outputs: {source_contracts_production: proof}}});
-  for (const id of ['publish_cli_binaries', 'publish_npm']) {
+  for (const id of ['release_graph']) {
     const job = channel.jobs[id];
     const result = evaluate(job.with.source_contracts_result, {environment: 'production', shared_source_contracts_production: forwarded});
     assert.equal(result, 'success', id);

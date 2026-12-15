@@ -27,7 +27,7 @@ async function fixture(t, environment, npmError, { mode = 'local', legacyTail = 
     admit: async () => {
       admissionCount++;
       return { environment, sourceSha, controlSha, operationId, ciRunId: '23', repository: 'happier-dev/happier',
-        cliVersion: environment === 'dev' ? '1.2.3-dev.1' : '1.2.3', legacyTail,
+        versions: { cli: environment === 'dev' ? '1.2.3-dev.1' : '1.2.3' }, legacyTail,
         bumpPlan: { publish_cli_binaries: true, publish_cli: true } };
     },
     execute: async (node, { env, admitted }) => {
@@ -39,7 +39,7 @@ async function fixture(t, environment, npmError, { mode = 'local', legacyTail = 
       }
       if (node.id === 'cli:promote') markUsable();
       finished.add(node.id);
-      return { version: admitted.cliVersion };
+      return { version: admitted.versions.cli };
     },
     dispatch: async (group, { onRun, detach }) => {
       const placement = group[0].placement;
@@ -102,33 +102,6 @@ test('F2 stable hosted transition releases its verified CLI result while the leg
   assert.deepEqual([...new Set(f.dispatched)].sort(), ['darwin', 'linux-arm64', 'linux-release-shared', 'linux-untrusted', 'npm-oidc', 'release-verify', 'windows']);
 });
 
-test('a legacy exact-source waiver leaves non-CLI releases untouched and admits no CLI nodes without CI', async (t) => {
-  const { admitRelease } = await import('./admit-release.mjs');
-  const { runRelease } = await import('./release-runner.mjs');
-  const operationDir = await mkdtemp(join(tmpdir(), 'release-waived-ci-'));
-  t.after(() => rm(operationDir, { recursive: true, force: true }));
-  const request = {
-    entry: 'hosted', legacyTail: true, sourceChecksWaived: true, operationId,
-    repository: 'happier-dev/happier', environment: 'production', profile: 'stable', sourceSha, ciRunId: '',
-    sourceValidation: { validatedSourceSha: sourceSha, sourceContractsResult: 'success', gates: {} },
-    risks: { mysqlContract: false, platformServices: false, trustRoots: false },
-    run: { id: 21, url: 'https://github.com/happier-dev/happier/actions/runs/21', name: operationId },
-  };
-  const run = (input) => runRelease({
-    mode: 'hosted', operationDir, admit: () => admitRelease(input),
-    execute: async () => assert.fail('a release without CI must not execute a graph node'),
-    dispatch: async () => assert.fail('a release without CI must not dispatch a graph node'),
-  });
-  const status = await run(request);
-  assert.deepEqual(status.surfaces, []);
-  await assert.rejects(readFile(join(operationDir, 'release-status.json')), { code: 'ENOENT' });
-  await assert.rejects(run({ ...request, bumpPlan: { publish_cli: true } }), /selected release nodes require canonical CI evidence/u);
-  await assert.rejects(admitRelease({ ...request, entry: 'node' }), /canonical CI run ID/u);
-  await assert.rejects(run({
-    ...request, sourceValidation: { ...request.sourceValidation, validatedSourceSha: controlSha },
-  }), /exact planned source SHA/u);
-});
-
 test('F4 resumes from the local status projection, reattaches to npm, and does not replay the published graph', async (t) => {
   const operation = await fixture(t, 'production');
   await Promise.race([Promise.all([operation.cliUsable, operation.npmStarted]), operation.result]);
@@ -146,7 +119,7 @@ test('F4 resumes from the local status projection, reattaches to npm, and does n
     mode: 'local', platform: 'darwin', operationDir: operation.operationDir, resume,
     // Source planning after publication can now see the immutable tag and select no new CLI work.
     admit: async () => ({ sourceSha, controlSha, operationId, ciRunId: '23', repository, environment: 'production',
-      cliVersion: '1.2.3', bumpPlan: { publish_cli: false, publish_cli_binaries: false } }),
+      versions: { cli: '1.2.3' }, bumpPlan: { publish_cli: false, publish_cli_binaries: false } }),
     inspectCandidate: async () => ({ version: '1.2.3', tag: 'cli-v1.2.3', sourceSha }),
     reattach: async (run, group) => {
       assert.deepEqual(run, hostedRun);
@@ -198,7 +171,7 @@ test('F4 selected-node resume reattaches to npm and preserves the pending termin
   } });
   const options = {
     mode: 'local', platform: 'darwin', operationDir: operation.operationDir, resume,
-    admit: async () => ({ sourceSha, controlSha, operationId, ciRunId: '23', repository, environment: 'production', cliVersion: '1.2.3' }),
+    admit: async () => ({ sourceSha, controlSha, operationId, ciRunId: '23', repository, environment: 'production', versions: { cli: '1.2.3' } }),
     inspectCandidate: async () => ({ version: '1.2.3', tag: 'cli-v1.2.3', sourceSha }),
     reattach: async (run, group) => {
       assert.deepEqual(run, npmRun);
@@ -228,7 +201,7 @@ test('hosted CLI targets use one build batch after native inputs arrive', async 
   const result = runRelease({
     mode: 'hosted', operationDir,
     admit: async () => ({ environment: 'production', sourceSha, controlSha, operationId,
-      ciRunId: '23', repository: 'happier-dev/happier', cliVersion: '1.2.3', legacyTail: true,
+      ciRunId: '23', repository: 'happier-dev/happier', versions: { cli: '1.2.3' }, legacyTail: true,
       bumpPlan: { publish_cli_binaries: true, publish_cli: false } }),
     dispatch: async (group) => {
       if (['windows', 'linux-arm64'].includes(group[0].placement)) await pendingNative.promise;
@@ -254,7 +227,7 @@ test('CLI candidate validation gates both rolling and npm, and npm starts during
   const result = runRelease({
     mode: 'hosted', operationDir,
     admit: async () => ({ environment: 'production', sourceSha, controlSha, operationId,
-      ciRunId: '23', repository: 'happier-dev/happier', cliVersion: '1.2.3', legacyTail: true,
+      ciRunId: '23', repository: 'happier-dev/happier', versions: { cli: '1.2.3' }, legacyTail: true,
       bumpPlan: { publish_cli_binaries: true, publish_cli: true } }),
     dispatch: async (group, { out }) => {
       for (const { id } of group) {
@@ -288,7 +261,7 @@ test('a detached npm dispatch surfaces errors raised after accepting the run', a
   await assert.rejects(runRelease({
     mode: 'hosted', operationDir,
     admit: async () => ({ environment: 'dev', sourceSha, controlSha, operationId,
-      ciRunId: '23', repository: 'happier-dev/happier', cliVersion: '1.2.3-dev.1' }),
+      ciRunId: '23', repository: 'happier-dev/happier', versions: { cli: '1.2.3-dev.1' } }),
     dispatch: async (group, { onRun, detach }) => {
       if (detach) {
         onRun({ id: 21, url: 'https://github.com/happier-dev/happier/actions/runs/21' });
@@ -298,4 +271,122 @@ test('a detached npm dispatch surfaces errors raised after accepting the run', a
       return Object.fromEntries(group.map(({ id }) => [id, {}]));
     },
   }), /npm handoff failed/);
+});
+
+test('hosted CLI, HStack and npm consume the same completed launcher run', async (t) => {
+  const operationDir = await mkdtemp(join(tmpdir(), 'release-shared-launcher-'));
+  t.after(() => rm(operationDir, { recursive: true, force: true }));
+  const { runRelease } = await import('./release-runner.mjs');
+  const { projectHostedReleaseNodeInputs } = await import('./run-release-operation.mjs');
+  let launches = 0;
+  const consumers = new Map();
+  await runRelease({
+    mode: 'hosted', operationDir,
+    admit: async () => ({ environment: 'preview', sourceSha, controlSha, operationId,
+      repository: 'happier-dev/happier', ciRunId: '23', versions: { cli: '1.2.3-alpha.1' },
+      bumpPlan: { publish_cli: true, publish_cli_binaries: true, publish_stack: true, npm_publish_stack_needed: true } }),
+    dispatch: async (group, { admitted, out, onRun }) => {
+      const ids = group.map(({ id }) => id);
+      if (ids.includes('shared:windows-launcher')) {
+        launches++;
+        await onRun({ id: 432, url: 'https://github.com/happier-dev/happier/actions/runs/432' });
+      }
+      const payload = JSON.parse(projectHostedReleaseNodeInputs(group, admitted, out).nodes);
+      for (const id of ids) {
+        if (['cli:build-windows-x64', 'stack:build', 'npm:publish'].includes(id)) {
+          consumers.set(id, payload.deps['shared:windows-launcher']);
+        }
+      }
+      return Object.fromEntries(ids.map((id) => [id, id === 'shared:windows-launcher' ? { hostedRun: { id: 432 } } : {}]));
+    },
+  });
+  assert.equal(launches, 1);
+  assert.deepEqual([...consumers.entries()].sort(), [['cli:build-windows-x64', 432], ['npm:publish', 432], ['stack:build', 432]]);
+});
+
+test('a hosted server failure leaves the independent web product usable', async (t) => {
+  const operationDir = await mkdtemp(join(tmpdir(), 'release-hosted-siblings-'));
+  t.after(() => rm(operationDir, { recursive: true, force: true }));
+  const { runRelease } = await import('./release-runner.mjs');
+  await assert.rejects(runRelease({
+    mode: 'hosted', operationDir,
+    admit: async () => ({ environment: 'production', sourceSha, controlSha, operationId,
+      repository: 'happier-dev/happier', ciRunId: '23', legacyTail: true,
+      bumpPlan: { publish_server_runtime_needed: true, publish_ui_web_needed: true } }),
+    dispatch: async (group) => {
+      if (group.some(({ id }) => id === 'server:build')) throw new Error('server build failed');
+      return Object.fromEntries(group.map(({ id }) => [id, { version: '4.5.6' }]));
+    },
+  }), /server build failed/);
+  const { surfaces } = JSON.parse(await readFile(join(operationDir, 'release-status.json')));
+  assert.equal(surfaces.find(({ id }) => id === 'ui-web:promote').result, 'success');
+  assert.equal(surfaces.find(({ id }) => id === 'server:build').result, 'failed');
+});
+
+test('a failed server verdict leaves a verified web product free to promote', async (t) => {
+  const operationDir = await mkdtemp(join(tmpdir(), 'release-suite-siblings-'));
+  t.after(() => rm(operationDir, { recursive: true, force: true }));
+  const { runRelease } = await import('./release-runner.mjs');
+  await assert.rejects(runRelease({
+    mode: 'hosted', operationDir,
+    admit: async () => ({ environment: 'production', sourceSha, controlSha, operationId,
+      repository: 'happier-dev/happier', ciRunId: '23', legacyTail: true,
+      bumpPlan: { publish_server_runtime_needed: true, publish_ui_web_needed: true } }),
+    dispatch: async (group) => {
+      return Object.fromEntries(group.map(({ id }) => [id, { verified: id !== 'server:validate' }]));
+    },
+  }), /server:validate.*failed/);
+  const { surfaces } = JSON.parse(await readFile(join(operationDir, 'release-status.json')));
+  assert.equal(surfaces.find(({ id }) => id === 'ui-web:promote').result, 'success');
+  assert.equal(surfaces.find(({ id }) => id === 'server:validate').result, 'failed');
+  assert.equal(surfaces.find(({ id }) => id === 'server:promote').result, 'pending');
+});
+
+test('same-placement hosted builds start before either product finishes', async (t) => {
+  const operationDir = await mkdtemp(join(tmpdir(), 'release-parallel-builds-'));
+  t.after(() => rm(operationDir, { recursive: true, force: true }));
+  const { runRelease } = await import('./release-runner.mjs');
+  const started = [];
+  await runRelease({
+    mode: 'hosted', operationDir, dryRun: true,
+    admit: async () => ({ environment: 'production', sourceSha, controlSha, operationId,
+      repository: 'happier-dev/happier', ciRunId: '23',
+      bumpPlan: { publish_server_runtime_needed: true, publish_ui_web_needed: true } }),
+    dispatch: async ([node]) => {
+      started.push(node.id);
+      await new Promise(setImmediate);
+      assert.deepEqual([...started].sort(), ['server:build', 'ui-web:build']);
+      return { [node.id]: {} };
+    },
+  });
+});
+
+test('hosted CLI validation starts while Stack, server and web builds are still running', async (t) => {
+  const operationDir = await mkdtemp(join(tmpdir(), 'release-parallel-validation-'));
+  t.after(() => rm(operationDir, { recursive: true, force: true }));
+  const { runRelease } = await import('./release-runner.mjs');
+  const slowBuilds = ['stack:build', 'server:build', 'ui-web:build'];
+  const building = new Set();
+  const validations = [];
+  const { promise: releaseBuilds, resolve: finishBuilds } = Promise.withResolvers();
+  await runRelease({
+    mode: 'hosted', operationDir,
+    admit: async () => ({ environment: 'dev', sourceSha, controlSha, operationId,
+      repository: 'happier-dev/happier', ciRunId: '23',
+      bumpPlan: { publish_stack: true, publish_server_runtime_needed: true, publish_ui_web_needed: true } }),
+    dispatch: async (group) => {
+      const first = group[0].id;
+      if (slowBuilds.includes(first)) {
+        building.add(first);
+        await releaseBuilds;
+        building.delete(first);
+      }
+      if (first === 'cli:linux-arm64-pty') {
+        setImmediate(() => finishBuilds());
+      }
+      if (first === 'cli:validate') validations.push({ nodes: group.map(({ id }) => id), building: [...building].sort() });
+      return Object.fromEntries(group.map(({ id }) => [id, {}]));
+    },
+  });
+  assert.deepEqual(validations, [{ nodes: ['cli:validate'], building: [...slowBuilds].sort() }]);
 });

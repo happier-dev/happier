@@ -17,8 +17,11 @@ test('publish-server-runtime workflow exists and does not manage deploy branches
   const raw = await loadWorkflow('publish-server-runtime.yml');
 
   assert.match(raw, /name:\s*PUBLISH\s+—\s+Server Runtime/i);
-  assert.match(raw, /workflow_dispatch:/);
-  assert.match(raw, /workflow_call:/);
+  const { on } = YAML.parse(raw);
+  assert.equal(on.workflow_dispatch, undefined);
+  assert.ok(on.workflow_call);
+  assert.equal(on.workflow_call.inputs.preparation_only, undefined);
+  assert.equal(on.workflow_call.inputs.prepared_version, undefined);
 
   assert.doesNotMatch(raw, /deploy\//, 'server runtime publish must not push deploy/* branches');
   assert.doesNotMatch(raw, /Promote source ref to deploy branch/i);
@@ -37,7 +40,6 @@ test('publish-server-runtime workflow publishes rolling server-preview tag via r
 test('publish-server-runtime supports dev and resolves auto source_ref from the selected channel', async () => {
   const raw = await loadWorkflow('publish-server-runtime.yml');
 
-  assert.match(raw, /options:[\s\S]*?- preview[\s\S]*?- dev[\s\S]*?- stable/);
   assert.match(raw, /node scripts\/pipeline\/release\/resolve-public-release-channel-meta\.mjs/);
   assert.match(raw, /id:\s*channel_meta/);
   assert.match(raw, /ref:\s*\$\{\{\s*needs\.prepare\.outputs\.authorized_sha\s*\}\}/);
@@ -154,15 +156,13 @@ test('workflow serializes each called-repository channel and keeps automatic tok
 
 test('first secret-free guard rejects every noncanonical workflow channel alias before serialization', async () => {
   const workflow = YAML.parse(await loadWorkflow('publish-server-runtime.yml'));
-  const step = workflow.jobs.prepare.steps.find(step => step.name === 'Validate same-run unsigned phase inputs');
+  const step = workflow.jobs.prepare.steps.find(step => step.name === 'Validate canonical publication channel');
   assert.equal(step.env.CHANNEL, '${{ inputs.channel }}');
 
   const baseEnv = {
     CALLER_REPOSITORY: 'happier-dev/happier',
     WORKFLOW_REPOSITORY: 'happier-dev/happier',
     WORKFLOW_REF: 'happier-dev/happier/.github/workflows/publish-server-runtime.yml@refs/heads/main',
-    RETRY_VERSION: '',
-    RESUME_VERSION: '',
   };
   for (const channel of ['stable', 'preview', 'dev']) {
     const result = spawnSync('bash', ['-euo', 'pipefail', '-c', step.run], { env: { ...process.env, ...baseEnv, CHANNEL: channel } });
@@ -172,29 +172,10 @@ test('first secret-free guard rejects every noncanonical workflow channel alias 
     const result = spawnSync('bash', ['-euo', 'pipefail', '-c', step.run], { env: { ...process.env, ...baseEnv, CHANNEL: channel } });
     assert.notEqual(result.status, 0, `alias channel ${channel} bypassed the first guard`);
   }
-
-  // Mode exclusivity moved to the same-run phase input validator, which still runs before any effect.
-  const phaseStep = workflow.jobs.prepare.steps.find(step => step.name === 'Validate same-run unsigned phase inputs');
-  assert.equal(phaseStep.env.RETRY_VERSION, '${{ inputs.retry_version }}');
-  assert.equal(phaseStep.env.RESUME_VERSION, '${{ inputs.resume_version }}');
-  const conflictingModes = spawnSync('bash', ['-euo', 'pipefail', '-c', phaseStep.run], {
-    env: {
-      ...process.env,
-      ...baseEnv,
-      CHANNEL: 'dev',
-      PREPARATION_ONLY: 'false',
-      PREPARED_VERSION: '',
-      AUTHORIZED_SHA: '0123456789abcdef0123456789abcdef01234567',
-      RETRY_VERSION: '0.1.0-dev.1',
-      RESUME_VERSION: '0.1.0-dev.1',
-    },
-  });
-  assert.notEqual(conflictingModes.status, 0, 'retry and resume modes must remain mutually exclusive');
-  assert.match(String(conflictingModes.stderr), /mutually exclusive/);
 });
 
 test('all repository callers supply canonical workflow channel labels', async () => {
-  for (const name of ['release-channel.yml', 'promote-server.yml']) {
+  for (const name of ['promote-server.yml']) {
     const raw = await loadWorkflow(name);
     const calls = raw.split(/\n(?=\s{2}[a-zA-Z0-9_]+:)/).filter((block) => /uses:\s*\.\/\.github\/workflows\/publish-server-runtime\.yml/.test(block));
     assert.ok(calls.length > 0, `${name} has no server-runtime publisher caller`);

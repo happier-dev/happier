@@ -5,12 +5,13 @@
 import { readFile, writeFile } from 'node:fs/promises';
 import { parseArgs } from 'node:util';
 import { pathToFileURL } from 'node:url';
+import { validateReleaseOverrideReason } from './validate-release-dispatch.mjs';
 
 const RESULT_VALUES = new Set(['success', 'accepted', 'pending', 'failed', 'skipped']);
 const TOP_LEVEL_KEYS = new Set(['operationId', 'run', 'channel', 'sourceSha', 'requestedSurfaces', 'surfaces']);
 const REQUESTED_SURFACE_KEYS = new Set(['id', 'requested', 'required', 'evidence']);
 const OBSERVED_SURFACE_KEYS = new Set(['id', 'result', 'identity', 'recoveryHint']);
-const RUN_KEYS = new Set(['id', 'url', 'name', 'controlSha', 'ciRunId']);
+const RUN_KEYS = new Set(['id', 'url', 'name', 'controlSha', 'ciRunId', 'ciWaiver']);
 const SURFACE_EVIDENCE_VALUES = new Set(['verified', 'accepted']);
 const OPERATION_ID_PATTERN = /^rel_[A-Za-z0-9_-]{8,80}$/u;
 
@@ -67,10 +68,18 @@ function normalizeOperationId(value) {
 }
 
 /** @param {Record<string, unknown>} value */
-function normalizeExecution(value) {
+export function normalizeReleaseExecution(value) {
   const controlSha = requireTrimmedString(value.controlSha, 'run.controlSha');
+  if (!/^[0-9a-f]{40}$/u.test(controlSha)) throw new Error('[release] run execution requires an exact control SHA');
+  if (value.ciWaiver !== undefined) {
+    if (!isRecord(value.ciWaiver) || value.ciWaiver.status !== 'WAIVED' || value.ciRunId !== undefined
+        || typeof value.ciWaiver.reason !== 'string') {
+      throw new Error('[release] run CI waiver must record WAIVED and a reason in place of a CI run ID');
+    }
+    return { controlSha, ciWaiver: { status: 'WAIVED', reason: validateReleaseOverrideReason(value.ciWaiver.reason, true) } };
+  }
   const ciRunId = requireTrimmedString(value.ciRunId, 'run.ciRunId');
-  if (!/^[0-9a-f]{40}$/u.test(controlSha) || !/^[1-9][0-9]*$/u.test(ciRunId)) {
+  if (!/^[1-9][0-9]*$/u.test(ciRunId)) {
     throw new Error('[release] run execution requires an exact control SHA and CI run ID');
   }
   return { controlSha, ciRunId };
@@ -80,11 +89,11 @@ function normalizeExecution(value) {
 function normalizeRun(value, operationId) {
   if (!isRecord(value)) throw new Error('[release] run must be an origin object');
   if (value.origin === 'local') {
-    rejectUnknownKeys(value, new Set(['origin', 'name', 'controlSha', 'ciRunId']), 'run');
+    rejectUnknownKeys(value, new Set(['origin', 'name', 'controlSha', 'ciRunId', 'ciWaiver']), 'run');
     if (!operationId || value.name !== operationId) {
       throw new Error('[release] local run must identify its operation');
     }
-    return { origin: 'local', name: operationId, ...normalizeExecution(value) };
+    return { origin: 'local', name: operationId, ...normalizeReleaseExecution(value) };
   }
   rejectUnknownKeys(value, RUN_KEYS, 'run');
   if (!Number.isSafeInteger(value.id) || value.id < 1) {
@@ -111,9 +120,9 @@ function normalizeRun(value, operationId) {
   if (operationId && !name.includes(operationId)) {
     throw new Error('[release] run.name must contain operationId when an operation is supplied');
   }
-  if (value.controlSha === undefined && value.ciRunId === undefined) return { id: value.id, url, name };
+  if (value.controlSha === undefined && value.ciRunId === undefined && value.ciWaiver === undefined) return { id: value.id, url, name };
   if (!operationId) throw new Error('[release] hosted run execution must identify its operation');
-  return { id: value.id, url, name, ...normalizeExecution(value) };
+  return { id: value.id, url, name, ...normalizeReleaseExecution(value) };
 }
 
 /**

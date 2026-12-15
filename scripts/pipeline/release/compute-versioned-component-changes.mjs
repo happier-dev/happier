@@ -76,8 +76,8 @@ function allowedChannelsForEnvironment(environment) {
   fail(`--environment must be 'dev', 'preview', or 'production' (got: ${environment})`);
 }
 
-function listMergedTags(head, prefix) {
-  return runGit(['tag', '--merged', head, '--list', `${prefix}*`, '--sort=-creatordate'])
+function listMergedTags(head, prefix, repoRoot) {
+  return runGit(['tag', '--merged', head, '--list', `${prefix}*`, '--sort=-creatordate'], repoRoot)
     .split('\n')
     .map((line) => line.trim())
     .filter(Boolean);
@@ -109,24 +109,24 @@ export function createRemoteReachabilityIndex(head, repositoryRoot = undefined) 
   };
 }
 
-function listTrackedPaths() {
-  return runGit(['ls-files'])
+function listTrackedPaths(head, repoRoot) {
+  return runGit(['ls-tree', '-r', '--name-only', head], repoRoot)
     .split('\n')
     .map((line) => line.trim())
     .filter(Boolean);
 }
 
-function listChangedPathsSince(baseRef, head) {
-  return runGit(['diff', '--name-only', `${baseRef}..${head}`])
+function listChangedPathsSince(baseRef, head, repoRoot) {
+  return runGit(['diff', '--name-only', `${baseRef}..${head}`], repoRoot)
     .split('\n')
     .map((line) => line.trim())
     .filter(Boolean);
 }
 
-export function resolveBaselineTag({ environment, head, prefix, remoteTagRefs, remoteReachability }) {
+export function resolveBaselineTag({ environment, head, prefix, remoteTagRefs, remoteReachability, repoRoot = undefined }) {
   const allowedChannels = allowedChannelsForEnvironment(environment);
   const candidates = remoteTagRefs === null
-    ? listMergedTags(head, prefix).map((tag) => ({ tag, ref: tag, distance: null }))
+    ? listMergedTags(head, prefix, repoRoot).map((tag) => ({ tag, ref: tag, distance: null }))
     : Object.entries(remoteTagRefs)
         .filter(([tag]) => tag.startsWith(prefix))
         .map(([tag, ref]) => ({ tag, ref, distance: remoteReachability.distanceFromHead(ref) }))
@@ -137,9 +137,9 @@ export function resolveBaselineTag({ environment, head, prefix, remoteTagRefs, r
   for (const { tag, ref, distance: knownDistance } of candidates) {
     const channel = parseTagChannel(tag, prefix);
     if (channel === null || !allowedChannels.has(channel)) continue;
-    const tagCommit = remoteTagRefs === null ? runGit(['rev-list', '-n', '1', ref]).trim() : ref;
+    const tagCommit = remoteTagRefs === null ? runGit(['rev-list', '-n', '1', ref], repoRoot).trim() : ref;
     if (!tagCommit) continue;
-    const distance = knownDistance ?? Number(runGit(['rev-list', '--count', `${tagCommit}..${head}`]).trim());
+    const distance = knownDistance ?? Number(runGit(['rev-list', '--count', `${tagCommit}..${head}`], repoRoot).trim());
     if (!Number.isFinite(distance) || distance < 0) continue;
     if (best === null || distance < best.distance) {
       best = { tag, ref: tagCommit, distance };
@@ -147,6 +147,31 @@ export function resolveBaselineTag({ environment, head, prefix, remoteTagRefs, r
   }
 
   return best;
+}
+
+/** @param {{ environment: string; head: string; remoteTagRefs?: Record<string, string> | null; repoRoot?: string }} input */
+export function computeVersionedComponentChanges({ environment, head, remoteTagRefs = null, repoRoot }) {
+  /** @type {Record<string, string>} */
+  const outputs = {};
+  const remoteReachability = remoteTagRefs === null ? null : createRemoteReachabilityIndex(head, repoRoot);
+
+  for (const [key, definition] of Object.entries(versionedComponents)) {
+    const baseline = resolveBaselineTag({
+      environment,
+      head,
+      prefix: definition.baselineTagPrefix,
+      remoteTagRefs,
+      remoteReachability, repoRoot,
+    });
+    const paths = baseline ? listChangedPathsSince(baseline.ref, head, repoRoot) : listTrackedPaths(head, repoRoot);
+    const classified = classifyChangedPaths(paths);
+    const derived = deriveVersionedComponentChanges(classified);
+
+    outputs[`changed_${key}`] = derived[key] ? 'true' : 'false';
+    outputs[`${key}_baseline_tag`] = baseline?.tag ?? '';
+  }
+
+  return outputs;
 }
 
 function main() {
@@ -175,26 +200,7 @@ function main() {
     );
   }
 
-  /** @type {Record<string, string>} */
-  const outputs = {};
-  const remoteReachability = remoteTagRefs === null ? null : createRemoteReachabilityIndex(head);
-
-  for (const [key, definition] of Object.entries(versionedComponents)) {
-    const baseline = resolveBaselineTag({
-      environment,
-      head,
-      prefix: definition.baselineTagPrefix,
-      remoteTagRefs,
-      remoteReachability,
-    });
-    const paths = baseline ? listChangedPathsSince(baseline.ref, head) : listTrackedPaths();
-    const classified = classifyChangedPaths(paths);
-    const derived = deriveVersionedComponentChanges(classified);
-
-    outputs[`changed_${key}`] = derived[key] ? 'true' : 'false';
-    outputs[`${key}_baseline_tag`] = baseline?.tag ?? '';
-  }
-
+  const outputs = computeVersionedComponentChanges({ environment, head, remoteTagRefs });
   if (outPath) {
     const lines = Object.entries(outputs).map(([key, value]) => `${key}=${value}`);
     fs.appendFileSync(outPath, `${lines.join('\n')}\n`, 'utf8');

@@ -79,7 +79,7 @@ test('normal release orchestration does not present the two exact regressions as
   const releaseWorkflow = workflow('release-channel.yml');
   const releaseRoot = workflow('release.yml');
   const sourceValidation = workflow('release-source-validation.yml');
-  const candidateVerification = releaseWorkflow.jobs.verify_release_candidates;
+  const candidateVerification = releaseWorkflow.jobs.release_graph;
 
   assert.ok(releaseRoot.jobs.source_validation.needs.includes('release_preflight'));
   assert.doesNotMatch(JSON.stringify(sourceValidation.jobs.ci), /run_e2e_core_slow/);

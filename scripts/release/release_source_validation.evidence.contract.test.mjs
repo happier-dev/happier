@@ -41,7 +41,7 @@ test('unsigned desktop preparation overlaps source validation while each channel
     assert.equal(evaluate(channel.if, inputs, channelNeeds), true);
     assert.equal(preparationAdmitted(channelNeeds), true);
     assert.equal(evaluate(channel.if, inputs, { ...channelNeeds, source_validation: { result: 'failure' } }), false);
-    for (const product of ['desktop', 'stack', 'server', 'ui_web']) {
+    for (const product of ['desktop']) {
       assert.equal(preparationAdmitted({ ...channelNeeds, [`prepare_${product}_${environment}`]: { result: 'failure' } }), false);
       assert.equal(preparationAdmitted({ ...channelNeeds, [`prepare_${product}_${environment}`]: { result: 'skipped' } }), true);
     }
@@ -63,16 +63,16 @@ const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
 test('default deployment targets prepare changed CLI and stack from one canonical plan while docs-only source prepares neither', async () => {
   const load = async name => parse(await readFile(join(repoRoot, '.github', 'workflows', name), 'utf8'));
   const root = await load('release.yml');
-  const needs = { release_preflight: { result: 'success', outputs: { deploy_targets: 'ui,server,website,docs' } }, plan_production: { result: 'success', outputs: { plan_json: JSON.stringify({ publish_cli_binaries: 'true', publish_stack: 'true' }) } } };
-  const inputs = { environment: 'production', dry_run: false, resume_run_id: '' };
-  for (const product of ['stack']) {
-    assert.equal(evaluate(root.jobs[`prepare_${product}_production`].if, inputs, needs), true, `${product} selection belongs to the canonical plan, not deploy_targets`);
-    assert.equal(evaluate(root.jobs[`prepare_${product}_production`].if, inputs, { ...needs, plan_production: { result: 'success', outputs: { plan_json: JSON.stringify({ publish_cli_binaries: 'false', publish_stack: 'false' }) } } }), false, 'a docs-only release cannot depend on unused unsigned builds');
+  for (const product of ['cli', 'stack', 'server', 'ui_web']) {
+    assert.equal(root.jobs[`prepare_${product}_production`], undefined);
   }
-  assert.equal(root.jobs.prepare_cli_production, undefined);
-  const cliPlan = (bumpPlan) => planGraph({ environment: 'production', bumpPlan, deployTargets: ['ui', 'server', 'website', 'docs'] });
-  assert.ok(cliPlan({ publish_cli_binaries: 'true' }).some(({ id }) => id === 'cli:publish'));
-  assert.deepEqual(cliPlan({ publish_cli_binaries: 'false' }), []);
+  const graph = (bumpPlan) => planGraph({ environment: 'production', bumpPlan: {
+    publish_cli_binaries: 'false', publish_stack: 'false', publish_server_runtime_needed: 'false', publish_ui_web_needed: 'false', ...bumpPlan,
+  }, deployTargets: ['ui', 'server', 'website', 'docs'] });
+  assert.deepEqual(graph({}), []);
+  const selected = graph({ publish_cli_binaries: 'true', publish_stack: 'true' }).map(({ id }) => id);
+  assert.ok(selected.includes('cli:publish'));
+  assert.ok(selected.includes('stack:publish'));
   const producer = await load('release-channel-plan.yml');
   assert.equal(producer.on.workflow_call.outputs.plan_json.value, '${{ toJSON(jobs.plan.outputs) }}');
   const late = await load('release-channel.yml');
@@ -93,55 +93,6 @@ test('default deployment targets prepare changed CLI and stack from one canonica
   assert.equal(consumer.outputs.value, '${{ inputs.shared_plan_json }}');
   assert.ok(producer.jobs.plan.steps.some(step => step.id === 'bump_plan'));
   assert.ok(!consumer.steps.some(step => ['bump_plan', 'versioned_plan'].includes(step.id)), 'channel replay consumes the admitted plan without recomputing it');
-});
-
-test('legacy unsigned publishers prepare before source validation and finalize the allocated version afterwards', async () => {
-  const load = async name => parse(await readFile(join(repoRoot, '.github', 'workflows', name), 'utf8'));
-  const root = await load('release.yml');
-  const channel = await load('release-channel.yml');
-  for (const [product, file, publisher] of [
-    ['stack', 'publish-hstack-binaries.yml', 'publish_hstack_binaries'],
-    ['server', 'publish-server-runtime.yml', 'publish_server_runtime'],
-    ['ui_web', 'publish-ui-web.yml', 'publish_ui_web'],
-  ]) {
-    const workflow = await load(file);
-    assert.equal(workflow.on.workflow_call.inputs.preparation_only?.default, false, `${product} needs an unsigned phase`);
-    assert.equal(workflow.on.workflow_call.inputs.prepared_version?.default, '');
-    assert.match(workflow.on.workflow_call.outputs.version.value, /jobs\.prepare\.outputs\.version/u);
-    for (const environment of ['production']) {
-      const prepared = root.jobs[`prepare_${product}_${environment}`];
-      for (const dependency of ['release_preflight', `plan_${environment}`]) assert.ok(prepared.needs.includes(dependency), dependency);
-      assert.ok(!prepared.needs.includes('source_validation'), 'unsigned candidates overlap exact-source validation');
-      assert.equal(prepared.with.preparation_only, true);
-      assert.equal(prepared.with.publish_rolling, false);
-      assert.equal(evaluate(prepared.with.source_ref, {}, { prepare_release_candidate: { outputs: {} }, release_preflight: { outputs: { source_sha: 'a'.repeat(40) } } }), 'a'.repeat(40));
-      assert.equal(prepared.with.authorized_sha, prepared.with.source_ref);
-      assert.equal(evaluate(prepared.with.channel, {}, {}), 'stable');
-      const needs = { release_preflight: { result: 'success', outputs: { deploy_targets: 'all', publish_ui_web: 'true' } }, [`plan_${environment}`]: { result: 'success', outputs: { plan_json: JSON.stringify({ publish_cli_binaries: 'true', publish_stack: 'true', publish_server_runtime_needed: 'true', publish_ui_web_needed: 'true', reuse_ui_web_version: '' }) } } };
-      const inputs = { environment, dry_run: false, resume_run_id: '' };
-      assert.equal(evaluate(prepared.if, inputs, needs), true, `${product}:${environment} unsigned preparation must be reachable`);
-      assert.equal(evaluate(prepared.if, { ...inputs, dry_run: true }, needs), false);
-      assert.equal(evaluate(prepared.if, { ...inputs, resume_run_id: '42' }, needs), false);
-      const release = root.jobs.release_channels;
-      assert.ok(release.needs.includes(`prepare_${product}_${environment}`));
-      assert.equal(evaluate(release.with[`shared_prepared_${product}_version`], {}, { [`prepare_${product}_${environment}`]: { outputs: { version: '0.2.0' } } }, {}, {}, {}, { channel: environment }), '0.2.0');
-    }
-    assert.equal(channel.on.workflow_call.inputs[`shared_prepared_${product}_version`]?.default, '');
-    assert.equal(channel.jobs[publisher].with.prepared_version, `\${{ inputs.shared_prepared_${product}_version }}`);
-    for (const [id, job] of Object.entries(workflow.jobs)) {
-      if (id.startsWith('build_') || id === 'prepare_ui') {
-        assert.match(job.if, /inputs\.prepared_version == ''/u, `${product}:${id} must consume the prepared build`);
-        assert.equal(evaluate(job.if, { prepared_version: '0.2.0' }, {}), false, `${product}:${id} must not rebuild admitted candidates`);
-      }
-      if (id.startsWith('finalize_') || id === 'publish' || id === 'admit_publication' || id === 'attest_native') {
-        assert.match(job.if, /inputs\.preparation_only != true/u, `${product}:${id} cannot run before source validation`);
-        assert.equal(evaluate(job.if, { preparation_only: true }, {}), false, `${product}:${id} must stay off during unsigned preparation`);
-      }
-    }
-    const allocation = workflow.jobs.prepare.steps.find(step => step.id === 'version');
-    assert.equal(allocation.env.PREPARED_VERSION, '${{ inputs.prepared_version }}');
-    assert.match(allocation.run, /--version "\$PREPARED_VERSION"/u);
-  }
 });
 
 test('one source validation and existing preparation calls consume the admitted scheduled dev candidate', async () => {
@@ -165,17 +116,9 @@ test('one source validation and existing preparation calls consume the admitted 
   assert.equal(run(source.with.nightly), true);
   for (const key of ['dry_run', 'waive_ci', 'force_deploy', 'resume_cli_requested', 'resume_stack_requested', 'resume_server_requested']) assert.equal(run(source.with[key]), false, key);
   for (const release_needed of ['false', '']) assert.equal(evaluate(source.if, {}, { ...needs, prepare_release_candidate: { ...needs.prepare_release_candidate, outputs: { ...needs.prepare_release_candidate.outputs, release_needed } } }, github), false, 'waiting and no-op do not certify another source');
+  assert.ok(jobs.release_channels.needs.includes('source_validation'));
   for (const product of ['stack', 'server', 'ui_web']) {
-    assert.equal(jobs[`prepare_${product}_dev`], undefined);
-    const prepare = jobs[`prepare_${product}_production`];
-    assert.equal(run(prepare.if), true, product);
-    assert.equal(run(prepare.with.channel), 'dev', product);
-    assert.equal(run(prepare.with.source_ref), sha, product);
-    assert.equal(run(prepare.with.authorized_sha), sha, product);
-    assert.equal(run(prepare.with.allow_stable), false, product);
-    assert.equal(evaluate(prepare.if, {}, { ...needs, plan_dev: { result: 'failure', outputs: {} } }, github), false, product);
-    const shared = { ...needs, [`prepare_${product}_production`]: { outputs: { version: `0.2.0-dev.${product}` } } };
-    assert.equal(evaluate(jobs.release_channels.with[`shared_prepared_${product}_version`], {}, shared, github, {}, {}, { channel: 'dev' }), `0.2.0-dev.${product}`, product);
+    assert.equal(jobs[`prepare_${product}_production`], undefined);
   }
 });
 
@@ -252,17 +195,4 @@ test('one publisher phase admission rejects mixed unsigned, prepared, retry and 
     for (const authorizedSha of ['', 'dev', 'A'.repeat(40)]) assert.throws(() => validatePublisherPhaseInputs({ ...phase, authorizedSha }), /authorized_sha/);
   }
   assert.throws(() => validatePublisherPhaseInputs({ ...exact, preparationOnly: true, preparedVersion: '0.2.0' }), /mutually exclusive/);
-  const load = async name => parse(await readFile(join(repoRoot, '.github', 'workflows', name), 'utf8'));
-  for (const file of ['publish-hstack-binaries.yml', 'publish-server-runtime.yml', 'publish-ui-web.yml']) {
-    const { jobs } = await load(file);
-    const steps = jobs.prepare.steps;
-    const guard = steps.find(step => step.name === 'Validate same-run unsigned phase inputs');
-    const guardIndex = steps.indexOf(guard);
-    assert.match(guard.run, /node scripts\/pipeline\/release\/lib\/release-arguments\.mjs/);
-    assert.ok(steps.findIndex(step => step.uses?.startsWith('actions/setup-node@')) < guardIndex);
-    assert.ok(guardIndex < steps.findIndex(step => step.name === 'Authorize release actor'));
-    for (const [id, job] of Object.entries(jobs).filter(([id]) => id.startsWith('promote_existing'))) {
-      assert.equal(evaluate(job.if, { retry_version: '0.2.0', resume_version: '' }, { trusted_ref_guard: { result: 'failure' }, prepare: { result: 'failure' }, promote_existing: { result: 'failure', outputs: {} } }), false, `${file}/${id} cannot publish after rejected admission`);
-    }
-  }
 });

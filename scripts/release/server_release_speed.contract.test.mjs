@@ -57,8 +57,8 @@ test('server notarization overlaps both architectures and waits for failures bef
   assert.deepEqual(await readdir(out), ['notary']);
 });
 
-test('legacy server and HStack publication use the isolated signing dependency owner', async () => {
-  for (const name of ['publish-server-runtime.yml', 'publish-hstack-binaries.yml']) {
+test('legacy standalone deployment publication use the isolated signing dependency owner', async () => {
+  for (const name of ['publish-server-runtime.yml']) {
     const jobs = (await workflow(name)).jobs;
     const job = jobs.finalize_publish;
     assert.ok(job.steps.some(step => step.uses === './.github/actions/install-signing-dependencies'));

@@ -18,7 +18,7 @@ test('the release-owned UI promotion is the only writer of rolling release-note 
   assert.match(owner, /scripts\/pipeline\/release\/release-notes\/publish-release-notes-assets\.mjs/);
   assert.match(owner, /GH_REPO:\s*happier-dev\/happier-assets/);
 
-  for (const workflow of ['build-ui-mobile-local.yml', 'publish-ui-web.yml', 'publish-ui-mobile-dev.yml']) {
+  for (const workflow of ['build-ui-mobile-local.yml', 'publish-ui-mobile-dev.yml']) {
     const raw = await loadWorkflow(workflow);
     assert.match(raw, /(?:sources\/scripts\/parseReleaseNotes\.ts|project-release-notes\.mjs)/);
     assert.doesNotMatch(raw, /publish-release-notes-assets\.mjs/);

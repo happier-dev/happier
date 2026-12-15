@@ -1,65 +1,10 @@
 name: PUBLISH — Server Runtime (GitHub)
 on:
-  workflow_dispatch:
-    inputs:
-      channel:
-        description: Release channel
-        required: true
-        type: choice
-        default: preview
-        options:
-          - preview
-          - dev
-          - stable
-      source_ref:
-        description: Source ref to publish (auto resolves from channel)
-        required: true
-        default: auto
-        type: string
-      allow_stable:
-        description: Safety — allow publishing stable artifacts
-        required: true
-        default: false
-        type: boolean
-      release_message:
-        required: false
-        default: ""
-        type: string
-      retry_version:
-        description: Existing immutable version to re-promote after an interrupted rolling upload
-        required: false
-        default: ""
-        type: string
-      resume_version:
-        description: Existing immutable candidate to re-verify and return without rebuilding or promoting
-        required: false
-        default: ""
-        type: string
-      authorized_sha:
-        description: Caller-bound source SHA required for immutable candidate reuse
-        required: false
-        default: ""
-        type: string
-      publish_rolling:
-        description: Promote the immutable version to the user-consumed rolling channel
-        required: true
-        default: true
-        type: boolean
   workflow_call:
     outputs:
       version:
         value: ${{ jobs.prepare.outputs.version }}
     inputs:
-      preparation_only:
-        description: Build unsigned candidates without signing or publishing
-        required: false
-        default: false
-        type: boolean
-      prepared_version:
-        description: Exact version of same-run unsigned candidates to finalize
-        required: false
-        default: ""
-        type: string
       trust_roots_result:
         required: false
         default: ""
@@ -84,14 +29,6 @@ on:
         default: false
         type: boolean
       release_message:
-        required: false
-        default: ""
-        type: string
-      retry_version:
-        required: false
-        default: ""
-        type: string
-      resume_version:
         required: false
         default: ""
         type: string
@@ -159,14 +96,9 @@ jobs:
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version-file: .node-version
-      - name: Validate same-run unsigned phase inputs
+      - name: Validate canonical publication channel
         env:
           CHANNEL: ${{ inputs.channel }}
-          PREPARATION_ONLY: ${{ inputs.preparation_only }}
-          PREPARED_VERSION: ${{ inputs.prepared_version }}
-          AUTHORIZED_SHA: ${{ inputs.authorized_sha }}
-          RETRY_VERSION: ${{ inputs.retry_version }}
-          RESUME_VERSION: ${{ inputs.resume_version }}
         run: node scripts/pipeline/release/lib/release-arguments.mjs
       - name: Enforce stable publishing gate
         if: ${{ inputs.channel == 'stable' && inputs.allow_stable != true }}
@@ -192,10 +124,8 @@ jobs:
           WORKFLOW_REPOSITORY: ${{ job.workflow_repository }}
           SOURCE_REF: ${{ steps.channel_meta.outputs.source_ref }}
           AUTHORIZED_SHA: ${{ inputs.authorized_sha }}
-          RESUME_VERSION: ${{ inputs.resume_version }}
           ARTIFACT_NAME: server-runtime-candidate-${{ github.run_id }}-${{ github.run_attempt }}
         run: |
-          if [[ -n "$RESUME_VERSION" ]]; then SOURCE_REF="refs/tags/server-v${RESUME_VERSION}"; fi
           node scripts/pipeline/github/resolve-authorized-release-source.mjs \
             --source-ref "$SOURCE_REF" --authorized-sha "$AUTHORIZED_SHA" --remote origin --github-output "$GITHUB_OUTPUT"
           echo "artifact_name=$ARTIFACT_NAME" >> "$GITHUB_OUTPUT"
@@ -215,40 +145,24 @@ jobs:
       - name: Resolve authorized release version
         id: version
         env:
-          PREPARED_VERSION: ${{ inputs.prepared_version }}
           GH_TOKEN: ${{ github.token }}
           GITHUB_TOKEN: ${{ github.token }}
           GH_REPO: ${{ job.workflow_repository }}
           CHANNEL: ${{ inputs.channel }}
           ALLOW_STABLE: ${{ inputs.allow_stable }}
           BASE_VERSION: ${{ steps.source_version.outputs.base_version }}
-          RESUME_VERSION: ${{ inputs.resume_version }}
-          AUTHORIZED_SHA: ${{ steps.source.outputs.authorized_sha }}
         run: |
-          if [[ -n "$RESUME_VERSION" ]]; then
-            node scripts/pipeline/release/verify-release-candidate-identity.mjs \
-              --repository "$GH_REPO" \
-              --channel "$CHANNEL" \
-              --candidate-source-sha "$AUTHORIZED_SHA" \
-              --candidate-product server \
-              --candidate-version "$RESUME_VERSION"
-            echo "version=$RESUME_VERSION" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-          VERSION_ARGS=()
-          if [ -n "$PREPARED_VERSION" ]; then VERSION_ARGS=(--version "$PREPARED_VERSION" --authorized-sha "$AUTHORIZED_SHA"); fi
           node scripts/pipeline/release/publish-server-runtime.mjs \
             --phase build-candidate --channel "$CHANNEL" --base-version "$BASE_VERSION" \
-            "${VERSION_ARGS[@]}" \
             --allow-stable "$ALLOW_STABLE" --run-contracts false --check-installers false \
             --dry-run --github-output "$GITHUB_OUTPUT"
-    if: ${{ !cancelled() && !(inputs.retry_version != '' && inputs.resume_version == '') && (needs.trusted_ref_guard.result == 'success' || (needs.trusted_ref_guard.result == 'skipped' && (github.repository == 'happier-dev/happier' && ((github.event_name == 'workflow_dispatch' && contains(fromJSON('["refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)) || (github.event_name == 'schedule' && github.ref == 'refs/heads/dev')) && github.triggering_actor == github.actor && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref)))) }}
+    if: ${{ !cancelled() && (needs.trusted_ref_guard.result == 'success' || (needs.trusted_ref_guard.result == 'skipped' && (github.repository == 'happier-dev/happier' && ((github.event_name == 'workflow_dispatch' && contains(fromJSON('["refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)) || (github.event_name == 'schedule' && github.ref == 'refs/heads/dev')) && github.triggering_actor == github.actor && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref)))) }}
   build_candidate:
     name: Build and smoke-test unsigned candidate
     needs:
       - trusted_ref_guard
       - prepare
-    if: ${{ inputs.prepared_version == '' && !cancelled() && needs.prepare.result == 'success' && (inputs.retry_version == '' && inputs.resume_version == '') && (needs.trusted_ref_guard.result == 'success' || (needs.trusted_ref_guard.result == 'skipped' && (github.repository == 'happier-dev/happier' && ((github.event_name == 'workflow_dispatch' && contains(fromJSON('["refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)) || (github.event_name == 'schedule' && github.ref == 'refs/heads/dev')) && github.triggering_actor == github.actor && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref)))) }}
+    if: ${{ !cancelled() && needs.prepare.result == 'success' && (needs.trusted_ref_guard.result == 'success' || (needs.trusted_ref_guard.result == 'skipped' && (github.repository == 'happier-dev/happier' && ((github.event_name == 'workflow_dispatch' && contains(fromJSON('["refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)) || (github.event_name == 'schedule' && github.ref == 'refs/heads/dev')) && github.triggering_actor == github.actor && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref)))) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     permissions:
@@ -303,7 +217,7 @@ jobs:
       - trusted_ref_guard
       - prepare
       - build_candidate
-    if: ${{ inputs.preparation_only != true && !cancelled() && needs.prepare.result == 'success' && (needs.build_candidate.result == 'success' || (inputs.prepared_version != '' && needs.build_candidate.result == 'skipped')) && (inputs.retry_version == '' && inputs.resume_version == '') && (needs.trusted_ref_guard.result == 'success' || (needs.trusted_ref_guard.result == 'skipped' && (github.repository == 'happier-dev/happier' && ((github.event_name == 'workflow_dispatch' && contains(fromJSON('["refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)) || (github.event_name == 'schedule' && github.ref == 'refs/heads/dev')) && github.triggering_actor == github.actor && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref)))) }}
+    if: ${{ !cancelled() && needs.prepare.result == 'success' && needs.build_candidate.result == 'success' && (needs.trusted_ref_guard.result == 'success' || (needs.trusted_ref_guard.result == 'skipped' && (github.repository == 'happier-dev/happier' && ((github.event_name == 'workflow_dispatch' && contains(fromJSON('["refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)) || (github.event_name == 'schedule' && github.ref == 'refs/heads/dev')) && github.triggering_actor == github.actor && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref)))) }}
     runs-on: macos-15
     timeout-minutes: 240
     environment: release-shared
@@ -388,7 +302,7 @@ jobs:
       - prepare
       - build_candidate
       - finalize_darwin
-    if: ${{ inputs.preparation_only != true && !cancelled() && needs.prepare.result == 'success' && (needs.build_candidate.result == 'success' || (inputs.prepared_version != '' && needs.build_candidate.result == 'skipped')) && needs.finalize_darwin.result == 'success' && (inputs.retry_version == '' && inputs.resume_version == '') && (needs.trusted_ref_guard.result == 'success' || (needs.trusted_ref_guard.result == 'skipped' && (github.repository == 'happier-dev/happier' && ((github.event_name == 'workflow_dispatch' && contains(fromJSON('["refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)) || (github.event_name == 'schedule' && github.ref == 'refs/heads/dev')) && github.triggering_actor == github.actor && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref)))) }}
+    if: ${{ !cancelled() && needs.prepare.result == 'success' && needs.build_candidate.result == 'success' && needs.finalize_darwin.result == 'success' && (needs.trusted_ref_guard.result == 'success' || (needs.trusted_ref_guard.result == 'skipped' && (github.repository == 'happier-dev/happier' && ((github.event_name == 'workflow_dispatch' && contains(fromJSON('["refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)) || (github.event_name == 'schedule' && github.ref == 'refs/heads/dev')) && github.triggering_actor == github.actor && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref)))) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     environment: release-shared
@@ -459,132 +373,3 @@ jobs:
             --channel "$CHANNEL" --allow-stable "$ALLOW_STABLE" \
             --release-message="$RELEASE_MESSAGE" --run-contracts false --check-installers false \
             --publish-rolling "$PUBLISH_ROLLING"
-  promote_existing:
-    name: Re-promote exact immutable version after interrupted rolling upload
-    needs:
-      - trusted_ref_guard
-    if: ${{ !cancelled() && (inputs.retry_version != '' && inputs.resume_version == '') && (needs.trusted_ref_guard.result == 'success' || (needs.trusted_ref_guard.result == 'skipped' && (github.repository == 'happier-dev/happier' && ((github.event_name == 'workflow_dispatch' && contains(fromJSON('["refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)) || (github.event_name == 'schedule' && github.ref == 'refs/heads/dev')) && github.triggering_actor == github.actor && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref)))) }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 45
-    environment: release-shared
-    permissions:
-      contents: read
-    outputs:
-      requires_fresh_runner_retry: ${{ steps.promote.outputs.requires_fresh_runner_retry }}
-    steps:
-      - name: Checkout called workflow control bytes only
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
-        with:
-          repository: ${{ job.workflow_repository }}
-          ref: ${{ job.workflow_sha }}
-          fetch-depth: 1
-          persist-credentials: false
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
-        with:
-          node-version-file: .node-version
-      - name: Validate same-run unsigned phase inputs
-        env:
-          CHANNEL: ${{ inputs.channel }}
-          PREPARATION_ONLY: ${{ inputs.preparation_only }}
-          PREPARED_VERSION: ${{ inputs.prepared_version }}
-          AUTHORIZED_SHA: ${{ inputs.authorized_sha }}
-          RETRY_VERSION: ${{ inputs.retry_version }}
-          RESUME_VERSION: ${{ inputs.resume_version }}
-        run: node scripts/pipeline/release/lib/release-arguments.mjs
-      - name: Authorize release actor
-        if: ${{ !((github.repository == 'happier-dev/happier' && ((github.event_name == 'workflow_dispatch' && contains(fromJSON('["refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)) || (github.event_name == 'schedule' && github.ref == 'refs/heads/dev')) && github.triggering_actor == github.actor && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref)) || (github.event_name == 'workflow_dispatch' && github.workflow_ref == format('{0}/.github/workflows/promote-server.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref))) }}
-        uses: ./.github/actions/release-actor-guard
-        with:
-          team_slug: release-admins
-          app_id: ${{ secrets.RELEASE_BOT_APP_ID }}
-          private_key: ${{ secrets.RELEASE_BOT_PRIVATE_KEY }}
-      - name: Enable trusted control Yarn
-        uses: ./.github/actions/enable-corepack-yarn
-      - name: Install isolated signing dependencies
-        uses: ./.github/actions/install-signing-dependencies
-      - name: Install minisign only from trusted control bytes
-        uses: ./.github/actions/bootstrap-minisign
-      - name: Create narrowly scoped publish token
-        id: app_token
-        uses: actions/create-github-app-token@d72941d797fd3113feb6b93fd0dec494b13a2547
-        with:
-          app-id: ${{ secrets.RELEASE_BOT_APP_ID }}
-          private-key: ${{ secrets.RELEASE_BOT_PRIVATE_KEY }}
-          owner: ${{ github.repository_owner }}
-          repositories: ${{ github.event.repository.name }}
-          permission-contents: write
-      - name: Re-promote exact verified immutable release bytes
-        id: promote
-        env:
-          GH_TOKEN: ${{ steps.app_token.outputs.token }}
-          GH_REPO: ${{ job.workflow_repository }}
-          AUTHORIZED_SHA: ${{ inputs.authorized_sha }}
-          RETRY_VERSION: ${{ inputs.retry_version }}
-          CHANNEL: ${{ inputs.channel }}
-          ALLOW_STABLE: ${{ inputs.allow_stable }}
-          RELEASE_MESSAGE: ${{ inputs.release_message }}
-        run: |
-          set +e
-          node scripts/pipeline/release/publish-server-runtime.mjs \
-            --phase promote-rolling --authorized-sha "$AUTHORIZED_SHA" --version "$RETRY_VERSION" \
-            --channel "$CHANNEL" --allow-stable "$ALLOW_STABLE" \
-            --release-message="$RELEASE_MESSAGE" --run-contracts false --check-installers false
-          status=$?
-          set -e
-          if [ "$status" -eq 75 ]; then
-            echo "requires_fresh_runner_retry=true" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-          echo "requires_fresh_runner_retry=false" >> "$GITHUB_OUTPUT"
-          exit "$status"
-  promote_existing_fresh_runner_retry:
-    name: Re-promote exact immutable version on a fresh runner
-    needs:
-      - trusted_ref_guard
-      - promote_existing
-    if: ${{ !cancelled() && needs.promote_existing.result == 'success' && (inputs.retry_version != '' && inputs.resume_version == '' && needs.promote_existing.outputs.requires_fresh_runner_retry == 'true') && (needs.trusted_ref_guard.result == 'success' || (needs.trusted_ref_guard.result == 'skipped' && (github.repository == 'happier-dev/happier' && ((github.event_name == 'workflow_dispatch' && contains(fromJSON('["refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)) || (github.event_name == 'schedule' && github.ref == 'refs/heads/dev')) && github.triggering_actor == github.actor && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref)))) }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 45
-    environment: release-shared
-    permissions:
-      contents: read
-    steps:
-      - name: Checkout called workflow control bytes only
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
-        with:
-          repository: ${{ job.workflow_repository }}
-          ref: ${{ job.workflow_sha }}
-          fetch-depth: 1
-          persist-credentials: false
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
-        with:
-          node-version-file: .node-version
-      - name: Enable trusted control Yarn
-        uses: ./.github/actions/enable-corepack-yarn
-      - name: Install isolated signing dependencies
-        uses: ./.github/actions/install-signing-dependencies
-      - name: Install minisign only from trusted control bytes
-        uses: ./.github/actions/bootstrap-minisign
-      - name: Create narrowly scoped publish token
-        id: app_token
-        uses: actions/create-github-app-token@d72941d797fd3113feb6b93fd0dec494b13a2547
-        with:
-          app-id: ${{ secrets.RELEASE_BOT_APP_ID }}
-          private-key: ${{ secrets.RELEASE_BOT_PRIVATE_KEY }}
-          owner: ${{ github.repository_owner }}
-          repositories: ${{ github.event.repository.name }}
-          permission-contents: write
-      - name: Re-promote exact verified immutable release bytes
-        env:
-          GH_TOKEN: ${{ steps.app_token.outputs.token }}
-          GH_REPO: ${{ job.workflow_repository }}
-          AUTHORIZED_SHA: ${{ inputs.authorized_sha }}
-          RETRY_VERSION: ${{ inputs.retry_version }}
-          CHANNEL: ${{ inputs.channel }}
-          ALLOW_STABLE: ${{ inputs.allow_stable }}
-          RELEASE_MESSAGE: ${{ inputs.release_message }}
-        run: |
-          node scripts/pipeline/release/publish-server-runtime.mjs \
-            --phase promote-rolling --authorized-sha "$AUTHORIZED_SHA" --version "$RETRY_VERSION" \
-            --channel "$CHANNEL" --allow-stable "$ALLOW_STABLE" \
-            --release-message="$RELEASE_MESSAGE" --run-contracts false --check-installers false

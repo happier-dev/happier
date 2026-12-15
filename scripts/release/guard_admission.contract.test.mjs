@@ -210,7 +210,7 @@ test('every additional caller identity requires successful admission on every pa
 
 test('scheduled dev inherits release admission only from canonical root control and the original actor', () => {
   const trusted = { repository: 'happier-dev/happier', event_name: 'schedule', ref: 'refs/heads/dev', actor: 'maintainer', triggering_actor: 'maintainer', workflow_ref: 'happier-dev/happier/.github/workflows/release.yml@refs/heads/dev' };
-  for (const file of ['publish-hstack-binaries.yml', 'publish-server-runtime.yml', 'publish-ui-web.yml', 'build-tauri.yml', 'build-ui-mobile-local.yml', 'release-npm.yml', 'publish-docker.yml', 'publish-github-release.yml', 'tests.yml', 'publish-ui-mobile-dev.yml']) {
+  for (const file of ['publish-server-runtime.yml', 'build-tauri.yml', 'build-ui-mobile-local.yml', 'release-npm.yml', 'publish-docker.yml', 'publish-github-release.yml', 'tests.yml', 'publish-ui-mobile-dev.yml']) {
     const guard = workflows[file].jobs.release_actor_guard;
     const actor = guard?.steps.find(step => step.uses === './.github/actions/release-actor-guard');
     const refusal = actor?.if || guard?.if;

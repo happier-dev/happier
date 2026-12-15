@@ -51,7 +51,7 @@ test('release workflow only promotes and publishes the exact prepared candidate 
   );
 
   assert.match(raw, /source_ref:\s*\$\{\{ fromJSON\(needs\.plan\.outputs\.value \|\| '\{\}'\)\.source_sha \}\}/);
-  assert.match(raw, /publish_npm:[\s\S]*?source_ref:\s*\$\{\{ fromJSON\(needs\.plan\.outputs\.value \|\| '\{\}'\)\.source_sha \}\}/);
+  assert.equal(jobs.release_graph.with.request, '${{ needs.plan.outputs.value }}');
   assert.match(raw, /deploy_ui:[\s\S]*?bump:\s*none/);
   for (const required of ["inputs.dry_run != true", "inputs.environment == 'production'", "needs.release_verify.result == 'success'"]) {
     assert.ok(everyTruthyPathRequires(jobs.sync_dev.if, (atom) => atom === required), `dev synchronization requires ${required}`);
@@ -71,22 +71,7 @@ test('release workflow publishes server runner only when explicitly requested', 
   assert.match(planning, /node \.\.\/scripts\/pipeline\/release\/resolve-bump-plan\.mjs/);
   assert.match(planning, /--deploy-targets "\$\{DEPLOY_TARGETS\}"/);
 
-  assert.match(
-    raw,
-    /publish_server_runtime:[\s\S]*?uses:\s*\.\/\.github\/workflows\/publish-server-runtime\.yml/,
-    'server runtime publishing should be handled by a dedicated workflow (decoupled from SaaS deploy)',
-  );
-  for (const [environment, channel] of [['production', 'stable'], ['dev', 'dev']]) assert.equal(evaluate(parse(raw).jobs.publish_server_runtime.with.channel, { environment }, {}), channel);
-  assert.match(
-    raw,
-    /publish_server_runtime:[\s\S]*?source_ref:\s*\$\{\{\s*fromJSON\(needs\.plan\.outputs\.value \|\| '\{\}'\)\.source_sha\s*\}\}/,
-    'server runtime publishing should build from the exact prepared candidate',
-  );
-  assert.match(
-    raw,
-    /publish_server_runtime:[\s\S]*?allow_stable:\s*\$\{\{\s*inputs\.environment == 'production'\s*\}\}/,
-    'server runtime publishing should explicitly unlock stable publishing only for production releases',
-  );
+  assert.equal(parse(raw).jobs.release_graph.with.request, '${{ needs.plan.outputs.value }}');
   assert.match(
     raw,
     /deploy_server:[\s\S]*?publish_runtime_release:\s*false/,
@@ -98,91 +83,18 @@ test('release workflow accepts the public validation profile and routes its auto
   const raw = await loadWorkflow('release-channel.yml');
   const workflow = parse(raw);
   const validationProfile = parse(await loadWorkflow('release.yml')).on.workflow_dispatch.inputs.validation_profile;
-  const candidateVerifier = workflow?.jobs?.verify_candidates;
+  const candidateVerifier = workflow.jobs.release_graph;
 
   assert.equal(validationProfile?.type, 'choice');
   assert.equal(validationProfile?.default, 'integrated');
   assert.deepEqual(validationProfile?.options, ['integrated', 'stable', 'hotfix']);
 
-  assert.equal(candidateVerifier?.with?.validation_profile, "${{ fromJSON(needs.plan.outputs.value || '{}').validation_profile }}");
+  assert.equal(candidateVerifier.with.request, '${{ needs.plan.outputs.value }}');
   assert.equal(candidateVerifier?.with?.run_binary_smoke, undefined);
   assert.equal(candidateVerifier?.with?.run_session_continuity, undefined);
   assert.equal(candidateVerifier?.with?.run_cli_update_continuity, undefined);
   assert.equal(candidateVerifier?.with?.run_daemon_continuity, undefined);
   assert.equal(candidateVerifier?.with?.run_installers_smoke, undefined);
-});
-
-test('release workflow fans a versioned Stack target through immutable publication, grouped verification, promotion, npm, and core signoff', async () => {
-  const [raw, verifierRaw] = await Promise.all([
-    loadWorkflow('release-channel.yml'),
-    loadWorkflow('release-verify.yml'),
-  ]);
-  const jobs = parse(raw)?.jobs ?? {};
-  const publisher = jobs.publish_hstack_binaries;
-  const candidateVerifier = jobs.verify_candidates;
-  const promoter = jobs.promote_hstack_binaries;
-  const npm = jobs.publish_npm;
-  const finalVerifier = jobs.release_verify;
-  const verifierInputs = parse(verifierRaw)?.on?.workflow_call?.inputs ?? {};
-
-  assert.equal(publisher?.uses, './.github/workflows/publish-hstack-binaries.yml');
-  assert.match(String(publisher?.if ?? ''), /fromJSON\(needs\.plan\.outputs\.value \|\| '\{\}'\)\.publish_stack == 'true'/);
-  assert.match(String(publisher?.with?.authorized_sha ?? ''), /fromJSON\(needs\.plan\.outputs\.value \|\| '\{\}'\)\.source_sha/);
-  assert.equal(publisher?.with?.publish_rolling, false);
-
-  assert.ok(candidateVerifier?.needs?.includes('publish_hstack_binaries'));
-  assert.match(String(candidateVerifier?.with?.candidate_stack_version ?? ''), /needs\.publish_hstack_binaries\.outputs\.version/);
-  assert.equal(candidateVerifier?.with?.verify_stack_release, false);
-  assert.match(String(candidateVerifier?.if ?? ''), /needs\.publish_hstack_binaries\.result == 'success'/);
-
-  assert.equal(promoter?.uses, './.github/workflows/publish-hstack-binaries.yml');
-  assert.ok(promoter?.needs?.includes('verify_candidates'));
-  assert.ok(promoter?.needs?.includes('publish_hstack_binaries'));
-  assert.match(String(promoter?.if ?? ''), /needs\.verify_candidates\.outputs\.stack_verified == 'true'/);
-  assert.match(String(promoter?.with?.retry_version ?? ''), /needs\.publish_hstack_binaries\.outputs\.version/);
-
-  assert.match(String(npm?.if ?? ''), /fromJSON\(needs\.plan\.outputs\.value \|\| '\{\}'\)\.npm_publish_stack_needed == 'true'/);
-  assert.match(String(npm?.with?.publish_stack ?? ''), /fromJSON\(needs\.plan\.outputs\.value \|\| '\{\}'\)\.npm_publish_stack_needed == 'true'/);
-  assert.ok(npm?.needs?.includes('publish_cli_binaries'));
-  assert.ok(npm?.needs?.includes('publish_hstack_binaries'));
-  assert.ok(npm?.needs?.includes('publish_server_runtime'));
-  assert.equal(npm?.with?.publish_cli, false);
-  assert.equal(npm?.with?.launcher_run, '${{ needs.publish_cli_binaries.outputs.launcher_run }}');
-  assert.equal(npm?.with?.stack_version, '${{ needs.publish_hstack_binaries.outputs.version }}');
-  assert.equal(npm?.with?.server_version, '${{ needs.publish_server_runtime.outputs.version }}');
-
-  assert.ok(finalVerifier?.needs?.includes('publish_hstack_binaries'));
-  assert.ok(finalVerifier?.needs?.includes('verify_release_candidates'));
-  assert.ok(finalVerifier?.needs?.includes('promote_hstack_binaries'));
-  assert.match(String(finalVerifier?.if ?? ''), /needs\.promote_hstack_binaries\.result == 'success'/);
-  assert.match(JSON.stringify(finalVerifier?.steps ?? []), /server-\$CHANNEL_SUFFIX stack-\$CHANNEL_SUFFIX cli-\$CHANNEL_SUFFIX ui-web-\$CHANNEL_SUFFIX/);
-  assert.equal(verifierInputs?.verify_stack_release?.type, 'boolean');
-  const stackIdentityGuard = parse(verifierRaw)?.jobs?.verify_candidate?.steps?.find(
-    (step) => step.name === 'Require requested HStack verification identity',
-  );
-  assert.ok(stackIdentityGuard);
-  assert.match(String(stackIdentityGuard.if ?? ''), /inputs\.verify_stack_release/);
-  assert.match(String(stackIdentityGuard.if ?? ''), /inputs\.candidate_stack_version == ''/);
-});
-
-test('release workflow can publish self-host UI web bundle via a dedicated workflow', async () => {
-  const raw = await loadWorkflow('release-channel.yml');
-  assert.match(
-    raw,
-    /publish_ui_web:[\s\S]*?uses:\s*\.\/\.github\/workflows\/publish-ui-web\.yml/,
-    'self-host UI web bundle publishing should be handled by a dedicated workflow',
-  );
-  for (const [environment, channel] of [['production', 'stable'], ['dev', 'dev']]) assert.equal(evaluate(parse(raw).jobs.publish_ui_web.with.channel, { environment }, {}), channel);
-  assert.match(
-    raw,
-    /publish_ui_web:[\s\S]*?source_ref:\s*\$\{\{\s*fromJSON\(needs\.plan\.outputs\.value \|\| '\{\}'\)\.source_sha\s*\}\}/,
-    'ui web bundle publishing should build from the exact prepared candidate',
-  );
-  assert.match(
-    raw,
-    /publish_ui_web:[\s\S]*?allow_stable:\s*\$\{\{\s*inputs\.environment == 'production'\s*\}\}/,
-    'ui web bundle publishing should explicitly unlock stable publishing only for production releases',
-  );
 });
 
 test('release workflow routes docker publishing through stable for production and preview for preview', async () => {
@@ -443,7 +355,6 @@ test('release workflow lets promote-ui derive exact-candidate Expo notes from th
 test('local release planning resolves remote identities without changing local refs', async () => {
   const run = await loadFile('scripts/pipeline/run.mjs');
 
-  assert.match(run, /const cliGraph = planGraph\(/);
   assert.doesNotMatch(run, /'--prune'/);
   assert.doesNotMatch(run, /refs\/tags\/[^'"]+:[^'"]+/);
 });

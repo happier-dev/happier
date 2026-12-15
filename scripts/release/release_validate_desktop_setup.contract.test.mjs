@@ -188,16 +188,16 @@ test('build-tauri gates the production desktop publish on desktop-setup against 
 
 test('every desktop release caller passes its CLI candidate to the build-tauri gate', async () => {
   const release = await loadWorkflow('release-channel.yml');
-  assert.ok(release.jobs.deploy_ui.needs.includes('publish_cli_binaries'));
+  assert.ok(release.jobs.deploy_ui.needs.includes('release_graph'));
   assert.equal(
     release.jobs.deploy_ui.with.candidate_cli_version,
-    "${{ needs.publish_cli_binaries.result == 'success' && needs.publish_cli_binaries.outputs.version || '' }}",
+    "${{ needs.release_graph.outputs.version || '' }}",
   );
   const promoteUi = await loadWorkflow('promote-ui.yml');
   assert.equal(promoteUi.on.workflow_call.inputs.candidate_cli_version?.default, '');
   assert.equal(promoteUi.jobs.desktop.with.candidate_cli_version, '${{ inputs.candidate_cli_version }}');
-  assert.ok(release.jobs.finalize_ui.needs.includes('publish_cli_binaries'));
-  assert.equal(release.jobs.finalize_ui.with.candidate_cli_version, '${{ needs.publish_cli_binaries.outputs.version }}');
+  assert.ok(release.jobs.finalize_ui.needs.includes('release_graph'));
+  assert.equal(release.jobs.finalize_ui.with.candidate_cli_version, '${{ needs.release_graph.outputs.version }}');
 });
 
 test('desktop-setup runs in exactly one place: release verification no longer stages or runs it', async () => {

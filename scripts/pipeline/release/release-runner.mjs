@@ -1,6 +1,6 @@
 import { mkdirSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { planGraph } from './release-graph.mjs';
+import { npmProductsForNode, planGraph, releaseNodeVersion } from './release-graph.mjs';
 import { summarizeReleaseStatus } from './summarize-release-status.mjs';
 
 import { HostedRunFailedError } from '../deploy/dispatch-and-await-run.mjs';
@@ -12,44 +12,59 @@ function runsInPlace(node, mode, platform) {
 }
 
 export async function runRelease({
-  admit, execute, dispatch, reattach, operationDir, mode, platform = process.platform,
+  admit, prepare = (request) => request, execute, dispatch, reattach, operationDir, mode, platform = process.platform,
   env = process.env, dryRun = false, resume, requestedNodeIds, inspectCandidate,
 }) {
-  const admitted = await admit();
-  const nodes = planGraph(admitted, { dryRun, resumeNodeIds: resume?.nodeIds, requestedNodeIds });
-  if (nodes.length && admitted.ci === null) {
-    throw new Error('[release] selected release nodes require canonical CI evidence');
-  }
+  const request = await admit();
+  const nodes = planGraph(request, { dryRun, resumeNodeIds: resume?.nodeIds, requestedNodeIds });
+  const admitted = nodes.length ? await prepare(request, nodes) : request;
   const pending = new Map(nodes.filter((node) => node.selectedForResume !== false).map((node) => [node.id, node]));
   const completed = new Map(Object.entries(resume?.completed ?? {}));
   const active = new Map();
   const observations = new Map();
   const failures = [];
+  const failedNodes = new Set();
+  const byId = new Map(nodes.map((node) => [node.id, node]));
+  const hasFailedInput = (node) => node.deps.some((id) => failedNodes.has(id) || hasFailedInput(byId.get(id)));
   const nonBlockingSurfaceIds = nodes.filter((node) => node.nonBlocking).map(({ id }) => id);
 
-  if ((resume || admitted.resumeCliVersion) && pending.has('cli:publish')) {
-    if (!inspectCandidate) throw new Error('[release] resume requires immutable candidate verification');
-    const published = await inspectCandidate(admitted);
-    const skipPublishedInputs = (id) => {
-      const node = pending.get(id);
-      if (!node) return;
-      for (const dep of node.deps) {
-        // npm still needs the launcher handoff.
-        if (dep === 'shared:windows-launcher' && pending.has('npm:publish')) continue;
-        skipPublishedInputs(dep);
+  if (resume || Object.values(admitted.resumeVersions ?? {}).some(Boolean)) {
+    for (const node of pending.values()) {
+      if (!node.id.endsWith(':publish') || node.id === 'npm:publish') continue;
+      const product = node.id.split(':')[0];
+      if (!inspectCandidate) throw new Error('[release] resume requires immutable candidate verification');
+      const published = await inspectCandidate(admitted, product);
+      if (!published) {
+        if (completed.has(node.id) || admitted.resumeVersions?.[product]) {
+          throw new Error(`[release] recorded immutable ${product} candidate is missing`);
+        }
+        continue;
       }
-      if (id === 'cli:publish') completed.set(id, published);
-      else if (!completed.has(id)) completed.set(id, {});
-    };
-    if (published) skipPublishedInputs('cli:publish');
-    else if (completed.has('cli:publish') || admitted.resumeCliVersion) throw new Error('[release] recorded immutable CLI candidate is missing');
+      const skipPublishedInputs = (id) => {
+        const input = pending.get(id);
+        if (!input || !id.startsWith(`${product}:`)) return;
+        for (const dep of input.deps) skipPublishedInputs(dep);
+        if (!completed.has(id)) completed.set(id, {});
+      };
+      skipPublishedInputs(node.id);
+      completed.set(node.id, { ...completed.get(node.id), ...published });
+    }
+    for (const node of pending.values()) {
+      if (node.id.startsWith('shared:') && ![...pending.values()].some((consumer) => !completed.has(consumer.id) && consumer.deps.includes(node.id))) {
+        if (!completed.has(node.id)) completed.set(node.id, {});
+      }
+    }
   }
 
   if (nodes.length) mkdirSync(operationDir, { recursive: true });
   const output = join(operationDir, 'release-status.json');
-  const observe = (id, result, identity = {}) => observations.set(id, {
-    id, result, identity: { ...(admitted.cliVersion ? { version: admitted.cliVersion } : {}), ...identity },
-  });
+  const npm = nodes.find(({ id }) => id === 'npm:publish');
+  const observe = (id, result, identity = {}) => {
+    const version = releaseNodeVersion(admitted, id);
+    observations.set(id, { id, result, identity: {
+      ...(version && { version }), ...(id === npm?.id && { products: npmProductsForNode(npm) }), ...identity,
+    } });
+  };
   for (const node of nodes) {
     if (node.selectedForResume === false) {
       const { result, identity } = resume.observed[node.id];
@@ -65,7 +80,8 @@ export async function runRelease({
     const status = summarizeReleaseStatus({
       operationId: admitted.operationId,
       run: admitted.run ?? {
-        origin: 'local', name: admitted.operationId, controlSha: admitted.controlSha, ciRunId: String(admitted.ciRunId),
+        origin: 'local', name: admitted.operationId, controlSha: admitted.controlSha,
+        ...(admitted.ciWaiver ? { ciWaiver: admitted.ciWaiver } : { ciRunId: String(admitted.ciRunId) }),
       },
       channel: admitted.environment,
       sourceSha: admitted.sourceSha,
@@ -82,6 +98,7 @@ export async function runRelease({
 
   const schedule = (group, hostedRun) => {
     const key = group[0].id;
+    const local = !hostedRun && runsInPlace(group[0], mode, platform);
     const context = {
       admitted, operationDir, out: (id) => completed.get(id),
       onRun(run) {
@@ -93,7 +110,7 @@ export async function runRelease({
     for (const node of group) pending.delete(node.id);
     const work = Promise.resolve().then(async () => {
       if (hostedRun) return reattach(hostedRun, group, { ...context, detach: false });
-      if (runsInPlace(group[0], mode, platform)) {
+      if (local) {
         const node = group[0];
         return { [node.id]: await execute(node, { ...context, env: node.trusted ? env : allowlistReleaseBuildEnv(env) }) };
       }
@@ -104,29 +121,43 @@ export async function runRelease({
         if (results === null) return;
         for (const { id } of group) {
           if (!Object.hasOwn(results ?? {}, id)) throw new Error(`[release] node ${id} returned no result`);
-          completed.set(id, results[id]);
-          observe(id, 'success', { ...results[id], verified: true });
+          const result = results[id];
+          if (result.verified === false) {
+            failures.push(new Error(`[release] ${id} failed verification (${result.hostedRun?.url ?? 'no hosted run'})`));
+            failedNodes.add(id);
+            observe(id, 'failed', result);
+          } else {
+            completed.set(id, result);
+            observe(id, 'success', { ...result, verified: true });
+          }
         }
         checkpoint();
       })
       .catch((error) => {
         failures.push(error);
         for (const { id } of group) {
+          failedNodes.add(id);
           const { identity } = observations.get(id);
           const outcome = identity.hostedRun && !(error instanceof HostedRunFailedError) ? 'pending' : 'failed';
           observe(id, outcome, identity);
         }
         checkpoint();
       })
-      .finally(() => active.delete(key));
+      .finally(() => {
+        active.delete(key);
+      });
     active.set(key, settled);
   };
 
   while (pending.size || active.size) {
     const groups = new Map();
     for (const node of pending.values()) {
+      if (hasFailedInput(node)) continue;
       const run = resume?.hostedRuns?.[node.id];
-      const key = run ? `run:${run.id}` : runsInPlace(node, mode, platform) ? node.id : node.placement;
+      const local = !run && runsInPlace(node, mode, platform);
+      // A placement run fails as a unit. Batch phases for one product so a failed
+      // sibling cannot discard independently ready products' artifacts.
+      const key = run ? `run:${run.id}` : node.workflow ?? (local ? node.id : `${node.placement}/${node.id.split(':')[0]}`);
       if (!groups.has(key)) groups.set(key, { nodes: [], run });
       groups.get(key).nodes.push(node);
     }
@@ -145,7 +176,9 @@ export async function runRelease({
       const blockedBuild = [...waiting].some((node) => node.target);
       group.nodes = group.nodes.filter((node) => !waiting.has(node) && !(blockedBuild && node.target));
     }
-    for (const { nodes: group, run } of groups.values()) if (group.length) schedule(group, run);
+    for (const { nodes: group, run } of groups.values()) {
+      if (group.length) schedule(group, run);
+    }
     if (!active.size) break;
     await Promise.race(active.values());
   }

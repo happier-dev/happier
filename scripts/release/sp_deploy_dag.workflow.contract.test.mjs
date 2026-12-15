@@ -20,37 +20,27 @@ function deploymentNeeds(overrides = {}) {
   return {
     plan: { result: 'success', outputs: modern ? plan : { value: JSON.stringify(plan) } },
     trusted_decisions: { result: 'success', outputs: { deploy_server_needed: 'true' } },
-    publish_server_runtime: { result: 'success', outputs: { version: '1.2.3' } },
-    verify_candidates: { result: 'success', outputs: { server_verified: 'true' } },
-    promote_server_runtime: { result: 'failure', outputs: {} },
+    release_graph: { result: 'failure', outputs: { products: JSON.stringify({ server: { version: '1.2.3', verified: true, rolling_result: 'failed' } }) } },
   };
 }
 const deploymentInputs = { dry_run: false, environment: 'production', deploy_targets: 'server' };
 
-test('server deployment consumes the verified immutable runtime without waiting for its rolling promotion', () => {
+test('server deployment consumes the verified immutable runtime even when its rolling promotion fails', () => {
   const deploy = channel.jobs.deploy_server;
   const needs = deploymentNeeds();
   assert.equal(evaluate(deploy.if, needs, deploymentInputs), true, 'rolling promotion failure must not block verified exact-image deployment');
-  assert.ok(deploy.needs.includes('publish_server_runtime'));
-  assert.ok(deploy.needs.includes('verify_candidates'));
-  assert.ok(!deploy.needs.includes('promote_server_runtime'));
+  assert.deepEqual(deploy.needs, ['plan', 'release_graph']);
   assert.equal(evaluate(deploy.with.server_version, needs), '1.2.3');
   assert.equal(deploy.with.publish_runtime_release, false);
-  for (const verified of ['', 'false']) {
-    needs.verify_candidates.outputs.server_verified = verified;
-    assert.equal(evaluate(deploy.if, needs, deploymentInputs), false, 'an unverified fresh runtime cannot deploy');
-  }
-  needs.verify_candidates.outputs.server_verified = 'true';
-  needs.publish_server_runtime.result = 'failure';
-  assert.equal(evaluate(deploy.if, needs, deploymentInputs), false, 'failed publication cannot deploy');
-  needs.publish_server_runtime.result = 'success';
+  needs.release_graph.outputs.products = JSON.stringify({ server: { verified: false } });
+  assert.equal(evaluate(deploy.if, needs, deploymentInputs), false, 'an unverified fresh runtime cannot deploy');
+  needs.release_graph.outputs.products = JSON.stringify({ server: { verified: true } });
   assert.equal(evaluate(deploy.if, needs, { ...deploymentInputs, dry_run: true }), false);
 });
 
 test('server deployment retains completed rolling resume evidence and its immutable version', () => {
   const needs = deploymentNeeds({ resume_server_rolling_complete: 'true', resume_server_version: '1.2.2' });
-  needs.publish_server_runtime = { result: 'skipped', outputs: {} };
-  needs.verify_candidates = { result: 'skipped', outputs: {} };
+  needs.release_graph = { result: 'success', outputs: { products: JSON.stringify({ server: {} }) } };
   assert.equal(evaluate(channel.jobs.deploy_server.if, needs, deploymentInputs), true);
   assert.equal(evaluate(channel.jobs.deploy_server.with.server_version, needs), '1.2.2');
 });
