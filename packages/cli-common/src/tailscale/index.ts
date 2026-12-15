@@ -14,6 +14,7 @@ export {
 } from './installStrategy.js';
 export {
   extractTailscaleServeApprovalUrl,
+  readTailscaleLocalApiContainment,
   resolveTailscaleBin,
   runTailscaleDown,
   runTailscaleLogin,

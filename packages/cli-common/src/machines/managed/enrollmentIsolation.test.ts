@@ -52,3 +52,14 @@ it('retained separate-users review survives a CLI update with pending native set
         } });
     expect(requests.map(request => request.actionId)).toEqual(['machines.agentIsolation.preview']);
 });
+
+it('retains the typed Tailscale refusal when enrolment Apply fails after a ready review', async () => {
+    const code = 'local_admin_api_accessible';
+    await expect(applyManagedMachineEnrollmentIsolation({ target: { machineId: 'guest' }, policy: { enabled: true },
+        // The guest Action transport is the system boundary.
+        dispatch: async request => request.actionId === 'machines.agentIsolation.preview'
+            ? { kind: 'ready', policy: { enabled: false }, metadataVersion: 4, status: { kind: 'disabled' },
+                plan: { roots: [], ancestorAcls: [], sessionsToReplace: 0, requiresAdmin: true, planDigest: 'reviewed' } }
+            : { kind: 'failed', code: 'unavailable', status: { kind: 'unavailable', code } },
+    })).rejects.toMatchObject({ code: 'unavailable', failureCause: { phase: 'machines.agentIsolation.set', errorCode: code } });
+});

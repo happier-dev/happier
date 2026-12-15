@@ -1,4 +1,5 @@
-import { afterEach, expect, it, vi } from 'vitest';
+import { tailscaleOs } from './agentIsolationTailscaleOs.testkit';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import previews from '../../../../../packages/tests/fixtures/machines/agentIsolationRecoveryPreviews.json';
 import { MachineAgentIsolationPreviewResultV1Schema, type MachineAgentIsolationStatusV1 } from '@happier-dev/protocol';
 import type { RpcHandlerContext, RpcHandlerMap } from '@/api/rpc/types';
@@ -8,10 +9,8 @@ import { createAgentIsolationEffectsBoundary } from './agentIsolationEffects.tes
 
 // Fixed native filesystem observations make the registered CHECK's wire fixture portable.
 // The policy, native setup interpreter, preview producer and RPC registration stay real.
-vi.mock('node:fs/promises', async importOriginal => {
-  const actual = await importOriginal<typeof import('node:fs/promises')>();
-  return { ...actual, realpath: async (path: string) => path,
-    lstat: async (path: string) => Object.assign(await actual.lstat('.'), { mode: 0o040000 | (path === '/srv/happier' ? 0o700 : 0o755) }) };
+beforeEach(() => {
+  tailscaleOs.virtualPaths = path => path === '/srv/happier' ? 0o700 : 0o755;
 });
 afterEach(() => vi.restoreAllMocks());
 

@@ -1,3 +1,4 @@
+import './agentIsolationTailscaleOs.testkit';
 import { expect, it } from 'vitest';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
 import { MachineAgentIsolationSetResultV1Schema } from '@happier-dev/protocol/machines/agentIsolationV1';

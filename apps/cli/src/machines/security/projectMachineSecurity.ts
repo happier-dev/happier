@@ -23,7 +23,9 @@ export type MachineSecurityPrivateRoutes = Readonly<{
 
 export type MachineSecurityHostObservation = NativeMachineSecurityObservation;
 
-export type MachineSecurityIsolationObservation = Readonly<{ kind: 'effective' | 'ineffective' | 'not_applicable' }> | Unread;
+export type MachineSecurityIsolationObservation = Readonly<{ kind: 'effective' | 'not_applicable' }>
+  | Readonly<{ kind: 'ineffective'; reason?: 'local_admin_api_accessible' }>
+  | Unread;
 
 function band(penalty: number) {
   switch (penalty) {
@@ -65,7 +67,8 @@ function unread(check: Row['check'], family: string, maximum: number, reason: Un
 const riskByPenalty = { 4: 'direct', 2: 'gap', 1: 'maintenance' } as const satisfies Record<number, NonNullable<Exclude<Row, UnreadRow>['risk']>>;
 type Penalty = 0 | keyof typeof riskByPenalty;
 
-function checked(check: Row['check'], family: string, penalty: Penalty, details?: Pick<Row, 'evidence' | 'repair'>): Observation {
+function checked(check: Row['check'], family: string, penalty: Penalty,
+  details?: Pick<Exclude<Row, UnreadRow>, 'evidence' | 'repair' | 'reason'>): Observation {
   const row: Row = penalty === 0
     ? { check, state: 'pass', ...details }
     : { check, state: 'fail', risk: riskByPenalty[penalty], ...details };
@@ -164,6 +167,7 @@ export function projectMachineSecurity(params: Readonly<{
   const isolationCheck = (): Observation => {
     if (!isolation || isolation.kind === 'unread') return unread('isolation', 'isolation', 2, isolation?.reason ?? 'isolation_unobserved');
     if (isolation.kind === 'not_applicable') return inapplicable('isolation', 'no_agent_sessions');
+    if (isolation.kind === 'ineffective' && isolation.reason) return checked('isolation', 'isolation', 2, { reason: isolation.reason });
     return checked('isolation', 'isolation', isolation.kind === 'ineffective' ? 2 : 0,
       isolation.kind === 'ineffective' && canManage ? { repair: { actionId: MACHINE_AGENT_ISOLATION_ACTION_IDS[1], target } } : undefined);
   };

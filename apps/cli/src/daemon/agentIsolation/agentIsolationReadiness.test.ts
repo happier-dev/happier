@@ -1,10 +1,12 @@
+import { tailscaleOs as tailscale } from './agentIsolationTailscaleOs.testkit';
 import { afterEach, expect, it, vi } from 'vitest';
 import { Readable } from 'node:stream';
 import { request as httpRequest } from 'node:http';
 import { appendFile, mkdir, readFile, rename, symlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { MachineAgentIsolationPreviewResultV1Schema, readMachineAgentIsolationPolicyV1,
+import { MachineAgentIsolationPreviewResultV1Schema, MachineAgentIsolationSetResultV1Schema, readMachineAgentIsolationPolicyV1,
   type MachineAgentIsolationStatusV1 } from '@happier-dev/protocol';
+import { readActionOperationTerminalResultV1 } from '@happier-dev/protocol/actions/operations/v1';
 import type { RpcHandlerContext, RpcHandlerMap } from '@/api/rpc/types';
 import { registerDaemonMachineAgentIsolationRpcHandlers } from '@/rpc/handlers/daemonMachineAgentIsolation';
 import { createHostActionOperationRuntime } from '@/daemon/actionOperations';
@@ -33,7 +35,6 @@ import { legacyPidSessionTrackingKey } from '@/daemon/sessions/sessionTrackingKe
 import { resolveAgentIsolationMemberCliRuntime, resolveAgentIsolationSharedLaunchCli } from './memberCliRuntime';
 
 const nativeAccount = vi.hoisted(() => ({ home: '/var/lib/happier-agent' }));
-
 // ACL commands are an OS boundary; the transport's exact ACL validation and
 // real Unix socket lifecycle are not mocked.
 vi.mock('node:child_process', async importOriginal => {
@@ -51,7 +52,7 @@ vi.mock('node:child_process', async importOriginal => {
   } };
 });
 
-afterEach(() => { vi.useRealTimers(); vi.unstubAllEnvs(); });
+afterEach(() => { vi.useRealTimers(); vi.unstubAllEnvs(); tailscale.mode = null; });
 
 it.skipIf(process.platform !== 'linux')('reports unresolved probe cleanup without deleting a substituted path or losing cancellation', async () => {
   const warning = vi.spyOn(logger, 'warn');
@@ -91,10 +92,15 @@ it.skipIf(process.platform !== 'linux')('reports unresolved probe cleanup withou
 });
 
 it.skipIf(process.platform !== 'linux').each([
-  { initiallyAvailable: false, privateInstall: false },
-  { initiallyAvailable: true, privateInstall: false },
-  { initiallyAvailable: true, privateInstall: true },
-])('settles through one native qualification (available: $initiallyAvailable, private install: $privateInstall)', async ({ initiallyAvailable, privateInstall }) => {
+  { initiallyAvailable: false, privateInstall: false, tailscaleMode: null, blockedBy: null },
+  { initiallyAvailable: true, privateInstall: false, tailscaleMode: 'drwxr-x---.', blockedBy: null },
+  { initiallyAvailable: true, privateInstall: true, tailscaleMode: null, blockedBy: null },
+  { initiallyAvailable: true, privateInstall: false, tailscaleMode: 'drwxr-xr-x', blockedBy: 'local_admin_api_accessible' },
+  { initiallyAvailable: true, privateInstall: false, tailscaleMode: 'drwxr-x---+', blockedBy: 'local_admin_api_containment_unavailable' },
+  { initiallyAvailable: true, privateInstall: false, tailscaleMode: 'EACCES', blockedBy: 'local_admin_api_containment_unavailable' },
+  { initiallyAvailable: true, privateInstall: false, tailscaleMode: 'notSocket', blockedBy: 'local_admin_api_containment_unavailable' },
+])('settles through native qualification (available: $initiallyAvailable, private install: $privateInstall, Tailscale: $tailscaleMode)', async ({ initiallyAvailable, privateInstall, tailscaleMode, blockedBy }) => {
+  tailscale.mode = tailscaleMode;
   await withTempDir('isolation-readiness-', async directory => {
     const workspace = join(directory, 'workspace');
     await mkdir(workspace);
@@ -133,10 +139,16 @@ it.skipIf(process.platform !== 'linux').each([
       protectedRoots: [privateRoot], privateRoots: [privateRoot] });
     expect(production.installedCli).toBe(installedCli);
     let qualificationEnabled = initiallyAvailable;
+    let containmentReads = 0;
     const nativeReadiness = production.nativeReadiness && { ...production.nativeReadiness, system: {
       // Process/OS boundary only. The actual frame, finite readiness owner,
       // setup interpreter, metadata CAS and registered RPC handler stay real.
       run: async (command: string, args: readonly string[], options: Parameters<AgentIsolationReadinessSystem['run']>[2]) => {
+        if (command === '/usr/bin/ls') {
+          containmentReads++;
+          expect(tailscale.mode).not.toBeNull();
+          return { stdout: `${tailscale.mode} 2 0 ${process.getgid?.()} 60 /run/tailscale\nsrw-rw-rw- 1 0 0 0 /run/tailscale/tailscaled.sock\n`, stderr: '' };
+        }
         if (command === 'getent' && missingNativeUser) throw Object.assign(new Error('Native user is absent'), { code: 2 });
         if (command === 'getent') return { stdout: args.includes('group') ? args.at(-1) === 'happier-agent' ? 'happier-agent:x:988:\n' : 'happier-workspace:x:1001:happier,happier-agent\n'
           : `happier-agent:x:999:988::${nativeAccount.home}:/usr/sbin/nologin\n`, stderr: '' };
@@ -181,12 +193,13 @@ it.skipIf(process.platform !== 'linux').each([
     const effects = { ...native.effects, memberCliRuntime, sharedCliRuntime: production.sharedCliRuntime,
       readSessionsToReplace: production.readSessionsToReplace,
       get nativeReadiness() { return qualificationEnabled ? nativeReadiness : undefined; } };
+    const operations = createHostActionOperationRuntime({ serverId: 'home', machineId: 'machine',
+      resolveAccountId: async () => 'owner' });
     const handlers: RpcHandlerMap = new Map();
     registerDaemonMachineAgentIsolationRpcHandlers({ registerHandler: (method, handler) => { handlers.set(method, handler); } }, {
       target: () => ({ serverId: 'home', machineId: 'machine', installationId: 'installation', custodianAccountId: 'owner' }),
       read: () => ({ enabled, status }), effects,
-      runActionOperation: createHostActionOperationRuntime({ serverId: 'home', machineId: 'machine',
-        resolveAccountId: async () => 'owner' }).runActionOperation,
+      runActionOperation: operations.runActionOperation,
       captureMetadataPort: () => ({ read: async () => ({ status: 'ready', metadataVersion, metadata: { agentIsolation: { enabled } } }),
         compareAndSwap: async input => {
           const policy = readMachineAgentIsolationPolicyV1(input.metadata);
@@ -199,13 +212,36 @@ it.skipIf(process.platform !== 'linux').each([
       verifyMachineAdmissionCurrent: async () => current, transportRequestId: 'readiness-operation' };
     const preview = () => handlers.get('machines.agentIsolation.preview')!({ machineId: 'machine', enabled: true }, context);
     let requestIndex = 0;
-    const apply = async () => {
+    const apply = async (afterReview?: () => void) => {
       const observed = MachineAgentIsolationPreviewResultV1Schema.parse(await preview());
       if (observed.kind !== 'ready') throw new Error('Preview unavailable');
-      return handlers.get('machines.agentIsolation.set')!({ machineId: 'machine', enabled: true,
+      afterReview?.();
+      const readsBeforeApply = containmentReads;
+      const result = await handlers.get('machines.agentIsolation.set')!({ machineId: 'machine', enabled: true,
         expectedMetadataVersion: observed.metadataVersion, expectedPolicy: observed.policy,
         expectedPlanDigest: observed.plan.planDigest }, { ...context, transportRequestId: `readiness-operation-${++requestIndex}` });
+      if (!blockedBy) expect(containmentReads - readsBeforeApply).toBe(tailscaleMode === null ? 0 : 1);
+      return result;
     };
+    if (blockedBy) {
+      const refused = { kind: 'unavailable', code: blockedBy,
+        prerequisite: { requiredFact: 'tailscale_local_admin_api', remedy: 'machines.agentIsolation.preview' } };
+      tailscale.mode = null;
+      if (tailscaleMode === 'notSocket') containmentReads = 0;
+      const result = MachineAgentIsolationSetResultV1Schema.parse(await apply(() => { tailscale.mode = tailscaleMode; }));
+      expect(result).toMatchObject({ kind: 'failed', code: 'unavailable', status: refused });
+      if (result.kind !== 'failed' || !result.operationId) throw new Error('Expected the Apply receipt');
+      const terminal = await operations.handlers.getV2({ operationId: result.operationId, waitForTerminal: true });
+      expect(terminal).toMatchObject({ kind: 'found', operation: { state: 'failed' } });
+      if (terminal.kind !== 'found') throw new Error('Expected the finished Inbox operation');
+      expect(readActionOperationTerminalResultV1(terminal.operation)).toEqual({ ok: true, result });
+      if (tailscaleMode === 'notSocket') expect(containmentReads).toBe(0);
+      expect(enabled).toBe(false);
+      expect(publications).toEqual([]);
+      expect(probes).toBe(0);
+      await expect(preview()).resolves.toMatchObject({ kind: 'unavailable', status: refused });
+      return;
+    }
     // A separate Session transport and the real selected-material projector
     // supply launch bytes; readiness's retired probe endpoint is never reused.
     const transport = await prepareSessionMcpLocalTransport({ agentUid: 999 });

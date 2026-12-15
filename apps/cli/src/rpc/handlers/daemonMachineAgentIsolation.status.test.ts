@@ -14,7 +14,7 @@ import { readAgentIsolationMemberLaunchIdentity, writeAgentIsolationMemberBindin
 import { deriveAgentIsolationMemberIdentity } from '@/daemon/agentIsolation/provisioning';
 import { createMachineSetupNativeBackend } from '@happier-dev/cli-common/machineSetup';
 import { isPluginError } from '@happier-dev/plugin-sdk/errors';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, realpath, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createActionExecutor, type ActionExecutorDeps } from '@happier-dev/protocol';
@@ -206,7 +206,7 @@ it('serves own observed protection under current Use admission without provision
 });
 
 it('keeps exact provisioning roots behind Manage while Use reads only own protection', async () => {
-  const root = await mkdtemp(join(tmpdir(), 'happier-own-status-preview-'));
+  const root = await mkdtemp(join(await realpath(tmpdir()), 'happier-own-status-preview-'));
   try {
     const target = { serverId: 'fixture-home', machineId: 'fixture-machine', installationId: 'fixture-install', custodianAccountId: 'fixture-owner' };
     let rootsRead = 0;

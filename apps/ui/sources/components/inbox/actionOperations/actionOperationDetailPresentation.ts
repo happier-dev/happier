@@ -10,6 +10,9 @@ import { presentActionFailureOutcome } from '@/components/tools/shell/approvals/
 import { resolveActionExecutionFailureMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import type { TechnicalDetailsLine } from '@/components/ui/lists/TechnicalDetailsDisclosure';
 import type { QualifiedActionOperation } from '@/sync/domains/actionOperations/qualifiedActionOperation';
+import { describeAgentIsolationUnavailable } from '@/sync/domains/machines/agentIsolationUnavailableCopy';
+import { MachineAgentIsolationSetResultV1Schema } from '@happier-dev/protocol/machines/agentIsolationV1';
+import { MACHINE_AGENT_ISOLATION_SET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/specs/machine/agentIsolationActionIdsV1';
 import { t } from '@/text';
 import { describeMachineSetupFailureCause, describeMachineSetupStoppedCommand } from '@/components/machines/setup/machineSetupReasonText';
 import type { PlanChecklistExecutionState, PlanChecklistItem, PlanChecklistItemStatus } from '@/components/systemTasks/planChecklist';
@@ -246,9 +249,13 @@ export function presentFailure(snapshot: ActionOperationSnapshot): ActionOperati
             : presented.recoveryAction && (address?.kind === 'deploymentEnvironment' || address?.kind === 'deployment'
                 || address?.kind === 'deploymentTargetLink')
                 ? { kind: 'deployment_navigation', action: presented.recoveryAction, address } : null;
+    const isolation = snapshot.actionId === MACHINE_AGENT_ISOLATION_SET_ACTION_ID_V1
+        ? MachineAgentIsolationSetResultV1Schema.safeParse(unwrapResult(snapshot)) : null;
+    const isolationStatus = isolation?.success && isolation.data.kind === 'failed' ? isolation.data.status : undefined;
     return {
         // Unscoped Actions can retain a richer result, such as a session launch failure.
-        reason: scope ? reason : resolveActionExecutionFailureMessage({ ok: true, result: snapshot.result }, reason) ?? reason,
+        reason: isolationStatus ? describeAgentIsolationUnavailable(isolationStatus)
+            : scope ? reason : resolveActionExecutionFailureMessage({ ok: true, result: snapshot.result }, reason) ?? reason,
         technicalLines: presented.technicalDetails,
         ...(recoveryAction ? { recoveryAction } : {}),
     };
@@ -590,7 +597,7 @@ export function projectActionOperationDetail(
     const review = snapshot.observation;
     return {
         ...detail,
-        agentIsolationReview: review?.kind === 'review_required' && review.code === 'agent_isolation_effect_changed' && snapshot.actionId === 'machines.agentIsolation.set'
+        agentIsolationReview: review?.kind === 'review_required' && review.code === 'agent_isolation_effect_changed' && snapshot.actionId === MACHINE_AGENT_ISOLATION_SET_ACTION_ID_V1
             && !isActionOperationTerminal(snapshot.state)
             ? { review, requestId: snapshot.requestId ?? null } : null,
         failure: detail.failure ?? presentFailure(snapshot),

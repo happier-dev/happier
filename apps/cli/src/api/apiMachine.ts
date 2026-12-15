@@ -60,7 +60,7 @@ import { registerDaemonMachineAgentIsolationRpcHandlers } from '@/rpc/handlers/d
 import { registerDaemonCommittedServiceHealthDeliveryRpcHandler } from '@/notifications/activity/committedServiceHealthDelivery';
 import type { AgentIsolationEffectDependencies } from '@/daemon/agentIsolation/agentIsolationProvisioner';
 import { readAgentIsolationMemberLaunchIdentity } from '@/daemon/agentIsolation/memberBindings';
-import { observeAgentIsolationMemberLaunchReadiness, observeUnqualifiedAgentIsolationNativeReadiness } from '@/daemon/agentIsolation/agentIsolationReadiness';
+import { observeAgentIsolationMemberLaunchReadiness, observeUnqualifiedAgentIsolationNativeReadiness, readAgentIsolationTailscaleReadiness } from '@/daemon/agentIsolation/agentIsolationReadiness';
 import { readMachineAgentIsolationPolicyV1, type MachineAgentIsolationOwnStatusV1 } from '@happier-dev/protocol/machines/agentIsolationV1';
 import { createAgentIsolationMemberOperations, type AgentIsolationMemberOperations } from '@/daemon/agentIsolation/createAgentIsolationMemberOperations';
 import type { HostAgentIsolationLaunchContext, HostRequesterExecutionIdentity } from '@/daemon/agentIsolation/agentIsolationLaunchPolicy';
@@ -6356,11 +6356,19 @@ export class ApiMachineClient {
         const canManage = admission.role === 'manage';
         const { heldPackages, ...publicUpdates } = updates;
         const agentUse = this.lifecycleDependencies.readMachineSecurityAgentUse?.();
-        const isolationStatus = agentUse === true ? this.getAgentIsolationSnapshot().status : undefined;
-        const isolation = agentUse === false ? { kind: 'not_applicable' as const }
-            : isolationStatus?.kind === 'effective' ? { kind: 'effective' as const }
-                : isolationStatus?.kind === 'disabled' || isolationStatus?.kind === 'enable_required'
-                    ? { kind: 'ineffective' as const } : undefined;
+        const snapshot = this.getAgentIsolationSnapshot();
+        const isolationStatus = agentUse === true ? snapshot.status : undefined;
+        const policyObserved = snapshot.status.kind !== 'unavailable' || snapshot.status.code !== 'metadata_unavailable';
+        const tailscaleRefusal = snapshot.enabled && policyObserved ? await readAgentIsolationTailscaleReadiness({
+            system: this.agentIsolationEffects?.nativeReadiness?.system, signal,
+        }) : undefined;
+        const isolation = tailscaleRefusal?.code === 'local_admin_api_accessible'
+            ? { kind: 'ineffective' as const, reason: tailscaleRefusal.code }
+            : tailscaleRefusal ? { kind: 'unread' as const, reason: tailscaleRefusal.code }
+                : agentUse === false ? { kind: 'not_applicable' as const }
+                    : isolationStatus?.kind === 'effective' ? { kind: 'effective' as const }
+                        : isolationStatus?.kind === 'disabled' || isolationStatus?.kind === 'enable_required'
+                            ? { kind: 'ineffective' as const } : undefined;
         return projectMachineSecurity({
             machineId: admission.machineId, canManage, host, isolation,
             updates: canManage && heldPackages ? { ...publicUpdates, heldPackages } : publicUpdates,

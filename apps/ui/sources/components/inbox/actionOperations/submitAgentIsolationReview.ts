@@ -1,5 +1,6 @@
-import { MachineAgentIsolationSetResultV1Schema, type MachineAgentIsolationSetInputV1 } from '@happier-dev/protocol/machines/agentIsolationV1';
+import { MachineAgentIsolationSetResultV1Schema, type MachineAgentIsolationSetInputV1, type MachineAgentIsolationStatusV1 } from '@happier-dev/protocol/machines/agentIsolationV1';
 import { ActionApprovalRequestCreatedResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { MACHINE_AGENT_ISOLATION_SET_ACTION_ID_V1 as SET_ACTION_ID } from '@happier-dev/protocol/actions/specs/machine/agentIsolationActionIdsV1';
 import { ActionOperationGetV1ResponseSchema } from '@happier-dev/protocol/actions/operations/v1';
 
 import type { FrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
@@ -7,8 +8,6 @@ import { publishActionOperationObservation } from '@/sync/domains/actionOperatio
 import type { QualifiedActionOperation } from '@/sync/domains/actionOperations/qualifiedActionOperation';
 
 import type { AgentIsolationReviewDetail } from './actionOperationDetailPresentation';
-
-const SET_ACTION_ID = 'machines.agentIsolation.set' as const;
 
 export type AgentIsolationReviewSubmission =
   /** The set was accepted (or already true); the operation's own progress reports the rest. */
@@ -22,6 +21,7 @@ export type AgentIsolationReviewSubmission =
   | Readonly<{
       kind: 'refused';
       code: 'denied' | 'cancelled' | 'locked' | 'invalid' | 'unavailable';
+      status?: Extract<MachineAgentIsolationStatusV1, { kind: 'unavailable' }>;
     }>
   | Readonly<{ kind: 'failed'; errorCode: string }>;
 
@@ -91,7 +91,7 @@ export async function submitAgentIsolationReview(
     case 'failed':
       return parsed.data.code === 'outcome_unknown'
         ? { kind: 'outcome_unknown' }
-        : { kind: 'refused', code: parsed.data.code };
+        : { kind: 'refused', code: parsed.data.code, ...(parsed.data.status ? { status: parsed.data.status } : {}) };
   }
 }
 

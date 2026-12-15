@@ -1092,7 +1092,7 @@ function NetworkReviewFoot(
   }
   if (review.kind === 'failed') {
     const planChanged = review.failure.errorCode === 'plan_changed';
-    const nativeFailure = describeMachineNativeFailureCode(review.failure.errorCode, review.failure.details)
+    const nativeFailure = describeNetworkReviewRefusal(review.failure.errorCode) ?? describeMachineNativeFailureCode(review.failure.errorCode, review.failure.details)
       ?? describeActionExecutionPrerequisite(review.failure.errorCode)?.message;
     // The firewall owner's closed result: a verified restoration means the Machine is back as it was.
     const details = MachineReachabilityConfigureFailureDetailsV1Schema.safeParse(review.failure.details);
@@ -1459,3 +1459,15 @@ const SETTLED_KEYS = {
   outcome_unknown: 'machineDetailPage.network.outcomeUnknown',
   saved_not_enforced: 'machineDetailPage.network.savedNotEnforced',
 } as const;
+
+/**
+ * A joined network's own refusals, stopped before anything changed on a Machine whose Agent user is separate. The
+ * reachable code is shared with Agent isolation's other checks; a network review only ever means Tailscale's socket.
+ */
+function describeNetworkReviewRefusal(code: unknown): string | null {
+  switch (code) {
+    case 'local_admin_api_accessible': return t('machineDetailPage.network.tailscaleSocketReachable');
+    case 'local_admin_api_containment_unavailable': return t('machineDetailPage.network.tailscaleSocketUnverified');
+    default: return null;
+  }
+}

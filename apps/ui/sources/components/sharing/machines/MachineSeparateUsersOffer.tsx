@@ -25,6 +25,7 @@ import { machinePageHref } from '@/components/machines/page/machinePageHref';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import type { MachineAgentRunAs, useMachineGuestExecution } from '@/hooks/machine/useMachineGuestExecution';
+import { describeAgentIsolationUnavailable } from '@/sync/domains/machines/agentIsolationUnavailableCopy';
 import { t } from '@/text';
 import { resolveActionTitle } from '@/text/actionTitles';
 import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
@@ -126,7 +127,7 @@ export function useSeparateUsersChange(
       setPhase({ kind: 'review', preview: preview.data });
     else if (preview?.success && preview.data.kind === 'unavailable') {
       const { status, setup, workspaceFailure } = preview.data;
-      const fallback = t(`machines.sharing.fallback.prerequisites.${status.code}`);
+      const fallback = describeAgentIsolationUnavailable(status);
       const message = workspaceFailure
         ? t(workspaceFailure.code === 'ENOENT' ? 'errors.machineIsolationWorkspaceMissing' : 'errors.machineIsolationWorkspaceUnavailable',
             { path: workspaceFailure.path })
@@ -177,7 +178,7 @@ export function useSeparateUsersChange(
         setPhase({
           kind: 'settled',
           tone: 'unavailable',
-          message: message ?? t(`machines.sharing.fallback.prerequisites.${value.status.code}`),
+          message: message ?? describeAgentIsolationUnavailable(value.status),
           ...(message ? { reviewAgain: true } : {}),
         });
       } else if (value.kind === 'accepted')
@@ -205,6 +206,12 @@ export function useSeparateUsersChange(
           reviewAgain: true,
         });
       else if (value.code === 'cancelled') setPhase({ kind: 'offer' });
+      else if (value.status)
+        setPhase({
+          kind: 'settled',
+          tone: 'unavailable',
+          message: describeAgentIsolationUnavailable(value.status),
+        });
       else
         setPhase({
           kind: 'settled',

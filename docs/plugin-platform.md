@@ -1991,13 +1991,19 @@ profile id stays the same. Native profile identity is part of the parent's
 reviewed basis; changed observations require a new review before effects.
 When Agent isolation is enabled, Tailscale Join requires the host to verify that
 the Agent user cannot reach the LocalAPI socket. `local_admin_api_accessible`
-means the socket is exposed. Have the Machine administrator apply the managed
-Tailscale socket setup or restrict the LocalAPI to the daemon user, then review
-Join again. `local_admin_api_containment_unavailable` means the host could not
-verify socket permissions on this service. Verify the supported private socket
-configuration before retrying, or choose another access method if the Machine
-cannot provide it. With isolation off, Join follows normal membership review.
-Discovery and Leave remain available in either mode.
+means the socket is exposed. `local_admin_api_containment_unavailable` means
+Happier could not verify the socket's containment, including when a reachable
+daemon uses a non-default socket. Apply Happier's managed Tailscale socket setup
+and review Join again. The supported native layout is a root-owned
+`/run/tailscale` directory with mode `0750` and the Happier daemon's primary group,
+containing the root-owned `tailscaled.sock`. With isolation off, Join follows
+normal membership review. Discovery and Leave remain available in either mode.
+Turning on Agent isolation checks this socket containment before changing the
+policy, regardless of Tailscale membership. If the default socket is missing,
+Happier checks whether an installed Tailscale CLI can reach its daemon. With no
+CLI, there is no native command. For a Machine with isolation already on, its
+next Machine Security inspection shows the same typed reason. The read leaves
+Sessions, Tailscale membership and the saved isolation policy intact.
 Caddy inspection consumes the existing native listener observation, not a
 configured hostname or a new endpoint-health probe. A built-in reference alone
 does not establish ingress readiness.

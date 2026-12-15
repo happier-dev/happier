@@ -184,6 +184,7 @@ In the 0.3 development checkout, machine reachability, administrator access, and
 
 - Linux isolation and per-member execution are still being integrated; macOS and Windows report isolation as unavailable.
 - Personal and adopted computers keep isolation off by default, and an existing computer needs explicit review before workspace ownership changes.
+- On Linux, Agent isolation checks the Tailscale administration socket, including before the Machine joins a tailnet. If a separate Agent user can reach the socket or Happier cannot verify it, ask a Machine administrator to apply Happier’s managed Tailscale setup. It puts the root-owned socket inside a root-owned directory with mode `0750` and the Happier daemon's primary group. Review Agent isolation again. If isolation is already on, check the result in **Machine Security**.
 - Happier plugins are trusted code; agent isolation does not sandbox them.
 
 Review [shared-machine limits](/accounts/session-sharing) before inviting another person.

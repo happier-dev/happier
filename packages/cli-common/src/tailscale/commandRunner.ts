@@ -1,4 +1,4 @@
-import { access } from 'node:fs/promises';
+import { access, lstat } from 'node:fs/promises';
 import { constants } from 'node:fs';
 import { delimiter, join } from 'node:path';
 import { networkInterfaces } from 'node:os';
@@ -16,6 +16,7 @@ import {
   tailscaleServeHttpsUrlForOwnedConfigFromStatus,
 } from './serveStatus.js';
 import {
+  isTailscaleDaemonStoppedOutput,
   isTailscaleDaemonUnreachableOutput,
   parseTailscaleStatusJson,
   parseTailscaleCurrentProfileId,
@@ -189,9 +190,9 @@ export async function resolveTailscaleBin(
     }
   }
 
-  throw new Error(
+  throw Object.assign(new Error(
     `[tailscale] CLI not found. Install Tailscale, put 'tailscale' on PATH, or set ${TAILSCALE_CLI_ENV_KEYS[0]}.`,
-  );
+  ), { code: 'ENOENT' });
 }
 
 const runCommand: TailscaleCommandRunner = async (request) => {
@@ -235,6 +236,7 @@ const runCommand: TailscaleCommandRunner = async (request) => {
         stdout: String((error as { stdout?: unknown } | null)?.stdout ?? ''),
         stderr: String((error as { stderr?: unknown } | null)?.stderr ?? ''),
       },
+      { cause: error },
     );
   }
 };
@@ -403,15 +405,58 @@ export async function runTailscaleStatus(
   return await runTextCommand({ ...params, args: ['status', ...(params.json ? ['--json'] : [])] }, deps);
 }
 
+type TailscaleLocalApiContainment = 'protected' | 'local_admin_api_accessible' | 'local_admin_api_containment_unavailable';
+
 /** Qualify the same default LocalAPI endpoint the Linux CLI uses for membership. */
+export function readTailscaleLocalApiContainment(params: RunTailscaleParams, deps: RunTailscaleDeps): Promise<TailscaleLocalApiContainment>;
+export function readTailscaleLocalApiContainment(params: RunTailscaleParams, deps: RunTailscaleDeps,
+  allowAbsent: true): Promise<TailscaleLocalApiContainment | 'absent'>;
 export async function readTailscaleLocalApiContainment(
-  params: RunTailscaleParams, deps: RunTailscaleDeps,
-): Promise<'protected' | 'local_admin_api_accessible' | 'local_admin_api_containment_unavailable'> {
+  params: RunTailscaleParams, deps: RunTailscaleDeps, allowAbsent = false,
+): Promise<TailscaleLocalApiContainment | 'absent'> {
   const unavailable = 'local_admin_api_containment_unavailable';
   const directory = '/run/tailscale';
   const socket = join(directory, 'tailscaled.sock');
   if (params.socketPath && params.socketPath !== socket) return unavailable;
   const signal = resolveTailscaleCommandSignal(params);
+  signal?.throwIfAborted();
+  if (allowAbsent) {
+    try {
+      const endpoint = await lstat(socket);
+      signal?.throwIfAborted();
+      if (!endpoint.isSocket()) return unavailable;
+    } catch (error) {
+      signal?.throwIfAborted();
+      if (!(error instanceof Error) || (error as NodeJS.ErrnoException).code !== 'ENOENT') return unavailable;
+
+      // An absent CLI and a positively diagnosed stopped daemon are the two
+      // ways to establish absence here. Keep lookup errors separate from spawn errors.
+      let tailscaleBin: string;
+      try {
+        tailscaleBin = await resolveCommand(params, deps);
+      } catch (lookupError) {
+        signal?.throwIfAborted();
+        return lookupError instanceof Error && (lookupError as NodeJS.ErrnoException).code === 'ENOENT'
+          ? 'absent' : unavailable;
+      }
+      try {
+        signal?.throwIfAborted();
+        await runTailscaleStatus({ ...params, tailscaleBin, json: true }, deps);
+        signal?.throwIfAborted();
+        return unavailable;
+      } catch (statusError) {
+        signal?.throwIfAborted();
+        const processError = statusError instanceof TailscaleCommandError ? statusError.cause : statusError;
+        if (processError !== undefined && (!(processError instanceof Error)
+          || !('code' in processError) || typeof processError.code !== 'number'
+          || ('killed' in processError && processError.killed))) return unavailable;
+        const stderr = statusError instanceof TailscaleCommandError
+          ? statusError.result.stderr
+          : statusError instanceof Error && 'stderr' in statusError ? String(statusError.stderr ?? '') : '';
+        return isTailscaleDaemonStoppedOutput(stderr) ? 'absent' : unavailable;
+      }
+    }
+  }
   try {
     // GNU ls marks a security context alone with '.', and an extended access
     // ACL with '+'. Mode bits alone do not prove containment with an ACL.

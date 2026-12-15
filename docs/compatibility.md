@@ -12561,6 +12561,13 @@ error text. Matching daemon and strict Action readers are required for partial
 responses. A complete result omits the array. Storage authority and retained
 Machine records keep their existing contracts.
 
+In unreleased 0.3, a Machine refusing Agent isolation Apply can return
+`kind: 'failed'`, `code: 'unavailable'` and an optional typed unavailable
+`status`. Use matching daemon, Protocol, SDK and strict UI readers for the
+status field and the Tailscale containment reason. An earlier strict reader
+rejects the new field as invalid Action output. Existing failures may omit it.
+Machine metadata and the stored policy keep their formats.
+
 In unreleased 0.3, a plugin may declare `valueContract: 'usage.coach.finding.v1'`
 on a dynamic Resource. Use a matching SDK and host. Earlier strict manifest readers
 reject the new property. Omission retains the ordinary Resource byte contract.

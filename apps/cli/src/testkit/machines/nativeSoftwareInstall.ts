@@ -116,6 +116,7 @@ export async function createNativeSoftwareInstallFixture(options: Readonly<{
   machineSecurity?: Pick<import('@/api/apiMachine').ApiMachineClientLifecycleDependencies,
     'machineSecurityNative' | 'readMachineSecurityPrivateRoutes' | 'readMachineSecurityAgentUse'>;
   agentIsolation?: import('@/api/apiMachine').ApiMachineClientLifecycleDependencies['agentIsolation'];
+  machineRuntimeId?: string;
   machineId?: string;
   homeId?: string;
   accountId?: string;
@@ -229,7 +230,8 @@ export async function createNativeSoftwareInstallFixture(options: Readonly<{
       : { version: 1, mode: options.adminAccessMode ?? (scenario === 'apt' || firstPresence || excludedToSelected || nativeConfirmed ? 'preauthorized' : 'none') },
     ...(options.agentIsolation ? { agentIsolation: { enabled: true } } : {}),
     ...(initialDesired ? { setup: initialDesired } : {}),
-  }, metadataVersion: 0, daemonState: { status: 'running' }, daemonStateVersion: 0 };
+  }, metadataVersion: 0, daemonState: { status: 'running',
+    ...(options.machineRuntimeId ? { runtimeId: options.machineRuntimeId } : {}) }, daemonStateVersion: 0 };
   const codec = createMachineContentCodec(machine);
   const metadataWrites: unknown[] = [];
   const metadataPublications: Array<Readonly<{ version: number; changedKeys: string[];
@@ -237,7 +239,7 @@ export async function createNativeSoftwareInstallFixture(options: Readonly<{
   let publishedCapabilities: MachineOperationProtocolCapabilitiesV1 | undefined;
   let capabilitiesRevision = 0;
   recordFixturePhase('machine_client.begin');
-  const client = new ApiMachineClient(token, machine, undefined,
+  const client = new ApiMachineClient(token, machine, options.machineRuntimeId ? { runtimeId: options.machineRuntimeId } : undefined,
     { ...options.machineSecurity, ...(options.agentIsolation ? { agentIsolation: options.agentIsolation } : {}),
       ...(options.sessionStartup?.startup?.resolveServerFeaturesSnapshot ? {
         resolveServerFeaturesSnapshot: async () => options.sessionStartup?.startup?.resolveServerFeaturesSnapshot?.(),

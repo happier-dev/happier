@@ -1,3 +1,4 @@
+import '@/daemon/agentIsolation/agentIsolationTailscaleOs.testkit';
 import { createHash } from 'node:crypto';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';

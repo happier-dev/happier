@@ -181,6 +181,13 @@ const DAEMON_UNREACHABLE_PATTERNS: readonly RegExp[] = [
   /unable to connect to the tailscale service/i,
 ];
 
+// Linux CLI diagnostics distinguish a stopped daemon from a daemon that
+// answers on another endpoint. A generic connection failure proves neither.
+export function isTailscaleDaemonStoppedOutput(text: string): boolean {
+  return /^failed to connect to local tailscaled(?: process)?; it (?:doesn't|does not) appear to be running(?: \([^\n]*\))?[ \t]*$/im.test(text)
+    || /^failed to connect to local tailscaled \(no tailscaled process found\):/im.test(text);
+}
+
 export function isTailscaleDaemonUnreachableOutput(text: string): boolean {
   const normalized = String(text ?? '').trim();
   if (!normalized) {

@@ -1,3 +1,4 @@
+import '@/daemon/agentIsolation/agentIsolationTailscaleOs.testkit';
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';

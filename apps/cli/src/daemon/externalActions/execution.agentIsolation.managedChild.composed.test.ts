@@ -1,3 +1,4 @@
+import '@/daemon/agentIsolation/agentIsolationTailscaleOs.testkit';
 import axios from 'axios';
 import nacl from 'tweetnacl';
 import { expect, it, onTestFinished, vi } from 'vitest';

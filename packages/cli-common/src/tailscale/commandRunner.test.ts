@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 
 import {
   extractTailscaleServeApprovalUrl,
+  readTailscaleLocalApiContainment,
   resolveTailscaleBin,
   runTailscaleFunnelEnable,
   runTailscaleLogin,
@@ -19,6 +20,64 @@ import {
   TailscaleCommandError,
   type TailscaleCommandRunner,
 } from './commandRunner.js';
+
+vi.mock('node:fs/promises', async importOriginal => {
+  const actual = await importOriginal<typeof import('node:fs/promises')>();
+  return { ...actual, lstat: async (...args: Parameters<typeof actual.lstat>) => {
+    if (args[0] === '/run/tailscale/tailscaled.sock') throw Object.assign(new Error('Missing socket'), { code: 'ENOENT' });
+    return Reflect.apply(actual.lstat, undefined, args);
+  } };
+});
+
+describe('Tailscale LocalAPI with no default socket', () => {
+  it('refuses to infer containment when the local daemon answers on another socket', async () => {
+    const runCommand = vi.fn<TailscaleCommandRunner>(async request => ({
+      ...request, exitCode: 0, stdout: JSON.stringify({ BackendState: 'NeedsLogin' }), stderr: '',
+    }));
+    await expect(readTailscaleLocalApiContainment({ tailscaleBin: '/bin/tailscale' }, { runCommand }, true))
+      .resolves.toBe('local_admin_api_containment_unavailable');
+    expect(runCommand).toHaveBeenCalledWith(expect.objectContaining({ args: ['status', '--json'] }));
+  });
+
+  it('reports an absent daemon and starts no native command if the CLI is missing', async () => {
+    const runCommand = vi.fn<TailscaleCommandRunner>();
+    await expect(readTailscaleLocalApiContainment({ env: {} }, {
+      resolveCommandOnPath: () => null, runCommand,
+    }, true)).resolves.toBe('absent');
+    expect(runCommand).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["failed to connect to local tailscaled; it doesn't appear to be running (sudo systemctl start tailscaled ?)", 'absent'],
+    ['failed to connect to local tailscaled (no tailscaled process found): dial unix /var/run/tailscale/tailscaled.sock: connect: connection refused', 'absent'],
+    ['failed to connect to local tailscaled (which appears to be running as /usr/sbin/tailscaled, pid 1234). Got error: dial unix /var/run/tailscale/tailscaled.sock: connect: no such file or directory', 'local_admin_api_containment_unavailable'],
+    ['failed to connect to local Tailscaled process and failed to enumerate processes while looking for it', 'local_admin_api_containment_unavailable'],
+  ])('classifies the LocalAPI diagnostic %s as %s', async (stderr, expected) => {
+    const runCommand: TailscaleCommandRunner = async request => ({ ...request, exitCode: 1, stdout: '', stderr });
+    await expect(readTailscaleLocalApiContainment({ tailscaleBin: '/bin/tailscale' }, { runCommand }, true))
+      .resolves.toBe(expected);
+  });
+
+  it('accepts a stopped-daemon diagnostic from the injected native process runner', async () => {
+    const runCommand: TailscaleCommandRunner = async () => {
+      throw Object.assign(new Error('Tailscale status exited with code 1'), {
+        code: 1, stderr: "failed to connect to local tailscaled; it doesn't appear to be running (sudo systemctl start tailscaled ?)",
+      });
+    };
+    await expect(readTailscaleLocalApiContainment({ tailscaleBin: '/bin/tailscale' }, { runCommand }, true))
+      .resolves.toBe('absent');
+  });
+
+  it.each([
+    Object.assign(new Error('Tailscale status timed out'), { code: 1, killed: true, signal: 'SIGTERM',
+      stderr: "failed to connect to local tailscaled; it doesn't appear to be running (sudo systemctl start tailscaled ?)" }),
+    Object.assign(new Error('Tailscale CLI disappeared before spawn'), { code: 'ENOENT' }),
+  ])('keeps containment unverifiable when the status command cannot finish: $message', async error => {
+    const runCommand: TailscaleCommandRunner = async () => { throw error; };
+    await expect(readTailscaleLocalApiContainment({ tailscaleBin: '/bin/tailscale' }, { runCommand }, true))
+      .resolves.toBe('local_admin_api_containment_unavailable');
+  });
+});
 
 describe('runTailscaleStatus', () => {
   it('preserves capability URLs in raw JSON for native port selection', async () => {

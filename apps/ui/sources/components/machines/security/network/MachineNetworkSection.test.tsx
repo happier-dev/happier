@@ -836,6 +836,16 @@ describe('Machine → Network: how people reach its services and ways in (P-M4)'
       .toBe(failure.details.remedy);
   });
 
+  it.each([
+    ['local_admin_api_accessible', 'machineDetailPage.network.tailscaleSocketReachable'],
+    ['local_admin_api_containment_unavailable', 'machineDetailPage.network.tailscaleSocketUnverified'],
+  ])('says why a separate Agent user stops the Join (%s) and what an administrator can do', async (errorCode, reason) => {
+    const screen = await render(model({ kind: 'settled' }, true), true,
+      { kind: 'failed', plan: null, failure: { ok: false, errorCode, error: errorCode } });
+    const card = findTestInstanceByTypeWithProps(screen, SurfaceStateCard, { testID: 'machine-network-review-failed' });
+    expect(card?.props.reason).toBe(reason);
+  });
+
   it('names a refused provider default in words and keeps the choice to pick another', async () => {
     const onDraft = vi.fn();
     const screen = await render(model({ kind: 'settled' }, true), true,

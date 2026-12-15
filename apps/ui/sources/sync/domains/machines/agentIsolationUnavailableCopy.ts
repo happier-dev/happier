@@ -1,0 +1,10 @@
+import type { MachineAgentIsolationStatusV1 } from '@happier-dev/protocol/machines/agentIsolationV1';
+
+import { t } from '@/text';
+
+export function describeAgentIsolationUnavailable(status: Extract<MachineAgentIsolationStatusV1, { kind: 'unavailable' }>): string {
+  if (status.code === 'local_admin_api_accessible' && status.prerequisite?.requiredFact === 'tailscale_local_admin_api') {
+    return t('machines.sharing.fallback.tailscaleSocketReachable');
+  }
+  return t(`machines.sharing.fallback.prerequisites.${status.code}`);
+}

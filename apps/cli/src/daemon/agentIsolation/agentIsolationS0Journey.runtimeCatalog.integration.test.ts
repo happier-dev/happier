@@ -1,3 +1,4 @@
+import './agentIsolationTailscaleOs.testkit';
 import { describe, expect, it } from 'vitest';
 import { chmod, mkdir } from 'node:fs/promises';
 import { join } from 'node:path';

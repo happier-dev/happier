@@ -1,3 +1,4 @@
+import './agentIsolationTailscaleOs.testkit';
 import { expect, it } from 'vitest';
 import { MachineAgentIsolationPreviewResultV1Schema, type MachineAgentIsolationStatusV1 } from '@happier-dev/protocol';
 import { MachineUpdateMetadataRequestSchema, MachineUpdateStateRequestSchema } from '@happier-dev/protocol/machines/metadataUpdate';

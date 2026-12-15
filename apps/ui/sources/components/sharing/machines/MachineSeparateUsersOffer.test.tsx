@@ -185,6 +185,35 @@ describe('separate users reviewed setup', () => {
             await vi.waitFor(() => expect(screen.getTextContent()).toContain(message()));
         } finally { await screen.unmount(); }
     });
+    it.each([
+        { status: { kind: 'unavailable', code: 'local_admin_api_accessible', prerequisite: { reason: 'native_effect_pending',
+            requiredFact: 'tailscale_local_admin_api', remedy: 'machines.agentIsolation.preview' } },
+            message: (): string => t('machines.sharing.fallback.tailscaleSocketReachable') },
+        { status: { kind: 'unavailable', code: 'local_admin_api_accessible' },
+            message: (): string => t('machines.sharing.fallback.prerequisites.local_admin_api_accessible') },
+        { status: { kind: 'unavailable', code: 'local_admin_api_containment_unavailable' },
+            message: (): string => t('machines.sharing.fallback.prerequisites.local_admin_api_containment_unavailable') },
+    ] as const)('words the Tailscale socket refusal only when readiness names it: $status.code $status.prerequisite.requiredFact', async ({ status, message }) => {
+        const preview = { kind: 'ready', policy: { enabled: false }, metadataVersion: 1, status: { kind: 'disabled' },
+            plan: { roots: [], ancestorAcls: [], sessionsToReplace: 0, requiresAdmin: true, planDigest: 'reviewed' } } as const;
+        const execute = createFrontDoorActionExecute(createActionExecutor({ presentUserActionConfirmation: async () => true,
+            machineAgentIsolationAction: async ({ actionId }) => actionId === 'machines.agentIsolation.preview' ? preview
+                : { kind: 'failed', code: 'unavailable', operationId: 'refused', status },
+        }));
+        let change!: ReturnType<typeof useSeparateUsersChange>;
+        function Surface() {
+            const guestExecution = useMachineGuestExecution({ machineId: 'machine', scope: { serverId: 'home', accountId: 'owner' },
+                canManage: true, execute });
+            change = useSeparateUsersChange({ machine: 'Devbox', guestExecution, target: 'member' });
+            return <SeparateUsersChangeStep change={change} machine="Devbox" testID="machine-security-separate-users" />;
+        }
+        const screen = await renderScreen(<Surface />);
+        try {
+            await act(async () => { await change.review(); });
+            await screen.pressByTestIdAsync('machine-security-separate-users-confirm');
+            await vi.waitFor(() => expect(screen.getTextContent()).toContain(message()));
+        } finally { await screen.unmount(); }
+    });
     it('finishes confirmed setup when its policy publication retires the offer', async () => {
         let release!: () => void;
         const ready = new Promise<void>(resolve => { release = resolve; });

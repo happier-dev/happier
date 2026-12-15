@@ -18,6 +18,7 @@ import {
 } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import type { QualifiedActionOperation } from '@/sync/domains/actionOperations/qualifiedActionOperation';
 import { randomUUID } from '@/platform/randomUUID';
+import { describeAgentIsolationUnavailable } from '@/sync/domains/machines/agentIsolationUnavailableCopy';
 import { t } from '@/text';
 
 import {
@@ -205,6 +206,7 @@ function describeNotice(
             : outcome.code === 'cancelled'
               ? t('inbox.actionOperations.isolationReview.cancelled')
               : t('inbox.actionOperations.isolationReview.unavailable'),
+        ...(outcome.status ? { description: describeAgentIsolationUnavailable(outcome.status) } : {}),
       };
     case 'failed':
       return {

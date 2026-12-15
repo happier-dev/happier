@@ -20,6 +20,7 @@ const nativeTerminal = vi.hoisted(() => ({
 }));
 const packageOs = vi.hoisted(() => ({ prefix: '', sudoersDirectory: '',
   connectorCredentialsDirectory: '',
+  tailscaleSocketPath: '',
   emptyLegacyInputFirewall: false,
   connectorOwnership: new Map<string, { uid: number; gid: number }>(),
   runNative: null as ((command: import('@happier-dev/cli-common/machineSetup').MachineSetupNativeCommand) => Promise<import('@happier-dev/cli-common/machineSetup').MachineSetupNativeCommandResult | null>) | null,
@@ -63,6 +64,9 @@ vi.mock('node:fs/promises', async importOriginal => {
     || value.startsWith('/etc/sudoers.d/') || packageOs.sudoersDirectory !== ''
       && (value === packageOs.sudoersDirectory || value.startsWith(`${packageOs.sudoersDirectory}/`)));
   return { ...redirected, async lstat(path: Parameters<typeof actual.lstat>[0], options?: Parameters<typeof actual.lstat>[1]) {
+    if (path === '/run/tailscale/tailscaled.sock' && packageOs.tailscaleSocketPath) {
+      return actual.lstat(packageOs.tailscaleSocketPath, options);
+    }
     const stat = await redirected.lstat(connectorPath(path), options);
     if (connectorTarget(path)) {
       const owner = packageOs.connectorOwnership.get(stat.ino.toString()) ?? (stat.isDirectory() ? { uid: 0, gid: 0 } : undefined);

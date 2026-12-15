@@ -25,6 +25,8 @@ export type MachineSharingCopy = Readonly<{
         applying: string; alreadyOn: string; changed: string; reviewAgain: string; failed: string; locked: string;
         unknown: string; unavailable: string; approval: string;
         adminDisabled: string; adminCheckRequired: string; managedCliRequired: string;
+        /** The open Tailscale administration socket, said only when the readiness owner names it (P11). */
+        tailscaleSocketReachable: string;
         prerequisites: Readonly<Record<Extract<MachineAgentIsolationStatusV1, { kind: 'unavailable' }>['code'], string>> }>;
     terminals: Readonly<{ projectEmpty: string; opening: string; sharedOsLead: string; sharedOsDetail: string; denied: string;
         rootDenied: string; offline: string; openUnknown: string; unavailable: string; failed: string }>;
@@ -83,7 +85,8 @@ export function createMachineSharingTranslations(copy: MachineSharingCopy) {
             failed: copy.fallback.failed, locked: machine(copy.fallback.locked), unknown: machine(copy.fallback.unknown),
             unavailable: machine(copy.fallback.unavailable), approval: copy.fallback.approval,
             adminDisabled: copy.fallback.adminDisabled, adminCheckRequired: copy.fallback.adminCheckRequired,
-            managedCliRequired: copy.fallback.managedCliRequired, prerequisites: copy.fallback.prerequisites,
+            managedCliRequired: copy.fallback.managedCliRequired, tailscaleSocketReachable: copy.fallback.tailscaleSocketReachable,
+            prerequisites: copy.fallback.prerequisites,
         },
     }, destinations: {
         recipientEncryptionIncompatible: copy.recipientEncryptionIncompatible,

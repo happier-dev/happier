@@ -1,4 +1,6 @@
 import { readFile, writeFile } from 'node:fs/promises';
+import { once } from 'node:events';
+import { createServer } from 'node:net';
 import { dirname, join } from 'node:path';
 import axios from 'axios';
 import { describe, expect, it, vi } from 'vitest';
@@ -10,6 +12,8 @@ import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
 import { createInstalledMachineRpcDatabaseBoundary, createInstalledMachineRpcRelay } from '@/daemon/testkit/installedMachineRpcRelay.testkit';
 import { createNativeSoftwareInstallFixture } from '@/testkit/machines/nativeSoftwareInstall';
+import { packageOs } from '@/testkit/machines/nativeSoftwareOs';
+import { createAgentIsolationEffectsBoundary } from '@/daemon/agentIsolation/agentIsolationEffects.testkit';
 import { projectMachineSecurity } from './projectMachineSecurity';
 
 const homeDatabase = vi.hoisted(() => ({ current: null as ReturnType<typeof createInstalledMachineRpcDatabaseBoundary> | null }));
@@ -27,6 +31,53 @@ vi.mock('../../../../server/sources/storage/db', () => ({
 }));
 
 describe('Machine Security inspection', () => {
+  it.skipIf(process.platform !== 'linux')('reports newly exposed Tailscale LocalAPI from a normal Security read of an isolated Machine', async () => {
+    let mode = 'drwxr-x---';
+    const run = vi.fn(async (command: string) => {
+      expect(command).toBe('/usr/bin/ls');
+      return { stderr: '', stdout: `${mode} 2 0 ${process.getgid?.()} 60 /run/tailscale\nsrw-rw-rw- 1 0 0 0 /run/tailscale/tailscaled.sock\n` };
+    });
+    const fixture = await createNativeSoftwareInstallFixture({ scenario: 'apt', adminAccessMode: 'preauthorized', machineRuntimeId: 'live-runtime',
+      agentIsolation: { read: () => undefined }, machineSecurity: { readMachineSecurityAgentUse: () => true,
+        machineSecurityNative: { platform: 'linux', getEffectiveUid: () => 1000,
+          run: async () => ({ code: 0, stdout: '', stderr: '' }) } } });
+    const { effects } = createAgentIsolationEffectsBoundary({ installationId: fixture.installation.installationId,
+      installedCli: '/opt/happier/cli/current/happier', readRoots: () => [], readSessionsToReplace: () => 0,
+      publishStatus: async () => {} });
+    fixture.client.registerMachineAgentIsolationRoutes({ ...effects, nativeReadiness: { privateRoots: [], system: { run } } });
+    await fixture.client.publishAgentIsolationStatus({ kind: 'effective', platform: 'linux', agentUser: 'happier-agent' });
+    const input = { machineId: fixture.machine.id };
+    const inspect = async () => MachineSecurityInspectResultV1Schema.parse(await fixture.client.invokeLocalMachineAction(
+      RPC_METHODS.MACHINES_SECURITY_INSPECT, input, { rpcContext: fixture.context('machines.setup.plan') }));
+    const socketPath = join(dirname(fixture.statePath), 'tailscaled.sock');
+    const socket = createServer().listen(socketPath);
+    await once(socket, 'listening');
+    packageOs.tailscaleSocketPath = socketPath;
+    try {
+      expect((await inspect()).rows).toContainEqual({ check: 'isolation', state: 'pass' });
+      expect(run).toHaveBeenCalledTimes(1);
+      mode = 'drwxr-xr-x';
+      expect((await inspect()).rows.find(row => row.check === 'isolation')).toMatchObject({
+        state: 'fail', reason: 'local_admin_api_accessible',
+      });
+      mode = 'drwxr-x---+';
+      expect((await inspect()).rows.find(row => row.check === 'isolation')).toMatchObject({
+        state: 'unread', reason: 'local_admin_api_containment_unavailable',
+      });
+      expect(run).toHaveBeenCalledTimes(3);
+      expect(fixture.client.getAgentIsolationSnapshot()).toMatchObject({ enabled: true });
+      fixture.machine.metadata = null;
+      expect(fixture.client.getAgentIsolationSnapshot().status).toMatchObject({ code: 'metadata_unavailable' });
+      mode = 'drwxr-xr-x';
+      expect((await inspect()).rows).toContainEqual({ check: 'isolation', state: 'unread', reason: 'isolation_unobserved' });
+      expect(run).toHaveBeenCalledTimes(3);
+      expect(fixture.rootLaunches).toEqual([]);
+    } finally {
+      packageOs.tailscaleSocketPath = '';
+      await socket[Symbol.asyncDispose]();
+    }
+  });
+
   it.skipIf(process.platform !== 'linux')('reads a failing update and its review target, then refuses to grade stale evidence', async () => {
     const fixture = await createNativeSoftwareInstallFixture({ scenario: 'apt', machineSecurity: unsupportedHostSecurity });
     const input = { machineId: fixture.machine.id };

@@ -33,7 +33,7 @@ export async function applyManagedMachineEnrollmentIsolation(params: Readonly<{
     if (!result.success) {
         throw ManagedMachineControllerError.fromChildResultFailure('machines.agentIsolation.set', 'action_outcome_unknown', 'invalid_action_output');
     }
-    if (result.data.kind === 'failed') throw ManagedMachineControllerError.fromChildResultFailure('machines.agentIsolation.set', result.data.code);
+    if (result.data.kind === 'failed') throw ManagedMachineControllerError.fromChildResultFailure('machines.agentIsolation.set', result.data.code, result.data.status?.code);
     if (result.data.kind === 'plan_changed' || result.data.kind === 'conflict') {
         const current = result.data.kind === 'plan_changed' ? result.data.current : result.data;
         throw new ManagedMachineControllerError(result.data.kind, undefined, {

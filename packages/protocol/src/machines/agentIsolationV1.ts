@@ -68,7 +68,8 @@ export const MachineAgentIsolationUnavailableStatusV1Schema = lazyZodSchema(() =
   code: z.enum(['unsupported_platform', 'sudo_unavailable', 'sudoers_invalid', 'agent_user_missing',
     'workspace_not_ready', 'payload_not_accessible', 'workspace_ancestor_not_traversable',
     'agent_launch_kind_unavailable', 'provisioning_unavailable', 'launch_probe_failed',
-    'mcp_socket_access_unavailable', 'local_admin_api_accessible', 'metadata_unavailable']),
+    'mcp_socket_access_unavailable', 'local_admin_api_accessible', 'local_admin_api_containment_unavailable',
+    'metadata_unavailable']),
   probeFailure: z.optional(MachineAgentIsolationProbeFailureV1Schema),
   // Publish only the prerequisite cause, without native recovery payloads.
   setup: z.optional(z.pick(MachineElevatedNotAppliedResultV1Schema, { outcome: true, reasonCode: true, failure: true })),
@@ -174,6 +175,7 @@ export const MachineAgentIsolationSetResultV1Schema = lazyZodSchema(() => z.unio
   z.strictObject({ kind: z.literal('conflict'), policy: MachineAgentIsolationPolicyV1Schema, metadataVersion: version }),
   z.strictObject({ kind: z.literal('failed'), operationId: z.optional(id),
     code: z.enum(['cancelled', 'denied', 'locked', 'invalid', 'unavailable', 'outcome_unknown']),
-    setup: z.optional(MachineElevatedNotAppliedResultV1Schema) }),
+    setup: z.optional(MachineElevatedNotAppliedResultV1Schema),
+    status: z.optional(MachineAgentIsolationUnavailableStatusV1Schema) }),
 ]));
 export type MachineAgentIsolationSetResultV1 = z.infer<typeof MachineAgentIsolationSetResultV1Schema>;

@@ -53,7 +53,7 @@ const unreadReason = () => z.union([
   z.enum(MachineSetupObservationReasonV1Schema.options.filter(reason => reason !== 'required_fact_unavailable')),
   z.enum([
     'ssh_reachability_unobserved', 'private_routes_unobserved', 'firewall_unobserved', 'isolation_unobserved',
-    'ssh_policy_unobserved', 'private_routes_restricted',
+    'ssh_policy_unobserved', 'private_routes_restricted', 'local_admin_api_containment_unavailable',
     'updates_unsupported', 'updates_observation_unavailable', 'security_updates_unclassified', 'reboot_status_unreported',
   ]),
 ]);
@@ -78,7 +78,7 @@ export const MachineSecurityInspectResultV1Schema = lazyZodSchema(() => z.strict
     z.strictObject({
       check: check(), state: z.enum(['pass', 'fail', 'inapplicable']),
       reason: z.optional(z.union([MachineSetupObservationReasonV1Schema,
-        z.enum(['no_network_ingress', 'no_reachable_ssh_listener', 'no_agent_sessions'])])),
+        z.enum(['no_network_ingress', 'no_reachable_ssh_listener', 'no_agent_sessions', 'local_admin_api_accessible'])])),
       evidence: z.optional(evidence()), repair: z.optional(repair()),
       risk: z.optional(z.enum(['direct', 'gap', 'maintenance'])),
     }),

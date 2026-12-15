@@ -1,3 +1,4 @@
+import './agentIsolationTailscaleOs.testkit';
 import { afterEach, expect, it, vi } from 'vitest';
 import { Readable } from 'node:stream';
 import { request as httpRequest } from 'node:http';

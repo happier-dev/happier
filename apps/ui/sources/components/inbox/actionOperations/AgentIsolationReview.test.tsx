@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ActionOperationSnapshotV1 } from '@happier-dev/protocol/actions/operations/v1';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
@@ -221,6 +222,48 @@ describe('Agent isolation review in the operation detail', () => {
     expect(
       screen.findByTestId('action-operation-isolation-approve'),
     ).toBeNull();
+  });
+
+  it('keeps the typed Tailscale refusal visible when the Inbox review settles', async () => {
+    const result = {
+      kind: 'failed',
+      code: 'unavailable',
+      operationId: 'operation-1',
+      status: {
+        kind: 'unavailable',
+        code: 'local_admin_api_accessible',
+        prerequisite: {
+          reason: 'native_effect_pending',
+          requiredFact: 'tailscale_local_admin_api',
+          remedy: 'machines.agentIsolation.preview',
+        },
+      },
+    } as const;
+    frontDoor.execute.mockResolvedValue({ ok: true, result });
+    const screen = await renderHeldReview();
+    await screen.pressByTestIdAsync('action-operation-isolation-approve');
+    expect(screen.getTextContent()).toContain('inbox.actionOperations.isolationReview.unavailable');
+    expect(screen.getTextContent()).toContain('machines.sharing.fallback.tailscaleSocketReachable');
+    expect(screen.getTextContent()).not.toContain('inbox.actionOperations.isolationRecovery.applyingTitle');
+
+    const held = heldReview();
+    await act(async () => {
+      actionOperationStore.mergeSnapshots({
+        serverId: 'home-a',
+        snapshots: [{
+          ...held,
+          revision: held.revision + 1,
+          observation: undefined,
+          state: 'failed',
+          settledAt: 1_200,
+          error: { errorCode: 'unavailable', error: 'unavailable' },
+          result,
+        }],
+      });
+    });
+    expect(screen.findByTestId('action-operation-isolation-approve')).toBeNull();
+    expect(screen.findByTestId('action-operation-failure')).not.toBeNull();
+    expect(screen.getTextContent()).toContain('machines.sharing.fallback.tailscaleSocketReachable');
   });
 
   it('reviews an approval in place over the isolation operation', async ({ onTestFinished }) => {

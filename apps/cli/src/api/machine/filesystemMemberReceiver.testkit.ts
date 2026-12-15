@@ -1,9 +1,9 @@
 import { mkdir, writeFile } from 'node:fs/promises';
 import { readFileSync } from 'node:fs';
 import type { ChildProcess, SpawnOptions } from 'node:child_process';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { expect, onTestFinished, vi } from 'vitest';
+import { afterEach, beforeEach, expect, onTestFinished, vi } from 'vitest';
 import { z } from 'zod/mini';
 import { createInstalledFilesystemMachineFixture } from '@/daemon/testkit/installedFilesystemMachineFixture';
 import { createAgentIsolationEffectsBoundary, createAgentIsolationMemberPreparationBoundary, runAgentIsolationMemberReadinessBoundary, readScopedRunAsLaunch } from '@/daemon/agentIsolation/agentIsolationEffects.testkit';
@@ -13,6 +13,7 @@ import { resolveAgentIsolationMemberCliRuntime } from '@/daemon/agentIsolation/m
 import { resolveManagedMachineEnrollmentAgentIsolationV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import { readAgentIsolationSnapshot } from '@/daemon/agentIsolation/agentIsolationPolicy';
 import { configuration } from '@/configuration';
+import { createEnvKeyScope } from '@/testkit/env/envScope';
 import { resolveCliTsxTsconfigPath } from '@/utils/spawnHappyCLI';
 import { projectPath } from '@/projectPath';
 import { MachineAgentIsolationPreviewResultV1Schema, readMachineAgentIsolationPolicyV1 } from '@happier-dev/protocol';
@@ -32,6 +33,10 @@ const nativeOs = vi.hoisted(() => ({
   daemonUnreadableSource: undefined as string | undefined,
 }));
 
+const tailscaleEnv = createEnvKeyScope(['HAPPIER_TAILSCALE_BIN', 'HAPPIER_STACK_TAILSCALE_BIN']);
+beforeEach(() => tailscaleEnv.patch({ HAPPIER_TAILSCALE_BIN: undefined, HAPPIER_STACK_TAILSCALE_BIN: undefined }));
+afterEach(() => tailscaleEnv.restore());
+
 export function nativeFilesystemMemberBoundary() { return nativeOs; }
 
 // Only native OS observation/process boundaries are substituted. Installed
@@ -40,6 +45,12 @@ export function nativeFilesystemMemberBoundary() { return nativeOs; }
 vi.mock('node:fs/promises', async original => {
   const actual = await original<typeof import('node:fs/promises')>();
   return { ...actual,
+    access: async (...args: Parameters<typeof actual.access>) => {
+      if (typeof args[0] === 'string' && ['tailscale', 'Tailscale'].includes(basename(args[0]))) {
+        throw Object.assign(new Error('Tailscale CLI not installed'), { code: 'ENOENT' });
+      }
+      return Reflect.apply(actual.access, undefined, args);
+    },
     open: async (path: Parameters<typeof actual.open>[0], flags: Parameters<typeof actual.open>[1], mode?: Parameters<typeof actual.open>[2]) => {
       if (String(path) === nativeOs.daemonUnreadableSource) throw Object.assign(new Error('Requester owns private scratch'), { code: 'EACCES' });
       return actual.open(nativeOs.processStatuses.get(String(path)) ?? path, flags, mode);
@@ -49,6 +60,9 @@ vi.mock('node:fs/promises', async original => {
       return Reflect.apply(actual.readFile, actual, [path, ...args]);
     },
     async lstat(path: Parameters<typeof actual.lstat>[0]) {
+      if (String(path) === '/run/tailscale/tailscaled.sock') {
+        throw Object.assign(new Error('Tailscale socket not installed'), { code: 'ENOENT' });
+      }
       return String(path) === nativeOs.home?.path ? Object.assign(await actual.lstat(nativeOs.home.backing),
         { uid: nativeOs.home.uid, gid: nativeOs.home.uid, mode: 0o40700 }) : actual.lstat(path);
     },

@@ -16,7 +16,7 @@ import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue'
 import { compareMachineSetupEffectPlansV1 } from '@happier-dev/cli-common/machineSetup';
 import { logger } from '@/ui/logger';
 import { runElevatedEffect } from '@/machines/adminAccess/runElevatedEffect';
-import { observeAgentIsolationNativeReadiness } from '@/daemon/agentIsolation/agentIsolationReadiness';
+import { observeAgentIsolationNativeReadiness, readAgentIsolationTailscaleReadiness } from '@/daemon/agentIsolation/agentIsolationReadiness';
 import { resolveAgentIsolationSharedLaunchCli } from '@/daemon/agentIsolation/memberCliRuntime';
 import { machineNativeEffectAdmission, MachineNativeEffectAdmissionError } from '@/daemon/local/services/launch/machineNativeEffectAdmission';
 import { selectHostRequesterExecutionIdentity, isHostRequesterUnrestrictedOwner, resolveHostRequesterAgentExecutionIdentity,
@@ -132,6 +132,10 @@ export function registerDaemonMachineAgentIsolationRpcHandlers(rpc: RpcHandlerRe
         return 'preview' in result ? result : null;
       };
       if (actionId === 'machines.agentIsolation.preview') {
+        const tailscaleRefusal = desired.enabled ? await readAgentIsolationTailscaleReadiness({
+          system: effects.nativeReadiness?.system, signal: context?.signal,
+        }) : undefined;
+        if (tailscaleRefusal) return MachineAgentIsolationPreviewResultV1Schema.parse({ kind: 'unavailable', status: tailscaleRefusal });
         const prepared = await prepareResult().catch(() => null);
         const preview = MachineAgentIsolationPreviewResultV1Schema.parse(prepared && 'preview' in prepared
           ? prepared.preview : prepared ?? unavailable());
@@ -192,6 +196,15 @@ export function registerDaemonMachineAgentIsolationRpcHandlers(rpc: RpcHandlerRe
       };
       if (!operationId) return await reviewBeforeRefusal() ?? failed('unavailable');
       const applyReviewedPolicy = async () => {
+        const tailscaleRefusal = mutation.enabled ? await readAgentIsolationTailscaleReadiness({
+          system: effects.nativeReadiness?.system, signal: context?.signal,
+        }) : undefined;
+        if (tailscaleRefusal) {
+          await assertCurrentAdmission();
+          return MachineAgentIsolationSetResultV1Schema.parse({
+            kind: 'failed', code: 'unavailable', operationId, status: tailscaleRefusal,
+          });
+        }
         let preparedForWrite: PreparedAgentIsolationEffects | undefined;
         let changed: PreparedAgentIsolationEffects | undefined;
         let preservedCreationVersion: number | undefined;

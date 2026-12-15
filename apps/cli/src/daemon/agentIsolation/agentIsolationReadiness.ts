@@ -4,6 +4,7 @@ import { constants } from 'node:fs';
 import { chmod, lstat, mkdtemp, open, rm, writeFile, type FileHandle } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { execFileWithDeadline } from '@happier-dev/cli-common/process';
+import { readTailscaleLocalApiContainment } from '@happier-dev/cli-common/tailscale';
 import type { MachineAgentIsolationOwnStatusV1, MachineAgentIsolationStatusV1,
   MachineAgentIsolationProbeFailureV1 } from '@happier-dev/protocol/machines/agentIsolationV1';
 import { resolveMachineAgentExecutionPlacementV1 } from '@happier-dev/protocol/machines/agentIsolationV1';
@@ -59,6 +60,25 @@ export async function observeUnqualifiedAgentIsolationNativeReadiness(input: Rea
 
 export type AgentIsolationReadinessSystem = Readonly<{ run: typeof execFileWithDeadline }>;
 type Unavailable = Extract<MachineAgentIsolationStatusV1, { kind: 'unavailable' }>;
+
+/** Evidence for both Enable admission and the existing demand-driven Security read. */
+export async function readAgentIsolationTailscaleReadiness(input: Readonly<{
+  signal?: AbortSignal;
+  system?: AgentIsolationReadinessSystem;
+}>) {
+  if (process.platform !== 'linux') return;
+  const run = input.system?.run;
+  const code = await readTailscaleLocalApiContainment({ signal: input.signal }, run ? {
+    runCommand: async ({ command, args, env, timeoutMs, signal }) => {
+      const { stdout, stderr } = await run(command, args, { env, timeout: timeoutMs, signal });
+      return { command, args, exitCode: 0, stdout: String(stdout), stderr: String(stderr) };
+    },
+  } : {}, true);
+  if (code === 'absent' || code === 'protected') return;
+  return { kind: 'unavailable', code, prerequisite: {
+    reason: 'native_effect_pending', requiredFact: 'tailscale_local_admin_api', remedy: 'machines.agentIsolation.preview',
+  } } as const satisfies Unavailable;
+}
 
 const probeExits = { uid: 71, umask: 72, managed_payload: 73, groups: 74, mcp_authentication: 75,
   workspace: 76, home: 77, user: 78, required_groups: 79, agent_payload: 80, root_sudo: 81,

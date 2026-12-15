@@ -1,3 +1,4 @@
+import './agentIsolationTailscaleOs.testkit';
 import { expect, it } from 'vitest';
 import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { applyManagedMachineEnrollmentIsolation } from '@happier-dev/cli-common/machines/managed';
