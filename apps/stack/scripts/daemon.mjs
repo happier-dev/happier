@@ -7,6 +7,7 @@ import { ensureCliBuilt, isCliDistBuildLockActive } from './utils/proc/pm.mjs';
 import { resolveJavaScriptRuntimeCommand } from '@happier-dev/cli-common/agents/managedJavaScriptRuntime';
 import { IROH_RELAY_POLICY_ENV_KEY, IROH_RELAY_URLS_ENV_KEY, readIrohRelayConfigFromEnv } from '@happier-dev/iroh-native/node';
 import { parseDaemonLockSnapshot } from '@happier-dev/cli-common/process';
+import { resolveSourceRevisionCliRuntimeFlags } from '../../../packages/cli-common/sourceRuntimeDependencies.mjs';
 import { readCliNodeWorkspaceRuntimeIdentityAsync } from '@happier-dev/cli-common/componentArtifacts/copyCliNodeRuntimePayload';
 import {
   findAnyCredentialPathInCliHome,
@@ -2319,10 +2320,12 @@ export async function startLocalDaemonWithAuth({
       let selectedEntrypointLoaded = false;
       if (process.platform === 'linux') {
         const argv = readFileSync(`/proc/${replacement.pid}/cmdline`, 'utf8').split('\0').filter(Boolean);
-        const scriptIndex = argv.findIndex((arg, index) => index > 0 && !arg.startsWith('-'));
-        selectedEntrypointLoaded = argv[scriptIndex] === launch.entrypoint
-          && argv[scriptIndex + 1] === 'daemon' && argv[scriptIndex + 2] === 'start-sync'
-          && argv.length === scriptIndex + 3;
+        // A revision-tree launch puts the preloader's value before the CLI script.
+        const expected = [...resolveSourceRevisionCliRuntimeFlags(launch.entrypoint), launch.entrypoint, 'daemon', 'start-sync'];
+        const launchOffset = argv.length - expected.length;
+        selectedEntrypointLoaded = launchOffset > 0
+          && argv.slice(1, launchOffset).every(arg => arg.startsWith('-'))
+          && expected.every((arg, index) => argv[launchOffset + index] === arg);
       } else {
         const command = process.platform === 'win32'
           ? await runCapture('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command',
