@@ -280,6 +280,10 @@ function withCompilerOutput(env, run) {
   }
 }
 
+function compilerFailureLines(lines) {
+  return lines.filter(line => /^\[typecheck-(?:declaration-failure|failure(?:-detail)?)\] /u.test(line)).slice(0, 3);
+}
+
 /** One compiler run through the worktree's canonical compiler owner, its output parsed into rows. */
 function runPackageCompiler(worktree, cwd, args, env) {
   return withCompilerOutput(env, (output, descriptors) => {
@@ -292,6 +296,7 @@ function runPackageCompiler(worktree, cwd, args, env) {
     const lines = stderr.split(/\r?\n/u).filter(Boolean);
     const diagnostics = lines.filter(line => line.startsWith('[typecheck-'));
     return { rows, failure: `exit=${result.status ?? 'none'} signal=${result.signal ?? 'none'}${result.error ? ` error=${result.error.code}` : ''}`,
+      detail: rows ? undefined : redactFailureDiagnostic(compilerFailureLines(diagnostics).join('\n'), env),
       tail: diagnostics.length ? diagnostics.slice(-3) : lines.slice(0, 3) };
   });
 }
@@ -344,8 +349,7 @@ function readAppCompilerReports(reportsDir) {
 }
 
 function appCompilerFailure(reports, { stdout, stderr }, env) {
-  const preparation = stderr.split(/\r?\n/u).filter(line =>
-    /^\[typecheck-(?:declaration-failure|failure(?:-detail)?)\] /u.test(line));
+  const preparation = compilerFailureLines(stderr.split(/\r?\n/u));
   const partitions = reports.filter(report => report.status !== 0 || report.signal || report.error);
   const outputs = partitions.map(report => ({
     project: report.project ?? '<compiler>',
@@ -364,7 +368,7 @@ function appCompilerFailure(reports, { stdout, stderr }, env) {
     return lines.length ? [`${output.project}: ${lines.slice(0, 2).join(' | ')}`] : [];
   }).slice(0, 3);
   return {
-    detail: redactFailureDiagnostic([...preparation.slice(0, 3), ...sample].join('\n'), env),
+    detail: redactFailureDiagnostic([...preparation, ...sample].join('\n'), env),
     output: redactFailureDiagnostic(full, env),
   };
 }

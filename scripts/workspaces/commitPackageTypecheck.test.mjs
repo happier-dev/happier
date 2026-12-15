@@ -2866,6 +2866,27 @@ test('an exact-tree worker reads the Git payload even when the source mirror can
   ]);
 });
 
+test('an incomplete package retains the declaration producer diagnostic ahead of the consumer summary', async t => {
+  const { repo, commit } = await workspace(t);
+  const producer = { file: 'packages/protocol/src/index.ts', line: 1, column: 8, code: 4094, text: 'Private property in exported class.' };
+  await commit('scripts/workspaces/runTypeScriptCli.mjs', `
+    console.error('[typecheck-declaration-failure] ' + JSON.stringify({ diagnostics: [${JSON.stringify(producer)}] }));
+    console.log('src/index.ts(1,1): error TS2307: Upstream declaration unavailable.');
+    console.error('[typecheck-failure] compiler: exit=2 signal=none reason=compiler-exit project=tsconfig.json');
+    console.error('[typecheck-inputs] {"changed":[]}');
+    console.error('[typecheck-delta] packages/sdk: 1 diagnostic');
+    process.exitCode = 2;
+  `);
+  const tree = execFileSync('git', ['rev-parse', 'HEAD^{tree}'], { cwd: repo, encoding: 'utf8' }).trim();
+  const { rowsAt } = treeTypechecker({ repo, state: join(repo, '.git/typecheck-state'),
+    capturedWorktree: repo, env: process.env, log: () => {} });
+  const rows = await rowsAt(tree, ['packages/sdk'], 'head');
+  assert.equal(rows.get('packages/sdk'), null);
+  const detail = rows.failureDetails?.get('packages/sdk') ?? '';
+  assert.match(detail, /\[typecheck-declaration-failure\]/u);
+  assert.ok(detail.includes(JSON.stringify(producer)), detail);
+});
+
 test('one out-of-tree diagnostic leaves other package declarations judged', async t => {
   const { repo, commit } = await workspace(t);
   const tsDir = dirname(createRequire(import.meta.url).resolve('typescript/package.json'));
