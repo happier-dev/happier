@@ -1,3 +1,4 @@
+import type { LaunchProfileRevisionV1 } from '@happier-dev/protocol/profiles/launchProfileRevisionV1';
 import { z } from 'zod/mini';
 import type { ActionExecutorContext } from '@happier-dev/protocol';
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
@@ -271,6 +272,8 @@ export interface SpawnSessionOptions extends SessionCreateOriginFieldsV1 {
    * profile-owned environment names stay canonical.
    */
   profileId?: string;
+  /** The approved version of `profileId`; the Profile's launch owner refuses any other. */
+  profileRevision?: LaunchProfileRevisionV1;
   /** Value-free Saved Secret binding overrides for this launch only. */
   secretReferenceOverlay?: SecretReferenceOverlayV1;
   environmentVariables?: Record<string, string>;

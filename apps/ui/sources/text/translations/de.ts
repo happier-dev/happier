@@ -2617,6 +2617,7 @@ export const de: TranslationStructure = {
         decisionAuthorityError: 'Diese Anmeldung kann Anfragen nicht genehmigen. Melde dich mit dem Wiederherstellungsschlüssel deines Kontos bei diesem Home an oder genehmige die Anfrage auf einem anderen Gerät mit einer Kontoanmeldung.',
         staleFailure: "Was sie ändern würde, hat sich seit der Anfrage geändert, daher wurde nichts ausgeführt.",
         staleSessionChanged: "Die anfragende Session wurde gestoppt oder geändert, daher wurde nichts ausgeführt.",
+        staleProfileChanged: "Das Profil wurde seit der Anfrage geändert, daher wurde nichts ausgeführt. Stelle die Anfrage erneut, um die neuen Einstellungen zu verwenden.",
         conflictFailure: "Es hat sich nach der Prüfung geändert, daher wurde nichts angewendet. Prüfe die aktuelle Version und versuche es erneut.",
         transientFailureTitle: 'Server ausgelastet',
         transientFailure: "Der Server war ausgelastet, daher wurde nichts geändert. Versuche es erneut.",

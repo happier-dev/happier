@@ -712,11 +712,11 @@ export type WorkflowsActionInputById = {
         display?: ActionDtoShape_54a00f4925a8002f;
         approvalProfileId?: null | string | undefined;
         executionTarget?: ActionDtoShape_00862a2afd61ff5b;
-        deploymentPreview?: ActionDtoShape_ee35e0cc99bde877;
-        visibleTeamId?: null | string | undefined;
-        privateProvisionArm?: ActionDtoShape_ba2f7d6ecdfe6948;
         inputs?: Record<string, unknown> | undefined;
+        privateProvisionArm?: ActionDtoShape_ba2f7d6ecdfe6948;
+        visibleTeamId?: null | string | undefined;
         roleOverrides?: ActionDtoShape_f1a0f93c536aa315;
+        deploymentPreview?: ActionDtoShape_ee35e0cc99bde877;
         postSummaryToSource?: boolean | undefined;
         workflow?: string | undefined;
         target?: undefined | {
@@ -803,11 +803,11 @@ export type WorkflowsActionInputById = {
             display?: ActionDtoShape_54a00f4925a8002f;
             approvalProfileId?: null | string | undefined;
             executionTarget?: ActionDtoShape_00862a2afd61ff5b;
-            deploymentPreview?: ActionDtoShape_ee35e0cc99bde877;
-            visibleTeamId?: null | string | undefined;
-            privateProvisionArm?: ActionDtoShape_ba2f7d6ecdfe6948;
             inputs?: Record<string, unknown> | undefined;
+            privateProvisionArm?: ActionDtoShape_ba2f7d6ecdfe6948;
+            visibleTeamId?: null | string | undefined;
             roleOverrides?: ActionDtoShape_f1a0f93c536aa315;
+            deploymentPreview?: ActionDtoShape_ee35e0cc99bde877;
             postSummaryToSource?: boolean | undefined;
             project?: ActionDtoShape_6f16229b29f8ee2d;
             cloudGrowth?: ActionDtoShape_5de67387c32217ad;

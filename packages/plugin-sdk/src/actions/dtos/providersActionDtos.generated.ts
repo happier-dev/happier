@@ -109,9 +109,9 @@ export type ProvidersActionInputById = {
         action: 'update';
         roleModels?: Record<string, string> | null | undefined;
         template?: undefined | ActionDtoShape_606eac3cdd2b56d4;
-        displayNameMode?: 'automatic' | 'custom' | undefined;
         gatewayPlacement?: ActionDtoShape_8ca4a38154ecc653;
         modelSettings?: Record<string, null | ActionDtoShape_4a95f1a3d7d7acd2> | undefined;
+        displayNameMode?: 'automatic' | 'custom' | undefined;
         machineId?: string | undefined;
     };
     readonly "providers.connections.endpoint.set": {
@@ -250,8 +250,8 @@ export type ProvidersActionInputById = {
         connectionId: string;
         connectedAccountTarget?: ActionDtoShape_d6cdae8f0954230c;
         action: 'confirmExperimental';
-        catalogSourceKey?: string | undefined;
         compatibilityFingerprint: string;
+        catalogSourceKey?: string | undefined;
         expectedConnectionRevision: number;
         machineId?: string | undefined;
     };

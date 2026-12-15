@@ -1,3 +1,5 @@
+import { readLaunchProfileRevisionV1, type LaunchProfileRevisionV1 } from '../../profiles/launchProfileRevisionV1.js';
+import type { AiLaunchProfile } from '../../profiles/read.js';
 import { WORKFLOW_STORE_ACTION_IDS_V1 } from '../actionIds.js';
 import { EXECUTION_RUN_ENSURE_OR_START_ACTION_ID_V1 } from '../actionIds.js';
 import * as z from '../../zodRuntimePolicy.js';
@@ -135,28 +137,37 @@ export function isSourceAdmittedForwardedRootV1(actionId: string, context: Actio
         && context.actionCaller?.kind === 'session' && sameStrictJsonValue(context.actionCaller, origin.caller));
 }
 
-/** Only fresh Session creation admits a Profile; resume keeps its stored session selection. */
-export async function resolveProfileSkillSeedsAtAdmissionV1(input: Readonly<Record<string, unknown>>,
+/** Opens a start's launch Profile for admission; the typed refusal names an unreadable Profile. */
+export async function readStartLaunchProfileAtAdmissionV1(profileId: string,
     deps: Pick<ActionExecutorDeps, 'profileActionExecute'>, context: ActionExecutorContext,
-): Promise<Readonly<{ ok: true; input: Readonly<Record<string, unknown>>; profileToolCalls?: TranscriptToolCalls }> | ActionExecuteFailure> {
-    if (typeof input.profileId !== 'string') return { ok: true, input };
+): Promise<Readonly<{ ok: true; profile: AiLaunchProfile; revision: LaunchProfileRevisionV1 }> | ActionExecuteFailure> {
     if (!deps.profileActionExecute) {
         return actionStartTargetUnavailableV1(context, 'agent_start_context', 'profile_unavailable');
     }
-    const response = await deps.profileActionExecute(parseProfileActionRequestV1('launch_profiles.read', { id: input.profileId }), context);
+    const response = await deps.profileActionExecute(parseProfileActionRequestV1('launch_profiles.read', { id: profileId }), context);
     if (!response.ok) return response;
     const read = PROFILE_ACTION_OUTPUT_SCHEMAS_V1['launch_profiles.read'].safeParse(response.result);
     if (!read.success || read.data.status !== 'present') {
         return actionStartTargetUnavailableV1(context, 'agent_start_context', 'profile_unavailable');
     }
-    const profile = read.data.profile;
+    return { ok: true, profile: read.data.profile, revision: readLaunchProfileRevisionV1(read.data.profile) };
+}
+/** Only fresh Session creation admits a Profile; resume keeps its stored session selection. */
+export async function resolveProfileSkillSeedsAtAdmissionV1(input: Readonly<Record<string, unknown>>,
+    deps: Pick<ActionExecutorDeps, 'profileActionExecute'>, context: ActionExecutorContext,
+): Promise<Readonly<{ ok: true; input: Readonly<Record<string, unknown>>; profileToolCalls?: TranscriptToolCalls;
+    profileRevision?: LaunchProfileRevisionV1 }> | ActionExecuteFailure> {
+    if (typeof input.profileId !== 'string') return { ok: true, input };
+    const opened = await readStartLaunchProfileAtAdmissionV1(input.profileId, deps, context);
+    if (!opened.ok) return opened;
+    const { profile, revision: profileRevision } = opened;
     const profileToolCalls = 'toolCalls' in profile ? profile.toolCalls : undefined;
     const seeds = profile.skillSeeds ?? [];
-    if (seeds.length === 0) return { ok: true, input, profileToolCalls };
+    if (seeds.length === 0) return { ok: true, input, profileToolCalls, profileRevision };
     const selection = SessionCapabilitySelectionAuthoringV1Schema.parse(input.capabilitySelection ?? {});
     const skills = SessionSkillSelectionAuthoringV1Schema.parse(selection.skills ?? {});
     const excluded = new Set(skills.forceExcludeSkillIds);
-    return { ok: true, profileToolCalls, input: { ...input, capabilitySelection: { ...selection, skills: { ...skills,
+    return { ok: true, profileToolCalls, profileRevision, input: { ...input, capabilitySelection: { ...selection, skills: { ...skills,
         forceIncludeSkillIds: [...new Set([...skills.forceIncludeSkillIds, ...seeds.filter(id => !excluded.has(id))])],
     } } } };
 }

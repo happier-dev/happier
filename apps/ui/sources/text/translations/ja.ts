@@ -2989,6 +2989,7 @@ export const ja: TranslationStructure = {
     decisionAuthorityError: "このログインではリクエストを承認できません。アカウントの復旧キーでこのHomeにログインするか、アカウントでログイン済みの別の端末から承認してください。",
     staleFailure: "依頼後に対象が変更されたため、何も実行されませんでした。",
     staleSessionChanged: "依頼したセッションが停止または変更されたため、何も実行されませんでした。",
+    staleProfileChanged: "依頼後にプロファイルが変更されたため、何も実行されませんでした。新しい設定を使うには、もう一度依頼してください。",
     conflictFailure: "レビュー後に変更されたため、何も適用されませんでした。現在のバージョンを確認して、もう一度お試しください。",
     transientFailureTitle: 'サーバーがビジー状態です',
     transientFailure: "サーバーがビジー状態だったため、何も変更されていません。もう一度お試しください。",

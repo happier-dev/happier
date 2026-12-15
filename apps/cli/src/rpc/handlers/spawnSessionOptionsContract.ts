@@ -28,6 +28,7 @@ import { SessionInitialGoalRequestV1Schema } from '@happier-dev/protocol/session
 import { MachinePoolSelectionOriginV1Schema } from '@happier-dev/protocol/machines/pools/v1';
 import { SessionManagedTargetPlacementV1Schema, SessionSpawnNewInputV2BaseSchema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 import { NonBlankOpaqueIdentifierSchema } from '@happier-dev/protocol/strings/opaqueIdentifier';
+import { LaunchProfileRevisionV1Schema } from '@happier-dev/protocol/profiles/launchProfileRevisionV1';
 import { SecretReferenceOverlayV1Schema } from '@happier-dev/protocol/profiles/secretReferenceOverlayV1';
 import { SessionProviderBindingSecurityChangeConfirmationV1Schema } from '@happier-dev/protocol/providers/sessions/bindingMetadataV1';
 import { SpawnSessionExecutionAuthorizationSchema } from '@happier-dev/protocol/spawnSession';
@@ -264,6 +265,7 @@ const SpawnDaemonSessionRequestCompatSchema = lazyZodSchema(() => (<I extends z.
   windowsRemoteSessionConsole: z.optional(z.enum(['hidden', 'visible'])),
   windowsTerminalWindowName: z.optional(z.string()),
   profileId: z.optional(z.string()),
+  profileRevision: z.optional(LaunchProfileRevisionV1Schema),
   secretReferenceOverlay: z.optional(SecretReferenceOverlayV1Schema),
   environmentVariables: z.optional(z.record(z.string(), z.string())),
   connectedServices: ConnectedServicesBindingsIngressSchema,
@@ -483,6 +485,7 @@ const SPAWN_SESSION_OPTION_KEYS = [
   'windowsRemoteSessionConsole',
   'windowsTerminalWindowName',
   'profileId',
+  'profileRevision',
   'secretReferenceOverlay',
   'environmentVariables',
   'connectedServices',

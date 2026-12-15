@@ -2,12 +2,14 @@ import { isLaunchProfileV2 } from '@happier-dev/protocol/profiles/read';
 import type { ProfileCatalogSnapshotV1 } from '@happier-dev/protocol/profiles/profileCatalogV1';
 import { ProfileCatalogUnavailableError, readProfileCollectionFromAccountSnapshot,
   type AccountSettingsProfilesSnapshot } from './readProfilesFromAccountSettings';
+import { readLaunchProfileRevisionV1, type LaunchProfileRevisionV1 } from '@happier-dev/protocol/profiles/launchProfileRevisionV1';
+import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import type { LaunchProfileV2, AiLaunchProfileSourceV1, ArtifactSharingResourceV1 } from '@happier-dev/protocol';
 import { validateLaunchProfileV2ReservedEnvironment } from '@happier-dev/protocol/profiles/v2/schema';
 
 type SpawnProfileValidationResult =
   | Readonly<{ ok: true; kind: 'none' | 'legacy' | 'slim' }>
-  | Readonly<{ ok: false; reason: 'reserved_environment' | 'profile_overlay_mismatch'; message: string }>;
+  | Readonly<{ ok: false; reason: 'reserved_environment' | 'profile_changed' | 'profile_overlay_mismatch'; message: string }>;
 
 const RETAINED_LEGACY_PROFILE_IDS = new Set(['azure-openai', 'gemini-api-key', 'gemini-vertex']);
 
@@ -18,7 +20,7 @@ export type CanonicalSpawnProfileResolution =
       kind: 'slim';
       profile: LaunchProfileV2 & AiLaunchProfileSourceV1;
     }>
-  | Readonly<{ ok: false; reason: 'profile_overlay_mismatch'; message: string }>;
+  | Readonly<{ ok: false; reason: 'profile_changed' | 'profile_overlay_mismatch'; message: string }>;
 
 function rawProfileId(value: unknown): string | null {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
@@ -42,6 +44,8 @@ export function resolveCanonicalSpawnProfile(input: Readonly<{
   profilesSnapshot?: AccountSettingsProfilesSnapshot;
   /** Present-but-undefined pins a predecessor or grant-only Profile, with no private membership row. */
   expectedProfileRecordRevision?: number;
+  /** The version an approval showed; any other saved version is refused. */
+  expectedRevision?: LaunchProfileRevisionV1;
 }>): CanonicalSpawnProfileResolution {
   const profileId = input.profileId ?? '';
   if (!profileId) return { ok: true, kind: 'none' };
@@ -52,6 +56,13 @@ export function resolveCanonicalSpawnProfile(input: Readonly<{
       message: 'Canonical account settings are unavailable for launch profile validation',
     };
   }
+
+  const changedSinceSelection = (profile: Parameters<typeof readLaunchProfileRevisionV1>[0]): boolean =>
+    (Object.hasOwn(input, 'expectedProfileRecordRevision') && profile.profileRecordRevision !== input.expectedProfileRecordRevision)
+    || (input.expectedRevision !== undefined
+      && !sameStrictJsonValue(readLaunchProfileRevisionV1(profile), input.expectedRevision));
+  const refuseChanged = () => ({ ok: false, reason: 'profile_changed',
+    message: `Launch profile '${profileId}' changed after selection` } as const);
 
   let collection;
   try {
@@ -75,10 +86,13 @@ export function resolveCanonicalSpawnProfile(input: Readonly<{
       const profile = visible.length === 1 ? visible[0] : undefined;
       if (profile && !isLaunchProfileV2(profile) && profile.profileRecordRevision === undefined
         && profile.enabled !== false && input.profilesSnapshot.enabledByProfileId[profileId] !== false) {
-        return { ok: true, kind: 'legacy' };
+        return changedSinceSelection(profile) ? refuseChanged() : { ok: true, kind: 'legacy' };
       }
     }
-    if (!destinationAuthority && input.expectedProfileRecordRevision === undefined && RETAINED_LEGACY_PROFILE_IDS.has(profileId)) return { ok: true, kind: 'legacy' };
+    if (!destinationAuthority && input.expectedProfileRecordRevision === undefined && RETAINED_LEGACY_PROFILE_IDS.has(profileId)) {
+      // The approved version was a saved one that no longer exists; the built-in definition isn't what was shown.
+      return input.expectedRevision?.record !== undefined || input.expectedRevision?.artifact ? refuseChanged() : { ok: true, kind: 'legacy' };
+    }
     const completed = input.profilesSnapshot?.terminalMigratedProfileIds?.has(profileId) === true;
     return {
       ok: false,
@@ -96,10 +110,7 @@ export function resolveCanonicalSpawnProfile(input: Readonly<{
     };
   }
   const profile = parsedMatches[0]!.profile;
-  if (Object.hasOwn(input, 'expectedProfileRecordRevision')
-    && profile.profileRecordRevision !== input.expectedProfileRecordRevision) {
-    return { ok: false, reason: 'profile_overlay_mismatch', message: `Launch profile '${profileId}' changed after selection` };
-  }
+  if (changedSinceSelection(profile)) return refuseChanged();
   if (profile.enabled === false) return { ok: false, reason: 'profile_overlay_mismatch', message: `Launch profile '${profileId}' is disabled` };
   return isLaunchProfileV2(profile)
     ? { ok: true, kind: 'slim', profile }

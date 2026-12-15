@@ -2822,6 +2822,7 @@ export const it: TranslationStructure = {
     decisionAuthorityError: "Questo accesso non consente di approvare le richieste. Accedi a questo Home con la chiave di recupero del tuo account oppure approva da un altro dispositivo con un accesso account.",
     staleFailure: "Ciò che modificherebbe è cambiato dopo la richiesta, quindi non è stato eseguito nulla.",
     staleSessionChanged: "La sessione che l’ha chiesto è stata fermata o è cambiata, quindi non è stato eseguito nulla.",
+    staleProfileChanged: "Il profilo è cambiato dopo la richiesta, quindi non è stato eseguito nulla. Ripeti la richiesta per usare le nuove impostazioni.",
     conflictFailure: "È cambiato dopo la revisione, quindi non è stato applicato nulla. Controlla la versione attuale e riprova.",
     transientFailureTitle: 'Server occupato',
     transientFailure: "Il server era occupato, quindi non è stato modificato nulla. Riprova.",

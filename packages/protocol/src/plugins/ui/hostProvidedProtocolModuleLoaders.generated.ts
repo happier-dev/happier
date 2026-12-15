@@ -2202,6 +2202,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_MODULE_LOADERS: Readonly<Record<st
     '@happier-dev/protocol/profiles/historicalCompatibilityV1': () => require('@happier-dev/protocol/profiles/historicalCompatibilityV1'),
     '@happier-dev/protocol/profiles/index': () => require('@happier-dev/protocol/profiles/index'),
     '@happier-dev/protocol/profiles/launchPreferencesV1': () => require('@happier-dev/protocol/profiles/launchPreferencesV1'),
+    '@happier-dev/protocol/profiles/launchProfileRevisionV1': () => require('@happier-dev/protocol/profiles/launchProfileRevisionV1'),
     '@happier-dev/protocol/profiles/listProjection': () => require('@happier-dev/protocol/profiles/listProjection'),
     '@happier-dev/protocol/profiles/profileActionIdsV1': () => require('@happier-dev/protocol/profiles/profileActionIdsV1'),
     '@happier-dev/protocol/profiles/profileActionsV1': () => require('@happier-dev/protocol/profiles/profileActionsV1'),

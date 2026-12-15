@@ -276,6 +276,7 @@ export type CreateSpawnedSessionParams = Readonly<import('@happier-dev/protocol'
   | 'executionAuthorization'
   | 'sessionConfigOptionOverrides'
   | 'profileId'
+  | 'profileRevision'
   | 'secretReferenceOverlay'
   | 'environmentVariables'
   | 'resume'
@@ -1149,6 +1150,7 @@ async function createSpawnedSessionInTransportScope(
     ...(params.executionAuthorization ? { executionAuthorization: params.executionAuthorization } : {}),
     ...(params.sessionConfigOptionOverrides ? { sessionConfigOptionOverrides: params.sessionConfigOptionOverrides } : {}),
     ...(typeof params.profileId === 'string' ? { profileId: params.profileId } : {}),
+    ...(params.profileRevision ? { profileRevision: params.profileRevision } : {}),
     ...(params.secretReferenceOverlay ? { secretReferenceOverlay: params.secretReferenceOverlay } : {}),
     ...(params.environmentVariables ? { environmentVariables: params.environmentVariables } : {}),
     ...(params.resume ? { resume: params.resume } : {}),

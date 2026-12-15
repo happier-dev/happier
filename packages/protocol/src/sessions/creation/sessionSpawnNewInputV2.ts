@@ -19,6 +19,7 @@ import { ReviewCommentDraftMessageV1Schema } from '../../messages/structured/rev
 export { SessionAuthoringCheckoutCreationDraftV1Schema } from '../authoring/creationFieldsV1.js';
 export type { SessionAuthoringCheckoutCreationDraftV1 } from '../authoring/creationFieldsV1.js';
 import { SessionCreationKeyV1Schema } from './sessionCreationIdentityV1.js';
+import { LaunchProfileRevisionV1Schema } from '../../profiles/launchProfileRevisionV1.js';
 import { SessionSpawnSourceContextV1Schema } from './sessionSpawnSourceContextV1.js';
 import { SessionInitialAccessDraftV1Schema } from '../access/sessionInitialAccessDraftV1.js';
 import { SessionRecordAssociationKeyV1Schema } from '../listing/recordHistory.js';
@@ -101,6 +102,8 @@ export const SessionSpawnNewInputV2BaseSchema = lazyZodSchema(() => z.strictObje
   /** Opaque native Agent argv for this launch; the host never reparses these as control flags. */
   agentArgs: z.optional(z.array(z.string())),
   creationKey: zMini.optional(SessionCreationKeyV1Schema),
+  /** The approved version of `profileId`. The launching Machine refuses the start when the Profile has changed since. */
+  profileRevision: z.optional(LaunchProfileRevisionV1Schema),
   /** Opaque Record association from the composing host, committed with Session birth. */
   recordAssociationKey: z.optional(SessionRecordAssociationKeyV1Schema),
   /** Reviewed software setup completes on the selected Machine before Agent startup. */

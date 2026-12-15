@@ -55,6 +55,7 @@ export function resolveSpawnLaunchProfileDefaults(input: Readonly<{
     artifactsById: input.artifactsById,
     profileCatalog: input.profileCatalog,
     profilesSnapshot: input.profilesSnapshot,
+    ...(input.options.profileRevision ? { expectedRevision: input.options.profileRevision } : {}),
   });
   if (!resolved.ok) return { ok: false,
     result: refuseSpawnLaunchProfile({ profileId, reason: resolved.reason }, resolved.message) };

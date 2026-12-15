@@ -1221,6 +1221,36 @@ describe('createCliActionDeps hook dispatch', () => {
     } finally { get.mockRestore(); post.mockRestore(); socket.mockRestore(); resetActiveAccountSettingsSnapshotForTests(); }
   });
 
+  it('sends the approved Profile version to the launching Machine and returns its refusal', async () => {
+    const realCatalog = await vi.importActual<typeof import('@/agent/catalog/snapshot')>('@/agent/catalog/snapshot');
+    readAgentCatalogSnapshot.mockImplementation(realCatalog.readAgentCatalogSnapshot);
+    const realCreation = await vi.importActual<typeof import('@/session/services/createSpawnedSession')>('@/session/services/createSpawnedSession');
+    createSpawnedSession.mockImplementation(realCreation.createSpawnedSession);
+    lookupSessionsByTags.mockResolvedValue({ state: 'available', tags: [], sessions: [] });
+    validateStoredAuthTokenAgainstActiveServer.mockResolvedValue({ state: 'valid', httpStatus: 200 });
+    const launchError = { kind: 'launch_error' as const, code: 'profile_launch_unavailable',
+      message: "Launch profile 'work' changed after selection",
+      profileRefusal: { profileId: 'work', reason: 'profile_changed' as const } };
+    // The other Machine's daemon is the boundary: it read a newer Profile than the one approved.
+    const spawn = vi.fn<DirectSpawnedSessionTransport['spawn']>(async () => ({ type: 'error', errorCode: 'INVALID_REQUEST',
+      errorMessage: launchError.message, errorDetail: launchError }));
+    const deps = createCliActionDeps({ token: 'token', credentials: { token: 'token', encryption: null },
+      sessionId: 'sess-parent', mode: 'plain', ctx: null,
+      sessionSpawnDirectTargetTransport: { machineId: 'machine-2',
+        prepare: async () => ({ ok: true, directory: '/repo', directoryKind: 'path' as const, directoryCreationRequired: false, checkout: null }),
+        spawnedSession: { spawn, resolveSpawnSessionByNonce: async () => ({ status: 'not_found' as const }) } } });
+    const start = { executionTarget: { serverId: configuration.activeServerId, machineId: 'machine-2' },
+      directory: { kind: 'path' as const, path: '/repo' },
+      agentTarget: { kind: 'agent' as const, identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
+      connectedServices: { v: 2 as const, bindingsByServiceId: {} }, profileId: 'work' };
+    const result = await deps.sessionSpawnNew({ ...start,
+      creationKey: SessionCreationKeyV1Schema.parse('approved-profile-version'),
+      sessionCreationTag: deriveSessionCreationTagV1({ callerCreationNamespace: 'user', creationKey: 'approved-profile-version' }),
+      admittedInput: { ...start, profileRevision: { record: 4 } }, actionCaller: { kind: 'host' } });
+    expect(spawn.mock.calls.map(([request]) => request)).toMatchObject([{ profileId: 'work', profileRevision: { record: 4 } }]);
+    expect(result).toEqual({ type: 'error', code: 'spawn_failed', retryable: false, launchError });
+  });
+
   it.each(['agent_cli_missing', 'agent_signed_out', 'SPAWN_VALIDATION_FAILED', 'SPAWN_FAILED', 'INVALID_REQUEST'] as const)(
     'preserves %s from the daemon through real creation settlement', async (errorCode) => {
       const realCatalog = await vi.importActual<typeof import('@/agent/catalog/snapshot')>('@/agent/catalog/snapshot');

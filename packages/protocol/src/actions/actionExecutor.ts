@@ -133,6 +133,7 @@ import { isProjectReadinessActionIdV1 } from './projectReadinessActionIdsV1.js';
 import { isMachineSetupPlanOrApplyActionIdV1, MANAGED_ACQUIRE_ACTION_ID_V1 } from '../machines/managed/actionIdsV1.js';
 import { continueManagedAgentAcquireApproval } from './executor/managedAgentAcquireApprovalContinuation.js';
 import { BOT_TEMPLATE_INSTANTIATE_ACTION_ID_V1 } from '../bots/templates/botTemplateActionIdsV1.js';
+import { readStartLaunchProfileIdV1, type LaunchProfileRevisionV1 } from '../profiles/launchProfileRevisionV1.js';
 import { hasPendingDeploymentBindingSelectionV1 } from '../deployments/deploymentBindingSelectionNarrowing.js';
 import { withoutClientActionInput } from './clientActionInput.js';
 import { isHomeAdmittedPresentUserHostInvocation, isPresentUserHostInvocation, resolveHostStampedAuthority } from './invocationAuthority.js';
@@ -653,7 +654,7 @@ import {
   type SessionSpawnNewInputV2,
 } from '../sessions/creation/sessionSpawnNewInputV2.js';
 import {
-  admitActionAgentStartV1, isAgentStartActionV1, isAgentStartActionInvocationV1, requiresActionAgentStartDepthV1, resolveActionAgentStartRequestsV1, resolveProfileSkillSeedsAtAdmissionV1,
+  admitActionAgentStartV1, isAgentStartActionV1, isAgentStartActionInvocationV1, readStartLaunchProfileAtAdmissionV1, requiresActionAgentStartDepthV1, resolveActionAgentStartRequestsV1, resolveProfileSkillSeedsAtAdmissionV1,
   resolveActionAgentStartContextV1, resolveRunStartModelAndConfig, stampAgentStartSelectionV1, projectAgentStartSelectionV1, readAdmittedAgentStartV1,
   admitActionAgentMachineReachV1, resolveActionAgentMachineReachTargetV1, isSourceAdmittedForwardedRootV1,
 } from './executor/agentStartAdmission.js';
@@ -831,11 +832,6 @@ function readConfirmedRequesterDisclosureV1(preview: unknown) {
   const effectiveAccessClass = MachineAccessClassV1Schema.safeParse(disclosure.effectiveAccessClass);
   return custodianAccountId && effectiveAccessClass.success
     ? { custodianAccountId, effectiveAccessClass: effectiveAccessClass.data } : undefined;
-}
-
-/** A start that names a launch Profile; its approval request records the admitted Profile settings. */
-function namesLaunchProfile(actionId: string, input: unknown): boolean {
-  return actionId === 'session.spawn_new' && typeof readRecord(input).profileId === 'string';
 }
 
 export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Readonly<{
@@ -1055,6 +1051,8 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
     /** The scope admission's result for this invocation; the Session resource rung keys on it. */
     approvalScope?: ActionApprovalPolicyScopeV1;
     globalEnvironmentScope?: true;
+    /** The Profile version this invocation's own admission already read. */
+    launchProfileRevision?: LaunchProfileRevisionV1;
     /** Opened inside the private host-child dispatch; replay re-admits it the same way. */
     hostChild?: boolean;
     onEffectDispatch?: () => void;
@@ -1094,6 +1092,14 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
       || executionOriginV1.machineId !== ctx.defaultSessionMachineId || executionOriginV1.accountId !== ctx.runtimeAccountId)) {
       return { ok: false, errorCode: 'target_unavailable', error: 'target_unavailable' };
     }
+    const launchProfileId = readStartLaunchProfileIdV1(actionId, input);
+    let launchProfile: ApprovalRequestV2['launchProfile'];
+    if (launchProfileId !== undefined) {
+      const opened = args.launchProfileRevision ? { ok: true as const, revision: args.launchProfileRevision }
+        : await readStartLaunchProfileAtAdmissionV1(launchProfileId, deps, ctx);
+      if (!opened.ok) return opened;
+      launchProfile = { profileId: launchProfileId, revision: opened.revision };
+    }
     if (ctx.signal?.aborted) return { ok: false, errorCode: 'cancelled', error: 'cancelled' };
     const now = Date.now();
     const requestedSurface = parseActionSurfaceKey(ctx.surface);
@@ -1115,7 +1121,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
       ...(requesterConfirmation ? { requesterConfirmation } : {}),
       ...(args.discussionDraftReview ? { discussionDraftReview: true as const } : {}),
       ...(args.sessionCreationDirectoryApproval ? { sessionCreationDirectoryApproval: args.sessionCreationDirectoryApproval } : {}),
-      ...(namesLaunchProfile(actionId, input) ? { launchProfileAdmitted: true as const } : {}),
+      ...(launchProfile ? { launchProfile } : {}),
       ...(args.handoffTargetReplacementApproval ? { handoffTargetReplacementApproval: args.handoffTargetReplacementApproval } : {}),
       // The effective scope the preference reader answers on: an inherited Environment template keys the rung.
       ...(args.approvalScope ? { approvalScope: args.approvalScope.kind === 'machine'
@@ -2165,8 +2171,8 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
     // terminal rows discovered above remain authoritative and idempotent.
     let request = args.request;
     if (request.v === 2) {
-      // A request from before its Profile settings were recorded can't run what the person saw: ask again.
-      if (!request.launchProfileAdmitted && namesLaunchProfile(request.actionId, request.actionArgs)) {
+      // A request from before its Profile version was recorded can't run what the person saw: ask again.
+      if (!request.launchProfile && readStartLaunchProfileIdV1(request.actionId, request.actionArgs) !== undefined) {
         return await persistExecutionFailure(request, { ...buildApprovalOriginFailure('launch_profile_unrecorded'), effectAttempted: false });
       }
       const admission = await admitApprovalRequesterDecisionV1({ request, context: args.ctx });
@@ -2596,6 +2602,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
           ...(request.decision ? { decidedAtMs: request.decision.decidedAtMs } : {}),
         } } : {}),
       bypassApprovals: true,
+      ...(request.v === 2 && request.launchProfile ? { approvedLaunchProfile: request.launchProfile } : {}),
       ...(origin?.success && originIsCurrent && request.v === 2
         && request.status === 'approved' && isApprovalRequestExecutionApproved(request)
         ? { approvedActionReplay: { artifactId: args.artifactId,
@@ -4446,10 +4453,12 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
     // approval request, a confirmation and dispatch carry them. Dispatch never reads the Profile again, and a
     // Profile edited while a person decides doesn't change what they approved.
     let withAdmittedProfile = (input: unknown): unknown => input;
+    let launchProfileRevision: LaunchProfileRevisionV1 | undefined;
     if (actionId === 'session.spawn_new' && !existingAdmission && options?.approvalReplay !== true) {
       const request = readRecord(admittedInput);
       const profileAdmission = await resolveProfileSkillSeedsAtAdmissionV1(request, deps, ctx);
       if (!profileAdmission.ok) return profileAdmission;
+      launchProfileRevision = profileAdmission.profileRevision;
       const { capabilitySelection } = profileAdmission.input;
       const initialToolCalls = request.initialToolCalls ?? profileAdmission.profileToolCalls;
       withAdmittedProfile = input => ({ ...readRecord(input),
@@ -4808,6 +4817,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
             const created = await createActionApprovalRequest({ actionId, input: admittedInput,
               actionArgs: prepared.actionArgs, preview: prepared.preview, context: ctx, sharedRequesterRequest, hostChild: hostInternal,
               onEffectDispatch: options?.onEffectDispatch,
+              ...(launchProfileRevision ? { launchProfileRevision } : {}),
               humanApprovalRequired: false, approval: { flow: retainsAutomaticInvocation ? 'blocking' : 'deferred', result: baseApprovalRouting.result },
               approvalScope, globalEnvironmentScope });
             if (!created.ok) return created;
@@ -5021,6 +5031,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
           actionArgs: preparedApproval.actionArgs, preview: preparedApproval.preview, context: ctx, hostChild: hostInternal,
           onEffectDispatch: options?.onEffectDispatch,
           deciderRequirement: approvalRouting.deciderRequirement,
+          ...(launchProfileRevision ? { launchProfileRevision } : {}),
           approval: { flow: approvalRouting.flow, result: approvalRouting.result,
             ...(baseApprovalRouting.profile ? { profile: baseApprovalRouting.profile } : {}) }, sharedRequesterRequest,
           ...(discussionDraftReviewRequired ? { discussionDraftReview: true } : {}),
@@ -7932,7 +7943,10 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
           if (!spawnArgs) {
             return { ok: false, errorCode: 'invalid_parameters', error: 'invalid_parameters' };
           }
-          const args = { ...spawnArgs, admittedInput: admittedSpawnInput,
+          const approvedProfile = ctx.approvedLaunchProfile?.profileId === admittedSpawnInput.profileId
+            ? ctx.approvedLaunchProfile : undefined;
+          const args = { ...spawnArgs, admittedInput: approvedProfile
+            ? { ...admittedSpawnInput, profileRevision: approvedProfile.revision } : admittedSpawnInput,
             executeSessionIsolationAcquire: (childInput: import('../machines/managed/actionsV1.js').ManagedAcquireInputV1, childContext: ActionExecutorContext) =>
               executeHostChild(MANAGED_ACQUIRE_ACTION_ID_V1, childInput, childContext),
             invokeAgentReadinessAction: (childId: SessionAgentReadinessActionIdV1, childInput: unknown) => {

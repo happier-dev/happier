@@ -1291,6 +1291,9 @@ export type ActionExecutorContext = Readonly<{
     pluginPermissionGrantCallerMaterializationV1?: PluginMachineMaterializationRefV1;
     origin?: Pick<ApprovalExecutionOriginV1, 'surface' | 'caller' | 'sessionId' | 'runId' | 'accountId'> }>;
 
+  /** Host-only: the Profile version this approved invocation showed, kept by the Session start it leads to. */
+  approvedLaunchProfile?: import('../../profiles/launchProfileRevisionV1.js').ApprovedLaunchProfileV1;
+
   /** Invocation-local executor port; never decoded from Action input or transport. */
   hostReviewedChild?: HostReviewedChildPortV1;
   /** Closed sending-host facts, consumed only by the authenticated admitted client continuation. */

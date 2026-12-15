@@ -2820,6 +2820,7 @@ export const zhHans: TranslationStructure = {
     decisionAuthorityError: "此登录方式无法批准请求。请使用账户恢复密钥登录此 Home，或在已登录账户的另一台设备上批准。",
     staleFailure: "请求发出后，其目标已发生变化，因此未执行任何操作。",
     staleSessionChanged: "发起请求的会话已停止或已更改，因此未执行任何操作。",
+    staleProfileChanged: "请求发出后，配置文件已更改，因此未执行任何操作。请重新发起请求以使用新设置。",
     conflictFailure: "审核之后它已发生变化，因此未应用任何内容。请查看当前版本后重试。",
     transientFailureTitle: '服务器正忙',
     transientFailure: "服务器正忙，因此未做任何更改。请重试。",

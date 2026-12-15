@@ -7,6 +7,8 @@ import { isHistoricalBuiltInAiLaunchProfileIdV1 } from './historicalCompatibilit
 import { LaunchProfileV2Schema, StoredLaunchProfileV2Schema } from './v2/schema.js';
 import { ProfileRecordIdV1Schema, LaunchProfileIdV2Schema } from './v2/profileId.js';
 export { ProfileRecordIdV1Schema } from './v2/profileId.js';
+import { ProfileRowRevisionV1Schema } from './launchProfileRevisionV1.js';
+export { ProfileRowRevisionV1Schema } from './launchProfileRevisionV1.js';
 import { PromptStackEntryV1Schema } from '../prompts/library/promptStacksV1.js';
 import { AccountSettingsCleanupV1Schema, AccountSettingsStoredContentEnvelopeSchema } from '../account/settings/accountSettingsStoredContentEnvelope.js';
 import { listSavedSecretReferenceCarrierPathsV1, parseSavedSecretRefV1 } from '../account/settings/savedSecretReferenceV1.js';
@@ -142,7 +144,6 @@ export function isProfileCatalogAccountChangeEntityIdV1(entityId: string): boole
   return entityId === PROFILE_REFERENCE_GUARD_ACCOUNT_KV_KEY || entityId === PROFILE_TRANSFER_ACCOUNT_KV_KEY
     || parseProfilePhysicalKey(entityId) !== null;
 }
-export const ProfileRowRevisionV1Schema = lazyZodSchema(() => z.number().check(z.int(), z.nonnegative(), z.maximum(Number.MAX_SAFE_INTEGER)));
 export const ProfileRowOperationV1Schema = lazyZodSchema(() => z.enum(['create', 'clone-legacy', 'attach-builtin', 'update', 'remove', 'import']));
 type ProfileRowOperationV1 = z.infer<typeof ProfileRowOperationV1Schema>;
 

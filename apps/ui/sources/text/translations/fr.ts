@@ -2836,6 +2836,7 @@ export const fr: TranslationStructure = {
     decisionAuthorityError: "Cette connexion ne permet pas d’approuver les demandes. Connecte-toi à ce Home avec la clé de récupération de ton compte, ou approuve depuis un autre appareil connecté à ton compte.",
     staleFailure: "Ce qu'elle modifierait a changé depuis la demande, donc rien n'a été exécuté.",
     staleSessionChanged: "La session qui l’a demandé a été arrêtée ou a changé, donc rien n’a été exécuté.",
+    staleProfileChanged: "Le profil a changé depuis la demande, donc rien n’a été exécuté. Refaites la demande pour utiliser les nouveaux réglages.",
     conflictFailure: "Cela a changé après la révision, donc rien n’a été appliqué. Vérifie la version actuelle et réessaie.",
     transientFailureTitle: 'Serveur occupé',
     transientFailure: "Le serveur était occupé, donc rien n'a été modifié. Réessayez.",

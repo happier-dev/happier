@@ -15,6 +15,13 @@ import {
 } from './spawnSessionOptionsContract';
 
 describe('SpawnDaemonSessionRequestSchema', () => {
+  it('keeps the approved Profile version for the Machine that launches it', () => {
+    const request = { directory: '/workspace', profileId: 'work', profileRevision: { record: 4, artifact: { headerVersion: 2, bodyVersion: 5 } } };
+    expect(pickDefinedSpawnSessionOptions(SpawnDaemonSessionRequestSchema.parse(request))).toMatchObject(request);
+  });
+  it('refuses a launch requirement this Machine does not know instead of starting without it', () => {
+    expect(SpawnDaemonSessionRequestSchema.safeParse({ directory: '/workspace', profileId: 'work', requirementFromANewerApp: { record: 4 } }).success).toBe(false);
+  });
   it('preserves an authored workspace ceiling through daemon admission', () => {
     const request = { directory: '/workspace', workspaceWrites: 'deny' };
     expect(pickDefinedSpawnSessionOptions(SpawnDaemonSessionRequestSchema.parse(request))).toMatchObject(request);

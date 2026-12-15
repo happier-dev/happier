@@ -41,9 +41,22 @@ describe('validateSpawnProfileEnvironment', () => {
       diagnostics: [], referenceGuardRevision: 4 } };
     expect(resolveCanonicalSpawnProfile(input)).toMatchObject({ ok: true, kind: 'slim' });
     expect(resolveCanonicalSpawnProfile({ ...input, expectedProfileRecordRevision: 3 }))
-      .toMatchObject({ ok: false, reason: 'profile_overlay_mismatch' });
+      .toMatchObject({ ok: false, reason: 'profile_changed' });
     expect(resolveCanonicalSpawnProfile({ ...input, expectedProfileRecordRevision: undefined }))
-      .toMatchObject({ ok: false, reason: 'profile_overlay_mismatch' });
+      .toMatchObject({ ok: false, reason: 'profile_changed' });
+  });
+  it('refuses an older unconverted Profile whose environment changed after its approval', () => {
+    const start = (stored: typeof slim) => resolveCanonicalSpawnProfile({ rawSettings: { profiles: [stored] }, profileId: slim.id,
+      expectedRevision: { updatedAt: 1 } });
+    expect(start(slim)).toMatchObject({ ok: true, kind: 'slim' });
+    expect(start({ ...slim, updatedAt: 2, extraEnvironmentVariables: [{ name: 'TEAM_FLAG', value: 'edited' }] }))
+      .toMatchObject({ ok: false, reason: 'profile_changed' });
+  });
+  it('refuses a built-in definition standing in for the saved version that was approved', () => {
+    const start = (expectedRevision: { record: number } | { updatedAt: number }) => resolveCanonicalSpawnProfile({ rawSettings: {},
+      profileId: 'azure-openai', expectedRevision });
+    expect(start({ updatedAt: 0 })).toEqual({ ok: true, kind: 'legacy' });
+    expect(start({ record: 3 })).toMatchObject({ ok: false, reason: 'profile_changed' });
   });
   it('admits only the ready destination definition and refuses disabled or incomplete rows', () => {
     const row = { revision: 4, record: { v: 1 as const, id: slim.id,
@@ -69,7 +82,13 @@ describe('validateSpawnProfileEnvironment', () => {
     expect(resolveCanonicalSpawnProfile({ rawSettings: {}, profileId: profile.id, artifactsById, expectedProfileRecordRevision: undefined }))
       .toMatchObject({ ok: true, kind: 'slim' });
     expect(resolveCanonicalSpawnProfile({ rawSettings: {}, profileId: profile.id, artifactsById, expectedProfileRecordRevision: 1 }))
-      .toMatchObject({ ok: false, reason: 'profile_overlay_mismatch' });
+      .toMatchObject({ ok: false, reason: 'profile_changed' });
+    const published = new Map([[resource.artifactId, { ...resource, revision: { headerVersion: 2, bodyVersion: 5 } }]]);
+    const selected = { rawSettings: { profiles: [{ artifactId: 'document' }] }, profileId: profile.id, artifactsById: published };
+    expect(resolveCanonicalSpawnProfile({ ...selected, expectedRevision: { artifact: { headerVersion: 2, bodyVersion: 5 } } }))
+      .toMatchObject({ ok: true, kind: 'slim' });
+    expect(resolveCanonicalSpawnProfile({ ...selected, expectedRevision: { artifact: { headerVersion: 2, bodyVersion: 4 } } }))
+      .toMatchObject({ ok: false, reason: 'profile_changed' });
     expect(resolveCanonicalSpawnProfile({ rawSettings: { profiles: [{ artifactId: 'document' }, profile] }, profileId: profile.id, artifactsById }))
       .toMatchObject({ ok: false, reason: 'profile_overlay_mismatch' });
   });

@@ -2203,6 +2203,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_MODULE_IMPORTERS: Readonly<Record<
     '@happier-dev/protocol/profiles/historicalCompatibilityV1': () => import('../../profiles/historicalCompatibilityV1.js'),
     '@happier-dev/protocol/profiles/index': () => import('../../profiles/index.js'),
     '@happier-dev/protocol/profiles/launchPreferencesV1': () => import('../../profiles/launchPreferencesV1.js'),
+    '@happier-dev/protocol/profiles/launchProfileRevisionV1': () => import('../../profiles/launchProfileRevisionV1.js'),
     '@happier-dev/protocol/profiles/listProjection': () => import('../../profiles/listProjection.js'),
     '@happier-dev/protocol/profiles/profileActionIdsV1': () => import('../../profiles/profileActionIdsV1.js'),
     '@happier-dev/protocol/profiles/profileActionsV1': () => import('../../profiles/profileActionsV1.js'),

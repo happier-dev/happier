@@ -1,3 +1,4 @@
+import { ApprovedLaunchProfileV1Schema, readStartLaunchProfileIdV1 } from '../profiles/launchProfileRevisionV1.js';
 import { isWorkspaceSyncRelationshipWriteActionId } from '../actions/actionIds.js';
 import { readInitiatingActionCallerV1 } from '../actions/invocationAuthority.js';
 import * as zMini from '../zodRuntimePolicy.js';
@@ -838,7 +839,7 @@ export const ApprovalRequestV2Schema: z.ZodMiniObject<{
   preview: z.ZodMiniOptional<z.ZodMiniUnknown>;
   approval: z.ZodMiniOptional<typeof ActionApprovalSchema>;
   sessionCreationDirectoryApproval: z.ZodMiniOptional<typeof SessionCreationDirectoryApprovalV1Schema>;
-  launchProfileAdmitted: z.ZodMiniOptional<z.ZodMiniLiteral<true>>;
+  launchProfile: z.ZodMiniOptional<typeof ApprovedLaunchProfileV1Schema>;
   handoffTargetReplacementApproval: z.ZodMiniOptional<typeof HandoffTargetReplacementApprovalV1Schema>;
   executionOriginV1: typeof ApprovalExecutionOriginV1Schema;
   requestInputDigest: z.ZodMiniOptional<z.ZodMiniString>;
@@ -871,8 +872,11 @@ export const ApprovalRequestV2Schema: z.ZodMiniObject<{
   requesterConfirmation: z.optional(ApprovalRequesterConfirmationV1Schema),
   /** Immutable private presentation fact; it grants no publication or decision authority. */
   discussionDraftReview: z.optional(z.literal(true)),
-  /** `actionArgs` already carries the start's Profile skills and tool-call choice; replay never reads the Profile again. */
-  launchProfileAdmitted: z.optional(z.literal(true)),
+  /**
+   * The saved version of the launch Profile this request showed. The start runs only that version;
+   * the Profile's environment and secrets stay with the Profile and are never copied here.
+   */
+  launchProfile: z.optional(ApprovedLaunchProfileV1Schema),
   /**
    * The Machine or Environment that scope admission resolved for this invocation, never raw
    * input. Presentation only: the approval sheet offers "allow on this Machine/Environment in
@@ -900,8 +904,8 @@ export const ApprovalRequestV2Schema: z.ZodMiniObject<{
   if (!terminal && value.settledReceiptV1) {
     ctx.addIssue({ code: 'custom', path: ['settledReceiptV1'], message: 'Receipt facts require a terminal approval' });
   }
-  if (value.launchProfileAdmitted && value.actionId !== 'session.spawn_new') {
-    ctx.addIssue({ code: 'custom', path: ['launchProfileAdmitted'], message: 'An admitted launch Profile belongs to session.spawn_new' });
+  if (value.launchProfile && value.launchProfile.profileId !== readStartLaunchProfileIdV1(value.actionId, value.actionArgs)) {
+    ctx.addIssue({ code: 'custom', path: ['launchProfile'], message: 'The recorded launch Profile must be the one this start names' });
   }
   if (value.discussionDraftReview && value.actionId !== 'discussion.post' && value.actionId !== 'discussion.reply') {
     ctx.addIssue({ code: 'custom', path: ['discussionDraftReview'], message: 'Draft review describes a Discussion publication' });

@@ -1582,6 +1582,7 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
           ...(authoringOrigin !== undefined ? { authoringOrigin } : {}),
           ...(resolvedModelSelection ? { modelSelection: resolvedModelSelection } : {}),
           ...(profileId ? { profileId } : {}),
+          ...(profileId && input.admittedInput?.profileRevision ? { profileRevision: input.admittedInput.profileRevision } : {}),
           ...(secretReferenceOverlay ? { secretReferenceOverlay } : {}),
           // Raw launch environment is deliberately absent from the
           // server-visible creation correspondence above; it reaches only this

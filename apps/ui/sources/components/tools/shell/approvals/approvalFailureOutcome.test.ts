@@ -461,6 +461,19 @@ describe('runtime refusal outcome', () => {
             details: { reason: 'home_changed' } }).reason).toBe(t('approvals.staleFailure'));
     });
 
+    it('asks for a new request when the Profile an approval showed has changed or was never recorded', () => {
+        const refused = { errorCode: 'spawn_failed', error: 'spawn_failed', details: { launchError: { kind: 'launch_error',
+            code: 'profile_launch_unavailable', message: 'changed after selection',
+            profileRefusal: { profileId: 'work', reason: 'profile_changed' } } } };
+        expect(presentRecordedApprovalFailure(refused).reason).toBe(t('approvals.staleProfileChanged'));
+        expect(presentRecordedApprovalFailure({ errorCode: 'approval_stale', error: 'approval_stale',
+            details: { reason: 'launch_profile_unrecorded' } }).reason).toBe(t('approvals.staleProfileChanged'));
+        // Any other Profile refusal keeps its own explanation.
+        expect(presentRecordedApprovalFailure({ ...refused, details: { launchError: { ...refused.details.launchError,
+            profileRefusal: { profileId: 'work', reason: 'profile_target_incompatible' } } } }).reason)
+            .not.toBe(t('approvals.staleProfileChanged'));
+    });
+
     it('says why an approved Browser open failed, from the refusal\'s own reason, with no raw code as the reason', () => {
         const request = ApprovalRequestV1Schema.parse({ v: 1, status: 'failed', createdAtMs: 1, updatedAtMs: 2,
             createdBy: { surface: 'agent', sessionId: 'session' }, requestedSurface: 'agent',

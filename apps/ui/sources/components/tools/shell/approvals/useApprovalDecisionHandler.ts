@@ -1,3 +1,4 @@
+import { SessionSpawnLaunchErrorV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnLaunchErrorV1';
 import * as React from 'react';
 import { SessionInputAdmissionResultV1Schema, type SessionInputAdmissionResultV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { getCurrentAuth } from '@/auth/context/currentAuth';
@@ -73,8 +74,15 @@ export function presentApprovalFailure(
         // The stale fact the executor named: the asking Session stopped or changed reads as that, not a moved target.
         const stale = ApprovalStaleFailureDetailsSchema.safeParse(typeof error === 'object' && error !== null && 'details' in error
             ? error.details : undefined);
-        return { reason: t(stale.success && stale.data.reason === 'session_changed' ? 'approvals.staleSessionChanged' : 'approvals.staleFailure'),
+        return { reason: t(stale.success && stale.data.reason === 'session_changed' ? 'approvals.staleSessionChanged'
+            : stale.success && stale.data.reason === 'launch_profile_unrecorded' ? 'approvals.staleProfileChanged' : 'approvals.staleFailure'),
             code: null };
+    }
+    // The launching Machine found a newer version of the Profile this approval showed and started nothing.
+    const launchFailure = SessionSpawnLaunchErrorV1Schema.safeParse(typeof error === 'object' && error !== null && 'details' in error
+        && typeof error.details === 'object' && error.details !== null && 'launchError' in error.details ? error.details.launchError : undefined);
+    if (launchFailure.success && launchFailure.data.profileRefusal?.reason === 'profile_changed') {
+        return { reason: t('approvals.staleProfileChanged'), code: null };
     }
     const code = typeof error === 'object' && error !== null
         ? 'errorCode' in error ? error.errorCode : 'code' in error ? error.code : null

@@ -27,8 +27,8 @@ export type PluginCollectionSharingActionInputById = {
         clientId?: string | undefined;
     };
     readonly "plugins.collections.shared.get": {
-        ownerAccountId: string;
         rowId: string;
+        ownerAccountId: string;
         collectionRef: ActionDtoShape_0209542ace379966;
     } & {
         clientId?: string | undefined;
@@ -75,8 +75,8 @@ export type PluginCollectionSharingActionResultById = {
             sharedWithTeamScope?: 'group' | 'team' | 'team_and_group' | undefined;
         }[];
         identities?: undefined | {
-            ownerAccountId: string;
             rowId: string;
+            ownerAccountId: string;
             sharedWithTeamScope?: 'group' | 'team' | 'team_and_group' | undefined;
         }[];
         nextCursor?: string | undefined;

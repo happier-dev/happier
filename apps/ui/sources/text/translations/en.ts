@@ -1826,6 +1826,7 @@ const enApprovals = {
     'This sign-in cannot approve requests. Sign in to this Home with your account recovery key, or approve from another device with an account sign-in.',
   staleFailure: "Its target changed after this was asked, so nothing was run.",
   staleSessionChanged: "The Session that asked was stopped or changed, so nothing ran.",
+  staleProfileChanged: "The Profile changed after this was asked, so nothing ran. Ask again to use the new settings.",
   conflictFailure: "It changed after this was reviewed, so nothing was applied. Review the current version and try again.",
   transientFailureTitle: 'Server busy',
   transientFailure: "The server was busy, so nothing was changed. Try again.",

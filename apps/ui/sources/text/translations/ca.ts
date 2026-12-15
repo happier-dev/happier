@@ -2843,6 +2843,7 @@ export const ca: TranslationStructure = {
         decisionAuthorityError: 'Aquest inici de sessió no permet aprovar sol·licituds. Inicia sessió en aquest Home amb la clau de recuperació del teu compte, o aprova des d’un altre dispositiu amb una sessió de compte.',
         staleFailure: "El que canviaria ha canviat des que es va demanar, així que no s'ha executat res.",
         staleSessionChanged: "La sessió que ho va demanar s’ha aturat o ha canviat, així que no s’ha executat res.",
+        staleProfileChanged: "El perfil ha canviat des que es va demanar, així que no s’ha executat res. Torna-ho a demanar per fer servir la configuració nova.",
         conflictFailure: "Ha canviat després de revisar-ho, així que no s’ha aplicat res. Revisa la versió actual i torna-ho a provar.",
         transientFailureTitle: 'Servidor ocupat',
         transientFailure: "El servidor estava ocupat, així que no s'ha canviat res. Torna-ho a provar.",

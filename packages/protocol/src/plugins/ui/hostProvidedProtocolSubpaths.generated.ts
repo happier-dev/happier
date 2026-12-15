@@ -2201,6 +2201,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_SPECIFIERS: readonly string[] = Ob
     '@happier-dev/protocol/profiles/historicalCompatibilityV1',
     '@happier-dev/protocol/profiles/index',
     '@happier-dev/protocol/profiles/launchPreferencesV1',
+    '@happier-dev/protocol/profiles/launchProfileRevisionV1',
     '@happier-dev/protocol/profiles/listProjection',
     '@happier-dev/protocol/profiles/profileActionIdsV1',
     '@happier-dev/protocol/profiles/profileActionsV1',

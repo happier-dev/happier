@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import type { SpawnSessionOptions } from '@/session/shared/spawnSessionContract';
 import { readProfilesFromAccountSettings } from '@/settings/profiles/readProfilesFromAccountSettings';
 import { AIBackendProfileSchema } from '@happier-dev/protocol';
+import { ProfileRecordV1Schema } from '@happier-dev/protocol/profiles/profileRecordSchemaV1';
 import { resolveSpawnLaunchProfileDefaults } from './resolveSpawnLaunchProfileDefaults';
 
 const baseOptions: SpawnSessionOptions = {
@@ -120,6 +121,22 @@ describe('resolveSpawnLaunchProfileDefaults', () => {
         effectiveBackendTarget: baseOptions.backendTarget!,
         rawSettings: { profiles },
       })).toMatchObject({ ok: false });
+  });
+
+  it('refuses an approved start whose Profile environment changed while the request waited, and runs an unchanged one', () => {
+    const launchAt = (revision: number, value: string) => resolveSpawnLaunchProfileDefaults({
+      options: { ...baseOptions, profileRevision: { record: 4 } },
+      effectiveBackendTarget: baseOptions.backendTarget!, rawSettings: {},
+      profileCatalog: { status: 'ready', source: 'destination', authority: 'active', controlRevision: 1,
+        control: { revision: 1, record: { v: 1, phase: 'active', sourceSettingsVersion: 1, migratedLogicalRevision: 1, inventory: [] } },
+        records: [{ revision, record: ProfileRecordV1Schema.parse({ v: 1, id: profile.id, enabled: true, promptStack: [], skillSeeds: [],
+          secretBindings: {}, definition: { kind: 'inline',
+            profile: { ...profile, extraEnvironmentVariables: [{ name: 'TEAM_FLAG', value }] } } }) }],
+        diagnostics: [], referenceGuardRevision: 1 },
+    });
+    expect(launchAt(4, 'approved')).toMatchObject({ ok: true, options: { environmentVariables: { TEAM_FLAG: 'approved' } } });
+    expect(launchAt(5, 'edited')).toMatchObject({ ok: false, result: { type: 'error', errorCode: 'INVALID_REQUEST',
+      errorDetail: { kind: 'launch_error', profileRefusal: { profileId: profile.id, reason: 'profile_changed' } } } });
   });
 
   it('keeps the canonical retained legacy profile compatibility path', () => {
