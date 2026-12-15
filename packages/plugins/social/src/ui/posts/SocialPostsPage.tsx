@@ -3,6 +3,7 @@ import {
   Badge,
   Button,
   Collection,
+  EmptyState,
   HappierStatusDot,
   LoadingState,
   PageHeader,
@@ -1038,26 +1039,31 @@ export function SocialPostsPage(props: SocialPostsPageProps): ReactElement {
           })}
     />
   );
-  const connectionNotice = props.accounts.length === 0 ? (
-    <SurfaceState
-      kind="empty"
-      title={t('plugins.social.noAccount', 'Connect an account to post')}
-      description={t(
+  let connectionNotice: ReactElement | null = null;
+  if (props.accounts.length === 0) {
+    const notice = {
+      title: t('plugins.social.noAccount', 'Connect an account to post'),
+      description: t(
         'plugins.social.noAccount.description',
         'Choose an account for publishing. You can set approval preferences in Action settings.',
-      )}
-      action={{
-        label: t(
-          'plugins.social.noAccount.action',
-          'Open Settings → Social',
-        ),
-        onPress: props.intents.openSettings,
-      }}
-      testID="social.noAccount"
-    />
-  ) : null;
-  if (connectionNotice && !composing) {
-    return <Screen testID="social.posts">{header}{connectionNotice}</Screen>;
+      ),
+      testID: 'social.noAccount',
+    };
+    const label = t('plugins.social.noAccount.action', 'Open Settings → Social');
+    if (!composing) {
+      return (
+        <Screen testID="social.posts">
+          {header}
+          <EmptyState
+            {...notice}
+            layout="page"
+            scene="firstRun"
+            action={<Button title={label} onPress={props.intents.openSettings} />}
+          />
+        </Screen>
+      );
+    }
+    connectionNotice = <SurfaceState {...notice} kind="empty" action={{ label, onPress: props.intents.openSettings }} />;
   }
   const needsYou = countSocialNeedsYou(props.queue);
   const unanswered = countUnansweredReplies(props.published);
