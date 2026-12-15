@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { cp, mkdir, readdir, readFile, readlink, realpath, rm, symlink, utimes, writeFile } from 'node:fs/promises';
+import { createRequire } from 'node:module';
 import { dirname, join, relative, sep } from 'node:path';
 import { test } from 'node:test';
 import { resolvePnpmCommandInvocation } from '../../../../scripts/workspaces/execPnpmCommand.mjs';
@@ -187,7 +188,7 @@ test('source-bundle maintenance protects HEAD and named cuts over a newer unrela
   assert.equal(existsSync(join(treesRoot, head)), true, 'the compatible base still serves the successor to HEAD');
 });
 
-async function createWorkspace(t, { dependencyBin = false, uiPostinstall = false } = {}) {
+async function createWorkspace(t, { dependencyBin = false, uiPostinstall = false, uiLoadsDependency = false } = {}) {
   const fixture = await createTempFixture(t, { prefix: 'hstack-revision-install-links-' });
   const repoDir = fixture.path('checkout');
   const env = { ...process.env, HAPPIER_STACK_HOME_DIR: fixture.path('home') };
@@ -208,8 +209,8 @@ async function createWorkspace(t, { dependencyBin = false, uiPostinstall = false
   if (dependencyBin) {
     const tool = fixture.path('tool/package');
     await mkdir(tool, { recursive: true });
-    const toolName = uiPostinstall ? '@fixture/tool' : 'fixture-tool';
-    await writeFile(join(tool, 'package.json'), JSON.stringify({ name: toolName, version: '1.0.0', bin: { expo: 'tool.cjs' } }));
+    const toolName = uiLoadsDependency ? 'typescript' : uiPostinstall ? '@fixture/tool' : 'fixture-tool';
+    await writeFile(join(tool, 'package.json'), JSON.stringify({ name: toolName, version: '1.0.0', main: 'tool.cjs', bin: { expo: 'tool.cjs' } }));
     await writeFile(join(tool, 'tool.cjs'), '#!/usr/bin/env node\nconsole.log("workspace-bin-ready");\n', { mode: 0o755 });
     const archive = join(repoDir, 'vendor', 'tool.tgz');
     await mkdir(dirname(archive), { recursive: true });
@@ -228,6 +229,18 @@ async function createWorkspace(t, { dependencyBin = false, uiPostinstall = false
       "const output = '../../node_modules/react-native-enriched-markdown/lib/module/web';",
       "fs.mkdirSync(output, { recursive: true }); fs.writeFileSync(output + '/streamingReveal.js', 'ready');",
     ].join('\n'));
+  }
+  if (uiLoadsDependency) {
+    const tools = join(repoDir, 'apps', 'ui', 'tools', 'postinstall');
+    await mkdir(tools, { recursive: true });
+    await writeFile(join(tools, 'verifyReactNativeEnrichedMarkdownWebStreamingPatch.mjs'), `
+      import { createRequire } from 'node:module';
+      import { existsSync } from 'node:fs';
+      const require = createRequire(import.meta.url);
+      export function verifyUiPatchedDependencies({ uiPackageDir }) {
+        if (!existsSync(require.resolve('typescript'))) throw new Error('TypeScript could not be resolved');
+      }
+    `);
   }
   const pnpm = resolvePnpmCommandInvocation(['install', '--offline'], { preferPath: true });
   execFileSync(pnpm.command, pnpm.args, { cwd: repoDir, env, windowsVerbatimArguments: pnpm.windowsVerbatimArguments });
@@ -275,6 +288,19 @@ test('frozen revision UI preparation writes its owned installation before public
   const { dir, baseDir } = await prepare('ui-install', 'different-checkout-install');
   assert.equal(await readFile(join(dir, 'node_modules/react-native-enriched-markdown/lib/module/web/streamingReveal.js'), 'utf8'), 'ready');
   assert.equal(existsSync(join(baseDir, 'node_modules')), false, 'temporary lending is removed');
+});
+
+test('a cold revision can load tools from the published install after UI preparation', async t => {
+  const { fixture, prepare } = await createWorkspace(t, {
+    uiPostinstall: true, dependencyBin: true, uiLoadsDependency: true,
+  });
+  const name = 'cold-ui';
+  assert.equal(existsSync(fixture.path(name, 'store', 'installs')), false);
+  const { dir, baseDir, mount } = await prepare(name, 'different-checkout-install');
+  await mount();
+  const require = createRequire(join(baseDir, 'apps', 'ui', 'tools', 'postinstall',
+    'verifyReactNativeEnrichedMarkdownWebStreamingPatch.mjs'));
+  assert.equal(await realpath(require.resolve('typescript')), join(dir, 'node_modules', 'typescript', 'tool.cjs'));
 });
 
 test('hoisted revision installs resolve app tools and rebuild incomplete publications', async t => {

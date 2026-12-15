@@ -6,6 +6,7 @@ import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'nod
 import { mountCapturedWorkspaceDependencies, readBuildInputDependencies, withBuildInputDependencies } from '../../../../scripts/workspaces/buildInputConvergence.mjs';
 import { readWorkspacePackages } from '../../../../packages/cli-common/sourceRuntimeEntries.mjs';
 import { isPidAlive } from '../utils/proc/pids.mjs';
+import { run } from '../utils/proc/proc.mjs';
 import { removeOwnedDirectorySync } from '../utils/fs/fs.mjs';
 import { isJsonOwnerFileLockActive, JSON_OWNER_FILE_LOCK_BUSY_ERROR_CODE, withJsonOwnerFileLock } from '../utils/proc/jsonOwnerFileLock.mjs';
 import { inspectDependencyInputs, inspectDependencyRefresh, installInputFingerprints, resolveDependencyInstallRoot, resolveDependencyRefreshMarkerPath } from '../utils/proc/dependency_refresh.mjs';
@@ -263,7 +264,7 @@ async function verifyRevisionInstallLinks(staging) {
  * base's sources. */
 async function installRevisionDependencies({ baseDir, staging, workspaceDirs, workspaceLinks, env, signal }) {
   const { projects } = await createDependencyGeneration(baseDir, { genRoot: staging });
-  const { ensureUiPostinstallOutputs, installFrozenDependencies } = await import('../utils/proc/pm.mjs');
+  const { installFrozenDependencies } = await import('../utils/proc/pm.mjs');
   // Lifecycle scripts (the CLI's unpack-tools) run from their real location in
   // the base and load installed tools from there: lend the base this
   // installation's trees while pnpm runs. A base's own physical entries (its
@@ -279,10 +280,15 @@ async function installRevisionDependencies({ baseDir, staging, workspaceDirs, wo
       await symlink(join(staging, dir, 'node_modules'), modules, process.platform === 'win32' ? 'junction' : 'dir');
     }
     await installFrozenDependencies(staging, { env, signal });
-    // Postinstall tools resolve their real source location in the base. Keep
-    // its temporary mounts until those tools finish, but take mutation custody
-    // at the staging installation that owns the bytes, never at its borrower.
-    await ensureUiPostinstallOutputs(join(baseDir, 'apps', 'ui'), staging, { env, quiet: true, force: true });
+    // UI verification imports packages through the borrowed modules. Its Node
+    // realpath cache must exit before staging is renamed and the base mounts
+    // the published installation.
+    await run(process.execPath, ['--conditions=happier-source', '--input-type=module', '--eval', `
+      const [owner, componentDir, installDir] = process.argv.slice(1);
+      const { ensureUiPostinstallOutputs } = await import(owner);
+      await ensureUiPostinstallOutputs(componentDir, installDir, { quiet: true, force: true });
+    `, '--', new URL('../utils/proc/pm.mjs', import.meta.url).href, join(baseDir, 'apps', 'ui'), staging],
+    { cwd: baseDir, env, signal, ownedProcessGroup: true });
   } finally {
     for (const { modules, held } of lent.toReversed()) {
       if ((await lstat(modules).catch(() => null))?.isSymbolicLink()) await rm(modules, { force: true });
