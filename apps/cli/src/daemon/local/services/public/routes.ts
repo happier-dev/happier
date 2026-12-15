@@ -214,7 +214,7 @@ export function createLocalServicePublicPreviewServerRoutes(
         const response = await http.post(endpoint(resolveBaseUrl(), '/v1/local-services/public/status'), request, { headers })
             .catch((error: unknown) => throwPublicPreviewHttpFailure(error));
         const snapshot = DaemonLocalServicePublicPreviewStatusResponseV1Schema.parse(response.data).snapshot;
-        await assertLocalServiceReadCustody({ accountId: input.accountId, machineId: request.machineId, context });
+        context?.signal.throwIfAborted();
         assertStatusSnapshotBinding(snapshot, request);
         return snapshot;
     }

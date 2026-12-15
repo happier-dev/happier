@@ -374,6 +374,35 @@ exit 7
             },
         );
     });
+    it.each([false, true])('uses one custody admission for a Home status read (cancelled in flight: %s)', async (cancelled) => {
+        const lifetime = new AbortController();
+        const cancelReason = new DOMException('Status read cancelled', 'AbortError');
+        let custodyReads = 0;
+        const context: RpcHandlerContext = {
+            signal: lifetime.signal,
+            machineAdmission: { actorAccountId: 'owner', custodianAccountId: 'owner', machineId: exposure.machineId,
+                installationId: 'installation-1', role: 'use', encryptionMode: 'plain' },
+            verifyMachineAdmissionCurrent: async () => true,
+            // Count accesses to the host's retained authorization at the ingress boundary.
+            get callerInputAuthorization() { custodyReads += 1; return undefined; },
+        };
+        const homeReads = vi.fn(async () => {
+            if (cancelled) lifetime.abort(cancelReason);
+            return { data: { protocolVersion: 1, snapshot } };
+        });
+        const routes = createLocalServicePublicPreviewServerRoutes({
+            accountId: 'owner', token: 'owner-token', serverBaseUrl: 'https://home.example.test',
+            http: { post: homeReads, delete: vi.fn() },
+        });
+        const status = routes.getStatus({ machineId: exposure.machineId, sessionId: exposure.sessionId }, context);
+        if (cancelled) {
+            await expect(status).rejects.toBe(cancelReason);
+        } else {
+            await expect(status).resolves.toEqual(snapshot);
+        }
+        expect(homeReads).toHaveBeenCalledOnce();
+        expect(custodyReads).toBe(1);
+    });
 
     it('creates, copies, and revokes bound exposures with one HTTP request per mutation', async () => {
         const revokedExposure: LocalServicePublicExposureV1 = {
