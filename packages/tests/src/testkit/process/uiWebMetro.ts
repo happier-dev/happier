@@ -132,7 +132,9 @@ function resolveUiWebMetroSpawnEnv(params: Readonly<{
   });
 
   if (params.noDev) {
-    return { ...baseEnv, CI: '1' };
+    // A no-dev lazy chunk of a shared-install package gets an absolute URL outside Metro's server
+    // root and returns 404, so load one complete bundle instead.
+    return { ...baseEnv, CI: '1', EXPO_NO_METRO_LAZY: '1' };
   }
   return baseEnv;
 }

@@ -10,7 +10,7 @@ describe('uiWebMetro spawn env', () => {
             metroCacheVersionBust: 'bust',
             noDev: true,
         });
-        expect(env).toMatchObject({ NODE_ENV: 'production', BABEL_ENV: 'production', CI: '1' });
+        expect(env).toMatchObject({ NODE_ENV: 'production', BABEL_ENV: 'production', CI: '1', EXPO_NO_METRO_LAZY: '1' });
         expect(env.EXPO_NO_INTERACTIVE).toBe('1');
     });
 
@@ -25,6 +25,7 @@ describe('uiWebMetro spawn env', () => {
         expect(env).toMatchObject({ NODE_ENV: 'development', BABEL_ENV: 'development' });
         expect(parentEnv).toEqual({ NODE_ENV: 'test', BABEL_ENV: 'test' });
         expect(env.CI).toBeUndefined();
+        expect(env.EXPO_NO_METRO_LAZY).toBeUndefined();
         expect(env.EXPO_NO_INTERACTIVE).toBe('1');
     });
 });
