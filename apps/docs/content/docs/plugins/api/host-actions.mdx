@@ -40,7 +40,7 @@ Bundled and externally installed plugins reach these Actions through the same `a
 - Approval: `required` result; `blocking` flow.
 - Request admission: `human_approval` — host plugin callers follow this Action’s approval policy; API-token callers receive `present_user_required`.
 - Decision/effect authority: `present_user` — API tokens never run or approve it.
-- Also surfaced on: `ui`, `cli`.
+- Also surfaced on: `ui`, `cli`, `api`.
 
 ### Input guidance
 
@@ -51,6 +51,7 @@ Bundled and externally installed plugins reach these Actions through the same `a
 - `encryption` (json): Encryption access (omitted means none)
 - `authorizeUnattendedTeamAccess` (boolean): Authorize unattended Team access
 - `embedConfig` (json): Embed configuration
+- `parentTokenId` (text): Parent token id
 - `deployment` (json): Deployment
 
 ## `account.apiTokens.list`
@@ -76,7 +77,7 @@ Bundled and externally installed plugins reach these Actions through the same `a
 - Approval: `required` result; `blocking` flow.
 - Request admission: `human_approval` — host Agent, MCP and plugin callers default to Ask, which the user can waive; API-token callers receive `present_user_required`.
 - Decision/effect authority: `present_user` — API tokens never run or approve it; host automation defaults to Ask, which the user can waive.
-- Also surfaced on: `ui`, `agent`, `mcp`, `cli`.
+- Also surfaced on: `ui`, `agent`, `mcp`, `cli`, `api`.
 
 ### Input guidance
 
@@ -90,7 +91,7 @@ Bundled and externally installed plugins reach these Actions through the same `a
 - Approval: `required` result; `blocking` flow.
 - Request admission: `human_approval` — host Agent, MCP and plugin callers default to Ask, which the user can waive; API-token callers receive `present_user_required`.
 - Decision/effect authority: `present_user` — API tokens never run or approve it; host automation defaults to Ask, which the user can waive.
-- Also surfaced on: `ui`, `agent`, `mcp`, `cli`.
+- Also surfaced on: `ui`, `agent`, `mcp`, `cli`, `api`.
 
 ### Input guidance
 
@@ -104,7 +105,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - Approval: `required` result; `blocking` flow.
 - Request admission: `human_approval` — host Agent, MCP and plugin callers default to Ask, which the user can waive; API-token callers receive `present_user_required`.
 - Decision/effect authority: `present_user` — API tokens never run or approve it; host automation defaults to Ask, which the user can waive.
-- Also surfaced on: `ui`, `agent`, `mcp`, `cli`.
+- Also surfaced on: `ui`, `agent`, `mcp`, `cli`, `api`.
 
 ### Input guidance
 
@@ -123,7 +124,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - Approval: `required` result; `deferred` flow.
 - Request admission: `account_automation` — subject to surface, access, grant and approval policy.
 - Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
-- Also surfaced on: `ui`, `agent`, `cli`, `api`.
+- Also surfaced on: `ui`, `agent`, `mcp`, `cli`, `api`.
 
 ### Input guidance
 
@@ -137,7 +138,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - Approval: `required` result; `deferred` flow.
 - Request admission: `account_automation` — subject to surface, access, grant and approval policy.
 - Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
-- Also surfaced on: `ui`, `agent`, `cli`, `api`.
+- Also surfaced on: `ui`, `agent`, `mcp`, `cli`, `api`.
 
 ### Input guidance
 
@@ -185,7 +186,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - Approval: `none` result; `deferred` flow.
 - Request admission: `human_approval` — host plugin callers follow this Action’s approval policy; API-token callers receive `present_user_required`.
 - Decision/effect authority: `present_user` — API tokens never run or approve it.
-- Also surfaced on: `ui`.
+- Also surfaced on: `ui`, `api`.
 
 ### Input guidance
 
@@ -214,7 +215,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - Approval: `required` result; `blocking` flow.
 - Request admission: `human_approval` — host Agent, MCP and plugin callers default to Ask, which the user can waive; API-token callers receive `present_user_required`.
 - Decision/effect authority: `present_user` — API tokens never run or approve it; host automation defaults to Ask, which the user can waive.
-- Also surfaced on: `ui`, `mcp`, `agent`.
+- Also surfaced on: `ui`, `mcp`, `agent`, `api`.
 
 ### Input guidance
 
@@ -228,7 +229,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - Approval: `required` result; `blocking` flow.
 - Request admission: `human_approval` — host Agent, MCP and plugin callers default to Ask, which the user can waive; API-token callers receive `present_user_required`.
 - Decision/effect authority: `present_user` — API tokens never run or approve it; host automation defaults to Ask, which the user can waive.
-- Also surfaced on: `ui`, `mcp`, `agent`.
+- Also surfaced on: `ui`, `mcp`, `agent`, `api`.
 
 ### Input guidance
 
@@ -242,7 +243,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - Approval: `required` result; `blocking` flow.
 - Request admission: `human_approval` — host Agent, MCP and plugin callers default to Ask, which the user can waive; API-token callers receive `present_user_required`.
 - Decision/effect authority: `present_user` — API tokens never run or approve it; host automation defaults to Ask, which the user can waive.
-- Also surfaced on: `ui`, `agent`, `mcp`.
+- Also surfaced on: `ui`, `agent`, `mcp`, `api`.
 
 ### Input guidance
 
@@ -288,7 +289,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - Approval: `required` result; `deferred` flow.
 - Request admission: `account_automation` — subject to surface, access, grant and approval policy.
 - Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
-- Also surfaced on: `ui`, `agent`, `cli`, `api`.
+- Also surfaced on: `ui`, `agent`, `mcp`, `cli`, `api`.
 
 ### Input guidance
 
@@ -412,7 +413,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - Approval: `required` result; `blocking` flow.
 - Request admission: `human_approval` — host Agent, MCP and plugin callers default to Ask, which the user can waive; API-token callers receive `present_user_required`.
 - Decision/effect authority: `present_user` — API tokens never run or approve it; host automation defaults to Ask, which the user can waive.
-- Also surfaced on: `ui`, `agent`, `mcp`.
+- Also surfaced on: `ui`, `agent`, `mcp`, `api`.
 
 ### Input guidance
 
@@ -427,7 +428,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - Approval: `required` result; `blocking` flow.
 - Request admission: `account_automation` — subject to surface, access, grant and approval policy.
 - Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
-- Also surfaced on: `ui`, `agent`, `cli`, `api`.
+- Also surfaced on: `ui`, `agent`, `mcp`, `cli`, `api`.
 
 ### Input guidance
 
@@ -441,7 +442,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - Approval: `required` result; `blocking` flow.
 - Request admission: `account_automation` — subject to surface, access, grant and approval policy.
 - Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
-- Also surfaced on: `ui`, `agent`, `cli`, `api`.
+- Also surfaced on: `ui`, `agent`, `mcp`, `cli`, `api`.
 
 ### Input guidance
 
@@ -458,7 +459,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - Approval: `required` result; `blocking` flow.
 - Request admission: `account_automation` — subject to surface, access, grant and approval policy.
 - Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
-- Also surfaced on: `ui`, `agent`, `cli`, `api`.
+- Also surfaced on: `ui`, `agent`, `mcp`, `cli`, `api`.
 
 ### Input guidance
 
@@ -472,7 +473,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - Approval: `required` result; `deferred` flow.
 - Request admission: `account_automation` — subject to surface, access, grant and approval policy.
 - Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
-- Also surfaced on: `ui`, `agent`, `cli`, `api`.
+- Also surfaced on: `ui`, `agent`, `mcp`, `cli`, `api`.
 
 ### Input guidance
 
@@ -486,7 +487,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - Approval: `required` result; `blocking` flow.
 - Request admission: `account_automation` — subject to surface, access, grant and approval policy.
 - Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
-- Also surfaced on: `ui`, `agent`, `cli`, `api`.
+- Also surfaced on: `ui`, `agent`, `mcp`, `cli`, `api`.
 
 ### Input guidance
 
@@ -504,7 +505,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - Approval: `required` result; `blocking` flow.
 - Request admission: `account_automation` — subject to surface, access, grant and approval policy.
 - Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
-- Also surfaced on: `ui`, `agent`, `cli`, `api`.
+- Also surfaced on: `ui`, `agent`, `mcp`, `cli`, `api`.
 
 ### Input guidance
 
@@ -523,7 +524,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - Approval: `required` result; `blocking` flow.
 - Request admission: `account_automation` — subject to surface, access, grant and approval policy.
 - Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
-- Also surfaced on: `ui`, `agent`, `cli`, `api`.
+- Also surfaced on: `ui`, `agent`, `mcp`, `cli`, `api`.
 
 ### Input guidance
 
@@ -537,7 +538,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - Approval: `required` result; `blocking` flow.
 - Request admission: `account_automation` — subject to surface, access, grant and approval policy.
 - Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
-- Also surfaced on: `ui`, `agent`, `cli`, `api`.
+- Also surfaced on: `ui`, `agent`, `mcp`, `cli`, `api`.
 
 ### Input guidance
 
@@ -551,7 +552,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - Approval: `required` result; `blocking` flow.
 - Request admission: `account_automation` — subject to surface, access, grant and approval policy.
 - Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
-- Also surfaced on: `ui`, `agent`, `cli`, `api`.
+- Also surfaced on: `ui`, `agent`, `mcp`, `cli`, `api`.
 
 ### Input guidance
 
@@ -565,7 +566,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - Approval: `required` result; `deferred` flow.
 - Request admission: `account_automation` — subject to surface, access, grant and approval policy.
 - Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
-- Also surfaced on: `ui`, `agent`, `cli`, `api`.
+- Also surfaced on: `ui`, `agent`, `mcp`, `cli`, `api`.
 
 ### Input guidance
 
@@ -579,7 +580,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - Approval: `required` result; `blocking` flow.
 - Request admission: `account_automation` — subject to surface, access, grant and approval policy.
 - Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
-- Also surfaced on: `ui`, `agent`, `cli`, `api`.
+- Also surfaced on: `ui`, `agent`, `mcp`, `cli`, `api`.
 
 ### Input guidance
 
@@ -625,9 +626,9 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 - Safety: `danger`; side effect: `danger`.
 - Approval: `required` result; `blocking` flow.
-- Request admission: `human_approval` — host Agent, MCP and plugin callers default to Ask, which the user can waive; API-token callers receive `present_user_required`.
-- Decision/effect authority: `present_user` — API tokens never run or approve it; host automation defaults to Ask, which the user can waive.
-- Also surfaced on: `ui`, `agent`, `mcp`.
+- Request admission: `human_approval` — host plugin callers follow this Action’s approval policy; API-token callers receive `present_user_required`.
+- Decision/effect authority: `present_user` — API tokens never run or approve it.
+- Also surfaced on: `ui`, `api`.
 
 ### Input guidance
 
@@ -641,7 +642,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - Approval: `none` result; `deferred` flow.
 - Request admission: `account_automation` — subject to surface, access, grant and approval policy.
 - Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
-- Also surfaced on: `ui`, `agent`, `mcp`, `cli`.
+- Also surfaced on: `ui`, `cli`.
 
 ### Input guidance
 
@@ -653,9 +654,9 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 - Safety: `danger`; side effect: `danger`.
 - Approval: `required` result; `blocking` flow.
-- Request admission: `human_approval` — host Agent, MCP and plugin callers default to Ask, which the user can waive; API-token callers receive `present_user_required`.
-- Decision/effect authority: `present_user` — API tokens never run or approve it; host automation defaults to Ask, which the user can waive.
-- Also surfaced on: `ui`, `agent`, `mcp`, `cli`.
+- Request admission: `human_approval` — host plugin callers follow this Action’s approval policy; API-token callers receive `present_user_required`.
+- Decision/effect authority: `present_user` — API tokens never run or approve it.
+- Also surfaced on: `ui`, `cli`.
 
 ### Input guidance
 
@@ -667,9 +668,9 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 - Safety: `danger`; side effect: `danger`.
 - Approval: `required` result; `blocking` flow.
-- Request admission: `human_approval` — host Agent, MCP and plugin callers default to Ask, which the user can waive; API-token callers receive `present_user_required`.
-- Decision/effect authority: `present_user` — API tokens never run or approve it; host automation defaults to Ask, which the user can waive.
-- Also surfaced on: `ui`, `agent`, `mcp`, `cli`.
+- Request admission: `human_approval` — host plugin callers follow this Action’s approval policy; API-token callers receive `present_user_required`.
+- Decision/effect authority: `present_user` — API tokens never run or approve it.
+- Also surfaced on: `ui`, `cli`.
 
 ### Input guidance
 
@@ -699,7 +700,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - Approval: `none` result; `deferred` flow.
 - Request admission: `human_approval` — host plugin callers follow this Action’s approval policy; API-token callers receive `present_user_required`.
 - Decision/effect authority: `present_user` — API tokens never run or approve it.
-- Also surfaced on: `ui`.
+- Also surfaced on: `ui`, `api`.
 
 ### Input guidance
 
@@ -713,7 +714,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - Approval: `required` result; `blocking` flow.
 - Request admission: `account_automation` — subject to surface, access, grant and approval policy.
 - Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
-- Also surfaced on: `ui`, `agent`, `cli`, `api`.
+- Also surfaced on: `ui`, `agent`, `mcp`, `cli`, `api`.
 
 ### Input guidance
 
@@ -727,7 +728,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - Approval: `required` result; `deferred` flow.
 - Request admission: `account_automation` — subject to surface, access, grant and approval policy.
 - Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
-- Also surfaced on: `ui`, `agent`, `cli`, `api`.
+- Also surfaced on: `ui`, `agent`, `mcp`, `cli`, `api`.
 
 ### Input guidance
 
@@ -741,7 +742,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - Approval: `required` result; `deferred` flow.
 - Request admission: `account_automation` — subject to surface, access, grant and approval policy.
 - Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
-- Also surfaced on: `ui`, `agent`, `cli`, `api`.
+- Also surfaced on: `ui`, `agent`, `mcp`, `cli`, `api`.
 
 ### Input guidance
 
@@ -929,7 +930,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - Approval: `required` result; `blocking` flow.
 - Request admission: `human_approval` — host Agent, MCP and plugin callers default to Ask, which the user can waive; API-token callers receive `present_user_required`.
 - Decision/effect authority: `present_user` — API tokens never run or approve it; host automation defaults to Ask, which the user can waive.
-- Also surfaced on: `ui`, `cli`, `agent`, `mcp`, `voice`, `rpc`.
+- Also surfaced on: `ui`, `cli`, `agent`, `mcp`, `voice`, `rpc`, `api`.
 
 ### Input guidance
 
@@ -946,7 +947,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - Approval: `required` result; `blocking` flow.
 - Request admission: `human_approval` — host Agent, MCP and plugin callers default to Ask, which the user can waive; API-token callers receive `present_user_required`.
 - Decision/effect authority: `present_user` — API tokens never run or approve it; host automation defaults to Ask, which the user can waive.
-- Also surfaced on: `ui`, `cli`, `agent`, `mcp`, `voice`, `rpc`.
+- Also surfaced on: `ui`, `cli`, `agent`, `mcp`, `voice`, `rpc`, `api`.
 
 ### Input guidance
 
@@ -1052,6 +1053,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `includeDisabled` (boolean): Include disabled
 - `limit` (text): Max results
 - `machineId` (text): Machine id (optional)
+- `sessionCreateOnly` (boolean): Session create only
 - `cloudTargetKey` (text): Cloud target key
 
 ## `agents.config_options.list`
@@ -1123,10 +1125,10 @@ No field hints are published. Use the typed input accepted by `execute`.
 **List app icons** — List the app icons on this device, with locked icons marked.
 
 - Safety: `safe`; side effect: `read`.
-- Approval: `required` result; `blocking` flow.
+- Approval: `none` result; `deferred` flow.
 - Request admission: `account_automation` — subject to surface, access, grant and approval policy.
 - Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
-- Also surfaced on: `ui`.
+- Also surfaced on: `ui`, `agent`, `mcp`, `cli`.
 
 ### Input guidance
 
@@ -1140,7 +1142,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - Approval: `none` result; `deferred` flow.
 - Request admission: `account_automation` — subject to surface, access, grant and approval policy.
 - Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
-- Also surfaced on: `ui`.
+- Also surfaced on: `ui`, `agent`, `mcp`, `cli`.
 
 ### Input guidance
 
@@ -1827,6 +1829,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `artifactIds` (text_list): Artifact ids
 - `audience` (text): Audience
 - `sharedWithTeamId` (text): Shared with team id
+- `sharedFolderId` (text): Shared folder id
 - `teamResourceKind` (select): Team resource kind
 - `search` (text): Search
 - `kind` (text): Kind
@@ -1864,6 +1867,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 ### Input guidance
 
 - `artifactId` (text, required): Artifact id
+- `cloudDestination` (json): Cloud destination
 - `shareId` (text, required): Share id
 - `commentId` (text, required): Comment id
 
@@ -1880,8 +1884,10 @@ No field hints are published. Use the typed input accepted by `execute`.
 ### Input guidance
 
 - `artifactId` (text, required): Artifact id
+- `cloudDestination` (json): Cloud destination
 - `shareId` (text, required): Share id
 - `beforeSeq` (integer): Before seq
+- `messageSeq` (integer): Message seq
 
 ## `artifact.public_link.comments.reply`
 
@@ -1897,6 +1903,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 - `artifactId` (text, required): Artifact id
 - `comment` (json, required): Comment
+- `cloudDestination` (json): Cloud destination
 - `shareId` (text, required): Share id
 
 ## `artifact.public_link.comments.set_hidden`
@@ -1913,6 +1920,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 - `artifactId` (text, required): Artifact id
 - `hidden` (boolean, required): Hidden
+- `cloudDestination` (json): Cloud destination
 - `shareId` (text, required): Share id
 - `commentId` (text, required): Comment id
 
@@ -1937,6 +1945,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `networkOff` (boolean): Network off
 - `preserveExisting` (boolean): Preserve existing
 - `audience` (select): Audience
+- `cloudDestination` (json): Cloud destination
 - `clientId` (text): Client id
 
 ## `artifact.public_link.join`
@@ -1967,6 +1976,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 - `artifactId` (text, required): Artifact id
 - `audience` (select): Audience
+- `cloudDestination` (json): Cloud destination
 
 ## `artifact.public_link.revoke`
 
@@ -1981,8 +1991,9 @@ No field hints are published. Use the typed input accepted by `execute`.
 ### Input guidance
 
 - `artifactId` (text, required): Artifact id
-- `shareId` (text, required): Share id
 - `audience` (select): Audience
+- `cloudDestination` (json): Cloud destination
+- `shareId` (text, required): Share id
 
 ## `artifact.public_link.update`
 
@@ -2000,6 +2011,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `commentMode` (select): Comment mode
 - `commentVisibility` (select): Comment visibility
 - `activation` (json): Activation
+- `cloudDestination` (json): Cloud destination
 - `shareId` (text, required): Share id
 
 ## `artifact.publish_from_file`
@@ -2306,6 +2318,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 ### Input guidance
 
 - `offerId` (text, required): New plan or Vault offer
+- `interval` (select): Interval
 - `clientId` (text): Client id
 
 ## `billing.refresh`
@@ -2321,6 +2334,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 ### Input guidance
 
 - `checkoutId` (text): Checkout ID
+- `teamId` (text): Team
 - `includeVoiceBalance` (boolean): Include Happier Voice balance
 - `clientId` (text): Client id
 
@@ -3040,7 +3054,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - Approval: `required` result; `blocking` flow.
 - Request admission: `account_automation` — subject to surface, access, grant and approval policy.
 - Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
-- Also surfaced on: `ui`, `agent`, `mcp`, `api`.
+- Also surfaced on: `ui`, `agent`, `mcp`, `cli`, `api`.
 
 ### Input guidance
 
@@ -3048,6 +3062,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `browserSessionId` (text, required): Browser session
 - `viewId` (text): Browser page
 - `tabId` (integer, required): Tab id
+- `connectionId` (text): Connection id
 - `sessionLabel` (text): Session label
 
 ## `browser.bridge.captureToTarget`
@@ -3058,7 +3073,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - Approval: `required` result; `blocking` flow.
 - Request admission: `account_automation` — subject to surface, access, grant and approval policy.
 - Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
-- Also surfaced on: `ui`, `agent`, `mcp`, `api`.
+- Also surfaced on: `ui`, `agent`, `mcp`, `cli`, `api`.
 
 ### Input guidance
 
@@ -3078,7 +3093,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - Approval: `required` result; `blocking` flow.
 - Request admission: `account_automation` — subject to surface, access, grant and approval policy.
 - Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
-- Also surfaced on: `ui`, `agent`, `mcp`, `api`.
+- Also surfaced on: `ui`, `agent`, `mcp`, `cli`, `api`.
 
 ### Input guidance
 
@@ -3093,7 +3108,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - Approval: `required` result; `blocking` flow.
 - Request admission: `account_automation` — subject to surface, access, grant and approval policy.
 - Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
-- Also surfaced on: `ui`, `agent`, `mcp`, `api`.
+- Also surfaced on: `ui`, `agent`, `mcp`, `cli`, `api`.
 
 ### Input guidance
 
@@ -3109,7 +3124,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - Approval: `required` result; `blocking` flow.
 - Request admission: `account_automation` — subject to surface, access, grant and approval policy.
 - Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
-- Also surfaced on: `ui`, `agent`, `mcp`, `api`.
+- Also surfaced on: `ui`, `agent`, `mcp`, `cli`, `api`.
 
 ### Input guidance
 
@@ -4766,7 +4781,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - Approval: `none` result; `deferred` flow.
 - Request admission: `account_automation` — subject to surface, access, grant and approval policy.
 - Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
-- Also surfaced on: `ui`, `agent`, `cli`, `api`.
+- Also surfaced on: `ui`, `agent`, `mcp`, `cli`, `api`.
 
 ### Input guidance
 
@@ -6205,6 +6220,21 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `expectedHash` (text): Expected current SHA-256
 - `workspace` (json): Workspace
 
+## `dataViews.hosted.delivery.prepare`
+
+**Prepare hosted Data View delivery** — Read the revisions of the chosen Channels destination and consented delivery credential.
+
+- Safety: `safe`; side effect: `read`.
+- Approval: `none` result; `deferred` flow.
+- Request admission: `human_approval` — host Agent, MCP and plugin callers default to Ask, which the user can waive; API-token callers receive `present_user_required`.
+- Decision/effect authority: `present_user` — API tokens never run or approve it; host automation defaults to Ask, which the user can waive.
+- Also surfaced on: `ui`, `agent`, `mcp`, `api`.
+
+### Input guidance
+
+- `destination` (json, required): Destination
+- `credentialResourceId` (text, required): Credential resource id
+
 ## `dataViews.hosted.invalidate`
 
 **Stop hosted Data View** — Invalidate the hosted copy before changing the view source. Requires a mounted plugin caller. Use the host-mounted import; standalone CLI invocation and an explicit Machine do not supply plugin provenance.
@@ -6480,6 +6510,40 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `eventsPublicKey` (json): Events public key
 - `providerVariables` (json): Provider variables
 
+## `deployments.broker.credentials.set`
+
+**Save a private Vercel credential** — Enroll or rotate the credential sealed for the selected Vercel target using the installed Account signer.
+
+- Safety: `danger`; side effect: `danger`.
+- Approval: `required` result; `blocking` flow.
+- Request admission: `human_approval` — host Agent, MCP and plugin callers default to Ask, which the user can waive; API-token callers receive `present_user_required`.
+- Decision/effect authority: `present_user` — API tokens never run or approve it; host automation defaults to Ask, which the user can waive.
+- Also surfaced on: `ui`, `agent`, `mcp`, `api`.
+
+### Input guidance
+
+- `serverId` (text, required): Server id
+- `projectSourceId` (text, required): Project source id
+- `brokerCredential` (json, required): Broker credential
+- `clientId` (text): Client id
+
+## `deployments.broker.credentials.withdraw`
+
+**Withdraw private Vercel access** — Withdraw the selected private Vercel credential binding using the installed Account signer.
+
+- Safety: `danger`; side effect: `danger`.
+- Approval: `required` result; `blocking` flow.
+- Request admission: `human_approval` — host Agent, MCP and plugin callers default to Ask, which the user can waive; API-token callers receive `present_user_required`.
+- Decision/effect authority: `present_user` — API tokens never run or approve it; host automation defaults to Ask, which the user can waive.
+- Also surfaced on: `ui`, `agent`, `mcp`, `api`.
+
+### Input guidance
+
+- `serverId` (text, required): Server id
+- `projectSourceId` (text, required): Project source id
+- `brokerCredential` (json, required): Broker credential
+- `clientId` (text): Client id
+
 ## `deployments.cancel`
 
 **Cancel deployment** — Ask the owner of the specified in-progress deployment to stop it and retain the cancellation result.
@@ -6568,6 +6632,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `expectedRevision` (json): Expected revision — Exact Environment revision captured by preparation; compact rollback and teardown requests resolve it automatically.
 - `expectedTargetLinkRevision` (json): Expected target link revision — Exact target-link revision captured by preparation.
 - `pendingDeploy` (json): Pending deploy
+- `brokerReview` (json): Broker review
 
 ## `deployments.domains.add`
 
@@ -6756,6 +6821,38 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `service` (json, required): Stable service identity
 - `expectedRevision` (number, required): Environment revision
 
+## `deployments.environments.analytics.deleteActor`
+
+**Erase one person’s Hosted Analytics events** — Permanently erase the events for one actor ID in the selected Environment.
+
+- Safety: `danger`; side effect: `danger`.
+- Approval: `required` result; `blocking` flow.
+- Request admission: `account_automation` — subject to surface, access, grant and approval policy.
+- Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
+- Also surfaced on: `ui`, `agent`, `cli`, `api`.
+
+### Input guidance
+
+- `input.environmentId` (text, required): Environment
+- `input.actorId` (text, required): Actor ID
+- `operation` (text): Operation
+- `input.serverId` (text, required): Server id
+
+## `deployments.environments.analytics.export`
+
+**Export Hosted Analytics events** — Download event records in the selected time window from a saved Environment.
+
+- Safety: `safe`; side effect: `read`.
+- Approval: `required` result; `blocking` flow.
+- Request admission: `account_automation` — subject to surface, access, grant and approval policy.
+- Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
+- Also surfaced on: `ui`, `agent`, `mcp`, `cli`, `api`.
+
+### Input guidance
+
+- `operation` (text): Operation
+- `input` (json, required): Input
+
 ## `deployments.environments.analytics.query`
 
 **Query Hosted Analytics** — Read product analytics for a saved Environment. Use the Environment’s Home identity and id with names, properties, trend, breakdown, retention, live, or funnel.
@@ -6780,8 +6877,12 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `input.bucketMs` (json): Bucket ms
 - `input.dimension` (json): Dimension
 - `input.dayOffsets` (json): Day offsets
+- `input.comparisonBucketMs` (json): Comparison bucket ms
 - `input.funnelId` (json): Funnel id
 - `input.steps` (json): Steps
+- `input.includeVisitMetrics` (json): Include visit metrics
+- `input.metric` (json): Metric
+- `input.path` (json): Path
 
 ## `deployments.environments.controller.set`
 
@@ -6861,6 +6962,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `requestKey` (text, required): Request identity
 - `detachKeepRunning` (boolean): Detach and keep running
 - `teardownDeploymentIds` (json): Settled teardown receipts
+- `removeEmptyProject` (boolean): Remove empty project
 
 ## `deployments.environments.get`
 
@@ -6956,7 +7058,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ## `deployments.environments.telemetry.set`
 
-**Configure Environment telemetry** — Configure the Environment collector. Changes apply on redeploy. Moving or turning off deletes telemetry stored on the previous collector; confirmDelete acknowledges that deletion. Omit collector to use the Project default or runtime Machine.
+**Configure Environment telemetry** — Set hostedEvents on an Environment without a collector to control Product events. For Machine telemetry, moving or turning off the collector deletes its stored telemetry; confirmDelete acknowledges that deletion. Omit collector to use the Project default or runtime Machine. Machine changes apply on redeploy.
 
 - Safety: `danger`; side effect: `write`.
 - Approval: `required` result; `blocking` flow.
@@ -6969,6 +7071,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `serverId` (text, required): Home
 - `environmentId` (text, required): Environment
 - `expectedRevision` (number, required): Environment revision
+- `hostedEvents` (boolean): Collect hosted Product events
 - `collector` (json): Collector, or null to turn off
 - `publicCollectorDomain` (json): Public HTTPS Domain on the collector App
 - `rotate` (boolean): Rotate the ingest token
@@ -7340,6 +7443,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `controllerMachineId` (text): Controller Machine
 - `credentialRef` (json): Connected account
 - `hostedCredential` (json): Hosted credential
+- `brokerInspection` (json): Broker inspection
 
 ## `deployments.targets.link`
 
@@ -8223,7 +8327,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - Approval: `optional` result; `deferred` flow.
 - Request admission: `human_approval` — host Agent, MCP and plugin callers default to Ask, which the user can waive; API-token callers receive `present_user_required`.
 - Decision/effect authority: `present_user` — API tokens never run or approve it; host automation defaults to Ask, which the user can waive.
-- Also surfaced on: `ui`, `voice`, `agent`, `mcp`, `cli`.
+- Also surfaced on: `ui`, `voice`, `agent`, `mcp`, `cli`, `api`.
 
 ### Input guidance
 
@@ -8254,7 +8358,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - Approval: `optional` result; `deferred` flow.
 - Request admission: `human_approval` — host Agent, MCP and plugin callers default to Ask, which the user can waive; API-token callers receive `present_user_required`.
 - Decision/effect authority: `present_user` — API tokens never run or approve it; host automation defaults to Ask, which the user can waive.
-- Also surfaced on: `ui`, `voice`, `agent`, `mcp`, `cli`.
+- Also surfaced on: `ui`, `voice`, `agent`, `mcp`, `cli`, `api`.
 
 ### Input guidance
 
@@ -8288,7 +8392,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - Approval: `optional` result; `deferred` flow.
 - Request admission: `human_approval` — host Agent, MCP and plugin callers default to Ask, which the user can waive; API-token callers receive `present_user_required`.
 - Decision/effect authority: `present_user` — API tokens never run or approve it; host automation defaults to Ask, which the user can waive.
-- Also surfaced on: `ui`, `voice`, `agent`, `mcp`, `cli`.
+- Also surfaced on: `ui`, `voice`, `agent`, `mcp`, `cli`, `api`.
 
 ### Input guidance
 
@@ -8338,7 +8442,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - Approval: `optional` result; `deferred` flow.
 - Request admission: `human_approval` — host Agent, MCP and plugin callers default to Ask, which the user can waive; API-token callers receive `present_user_required`.
 - Decision/effect authority: `present_user` — API tokens never run or approve it; host automation defaults to Ask, which the user can waive.
-- Also surfaced on: `ui`, `voice`, `agent`, `mcp`, `cli`.
+- Also surfaced on: `ui`, `voice`, `agent`, `mcp`, `cli`, `api`.
 
 ### Input guidance
 
@@ -8426,7 +8530,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - Approval: `optional` result; `deferred` flow.
 - Request admission: `human_approval` — host Agent, MCP and plugin callers default to Ask, which the user can waive; API-token callers receive `present_user_required`.
 - Decision/effect authority: `present_user` — API tokens never run or approve it; host automation defaults to Ask, which the user can waive.
-- Also surfaced on: `ui`, `voice`, `agent`, `mcp`, `cli`.
+- Also surfaced on: `ui`, `voice`, `agent`, `mcp`, `cli`, `api`.
 
 ### Input guidance
 
@@ -8542,7 +8646,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - Approval: `optional` result; `deferred` flow.
 - Request admission: `human_approval` — host Agent, MCP and plugin callers default to Ask, which the user can waive; API-token callers receive `present_user_required`.
 - Decision/effect authority: `present_user` — API tokens never run or approve it; host automation defaults to Ask, which the user can waive.
-- Also surfaced on: `ui`, `voice`, `agent`, `mcp`, `cli`.
+- Also surfaced on: `ui`, `voice`, `agent`, `mcp`, `cli`, `api`.
 
 ### Input guidance
 
@@ -8557,7 +8661,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - Approval: `optional` result; `deferred` flow.
 - Request admission: `human_approval` — host Agent, MCP and plugin callers default to Ask, which the user can waive; API-token callers receive `present_user_required`.
 - Decision/effect authority: `present_user` — API tokens never run or approve it; host automation defaults to Ask, which the user can waive.
-- Also surfaced on: `ui`, `voice`, `agent`, `mcp`, `cli`.
+- Also surfaced on: `ui`, `voice`, `agent`, `mcp`, `cli`, `api`.
 
 ### Input guidance
 
@@ -8593,7 +8697,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - Approval: `optional` result; `deferred` flow.
 - Request admission: `human_approval` — host Agent, MCP and plugin callers default to Ask, which the user can waive; API-token callers receive `present_user_required`.
 - Decision/effect authority: `present_user` — API tokens never run or approve it; host automation defaults to Ask, which the user can waive.
-- Also surfaced on: `ui`, `voice`, `agent`, `mcp`, `cli`.
+- Also surfaced on: `ui`, `voice`, `agent`, `mcp`, `cli`, `api`.
 
 ### Input guidance
 
@@ -8607,7 +8711,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - Approval: `optional` result; `deferred` flow.
 - Request admission: `human_approval` — host Agent, MCP and plugin callers default to Ask, which the user can waive; API-token callers receive `present_user_required`.
 - Decision/effect authority: `present_user` — API tokens never run or approve it; host automation defaults to Ask, which the user can waive.
-- Also surfaced on: `ui`, `voice`, `agent`, `mcp`, `cli`.
+- Also surfaced on: `ui`, `voice`, `agent`, `mcp`, `cli`, `api`.
 
 ### Input guidance
 
@@ -8678,7 +8782,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - Approval: `optional` result; `deferred` flow.
 - Request admission: `human_approval` — host Agent, MCP and plugin callers default to Ask, which the user can waive; API-token callers receive `present_user_required`.
 - Decision/effect authority: `present_user` — API tokens never run or approve it; host automation defaults to Ask, which the user can waive.
-- Also surfaced on: `ui`, `agent`, `mcp`, `cli`, `rpc`.
+- Also surfaced on: `ui`, `agent`, `mcp`, `cli`, `rpc`, `api`.
 
 ### Input guidance
 
@@ -8693,7 +8797,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - Approval: `optional` result; `deferred` flow.
 - Request admission: `human_approval` — host Agent, MCP and plugin callers default to Ask, which the user can waive; API-token callers receive `present_user_required`.
 - Decision/effect authority: `present_user` — API tokens never run or approve it; host automation defaults to Ask, which the user can waive.
-- Also surfaced on: `ui`, `agent`, `mcp`, `cli`, `rpc`.
+- Also surfaced on: `ui`, `agent`, `mcp`, `cli`, `rpc`, `api`.
 
 ### Input guidance
 
@@ -8847,7 +8951,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - Approval: `optional` result; `deferred` flow.
 - Request admission: `human_approval` — host Agent, MCP and plugin callers default to Ask, which the user can waive; API-token callers receive `present_user_required`.
 - Decision/effect authority: `present_user` — API tokens never run or approve it; host automation defaults to Ask, which the user can waive.
-- Also surfaced on: `ui`, `agent`, `mcp`, `cli`, `rpc`.
+- Also surfaced on: `ui`, `agent`, `mcp`, `cli`, `rpc`, `api`.
 
 ### Input guidance
 
@@ -8876,6 +8980,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `resume` (boolean): Resume if needed
 - `localInputId` (text): Local input id
 - `resultContract` (json): Result contract
+- `structuredInput` (json): Structured input
 - `delivery` (select): Delivery
 
 ## `execution.run.start`
@@ -9274,17 +9379,17 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ## `github.star.status`
 
-**Get GitHub star status** — Check whether the machine GitHub CLI account has starred the Happier repository.
+**Get GitHub star status** — Check whether the selected machine’s GitHub account has starred the Happier repository.
 
 - Safety: `safe`; side effect: `read`.
-- Approval: `required` result; `blocking` flow.
+- Approval: `none` result; `deferred` flow.
 - Request admission: `account_automation` — subject to surface, access, grant and approval policy.
 - Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
-- Also surfaced on: `ui`.
+- Also surfaced on: `ui`, `agent`, `mcp`, `cli`.
 
 ### Input guidance
 
-- `clientId` (text): Client id
+- `machineId` (text, required): Machine ID
 
 ## `growth.social.post.create`
 
@@ -9679,6 +9784,22 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `accountId` (json): Account id
 - `queue` (json): Queue
 
+## `home.economics.analysis.read`
+
+**Read Home Economics analysis** — Read one period analysis as a Home owner: payer count, recorded plan, signup cohort, Account losses or alerts.
+
+- Safety: `safe`; side effect: `read`.
+- Approval: `required` result; `blocking` flow.
+- Request admission: `account_automation` — subject to surface, access, grant and approval policy.
+- Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
+- Also surfaced on: `ui`, `agent`, `mcp`, `cli`, `api`.
+
+### Input guidance
+
+- `fromDay` (text, required): From day
+- `toDay` (text, required): To day
+- `view` (select, required): View
+
 ## `home.economics.csv.export`
 
 **Export Home Economics CSV** — Export the Home’s revenue and costs for a selected period as a Home owner.
@@ -9876,7 +9997,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - Approval: `required` result; `blocking` flow.
 - Request admission: `human_approval` — host Agent, MCP and plugin callers default to Ask, which the user can waive; API-token callers receive `present_user_required`.
 - Decision/effect authority: `present_user` — API tokens never run or approve it; host automation defaults to Ask, which the user can waive.
-- Also surfaced on: `ui`, `agent`, `mcp`, `cli`.
+- Also surfaced on: `ui`, `agent`, `mcp`, `cli`, `api`.
 
 ### Input guidance
 
@@ -9893,7 +10014,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - Approval: `required` result; `blocking` flow.
 - Request admission: `human_approval` — host Agent, MCP and plugin callers default to Ask, which the user can waive; API-token callers receive `present_user_required`.
 - Decision/effect authority: `present_user` — API tokens never run or approve it; host automation defaults to Ask, which the user can waive.
-- Also surfaced on: `ui`, `agent`, `mcp`, `cli`.
+- Also surfaced on: `ui`, `agent`, `mcp`, `cli`, `api`.
 
 ### Input guidance
 
@@ -9909,7 +10030,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - Approval: `required` result; `blocking` flow.
 - Request admission: `human_approval` — host Agent, MCP and plugin callers default to Ask, which the user can waive; API-token callers receive `present_user_required`.
 - Decision/effect authority: `present_user` — API tokens never run or approve it; host automation defaults to Ask, which the user can waive.
-- Also surfaced on: `ui`, `agent`, `mcp`, `cli`.
+- Also surfaced on: `ui`, `agent`, `mcp`, `cli`, `api`.
 
 ### Input guidance
 
@@ -9939,7 +10060,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - Approval: `required` result; `blocking` flow.
 - Request admission: `human_approval` — host Agent, MCP and plugin callers default to Ask, which the user can waive; API-token callers receive `present_user_required`.
 - Decision/effect authority: `present_user` — API tokens never run or approve it; host automation defaults to Ask, which the user can waive.
-- Also surfaced on: `ui`, `agent`, `mcp`, `cli`.
+- Also surfaced on: `ui`, `agent`, `mcp`, `cli`, `api`.
 
 ### Input guidance
 
@@ -9971,7 +10092,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - Approval: `required` result; `blocking` flow.
 - Request admission: `human_approval` — host Agent, MCP and plugin callers default to Ask, which the user can waive; API-token callers receive `present_user_required`.
 - Decision/effect authority: `present_user` — API tokens never run or approve it; host automation defaults to Ask, which the user can waive.
-- Also surfaced on: `ui`, `agent`, `mcp`, `cli`.
+- Also surfaced on: `ui`, `agent`, `mcp`, `cli`, `api`.
 
 ### Input guidance
 
@@ -10036,7 +10157,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - Approval: `required` result; `blocking` flow.
 - Request admission: `human_approval` — host Agent, MCP and plugin callers default to Ask, which the user can waive; API-token callers receive `present_user_required`.
 - Decision/effect authority: `present_user` — API tokens never run or approve it; host automation defaults to Ask, which the user can waive.
-- Also surfaced on: `ui`, `agent`, `mcp`, `cli`.
+- Also surfaced on: `ui`, `agent`, `mcp`, `cli`, `api`.
 
 ### Input guidance
 
@@ -10051,7 +10172,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - Approval: `required` result; `blocking` flow.
 - Request admission: `human_approval` — host Agent, MCP and plugin callers default to Ask, which the user can waive; API-token callers receive `present_user_required`.
 - Decision/effect authority: `present_user` — API tokens never run or approve it; host automation defaults to Ask, which the user can waive.
-- Also surfaced on: `ui`, `agent`, `mcp`, `cli`.
+- Also surfaced on: `ui`, `agent`, `mcp`, `cli`, `api`.
 
 ### Input guidance
 
@@ -10068,7 +10189,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - Approval: `required` result; `blocking` flow.
 - Request admission: `human_approval` — host Agent, MCP and plugin callers default to Ask, which the user can waive; API-token callers receive `present_user_required`.
 - Decision/effect authority: `present_user` — API tokens never run or approve it; host automation defaults to Ask, which the user can waive.
-- Also surfaced on: `ui`, `agent`, `mcp`, `cli`.
+- Also surfaced on: `ui`, `agent`, `mcp`, `cli`, `api`.
 
 ### Input guidance
 
@@ -10194,7 +10315,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - Approval: `required` result; `deferred` flow.
 - Request admission: `account_automation` — subject to surface, access, grant and approval policy.
 - Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
-- Also surfaced on: `ui`, `agent`, `cli`, `api`.
+- Also surfaced on: `ui`, `agent`, `mcp`, `cli`, `api`.
 
 ### Input guidance
 
@@ -10211,7 +10332,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - Approval: `required` result; `deferred` flow.
 - Request admission: `account_automation` — subject to surface, access, grant and approval policy.
 - Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
-- Also surfaced on: `ui`, `agent`, `cli`, `api`.
+- Also surfaced on: `ui`, `agent`, `mcp`, `cli`, `api`.
 
 ### Input guidance
 
@@ -10226,7 +10347,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - Approval: `required` result; `deferred` flow.
 - Request admission: `account_automation` — subject to surface, access, grant and approval policy.
 - Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
-- Also surfaced on: `ui`, `agent`, `cli`, `api`.
+- Also surfaced on: `ui`, `agent`, `mcp`, `cli`, `api`.
 
 ### Input guidance
 
@@ -10329,7 +10450,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - Approval: `required` result; `blocking` flow.
 - Request admission: `human_approval` — host Agent, MCP and plugin callers default to Ask, which the user can waive; API-token callers receive `present_user_required`.
 - Decision/effect authority: `present_user` — API tokens never run or approve it; host automation defaults to Ask, which the user can waive.
-- Also surfaced on: `ui`, `agent`, `mcp`, `cli`.
+- Also surfaced on: `ui`, `agent`, `mcp`, `cli`, `api`.
 
 ### Input guidance
 
@@ -10343,7 +10464,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - Approval: `required` result; `blocking` flow.
 - Request admission: `account_automation` — subject to surface, access, grant and approval policy.
 - Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
-- Also surfaced on: `ui`, `agent`, `cli`, `api`.
+- Also surfaced on: `ui`, `agent`, `mcp`, `cli`, `api`.
 
 ### Input guidance
 
@@ -10514,7 +10635,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - Approval: `required` result; `blocking` flow.
 - Request admission: `human_approval` — host Agent, MCP and plugin callers default to Ask, which the user can waive; API-token callers receive `present_user_required`.
 - Decision/effect authority: `present_user` — API tokens never run or approve it; host automation defaults to Ask, which the user can waive.
-- Also surfaced on: `ui`, `agent`, `mcp`, `cli`.
+- Also surfaced on: `ui`, `agent`, `mcp`, `cli`, `api`.
 
 ### Input guidance
 
@@ -10550,7 +10671,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - Approval: `required` result; `blocking` flow.
 - Request admission: `human_approval` — host Agent, MCP and plugin callers default to Ask, which the user can waive; API-token callers receive `present_user_required`.
 - Decision/effect authority: `present_user` — API tokens never run or approve it; host automation defaults to Ask, which the user can waive.
-- Also surfaced on: `ui`, `agent`, `mcp`, `cli`.
+- Also surfaced on: `ui`, `agent`, `mcp`, `cli`, `api`.
 
 ### Input guidance
 
@@ -10566,7 +10687,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - Approval: `required` result; `blocking` flow.
 - Request admission: `human_approval` — host Agent, MCP and plugin callers default to Ask, which the user can waive; API-token callers receive `present_user_required`.
 - Decision/effect authority: `present_user` — API tokens never run or approve it; host automation defaults to Ask, which the user can waive.
-- Also surfaced on: `ui`, `agent`, `mcp`, `cli`.
+- Also surfaced on: `ui`, `agent`, `mcp`, `cli`, `api`.
 
 ### Input guidance
 
@@ -10582,7 +10703,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - Approval: `required` result; `blocking` flow.
 - Request admission: `human_approval` — host Agent, MCP and plugin callers default to Ask, which the user can waive; API-token callers receive `present_user_required`.
 - Decision/effect authority: `present_user` — API tokens never run or approve it; host automation defaults to Ask, which the user can waive.
-- Also surfaced on: `ui`, `agent`, `mcp`, `cli`.
+- Also surfaced on: `ui`, `agent`, `mcp`, `cli`, `api`.
 
 ### Input guidance
 
@@ -10599,7 +10720,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - Approval: `required` result; `blocking` flow.
 - Request admission: `human_approval` — host Agent, MCP and plugin callers default to Ask, which the user can waive; API-token callers receive `present_user_required`.
 - Decision/effect authority: `present_user` — API tokens never run or approve it; host automation defaults to Ask, which the user can waive.
-- Also surfaced on: `ui`, `agent`, `mcp`, `cli`.
+- Also surfaced on: `ui`, `agent`, `mcp`, `cli`, `api`.
 
 ### Input guidance
 
@@ -10618,7 +10739,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - Approval: `required` result; `blocking` flow.
 - Request admission: `human_approval` — host Agent, MCP and plugin callers default to Ask, which the user can waive; API-token callers receive `present_user_required`.
 - Decision/effect authority: `present_user` — API tokens never run or approve it; host automation defaults to Ask, which the user can waive.
-- Also surfaced on: `ui`, `agent`, `mcp`, `cli`.
+- Also surfaced on: `ui`, `agent`, `mcp`, `cli`, `api`.
 
 ### Input guidance
 
@@ -10635,7 +10756,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - Approval: `required` result; `blocking` flow.
 - Request admission: `human_approval` — host Agent, MCP and plugin callers default to Ask, which the user can waive; API-token callers receive `present_user_required`.
 - Decision/effect authority: `present_user` — API tokens never run or approve it; host automation defaults to Ask, which the user can waive.
-- Also surfaced on: `ui`, `agent`, `mcp`, `cli`.
+- Also surfaced on: `ui`, `agent`, `mcp`, `cli`, `api`.
 
 ### Input guidance
 
@@ -10652,7 +10773,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - Approval: `required` result; `blocking` flow.
 - Request admission: `human_approval` — host Agent, MCP and plugin callers default to Ask, which the user can waive; API-token callers receive `present_user_required`.
 - Decision/effect authority: `present_user` — API tokens never run or approve it; host automation defaults to Ask, which the user can waive.
-- Also surfaced on: `ui`, `agent`, `mcp`, `cli`.
+- Also surfaced on: `ui`, `agent`, `mcp`, `cli`, `api`.
 
 ### Input guidance
 
@@ -10683,7 +10804,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - Approval: `required` result; `blocking` flow.
 - Request admission: `human_approval` — host Agent, MCP and plugin callers default to Ask, which the user can waive; API-token callers receive `present_user_required`.
 - Decision/effect authority: `present_user` — API tokens never run or approve it; host automation defaults to Ask, which the user can waive.
-- Also surfaced on: `ui`, `agent`, `mcp`, `cli`.
+- Also surfaced on: `ui`, `agent`, `mcp`, `cli`, `api`.
 
 ### Input guidance
 
@@ -10715,7 +10836,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - Approval: `required` result; `blocking` flow.
 - Request admission: `human_approval` — host Agent, MCP and plugin callers default to Ask, which the user can waive; API-token callers receive `present_user_required`.
 - Decision/effect authority: `present_user` — API tokens never run or approve it; host automation defaults to Ask, which the user can waive.
-- Also surfaced on: `ui`, `agent`, `mcp`, `cli`.
+- Also surfaced on: `ui`, `agent`, `mcp`, `cli`, `api`.
 
 ### Input guidance
 
@@ -10765,7 +10886,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - Approval: `required` result; `blocking` flow.
 - Request admission: `human_approval` — host Agent, MCP and plugin callers default to Ask, which the user can waive; API-token callers receive `present_user_required`.
 - Decision/effect authority: `present_user` — API tokens never run or approve it; host automation defaults to Ask, which the user can waive.
-- Also surfaced on: `ui`, `agent`, `mcp`, `cli`.
+- Also surfaced on: `ui`, `agent`, `mcp`, `cli`, `api`.
 
 ### Input guidance
 
@@ -10783,7 +10904,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - Approval: `required` result; `blocking` flow.
 - Request admission: `human_approval` — host Agent, MCP and plugin callers default to Ask, which the user can waive; API-token callers receive `present_user_required`.
 - Decision/effect authority: `present_user` — API tokens never run or approve it; host automation defaults to Ask, which the user can waive.
-- Also surfaced on: `ui`, `agent`, `mcp`, `cli`.
+- Also surfaced on: `ui`, `agent`, `mcp`, `cli`, `api`.
 
 ### Input guidance
 
@@ -11584,6 +11705,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `serverId` (text, required): Home ID
 - `machineId` (text, required): Machine ID
 - `includeAccessClass` (boolean): Include access class
+- `includeGrantAccessClass` (boolean): Include grant access class
 
 ## `machines.access.leave`
 
@@ -13063,6 +13185,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `workspace` (json): Workspace
 - `memoryDemand` (json): Memory demand
 - `repository` (json): Repository
+- `localRepositoryMachineIds` (json): Local repository machine ids
 
 ## `machines.pools.update`
 
@@ -13475,6 +13598,40 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 - `serverId` (text): Home ID
 - `machineId` (text, required): Machine ID
+
+## `machines.repair.reboot`
+
+**Reboot through Repair Access** — Request a Machine reboot for the reviewed maintenance occurrence using the installed Account signer.
+
+- Safety: `danger`; side effect: `danger`.
+- Approval: `required` result; `blocking` flow.
+- Request admission: `human_approval` — host Agent, MCP and plugin callers default to Ask, which the user can waive; API-token callers receive `present_user_required`.
+- Decision/effect authority: `present_user` — API tokens never run or approve it; host automation defaults to Ask, which the user can waive.
+- Also surfaced on: `ui`, `agent`, `mcp`.
+
+### Input guidance
+
+- `machineId` (text, required): Machine id
+- `installationId` (text, required): Installation id
+- `occurrenceStartDate` (text, required): Occurrence start date
+- `policy` (json, required): Policy
+- `clientId` (text): Client id
+
+## `machines.repair.withdraw`
+
+**Withdraw Repair Access** — Withdraw a Machine repair binding or retry removal of its remote repair key using the installed Account signer.
+
+- Safety: `danger`; side effect: `danger`.
+- Approval: `required` result; `blocking` flow.
+- Request admission: `human_approval` — host Agent, MCP and plugin callers default to Ask, which the user can waive; API-token callers receive `present_user_required`.
+- Decision/effect authority: `present_user` — API tokens never run or approve it; host automation defaults to Ask, which the user can waive.
+- Also surfaced on: `ui`, `agent`, `mcp`.
+
+### Input guidance
+
+- `machineId` (text, required): Machine id
+- `retryCleanup` (boolean): Retry cleanup
+- `clientId` (text): Client id
 
 ## `machines.replacement.clear`
 
@@ -13905,6 +14062,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `exclusions` (json): Exclusions
 - `removeItemKeys` (text_list): Remove item keys
 - `mode` (select): Mode
+- `checkAccess` (text): Check access
 - `appChildren` (json): App children
 - `updates` (json): Updates
 - `candidateCheckRecipes` (json): Candidate check recipes
@@ -14325,7 +14483,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - Approval: `required` result; `blocking` flow.
 - Request admission: `human_approval` — host Agent, MCP and plugin callers default to Ask, which the user can waive; API-token callers receive `present_user_required`.
 - Decision/effect authority: `present_user` — API tokens never run or approve it; host automation defaults to Ask, which the user can waive.
-- Also surfaced on: `ui`, `cli`, `agent`, `mcp`, `voice`.
+- Also surfaced on: `ui`, `cli`, `agent`, `mcp`, `voice`, `api`.
 
 ### Input guidance
 
@@ -14341,7 +14499,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - Approval: `required` result; `blocking` flow.
 - Request admission: `human_approval` — host Agent, MCP and plugin callers default to Ask, which the user can waive; API-token callers receive `present_user_required`.
 - Decision/effect authority: `present_user` — API tokens never run or approve it; host automation defaults to Ask, which the user can waive.
-- Also surfaced on: `ui`, `cli`, `agent`, `mcp`, `voice`.
+- Also surfaced on: `ui`, `cli`, `agent`, `mcp`, `voice`, `api`.
 
 ### Input guidance
 
@@ -14381,7 +14539,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - Approval: `required` result; `blocking` flow.
 - Request admission: `human_approval` — host Agent, MCP and plugin callers default to Ask, which the user can waive; API-token callers receive `present_user_required`.
 - Decision/effect authority: `present_user` — API tokens never run or approve it; host automation defaults to Ask, which the user can waive.
-- Also surfaced on: `ui`, `cli`, `agent`, `mcp`, `voice`.
+- Also surfaced on: `ui`, `cli`, `agent`, `mcp`, `voice`, `api`.
 
 ### Input guidance
 
@@ -14420,6 +14578,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `launch` (json): Launch intent
 - `sessionId` (text): Owning Session ID
 - `initialCommand` (text): Initial command
+- `recordedTerminalId` (text): Recorded terminal id
 
 ## `machines.terminal.write`
 
@@ -14429,7 +14588,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - Approval: `required` result; `blocking` flow.
 - Request admission: `human_approval` — host Agent, MCP and plugin callers default to Ask, which the user can waive; API-token callers receive `present_user_required`.
 - Decision/effect authority: `present_user` — API tokens never run or approve it; host automation defaults to Ask, which the user can waive.
-- Also surfaced on: `ui`, `cli`, `agent`, `mcp`, `voice`.
+- Also surfaced on: `ui`, `cli`, `agent`, `mcp`, `voice`, `api`.
 
 ### Input guidance
 
@@ -14695,6 +14854,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `serverId` (text): MCP server
 - `client.clientId` (text): Client ID
 - `client.clientSecret` (secret): Client secret
+- `scopes` (json): OAuth scopes
 - `stepUp` (boolean): Step up
 
 ## `mcp.servers.test`
@@ -15324,7 +15484,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - Approval: `required` result; `blocking` flow.
 - Request admission: `account_automation` — subject to surface, access, grant and approval policy.
 - Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
-- Also surfaced on: `ui`, `cli`, `api`.
+- Also surfaced on: `ui`, `mcp`, `cli`, `api`.
 
 ### Input guidance
 
@@ -15339,7 +15499,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - Approval: `required` result; `blocking` flow.
 - Request admission: `account_automation` — subject to surface, access, grant and approval policy.
 - Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
-- Also surfaced on: `ui`, `cli`, `api`.
+- Also surfaced on: `ui`, `mcp`, `cli`, `api`.
 
 ### Input guidance
 
@@ -15354,7 +15514,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - Approval: `required` result; `blocking` flow.
 - Request admission: `account_automation` — subject to surface, access, grant and approval policy.
 - Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
-- Also surfaced on: `ui`, `cli`, `api`.
+- Also surfaced on: `ui`, `mcp`, `cli`, `api`.
 
 ### Input guidance
 
@@ -15369,7 +15529,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - Approval: `required` result; `blocking` flow.
 - Request admission: `account_automation` — subject to surface, access, grant and approval policy.
 - Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
-- Also surfaced on: `ui`, `cli`, `api`.
+- Also surfaced on: `ui`, `mcp`, `cli`, `api`.
 
 ### Input guidance
 
@@ -15582,7 +15742,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - Approval: `none` result; `deferred` flow.
 - Request admission: `human_approval` — host Agent, MCP and plugin callers default to Ask, which the user can waive; API-token callers receive `present_user_required`.
 - Decision/effect authority: `present_user` — API tokens never run or approve it; host automation defaults to Ask, which the user can waive.
-- Also surfaced on: `ui`, `agent`, `mcp`, `cli`.
+- Also surfaced on: `ui`, `agent`, `mcp`, `cli`, `api`.
 
 ### Input guidance
 
@@ -15598,7 +15758,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - Approval: `none` result; `deferred` flow.
 - Request admission: `human_approval` — host Agent, MCP and plugin callers default to Ask, which the user can waive; API-token callers receive `present_user_required`.
 - Decision/effect authority: `present_user` — API tokens never run or approve it; host automation defaults to Ask, which the user can waive.
-- Also surfaced on: `ui`, `agent`, `mcp`, `cli`.
+- Also surfaced on: `ui`, `agent`, `mcp`, `cli`, `api`.
 
 ### Input guidance
 
@@ -15614,7 +15774,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - Approval: `none` result; `deferred` flow.
 - Request admission: `human_approval` — host Agent, MCP and plugin callers default to Ask, which the user can waive; API-token callers receive `present_user_required`.
 - Decision/effect authority: `present_user` — API tokens never run or approve it; host automation defaults to Ask, which the user can waive.
-- Also surfaced on: `ui`, `agent`, `mcp`, `cli`.
+- Also surfaced on: `ui`, `agent`, `mcp`, `cli`, `api`.
 
 ### Input guidance
 
@@ -15630,7 +15790,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - Approval: `required` result; `blocking` flow.
 - Request admission: `human_approval` — host Agent, MCP and plugin callers default to Ask, which the user can waive; API-token callers receive `present_user_required`.
 - Decision/effect authority: `present_user` — API tokens never run or approve it; host automation defaults to Ask, which the user can waive.
-- Also surfaced on: `ui`, `agent`, `mcp`, `cli`.
+- Also surfaced on: `ui`, `agent`, `mcp`, `cli`, `api`.
 
 ### Input guidance
 
@@ -15649,7 +15809,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - Approval: `required` result; `blocking` flow.
 - Request admission: `human_approval` — host Agent, MCP and plugin callers default to Ask, which the user can waive; API-token callers receive `present_user_required`.
 - Decision/effect authority: `present_user` — API tokens never run or approve it; host automation defaults to Ask, which the user can waive.
-- Also surfaced on: `ui`, `agent`, `mcp`, `cli`.
+- Also surfaced on: `ui`, `agent`, `mcp`, `cli`, `api`.
 
 ### Input guidance
 
@@ -15663,7 +15823,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - Approval: `none` result; `deferred` flow.
 - Request admission: `human_approval` — host Agent, MCP and plugin callers default to Ask, which the user can waive; API-token callers receive `present_user_required`.
 - Decision/effect authority: `present_user` — API tokens never run or approve it; host automation defaults to Ask, which the user can waive.
-- Also surfaced on: `ui`, `agent`, `mcp`, `cli`.
+- Also surfaced on: `ui`, `agent`, `mcp`, `cli`, `api`.
 
 ### Input guidance
 
@@ -15680,7 +15840,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - Approval: `none` result; `deferred` flow.
 - Request admission: `human_approval` — host Agent, MCP and plugin callers default to Ask, which the user can waive; API-token callers receive `present_user_required`.
 - Decision/effect authority: `present_user` — API tokens never run or approve it; host automation defaults to Ask, which the user can waive.
-- Also surfaced on: `ui`, `agent`, `mcp`, `cli`.
+- Also surfaced on: `ui`, `agent`, `mcp`, `cli`, `api`.
 
 ### Input guidance
 
@@ -15696,7 +15856,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - Approval: `none` result; `deferred` flow.
 - Request admission: `human_approval` — host Agent, MCP and plugin callers default to Ask, which the user can waive; API-token callers receive `present_user_required`.
 - Decision/effect authority: `present_user` — API tokens never run or approve it; host automation defaults to Ask, which the user can waive.
-- Also surfaced on: `ui`, `agent`, `mcp`, `cli`.
+- Also surfaced on: `ui`, `agent`, `mcp`, `cli`, `api`.
 
 ### Input guidance
 
@@ -15927,7 +16087,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - Approval: `optional` result; `deferred` flow.
 - Request admission: `human_approval` — host Agent, MCP and plugin callers default to Ask, which the user can waive; API-token callers receive `present_user_required`.
 - Decision/effect authority: `present_user` — API tokens never run or approve it; host automation defaults to Ask, which the user can waive.
-- Also surfaced on: `agent`, `mcp`, `cli`.
+- Also surfaced on: `agent`, `mcp`, `cli`, `api`.
 
 ### Input guidance
 
@@ -16021,7 +16181,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - Approval: `optional` result; `deferred` flow.
 - Request admission: `human_approval` — host Agent, MCP and plugin callers default to Ask, which the user can waive; API-token callers receive `present_user_required`.
 - Decision/effect authority: `present_user` — API tokens never run or approve it; host automation defaults to Ask, which the user can waive.
-- Also surfaced on: `ui`, `agent`, `mcp`, `cli`.
+- Also surfaced on: `ui`, `agent`, `mcp`, `cli`, `api`.
 
 ### Input guidance
 
@@ -16066,7 +16226,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - Approval: `optional` result; `deferred` flow.
 - Request admission: `human_approval` — host Agent, MCP and plugin callers default to Ask, which the user can waive; API-token callers receive `present_user_required`.
 - Decision/effect authority: `present_user` — API tokens never run or approve it; host automation defaults to Ask, which the user can waive.
-- Also surfaced on: `ui`, `agent`, `mcp`, `cli`.
+- Also surfaced on: `ui`, `agent`, `mcp`, `cli`, `api`.
 
 ### Input guidance
 
@@ -16391,7 +16551,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - Approval: `none` result; `deferred` flow.
 - Request admission: `human_approval` — host Agent, MCP and plugin callers default to Ask, which the user can waive; API-token callers receive `present_user_required`.
 - Decision/effect authority: `present_user` — API tokens never run or approve it; host automation defaults to Ask, which the user can waive.
-- Also surfaced on: `ui`, `agent`, `mcp`, `rpc`.
+- Also surfaced on: `ui`, `agent`, `mcp`, `rpc`, `api`.
 
 ### Input guidance
 
@@ -16406,7 +16566,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - Approval: `none` result; `deferred` flow.
 - Request admission: `human_approval` — host Agent, MCP and plugin callers default to Ask, which the user can waive; API-token callers receive `present_user_required`.
 - Decision/effect authority: `present_user` — API tokens never run or approve it; host automation defaults to Ask, which the user can waive.
-- Also surfaced on: `ui`, `agent`, `mcp`, `rpc`.
+- Also surfaced on: `ui`, `agent`, `mcp`, `rpc`, `api`.
 
 ### Input guidance
 
@@ -16775,7 +16935,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - Approval: `optional` result; `deferred` flow.
 - Request admission: `human_approval` — host Agent, MCP and plugin callers default to Ask, which the user can waive; API-token callers receive `present_user_required`.
 - Decision/effect authority: `present_user` — API tokens never run or approve it; host automation defaults to Ask, which the user can waive.
-- Also surfaced on: `ui`, `agent`, `mcp`, `cli`.
+- Also surfaced on: `ui`, `agent`, `mcp`, `cli`, `api`.
 
 ### Input guidance
 
@@ -17142,6 +17302,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `machineId` (text, required): Machine id
 - `projectId` (text, required): Project id
 - `environments` (json, required): Environments
+- `observeHealthChecks` (boolean): Observe health checks
 
 ## `projects.script.run`
 
@@ -19576,6 +19737,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 - `reviewId` (text, required): Review
 - `includeContentArtifact` (boolean): Include content artifact
+- `includeHeaderArtifact` (boolean): Include header artifact
 
 ## `review.history.list`
 
@@ -22369,7 +22531,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - Approval: `required` result; `deferred` flow.
 - Request admission: `human_approval` — host Agent, MCP and plugin callers default to Ask, which the user can waive; API-token callers receive `present_user_required`.
 - Decision/effect authority: `present_user` — API tokens never run or approve it; host automation defaults to Ask, which the user can waive.
-- Also surfaced on: `ui`, `cli`, `agent`, `mcp`.
+- Also surfaced on: `ui`, `cli`, `agent`, `mcp`, `api`.
 
 ### Input guidance
 
@@ -22677,7 +22839,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - Approval: `none` result; `deferred` flow.
 - Request admission: `human_approval` — host Agent, MCP and plugin callers default to Ask, which the user can waive; API-token callers receive `present_user_required`.
 - Decision/effect authority: `present_user` — API tokens never run or approve it; host automation defaults to Ask, which the user can waive.
-- Also surfaced on: `ui`, `cli`, `agent`, `mcp`.
+- Also surfaced on: `ui`, `cli`, `agent`, `mcp`, `api`.
 
 ### Input guidance
 
@@ -23726,7 +23888,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ## `session.message.send`
 
-**Send a message to a session** — Send information or ask an Agent Session for one answer. In Voice, omit sessionId for a follow-up to the bound coding Session. For a Voice preference use the settings Actions directly. reply none creates no answer obligation; wait observes the exact answer, failure or typed Pending Send tool outcome inline; return retains a later answer to the admitted source Session. Read status and outcome to report the result. Acceptance alone means input was queued or sent. A timeout stops observation without cancelling accepted work. Session selectors grant no access.
+**Send a message to a session** — Send or ask a Session. Voice can omit sessionId for a follow-up and use settings Actions for preferences. reply: none sends, wait observes the answer or outcome, return delivers the answer later to the admitted source Session. Check status and outcome after acceptance. Timeouts stop waiting. Selectors grant no access.
 
 - Safety: `safe`; side effect: `external`.
 - Approval: `optional` result; `deferred` flow.
@@ -24443,7 +24605,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ## `session.retention.leaving.dismiss`
 
-**Dismiss leaving notice** — Hide the sessions-leaving notice on this device until the given time.
+**Dismiss leaving notice** — Hide a batch of sessions leaving or the scheduled retention policy notice on this device.
 
 - Safety: `safe`; side effect: `write`.
 - Approval: `none` result; `deferred` flow.
@@ -24453,8 +24615,23 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ### Input guidance
 
-- `through` (text, required): Dismiss through (epoch ms)
-- `clientId` (text): Client id
+- `through` (text): Latest departure in the batch (epoch ms)
+- `policyStartsAt` (text): Policy start (epoch ms)
+- `clientId` (json): Client id
+
+## `session.retention.leaving.keep`
+
+**Keep session in Happier Cloud** — Pin an owned session in Happier Cloud and return it to your list if it is archived.
+
+- Safety: `safe`; side effect: `write`.
+- Approval: `none` result; `deferred` flow.
+- Request admission: `account_automation` — subject to surface, access, grant and approval policy.
+- Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
+- Also surfaced on: `ui`, `agent`, `mcp`, `cli`, `api`.
+
+### Input guidance
+
+- `sessionId` (select, required): Session id
 
 ## `session.retention.leaving.list`
 
@@ -25798,7 +25975,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - Approval: `required` result; `blocking` flow.
 - Request admission: `account_automation` — subject to surface, access, grant and approval policy.
 - Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
-- Also surfaced on: `ui`, `voice`, `agent`, `mcp`, `api`.
+- Also surfaced on: `ui`, `voice`, `agent`, `mcp`, `cli`, `api`.
 
 ### Input guidance
 
@@ -25815,7 +25992,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - Approval: `required` result; `blocking` flow.
 - Request admission: `account_automation` — subject to surface, access, grant and approval policy.
 - Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
-- Also surfaced on: `ui`, `voice`, `agent`, `mcp`, `api`.
+- Also surfaced on: `ui`, `voice`, `agent`, `mcp`, `cli`, `api`.
 
 ### Input guidance
 
@@ -25832,7 +26009,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - Approval: `required` result; `blocking` flow.
 - Request admission: `account_automation` — subject to surface, access, grant and approval policy.
 - Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
-- Also surfaced on: `ui`, `voice`, `agent`, `mcp`, `api`.
+- Also surfaced on: `ui`, `voice`, `agent`, `mcp`, `cli`, `api`.
 
 ### Input guidance
 
@@ -25890,7 +26067,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ### Input guidance
 
-- `pageId` (text): Settings page — Optional exact page id from settings discovery, not a display name. Omit to list all settings and discover their page ids, displayed titles, anchors and allowed values. Built-in page ids: keyboard, appearance, session, settings, sourceControl, backgroundTasks, desktop, coordination, deployments, connectedServices, machines, externalSessions, account, permissions, providers, agents, transcript, actions, usage, homeAdministration, teams, planFunding, accountSecurity, apiTokens, embeds, plan, machinesAdd, machinesThisComputer, remoteHosts, pets, features, language, subAgent, profiles, mcp, skills, plugins, memory, search, prompts, handoff, toolRendering, servers, serversAdd, systemStatus, notifications, notificationsPush, diagnosis, attachments, connectedServicesAgentSignIn, voiceDictation, voiceConversations, voicePrivacy, voiceAdvanced
+- `pageId` (text): Settings page — Optional exact page id from settings discovery, not a display name. Omit to list all settings and discover their page ids, displayed titles, anchors and allowed values. Built-in page ids: keyboard, appearance, session, settings, sourceControl, backgroundTasks, desktop, coordination, deployments, connectedServices, machines, externalSessions, account, permissions, providers, agents, transcript, actions, usage, homeAdministration, teams, planFunding, accountSecurity, apiTokens, embeds, plan, machinesAdd, machinesThisComputer, remoteHosts, pets, features, language, subAgent, profiles, mcp, skills, plugins, memory, search, prompts, handoff, toolRendering, servers, serversAdd, systemStatus, notifications, notificationsPush, diagnosis, attachments, connectedServicesAgentSignIn, voiceDictation, voiceConversations, voicePrivacy, voiceAdvanced, localModels
 - `query` (text): Search settings — Search settings by displayed title, keywords or description. For example, search Waiting sound for the Voice waiting cue.
 - `maxBytes` (number): Result byte budget — Optional UTF-8 JSON result budget supplied by the delivery caller. Full declarations are paged, never truncated. Omit for the complete catalog.
 - `cursor` (number): Discovery continuation — Continue with nextCursor from the previous result, keeping the same pageId, query and byte budget. total counts all matching declarations; absent nextCursor means discovery is complete.
@@ -26252,7 +26429,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - Approval: `required` result; `blocking` flow.
 - Request admission: `account_automation` — subject to surface, access, grant and approval policy.
 - Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
-- Also surfaced on: `ui`, `agent`, `cli`, `api`.
+- Also surfaced on: `ui`, `agent`, `mcp`, `cli`, `api`.
 
 ### Input guidance
 
@@ -26267,7 +26444,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - Approval: `required` result; `blocking` flow.
 - Request admission: `account_automation` — subject to surface, access, grant and approval policy.
 - Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
-- Also surfaced on: `ui`, `cli`, `api`.
+- Also surfaced on: `ui`, `mcp`, `cli`, `api`.
 
 ### Input guidance
 
@@ -26282,7 +26459,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - Approval: `none` result; `deferred` flow.
 - Request admission: `account_automation` — subject to surface, access, grant and approval policy.
 - Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
-- Also surfaced on: `ui`, `agent`, `cli`, `api`.
+- Also surfaced on: `ui`, `agent`, `mcp`, `cli`, `api`.
 
 ### Input guidance
 
@@ -26296,7 +26473,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - Approval: `required` result; `blocking` flow.
 - Request admission: `account_automation` — subject to surface, access, grant and approval policy.
 - Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
-- Also surfaced on: `ui`, `agent`, `cli`, `api`.
+- Also surfaced on: `ui`, `agent`, `mcp`, `cli`, `api`.
 
 ### Input guidance
 
@@ -26319,6 +26496,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `version` (json, required): Version
 - `changelog` (text): Changelog
 - `payload` (json, required): Payload
+- `expectedWorkflowVersion` (json): Expected workflow version
 
 ## `store.listing.report`
 
@@ -26328,7 +26506,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - Approval: `required` result; `blocking` flow.
 - Request admission: `human_approval` — host Agent, MCP and plugin callers default to Ask, which the user can waive; API-token callers receive `present_user_required`.
 - Decision/effect authority: `present_user` — API tokens never run or approve it; host automation defaults to Ask, which the user can waive.
-- Also surfaced on: `ui`, `agent`, `mcp`, `cli`.
+- Also surfaced on: `ui`, `agent`, `mcp`, `cli`, `api`.
 
 ### Input guidance
 
@@ -26394,7 +26572,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - Approval: `required` result; `blocking` flow.
 - Request admission: `account_automation` — subject to surface, access, grant and approval policy.
 - Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
-- Also surfaced on: `ui`, `agent`, `cli`, `api`.
+- Also surfaced on: `ui`, `agent`, `mcp`, `cli`, `api`.
 
 ### Input guidance
 
@@ -26505,7 +26683,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - Approval: `none` result; `deferred` flow.
 - Request admission: `account_automation` — subject to surface, access, grant and approval policy.
 - Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
-- Also surfaced on: `ui`.
+- Also surfaced on: `ui`, `agent`.
 
 ### Input guidance
 
@@ -27214,7 +27392,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - Approval: `required` result; `blocking` flow.
 - Request admission: `human_approval` — host Agent, MCP and plugin callers default to Ask, which the user can waive; API-token callers receive `present_user_required`.
 - Decision/effect authority: `present_user` — API tokens never run or approve it; host automation defaults to Ask, which the user can waive.
-- Also surfaced on: `ui`, `agent`, `mcp`, `cli`.
+- Also surfaced on: `ui`, `agent`, `mcp`, `cli`, `api`.
 
 ### Input guidance
 
@@ -27344,7 +27522,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - Approval: `required` result; `deferred` flow.
 - Request admission: `human_approval` — host Agent, MCP and plugin callers default to Ask, which the user can waive; API-token callers receive `present_user_required`.
 - Decision/effect authority: `present_user` — API tokens never run or approve it; host automation defaults to Ask, which the user can waive.
-- Also surfaced on: `ui`, `agent`, `mcp`, `cli`.
+- Also surfaced on: `ui`, `agent`, `mcp`, `cli`, `api`.
 
 ### Input guidance
 
@@ -27397,7 +27575,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - Approval: `required` result; `deferred` flow.
 - Request admission: `human_approval` — host Agent, MCP and plugin callers default to Ask, which the user can waive; API-token callers receive `present_user_required`.
 - Decision/effect authority: `present_user` — API tokens never run or approve it; host automation defaults to Ask, which the user can waive.
-- Also surfaced on: `ui`, `agent`, `mcp`, `cli`.
+- Also surfaced on: `ui`, `agent`, `mcp`, `cli`, `api`.
 
 ### Input guidance
 
@@ -27445,7 +27623,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - Approval: `required` result; `deferred` flow.
 - Request admission: `human_approval` — host Agent, MCP and plugin callers default to Ask, which the user can waive; API-token callers receive `present_user_required`.
 - Decision/effect authority: `present_user` — API tokens never run or approve it; host automation defaults to Ask, which the user can waive.
-- Also surfaced on: `ui`, `agent`, `mcp`, `cli`.
+- Also surfaced on: `ui`, `agent`, `mcp`, `cli`, `api`.
 
 ### Input guidance
 
@@ -27461,7 +27639,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - Approval: `required` result; `deferred` flow.
 - Request admission: `human_approval` — host Agent, MCP and plugin callers default to Ask, which the user can waive; API-token callers receive `present_user_required`.
 - Decision/effect authority: `present_user` — API tokens never run or approve it; host automation defaults to Ask, which the user can waive.
-- Also surfaced on: `ui`, `agent`, `mcp`, `cli`.
+- Also surfaced on: `ui`, `agent`, `mcp`, `cli`, `api`.
 
 ### Input guidance
 
@@ -27702,7 +27880,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - Approval: `required` result; `blocking` flow.
 - Request admission: `human_approval` — host Agent, MCP and plugin callers default to Ask, which the user can waive; API-token callers receive `present_user_required`.
 - Decision/effect authority: `present_user` — API tokens never run or approve it; host automation defaults to Ask, which the user can waive.
-- Also surfaced on: `ui`, `agent`, `mcp`, `cli`.
+- Also surfaced on: `ui`, `agent`, `mcp`, `cli`, `api`.
 
 ### Input guidance
 
@@ -27720,7 +27898,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - Approval: `required` result; `deferred` flow.
 - Request admission: `human_approval` — host Agent, MCP and plugin callers default to Ask, which the user can waive; API-token callers receive `present_user_required`.
 - Decision/effect authority: `present_user` — API tokens never run or approve it; host automation defaults to Ask, which the user can waive.
-- Also surfaced on: `ui`, `agent`, `mcp`, `cli`.
+- Also surfaced on: `ui`, `agent`, `mcp`, `cli`, `api`.
 
 ### Input guidance
 
@@ -27737,7 +27915,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - Approval: `required` result; `deferred` flow.
 - Request admission: `human_approval` — host Agent, MCP and plugin callers default to Ask, which the user can waive; API-token callers receive `present_user_required`.
 - Decision/effect authority: `present_user` — API tokens never run or approve it; host automation defaults to Ask, which the user can waive.
-- Also surfaced on: `ui`, `agent`, `mcp`, `cli`.
+- Also surfaced on: `ui`, `agent`, `mcp`, `cli`, `api`.
 
 ### Input guidance
 
@@ -27769,7 +27947,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - Approval: `required` result; `deferred` flow.
 - Request admission: `human_approval` — host Agent, MCP and plugin callers default to Ask, which the user can waive; API-token callers receive `present_user_required`.
 - Decision/effect authority: `present_user` — API tokens never run or approve it; host automation defaults to Ask, which the user can waive.
-- Also surfaced on: `ui`, `agent`, `mcp`, `cli`.
+- Also surfaced on: `ui`, `agent`, `mcp`, `cli`, `api`.
 
 ### Input guidance
 
@@ -27803,7 +27981,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - Approval: `required` result; `blocking` flow.
 - Request admission: `human_approval` — host Agent, MCP and plugin callers default to Ask, which the user can waive; API-token callers receive `present_user_required`.
 - Decision/effect authority: `present_user` — API tokens never run or approve it; host automation defaults to Ask, which the user can waive.
-- Also surfaced on: `ui`, `agent`, `mcp`, `cli`.
+- Also surfaced on: `ui`, `agent`, `mcp`, `cli`, `api`.
 
 ### Input guidance
 
@@ -27873,7 +28051,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - Approval: `required` result; `blocking` flow.
 - Request admission: `human_approval` — host Agent, MCP and plugin callers default to Ask, which the user can waive; API-token callers receive `present_user_required`.
 - Decision/effect authority: `present_user` — API tokens never run or approve it; host automation defaults to Ask, which the user can waive.
-- Also surfaced on: `ui`, `agent`, `mcp`, `cli`.
+- Also surfaced on: `ui`, `agent`, `mcp`, `cli`, `api`.
 
 ### Input guidance
 
@@ -27889,7 +28067,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - Approval: `required` result; `blocking` flow.
 - Request admission: `human_approval` — host Agent, MCP and plugin callers default to Ask, which the user can waive; API-token callers receive `present_user_required`.
 - Decision/effect authority: `present_user` — API tokens never run or approve it; host automation defaults to Ask, which the user can waive.
-- Also surfaced on: `ui`, `agent`, `mcp`, `cli`.
+- Also surfaced on: `ui`, `agent`, `mcp`, `cli`, `api`.
 
 ### Input guidance
 
@@ -27907,7 +28085,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - Approval: `required` result; `blocking` flow.
 - Request admission: `human_approval` — host Agent, MCP and plugin callers default to Ask, which the user can waive; API-token callers receive `present_user_required`.
 - Decision/effect authority: `present_user` — API tokens never run or approve it; host automation defaults to Ask, which the user can waive.
-- Also surfaced on: `ui`, `agent`, `mcp`, `cli`.
+- Also surfaced on: `ui`, `agent`, `mcp`, `cli`, `api`.
 
 ### Input guidance
 
@@ -27950,7 +28128,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - Approval: `required` result; `blocking` flow.
 - Request admission: `human_approval` — host Agent, MCP and plugin callers default to Ask, which the user can waive; API-token callers receive `present_user_required`.
 - Decision/effect authority: `present_user` — API tokens never run or approve it; host automation defaults to Ask, which the user can waive.
-- Also surfaced on: `ui`, `agent`, `mcp`, `cli`.
+- Also surfaced on: `ui`, `agent`, `mcp`, `cli`, `api`.
 
 ### Input guidance
 
@@ -28002,7 +28180,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - Approval: `required` result; `blocking` flow.
 - Request admission: `human_approval` — host Agent, MCP and plugin callers default to Ask, which the user can waive; API-token callers receive `present_user_required`.
 - Decision/effect authority: `present_user` — API tokens never run or approve it; host automation defaults to Ask, which the user can waive.
-- Also surfaced on: `ui`, `agent`, `mcp`, `cli`.
+- Also surfaced on: `ui`, `agent`, `mcp`, `cli`, `api`.
 
 ### Input guidance
 
@@ -28155,7 +28333,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - Approval: `required` result; `blocking` flow.
 - Request admission: `human_approval` — host Agent, MCP and plugin callers default to Ask, which the user can waive; API-token callers receive `present_user_required`.
 - Decision/effect authority: `present_user` — API tokens never run or approve it; host automation defaults to Ask, which the user can waive.
-- Also surfaced on: `ui`, `agent`, `mcp`.
+- Also surfaced on: `ui`, `agent`, `mcp`, `api`.
 
 ### Input guidance
 
@@ -28304,6 +28482,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `managedDefaults` (json): Team member defaults
 - `managedGroupDefaults` (json): Group member defaults
 - `v` (number): V
+- `userBrowserExtension` (select): User browser extension
 - `previousAuthenticationPolicy` (json): Previous authentication policy
 - `authenticationPolicy.v` (number): V
 
@@ -30778,6 +30957,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `originSessionId` (text): Origin session id
 - `automationId` (text): Automation id
 - `triggerId` (text): Trigger id
+- `includeTriggerDispositions` (boolean): Include trigger dispositions
 - `machineId` (text): Machine id
 - `includeRunDisplay` (boolean): Include run display
 
@@ -30804,6 +30984,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `robustScoreThreshold` (number): Robust score threshold — Required for the recent normal range.
 - `minAbsoluteChange` (number, required): Minimum absolute change
 - `minPercentChange` (number, required): Minimum percent change
+- `threshold` (json): Threshold
 
 ## `workflow.authoring.conversation.bind`
 
@@ -31326,6 +31507,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `underSessionId` (text): Under session id
 - `automationId` (text): Automation id
 - `triggerId` (text): Trigger id
+- `includeTriggerDispositions` (boolean): Include trigger dispositions
 - `machineId` (text): Machine id
 
 ## `workflow.run.pause`
@@ -31539,6 +31721,71 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `session` (json): Selected Session and Machine — For a Session-bound starter supply &#123;sessionId, machineId&#125; for the selected Session. Use its actual Happier Machine id, or the exact id from machines.list; host names, dev-target names and server profile ids are not Machine ids. Omit session for templates that do not require a Session.
 - `timezone` (text): Timezone
 
+## `workflow.store.adopt`
+
+**Copy a Store Workflow** — Copy a pinned Store publication and its bundled members to the requester Account. Automation recipes stay inert.
+
+- Safety: `safe`; side effect: `write`.
+- Approval: `optional` result; `deferred` flow.
+- Request admission: `account_automation` — subject to surface, access, grant and approval policy.
+- Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
+- Also surfaced on: `ui`, `voice`, `agent`, `mcp`, `cli`, `rpc`, `api`.
+
+### Input guidance
+
+- `source` (json, required): Source
+
+## `workflow.store.updates.apply`
+
+**Update a Store Workflow copy** — Apply an exact Store version. replace_unedited compares the supplied saved-definition snapshot with its accepted Store base and returns needs_choice for local edits; expectedRevision rejects a concurrently changed copy; replace_confirmed explicitly replaces them; copy_separate keeps the existing copy and creates a separate updated Workflow. Automation recipes stay inert.
+
+- Safety: `danger`; side effect: `danger`.
+- Approval: `optional` result; `deferred` flow.
+- Request admission: `account_automation` — subject to surface, access, grant and approval policy.
+- Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
+- Also surfaced on: `ui`, `voice`, `agent`, `mcp`, `cli`, `rpc`, `api`.
+
+### Input guidance
+
+- `definitionId` (json, required): Definition id
+- `expectedRevision` (json, required): Expected revision
+- `metadata` (json, required): Metadata
+- `lineage` (json, required): Lineage
+- `latestVersion` (json, required): Latest version
+- `mode` (json, required): Mode
+- `definition` (json): Definition
+
+## `workflow.store.updates.check`
+
+**Check a Store Workflow copy for updates** — Check a Store Workflow copy for updates through the canonical workflow Action owner.
+
+- Safety: `safe`; side effect: `read`.
+- Approval: `required` result; `blocking` flow.
+- Request admission: `account_automation` — subject to surface, access, grant and approval policy.
+- Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
+- Also surfaced on: `ui`, `voice`, `agent`, `mcp`, `cli`, `rpc`, `api`.
+
+### Input guidance
+
+- `kind` (text): Kind
+- `lineage` (json, required): Lineage
+- `definition` (json, required): Definition
+
+## `workflow.store.version`
+
+**Read an exact Store Workflow version** — Read an exact Store Workflow version through the canonical workflow Action owner.
+
+- Safety: `safe`; side effect: `read`.
+- Approval: `required` result; `blocking` flow.
+- Request admission: `account_automation` — subject to surface, access, grant and approval policy.
+- Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
+- Also surfaced on: `ui`, `voice`, `agent`, `mcp`, `cli`, `rpc`, `api`.
+
+### Input guidance
+
+- `lineage` (json, required): Lineage
+- `latestVersion` (text, required): Latest version
+
 ## `workflow.subjects.list`
 
 **List saved health checks** — List saved health checks through the canonical workflow Action owner.
@@ -31578,8 +31825,10 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `observationOnly` (json): Observation only
 - `armingCustody` (json): Arming custody
 - `termsAcceptance` (json): Terms acceptance
+- `armingIssuer` (json): Arming issuer
 - `display` (json): Display
 - `approvalProfileId` (json): Approval profile id
+- `privateProvisionArm` (json): Private provision arm
 - `executionTarget` (json): Execution target
 - `inputs` (json): Inputs
 - `visibleTeamId` (json): Visible team id
@@ -31592,6 +31841,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `deploymentEnvironment` (json): Deployment environment
 - `actionApproval` (json): Action approval
 - `cloudDataView` (json): Cloud data view
+- `hostedDeliverySelection` (json): Hosted delivery selection
 - `includeEventDefinition` (json): Include event definition
 - `name` (json): Name
 
@@ -31623,6 +31873,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `deploymentBackupEnvironment` (json): Deployment backup environment
 - `healthSource` (json): Health source
 - `lifetimeSession` (json): Lifetime session
+- `dataViewReview` (json): Data view review
 - `triggerId` (json): Trigger id
 
 ## `workflow.trigger.remove`
@@ -31689,6 +31940,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `confirmLegacyConversion` (boolean, required): Store reviewed workflow without end-to-end encryption
 - `armingCustody` (json): Arming custody
 - `termsAcceptance` (json): Terms acceptance
+- `armingIssuer` (json): Arming issuer
 
 ## `workflow.validate`
 
