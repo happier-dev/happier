@@ -40,7 +40,7 @@ test('exact source transfers serialize per worker and release before dispatch co
     ssh: alias => ({ alias }),
     listRefs: async () => '',
     push: async ({ alias }) => {
-      if (alias === 'nl3') {
+      if (alias === 'windows1-linux') {
         otherWorkerOverlapped = activeOnNl1 > 0;
         otherWorkerPush.resolve();
         return { status: 0 };
@@ -60,7 +60,7 @@ test('exact source transfers serialize per worker and release before dispatch co
     },
   };
   const submit = (worker, state, signal = t.signal) => runExactTreeValidation({
-    repo, workers: [worker], transport, request: { green: tree },
+    repo, workers: [worker], transport, request: { green: tree, resourceClass: 'focused-validation' },
     env: { HAPPIER_COMMIT_TYPECHECK_DIR: join(repo, state) }, signal,
   });
 
@@ -69,14 +69,14 @@ test('exact source transfers serialize per worker and release before dispatch co
   const queued = submit('nl1', 'other-state');
   const controller = new AbortController();
   const cancelled = assert.rejects(submit('nl1', 'cancelled-state', controller.signal), { name: 'AbortError' });
-  const independent = submit('nl3', 'state');
-  await otherWorkerPush.promise;
+  const independent = submit('windows1-linux', 'state');
+  await Promise.race([independent, otherWorkerPush.promise]);
   controller.abort();
   releaseFirstPush.resolve();
 
   const results = await Promise.all([first, queued, independent]);
   await cancelled;
-  assert.ok(results.every(result => result.status === 0));
+  for (const result of results) assert.equal(result.status, 0, JSON.stringify(result));
   assert.equal(peakOnNl1, 1, 'same-worker Git pushes must not overlap');
   assert.equal(workerPushes, 2, 'cancelled waiters must not start a Git push');
   assert.equal(workerDispatches, 2);

@@ -77,6 +77,7 @@ export const ROLLING_APP_SCOPES = Object.freeze(['apps/server', 'apps/cli', 'app
 const BROAD_SCOPE = 'broad';
 const RUNTIME_ENTRY_LANE = 'entryloads';
 const LINUX_GIT_WORKERS = ['nl1', 'windows2-linux', 'mac3-linux', 'nl3', 'linux1'];
+const LINUX_EXACT_GIT_WORKERS = [...LINUX_GIT_WORKERS, 'windows1-linux'];
 const CHANGED_TESTS_LANE = 'changed-tests';
 const COHERENCE_LANE = 'coherence';
 const EXACT_TESTS_LANE = 'exact-tests';
@@ -2397,7 +2398,9 @@ function gitTreeWorker({ repo, state, env, log, workers, lane = '', entry, trans
     const rollingCli = activeWorkers && rankingScope === 'apps/cli';
     const pool = transport ? filterExecutionWorkers(workers ?? [], env)
       : (workers ?? configured).filter(worker => connections.has(worker));
-    const remaining = new Set(rollingCli || exactTests ? pool.filter(worker => LINUX_GIT_WORKERS.includes(worker)) : pool);
+    // The projected pool already applies each target's configured admission classes.
+    const supportedWorkers = exactTests ? LINUX_EXACT_GIT_WORKERS : rollingCli ? LINUX_GIT_WORKERS : null;
+    const remaining = new Set(supportedWorkers ? pool.filter(worker => supportedWorkers.includes(worker)) : pool);
     const lockScope = lane === RUNTIME_ENTRY_LANE
       ? `${WORKER_STATE}/${slug}/lane-${lane}/worktree.lock` : undefined;
     let exact;
@@ -2544,7 +2547,7 @@ function gitTreeWorker({ repo, state, env, log, workers, lane = '', entry, trans
 export async function runExactTreeValidation({ repo, toolingTree, request, signal, env = process.env, transport, workers, replaceExactClient }) {
   const state = commitPackageTypecheckStateDir(repo, env);
   mkdirSync(state, { recursive: true });
-  const dispatch = gitTreeWorker({ repo, state, env, transport, log: console.error, lane: EXACT_TESTS_LANE, workers: workers ?? (transport ? LINUX_GIT_WORKERS : undefined),
+  const dispatch = gitTreeWorker({ repo, state, env, transport, log: console.error, lane: EXACT_TESTS_LANE, workers: workers ?? (transport ? LINUX_EXACT_GIT_WORKERS : undefined),
     resourceClass: request.resourceClass, rankingScope: EXACT_TESTS_LANE, replaceExactClient,
     entry: 'scripts/testing/runExactTree.mjs' });
   return await dispatch([...new Set([request.red, request.green].filter(Boolean))], {
