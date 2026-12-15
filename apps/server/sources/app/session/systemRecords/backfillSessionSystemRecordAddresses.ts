@@ -15,8 +15,7 @@ export const SESSION_SYSTEM_RECORD_BACKFILL_PAGE_MAX = 500;
 
 const sql = loadDefaultPrismaClientModule().Prisma;
 
-type BackfillClient = Pick<Prisma.TransactionClient, "sessionSystemRecord" | "$queryRawUnsafe">
-    & Partial<Pick<Prisma.TransactionClient, "$executeRawUnsafe">>;
+type BackfillClient = Pick<Prisma.TransactionClient, "$queryRawUnsafe" | "$executeRawUnsafe">;
 type SessionSystemRecordAuditClient = Pick<Prisma.TransactionClient, "sessionSystemRecord">;
 
 type ExpandedAddressRow = Readonly<{
@@ -78,7 +77,7 @@ export async function backfillSessionSystemRecordAddressesPage(params: Readonly<
     });
 
     let updated = 0;
-    if (rows.length > 1 && typeof params.db.$executeRawUnsafe === "function") {
+    if (rows.length > 0) {
         const prepared = rows.map((row) => ({
             id: row.id,
             keys: deriveSessionSystemRecordAddressKeys({
@@ -98,8 +97,6 @@ export async function backfillSessionSystemRecordAddressesPage(params: Readonly<
         const namespaceKeyCol = identifier("namespaceAddressKey");
         const recordKeyCol = identifier("recordAddressKey");
         const versionCol = identifier("version");
-        const updatedAtCol = identifier("updatedAt");
-        const now = new Date();
         for (const chunk of portableQueryChunks({ values: prepared, bindingsPerValue: 5, fixedBindings: 3 })) {
             const nsCases = sql.join(
                 chunk.map((item) => sql.sql`WHEN ${item.id} THEN ${item.keys.namespaceAddressKey}`),
@@ -110,14 +107,14 @@ export async function backfillSessionSystemRecordAddressesPage(params: Readonly<
                 " ",
             );
             const idList = sql.join(chunk.map((item) => sql.sql`${item.id}`));
+            // Addressing an old record leaves its updatedAt alone; that time still orders a Session's records.
             const statement = sql.sql`
                 UPDATE ${table}
                 SET ${ownerKindCol} = ${"host"},
                     ${pluginIdCol} = NULL,
                     ${namespaceKeyCol} = CASE ${idCol} ${nsCases} ELSE ${namespaceKeyCol} END,
                     ${recordKeyCol} = CASE ${idCol} ${recCases} ELSE ${recordKeyCol} END,
-                    ${versionCol} = 1,
-                    ${updatedAtCol} = ${now}
+                    ${versionCol} = 1
                 WHERE ${idCol} IN (${idList})
             `;
             // Generated clients can use different Sql classes. Send the dialect's
@@ -126,26 +123,6 @@ export async function backfillSessionSystemRecordAddressesPage(params: Readonly<
                 dialect === "postgres" ? statement.text : statement.sql,
                 ...statement.values,
             ));
-        }
-    } else {
-        for (const row of rows) {
-            const keys = deriveSessionSystemRecordAddressKeys({
-                ownerKind: "host",
-                pluginId: null,
-                namespace: row.namespace,
-                localId: row.localId,
-            });
-            const result = await params.db.sessionSystemRecord.updateMany({
-                where: { id: row.id },
-                data: {
-                    ownerKind: "host",
-                    pluginId: null,
-                    namespaceAddressKey: keys.namespaceAddressKey,
-                    recordAddressKey: keys.recordAddressKey,
-                    version: 1,
-                },
-            });
-            updated += result.count;
         }
     }
 

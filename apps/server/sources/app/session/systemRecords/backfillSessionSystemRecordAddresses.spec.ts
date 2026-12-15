@@ -64,11 +64,11 @@ describe("backfillSessionSystemRecordAddressesPage", () => {
                 localId: "memory:synopsis:v1:1",
             }];
         });
-        const updateMany = vi.fn(async () => ({ count: 1 }));
+        const executeRawUnsafe = vi.fn(async (_statement: string, ..._values: readonly unknown[]) => 1);
         // Prisma is the system boundary; this fixture records the generated statement and result write.
         const db = {
             $queryRawUnsafe: queryRawUnsafe,
-            sessionSystemRecord: { updateMany },
+            $executeRawUnsafe: executeRawUnsafe,
         } as unknown as Parameters<typeof backfillSessionSystemRecordAddressesPage>[0]["db"];
 
         await expect(backfillSessionSystemRecordAddressesPage({
@@ -90,16 +90,17 @@ describe("backfillSessionSystemRecordAddressesPage", () => {
         expect(sql).not.toContain("record-zero");
         expect(sql).not.toContain("LIMIT 25");
         expect(capturedValues).toEqual(["record-zero", 25]);
-        expect(updateMany).toHaveBeenCalledWith(expect.objectContaining({
-            where: { id: "record-one" },
-        }));
+        const [statement, ...boundValues] = executeRawUnsafe.mock.calls[0] ?? [];
+        expect(statement).toContain(`UPDATE ${expectedTable}`);
+        expect(statement).not.toContain("record-one");
+        expect(boundValues).toContain("record-one");
     });
 
     it("numbers the PostgreSQL limit placeholder from the first bound value when no cursor exists", async () => {
         const queryRawUnsafe = vi.fn(async () => []);
         const db = {
             $queryRawUnsafe: queryRawUnsafe,
-            sessionSystemRecord: { updateMany: vi.fn() },
+            $executeRawUnsafe: vi.fn(),
         } as unknown as Parameters<typeof backfillSessionSystemRecordAddressesPage>[0]["db"];
 
         await expect(backfillSessionSystemRecordAddressesPage({

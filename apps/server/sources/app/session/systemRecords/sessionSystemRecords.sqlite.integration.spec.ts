@@ -18,12 +18,14 @@ import { deriveSessionSystemRecordAddressKeys } from "./sessionSystemRecordAddre
 import { inTx } from "@/storage/inTx";
 import { markAccountChanged } from "@/app/changes/markAccountChanged";
 import { runSessionSystemRecordBackfillOperator } from "./sessionSystemRecordBackfillOperator";
+import { backfillSessionSystemRecordAddressesPage } from "./backfillSessionSystemRecordAddresses";
 import {
     initializeSessionSystemRecordsProtocolV1Activation,
     resetSessionSystemRecordsProtocolV1ActivationForTests,
 } from "./sessionSystemRecordProtocolContract";
 import {
     deleteSessionSystemRecordV1,
+    getLatestSessionSystemRecord,
     getSessionSystemRecord,
     upsertSessionSystemRecord,
     upsertSessionSystemRecordV1,
@@ -947,6 +949,70 @@ describe("SessionSystemRecord CONTRACT on SQLite", () => {
                 outcome: "verification_failed",
                 audit: { nullRows: 0, mismatchedRows: 1 },
             });
+        } finally {
+            await db.session.delete({ where: { id: session.id } });
+            await db.account.delete({ where: { id: account.id } });
+        }
+    }, 120_000);
+
+    it.each([
+        ["in one page", 100],
+        ["one record per page", 1],
+    ] as const)("keeps a Session's newest 0.2 synopsis latest through the address backfill (%s)", async (_pages, limit) => {
+        const suffix = randomUUID();
+        const { account, session } = await createAccountAndSession(`synopsis-time-${suffix}`);
+        // 0.2 keeps one synopsis per seqTo. The newer one gets the smaller id, so only the stored time names it latest.
+        const write = async (id: string, seqTo: number, updatedAt: Date) => {
+            const created = await upsertSessionSystemRecord({ authentication,
+                actorUserId: account.id,
+                sessionId: session.id,
+                namespace: "memory",
+                kind: "synopsis.v1",
+                localId: `memory:synopsis:v1:${seqTo}`,
+                content: { t: "plain", v: { v: 1, seqTo, updatedAtMs: updatedAt.getTime(), synopsis: `through ${seqTo}` } },
+            });
+            if (!created.ok) throw new Error("Expected the synopsis write to succeed");
+            return await db.sessionSystemRecord.update({
+                where: { id: created.record.id },
+                data: { id, updatedAt },
+                select: { id: true, namespace: true, localId: true, updatedAt: true },
+            });
+        };
+        try {
+            const newer = await write(`ssr-a-${suffix}`, 2, new Date("2026-03-02T00:00:00.000Z"));
+            const older = await write(`ssr-b-${suffix}`, 1, new Date("2026-03-01T00:00:00.000Z"));
+            // The final schema has no unaddressed rows; this stands in for the backfill's id-ordered read of 0.2 rows.
+            const legacy = [newer, older].map(({ id, namespace, localId }) => ({ id, namespace, localId }));
+            const backfillDb = {
+                sessionSystemRecord: db.sessionSystemRecord,
+                $executeRawUnsafe: db.$executeRawUnsafe.bind(db),
+                $queryRawUnsafe: async (_query: string, ...values: unknown[]) => {
+                    const [afterId, pageLimit] = values.length === 2 ? values : [undefined, values[0]];
+                    return legacy.filter((row) => afterId === undefined || row.id > String(afterId)).slice(0, Number(pageLimit));
+                },
+            };
+            let afterId: string | undefined;
+            do {
+                const page = await backfillSessionSystemRecordAddressesPage({
+                    db: backfillDb as never, provider: "sqlite", limit, ...(afterId === undefined ? {} : { afterId }),
+                });
+                afterId = page.nextAfterId ?? undefined;
+            } while (afterId !== undefined);
+
+            const latest = await getLatestSessionSystemRecord({ authentication,
+                actorUserId: account.id,
+                sessionId: session.id,
+                namespace: "memory",
+                kind: "synopsis.v1",
+            });
+            expect(latest).toMatchObject({ ok: true, record: { localId: "memory:synopsis:v1:2" } });
+            const stored = await db.sessionSystemRecord.findMany({
+                where: { sessionId: session.id }, orderBy: { id: "asc" }, select: { updatedAt: true, version: true },
+            });
+            expect(stored).toEqual([
+                { updatedAt: newer.updatedAt, version: 1 },
+                { updatedAt: older.updatedAt, version: 1 },
+            ]);
         } finally {
             await db.session.delete({ where: { id: session.id } });
             await db.account.delete({ where: { id: account.id } });
