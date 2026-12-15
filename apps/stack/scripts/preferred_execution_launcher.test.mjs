@@ -3214,6 +3214,42 @@ test('exact compiler placement skips a hard-capacity refusal and keeps a tempora
   }
 });
 
+test('AUTO probes and books a prepared start with a consistent admission identity', { skip: process.platform !== 'linux' }, async t => {
+  const declared = ['--identity-cwd=apps/cli', '--projects=apps/cli', '--identity-arg=happier-prepared-daemon-start'];
+  const fallbackEntry = '--identity-arg=./apps/stack/bin/hstack-exec';
+  for (const [description, identity, expected, excluded] of [
+    ['explicit entry', declared, declared, /--identity-arg=\.\/apps\/stack\/bin\/hstack-exec/u],
+    ['projects only', ['--projects=apps/cli'],
+      ['--projects=.', fallbackEntry], /(?<!=)--projects=apps\/cli/u],
+  ]) await t.test(description, async t => {
+    const fixture = await placementFleet(t, {
+      nl3: placementSample({ availableKiB: gibKiB(8), unreservedKiB: gibKiB(8),
+        achievableKiB: gibKiB(8), ceilingKiB: gibKiB(8), identityFloorKiB: gibKiB(2), expectedStartMs: 0 }),
+    });
+    const ssh = join(fixture.binDir, 'ssh');
+    const trace = join(fixture.root, 'prepared-start-ssh.log');
+    await executable(`${ssh}.real`, await readFile(ssh, 'utf8'));
+    await executable(ssh, `#!/bin/sh
+case "$*" in *getconf*|*remote_execution_custody.sh*) printf '%s\\n' "$*" >> ${JSON.stringify(trace)} ;; esac
+exec ${JSON.stringify(`${ssh}.real`)} "$@"
+`);
+    const result = spawnSync('/bin/sh', [launcher, '--', './apps/stack/bin/hstack-exec',
+      '--heavyweight-admission', '--class=validation', ...identity, '--', 'bash', '-c', 'true'], fixture.invocation);
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(result.stdout, 'remote:nl3\n');
+    const requests = (await readFile(trace, 'utf8')).split('\n');
+    const probe = requests.find(line => line.includes('--heavyweight-memory-sample'));
+    const booking = requests.map(line => /--heavyweight-admission (.*?) -- bash -c /u.exec(line)?.[1]).find(Boolean);
+    assert.ok(probe, 'AUTO asks the broker to size a named validation identity');
+    assert.ok(booking, 'AUTO books validation through the worker admission owner');
+    for (const request of [probe, booking]) {
+      assert.ok(request.includes('--class=validation'));
+      for (const option of expected) assert.ok(request.includes(option), option);
+      assert.doesNotMatch(request, excluded);
+    }
+  });
+});
+
 test('routed admission carries the authoritative checkout tree across a Git-free mirror', { skip: process.platform !== 'linux' }, async t => {
   const fixture = await placementFleet(t, {
     nl1: placementSample({ availableKiB: gibKiB(16), unreservedKiB: gibKiB(16), achievableKiB: gibKiB(16) }),

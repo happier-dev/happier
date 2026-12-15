@@ -919,19 +919,19 @@ async function main(argv) {
     let result;
     const needsAdmission = request.scope && (request.scope !== 'tooling' || request.projects.length);
     if (needsAdmission && process.platform !== 'win32' && !compilerAdmitted) {
-      const { resolveCoherenceCompilerClass } = await import('../../apps/stack/scripts/utils/dev_targets/remote_commands.mjs');
       const scope = !measureFullCoherenceMemory && !bundledPluginSources && rootPaths?.length && request.scope !== 'tooling'
         ? 'scoped' : request.scope;
-      const compilerClass = resolveCoherenceCompilerClass(request.projects, { repoRoot: repo, scope });
-      const admission = [`--class=${compilerClass}`, `--projects=${request.projects.join('\n')}`];
       const controller = process.platform === 'linux' && !onWorker && existsSync(join(repo, 'apps/stack/bin/hstack-exec'));
       const measuredScope = !queueFirst && controller && request.scope === 'scoped' && hasScopedCoherenceFloor(launcher, request.projects, checker);
       if (controller && request.scope !== 'tooling' && !measuredScope) {
         const compare = workerCommitTypeCoherence({ repo, state: commitPackageTypecheckStateDir(repo), measureFullCoherenceMemory });
-        result = await compare({ base: request.result.base, tree: request.result.tree, rootPaths, bundledPluginSources, projects: request.projects, compilerClass, queueFirst,
+        result = await compare({ base: request.result.base, tree: request.result.tree, rootPaths, bundledPluginSources, projects: request.projects, scope, queueFirst,
           followHead: argv.includes('--follow-head') });
       } else {
         if (queueFirst && !onWorker) throw new Error('--queue-first requires a Linux worker');
+        const { resolveCoherenceCompilerClass } = await import('../../apps/stack/scripts/utils/dev_targets/remote_commands.mjs');
+        const compilerClass = resolveCoherenceCompilerClass(request.projects, { repoRoot: repo, scope });
+        const admission = [`--class=${compilerClass}`, `--projects=${request.projects.join('\n')}`];
         // Release discovery's heap while the local broker queues, then keep
         // the compiler child in the same reservation.
         process.execve(launcher, [launcher, '--heavyweight-admission', ...admission,

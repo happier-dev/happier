@@ -2632,12 +2632,10 @@ export function affectsCoherenceProjects({ closureRoots, packetPaths, paths }) {
 export function workerCommitTypeCoherence({ repo, state, env = process.env,
   workers = ['nl3', 'nl1'], transport, log = console.error, measureFullCoherenceMemory = false }) {
   const git = gitAt(repo);
-  return async ({ base, tree, rootPaths, bundledPluginSources, projects = [], compilerClass, toolingTree, signal, queueFirst, followHead = false }) => {
-    if (measureFullCoherenceMemory) compilerClass = COMMIT_TYPE_COHERENCE_ADMISSION_CLASS;
-    if (compilerClass === undefined) {
-      const { resolveCoherenceCompilerClass } = await import('../../apps/stack/scripts/utils/dev_targets/remote_commands.mjs');
-      compilerClass = resolveCoherenceCompilerClass(projects, { repoRoot: repo, scope: bundledPluginSources ? 'full' : 'scoped' });
-    }
+  return async ({ base, tree, rootPaths, bundledPluginSources, projects = [], scope = bundledPluginSources ? 'full' : 'scoped',
+    toolingTree, signal, queueFirst, followHead = false }) => {
+    const { resolveCoherenceCompilerClass } = await import('../../apps/stack/scripts/utils/dev_targets/remote_commands.mjs');
+    const compilerClass = resolveCoherenceCompilerClass(projects, { repoRoot: repo, scope: measureFullCoherenceMemory ? 'full' : scope });
     const dispatch = gitTreeWorker({ repo, state, env, log, workers: measureFullCoherenceMemory ? ['nl3'] : workers, transport,
       lane: COHERENCE_LANE, entry: 'scripts/workspaces/commitPackageTypecheck.mjs', resourceClass: compilerClass,
       rankingScope: 'packages', toolPaths: [...GIT_WORKER_TOOL_PATHS, ...COHERENCE_TOOL_PATHS] });

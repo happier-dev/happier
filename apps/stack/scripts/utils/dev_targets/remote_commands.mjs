@@ -32,7 +32,7 @@ import { resolveRemoteValidationPlacementClass } from './validation_preparation_
 import { readShellCommandLines, readShellCommandPrefix, workspaceBuildCommands, workspaceBuildSequence } from './shell_command_sequence.mjs';
 import { HOST_ADMISSION_OBSERVATION, HOST_OBSERVATION_PROGRAMS } from './host_observation.mjs';
 import { COMPILER_NATIVE_TEST_FILES, COMPILER_TEST_SUITES, refineCompilerSuiteSelection } from './compiler_test_suites.mjs';
-import { COMMIT_TYPE_COHERENCE_ADMISSION_CLASS, FOCUSED_TEST_ADMISSION_CLASSES, HEAVYWEIGHT_COMMAND_RESOURCES, LEGACY_VALIDATION_ADMISSION_CLASSES, SOURCE_RELOAD_ADMISSION_CLASS, SOURCE_WEB_EXPORT_ADMISSION_CLASS, SOURCE_WEB_EXPORT_MEMORY as EXPORT_MEMORY, SOURCE_WEB_EXPORT_MEMORY_SEGMENTS as EXPORT_MEMORY_SEGMENTS, isTypeScriptCompilationClass, resolveSourceWebExportMemoryFloorKiB, resolveColdAdmissionCpuCost, usesElasticAdmissionWorkers } from './command_resources.mjs';
+import { COMMIT_TYPE_COHERENCE_ADMISSION_CLASS, FOCUSED_TEST_ADMISSION_CLASSES, HEAVYWEIGHT_COMMAND_RESOURCES, LEGACY_VALIDATION_ADMISSION_CLASSES, SOURCE_RELOAD_ADMISSION_CLASS, SOURCE_WEB_EXPORT_ADMISSION_CLASS, SOURCE_WEB_EXPORT_MEMORY as EXPORT_MEMORY, SOURCE_WEB_EXPORT_MEMORY_SEGMENTS as EXPORT_MEMORY_SEGMENTS, isTypeScriptCompilationClass, resolveHeavyweightMemoryFloorKiB, resolveColdAdmissionCpuCost, usesElasticAdmissionWorkers } from './command_resources.mjs';
 export { HEAVYWEIGHT_COMMAND_RESOURCES, LEGACY_VALIDATION_ADMISSION_CLASSES, SOURCE_RELOAD_ADMISSION_CLASS } from './command_resources.mjs';
 
 // Both dispatchers evaluate this policy. The native artifact is generated once,
@@ -137,31 +137,8 @@ const validation = { validation: '1', bootstrap: '1', heavyClass: 'validation' }
 // These historical runtime/compilation classes and package-dist are not Q1-complete:
 // removing their legacy margin still needs successful class calibration.
 
-// 2026-10-23 nl1 Linux x64 cold exports: one thread's conservative live-tree
-// VmHWM sum was 8,236,000 KiB; 47 threads' concurrent RSS peak was 32,907,788
-// KiB. The serial endpoint intentionally uses the larger HWM metric; the
-// 47-thread endpoint used the then-installed serializer correction.
-// Intermediate validation on 2026-10-23, upstream Expo55.0.13 at eight threads:
-// cold RSS 11,196,764 KiB (Metro 1,628,336 ms, zero transform hits); a separate
-// warm retry reached 12,711,296 KiB. Retain the larger observed eight-thread
-// RSS rather than assuming cold is always larger. Both are off the endpoint
-// line, so interpolate piecewise through that measured knot. Moving source
-// and CPU allowances differ; these are estimates, not certified maxima.
-// 2026-10-30 completed finite export: RSS 11,316,692/live-HWM 11,723,928 KiB,
-// 105,073 all-task snapshots, zero unreadable processes; SYSTEMIC-DELETE/
-// step10-continuation-six-source-web-export-measurement.log. Keep the larger
-// recorded peaks above and round without a blanket margin (owner Q1).
-const HEAVYWEIGHT_MEMORY_KIB = Object.freeze(Object.fromEntries(
-  Object.entries(HEAVYWEIGHT_COMMAND_RESOURCES).map(([name, resource]) => [name, resource.memoryKiB])));
 const HEAVYWEIGHT_COMPILE_CLASSES = ['compilation', 'compilation-ui', 'compilation-ui-tsrs', 'compilation-cli', 'compilation-server', 'package-dist', 'runtime-build', 'native-custody'];
-export { SOURCE_WEB_EXPORT_ADMISSION_CLASS };
-
-export function resolveHeavyweightMemoryFloorKiB(className, { workers } = {}) {
-  const floor = className === SOURCE_WEB_EXPORT_ADMISSION_CLASS && Number.isSafeInteger(workers) && workers > 0
-    ? resolveSourceWebExportMemoryFloorKiB(workers)
-    : HEAVYWEIGHT_MEMORY_KIB[className] ?? HEAVYWEIGHT_MEMORY_KIB.compilation;
-  return floor;
-}
+export { resolveHeavyweightMemoryFloorKiB, SOURCE_WEB_EXPORT_ADMISSION_CLASS };
 function largestHeavyweightClass(...classes) {
   return classes.filter(Boolean).reduce((largest, candidate) => !largest
     || resolveHeavyweightMemoryFloorKiB(candidate) > resolveHeavyweightMemoryFloorKiB(largest) ? candidate : largest, '');
@@ -387,7 +364,7 @@ const FINAL_COMMAND_RULES = [
   { when: { command: ['node', 'nodejs'], entry: ['buildTypeScriptPackageDist.mjs'], noCheck: ['1'] }, set: { heavyClass: 'package-dist' } },
   // Carry the explicit envelope into placement before its payload starts.
   { when: { admissionWrapper: ['1'] }, set: { heavyClass: 'compilation' } },
-  ...Object.keys(HEAVYWEIGHT_MEMORY_KIB).map(heavyClass => ({
+  ...Object.keys(HEAVYWEIGHT_COMMAND_RESOURCES).map(heavyClass => ({
     when: { admissionWrapper: ['1'], admissionClass: [heavyClass] }, set: { heavyClass },
   })),
   { when: { admissionWrapper: ['1'], admissionClass: LEGACY_VALIDATION_ADMISSION_CLASSES }, set: { heavyClass: 'validation' } },
@@ -833,17 +810,22 @@ export function resolveSessionTestPreparation(facts, policy, { repoRoot, toolsRe
 }
 
 export function resolveExactTreeRunnerPlacement(commandArgs, options) {
+  const { resourceClass: declaredClass } = options;
+  const component = options.cwd?.split('/').slice(0, 2).join('/');
+  const validationClass = declaredClass ?? ({ 'apps/ui': 'focused-validation-ui', 'apps/cli': 'focused-validation-cli' }[component]
+    ?? 'focused-validation');
+  if (!commandArgs.length) return { resourceClass: validationClass };
   let args = commandArgs;
   if (['sh', 'bash'].includes(commandBasename(args[0])) && args[1] === '-c') {
     // The Today contract passes its file as a final positional argument. Only
     // inspect the literal command prefix for placement, never expand the shell.
     const script = args[2]?.replace(/\s+"\$[1-9]"\s*$/u, '');
     const sequence = script && workspaceBuildSequence(script);
-    if (!sequence) return {};
+    if (!sequence) return { resourceClass: validationClass };
     if (sequence.commands.length === 1) args = sequence.commands[0];
     else {
       const payload = staticDirectoryCommand(sequence, options);
-      if (!payload) return {};
+      if (!payload) return { resourceClass: validationClass };
       args = payload.args;
       options = payload;
     }
@@ -856,14 +838,14 @@ export function resolveExactTreeRunnerPlacement(commandArgs, options) {
   if (policy.kind === 'typecheck') {
     // Use the ordinary project envelope without loading the local compiler
     // to refine single-file checks before the judged tree is installed.
-    return { resourceClass: policy.heavyClass };
+    return { resourceClass: declaredClass ?? policy.heavyClass ?? validationClass };
   }
   // Sparse callers can omit apps/cli. The coordinating launcher supplies
   // the tool declaration used for placement before the judged tree is installed.
   const { preparationScope, requiredTools = policy.requiredTools } = resolveSessionTestPreparation(facts, policy, {
     repoRoot: options.repoRoot, toolsRepoRoot: COMMAND_REPO_ROOT, env: options.env,
   });
-  return { requiredTools, ...(preparationScope ? { preparationScope } : {}) };
+  return { resourceClass: validationClass, requiredTools, ...(preparationScope ? { preparationScope } : {}) };
 }
 
 export function resolveCoherenceCompilerClass(projects, { repoRoot, scope }) {
@@ -1556,11 +1538,11 @@ export function renderNativeCommandPolicy() {
     `heavyweight_host_memory_floor_class() { case "$1" in ${HOST_MEMORY_FLOOR_CLASSES.join('|')}) return 0 ;; *) return 1 ;; esac; }`,
     'heavyweight_memory_floor_kib() {',
     '  case "$1" in',
-    ...Object.entries(HEAVYWEIGHT_MEMORY_KIB).map(([key, value]) => '    ' + key + ') heavyweight_policy_floor=' + posixQuote(String(value)) + ' ;;'),
+    ...Object.keys(HEAVYWEIGHT_COMMAND_RESOURCES).map(name => `    ${name}) heavyweight_policy_floor=${posixQuote(String(resolveHeavyweightMemoryFloorKiB(name)))} ;;`),
     // Historical dispatch labels are validation, while unrecognized resource
     // classes must not silently acquire a smaller compilation envelope.
-    ...LEGACY_VALIDATION_ADMISSION_CLASSES.map(name => '    ' + name + ') heavyweight_policy_floor=' + posixQuote(String(HEAVYWEIGHT_MEMORY_KIB.validation)) + ' ;;'),
-    '    *) heavyweight_policy_floor=' + posixQuote(String(HEAVYWEIGHT_MEMORY_KIB.compilation)) + ' ;;',
+    ...LEGACY_VALIDATION_ADMISSION_CLASSES.map(name => `    ${name}) heavyweight_policy_floor=${posixQuote(String(resolveHeavyweightMemoryFloorKiB('validation')))} ;;`),
+    `    *) heavyweight_policy_floor=${posixQuote(String(resolveHeavyweightMemoryFloorKiB()))} ;;`,
     '  esac',
     '  if [ "$1" = source-web-export ]; then',
     '    case "${3-}" in \'\'|*[!0-9]*|0) ;;',

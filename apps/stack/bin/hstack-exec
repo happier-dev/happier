@@ -1448,17 +1448,19 @@ runs_admission_script() {
   return 1
 }
 add_admission_identity_arguments() {
-  # A judged tree may have a different component from the primary checkout.
-  # Rank its explicit admission identity without running its payload.
-  if [ "$select_git_worker" = 1 ] && [ "${policy_admissionWrapper-0}" = 1 ]; then
+  # Placement and booking both use the declared payload identity when it
+  # names an entry. Partial metadata keeps the routed command's fallback.
+  if [ "${policy_admissionWrapper-0}" = 1 ]; then
     admission_identity_options=
+    admission_identity_has_entry=0
     for option in "$@"; do
       case "$option" in
         --) break ;;
         --identity-cwd=*|--projects=*|--identity-arg=*) admission_identity_options="$admission_identity_options $(quote_remote "$option")" ;;
       esac
+      case "$option" in --identity-arg=?*) admission_identity_has_entry=1 ;; esac
     done
-    [ -z "$admission_identity_options" ] || return 0
+    [ "$admission_identity_has_entry" = 0 ] || return 0
   fi
   admission_identity_options=" $(quote_remote "--identity-cwd=$relative_cwd") $(quote_remote --projects=.)"
   if runs_admission_script "$@"; then set -- "$1" "$2" "$policy_admissionScript"; fi

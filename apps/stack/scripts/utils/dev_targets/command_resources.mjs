@@ -8,6 +8,14 @@ export const COMMIT_TYPE_COHERENCE_ADMISSION_CLASS = 'gate-type-coherence';
 export const COMMIT_TYPE_COHERENCE_WORKTREE_SLOTS = 4;
 // Qualifies the reservation without changing the historical project identity.
 export const COMMIT_TYPE_COHERENCE_SCOPED_PROJECT = '@scoped';
+// 2026-10-23 nl1 Linux x64 cold exports: one thread's conservative live-tree
+// VmHWM sum was 8,236,000 KiB; 47 threads' concurrent RSS peak was 32,907,788
+// KiB. At eight threads the larger warm-run RSS was 12,711,296 KiB. Piecewise
+// interpolation retains that measured point. The 2026-10-30 finite export
+// reached 11,316,692 KiB RSS and 11,723,928 KiB live-tree HWM across 105,073
+// samples with no unreadable processes (SYSTEMIC-DELETE/step10-continuation-
+// six-source-web-export-measurement.log). These estimates round the larger
+// recorded peaks without a blanket margin (owner Q1).
 export const SOURCE_WEB_EXPORT_MEMORY = Object.freeze({ serialKiB: 8236000, parallelKiB: 32907788,
   intermediateKiB: 12711296, intermediateThreads: 8, parallelThreads: 47,
   gibKiB: 1024 * 1024 });
@@ -179,6 +187,13 @@ export function resolveNodeOldSpaceMiB(className, memoryLimitBytes = Infinity) {
   if (!resource?.memoryKiB || resource.nativeOnly) return undefined;
   const memoryKiB = Math.min(resource.memoryKiB, memoryLimitBytes / 1024);
   return Math.floor(memoryKiB * NODE_OLD_SPACE_SHARE / 1024);
+}
+
+export function resolveHeavyweightMemoryFloorKiB(className, { workers } = {}) {
+  if (className === SOURCE_WEB_EXPORT_ADMISSION_CLASS && Number.isSafeInteger(workers) && workers > 0) {
+    return resolveSourceWebExportMemoryFloorKiB(workers);
+  }
+  return HEAVYWEIGHT_COMMAND_RESOURCES[className]?.memoryKiB ?? HEAVYWEIGHT_COMMAND_RESOURCES.compilation.memoryKiB;
 }
 
 export const COLD_ADMISSION_CPU_CORES = Object.freeze(Object.fromEntries(
