@@ -4,32 +4,40 @@ import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import test from 'node:test';
 import { createTempFixture } from '../../testkit/core/temp_fixture.mjs';
-import { HEAVYWEIGHT_COMMAND_RESOURCES } from './command_resources.mjs';
+import { COMMAND_MEMORY_MEASUREMENTS, HEAVYWEIGHT_COMMAND_RESOURCES } from './command_resources.mjs';
 import { resolvePackageCommandPolicy, resolveHeavyweightMemoryFloorKiB } from './remote_commands.mjs';
 import { resolveTypeScriptCliInvocation } from '../../../../../scripts/workspaces/resolveTypeScriptCliInvocation.mjs';
 
-test('every calibrated class uses its recorded measured maximum without a margin', async () => {
-  const { COMMAND_MEMORY_MEASUREMENTS } = await import('./command_resources.mjs');
-  assert.ok(COMMAND_MEMORY_MEASUREMENTS);
-  let checked = 0;
+test('peak-calibrated floors round up to the first increment covering the measured maximum', () => {
   for (const [className, measurement] of Object.entries(COMMAND_MEMORY_MEASUREMENTS)) {
-    assert.ok(measurement.samples >= 10, `${className} needs ten real runs`);
-    assert.equal(resolveHeavyweightMemoryFloorKiB(className), Math.ceil(measurement.maxKiB / measurement.roundingKiB) * measurement.roundingKiB);
-    checked += 1;
+    // Declaration comparison records a single cgroup peak rather than a sampled distribution.
+    if (className !== 'gate-declaration-comparison') assert.ok(measurement.samples >= 10, className);
+    const floor = resolveHeavyweightMemoryFloorKiB(className);
+    if (className === 'gate-entry-loads') {
+      // Speculative preparation has its own measurement. Cold admission shares the entry-load budget.
+      assert.equal(floor, resolveHeavyweightMemoryFloorKiB('entry-loads'));
+      continue;
+    }
+    assert.equal(floor % measurement.roundingKiB, 0, className);
+    assert.ok(floor >= measurement.maxKiB && floor - measurement.roundingKiB < measurement.maxKiB, className);
   }
-  assert.equal(checked, Object.keys(COMMAND_MEMORY_MEASUREMENTS).length);
-  assert.ok(checked > 0);
 });
 
+test('cold package builds cover the windows2-linux peak at half-GiB granularity', () => {
+  const measurement = COMMAND_MEMORY_MEASUREMENTS['package-dist'];
+  assert.ok(measurement.maxKiB >= 7_290_444);
+  assert.equal(measurement.roundingKiB, 512 * 1024);
+});
 
-// The K=2 package batch peak rounds to a 5.5 GiB envelope.
-test('package publishers admit at the measured half-GiB-rounded envelope', () => {
-  assert.equal(resolveHeavyweightMemoryFloorKiB('package-dist'), 5.5 * 1024 * 1024);
+test('source producers retain the startup envelope', () => {
   assert.equal(resolveHeavyweightMemoryFloorKiB('source-bundle'), 12 * 1024 * 1024,
     'producer startup has no separate heavy reservation; retain the source envelope');
 });
 
-for (const [compiler, expectedGiB] of [['tsrs', 10], ['microsoft', 20]]) {
+for (const [compiler, expectedClass, defaultPlatforms] of [
+  ['tsrs', 'compilation-ui-tsrs', [['linux', 'x64'], ['linux', 'arm64'], ['darwin', 'arm64']]],
+  ['microsoft', 'compilation-ui', [['darwin', 'x64'], ['win32', 'x64']]],
+]) {
   test(`UI admission consumes the canonical ${compiler} compiler selection at public and leaf entries`, async t => {
     const fixture = await createTempFixture(t, { prefix: 'happier-compiler-resources-' });
     const cwd = fixture.path('apps/ui');
@@ -43,44 +51,41 @@ for (const [compiler, expectedGiB] of [['tsrs', 10], ['microsoft', 20]]) {
     const invocation = resolveTypeScriptCliInvocation({ args, workspaceDir: cwd, repoRoot: fixture.root, env,
       platform: 'linux', arch: 'x64' });
     const admissionClass = invocation.argsPrefix.find(arg => arg.startsWith('--class=')).slice('--class='.length);
-    assert.equal(HEAVYWEIGHT_COMMAND_RESOURCES[admissionClass].memoryKiB, expectedGiB * 1024 * 1024);
+    assert.equal(admissionClass, expectedClass);
+    const expectedKiB = HEAVYWEIGHT_COMMAND_RESOURCES[expectedClass].memoryKiB;
+    if (compiler === 'microsoft') assert.equal(expectedKiB, 20 * 1024 * 1024);
     for (const command of [
       ['node', '../../scripts/workspaces/runTypeScriptCli.mjs', ...args],
       ['pnpm', 'run', 'typecheck'],
     ]) {
       const policy = await resolvePackageCommandPolicy(command, { cwd, repoRoot: fixture.root, env });
       assert.equal(policy.heavyClass, admissionClass);
-      assert.equal(resolveHeavyweightMemoryFloorKiB(policy.heavyClass), expectedGiB * 1024 * 1024);
+      assert.equal(resolveHeavyweightMemoryFloorKiB(policy.heavyClass), expectedKiB);
     }
     const overridden = await resolvePackageCommandPolicy(
       ['env', `HAPPIER_TYPESCRIPT_COMPILER=${compiler}`, 'pnpm', 'run', 'typecheck'],
       { cwd, repoRoot: fixture.root, env: { HAPPIER_TYPESCRIPT_COMPILER: compiler === 'tsrs' ? 'microsoft' : 'tsrs' } });
-    assert.equal(resolveHeavyweightMemoryFloorKiB(overridden.heavyClass), expectedGiB * 1024 * 1024,
+    assert.equal(overridden.heavyClass, expectedClass,
       'command environment assignments must select the same compiler as execution');
     await writeFile(join(cwd, 'package.json'), JSON.stringify({ scripts: {
       typecheck: `env HAPPIER_TYPESCRIPT_COMPILER=${compiler} node ../../scripts/workspaces/runTypeScriptCli.mjs --project tsconfig.json`,
     } }));
     const manifestOverride = await resolvePackageCommandPolicy(['pnpm', 'run', 'typecheck'],
       { cwd, repoRoot: fixture.root, env: { HAPPIER_TYPESCRIPT_COMPILER: compiler === 'tsrs' ? 'microsoft' : 'tsrs' } });
-    assert.equal(resolveHeavyweightMemoryFloorKiB(manifestOverride.heavyClass), expectedGiB * 1024 * 1024,
+    assert.equal(manifestOverride.heavyClass, expectedClass,
       'manifest environment assignments must reach the compiler selection owner');
     // The finalizer and builds use the calibrated general compilation class.
     const build = resolveTypeScriptCliInvocation({ args: ['--build'], admissionClass: 'compilation', env,
       platform: 'linux', arch: 'x64' });
     assert.ok(build.argsPrefix.includes('--class=compilation'));
     assert.equal(resolveHeavyweightMemoryFloorKiB('compilation'), 17 * 1024 * 1024);
-    assert.equal(HEAVYWEIGHT_COMMAND_RESOURCES['package-dist'].memoryKiB, 5.5 * 1024 * 1024);
     const general = resolveTypeScriptCliInvocation({ args: ['--noEmit'], admissionClass: 'compilation', env,
       platform: 'linux', arch: 'x64' });
     assert.ok(general.argsPrefix.includes('--class=compilation'));
-    for (const [platform, arch, selectedGiB] of [
-      ['linux', 'x64', 10], ['linux', 'arm64', 10], ['darwin', 'arm64', 10],
-      ['darwin', 'x64', 20], ['win32', 'x64', 20],
-    ]) {
+    for (const [platform, arch] of defaultPlatforms) {
       const automatic = resolveTypeScriptCliInvocation({ args, workspaceDir: cwd, repoRoot: fixture.root,
         platform, arch, env: {} });
-      assert.equal(HEAVYWEIGHT_COMMAND_RESOURCES[automatic.admissionClass].memoryKiB, selectedGiB * 1024 * 1024,
-        `${platform}/${arch} automatic compiler selection`);
+      assert.equal(automatic.admissionClass, expectedClass, `${platform}/${arch} automatic compiler selection`);
     }
   });
 }
