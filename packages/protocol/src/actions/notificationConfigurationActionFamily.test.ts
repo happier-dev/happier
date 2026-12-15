@@ -3,6 +3,7 @@ import { createActionExecutor, type ActionExecutorDeps } from './actionExecutor.
 import { isApprovalRequiredByActionsSettings, resolveActionApprovalRouting } from './actionApprovalPolicy.js';
 import { normalizeActionsSettingsV1 } from './actionSettings.js';
 import { getActionSpec } from './actionSpecs.js';
+import { ACCOUNT_NOTIFICATION_CONFIGURATION_ACTION_IDS } from './notificationConfigurationActionIds.js';
 import {
   NOTIFICATION_CONFIGURATION_ACTION_IDS,
   NotificationConfigurationActionInputSchemas,
@@ -106,6 +107,24 @@ function expoPushInputSchema() {
   if (!schema) throw new Error('The existing push controls need their public configuration Action');
   return schema;
 }
+
+describe('built-in push agent approval', () => {
+  it.each([
+    { patch: { topics: { machines: false, ready: true } }, required: false },
+    { patch: { enabled: false }, required: true },
+    { patch: { readyIncludeMessageText: true }, required: true },
+    { patch: { requestIncludeMessageText: true }, required: true },
+  ])('routes $patch with approval required: $required', ({ patch, required }) => {
+    const actionId = ACCOUNT_NOTIFICATION_CONFIGURATION_ACTION_IDS.updateExpoPush;
+    const spec = getActionSpec(actionId);
+    const input = spec.inputSchema.parse({ patch });
+    const decision = resolveActionApprovalRouting({ actionId, spec, input,
+      settings: normalizeActionsSettingsV1({ v: 1 }),
+      context: { surface: 'agent', authority: 'account_automation', actionCaller: { kind: 'host' } },
+    });
+    expect(decision.required).toBe(required);
+  });
+});
 
 describe('builtin Expo push configuration Action input', () => {
   it('registers a fixed-membership edit with all six topic fields and a durable channel receipt', () => {

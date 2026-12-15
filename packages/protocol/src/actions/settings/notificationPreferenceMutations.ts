@@ -46,6 +46,11 @@ const NOTIFICATION_TOPIC_PREFERENCES = [
     ['connectedServiceQuotaRecovered', 'connected_service_quota_recovered'],
 ] as const;
 
+export function editsAccountNotificationPreferences(patch: NotificationChannelConfigurationPatch): boolean {
+    return patch.enabled !== undefined || patch.readyIncludeMessageText !== undefined
+        || patch.requestIncludeMessageText !== undefined || NOTIFICATION_TOPIC_PREFERENCES.some(([topic]) => patch.topics?.[topic] !== undefined);
+}
+
 export function readNotificationSoundPreset(policy: AttentionDeliveryPolicyV1): NotificationSoundPreset | 'custom' {
     const sounds = policy.sounds;
     const id = sounds.defaultSoundId;
@@ -160,6 +165,7 @@ function rawObject(value: unknown): Record<string, unknown> {
 /** The paired writer changes only addressed raw leaves, never serializes effective defaults. */
 export function applyNotificationChannelPreferencePatchToRawSettings(raw: Readonly<Record<string, unknown>>,
     patch: NotificationChannelConfigurationPatch): Record<string, unknown> {
+    if (!editsAccountNotificationPreferences(patch)) return { ...raw };
     const edited = updateAccountNotificationPreferencesFromChannelPatch(accountSettingsParse(raw).attentionDeliveryPolicyV1, patch);
     const policy = rawObject(raw.attentionDeliveryPolicyV1);
     const channels = rawObject(policy.channels);
@@ -176,8 +182,9 @@ export function applyNotificationChannelPreferencePatchToRawSettings(raw: Readon
     if (patch.requestIncludeMessageText !== undefined) for (const event of ['permission_request', 'user_action_request'] as const) {
         pushEvents[event] = { ...rawObject(pushEvents[event]), previewBehavior: edited.channels.expo_push.events[event].previewBehavior };
     }
-    if (patch.topics !== undefined) policy.events = events;
-    if (patch.topics !== undefined || patch.requestIncludeMessageText !== undefined) push.events = pushEvents;
+    const editsTopicPreference = NOTIFICATION_TOPIC_PREFERENCES.some(([topic]) => patch.topics?.[topic] !== undefined);
+    if (editsTopicPreference) policy.events = events;
+    if (editsTopicPreference || patch.requestIncludeMessageText !== undefined) push.events = pushEvents;
     channels.expo_push = push;
     policy.channels = channels;
     return { ...raw, attentionDeliveryPolicyV1: policy };

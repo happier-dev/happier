@@ -450,6 +450,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_MODULE_IMPORTERS: Readonly<Record<
     '@happier-dev/protocol/actions/settings/machineTerminalHostSetting': () => import('../../actions/settings/machineTerminalHostSetting.js'),
     '@happier-dev/protocol/actions/settings/notificationPreferenceMutations': () => import('../../actions/settings/notificationPreferenceMutations.js'),
     '@happier-dev/protocol/actions/settings/paneFocusKeyboardCommandMetadata': () => import('../../actions/settings/paneFocusKeyboardCommandMetadata.js'),
+    '@happier-dev/protocol/actions/settings/prepareAccountNotificationChannelAction': () => import('../../actions/settings/prepareAccountNotificationChannelAction.js'),
     '@happier-dev/protocol/actions/settings/providerStateSharingMutations': () => import('../../actions/settings/providerStateSharingMutations.js'),
     '@happier-dev/protocol/actions/settings/rightSidebarDestinationMetadata': () => import('../../actions/settings/rightSidebarDestinationMetadata.js'),
     '@happier-dev/protocol/actions/settings/scmDiffSummaryModels': () => import('../../actions/settings/scmDiffSummaryModels.js'),

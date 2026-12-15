@@ -7014,6 +7014,7 @@ encryptedUnavailable: "Detalles cifrados no disponibles",
       accountDescription:
         "Usar el comportamiento de notificaciones en la app de la cuenta en este dispositivo",},
     types: {
+      machines: { title: "Máquinas", subtitle: "Alertas de estado de las máquinas y de Memory Guard" },
       title: "Tipos",
       footer:
         "Desactiva tipos individuales si solo quieres ciertas alertas.",

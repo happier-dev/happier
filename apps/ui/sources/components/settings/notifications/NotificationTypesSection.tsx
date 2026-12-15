@@ -21,6 +21,7 @@ type NotificationTypesSectionProps = Readonly<{
     setEventEnabled: (event: NotificationTypeEventId, enabled: boolean) => void;
     setReadyPreviewEnabled: (enabled: boolean) => void;
     setRequestPreviewEnabled: (enabled: boolean) => void;
+    setMachinesEnabled: (enabled: boolean) => void;
 }>;
 
 export function NotificationTypesSection({
@@ -31,6 +32,7 @@ export function NotificationTypesSection({
     setEventEnabled,
     setReadyPreviewEnabled,
     setRequestPreviewEnabled,
+    setMachinesEnabled,
 }: NotificationTypesSectionProps): React.ReactElement {
     const readyEnabled = readAccountNotificationPreference(policy, 'ready', builtin) === true;
     const readyPreviewEnabled = readAccountNotificationPreference(policy, 'readyPreview', builtin) === true;
@@ -111,6 +113,16 @@ export function NotificationTypesSection({
                 )}
                 showChevron={false}
             />
+            {builtin && (
+                <SettingRow
+                    testID="settings-notifications-type-machines"
+                    setting={NOTIFICATIONS_SETTINGS.settings.typesMachines}
+                    rightElement={(
+                        <Switch value={builtin.topics.machines} disabled={!pushEnabled} onValueChange={setMachinesEnabled} />
+                    )}
+                    showChevron={false}
+                />
+            )}
         </ItemGroup>
     );
 }

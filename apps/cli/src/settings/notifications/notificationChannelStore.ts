@@ -4,10 +4,14 @@ import axios from '@/api/client/credentialAxios';
 import { randomBytes } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
+import { deriveAccountRemoteAlertPolicyV1 } from '@happier-dev/protocol/account/settings/accountRemoteAlertPolicy';
+import type { NotificationChannelConfigurationPatch } from '@happier-dev/protocol/actions/notificationConfigurationActionFamily';
+import { applyNotificationChannelPreferencePatchToRawSettings } from '@happier-dev/protocol/actions/settings/notificationPreferenceMutations';
 import { loadNotificationChannelCatalogV1, type NotificationChannelSourcePreparationV1 } from '@happier-dev/protocol/account/settings/notificationChannelCatalogV1';
 import { NOTIFICATION_CHANNELS_ROUTE_V1, NotificationChannelCatalogReadResponseV1Schema,
   NotificationChannelCatalogMutationV1Schema, NotificationChannelCatalogMutationResponseV1Schema,
-  sealNotificationChannelCatalogContentV1, type NotificationChannelCatalogSnapshotV1,
+  listNotificationChannelSavedSecretRefsV1, sealNotificationChannelCatalogContentV1,
+  type NotificationChannelCatalogRecordV1, type NotificationChannelCatalogSnapshotV1,
 } from '@happier-dev/protocol/account/settings/notificationChannelRecordV1';
 import { AccountSettingsV2GetResponseSchema, AccountSettingsV2UpdateResponseSchema } from '@happier-dev/protocol/account/settings/accountSettingsApiV2';
 import { normalizeCliAccountSettingsHistoryAfterTransfer } from '@/settings/accountSettings/accountSettingsHistoryNormalization';
@@ -19,14 +23,15 @@ import { resolveServerHttpBaseUrl, runWithServerHttpBaseUrl } from '@/api/client
 import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/clientCompatibility/cliClientCompatibility';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import type { StoredCredentials } from '@/persistence';
-import { commitActiveAccountSettingsSnapshot, getActiveAccountSettingsSnapshot, getActiveAccountSettingsSnapshotLifetimeToken,
+import { commitActiveAccountSettingsSnapshot, commitActiveNotificationChannelCatalog, getActiveAccountSettingsSnapshot, getActiveAccountSettingsSnapshotLifetimeToken,
   type ActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
-import { parseSettingsFromContent, readAccountSettingsV2Raw, replaceAccountSettingsV2RawForOwnerCutover } from '@/settings/accountSettings/updateAccountSettingsV2WithRetry';
+import { parseSettingsFromContent, prepareAccountSettingsV2Content, readAccountSettingsV2Raw, replaceAccountSettingsV2RawForOwnerCutover } from '@/settings/accountSettings/updateAccountSettingsV2WithRetry';
 import { createSavedSecretMaterializerFromSnapshotV1 } from '@/settings/secrets/savedSecretCatalog';
 import { captureSavedSecretSourcePreparationForOperation, prepareSavedSecretResourceCreateForOperation, promoteSavedSecretResourceForOperation } from "@/settings/secrets/hydrateSavedSecretCatalog";
-import { readSavedSecretCatalogForOperation } from "@/settings/secrets/savedSecretCatalogRead";
+import { captureSavedSecretReferencesForOperation, readSavedSecretCatalogForOperation } from "@/settings/secrets/savedSecretCatalogRead";
 import { type SavedSecretOperationContextV1 } from "@/settings/secrets/savedSecretOperationContext";
+import { logger } from '@/ui/logger';
 
 /** The existing Account transport and publication lifetime admit this row. */
 export function createCliNotificationChannelStore(input: Readonly<{
@@ -84,6 +89,73 @@ export function createCliNotificationChannelStore(input: Readonly<{
       settings: accountSettingsParse(raw), settingsVersion: version, loadedAtMs: Date.now() };
     if (operation) await operation.replaceAccountSettings(next, input.signal);
     else commitActiveAccountSettingsSnapshot(next);
+  };
+  const writeRecord = async (value: Readonly<{
+    record: NotificationChannelCatalogRecordV1;
+    expectedRevision: number;
+    preferences?: NotificationChannelConfigurationPatch;
+    signingSecret?: Readonly<{ resourceId: string; value: string; before: NotificationChannelCatalogRecordV1 }>;
+  }>) => {
+    const storage = await readStorageContext();
+    const source = value.preferences ? await readAccountSettingsV2Raw({ credentials: input.credentials, signal: input.signal, deps: {
+      resolveAccountEncryptionMode: async () => storage.mode,
+      fetchSettings: async () => AccountSettingsV2GetResponseSchema.parse(await request('/v2/account/settings')),
+    } }) : undefined;
+    const raw = source && value.preferences ? applyNotificationChannelPreferencePatchToRawSettings(source.raw, value.preferences) : undefined;
+    const signingSecret = value.signingSecret;
+    const newRef = signingSecret ? formatSharedSavedSecretRefV1(signingSecret.resourceId) : undefined;
+    const references = listNotificationChannelSavedSecretRefsV1(value.record).filter(ref => ref !== newRef);
+    const capture = references.length > 0 ? await runWithServerHttpBaseUrl(base, () => captureSavedSecretReferencesForOperation({
+      expectedScopeKey: scopeKey, operationContext: operation, references, signal: input.signal,
+    })) : undefined;
+    const mutation = NotificationChannelCatalogMutationV1Schema.parse({ expectedRevision: value.expectedRevision,
+      content: sealNotificationChannelCatalogContentV1({ ...storage, writePolicy: storage.admittedWritePolicy, record: value.record }),
+      savedSecretRevisions: [
+        ...(capture?.referencedSavedSecretIds.map((resourceRef, index) => ({ resourceRef, revision: capture.savedSecretRevisions[index]!.expectedRevision })) ?? []),
+        ...(newRef ? [{ resourceRef: newRef, revision: 1 }] : []),
+      ],
+      ...(source && raw ? { settingsMutation: { expectedSettingsVersion: source.version,
+        content: prepareAccountSettingsV2Content({ credentials: input.credentials, raw, envelopeKind: source.envelopeKind,
+          writePolicy: storage.admittedWritePolicy }), remoteAlertPolicy: deriveAccountRemoteAlertPolicyV1(raw),
+      } } : {}),
+    });
+    let revision: number;
+    let settingsVersion: number | undefined;
+    if (signingSecret) {
+      const accountId = readAccountIdFromToken(input.credentials.token);
+      if (!accountId) return { status: 'unauthorized' as const };
+      const resource = await prepareSavedSecretResourceCreateForOperation({ credentials: input.credentials, accountId,
+        accountMode: storage.mode, serverHttpBaseUrl: base, signal: input.signal,
+        resourceId: signingSecret.resourceId, displayName: 'Webhook signing secret', kind: 'other', value: signingSecret.value });
+      const packet = SharedSavedSecretPromoteInputV1Schema.parse({ ...resource, nextSettings: null, profileMutations: [],
+        referenceCensus: { scope: 'catalogs', accountMode: storage.mode, catalogs: {}, notificationChannels: {
+          revision: value.expectedRevision, resourceRefs: listNotificationChannelSavedSecretRefsV1(signingSecret.before),
+        } }, notificationChannelMutation: mutation });
+      await assertCurrent();
+      const receipt = await runWithServerHttpBaseUrl(base, () => promoteSavedSecretResourceForOperation({ expectedScopeKey: scopeKey,
+        input: packet, operationContext: operation, signal: input.signal }));
+      if (receipt.status !== 'applied') return receipt;
+      if (receipt.notificationChannelRevision === undefined) return { status: 'outcome_unknown' as const };
+      revision = receipt.notificationChannelRevision;
+    } else {
+      const response = await requestResponse(NOTIFICATION_CHANNELS_ROUTE_V1, mutation);
+      const result = NotificationChannelCatalogMutationResponseV1Schema.safeParse(response.data);
+      if (!result.success) return { status: response.status === 401 ? 'unauthorized' as const : response.status === 403 ? 'forbidden' as const
+        : response.status < 300 ? 'outcome_unknown' as const : 'unreachable' as const };
+      if (result.data.status !== 'updated') return result.data;
+      revision = result.data.revision;
+      settingsVersion = result.data.settingsVersion;
+      if (source && settingsVersion === undefined) return { status: 'outcome_unknown' as const };
+    }
+    try {
+      if (raw && settingsVersion !== undefined) await publishSource(raw, settingsVersion);
+      const incumbent = readSnapshot();
+      const catalog = { status: 'ready' as const, revision, channels: value.record.channels, diagnostics: [] };
+      if (operation && incumbent) await operation.commitNotificationChannelCatalog({ expectedSettingsVersion: incumbent.settingsVersion,
+        catalog, signal: input.signal });
+      else if (!operation) commitActiveNotificationChannelCatalog({ scopeKey, lifetimeToken, catalog });
+    } catch { logger.warnLocalFile('[Notifications] Saved catalog publication unavailable'); }
+    return { status: 'updated' as const };
   };
   const readCapturedNotificationChannelCatalog = async (onReady?: (catalog: NotificationChannelCatalogSnapshotV1) => Promise<void>,
     maintainSource = true, cleanupActiveSource?: false) => {
@@ -286,5 +358,5 @@ export function createCliNotificationChannelStore(input: Readonly<{
           ? 'encryption-material-unavailable' : error instanceof $ZodError ? 'invalid-stored-content' : 'unreachable' };
     }
   };
-  return { assertCurrent, readRow, readStorageContext, readNotificationChannelCatalog };
+  return { assertCurrent, readRow, readStorageContext, readNotificationChannelCatalog, writeRecord };
 }

@@ -448,6 +448,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_SPECIFIERS: readonly string[] = Ob
     '@happier-dev/protocol/actions/settings/machineTerminalHostSetting',
     '@happier-dev/protocol/actions/settings/notificationPreferenceMutations',
     '@happier-dev/protocol/actions/settings/paneFocusKeyboardCommandMetadata',
+    '@happier-dev/protocol/actions/settings/prepareAccountNotificationChannelAction',
     '@happier-dev/protocol/actions/settings/providerStateSharingMutations',
     '@happier-dev/protocol/actions/settings/rightSidebarDestinationMetadata',
     '@happier-dev/protocol/actions/settings/scmDiffSummaryModels',

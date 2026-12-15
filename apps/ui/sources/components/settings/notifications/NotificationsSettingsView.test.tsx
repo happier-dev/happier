@@ -350,17 +350,23 @@ afterEach(async () => {
     storage.getState().clearProfileScope();
 });
 let fixtureHomeName: string | undefined = 'Studio Home';
-async function openNotificationsScreen(entry: 'settings' | 'personalize' = 'settings', automaticPriming = false) {
+async function openNotificationsScreen(entry: 'settings' | 'personalize' = 'settings', automaticPriming = false,
+    retainLegacySource = true, requireBuiltInPushApproval = false) {
+    const accountId = requireBuiltInPushApproval ? 'notification-explicit-approval' : 'notification-adjacent';
     const source = prepareLegacyNotificationChannelCatalogV1({
-        accountId: 'notification-adjacent', raw: settingsState, settingsSecretsReadKeys: [],
+        accountId, raw: settingsState, settingsSecretsReadKeys: [],
     });
     if (source.status !== 'ready') throw new Error('Expected the genuine unsigned predecessor source');
+    const rawSettings: Record<string, unknown> = { ...settingsState };
+    if (!retainLegacySource) delete rawSettings.notificationChannelsV1;
     fixture = await restoreNotificationsSettingsCatalog({
-        accountId: 'notification-adjacent', serverUrl: 'https://notification-adjacent.example.test', homeName: fixtureHomeName,
-        rawSettings: { ...settingsState, ...(declaredSettingActionsDisabled ? { actionsSettingsV1: {
+        accountId, serverUrl: `https://${accountId}.example.test`, homeName: fixtureHomeName,
+        rawSettings: { ...rawSettings, ...(declaredSettingActionsDisabled ? { actionsSettingsV1: {
             v: 1, actions: { 'settings.set': { disabledSurfaces: ['ui'] } },
         } } : declaredSettingActionsApprovalRequired ? { actionsSettingsV1: {
             v: 1, actions: { 'settings.set': { approvalRequiredSurfaces: ['ui'] } },
+        } } : requireBuiltInPushApproval ? { actionsSettingsV1: {
+            v: 1, actions: { 'notifications.expoPush.update': { approvalRequiredSurfaces: ['ui'] } },
         } } : disabledNotificationAction ? { actionsSettingsV1: {
             v: 1, actions: { [disabledNotificationAction]: { disabledSurfaces: ['ui'] } },
         } } : {}) }, localSettings: localSettingsState,
@@ -1451,6 +1457,40 @@ describe('NotificationsSettingsView', () => {
         expect(requireRow(screen, 'settings-notifications-push-enabled').props.rightElement).toBeUndefined();
         // The Account's own Follow update value is not a catalog fact: it keeps its real switch.
         expect(requireRow(screen, 'settings-notifications-type-follow-update').props.rightElement).toBeTruthy();
+    });
+
+    it('omits the Machines push row when the Account has no built-in push channel', async () => {
+        settingsState.notificationChannelsV1 = [];
+        const screen = await openNotificationsScreen('settings', false, false);
+        expect(fixture!.readRecord().channels).toEqual([]);
+        expect(screen.findAllByTestId('settings-notifications-type-machines')).toEqual([]);
+    });
+
+    it.each([false, true])('changes the built-in Machines topic only with the selected approval policy (Ask: %s)', async (ask) => {
+        modalConfirmMock.mockResolvedValue(false);
+        const screen = await openNotificationsScreen('settings', false, false, ask);
+        const channel = fixture!.readRecord().channels[0];
+        expect(channel).toMatchObject({ kind: 'expo_push', topics: { machines: true } });
+        const row = () => requireRow(screen, 'settings-notifications-type-machines').props.rightElement;
+        expect(row().props.value).toBe(true);
+
+        await act(async () => { await row().props.onValueChange(false); });
+
+        if (ask) {
+            expect(modalConfirmMock).toHaveBeenCalledOnce();
+            expect(fixture!.readRecord().channels[0]).toEqual(channel);
+            expect(row().props.value).toBe(true);
+            modalConfirmMock.mockResolvedValue(true);
+            await act(async () => { await row().props.onValueChange(false); });
+        } else {
+            expect(modalConfirmMock).not.toHaveBeenCalled();
+        }
+        expect(fixture!.readRecord().channels[0]).toEqual({
+            ...channel, topics: { ...channel?.topics, machines: false },
+        });
+        expect(row().props.value).toBe(false);
+        expect(fixture!.readRaw()).toEqual(rawBeforeControl);
+        expect(fixture!.pairedWrites).toHaveLength(0);
     });
 
     it('edits the canonical global Follow update event without creating per-reason settings', async () => {

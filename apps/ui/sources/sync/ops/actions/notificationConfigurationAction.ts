@@ -1,13 +1,12 @@
 import { PushNotificationTestResultSchema } from '@happier-dev/protocol/push/pushNotificationTest';
-import { BUILT_IN_EXPO_PUSH_NOTIFICATION_CHANNEL_ID } from '@happier-dev/protocol/account/settings/notificationChannels';
-import { NotificationChannelCatalogRecordV1Schema, NotificationChannelRecordV1Schema, WebhookNotificationChannelRecordV1Schema,
-    type NotificationChannelRecordV1 } from '@happier-dev/protocol/account/settings/notificationChannelRecordV1';
+import type { NotificationChannelCatalogRecordV1, NotificationChannelRecordV1 } from '@happier-dev/protocol/account/settings/notificationChannelRecordV1';
 import { NotificationConfigurationActionInputSchemas,
     type NotificationChannelConfigurationPatch } from '@happier-dev/protocol/actions/notificationConfigurationActionFamily';
+import { findBuiltinNotificationChannel, prepareAccountNotificationChannelAction } from '@happier-dev/protocol/actions/settings/prepareAccountNotificationChannelAction';
+import { isAccountNotificationConfigurationActionId } from '@happier-dev/protocol/actions/notificationConfigurationActionIds';
 import { SavedSecretSchema } from '@happier-dev/protocol/profiles/backendProfileSchema';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import type { ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
-import { addWebhookNotificationChannelRecord } from '@/components/settings/notifications/notificationChannels';
 import { applyNotificationChannelPreferencePatchToRawSettings } from '@/components/settings/notifications/notificationPreferences';
 import { readNotificationChannelCatalogProjectionInContext, writeNotificationChannelCatalogInContext,
     requireUpdatedNotificationChannelCatalog, publishAcknowledgedNotificationChannelCatalog,
@@ -25,25 +24,8 @@ import { playBundledSound, resolveNotificationSoundPreviewTarget } from './playB
 import { createUiAccountAction } from './accountActionDeps';
 import { ActionExecuteFailureSchema, readUnexpectedActionErrorDiagnosticV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 
-function patchChannel(channel: NotificationChannelRecordV1, patch: NotificationChannelConfigurationPatch): NotificationChannelRecordV1 {
-    const topics = { ...channel.topics };
-    for (const topic of ['ready', 'permissionRequest', 'userActionRequest', 'connectedServiceAccountSwitch',
-        'connectedServiceQuotaBlocked', 'connectedServiceQuotaRecovered'] as const) {
-        const value = patch.topics?.[topic];
-        if (value !== undefined) topics[topic] = value;
-    }
-    return NotificationChannelRecordV1Schema.parse({ ...channel, topics,
-        ...(patch.enabled === undefined ? {} : { enabled: patch.enabled }),
-        ...(patch.readyIncludeMessageText === undefined ? {} : { readyIncludeMessageText: patch.readyIncludeMessageText }),
-        ...(patch.requestIncludeMessageText === undefined ? {} : { requestIncludeMessageText: patch.requestIncludeMessageText }),
-    });
-}
-
-async function updateBuiltin(account: LazyActionAccountContext, channels: readonly NotificationChannelRecordV1[], revision: number,
+async function updateBuiltinPreferences(account: LazyActionAccountContext, record: NotificationChannelCatalogRecordV1, revision: number,
     patch: NotificationChannelConfigurationPatch, signal?: AbortSignal): Promise<void> {
-    const builtin = requireBuiltin(channels);
-    const record = NotificationChannelCatalogRecordV1Schema.parse({ v: 1,
-        channels: channels.map(channel => channel === builtin ? patchChannel(channel, patch) : channel) });
     const baseline = await account.readRawSettingsSnapshot();
     const { accountMode, encryption } = await account.resolveAccountEncryption();
     const keys = await resolveSettingsSecretsKeySet({ credentials: account.credentials, scope: account.accountLifetime.scope });
@@ -72,13 +54,10 @@ async function updateBuiltin(account: LazyActionAccountContext, channels: readon
     if (result?.status === 'invalid') requireOneShotAccountSettingsMutationApplied(result);
     if (result?.status !== 'applied') throw new NotificationChannelCatalogOperationError(
         result?.status === 'conflict' ? 'settings-conflict' : 'outcome_unknown', result);
-    await publishAcknowledgedNotificationChannelCatalog(account);
 }
 
 function requireBuiltin(channels: readonly NotificationChannelRecordV1[]) {
-    const builtin = channels.find(channel => channel.id === BUILT_IN_EXPO_PUSH_NOTIFICATION_CHANNEL_ID && channel.kind === 'expo_push');
-    if (!builtin) throw new NotificationChannelCatalogOperationError('notification_channel_not_found');
-    return builtin;
+    if (!findBuiltinNotificationChannel(channels)) throw new NotificationChannelCatalogOperationError('notification_channel_not_found');
 }
 
 /** Endpoint Actions share the complete catalog CAS; only built-in controls pair finite Settings. */
@@ -198,69 +177,40 @@ export function createNotificationConfigurationAction(account: LazyActionAccount
             account.assertCurrent();
             return { tokenId, removed: true };
         }
+        if (!isAccountNotificationConfigurationActionId(actionId)) return { ok: false, errorCode: 'unsupported_action', error: 'unsupported_action' };
         const { catalog } = await readNotificationChannelCatalogProjectionInContext(account, context.signal, undefined,
             actionId === 'notifications.expoPush.update' ? record => { requireBuiltin(record.channels); } : undefined);
         if (catalog.status !== 'ready') throw new NotificationChannelCatalogOperationError(
             catalog.status === 'unavailable' ? catalog.reason : 'invalid-stored-content');
         const channels = catalog.channels;
-        if (actionId === 'notifications.webhooks.list') {
-            account.assertCurrent();
-            return { items: channels.flatMap(channel => channel.kind !== 'webhook' ? [] : [{
-                channelId: channel.id, url: channel.url, enabled: channel.enabled, signingSecretConfigured: channel.signingSecretRef !== null,
-                topics: { ready: channel.topics.ready, permissionRequest: channel.topics.permissionRequest,
-                    userActionRequest: channel.topics.userActionRequest },
-                readyIncludeMessageText: channel.readyIncludeMessageText, requestIncludeMessageText: channel.requestIncludeMessageText,
-            }]) };
+        const edit = prepareAccountNotificationChannelAction(actionId, input, channels);
+        account.assertCurrent();
+        if (edit.kind === 'list') return { items: edit.items };
+        if (edit.kind === 'refused') return { ok: false, errorCode: edit.code, error: edit.code };
+        if (edit.kind === 'signing-secret') {
+            const resource = SavedSecretSchema.parse({ id: randomUUID(), name: 'Webhook signing secret', kind: 'other',
+                encryptedValue: { _isSecretValue: true, value: edit.secret } });
+            const { createSavedSecretResourcesWithCatalogMutationInContext } = await import('@/sync/ops/settings/savedSecretResourceOperations');
+            const created = await createSavedSecretResourcesWithCatalogMutationInContext(account, {
+                scope: account.accountLifetime.scope, resources: [resource], referenceScope: 'full',
+                mutateCatalogs: captured => {
+                    if (!sameStrictJsonValue(captured.catalogs.notificationChannels, { v: 1, channels })) return { ok: false, reason: 'changed' };
+                    const ref = captured.resourceRefs.get(resource.id);
+                    if (!ref) return { ok: false, reason: 'unavailable' };
+                    return { settings: captured.rawSettings, catalogs: { ...captured.catalogs, notificationChannels: edit.attach(ref) } };
+                },
+            });
+            if (!created.ok) throw new NotificationChannelCatalogOperationError(created.reason, created);
+            return { channelId: edit.channelId };
         }
-        if (actionId === 'notifications.expoPush.update') {
-            const { patch } = NotificationConfigurationActionInputSchemas[actionId].parse(input);
-            await updateBuiltin(account, channels, catalog.revision, patch, context.signal);
-            return { channelId: BUILT_IN_EXPO_PUSH_NOTIFICATION_CHANNEL_ID };
-        }
-        let next: readonly NotificationChannelRecordV1[];
-        let channelId: string;
-        if (actionId === 'notifications.webhooks.add') {
-            const { url } = NotificationConfigurationActionInputSchemas[actionId].parse(input);
-            next = addWebhookNotificationChannelRecord({ channels, url });
-            const added = next.find(channel => !channels.some(old => old.id === channel.id));
-            if (!added) throw new NotificationChannelCatalogOperationError('invalid-stored-content');
-            channelId = added.id;
+        if (edit.preferences) {
+            await updateBuiltinPreferences(account, edit.record, catalog.revision, edit.preferences, context.signal);
         } else {
-            const target = NotificationConfigurationActionInputSchemas[actionId].parse(input);
-            channelId = target.channelId;
-            const channel = channels.find(row => row.id === channelId && row.kind === 'webhook');
-            if (!channel || channel.kind !== 'webhook') return { ok: false, errorCode: 'notification_webhook_not_found', error: 'notification_webhook_not_found' };
-            if (actionId === 'notifications.webhooks.signingSecret.set') {
-                const { secret } = NotificationConfigurationActionInputSchemas[actionId].parse(input);
-                const resource = SavedSecretSchema.parse({ id: randomUUID(), name: 'Webhook signing secret', kind: 'other',
-                    encryptedValue: { _isSecretValue: true, value: secret } });
-                const { createSavedSecretResourcesWithCatalogMutationInContext } = await import('@/sync/ops/settings/savedSecretResourceOperations');
-                const created = await createSavedSecretResourcesWithCatalogMutationInContext(account, {
-                    scope: account.accountLifetime.scope, resources: [resource], referenceScope: 'full',
-                    mutateCatalogs: captured => {
-                        if (!sameStrictJsonValue(captured.catalogs.notificationChannels, { v: 1, channels })) return { ok: false, reason: 'changed' };
-                        const ref = captured.resourceRefs.get(resource.id);
-                        if (!ref) return { ok: false, reason: 'unavailable' };
-                        return { settings: captured.rawSettings, catalogs: { ...captured.catalogs,
-                            notificationChannels: { v: 1, channels: channels.map(row => row === channel ? { ...channel, signingSecretRef: ref } : row) } } };
-                    },
-                });
-                if (!created.ok) throw new NotificationChannelCatalogOperationError(created.reason, created);
-                return { channelId };
-            }
-            if (actionId === 'notifications.webhooks.remove') next = channels.filter(row => row !== channel);
-            else if (actionId === 'notifications.webhooks.signingSecret.clear') next = channels.map(row => row === channel ? { ...channel, signingSecretRef: null } : row);
-            else if (actionId === 'notifications.webhooks.update') {
-                const { patch } = NotificationConfigurationActionInputSchemas[actionId].parse(input);
-                const edited = WebhookNotificationChannelRecordV1Schema.parse({ ...patchChannel(channel, patch),
-                    ...(patch.url === undefined ? {} : { url: patch.url }) });
-                next = channels.map(row => row === channel ? edited : row);
-            } else return { ok: false, errorCode: 'unsupported_action', error: 'unsupported_action' };
+            const receipt = await writeNotificationChannelCatalogInContext(account, { record: edit.record,
+                expectedRevision: catalog.revision }, context.signal);
+            requireUpdatedNotificationChannelCatalog(receipt);
         }
-        const receipt = await writeNotificationChannelCatalogInContext(account, { record: { v: 1, channels: [...next] },
-            expectedRevision: catalog.revision }, context.signal);
-        requireUpdatedNotificationChannelCatalog(receipt);
         await publishAcknowledgedNotificationChannelCatalog(account);
-        return { channelId };
+        return { channelId: edit.channelId };
     };
 }

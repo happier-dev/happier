@@ -349,6 +349,7 @@ export const autoApprovedNames: readonly string[] = Object.freeze([
   "models_favorite_set",
   "notifications_desktop_permission_read",
   "notifications_desktop_permission_request",
+  "notifications_expoPush_update",
   "notifications_notify_me",
   "notifications_push_permission_read",
   "notifications_push_permission_request",

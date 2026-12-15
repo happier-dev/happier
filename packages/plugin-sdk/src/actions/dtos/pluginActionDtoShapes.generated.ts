@@ -7844,13 +7844,6 @@ export type ActionDtoShape_201313031c7c8e48 = [
         revision: ActionDtoShape_968a7793d24a089b;
     }
 ][0];
-export type ActionDtoShape_2024988e7add7270 = [
-    {
-        channelId: string;
-    } & {
-        clientId?: string | undefined;
-    }
-][0];
 export type ActionDtoShape_202562d418533469 = [
     {
         kind: 'package';
@@ -10578,13 +10571,6 @@ export type ActionDtoShape_2bc54053d021343d = [
         exposure: ActionDtoShape_bf299ac742a35798;
         interfaceName: string;
         sourceRanges: string[];
-    }
-][0];
-export type ActionDtoShape_2bcf3188a930cabd = [
-    {
-        url: string;
-    } & {
-        clientId?: string | undefined;
     }
 ][0];
 export type ActionDtoShape_2be191103b117fe3 = [
@@ -34029,9 +34015,6 @@ export type ActionDtoShape_8fd841ac8dd15edd = [
 export type ActionDtoShape_8fd843c0ccf329aa = [
     undefined | ActionDtoShape_4f324c55edf5b7df
 ][0];
-export type ActionDtoShape_8fd8854d5e70d51c = [
-    undefined | ActionDtoShape_e0a3ad1be42bb2cc
-][0];
 export type ActionDtoShape_8fd9c37ef7876ab2 = [
     undefined | ActionDtoShape_35a651f822e82690[]
 ][0];
@@ -52529,16 +52512,6 @@ export type ActionDtoShape_e09cebc3c4832d21 = [
         fileHash?: string | undefined;
         version?: number | undefined;
         generation?: string | undefined;
-    }
-][0];
-export type ActionDtoShape_e0a3ad1be42bb2cc = [
-    {
-        ready?: boolean | undefined;
-        permissionRequest?: boolean | undefined;
-        userActionRequest?: boolean | undefined;
-        connectedServiceAccountSwitch?: boolean | undefined;
-        connectedServiceQuotaBlocked?: boolean | undefined;
-        connectedServiceQuotaRecovered?: boolean | undefined;
     }
 ][0];
 export type ActionDtoShape_e0b2ffacd8421b65 = [

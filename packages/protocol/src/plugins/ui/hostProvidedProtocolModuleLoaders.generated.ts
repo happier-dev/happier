@@ -449,6 +449,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_MODULE_LOADERS: Readonly<Record<st
     '@happier-dev/protocol/actions/settings/machineTerminalHostSetting': () => require('@happier-dev/protocol/actions/settings/machineTerminalHostSetting'),
     '@happier-dev/protocol/actions/settings/notificationPreferenceMutations': () => require('@happier-dev/protocol/actions/settings/notificationPreferenceMutations'),
     '@happier-dev/protocol/actions/settings/paneFocusKeyboardCommandMetadata': () => require('@happier-dev/protocol/actions/settings/paneFocusKeyboardCommandMetadata'),
+    '@happier-dev/protocol/actions/settings/prepareAccountNotificationChannelAction': () => require('@happier-dev/protocol/actions/settings/prepareAccountNotificationChannelAction'),
     '@happier-dev/protocol/actions/settings/providerStateSharingMutations': () => require('@happier-dev/protocol/actions/settings/providerStateSharingMutations'),
     '@happier-dev/protocol/actions/settings/rightSidebarDestinationMetadata': () => require('@happier-dev/protocol/actions/settings/rightSidebarDestinationMetadata'),
     '@happier-dev/protocol/actions/settings/scmDiffSummaryModels': () => require('@happier-dev/protocol/actions/settings/scmDiffSummaryModels'),

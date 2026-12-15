@@ -1150,6 +1150,7 @@ export default {
             ['Storage', '7-day trash per disk, with Undo'],
             ['Linux sessions', 'A memory ceiling per session'],
             ['Keep awake', 'Keep your machine awake while working'],
+            ['Phone push', 'Choose phone push for machine vitals, Memory Guard and service health in Settings → Notifications'],
             ['Simulator picker', 'Local and pooled devices from installed providers'],
             ['Machine pools', 'Enrolled machines & presets · Least busy or Fill one first · Keep ready (starts at 0)'],
           ],

@@ -6789,6 +6789,7 @@ encryptedUnavailable: "Verschlüsselte Details nicht verfügbar",
             },
         },
         types: {
+            machines: { title: "Maschinen", subtitle: "Warnungen zu Maschinen-Vitalwerten und Memory Guard" },
             title: 'Typen',
             footer: 'Deaktiviere einzelne Typen, wenn du nur bestimmte Hinweise willst.',
             ready: {

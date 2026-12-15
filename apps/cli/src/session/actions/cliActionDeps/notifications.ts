@@ -1,4 +1,4 @@
-import { SAVED_HEALTH_ALERT_TEST_ACTION_ID, WEBHOOK_NOTIFICATION_TEST_ACTION_ID } from '@happier-dev/protocol/actions/notificationConfigurationActionIds';
+import { isAccountNotificationConfigurationActionId, SAVED_HEALTH_ALERT_TEST_ACTION_ID, WEBHOOK_NOTIFICATION_TEST_ACTION_ID } from '@happier-dev/protocol/actions/notificationConfigurationActionIds';
 import type { CliActionDepsParams } from './types';
 import type { postWebhookJsonAsync, WebhookDestinationAdmissionError } from '@/notifications/activity/sendWebhookActivityNotification';
 import { randomUUID } from 'node:crypto';
@@ -153,6 +153,40 @@ function createCliNotificationActionDepsForHost(
           serverId: params.serverId ?? configuration.activeServerId,
           serverHttpBaseUrl: params.savedSecretOperationContext?.serverHttpBaseUrl ?? params.serverHttpBaseUrl ?? resolveServerHttpBaseUrl(),
         })(NotificationConfigurationActionInputSchemas[actionId].parse(input), context);
+      }
+      if (isAccountNotificationConfigurationActionId(actionId)) {
+        const credentials = params.credentials;
+        if (!credentials) return { ok: false, errorCode: 'not_authenticated', error: 'not_authenticated' };
+        const operationContext = params.savedSecretOperationContext;
+        const home = operationContext?.serverHttpBaseUrl ?? params.serverHttpBaseUrl ?? resolveServerHttpBaseUrl();
+        return await runWithServerHttpBaseUrl(home, async () => {
+          const [{ createCliNotificationChannelStore }, { prepareAccountNotificationChannelAction }] = await Promise.all([
+            import('@/settings/notifications/notificationChannelStore'),
+            import('@happier-dev/protocol/actions/settings/prepareAccountNotificationChannelAction'),
+          ]);
+          const store = createCliNotificationChannelStore({ credentials, operationContext, signal: context.signal });
+          const catalog = await store.readNotificationChannelCatalog();
+          if (catalog.status !== 'ready') {
+            const { NotificationChannelCatalogUnavailableError } = await import('@/notifications/activity/dispatchActivityNotification');
+            return notificationFailure(new NotificationChannelCatalogUnavailableError(catalog.status === 'unavailable' ? catalog.reason : 'invalid-stored-content'));
+          }
+          const edit = prepareAccountNotificationChannelAction(actionId, input, catalog.channels);
+          if (edit.kind === 'list') return { items: edit.items };
+          if (edit.kind === 'refused') return { ok: false, errorCode: edit.code, error: edit.code };
+          let receipt: Awaited<ReturnType<typeof store.writeRecord>>;
+          if (edit.kind === 'signing-secret') {
+            const { formatSharedSavedSecretRefV1 } = await import('@happier-dev/protocol/account/settings/savedSecretReferenceV1');
+            const resourceId = randomUUID();
+            receipt = await store.writeRecord({ expectedRevision: catalog.revision, record: edit.attach(formatSharedSavedSecretRefV1(resourceId)),
+              signingSecret: { resourceId, value: edit.secret, before: { v: 1, channels: [...catalog.channels] } } });
+          } else {
+            receipt = await store.writeRecord({ expectedRevision: catalog.revision, record: edit.record, preferences: edit.preferences });
+          }
+          if (receipt.status === 'updated') return { channelId: edit.channelId };
+          const failureCause = 'authorizationFailure' in receipt ? receipt.authorizationFailure : undefined;
+          const errorCode = failureCause?.errorCode ?? receipt.status;
+          return { ok: false, errorCode, error: errorCode, ...(failureCause ? { failureCause } : {}) };
+        });
       }
       if (actionId !== WEBHOOK_NOTIFICATION_TEST_ACTION_ID) return { ok: false, errorCode: 'unsupported_action', error: 'unsupported_action' };
       const { NotificationConfigurationActionInputSchemas } = await import('@happier-dev/protocol/actions/notificationConfigurationActionFamily');

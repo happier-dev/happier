@@ -6740,6 +6740,7 @@ export const ru: TranslationStructure = {
       accountDescription:
         "Использовать поведение уведомлений в приложении из настроек аккаунта на этом устройстве",},
     types: {
+      machines: { title: "Машины", subtitle: "Оповещения о состоянии машин и работе Memory Guard" },
       title: "Типы",
       footer: "Отключите отдельные типы, если вам нужны не все уведомления.",
       ready: {

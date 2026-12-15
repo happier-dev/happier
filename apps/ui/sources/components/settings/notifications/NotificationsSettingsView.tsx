@@ -14,7 +14,8 @@ import { schedulePushTokenReconciliation } from '@/sync/engine/account/syncAccou
 import { isDesktopHost } from '@/utils/platform/desktopHost';
 import { readAccountAttentionDeliveryPolicy } from '@happier-dev/protocol/account/settings/accountSettings';
 import { DEFAULT_LIVE_ACTIVITY_REMOTE_UPDATE_CAPABILITY_DIAGNOSTICS, type LiveActivityRemoteUpdateCapabilityDiagnostics } from '@happier-dev/protocol/activity/live/remoteUpdateCapabilities';
-import { BUILT_IN_EXPO_PUSH_NOTIFICATION_CHANNEL_ID } from '@happier-dev/protocol/account/settings/notificationChannels';
+import { findBuiltinNotificationChannel } from '@happier-dev/protocol/actions/settings/prepareAccountNotificationChannelAction';
+import { ACCOUNT_NOTIFICATION_CONFIGURATION_ACTION_IDS } from '@happier-dev/protocol/actions/notificationConfigurationActionIds';
 import type { WebhookNotificationChannelRecordV1 } from '@happier-dev/protocol/account/settings/notificationChannelRecordV1';
 import { NotificationConfigurationActionOutputSchemas,
     type NotificationChannelConfigurationPatch, type NotificationConfigurationActionId } from '@happier-dev/protocol/actions/notificationConfigurationActionFamily';
@@ -131,8 +132,7 @@ export const NotificationsSettingsView = React.memo(function NotificationsSettin
         )),
         [channelCatalog.channels],
     );
-    const builtin = channelCatalog.channels.find((channel): channel is Extract<typeof channel, { kind: 'expo_push' }> =>
-        channel.id === BUILT_IN_EXPO_PUSH_NOTIFICATION_CHANNEL_ID && channel.kind === 'expo_push');
+    const builtin = findBuiltinNotificationChannel(channelCatalog.channels);
     const catalogPending = channelCatalog.status === 'loading' && !builtin;
     const pushEnabled = builtin?.enabled === true && attentionPolicy.channels.expo_push.enabled !== false;
     const remoteAlerts = useRemoteAlertRegistrationStatus({
@@ -155,7 +155,7 @@ export const NotificationsSettingsView = React.memo(function NotificationsSettin
     }, [router]);
 
     const updateBuiltin = React.useCallback(async (patch: NotificationChannelConfigurationPatch) =>
-        executeMutation({ actionId: 'notifications.expoPush.update', input: { patch } }), [executeMutation]);
+        executeMutation({ actionId: ACCOUNT_NOTIFICATION_CONFIGURATION_ACTION_IDS.updateExpoPush, input: { patch } }), [executeMutation]);
 
     const setPushEnabled = React.useCallback(async (enabled: boolean) => {
         if (!await updateBuiltin({ enabled })) return;
@@ -179,6 +179,10 @@ export const NotificationsSettingsView = React.memo(function NotificationsSettin
 
     const setExpoPushRequestPreviewEnabled = React.useCallback(async (enabled: boolean) => {
         await updateBuiltin({ requestIncludeMessageText: enabled });
+    }, [updateBuiltin]);
+
+    const setMachinesEnabled = React.useCallback(async (enabled: boolean) => {
+        await updateBuiltin({ topics: { machines: enabled } });
     }, [updateBuiltin]);
 
     const setAllSounds = React.useCallback((preset: NotificationSoundPreset) => {
@@ -233,6 +237,7 @@ export const NotificationsSettingsView = React.memo(function NotificationsSettin
                 setEventEnabled={setExpoPushEventEnabled}
                 setReadyPreviewEnabled={setExpoPushReadyPreviewEnabled}
                 setRequestPreviewEnabled={setExpoPushRequestPreviewEnabled}
+                setMachinesEnabled={setMachinesEnabled}
             />
             <NotificationSoundsSection
                 policy={attentionPolicy}

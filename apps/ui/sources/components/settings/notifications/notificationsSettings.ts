@@ -135,6 +135,8 @@ export const NOTIFICATIONS_SETTINGS = defineSettingsPage({
                 typesPermissionRequests: { storage: accountNotificationStorageBinding('permission_request') },
                 typesUserActions: { storage: accountNotificationStorageBinding('user_action_request') },
                 following: { storage: accountNotificationStorageBinding('follow_update') },
+                // The built-in channel owns this value and the row uses its existing notification Action.
+                typesMachines: {},
             },
         },
     },

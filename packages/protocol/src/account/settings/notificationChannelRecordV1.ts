@@ -66,6 +66,22 @@ export const NOTIFICATION_CHANNELS_ACCOUNT_KV_KEY_V1 = '@happier/account/notific
 export const NOTIFICATION_CHANNELS_ROUTE_V1 = '/v1/account/entity-rows/notification-channels' as const;
 export const NOTIFICATION_CHANNELS_CIPHER_KIND_V1 = 'account_notification_channels' as const;
 
+/** Catalog authoring retains the incumbent endpoint identity and creation defaults. */
+export function addWebhookNotificationChannelRecord(input: Readonly<{
+  channels: readonly NotificationChannelRecordV1[];
+  url: string;
+}>): WebhookNotificationChannelRecordV1 {
+  const url = input.url.trim();
+  const slug = url.toLowerCase().replace(/^https?:\/\//, '').replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
+  const baseId = slug ? `webhook-${slug}` : 'webhook';
+  const used = new Set(input.channels.map(channel => channel.id));
+  let id = baseId;
+  for (let suffix = 2; used.has(id); suffix += 1) id = `${baseId}-${suffix}`;
+  return WebhookNotificationChannelRecordV1Schema.parse({ v: 1, id, kind: 'webhook', enabled: true, url,
+    signingSecretRef: null, topics: { ready: true, permissionRequest: true, userActionRequest: true },
+    readyIncludeMessageText: false, requestIncludeMessageText: true });
+}
+
 /** One complete catalog revision protects this exact reference inventory. */
 export function listNotificationChannelSavedSecretRefsV1(record: NotificationChannelCatalogRecordV1): string[] {
   return [...new Set(listNotificationChannelSavedSecretReferenceSlotsV1(record).map(reference => reference.secretId))];

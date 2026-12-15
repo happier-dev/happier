@@ -189,6 +189,8 @@ Choose **1 h**, **24 h** or **7 d** of history; the machine keeps seven days its
 
 **Alerts** holds the machine's rules — short on memory, disk nearly full, CPU busy for a long time — each off until you turn it on, with how long a state must hold before it counts. Alert rules are saved on the machine. When a state holds, you get one notification and one line in the Inbox under **Machines** that opens the right tab (Processes for memory and CPU, Storage for a disk); when it recovers, one quiet line says so. **Tell me when &lt;machine&gt; goes offline** is a setting of your account, off by default; on a machine someone shares with you, offline alerts go to its owner.
 
+**Settings → Notifications → Types → Machines** controls phone push for machine vitals, Memory Guard and service health. The Inbox and each machine's alert rules and offline enrollment are managed separately. An authorized agent can change this push topic without an open app.
+
 ### Processes
 
 The **Processes** tab lists what Happier started on the machine, grouped by what started it — each session, terminal, service or run with its CPU and memory — closed by **Happier in total** and **Everything else**. Open an owner to see its processes; a phone opens it as its own page. Sort by memory or CPU, search by name, and switch to **All processes** where the machine allows it; other apps show their names only, never their command lines.

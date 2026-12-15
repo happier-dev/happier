@@ -6842,6 +6842,7 @@ encryptedUnavailable: "Détails chiffrés indisponibles",
       accountDescription:
         "Suivre le comportement de notification synchronisé pour ce compte",},
     types: {
+      machines: { title: "Machines", subtitle: "Alertes sur les signes vitaux des machines et Memory Guard" },
       title: "Espèces",
       footer:
         "Désactive certains types si tu ne veux que certaines alertes.",

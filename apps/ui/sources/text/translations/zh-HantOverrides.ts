@@ -6123,6 +6123,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
             offDescription: '僅顯示徽章，不顯示橫幅',
         },
         types: {
+          machines: { title: "機器", subtitle: "機器運作指標與記憶體守衛提示" },
             title: '類型',
             footer: '如果你只想要某些提醒，可以停用個別類型。',
             ready: {

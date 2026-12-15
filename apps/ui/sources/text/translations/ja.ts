@@ -7338,6 +7338,7 @@ localTailscale: {
       accountDescription:
         "このデバイスでアカウントのアプリ内通知動作を使用します",},
     types: {
+      machines: { title: "マシン", subtitle: "マシンの稼働状況と Memory Guard のアラート" },
       title: "種類",
       footer: "必要な通知だけ受け取りたい場合は種類ごとに無効化できます。",
       ready: {

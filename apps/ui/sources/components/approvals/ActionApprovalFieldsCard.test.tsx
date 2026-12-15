@@ -202,6 +202,19 @@ it('localizes declared enum options in both approval anatomies through the share
     }
 });
 
+it('reads nested push choices as localized answers on the explicit approval', async () => {
+    const presentation = describeApprovalRequestFields({ actionId: 'notifications.expoPush.update',
+        actionArgs: { patch: { topics: { machines: false, permissionRequest: true } } } });
+    for (const anatomy of ['page', 'card'] as const) {
+        const screen = await renderScreen(<ActionApprovalFieldsCard anatomy={anatomy} presentation={presentation} />);
+        const text = screen.getTextContent();
+        expect(text).toContain(t('common.yes'));
+        expect(text).toContain(t('common.no'));
+        expect(text).not.toMatch(/\b(?:true|false)\b/);
+        await screen.unmount();
+    }
+});
+
 it('names a readable document reference and retains its exact id only in Technical details', async () => {
     const home = await upsertServerProfile({ name: 'Personal', serverUrl: 'https://document-approval-title.test' });
     profiles.push(home.id);

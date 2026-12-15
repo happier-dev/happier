@@ -7071,6 +7071,7 @@ const enSettingsNotifications = {
     },
   },
   types: {
+    machines: { title: "Machines", subtitle: "Machine vitals and Memory Guard alerts" },
     title: 'Types',
     footer: 'Disable individual types if you only want certain alerts.',
     ready: {

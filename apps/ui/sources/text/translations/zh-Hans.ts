@@ -6741,6 +6741,7 @@ export const zhHans: TranslationStructure = {
       accountDescription:
         "在此设备上使用账户级应用内通知行为",},
     types: {
+      machines: { title: "机器", subtitle: "机器运行指标和内存守卫提醒" },
       title: "类型",
       footer: "如果你只想要某些提醒，可以禁用单独的类型。",
       ready: {

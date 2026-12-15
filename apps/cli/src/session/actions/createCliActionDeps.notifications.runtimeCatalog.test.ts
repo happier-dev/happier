@@ -29,12 +29,18 @@ import { createCliActionDeps } from './createCliActionDeps';
 import { normalizeWorkflowActionThrownError } from './workflowActionExecutor';
 import { createCliActionExecutor } from './createCliActionExecutor';
 import { createDaemonSessionAccountActionExecutor } from '@/daemon/agentRuntime/createDaemonSessionAccountActionExecutor';
+import { dispatchMachineVitalsAlertNotificationAsync } from '@/daemon/vitals/alerts/dispatchMachineVitalsAlertNotification';
 import { commitActiveNotificationChannelCatalog, commitActiveSavedSecretCatalog, getActiveAccountSettingsSnapshot,
   getActiveAccountSettingsSnapshotLifetimeToken, resetActiveAccountSettingsSnapshotForTests,
   setActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { publishServerHttpRuntimeOrigin, runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
-import { NotificationChannelRecordV1Schema } from '@happier-dev/protocol/account/settings/notificationChannelRecordV1';
+import { NOTIFICATION_CHANNELS_ROUTE_V1, NotificationChannelCatalogMutationV1Schema,
+  NotificationChannelCatalogRecordV1Schema, NotificationChannelRecordV1Schema } from '@happier-dev/protocol/account/settings/notificationChannelRecordV1';
+import axios, { AxiosError } from 'axios';
+import { AUTOMATION_ACTION_INDEX_HTTP_PATH_V1 } from '@happier-dev/protocol/actions/executor/actionAutomationAdmission';
+import { artifactReadResponse } from '@/testkit/http/artifactHome';
+import { readCarrierMutation } from '@/api/artifacts/accountArtifactStore.testkit';
 import { sealSavedSecretResourceStoredContentV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
 import { SavedSecretResourceMaterialsResponseV1Schema } from '@happier-dev/protocol/account/settings/savedSecretCatalogV1';
 import { bindAutomationWorkflowInputs } from '@/daemon/workflows/input';
@@ -472,6 +478,125 @@ describe('CLI Notify me host composition', () => {
       { ...authority, isCurrent: async () => false }))
       .resolves.toMatchObject({ ok: false, errorCode: 'target_unavailable' });
     expect(boundary.send).toHaveBeenCalledTimes(1);
+  });
+
+  it('lets a headless requester Session change the Machines notification topic on its own Home only', async () => {
+    const channel = await createRequesterCurrentnessSocketHarness();
+    const accountId = 'notification-requester';
+    const makeCredentials = (id: string) => ({
+      token: `e30.${Buffer.from(JSON.stringify({ sub: id })).toString('base64url')}.signature`, encryption: null,
+    });
+    const credentials = makeCredentials(accountId);
+    const { token } = credentials;
+    const home = 'https://notification-requester.test';
+    const sessionId = 'c000000000000000000000001';
+    const actionId = 'notifications.expoPush.update';
+    const input = { patch: { topics: { machines: false } } };
+    const settings = { actionsSettingsV1: { v: 1, actions: {} } };
+    const installed = { ...hostParams(), credentials: makeCredentials('account') };
+    const context = confirmedAccountInvocation(actionId, input, accountId);
+    const proof = context.externalActionExecutionAuthorization!;
+    const initial = NotificationChannelCatalogRecordV1Schema.parse({ v: 1, channels: [
+      { v: 1, kind: 'expo_push', id: 'builtin:expo_push', enabled: true, topics: { machines: true } },
+    ] });
+    let record = initial;
+    let revision = 1;
+    boundary.get.mockImplementation(async (url: string, options?: { headers?: { Authorization?: string } }) => {
+      expect(new URL(url).origin).toBe(home);
+      const path = new URL(url).pathname;
+      if (options?.headers?.Authorization !== `Bearer ${token}`) return { status: 404, data: {} };
+      if (path === '/v1/account/profile') return { status: 200, data: { id: accountId } };
+      if (path === '/v1/account/encryption/currentness') return { status: 200, data: createAccountEncryptionCurrentnessFixture() };
+      if (path === '/v2/account/settings') return { status: 200, data: { version: 1, content: { t: 'plain', v: settings } } };
+      if (path === NOTIFICATION_CHANNELS_ROUTE_V1) return { status: 200, data: { status: 'present', revision, content: { t: 'plain', v: record } } };
+      if (path.startsWith('/v1/artifacts/')) return { status: 404, data: { error: 'Artifact not found' } };
+      if (path === `/v2/sessions/${sessionId}`) return { status: 200, data: { session: {
+        ...createSessionNotificationContextFixture(sessionId), encryptionMode: 'plain', metadata: JSON.stringify(createTestMetadata()),
+      } } };
+      throw new Error(`Unexpected requester Home GET ${path}`);
+    });
+    const post = vi.spyOn(axios, 'post').mockImplementation(async (url, body, options) => {
+      const request = new URL(url);
+      expect(request.origin).toBe(home);
+      expect(options?.headers?.Authorization).toBe(`Bearer ${token}`);
+      if (request.pathname === '/v1/artifacts/read') return artifactReadResponse(body, () => null);
+      if (request.pathname === '/v1/artifacts') {
+        const { id } = readCarrierMutation(body);
+        expect(typeof id).toBe('string');
+        return { status: 200, data: { id, headerVersion: 1, bodyVersion: 1 } };
+      }
+      if (request.pathname !== NOTIFICATION_CHANNELS_ROUTE_V1) {
+        throw new Error(`Unexpected requester Home POST ${request.pathname}`);
+      }
+      const mutation = NotificationChannelCatalogMutationV1Schema.parse(body);
+      expect(mutation.expectedRevision).toBe(revision);
+      expect(mutation.settingsMutation).toBeUndefined();
+      if (mutation.content?.t !== 'plain') throw new Error('Expected the requester’s plain catalog');
+      record = mutation.content.v;
+      revision += 1;
+      return { status: 200, data: { status: 'updated', revision, cursor: revision } };
+    });
+    const automationIndex = vi.spyOn(axios, 'request')
+      .mockRejectedValue(new AxiosError('Connection refused', 'ECONNREFUSED'));
+    let custody: Awaited<ReturnType<typeof admitRequesterAccountActionContext>> = null;
+    try {
+      custody = await admitRequesterAccountActionContext({
+        authorization: { ...proof, binding: { ...proof.binding, custodianAccountId: 'account' } }, credentials,
+        serverId: 'notification-home', serverIdentityId: 'notification-home', serverHttpBaseUrl: home, isCurrent: async () => true,
+      });
+      const operation = custody?.savedSecretOperationContext;
+      if (!operation) throw new Error('Requester Account operation unavailable');
+      const sendToAllDevicesAsync = vi.fn(async () => true);
+      const dispatchVitals = (machineId: string) => dispatchMachineVitalsAlertNotificationAsync({
+        operationContext: operation,
+        settings: null,
+        machineId,
+        guardEnabled: false,
+        latest: null,
+        transition: { episode: { kind: 'alert', rule: 'cpu', state: 'fired', at: 60_000 },
+          since: 0, evidence: { abovePct: 80, sustainMs: 60_000, busyPct: 90 } },
+        pluginNotifications: null,
+        expoPushSender: { sendToAllDevicesAsync },
+      });
+      const makeExecutor = (owner: typeof credentials) => createDaemonSessionAccountActionExecutor({
+        credentials: owner, token: owner.token, serverId: 'notification-home', serverHttpBaseUrl: home,
+        machineId: 'notification-machine', readAccountEncryptionMode: async () => 'plain',
+        createExecutor: (_getDepth, isCredentialCurrent) => createCliActionExecutor({ ...installed, ...owner, credentials: owner,
+          sessionId, serverHttpBaseUrl: home, isCredentialCurrent, ...(owner === credentials ? {
+            savedSecretOperationContext: operation,
+            actionsSettingsProvider: { getAccountSettings: () => accountSettingsParse(settings),
+              getActionsSettings: () => normalizeActionsSettingsV1(settings.actionsSettingsV1) },
+          } : {}),
+        }),
+      });
+      const call = { kind: 'action.execute', actionId, input, requestId: 'guest-machines-topic',
+        witness: { turnId: 'turn-1', inputId: 'input-1', userMessageSeq: 1, userMessageSeqs: [1], workDepth: 0,
+          agentStartCaller: { kind: 'session', sessionId, starterDepth: 0, turnDepth: 0 } },
+      } satisfies Parameters<ReturnType<typeof createDaemonSessionAccountActionExecutor>>[0];
+      const authority = { sessionId, isCurrent: async () => true };
+      await expect(makeExecutor(installed.credentials)(call, authority)).resolves.toMatchObject({ ok: false, errorCode: 'target_unavailable' });
+      expect(record).toEqual(initial);
+      await expect(dispatchVitals('machine-before-toggle')).resolves.toMatchObject({ deliveredChannels: 1 });
+      await expect(makeExecutor(credentials)(call, authority)).resolves.toEqual({
+        ok: true,
+        result: { channelId: 'builtin:expo_push' },
+        automationNotices: [{ code: 'action_automations_not_checked', reason: 'server_unreachable' }],
+      });
+      expect(automationIndex).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+        method: 'GET', url: `${home}${AUTOMATION_ACTION_INDEX_HTTP_PATH_V1}`,
+        headers: { Authorization: `Bearer ${token}` },
+      }));
+      await expect(dispatchVitals('machine-after-toggle')).resolves.toMatchObject({ attemptedChannels: 0, deliveredChannels: 0 });
+      expect(sendToAllDevicesAsync).toHaveBeenCalledTimes(1);
+      const readback = await boundary.get(`${home}${NOTIFICATION_CHANNELS_ROUTE_V1}`, { headers: { Authorization: `Bearer ${token}` } });
+      expect(readback.data).toMatchObject({ revision: 2, content: { v: { channels: [{ topics: { machines: false } }] } } });
+      expect(getActiveAccountSettingsSnapshot()?.notificationChannelCatalog).toEqual(notificationCatalogFixture(installed.actionsSettingsProvider.getAccountSettings()).notificationChannelCatalog);
+    } finally {
+      automationIndex.mockRestore();
+      post.mockRestore();
+      await custody?.dispose();
+      await channel.close();
+    }
   });
 
   it('composes a workflow leaf default link and deduplicates its replay through the real Run owner', async () => {
