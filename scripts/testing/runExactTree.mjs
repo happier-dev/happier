@@ -116,7 +116,8 @@ async function runAdmittedPhase([name, tree, revision, expected, requestedAt, se
   try {
     await prepareExactGateWorktree({ repo: repository, state: source, ref: revision, tree, signal });
     console.log(`[exact-tree] ${name} tree=${tree} checkout=${seconds(performance.now() - started)}s`);
-    await withRemoteValidationDependencies({ repoDir: source, componentRelativeDir: component, checkPackages: true, signal }, async ({ borrowed, env }) => {
+    await withRemoteValidationDependencies({ repoDir: source, componentRelativeDir: component, checkPackages: true,
+      retainGeneratedClients: name === 'RED', signal }, async ({ borrowed, env }) => {
       if (!borrowed) throw new Error('Could not mount exact-tree dependencies under worker scratch custody');
       const cli = preparationComponent === 'apps/cli';
       if (tests.length || cli || requestedPreparationScope || preparationComponent === 'apps/ui') {

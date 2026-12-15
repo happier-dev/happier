@@ -2,10 +2,56 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { mkdtemp, mkdir, writeFile, symlink, rm } from 'node:fs/promises';
-import { join } from 'node:path';
+import { createServer } from 'node:net';
+import { once } from 'node:events';
+import { existsSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import { tmpdir } from 'node:os';
 import test from 'node:test';
-import { readStaleServerGeneratedClients } from './server_generated_clients.mjs';
+import { prepareExactServerClients, readStaleServerGeneratedClients, serverGeneratedClientPaths } from './server_generated_clients.mjs';
+
+test('a tree cannot reuse clients across schema sync changes or a replacement toolchain publication', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'hstack-schema-inputs-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const candidate = async (installIdentity = 'first') =>
+    (await serverGeneratedClientPaths({ dir: root, root, installDir: root, installIdentity })).cached;
+  for (const path of ['scripts/schemaSync.ts', 'sources/app/kv/userKvKeyStorage.ts', 'sources/storage/enums.generated.ts']) {
+    await t.test(path, async () => {
+      const before = await candidate();
+      const input = join(root, 'apps/server', path);
+      await mkdir(dirname(input), { recursive: true });
+      await writeFile(input, 'edited');
+      assert.notEqual(await candidate(), before);
+    });
+  }
+  assert.notEqual(await candidate('replacement'), await candidate(), 'same install path, new dependency publication');
+});
+
+test('a failed optional copy neither refuses RED nor seeds GREEN with partial files', {
+  skip: process.platform !== 'linux' ? 'Linux exact worker scratch' : false,
+}, async t => {
+  const root = await mkdtemp(join(tmpdir(), 'hstack-seed-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const run = (phase, generate) => prepareExactServerClients({
+    root, dir: join(root, phase), installDir: root, installIdentity: 'shared', retain: phase === 'RED',
+  }, generate);
+  const output = phase => join(root, phase, 'apps/server/generated');
+  // A socket makes the real recursive filesystem copy fail after creating its destination.
+  const socket = createServer();
+  try {
+    await run('RED', async () => {
+      await mkdir(output('RED'), { recursive: true });
+      socket.listen(join(output('RED'), 'uncopyable'));
+      await once(socket, 'listening');
+    });
+  } finally { socket.close(); }
+  await mkdir(dirname(output('GREEN')), { recursive: true });
+  const failure = Object.assign(new Error('provider failed'), { code: 'GENERATOR_FAILED' });
+  await assert.rejects(run('GREEN', async () => {
+    assert.equal(existsSync(output('GREEN')), false);
+    throw failure;
+  }), error => error === failure);
+});
 
 test('schema reuse follows the server layout for owned and borrowed installations', async t => {
   const root = await mkdtemp(join(tmpdir(), 'happier-client-layout-'));

@@ -6,6 +6,7 @@ import { pathToFileURL } from 'node:url';
 import { readWorkspacePackages, workspaceSourcePackageClosure } from '../../../../../packages/cli-common/sourceRuntimeEntries.mjs';
 import { mountCapturedWorkspaceDependencies } from '../../../../../scripts/workspaces/buildInputConvergence.mjs';
 import { mountRevisionWorkspaceDependencies } from '../../build/source_revision_install.mjs';
+import { prepareExactServerClients } from '../../build/server_generated_clients.mjs';
 import { withBasisDependencyInstall } from './basis_dependency_install.mjs';
 import { admitWorkerDiskBudget } from './worker_disk_budget.mjs';
 import {
@@ -75,7 +76,8 @@ function runsServerSource(componentRelativeDir) {
 
 /** Hold the worker publication and the replica's dependency mutation custody through the finite payload. */
 export async function withRemoteValidationDependencies({
-  repoDir, workerRepoDir, componentRelativeDir, checkPackages = false, env = process.env, signal, log = message => console.error(message),
+  repoDir, workerRepoDir, componentRelativeDir, checkPackages = false, retainGeneratedClients = false,
+  env = process.env, signal, log = message => console.error(message),
 }, runValidation) {
   const install = reason => {
     log(`[dev-targets] worker replica uses its own dependency preparation: ${reason}`);
@@ -106,7 +108,7 @@ export async function withRemoteValidationDependencies({
     return true;
   };
   const mutation = { installDir: repoDir, env, signal, waitForTemporaryView: true, replacesBorrowedView: commandOwned };
-  const stageView = async ({ custody, lenderEnv = readEnv, publication, stage }) => {
+  const stageView = async ({ custody, lenderEnv = readEnv, publication, installIdentity, stage }) => {
     const packetEnv = dependencyWriterEnv(custody.lockPath, custody.owner, {
       ...lenderEnv, HAPPIER_STACK_REPO_DIR: repoDir, HAPPIER_WORKSPACE_CAPTURE_SOURCE_REPO_DIR: publication,
     });
@@ -130,13 +132,17 @@ export async function withRemoteValidationDependencies({
           // Exact runs borrow dependencies into a clean source tree whose
           // workspace packages have no built outputs yet.
           const preparer = pathToFileURL(join(repoDir, 'apps/stack/scripts/utils/proc/pm.mjs')).href;
-          const result = await runCommand(process.execPath, ['--conditions=happier-source', '--input-type=module', '--eval', `
-            const [preparer, componentDir, repoDir] = process.argv.slice(1);
-            const { ensureServerGeneratedProviderOutputs } = await import(preparer);
-            await ensureServerGeneratedProviderOutputs(componentDir, repoDir, { runLocalOnly: true });
-          `, '--', preparer, componentDir, repoDir], { cwd: repoDir, env: packetEnv, signal, stdio: 'inherit', ownedProcessGroup: true });
-          if (result.error) throw result.error;
-          if (result.status !== 0) throw new Error(`Exact Server provider preparation exited with ${result.signal ?? result.status}`);
+          await prepareExactServerClients({
+            dir: repoDir, installIdentity, root: commandTemp, retain: retainGeneratedClients,
+          }, async () => {
+            const result = await runCommand(process.execPath, ['--conditions=happier-source', '--input-type=module', '--eval', `
+              const [preparer, componentDir, repoDir] = process.argv.slice(1);
+              const { ensureServerGeneratedProviderOutputs } = await import(preparer);
+              await ensureServerGeneratedProviderOutputs(componentDir, repoDir, { runLocalOnly: true });
+            `, '--', preparer, componentDir, repoDir], { cwd: repoDir, env: packetEnv, signal, stdio: 'inherit', ownedProcessGroup: true });
+            if (result.error) throw result.error;
+            if (result.status !== 0) throw new Error(`Exact Server provider preparation exited with ${result.signal ?? result.status}`);
+          });
         }
       }
       if (checkPackages) await assertValidationPackagesAvailable({ repoDir, componentRelativeDir, packages });
@@ -181,7 +187,7 @@ export async function withRemoteValidationDependencies({
       (sourceDir, workspaceLinks, identity) => {
         log(`[dev-targets] worker replica uses the shared install for dependency identity ${identity}`);
         // Capture consumers dereference the mounted modules under this pinned install.
-        return stageView({ custody, publication: sourceDir, stage: async staging => {
+        return stageView({ custody, publication: sourceDir, installIdentity: identity, stage: async staging => {
           await mountRevisionWorkspaceDependencies({
             sourceDir, captureDir: repoDir, workspaceDirs: dirs, workspaceLinks, capturedOnly: true, modulesViewDir: staging,
           });

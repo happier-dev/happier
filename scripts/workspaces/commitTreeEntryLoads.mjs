@@ -16,6 +16,7 @@ import { COMMIT_GATE_DISK_LOW } from './commitGateScratch.mjs';
 import { projectionInspectionConcurrency } from './commitWriterLock.mjs';
 import { COMMIT_SOURCE_PATH, createRevisionViewReader, rootsDependingOnSources } from './commitProducerClosure.mjs';
 import { parsePnpmWorkspacePackages } from '../../apps/stack/scripts/utils/proc/workspace_package_manifests.mjs';
+import { SERVER_GENERATED_CLIENT_INPUTS, SERVER_SCHEMA_SYNC, serverGeneratedClientPaths } from '../../apps/stack/scripts/build/server_generated_clients.mjs';
 import { BUNDLED_MANIFEST_GRAPH, ENTRY_GRAPHS } from '../../apps/stack/scripts/perf/entry-graphs.mjs';
 import { TEST_FILE_RE } from '../testing/lib/testFileNames.mjs';
 import { workspaceSourcePackageClosure } from '../../packages/cli-common/sourceRuntimeEntries.mjs';
@@ -54,8 +55,6 @@ const GENERATED = 'apps/server/generated';
 const SERVER_ROUTES_GRAPH = 'server-routes';
 const SERVER_ROUTES_ENTRY = 'apps/server/sources/app/api/api.ts';
 const SERVER_ROUTES_INPUT = /^packages\/protocol\/src\/actions\/|^apps\/server\/sources\//;
-const GENERATOR_INPUTS = ['apps/server/prisma/schema.prisma', 'apps/server/prisma/sqlite/schema.prisma',
-  'apps/server/prisma/mysql/schema.prisma', 'apps/server/scripts/generateClients.ts'];
 // Root-level paths a source graph can load (scripts, configs, manifests, the lockfile, patches).
 const COMMIT_ROOT_RUNTIME_INPUT = /^(?:package\.json$|pnpm-(?:lock|workspace)\.yaml$|\.npmrc$|tsconfig[^/]*\.json$|\.github\/feature-policy\/|patches\/)/u;
 const ROOT_RUNTIME_INPUT = /(\.[cm]?[jt]sx?|\.json|\.ya?ml)$|^patches\//;
@@ -225,20 +224,15 @@ async function pruneGenerated(dir, keep) {
  * checkout's clients follow its (possibly uncommitted) schema, so a tree never borrows them.
  */
 async function prepareGeneratedInputs({ git, tree, dir, installDir, root, env, signal }) {
-  const blobs = GENERATOR_INPUTS.map(path => { try { return git(['rev-parse', `${tree}:${path}`]).toString().trim(); } catch { return null; } });
-  let prisma = null;
-  try { prisma = realpathSync(dirname(createRequire(join(installDir, 'apps/server/package.json')).resolve('@prisma/client/package.json'))); } catch { /* no server */ }
-  const key = createHash('sha256').update(JSON.stringify([blobs, prisma])).digest('hex');
-  const cacheDir = join(root, 'generated');
-  const cached = join(cacheDir, key);
-  const tracked = git(['ls-tree', '--name-only', tree, '--', GENERATED]).toString().trim() !== '';
+  const installIdentity = await installedInputIdentity(installDir, env, signal);
+  const { key, cacheDir, cached, own } = await serverGeneratedClientPaths({ dir, installIdentity, root });
+  const reusable = installIdentity && !git(['ls-tree', '--name-only', tree, '--', GENERATED]).toString().trim();
   // A hardlink clone, never a symlink: the clients resolve their runtime packages from their real path,
   // which must stay inside the tree. Entry loads only read them; a matching stamp makes derivation a no-op.
   const { cloneTree } = await import(new URL('apps/stack/scripts/build/source_revision_install.mjs', tooling).href);
-  if (!tracked && existsSync(cached)) await cloneTree(cached, join(dir, GENERATED));
+  if (reusable && existsSync(cached)) await cloneTree(cached, own);
   await deriveTreeGeneratedInputs({ dir, installDir, env, signal });
-  const own = join(dir, GENERATED);
-  if (!tracked && !existsSync(cached) && (await lstat(own).catch(() => null))?.isDirectory()) {
+  if (reusable && !existsSync(cached) && (await lstat(own).catch(() => null))?.isDirectory()) {
     await mkdir(cacheDir, { recursive: true });
     const staging = `${cached}.tmp-${process.pid}`;
     try { await rename(own, staging); }
@@ -312,6 +306,7 @@ async function verifiedGraphInputs({ repo, tree, installDir, root, selected, env
   // harness, feature policy and server derivation inputs even outside a graph's
   // application closure. Git records include path, mode and blob identity.
   const common = blobs.filter(({ path, owner }) => !owner || path.endsWith('/package.json')
+    || SERVER_GENERATED_CLIENT_INPUTS.includes(path)
     || /^(?:apps\/stack\/|packages\/cli-common\/|apps\/server\/(?:prisma|scripts)\/|packages\/protocol\/scripts\/)/u.test(path));
   const basis = createHash('sha256').update(JSON.stringify([installed, process.execPath, process.versions, environment]))
     .update(readFileSync(self)).update(JSON.stringify(common.map(({ line }) => line))).digest('hex');
@@ -1257,11 +1252,6 @@ function pluginTranslationSourcesTouched(repo, base, tree, paths, conservative) 
   return depends(tree) || depends(base);
 }
 
-const serverSchemaEntry = 'apps/server/scripts/schemaSync.ts';
-const serverSchemas = [
-  'apps/server/prisma/sqlite/schema.prisma', 'apps/server/prisma/mysql/schema.prisma',
-  'apps/server/sources/storage/enums.generated.ts',
-];
 const sdkActionsEntry = 'packages/sdk/scripts/generateActions.ts';
 const sdkActionsOutput = 'packages/sdk/src/actions/generated.ts';
 const artifactViewersEntry = 'apps/ui/scripts/generateArtifactReadOnlyViewerLoaders.mjs';
@@ -1275,8 +1265,7 @@ const publicProfileFontsEntry = 'apps/server/scripts/generatePublicProfileFontCo
 const publicProfileFontsOutput = 'apps/server/sources/app/account/profile/render/publicProfileFontCoverage.generated.ts';
 
 const standaloneProductProjections = [
-  { entry: serverSchemaEntry, args: ['--quiet'], outputs: serverSchemas,
-    inputs: ['apps/server/prisma/schema.prisma', 'apps/server/sources/app/kv/userKvKeyStorage.ts'] },
+  { ...SERVER_SCHEMA_SYNC, args: ['--quiet'] },
   { entry: sdkActionsEntry, args: ['--write'], outputs: [sdkActionsOutput],
     inputs: ['packages/protocol/src/actions'], capture: ['packages/sdk', 'scripts/workspaces'] },
   { entry: artifactViewersEntry, args: [], outputs: artifactViewersOutputs,

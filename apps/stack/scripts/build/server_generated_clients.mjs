@@ -1,7 +1,10 @@
 import { createHash } from 'node:crypto';
+import { constants, existsSync, lstatSync } from 'node:fs';
+import { cp, readFile, rename } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { join, relative } from 'node:path';
 import { resolveServerPrismaInstallLayout } from '../../../server/scripts/prismaInstallLayout.mjs';
+import { removeOwnedDirectorySync } from '../utils/fs/fs.mjs';
 
 /** The server's Prisma generator (apps/server/scripts/generateClients.ts) writes
  * each client from one schema and stamps it with the sha256 of that schema. */
@@ -11,6 +14,52 @@ export const SERVER_GENERATED_CLIENTS = Object.freeze([
   { schema: 'apps/server/prisma/mysql/schema.prisma', client: 'apps/server/generated/mysql-client' },
 ]);
 export const SERVER_GENERATED_CLIENT_STAMP = '.happier-source-schema.sha256';
+
+export const SERVER_SCHEMA_SYNC = {
+  entry: 'apps/server/scripts/schemaSync.ts',
+  inputs: [SERVER_GENERATED_CLIENTS[0].schema, 'apps/server/sources/app/kv/userKvKeyStorage.ts'],
+  outputs: [...SERVER_GENERATED_CLIENTS.slice(1).map(({ schema }) => schema), 'apps/server/sources/storage/enums.generated.ts'],
+};
+export const SERVER_GENERATED_CLIENT_INPUTS = [
+  SERVER_SCHEMA_SYNC.entry, ...SERVER_SCHEMA_SYNC.inputs, ...SERVER_SCHEMA_SYNC.outputs,
+  'apps/server/scripts/generateClients.ts', 'apps/server/scripts/prismaCli.ts',
+  'apps/server/scripts/prismaInstallLayout.mjs', 'apps/server/prisma.config.ts',
+  'apps/server/scripts/runCommand.ts', 'apps/server/package.json',
+];
+
+/** Entry loads and exact validation both seed a clean tree before its own generator checks freshness. */
+export async function serverGeneratedClientPaths({ dir, installIdentity, root }) {
+  const inputs = await Promise.all(SERVER_GENERATED_CLIENT_INPUTS.map(async path => {
+    try { return createHash('sha256').update(await readFile(join(dir, path))).digest('hex'); }
+    catch (error) { if (error.code !== 'ENOENT') throw error; return null; }
+  }));
+  // The admitted installation identifies the Prisma CLI, client and JSON types generator together.
+  const key = createHash('sha256').update(JSON.stringify([inputs, installIdentity])).digest('hex');
+  const cacheDir = join(root, 'generated');
+  return { key, cacheDir, cached: join(cacheDir, key), own: join(dir, 'apps/server/generated') };
+}
+
+/** The two phases share only command scratch. Save a private copy before RED can
+ * write its clients, then transfer that copy to GREEN for its normal freshness check. */
+export async function prepareExactServerClients({ dir, installIdentity, root, retain }, generate) {
+  if (!installIdentity || (!retain && !existsSync(join(root, 'generated')))) return await generate();
+  const { own, cached } = await serverGeneratedClientPaths({ dir, installIdentity, root });
+  // A tree that supplies its own outputs must reach its generator unchanged.
+  if (lstatSync(own, { throwIfNoEntry: false })) return await generate();
+  if (!retain && existsSync(cached)) {
+    try { await rename(cached, own); }
+    catch (error) { console.error(`[exact-tree] could not reuse Prisma clients (${error.code}), preparing fresh outputs`); }
+  }
+  await generate();
+  if (retain && existsSync(own)) {
+    try { await cp(own, cached, { recursive: true, mode: constants.COPYFILE_FICLONE }); }
+    catch (error) {
+      // RED finishes before GREEN can start. Retire a failed copy before the next phase.
+      console.error(`[exact-tree] could not retain Prisma clients (${error.code}), GREEN will generate its own`);
+      removeOwnedDirectorySync(cached);
+    }
+  }
+}
 
 /** Resolve output placement through the server owner, including borrowed installations. */
 export function resolveServerGeneratedClients({ repoDir, sourceDir = repoDir }) {

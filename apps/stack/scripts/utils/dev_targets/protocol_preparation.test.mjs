@@ -609,6 +609,68 @@ test('a replica on another filesystem shares worker dependencies without a priva
   assert.equal(await readFile(tool, 'utf8'), 'module.exports = 42;');
 });
 
+test('paired exact validation reuses private Prisma outputs only for matching generator inputs', {
+  skip: process.platform !== 'linux' ? 'Linux command scratch custody' : false,
+}, async t => {
+  const { withRemoteValidationDependencies } = await import('./remote_validation_dependency_view.mjs');
+  const { installServerGeneratorFixture, readGeneratedClientFields } = await import('../../testkit/core/server_generator_fixture.mjs');
+  const { revisionInstallDir } = await import('../../build/source_revision_install.mjs');
+  const root = await mkdtemp('/var/tmp/hstack-');
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const env = { ...process.env, PATH: root + delimiter + process.env.PATH, npm_execpath: '', npm_node_execpath: '',
+    HAPPIER_STACK_HOME_DIR: join(root, 'home'), HAPPIER_STACK_STORAGE_DIR: join(root, 'storage'),
+    HAPPIER_REMOTE_EXEC_COMMAND_TEMP: root, HSTACK_TEST_GENERATOR_LOG: join(root, 'generations') };
+  const basis = join(root, 'basis');
+  await installServerGeneratorFixture(basis);
+  await writeFile(join(basis, 'package.json'), '{"private":true,"packageManager":"pnpm@12.14.0"}');
+  await writeFile(join(basis, 'pnpm-workspace.yaml'), 'packages:\n  - apps/*\n');
+  await writeFile(join(basis, 'pnpm-lock.yaml'), '# compatible dependency inputs\n');
+  await writeFile(join(basis, 'apps/server/package.json'), '{"name":"@happier-dev/server","scripts":{"generate:providers":"node scripts/generateClients.ts"}}');
+  const { installIdentity } = await inspectDependencyRefresh({ installDir: basis, env });
+  const install = revisionInstallDir(join(env.HAPPIER_STACK_STORAGE_DIR, 'source-revision-trees'), installIdentity);
+  await mkdir(join(install, 'node_modules'), { recursive: true });
+  await cp(join(basis, 'apps/server/node_modules/@prisma'), join(install, 'node_modules/@prisma'), { recursive: true, dereference: true });
+  await writeFile(join(install, '.happier-revision-tree.json'), JSON.stringify({ installIdentity, binPaths: [], workspaceLinks: {} }));
+  // Substitute the package-manager child and the external Prisma compiler. Keep
+  // the real view, provider launcher, schema stamp decision and output layout.
+  await writeFile(join(root, 'pnpm'), `#!${process.execPath}
+    if (process.argv.includes('--version')) { console.log('12.14.0'); process.exit(0); }
+    if (!process.argv.includes('generate:providers')) process.exit(24);
+    const { readStaleServerGeneratedClients } = await import('${new URL('../../build/server_generated_clients.mjs', import.meta.url).href}');
+    const { generateServerClients } = await import('${new URL('../../testkit/core/server_generator_fixture.mjs', import.meta.url).href}');
+    const { existsSync, readFileSync } = await import('node:fs');
+    const read = path => existsSync(path) ? readFileSync(path) : null;
+    if (readStaleServerGeneratedClients({ repoDir: process.cwd(), readSchema: read, readStamp: read }).length) {
+      await generateServerClients(process.cwd());
+    }
+  `, { mode: 0o755 });
+  const run = async (name, expected) => {
+    const repoDir = join(root, name);
+    await cp(basis, repoDir, { recursive: true, filter: path => !path.endsWith('/node_modules') });
+    const proc = join(repoDir, 'apps/stack/scripts/utils/proc');
+    await mkdir(proc, { recursive: true });
+    await symlink(fileURLToPath(new URL('../proc/pm.mjs', import.meta.url)), join(proc, 'pm.mjs'));
+    await withRemoteValidationDependencies({ repoDir, componentRelativeDir: 'apps/cli', env, retainGeneratedClients: name === 'RED' }, async ({ borrowed }) => {
+      assert.equal(borrowed, true);
+      assert.deepEqual(await readGeneratedClientFields(repoDir), { default: expected, sqlite: ['id'], mysql: ['id'] });
+      await writeFile(join(repoDir, 'apps/server/generated/default-client/index.js'), 'mutated by test');
+    });
+    await rm(repoDir, { recursive: true });
+  };
+  await run('RED', ['id']);
+  await writeFile(join(basis, 'unrelated.ts'), 'export const value = true;');
+  await run('GREEN', ['id']);
+  const generations = async () => (await readFile(env.HSTACK_TEST_GENERATOR_LOG, 'utf8')).trim().split('\n').length;
+  assert.equal(await generations(), 1, 'unchanged clients survive RED checkout removal without inheriting its test writes');
+  await run('RED', ['id']);
+  await writeFile(join(basis, 'apps/server/prisma/schema.prisma'), 'model Machine {\n  owner String\n}\n');
+  await run('GREEN', ['owner']);
+  await run('RED', ['owner']);
+  await writeFile(join(basis, 'apps/server/scripts/generateClients.ts'), '\n// generator edit\n', { flag: 'a' });
+  await run('GREEN', ['owner']);
+  assert.equal(await generations(), 5, 'schema and generator edits each require generation');
+});
+
 test('borrowed server validation refreshes Prisma from the basis schema before launching', {
   skip: process.platform !== 'linux' ? 'Linux command scratch custody' : false,
 }, async t => {
