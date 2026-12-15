@@ -2139,7 +2139,7 @@ function selectGitTypecheckWorker(primary, env, scope, candidates, excluded, log
     : ['--', 'apps/stack/bin/hstack-exec', '--heavyweight-admission', `--class=${resourceClass}`,
       ...(projects
         ? ['--identity-cwd=.', `--projects=${projects}`, '--identity-arg=node', `--identity-arg=${entry}`] : []),
-      '--', 'node', entry, '--compiler-admitted'];
+      '--', ...(entry === COHERENCE_CHECKER ? ['true'] : ['node', entry, '--compiler-admitted'])];
   const blocked = [env.HSTACK_EXEC_PRE_DISPATCH_EXCLUDED_TARGETS, ...excluded].filter(Boolean).join(' ');
   const selected = spawnSync(launcher, ['--select-git-worker', ...(queueFirst ? ['--queue-first'] : []), ...argv], {
     cwd: primary, env: { ...env, HSTACK_EXEC_PRE_DISPATCH_EXCLUDED_TARGETS: blocked,

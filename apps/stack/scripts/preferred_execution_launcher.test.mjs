@@ -2620,7 +2620,7 @@ esac
 const gibKiB = gib => Math.round(gib * 1024 * 1024);
 
 test('exact tests and rolling packages rank by the admitted identity before transferring any tree', { skip: process.platform !== 'linux' }, async t => {
-  const { runExactTreeValidation, workerTreeRows } = await import('../../../scripts/workspaces/commitPackageTypecheck.mjs');
+  const { runExactTreeValidation, workerCommitTypeCoherence, workerTreeRows } = await import('../../../scripts/workspaces/commitPackageTypecheck.mjs');
   const { prepareExactTreeInput } = await import('../../../scripts/testing/lib/exactTreeInput.mjs');
   const idle = placementSample({ availableKiB: gibKiB(8), unreservedKiB: gibKiB(8), ceilingKiB: gibKiB(8) });
   const fixture = await placementFleet(t, {
@@ -2680,6 +2680,8 @@ case "$*" in
           *linux1-host*) delay=900000 ;;
         esac
         printf '%s\\n' "${placementSample({ ceilingKiB: gibKiB(8), achievableKiB: gibKiB(8), expectedStartMs: '$delay', identityFloorKiB: gibKiB(2) })}"; exit 0 ;;
+      *nl3-host*--class=gate-type-coherence*--identity-cwd=.*--projects=*apps/cli*apps/ui*packages/protocol*--identity-arg=node*--identity-arg=scripts/workspaces/checkCommitTypeCoherence.mjs*)
+        printf '%s\\n' '${placementSample({ availableKiB: gibKiB(64), unreservedKiB: gibKiB(64), ceilingKiB: gibKiB(96), identityFloorKiB: gibKiB(44) })} 0 1'; exit 0 ;;
       *linux1-host*--class=compilation*--identity-cwd=.*--projects=.*--identity-arg=node*--identity-arg=scripts/workspaces/commitPackageTypecheck.mjs*)
         printf '%s\\n' '${placementSample({ ceilingKiB: gibKiB(20), identityFloorKiB: gibKiB(25) })}'; exit 0 ;;
       *linux1-host*--class=compilation*)
@@ -2741,6 +2743,14 @@ exec "${ssh}.fixture" "$@"
   const transfers = await readFile(fixture.invocation.env.DISPATCHES, 'utf8');
   assert.match(transfers, /nl3-host/);
   assert.doesNotMatch(transfers, /linux1-host/);
+
+  // The compiler must reach transfer while its controller-only checker stays off the placement hot path.
+  await writeFile(fixture.invocation.env.DISPATCHES, '');
+  const coherence = workerCommitTypeCoherence({ repo, state, env: fixture.invocation.env, workers: ['nl3'] });
+  await assert.rejects(() => coherence({ base: tree, tree, toolingTree: tree,
+    projects: ['apps/cli', 'apps/ui', 'packages/protocol'], compilerClass: 'gate-type-coherence' }),
+    /Full coherence unavailable on nl3 \(worker-git-push-failed\)/u);
+  assert.match(await readFile(fixture.invocation.env.DISPATCHES, 'utf8'), /nl3-host/);
 });
 
 test('AUTO excludes only workers whose broker ceiling cannot hold the floor; low achievable memory queues', { skip: process.platform !== 'linux' }, async t => {
