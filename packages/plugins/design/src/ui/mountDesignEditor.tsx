@@ -103,6 +103,7 @@ import { designMixApplyInput, type DesignMixPart } from './editor/designNavigati
 import { prepareDesignRepoDraftCopy } from '../artifacts/designWorkCreation.js';
 import { createHostedDesignWork, duplicateDesignArtifact } from './designArtifactWrites.js';
 import { CopyToRepoForm, mergeCheckoutDraft, readRepoDesignEditor, RepoDesignEditorNotice, type CopyRepoCheckout, type DesignRepoEditorOpened } from './repoDesignEditor.js';
+import { importDesignFigmaFile } from './designFigmaImport.js';
 import { designHandoffOutcome, errorMessage } from './designMessages.js';
 import {
   designFormatRows, designMarkupHandoff, designPanelEngines, designPanelEnginesRequest, designPanelFrames, designPanelStartInput,
@@ -1639,19 +1640,10 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     if (!placement) return;
     try {
       input.onStatus('Importing Figma…');
-      const source: JsonValue = file.name.toLowerCase().endsWith('.fig')
-        ? { kind: 'fig-file', base64: encodeBase64(new Uint8Array(await file.arrayBuffer())) }
-        : { kind: 'figma-rest-json', text: await file.text() };
-      input.signal.throwIfAborted();
       const { projectKey, projectSourceId } = placement;
-      const result = await input.executeAction(DESIGN_ACTION_IDS.importFigma, { source,
-        ...(projectKey ? { projectKey } : {}), ...(projectSourceId ? { projectSourceId } : {}),
-      }, options);
-      input.signal.throwIfAborted();
-      if (!isRecord(result) || typeof result.artifactId !== 'string' || !Array.isArray(result.diagnostics)) {
-        throw new Error('The imported Design work could not be opened.');
-      }
-      await placement.onImported(result.artifactId, result.diagnostics);
+      const imported = await importDesignFigmaFile(input.executeAction, file,
+        { ...(projectKey ? { projectKey } : {}), ...(projectSourceId ? { projectSourceId } : {}) }, options);
+      await placement.onImported(imported.artifactId, imported.diagnostics);
     } catch (error) {
       if (!input.signal.aborted) input.onStatus(error instanceof Error ? error.message : 'The Figma file could not be imported.');
     }

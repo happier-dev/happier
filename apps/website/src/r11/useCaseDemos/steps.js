@@ -302,8 +302,8 @@ const CTX_SESSIONS = plain(
 /* ── Design to code ────────────────────────────────────────────────────────────────────────────────────────────────── */
 
 const D2C_FIGMA = sheet(
-  'Imported winter-launch.fig into northwind-web: 6 frames, 184 layers, 12 text styles and 9 images. Corner smoothing on 4 layers was approximated and 2 linked image fills were left out, each listed by name.',
-  'Imported winter-launch.fig',
+  'Imported the winter-launch Figma JSON export into northwind-web: 6 frames, 184 layers, 12 text styles and 9 images. Corner smoothing on 4 layers was approximated and 2 linked image fills were left out, each listed by name.',
+  'Imported winter-launch.json',
   'Into northwind-web · Winter launch',
   `${group({
     rows: [

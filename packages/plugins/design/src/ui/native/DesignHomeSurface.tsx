@@ -102,6 +102,7 @@ import {
   handOffDesignRedesign,
   openDesignStudio,
   type DesignCreateWorkOptions,
+  type RedesignHandoff,
   type RedesignSource,
 } from './designNativeActions.js';
 
@@ -119,12 +120,10 @@ const KIND_TITLE: Readonly<Record<DesignCatalogKind, string>> = {
   work: 'Design works',
   system: 'Design systems',
 };
+/** Works and Design systems read as one catalog (lab Home "Designs"): one group, ordered by the chosen sort. */
 const GROUPS = {
-  axis: [
-    { key: 'work', title: 'Works' },
-    { key: 'system', title: 'Design systems' },
-  ],
-  groupOf: (row: DesignCatalogRow) => row.kind,
+  axis: [{ key: 'designs', title: 'Designs' }],
+  groupOf: () => 'designs',
 };
 const keyOf = (row: DesignCatalogRow) => `${row.kind}:${row.id}`;
 /** The library lab's cover band: width ÷ height of a card's picture. */
@@ -505,7 +504,7 @@ const DESIGN_HOME_STARTER_GROUPS: readonly DesignHomeStarterGroupSpec[] = [
       {
         id: 'figma',
         title: 'Import from Figma',
-        subtitle: 'A .fig or Figma JSON file, as editable layers',
+        subtitle: 'A Figma JSON export, as editable layers',
         icon: 'asset',
         testID: 'design.home.start.figma',
       },
@@ -608,24 +607,28 @@ function RedesignFlowSheet({
   open,
   onOpenChange,
   onRedesign,
+  onOpenSession,
 }: Readonly<{
   open: boolean;
   onOpenChange(open: boolean): void;
-  onRedesign(source: RedesignSource): Promise<string>;
+  onRedesign(source: RedesignSource): Promise<RedesignHandoff>;
+  onOpenSession(session: NonNullable<RedesignHandoff['session']>): Promise<void>;
 }>) {
   const [kind, setKind] = useState<RedesignSource['kind']>('url');
   const [draft, setDraft] = useState('');
   const [sending, setSending] = useState(false);
-  const [outcome, setOutcome] = useState<string>();
+  const [handoff, setHandoff] = useState<RedesignHandoff>();
+  const outcome = handoff?.outcome;
+  const session = handoff?.session;
   const url = readWebsiteUrl(draft);
   const send = () => {
     const source = kind === 'url' ? (url ? { kind, url } : null) : { kind };
     if (!source || sending) return;
     setSending(true);
-    setOutcome(undefined);
+    setHandoff(undefined);
     void onRedesign(source)
-      .then(setOutcome, (error) =>
-        setOutcome(errorText(error, 'The request could not be sent.')),
+      .then(setHandoff, (error) =>
+        setHandoff({ outcome: errorText(error, 'The request could not be sent.') }),
       )
       .finally(() => setSending(false));
   };
@@ -642,14 +645,29 @@ function RedesignFlowSheet({
           note={outcome}
           noteTestID="design.home.redesign.outcome"
         >
-          <Button
-            title={sending ? 'Sending…' : 'Redesign'}
-            variant="primary"
-            disabled={(kind === 'url' && !url) || sending}
-            busy={sending}
-            onPress={send}
-            testID="design.home.redesign.send"
-          />
+          {/* Once a Session holds the request, the sheet's one next step is that Session (lab Redesign "Open session"). */}
+          {session ? (
+            <Button
+              title="Open Session"
+              variant="primary"
+              onPress={() =>
+                onOpenSession(session).then(
+                  () => onOpenChange(false),
+                  (error) => setHandoff({ session, outcome: errorText(error, 'The Session could not be opened.') }),
+                )
+              }
+              testID="design.home.redesign.open"
+            />
+          ) : (
+            <Button
+              title={sending ? 'Sending…' : 'Redesign'}
+              variant="primary"
+              disabled={(kind === 'url' && !url) || sending}
+              busy={sending}
+              onPress={send}
+              testID="design.home.redesign.send"
+            />
+          )}
         </ModalCardFooterActions>
       }
     >
@@ -666,7 +684,7 @@ function RedesignFlowSheet({
           onChange={value => {
             if (value === 'url' || value === 'image' || value === 'window') {
               setKind(value);
-              setOutcome(undefined);
+              setHandoff(undefined);
             }
           }}
           disabled={sending}
@@ -678,7 +696,10 @@ function RedesignFlowSheet({
           autoCapitalize="none"
           autoCorrect={false}
           value={draft}
-          onChange={setDraft}
+          onChange={(value) => {
+            setDraft(value);
+            setHandoff(undefined);
+          }}
           testID="design.home.redesign.url"
         /> : null}
       </Stack>
@@ -854,6 +875,8 @@ export function DesignHomePage({
     },
   });
   const redesign = (source: RedesignSource) => handOffDesignRedesign(hostApi, source);
+  const openSession = (session: NonNullable<RedesignHandoff['session']>) =>
+    hostApi.openSideChat({ kind: 'existing', ...session });
 
   const selectStarter = (starterId: DesignHomeStarterId) => {
     switch (starterId) {
@@ -1031,6 +1054,7 @@ export function DesignHomePage({
           open={redesignOpen}
           onOpenChange={setRedesignOpen}
           onRedesign={redesign}
+          onOpenSession={openSession}
         />
       </>
     );
@@ -1076,8 +1100,18 @@ export function DesignHomePage({
       onChange={(value) => setScope(value as DesignCatalogScope)}
     />
   );
-  const catalogFor = (kind: DesignCatalogKind) =>
-    kind === 'work' ? works : systems;
+  // One Show more reads the next page of every kind that has one; nothing pages again while a read is in flight.
+  const unread = [works, systems].filter(({ catalog }) => catalog.page.cursor && !catalog.error);
+  const showMore =
+    unread.length > 0 && !works.catalog.pending && !systems.catalog.pending
+      ? () => {
+          for (const { catalog, load } of unread) void load(catalog.page.cursor);
+        }
+      : undefined;
+  const emptyTitle =
+    openFolder !== null && !search && scope === 'all'
+      ? 'No designs in this folder'
+      : 'No matching designs';
   const catalog = (
     <HomeCatalog
       title="Design"
@@ -1101,24 +1135,20 @@ export function DesignHomePage({
         onValueChange: setQuery,
         testID: 'design.home.search',
       }}
-      groupAction={(groupKey) => {
-        const { catalog, load } = catalogFor(groupKey as DesignCatalogKind);
-        return catalog.page.cursor && !catalog.error && !catalog.pending
-          ? {
-              label: 'Show more',
-              onPress: () => void load(catalog.page.cursor),
-            }
-          : null;
-      }}
+      groupAction={() => (showMore ? { label: 'Show more', onPress: showMore } : null)}
       empty={
-        <EmptyState
-          layout="line"
-          title={
-            openFolder !== null && !search && scope === 'all'
-              ? 'No designs in this folder.'
-              : 'No matching designs.'
-          }
-        />
+        // Pages not read yet may hold a match: say what was looked through and keep the way to the rest.
+        unread.length > 0 ? (
+          <EmptyState
+            layout="line"
+            title={`${emptyTitle} among those listed so far.`}
+            action={
+              <Button title="Show more" variant="secondary" size="small" disabled={!showMore} onPress={showMore} />
+            }
+          />
+        ) : (
+          <EmptyState layout="line" title={`${emptyTitle}.`} />
+        )
       }
       header={(slots) => (
         <>
@@ -1201,6 +1231,7 @@ export function DesignHomePage({
         open={redesignOpen}
         onOpenChange={setRedesignOpen}
         onRedesign={redesign}
+          onOpenSession={openSession}
       />
     </>
   );

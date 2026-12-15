@@ -9,10 +9,8 @@ import { createRoot } from 'react-dom/client';
 import {
   computeSha256HexDigest,
   isRecord,
-  type JsonValue,
 } from '@happier-dev/plugin-sdk';
 import { isPluginActionApprovalRequestCreated } from '@happier-dev/plugin-sdk/actions';
-import { encodeBase64 } from '@happier-dev/plugin-sdk/protocol';
 import type { ArtifactRevisionV1 } from '@happier-dev/plugin-sdk/resources';
 import type { HostedWebArtifactBinaryClient } from '@happier-dev/plugin-sdk/ui';
 
@@ -20,6 +18,7 @@ import { DESIGN_ACTION_IDS } from '../../actions/designActionIds.js';
 import { prepareDesignImageWork } from '../../artifacts/designWorkCreation.js';
 import { chooseDesignArtifactFolder, fileDesignArtifact, type DesignArtifactFolderHost } from '../designArtifactFolder.js';
 import { createDesignSystemArtifact, createHostedDesignWork } from '../designArtifactWrites.js';
+import { importDesignFigmaFile } from '../designFigmaImport.js';
 import { DESIGN_IMAGE_MIME_TYPES } from '../../artifacts/designMediaImport.js';
 import type { DesignEvidenceV1 } from '../../sources/designEvidenceV1.js';
 import { extractDesignEvidence } from '../../sources/extractDesignEvidence.js';
@@ -341,27 +340,10 @@ function ImportFigma({
     setBusy(true);
     setError(undefined);
     try {
-      const source: JsonValue = selected.name.toLowerCase().endsWith('.fig')
-        ? { kind: 'fig-file', base64: encodeBase64(new Uint8Array(await selected.arrayBuffer())) }
-        : { kind: 'figma-rest-json', text: await selected.text() };
+      const imported = await importDesignFigmaFile(executeAction, selected,
+        { ...(projectKey ? { projectKey } : {}), ...(projectSourceId ? { projectSourceId } : {}) }, { signal });
       if (signal.aborted) return;
-      const result = await executeAction(
-        DESIGN_ACTION_IDS.importFigma,
-        {
-          source,
-          ...(projectKey ? { projectKey } : {}),
-          ...(projectSourceId ? { projectSourceId } : {}),
-        },
-        { signal },
-      );
-      if (signal.aborted) return;
-      if (isPluginActionApprovalRequestCreated(result)) {
-        throw new Error('Approve the request to finish importing from Figma.');
-      }
-      if (!isRecord(result) || typeof result.artifactId !== 'string' || !Array.isArray(result.diagnostics)) {
-        throw new Error('The imported Design work could not be opened.');
-      }
-      onImported(result.artifactId, result.diagnostics);
+      onImported(imported.artifactId, imported.diagnostics);
     } catch (reason) {
       if (!signal.aborted) {
         setError(errorMessage(reason, 'The Figma file could not be imported.'));
@@ -378,7 +360,7 @@ function ImportFigma({
         </button>
         <h1>Import from Figma</h1>
         <p>
-          Choose a Figma export (.fig or Figma REST JSON) to import frames into a new Design work.
+          A Figma JSON export, as editable layers in a new Design work.
         </p>
         <input
           ref={file}

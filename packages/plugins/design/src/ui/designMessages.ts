@@ -8,6 +8,19 @@ export function errorMessage(error: unknown, fallback: string) {
 }
 
 /** The Session handoff's typed result (`session.input.handoff`), said in words; an unknown shape is reported, not guessed. */
+/** The Session a handoff reached: the one it was sent to, or whose composer now holds it. */
+export function designHandoffSession(result: unknown): Readonly<{ serverId: string; sessionId: string }> | undefined {
+    if (result === null || typeof result !== 'object') return undefined;
+    const record = result as { kind?: unknown; session?: unknown; destination?: unknown };
+    const address = record.kind === 'sendResult' ? record.session
+        : record.kind === 'composed' && record.destination !== null && typeof record.destination === 'object'
+            && (record.destination as { kind?: unknown }).kind === 'existing' ? (record.destination as { session?: unknown }).session
+            : undefined;
+    if (address === null || typeof address !== 'object') return undefined;
+    const { serverId, sessionId } = address as { serverId?: unknown; sessionId?: unknown };
+    return typeof serverId === 'string' && typeof sessionId === 'string' ? { serverId, sessionId } : undefined;
+}
+
 export function designHandoffOutcome(result: unknown): string {
     const kind = result !== null && typeof result === 'object' && 'kind' in result ? (result as { kind: unknown }).kind : undefined;
     switch (kind) {

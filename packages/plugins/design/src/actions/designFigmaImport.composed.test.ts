@@ -126,7 +126,7 @@ it('refuses malformed and proprietary input without creating a partial Work', as
         await expect(fixture.invoke({ kind: 'figma-rest-json', text: JSON.stringify({ document: { type: 'DOCUMENT', id: '0:0', children: [null] } }) }))
             .rejects.toMatchObject({ code: 'design_figma_invalid_document' });
         await expect(fixture.invoke({ kind: 'fig-file', base64: Buffer.from('fig-kiwi\u0000\u0000', 'utf8').toString('base64') }))
-            .rejects.toMatchObject({ code: 'design_figma_binary_unsupported', message: expect.stringContaining('Figma REST JSON') });
+            .rejects.toMatchObject({ code: 'design_figma_binary_unsupported' });
         expect(fixture.writes).toEqual([]);
     } finally { await fixture.dispose(); }
 });

@@ -16,7 +16,7 @@ import { emptyWork } from '../../artifacts/designWorkCreation.js';
 import type { DesignWorkV1 } from '../../artifacts/designWorkV1.js';
 import type { DesignArtifactExecute } from '../designArtifactReads.js';
 import { fileDesignArtifact } from '../designArtifactFolder.js';
-import { designHandoffOutcome, readableDesignMessage } from '../designMessages.js';
+import { designHandoffOutcome, designHandoffSession, readableDesignMessage } from '../designMessages.js';
 import { DESIGN_STUDIO_ID } from '../designPage.js';
 import {
   designStudioWorkPath,
@@ -42,14 +42,20 @@ export function designExecute(hostApi: PluginUiHostApi): DesignArtifactExecute {
 
 export type RedesignSource = Readonly<{ kind: 'url'; url: URL }> | Readonly<{ kind: 'image' | 'window' }>;
 
-export async function handOffDesignRedesign(hostApi: PluginUiHostApi, source: RedesignSource) {
+export type RedesignHandoff = Readonly<{
+  outcome: string;
+  /** The Session that took the request, which the sheet then offers to open. */
+  session?: Readonly<{ serverId: string; sessionId: string }>;
+}>;
+
+export async function handOffDesignRedesign(hostApi: PluginUiHostApi, source: RedesignSource): Promise<RedesignHandoff> {
   const settings = await hostApi.executeAction(DESIGN_ACTION_IDS.settings, {});
   const { redesignSessionId } = DesignPreferencesSchema.parse(isRecord(settings) ? settings.preferences : undefined);
   const destination = redesignSessionId
     ? { kind: 'existing' as const, session: redesignSessionId }
     : { kind: 'new' as const, seed: {} };
   const subject = source.kind === 'url' ? source.url.href : source.kind === 'image' ? 'this image' : 'this captured app window';
-  return designHandoffOutcome(await hostApi.executeAction(SESSION_INPUT_HANDOFF_ACTION_ID_V1, {
+  const result = await hostApi.executeAction(SESSION_INPUT_HANDOFF_ACTION_ID_V1, {
     v: 1,
     sessionChoice: { kind: 'configured' },
     delivery: 'configured',
@@ -57,7 +63,9 @@ export async function handOffDesignRedesign(hostApi: PluginUiHostApi, source: Re
     input: { text: `Redesign ${subject} as frames in a new Design work.`,
       ...(source.kind === 'url' ? {} : { mediaSource: source.kind }) },
     idempotencyKey: `design-redesign:${globalThis.crypto.randomUUID()}`,
-  }));
+  });
+  const session = designHandoffSession(result);
+  return { outcome: designHandoffOutcome(result), ...(session ? { session } : {}) };
 }
 
 export function openDesignStudio(

@@ -1,12 +1,13 @@
 /**
  * The native faces of Design's stored records, shared by Home and a Project's Design tab (lab `library-all`,
  * `project-linked`): a Work's cover drawn from its stored frames and tokens, a design system's "Aa" specimen and
- * swatch strip from its stored tokens, and a breakpoint's device glyph. Plain native views: no iframe, no DOM renderer.
+ * swatch strip from its stored tokens, and a breakpoint's device glyph. A web or desktop host draws a Work's cover frames
+ * live through the Studio's frame renderer once its card is in view; a phone draws their layers as token lines.
  *
  * `useDesignCovers` is the one read of the records behind them: one `artifact.get` per listed record when it is first
  * listed (or saved again), settled into one state change per batch, never re-read while the page stays open.
  */
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Row,
   Stack,
@@ -14,9 +15,10 @@ import {
   usePluginTheme,
   useSurfaceContext,
 } from '@happier-dev/plugin-ui';
-import type { PluginUiHostApi } from '@happier-dev/plugin-sdk/ui';
+import type { PluginUiHostApi, PluginUiPlatform } from '@happier-dev/plugin-sdk/ui';
 
 import type { DesignTokenModeV1 } from '../../artifacts/designSystemV1.js';
+import type { DesignWorkV1 } from '../../artifacts/designWorkV1.js';
 import {
   readDesignSystemDocument,
   readDesignWorkDocument,
@@ -33,8 +35,10 @@ import {
   designWorkCover,
   type DesignCatalogRow,
   type DesignWorkCover,
+  type DesignWorkCoverMedia,
 } from './designCatalog.js';
 import { designExecute } from './designNativeActions.js';
+import { DesignFramePreview, designImageResolver } from '../designPanelCard.js';
 
 export type DesignSystemFace = Readonly<{
   modes: readonly DesignTokenModeV1[];
@@ -49,6 +53,11 @@ export type DesignCover =
   | Readonly<{ kind: 'none' }>;
 
 const NO_COVERS: ReadonlyMap<string, DesignCover> = new Map();
+
+/** Hosts that render markup draw a Work's frames live; a phone draws their token lines. */
+function drawsLive(platform: PluginUiPlatform) {
+  return platform === 'web' || platform === 'desktop';
+}
 
 /** A saved record draws again; an unchanged one is never read twice. */
 export function designCoverKey(row: DesignCatalogRow) {
@@ -83,18 +92,20 @@ export function designSystemMeta(face: DesignSystemFace) {
 async function readCover(
   execute: ReturnType<typeof designExecute>,
   row: DesignCatalogRow,
+  live: boolean,
   signal: AbortSignal,
 ): Promise<DesignCover> {
   try {
     if (row.kind === 'work') {
-      const { work } = await readDesignWorkDocument(
+      // A live cover draws the frames' pictures and faces from the package this read already carries.
+      const { work, media } = await readDesignWorkDocument(
         execute,
         undefined,
         row.id,
-        { includeAssets: false },
+        { includeAssets: live },
         { signal },
       );
-      return { kind: 'work', cover: designWorkCover(work) };
+      return { kind: 'work', cover: designWorkCover(work, live ? media : undefined) };
     }
     const { system } = await readDesignSystemDocument(
       execute,
@@ -115,6 +126,7 @@ export function useDesignCovers(
   rows: readonly DesignCatalogRow[],
 ): ReadonlyMap<string, DesignCover> {
   const [covers, setCovers] = useState(NO_COVERS);
+  const live = drawsLive(useSurfaceContext().platform);
   const requested = useRef(new Set<string>());
   const inFlight = useRef(new Map<string, AbortController>());
   const mounted = useRef(true);
@@ -150,7 +162,7 @@ export function useDesignCovers(
     const execute = designExecute(hostApi);
     void Promise.all(
       batch.map(async ({ row, key, controller }) => {
-        const cover = await readCover(execute, row, controller.signal);
+        const cover = await readCover(execute, row, live, controller.signal);
         if (inFlight.current.get(key) === controller) inFlight.current.delete(key);
         return controller.signal.aborted ? null : ([key, cover] as const);
       }),
@@ -164,7 +176,7 @@ export function useDesignCovers(
         return next;
       });
     });
-  }, [hostApi, rows]);
+  }, [hostApi, live, rows]);
   return covers;
 }
 
@@ -310,9 +322,45 @@ export function DesignSystemSpecimen(
 
 const BLOCK_HEIGHT = { heading: 5, text: 3, action: 7, media: 16 } as const;
 
+/** One cover frame drawn live by the Studio's frame renderer, first when its card comes into view. */
+function LiveCoverFrame(
+  props: Readonly<{ work: DesignWorkV1; frameId: string; media: DesignWorkCoverMedia | undefined }>,
+) {
+  const boxRef = useRef<HTMLDivElement>(null);
+  const [inView, setInView] = useState(() => typeof IntersectionObserver !== 'function');
+  useEffect(() => {
+    const box = boxRef.current;
+    if (inView || !box) return;
+    const observer = new IntersectionObserver((entries) => {
+      if (!entries.some((entry) => entry.isIntersecting)) return;
+      observer.disconnect();
+      setInView(true);
+    });
+    observer.observe(box);
+    return () => observer.disconnect();
+  }, [inView]);
+  const { media } = props;
+  const resolveAsset = useMemo(() => designImageResolver(() => media?.assets), [media]);
+  return (
+    <div ref={boxRef} style={{ width: '100%', height: '100%' }}>
+      {inView ? (
+        <DesignFramePreview
+          work={props.work}
+          frameId={props.frameId}
+          modeId={null}
+          height="100%"
+          resolveAsset={resolveAsset}
+          {...(media ? { fonts: media.fontFaces } : {})}
+        />
+      ) : null}
+    </div>
+  );
+}
+
 /**
  * A Work's cover: its first frames side by side at their viewports' proportions, one height, centred on the canvas,
- * each painted with the Work's own tokens and its layers drawn as lines. `aspect` is the cover box's width ÷ height.
+ * each painted with the Work's own tokens and its layers drawn as lines, or drawn live on a web or desktop host. `aspect`
+ * is the cover box's width ÷ height.
  */
 export function DesignWorkCoverView(
   props: Readonly<{
@@ -323,9 +371,10 @@ export function DesignWorkCoverView(
   }>,
 ) {
   const theme = usePluginTheme();
-  const { colorScheme } = useSurfaceContext();
+  const { colorScheme, platform } = useSurfaceContext();
   const paint = designNativeSpecimen(props.cover.modes, colorScheme);
   const mini = props.size === 'mini';
+  const work = drawsLive(platform) ? props.cover.work : undefined;
   const frames = props.cover.frames;
   // Every frame shares one height, as tall as the box allows (78%) unless the row of frames must narrow to fit (86%).
   const total = frames.reduce((sum, frame) => sum + frame.aspect, 0) || 1;
@@ -356,11 +405,12 @@ export function DesignWorkCoverView(
             borderRadius: mini ? 2 : 4,
             borderWidth: 1,
             borderColor: theme.colors.border,
-            padding: mini ? 2 : 8,
-            rowGap: mini ? 1 : 4,
+            ...(work ? {} : { padding: mini ? 2 : 8, rowGap: mini ? 1 : 4 }),
           }}
         >
-          {frame.blocks.map((block, index) => (
+          {work ? (
+            <LiveCoverFrame work={work} frameId={frame.id} media={props.cover.media} />
+          ) : frame.blocks.map((block, index) => (
             <Stack
               key={index}
               style={{

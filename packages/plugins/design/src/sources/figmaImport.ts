@@ -73,7 +73,7 @@ function invalidDocument(message = 'The file does not contain a valid Figma REST
 
 function unsupportedBinary(): never {
     throw new PluginError({ code: 'design_figma_binary_unsupported',
-        message: 'This .fig file uses a binary format. Import the file’s Figma REST JSON instead. Include geometry=paths to retain vector outlines.' });
+        message: 'This .fig file is saved in Figma’s own format, which Design can’t read. Export the design from Figma as JSON and import that file instead.' });
 }
 
 function record(value: unknown): Record<string, unknown> | undefined {

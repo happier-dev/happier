@@ -52,6 +52,7 @@ async function mount(
 ) {
   const calls: Call[] = [];
   const opened: Opened[] = [];
+  const sideChats: unknown[] = [];
   let page: PluginUiTestkit | undefined;
   await act(async () => {
     page = await createPluginUiTestkit({
@@ -83,6 +84,9 @@ async function mount(
             ...(subPath === undefined ? {} : { subPath }),
           });
         },
+        openSideChat: ({ request }) => {
+          sideChats.push(request);
+        },
       },
     });
   });
@@ -103,6 +107,7 @@ async function mount(
     page: page!,
     calls,
     opened,
+    sideChats,
     settle,
     text: () => document.body.textContent ?? '',
     press: async (name: string) => {
@@ -427,6 +432,46 @@ describe('Design Home (native)', () => {
     expect(view.opened).toEqual([studio('work/pricing')]);
   });
 
+  it('draws a Work cover live from its own markup and tokens on web, and as its token lines on a phone', async () => {
+    await mount(renderHome, catalog);
+    const live = [...document.querySelectorAll('[data-testid="design.home.cover.pricing.frame"] .dpc-host')];
+    expect(live).toHaveLength(3);
+    // The first frame's own headline, drawn from the Work's markup (testkit/pricingWork.ts).
+    expect(live[0]?.shadowRoot?.textContent).toContain('Plans that grow with your agents');
+    for (const page of mounted.splice(0)) await act(async () => page.dispose());
+    document.body.replaceChildren();
+    await mount(renderHome, catalog, { platform: 'ios' });
+    expect(testIds('design.home.cover.pricing.frame')).toHaveLength(3);
+    expect(document.querySelector('[data-testid="design.home.cover.pricing.frame"] .dpc-host')).toBeNull();
+  });
+
+  it('draws a live cover only once its card comes into view', async () => {
+    // The browser's visibility observer is the platform boundary: a card reports in view when the page scrolls to it.
+    const observed: { callback: IntersectionObserverCallback; targets: Element[] }[] = [];
+    const original = globalThis.IntersectionObserver;
+    globalThis.IntersectionObserver = class {
+      readonly targets: Element[] = [];
+      constructor(callback: IntersectionObserverCallback) { observed.push({ callback, targets: this.targets }); }
+      observe(target: Element) { this.targets.push(target); }
+      unobserve() {}
+      disconnect() { this.targets.splice(0); }
+      takeRecords() { return []; }
+    } as unknown as typeof IntersectionObserver;
+    try {
+      await mount(renderHome, catalog);
+      const hosts = () => document.querySelectorAll('[data-testid="design.home.cover.pricing.frame"] .dpc-host').length;
+      expect(testIds('design.home.cover.pricing.frame')).toHaveLength(3);
+      expect(hosts()).toBe(0);
+      await act(async () => {
+        for (const { callback, targets } of observed)
+          callback(targets.map((target) => ({ target, isIntersecting: true }) as unknown as IntersectionObserverEntry), {} as IntersectionObserver);
+      });
+      expect(hosts()).toBe(3);
+    } finally {
+      globalThis.IntersectionObserver = original;
+    }
+  });
+
   it('lists Works and Design systems from the host Artifact listing and names a linked Project by its folder', async () => {
     const view = await mount(renderHome, catalog);
     expect(
@@ -546,9 +591,9 @@ describe('Design Home (native)', () => {
     // The Grid | List switch is a radio group of its own.
     expect((await view.page.getAllByRole('radio')).map((radio) => radio.name).filter((name) => /\d$/u.test(name ?? ''))).toEqual([
       'All 3',
+      'Design systems 1',
       'Shared with Team 1',
       'Linked to a Project 1',
-      'Design systems 1',
     ]);
     // Folded (a phone, or a page under the host's title) the chips still stand under the search, not behind a funnel.
     for (const stage of document.body.querySelectorAll('[data-testid$=":stage"]')) {
@@ -586,6 +631,64 @@ describe('Design Home (native)', () => {
       'Redesign https://example.com/pricing as frames in a new Design work.',
     );
     expect(view.text()).toContain('Ready in the composer; send it when you are.');
+  });
+
+  it('lists every design in one Designs group whose one Show more reads the next page of each kind', async () => {
+    const view = await mount(renderHome, (id, input) => {
+      if (id === 'artifact.list' && input.kind === DESIGN_WORK_ARTIFACT_KIND_V1)
+        return input.cursor === 'works-2'
+          ? list([header('later', DESIGN_WORK_ARTIFACT_KIND_V1, 'Later work')])
+          : { ...(catalog(id, input) as object), nextCursor: 'works-2' };
+      if (id === 'artifact.list' && input.kind === DESIGN_SYSTEM_ARTIFACT_KIND_V1)
+        return input.cursor === 'systems-2'
+          ? list([header('older', DESIGN_SYSTEM_ARTIFACT_KIND_V1, 'Older system')])
+          : { ...(catalog(id, input) as object), nextCursor: 'systems-2' };
+      return catalog(id, input);
+    });
+    expect(testIds('design.home:shelf:')).toEqual(['design.home:shelf:designs']);
+    expect((await view.page.getAllByRole('button')).filter((button) => button.name?.startsWith('Show more'))).toHaveLength(1);
+    await view.pressStarting('Show more');
+    expect(view.calls.filter((call) => call.id === 'artifact.list').map((call) => (call.input as { cursor?: string }).cursor ?? null).sort())
+      .toEqual([null, null, 'systems-2', 'works-2']);
+    expect(view.text()).toContain('Later work');
+    expect(view.text()).toContain('Older system');
+    expect((await view.page.getAllByRole('button')).some((button) => button.name?.startsWith('Show more'))).toBe(false);
+  });
+
+  it('keeps unread pages reachable when a search matches nothing listed so far', async () => {
+    const view = await mount(renderHome, (id, input) => {
+      if (id === 'artifact.list' && input.kind === DESIGN_WORK_ARTIFACT_KIND_V1)
+        return input.cursor === 'works-2'
+          ? list([header('later', DESIGN_WORK_ARTIFACT_KIND_V1, 'Launch story')])
+          : { ...(catalog(id, input) as object), nextCursor: 'works-2' };
+      return catalog(id, input);
+    });
+    await view.type('design.home.search', 'launch');
+    await view.settle();
+    expect(view.text()).not.toContain('No matching designs.');
+    await view.pressStarting('Show more');
+    expect(view.text()).toContain('Launch story');
+    // Every page is read: a search that still matches nothing says so plainly.
+    await view.type('design.home.search', 'zebra');
+    await view.settle();
+    expect(view.text()).toContain('No matching designs.');
+    expect((await view.page.getAllByRole('button')).some((button) => button.name?.startsWith('Show more'))).toBe(false);
+  });
+
+  it('reports a sent Redesign in its sheet and opens that Session from it', async () => {
+    const view = await mount(renderHome, (id, input) => {
+      if (id === DESIGN_ACTION_IDS.settings) return { preferences: {} };
+      if (id === 'session.input.handoff')
+        return { kind: 'sendResult', session: { serverId: 'home', sessionId: 'launch-posts' }, result: { ok: true } };
+      return catalog(id, input);
+    });
+    await view.press('New design');
+    await view.pressStarting('Redesign a live page', 'menuitem');
+    await view.type('design.home.redesign.url', 'acme.dev/pricing');
+    await view.press('Redesign');
+    expect(document.querySelector('[data-testid="design.home.redesign.outcome"]')?.textContent).toBe('Sent to your Session.');
+    await view.press('Open Session');
+    expect(view.sideChats).toEqual([{ kind: 'existing', serverId: 'home', sessionId: 'launch-posts' }]);
   });
 
   describe('your folders', () => {

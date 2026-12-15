@@ -106,6 +106,55 @@ describe('Design system sources and the run', () => {
         } finally { await view.unmount(); }
     });
 
+    it('picks one window from Home on the chosen source Session\'s Machine and reads it through that Session', async () => {
+        const listed: unknown[] = [];
+        const captures: unknown[] = [];
+        // The mounted UI's session.list rows carry each Session's Machine (projectSessionSummaryV1); a Session the
+        // person can see without a Machine has no field.
+        const row = (id: string, machineId?: string) => ({ id, serverId: 'home', title: id, active: true, presence: null, updatedAt: 1,
+            ...(machineId ? { machineId } : {}) });
+        const executeAction: ExecuteDesignAction = async (id, input, options) => {
+            if (id === 'session.list') return { sessions: [row('laptop-session', 'laptop'), row('cloud-session')], nextCursor: null };
+            if (id === 'computer.targets.list') {
+                listed.push(input);
+                return { targets: [{ target: { kind: 'window', displayId: 'display', pid: 7, windowId: 3 }, appName: 'Ledgerline' }] };
+            }
+            if (id === DESIGN_ACTION_IDS.extract) {
+                captures.push({ input, address: (options as { sessionAddress?: unknown }).sessionAddress });
+                return { evidence: siteEvidence };
+            }
+            if (id === DESIGN_ACTION_IDS.blend) return blendDesignSystem(input as never);
+            throw new Error(id);
+        };
+        const view = render(<DesignSystemCreate serverId="home" executeAction={executeAction} signal={new AbortController().signal}
+            phone={false} onClose={() => undefined} onBlended={() => undefined} />);
+        const choose = async (sessionId: string) => {
+            const select = view.container.querySelector<HTMLSelectElement>('select[aria-label="Source Session"]')!;
+            await act(async () => { select.value = sessionId; select.dispatchEvent(new Event('change', { bubbles: true })); });
+            await flush();
+        };
+        try {
+            await view.render();
+            await act(async () => view.button('App on this Machine').click());
+            await flush();
+            // The Session comes first; no window is listed before it is chosen.
+            expect(view.container.querySelector('select[aria-label="Source Session"]')).not.toBeNull();
+            expect(listed).toEqual([]);
+            await choose('cloud-session');
+            expect(listed).toEqual([]);
+            expect(view.container.querySelector('[role="group"][aria-label="Open windows"]')).toBeNull();
+            await choose('laptop-session');
+            expect(listed).toEqual([{ machineId: 'laptop' }]);
+            await act(async () => view.button('Ledgerline').click());
+            await act(async () => view.button('Add').click());
+            await act(async () => view.button('Extract').click());
+            expect(captures).toEqual([{
+                input: { kind: 'window', machineId: 'laptop', displayId: 'display', pid: 7, windowId: 3, sessionId: 'laptop-session' },
+                address: { serverId: 'home', sessionId: 'laptop-session' },
+            }]);
+        } finally { await view.unmount(); }
+    });
+
     it.each(['drop', 'paste'] as const)('sends a screenshot from %s through the extraction and blend Actions', async eventType => {
         const base64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAACklEQVR4nGNgAAIAAAUAAXpeqz8AAAAASUVORK5CYII=';
         const bytes = Uint8Array.from(atob(base64), char => char.charCodeAt(0));

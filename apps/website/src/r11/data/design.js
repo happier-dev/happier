@@ -1128,7 +1128,7 @@ function mountReview(sec) {
 const mini = (kind) =>
   `<span class="dz-mini dz-mini--${kind}" aria-hidden="true"><i></i><i></i><i></i></span>`;
 const IMPORT_HTML = `<div class="aui dz-win dz-imp">
-  <p class="dz-imp__h">${I.figma}<span><b>Imported checkout.fig</b><small>Into northwind-web · Checkout</small></span><em class="dz-imp__ok">${I.check}Done</em></p>
+  <p class="dz-imp__h">${I.figma}<span><b>Imported checkout.json</b><small>Into northwind-web · Checkout</small></span><em class="dz-imp__ok">${I.check}Done</em></p>
   <ul class="dz-imp__frames">
     <li>${mini('cart')}<b>Cart</b><small>Desktop</small></li>
     <li>${mini('pay')}<b>Payment</b><small>Desktop</small></li>
@@ -1523,7 +1523,7 @@ export default {
           title: 'Bring in existing Figma work honestly',
           text: 'Bring existing screens into Happier Design without rebuilding every frame by hand. During import, Happier converts supported layers, text, and assets into editable canvas nodes and lists any unsupported elements explicitly so nothing silently disappears. From there, your team and agents can iterate in real HTML and CSS.',
           points: [
-            'Supported <code>.fig</code> files and Figma REST JSON',
+            'Figma JSON exports, as editable layers',
             'Frames, text, shapes, images and components become editable layers',
             'Anything approximated or left out is listed by name',
             'In 0.3 development builds, draft a redesign request from a URL, image, or desktop window capture and review it in a Session composer.',
