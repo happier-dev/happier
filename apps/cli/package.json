@@ -162,6 +162,7 @@
     "expo-server-sdk": "^3.15.0",
     "fastify": "^5.12.7",
     "fastify-type-provider-zod": "6.1.0",
+    "fflate": "0.8.2",
     "http-proxy": "^1.18.1",
     "https-proxy-agent": "^7.0.6",
     "ink": "^6.5.1",
