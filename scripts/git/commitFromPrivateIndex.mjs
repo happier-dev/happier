@@ -98,7 +98,7 @@ function checkoutHunksMatch(landed, dirty, update) {
     hunk.oldLine === expected[i].oldLine && hunk.body === expected[i].body);
 }
 
-function reconcileCheckout(cwd, env, commit, exactTree) {
+function reconcileCheckout(cwd, env, commit, { exactTree, patchPaths } = {}) {
   const git = gitAt(cwd, env);
   const sharedEnv = { ...env };
   delete sharedEnv.GIT_INDEX_FILE;
@@ -112,6 +112,7 @@ function reconcileCheckout(cwd, env, commit, exactTree) {
   const apply = (input, ...flags) => runGit(cwd, env, ['-c', 'apply.ignoreWhitespace=false', 'apply', '--whitespace=nowarn', ...flags], { input });
 
   const unresolved = [];
+  const review = [];
   for (const name of names) {
     let missingHunks = [];
     let missing;
@@ -134,6 +135,11 @@ function reconcileCheckout(cwd, env, commit, exactTree) {
       const before = snapshot();
       const checkout = diff(commit, before, name);
       if (!checkout) continue;
+      const staged = () => sharedGit('diff', '--cached', '--ita-invisible-in-index', ...diffOptions, '--name-only', commit, '--', name);
+      const matchesRawCheckout = () => {
+        const blob = git('rev-parse', `${before}:${name}`).trim();
+        return git('hash-object', '--no-filters', '--', name).trim() === blob;
+      };
       // An explicit frozen tree can update a whole file when the live checkout
       // still has its exact pre-image and the shared index has the landed entry.
       const applyProvenUpdate = (update, target) => {
@@ -142,9 +148,7 @@ function reconcileCheckout(cwd, env, commit, exactTree) {
           return;
         }
         if (fs.lstatSync(file, { throwIfNoEntry: false })?.isFile()) {
-          const blob = git('rev-parse', `${before}:${name}`).trim();
-          const raw = git('hash-object', '--no-filters', '--', name).trim();
-          if (raw !== blob) {
+          if (!matchesRawCheckout()) {
             warn('unproven-preimage', 'Checkout conversion could change unrelated bytes');
             return;
           }
@@ -162,8 +166,7 @@ function reconcileCheckout(cwd, env, commit, exactTree) {
       };
       if (exactTree) {
         dirty = diff(parent, before, name);
-        const staged = sharedGit('diff', '--cached', '--ita-invisible-in-index', ...diffOptions, '--name-only', commit, '--', name);
-        if (dirty || staged) {
+        if (dirty || staged()) {
           warn('unproven-preimage', 'Checkout or staged content belongs to another change');
           continue;
         }
@@ -183,6 +186,17 @@ function reconcileCheckout(cwd, env, commit, exactTree) {
       if (/^deleted file mode /m.test(landed) || remainingDeletions.length) {
         warn('unproven-deletion', 'The checkout still has content at a landed deletion',
           [...new Set([...missingHunks, ...remainingDeletions])]);
+        // Even a clean parent may be an intentional origin-only reversal. Ask
+        // the patch owner to review it without authorizing any checkout write.
+        if (patchPaths?.has(name) && hasMissingAddition && !nonTextChange.test(landed)) {
+          try {
+            if (!diff(parent, before, name) && !staged() && fs.lstatSync(file).isFile() && matchesRawCheckout()) {
+              review.push(name);
+            }
+          } catch (error) {
+            console.error(`WARNING HSTACK_COMMITTED_CHECKOUT_REPORT_FAILED ${commit}: ${error.message}`);
+          }
+        }
         continue;
       }
       missing = missingHunk(landed, checkout);
@@ -217,11 +231,11 @@ function reconcileCheckout(cwd, env, commit, exactTree) {
         missingHunks, { genuineMissingAddition: isGenuineAddition });
     }
   }
-  return unresolved;
+  return { unresolved, review };
 }
 
-function reconcilePublishedCheckout(cwd, env, commit, exactTree = false) {
-  const unresolved = reconcileCheckout(cwd, env, commit, exactTree);
+function reconcilePublishedCheckout(cwd, env, commit, options) {
+  const { unresolved, review } = reconcileCheckout(cwd, env, commit, options);
   if (!unresolved.length) return;
   const urgent = unresolved.filter(item => item.genuineMissingAddition);
   const localOnly = unresolved.filter(item => !item.genuineMissingAddition);
@@ -236,21 +250,32 @@ function reconcilePublishedCheckout(cwd, env, commit, exactTree = false) {
       console.error(`WARNING HSTACK_COMMITTED_CHECKOUT_DRIFT_LOG_FAILED ${commit}: ${error.message}`);
     }
   }
-  if (!urgent.length) return;
+  if (!urgent.length && !review.length) return;
   try {
     const lane = commitLane(args => runGit(cwd, env, args), commit);
-    const recipients = lane && lane !== 'P03 ORCH' ? `${lane}, P03 ORCH` : 'P03 ORCH';
+    if (!urgent.length && !lane) return;
+    const recipients = !urgent.length ? lane : lane && lane !== 'P03 ORCH' ? `${lane}, P03 ORCH` : 'P03 ORCH';
     const stamp = execFileSync('date', ['-u', '+%Y-%m-%d %H:%M'], { encoding: 'utf8' }).trim();
     const board = path.join(cwd, BOARD_PATH);
     const entry = path.join(path.dirname(env.GIT_INDEX_FILE), 'checkout-drift.md');
     const files = urgent.map(({ name, reason, count }) =>
       `- ${JSON.stringify(name)} — ${count} missing hunk${count === 1 ? '' : 's'} (${reason})`);
+    const subject = urgent.length ? 'URGENT — Shared checkout needs landed hunks' : 'ASK — Review held checkout changes';
     fs.writeFileSync(entry, [
-      `### ${stamp} UTC — TOOLING-GATE-1207-C → ${recipients} — URGENT — Shared checkout needs landed hunks from ${commit.slice(0, 11)}`,
+      `### ${stamp} UTC — TOOLING-GATE-1207-C → ${recipients} — ${subject} from ${commit.slice(0, 11)}`,
       '',
-      `Commit \`${commit}\` landed. The files below need reconciliation with the live checkout. Preserve the existing edits and apply only the landed hunks.`,
-      '',
-      ...files,
+      `Commit \`${commit}\` landed.`,
+      ...(urgent.length ? [
+        'The files below need reconciliation with the live checkout. Preserve the existing edits and apply only the landed hunks.',
+        '',
+        ...files,
+      ] : []),
+      ...(lane && review.length ? [
+        '',
+        `${lane}, please review these paths separately. Additions and deletions were held together. Preserve other lanes’ work and leave intentional origin-only reversals untouched.`,
+        '',
+        ...review.map(name => `- ${JSON.stringify(name)}`),
+      ] : []),
       '',
     ].join('\n'), { flag: 'wx', mode: 0o600 });
     const poster = fileURLToPath(new URL('../board/postBoardEntry.mjs', import.meta.url));
@@ -266,7 +291,7 @@ export async function reconcileExactTreeCheckout({ repo, commit }) {
   const removeScratch = registerCommitIndexScratch(temp);
   const env = { ...process.env, GIT_LITERAL_PATHSPECS: '1', GIT_INDEX_FILE: path.join(temp, 'index') };
   try {
-    reconcilePublishedCheckout(repo, env, commit, true);
+    reconcilePublishedCheckout(repo, env, commit, { exactTree: true });
   } finally {
     removeScratch();
   }
@@ -347,7 +372,7 @@ export async function commitFromPrivateIndex({
     const { commit } = result;
     if (dry) return commit;
     console.error(`Committed ${commit}`);
-    reconcilePublishedCheckout(cwd, env, commit);
+    reconcilePublishedCheckout(cwd, env, commit, { patchPaths: patchFile ? new Set(committed) : undefined });
     // HEAD moved: the rolling HEAD typecheck (owner ruling 2026-11-15) covers this commit; it never waits.
     const { kickRollingHeadTypecheck } = await import('../workspaces/commitPackageTypecheck.mjs');
     console.error(kickRollingHeadTypecheck({ repo: cwd }));
@@ -366,7 +391,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.ar
     const env = { ...process.env, GIT_LITERAL_PATHSPECS: '1', GIT_INDEX_FILE: path.join(scratch, 'reconcile.index') };
     const commit = gitAt(cwd, env)('rev-parse', '--verify', '--end-of-options', `${revision}^{commit}`).trim();
     const exactPreimage = process.env.P03_CP_EXACT_PREIMAGE === '1';
-    reconcilePublishedCheckout(cwd, env, commit, exactPreimage);
+    reconcilePublishedCheckout(cwd, env, commit, { exactTree: exactPreimage });
   } else {
     const options = { paths: [] };
     for (let i = 0; i < args.length; i += 1) {

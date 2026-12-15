@@ -8,6 +8,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 import { commitFromPrivateIndex } from './commitFromPrivateIndex.mjs';
+import { BOARD_PATH, readBoardHeadings } from '../board/postBoardEntry.mjs';
 import { finalizeFrozenCommit, runCommitGate } from '../workspaces/commitGate.mjs';
 
 
@@ -1074,6 +1075,43 @@ test('logs benign unproven-deletion and unproven-preimage overlap locally withou
   assert.deepEqual(records.map(r => r.reason), ['unproven-preimage', 'unproven-deletion']);
 });
 
+for (const lane of ['FIXTURE-REPLAY', undefined]) {
+  test(`mixed patch holds preserve disk and staging and ${lane ? 'batch one ASK to the landing lane' : 'stay local without a lane'}`, async t => {
+    const f = fixture(t);
+    const boardPath = path.join(f.cwd, BOARD_PATH);
+    fs.mkdirSync(path.dirname(boardPath), { recursive: true });
+    fs.writeFileSync(boardPath, '# Board\n');
+    if (lane) f.write('message', `fix: selected packet\n\nLane: ${lane}\n`);
+    const names = ['first', 'second', 'dirty', 'staged', 'converted', 'removal'];
+    const parent = 'previous\nkeep\nforeign\nend\n';
+    f.write('.gitattributes', 'converted text eol=lf\n');
+    for (const name of names) f.write(name, parent);
+    f.git('add', '--', '.gitattributes', ...names);
+    f.git('commit', '-qm', 'test: include foreign work');
+    for (const name of names) f.write(name, name === 'removal' ? 'previous\nkeep\nend\n' : 'updated\nkeep\nend\n');
+    f.write('mixed.patch', f.git('diff', '--full-index', '--', ...names));
+    f.write('staged', 'foreign staging\n');
+    f.git('add', '--', 'staged');
+    const disk = { dirty: parent + 'extra\n', converted: parent.replaceAll('\n', '\r\n') };
+    for (const name of names) f.write(name, disk[name] ?? parent);
+    await commitFromPrivateIndex({ ...f, patchFile: path.join(f.cwd, 'mixed.patch') });
+    for (const name of names) assert.equal(fs.readFileSync(path.join(f.cwd, name), 'utf8'), disk[name] ?? parent);
+    assert.equal(f.git('show', ':staged'), 'foreign staging\n');
+    const records = fs.readFileSync(path.join(f.cwd, '.git/checkout-drift.jsonl'), 'utf8').trim().split('\n').map(line => JSON.parse(line));
+    assert.deepEqual(records.filter(row => row.reason === 'unproven-deletion').map(row => row.path).sort(), names.sort());
+    const board = fs.readFileSync(boardPath, 'utf8');
+    const headings = readBoardHeadings(board);
+    assert.equal(headings.length, lane ? 1 : 0);
+    if (lane) {
+      assert.equal(headings[0].kind, 'ASK');
+      assert.deepEqual(headings[0].entries.map(entry => entry.base), [lane]);
+      assert.match(board, /"first"/);
+      assert.match(board, /"second"/);
+      assert.doesNotMatch(board, /"(?:dirty|staged|converted|removal)"/);
+    }
+  });
+}
+
 test('still emits BOARD.md URGENT for genuine missing additions while excluding benign deletion overlap', async t => {
   const f = fixture(t);
   const boardPath = path.join(f.cwd, '.project/plans/2026-10-26-implementation/BOARD.md');
@@ -1084,10 +1122,16 @@ test('still emits BOARD.md URGENT for genuine missing additions while excluding 
   const git = (...args) => execFileSync('git', args, { cwd: f.cwd, encoding: 'utf8',
     env: { ...process.env, GIT_INDEX_FILE: index } });
   f.write('brand-new-addition.txt', 'must land on disk\n');
+  f.write('message', 'fix: selected packet\n\nLane: FIXTURE-REPLAY\n');
+  f.write('changed', 'previous\nkeep\nforeign\nend\n');
+  f.git('add', '--', 'changed');
+  f.git('commit', '-qm', 'test: include foreign work');
+  f.write('changed', 'updated\nkeep\nend\n');
   fs.unlinkSync(path.join(f.cwd, 'deleted'));
   git('read-tree', 'HEAD');
-  git('add', '-A', '--', 'brand-new-addition.txt', 'deleted');
+  git('add', '-A', '--', 'brand-new-addition.txt', 'deleted', 'changed');
   f.write('mixed.patch', git('diff', '--cached', '--binary', '--full-index'));
+  f.write('changed', 'previous\nkeep\nforeign\nend\n');
   f.write('deleted', 'base\n');
   fs.unlinkSync(path.join(f.cwd, 'brand-new-addition.txt'));
   fs.mkdirSync(path.join(f.cwd, 'brand-new-addition.txt'));
@@ -1101,5 +1145,7 @@ test('still emits BOARD.md URGENT for genuine missing additions while excluding 
   const board = fs.readFileSync(boardPath, 'utf8');
   assert.match(board, /URGENT — Shared checkout needs landed hunks from/);
   assert.match(board, /"brand-new-addition\.txt"/);
+  assert.deepEqual(readBoardHeadings(board).map(entry => entry.entries.map(item => item.base)), [['FIXTURE-REPLAY', 'P03 ORCH']]);
+  assert.match(board, /"changed"/);
   assert.doesNotMatch(board, /"deleted"/, 'benign deletion overlap must stay out of BOARD.md URGENT');
 });
