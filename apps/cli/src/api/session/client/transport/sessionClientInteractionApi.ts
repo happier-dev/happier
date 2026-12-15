@@ -1424,22 +1424,28 @@ export function createSessionClientInteractionApi(
                 retainedFollowWakeLocalIds: opts.retainedFollowWakeLocalIds,
                 onDiagnosticPhase: opts.onDiagnosticPhase,
             };
+            // An unread turn status says nothing about the queue. Nothing else re-wakes this claim, so
+            // ask again after the connection backoff instead of reporting that nothing is pending, unless
+            // the client has closed: its claims end with it, as the contract-authority check above settles.
+            const turnStatusUnread = (stage: string): MaterializeNextPendingResult => {
+                deps.logPendingMaterializationSkip?.(stage);
+                return deps.getClosed() ? { type: 'retryable_transport' }
+                    : { type: 'retryable_transport', retryAfterMs: DEFAULT_MANAGED_CONNECTION_POLICY.backoffMinMs };
+            };
             if (!deps.shouldAttemptPendingMaterialization()) {
                 // The gate may be blocked by a stale turn-status snapshot: reconcile (which can
                 // self-heal a stale busy gate) before concluding there is nothing to drain.
                 reportPendingMaterializationDiagnosticPhase(opts.onDiagnosticPhase, 'materialize.turn_status');
                 const healedTurnStatus = await deps.reconcileTurnStatusBeforePendingMaterialization();
-                if (!healedTurnStatus || !deps.shouldAttemptPendingMaterialization()) {
+                if (!healedTurnStatus) return turnStatusUnread('materialize_safely_gate');
+                if (!deps.shouldAttemptPendingMaterialization()) {
                     deps.logPendingMaterializationSkip?.('materialize_safely_gate');
                     return { type: 'no_pending' };
                 }
             } else {
                 reportPendingMaterializationDiagnosticPhase(opts.onDiagnosticPhase, 'materialize.turn_status');
                 const refreshedTurnStatus = await deps.reconcileTurnStatusBeforePendingMaterialization();
-                if (!refreshedTurnStatus) {
-                    deps.logPendingMaterializationSkip?.('materialize_safely_turn_status_refresh');
-                    return { type: 'no_pending' };
-                }
+                if (!refreshedTurnStatus) return turnStatusUnread('materialize_safely_turn_status_refresh');
                 if (!deps.shouldAttemptPendingMaterialization()) {
                     deps.logPendingMaterializationSkip?.('materialize_safely_post_refresh_gate');
                     return { type: 'no_pending' };

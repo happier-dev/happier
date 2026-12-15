@@ -62,6 +62,7 @@ import {
     createApiSessionSocketStub,
     resolveApiSessionSocketDefaultAck,
 } from '@/testkit/backends/apiSessionSocketHarness';
+import { DEFAULT_MANAGED_CONNECTION_POLICY } from '@happier-dev/connection-supervisor';
 
 const { mockIo } = vi.hoisted(() => ({
     mockIo: vi.fn(),
@@ -716,7 +717,7 @@ describe('ApiSessionClient pending queue materialization', () => {
         });
     });
 
-    it('does not materialize pending messages when durable turn status refresh fails', async () => {
+    it('retries a pending message instead of stranding it when durable turn status refresh fails', async () => {
         const sessionSocket = createApiSessionSocketStub({
             connected: true,
             emitWithAck: async () => ({
@@ -740,12 +741,36 @@ describe('ApiSessionClient pending queue materialization', () => {
         }));
 
         await waitForPendingInputContract(client);
-        await expect(client.materializeNextPendingMessageSafely()).resolves.toEqual({ type: 'no_pending' });
+        // Unread is not empty: the consumer's retry is the only thing that will ask again.
+        await expect(client.materializeNextPendingMessageSafely()).resolves.toEqual({
+            type: 'retryable_transport', retryAfterMs: DEFAULT_MANAGED_CONNECTION_POLICY.backoffMinMs,
+        });
         expectSessionSnapshotRead('session-detail:explicit-drain');
         expect(sessionSocket.emitWithAck).not.toHaveBeenCalledWith(
             'pending-materialize-next',
             expect.anything(),
         );
+
+        sessionSnapshotHttpResponse = createSessionSnapshotHttpResponse({
+            pendingCount: 1, pendingBlockedCount: 0, pendingVersion: 4, latestTurnStatus: 'completed',
+        });
+        // Once the status is readable, the same row is asked for again.
+        await client.materializeNextPendingMessageSafely();
+        expect(sessionSocket.emitWithAck).toHaveBeenCalledWith('pending-materialize-next', expect.objectContaining({
+            sid: mockSession.id, pendingVersion: 4,
+        }));
+    });
+
+    it('stops asking for a pending message once its client has closed', async () => {
+        const sessionSocket = createApiSessionSocketStub({ connected: true, emitWithAck: async () => ({ ok: true }) });
+        bindApiSessionSocketPairMock(mockIo, { sessionSocket, userSocket: createApiSessionSocketStub() });
+        sessionSnapshotHttpResponse = { status: 503, data: { error: 'snapshot unavailable' } };
+        const client = createClient(createMockSession({ pendingCount: 1, pendingVersion: 4, latestTurnStatus: 'completed' }));
+        await waitForPendingInputContract(client);
+        await client.close();
+        // No retry delay: the consumer schedules no further attempt for a closed client.
+        await expect(client.materializeNextPendingMessageSafely()).resolves.toEqual({ type: 'retryable_transport' });
+        expect(sessionSocket.emitWithAck).not.toHaveBeenCalledWith('pending-materialize-next', expect.anything());
     });
 
     it('materializeNextPendingMessageSafely force reconciles known-empty state before returning no_pending', async () => {
