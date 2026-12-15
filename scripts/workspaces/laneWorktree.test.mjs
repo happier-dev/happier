@@ -180,6 +180,36 @@ test('a sparse exact-testing lane includes cross-app tools without expanding the
   }
 });
 
+test('sparse validation loads the CLI postinstall without staging release archives', async t => {
+  const repo = await fixture(t);
+  const files = ['apps/cli/scripts/unpack-tools.cjs', 'apps/cli/package.json', 'scripts/postinstall/shouldRunPostinstall.cjs'];
+  for (const file of files) {
+    await mkdir(dirname(join(repo.repo, file)), { recursive: true });
+    await writeFile(join(repo.repo, file), await readFile(new URL('../../' + file, import.meta.url)));
+  }
+  const archive = 'apps/cli/tools/archives/difftastic-x64-linux.tar.gz';
+  await mkdir(dirname(join(repo.repo, archive)), { recursive: true });
+  await writeFile(join(repo.repo, archive), 'excluded by sparse checkout');
+  repo.git('add', '--', ...files, archive);
+  repo.git('-c', 'user.name=Lane Fixture', '-c', 'user.email=lane-fixture@example.invalid', 'commit', '-qm', 'CLI install inputs');
+  const lane = await runLaneWorktreeCommand({ ...repo, args: ['create', 'LANE-CLI', '--sparse=scripts/testing'], write() {} });
+  const cwd = join(lane.path, 'apps/cli');
+  const manifest = JSON.parse(await readFile(join(cwd, 'package.json'), 'utf8'));
+  const env = { ...repo.env, HAPPIER_INSTALL_SCOPE: 'cli',
+    HAPPIER_ROUTED_VALIDATION_BORROWED: '0', npm_lifecycle_event: 'postinstall', HAPPIER_REMOTE_EXEC_COMMAND_TEMP: repo.env.TMPDIR };
+  const install = (overrides = {}) => execFileSync(manifest.scripts.postinstall, {
+    cwd, env: { ...env, ...overrides }, shell: true, stdio: 'pipe',
+  });
+  assert.throws(() => install({ HAPPIER_ROUTED_VALIDATION_BORROWED: undefined }), /Archive not found/u);
+  assert.throws(() => install({ HAPPIER_ROUTED_VALIDATION_BORROWED: '1' }), /Archive not found/u);
+  assert.throws(() => execFileSync(process.execPath, ['scripts/unpack-tools.cjs'], {
+    cwd, env: { ...env, npm_lifecycle_event: '' }, stdio: 'pipe',
+  }), /Archive not found/u);
+  install();
+  await mkdir(join(cwd, 'tools/archives'), { recursive: true });
+  assert.throws(install, /Archive not found/u, 'partial archives must still fail');
+});
+
 test('sparse lanes exposing the UI manifest can load its dependency-only postinstall inputs', async t => {
   const repo = await fixture(t);
   const files = {
