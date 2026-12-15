@@ -624,7 +624,6 @@ async function executePublication(input: Readonly<{
       entryResults[index] = reconcileEntry(
         entry, correlation.publicationCorrelationId,
         reconciledInventory.ok ? reconciledInventory.value : null,
-        input.mode.kind === 'reply' ? input.mode.threadId : undefined,
       );
       continue;
     }
