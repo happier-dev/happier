@@ -14,9 +14,12 @@ import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 import { PREDECESSOR_ACCOUNT_WRITE_POLICY_FIXTURE, createAccountEncryptionCurrentnessFixtureForCredentials, createSealingLegacyAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { projectBotTemplateArtifactHeaderV1, type BotTemplateArtifactV1 } from '@happier-dev/protocol/bots/templates/botTemplateV1';
 import { TokenStorage } from '@/auth/storage/tokenStorage';
-import { decodeEncryptedDataKeyEnvelopeV1Base64, openEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
-import { ENCRYPTED_DATA_KEY_SELF_TAG } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
+import { decodeEncryptedDataKeyEnvelopeV1Base64, openEncryptedDataKeyEnvelopeV1, readEncryptedDataKeyEnvelopeV1Tag } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
+import { ENCRYPTED_DATA_KEY_LEGACY_TAG, ENCRYPTED_DATA_KEY_SELF_TAG } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
 import { createXWingDraft11Recipient, loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
+import { deriveAccountContentRootV2, deriveAccountXWingSeedV1 } from '@happier-dev/protocol/crypto/keyDerivation';
+import { computeAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
+import { projectSessionSpawnNewRefusalFailureV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { SESSION_LAUNCH_HEADER_V1 } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
 import { projectAutomationSessionLifecycleLaunchProfileId } from '@happier-dev/protocol/automations/automationSessionLifecycle';
 import { resolveAccountContentSecretKey } from '@happier-dev/protocol/crypto/accountScopedCipher';
@@ -50,6 +53,8 @@ const { createSessionFixture } = await import('@/dev/testkit/fixtures/sessionFix
 const { readUiOwnedSessionForAction } = await import('./botTemplateActionDeps');
 const { buildResumeSessionBaseOptionsFromSession } = await import('@/sync/domains/session/resume/resumeSessionBase');
 const { createDefaultActionExecutor } = await import('./defaultActionExecutor');
+const { resolveSessionSpawnNewActionFailureMessage, resolveSessionSpawnNewResultFailureMessage } = await import('./sessionSpawnFailurePresentation');
+const { t } = await import('@/text');
 const { captureLazyActionAccountContext } = await import('./actionAccountContext');
 const { createEncryptionFromAuthCredentials } = await import('@/auth/encryption/createEncryptionFromAuthCredentials');
 const { resolveAccountScopedCryptoMaterialFromCredentials } = await import('@/sync/domains/connectedServices/resolveAccountScopedCryptoMaterialFromCredentials');
@@ -120,6 +125,80 @@ it.each([
         } else {
             expect(birthRequest).not.toHaveProperty('ownerMetadata.v.runtime.nativeSandbox');
         }
+    } finally {
+        account.dispose();
+    }
+});
+
+it.each([
+    { recoveryKey: 'replaced', target: 'cloud', accessClass: 'full', expected: 'refused' },
+    { recoveryKey: 'replaced', target: 'cloud', accessClass: 'restricted', expected: 'access_denied' },
+    { recoveryKey: 'replaced', target: 'persistent', accessClass: 'full', expected: ENCRYPTED_DATA_KEY_SELF_TAG },
+    { recoveryKey: 'original', target: 'cloud', accessClass: 'full', expected: ENCRYPTED_DATA_KEY_LEGACY_TAG },
+] as const)('starts on the person\'s own Machine only in a key format it can open ($recoveryKey/$target/$accessClass)', async ({ recoveryKey, target, accessClass, expected }) => {
+    const serverId = await homes.addHome({ name: 'Birth Home', serverUrl: 'https://browser-birth.test',
+        serverIdentityId: 'srv_birth', accountId: 'recipient', currentAccount: true, accountEncryptionMode: 'e2ee' });
+    const stored = await TokenStorage.getCredentialsForServerUrl('https://browser-birth.test', { serverId });
+    if (!stored) throw new Error('Missing credentials');
+    const secret = new Uint8Array(32).fill(17);
+    const locator = new Uint8Array(32).fill(29);
+    const credentials = { token: stored.token, secret: encodeBase64(secret, 'base64url'),
+        ...(recoveryKey === 'replaced' ? { recoveryLocator: encodeBase64(locator, 'base64url') } : {}) };
+    const currentRecipient = await createXWingDraft11Recipient(deriveAccountXWingSeedV1(deriveAccountContentRootV2(secret)));
+    const locatorFingerprint = computeAccountEncryptionMigrateKeyFingerprintV1(locator);
+    homes.answer(serverId, 'GET /v1/account/encryption/currentness', { body: {
+        ...createAccountEncryptionCurrentnessFixtureForCredentials(credentials), pqEnrollmentAvailable: true,
+        ...(recoveryKey === 'replaced' ? { signingKeyFingerprint: locatorFingerprint, contentKeyFingerprint: locatorFingerprint,
+            rotatedContentKeyFingerprint: computeAccountEncryptionMigrateKeyFingerprintV1(currentRecipient.publicKey),
+            accountScopedWriteV2At: 12 } : {}),
+    } });
+    await homes.switchAccount(serverId, 'recipient', credentials);
+    homes.answer(serverId, 'POST /v1/machines/read-batch', { select: async raw => {
+        const response = createMachineReadBatchResponseFixture(raw, id => {
+            const row = createPlainMachineRowFixture({ id, accountId: 'recipient' });
+            return { ...row, metadata: null, accessClass, access: { ...row.access, resourceMode: 'e2ee' },
+                ...(target === 'cloud' ? { managedMachineRef: { homeId: 'srv_birth', managedId: 'own-cloud' } } : {}),
+                installationPublicKey: encodeBase64(birthInstallation.publicKey, 'base64') };
+        });
+        return { body: await response.json() };
+    } });
+    const postedKeyTags: unknown[] = [];
+    homes.answer(serverId, 'POST /v1/sessions', { select: raw => {
+        const key = raw && typeof raw === 'object' ? Reflect.get(raw, 'dataEncryptionKey') : null;
+        const envelope = typeof key === 'string' ? decodeEncryptedDataKeyEnvelopeV1Base64(key) : null;
+        postedKeyTags.push(envelope && readEncryptedDataKeyEnvelopeV1Tag(envelope));
+        // The submitted key format is the subject; Home's answer ends the start here.
+        return { status: 400, body: { error: 'invalid-params' } };
+    } });
+    const creationKey = SessionCreationKeyV1Schema.parse('browser-bot-copy');
+    const input = SessionSpawnNewInputV2Schema.parse({ creationKey,
+        executionTarget: { serverId, machineId: 'asleep-machine' }, directory: { kind: 'managed' },
+        agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } });
+    const account = await captureLazyActionAccountContext(serverId);
+    try {
+        const { createUiPreparedSessionBirthV1 } = await import('./preparedSessionBirth');
+        const started = createUiPreparedSessionBirthV1(account, {
+            ...input, creationKey, admittedInput: input, actionCaller: { kind: 'host' },
+            sessionCreationTag: SessionCreationTagV1Schema.parse(`create:v1:${'a'.repeat(43)}`),
+        }, { beforeLaunch: async () => {}, hostOnboarding: { templateName: 'Helper', templateVersion: '1.0.0' } });
+        if (expected === 'access_denied') {
+            await expect(started).rejects.toMatchObject({ code: 'access_denied' });
+        } else if (expected === 'refused') {
+            const result = await started;
+            expect(result).toMatchObject({ type: 'error', code: 'target_unavailable', retryable: false, effectAttempted: false,
+                failureCause: { phase: 'session.create', errorCode: 'session_input_target_unavailable' } });
+            if (result.type !== 'error') throw new Error('Expected a refusal');
+            const copy = t('errors.recoveryKeyReplacedCloudMachine');
+            expect(copy).not.toBe('errors.recoveryKeyReplacedCloudMachine');
+            expect(copy).not.toContain('session_input_target_unavailable');
+            // New Session reads the spawn result out of the template Action's failure details.
+            expect(resolveSessionSpawnNewResultFailureMessage(result, undefined, 'details')).toBe(copy);
+            expect(resolveSessionSpawnNewResultFailureMessage(result)).toBe(copy);
+            expect(resolveSessionSpawnNewActionFailureMessage(projectSessionSpawnNewRefusalFailureV1(result))).toBe(copy);
+        } else {
+            await expect(started).rejects.toBeDefined();
+        }
+        expect(postedKeyTags).toEqual(typeof expected === 'number' ? [expected] : []);
     } finally {
         account.dispose();
     }

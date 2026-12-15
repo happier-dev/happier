@@ -8811,6 +8811,7 @@ localTailscale: {
     clientRequired: 'サインイン済みのデバイスでこのアクションを開いてから、もう一度お試しください。',
     apiTokenEncryptedContentRefusal: "このAPIトークンでは暗号化されたコンテンツを読めないため、サインイン済みのHappierアプリで開いてください。",
     pqAccountForeignMachine: "このマシンは別の人のもので、このアカウントの耐量子暗号化データを開けません。自分のマシンで開始してください。",
+    recoveryKeyReplacedCloudMachine: "復旧キーを変更したため、このクラウドマシンではこのアカウントの新しいセッションを開けません。代わりに自分のコンピューターで開始してください。",
     apiTokenPresentUserRefusal: "このAPIトークンではリクエストを完了できないため、サインイン済みのHappierアプリをお使いください。",
     secretSaveClientRequired: 'このアカウントの暗号化キーを持つサインイン済みのデバイスでこのアクションを開いてから、シークレットの保存をもう一度お試しください。',
     secretUseClientRequired: 'このアカウントの暗号化キーを持つサインイン済みのデバイスでこのアクションを開いてから、シークレットの使用をもう一度お試しください。',

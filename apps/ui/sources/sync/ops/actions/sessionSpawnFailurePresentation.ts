@@ -247,6 +247,11 @@ function resolveSessionSpawnNewResultFailureBody(
     result: Exclude<SessionSpawnNewResultV1, Readonly<{ type: 'success' }>>,
     codePlacement: SessionSpawnFailureCodePlacement,
 ): string {
+    if (result.type === 'error') {
+        const { errorCode, failureCause } = projectSessionSpawnNewRefusalFailureV1(result);
+        const requesterMaterialCopy = resolveRequesterAccountMaterialCauseCopy(errorCode, failureCause);
+        if (requesterMaterialCopy) return requesterMaterialCopy;
+    }
     const launchError = result.type === 'error' && result.code === 'spawn_failed' ? result.launchError : undefined;
     const launchMessage = launchError && redactBugReportSensitiveText(launchError.message);
     const failureCause = launchError?.failureCause;
