@@ -72,36 +72,30 @@ async function createFixtureRepository(t) {
   return { git, write, setVersion, addMigration, commit, run, baseline };
 }
 
-test('server migration consolidation admits one consolidated migration per database after the 0.2 baseline', async (t) => {
+test('admits the D412 provider-specific consolidation counts', async (t) => {
   const repo = await createFixtureRepository(t);
   await repo.setVersion('0.3.0');
-  for (const directory of SERVER_MIGRATION_DIRECTORIES) {
-    await repo.addMigration(directory, '20261214000000_v0_3_consolidated');
+  for (const [directory, count] of [
+    ['apps/server/prisma/migrations', 8],
+    ['apps/server/prisma/sqlite/migrations', 3],
+    ['apps/server/prisma/mysql/migrations', 2],
+  ]) {
+    for (let i = 1; i <= count; i++) {
+      await repo.addMigration(directory, `2026121400000${i}_v03_consolidated`);
+    }
   }
-  const candidate = repo.commit('0.3 consolidated');
-
-  const admitted = repo.run(candidate);
+  const admitted = repo.run(repo.commit('0.3 D412 consolidation'));
   assert.equal(admitted.status, 0, admitted.stderr);
   assert.match(admitted.stdout, /server-v0\.2\.28/);
   assert.match(admitted.stdout, /status: `consolidated`/);
-});
 
-test('server migration consolidation refuses a 0.3 release with more than one new migration in a database', async (t) => {
-  const repo = await createFixtureRepository(t);
-  await repo.setVersion('0.3.0-alpha.20261214.1');
-  for (const directory of SERVER_MIGRATION_DIRECTORIES) {
-    await repo.addMigration(directory, '20261214000000_v0_3_consolidated');
-  }
-  await repo.addMigration('apps/server/prisma/migrations', '20261215000000_second');
-  const candidate = repo.commit('0.3 with two postgres migrations');
-
-  const refused = repo.run(candidate);
+  await repo.addMigration('apps/server/prisma/sqlite/migrations', '20261215000000_extra_sqlite');
+  await repo.addMigration('apps/server/prisma/mysql/migrations', '20261215000000_extra_mysql');
+  const refused = repo.run(repo.commit('0.3 with four SQLite and three MySQL migrations'));
   assert.equal(refused.status, 1, refused.stdout);
-  assert.match(refused.stderr, /apps\/server\/prisma\/migrations/);
-  assert.match(refused.stderr, /20261214000000_v0_3_consolidated/);
-  assert.match(refused.stderr, /20261215000000_second/);
-  assert.match(refused.stderr, /at most one consolidated migration/);
-  assert.doesNotMatch(refused.stderr, /apps\/server\/prisma\/sqlite\/migrations/);
+  assert.match(refused.stderr, /4 migrations added.*maximum 3/);
+  assert.match(refused.stderr, /3 migrations added.*maximum 2/);
+  assert.doesNotMatch(refused.stderr, /- apps\/server\/prisma\/migrations:/);
 });
 
 test('server migration consolidation refuses a 0.3 release that changes a migration released in 0.2', async (t) => {

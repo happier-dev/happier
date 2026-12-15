@@ -10,16 +10,18 @@ import { spawnSync } from 'node:child_process';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-export const SERVER_MIGRATION_DIRECTORIES = Object.freeze([
-  'apps/server/prisma/migrations',
-  'apps/server/prisma/sqlite/migrations',
-  'apps/server/prisma/mysql/migrations',
+// D412 accepts the SQLite directive and MySQL backfill splits and PostgreSQL enum boundaries.
+const INITIAL_CONSOLIDATION_LIMITS = new Map([
+  ['apps/server/prisma/migrations', 8],
+  ['apps/server/prisma/sqlite/migrations', 3],
+  ['apps/server/prisma/mysql/migrations', 2],
 ]);
+export const SERVER_MIGRATION_DIRECTORIES = Object.freeze([...INITIAL_CONSOLIDATION_LIMITS.keys()]);
 
 const SERVER_PACKAGE_JSON = 'apps/server/package.json';
 const BASELINE_TAG = /^server-v0\.2\.(0|[1-9]\d*)$/u;
 const RULE =
-  'releases from 0.3 on carry at most one consolidated migration per database after the 0.2 release baseline, ' +
+  'releases from 0.3 on must fit the approved consolidation limits after the 0.2 release baseline, ' +
   'and 0.2 migrations are never changed';
 
 function git(repoRoot, args) {
@@ -84,9 +86,10 @@ export function evaluateServerMigrationConsolidation({ baselineTag, folders }) {
         `${directory}: ${changed.length} migration(s) released in ${baselineTag} changed or removed: ${changed.join(', ')}`,
       );
     }
-    if (newFolders.length > 1) {
+    const limit = INITIAL_CONSOLIDATION_LIMITS.get(directory);
+    if (newFolders.length > limit) {
       violations.push(
-        `${directory}: ${newFolders.length} migrations added after ${baselineTag}: ${newFolders.join(', ')}`,
+        `${directory}: ${newFolders.length} migrations added after ${baselineTag} (maximum ${limit}): ${newFolders.join(', ')}`,
       );
     }
   }
