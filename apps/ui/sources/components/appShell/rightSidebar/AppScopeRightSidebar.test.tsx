@@ -3,10 +3,12 @@ import type { PluginMachineExecutionOriginV1 } from '@happier-dev/protocol/machi
 import { PluginMachineExecutionOriginV1Schema } from '@happier-dev/protocol/machines/administration/pluginMachineExecutionOriginV1';
 import { normalizePluginUiDestinationBindingV1 } from '@happier-dev/protocol/plugins/ui';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { PluginAvailabilityActionHttpPathsV1 } from '@happier-dev/protocol/plugins/availability';
 import { act } from 'react-test-renderer';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { createMachineFixture, flattenTestStyle, renderScreen as renderPanelScreen } from '@/dev/testkit';
+import { waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { installSessionPaneRuntimeTestHarness } from '@/components/sessions/panes/sessionPaneRuntimeTestHarness';
 import { AppShellPluginUiProjectionValueProvider } from '@/components/appShell/plugins/AppShellPluginUiProjection';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
@@ -67,7 +69,9 @@ vi.mock('react-native-unistyles', async () => {
 });
 
 /** The last props the mount received for a given placement descriptor. */
-const runtime = installSessionPaneRuntimeTestHarness({ scopeId: APP_PANE_SCOPE_ID });
+const homeReads: string[] = [];
+const runtime = installSessionPaneRuntimeTestHarness({ scopeId: APP_PANE_SCOPE_ID,
+    onHttpRequest: url => { homeReads.push(new URL(String(url)).pathname); } });
 let mountedScreen: Awaited<ReturnType<typeof renderPanelScreen>> | null = null;
 let ActualSurfaceHost: typeof import('@/components/plugins/surfaces')['PluginSurfacePlacementHost'];
 type SurfaceMountProps = React.ComponentProps<typeof import('@/components/plugins/surfaces')['PluginSurfacePlacementHost']>;
@@ -303,16 +307,17 @@ describe('AppScopeRightSidebar', () => {
         storage.getState().applyMachines([createMachineFixture({ id: 'machine-a', activeAt: Date.now() })]);
     });
 
-    it('reserves the in-page rail while the catalog establishes and keeps its width when More arrives', async () => {
+    it('asks the Home for the Account census and releases the in-page rail once it answers without App tabs', async () => {
         const { AppScopePaneHost } = await import('@/components/appShell/panes/AppScopePaneHost');
         const { PANE_ACTION_RAIL_WIDTH } = await import('@/components/appShell/panes/PaneActionRailContext');
-        const settledProjection = projectionWith(appSidebarPlacement);
-        const scene = (state: 'pending' | 'partial' | 'filled' | 'empty') => (
+        // Every state keeps a Machine nobody has asked: its catalog stays establishing while the page is open.
+        const scene = (state: 'pending' | 'filled' | 'empty') => (
             <AppShellPluginUiProjectionValueProvider value={{
-                pluginUiProjection: state === 'filled' ? settledProjection : null,
+                pluginUiProjection: state === 'filled' ? projectionWith(appSidebarPlacement) : null,
                 pluginBrowserProjection: null,
-                phase: state === 'pending' ? 'establishing' : 'current',
-                hasEstablishingMembers: state === 'partial',
+                phase: state === 'filled' ? 'current' : 'establishing',
+                hasEstablishingMembers: true,
+                accountCensusPending: state === 'pending',
                 interactionEnabled: state === 'filled',
                 machineId: 'machine-a',
                 serverId: runtime.serverId,
@@ -325,6 +330,7 @@ describe('AppScopeRightSidebar', () => {
                 <AppScopePaneHost paneScopeId={APP_PANE_SCOPE_ID} main={<div data-testid="team-detail" />} />
             </AppShellPluginUiProjectionValueProvider>
         );
+        homeReads.length = 0;
         const screen = await renderScreen(scene('pending'));
         try {
             const readRailWidth = () => {
@@ -334,15 +340,14 @@ describe('AppScopeRightSidebar', () => {
                 return style.display === 'none' ? 0 : style.width;
             };
             const pendingWidth = readRailWidth();
-            await screen.update(scene('partial'));
-            const partialWidth = readRailWidth();
             await screen.update(scene('filled'));
             expect(screen.findByTestId('app-scope-right-sidebar-rail:more')).not.toBeNull();
-            expect([pendingWidth, partialWidth, readRailWidth()]).toEqual([
-                PANE_ACTION_RAIL_WIDTH, PANE_ACTION_RAIL_WIDTH, PANE_ACTION_RAIL_WIDTH,
-            ]);
+            expect([pendingWidth, readRailWidth()]).toEqual([PANE_ACTION_RAIL_WIDTH, PANE_ACTION_RAIL_WIDTH]);
             await screen.update(scene('empty'));
-            expect(readRailWidth()).toBe(0);
+            expect.soft(readRailWidth()).toBe(0);
+            await waitForHomeGovernance(() => {
+                expect(homeReads).toContain(PluginAvailabilityActionHttpPathsV1['account.plugins.availability.materializations.read']);
+            });
         } finally { await screen.unmount(); }
     });
 

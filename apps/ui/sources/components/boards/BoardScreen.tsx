@@ -470,7 +470,7 @@ const BoardBody = React.memo(function BoardBody(props: Readonly<{ board: WorkBoa
                         />
                         {sideChat && boardContext ? (
                             <RoundButton testID="board-header.ask-agent" title={t('sideChat.new')}
-                                size="small" display="secondary" onPress={askAgent} />
+                                display="secondary" onPress={askAgent} />
                         ) : null}
                         <BoardSettingsButton
                             board={board}
