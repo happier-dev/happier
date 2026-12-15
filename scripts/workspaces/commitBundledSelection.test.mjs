@@ -19,6 +19,12 @@ test('shared source only selects plugins whose imports reach it, including remov
   const used = 'packages/shared/src/used.ts';
   const unused = 'packages/shared/src/unused.ts';
   const global = 'packages/shared/src/generator.ts';
+  const notice = 'packages/plugin-sdk/src/protocol/accountNotice.ts';
+  const noticeSource = (extra, type, value, statement = '') =>
+    `import { schema, ${extra}type Base } from './header.js';\nexport type Notice = ${type} & typeof schema;\n${statement}export const read = ${value};\n`;
+  write('packages/plugin-sdk/package.json', '{"name":"@happier-dev/plugin-sdk","type":"module"}');
+  write('packages/plugin-sdk/src/protocol/header.ts', 'export const schema = Boolean; export type Base = boolean; export type Header = object;');
+  write(notice, noticeSource('', 'Base', 'true'));
   const launcher = 'apps/cli/scripts/build-owned/generateBundledPluginEntries.ts';
   const sharedSpecifier = '@happier-dev/shared';
   write('packages/shared/package.json', JSON.stringify({
@@ -33,7 +39,7 @@ test('shared source only selects plugins whose imports reach it, including remov
   write(launcher, "importCanonicalWorkspaceModule('@happier-dev/shared', 'generator');");
   write(used, 'export const value = true;');
   write(unused, 'export type UnusedAtRuntime = boolean;');
-  write(global, 'export const value = true;');
+  write(global, "export { read as value } from '../../plugin-sdk/src/protocol/accountNotice.js';");
   for (const id of ['one', 'two']) {
     write(`packages/plugins/${id}/package.json`, JSON.stringify({
       name: `@happier-dev/plugins-${id}`, dependencies: { [sharedSpecifier]: 'workspace:*' },
@@ -50,6 +56,24 @@ test('shared source only selects plugins whose imports reach it, including remov
   assert.deepEqual(await selected(base, used), ['plugins-one']);
   assert.deepEqual(await selected(base, unused), []);
   assert.deepEqual(await selected(base, global), ['plugins-one', 'plugins-two']);
+  const plugin = 'packages/plugins/one/src/manifest.ts';
+  const selectMixed = async (value, statement) => {
+    write(notice, noticeSource('type Header, ', 'Base & Header', value, statement));
+    write(plugin, "export { value } from '@happier-dev/shared/used'; export const label = 'updated';");
+    git('commit', '-qam', 'edit plugin and SDK');
+    return [...(await planBundledManifestCheck({ repo, base, tree: git('rev-parse', 'HEAD'), paths: [plugin, notice] })).selected].sort();
+  };
+  assert.deepEqual(await selectMixed('true'), ['plugins-one']);
+  assert.deepEqual(await selectMixed('false'), ['plugins-one', 'plugins-two']);
+  const effect = await selectMixed('true', 'false && schema();\n');
+  // The rolling checkpoint can span a runtime edit and its reversal. A
+  // retained manifest may have been produced at the intervening revision.
+  write(notice, noticeSource('type Header, ', 'Base & Header', 'true'));
+  git('commit', '-qam', 'return to the checkpoint runtime with a type edit');
+  const rolling = await selected(git('rev-parse', 'HEAD'), notice);
+  assert.deepEqual({ effect, rolling }, {
+    effect: ['plugins-one', 'plugins-two'], rolling: ['plugins-one', 'plugins-two'],
+  });
   git('rm', '-q', used);
   git('commit', '-qm', 'remove shared source');
   assert.deepEqual(await selected(git('rev-parse', 'HEAD'), used), ['plugins-one']);

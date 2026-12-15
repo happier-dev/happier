@@ -639,7 +639,6 @@ async function finalizeAdmittedCommit({
     };
     do {
       if (!dry && publication.lostWriterTurns >= 2 && publication.preparationMs > 0) {
-        publication.lostWriterTurns = 0;
         const budgetMs = Math.ceil(2 * publication.preparationMs);
         let pending;
         result = await finalize(async () => {
@@ -668,6 +667,8 @@ async function finalizeAdmittedCommit({
             });
           }
         });
+        // Bootstrap replays stale tooling with this same publication. It still owes the packet a protected turn.
+        if (result.gate?.reason?.code !== 'stale_publication_tooling') publication.lostWriterTurns = 0;
         // Once the lock is free, drain any in-flight use of the private index
         // before starting another replay.
         await pending;

@@ -1116,6 +1116,34 @@ for (const policy of ['accept', 'refuse', 'bootstrap']) {
   });
 }
 
+test('stale tooling during protected preparation preserves the next writer turn across bootstrap', {
+  skip: process.platform === 'win32' || spawnSync('flock', ['--version']).status !== 0,
+}, async t => {
+  const { repo, git, freeze } = committedToolingFixture(t);
+  const candidate = freeze('queued.txt', 'selected\n');
+  // Compiler changes require a fresh preparation even for a text packet.
+  const first = freeze('tsconfig.json', '{}\n');
+  const second = freeze('tsconfig.json', '{}\n\n', first);
+  const successor = freeze(gatePath, readFileSync(join(repo, gatePath), 'utf8') + '\n// newer tooling\n', second);
+  const latest = freeze('tsconfig.json', '{}\n\n\n', successor);
+  const parents = [first, second, successor, latest];
+  let turns = 0;
+  let attempts = 0;
+  const result = await withCommittedCommitGate({ repo, toolingRepo: repo }, (tooling, verifyTooling, publication) => {
+    attempts++;
+    return tooling.finalizeFrozenCommit({ repo, candidate, verifyTooling, publication }, undefined,
+      (options, run) => withCommitLock(options, () => {
+        const parent = parents[turns++];
+        if (parent) git('update-ref', ref, parent);
+        return run();
+      }));
+  });
+  assert.equal(attempts, 2);
+  assert.ok(result.commit, JSON.stringify(result));
+  assert.equal(git('rev-parse', result.commit + '^'), latest);
+  assert.equal(turns, 4, 'reloaded tooling must publish on its first turn despite another moved parent');
+});
+
 test('stale-tooling bootstrap returns a stale result at an unchanged tip', async t => {
   const { repo, base, freeze } = committedToolingFixture(t);
   const candidate = freeze('unchanged-tooling.txt', 'selected\n');

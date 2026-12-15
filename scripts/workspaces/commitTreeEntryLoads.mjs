@@ -619,7 +619,28 @@ export function sameBundledManifestDrift(left, right) {
     && (!left.digest || !right.digest || left.digest === right.digest);
 }
 
-function bundledPluginsReadingSharedSource({ repo, git, base, tree, paths, bundled }) {
+// The manifest inspector consumes the SDK's protocol facades as ESM. A type
+// edit can reach the generator through a barrel without changing that runtime.
+// Match the loader's ordinary import elision so side-effect changes stay visible.
+async function sameSdkFacadeRuntime(git, base, tree, path) {
+  if (!base || base === tree || !path.startsWith(SDK_ROOT + '/src/protocol/')
+    || !path.endsWith('.ts') || path.endsWith('.d.ts')) return false;
+  const blobs = [base, tree].map(rev => git(['--literal-pathspecs', 'ls-tree', rev, '--', path])
+    .toString().match(/^100644 blob ([0-9a-f]+)\t/u)?.[1]);
+  if (!blobs.every(Boolean) || blobs[0] === blobs[1]) return false;
+  try {
+    const { transform } = createRequire(import.meta.resolve('tsx/esm/api'))('esbuild');
+    const emit = async oid => (await transform(git(['cat-file', 'blob', oid]), {
+      loader: 'ts', format: 'esm', sourcefile: path, keepNames: true, target: 'node' + process.versions.node,
+    })).code;
+    const [before, after] = await Promise.all(blobs.map(emit));
+    return before === after;
+  } catch {
+    return false;
+  }
+}
+
+async function bundledPluginsReadingSharedSource({ repo, git, base, tree, paths, bundled, mixedPacket }) {
   const readView = createRevisionViewReader(repo, { trackedOnly: true });
   const result = new Set();
   const entry = BUNDLED_MANIFEST_GRAPH.entry;
@@ -641,7 +662,13 @@ function bundledPluginsReadingSharedSource({ repo, git, base, tree, paths, bundl
       return resolved.kind === 'file' ? [resolved.path] : [];
     })];
     const directInput = paths.some(path => generator.includes(JSON.stringify(path)) || generator.includes("'" + path + "'"));
-    if (directInput || rootsDependingOnSources({ roots: generatorRoots, changed: paths, view, runtimeOnly: true,
+    if (directInput) return new Set(bundled.keys());
+    const runtimePaths = [];
+    for (const path of paths) {
+      if (!mixedPacket || !await sameSdkFacadeRuntime(git, base, tree, path)) runtimePaths.push(path);
+    }
+    if (!runtimePaths.length) continue;
+    if (rootsDependingOnSources({ roots: generatorRoots, changed: runtimePaths, view, runtimeOnly: true,
       follow: path => !path.startsWith('packages/plugins/') && !isPluginProductOutput(path),
     }).length) return new Set(bundled.keys());
 
@@ -649,7 +676,7 @@ function bundledPluginsReadingSharedSource({ repo, git, base, tree, paths, bundl
     // entrypoints using the evaluated declaration (Agent, UI, daemon, voice).
     const candidates = git(['ls-tree', '-r', '--name-only', '-z', rev, '--', ...pluginRoots])
       .toString().split('\0').filter(path => COMMIT_SOURCE_PATH.test(path) && !TEST_OR_DOC.test(path));
-    const affected = rootsDependingOnSources({ roots: candidates, changed: paths, view, runtimeOnly: true });
+    const affected = rootsDependingOnSources({ roots: candidates, changed: runtimePaths, view, runtimeOnly: true });
     for (const file of affected) {
       const root = /^packages\/plugins\/[^/]+/u.exec(file)?.[0];
       if (root) result.add(root);
@@ -684,7 +711,11 @@ export async function planBundledManifestCheck({ repo, git = gitAt(repo), base, 
       if (generatorChanged || manifestAffects(generatorPackages)) {
         affected = bundled.keys();
       } else if (sharedSources.length) {
-        affected = bundledPluginsReadingSharedSource({ repo, git, base, tree, paths: sharedSources, bundled });
+        // The rolling writer compares shared sources across a checkpoint and
+        // omits intervening manifest writes. Keep its full reachability check.
+        affected = await bundledPluginsReadingSharedSource({
+          repo, git, base, tree, paths: sharedSources, bundled, mixedPacket: selected.size > 0,
+        });
       }
       for (const name of affected) selected.add(name.replace(/^@happier-dev\//u, ''));
       for (const name of bundled.keys()) {
