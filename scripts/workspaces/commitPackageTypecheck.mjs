@@ -3850,9 +3850,30 @@ export async function rollingGenerated(repo, { env = process.env, post, log = co
   }
 }
 
+const changedTestDiff = ['diff-tree', '--root', '-r', '-z', '--name-only', '--diff-filter=AMRT'];
+const testPaths = output => nulList(output).filter(path => TEST_FILE_RE.test(path));
+
 function changedTestFiles(git, commit, base) {
-  return nulList(git(['diff-tree', '--root', '-r', '-z', '--no-commit-id', '--name-only', '--diff-filter=AMRT',
-    ...(base ? [base] : ['--first-parent', '-m']), commit])).filter(path => TEST_FILE_RE.test(path));
+  return testPaths(git([...changedTestDiff, '--no-commit-id', ...(base ? [base] : ['--first-parent', '-m']), commit]));
+}
+
+function changedTestHistory(git, base, head) {
+  const input = git(['rev-list', '--first-parent', `${base}..${head}`]);
+  const output = git([...changedTestDiff, '--first-parent', '-m', '--stdin', '--pretty=format:%H'], { input });
+  const touched = [];
+  // With -z, each path ends in NUL and format: separates records with another NUL.
+  // Only the first newline separates the hash from paths, which can contain newlines.
+  for (const record of output.split('\0\0')) {
+    if (!record) continue;
+    const separator = record.indexOf('\n');
+    const commit = record.slice(0, separator);
+    const files = testPaths(record.slice(separator + 1));
+    if (!files.length) continue;
+    // -m can emit several consecutive parent diffs for a single merge.
+    if (touched.at(-1)?.commit === commit) touched.at(-1).files.push(...files);
+    else touched.push({ commit, files });
+  }
+  return touched;
 }
 
 async function probeChangedTests(git, dispatch, commit, files) {
@@ -3941,8 +3962,7 @@ async function rollingChangedTests(repo, env = process.env) {
       attempted = head();
       if (attempted === recorded(CHANGED_TESTS_LANE)) return 0;
       const base = rollingBase(repo, recorded(CHANGED_TESTS_LANE), attempted);
-      const pending = git(['rev-list', '--first-parent', `${base}..${attempted}`]).trim().split('\n').filter(Boolean);
-      const touched = pending.map(commit => ({ commit, files: changedTestFiles(git, commit) })).filter(row => row.files.length);
+      const touched = changedTestHistory(git, base, attempted);
       const exact = touched.length === 1 ? touched[0] : undefined;
       const checked = exact?.commit ?? attempted;
       const files = exact?.files ?? (touched.length ? changedTestFiles(git, checked, base) : []);

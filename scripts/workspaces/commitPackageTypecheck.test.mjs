@@ -2706,7 +2706,10 @@ test('changed test needs the missing hunk', () => assert.equal(value, true));
   git('add', '--', implementation);
   git('commit', '-qm', 'Land the implementation hunk');
   const latest = git('rev-parse', 'HEAD');
-  const replay = spawnSync(process.execPath, [entry, '--rolling-changed-tests'], { cwd: repo, env, encoding: 'utf8' });
+  const trace = join(state, 'git-trace.jsonl');
+  const replay = spawnSync(process.execPath, [entry, '--rolling-changed-tests'], {
+    cwd: repo, env: { ...env, GIT_TRACE2_EVENT: trace }, encoding: 'utf8',
+  });
   assert.equal(replay.status, 0, replay.stderr);
   const verdicts = readFileSync(join(state, 'verdicts.log'), 'utf8').trim().split('\n');
   assert.equal(verdicts.length, 2, 'the coalesced worker returns one verdict for both test edits');
@@ -2714,6 +2717,9 @@ test('changed test needs the missing hunk', () => assert.equal(value, true));
   assert.match(verdicts[1], /anotherAssertion\.test\.mjs/u);
   assert.match(verdicts[1], /changedAssertion\.test\.mjs/u);
   assert.equal(readFileSync(join(state, 'rolling-head-changed-tests'), 'utf8'), latest);
+  const diffs = readFileSync(trace, 'utf8').trim().split('\n').map(line => JSON.parse(line))
+    .filter(event => event.event === 'start' && event.argv[1] === 'diff-tree');
+  assert.ok(diffs.length <= 2, `expected at most one history diff and one net diff, got ${diffs.length}`);
 });
 
 test('rolling changed tests deliver a 2013-file replay across the process boundary', { skip: process.platform === 'win32' }, async t => {
