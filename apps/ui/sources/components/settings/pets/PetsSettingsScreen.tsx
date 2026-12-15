@@ -1,4 +1,6 @@
 import * as React from 'react';
+import { View, type ScrollView } from 'react-native';
+import { useLocalSearchParams } from 'expo-router';
 import { useUnistyles } from 'react-native-unistyles';
 import {
     DaemonPetDiscoverResponseV1Schema,
@@ -71,6 +73,10 @@ import type {
 
 export function PetsSettingsScreen() {
     const { theme } = useUnistyles();
+    const searchParams = useLocalSearchParams<{ section?: string | string[] }>();
+    const focusedSection = Array.isArray(searchParams.section) ? searchParams.section[0] : searchParams.section;
+    const itemListRef = React.useRef<ScrollView>(null);
+    const [desktopOverlaySectionY, setDesktopOverlaySectionY] = React.useState<number | null>(null);
     const settings = useSettings();
     const localSettings = useLocalSettings();
     const machines = useAllMachines();
@@ -80,6 +86,14 @@ export function PetsSettingsScreen() {
     const applySettings = useApplySettings();
     const applyLocalSettings = useApplyLocalSettings();
     const selectedPetPackage = useSelectedPetPackage();
+    React.useEffect(() => {
+        if (focusedSection !== 'desktop-overlay' || desktopOverlaySectionY == null) return;
+        itemListRef.current?.scrollTo({
+            y: Math.max(0, desktopOverlaySectionY - 12),
+            animated: true,
+        });
+    }, [desktopOverlaySectionY, focusedSection]);
+
     const companionDecision = useFeatureDecision('pets.companion');
     const companionEnabled = companionDecision?.state === 'enabled';
     const companionDisabledByServer = companionDecision?.state === 'disabled'
@@ -475,7 +489,7 @@ export function PetsSettingsScreen() {
     }
 
     return (
-        <ItemList style={{ paddingTop: 0 }}>
+        <ItemList ref={itemListRef} style={{ paddingTop: 0 }}>
             <PetsOverviewSection
                 petName={selectedPetName}
                 petSource={selectedPetPackage.source}
@@ -532,23 +546,28 @@ export function PetsSettingsScreen() {
             ) : null}
 
             {showDesktopOverlaySettings ? (
-                <PetsDesktopOverlaySettingsSection
-                    desktopOverlayDefaultEnabled={settings.petsDesktopOverlayDefaultEnabled}
-                    desktopOverlayOverrideOpen={desktopOverlayOverrideOpen}
-                    desktopOverlayVisibilityModeOpen={desktopOverlayVisibilityModeOpen}
-                    desktopPetOverlayEnabledOverride={localSettings.desktopPetOverlayEnabledOverride}
-                    desktopPetOverlayVisibilityModeOverride={localSettings.desktopPetOverlayVisibilityModeOverride}
-                    desktopPetOverlayCapsuleOpacity={localSettings.desktopPetOverlayCapsuleOpacity}
-                    onDesktopOverlayCapsuleOpacityChange={(value) => applyLocalSettings({ desktopPetOverlayCapsuleOpacity: value })}
-                    onDefaultEnabledChange={(value) => applySettings({ petsDesktopOverlayDefaultEnabled: value })}
-                    onDesktopOverlayOverrideChange={(override) => applyLocalSettings({ desktopPetOverlayEnabledOverride: override })}
-                    onDesktopOverlayOverrideOpenChange={setDesktopOverlayOverrideOpen}
-                    onDesktopOverlayVisibilityModeOverrideChange={(override) => applyLocalSettings({ desktopPetOverlayVisibilityModeOverride: override })}
-                    onDesktopOverlayVisibilityModeOpenChange={setDesktopOverlayVisibilityModeOpen}
-                    onResetPosition={handleResetDesktopPetOverlayPosition}
-                    overrideItems={overrideItems}
-                    visibilityModeItems={visibilityModeItems}
-                />
+                <View
+                    testID="settings-pets-section-desktop-overlay"
+                    onLayout={(event) => setDesktopOverlaySectionY(event.nativeEvent.layout.y)}
+                >
+                    <PetsDesktopOverlaySettingsSection
+                        desktopOverlayDefaultEnabled={settings.petsDesktopOverlayDefaultEnabled}
+                        desktopOverlayOverrideOpen={desktopOverlayOverrideOpen}
+                        desktopOverlayVisibilityModeOpen={desktopOverlayVisibilityModeOpen}
+                        desktopPetOverlayEnabledOverride={localSettings.desktopPetOverlayEnabledOverride}
+                        desktopPetOverlayVisibilityModeOverride={localSettings.desktopPetOverlayVisibilityModeOverride}
+                        desktopPetOverlayCapsuleOpacity={localSettings.desktopPetOverlayCapsuleOpacity}
+                        onDesktopOverlayCapsuleOpacityChange={(value) => applyLocalSettings({ desktopPetOverlayCapsuleOpacity: value })}
+                        onDefaultEnabledChange={(value) => applySettings({ petsDesktopOverlayDefaultEnabled: value })}
+                        onDesktopOverlayOverrideChange={(override) => applyLocalSettings({ desktopPetOverlayEnabledOverride: override })}
+                        onDesktopOverlayOverrideOpenChange={setDesktopOverlayOverrideOpen}
+                        onDesktopOverlayVisibilityModeOverrideChange={(override) => applyLocalSettings({ desktopPetOverlayVisibilityModeOverride: override })}
+                        onDesktopOverlayVisibilityModeOpenChange={setDesktopOverlayVisibilityModeOpen}
+                        onResetPosition={handleResetDesktopPetOverlayPosition}
+                        overrideItems={overrideItems}
+                        visibilityModeItems={visibilityModeItems}
+                    />
+                </View>
             ) : null}
         </ItemList>
     );

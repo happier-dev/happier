@@ -1,5 +1,6 @@
 import * as React from 'react';
 import { Platform } from 'react-native';
+import { useRouter } from 'expo-router';
 
 import {
     resolveDesktopPetOverlayGeometry,
@@ -44,6 +45,7 @@ function shouldShowDesktopPetOverlay(params: Readonly<{
 }
 
 function useDesktopPetOverlayMainWindowRequests(): void {
+    const router = useRouter();
     const navigateToSession = useNavigateToSession();
     const actionExecutor = React.useMemo(
         () => createDefaultActionExecutor({
@@ -58,6 +60,10 @@ function useDesktopPetOverlayMainWindowRequests(): void {
         let unsubscribe: (() => void) | null = null;
 
         listenDesktopPetOverlayShowMainWindowRequested((payload) => {
+            if (payload.reason === 'manage-pets') {
+                router.push('/settings/pets?section=desktop-overlay' as never);
+                return;
+            }
             const sessionId = typeof payload.targetSessionId === 'string' ? payload.targetSessionId.trim() : '';
             if (!sessionId) return;
 
@@ -80,7 +86,7 @@ function useDesktopPetOverlayMainWindowRequests(): void {
             active = false;
             unsubscribe?.();
         };
-    }, [actionExecutor]);
+    }, [actionExecutor, router]);
 }
 
 export function DesktopPetOverlayRuntimeMount(): React.ReactElement | null {

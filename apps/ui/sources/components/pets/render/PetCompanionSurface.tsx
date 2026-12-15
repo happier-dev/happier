@@ -49,6 +49,10 @@ export type PetCompanionSurfaceProps = Readonly<{
     }>;
     accessibilityLabel?: string;
     onActivate?: () => void | Promise<void>;
+    onContextMenu?: (event?: {
+        preventDefault?: () => void;
+        stopPropagation?: () => void;
+    }) => void;
     shouldSuppressPress?: () => boolean;
 }>;
 
@@ -174,6 +178,9 @@ export function PetCompanionSurface(props: PetCompanionSurfaceProps): React.Reac
             }
             : {};
     const hitboxDataProps = {
+        ...(Platform.OS === 'web' && props.onContextMenu
+            ? { onContextMenu: props.onContextMenu }
+            : {}),
         dataSet: {
             petMascot: 'true',
             avatarMascot: 'true',

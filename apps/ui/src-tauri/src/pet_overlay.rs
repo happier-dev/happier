@@ -475,6 +475,7 @@ pub struct DesktopPetOverlayShowMainWindowPayload {
 pub enum DesktopPetOverlayShowMainWindowReason {
     MascotClick,
     TrayAction,
+    ManagePets,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]

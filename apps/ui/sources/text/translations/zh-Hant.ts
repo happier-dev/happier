@@ -3782,6 +3782,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
 		        overlayDismissAction: '忽略活動',
 		        overlayTuckAction: '收起',
 		        overlayClosePetAction: '關閉寵物',
+		        overlayManagePetsAction: "管理桌寵…",
 		        desktopOverlayEnabledTitle: '啟用桌面浮層',
 		        desktopOverlayEnabledSubtitle: '在透明桌面夥伴視窗中顯示寵物。',
 		        desktopOverlayDeviceOverrideTitle: '此裝置上的桌面浮層',

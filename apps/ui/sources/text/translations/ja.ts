@@ -4369,6 +4369,7 @@ localTailscale: {
     overlayDismissAction: 'アクティビティを閉じる',
     overlayTuckAction: 'しまう',
     overlayClosePetAction: 'ペットを閉じる',
+    overlayManagePetsAction: "ペットを管理…",
     desktopOverlayEnabledTitle: 'デスクトップオーバーレイを有効化',
     desktopOverlayEnabledSubtitle: '透明なデスクトップコンパニオンウィンドウにペットを表示します。',
     desktopOverlayDeviceOverrideTitle: 'このデバイスのデスクトップオーバーレイ',

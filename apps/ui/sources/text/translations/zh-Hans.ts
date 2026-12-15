@@ -3970,6 +3970,7 @@ export const zhHans: TranslationStructure = {
     overlayDismissAction: '忽略活动',
     overlayTuckAction: '收起',
     overlayClosePetAction: '关闭宠物',
+    overlayManagePetsAction: "管理桌宠…",
     desktopOverlayEnabledTitle: '启用桌面悬浮层',
     desktopOverlayEnabledSubtitle: '在透明桌面伙伴窗口中显示宠物。',
     desktopOverlayDeviceOverrideTitle: '此设备上的桌面悬浮层',

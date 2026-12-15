@@ -307,6 +307,7 @@ function DesktopPetOverlayRouteContent(props: DesktopPetOverlayRouteContentProps
     const reducedMotion = useReducedMotionPreference();
     const runtimeActive = useRuntimeActive();
     const [trayOpen, setTrayOpen] = React.useState(false);
+    const [contextMenuTrigger, setContextMenuTrigger] = React.useState(0);
     const [nativeHoveredSessionId, setNativeHoveredSessionId] = React.useState<string | null>(null);
     const trayItemCount = activity.trayItems.length;
     const actions = useDesktopPetOverlayActions();
@@ -363,6 +364,14 @@ function DesktopPetOverlayRouteContent(props: DesktopPetOverlayRouteContentProps
     }, [enqueueDragCommand]);
     const handleActivate = React.useCallback(() => {
         void showMainWindowFromDesktopPetOverlay({ reason: 'mascot-click' });
+    }, []);
+    const handleMascotContextMenu = React.useCallback((event?: {
+        preventDefault?: () => void;
+        stopPropagation?: () => void;
+    }) => {
+        event?.preventDefault?.();
+        event?.stopPropagation?.();
+        setContextMenuTrigger((current) => current + 1);
     }, []);
     const drag = usePetPointerDragSession({
         coordinateSpace: 'screen',
@@ -504,6 +513,7 @@ function DesktopPetOverlayRouteContent(props: DesktopPetOverlayRouteContentProps
                     pointerHandlers={drag.pointerHandlers}
                     accessibilityLabel={t('settingsPets.desktopOverlayTitle')}
                     onActivate={handleActivate}
+                    onContextMenu={handleMascotContextMenu}
                     shouldSuppressPress={drag.shouldSuppressPress}
                 />
             ) : null}
@@ -520,12 +530,15 @@ function DesktopPetOverlayRouteContent(props: DesktopPetOverlayRouteContentProps
                     style={trayStyle}
                 />
             ) : null}
-            {hasTrayItems ? (
+            {petVisible ? (
                 <DesktopPetOverlayContextActions
                     trayCount={trayItemCount}
                     trayOpen={trayOpen}
                     onTrayOpenChange={setTrayOpen}
                     onTuck={actions.tuck}
+                    onManage={actions.managePets}
+                    openTrigger={contextMenuTrigger}
+                    hideTrigger={!hasTrayItems}
                     style={contextActionsStyle}
                 />
             ) : null}

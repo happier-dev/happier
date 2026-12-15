@@ -4103,6 +4103,7 @@ export const pl: TranslationStructure = {
     overlayDismissAction: 'Odrzuć aktywność',
     overlayTuckAction: 'Schowaj',
     overlayClosePetAction: 'Zamknij zwierzaka',
+    overlayManagePetsAction: "Zarządzaj pupilami…",
     desktopOverlayEnabledTitle: 'Włącz nakładkę pulpitu',
     desktopOverlayEnabledSubtitle: 'Pokazuj zwierzaka w przezroczystym oknie towarzysza na pulpicie.',
     desktopOverlayDeviceOverrideTitle: 'Nakładka pulpitu na tym urządzeniu',

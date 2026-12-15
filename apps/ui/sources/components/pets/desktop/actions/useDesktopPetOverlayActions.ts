@@ -17,6 +17,7 @@ export function useDesktopPetOverlayActions(): Readonly<{
     openTrayItem: (item: PetCompanionTrayItem) => Promise<void>;
     quickReply: (item: PetCompanionTrayItem, message: string) => Promise<void>;
     tuck: () => void;
+    managePets: () => void;
 }> {
     const applyLocalSettings = useApplyLocalSettings();
     const executor = React.useMemo(() => createDefaultActionExecutor(), []);
@@ -37,5 +38,9 @@ export function useDesktopPetOverlayActions(): Readonly<{
         tuckDesktopPetOverlay({ applyLocalSettings });
     }, [applyLocalSettings]);
 
-    return { openTrayItem, quickReply, tuck };
+    const managePets = React.useCallback(() => {
+        void showMainWindowFromDesktopPetOverlay({ reason: 'manage-pets' });
+    }, []);
+
+    return { openTrayItem, quickReply, tuck, managePets };
 }

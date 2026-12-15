@@ -148,6 +148,15 @@ vi.mock('react-native', async (importOriginal) => {
     };
 });
 
+vi.mock('@/components/ui/forms/dropdown/ContextMenu', async () => {
+    const React = await import('react');
+    return {
+        ContextMenu: (props: Record<string, unknown>) => (
+            props.open === true ? React.createElement('ContextMenu', props) : null
+        ),
+    };
+});
+
 vi.mock('@/hooks/server/useFeatureDecision', () => ({
     useFeatureDecision: (featureId: string) => {
         if (featureId === 'pets.companion') return featureDecisionState.companion;
@@ -2280,6 +2289,32 @@ describe('DesktopPetOverlayRoute selectors', () => {
 
         expect(showMainWindowFromDesktopPetOverlayMock).toHaveBeenCalledWith({ reason: 'mascot-click' });
         expect(showMainWindowFromDesktopPetOverlayMock).toHaveBeenCalledTimes(1);
+    });
+
+    it('opens the pet management route from the mascot context menu', async () => {
+        sessionsState.current = [];
+        const { DesktopPetOverlayRoute } = await import('./DesktopPetOverlayRoute');
+        const screen = await renderScreen(<DesktopPetOverlayRoute />);
+        const hitbox = screen.findByTestId('desktop-pet-overlay-hitbox');
+
+        await act(async () => {
+            invokeTestInstanceHandler(hitbox, 'onContextMenu', {
+                preventDefault: vi.fn(),
+                stopPropagation: vi.fn(),
+            });
+        });
+
+        const menu = screen.root.findAll((node) => (
+            Array.isArray(node.props?.items)
+            && node.props.items.some((item: { id?: string }) => item.id === 'manage')
+        ))[0] ?? null;
+        expect(menu).not.toBeNull();
+
+        await act(async () => {
+            menu?.props.onSelect?.('manage');
+        });
+
+        expect(showMainWindowFromDesktopPetOverlayMock).toHaveBeenCalledWith({ reason: 'manage-pets' });
     });
 
     it('renders the selected account pet spritesheet instead of hardcoded Blink', async () => {

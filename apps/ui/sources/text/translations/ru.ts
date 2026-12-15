@@ -4025,6 +4025,7 @@ export const ru: TranslationStructure = {
     overlayDismissAction: 'Скрыть активность',
     overlayTuckAction: 'Спрятать',
     overlayClosePetAction: 'Закрыть питомца',
+    overlayManagePetsAction: "Управление питомцами…",
     desktopOverlayEnabledTitle: 'Включить оверлей рабочего стола',
     desktopOverlayEnabledSubtitle: 'Показывать питомца в прозрачном окне-компаньоне рабочего стола.',
     desktopOverlayDeviceOverrideTitle: 'Оверлей рабочего стола на этом устройстве',

@@ -3793,6 +3793,7 @@ export const en = {
         overlayDismissAction: 'Dismiss activity',
         overlayTuckAction: 'Tuck away',
         overlayClosePetAction: 'Close pet',
+        overlayManagePetsAction: "Manage pets…",
         desktopOverlayEnabledTitle: 'Enable desktop overlay',
         desktopOverlayEnabledSubtitle: 'Show the pet in a transparent desktop companion window.',
         desktopOverlayDeviceOverrideTitle: 'Desktop overlay on this device',

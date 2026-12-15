@@ -135,7 +135,7 @@ type DesktopPetOverlayMomentumPlan = Readonly<{
 }>;
 
 export type DesktopPetOverlayShowMainWindow = Readonly<{
-    reason: 'mascot-click' | 'tray-action';
+    reason: 'mascot-click' | 'tray-action' | 'manage-pets';
     targetSessionId?: string;
     targetThreadId?: string;
 }>;

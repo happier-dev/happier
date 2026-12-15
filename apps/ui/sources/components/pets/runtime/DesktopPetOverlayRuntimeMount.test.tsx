@@ -24,8 +24,9 @@ type LocalPetsSettingsSubset = Pick<
 const desktopRuntimeProps = vi.hoisted(() => ({
     calls: [] as Record<string, unknown>[],
 }));
+const routerPushMock = vi.hoisted(() => vi.fn());
 const listenDesktopPetOverlayShowMainWindowRequestedMock = vi.hoisted(() =>
-    vi.fn(async (_handler: (payload: { targetSessionId?: string }) => void | Promise<void>) => () => {}),
+    vi.fn(async (_handler: (payload: { reason?: string; targetSessionId?: string }) => void | Promise<void>) => () => {}),
 );
 const executePetOverlayMainWindowActionMock = vi.hoisted(() => vi.fn(async () => ({ ok: true })));
 const createDefaultActionExecutorMock = vi.hoisted(() =>
@@ -82,6 +83,14 @@ const localSettingsState = vi.hoisted((): { current: LocalPetsSettingsSubset } =
         petsCompanionSizeScale: 1,
     },
 }));
+
+vi.mock('expo-router', async (importOriginal) => {
+    const actual = await importOriginal<typeof import('expo-router')>();
+    return {
+        ...actual,
+        useRouter: () => ({ push: routerPushMock }),
+    };
+});
 
 vi.mock('react-native', async (importOriginal) => {
     const actual = await importOriginal<typeof import('react-native')>();
@@ -193,6 +202,7 @@ describe('DesktopPetOverlayRuntimeMount', () => {
         desktopRuntimeProps.calls = [];
         listenDesktopPetOverlayShowMainWindowRequestedMock.mockReset();
         executePetOverlayMainWindowActionMock.mockReset();
+        routerPushMock.mockReset();
         createDefaultActionExecutorMock.mockClear();
         featureState.companionEnabled = true;
         activityState.current = {
@@ -261,6 +271,25 @@ describe('DesktopPetOverlayRuntimeMount', () => {
         expect((desktopRuntimeProps.calls[0]?.window as { height: number }).height).toBeGreaterThanOrEqual(280);
     });
 
+    it('opens the pet settings section for a manage-pets native request', async () => {
+        let requestHandler: ((payload: { reason?: string; targetSessionId?: string }) => void | Promise<void>) | null = null;
+        listenDesktopPetOverlayShowMainWindowRequestedMock.mockImplementation(async (handler) => {
+            requestHandler = handler;
+            return () => {};
+        });
+        const { DesktopPetOverlayRuntimeMount } = await import('./DesktopPetOverlayRuntimeMount');
+
+        await renderScreen(<DesktopPetOverlayRuntimeMount />);
+        expect(requestHandler).not.toBeNull();
+
+        await act(async () => {
+            await requestHandler?.({ reason: 'manage-pets' });
+        });
+
+        expect(routerPushMock).toHaveBeenCalledWith('/settings/pets?section=desktop-overlay');
+        expect(executePetOverlayMainWindowActionMock).not.toHaveBeenCalled();
+    });
+
     it('opens tray target sessions from native main-window requests in the main app runtime', async () => {
         let requestHandler: ((payload: { targetSessionId?: string }) => void | Promise<void>) | null = null;
         listenDesktopPetOverlayShowMainWindowRequestedMock.mockImplementation(async (handler) => {
@@ -287,6 +316,7 @@ describe('DesktopPetOverlayRuntimeMount', () => {
             { sessionId: 'session-from-tray' },
             { defaultSessionId: 'session-from-tray' },
         );
+        routerPushMock.mockClear();
     });
 
     it('shows the desktop pet overlay when enabled even if the companion is idle', async () => {

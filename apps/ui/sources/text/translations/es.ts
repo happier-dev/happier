@@ -4068,6 +4068,7 @@ export const es: TranslationStructure = {
     overlayDismissAction: 'Descartar actividad',
     overlayTuckAction: 'Ocultar',
     overlayClosePetAction: 'Cerrar mascota',
+    overlayManagePetsAction: "Gestionar mascotas…",
     desktopOverlayEnabledTitle: 'Activar superposición de escritorio',
     desktopOverlayEnabledSubtitle: 'Muestra la mascota en una ventana transparente de compañía de escritorio.',
     desktopOverlayDeviceOverrideTitle: 'Superposición de escritorio en este dispositivo',

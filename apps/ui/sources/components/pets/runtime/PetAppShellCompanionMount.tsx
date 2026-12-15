@@ -221,6 +221,7 @@ function PetAppShellCompanionRuntime(props: Readonly<{
                     trayOpen={trayOpen}
                     onTrayOpenChange={setTrayOpen}
                     onTuck={handleTuck}
+                    onManage={() => undefined}
                     style={[
                         styles.contextExpanded,
                         { bottom: geometry.windowHeight - APP_SHELL_CONTEXT_ACTION_SHOULDER_BOTTOM_OFFSET_PX },

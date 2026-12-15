@@ -3879,6 +3879,7 @@ export const ca: TranslationStructure = {
         overlayDismissAction: 'Descarta l’activitat',
         overlayTuckAction: 'Amaga-la',
         overlayClosePetAction: 'Tanca la mascota',
+        overlayManagePetsAction: "Gestiona les mascotes…",
         desktopOverlayEnabledTitle: 'Activa la superposició d’escriptori',
         desktopOverlayEnabledSubtitle: 'Mostra la mascota en una finestra transparent de companyia d’escriptori.',
         desktopOverlayDeviceOverrideTitle: 'Superposició d’escriptori en aquest dispositiu',

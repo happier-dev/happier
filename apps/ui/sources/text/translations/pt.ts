@@ -4191,6 +4191,7 @@ export const pt: TranslationStructure = {
     overlayDismissAction: 'Dispensar atividade',
     overlayTuckAction: 'Recolher',
     overlayClosePetAction: 'Fechar mascote',
+    overlayManagePetsAction: "Gerenciar pets…",
     desktopOverlayEnabledTitle: 'Ativar sobreposição de desktop',
     desktopOverlayEnabledSubtitle: 'Mostra a mascote em uma janela transparente de companheiro no desktop.',
     desktopOverlayDeviceOverrideTitle: 'Sobreposição de desktop neste dispositivo',

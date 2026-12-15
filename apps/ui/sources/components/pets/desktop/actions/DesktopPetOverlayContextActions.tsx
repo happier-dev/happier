@@ -38,6 +38,9 @@ export function DesktopPetOverlayContextActions(props: Readonly<{
     trayOpen: boolean;
     onTrayOpenChange: (open: boolean) => void;
     onTuck: () => void;
+    onManage: () => void;
+    openTrigger?: number;
+    hideTrigger?: boolean;
     style?: StyleProp<ViewStyle>;
 }>): React.ReactElement {
     const { theme } = useUnistyles();
@@ -54,6 +57,11 @@ export function DesktopPetOverlayContextActions(props: Readonly<{
     };
     const items = React.useMemo<readonly ContextMenuItem[]>(() => [
         {
+            id: 'manage',
+            title: t('settingsPets.overlayManagePetsAction'),
+            icon: <Icon name="gear" size={16} color={theme.colors.text.secondary} />,
+        },
+        {
             id: 'tuck',
             title: t('settingsPets.overlayClosePetAction'),
             icon: <Icon name="x" size={16} color={theme.colors.text.secondary} />,
@@ -64,8 +72,14 @@ export function DesktopPetOverlayContextActions(props: Readonly<{
         event?.stopPropagation?.();
         setOpen(true);
     }, []);
+    React.useEffect(() => {
+        if ((props.openTrigger ?? 0) > 0) setOpen(true);
+    }, [props.openTrigger]);
     const handleSelect = React.useCallback((itemId: string) => {
         setOpen(false);
+        if (itemId === 'manage') {
+            props.onManage();
+        }
         if (itemId === 'tuck') {
             props.onTuck();
         }
@@ -81,6 +95,7 @@ export function DesktopPetOverlayContextActions(props: Readonly<{
 
     return (
         <View {...anchorProps}>
+            {props.hideTrigger ? null : (
             <Pressable
                 {...noDragProps}
                 testID="desktop-pet-overlay-context-toggle"
@@ -118,6 +133,7 @@ export function DesktopPetOverlayContextActions(props: Readonly<{
                     <Icon name="caret-down" size={14} color={bubbleTheme.textSecondary} />
                 )}
             </Pressable>
+            )}
             <ContextMenu
                 anchorRef={anchorRef}
                 open={open}

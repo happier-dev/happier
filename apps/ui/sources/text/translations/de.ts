@@ -3793,6 +3793,7 @@ export const de: TranslationStructure = {
         overlayDismissAction: 'Aktivität ausblenden',
         overlayTuckAction: 'Wegpacken',
         overlayClosePetAction: 'Pet schließen',
+        overlayManagePetsAction: "Haustiere verwalten…",
         desktopOverlayEnabledTitle: 'Desktop-Overlay aktivieren',
         desktopOverlayEnabledSubtitle: 'Das Pet in einem transparenten Begleiterfenster auf dem Desktop zeigen.',
         desktopOverlayDeviceOverrideTitle: 'Desktop-Overlay auf diesem Gerät',

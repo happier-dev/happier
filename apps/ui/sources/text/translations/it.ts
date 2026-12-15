@@ -4421,6 +4421,7 @@ export const it: TranslationStructure = {
     overlayDismissAction: 'Ignora attività',
     overlayTuckAction: 'Nascondi',
     overlayClosePetAction: 'Chiudi mascotte',
+    overlayManagePetsAction: "Gestisci animali domestici…",
     desktopOverlayEnabledTitle: 'Attiva sovrapposizione desktop',
     desktopOverlayEnabledSubtitle: 'Mostra la mascotte in una finestra desktop trasparente.',
     desktopOverlayDeviceOverrideTitle: 'Sovrapposizione desktop su questo dispositivo',
