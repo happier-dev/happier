@@ -2,7 +2,12 @@ import { describe, expect, it } from 'vitest';
 import * as specs from './actionSpecs.js';
 import { actionSpecToActionDefinitionV1, projectActionDefinitionForExternalDiscovery } from './actionCatalog.js';
 import { DATABASE_ACCESS_READ_ACTION_ID_V1, DATABASE_ACCESS_SET_ACTION_ID_V1 } from './actionIdsDatabaseV1.js';
+import { EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID } from './approvalProfiles.js';
 import { isApprovalRequiredByActionsSettings, resolveActionApprovalRouting } from './actionApprovalPolicy.js';
+import { normalizeActionsSettingsV1 } from './actionSettings.js';
+import { ApprovalRequestV2Schema, type ApprovalRequestV2 } from '../approvals/approvalRequestV1.js';
+import { createActionExecutorWithEmptyAutomationPort } from './executor/actionAutomationAdmission.testkit.js';
+import type { ActionExecutorDeps } from './actionExecutor.js';
 
 describe('declaration-owned permission-changing disclosure', () => {
   it('requires a person for permission changes even when automation waived the carrier Action', () => {
@@ -27,6 +32,102 @@ describe('declaration-owned permission-changing disclosure', () => {
       input: { anchor: 'appearance.themeMode', value: 'dark' }, context: { surface: 'agent' },
       settings: { v: 1, actions: {}, approvalWaivedSurfaces: { [actionId]: ['agent'] } } }).required).toBe(false);
   });
+  it.each([
+    ['session.approval_profile.set', { sessionId: 'session', serverId: 'home', expectedMetadataRevision: 1, approvalProfileId: null }],
+    ['settings.set', { anchor: 'delegation.approvalReviewerEnabled', value: true }],
+    ['settings.reset', { anchor: 'delegation.approvalReviewerEnabled' }],
+    ['settings.set', { anchor: 'agents.defaultPermission', value: { agentTargetKey: 'agent:happier.agent.claude/claude', value: 'yolo' } }],
+    ['settings.reset', { anchor: 'agents.defaultPermission', key: 'agent:happier.agent.claude/claude' }],
+    ['settings.invoke', { anchor: 'account.settingsHistory',
+      input: { kind: 'account_settings_history_restore', historyVersion: 3, expectedSettingsVersion: 4 } }],
+    ['session.approval_reviewer.set', { sessionId: 'session', enabled: true }],
+    // The Account default may be on.
+    ['session.approval_reviewer.set', { sessionId: 'session', enabled: null }],
+    ['home.policy.set', { expectedRevision: 1, sessionDefaults: { approvalProfileId: 'permissive' } }],
+    ['home.policy.set', { expectedRevision: 1, sessionDefaults: { approvalProfileId: null } }],
+    ['teams.policy.set', { v: 1, teamId: 'team', managedDefaults: { team: { approvalProfileId: 'permissive' }, groups: {} } }],
+    ['teams.policy.set', { v: 1, teamId: 'team', managedDefaults: { team: {}, groups: { group: { approvalProfileId: null } } } }],
+    ['teams.policy.set', { v: 1, teamId: 'team',
+      managedGroupDefaults: { teamGroupId: 'group', defaults: { approvalProfileId: 'permissive' } } }],
+    // These saves replace the stored defaults, so a profile that is left out is removed.
+    ['home.policy.set', { expectedRevision: 1, sessionDefaults: null }],
+    ['home.policy.set', { expectedRevision: 1, sessionDefaults: { modelByAgentTargetKey: {} } }],
+    ['teams.policy.set', { v: 1, teamId: 'team', managedDefaults: null }],
+    ['teams.policy.set', { v: 1, teamId: 'team', managedDefaults: { team: { modelByAgentTargetKey: {} }, groups: { group: {} } } }],
+    ['teams.policy.set', { v: 1, teamId: 'team', managedGroupDefaults: { teamGroupId: 'group', defaults: null } }],
+    ['teams.policy.set', { v: 1, teamId: 'team', managedGroupDefaults: { teamGroupId: 'group', defaults: { modelByAgentTargetKey: {} } } }],
+  ] as const)('asks a person when an agent changes approval rules through %s %j, whatever is waived (owner 2026-11-20)', (actionId, input) => {
+    const spec = specs.getActionSpec(actionId);
+    expect(spec.inputSchema.safeParse(input).success).toBe(true);
+    const agent = { surface: 'agent', authority: 'account_automation' } as const;
+    const settings = { v: 1 as const, actions: {}, approvalWaivedSurfaces: { [actionId]: ['agent' as const, 'mcp' as const] } };
+    const args = { actionId, spec, input, settings };
+    expect(resolveActionApprovalRouting({ ...args, context: agent })).toMatchObject({ required: true, deciderRequirement: 'person' });
+    expect(resolveActionApprovalRouting({ ...args, context: { ...agent, approvalProfileId: EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID } }))
+      .toMatchObject({ required: true, deciderRequirement: 'person' });
+    expect(resolveActionApprovalRouting({ ...args, context: { surface: 'mcp', authority: 'account_automation' } }).required).toBe(false);
+    expect(resolveActionApprovalRouting({ ...args,
+      context: { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' } } }).required).toBe(false);
+  });
+
+  it.each([
+    // Turning the reviewer off only adds requests for the person.
+    ['session.approval_reviewer.set', { sessionId: 'session', enabled: false }],
+    ['home.policy.set', { expectedRevision: 1, teamsVisibleToMembers: true }],
+    ['teams.policy.set', { v: 1, teamId: 'team', admissionMode: 'invite_only' }],
+  ] as const)('keeps %s %j on the ordinary agent waiver', (actionId, input) => {
+    const spec = specs.getActionSpec(actionId);
+    const parsed = spec.inputSchema.safeParse(input);
+    expect(parsed.success, JSON.stringify(parsed.error?.issues)).toBe(true);
+    const route = (waived: boolean) => resolveActionApprovalRouting({ actionId, spec, input, context: { surface: 'agent' },
+      settings: { v: 1, actions: {}, approvalWaivedSurfaces: waived ? { [actionId]: ['agent'] } : {} } }).required;
+    expect([route(false), route(true)]).toEqual([true, false]);
+  });
+
+  it('holds an agent settings-history restore for a person and runs the approved one exactly once', async () => {
+    const actionId = 'settings.invoke';
+    const input = { anchor: 'account.settingsHistory',
+      input: { kind: 'account_settings_history_restore', historyVersion: 3, expectedSettingsVersion: 4 } };
+    // The settings owner, the approval store and result delivery are the external boundaries.
+    const restores: unknown[] = [];
+    let stored: ApprovalRequestV2 | null = null;
+    const executor = createActionExecutorWithEmptyAutomationPort({
+      settingsDeclarationAction: async (request: { input: unknown }) => { restores.push(request.input); return { anchor: 'account.settingsHistory', status: 'completed' }; },
+      approvalsCreate: async ({ request }: { request: unknown }) => { stored = ApprovalRequestV2Schema.parse(request); return { artifactId: 'request' }; },
+      approvalsGet: async () => stored,
+      approvalsUpdate: async ({ request }: { request: unknown }) => { stored = ApprovalRequestV2Schema.parse(request); return { ok: true }; },
+      isApprovalExecutionOriginCurrent: async () => true,
+      sessionSendMessage: async ({ localId }: { localId: string }) => ({ status: 'accepted', localId }),
+    } as unknown as ActionExecutorDeps);
+    const home = { serverId: 'home', serverIdentityId: 'home', runtimeAccountId: 'owner' };
+    const agent = { ...home, surface: 'agent', authority: 'account_automation', defaultSessionId: 'session',
+      actionCaller: { kind: 'session', sessionId: 'session', starterDepth: 0, turnDepth: 0 },
+      actionsSettings: normalizeActionsSettingsV1({ v: 1, approvalWaivedSurfaces: {
+        [actionId]: ['agent'], 'session.approval_profile.set': ['agent'], 'approval.request.decide': ['agent'] } }) } as const;
+    const decide = { artifactId: 'request', decision: 'approve' };
+    expect(await executor.execute(actionId, input, agent as never))
+      .toMatchObject({ ok: true, result: { kind: 'approval_request_created', artifactId: 'request' } });
+    expect(stored).toMatchObject({ status: 'open', deciderRequirement: 'person' });
+    expect(await executor.execute('approval.request.decide', decide, agent as never)).toMatchObject({ ok: false, errorCode: 'present_user_required' });
+    expect(restores).toEqual([]);
+    const person = { ...home, surface: 'ui', authority: 'present_user' } as const;
+    const decided = await executor.execute('approval.request.decide', decide, person);
+    expect(restores, JSON.stringify(decided)).toEqual([input]);
+    expect(stored).toMatchObject({ status: 'executed' });
+    await executor.execute('approval.request.decide', decide, person);
+    expect(restores).toHaveLength(1);
+  });
+
+  it('keeps other settings operations on the ordinary agent waiver', () => {
+    const actionId = 'settings.invoke';
+    const spec = specs.getActionSpec(actionId);
+    const route = (input?: unknown) => resolveActionApprovalRouting({ actionId, spec, input, context: { surface: 'agent' },
+      settings: { v: 1, actions: {}, approvalWaivedSurfaces: { [actionId]: ['agent'] } } }).required;
+    expect(route({ anchor: 'account.settingsHistory', input: { kind: 'account_settings_history_purge', versions: [1] } })).toBe(false);
+    // The Settings row asks about the Action without an input; one operation must not lock the whole row.
+    expect(route()).toBe(false);
+  });
+
   it('requires a person when an agent requests a database access change while the mounted editor saves directly', () => {
     const actionId = 'action.invoke';
     const spec = specs.getActionSpec(actionId);
@@ -105,7 +206,7 @@ describe('declaration-owned permission-changing disclosure', () => {
       context: { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' } } }).required).toBe(false);
   });
   it('projects administrator, isolation and approval mutations but not reads or ordinary preferences', () => {
-    for (const id of ['machines.setup.adminAccess.set', 'machines.agentIsolation.set', 'actions.policy.set', 'actions.policy.reset'] as const) {
+    for (const id of ['machines.setup.adminAccess.set', 'machines.agentIsolation.set', 'actions.policy.set', 'actions.policy.reset', 'session.approval_profile.set'] as const) {
       const definition = actionSpecToActionDefinitionV1(specs.getActionSpec(id));
       expect(definition).toMatchObject({ permissionChanging: true });
       expect(projectActionDefinitionForExternalDiscovery(definition)).toMatchObject({ permissionChanging: true });

@@ -32,7 +32,7 @@ import { isHostAdmittedReviewedChildPolicyV1 } from './executor/deploymentRoleCh
 import { isHomeAdmittedPresentUserHostInvocation, isPresentUserHostInvocation } from './invocationAuthority.js';
 import { readExplicitActionApprovalPreferenceFromSettingsV1 } from './actionApprovalPreference.js';
 import { MACHINE_ACCESS_GRANT_SET_ACTION_ID_V1 } from './specs/machine/accessActionIdsV1.js';
-import { isApprovalRuleChangeActionId } from './actionPolicyActionIds.js';
+import { isApprovalRuleChangeActionId, SESSION_APPROVAL_PROFILE_SET_ACTION_ID } from './actionPolicyActionIds.js';
 import { normalizeId } from './executor/inputReading.js';
 import { resolveSessionIdFromInput } from './executor/sessionScope.js';
 export { isSharedRequesterActionV1 } from './actionRequestAttributionV1.js';
@@ -467,17 +467,49 @@ export function readTriggeredQuestionCreatedAt(
 }
 
 /**
+ * Whether this request selects a different approval profile, or edits what one means.
+ * Every carrier shares this fact, so a child-start or Run-control waiver cannot escape it.
+ */
+function changesApprovalProfile(args: ResolveActionApprovalRoutingArgs): boolean {
+  const input = readRecord(args.input);
+  const runProfileControl = args.actionId === 'execution.run.action' && input.actionId === 'approval_profile.set';
+  const referenceInput = runProfileControl ? readRecord(input.input)
+    : args.actionId === 'execution.run.ensure_or_start' ? readRecord(input.start)
+    : args.actionId === 'workflow.trigger.update' ? readRecord(input.patch) : input;
+  const differsFromInherited = (value: unknown) => (value === null || typeof value === 'string')
+    && (value !== (args.context?.approvalProfileId ?? null)
+      // Accepting an inherited id clears tighten-only just as choosing another id does.
+      || typeof value === 'string' && args.context?.approvalProfileTeamOrGroupDerived === true);
+  // Editing a profile's rows or a Machine default changes what a running Session's profile means.
+  const triggerMutation = args.context?.workflowTriggerMutationAdmission;
+  return args.context?.approvalProfileChange === true || runProfileControl
+    || triggerMutation?.actionId === args.actionId && triggerMutation.changesProfile
+    || (args.actionId === 'actions.policy.set' && input.profileChange !== undefined)
+    || differsFromInherited(referenceInput.approvalProfileId)
+    || (args.actionId === 'session.spawn_new' && Array.isArray(input.initialTriggers)
+      && input.initialTriggers.some(trigger => differsFromInherited(readRecord(trigger).approvalProfileId)));
+}
+
+/**
  * A permission-changing request from an Agent or unresolved surface needs a person, and no
- * waiver answers it. External MCP shares that default, but the person's own Account waiver
- * for this Action's MCP row relaxes it; approval profiles and Agent waivers do not (owner
+ * waiver answers it (owner 2026-11-20). Choosing another approval profile through any carrier
+ * is the same change; work already reviewed or admitted is not asked about again.
+ * External MCP shares that default, but the person's own Account waiver
+ * for the changing Action's MCP row relaxes it; approval profiles and Agent waivers do not (owner
  * 2026-10-12 and 2026-10-29). Other recognized surfaces keep their ordinary approval policy.
  */
 function requiresPermissionChangePersonDecision(args: ResolveActionApprovalRoutingArgs): boolean {
-  if (!resolveActionPermissionChangingV1(args.spec, args.input, args.profileActionId)) return false;
   const surface = resolveApprovalSurface(args.context);
   if (!sharesAgentApprovalDefault(surface)) return false;
-  return surface.kind !== 'non_agent' || !args.settings || readExplicitActionApprovalPreferenceV1(
-    args.profileActionId ?? args.actionId, args.settings, args.context, args.approvalScope) !== false;
+  const changingActionIds: ActionSettingsActionId[] = [];
+  if (resolveActionPermissionChangingV1(args.spec, args.input, args.profileActionId)) {
+    changingActionIds.push(args.profileActionId ?? args.actionId);
+  }
+  if (!args.reviewAdmitted && args.context?.bypassApprovals !== true && changesApprovalProfile(args)) {
+    changingActionIds.push(SESSION_APPROVAL_PROFILE_SET_ACTION_ID);
+  }
+  return changingActionIds.some(actionId => surface.kind !== 'non_agent' || !args.settings
+    || readExplicitActionApprovalPreferenceV1(actionId, args.settings, args.context, args.approvalScope) !== false);
 }
 
 export function resolveActionApprovalRouting(args: ResolveActionApprovalRoutingArgs): ActionApprovalRoutingDecision {
@@ -538,28 +570,8 @@ export function resolveActionApprovalRouting(args: ResolveActionApprovalRoutingA
     || isSignedCliMachineGrantReviewInvocationV1(args.actionId, args.context);
   const explicitPreference = directReviewInvocation && settings ? readExplicitActionApprovalPreferenceV1(
     policyActionId, settings, args.context, args.approvalScope) : undefined;
-  // Changing the carrier must not escape its selected profile through a broad
-  // child-start/Run-control waiver. All carriers share the existing profile
-  // control's preference and surface defaults, at this one routing owner.
-  const input = readRecord(args.input);
-  const runProfileControl = args.actionId === 'execution.run.action' && input.actionId === 'approval_profile.set';
-  const referenceInput = runProfileControl ? readRecord(input.input)
-    : args.actionId === 'workflow.trigger.update' ? readRecord(input.patch) : input;
-  const reference = referenceInput.approvalProfileId;
-  const differsFromInherited = (value: unknown) => (value === null || typeof value === 'string')
-    && (value !== (args.context?.approvalProfileId ?? null)
-      // Accepting an inherited id clears tighten-only just as choosing another id does.
-      || typeof value === 'string' && args.context?.approvalProfileTeamOrGroupDerived === true);
-  // Editing a profile's rows or a Machine default changes what a running Session's profile means.
-  const triggerMutation = args.context?.workflowTriggerMutationAdmission;
-  const changesProfile = args.context?.approvalProfileChange === true || runProfileControl
-    || triggerMutation?.actionId === args.actionId && triggerMutation.changesProfile
-    || (args.actionId === 'actions.policy.set' && input.profileChange !== undefined)
-    || differsFromInherited(reference)
-    || (args.actionId === 'session.spawn_new' && Array.isArray(input.initialTriggers)
-      && input.initialTriggers.some(trigger => differsFromInherited(readRecord(trigger).approvalProfileId)));
   // Account settings decide who may change profiles, never the profile being escaped.
-  const profileControlRequired = !args.reviewAdmitted && changesProfile
+  const profileControlRequired = !args.reviewAdmitted && changesApprovalProfile(args)
     && isApprovalRequiredByActionsSettings('session.approval_profile.set', args.settings ?? { v: 1, actions: {} },
       args.context, undefined, undefined, args.input, undefined, undefined, undefined, args.approvalScope);
   // The person's profile-control Ask joins the carrier's native confirmation;

@@ -3700,8 +3700,10 @@ the Session override; `null` removes it so the permission owner follows the
 Account default again. Clearing an absent override does not publish metadata.
 The stored field remains an optional boolean; `null` is an Action input only.
 An agent may request the session choice or the Account default
-(`settings.set`, anchor `delegation.approvalReviewerEnabled`); both default to
-Ask for agents, and a user waiver on that Action and surface lets the agent apply it.
+(`settings.set`, anchor `delegation.approvalReviewerEnabled`). Both are approval
+rules: a person decides every Agent request that changes the Account default, or
+that sets the session choice to `true` or `null`, and no waiver answers it (owner
+2026-11-20). `enabled: false` only tightens, so it keeps the ordinary waivable Ask.
 
 `execution.run.send` addresses detached scope (`sessionId: null`); Session-owned
 Run input uses `session.message.send` with a recipient. Successful send settlement
@@ -11105,10 +11107,10 @@ kind-filtered Artifact changes. The composed PostgreSQL/daemon journey is still
 unverified.
 
 An Agent or MCP caller changing a child selection to a different profile, including
-explicit `null`, defaults to Ask under `session.approval_profile.set`. Run profile
+explicit `null`, asks under `session.approval_profile.set`. Run profile
 controls use this same preference; a broad `execution.run.action` or child-start
-waiver does not waive profile changes. A person can deliberately waive the profile
-control on its own surface. Direct UI and CLI selection keeps its existing policy.
+waiver does not waive profile changes. No waiver answers an Agent (owner
+2026-11-20); a person can deliberately waive the profile control for external MCP. Direct UI and CLI selection keeps its existing policy.
 Workflow selected-reference changes use the same routing owner at their existing
 child Action admission, including stored defaults, nested steps and replayed leaves.
 Deferred approval retains the original invocation's profile reference in
@@ -11203,7 +11205,18 @@ approval controls and decisions, the per-plugin capture waiver, and approval-rul
 changes (`actions.policy.set`, `actions.policy.reset`,
 `session.approval_profile.set`). The router decides an approval-rule change's
 Ask on the person's raw Account settings, so no profile or Session row waives
-it. An explicit Account waiver stays the person's own choice. Writers refuse an
+it. No Account waiver answers an Agent's approval-rule change either (owner
+2026-11-20); on other surfaces, including external MCP, an explicit Account waiver
+stays the person's own choice. `settings.set` and `settings.reset` follow the same
+rule for declarations marked `permissionChanging`, which include
+`delegation.approvalReviewerEnabled` and `agents.defaultPermission`, and
+`settings.invoke` follows it only for restoring Settings history, which can bring
+back older approval rules. `home.policy.set` and `teams.policy.set` follow it when
+the input replaces their Session defaults, because leaving out `approvalProfileId`
+removes the saved one, and `projects.sources.update` and
+`projects.organization.update` when the saved Project default would change; their
+other edits keep the ordinary Ask. On the CLI the Settings writes ask first unless
+the person waives that Action's CLI row. Writers refuse an
 ineligible row with `session_approval_consent_unsupported`.
 
 **Policy Actions.** These Actions take a `session` target:

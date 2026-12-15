@@ -1123,8 +1123,8 @@ describe('workflow Session step executor', () => {
   });
 
   it.each([
-    { name: 'unreviewable detach', approvalProfileId: null, review: 'unavailable' },
-    { name: 'unreviewable change', approvalProfileId: 'builtin:full-trust', review: 'unavailable' },
+    { name: 'unpresented detach asks, and a rejection starts nothing', approvalProfileId: null, review: 'unavailable' },
+    { name: 'unpresented change asks, and a rejection starts nothing', approvalProfileId: 'builtin:full-trust', review: 'unavailable' },
     { name: 'reviewed detach', approvalProfileId: null, review: 'approve' },
     { name: 'reviewed change', approvalProfileId: 'builtin:full-trust', review: 'approve' },
     { name: 'reviewed parent covers Agent install before Workflow birth', approvalProfileId: 'builtin:full-trust', review: 'approve', readiness: 'install' },
@@ -1352,7 +1352,19 @@ describe('workflow Session step executor', () => {
       workspace: { machineId, directory: '/repo', checkoutRootPath: '/repo' },
     });
     if (review === 'unavailable') {
-      await expect(pending).rejects.toMatchObject({ code: 'action_interactive_review_required' });
+      // Nobody is at this Workflow's screen, so the person's own list of requests holds the decision.
+      const settled = pending.then(value => ({ value }), (error: unknown) => ({ error }));
+      const requestId = await Promise.race([published, settled]);
+      if (typeof requestId !== 'string') throw new Error(`No request was published: ${JSON.stringify(requestId)}`);
+      expect(await actionDeps.approvalsGet!({ artifactId: requestId, serverId: 'server-1' }))
+        .toMatchObject({ status: 'open', deciderRequirement: 'person' });
+      expect(artifacts.size).toBe(1);
+      expect(launches).toHaveLength(0);
+      const decision = await executor.execute('approval.request.decide', { artifactId: requestId, decision: 'reject' }, {
+        surface: 'ui', authority: 'present_user', serverId: 'server-1', serverIdentityId: 'server-1', runtimeAccountId: 'account-1',
+      });
+      expect(decision, JSON.stringify(decision)).toMatchObject({ ok: true });
+      expect(await settled).toMatchObject({ error: { code: 'approval_rejected' } });
       expect(launches).toHaveLength(0);
       return;
     }

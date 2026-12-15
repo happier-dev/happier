@@ -28,7 +28,8 @@ describe('workflow built-in Action approval holds', () => {
     { placement: 'nested', selected: 'builtin:full-trust', native: false, waived: false, held: true },
     { placement: 'nested', selected: null, native: false, waived: false, held: true },
     { placement: 'root', selected: null, native: true, waived: false, held: false },
-    { placement: 'root', selected: null, native: false, waived: true, held: false },
+    // An agent waiver does not answer an approval-profile change (owner 2026-11-20).
+    { placement: 'root', selected: null, native: false, waived: true, held: true },
   ] as const)('requires profile-control consent for an agent Workflow selection change ($placement, $selected, native=$native, waived=$waived)', async ({ placement, selected, native, waived, held }) => {
     let effects = 0;
     let approval: ApprovalRequestV2 | undefined;

@@ -794,7 +794,8 @@ describe('profile subject mutation admission', () => {
       const input = actionId === 'workflow.trigger.update'
         ? { automationId: row.id, triggerId, expectedRevision: row.templateVersion, patch: { enabled: false } }
         : { automationId: row.id, triggerId };
-      expect(await executor.execute(actionId, input, context)).toMatchObject({ ok: false, errorCode: 'action_interactive_review_required' });
+      // A person decides it, so it becomes an approval request; this host stores none and refuses.
+      expect(await executor.execute(actionId, input, context)).toMatchObject({ ok: false, errorCode: 'approvals_not_supported' });
       expect(f.rows.get(row.id)?.triggers[0]?.enabled).toBe(true);
       expect(reads).toBe(1);
       const allowed = await executor.execute(actionId, input, { ...context, actionsSettings: ActionsSettingsV1Schema.parse({
@@ -822,9 +823,17 @@ describe('profile subject mutation admission', () => {
         : { automationId: saved.set.automationId, triggerId: saved.triggerId!, expectedRevision: saved.set.revision,
           patch: { trigger: profileTrigger } };
       expect(await executor.execute(actionId, input, context))
-        .toMatchObject({ ok: false, errorCode: 'action_interactive_review_required' });
+        .toMatchObject({ ok: false, errorCode: 'approvals_not_supported' });
       expect(f.rows.size).toBe(1);
       expect(f.rows.get(saved.set.automationId)?.triggers[0]?.kind).toBe('schedule');
+      // A host with an approval store holds the same request for a person and still writes nothing.
+      const held: unknown[] = [];
+      const storing = f.executor(owner, { approvalsCreate: async ({ request }) => { held.push(request); return { artifactId: 'request' }; },
+        isApprovalExecutionOriginCurrent: async () => true });
+      expect(await storing.execute(actionId, input, { ...context, serverId: 'home', runtimeAccountId: 'owner' }))
+        .toMatchObject({ ok: true, result: { kind: 'approval_request_created', artifactId: 'request', actionId } });
+      expect(held).toMatchObject([{ deciderRequirement: 'person', status: 'open' }]);
+      expect(f.rows.get(saved.set.automationId)?.triggers).toMatchObject([{ kind: 'schedule' }]);
       const ordinary = actionId === 'workflow.trigger.add' ? { workflow, project, trigger }
         : { automationId: saved.set.automationId, triggerId: saved.triggerId!, expectedRevision: saved.set.revision,
           patch: { enabled: false } };

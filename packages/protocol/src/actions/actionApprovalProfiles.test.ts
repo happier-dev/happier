@@ -1,7 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { normalizeActionsSettingsV1 } from './actionSettings.js';
 import { resolveActionApprovalRouting, EGRESS_SENSITIVE_AGENT_FLOOR, SURFACE_AUTHORITY_AGENT_FLOOR } from './actionApprovalPolicy.js';
-import { isApprovalRuleChangeActionId } from './actionPolicyActionIds.js';
 import { getActionSpec } from './actionSpecs.js';
 import { ActionPolicyInputSchemas, ActionPolicyOutputSchemas } from './actionPolicyActionFamily.js';
 import { applyActionPolicyMutation } from './actionAudiencePolicy.js';
@@ -242,7 +241,11 @@ describe('Account approval profiles at Action admission', () => {
         approvalWaivedSurfaces: { 'execution.run.action': ['agent'] } }) }).required).toBe(true);
     expect(resolveActionApprovalRouting({ actionId: 'execution.run.action', spec, input: request,
       context: { surface: 'agent' }, settings: normalizeActionsSettingsV1({ v: 1,
-        approvalWaivedSurfaces: { 'session.approval_profile.set': ['agent'] } }) }).required).toBe(false);
+        approvalWaivedSurfaces: { 'session.approval_profile.set': ['agent'] } }) }))
+      .toMatchObject({ required: true, deciderRequirement: 'person' });
+    expect(resolveActionApprovalRouting({ actionId: 'execution.run.action', spec, input: request,
+      context: { surface: 'mcp' }, settings: normalizeActionsSettingsV1({ v: 1,
+        approvalWaivedSurfaces: { 'execution.run.action': ['mcp'], 'session.approval_profile.set': ['mcp'] } }) }).required).toBe(false);
     expect(resolveActionApprovalRouting({ actionId: 'execution.run.action', spec,
       input: { runId: 'run', actionId: 'stop' }, context: { surface: 'agent' },
       settings: normalizeActionsSettingsV1({ v: 1, approvalWaivedSurfaces: { 'execution.run.action': ['agent'] } }) }).required).toBe(false);
@@ -279,22 +282,28 @@ describe('Account approval profiles at Action admission', () => {
     expect(confirmed.uiConfirmationRequired).toBeUndefined();
   });
 
-  it('asks for an agent or MCP child profile override, including detach, through the profile-control preference', () => {
+  // An agent changing approval rules always asks (owner 2026-11-20); external MCP keeps its own waivable row.
+  it('asks for an agent or MCP child profile override, including detach, and lets only the MCP profile-control row waive it', () => {
     const starts = ['session.spawn_new', 'session.fork', 'session.continue_with_replay', 'execution.run.start', 'execution.run.ensure_or_start',
       'subagents.plan.start', 'subagents.delegate.start', 'voice_agent.start', 'review.start'] as const;
     for (const actionId of starts) {
       const spec = getActionSpec(actionId);
       for (const surface of ['agent', 'mcp'] as const) {
         const policy = normalizeActionsSettingsV1({ v: 1, approvalWaivedSurfaces: { [actionId]: [surface] } });
-        const route = (input: unknown, currentSettings = policy) => resolveActionApprovalRouting({ actionId, spec, input,
+        // This Action carries its start request, and so its profile, under `start`.
+        const route = (start: unknown, currentSettings = policy) => resolveActionApprovalRouting({ actionId, spec,
+          input: actionId === 'execution.run.ensure_or_start' ? { start } : start,
           settings: currentSettings, context: { surface, approvalProfileId: 'careful' } });
-        expect(route({}).required, `${actionId}:${surface}:inherit`).toBe(false);
-        expect(route({ approvalProfileId: 'careful' }).required, `${actionId}:${surface}:same`).toBe(false);
+        const profileWaived = normalizeActionsSettingsV1({ ...policy,
+          approvalWaivedSurfaces: { ...policy.approvalWaivedSurfaces, 'session.approval_profile.set': [surface] } });
+        for (const current of [policy, profileWaived]) {
+          expect(route({}, current).required, `${actionId}:${surface}:inherit`).toBe(false);
+          expect(route({ approvalProfileId: 'careful' }, current).required, `${actionId}:${surface}:same`).toBe(false);
+        }
         for (const approvalProfileId of [null, 'other']) {
           expect(route({ approvalProfileId }).required, `${actionId}:${surface}:${approvalProfileId}`).toBe(true);
-          expect(route({ approvalProfileId }, normalizeActionsSettingsV1({ ...policy,
-            approvalWaivedSurfaces: { ...policy.approvalWaivedSurfaces, 'session.approval_profile.set': [surface] },
-          })).required).toBe(false);
+          expect(route({ approvalProfileId }, profileWaived).required, `${actionId}:${surface}:${approvalProfileId}:waived`)
+            .toBe(surface === 'agent');
         }
       }
       for (const surface of ['ui', 'cli'] as const) {
@@ -312,12 +321,16 @@ describe('Account approval profiles at Action admission', () => {
       const input = actionId === 'workflow.trigger.update'
         ? { patch: { approvalProfileId: null } } : { approvalProfileId: null };
       expect(resolveActionApprovalRouting({ actionId, spec, input, context,
-        settings: normalizeActionsSettingsV1({ v: 1, approvalWaivedSurfaces: { [actionId]: ['agent'] } }) }).required).toBe(true);
+        settings: normalizeActionsSettingsV1({ v: 1,
+          approvalWaivedSurfaces: { [actionId]: ['agent'], 'session.approval_profile.set': ['agent'] } }) }))
+        .toMatchObject({ required: true, deciderRequirement: 'person' });
     }
     const actionId = 'session.spawn_new';
     expect(resolveActionApprovalRouting({ actionId, spec: getActionSpec(actionId),
       input: { initialTriggers: [{ approvalProfileId: null }] }, context,
-      settings: normalizeActionsSettingsV1({ v: 1, approvalWaivedSurfaces: { [actionId]: ['agent'] } }) }).required).toBe(true);
+      settings: normalizeActionsSettingsV1({ v: 1,
+        approvalWaivedSurfaces: { [actionId]: ['agent'], 'session.approval_profile.set': ['agent'] } }) }))
+      .toMatchObject({ required: true, deciderRequirement: 'person' });
   });
 
   it('gives a profile waiver exactly the reach of the same Account waiver, floors included', () => {
@@ -328,12 +341,7 @@ describe('Account approval profiles at Action admission', () => {
       const viaProfile = resolveActionApprovalRouting({ actionId, spec, context: { surface: 'agent', approvalProfileId: 'p',
         approvalProfile: { profile: ApprovalProfileV1Schema.parse({ id: 'p', name: 'P', approvalWaivedSurfaces: { [actionId]: ['agent'] } }),
           resolution: { status: 'available', requestedId: 'p' } } }, settings: normalizeActionsSettingsV1({ v: 1 }) });
-      if (isApprovalRuleChangeActionId(actionId)) {
-        expect(viaAccount.required, actionId).toBe(false);
-        expect(viaProfile.required, actionId).toBe(true);
-      } else {
-        expect(viaProfile.required, actionId).toBe(viaAccount.required);
-      }
+      expect(viaProfile.required, actionId).toBe(viaAccount.required);
     }
   });
 
@@ -362,9 +370,9 @@ describe('Account approval profiles at Action admission', () => {
       approvalWaivedSurfaces: { 'deployments.deploy': ['agent'] } } } }).required).toBe(true);
     expect(route({ profileChange: { kind: 'machine_default', machineId: 'm', id: null } }).required).toBe(true);
     expect(route({ profileChange: { kind: 'delete', id: 'blank' } }).required).toBe(true);
-    // Only an Account waiver of profile control answers it; the profile cannot waive its own control.
+    // No waiver answers an agent, whether the Account or the profile itself holds it.
     expect(route({ profileChange: { kind: 'delete', id: 'blank' } }, normalizeActionsSettingsV1({ ...waived,
-      approvalWaivedSurfaces: { ...waived.approvalWaivedSurfaces, 'session.approval_profile.set': ['agent'] } })).required).toBe(false);
+      approvalWaivedSurfaces: { ...waived.approvalWaivedSurfaces, 'session.approval_profile.set': ['agent'] } })).required).toBe(true);
     expect(route({ profileChange: { kind: 'delete', id: 'blank' } }, waived,
       ApprovalProfileV1Schema.parse({ id: 'blank', name: 'Blank', approvalWaivedSurfaces: {
         'session.approval_profile.set': ['agent'] } })).required).toBe(true);

@@ -190,7 +190,7 @@ describe('Session rungs on the approval-preference ladder', () => {
     expect(required([{ ...always(), actionId: contributed }])).toBe(false);
   });
 
-  it("never waives an approval-rule change from a Session row (Q6), while an Account waiver stays the person's choice", () => {
+  it('never waives an agent approval-rule change, from a Session row (Q6) or an Account waiver (owner 2026-11-20)', () => {
     const policySet = 'actions.policy.set';
     const input = { actionId, audience: 'agent', mode: 'allowed' };
     const required = (
@@ -217,7 +217,7 @@ describe('Session rungs on the approval-preference ladder', () => {
           approvalWaivedSurfaces: { [policySet]: ['agent'] },
         }),
       ),
-    ).toBe(false);
+    ).toBe(true);
     for (const id of [
       'actions.policy.set',
       'actions.policy.reset',

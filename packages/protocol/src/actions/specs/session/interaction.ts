@@ -16,6 +16,7 @@ import { StructuredQuestionAnswerDetailsV1Schema, StructuredQuestionAnswersV1Sch
 import { SessionAttentionSetInputV1Schema, SessionAttentionSetResultV1Schema } from '../../../sessions/organization/attentionAction.js';
 import { SESSION_ORGANIZATION_BATCH_HTTP_PATH_V1 } from '../../../sessions/organization/batch.js';
 import { StrictJsonValueSchema } from '../../../json/strictJsonValue.js';
+import { readRecord } from '../../../inputs/inputRecords.js';
 import { NonBlankOpaqueIdentifierSchema } from '../../../strings/opaqueIdentifier.js';
 import { resolveSessionDriveMachineRuntimeDemandV1 } from '../../executor/sessionScope.js';
 
@@ -267,6 +268,11 @@ function createSessionInteractionActionSpecs() {
     description: 'Enable or disable request-only background approval review for this session, or use null to follow the Account default.',
     safety: 'safe',
     sideEffectClass: 'write',
+    // On, or following an Account default that may be on, lets a reviewer answer instead of the person. Off only tightens.
+    permissionChangingForInput: (input: unknown) => {
+      const { enabled } = readRecord(input);
+      return enabled === true || enabled === null;
+    },
     requiredAuthority: 'present_user',
     placements: [],
     surfaces: { ui: true, cli: true, agent: false, mcp: false, voice: false, rpc: false },

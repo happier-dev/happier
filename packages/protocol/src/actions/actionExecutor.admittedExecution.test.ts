@@ -9,6 +9,7 @@ import { buildBackendTargetKeyV2 } from '../backends/targets/backendTargetRefV2.
 import { ExecutionRunStartRequestSchema } from '../execution/runs/startRequest.js';
 import { ApprovalRequestV2Schema, type ApprovalRequest } from '../approvals/approvalRequestV1.js';
 import { decideApprovalRequestTransition } from '../approvals/approvalRequestTransition.js';
+import { SessionInputAdmissionResultV1Schema } from '../sessions/messages/sessionInputAdmission.js';
 
 const context: ActionExecutorContext = { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' },
   serverId: 'home', runtimeAccountId: 'owner', actionRequestId: 'original',
@@ -71,10 +72,51 @@ function createProfiledRunStartFixture(surface: 'agent' | 'mcp', overrides: Part
 it.each(profileStartCases.flatMap(start => ['builtin:full-trust', null].map(approvalProfileId => ({ ...start, approvalProfileId }))))(
   'requires review when $surface changes a child profile to $approvalProfileId through $actionId despite its start waiver',
   async ({ actionId, surface, approvalProfileId }) => {
-    const fixture = createProfiledRunStartFixture(surface);
+    const fixture = createProfiledRunStartFixture(surface, { readActionApprovalProfileId: async () =>
+      ({ approvalProfileId: 'danger-requires-review', approvalProfileTeamOrGroupDerived: false }) });
+    // A person decides it; this host stores no approval request, so the start is refused.
     expect(await fixture.executor.execute(actionId, { ...fixture.inputFor(actionId), approvalProfileId }, fixture.parent))
-      .toMatchObject({ ok: false, errorCode: 'action_interactive_review_required' });
+      .toMatchObject({ ok: false, errorCode: 'approvals_not_supported' });
     expect(fixture.requests).toEqual([]);
+  });
+
+it.each(profileStartCases.flatMap(start => (['approve', 'reject'] as const).map(decision => ({ ...start, decision }))))(
+  'stores one person-decided request when $surface changes a child profile through $actionId, then follows $decision',
+  async ({ actionId, surface, decision }) => {
+    const stored: ApprovalRequest[] = [];
+    const fixture = createProfiledRunStartFixture(surface, {
+      // Only authenticated Artifact storage and host Session reads are replaced.
+      isApprovalExecutionOriginCurrent: async () => true,
+      resolveAgentStartContext: async () => fixture.parent.agentStartContext ?? null,
+      readActionApprovalProfileId: async () => ({ approvalProfileId: null, approvalProfileTeamOrGroupDerived: false }),
+      sessionSendMessage: async args => SessionInputAdmissionResultV1Schema.parse({ status: 'accepted', localId: args.localId }),
+      approvalsCreate: async ({ request }) => {
+        stored.push(ApprovalRequestV2Schema.parse(request));
+        return { artifactId: 'child-profile-approval' };
+      },
+      approvalsGet: async () => structuredClone(stored[0] ?? null),
+      approvalsUpdate: async ({ request }) => {
+        const next = ApprovalRequestV2Schema.parse(request);
+        const transition = decideApprovalRequestTransition(stored[0]!, next);
+        if (!transition.ok) return transition;
+        stored[0] = structuredClone(next);
+        return { ok: true };
+      },
+    });
+    const input = { ...fixture.inputFor(actionId), approvalProfileId: 'builtin:full-trust' };
+    const parent: ActionExecutorContext = { ...fixture.parent, serverIdentityId: 'home-identity', defaultSessionMachineId: 'guest' };
+    expect(await fixture.executor.execute(actionId, input, parent)).toMatchObject({
+      ok: true, result: { kind: 'approval_request_created', artifactId: 'child-profile-approval' },
+    });
+    expect(stored).toMatchObject([{ deciderRequirement: 'person' }]);
+    expect(fixture.requests).toEqual([]);
+    const decided = await fixture.executor.execute('approval.request.decide', {
+      artifactId: 'child-profile-approval', decision,
+    }, { ...context, serverIdentityId: 'home-identity', actionRequestId: `${decision}-child` });
+    expect(decided, JSON.stringify(decided)).toMatchObject({ ok: true });
+    expect(stored).toHaveLength(1);
+    expect(fixture.requests.map(request => request.approvalProfileId))
+      .toEqual(decision === 'approve' ? ['builtin:full-trust'] : []);
   });
 
 it.each(profileStartCases)('retains the parent danger requirement after omitted or same-profile $actionId on $surface',

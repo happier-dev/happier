@@ -1,5 +1,5 @@
 import { ACCOUNT_SETTING_DEFINITIONS, accountSettingsParse, type AccountSettingKey } from '../../account/settings/accountSettings.js';
-import { SettingsDeclarationActionInputSchemasV1, SettingsDeclarationValueV1Schema, type SettingsDeclarationActionIdV1, type SettingsDeclarationTargetKindV1 } from '../settingsDeclarationActionFamily.js';
+import { SettingsDeclarationActionInputSchemasV1, SettingsDeclarationValueV1Schema, type SettingsDeclarationActionIdV1, type SettingsDeclarationOperationInputV1, type SettingsDeclarationTargetKindV1 } from '../settingsDeclarationActionFamily.js';
 import { BUILT_IN_SETTINGS_METADATA_V1 } from './builtInSettingsMetadata.js';
 import type { z } from '../../zodRuntimePolicy.js';
 import type { TeamSettingBindingV1 } from './settingsOwnerActions.js';
@@ -48,7 +48,9 @@ export type PortableSettingDeclarationV1 = Readonly<{
   permissionChanging?: true;
   /** Host-authored safety for reversible personal preferences; omission retains danger. */
   agentSafety?: 'safe' | 'danger';
-  operation?: Readonly<{ kind: 'interaction' | 'invoke'; requiresHumanInteraction: boolean; requiresApproval?: boolean; uiConfirmation?: 'direct' | 'policy'; owner?: string; options?: readonly string[] }>;
+  operation?: Readonly<{ kind: 'interaction' | 'invoke'; requiresHumanInteraction: boolean; requiresApproval?: boolean; uiConfirmation?: 'direct' | 'policy'; owner?: string; options?: readonly string[];
+    /** The operation inputs that change permission policy; the operation's other inputs do not. */
+    permissionChangingInputKinds?: readonly SettingsDeclarationOperationInputV1['kind'][] }>;
 }>;
 
 const builtInSettingsDeclarations: readonly PortableSettingDeclarationV1[] = lazyActionSpecArray(() => BUILT_IN_SETTINGS_METADATA_V1);
@@ -126,11 +128,15 @@ export function readBuiltInSettingsOperationApprovalPolicyV1(input: unknown): Re
 
 /** Action inputs select an existing declaration; they cannot supply their own safety. */
 export function readBuiltInSettingsPermissionChangingV1(input: unknown, kind: 'write' | 'invoke' = 'write'): boolean {
-  const canChange = (declaration: PortableSettingDeclarationV1) => declaration.permissionChanging === true
-    && (kind === 'invoke' ? Boolean(declaration.operation) : declaration.storage?.access === 'read_write');
+  const request = readRecord(input);
+  const declaration = readBuiltInSettingDeclarationV1(request?.anchor);
+  if (kind === 'invoke') {
+    const operationKind = readRecord(request?.input)?.kind;
+    return declaration?.operation?.permissionChangingInputKinds?.some(changing => changing === operationKind) === true;
+  }
+  const canChange = (candidate: PortableSettingDeclarationV1) => candidate.permissionChanging === true
+    && candidate.storage?.access === 'read_write';
   if (input === undefined) return builtInSettingsDeclarations.some(canChange);
-  const anchor = input !== null && typeof input === 'object' && 'anchor' in input ? input.anchor : undefined;
-  const declaration = readBuiltInSettingDeclarationV1(anchor);
   return declaration ? canChange(declaration) : false;
 }
 

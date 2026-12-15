@@ -151,7 +151,7 @@ const SESSION_GOAL_STATUS_INPUT_OPTIONS: ActionInputOption[] = lazyActionSpecArr
 function createSessionStateActionSpecs() {
   return Object.freeze([
   {
-    id: 'session.approval_profile.set', approval: { result: 'none' }, approvalPolicy: { agentDefault: 'authority', requiredSurfaces: ['mcp', 'voice'] },
+    id: 'session.approval_profile.set', approval: { result: 'none' }, permissionChanging: true, approvalPolicy: { agentDefault: 'authority', requiredSurfaces: ['mcp', 'voice'] },
     title: 'Set session approval profile',
     description: 'Attach or detach a reusable Action approval profile against the reviewed Session metadata revision.',
     safety: 'safe', sideEffectClass: 'write', executionPlacement: 'account', placements: [],

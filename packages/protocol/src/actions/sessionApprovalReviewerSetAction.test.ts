@@ -9,7 +9,7 @@ import { API_TOKEN_FULL_GRANT_V1 } from '../auth/apiTokenGrant.js';
 
 describe('session.approval_reviewer.set authority', () => {
   it.each([true, false, null])(
-    'runs reviewer choice %s for a person and, once Ask is waived, for a host agent; never for a token',
+    'runs reviewer choice %s for a person; a host agent needs a person unless it waived Off; never for a token',
     async (enabled) => {
       const write = vi.fn(async () => ({ updated: true }));
       // Host metadata persistence is the external boundary; Action admission and policy are real.
@@ -39,8 +39,10 @@ describe('session.approval_reviewer.set authority', () => {
         approvalWaivedSurfaces: { [id]: ['agent'] },
       });
       const waivedResult = await executor.execute(id, input, { ...agent, actionsSettings: waived });
-      expect(waivedResult, JSON.stringify(waivedResult)).toMatchObject({ ok: true, result: { updated: true } });
-      expect(write).toHaveBeenCalledOnce();
+      // Turning the reviewer on changes approval rules, so no waiver answers it (owner 2026-11-20).
+      expect(waivedResult, JSON.stringify(waivedResult)).toMatchObject(enabled === false
+        ? { ok: true, result: { updated: true } } : { ok: false, errorCode: 'approvals_not_supported' });
+      expect(write).toHaveBeenCalledTimes(enabled === false ? 1 : 0);
       // Scoped credentials are never a person, even with a full grant and a waiver.
       await expect(
         executor.execute(id, input, {
@@ -64,7 +66,7 @@ describe('session.approval_reviewer.set authority', () => {
           authority: 'present_user',
         }),
       ).resolves.toMatchObject({ ok: true });
-      expect(write).toHaveBeenCalledTimes(2);
+      expect(write).toHaveBeenCalledTimes(enabled === false ? 2 : 1);
       expect(write).toHaveBeenLastCalledWith(expect.objectContaining(input));
     },
   );

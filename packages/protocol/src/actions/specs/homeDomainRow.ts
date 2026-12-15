@@ -43,6 +43,7 @@ type HomeDomainActionRowInput<
   id: TActionId;
   approval: PreNormalizedActionSpec['approval'];
   approvalPolicy?: PreNormalizedActionSpec['approvalPolicy'];
+  permissionChangingForInput?: PreNormalizedActionSpec['permissionChangingForInput'];
   approvalPresentation?: PreNormalizedActionSpec['approvalPresentation'];
   title: string;
   confirmVerb?: PreNormalizedActionSpec['confirmVerb'];
@@ -131,6 +132,7 @@ export function homeDomainActionRow<
   return {
     id: spec.id, approval: spec.approval,
     ...(spec.approvalPolicy ? { approvalPolicy: spec.approvalPolicy } : {}),
+    ...(spec.permissionChangingForInput ? { permissionChangingForInput: spec.permissionChangingForInput } : {}),
     ...(approvalPresentation ? { approvalPresentation } : {}),
     title: spec.title,
     ...(spec.confirmVerb === undefined ? {} : { confirmVerb: spec.confirmVerb }),

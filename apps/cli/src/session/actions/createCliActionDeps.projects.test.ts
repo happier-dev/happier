@@ -4,6 +4,7 @@ import * as fs from 'node:fs/promises';
 import { configuration } from '@/configuration';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
+import { createActionAutomationPortV1 } from '@happier-dev/protocol/actions/executor/actionAutomationAdmission';
 import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
 import { bindPresentUserActionConfirmationV1 } from '@happier-dev/protocol/actions/executor/approvalReview';
 import { ActionIdSchema } from '@happier-dev/protocol/actions/actionIds';
@@ -654,6 +655,46 @@ describe('workspace metadata parity through the real CLI Account composition', (
       key, revision: 0, content: { t: 'plain', v: { key, value: defaults } },
     });
     expect(rows.find(row => row.key.kind === 'project-organization')).toEqual(organization);
+  });
+
+  it('holds a signed agent save that changes the Project approval profile, reading the saved row under its own root', async () => {
+    const { post, rows } = accountBoundary({ promptStack });
+    const projectRef = { serverId: 'home-a', projectKey: 'first' };
+    const key = { kind: 'project-session-defaults', ...projectRef } as const;
+    rows.push(ProjectAccountRowV1Schema.parse({ key, revision: 2, content: { t: 'plain', v: { key, value: { approvalProfileId: 'saved' } } } }));
+    const actionId = 'projects.organization.update';
+    const boundary = post.getMockImplementation()!;
+    post.mockImplementation(async (url, body, config) => {
+      // The Home admits a signed root's Project rows only when the effect is that same root.
+      if (config?.headers?.['x-requester-effect'] !== actionId) return { status: 401, data: { error: 'unauthorized' } };
+      return boundary(url, body, config);
+    });
+    const token = `header.${Buffer.from(JSON.stringify({ sub: 'alice' })).toString('base64url')}.signature`;
+    // This requester has no Action Automations; their own admission is not under test.
+    const owner = createActionExecutor({ ...createCliActionDeps({ token, credentials: { token, encryption: null },
+      sessionId: 'custodian-session', mode: 'plain', ctx: null, serverId: 'home-a', serverHttpBaseUrl: 'https://home-a.test' }),
+      actionAutomations: createActionAutomationPortV1({ accountId: 'bob', seed: async () => ({ v: 1, rows: [] }), settle: async () => {} }) });
+    const authorization: ExternalActionExecutionAuthorizationV1 = { v: 1, token: 'home-proof', binding: {
+      accountId: 'bob', authentication: { kind: 'account', tokenEpoch: 1 }, serverIdentityId: 'identity',
+      machineId: 'machine-a', custodianAccountId: 'alice', installationId: 'installation', actionId,
+      requestId: 'request', requestEnvelopeDigest: 'a'.repeat(43), target: { kind: 'machine', machineId: 'machine-a' }, accountEncryptionMode: 'plain',
+    } };
+    const cipher = createProjectAccountRowCipherV1({ mode: 'plain', material: null, randomBytes: n => new Uint8Array(n) });
+    Object.defineProperty(authorization, 'requesterAccountProjection', { value: { accountId: 'bob', serverId: 'home-a', accountEncryptionMode: 'plain',
+      projectAccountRowCipher: cipher, isCurrent: async () => true, readArtifact: async () => null } });
+    Object.defineProperty(authorization, 'requesterHttpProjection', { value: { accountId: 'bob', serverId: 'home-a', serverIdentityId: 'identity',
+      serverHttpBaseUrl: 'https://home-a.test', accountEncryptionMode: 'plain', isCurrent: async () => true,
+      createRequestHeaders: async ({ effectActionId }: { effectActionId: string }) => ({ 'x-requester-effect': effectActionId }) } });
+    const save = (defaults: object) => owner.execute(actionId, { projectRef, expectedRevision: 2,
+      sessionDefaults: { expectedRevision: 2, defaults } }, { surface: 'agent', authority: 'account_automation',
+      externalActionExecutionAuthorization: authorization,
+      actionsSettings: normalizeActionsSettingsV1({ v: 1, approvalWaivedSurfaces: { [actionId]: ['agent'] } }) });
+    const before = structuredClone(rows);
+    const changed = await save({ approvalProfileId: 'permissive' });
+    expect(changed.ok && !(changed.result && typeof changed.result === 'object' && 'kind' in changed.result), JSON.stringify(changed)).toBe(false);
+    expect(rows).toEqual(before);
+    const kept = await save({ approvalProfileId: 'saved', modelByAgentTargetKey: {} });
+    expect(kept, JSON.stringify(kept)).toMatchObject({ ok: true, result: { ok: true, sessionDefaults: { revision: 3 } } });
   });
 
   it('renames and resets the Project label through every Action surface while preserving checkouts and organization fields', async () => {

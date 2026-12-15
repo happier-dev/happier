@@ -257,7 +257,12 @@ describe('default Account Security Action transport', () => {
             : { t: 'plain', v: payload };
         const currentness = custody === 'active' ? createAccountEncryptionCurrentnessFixtureForCredentials(credentials)
             : createPlainAccountEncryptionCurrentnessFixture();
-        const snapshotContent = content(snapshotMode === 'encrypted', { preferredLanguage: 'de' });
+        // A snapshot carries approval rules too, so restoring one can loosen what agents may do.
+        const snapshot = { preferredLanguage: 'de', approvalReviewerEnabled: true,
+            actionsSettingsV1: ActionsSettingsV1Schema.parse({ v: 1, approvalWaivedSurfaces: { 'session.stop': ['agent'] } }) };
+        const snapshotContent = content(snapshotMode === 'encrypted', snapshot);
+        const restored = { preferredLanguage: 'de', approvalReviewerEnabled: true,
+            actionsSettingsV1: { approvalWaivedSurfaces: { 'session.stop': ['agent'] } } };
         const restoreRequest: RuntimeFetch = async (input, init) => {
             const path = new URL(String(input)).pathname;
             if (path === '/v1/account/encryption/currentness') return Response.json(currentness);
@@ -278,9 +283,9 @@ describe('default Account Security Action transport', () => {
                 if (currentness.mode === 'e2ee') {
                     expect(body.content.t).toBe('encrypted');
                     expect(openAccountScopedBlobCiphertext({ kind: 'account_settings', material, ciphertext: body.content.c })?.value)
-                        .toMatchObject({ preferredLanguage: 'de' });
+                        .toMatchObject(restored);
                 } else {
-                    expect(body.content).toMatchObject({ t: 'plain', v: { preferredLanguage: 'de' } });
+                    expect(body.content).toMatchObject({ t: 'plain', v: restored });
                 }
                 return Response.json({ success: true, version: 2 });
             }
@@ -298,9 +303,13 @@ describe('default Account Security Action transport', () => {
         expect(refused).toMatchObject({ ok: false });
         expect(writes).toBe(0);
         expect(snapshotReads).toBe(0);
-        policy = ActionsSettingsV1Schema.parse({ v: 1 });
+        policy = ActionsSettingsV1Schema.parse({ v: 1, approvalWaivedSurfaces: { 'settings.invoke': ['agent'] } });
         getStorage().getState().applySettingsLocal({ actionsSettingsV1: policy });
-        const result = await executor.execute('settings.invoke', input, { ...context, bypassApprovals: true });
+        // An agent waiver does not answer a change to approval rules (owner 2026-11-20); the person restores directly.
+        await executor.execute('settings.invoke', input, context);
+        expect({ snapshotReads, writes }).toEqual({ snapshotReads: 0, writes: 0 });
+        const result = await executor.execute('settings.invoke', input, { serverId, surface: 'ui', authority: 'present_user',
+            actionCaller: { kind: 'host' }, presentUserConfirmation: { actionId: 'settings.invoke' } });
         expect(snapshotReads).toBe(1);
         if (custody === 'active' && snapshotMode === 'plain') {
             expect(writes).toBe(0);

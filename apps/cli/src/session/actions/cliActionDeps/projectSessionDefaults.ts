@@ -28,17 +28,20 @@ export function createCliProjectSessionDefaultsActionDeps(
         if (refusal) return refusal;
       }
       const ports = readPorts();
-      if (!ports.homeDomainAction || input.sourceRef && !ports.projectSourcesRead) return {
+      // A signed save reads its own Project row under its own root, which admits no governance read.
+      const savingActionId = context?.externalActionExecutionAuthorization?.binding.actionId === 'projects.organization.update'
+        ? 'projects.organization.update' : undefined;
+      if (!savingActionId && !ports.homeDomainAction || input.sourceRef && !ports.projectSourcesRead) return {
         ok: false, errorCode: 'unsupported_action', error: `unsupported_action:${PROJECT_SESSION_DEFAULTS_GET_ACTION_ID_V1}`,
       };
       const serverId = await admission.resolveProjectHomeIdentity();
       return loadManagedSessionDefaultsContextV1(input, {
         readPersonalDefaults: project => admission.withProjectHome(() => readProjectSessionDefaults({
-          ...admission.projectRowsAuthority(context, PROJECT_SESSION_DEFAULTS_GET_ACTION_ID_V1, context?.signal),
+          ...admission.projectRowsAuthority(context, savingActionId ?? PROJECT_SESSION_DEFAULTS_GET_ACTION_ID_V1, context?.signal),
           ...project, serverId,
         })),
         readSource: source => ports.projectSourcesRead!({ ...source, serverId }, context ?? {}),
-        readTeam: async teamId => {
+        ...(savingActionId ? {} : { readTeam: async (teamId: string) => {
           const raw = await ports.homeDomainAction!({ actionId: 'teams.get', input: { v: 1, teamId }, context: context ?? {},
             ...(context?.signal ? { signal: context.signal } : {}) });
           const failure = ActionExecuteFailureSchema.safeParse(raw);
@@ -47,7 +50,7 @@ export function createCliProjectSessionDefaultsActionDeps(
         readHome: async () => HomeSessionDefaultsProjectionV1Schema.parse(readGovernance(await ports.homeDomainAction!({
           actionId: 'home.governance.get', input: { projection: 'session_defaults' }, context: context ?? {},
           ...(context?.signal ? { signal: context.signal } : {}),
-        }))),
+        }))) }),
       });
     },
   };

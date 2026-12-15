@@ -239,6 +239,22 @@ export async function readProjectSourceProfileChange(
     || replacement !== current.sessionDefaults?.defaults?.approvalProfileId };
 }
 
+/** The personal sibling of the Source default above: same patch, read from the person's own Project row. */
+export async function readProjectOrganizationProfileChange(
+  input: z.infer<typeof ProjectOrganizationUpdateInputV1Schema>,
+  readDefaults: ActionExecutorDeps['projectsSessionDefaultsGet'],
+  context: ActionExecutorContext,
+): Promise<Pick<ActionExecutorContext, 'approvalProfileChange'>> {
+  const patch = input.sessionDefaults;
+  if (!patch) return {};
+  const replacement = patch.defaults?.approvalProfileId;
+  if (patch.expectedRevision === 'absent') return { approvalProfileChange: replacement !== undefined };
+  const current = await readDefaults?.({ projectRef: input.projectRef }, { ...context, onTransportIssued: undefined });
+  const row = current && !('ok' in current) ? current.personalDefaultsRow : null;
+  // An unreadable or moved row cannot show that the profile stays the same.
+  return { approvalProfileChange: row?.revision !== patch.expectedRevision || replacement !== row?.defaults?.approvalProfileId };
+}
+
 export async function dispatchProjectsDispatch3(inv: Pick<CoreInvocation, 'actionId' | 'deps' | 'data' | 'ctx'>): Promise<ActionExecuteResult | null> {
   const { actionId, deps, data, ctx } = inv;
         if (actionId === 'projects.sources.moveToTeam') {

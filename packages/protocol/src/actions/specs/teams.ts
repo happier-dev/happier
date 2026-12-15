@@ -919,6 +919,12 @@ function createTeamActionSpecs(): TeamActionSpecs {
   }),
   homeDomainActionRow({
     id: TEAM_POLICY_SET_ACTION_ID_V1, approval: {result: 'required',flow: 'deferred'},
+    // The default approval profile decides what members' later Sessions may do without asking. These saves
+    // replace the stored defaults, so leaving the profile out removes it.
+    permissionChangingForInput: input => {
+      const { managedDefaults, managedGroupDefaults } = readRecord(input);
+      return managedDefaults !== undefined || managedGroupDefaults !== undefined;
+    },
     mcp: true,
     voiceClientToolName: 'teams_policy_set',
     approvalPolicy: { uiConfirmation: 'direct' },

@@ -85,7 +85,8 @@ describe('profile and admitted target inputs at the approval router', () => {
       return result.ok ? 'applied' : result.errorCode;
     };
     await expect(update()).resolves.toBe('applied');
-    const review = 'action_interactive_review_required';
+    // A person decides it, so it becomes an approval request; this host stores none and refuses.
+    const review = 'approvals_not_supported';
     expect([await update({}), await update(null), await update({ approvalProfileId: context.approvalProfileId }),
       await update(savedProfile)]).toEqual([review, review, review, 'applied']);
 
@@ -94,6 +95,51 @@ describe('profile and admitted target inputs at the approval router', () => {
     await expect(update(null)).resolves.toBe('applied');
     expect(await update({ approvalProfileId: null })).toBe(review);
     expect(await update({}, 2)).toBe(review);
+  });
+
+  it('reviews a personal project default profile change against the saved row and leaves other organization edits alone', async () => {
+    const updateAction = 'projects.organization.update';
+    const projectRef = { serverId: 'home', projectKey: 'project' };
+    type Defaults = { approvalProfileId?: string | null; modelByAgentTargetKey?: Readonly<Record<string, never>> };
+    let saved: { revision: number; defaults: Defaults | null } | null = { revision: 1, defaults: { approvalProfileId: 'saved' } };
+    const requests: string[] = [];
+    const writes: unknown[] = [];
+    const executor = createActionExecutor({
+      readActionsSettings: () => normalizeActionsSettingsV1({ v: 1, approvalWaivedSurfaces: { [updateAction]: ['agent', 'mcp'] } }),
+      approvalsCreate: async ({ request }) => { requests.push(request.deciderRequirement ?? 'none'); return { artifactId: 'request' }; },
+      isApprovalExecutionOriginCurrent: async () => true,
+      projectsSessionDefaultsGet: async () => ({ context: { memberDefaults: null, teamDefaults: null, groupDefaults: [] } as never,
+        personalDefaultsRow: saved, sourceDefaultsRow: null, source: null, canManageSource: false, repairRequired: false }),
+      projectsOrganizationUpdate: async input => {
+        writes.push(input);
+        return { ok: true, sessionDefaults: { revision: 2, defaults: input.sessionDefaults?.defaults ?? null } };
+      },
+    });
+    const update = async (patch: object, surface: 'agent' | 'mcp' | 'ui' = 'agent') => {
+      const before = [requests.length, writes.length];
+      const result = await executor.execute(updateAction, { projectRef, expectedRevision: 1, ...patch }, {
+        ...(surface === 'ui' ? { authority: 'present_user', actionCaller: { kind: 'host' } } : context),
+        surface, serverId: 'home', serverIdentityId: 'home', runtimeAccountId: 'owner', expectedAccountId: 'owner',
+      });
+      if (requests.length > before[0]!) return `held:${requests.at(-1)}:${writes.length - before[1]!}`;
+      return result.ok ? `ran:${writes.length - before[1]!}` : result.errorCode;
+    };
+    const defaults = (value: Defaults | null, expectedRevision: number | 'absent' = 1) =>
+      ({ sessionDefaults: { expectedRevision, defaults: value } });
+    for (const surface of ['agent', 'mcp'] as const) {
+      for (const change of [defaults({ approvalProfileId: 'permissive' }), defaults({ approvalProfileId: null }), defaults({}), defaults(null),
+        // A stale basis cannot show that the profile stays the same.
+        defaults({ approvalProfileId: 'saved' }, 2)]) {
+        expect(await update(change, surface), `${surface} ${JSON.stringify(change)}`).toBe('held:person:0');
+      }
+      for (const same of [defaults({ approvalProfileId: 'saved', modelByAgentTargetKey: {} }), { label: 'Renamed' }]) {
+        expect(await update(same, surface), `${surface} ${JSON.stringify(same)}`).toBe('ran:1');
+      }
+    }
+    expect(await update(defaults({ approvalProfileId: 'permissive' }), 'ui')).toBe('ran:1');
+    saved = null;
+    expect(await update(defaults({ approvalProfileId: 'permissive' }, 'absent'))).toBe('held:person:0');
+    expect(await update(defaults({ modelByAgentTargetKey: {} }, 'absent'))).toBe('ran:1');
   });
 
   it('allows an admitted no-approval target to waive the default but preserves the person\'s scoped Ask', () => {

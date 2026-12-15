@@ -41,6 +41,7 @@ import {
   HomeGovernanceGetInputV1Schema,
   HomeEmptinessGetInputV1Schema,
 } from '../../home/governance/actionsV1.js';
+import { readRecord } from '../../inputs/inputRecords.js';
 import { HomeGovernancePolicySetInputV1Schema, MANAGED_IDENTITY_PROVIDER_KIND_LABELS } from '../../home/governance/policy.js';
 import {
   HomeGovernanceClaimInputV1Schema,
@@ -542,6 +543,9 @@ function createHomeGovernanceActionSpecs() {
       deciderRequirementForInput: (input) => typeof input === 'object' && input !== null
         && 'confirmWidening' in input && input.confirmWidening === true ? 'person' as const : undefined,
     },
+    // The default approval profile decides what later Sessions may do without asking. This save replaces
+    // the stored defaults, so leaving the profile out removes it.
+    permissionChangingForInput: input => readRecord(input).sessionDefaults !== undefined,
     title: 'Set Home policy',
     description: 'Update this Home\'s governance policy against the revision the caller last read.',
     safety: 'danger',

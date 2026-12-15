@@ -47,7 +47,7 @@ import { COMPUTER_RECORDING_ACTION_IDS_V1 } from './recordingActionIds.js';
 import { isSessionAgentReadinessRootActionIdV1, readSessionAgentReadinessRoleV1, type SessionAgentReadinessActionIdV1 } from '../machines/managed/actionIdsV1.js';
 import { dispatchSessionOrganizationAppearance } from './executor/session/organizationAppearance.js';
 import type { SessionSpaceMembershipSetInputV1 } from './sessionSpaceMembership.js';
-import { dispatchProjectsDispatch1, dispatchProjectsDispatch2, dispatchProjectsDispatch3, projectStarterChildContext, readProjectSourceProfileChange } from './executor/projects/dispatch.js';
+import { dispatchProjectsDispatch1, dispatchProjectsDispatch2, dispatchProjectsDispatch3, projectStarterChildContext, readProjectOrganizationProfileChange, readProjectSourceProfileChange } from './executor/projects/dispatch.js';
 import { admitPresentUserConfirmationV1, bindPresentUserActionConfirmationV1, recordPresentUserApprovalV1 } from './executor/approvalReview.js';
 import { withScmRefineInputAuthorizationV1 } from './executor/scmRefineInputPurpose.js';
 import { readHostRootInputCredentialActionV1 } from './executor/hostRootInputCredentialAction.js';
@@ -4311,9 +4311,12 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
       contextualUiConfirmation ??= declared.uiConfirmationRequired;
     }
     if (ctx.signal?.aborted) return { ok: false, errorCode: 'cancelled', error: 'cancelled' };
-    if (!existingAdmission && actionId === PROJECT_SOURCE_UPDATE_ACTION_ID_V1) {
-      const projectProfile = await readProjectSourceProfileChange(
-        admittedInput as AdmittedActionInputById[typeof PROJECT_SOURCE_UPDATE_ACTION_ID_V1], deps.projectSourcesRead, ctx);
+    if (!existingAdmission && (actionId === PROJECT_SOURCE_UPDATE_ACTION_ID_V1 || actionId === 'projects.organization.update')) {
+      const projectProfile = actionId === PROJECT_SOURCE_UPDATE_ACTION_ID_V1
+        ? await readProjectSourceProfileChange(
+          admittedInput as AdmittedActionInputById[typeof PROJECT_SOURCE_UPDATE_ACTION_ID_V1], deps.projectSourcesRead, ctx)
+        : await readProjectOrganizationProfileChange(
+          admittedInput as AdmittedActionInputById['projects.organization.update'], deps.projectsSessionDefaultsGet, ctx);
       if ('ok' in projectProfile) return projectProfile;
       if (projectProfile.approvalProfileChange) ctx = { ...ctx, approvalProfileChange: true };
     }
