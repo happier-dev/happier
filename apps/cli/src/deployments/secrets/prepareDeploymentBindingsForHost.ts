@@ -6,7 +6,7 @@ import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { createHash, randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { DeploymentBindingsSetInputV1Schema, DeploymentBindingsPreparedInputV1Schema, captureDeploymentBindingSavedSecretRevisionsV1, matchesDeploymentBindingSavedSecretCapturesV1, applyEnvironmentSecretBindingsPatchV1,
-    isManagedDeploymentDataRoleBindingPatchV1,
+    isManagedDeploymentDataRoleBindingPatchV1, isManagedDeploymentDataRoleBindingV1,
     isOwnServerDataRoleBindingRemovalV1, readRemovedDataRoleSecretResourcesV1 } from '@happier-dev/protocol/deployments/deploymentBindingPatchV1';
 import { DeploymentEnvironmentGetResultV1Schema, DeploymentEnvironmentGetInputV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { resolveDeploymentTelemetryCapabilitiesV1 } from '@happier-dev/protocol/deployments/deploymentTelemetryV1';
@@ -235,11 +235,18 @@ export function createPrepareDeploymentBindingsForHost(host: Readonly<{
             if (!current.ok) return refuseDeploymentArtifactRead(current);
             const { telemetryCollector: _previousPin, ...unpinned } = current.content;
             const definition = current.content.definition;
+            // A reviewed reader bind can remove old bindings for links Home has already retired.
+            // Apply the authored patch afterwards so an attempt to set a retired link still reaches admission.
+            const retiredLinkIds = new Set(databaseReadAccessChild ? loaded.targetLinks.filter(link => link.role === 'data'
+                && link.source.kind === 'plugin' && (link.deletedAtMs !== undefined || link.detachedAtMs !== undefined))
+                .map(link => link.id) : []);
+            const incumbentBindings = retiredLinkIds.size === 0 ? current.content.bindings : current.content.bindings.filter(binding =>
+                !isManagedDeploymentDataRoleBindingV1(binding) || !retiredLinkIds.has(binding.targetLinkId));
             const candidate = request.bindingContent ? { ok: true as const, content: request.bindingContent.nextContent }
                 : 'set' in input ? { ok: true as const, content: { ...(input.telemetryCollector === undefined ? current.content
                 : input.telemetryCollector === null ? unpinned : { ...current.content, telemetryCollector: input.telemetryCollector }),
                 ...(input.telemetry === undefined ? {} : { telemetry: input.telemetry }),
-                bindings: applyEnvironmentSecretBindingsPatchV1(current.content.bindings,
+                bindings: applyEnvironmentSecretBindingsPatchV1(incumbentBindings,
                     { set: input.set, remove: input.remove }, randomUUID, {
                         railpack: definition.kind === 'repository' && definition.railpack !== undefined,
                         upgradeRetainedVariableRefs: !managedPlatformBindings,
@@ -256,8 +263,8 @@ export function createPrepareDeploymentBindingsForHost(host: Readonly<{
                 const keep = new Set(input.providerVariables.keepTheirs);
                 candidate.content.bindings = candidate.content.bindings.filter(binding => binding.purpose !== 'variable' || !keep.has(binding.name));
             }
-            const dataRoleTargetLinkIds = [...new Set([...candidate.content.bindings, ...current.content.bindings].flatMap(binding =>
-                binding.purpose === 'dataRole' && 'targetLinkId' in binding ? [binding.targetLinkId] : []))];
+            const dataRoleTargetLinkIds = [...new Set(candidate.content.bindings.filter(isManagedDeploymentDataRoleBindingV1)
+                .map(binding => binding.targetLinkId))];
             const selectedCaptures = captureDeploymentBindingSavedSecretRevisionsV1(candidate.content.bindings);
             if (!request.buildMachineId && !request.environmentUpdate && 'referencedSavedSecretRevisions' in input
                 && !matchesDeploymentBindingSavedSecretCapturesV1(selectedCaptures,

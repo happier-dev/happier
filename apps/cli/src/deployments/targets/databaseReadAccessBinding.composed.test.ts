@@ -3,7 +3,8 @@ import axios, { type AxiosRequestConfig } from 'axios';
 import nacl from 'tweetnacl';
 import { afterEach, expect, it, vi } from 'vitest';
 import { ProjectSourcesCreateOutputV1Schema } from '@happier-dev/protocol/projects/sources/projectSourceV1';
-import { DeploymentBindingsSetResultV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
+import { DeploymentActionOutputSchemasV1, DeploymentBindingsSetResultV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
+import { DeploymentEnvironmentContentV1Schema } from '@happier-dev/deployments/contracts/v1';
 import {
   DEPLOYMENT_BINDINGS_SET_ACTION_ID_V1,
   DEPLOYMENT_DATABASE_READ_ACCESS_BINDINGS_CHILD_ROLE_V1,
@@ -14,6 +15,7 @@ import {
   DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1,
   DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1,
 } from '@happier-dev/deployment-protocol';
+import { readDeploymentEnvironmentArtifactV1 } from '@happier-dev/deployments';
 import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import {
   DATABASE_READ_ACCESS_ATTACH_ACTION_ID_V1,
@@ -41,6 +43,7 @@ import { db } from '../../../../server/sources/storage/db';
 import { inTx } from '../../../../server/sources/storage/inTx';
 import { createSavedSecretResourceInTx } from '../../../../server/sources/app/account/savedSecrets/savedSecretResourceService';
 import { syncEnvironmentSecretGrantsInTx } from '../../../../server/sources/app/deployments/environmentSecretGrantRepository';
+import { setDeploymentEnvironmentBindingsInTx } from '../../../../server/sources/app/deployments/deploymentEnvironmentService';
 import * as installationStore from '@/daemon/identity/store';
 import { createMachineContentCodec } from '@/api/machine/machineStoredContent';
 import { createCredentialedAccountArtifactStore } from '@/api/artifacts/accountArtifactStore';
@@ -73,7 +76,8 @@ type ReadSetup = 'attach' | 'apply';
 // sealed to the controller. Read setup's reviewed binding child adds the limited login in the same
 // Apply (or Attach). Home, its signed route and admission, the Artifact store and the daemon's
 // bindings writer stay real; only the Railway runtime is a database row.
-async function openReadSetup(mode: ReadSetupMode, setup: ReadSetup, owner: 'account' | 'team' = 'account') {
+async function openReadSetup(mode: ReadSetupMode, setup: ReadSetup, owner: 'account' | 'team' = 'account',
+  provider: 'railway' | 'neon' = 'railway') {
   const home = await createDeploymentSocketHome({
     encryptionMode: mode,
     serverId,
@@ -205,9 +209,9 @@ async function openReadSetup(mode: ReadSetupMode, setup: ReadSetup, owner: 'acco
     );
     const postgres = await link(
       'data',
-      'happier.deploy.railway-data',
-      'postgresql',
-      'railway-postgresql',
+      provider === 'neon' ? 'happier.deploy.neon' : 'happier.deploy.railway-data',
+      provider === 'neon' ? 'database' : 'postgresql',
+      provider === 'neon' ? 'neon' : 'railway-postgresql',
     );
     const mysql = await link(
       'data',
@@ -338,114 +342,124 @@ async function openReadSetup(mode: ReadSetupMode, setup: ReadSetup, owner: 'acco
       `postgresql://happier_ro:${randomUUID()}@proxy.railway.test:5432/railway`,
     );
 
-    // The person's signed read setup root, admitted once by Home (setup's canManage and the exact Link).
-    const databaseTarget = {
-      kind: 'managed_deployment',
-      environment: {
-        serverId,
-        environmentId: environment.id,
-        projectSourceId: source.source.id,
-      },
-      targetLinkId: postgres.id,
-      contribution: {
-        pluginId: 'happier.deploy.railway-data',
-        contributionId: 'postgresql',
-      },
-      platformProjectId: 'project',
-      branchId: 'branch',
-      database: 'railway',
-    };
-    const rootAction =
-      setup === 'attach'
-        ? DATABASE_READ_ACCESS_ATTACH_ACTION_ID_V1
-        : DATABASE_READ_ACCESS_CREATE_ACTION_ID_V1;
-    const rootInput =
-      setup === 'attach'
-        ? {
-            target: databaseTarget,
-            savedSecretRef: reader.ref,
-            resourceRevision: 1,
-          }
-        : {
-            target: databaseTarget,
-            mode: 'apply',
-            role: 'happier_ro_fixture',
-            statements: ['CREATE ROLE "happier_ro_fixture"'],
-          };
-    const target = { kind: 'machine' as const, machineId: home.machineId };
-    const invocation = {
-      action: parseQualifiedPluginActionId(rootAction)!,
-      input: StrictJsonValueSchema.parse(rootInput),
-    };
-    const envelope = {
-      v: 1 as const,
-      requestId: randomUUID(),
-      target,
-      input: invocation,
-    };
-    const account = await db.account.findUniqueOrThrow({
-      where: { id: home.accountId },
-      select: { tokenEpoch: true },
-    });
-    const minted = await auth.mintExternalActionExecutionAuthorization(
-      {
-        accountId: home.accountId,
-        serverIdentityId: serverId,
-        authentication: { kind: 'account', tokenEpoch: account.tokenEpoch },
-        actionId: ACTION_INVOKE_ACTION_ID_V1,
-        machineId: home.machineId,
+    const admitReadSetup = async (link: Readonly<{ id: string }>) => {
+      // The person's signed read setup root, admitted once by Home (setup's canManage and the exact Link).
+      const databaseTarget = {
+        kind: 'managed_deployment',
+        environment: {
+          serverId,
+          environmentId: environment.id,
+          projectSourceId: source.source.id,
+        },
+        targetLinkId: link.id,
+        contribution: {
+          pluginId: provider === 'neon' ? 'happier.deploy.neon' : 'happier.deploy.railway-data',
+          contributionId: provider === 'neon' ? 'database' : 'postgresql',
+        },
+        platformProjectId: 'project',
+        branchId: 'branch',
+        database: 'railway',
+      };
+      const rootAction =
+        setup === 'attach'
+          ? DATABASE_READ_ACCESS_ATTACH_ACTION_ID_V1
+          : DATABASE_READ_ACCESS_CREATE_ACTION_ID_V1;
+      const rootInput =
+        setup === 'attach'
+          ? {
+              target: databaseTarget,
+              savedSecretRef: reader.ref,
+              resourceRevision: 1,
+            }
+          : {
+              target: databaseTarget,
+              mode: 'apply',
+              role: 'happier_ro_fixture',
+              statements: ['CREATE ROLE "happier_ro_fixture"'],
+            };
+      const target = { kind: 'machine' as const, machineId: home.machineId };
+      const invocation = {
+        action: parseQualifiedPluginActionId(rootAction)!,
+        input: StrictJsonValueSchema.parse(rootInput),
+      };
+      const envelope = {
+        v: 1 as const,
+        requestId: randomUUID(),
         target,
-        requestId: envelope.requestId,
-        requestEnvelopeDigest:
-          computeExternalActionRequestEnvelopeDigestV1(envelope),
-        deploymentReadAdmission: projectDeploymentReadAdmissionV1(
-          ACTION_INVOKE_ACTION_ID_V1,
-          invocation,
-        ),
-      },
-      { input: invocation },
-    );
-    const requester = await admitRequesterAccountActionContext({
-      credentials,
-      serverId,
-      serverIdentityId: serverId,
-      serverHttpBaseUrl: home.baseUrl,
-      isCurrent: async () => true,
-      authorization: { v: 1, ...minted },
-    });
-    if (!requester)
-      throw new Error('The signed read setup root must admit its requester');
-    const authorization =
-      await projectExternalActionRequesterHttpAuthorization({
-        authorization: requester.authorization,
+        input: invocation,
+      };
+      const account = await db.account.findUniqueOrThrow({
+        where: { id: home.accountId },
+        select: { tokenEpoch: true },
+      });
+      const minted = await auth.mintExternalActionExecutionAuthorization(
+        {
+          accountId: home.accountId,
+          serverIdentityId: serverId,
+          authentication: { kind: 'account', tokenEpoch: account.tokenEpoch },
+          actionId: ACTION_INVOKE_ACTION_ID_V1,
+          machineId: home.machineId,
+          target,
+          requestId: envelope.requestId,
+          requestEnvelopeDigest:
+            computeExternalActionRequestEnvelopeDigestV1(envelope),
+          deploymentReadAdmission: projectDeploymentReadAdmissionV1(
+            ACTION_INVOKE_ACTION_ID_V1,
+            invocation,
+          ),
+        },
+        { input: invocation },
+      );
+      const requester = await admitRequesterAccountActionContext({
+        credentials,
         serverId,
         serverIdentityId: serverId,
         serverHttpBaseUrl: home.baseUrl,
-        target,
-        installationId: home.installationId,
-        privateKey: home.keys.secretKey,
-        rootAdmitted: true,
+        isCurrent: async () => true,
+        authorization: { v: 1, ...minted },
       });
-    if (!authorization)
-      throw new Error('The root requester HTTP custody must be projected');
-    const rootContext = {
-      externalActionExecutionAuthorization: authorization,
-      runtimeAccountId: home.accountId,
-      externalActionTarget: target,
-      surface: 'api' as const,
-      actionCaller: { kind: 'host' as const },
-      signal: lifetime.signal,
-    };
-    const context = {
-      ...rootContext,
-      hostReviewedChild: createHostReviewedChildPortV1({
-        actionId: ACTION_INVOKE_ACTION_ID_V1,
-        input: invocation,
-        context: rootContext,
-        reviewAdmitted: true,
-      }),
-    };
+      if (!requester)
+        throw new Error('The signed read setup root must admit its requester');
+      const authorization =
+        await projectExternalActionRequesterHttpAuthorization({
+          authorization: requester.authorization,
+          serverId,
+          serverIdentityId: serverId,
+          serverHttpBaseUrl: home.baseUrl,
+          target,
+          installationId: home.installationId,
+          privateKey: home.keys.secretKey,
+          rootAdmitted: true,
+        });
+      if (!authorization)
+        throw new Error('The root requester HTTP custody must be projected');
+      const rootContext = {
+        externalActionExecutionAuthorization: authorization,
+        runtimeAccountId: home.accountId,
+        externalActionTarget: target,
+        surface: 'api' as const,
+        actionCaller: { kind: 'host' as const },
+        signal: lifetime.signal,
+      };
+      const context = {
+        ...rootContext,
+        hostReviewedChild: createHostReviewedChildPortV1({
+          actionId: ACTION_INVOKE_ACTION_ID_V1,
+          input: invocation,
+          context: rootContext,
+          reviewAdmitted: true,
+        }),
+      };
 
+      // The same child the Workbench host issues after verifying or saving the login.
+      const parent = readHostAdmittedReviewedParentV1(
+        context.hostReviewedChild,
+      );
+      if (!parent)
+        throw new Error('The admitted read setup parent must be readable');
+      return { context, parent };
+    };
+    const { context, parent } = await admitReadSetup(postgres);
     const requesterIdentity = selectHostRequesterExecutionIdentity({
       hostHomeServerIdentityId: serverId,
       hostAccountAutomation: {
@@ -472,13 +486,7 @@ async function openReadSetup(mode: ReadSetupMode, setup: ReadSetup, owner: 'acco
         signal: lifetime.signal,
       }),
     });
-    // The same child the Workbench host issues after verifying or saving the login.
-    const parent = readHostAdmittedReviewedParentV1(
-      context.hostReviewedChild,
-    );
-    if (!parent)
-      throw new Error('The admitted read setup parent must be readable');
-    return { home, lifetime, environment, postgres, reader, incumbent, content, base, artifacts, parent, context, daemon };
+    return { home, lifetime, environment, postgres, mysql, reader, incumbent, writers, content, base, artifacts, parent, context, daemon, admitReadSetup };
   } catch (error) {
     lifetime.abort();
     await home.close();
@@ -646,4 +654,171 @@ it.each(['before', 'after'] as const)(
     }
   },
   120_000,
+);
+
+it('reattaches the same Neon database and binds the same reader through signed admission twice', async () => {
+  const { home, lifetime, environment, postgres, reader, incumbent, artifacts, daemon, admitReadSetup } =
+    await openReadSetup('plain', 'attach', 'account', 'neon');
+  const storage = `/v1/deployments/environments/${environment.id}`;
+  const post = async (path: string, input: unknown) => {
+    const response = await fetch(`${home.baseUrl}${path}`, {
+      method: 'POST', headers: { authorization: `Bearer ${home.token}`, 'content-type': 'application/json' },
+      body: JSON.stringify(input),
+    });
+    const body: unknown = await response.json();
+    expect(response.ok, JSON.stringify(body)).toBe(true);
+    return body;
+  };
+  type Link = Readonly<{ id: string; revision: number }>;
+  const settleBinding = async (link: Link, expectedRevision: number,
+    admitted?: Awaited<ReturnType<typeof admitReadSetup>>) => {
+    const { parent, context } = admitted ?? await admitReadSetup(link);
+    return runWithServerHttpBaseUrl(home.baseUrl, () => invokeHostReviewedChildV1({
+      parent, context, environmentId: environment.id,
+      child: {
+        action: DEPLOYMENT_BINDINGS_SET_ACTION_ID_V1,
+        role: DEPLOYMENT_DATABASE_READ_ACCESS_BINDINGS_CHILD_ROLE_V1,
+        input: normalizeStrictJsonValue({
+          serverId, environmentId: environment.id, expectedRevision,
+          set: [{ purpose: 'dataRole', targetLinkId: link.id, role: 'readOnlyPassword',
+            source: { kind: 'secret', ref: reader.ref, resourceRevision: 1 } }],
+          remove: [],
+        }),
+      },
+      execute: async (value, childContext) => {
+        const result = await daemon.deploymentAction!(DEPLOYMENT_BINDINGS_SET_ACTION_ID_V1,
+          value as Parameters<NonNullable<typeof daemon.deploymentAction>>[1], childContext);
+        return 'errorCode' in result ? result : { ok: true as const, result };
+      },
+    }));
+  };
+  const bind = async (link: Link, expectedRevision: number) => {
+    const settled = await settleBinding(link, expectedRevision);
+    expect(settled, JSON.stringify(settled)).toMatchObject({ ok: true });
+    if (!settled.ok) throw new Error('Reader bind was refused');
+    const saved = DeploymentBindingsSetResultV1Schema.parse(settled.result);
+    if (!saved.ok) throw new Error(saved.error);
+    return saved.revision;
+  };
+  try {
+    let link: Link = postgres;
+    let revision = await bind(link, 8);
+    const originalAdmission = await admitReadSetup(link);
+    const retired: string[] = [];
+    for (let round = 0; round < 2; round++) {
+      const unlinked = DeploymentActionOutputSchemasV1['deployments.targets.unlink'].parse(await post(
+        `${storage}/targets/${link.id}/unlink`, { serverId, environmentId: environment.id, expectedRevision: revision,
+          targetLinkId: link.id, expectedTargetLinkRevision: link.revision, requestKey: randomUUID(), detachKeepRunning: true }));
+      if (!unlinked.ok) throw new Error(unlinked.error);
+      retired.push(link.id);
+      const attached = DeploymentActionOutputSchemasV1['deployments.targets.link'].parse(await post(`${storage}/targets`, {
+        serverId, environmentId: environment.id, expectedRevision: unlinked.revision, requestKey: randomUUID(),
+        targetId: 'database', role: 'data', source: { kind: 'plugin',
+          contribution: { pluginId: 'happier.deploy.neon', localId: 'database' } }, targetKind: 'neon', machines: [],
+        contentArtifactId: postgres.contentArtifactId, contentHeaderVersion: postgres.contentHeaderVersion,
+        contentBodyVersion: postgres.contentBodyVersion,
+      }));
+      if (!attached.ok) throw new Error(attached.error);
+      link = { id: attached.targetLinkId, revision: attached.targetLinkRevision };
+      expect(retired).not.toContain(link.id);
+      revision = await bind(link, attached.revision);
+      const stored = await db.deploymentEnvironment.findUniqueOrThrow({ where: { id: environment.id } });
+      const artifact = await runWithServerHttpBaseUrl(home.baseUrl, () => artifacts.read(stored.contentArtifactId));
+      const read = readDeploymentEnvironmentArtifactV1(stored, artifact);
+      if (!read.ok) throw new Error(read.error);
+      const { bindings } = read.content;
+      const expectedReader = { purpose: 'dataRole', targetLinkId: link.id, role: 'readOnlyPassword',
+        source: { kind: 'secret', ref: reader.ref, resourceRevision: 1 } };
+      expect(stored.revision).toBe(revision);
+      expect(bindings).toContainEqual(expectedReader);
+      expect(bindings.filter(binding => binding.purpose === 'dataRole' && 'targetLinkId' in binding && retired.includes(binding.targetLinkId))).toEqual([]);
+      expect(bindings).toEqual(expect.arrayContaining(incumbent.filter(binding =>
+        binding.purpose !== 'dataRole' || binding.targetLinkId !== postgres.id)));
+      if (round === 0) {
+        // Home refuses the previously admitted root once its exact link is retired.
+        await expect(settleBinding(postgres, revision, originalAdmission)).resolves.toMatchObject({
+          ok: false, errorCode: 'action_forbidden',
+        });
+        const afterRefusal = await db.deploymentEnvironment.findUniqueOrThrow({ where: { id: environment.id } });
+        expect(afterRefusal.revision).toBe(revision);
+        expect(afterRefusal.contentArtifactId).toBe(stored.contentArtifactId);
+      }
+    }
+  } finally {
+    lifetime.abort();
+    await home.close();
+  }
+}, 120_000);
+
+it('removes managed data bindings from live links through an ordinary Environment Save', async () => {
+  const { home, lifetime, environment, postgres, mysql, incumbent, artifacts, daemon } =
+    await openReadSetup('plain', 'attach', 'account', 'neon');
+  try {
+    const saved = await runWithServerHttpBaseUrl(home.baseUrl, () => daemon.deploymentAction!(
+      DEPLOYMENT_BINDINGS_SET_ACTION_ID_V1,
+      { serverId, environmentId: environment.id, expectedRevision: 8, set: [], remove: [postgres, mysql].map(link => ({
+        purpose: 'dataRole' as const, targetLinkId: link.id, role: 'write' as const,
+      })) },
+      { surface: 'cli', authority: 'present_user', actionCaller: { kind: 'host' },
+        runtimeAccountId: home.accountId, signal: lifetime.signal },
+    ));
+    expect(saved).toMatchObject({ ok: true, revision: 9 });
+    const stored = await db.deploymentEnvironment.findUniqueOrThrow({ where: { id: environment.id } });
+    const artifact = await runWithServerHttpBaseUrl(home.baseUrl, () => artifacts.read(stored.contentArtifactId));
+    const read = readDeploymentEnvironmentArtifactV1(stored, artifact);
+    if (!read.ok) throw new Error(read.error);
+    expect(read.content.bindings).toEqual([incumbent[0]]);
+    expect(stored.referencedSavedSecretRevisions).toEqual([]);
+    expect(await db.deploymentTargetLink.count({ where: {
+      id: { in: [postgres.id, mysql.id] }, deletedAt: null, detachedAt: null,
+    } })).toBe(2);
+  } finally {
+    lifetime.abort();
+    await home.close();
+  }
+}, 120_000);
+
+it.each(['a live link', 'a retired link in another Environment'] as const)(
+  'refuses a reader binding that drops the writer of %s', async dropped => {
+    const { home, lifetime, environment, postgres, mysql, reader, incumbent, writers, content, base, context } =
+      await openReadSetup('plain', 'attach', 'account', 'neon');
+    try {
+      const [variable, retainedWriter] = incumbent;
+      const retainedGrant = writers.find(writer => writer.binding.targetLinkId === postgres.id)?.saved.grant;
+      if (!variable || !retainedWriter || !retainedGrant) throw new Error('The previous Environment bindings and writer grant must be present');
+      if (dropped === 'a retired link in another Environment') {
+        const other = await db.deploymentEnvironment.create({ data: {
+          projectSourceId: environment.projectSourceId, createdByAccountId: home.accountId,
+          protection: 'nonProduction', purpose: 'standard', deployerMode: 'managers', dataEditorMode: 'managers',
+          controllerMachineId: home.machineId,
+          ...(await content(DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, { ...base, bindings: [] })),
+        } });
+        await db.deploymentTargetLink.update({ where: { id: mysql.id }, data: { environmentId: other.id, detachedAt: new Date() } });
+      }
+      const candidate = [variable, retainedWriter, {
+        purpose: 'dataRole', targetLinkId: postgres.id, role: 'readOnlyPassword',
+        source: { kind: 'secret', ref: reader.ref, resourceRevision: 1 },
+      } as const];
+      const prepared = await content(DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, { ...base, bindings: candidate });
+      const bind = () => inTx(tx => setDeploymentEnvironmentBindingsInTx(tx, home.accountId, {
+        serverId, environmentId: environment.id, expectedRevision: 8, ...prepared,
+        referencedSavedSecretRevisions: captureDeploymentBindingSavedSecretRevisionsV1(candidate), grants: [retainedGrant, reader.grant],
+      }, {}, context.externalActionExecutionAuthorization.binding));
+      const previous = await db.deploymentEnvironment.findUniqueOrThrow({ where: { id: environment.id } });
+      await expect(bind()).resolves.toMatchObject({ ok: false, error: 'deployment_conflict' });
+      expect(await db.deploymentEnvironment.findUniqueOrThrow({ where: { id: environment.id } })).toMatchObject({
+        revision: 8, contentArtifactId: previous.contentArtifactId,
+      });
+
+      // The exact same candidate is valid when the omitted link is retired by this Environment.
+      // Change only the relation facts owned by Home to distinguish this refusal from earlier checks.
+      await db.deploymentTargetLink.update({ where: { id: mysql.id }, data: {
+        environmentId: environment.id, detachedAt: new Date(),
+      } });
+      await expect(bind()).resolves.toMatchObject({ ok: true, revision: 9, environmentId: environment.id });
+    } finally {
+      lifetime.abort();
+      await home.close();
+    }
+  }, 120_000,
 );

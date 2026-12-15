@@ -1171,18 +1171,6 @@ async function setDeploymentEnvironmentBindingsForAdmittedEnvironmentInTx(tx: Tx
     const preparedContent = preloaded?.candidateContent
         ?? (batchResults[envCandidateIndex] as Awaited<ReturnType<typeof readPlainDeploymentEnvironmentContentInTx>>);
     if (!preparedContent.ok) return preparedContent;
-    // Readable content names its data-role links; opaque content leaves the server the current link relation only.
-    // A Link carries one binding per role (writer and limited reader), so the content names it once per role.
-    const managedDataLinks = preparedContent.content ? await readCurrentManagedDataTargetLinksInTx(tx, { environmentId: loaded.row.id,
-        targetLinkIds: [...new Set(preparedContent.content.bindings.flatMap(binding => binding.purpose === 'dataRole'
-            && 'targetLinkId' in binding ? [binding.targetLinkId] : []))] }) : null;
-    if (preparedContent.content && managedDataLinks === null) return deploymentFailure('deployment_conflict');
-    const controllerManagesData = managedDataLinks ? managedDataLinks.length > 0
-        : await hasCurrentManagedDataTargetLinkInTx(tx, loaded.row.id);
-    const controller = controllerManagesData && loaded.row.controllerMachineId ? await tx.machine.findUnique({ where: { id: loaded.row.controllerMachineId },
-        select: { id: true, installationId: true } }) : null;
-    const controllerInstallation = controller?.installationId ? { machineId: controller.id, installationId: controller.installationId } : null;
-    if (controllerManagesData && !controllerInstallation) return deploymentFailure('deployment_conflict');
     const previous = sameEnvRef ? preparedContent
         : preloaded?.previousContent
             ?? (batchResults[envPreviousIndex] as Awaited<ReturnType<typeof readPlainDeploymentEnvironmentContentInTx>>);
@@ -1192,6 +1180,7 @@ async function setDeploymentEnvironmentBindingsForAdmittedEnvironmentInTx(tx: Tx
             managedPlatformBindings || input.telemetryCapabilities === undefined ? 'bindings' : 'telemetry')))) {
         return deploymentFailure('deployment_conflict');
     }
+    const retiredTargetLinkIds = new Set<string>();
     if (databaseReadBinding && preparedContent.content && previous.content) {
         const selected = environmentSecretBindingIdentityV1({
             purpose: 'dataRole', targetLinkId: databaseReadBinding.targetLinkId, role: 'readOnlyPassword',
@@ -1199,10 +1188,31 @@ async function setDeploymentEnvironmentBindingsForAdmittedEnvironmentInTx(tx: Tx
         const otherBindings = (bindings: readonly EnvironmentSecretBindingV1[]) =>
             bindings.filter(binding => environmentSecretBindingIdentityV1(binding) !== selected);
         const replacement = preparedContent.content.bindings.find(binding => environmentSecretBindingIdentityV1(binding) === selected);
+        const before = otherBindings(previous.content.bindings);
+        const after = otherBindings(preparedContent.content.bindings);
+        const retained = new Set(after.map(environmentSecretBindingIdentityV1));
+        for (const binding of before) {
+            if (isManagedDeploymentDataRoleBindingV1(binding) && !retained.has(environmentSecretBindingIdentityV1(binding))) {
+                retiredTargetLinkIds.add(binding.targetLinkId);
+            }
+        }
         if (replacement?.source.kind !== 'secret'
-            || !isDeepStrictEqual(otherBindings(previous.content.bindings), otherBindings(preparedContent.content.bindings)))
+            || !isDeepStrictEqual(before.filter(binding => !isManagedDeploymentDataRoleBindingV1(binding)
+                || !retiredTargetLinkIds.has(binding.targetLinkId)), after))
             return deploymentFailure('deployment_conflict');
     }
+    // Validate the links that still carry bindings and the retirement that permits the reader's cleanup.
+    // Opaque content leaves the server the current link relation only.
+    const managedDataLinks = preparedContent.content ? await readCurrentManagedDataTargetLinksInTx(tx, { environmentId: loaded.row.id,
+        targetLinkIds: [...new Set(preparedContent.content.bindings.filter(isManagedDeploymentDataRoleBindingV1)
+            .map(binding => binding.targetLinkId))], retiredTargetLinkIds: [...retiredTargetLinkIds] }) : null;
+    if (preparedContent.content && managedDataLinks === null) return deploymentFailure('deployment_conflict');
+    const controllerManagesData = managedDataLinks ? managedDataLinks.length > 0
+        : await hasCurrentManagedDataTargetLinkInTx(tx, loaded.row.id);
+    const controller = controllerManagesData && loaded.row.controllerMachineId ? await tx.machine.findUnique({ where: { id: loaded.row.controllerMachineId },
+        select: { id: true, installationId: true } }) : null;
+    const controllerInstallation = controller?.installationId ? { machineId: controller.id, installationId: controller.installationId } : null;
+    if (controllerManagesData && !controllerInstallation) return deploymentFailure('deployment_conflict');
     if (preparedContent.content && input.telemetryCapabilities !== undefined
         && !isDeepStrictEqual(resolveDeploymentTelemetryCapabilitiesV1(preparedContent.content.telemetry), telemetryCapabilities))
         return deploymentFailure('deployment_conflict');

@@ -157,22 +157,33 @@ function currentManagedDataTargetLinkWhere(environmentId: string) {
 export async function readCurrentManagedDataTargetLinksInTx(tx: Tx, input: Readonly<{
     environmentId: string;
     targetLinkIds: readonly string[];
+    retiredTargetLinkIds?: readonly string[];
 }>): Promise<readonly Readonly<{ id: string; revision: number; pluginId: string;
     contributionLocalId: string | null } & DeploymentContentReference>[] | null> {
-    const requested = [...input.targetLinkIds];
+    const retired = new Set(input.retiredTargetLinkIds);
+    const requested = [...input.targetLinkIds, ...retired];
     if (new Set(requested).size !== requested.length) return null;
     const links = new Map<string, Readonly<{ id: string; revision: number; pluginId: string;
         contributionLocalId: string | null } & DeploymentContentReference>>();
+    const { deletedAt, detachedAt, ...scope } = currentManagedDataTargetLinkWhere(input.environmentId);
     for (const ids of portableQueryChunks({ values: requested, bindingsPerValue: 1, fixedBindings: 5 })) {
         const rows = await tx.deploymentTargetLink.findMany({ where: { id: { in: [...ids] },
-            ...currentManagedDataTargetLinkWhere(input.environmentId) }, select: { id: true, revision: true, pluginId: true, contributionLocalId: true,
+            ...scope, ...(retired.size === 0 ? { deletedAt, detachedAt } : {}) },
+            select: { id: true, revision: true, pluginId: true, contributionLocalId: true, deletedAt: true, detachedAt: true,
                 contentArtifactId: true, contentHeaderVersion: true, contentBodyVersion: true } });
         for (const row of rows) {
+            const { deletedAt: deleted, detachedAt: detached, ...link } = row;
+            if (retired.has(row.id)) {
+                if (!deleted && !detached) return null;
+                retired.delete(row.id);
+                continue;
+            }
+            if (deleted || detached) return null;
             if (!row.pluginId) return null;
-            links.set(row.id, { ...row, pluginId: row.pluginId });
+            links.set(row.id, { ...link, pluginId: row.pluginId });
         }
     }
-    return links.size === requested.length ? requested.map(id => links.get(id)!) : null;
+    return retired.size === 0 && links.size === input.targetLinkIds.length ? input.targetLinkIds.map(id => links.get(id)!) : null;
 }
 
 /** Opaque (E2EE) Environment content cannot name its links; the current link relation is the controller-recipient fact. */
