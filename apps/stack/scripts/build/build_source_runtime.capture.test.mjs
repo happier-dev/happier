@@ -11,9 +11,34 @@ import { promisify } from 'node:util';
 import { createTempFixture } from '../testkit/core/temp_fixture.mjs';
 import { installSourceAdmissionFixture } from '../testkit/core/source_runtime_fixture.mjs';
 import { sourceBuildNodeArgs } from '../utils/proc/runSourceBuildCommand.mjs';
+import { resolveRuntimeComponentSourcePaths } from './runtime_artifact_identity.mjs';
 import { buildSourceRuntimeBundle, captureSourceRuntimeSharedInputs, captureSourceWebBuildInputs, setBundleReadOnly } from './build_source_runtime.mjs';
 import { resolveSourceRevision } from './source_revision.mjs';
 import { generateServerClients, installServerGeneratorFixture, readGeneratedClientFields, writeServerSchemas, FIXTURE_MACHINE_SCHEMA } from '../testkit/core/server_generator_fixture.mjs';
+
+test('web generator inventory includes authoring imports without scanning unrelated CLI source', async t => {
+  const fixture = await createTempFixture(t, { prefix: 'web-generator-inputs-' });
+  const repoDir = fixture.path('repo');
+  const cli = join(repoDir, 'apps/cli');
+  for (const dir of ['apps/ui', 'apps/cli/scripts/build-owned', 'apps/cli/src/plugins/manifest', 'apps/cli/src/unrelated']) {
+    await mkdir(join(repoDir, dir), { recursive: true });
+  }
+  await writeFile(join(repoDir, 'apps/ui/package.json'), JSON.stringify({ name: '@happier-dev/ui' }));
+  await writeFile(join(cli, 'package.json'), JSON.stringify({ name: '@happier-dev/cli', exports: './src/unrelated/index.ts' }));
+  await writeFile(join(cli, 'src/unrelated/index.ts'), 'export const unused = true;');
+  const generator = join(cli, 'scripts/build-owned/generateBundledPluginEntries.ts');
+  await writeFile(generator, 'export {};');
+  await writeFile(join(cli, 'src/plugins/manifest/serialize.ts'), 'import "./format";');
+  const dependency = join(cli, 'src/plugins/manifest/format.ts');
+  await writeFile(dependency, 'export {};');
+  const reads = t.mock.method(fs, 'readFileSync');
+  syncBuiltinESMExports();
+  t.after(() => { reads.mock.restore(); syncBuiltinESMExports(); });
+  const paths = resolveRuntimeComponentSourcePaths({ component: 'web', sourceMetadata: { repoDir } });
+  assert.ok(paths.includes(generator));
+  assert.ok(paths.includes(dependency));
+  assert.equal(reads.mock.calls.filter(({ arguments: [path] }) => path === join(cli, 'src/unrelated/index.ts')).length, 0);
+});
 
 test('source capture includes new undeclared workspace imports and excludes unrelated and ignored sources', async t => {
   const fixture = await createTempFixture(t, { prefix: 'hstack-source-untracked-import-', registerCleanup: false });

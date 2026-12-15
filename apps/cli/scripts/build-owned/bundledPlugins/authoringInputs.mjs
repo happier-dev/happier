@@ -2,7 +2,7 @@ import { existsSync } from 'node:fs';
 import { extname, join, resolve } from 'node:path';
 import { buildSync } from 'esbuild';
 
-import { readWorkspaceBuildInputs } from '../../../../../scripts/workspaces/ensureWorkspacePackagesBuilt.mjs';
+import { readWorkspaceBuildInputs } from '../../../../stack/scripts/utils/fs/workspaceBuildInputs.mjs';
 
 const excludedGeneratedPaths = [
   'src/plugins/projection/registry/sources/generatedBundledPluginManifests.ts',
@@ -47,7 +47,8 @@ function inspectGeneratorAuthoringSources(cliDir) {
 export function readGeneratorAuthoringSourceInputPaths(cliDir) {
   const { metafile } = inspectGeneratorAuthoringSources(cliDir);
   return [...new Set([
-    ...readWorkspaceBuildInputs(cliDir).filter((path) => path.startsWith('scripts/')),
+    ...readWorkspaceBuildInputs(cliDir, { sourceRoots: ['scripts'], includeRootInputs: false })
+      .filter((path) => path.startsWith('scripts/')),
     ...Object.keys(metafile.inputs),
   ])].filter((path) => !excludedGeneratedPaths.includes(path)).sort();
 }

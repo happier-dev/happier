@@ -2283,7 +2283,9 @@ async function emitSourceRuntimeBundle({ repoDir, sourceRepoDir, dependencyRootD
           { ...options, env: { ...env, ...options?.env }, signal });
         if (buildsProcessCustody) {
           const capture = await captureBuildInputFiles({ sourceDir: repoDir, captureDir: preparationDir,
-            readPaths: () => readWorkspaceBuildInputs(projectDir, { additionalInputPaths: ['native/processcustody'] })
+            readPaths: () => readWorkspaceBuildInputs(projectDir, {
+              sourceRoots: [], includeRootInputs: false, additionalInputPaths: ['native/processcustody'],
+            })
               .filter(path => path.startsWith('native/')).map(path => relative(repoDir, join(projectDir, path))) });
           for (const path of capture.files) sourceInputDigests[path] = createHash('sha256')
             .update(await readFile(join(preparationDir, path))).digest('hex');
