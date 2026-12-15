@@ -5122,7 +5122,7 @@ class Sync {
     public refreshPluginAccountAvailability = async (pluginIds?: readonly string[]): Promise<void> => {
         if (pluginIds === undefined) this.pluginAvailabilityProjectionHydrator.requireFullRefresh();
         else this.pluginAvailabilityProjectionHydrator.requestPlugins(pluginIds);
-        await this.pluginAvailabilitySync.read();
+        await this.ensurePluginAccountAvailability();
     };
 
     /** Content-addressed declaration bodies a consumer demands; the projection keeps identities only. */

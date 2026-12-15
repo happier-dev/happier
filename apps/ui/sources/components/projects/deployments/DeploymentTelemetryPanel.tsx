@@ -29,6 +29,7 @@ import {
 import { CaptureQueryDetail, formatHappierDuration, mergeCaptureHistory } from '@happier-dev/plugin-ui/components';
 import { HappierColumnEdgeContext } from '@happier-dev/plugin-ui/presentation';
 import type { PluginUiResourceError, PluginUiResourceProjection } from '@happier-dev/plugin-ui/hostApi';
+import { machinePageHref } from '@/components/machines/page/machinePageHref';
 import { useMachineServiceResource } from '@/components/machines/resources/useMachineServiceResource';
 import { EmptyState } from '@/components/ui/empty/EmptyState';
 import { CoreCollectionScope } from '@/components/ui/lists/collection/CoreCollectionScope';
@@ -786,9 +787,24 @@ const DeploymentTelemetryTabs = React.memo(function DeploymentTelemetryTabs(prop
           />
         )}
         status={(
-          <Text variant="meta" style={storageFull ? styles.factsAttention : styles.facts} numberOfLines={1} testID="project-deployments.telemetry.collector">
-            {collectorLabelText}
-          </Text>
+          tab === 'product' && offline ? (
+            <SurfaceFreshnessLine
+              testID="project-deployments.telemetry.collector-offline"
+              presentation="chip"
+              glyph="wifi-slash"
+              tone="warning"
+              reason={t('deploymentTelemetry.offline.title', { machine })}
+              action={{
+                label: t('runs.openMachine'),
+                testID: 'project-deployments.telemetry.open-collector',
+                onPress: () => router.push(machinePageHref({ door: 'rail', target: { machineId: collectorId, serverId: serverId ?? undefined } })),
+              }}
+            />
+          ) : (
+            <Text variant="meta" style={storageFull ? styles.factsAttention : styles.facts} numberOfLines={1} testID="project-deployments.telemetry.collector">
+              {collectorLabelText}
+            </Text>
+          )
         )}
         controls={(
           <View style={styles.barControls}>

@@ -276,7 +276,7 @@ async function answerDeploymentSource(detail: ReturnType<typeof environmentDetai
   const sourceId = detail.environment.projectSourceId;
   homes.answer(scope.serverId, `GET /v1/projects/sources/${encodeURIComponent(sourceId)}`, {
     respondAfter,
-    body: ProjectSourcesReadOutputV1Schema.parse({ ok: true, source: { id: sourceId, revision: 1, name: 'My app', audience: [], createdByAccountId: scope.accountId,
+    body: ProjectSourcesReadOutputV1Schema.parse({ ok: true, source: { id: sourceId, revision: 1, name: 'My app', owner: { kind: 'account', accountId: scope.accountId }, audience: [], createdByAccountId: scope.accountId,
       repository: { provider: { id: 'github', kind: 'github', displayName: 'GitHub', baseUrl: 'https://github.com' },
         repository: { nameWithOwner: 'owner/app' }, protocol: 'https' } }, canManage: true }) });
 }
@@ -306,7 +306,7 @@ it('reuses a checkout registered on another client before its row hint reaches t
   const machineId = detail.environment.controllerMachineId;
   const installationId = detail.targetLinks[0]!.targetLink.members[0]!.installationId;
   const source = {
-    id: detail.environment.projectSourceId, revision: 1, name: 'My app', audience: [], createdByAccountId: scope.accountId,
+    id: detail.environment.projectSourceId, revision: 1, name: 'My app', owner: { kind: 'account' as const, accountId: scope.accountId }, audience: [], createdByAccountId: scope.accountId,
     repository: { provider: { id: 'github', kind: 'github' as const, displayName: 'GitHub', baseUrl: 'https://github.com' },
       repository: { nameWithOwner: 'owner/app' }, protocol: 'https' as const },
   };
@@ -364,7 +364,7 @@ it.each(['opened', 'refused', 'unsupported-forge', 'declined'] as const)('prepar
   const installationId = detail.targetLinks[0]!.targetLink.members[0]!.installationId;
   await publishMachineInventoryForTest(scope, [createMachineFixture({ id: machineId, installationId, activeAt: Date.now(),
     metadata: { host: 'devbox', platform: 'linux', homeDir: '/home/me', happyHomeDir: '/home/me/.happier', happyCliVersion: '0.0.0' } })]);
-  const source = { id: detail.environment.projectSourceId, revision: 1, name: 'My app', audience: [], createdByAccountId: scope.accountId,
+  const source = { id: detail.environment.projectSourceId, revision: 1, name: 'My app', owner: { kind: 'account' as const, accountId: scope.accountId }, audience: [], createdByAccountId: scope.accountId,
     repository: { provider: { id: 'github', kind: 'github' as const, displayName: 'GitHub', baseUrl: 'https://github.com' },
       repository: { nameWithOwner: 'owner/app' }, protocol: 'https' as const } };
   homes.answer(scope.serverId, 'POST /v1/account/project-rows/list', { body: createPlainProjectAccountRowListFixture() });
@@ -5650,7 +5650,8 @@ it('passes the Environment overflow menu into PageHeader\'s canonical menu slot 
     const header = screen.findAllByType(PageHeader).find(node => node.props.testID === 'project-deployments.environment.header');
     expect(header).toBeDefined();
     expect(React.isValidElement(header!.props.menu)).toBe(true);
-    expect((header!.props.menu as React.ReactElement).type).toBe(PageHeaderMenu);
+    expect(screen.findAllByType(PageHeaderMenu).find(node => node.props.triggerTestID === 'project-deployments.environment.menu')).toBeDefined();
+    expect(header!.findByProps({ triggerTestID: 'project-deployments.environment.menu' })).toBeDefined();
     expect(header!.props.actions).toBeUndefined();
     await screen.pressByTestIdAsync('project-deployments.environment.menu');
     await waitForContent(screen, 'project-deployments.environment.menu.settings');

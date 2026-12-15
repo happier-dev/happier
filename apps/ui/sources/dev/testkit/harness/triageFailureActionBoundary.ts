@@ -35,7 +35,8 @@ export function answerTriageFailureCatalogForHome(
 }
 
 /** Keep the declared client Action and its retained owner real beneath the realm transport. */
-export function createTriageFailureActionBoundaryFixture(overrides: Partial<ActionExecutorDeps> = {}): ActionExecutorDeps {
+export function createTriageFailureActionBoundaryFixture(overrides: Partial<ActionExecutorDeps> = {},
+    ui: Partial<PluginClientActionContext['ui']> = {}): ActionExecutorDeps {
     const boundary = createActionExecutorBoundaryFixture(overrides);
     if (!overrides.invokeContributedAction) return boundary;
     const rawDeclaration = PLUGIN_MANIFEST.contributes.actions?.find(action => action.id === TRIAGE_FAILURE_TEST_BINDING.action);
@@ -68,7 +69,7 @@ export function createTriageFailureActionBoundaryFixture(overrides: Partial<Acti
         // This fixture installs only the external UI/Action transport ports used by native failures.
         const context = { plugin: { id: PLUGIN_MANIFEST.id, version: PLUGIN_MANIFEST.version },
             signal: request.signal ?? new AbortController().signal, ephemeralSharedScope: shared,
-            ui: { context: async () => ({ accountScope: { serverId: request.context.serverId, accountId: request.context.expectedAccountId } }),
+            ui: { ...ui, context: async () => ({ accountScope: { serverId: request.context.serverId, accountId: request.context.expectedAccountId } }),
                 executeAction: async (_actionId: string, payload: Readonly<{ action: typeof request.action; input: unknown }>) => {
                     if (!boundary.invokeContributedAction) throw new Error('Unexpected contributed Action');
                     const answer = await boundary.invokeContributedAction({ ...request, action: payload.action, input: payload.input });
@@ -85,6 +86,10 @@ export function createTriageFailureActionBoundaryFixture(overrides: Partial<Acti
 /** The native client realm stays real; nested Account Actions use the screen's Home transport. */
 export function createTriageFailureFrontDoorForTest(
     original: typeof import('@/sync/ops/actions/frontDoorRuntimeActionExecutor'),
+    options: Readonly<{
+        invoke?: NonNullable<ActionExecutorDeps['invokeContributedAction']>;
+        ui?: Partial<PluginClientActionContext['ui']>;
+    }> = {},
 ): typeof original.createFrontDoorActionExecute {
     return (...args) => {
         const real = original.createFrontDoorActionExecute(...args);
@@ -94,8 +99,8 @@ export function createTriageFailureFrontDoorForTest(
             if (actionId !== 'action.invoke' || invocation?.action?.pluginId !== TRIAGE_FAILURE_TEST_BINDING.pluginId
                 || invocation.action.localId !== TRIAGE_FAILURE_TEST_BINDING.action) return real(actionId, input, context);
             if (!boundary) {
-                boundary = createTriageFailureActionBoundaryFixture({ invokeContributedAction: request =>
-                    real('action.invoke', { action: request.action, input: request.input }, request.context) });
+                boundary = createTriageFailureActionBoundaryFixture({ invokeContributedAction: options.invoke
+                    ?? (request => real('action.invoke', { action: request.action, input: request.input }, request.context)) }, options.ui);
                 onTestFinished(() => { boundary = null; });
             }
             return boundary.invokeContributedAction!({ action: invocation.action, input: invocation.input,
