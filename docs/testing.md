@@ -1029,6 +1029,12 @@ The writer logs the recovery command before moving the checked-out ref and
 reconciles the checkout and shared index after publication. Send dependency
 reconciliation conflicts to the dependency refresh owner.
 
+When the writer posts a held-checkout ASK, the landing lane reconciles its
+missing hunks in the live checkout and verifies them against the landed commit.
+A file that still matches the commit's parent is missing those changes. Preserve
+foreign edits and intentional origin-only reversals. Escalate conflicts without
+an owner to P03 ORCH. `--sync-commit` realigns only the shared index.
+
 Generated files that run in the product land with their inputs. The rolling
 writer derives informational output, including the website catalog. Cold entry-load
 workers release their admission and exact checkout lease between stages, and

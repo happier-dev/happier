@@ -326,7 +326,12 @@ async function reconcilePublishedCheckout(cwd, env, commit, options) {
       ] : []),
       ...(lane && review.size ? [
         '',
-        `${lane}, please review these paths separately. Preserve local edits and intentional origin-only reversals. For held plugin declarations, reconcile the daemon database contract with the local source using the bundled plugin generator before restarting.`,
+        `${lane}, reconcile your missing hunks in the live checkout and verify them against the landed commit.`,
+        "A file that still matches the commit's parent is missing those changes.",
+        'Preserve foreign edits and intentional origin-only reversals. Escalate conflicts without an owner to P03 ORCH.',
+        '`--sync-commit` realigns only the shared index.',
+        '',
+        'For held plugin declarations, reconcile the daemon database contract with the local source using the bundled plugin generator before restarting.',
         '',
         ...[...review].map(name => `- ${JSON.stringify(name)}`),
       ] : []),
