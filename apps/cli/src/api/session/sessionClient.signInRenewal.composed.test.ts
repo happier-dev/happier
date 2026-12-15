@@ -4,6 +4,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vite
 import { applyEnvValues, restoreEnvValues, snapshotEnvValues } from '@/testkit/env/envSnapshot';
 import { createTempDir, removeTempDir } from '@/testkit/fs/tempDir';
 import { createPlainSessionFixture } from '@/testkit/backends/sessionFixtures';
+import { Server } from 'socket.io';
 
 const DAY_MS = 24 * 60 * 60 * 1_000;
 const SESSION_ID = 'renewed-session';
@@ -48,6 +49,7 @@ async function startHome() {
       }
       const claims = token ? JSON.parse(Buffer.from(token.split('.')[1] ?? '', 'base64url').toString()) as { sid: string; exp: number } : null;
       if (!claims || revoked.has(claims.sid) || claims.exp * 1_000 <= Date.now()) return reply(401, { error: 'unauthorized' });
+      if (path.startsWith('/v1/access-keys/')) return reply(200, { accessKey: { id: 'existing-key' } });
       return path.endsWith('/pending') ? reply(200, { pending: [{ localId: 'queued-1' }] }) : reply(404, {});
     })(); });
   });
@@ -55,10 +57,15 @@ async function startHome() {
   const address = server.address();
   if (!address || typeof address === 'string') throw new Error('Home fixture did not listen');
   return {
-    url: `http://127.0.0.1:${address.port}`, requests, revoked,
+    url: `http://127.0.0.1:${address.port}`, requests, revoked, server,
+    renewedToken: () => refresh.token,
     holdRenewals() { let open!: () => void; renewalGate = new Promise(resolve => { open = resolve; }); return open; },
     sent: (path: string) => requests.filter(request => request.path.endsWith(path)),
-    async close() { server.closeAllConnections(); await new Promise<void>(resolve => server.close(() => resolve())); },
+    async close() {
+      if (!server.listening) return;
+      server.closeAllConnections();
+      await new Promise<void>(resolve => server.close(() => resolve()));
+    },
   };
 }
 
@@ -114,6 +121,51 @@ describe('a Session that outlives its launch token', () => {
     await writeCredentialsTokenOnly({ token, ...(refreshCredential ? { refreshCredential } : {}) });
   }
   const advanceOneDay = () => vi.setSystemTime(Date.now() + DAY_MS + 60_000);
+
+  it('renews the installed sign-in on reconnect while another requester keeps its own identity', async () => {
+    const launch = issue(owner, 0);
+    await signIn(launch, 'hpr1.sign-in-a.0');
+    const requester = issue({ account: 'account-b', signInId: 'sign-in-b' }, 0, Date.now() + 2 * DAY_MS);
+    const { createAccountSessionClientTransport } = await import('@/api/client/createAccountSessionClientTransport');
+    const installed = createAccountSessionClientTransport(launch)
+      .createSessionSocketTransport({ sessionId: SESSION_ID, machineId: 'machine' });
+    const guest = createAccountSessionClientTransport(requester)
+      .createSessionSocketTransport({ sessionId: 'guest-session', machineId: 'machine' });
+    const io = new Server(home.server, { path: '/v1/updates/' });
+    io.use((socket, next) => {
+      const { sessionId, token } = socket.handshake.auth;
+      const expected = sessionId === SESSION_ID ? home.renewedToken() || launch : requester;
+      next(token === expected ? undefined : new Error('wrong sign-in'));
+    });
+    io.on('connection', socket => {
+      socket.on('ping', (ack: (sessionId: unknown) => void) => ack(socket.handshake.auth.sessionId));
+    });
+    try {
+      await Promise.all([installed.transport.connect(), guest.transport.connect()]);
+      await expect(installed.socket.emitWithAck('ping')).resolves.toBe(SESSION_ID);
+      await expect(guest.socket.emitWithAck('ping')).resolves.toBe('guest-session');
+      const dropped = [installed, guest].map(({ socket }) =>
+        new Promise<void>(resolve => socket.once('disconnect', () => resolve())));
+      io.disconnectSockets(true);
+      await Promise.all(dropped);
+      expect(home.sent('/refresh-credential')).toHaveLength(0);
+      const reconnectStart = home.requests.length;
+      advanceOneDay();
+
+      await installed.transport.connect();
+      await expect(installed.socket.emitWithAck('ping')).resolves.toBe(SESSION_ID);
+      await guest.transport.connect();
+      await expect(guest.socket.emitWithAck('ping')).resolves.toBe('guest-session');
+      expect(home.sent('/refresh-credential')).toHaveLength(1);
+      expect(home.requests.slice(reconnectStart)).toEqual(expect.arrayContaining([
+        { path: `/v1/access-keys/${SESSION_ID}/machine`, token: home.renewedToken(), status: 200 },
+        { path: '/v1/access-keys/guest-session/machine', token: requester, status: 200 },
+      ]));
+    } finally {
+      await Promise.all([installed.transport.destroy(), guest.transport.destroy()]);
+      await io.close();
+    }
+  });
 
   it('keeps its ordinary calls working on one shared renewal, held in memory', async () => {
     const launch = issue(owner, 0);
