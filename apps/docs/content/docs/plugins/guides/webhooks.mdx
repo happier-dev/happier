@@ -14,7 +14,10 @@ contract, not public package or release availability.
 A heartbeat contribution uses `verifier: { kind: 'capabilityUrl_v1' }` and
 `delivery: 'recordReceiptOnly'` without a handler Action. Explicit health-check
 setup enrolls the endpoint through the host; the saved source stores only its
-endpoint id. Obtain its URL through the existing guarded endpoint-read flow.
+endpoint id. If Health setup says plugin webhooks are off on this Home, a Home
+owner can enable them in **Home settings → Features** before saving the check
+again. Obtain the URL through the existing guarded
+endpoint-read flow.
 Treat the complete URL as a secret: possession admits GET or POST without a
 signature or body. Do not place it in source configuration, logs or transcripts.
 In saved-check setup, choose **Reveal address** to view it, then copy the URL or

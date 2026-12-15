@@ -1,7 +1,7 @@
 import { EventEmitter } from "node:events";
 import { describe, expect, it, vi } from "vitest";
 import { PLUGIN_WEBHOOK_AUTOMATION_REPLY_RECEIPT_PATH_V1 } from "@happier-dev/protocol/plugins/webhooks/deliveryV1";
-import { PluginWebhookEndpointConvergeTargetInputV1Schema } from "@happier-dev/protocol/plugins/webhooks/endpointV1";
+import { PLUGIN_WEBHOOK_HEARTBEAT_ENSURE_PATH_V1, PluginWebhookEndpointConvergeTargetInputV1Schema } from "@happier-dev/protocol/plugins/webhooks/endpointV1";
 
 import { createFakeRouteApp, createReplyStub as createBaseReplyStub, getRouteEntry, getRouteHandler } from "../../../testkit/routeHarness";
 import { withAuthenticatedTestApp } from "../../../testkit/sqliteFastify";
@@ -31,6 +31,38 @@ function createReplyStub() {
 }
 
 describe("plugin webhook daemon HTTP routes", () => {
+    it("reports disabled webhook enrollment before publisher admission and endpoint creation", async () => {
+        const verifyPublisher = vi.fn();
+        const authenticateCaller = vi.fn();
+        const ensureHeartbeat = vi.fn();
+        await withAuthenticatedTestApp(
+            app => registerPluginWebhookDaemonRoutes(app, {
+                claim: vi.fn(), renew: vi.fn(), complete: vi.fn(), fail: vi.fn(),
+                checkCorrespondence: vi.fn(), convergeTarget: vi.fn(),
+                verifyPublisher, authenticateCaller, ensureHeartbeat,
+            }, { HAPPIER_FEATURE_PLUGINS__ENABLED: "1", HAPPIER_FEATURE_PLUGINS_WEBHOOKS__ENABLED: "0" }),
+            async app => {
+                const response = await app.inject({
+                    method: "POST",
+                    url: PLUGIN_WEBHOOK_HEARTBEAT_ENSURE_PATH_V1,
+                    headers: { "x-test-user-id": "account-authenticated" },
+                    payload: { caller: CALLER, input: {
+                        webhookContribution: { pluginId: CALLER.pluginId, localId: "heartbeat" },
+                        targetMaterialization: CALLER,
+                        sourceInstanceId: "source-1",
+                        setup: { kind: "capabilityUrlV1", checkId: "check-1" },
+                        idempotencyKey: "heartbeat-enroll-off-1",
+                    } },
+                });
+                expect(response.statusCode).toBe(404);
+                expect(response.json()).toEqual({ error: "feature_unavailable" });
+                expect(verifyPublisher).not.toHaveBeenCalled();
+                expect(authenticateCaller).not.toHaveBeenCalled();
+                expect(ensureHeartbeat).not.toHaveBeenCalled();
+            },
+        );
+    });
+
     it("registers authenticated and feature-gated daemon operations plus plugin correspondence with strict schemas", () => {
         const app = createFakeRouteApp();
         registerPluginWebhookDaemonRoutes(app as never);

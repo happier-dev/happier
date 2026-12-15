@@ -1080,7 +1080,11 @@ claim of installed activation or completed security/loaded-runtime validation.
 Explicit saved-check setup enrolls each heartbeat through the existing webhook
 endpoint owner. The runtime binding uses its captured Account/Home credentials
 and installation publisher proof; source configuration retains the endpoint id,
-not its secret capability URL. The saved-check setup surface reveals the URL
+not its secret capability URL. When the Home's plugin webhook gate is off, the
+authenticated enrollment returns HTTP 404 with `feature_unavailable`. The
+daemon carries this refusal to the Health setup failure row before endpoint
+creation. A generic 404 from an older Home keeps the existing endpoint
+unavailable response. The saved-check setup surface reveals the URL
 only after the person chooses Reveal address, with Copy URL and GET/POST curl
 commands. The whole URL is a secret. The existing endpoint-read flow owns that
 disclosure; it remains unavailable to agent and MCP surfaces.

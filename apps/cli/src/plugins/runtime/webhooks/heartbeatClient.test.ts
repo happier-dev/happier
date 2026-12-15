@@ -189,6 +189,27 @@ describe('finite heartbeat Home client', () => {
     expect(requests).toHaveLength(1);
   });
 
+  it('distinguishes disabled webhooks from older or unrecognized enrollment refusals', async () => {
+    const transport = client();
+    const respond = (status: number, body: unknown) => {
+      reply = (_request, response) => response.writeHead(status, { 'content-type': 'application/json' }).end(JSON.stringify(body));
+    };
+    respond(404, { error: 'feature_unavailable' });
+    await expect(transport.enroll(enrollRequest)).rejects.toMatchObject({
+      code: 'feature_unavailable',
+      data: { message: 'Plugin webhooks are off on this Home. A Home owner can turn them on in Home settings, under Features.' },
+    });
+    respond(404, { error: 'not_found' });
+    await expect(transport.enroll(enrollRequest)).rejects.toMatchObject({
+      code: 'endpoint_unavailable', data: { failureCause: { phase: 'heartbeat.endpoint.enroll', httpStatus: 404 } },
+    });
+    respond(404, { error: 'feature_unavailable', url: 'secret-ping-url' });
+    const rejected: unknown = await transport.enroll(enrollRequest).catch((error: unknown) => error);
+    expect(rejected).toMatchObject({ code: 'endpoint_unavailable' });
+    expect(JSON.stringify(rejected)).not.toContain('secret-ping-url');
+    expect(requests).toHaveLength(3);
+  });
+
   it('rejects an unvalidated failure cause from the credentials boundary', async () => {
     const error = new PluginError({ code: 'endpoint_unavailable' });
     // Credential adapters can reject with externally reconstructed error data.
@@ -199,7 +220,7 @@ describe('finite heartbeat Home client', () => {
     const rejected: unknown = await transport.enroll(enrollRequest).catch((failure: unknown) => failure);
     expect(JSON.stringify(rejected)).not.toContain('private-credential-value');
     expect(rejected).toMatchObject({ code: 'endpoint_unavailable', data: { failureCause: {
-      phase: 'heartbeat.endpoint.credentials', errorCode: 'endpoint_unavailable', httpStatus: null,
+      phase: 'heartbeat.endpoint.credentials', errorCode: null, httpStatus: null,
     } } });
     expect(requests).toHaveLength(0);
   });

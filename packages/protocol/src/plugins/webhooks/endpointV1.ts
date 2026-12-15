@@ -276,6 +276,10 @@ export type PluginWebhookHeartbeatReadInputV1 = z.infer<typeof PluginWebhookHear
 export type PluginWebhookHeartbeatReadResultV1 = z.infer<typeof PluginWebhookHeartbeatReadResultV1Schema>;
 export const PLUGIN_WEBHOOK_HEARTBEAT_READ_PATH_V1 = '/v1/daemon/plugins/webhooks/heartbeat/read' as const;
 export const PLUGIN_WEBHOOK_HEARTBEAT_ENSURE_PATH_V1 = '/v1/daemon/plugins/webhooks/heartbeat/ensure' as const;
+export const PLUGIN_WEBHOOK_HEARTBEAT_DISABLED_V1 = { error: 'feature_unavailable' } as const;
+export const PluginWebhookHeartbeatDisabledV1Schema = lazyZodSchema(() => z.strictObject({
+  error: z.literal(PLUGIN_WEBHOOK_HEARTBEAT_DISABLED_V1.error),
+}));
 
 /** Exact record-only endpoint administration; capability URLs never cross this service seam. */
 export const PluginWebhookHeartbeatManageInputV1Schema = lazyZodSchema(() => {

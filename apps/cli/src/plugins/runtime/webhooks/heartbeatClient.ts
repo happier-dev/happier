@@ -15,6 +15,7 @@ import {
   type PluginWebhookHeartbeatManageResultV1,
   PluginWebhookEndpointEnsureInputV1Schema,
   PluginWebhookEndpointEnsureResultV1Schema,
+  PluginWebhookHeartbeatDisabledV1Schema,
   PluginWebhookHeartbeatReadInputV1Schema,
   PluginWebhookHeartbeatReadResultV1Schema,
 } from '@happier-dev/protocol/plugins/webhooks/endpointV1';
@@ -120,6 +121,15 @@ export function createPluginWebhookHeartbeatClient(params: Readonly<{
         return { webhookEndpointId: result.webhookEndpointId };
       } catch (error) {
         signal?.throwIfAborted();
+        if (axios.isAxiosError<unknown>(error) && error.response?.status === 404) {
+          const disabled = PluginWebhookHeartbeatDisabledV1Schema.safeParse(error.response.data);
+          if (disabled.success) {
+            throw new PluginError({
+              code: disabled.data.error,
+              message: 'Plugin webhooks are off on this Home. A Home owner can turn them on in Home settings, under Features.',
+            });
+          }
+        }
         // Axios errors retain request credentials and the capability URL in their
         // response; retain only the canonical content-free cause at this seam.
         throw endpointUnavailable(error, 'heartbeat.endpoint.enroll');

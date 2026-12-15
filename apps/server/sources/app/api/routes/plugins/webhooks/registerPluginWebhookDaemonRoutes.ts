@@ -3,7 +3,7 @@ import { z } from "zod/mini";
 import { PLUGIN_WEBHOOK_AUTOMATION_REPLY_RECEIPT_PATH_V1, PluginWebhookAutomationReplyReceiptRequestV1Schema, PluginWebhookClaimRequestV1Schema, PluginWebhookClaimResultV1Schema, PluginWebhookCompleteRequestV1Schema, PluginWebhookFailRequestV1Schema, PluginWebhookRenewRequestV1Schema, PluginWebhookRenewResultV1Schema, PluginWebhookSettleResultV1Schema, type PluginWebhookClaimRequestV1, type PluginWebhookClaimResultV1 } from '@happier-dev/protocol/plugins/webhooks/deliveryV1';
 import { PluginMachineMaterializationRefV1Schema } from '@happier-dev/protocol/plugins/availability/materializationRefV1';
 import { PluginWebhookEndpointCheckCorrespondenceInputV1Schema, PluginWebhookEndpointCheckCorrespondenceResultV1Schema, PluginWebhookEndpointConvergeTargetInputV1Schema, PluginWebhookEndpointConvergeTargetResultV1Schema, PluginWebhookPluginSurfaceActionHttpPathsV1 } from '@happier-dev/protocol/plugins/webhooks/endpointV1';
-import { PLUGIN_WEBHOOK_HEARTBEAT_ENSURE_PATH_V1, PLUGIN_WEBHOOK_HEARTBEAT_READ_PATH_V1, PluginWebhookEndpointEnsureInputV1Schema, PluginWebhookEndpointEnsureResultV1Schema, PluginWebhookHeartbeatReadInputV1Schema, PluginWebhookHeartbeatReadResultV1Schema } from '@happier-dev/protocol/plugins/webhooks/endpointV1';
+import { PLUGIN_WEBHOOK_HEARTBEAT_DISABLED_V1, PLUGIN_WEBHOOK_HEARTBEAT_ENSURE_PATH_V1, PLUGIN_WEBHOOK_HEARTBEAT_READ_PATH_V1, PluginWebhookHeartbeatDisabledV1Schema, PluginWebhookEndpointEnsureInputV1Schema, PluginWebhookEndpointEnsureResultV1Schema, PluginWebhookHeartbeatReadInputV1Schema, PluginWebhookHeartbeatReadResultV1Schema } from '@happier-dev/protocol/plugins/webhooks/endpointV1';
 import { PLUGIN_WEBHOOK_HEARTBEAT_MANAGE_PATH_V1, PluginWebhookHeartbeatManageInputV1Schema, PluginWebhookHeartbeatManageResultV1Schema } from '@happier-dev/protocol/plugins/webhooks/endpointV1';
 
 import { createServerFeatureGatePreHandler } from "@/app/features/catalog/serverFeatureGate";
@@ -166,11 +166,15 @@ export function registerPluginWebhookDaemonRoutes(
     };
 
     app.post(PLUGIN_WEBHOOK_HEARTBEAT_ENSURE_PATH_V1, {
-        preHandler: authenticatedWebhookPreHandler,
+        preHandler: [app.authenticate, createServerFeatureGatePreHandler("plugins.webhooks", env, PLUGIN_WEBHOOK_HEARTBEAT_DISABLED_V1)],
         schema: {
             querystring: EmptyQuerySchema,
             body: z.strictObject({ caller: PluginMachineMaterializationRefV1Schema, input: PluginWebhookEndpointEnsureInputV1Schema }),
-            response: { 200: z.union([PluginWebhookEndpointEnsureResultV1Schema, PluginWebhookHeartbeatReadResultV1Schema]), 401: z.null() },
+            response: {
+                200: z.union([PluginWebhookEndpointEnsureResultV1Schema, PluginWebhookHeartbeatReadResultV1Schema]),
+                401: z.null(),
+                404: PluginWebhookHeartbeatDisabledV1Schema,
+            },
         },
     }, async (request, reply) => {
         noStore(reply);
