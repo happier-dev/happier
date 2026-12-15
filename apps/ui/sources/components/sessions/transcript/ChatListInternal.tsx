@@ -7,7 +7,7 @@ import { Dimensions, Platform, View } from 'react-native';
 import { useCallback } from 'react';
 import type { Message } from '@/sync/domains/messages/messageTypes';
 import { sync, type SessionViewportAnchorSnapshot } from '@/sync/sync';
-import { useSessionCatchingUpNewer, useSessionTailContiguousBoundary } from '@/sync/store/hooks';
+import { useLocalSetting, useSessionCatchingUpNewer, useSessionTailContiguousBoundary } from '@/sync/store/hooks';
 import { useSessionScreenIsFocused } from '@/components/sessions/shell/useSessionScreenIsFocused';
 import { useSuggestedRepliesAnsweredResolver } from '@/components/sessions/transcript/suggestedReplies';
 import { useSessionActionFieldOptionsForRowHeight } from '@/components/sessions/actions/useSessionActionFieldOptions';
@@ -305,6 +305,7 @@ export const ChatListInternal = React.memo((props: ChatListInternalProps) => {
 
     const transcriptMessageSelection = useOptionalTranscriptSelectionState();
     const transcriptContentMaxWidth = useLayoutMaxWidth();
+    const uiFontScale = useLocalSetting('uiFontScale');
     const [isLoadingOlder, setIsLoadingOlder] = React.useState(false);
     const [listLayoutHeight, setListLayoutHeight] = React.useState(0);
     const [listLayoutWidthPx, setListLayoutWidthPx] = React.useState(() => {
@@ -1255,7 +1256,7 @@ export const ChatListInternal = React.memo((props: ChatListInternalProps) => {
         resolveActionDraftFieldOptions,
         resolveSuggestedRepliesAnswered,
         resolveThinkingExpanded,
-        rowFontScaleKey: resolveFontScaleKey(),
+        rowFontScaleKey: resolveFontScaleKey(uiFontScale),
         rowWidthBucket: listLayoutWidthBucket,
         sessionActive: props.sessionActive,
         sessionId: props.sessionId,
