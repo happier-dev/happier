@@ -54,15 +54,20 @@ function noticeDeadline(
     return stored?.policyVersion === version ? stored.firstServedAt + identity.noticeDays * RETENTION_DAY_MS : null;
 }
 
-/** Project the stored Account window, or the window that serving this notice would start. */
+/**
+ * Project the stored Account window, or the window that serving this notice would start.
+ * `recorded` tells the server whether serving this notice still has to start the window.
+ */
 export async function readSessionRetentionNoticeDeadline(
     identity: SessionRetentionNoticeIdentity,
     accountId: string,
     servedAt: Date,
-): Promise<number> {
+): Promise<Readonly<{ deadline: number; recorded: boolean }>> {
     const row = await db.simpleCache.findUnique({ where: { key: noticeKey(accountId) }, select: { value: true } });
-    return noticeDeadline(identity, policyVersion(identity), row?.value)
-        ?? servedAt.getTime() + identity.noticeDays * RETENTION_DAY_MS;
+    const stored = noticeDeadline(identity, policyVersion(identity), row?.value);
+    return stored === null
+        ? { deadline: servedAt.getTime() + identity.noticeDays * RETENTION_DAY_MS, recorded: false }
+        : { deadline: stored, recorded: true };
 }
 
 /** A successful notice response starts the Account's window once for this policy version. */

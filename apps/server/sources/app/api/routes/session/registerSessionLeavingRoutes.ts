@@ -72,8 +72,8 @@ async function readNoticeRule(accountId: string, now: Date, env: NodeJS.ProcessE
     });
     if (!rule || policy.startsAt === undefined) return null;
     const notice = { mode, startsAt: policy.startsAt, noticeDays: rule.noticeDays, retentionDays: rule.retentionDays };
-    const deadline = await readSessionRetentionNoticeDeadline(notice, accountId, now);
-    return { rule: { ...rule, floorAt: Math.max(rule.floorAt, deadline) }, notice };
+    const { deadline, recorded } = await readSessionRetentionNoticeDeadline(notice, accountId, now);
+    return { rule: { ...rule, floorAt: Math.max(rule.floorAt, deadline) }, notice, recorded };
 }
 
 function latestActivityMs(updatedAt: Date, lastActiveAt: Date) {
@@ -106,7 +106,15 @@ export function registerSessionLeavingRoutes(app: Fastify) {
         const userId = request.userId;
         const notice = await readNoticeRule(request.userId, now, await readRequestHomeEnv(request));
         if (!notice) return reply.code(404).send({ error: 'Retention notice unavailable' });
-        const { rule, notice: identity } = notice;
+        const { rule, notice: identity, recorded } = notice;
+        // The first successful notice for this policy starts the Account window; later pages reuse that receipt.
+        const recordDelivery = () => {
+            if (recorded) return;
+            reply.raw.once('finish', () => {
+                void recordDeliveredSessionRetentionNotice(identity, userId, now)
+                    .catch(() => request.log.warn('Session retention notice delivery could not be recorded'));
+            });
+        };
 
         const { limit = 50, cursor, projection } = request.query ?? {};
         const afterId = cursor ? decodeV2SessionListCursorV1(cursor) : null;
@@ -127,10 +135,7 @@ export function registerSessionLeavingRoutes(app: Fastify) {
             ]);
             const { updatedAt, lastActiveAt } = totals._max;
             const page = rows.slice(0, limit);
-            reply.raw.once('finish', () => {
-                void recordDeliveredSessionRetentionNotice(identity, userId, now)
-                    .catch(() => request.log.warn('Session retention notice delivery could not be recorded'));
-            });
+            recordDelivery();
             return reply.send({
                 rule,
                 count: totals._count,
@@ -156,10 +161,7 @@ export function registerSessionLeavingRoutes(app: Fastify) {
         ]);
         const { updatedAt, lastActiveAt } = totals._max;
         const page = rows.slice(0, limit);
-        reply.raw.once('finish', () => {
-            void recordDeliveredSessionRetentionNotice(identity, userId, now)
-                .catch(() => request.log.warn('Session retention notice delivery could not be recorded'));
-        });
+        recordDelivery();
         return reply.send({
             rule,
             count: totals._count,

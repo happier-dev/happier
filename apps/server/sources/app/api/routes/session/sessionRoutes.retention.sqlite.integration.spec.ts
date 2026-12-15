@@ -20,6 +20,7 @@ import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { auth } from '@/app/auth/auth';
 import { db } from '@/storage/db';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
+import { observeSqliteRequests } from '@/testkit/observeSqliteRequests';
 import { preparePlainAccountApiTokenLabel } from '@/testkit/privateLabelFixture';
 import { readRetentionPolicyFromEnv } from '@/app/retention/config/readRetentionPolicyFromEnv';
 import { readSessionRetentionNoticeDeadline, recordDeliveredSessionRetentionNotice } from '@/app/retention/sessionRetentionNoticeDelivery';
@@ -210,6 +211,58 @@ describe('session retention routes', () => {
         expect((await invoke()).reply.statusCode).toBe(404);
     });
 
+    it('reads the Account notice receipt once per leaving page after the first served notice', async () => {
+        const now = Date.now();
+        const dayMs = 86_400_000;
+        const startsAt = now + dayMs;
+        const activity = new Date(now - 62 * dayMs);
+        vi.stubEnv('HAPPIER_SERVER_RETENTION__ENABLED', 'true');
+        vi.stubEnv('HAPPIER_SERVER_RETENTION__DRY_RUN', 'false');
+        vi.stubEnv('HAPPIER_SERVER_RETENTION__STARTS_AT', new Date(startsAt).toISOString());
+        vi.stubEnv('HAPPIER_SERVER_RETENTION__SESSIONS__MODE', 'remove_cloud_copy');
+        vi.stubEnv('HAPPIER_SERVER_RETENTION__SESSIONS__INACTIVITY_DAYS', '60');
+        vi.stubEnv('HAPPIER_SERVER_RETENTION__NOTICE_DAYS', '30');
+        const identity = { mode: 'remove_cloud_copy' as const, startsAt, noticeDays: 30, retentionDays: 60 };
+
+        await db.account.createMany({ data: [{ id: 'receipt-served' }, { id: 'receipt-fresh' }] });
+        await recordDeliveredSessionRetentionNotice(identity, 'receipt-served', new Date(now - 30 * dayMs));
+        for (const accountId of ['receipt-served', 'receipt-fresh']) {
+            for (const suffix of ['a', 'b']) {
+                await db.session.create({ data: {
+                    id: `${accountId}-${suffix}`, tag: `${accountId}-${suffix}`, seq: 2, metadata: '{}', accountId,
+                    updatedAt: activity, lastActiveAt: activity, currentStorageState: 'hosted',
+                } });
+            }
+        }
+
+        const receiptRequests: string[] = [];
+        const stop = observeSqliteRequests({ before: request => {
+            if (request.model === 'SimpleCache' && JSON.stringify(request.args).includes('retention.session-notice')) receiptRequests.push(request.action);
+        } });
+        try {
+            await withAuthenticatedTestApp(registerSessionLeavingRoutes, async app => {
+                const read = async (userId: string, query: string) => {
+                    const response = await app.inject({ url: `/v2/sessions/leaving?${query}`, headers: { 'x-test-user-id': userId } });
+                    expect(response.statusCode).toBe(200);
+                    return response.json() as { count: number; sessions: Array<{ id: string }>; nextCursor: string | null };
+                };
+                const first = await read('receipt-served', 'limit=1');
+                const second = await read('receipt-served', `limit=1&cursor=${encodeURIComponent(first.nextCursor!)}`);
+                expect([...first.sessions, ...second.sessions].map(row => row.id)).toEqual(['receipt-served-a', 'receipt-served-b']);
+                expect(second.nextCursor).toBeNull();
+                // A post-response receipt write starts after the reply finishes; let any such follow-up reach the database.
+                await new Promise(resolve => setTimeout(resolve, 100));
+                expect(receiptRequests).toEqual(['findUnique', 'findUnique']);
+
+                receiptRequests.length = 0;
+                await read('receipt-fresh', 'projection=ids');
+                await expect.poll(async () => (await readSessionRetentionNoticeDeadline(identity, 'receipt-fresh', new Date(now + dayMs))).recorded)
+                    .toBe(true);
+                expect(receiptRequests.filter(action => action !== 'findUnique')).toHaveLength(1);
+            });
+        } finally { stop(); }
+    });
+
     it('serves a second notice and sweeps the same Session after publishing its native history again', async () => {
         const now = new Date('2026-12-13T12:00:00Z');
         const dayMs = 86_400_000;
@@ -260,7 +313,7 @@ describe('session retention routes', () => {
                 expect(firstNotice.rule.floorAt).toBe(nextDay);
                 const identity = { mode: 'remove_cloud_copy' as const, startsAt, noticeDays, retentionDays };
                 const firstSweepAt = new Date(nextDay + 1);
-                await expect.poll(() => readSessionRetentionNoticeDeadline(identity, owner.id, firstSweepAt)).toBe(nextDay);
+                await expect.poll(async () => (await readSessionRetentionNoticeDeadline(identity, owner.id, firstSweepAt)).deadline).toBe(nextDay);
                 vi.setSystemTime(firstSweepAt);
                 await sweep(firstSweepAt);
                 const detail = () => read(`/v2/sessions/${session.id}`);
