@@ -814,9 +814,22 @@ export function readWorkspacePackageInputFingerprint({
   identityRepoDir = env.HAPPIER_STACK_RUNTIME_IDENTITY_REPO_DIR,
   installedDependencyRepoDir,
   resolveTypeScriptCliInvocationImpl = resolveTypeScriptCliInvocation,
+  inputParts,
 }) {
-  const hash = createHash('sha256');
-  hash.update('happier:workspace-package-build:v3\0');
+  const fingerprint = createHash('sha256');
+  // The same bytes also feed one digest per input part, so a rebuild can name
+  // the part that changed. The fingerprint itself is unchanged by the parts.
+  const parts = new Map();
+  const partHash = name => {
+    if (!inputParts) return fingerprint;
+    if (!parts.has(name)) parts.set(name, createHash('sha256'));
+    const part = parts.get(name);
+    return { update(data) { fingerprint.update(data); part.update(data); return this; } };
+  };
+  // This orchestrator's own bytes are not hashed: an edit to retention, locking
+  // or reporting here rebuilt every package on every host (3de3025bca4). Bump
+  // this version when a change here alters what a compilation emits.
+  fingerprint.update('happier:workspace-package-build:v3\0');
   const packageJson = JSON.parse(readFileSync(join(packageDir, 'package.json'), 'utf8'));
   const inputPaths = readWorkspaceBuildInputs(packageDir, {
     includeShippedFiles,
@@ -835,7 +848,8 @@ export function readWorkspacePackageInputFingerprint({
   // The canonical selector's @typescript installation owns the actual native
   // executable and launcher helpers. Its launcher alone is not tool identity.
   const compilerInstallationDir = dirname(dirname(dirname(compilerPath)));
-  const buildOwnerPaths = ['ensureWorkspacePackagesBuilt.mjs', 'buildTypeScriptPackageDist.mjs', 'pruneRetiredCompilerOutputs.mjs', 'workspaceOutputScriptArgs.mjs'].map(name => {
+  // The modules that invoke the compiler and shape its output directory.
+  const buildOwnerPaths = ['buildTypeScriptPackageDist.mjs', 'pruneRetiredCompilerOutputs.mjs', 'workspaceOutputScriptArgs.mjs'].map(name => {
     const capturedPath = identitySourceRepoDir && join(identitySourceRepoDir, 'scripts/workspaces', name);
     return capturedPath && existsSync(capturedPath) ? capturedPath : fileURLToPath(new URL(`./${name}`, import.meta.url));
   });
@@ -864,13 +878,18 @@ export function readWorkspacePackageInputFingerprint({
     compilerPackageJson,
     ...buildOwnerPaths,
   ])].sort((a, b) => identityPathFor(a) < identityPathFor(b) ? -1 : identityPathFor(a) > identityPathFor(b) ? 1 : 0);
+  const packageRoot = `${resolve(packageDir)}${sep}`;
+  const pathPart = path => path === compilerPath || path === compilerPackageJson ? 'compiler'
+    : buildOwnerPaths.includes(path) ? 'build-owners'
+      : resolve(path).startsWith(packageRoot) ? 'sources' : 'other-inputs';
   for (const path of paths) {
     const identityPath = identityPathFor(path);
     const stat = lstatSync(path, { bigint: true });
-    hash.update(`${identityPath}\0${stat.mode}\0${readWorkspaceBuildFileDigestAtStat(path, stat)}\0`);
+    partHash(pathPart(path)).update(`${identityPath}\0${stat.mode}\0${readWorkspaceBuildFileDigestAtStat(path, stat)}\0`);
   }
-  hash.update(`compiler-installation:${identityPathFor(compilerInstallationDir)}\0`);
-  digestDirectory(compilerInstallationDir, hash, { followSymlinks: true });
+  const compiler = partHash('compiler');
+  compiler.update(`compiler-installation:${identityPathFor(compilerInstallationDir)}\0`);
+  digestDirectory(compilerInstallationDir, compiler, { followSymlinks: true });
   // Installation policy is not a package's dependency identity: unrelated UI
   // lock/patch updates must not invalidate every workspace. Reuse the installed
   // closure owner. Runtime dependencies consume bytes; development and peer
@@ -887,7 +906,7 @@ export function readWorkspacePackageInputFingerprint({
     dependencies: { ...packageJson.peerDependencies, ...packageJson.devDependencies },
   }).filter(dependency => !dependency.declaredSpec.startsWith('workspace:') && !runtimeDependencyNames.has(dependency.name));
   for (const [dependencies, declarationsOnly] of [[runtimeDependencies, false], [declarationDependencies, true]]) {
-    hash.update(readSourceRuntimeDependencyIdentity({
+    partHash('external-dependencies').update(readSourceRuntimeDependencyIdentity({
       imports: dependencies.map(dependency => ({ path: dependency.name, resolveFrom })),
       declarationsOnly,
       identityPathFor,
@@ -896,6 +915,7 @@ export function readWorkspacePackageInputFingerprint({
   const dependencyIdentity = dependencyIdentityPathFor ?? identityPathFor;
   for (const dependencyDir of [...dependencyDirs].sort((a, b) => dependencyIdentity(a).localeCompare(dependencyIdentity(b)))) {
     const identityDependencyDir = dependencyIdentity(dependencyDir);
+    const hash = partHash(`declarations:${identityDependencyDir}`);
     hash.update(`dependency:${identityDependencyDir}\0`);
     const metadata = JSON.parse(readFileSync(join(dependencyDir, 'package.json'), 'utf8'));
     hash.update(JSON.stringify(Object.fromEntries(
@@ -904,7 +924,21 @@ export function readWorkspacePackageInputFingerprint({
     )));
     digestDependencyOutputs(dependencyDir, metadata, hash, { declarationsOnly: true });
   }
-  return hash.digest('hex');
+  if (inputParts) for (const [name, part] of [...parts].sort(([a], [b]) => a.localeCompare(b))) inputParts[name] = part.digest('hex');
+  return fingerprint.digest('hex');
+}
+
+/** The input parts whose digests differ from an earlier build record, or
+ * null when that record predates per-part digests. */
+function changedWorkspaceInputParts(previous, current) {
+  if (!previous || typeof previous !== 'object' || !current) return null;
+  return [...new Set([...Object.keys(previous), ...Object.keys(current)])].filter(name => previous[name] !== current[name]).sort();
+}
+
+function changedWorkspaceDependencyOutputs(previous, current) {
+  if (!Array.isArray(previous)) return null;
+  const before = new Map(previous.map(entry => [entry.packageDir, entry.fingerprint]));
+  return current.filter(entry => before.get(entry.packageDir) !== entry.fingerprint).map(entry => `output:${entry.packageDir}`);
 }
 
 function collectOutputDigests(distDir, expectedTargetMatches) {
@@ -1347,10 +1381,11 @@ async function captureWorkspacePackage({ monorepoRoot, packageDir, dependencyDir
     const captureDependencyDirs = dependencyDirs.map(dir => join(repoDir, relative(monorepoRoot, dir)));
     const packageJson = await readJson(join(capturePackageDir, 'package.json'));
     const identityRepoDir = env.HAPPIER_STACK_RUNTIME_IDENTITY_REPO_DIR || monorepoRoot;
+    const inputParts = {};
     const inputFingerprint = readWorkspacePackageInputFingerprint({ packageDir: capturePackageDir, dependencyDirs: captureDependencyDirs, env,
-      identitySourceRepoDir: repoDir, identityRepoDir, installedDependencyRepoDir: monorepoRoot });
+      identitySourceRepoDir: repoDir, identityRepoDir, installedDependencyRepoDir: monorepoRoot, inputParts });
     const builtDependencies = readWorkspaceBuiltDependencies({ monorepoRoot: repoDir, dependencyDirs: captureDependencyDirs });
-    return { packageDir: capturePackageDir, dependencyDirs: captureDependencyDirs, repoDir, inputFingerprint, builtDependencies,
+    return { packageDir: capturePackageDir, dependencyDirs: captureDependencyDirs, repoDir, inputFingerprint, inputParts, builtDependencies,
       packageJson, ...resolveWorkspacePackageOutputMetadata(packageDir, packageJson, join(packageDir, 'dist')),
       env: { ...env, HAPPIER_STACK_REPO_DIR: repoDir,
         HAPPIER_WORKSPACE_CAPTURE_SOURCE_REPO_DIR: monorepoRoot,
@@ -1632,6 +1667,16 @@ async function consumeWorkspacePackageBuildInputs({
       requireCompleteDigests: true, allowQaFailure: false,
     }) && publishedDependencyOutputsMatch(distDir, builtDependencies);
   const priorRecord = refreshOnly || checkOnly ? await readJson(join(distDir, BUILD_INPUT_RECORD)) : null;
+  // The record this preparation replaces: this tree's own, else the newest
+  // shared output of the package on this host. It names what changed.
+  const readComparedRecord = async () => {
+    const local = await readJson(join(distDir, BUILD_INPUT_RECORD)).catch(() => null);
+    if (local) return local;
+    const cacheDir = join(getCanonicalHomeDirFromEnv(env), 'cache', 'workspace-package-output');
+    const latest = await readSharedPackageOutputLatestEntry(cacheDir, initialPackageJson.name).catch(() => null);
+    return latest ? await readJson(join(cacheDir, latest, BUILD_INPUT_RECORD)).catch(() => null) : null;
+  };
+  const comparedRecord = force ? null : await readComparedRecord();
 
   if (!initialPackageJson?.scripts?.build) {
     throw new Error(
@@ -1765,6 +1810,7 @@ async function consumeWorkspacePackageBuildInputs({
       buildMode: refreshOnly ? priorRecord.buildMode ?? 'strict' : buildMode === 'source-dev' ? 'qa-runtime' : buildMode,
       builtAt: refreshOnly ? priorRecord.builtAt : new Date().toISOString(),
       fingerprint: inputFingerprint,
+      inputParts: capture.inputParts,
       dependencies: builtDependencies,
       outputs: refreshOnly && tmpDistDir === distDir
         ? priorRecord.outputs
@@ -1821,8 +1867,13 @@ async function consumeWorkspacePackageBuildInputs({
   });
 
 
+  const changedInputs = force || !comparedRecord ? null : refreshOnly
+    ? changedWorkspaceDependencyOutputs(comparedRecord.dependencies, builtDependencies)
+    : comparedRecord.fingerprint === inputFingerprint
+      ? changedWorkspaceDependencyOutputs(comparedRecord.dependencies, builtDependencies)
+      : changedWorkspaceInputParts(comparedRecord.inputParts, capture.inputParts);
   return { built: !refreshOnly, refreshed: refreshOnly, reason: refreshOnly ? 'runtime-outputs-refreshed' : 'rebuilt',
-    invalidation: force ? 'forced' : state.invalidation };
+    invalidation: force ? 'forced' : state.invalidation, changedInputs };
 }
 
 function workspacePackageBuildStateCurrent(state) {
@@ -2048,6 +2099,30 @@ async function preparePlannedProtocolExports(plan, packageJsonByDir, { env, publ
   }
 }
 
+/** One line per preparation pass in the job output: how many package outputs
+ * were current, reused, refreshed or rebuilt, and the inputs that caused it. */
+function summarizeWorkspacePackageOutcomes(outcomes, { detailed = false } = {}) {
+  const counts = { current: 0, reused: 0, refreshed: 0, rebuilt: 0, other: 0 };
+  const causes = new Map();
+  const lines = [];
+  for (const { packageName, reason, invalidation, changedInputs } of outcomes) {
+    const kind = reason === 'already-built' || reason === 'no-expected-files' || reason === 'concurrent_build_already_completed' ? 'current'
+      : reason === 'shared-output-reused' ? 'reused'
+        : reason === 'runtime-outputs-refreshed' ? 'refreshed'
+          : reason === 'rebuilt' ? 'rebuilt' : 'other';
+    counts[kind] += 1;
+    if (kind !== 'rebuilt' && kind !== 'refreshed') continue;
+    const named = changedInputs?.length ? changedInputs : [invalidation ?? 'unknown'];
+    for (const cause of named) causes.set(cause, (causes.get(cause) ?? 0) + 1);
+    if (detailed) lines.push(`[workspace-build] ${packageName}: ${kind} (${invalidation}; ${named.join(', ')})\n`);
+  }
+  if (counts.reused + counts.refreshed + counts.rebuilt + counts.other === 0) return '';
+  const ranked = [...causes].sort(([a, x], [b, y]) => y - x || a.localeCompare(b)).map(([cause, count]) => `${cause} x${count}`);
+  return `${lines.join('')}[workspace-build] ${outcomes.length} package outputs: ${counts.current} current, ${counts.reused} reused, `
+    + `${counts.refreshed} refreshed, ${counts.rebuilt} rebuilt${counts.other ? `, ${counts.other} other` : ''}`
+    + `${ranked.length ? `; because: ${ranked.join(', ')}` : ''}\n`;
+}
+
 async function ensureWorkspacePackageNamesBuiltPass(monorepoRoot, packageNames, {
   quiet,
   env,
@@ -2071,6 +2146,7 @@ async function ensureWorkspacePackageNamesBuiltPass(monorepoRoot, packageNames, 
 }) {
   const built = [];
   const refreshed = [];
+  const outcomes = [];
   const pluginFailures = [];
   const stalePackages = new Map();
   let firstBuildError;
@@ -2158,11 +2234,14 @@ async function ensureWorkspacePackageNamesBuiltPass(monorepoRoot, packageNames, 
       }
       await onPackageBuildResult?.({ packageDir: resolvedPackageDir, packageName, ...result,
         elapsedMs: performance.now() - startedAt, queueWaitMs: startedAt - queuedAt });
+      outcomes.push({ packageName, ...result });
       if (result.built && packageName) built.push(packageName);
       if (result.stalePackage) stalePackages.set(packageName, result.stalePackage);
       else stalePackages.delete(packageName);
       if (result.refreshed && packageName) refreshed.push(packageName);
     });
+  const summary = summarizeWorkspacePackageOutcomes(outcomes, { detailed: !quiet });
+  if (summary) process.stderr.write(summary);
 
   return {
     built: [...new Set(built)].sort((left, right) => left.localeCompare(right)),

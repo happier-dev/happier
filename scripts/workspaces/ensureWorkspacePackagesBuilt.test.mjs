@@ -3914,6 +3914,91 @@ test('a recorded build remains valid after source edits but not after a dependen
   assert.equal(isWorkspacePackageOutputValid(parent, input), false);
 });
 
+test('package fingerprints follow the compiler owners, not the build orchestrator\'s own bytes', (t) => {
+  // 3de3025bca4 changed only a retention constant in the orchestrator and
+  // invalidated every workspace package output on every host.
+  const repoRoot = mkdtempSync(join(tmpdir(), 'happier-workspace-build-owner-identity-'));
+  t.after(() => rmSync(repoRoot, { recursive: true, force: true }));
+  writePnpmWorkspaceFixture(repoRoot, { private: true, workspaces: ['packages/*'] });
+  const packageDir = join(repoRoot, 'packages', 'example');
+  mkdirSync(join(packageDir, 'src'), { recursive: true });
+  writeFileSync(join(packageDir, 'package.json'), JSON.stringify({ name: '@happier-dev/example', main: './dist/index.js', scripts: { build: 'fixture-build' } }));
+  writeFileSync(join(packageDir, 'src', 'index.ts'), 'export const value = 1;\n');
+  const ownersDir = join(repoRoot, 'scripts', 'workspaces');
+  mkdirSync(ownersDir, { recursive: true });
+  for (const name of ['ensureWorkspacePackagesBuilt.mjs', 'buildTypeScriptPackageDist.mjs', 'pruneRetiredCompilerOutputs.mjs', 'workspaceOutputScriptArgs.mjs']) {
+    writeFileSync(join(ownersDir, name), readFileSync(fileURLToPath(new URL(`./${name}`, import.meta.url))));
+  }
+  const fingerprint = () => readWorkspacePackageInputFingerprint({ packageDir, identitySourceRepoDir: repoRoot });
+  const original = fingerprint();
+  writeFileSync(join(ownersDir, 'ensureWorkspacePackagesBuilt.mjs'), '// retention 12 hours instead of 48\n', { flag: 'a' });
+  assert.equal(fingerprint(), original, 'an orchestrator-only edit keeps every package output');
+  writeFileSync(join(ownersDir, 'buildTypeScriptPackageDist.mjs'), '// a compiler invocation change\n', { flag: 'a' });
+  assert.notEqual(fingerprint(), original, 'the compiler invocation owner still invalidates');
+});
+
+test('each rebuild names the input part that invalidated it, and the job prints one summary line', async (t) => {
+  // P03 2026-12-14: a comparable CLI run rebuilt 73 of 78 package outputs and
+  // nothing said which input invalidated them.
+  const repoRoot = mkdtempSync(join(tmpdir(), 'happier-workspace-invalidation-cause-'));
+  t.after(() => rmSync(repoRoot, { recursive: true, force: true }));
+  withPatchedProcessEnv(t, { HAPPIER_STACK_CANONICAL_HOME_DIR: join(repoRoot, '.canonical-home') });
+  writePnpmWorkspaceFixture(repoRoot, { private: true, workspaces: ['packages/*', 'apps/*'] });
+  writeFileSync(join(repoRoot, 'pnpm-lock.yaml'), '# fixture\n');
+  for (const app of ['cli', 'ui', 'server']) {
+    const dir = join(repoRoot, 'apps', app);
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, 'package.json'), JSON.stringify({ name: `@fixture/${app}` }));
+  }
+  const leaf = join(repoRoot, 'packages', 'leaf');
+  const parent = join(repoRoot, 'packages', 'parent');
+  for (const [dir, name, dependencies] of [[leaf, 'leaf', {}], [parent, 'parent', { '@happier-dev/leaf': 'workspace:*' }]]) {
+    mkdirSync(join(dir, 'src'), { recursive: true });
+    writeFileSync(join(dir, 'src', 'index.ts'), 'export const value = 1;\n');
+    writeFileSync(join(dir, 'package.json'), JSON.stringify({
+      name: `@happier-dev/${name}`, main: './dist/index.js', types: './dist/index.d.ts', scripts: { build: 'fixture-build' }, dependencies,
+    }));
+  }
+  const results = [];
+  const written = [];
+  t.mock.method(process.stderr, 'write', chunk => { written.push(String(chunk)); return true; });
+  const prepare = () => ensureWorkspacePackagesBuiltByName(repoRoot, ['@happier-dev/parent'], {
+    quiet: true,
+    onPackageBuildResult: result => { results.push(result); },
+    workspaceBuildBoundary: {
+      async prepareEnv(_dir, env) { return { ...env }; },
+      // Compiler boundary only: the declaration follows the authored source.
+      async runPackageBuild(dir, { env }) {
+        const source = readFileSync(join(dir, 'src', 'index.ts'), 'utf8');
+        writeFileSync(join(env.HAPPIER_WORKSPACE_DIST_OUTPUT_DIR, 'index.js'), source);
+        writeFileSync(join(env.HAPPIER_WORKSPACE_DIST_OUTPUT_DIR, 'index.d.ts'), `// ${source}`);
+      },
+    },
+  });
+  const outcome = name => results.findLast(result => result.packageName === `@happier-dev/${name}`);
+  await prepare();
+  assert.equal(outcome('parent').changedInputs, null, 'nothing earlier to compare with');
+
+  results.length = 0;
+  written.length = 0;
+  writeFileSync(join(leaf, 'src', 'index.ts'), 'export const value = 2;\n');
+  await prepare();
+  assert.equal(outcome('leaf').reason, 'rebuilt');
+  assert.deepEqual(outcome('leaf').changedInputs, ['sources']);
+  assert.equal(outcome('parent').reason, 'rebuilt');
+  assert.equal(outcome('parent').changedInputs.length, 1, outcome('parent').changedInputs.join(', '));
+  assert.match(outcome('parent').changedInputs[0], /^declarations:.*packages\/leaf$/);
+  const summary = written.join('').split('\n').filter(line => line.startsWith('[workspace-build] 2 package outputs:'));
+  assert.equal(summary.length, 1, written.join(''));
+  assert.match(summary[0], /0 current, 0 reused, 0 refreshed, 2 rebuilt; because: declarations:.*packages\/leaf x1, sources x1$/);
+
+  results.length = 0;
+  writeFileSync(join(parent, 'src', 'index.ts'), 'export const value = 3;\n');
+  await prepare();
+  assert.equal(outcome('leaf').reason, 'already-built');
+  assert.deepEqual(outcome('parent').changedInputs, ['sources']);
+});
+
 test('package output identity survives a byte-identical dependency generation switch', async (t) => {
   withPatchedProcessEnv(t, { HAPPIER_WORKSPACE_DIST_BUILD_LOCK_WAIT_ALLOWED: null });
   const root = mkdtempSync(join(tmpdir(), 'workspace-install-generation-identity-'));
