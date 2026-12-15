@@ -58,19 +58,23 @@ export function resolveSpawnLaunchProfileDefaults(input: Readonly<{
   });
   if (!resolved.ok) return { ok: false,
     result: refuseSpawnLaunchProfile({ profileId, reason: resolved.reason }, resolved.message) };
-  // Fresh legacy launches retain their caller-projected compatibility path.
-  // Resume callers have only the stored identity, so restore its admitted row.
-  if (resolved.kind !== 'slim' && !input.options.existingSessionId) return { ok: true, options: input.options };
+  // Fresh legacy requests can already carry a caller-projected environment.
+  // Preserve their admission when there is no matching definition to apply.
+  const allowLegacyFreshLaunch = resolved.kind === 'legacy' && !input.options.existingSessionId;
   const profile = resolved.kind === 'slim' ? resolved.profile
     : input.profilesSnapshot?.visibleProfiles.find(candidate => candidate.id === profileId);
-  if (!profile) return { ok: false, result: refuseSpawnLaunchProfile({ profileId, reason: 'profile_resume_unavailable' },
-    `Launch profile '${profileId}' is unavailable for resume`) };
+  if (!profile) {
+    if (allowLegacyFreshLaunch) return { ok: true, options: input.options };
+    return { ok: false, result: refuseSpawnLaunchProfile({ profileId, reason: 'profile_resume_unavailable' },
+      `Launch profile '${profileId}' is unavailable for resume`) };
+  }
 
   const targetKey = buildBackendTargetKeyV2(input.effectiveBackendTarget);
   const readTargetDefault = <T>(values: Readonly<Record<string, T>>): T | undefined => (
     values[targetKey]
   );
   if (!isProfileCompatibleWithBackendTarget(profile, input.effectiveBackendTarget)) {
+    if (allowLegacyFreshLaunch) return { ok: true, options: input.options };
     return { ok: false, result: refuseSpawnLaunchProfile({ profileId, reason: 'profile_target_incompatible' },
       `Launch profile '${profileId}' is not compatible with '${targetKey}'`) };
   }

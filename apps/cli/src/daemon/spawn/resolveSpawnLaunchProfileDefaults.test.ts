@@ -30,16 +30,20 @@ const profile = {
 };
 
 describe('resolveSpawnLaunchProfileDefaults', () => {
-  it('restores retained legacy profile environment on resume through the admitted profile snapshot', () => {
+  it.each([
+    { name: 'a new session', request: {}, expectedEndpoint: 'https://provider.example' },
+    { name: 'a resumed session', request: { existingSessionId: 'session' }, expectedEndpoint: 'https://provider.example' },
+    { name: 'a new session with an explicit override', request: { environmentVariables: { CUSTOM_ENDPOINT: 'https://override.example' } }, expectedEndpoint: 'https://override.example' },
+  ])('resolves retained legacy profile environment for $name', ({ request, expectedEndpoint }) => {
     const legacy = AIBackendProfileSchema.parse({ id: 'custom-profile', name: 'Custom provider',
       environmentVariables: [{ name: 'CUSTOM_ENDPOINT', value: 'https://provider.example' }], createdAt: 0, updatedAt: 0 });
     const rawSettings = { profiles: [legacy] };
     const result = resolveSpawnLaunchProfileDefaults({
-      options: { ...baseOptions, existingSessionId: 'session', profileId: legacy.id },
+      options: { ...baseOptions, ...request, profileId: legacy.id },
       effectiveBackendTarget: baseOptions.backendTarget!, rawSettings,
       profilesSnapshot: readProfilesFromAccountSettings(rawSettings),
     });
-    expect(result).toMatchObject({ ok: true, options: { environmentVariables: { CUSTOM_ENDPOINT: 'https://provider.example' } } });
+    expect(result).toMatchObject({ ok: true, options: { environmentVariables: { CUSTOM_ENDPOINT: expectedEndpoint } } });
   });
 
   it('allows an unspecified native target and applies its profile environment', () => {
