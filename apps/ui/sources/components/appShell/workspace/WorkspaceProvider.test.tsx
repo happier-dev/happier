@@ -53,7 +53,7 @@ import { setActiveServer } from '@/sync/domains/server/serverRuntime';
 import { AppShellPluginUiProjectionValueProvider } from '../plugins/AppShellPluginUiProjection';
 import { EMPTY_PLUGIN_UI_PROJECTION, type PluginUiSurfacePlacementProjection } from '@/sync/domains/plugins/ui/projection';
 import { WorkspaceShell } from './WorkspaceShell';
-import { captureMountedWorkspaceAction, invokeWorkspaceAction } from './workspaceActionRuntime';
+import { captureMountedWorkspaceAction, invokeWorkspaceAction, openWorkspaceHrefOrElse } from './workspaceActionRuntime';
 import { clearActiveUnsavedChangesGuard, setActiveUnsavedChangesGuard, type ActiveUnsavedChangesGuard } from '@/utils/navigation/runGuardedNavigation';
 import { useUnsavedChangesBeforeRemoveGuard } from '@/utils/navigation/useUnsavedChangesBeforeRemoveGuard';
 import { KeyboardShortcutProvider, useKeyboardCommand, type KeyboardCommandId } from '@/keyboard';
@@ -3294,6 +3294,42 @@ describe('consumed workspace navigation owner', () => {
             await act(async () => { history.replaceState(history.state, '', '/'); });
             expect(location.pathname).toBe('/');
             expect(screen.root.findByType('CurrentLocation').props.pathname).toBe('/');
+        } finally { await screen.unmount(); }
+    });
+    it('keeps Welcome at Home when sign-out retires the nested Settings route', async () => {
+        boundary.platform = 'web';
+        boundary.pathname = '/settings/account';
+        boundary.params = {};
+        const location = { pathname: boundary.pathname, search: '', hash: '' };
+        const history = {
+            state: null as unknown,
+            replaceState(state: unknown, _unused: string, href?: string | URL | null) {
+                history.state = state;
+                if (href) location.pathname = new URL(href, 'https://happier.test').pathname;
+            },
+            pushState(state: unknown, unused: string, href: string) { history.replaceState(state, unused, href); },
+            go() {},
+        };
+        installBrowserBoundary({ location, history, sessionStorage: { getItem: () => 'main' } });
+        const catalog = resolveCompactAppDestinations({ pages: [], builtins: {
+            externalSessions: false, inbox: false, workflows: false, friends: false,
+        } });
+        const element = (enabled: boolean) => <WorkspaceProvider enabled={enabled} catalog={catalog}><div /></WorkspaceProvider>;
+        const screen = await renderScreen(element(true));
+        try {
+            // The Account lifecycle's before-mutation route reaches the mounted workspace.
+            await act(async () => {
+                await openWorkspaceHrefOrElse('/', () => { throw new Error('Expected the mounted workspace to own sign-out navigation'); });
+            });
+            expect(location.pathname).toBe('/');
+            // When the private scene withdraws, Expo can publish its nested index.
+            // Its navigation boundary has the public root only if the workspace handed it over.
+            await act(async () => {
+                boundary.pathname = boundary.mirrors.at(-1) ?? '/settings';
+                history.replaceState(history.state, '', boundary.pathname);
+                await screen.update(element(false));
+            });
+            expect(location.pathname).toBe('/');
         } finally { await screen.unmount(); }
     });
     it('admits the current browser location when readiness arrives before the Expo URL mirror', async () => {

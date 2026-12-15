@@ -1,3 +1,4 @@
+import { ACCOUNT_SIGN_INS_LOGOUT_HTTP_PATH_V1 } from '@happier-dev/protocol/auth/accountSignIns';
 import { parseRecoveryKey } from '@happier-dev/protocol/auth/recoveryKey';
 import { createPlainSessionOwnerMetadataEnvelopeV1, createSessionOwnerMetadataV1, projectSessionSharedMetadataV1 } from '@happier-dev/protocol';
 import { SESSION_METADATA_LAYOUT_VERSION_V1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
@@ -988,29 +989,76 @@ test('a fresh browser can open the standalone recovery-key route and restore an 
 });
 
 test('firstOpen.F14.returning | firstOpen.03.F14 reopens the recovery-key way after signing out on the same device', async ({ page, browser }) => {
+    test.setTimeout(240_000);
+    if (!server) throw new Error('F14 requires an isolated disposable Home');
+    const home = server.baseUrl;
     await openApp(page);
+    const signup = page.waitForResponse(response => response.url() === new URL('/v1/auth', home).href
+        && response.request().method() === 'POST' && response.ok(), { timeout: 60_000 });
+    void signup.catch(() => {});
     await page.getByTestId('welcome-primary-start').click();
-    await expectHome(page);
-
-    const returningContext = await browser.newContext();
+    const { token } = await (await signup).json() as { token: string };
+    const headers = { authorization: `Bearer ${token}` };
+    let returningContext: Awaited<ReturnType<typeof browser.newContext>> | undefined;
+    let stage = 'reading the original Account and recovery key';
+    const errors: Error[] = [];
     try {
-        const returning = await returningContext.newPage();
+        await expectHome(page);
         const key = await revealRecoveryKey(page);
+        const accountId = (await page.getByTestId('settings-account-id').innerText()).trim();
+        if (!accountId) throw new Error('Fixture Account ID is missing');
+        stage = 'signing in on the returning device for the first time';
+        returningContext = await browser.newContext({ reducedMotion: 'reduce' });
+        const returning = await returningContext.newPage();
         await openApp(returning);
         await openRecoveryKeyWay(returning);
         await enterRecoveryKey(returning, key);
 
+        stage = 'signing out from Account settings';
         await openApp(returning, '/settings/account');
+        const signOut = returning.waitForResponse(response => response.url() === new URL(ACCOUNT_SIGN_INS_LOGOUT_HTTP_PATH_V1, home).href
+            && response.request().method() === 'POST', { timeout: 60_000 });
+        void signOut.catch(() => {});
         await returning.getByTestId('settings-account-logout').click();
-        const greeting = returning.getByText(/^(Welcome back\.|Good to see you\.|Glad you're here\.|Welcome home\.)$/);
-        await expect(greeting).toBeVisible();
+        const welcome = returning.getByTestId('welcome-decision-panel').filter({ visible: true });
+        const approve = returning.getByTestId('actions.confirmation-review.decision-approve').filter({ visible: true });
+        await expect(approve.or(welcome).first()).toBeVisible({ timeout: 60_000 });
+        if (await approve.isVisible()) {
+            await approve.click();
+            await expect(approve).toBeHidden();
+        }
+        expect((await signOut).status()).toBe(200);
+        stage = 'waiting for returning Welcome';
+        await waitForWelcomeMethods(returning);
+        await expect(returning.getByText(/^(Welcome back\.|Good to see you\.|Glad you're here\.|Welcome home\.)$/)).toBeVisible();
+
+        stage = 'signing back in with the recovery key and reaching Home';
         await openRecoveryKeyWay(returning);
         await enterRecoveryKey(returning, key);
+        stage = 'checking the recovered Account at Settings';
+        await openApp(returning, '/settings/account');
+        expect((await returning.getByTestId('settings-account-id').innerText()).trim()).toBe(accountId);
     } catch {
-        throw new Error('The returning device did not lead with recovery key after sign-out and reach Home again');
+        // Locator failures can include the recovery key.
+        errors.push(new Error(`Returning recovery stopped while ${stage}`));
     } finally {
-        await returningContext.close();
+        try {
+            // The original device retains the bearer used to erase its fixture Account.
+            const deletion = await fetch(new URL('/v1/auth/account/delete', home), {
+                method: 'POST', headers: { ...headers, 'content-type': 'application/json' },
+                body: JSON.stringify({ confirmation: 'DELETE' }),
+            });
+            const readback = await fetch(new URL('/v1/account/profile', home), { headers });
+            if (deletion.status !== 200 || readback.status !== 401) {
+                errors.push(new Error(`Fixture Account erasure returned ${deletion.status}, bearer readback returned ${readback.status}`));
+            }
+        } catch {
+            errors.push(new Error('Could not verify fixture Account erasure'));
+        } finally {
+            await returningContext?.close().catch(() => { errors.push(new Error('Could not close the returning browser context')); });
+        }
     }
+    if (errors.length > 0) throw new AggregateError(errors, errors.map(error => error.message).join('\n'));
 });
 
 test('firstOpen.02.F6 | firstOpen.03.F12 | firstOpen.F12.inviteOutcomes remembers first open on the invitation route and preserves its invalid outcome', async ({ page }) => {

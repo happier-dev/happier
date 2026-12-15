@@ -318,8 +318,10 @@ export function WorkspaceProvider(props: Readonly<{
             const path = projected.split(/[?#]/)[0]!;
             // Only a scene that draws no body (the workspace hosts it) may keep another instance's params.
             const routeParams = hostsBrowserHistory ? hostedRouteParams(path) : null;
+            // The index also presents Welcome after credential removal. Hand it to Expo
+            // when leaving another scene so its Settings navigator cannot publish a stale index.
             const pathParams = !hostsBrowserHistory ? null : path === latest.current.pathname ? routeParams ?? {}
-                : hostsActiveRoute.current ? routeParams : null;
+                : path !== '/' && hostsActiveRoute.current ? routeParams : null;
             if (pathParams) {
                 const { expoHref } = latest.current;
                 setMirrorLead(projected === expoHref ? null : { href: projected, expoHref, pathParams });
