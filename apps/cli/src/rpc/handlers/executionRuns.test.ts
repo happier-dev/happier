@@ -47,8 +47,9 @@ import { seedTestServerProfile } from '@/testkit/serverProfiles';
 import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
 import { ProviderEnforcedPermissionHandler } from '@/agent/permissions/providerEnforced/handler';
 import { projectAccountRowsReadHttpResponse } from '@/workspaces/projectAccountRows.testkit';
+import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
 import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
-import { clearActiveAccountSettingsSnapshot, setActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
+import { clearActiveAccountSettingsSnapshot, getActiveAccountSettingsSnapshot, setActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { runGit } from '@/scm/rpc/__tests__/testRpcHarness';
 import { createScmBackendRegistry, type ScmBackendRegistry } from '@/scm/registry';
 import type { ScmBackend, ScmRepoDetection } from '@/scm/types';
@@ -60,6 +61,11 @@ import { createHostScmCommandRunner, runWithScmCommandRunner } from '@/scm/runti
 import * as sessionRpcTransport from '@/session/transport/rpc/sessionRpc';
 import { waitForExecutionRun } from '@/session/services/executionRuns';
 import { ExecutionRunWaitResultSchema } from '@happier-dev/protocol/execution/runs/responseSchemas';
+import {
+  ExecutionRunTurnStreamReadResponseSchema,
+  type ExecutionRunTurnStreamEvent,
+  type ExecutionRunTurnStreamReadRequest,
+} from '@happier-dev/protocol/execution/runs/streaming';
 import { createSessionRunReportPolicyReader } from '@/api/sessionFollowCreationPreferences';
 import { DEFAULT_SESSION_AUTO_FOLLOW_PREFERENCES_V1, DEFAULT_SESSION_FOLLOW_CREATION_POLICIES_V1 } from '@happier-dev/protocol/sessions/follow/accountFollow';
 import { createProjectSessionRuntimeFixture } from '@/daemon/testkit/projectSessionRuntimeFixture';
@@ -194,7 +200,9 @@ async function prepareTranscriptCommitLaunch(): Promise<{ credentials: { token: 
     settingsVersion: 1, loadedAtMs: 1, settingsSecretsReadKeys: [],
     scopeKey: resolveAccountSettingsScopeKey(credentials),
     promptLibraryCatalog: { status: 'ready', rows: [{ revision: 1,
-      record: { key: 'voice', value: { v: 1, scope: { kind: 'voice' }, entries: [] } } }],
+      record: { key: 'voice', value: { v: 1, scope: { kind: 'voice' }, entries: [] } } },
+      // A Review start reads the Account's own reviewer Role changes; this Account made none.
+      { revision: 1, record: { key: 'role-overrides', value: { v: 1, overrides: {} } } }],
       tombstones: [], diagnostics: [] },
   });
   const { fetchSessionById } = await import('@/session/transport/http/sessionsHttp');
@@ -221,6 +229,30 @@ async function prepareTranscriptCommitLaunch(): Promise<{ credentials: { token: 
 }
 
 const createEncryptedRpcTestClient = createEncryptedRpcTestClientBase;
+
+async function readCompletedVoiceTurn(
+  client: ReturnType<typeof createEncryptedRpcTestClient>,
+  runId: string,
+  streamId: string,
+) {
+  const events: ExecutionRunTurnStreamEvent[] = [];
+  let cursor = 0;
+  while (true) {
+    const response = await client.call<unknown, ExecutionRunTurnStreamReadRequest>(SESSION_RPC_METHODS.EXECUTION_RUN_STREAM_READ, {
+      runId, streamId, cursor, maxEvents: 128, waitForEvents: true,
+    });
+    const page = ExecutionRunTurnStreamReadResponseSchema.parse(response);
+    expect(page.streamId).toBe(streamId);
+    expect(page.events.find((event) => event.t === 'error')).toBeUndefined();
+    events.push(...page.events);
+    cursor = page.nextCursor;
+    if (page.done) {
+      const final = events.find((event) => event.t === 'voice_output' && event.output.kind === 'turn_final');
+      expect(final).toBeDefined();
+      return { events, final };
+    }
+  }
+}
 
 function createDetachedRunRpcTestClient(options: Parameters<typeof createEncryptedRpcTestClientBase>[0]) {
   const machineId = 'execution-run-machine';
@@ -254,6 +286,46 @@ type TestExecutionRunHandlerContext = Parameters<typeof registerExecutionRunHand
   >;
 }>;
 
+// A running Session reports its applied Agent and model (runHostSessionRuntime);
+// a child start that names no model reads them. `modelId: null` is the Agent's default model.
+const createRunningSessionInteractionHost = (
+  sessionId: string,
+  metadata: Parameters<typeof createTestMetadata>[0] = {},
+): NonNullable<TestExecutionRunHandlerContext['sessionInteractionHost']> => {
+  const session = createMutableApiSessionClientFixture({
+    sessionId, metadata: createTestMetadata({ path: defaultExecutionRunTestCwd, ...metadata }),
+  });
+  return {
+    session,
+    machineId: 'execution-run-machine',
+    permissionHandler: new ProviderEnforcedPermissionHandler(session, { logPrefix: '[Execution Run test]' }),
+    readAppliedChildSelection: async () => ({
+      status: 'applied', backendTarget: { kind: 'builtInAgent', agentId: 'claude' }, modelId: null, connectedServices: null,
+    }),
+  };
+};
+
+// The Session and Machine hosts both read their own Account through the operation they opened with.
+const createOwnAccountSettingsResolver = (
+  installedCredentials?: { token: string; encryption: null },
+): NonNullable<TestExecutionRunHandlerContext['resolveAccountSettingsSnapshot']> => {
+  let operation: ReturnType<typeof createInvocationSavedSecretOperationContextV1> | undefined;
+  const readOwn = () => {
+    const credentials = installedCredentials ?? transcriptLaunch?.credentials;
+    const active = getActiveAccountSettingsSnapshot();
+    return credentials && active
+      ? { credentials, snapshot: { ...active, scopeKey: resolveAccountSettingsScopeKey(credentials) } } : null;
+  };
+  return Object.assign(async () => readOwn()?.snapshot ?? null, {
+    readOperationContext: () => {
+      const own = readOwn();
+      if (!own) return null;
+      return operation ??= createInvocationSavedSecretOperationContextV1({ ...own,
+        serverHttpBaseUrl: configuration.apiServerUrl, isCurrent: async () => true });
+    },
+  });
+};
+
 const registerExecutionRunHandlers = (
   rpc: Parameters<typeof registerExecutionRunHandlersBase>[0],
   ctx: TestExecutionRunHandlerContext,
@@ -269,6 +341,9 @@ const registerExecutionRunHandlers = (
     runtimeAccountId: 'execution-run-test-account',
     ...baseCtx,
     cwd,
+    ...(baseCtx.sessionId !== null && !baseCtx.sessionInteractionHost
+      ? { sessionInteractionHost: createRunningSessionInteractionHost(baseCtx.sessionId) } : {}),
+    resolveAccountSettingsSnapshot: baseCtx.resolveAccountSettingsSnapshot ?? createOwnAccountSettingsResolver(),
     readPromptCredentials: baseCtx.readPromptCredentials ?? (async () => transcriptLaunch?.credentials ?? null),
     getServerFeaturesSnapshot: baseCtx.getServerFeaturesSnapshot ?? (() => voiceEnabledServerSnapshot),
     // The Account run-report preference read is an HTTP boundary; the default Account choice is Important.
@@ -2299,21 +2374,9 @@ describe('executionRuns session RPC handlers', () => {
     });
     expect(streamStart.streamId, JSON.stringify(streamStart)).toMatch(/^stream_/);
 
-    const read = await client.call<any, any>(SESSION_RPC_METHODS.EXECUTION_RUN_STREAM_READ, {
-      runId: started.runId,
-      streamId: streamStart.streamId,
-      cursor: 0,
-      maxEvents: 128,
-    });
-    expect(read.done).toBe(true);
-    const turnFinal = (read.events as any[]).find(
-      (event) => event.t === 'voice_output' && event.output?.kind === 'turn_final',
-    ) ?? null;
-    const sideEffect = (read.events as any[]).find(
-      (event) => event.t === 'voice_output' && event.output?.kind === 'side_effect',
-    ) ?? null;
-    expect(turnFinal?.output?.text).toBe('Hello.');
-    expect(sideEffect).toBeNull();
+    const read = await readCompletedVoiceTurn(client, started.runId, streamStart.streamId);
+    expect(read.final).toMatchObject({ output: { text: 'Hello.' } });
+    expect(read.events.some((event) => event.t === 'voice_output' && event.output.kind === 'side_effect')).toBe(false);
   });
 
   it('hydrates cached voice replay summaries on the daemon before the first streamed turn', async () => {
@@ -2674,14 +2737,7 @@ describe('executionRuns session RPC handlers', () => {
       displayMessage: 'Persist only this clean user turn',
     });
     expect(streamStart.streamId, JSON.stringify(streamStart)).toEqual(expect.any(String));
-    const read = await client.call<any, any>(SESSION_RPC_METHODS.EXECUTION_RUN_STREAM_READ, {
-      runId: started.runId,
-      streamId: streamStart.streamId,
-      cursor: 0,
-      maxEvents: 128,
-    });
-
-    expect(read.done).toBe(true);
+    await readCompletedVoiceTurn(client, started.runId, streamStart.streamId);
     expect(committedUserTurns).toHaveLength(1);
     expect(committedUserTurns[0]?.text).toBe('Persist only this clean user turn');
     expect(committedUserTurns[0]?.meta).toMatchObject({
@@ -2941,18 +2997,8 @@ describe('executionRuns session RPC handlers', () => {
       runId: started.runId,
       message: 'Hi',
     });
-    const read1 = await client.call<any, any>(SESSION_RPC_METHODS.EXECUTION_RUN_STREAM_READ, {
-      runId: started.runId,
-      streamId: stream1.streamId,
-      cursor: 0,
-      maxEvents: 128,
-    });
-    expect(read1.done).toBe(true);
-    expect((read1.events as any[]).find(
-      (event) => event.t === 'voice_output' && event.output?.kind === 'turn_final',
-    )?.output?.text).toBe(
-      'Hello.',
-    );
+    const read1 = await readCompletedVoiceTurn(client, started.runId, stream1.streamId);
+    expect(read1.final).toMatchObject({ output: { text: 'Hello.' } });
 
     const stopped = await client.call<any, any>(SESSION_RPC_METHODS.EXECUTION_RUN_STOP, { runId: started.runId });
     expect(stopped.ok).toBe(true);
@@ -2972,18 +3018,8 @@ describe('executionRuns session RPC handlers', () => {
       resume: true,
     });
     expect(stream2.streamId).toMatch(/^stream_/);
-    const read2 = await client.call<any, any>(SESSION_RPC_METHODS.EXECUTION_RUN_STREAM_READ, {
-      runId: started.runId,
-      streamId: stream2.streamId,
-      cursor: 0,
-      maxEvents: 128,
-    });
-    expect(read2.done).toBe(true);
-    expect((read2.events as any[]).find(
-      (event) => event.t === 'voice_output' && event.output?.kind === 'turn_final',
-    )?.output?.text).toBe(
-      'Hello.',
-    );
+    const read2 = await readCompletedVoiceTurn(client, started.runId, stream2.streamId);
+    expect(read2.final).toMatchObject({ output: { text: 'Hello.' } });
   });
 
   it('resumes voice_agent streams after commit when the run stores a voice_agent_sessions resume handle', async () => {
@@ -3046,13 +3082,7 @@ describe('executionRuns session RPC handlers', () => {
       runId: started.runId,
       message: 'Hi',
     });
-    const read1 = await client.call<any, any>(SESSION_RPC_METHODS.EXECUTION_RUN_STREAM_READ, {
-      runId: started.runId,
-      streamId: stream1.streamId,
-      cursor: 0,
-      maxEvents: 128,
-    });
-    expect(read1.done).toBe(true);
+    await readCompletedVoiceTurn(client, started.runId, stream1.streamId);
 
     const committed = await client.call<any, any>(SESSION_RPC_METHODS.EXECUTION_RUN_ACTION, {
       runId: started.runId,
@@ -3082,18 +3112,8 @@ describe('executionRuns session RPC handlers', () => {
     });
     expect(stream2.streamId).toMatch(/^stream_/);
 
-    const read2 = await client.call<any, any>(SESSION_RPC_METHODS.EXECUTION_RUN_STREAM_READ, {
-      runId: started.runId,
-      streamId: stream2.streamId,
-      cursor: 0,
-      maxEvents: 128,
-    });
-    expect(read2.done).toBe(true);
-    expect((read2.events as any[]).find(
-      (event) => event.t === 'voice_output' && event.output?.kind === 'turn_final',
-    )?.output?.text).toBe(
-      'Hello.',
-    );
+    const read2 = await readCompletedVoiceTurn(client, started.runId, stream2.streamId);
+    expect(read2.final).toMatchObject({ output: { text: 'Hello.' } });
     expect(loadCalls.chat).toEqual(['chat_provider_session_1']);
     expect(loadCalls.commit).toEqual(['commit_provider_session_1']);
   });
@@ -4121,6 +4141,7 @@ describe('executionRuns session RPC handlers', () => {
 
     const started = await client.call<any, any>(SESSION_RPC_METHODS.EXECUTION_RUN_START, {
       intent: 'delegate',
+      instructions: 'Continue the existing delegate task.',
       modelSelection: null,
       backendTarget: { kind: 'builtInAgent', agentId: 'claude' },
       permissionMode: 'read_only',
@@ -4129,7 +4150,7 @@ describe('executionRuns session RPC handlers', () => {
       ioMode: 'request_response',
       resumeHandle: { kind: 'provider_session.v1', backendTarget: { kind: 'builtInAgent', agentId: 'claude' }, providerSessionId: 'vendor_1' },
     });
-    expect(started.runId, JSON.stringify(started)).toMatch(/^run_/);
+    expect(started.runId, JSON.stringify(started)).toEqual(expect.stringMatching(/^run_/));
     expect(calls.loadSession).toEqual(['vendor_1']);
     expect(calls.startSession).toBe(0);
   });
@@ -4187,6 +4208,8 @@ describe('installed Account Review custody for another Account Run on this Machi
         persistedReview = ReviewArtifactBodyV1Schema.parse(JSON.parse(content.body));
         return { status: 200, data: { success: true, headerVersion: 2, bodyVersion: 2 } };
       }
+      // Creating the reviewer Session reads the Home's Session defaults; this Home sets none.
+      if (path === '/v1/home/governance/get') return { status: 200, data: { homeDefaults: null } };
       const [item] = ReviewCommentMutationBatchRequestV1Schema.parse(body).items;
       if (!item?.principalHeader) throw new Error('Missing Workflow Review principal');
       const principal = ReviewCommentPrincipalHeaderV1Schema.parse(JSON.parse(Buffer.from(item.principalHeader, 'base64url').toString('utf8')));
@@ -4255,7 +4278,7 @@ describe('installed Account Review custody for another Account Run on this Machi
     if (roundAccess === undefined) {
       expect(run, run?.error?.message).toMatchObject({ installedReviewCustody: 'refused', status: 'succeeded' });
       expect(stored?.structural).toMatchObject({ accountId: 'bob', runId: started.runId });
-      expect(mutations.mock.calls.map(([url]) => new URL(String(url)).pathname)).toEqual([
+      expect(mutations.mock.calls.map(([url]) => new URL(String(url)).pathname).filter(path => path.startsWith('/v1/reviews/'))).toEqual([
         '/v1/reviews/comments/mutations/prepareBatch', '/v1/reviews/comments/mutations/commitBatch',
       ]);
     } else if (roundAccess) {
@@ -4292,6 +4315,7 @@ describe('installed Account Review custody for another Account Run on this Machi
           createBackend: () => createStaticBackend(findings),
           sendAcp: async () => {},
           actionApprovalDeps: realDeps,
+          resolveAccountSettingsSnapshot: createOwnAccountSettingsResolver({ token: aliceToken, encryption: null }),
           onManagerCreated: created => { manager = created; },
         });
       },
@@ -4335,6 +4359,7 @@ describe('installed Account Review custody for another Account Run on this Machi
           createBackend: () => createStaticBackend(findings),
           sendAcp: async () => {},
           actionApprovalDeps: realDeps,
+          resolveAccountSettingsSnapshot: createOwnAccountSettingsResolver({ token: aliceToken, encryption: null }),
           onManagerCreated: created => { manager = created; },
         });
       },
@@ -4391,6 +4416,14 @@ describe('installed Account Review custody for another Account Run on this Machi
       return { status: 200, data: { success: true, headerVersion: 2, bodyVersion: 2 } };
     });
     onTestFinished(() => { get.mockRestore(); post.mockRestore(); });
+    // The Session froze its reviewer Role at creation, so charlie's start reaches the round settlement
+    // without reading an Account this host has no sign-in for.
+    const reviewer = resolveRoleSelectionV1({ roleId: 'reviewer',
+      defaultEngine: { agentTargetKey: 'agent:happier.agent.claude/claude' } });
+    if (!reviewer.ok) throw new Error('Built-in reviewer is unavailable');
+    const sessionInteractionHost = createRunningSessionInteractionHost(sessionId, {
+      work: { sessionRolesV1: { overrides: {}, sessionRoles: { reviewer: reviewer.selection }, notes: '' } },
+    });
     let startHandler: ((request: unknown, context: unknown) => Promise<unknown>) | undefined;
     createEncryptedRpcTestClientBase({
       scopePrefix: sessionId,
@@ -4401,7 +4434,7 @@ describe('installed Account Review custody for another Account Run on this Machi
           return register(method, handler, ...rest);
         }) as typeof rpc.registerHandler;
         registerExecutionRunHandlers(rpc, {
-          sessionId, cwd: process.cwd(), parentProvider: 'claude', runtimeAccountId: 'bob',
+          sessionId, cwd: process.cwd(), parentProvider: 'claude', runtimeAccountId: 'bob', sessionInteractionHost,
           readPromptCredentials: async () => credentials,
           createBackend: () => stop
             ? createTestExecutionRunHostRuntime({ onWaitForTurnCompletion: () => new Promise(() => {}) })

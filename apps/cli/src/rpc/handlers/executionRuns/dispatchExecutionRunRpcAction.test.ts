@@ -2077,6 +2077,7 @@ describe('createExecutionRunRpcActionExecutor', () => {
       v: 1 as const,
       machineId: 'machine_1',
       generatedAt: 2_000,
+      previewChangedAt: 1_500,
       refreshState: 'idle' as const,
       entries: [],
       diagnostics: [],
