@@ -17,6 +17,17 @@ import { RELEASE_NODES } from '../pipeline/release/release-graph.mjs';
 const workflows = new URL('../../.github/workflows/', import.meta.url);
 const workflow = (name) => parse(readFileSync(new URL(`../../.github/workflows/${name}.yml`, import.meta.url), 'utf8'));
 
+test('release history jobs omit historical blobs while retaining full trusted history', () => {
+  const { jobs } = workflow('release');
+  for (const id of ['hotfix_analysis', 'coordinator']) {
+    const { with: checkout } = jobs[id].steps.find(({ uses }) => uses?.startsWith('actions/checkout@'));
+    assert.equal(checkout.filter, 'blob:none', id);
+    assert.equal(checkout['fetch-depth'], 0, id);
+    assert.equal(checkout['persist-credentials'], false, id);
+    assert.equal(checkout.ref, '${{ job.workflow_sha }}', id);
+  }
+});
+
 test('F2 the release dispatch has an independent node lane for each graph placement', () => {
   const release = workflow('release');
   assert.ok(release.on.workflow_dispatch.inputs.nodes);

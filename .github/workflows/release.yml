@@ -175,13 +175,15 @@ jobs:
       contents: read
       actions: read
     steps:
-      - name: Checkout trusted workflow control
+      - &checkout_release_history
+        name: Checkout trusted workflow control
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           repository: ${{ job.workflow_repository }}
           ref: ${{ job.workflow_sha }}
           persist-credentials: false
           fetch-depth: 0
+          filter: blob:none
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version-file: .node-version
@@ -224,13 +226,7 @@ jobs:
       contents: read
       actions: read
     steps:
-      - name: Checkout trusted workflow control
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
-        with:
-          repository: ${{ job.workflow_repository }}
-          ref: ${{ job.workflow_sha }}
-          persist-credentials: false
-          fetch-depth: 0
+      - *checkout_release_history
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version-file: .node-version
