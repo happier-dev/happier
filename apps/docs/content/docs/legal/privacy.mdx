@@ -41,6 +41,7 @@ If you self-host a Happier server, the person or organisation running it holds y
 To sync your devices, Happier Cloud needs some data it can read:
 
 - **Account and device identifiers**, used for sign-in and pairing.
+- **Account details:** your sign-in email address; a hash of your password, if you set one (never the password itself); for each account you link to sign in, such as GitHub, its user ID, login and profile and, only where a feature needs it, an access or refresh token, encrypted at rest; and the profile you set: name, username, avatar and, if you publish one, your public profile.
 - **Session and message identifiers and timestamps**, used to order and sync messages.
 - **Push notification tokens**, so notifications can reach your devices.
 - **Operational data** such as request times and the IP address a request came from, in server logs.
@@ -78,11 +79,11 @@ We use PostHog, in its **EU region**, to understand how the app is used. You can
 
 On happier.dev, docs.happier.dev and guides.happier.dev:
 
-- **No cookies and no visitor ID.** The websites run PostHog in cookieless mode. We set no cookie, store no identifier, and build no profile that follows you between visits or between pages.
+- **No cookies and no visitor ID.** The websites run PostHog in cookieless mode. We set no cookie and store no identifier on your device. To count visitors and visits, PostHog computes a hash on its servers from your IP address, your browser's user agent and the site's address, with a random value that changes every day and is deleted once that day's events are processed. Pages you view on one site on the same day are linked by that hash; nothing follows you from one day to the next.
 - **Global Privacy Control is honoured.** If your browser sends the GPC signal (Brave and DuckDuckGo do by default), analytics never start.
 - **First-party only.** Analytics requests go to a path on the site you are reading and are forwarded to PostHog from our own server.
-- **IP addresses.** Client IP addresses are discarded on arrival. A coarse country and region derived from the address is kept.
-- **What is recorded.** Which pages were viewed, in which language, and which links and buttons were clicked. Never the contents of a form, and never anything you type.
+- **IP addresses.** PostHog uses your IP address for the hash described above and removes it before the event is processed further. No country or region is added from it.
+- **What is recorded.** Which pages were viewed, in which language, how long a page stayed open and how far it was scrolled, which sections came into view, and which links and buttons were used, such as copying an install command, opening an FAQ answer or playing a demo. Never the contents of a form, and never anything you type.
 - **Opt-out and functional storage.** There is a switch in the footer of every page. Analytics itself writes no cookie or visitor ID; the sites write only functional browser storage (`localStorage` / `sessionStorage`) for your analytics opt-out, theme choice, language preference, homepage intro state and display choices, your progress through the checklist on the tools page, and supporter checkout handoff, plus the short-lived Discord sign-in cookie described below.
 
 The navigation and public walls on happier.dev request public counters and opted-in supporter/contributor lists from `happier.dev` and `stats.happier.dev`. A server-side request to GitHub refreshes the repository star count. The contributors page loads contributor avatars directly from GitHub (`avatars.githubusercontent.com`), so GitHub sees your IP address and browser details when you view it.
@@ -175,7 +176,7 @@ Where Happier processes personal data for a business customer, for example in a 
 
 ## Data Security
 
-- **End-to-end encryption.** In E2EE mode, messages are encrypted on your device under a per-session key (32 random bytes, AES-256-GCM, a fresh nonce per message). That session key is sealed to your account's own key with an ephemeral X25519 exchange, and account-scoped data is sealed with XSalsa20-Poly1305. We claim no certification and no external audit; the implementation is open for you to read.
+- **End-to-end encryption.** In E2EE mode, messages are encrypted on your device under a per-session key (32 random bytes, AES-256-GCM, a fresh nonce per message). By default, the app also gives your account post-quantum keys: X-Wing (ML-KEM-768 combined with X25519) for sealing keys to a recipient, and ML-DSA-65 for signatures. Once every computer connected to your account has upgraded, new session keys and account-scoped data are sealed with keys derived from your account's secret, and keys for other recipients with X-Wing when the recipient has those keys too. Keys and data sealed before then keep their original protection: session keys sealed to your account's own key with an ephemeral X25519 exchange, and account-scoped data sealed with AES-256-GCM or XSalsa20-Poly1305. We claim no certification and no external audit; the implementation is open for you to read.
 - **What that means in practice.** We cannot read content stored in end-to-end encrypted mode, and we could not hand it over in readable form if asked. This does not cover data a hosted service you turn on processes on our side; see [Hosted services you turn on](#hosted-services-you-turn-on).
 - **Plaintext mode.** The server can read plaintext content, including content it seals with a server-owned key at rest. Authentication, authorization and TLS still restrict access.
 - **Key exchange.** Keys travel between your own devices only in encrypted form.
@@ -200,6 +201,7 @@ When a session leaves Happier Cloud, we delete its messages, subagent transcript
 - **Analytics events** are kept only as long as they help us understand how Happier is used, and are deleted automatically under our analytics provider's retention settings.
 - **Crash reports** are kept while they help us fix problems, and are deleted automatically under our crash-reporting provider's retention settings.
 - **Bug reports** are kept while we investigate the issue and anything related to it, then deleted.
+- **Public link access records** are kept for 90 days, then deleted automatically.
 - **Hosted analytics events** are kept for 90 days, then deleted automatically. Deleting the environment that collects them, or your account, deletes them sooner.
 - **Search Console data, crawl results, Data View results and scheduled posts** are kept while the service is on. They are deleted when you remove the site, view or post, or delete your account. When you move a site from Happier Cloud to your own machine, its crawl history and Search Console data on Happier Cloud are deleted once the move completes. Posts you scheduled on Happier Cloud stay there until you remove them or the site.
 - **Operational metadata** is kept as long as needed to run Happier Cloud.
@@ -233,9 +235,10 @@ Before you sign in, the app sends no analytics. Notification text from your comp
 | Cartesia | Text-to-speech synthesis when you opt into Hosted Voice (Happier Voice) |
 | Google (Gemini), OpenAI | Voice assistant replies when you opt into Hosted Voice (Happier Voice) |
 | GitHub | Optional GitHub sign-in/supporter linking, contributor wall data, release/update checks, and on-demand voice model packs |
-| Expo, Apple and Google | Push tokens; status-only or opted-in preview notifications sent from your computer; badge counts and short account notices sent by Happier Cloud |
+| Expo, Apple and Google | Push tokens and routing details; status-only or opted-in preview notifications sent from your computer, encrypted when the CLI can encrypt them; badge counts, generic Session and Machine alerts, and Account notices sent by a Happier server |
 | RevenueCat | Happier account ID and store purchase history (Cloud / store-plan Homes only; never initialized on self-hosted Homes without store plans) |
 | Polar | Email, billing country, checkout IP (Team checkout), order and payment details for web and desktop purchases |
+| Affonso | The partner referral code you used, if you came through a partner's link. We record a referral click with it and tag your checkout with that referral |
 | Amazon SES | Delivery of emails for the 0.3 Alpha list from Stockholm, Sweden |
 | Discord | Your Discord user ID when you join the 0.3 Alpha with Discord, or Bot Gateway traffic when you opt into Always-On Discord channels |
 | Apple and Google | App Store and Google Play purchases |
@@ -247,9 +250,9 @@ Before you sign in, the app sends no analytics. Notification text from your comp
 
 The current list, with locations, is on the [subprocessors page](/legal/subprocessors).
 
-**Where data is processed.** Happier Cloud's servers and databases run in the European Union. PostHog and Sentry process data in their EU regions (Frankfurt, Germany). Cloud machines, Backup Vault storage and chat channels run where their provider operates, which the app shows when you choose them. Cloudflare, Deepgram, Cartesia, GitHub, Expo, RevenueCat, Polar, Discord, Apple and Google may process data in the United States and other countries. Where data leaves Switzerland or the EU, those providers protect it under the EU-U.S. and Swiss-U.S. Data Privacy Framework or the European Commission's standard contractual clauses.
+**Where data is processed.** Happier Cloud's servers and databases run in the European Union. PostHog and Sentry process data in their EU regions (Frankfurt, Germany). Cloud machines, Backup Vault storage and chat channels run where their provider operates, which the app shows when you choose them. Cloudflare, Deepgram, Cartesia, OpenAI, GitHub, Expo, RevenueCat, Polar, Discord, Apple and Google may process data in the United States and other countries. Where data leaves Switzerland or the EU, those providers protect it under the EU-U.S. and Swiss-U.S. Data Privacy Framework or the European Commission's standard contractual clauses.
 
-Your device or computer sends what a request needs to the agent, model or voice provider you choose; that provider's privacy policy applies. See [AI providers and your agents](#ai-providers-and-your-agents). If you share a session or publish a public link, the people you share it with can see that content. If the law requires us to disclose data, we can only provide what we hold, and your encrypted content stays encrypted.
+Your device or computer sends what a request needs to the agent, model or voice provider you choose; that provider's privacy policy applies. See [AI providers and your agents](#ai-providers-and-your-agents). If you share a session or publish a public link, the people you share it with can see that content. When someone opens a public link, we record the time and, for some session links, their account if they are signed in. If the link asks viewers for consent, we also add their IP address and browser to that record. The person who shared the link can see these records. If the law requires us to disclose data, we can only provide what we hold, and your encrypted content stays encrypted.
 
 ## AI providers and your agents
 
