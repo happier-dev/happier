@@ -10,6 +10,14 @@ export function hostedAnalyticsInFlightPrefix(partition: string): string {
     return `hosted-analytics.inflight.v1:${partition.slice(hostedPrefix.length)}:`;
 }
 
+export function hostedAnalyticsQuiescencePrefix(partition: string): string {
+    return `hosted-analytics.quiescence.v1:${partition.slice(hostedPrefix.length)}:`;
+}
+
+export function hostedAnalyticsIngestEpochKey(partition: string): string {
+    return `hosted-analytics.ingest-epoch.v1:${partition.slice(hostedPrefix.length)}`;
+}
+
 type Store = ReturnType<typeof createClickHouseAnalyticsStore>;
 
 /** Execute concrete reads against the partition supplied by the owning admission boundary. */

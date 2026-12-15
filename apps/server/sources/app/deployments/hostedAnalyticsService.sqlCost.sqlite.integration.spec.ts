@@ -10,7 +10,8 @@ import { db } from '@/storage/db';
 import { inTx } from '@/storage/inTx';
 import { createDatabaseIntegrationHarness } from '@/testkit/databaseIntegrationHarness';
 import { captureSqlTelemetry } from '@/utils/sqlTelemetry';
-import { createHostedAnalyticsService } from './hostedAnalyticsService';
+import * as deploymentEnvironmentService from './deploymentEnvironmentService';
+import { createHostedAnalyticsService, finishPendingHostedAnalyticsEnvironmentErasures } from './hostedAnalyticsService';
 
 const serverId = `srv_${'b'.repeat(32)}`;
 const origin = 'https://analytics-cost.example.test';
@@ -53,7 +54,7 @@ describe('Hosted analytics SQL transaction and cross-replica lock cost contracts
         harness.resetEnv(env);
         vi.stubGlobal('fetch', async (input: URL, init: RequestInit) => {
             const sql = String(input.searchParams.get('query') ?? init.body).trim();
-            if (sql.startsWith('CREATE TABLE') || (sql.startsWith('ALTER TABLE') && !sql.includes('DELETE WHERE'))) {
+            if (sql.startsWith('CREATE TABLE') || sql.startsWith('ALTER TABLE')) {
                 return new Response();
             }
             if (sql.startsWith('INSERT INTO')) {
@@ -61,7 +62,7 @@ describe('Hosted analytics SQL transaction and cross-replica lock cost contracts
                 const count = (await incoming.text()).split('\n').filter(Boolean).length;
                 return new Response('', { headers: { 'X-ClickHouse-Summary': JSON.stringify({ written_rows: count }) } });
             }
-            if (sql.includes('SELECT DISTINCT id FROM analytics_events')) {
+            if (sql.includes('SELECT DISTINCT id FROM analytics_events') || sql.includes('ORDER BY analytics_events.at DESC LIMIT 1')) {
                 return new Response('');
             }
             if (sql.includes('grouping(bucket)')) {
@@ -426,8 +427,8 @@ describe('Hosted analytics SQL transaction and cross-replica lock cost contracts
                 preflightTxCount: 1,
                 preflightOrmCount: 2,
                 ingestBlobOpens: 0,
-                // Public admission, event claims, and atomic usage and submission.
-                ingestTxCount: 3,
+                // Public admission read snapshot + single atomic write transaction (claims, usage, batch quiescence).
+                ingestTxCount: 2,
                 ingestClaimDeletes: 1,
             });
         } finally {
@@ -462,5 +463,112 @@ describe('Hosted analytics SQL transaction and cross-replica lock cost contracts
             data: { state: 'warning' },
         });
         expect((await service.preflightHostedAnalytics({ key, origin: `https://${updatedHostname}` })).status).toBe(403);
+    });
+
+    it('batches hosted analytics ingest into one write transaction, one environment lock, and constant statements regardless of batch size', async () => {
+        const f = await createEnvironmentFixture();
+        const service = createHostedAnalyticsService(process.env);
+        const lockSpy = vi.spyOn(deploymentEnvironmentService, 'lockDeploymentEnvironmentInTx');
+        const countByTableVerb = (
+            fingerprints: ReadonlyArray<{ table?: string; verb?: string; count: number }> | undefined,
+            table: string,
+            verb: string,
+        ) => (fingerprints ?? [])
+            .filter(statement => statement.table === table && statement.verb === verb)
+            .reduce((total, statement) => total + statement.count, 0);
+
+        try {
+            // Warm up once so both N=5 and N=20 execute on an existing usage bucket and ingest epoch.
+            const warmup = await service.ingestHostedAnalyticsEvents({
+                key: f.key,
+                origin,
+                ip: '127.0.0.1',
+                body: { events: [{ id: 'batch-warmup', name: 'pageview', path: '/warmup' }] },
+                privacyOptOut: false,
+            });
+            expect(warmup.status).toBe(200);
+            lockSpy.mockClear();
+
+            const smallEvents = Array.from({ length: 5 }, (_, i) => ({ id: `small-${i}`, name: 'pageview', path: `/s/${i}` }));
+            const small = await captureSqlTelemetry(() => service.ingestHostedAnalyticsEvents({
+                key: f.key,
+                origin,
+                ip: '127.0.0.1',
+                body: { events: smallEvents },
+                privacyOptOut: false,
+            }));
+            const smallLocks = lockSpy.mock.calls.length;
+            lockSpy.mockClear();
+
+            const largeEvents = Array.from({ length: 20 }, (_, i) => ({ id: `large-${i}`, name: 'pageview', path: `/l/${i}` }));
+            const large = await captureSqlTelemetry(() => service.ingestHostedAnalyticsEvents({
+                key: f.key,
+                origin,
+                ip: '127.0.0.1',
+                body: { events: largeEvents },
+                privacyOptOut: false,
+            }));
+            const largeLocks = lockSpy.mock.calls.length;
+
+            expect(small.result).toMatchObject({ status: 200, body: { ok: true, accepted: 5 } });
+            expect(large.result).toMatchObject({ status: 200, body: { ok: true, accepted: 20 } });
+
+            const smallCounts = {
+                txCount: small.summary?.txCount,
+                sqlCount: small.summary?.sqlCount,
+                envLocks: smallLocks,
+                simpleCacheInserts: countByTableVerb(small.summary?.sqlFingerprints, 'SimpleCache', 'INSERT'),
+                simpleCacheDeletes: countByTableVerb(small.summary?.sqlFingerprints, 'SimpleCache', 'DELETE'),
+            };
+            const largeCounts = {
+                txCount: large.summary?.txCount,
+                sqlCount: large.summary?.sqlCount,
+                envLocks: largeLocks,
+                simpleCacheInserts: countByTableVerb(large.summary?.sqlFingerprints, 'SimpleCache', 'INSERT'),
+                simpleCacheDeletes: countByTableVerb(large.summary?.sqlFingerprints, 'SimpleCache', 'DELETE'),
+            };
+
+            // BEFORE F5: txCount=3 (1 read + 2 write Tx), envLocks=2, SimpleCache updateMany(N).
+            // AFTER F5: txCount=2 (1 read + 1 write Tx), envLocks=1, constant statements across N=5 and N=20.
+            expect(largeCounts).toEqual(smallCounts);
+            expect(largeCounts).toMatchObject({
+                txCount: 2,
+                envLocks: 1,
+                simpleCacheInserts: 1,
+                simpleCacheDeletes: 1,
+            });
+        } finally {
+            lockSpy.mockRestore();
+        }
+    });
+
+    it('sweeps K pending hosted analytics environment erasures with 1 marker read instead of 1 + K', async () => {
+        const markerCount = 5;
+        const markerKeys = Array.from({ length: markerCount }, (_, i) => `hosted-analytics.environment-erasure.v1:env-cost-${i}`);
+        await db.simpleCache.createMany({
+            data: markerKeys.map((key, i) => ({
+                key,
+                value: `hosted:source:src-cost-${i}:env-cost-${i}`,
+            })),
+        });
+
+        const sweep = await captureSqlTelemetry(() => finishPendingHostedAnalyticsEnvironmentErasures(process.env));
+        const countByTableVerb = (table: string, verb: string) => (sweep.summary?.sqlFingerprints ?? [])
+            .filter(statement => statement.table === table && statement.verb === verb)
+            .reduce((total, statement) => total + statement.count, 0);
+
+        // BEFORE F5: txCount = 3*K (15), SimpleCache SELECT = 1 + 2*K (11), SimpleCache DELETE = 3*K (15).
+        // AFTER F5: txCount = K (5), SimpleCache SELECT = 1 + K (6: 1 marker list + K quiescence reads), SimpleCache DELETE = K (5).
+        expect({
+            txCount: sweep.summary?.txCount,
+            simpleCacheSelects: countByTableVerb('SimpleCache', 'SELECT'),
+            simpleCacheDeletes: countByTableVerb('SimpleCache', 'DELETE'),
+            remainingMarkers: await db.simpleCache.count({ where: { key: { in: markerKeys } } }),
+        }).toEqual({
+            txCount: markerCount,
+            simpleCacheSelects: 1 + markerCount,
+            simpleCacheDeletes: markerCount,
+            remainingMarkers: 0,
+        });
     });
 });

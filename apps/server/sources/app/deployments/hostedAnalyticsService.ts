@@ -15,16 +15,21 @@ import { admitHostedAnalyticsEventsInTx, formatUtcUsagePeriod, type HostedUsageB
 import { acquireAccountSessionOwnerMetadataFenceInTx } from '@/app/encryption/accountSessionOwnerMetadataFence';
 import { releaseSettledHostedUsageBucketInTx, reserveHostedUsageBucketInTx } from '@/app/plans/hostedUsageBucket';
 import { sourceFromRow, sourceOwner } from '@/app/projects/sources/projectSourceService';
-import { db } from '@/storage/db';
+import { db, getDbProviderFromEnv } from '@/storage/db';
 import { inReadSnapshot, inTx, type Tx } from '@/storage/inTx';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
+import { storageSql } from '@/storage/storageSql';
 import { log } from '@/utils/logging/log';
 import { canEditDeploymentEnvironmentData, type DeploymentAuthentication } from './deploymentAdmission';
 import { lockDeploymentEnvironmentInTx } from './deploymentEnvironmentService';
 import { readDeploymentDomainAnalyticsOrigins } from './deploymentReadService';
 import { readPlainDeploymentContentsInTx } from './deploymentStoredContent';
 import {
-    createHostedAnalyticsPartitionReads, hostedAnalyticsInFlightPrefix, hostedAnalyticsPartition,
+    createHostedAnalyticsPartitionReads,
+    hostedAnalyticsInFlightPrefix,
+    hostedAnalyticsIngestEpochKey,
+    hostedAnalyticsPartition,
+    hostedAnalyticsQuiescencePrefix,
 } from './hostedAnalyticsPartitionReads';
 import { admitHostedAnalyticsReadInTx } from './hostedAnalyticsReadAdmission';
 
@@ -38,7 +43,6 @@ function refuse(status: number, code: string, detail?: Readonly<Record<string, u
     return { status, body: { ok: false as const, code, ...detail } };
 }
 
-const preparedInsertPrefix = 'prepared:';
 const insertClaimSuperseded = new Error('Hosted Analytics event claim superseded');
 
 function submittedInsert(value: string) {
@@ -46,14 +50,42 @@ function submittedInsert(value: string) {
     return bounded ? { queryId: bounded[2]!, writeBefore: Number(bounded[1]) } : { queryId: value };
 }
 
-async function revokePreparedInsertsAndReadSubmitted(prefix: string) {
-    return inTx(async tx => {
-        const key = { startsWith: prefix };
-        // Retirement already closed admission. Deleting a prepared claim prevents its promotion to a write.
-        await tx.simpleCache.deleteMany({ where: { key, value: { startsWith: preparedInsertPrefix } } });
-        const submitted = await tx.simpleCache.findMany({ where: { key }, select: { value: true } });
-        return submitted.map(({ value }) => submittedInsert(value));
-    }, usageTx);
+async function insertSimpleCacheIfAbsentInTx(
+    tx: Tx,
+    rows: readonly Readonly<{ key: string; value: string; createdAt: Date }>[],
+): Promise<number> {
+    if (!rows.length) return 0;
+    const provider = getDbProviderFromEnv(process.env, 'postgres');
+    if (provider === 'sqlite') {
+        const { sql } = storageSql();
+        let inserted = 0;
+        for (const chunk of portableQueryChunks({ values: rows, bindingsPerValue: 4, fixedBindings: 1 })) {
+            const tuples = chunk.map(row => sql.sql`(${row.key}, ${row.value}, ${row.createdAt}, ${row.createdAt})`);
+            inserted += Number(await tx.$executeRaw(sql.sql`
+                INSERT INTO "SimpleCache" ("key", "value", "createdAt", "updatedAt")
+                VALUES ${sql.join(tuples)}
+                ON CONFLICT ("key") DO NOTHING
+            `));
+        }
+        return inserted;
+    }
+    let inserted = 0;
+    for (const chunk of portableQueryChunks({ values: rows, bindingsPerValue: 3, fixedBindings: 1 })) {
+        const result = await tx.simpleCache.createMany({
+            data: chunk.map(row => ({ key: row.key, value: row.value, createdAt: row.createdAt })),
+            skipDuplicates: true,
+        });
+        inserted += result.count;
+    }
+    return inserted;
+}
+
+async function readSubmittedInserts(quiescencePrefix: string) {
+    const submitted = await db.simpleCache.findMany({
+        where: { key: { startsWith: quiescencePrefix } },
+        select: { value: true },
+    });
+    return submitted.map(({ value }) => submittedInsert(value));
 }
 
 export type HostedAnalyticsEnvironmentScope = Readonly<{ projectSourceId: string; id: string }>;
@@ -63,8 +95,10 @@ function createHostedAnalyticsPartitionEraser(env: NodeJS.ProcessEnv) {
     const url = env.HAPPIER_HOSTED_ANALYTICS_CLICKHOUSE_URL?.trim();
     const store = url ? createClickHouseAnalyticsStore({ url }) : undefined;
     return async (partition: string, markerKey?: string): Promise<boolean> => {
-        const prefix = hostedAnalyticsInFlightPrefix(partition);
-        const submitted = await revokePreparedInsertsAndReadSubmitted(prefix);
+        const inflightPrefix = hostedAnalyticsInFlightPrefix(partition);
+        const quiescencePrefix = hostedAnalyticsQuiescencePrefix(partition);
+        const epochKey = hostedAnalyticsIngestEpochKey(partition);
+        const submitted = await readSubmittedInserts(quiescencePrefix);
         if (store) {
             if (!await store.hasQuiescentInserts(submitted)) return false;
             await store.clear(partition);
@@ -72,8 +106,16 @@ function createHostedAnalyticsPartitionEraser(env: NodeJS.ProcessEnv) {
             return false;
         }
         await inTx(async tx => {
-            await tx.simpleCache.deleteMany({ where: { key: { startsWith: prefix } } });
-            if (markerKey) await tx.simpleCache.deleteMany({ where: { key: markerKey } });
+            await tx.simpleCache.deleteMany({
+                where: {
+                    OR: [
+                        { key: { startsWith: inflightPrefix } },
+                        { key: { startsWith: quiescencePrefix } },
+                        { key: epochKey },
+                        ...(markerKey ? [{ key: markerKey }] : []),
+                    ],
+                },
+            });
         }, usageTx);
         return true;
     };
@@ -117,10 +159,16 @@ export async function finishHostedAnalyticsEnvironmentErasure(environmentId: str
 
 export async function finishPendingHostedAnalyticsEnvironmentErasures(env: NodeJS.ProcessEnv): Promise<void> {
     const markers = await db.simpleCache.findMany({
-        where: { key: { startsWith: environmentErasurePrefix } }, select: { key: true },
+        where: { key: { startsWith: environmentErasurePrefix } }, select: { key: true, value: true },
     });
+    if (!markers.length) return;
+    const erasePartition = createHostedAnalyticsPartitionEraser(env);
     for (const marker of markers) {
-        await finishHostedAnalyticsEnvironmentErasure(marker.key.slice(environmentErasurePrefix.length), env);
+        try {
+            await erasePartition(marker.value, marker.key);
+        } catch {
+            log({ module: 'hostedAnalytics', errorCode: 'hosted_analytics_environment_erasure_retry_failed' });
+        }
     }
 }
 
@@ -153,7 +201,7 @@ export function createHostedAnalyticsService(env: NodeJS.ProcessEnv, publishChan
     const budget = createAnalyticsIngressBudget(env, { enforceMonthlyQuota: false });
     const normalizeEvents = createAnalyticsEventNormalizer({ visitorSaltSecret });
 
-    async function admitPublic(input: PublicRequest) {
+    async function admitPublic(input: PublicRequest, options?: Readonly<{ readIngestEpoch?: boolean }>) {
         const supplied = input.authorization === undefined ? input.key : /^Bearer (\S+)$/iu.exec(input.authorization)?.[1];
         const key = DeploymentEventsPublicKeyV1Schema.safeParse(supplied);
         const invalidKey = { admitted: false as const, response: refuse(401, 'invalid_telemetry_token') };
@@ -177,8 +225,14 @@ export function createHostedAnalyticsService(env: NodeJS.ProcessEnv, publishChan
             }
             const source = sourceFromRow(environment.projectSource);
             if (!source.success) return invalidKey;
-            return { admitted: true as const, owner: sourceOwner(source.data), environmentId: environment.id,
-                partition: hostedAnalyticsPartition(source.data.id, environment.id) };
+            const partition = hostedAnalyticsPartition(source.data.id, environment.id);
+            const observedEpoch = options?.readIngestEpoch
+                ? (await tx.simpleCache.findUnique({
+                    where: { key: hostedAnalyticsIngestEpochKey(partition) },
+                    select: { value: true },
+                }))?.value ?? null
+                : null;
+            return { admitted: true as const, owner: sourceOwner(source.data), environmentId: environment.id, partition, observedEpoch };
         });
     }
 
@@ -192,14 +246,17 @@ export function createHostedAnalyticsService(env: NodeJS.ProcessEnv, publishChan
 
     async function ingestHostedAnalyticsEvents(input: EventRequest) {
         if (!store || !ingestionConfigured) return unavailable;
-        const admission = await admitPublic(input);
+        const admission = await admitPublic(input, { readIngestEpoch: true });
         if (!admission.admitted) return admission.response;
-        const response = await ingestAdmitted(input, admission.owner, admission.environmentId, admission.partition, store);
+        const response = await ingestAdmitted(
+            input, admission.owner, admission.environmentId, admission.partition, admission.observedEpoch, store,
+        );
         return { ...response, origin: input.origin };
     }
 
     async function ingestAdmitted(
         input: EventRequest, owner: ProjectSourceOwnerV1, environmentId: string, partition: string,
+        observedEpoch: string | null,
         clickhouse: ReturnType<typeof createClickHouseAnalyticsStore>,
     ) {
         if (input.privacyOptOut) return { status: 200, body: { ok: true, accepted: 0, skipped: 'dnt' } };
@@ -225,14 +282,40 @@ export function createHostedAnalyticsService(env: NodeJS.ProcessEnv, publishChan
             ownerKind: owner.kind, ownerId: owner.kind === 'account' ? owner.accountId : owner.teamId,
             metric: 'analytics_events', period: formatUtcUsagePeriod(now),
         };
-        const queryId = randomUUID();
         const prefix = hostedAnalyticsInFlightPrefix(partition);
-        const prepared = `${preparedInsertPrefix}${queryId}`;
+        const quiescencePrefix = hostedAnalyticsQuiescencePrefix(partition);
+        const epochKey = hostedAnalyticsIngestEpochKey(partition);
         const claims = uniqueEvents.map(event => ({
             event,
             key: `${prefix}event:${createHash('sha256').update(event.id).digest('hex')}`,
         }));
-        const claimKeys = claims.map(claim => claim.key);
+
+        let existing: ReadonlySet<string>;
+        try {
+            existing = await clickhouse.existingEventIds(partition, uniqueEvents.map(event => event.id));
+        } catch {
+            return storeUnavailable;
+        }
+        const duplicateKeys = claims.filter(claim => existing.has(claim.event.id)).map(claim => claim.key);
+        const fresh = claims.filter(claim => !existing.has(claim.event.id));
+        if (!fresh.length) {
+            if (duplicateKeys.length) {
+                try {
+                    for (const keyChunk of portableQueryChunks({ values: duplicateKeys, bindingsPerValue: 1, fixedBindings: 1 })) {
+                        await db.simpleCache.deleteMany({ where: { key: { in: [...keyChunk] } } });
+                    }
+                } catch {
+                    log({ module: 'hostedAnalytics', errorCode: 'hosted_analytics_inflight_release_failed' });
+                }
+            }
+            return { status: 200, body: { ok: true, accepted: 0 } };
+        }
+
+        const delta = fresh.length;
+        const freshKeys = fresh.map(claim => claim.key);
+        const queryId = randomUUID();
+        const batchKey = `${quiescencePrefix}batch:${queryId}`;
+
         async function lockActivePartition(tx: Tx) {
             if (owner.kind === 'account') {
                 // The Account fence orders personal writes before Account retirement on every replica.
@@ -247,130 +330,139 @@ export function createHostedAnalyticsService(env: NodeJS.ProcessEnv, publishChan
             return undefined;
         }
 
-        const claimEvents = (quiescent?: ReadonlySet<string>) => inTx(async tx => {
+        type ClaimOutcome =
+            | Readonly<{ kind: 'admitted'; submission: string; writeBefore: number; prepaidClaims: ReadonlyMap<string, Readonly<{ key: string; value: string; createdAt: Date }>> }>
+            | Readonly<{ kind: 'waiting'; waiting: ReadonlySet<string>; observedEpoch: string | null }>
+            | Readonly<{ kind: 'refused'; response: ReturnType<typeof refuse> }>;
+
+        const claimAndCharge = (expectedEpoch: string | null, quiescent?: ReadonlySet<string>): Promise<ClaimOutcome> => inTx(async tx => {
             const refusal = await lockActivePartition(tx);
-            if (refusal) return { response: refusal } as const;
-            const previousClaims: Array<{ key: string; value: string; createdAt: Date }> = [];
-            for (const keyChunk of portableQueryChunks({ values: claimKeys, bindingsPerValue: 1, fixedBindings: 1 })) {
-                previousClaims.push(...await tx.simpleCache.findMany({
-                    where: { key: { in: [...keyChunk] } }, select: { key: true, value: true, createdAt: true },
+            if (refusal) return { kind: 'refused', response: refusal } as const;
+
+            const lookupKeys = [...freshKeys, epochKey];
+            const previousRows: Array<{ key: string; value: string; createdAt: Date }> = [];
+            for (const keyChunk of portableQueryChunks({ values: lookupKeys, bindingsPerValue: 1, fixedBindings: 1 })) {
+                previousRows.push(...await tx.simpleCache.findMany({
+                    where: { key: { in: [...keyChunk] } },
+                    select: { key: true, value: true, createdAt: true },
                 }));
             }
+            let currentEpoch: string | null = null;
+            const previousClaims: Array<{ key: string; value: string; createdAt: Date }> = [];
+            for (const row of previousRows) {
+                if (row.key === epochKey) currentEpoch = row.value;
+                else previousClaims.push(row);
+            }
+
             const waiting = new Set(previousClaims.flatMap(({ value }) =>
-                value.startsWith(preparedInsertPrefix) || quiescent?.has(value) ? [] : [value]));
-            if (waiting.size) return { waiting } as const;
-            // Keep each quiescent submission as proof of its existing charge until a retry replaces it.
+                quiescent?.has(value) ? [] : [value]));
+            if (waiting.size) return { kind: 'waiting', waiting, observedEpoch: currentEpoch } as const;
+
+            if (currentEpoch !== expectedEpoch) {
+                return { kind: 'refused', response: storeUnavailable } as const;
+            }
+
+            // Keep each quiescent submission's createdAt as proof of its existing charge across replays.
             const prepaidClaims = new Map(previousClaims.filter(({ value }) => quiescent?.has(value))
                 .map(claim => [claim.key, claim] as const));
-            const unchargedKeys = claimKeys.filter(key => !prepaidClaims.has(key));
-            const superseded = previousClaims.filter(({ value }) => value.startsWith(preparedInsertPrefix)).map(({ key }) => key);
-            for (const keyChunk of portableQueryChunks({ values: superseded, bindingsPerValue: 1, fixedBindings: 2 })) {
-                await tx.simpleCache.deleteMany({ where: { key: { in: [...keyChunk] }, value: { startsWith: preparedInsertPrefix } } });
+            const newChargeKeys = freshKeys.filter(claimKey => !prepaidClaims.has(claimKey));
+
+            const attemptWriteBefore = Math.ceil((Date.now() + hostedInsertTimeoutMs) / 1000);
+            const attemptSubmission = `${attemptWriteBefore}:${queryId}`;
+
+            // The bucket atomically settles the delta for newly claimed events in the same commit that authorizes the insert.
+            if (newChargeKeys.length) {
+                const allowance = await admitHostedAnalyticsEventsInTx(tx, owner.kind === 'account' ? owner.accountId : owner,
+                    0, newChargeKeys.length, env, now);
+                if (!allowance.ok) {
+                    return {
+                        kind: 'refused',
+                        response: refuse(allowance.error === 'hosted_analytics_events_limit' ? 429 : 503,
+                            allowance.error, { limit: allowance.limit, current: allowance.current }),
+                    } as const;
+                }
+                const limit = allowance.allowance.kind === 'unlimited' ? Infinity
+                    : allowance.allowance.kind === 'limited' ? allowance.allowance.value : 0;
+                const settled = await reserveHostedUsageBucketInTx(tx, {
+                    ...key, delta: newChargeKeys.length, limit, now, settleImmediately: true,
+                });
+                if (!settled.ok) {
+                    return {
+                        kind: 'refused',
+                        response: refuse(429, 'hosted_analytics_events_limit', { limit: settled.limit, current: settled.used }),
+                    } as const;
+                }
             }
-            for (const keyChunk of portableQueryChunks({ values: unchargedKeys, bindingsPerValue: 3, fixedBindings: 1 })) {
-                // Keep the reservation clock across replays, including a retry in a later billing period.
-                await tx.simpleCache.createMany({ data: keyChunk.map(key => ({ key, value: prepared, createdAt: now })) });
+
+            const rowsToInsert = [
+                ...newChargeKeys.map(claimKey => ({ key: claimKey, value: attemptSubmission, createdAt: now })),
+                { key: batchKey, value: attemptSubmission, createdAt: now },
+                ...(currentEpoch === null ? [{ key: epochKey, value: queryId, createdAt: now }] : []),
+            ];
+            const inserted = await insertSimpleCacheIfAbsentInTx(tx, rowsToInsert);
+            if (inserted !== rowsToInsert.length) {
+                throw insertClaimSuperseded;
             }
-            return { prepaidClaims } as const;
-        }, usageTx);
-        let admission = await claimEvents();
-        if (admission.waiting) {
+
+            if (prepaidClaims.size) {
+                const recoveredGroups = new Map<string, string[]>();
+                for (const [claimKey, claim] of prepaidClaims) {
+                    const keys = recoveredGroups.get(claim.value);
+                    if (keys) keys.push(claimKey);
+                    else recoveredGroups.set(claim.value, [claimKey]);
+                }
+                const promoteClauses: Array<Readonly<{ keys: readonly string[]; value: string }>> = [];
+                for (const [prevValue, keys] of recoveredGroups) {
+                    for (const chunk of portableQueryChunks({ values: keys, bindingsPerValue: 1, fixedBindings: 4 })) {
+                        promoteClauses.push({ keys: chunk, value: prevValue });
+                    }
+                }
+                let promotedCount = 0;
+                for (const clauseBatch of portableQueryChunks({
+                    values: promoteClauses,
+                    bindingsPerValue: entry => entry.keys.length + 1,
+                    fixedBindings: 3,
+                })) {
+                    const promoted = await tx.simpleCache.updateMany({
+                        where: { OR: clauseBatch.map(entry => ({ key: { in: [...entry.keys] }, value: entry.value })) },
+                        data: { value: attemptSubmission },
+                    });
+                    promotedCount += promoted.count;
+                }
+                if (promotedCount !== prepaidClaims.size) {
+                    throw insertClaimSuperseded;
+                }
+            }
+
+            if (currentEpoch !== null) {
+                await tx.simpleCache.update({
+                    where: { key: epochKey },
+                    data: { value: queryId },
+                });
+            }
+
+            return { kind: 'admitted', submission: attemptSubmission, writeBefore: attemptWriteBefore, prepaidClaims } as const;
+        }, usageTx).catch(error => {
+            if (error === insertClaimSuperseded) return { kind: 'refused', response: storeUnavailable } as const;
+            throw error;
+        });
+
+        let admission = await claimAndCharge(observedEpoch);
+        if (admission.kind === 'waiting') {
             const waiting = admission.waiting;
             try {
                 if (!await clickhouse.hasQuiescentInserts([...waiting].map(submittedInsert))) return storeUnavailable;
             } catch {
                 return storeUnavailable;
             }
-            admission = await claimEvents(waiting);
+            admission = await claimAndCharge(admission.observedEpoch, waiting);
         }
-        if (admission.response) return admission.response;
-        if (!admission.prepaidClaims) return storeUnavailable;
-        const { prepaidClaims } = admission;
-        const submittedClaims = (selected: readonly string[]) => {
-            const groups = new Map<string, string[]>();
-            for (const key of selected) {
-                const value = prepaidClaims.get(key)?.value;
-                if (!value) continue;
-                const keys = groups.get(value);
-                if (keys) keys.push(key);
-                else groups.set(value, [key]);
-            }
-            return [...groups].map(([value, keys]) => ({ key: { in: keys }, value }));
-        };
+        if (admission.kind === 'refused') return admission.response;
+        if (admission.kind !== 'admitted') return storeUnavailable;
 
-        const cleanup: ReturnType<typeof submittedClaims> = [];
-        let preparedCleanupKeys = claimKeys;
+        const { submission, writeBefore, prepaidClaims } = admission;
+        const cleanupSubmissionKeys: string[] = [];
         try {
-            let existing: ReadonlySet<string>;
-            try {
-                existing = await clickhouse.existingEventIds(partition, uniqueEvents.map(event => event.id));
-            } catch {
-                return storeUnavailable;
-            }
-            const duplicateKeys = claims.filter(claim => existing.has(claim.event.id)).map(claim => claim.key);
-            if (prepaidClaims.size) cleanup.push(...submittedClaims(duplicateKeys));
-            const fresh = claims.filter(claim => !existing.has(claim.event.id));
-            if (!fresh.length) return { status: 200, body: { ok: true, accepted: 0 } };
-            const delta = fresh.length;
-            const freshKeys = fresh.map(claim => claim.key);
-            const newCharges = fresh.filter(claim => !prepaidClaims.has(claim.key));
-            const newChargeKeys = newCharges.map(claim => claim.key);
-            const recovered = submittedClaims(freshKeys);
-            const writeBefore = Math.ceil((Date.now() + hostedInsertTimeoutMs) / 1000);
-            const submission = `${writeBefore}:${queryId}`;
-            const charged = await inTx(async tx => {
-                if (recovered.length) {
-                    // Replacing a prior submission starts a new write. Order it against retirement again.
-                    const refusal = await lockActivePartition(tx);
-                    if (refusal) return refusal;
-                } else {
-                    await lockDeploymentEnvironmentInTx(tx, environmentId);
-                }
-                // The bucket atomically settles the delta in the same commit that authorizes the insert.
-                if (newCharges.length) {
-                    const allowance = await admitHostedAnalyticsEventsInTx(tx, owner.kind === 'account' ? owner.accountId : owner,
-                        0, newCharges.length, env, now);
-                    if (!allowance.ok) {
-                        return refuse(allowance.error === 'hosted_analytics_events_limit' ? 429 : 503,
-                            allowance.error, { limit: allowance.limit, current: allowance.current });
-                    }
-                    const limit = allowance.allowance.kind === 'unlimited' ? Infinity
-                        : allowance.allowance.kind === 'limited' ? allowance.allowance.value : 0;
-                    const settled = await reserveHostedUsageBucketInTx(tx, {
-                        ...key, delta: newCharges.length, limit, now, settleImmediately: true,
-                    });
-                    if (!settled.ok) return refuse(429, 'hosted_analytics_events_limit', { limit: settled.limit, current: settled.used });
-                }
-                const promoteClauses: Array<Readonly<{ keys: readonly string[]; value: string }>> = [];
-                for (const chunk of portableQueryChunks({ values: newChargeKeys, bindingsPerValue: 1, fixedBindings: 4 })) {
-                    promoteClauses.push({ keys: chunk, value: prepared });
-                }
-                for (const item of recovered) {
-                    for (const chunk of portableQueryChunks({ values: item.key.in, bindingsPerValue: 1, fixedBindings: 4 })) {
-                        promoteClauses.push({ keys: chunk, value: item.value });
-                    }
-                }
-                let promotedCount = 0;
-                for (const clauseBatch of portableQueryChunks({
-                    values: promoteClauses,
-                    bindingsPerValue: (entry) => entry.keys.length + 1,
-                    fixedBindings: 3,
-                })) {
-                    const promoted = await tx.simpleCache.updateMany({
-                        where: { OR: clauseBatch.map((entry) => ({ key: { in: [...entry.keys] }, value: entry.value })) },
-                        data: { value: submission },
-                    });
-                    promotedCount += promoted.count;
-                }
-                if (promotedCount !== freshKeys.length) throw insertClaimSuperseded;
-                return undefined;
-            }, usageTx).catch(error => {
-                if (error === insertClaimSuperseded) return storeUnavailable;
-                throw error;
-            });
-            if (charged) return charged;
-            preparedCleanupKeys = duplicateKeys;
-
             const refund = async (chargeKeys: string[]) => {
                 if (!chargeKeys.length) return;
                 await inTx(async tx => {
@@ -407,7 +499,7 @@ export function createHostedAnalyticsService(env: NodeJS.ProcessEnv, publishChan
                 failure = error;
             }
             if (accepted === delta) {
-                cleanup.push({ key: { in: freshKeys }, value: submission });
+                cleanupSubmissionKeys.push(...freshKeys, batchKey);
             } else {
                 try {
                     // A failed or partial acknowledgement cannot identify which rows reached storage.
@@ -416,8 +508,10 @@ export function createHostedAnalyticsService(env: NodeJS.ProcessEnv, publishChan
                     }
                     const written = await clickhouse.existingEventIds(partition, fresh.map(claim => claim.event.id));
                     confirmed = written.size;
-                    cleanup.push({ key: { in: fresh.filter(claim => written.has(claim.event.id)).map(claim => claim.key) },
-                        value: submission });
+                    cleanupSubmissionKeys.push(
+                        ...fresh.filter(claim => written.has(claim.event.id)).map(claim => claim.key),
+                        batchKey,
+                    );
                     await refund(fresh.filter(claim => !written.has(claim.event.id)).map(claim => claim.key));
                 } catch {
                     log({ module: 'hostedAnalytics', errorCode: 'hosted_analytics_usage_release_failed' });
@@ -430,20 +524,25 @@ export function createHostedAnalyticsService(env: NodeJS.ProcessEnv, publishChan
             return accepted === undefined ? storeUnavailable : { status: 200, body: { ok: true, accepted } };
         } finally {
             try {
-                const cleanupClauses: Array<Readonly<{ keys: readonly string[]; value: string }>> = [];
-                for (const entry of [...cleanup, { key: { in: preparedCleanupKeys }, value: prepared }]) {
-                    for (const chunk of portableQueryChunks({ values: entry.key.in, bindingsPerValue: 1, fixedBindings: 4 })) {
-                        cleanupClauses.push({ keys: chunk, value: entry.value });
-                    }
+                const cleanupClauses: Array<Readonly<{ keys: readonly string[]; value?: string }>> = [];
+                for (const chunk of portableQueryChunks({ values: cleanupSubmissionKeys, bindingsPerValue: 1, fixedBindings: 3 })) {
+                    cleanupClauses.push({ keys: chunk, value: submission });
+                }
+                for (const chunk of portableQueryChunks({ values: duplicateKeys, bindingsPerValue: 1, fixedBindings: 2 })) {
+                    cleanupClauses.push({ keys: chunk });
                 }
                 // Cleanup is independent for each claim and only removes the value this attempt owned.
                 for (const clauseBatch of portableQueryChunks({
                     values: cleanupClauses,
-                    bindingsPerValue: (entry) => entry.keys.length + 1,
+                    bindingsPerValue: entry => entry.keys.length + (entry.value === undefined ? 0 : 1),
                     fixedBindings: 2,
                 })) {
                     await db.simpleCache.deleteMany({
-                        where: { OR: clauseBatch.map((entry) => ({ key: { in: [...entry.keys] }, value: entry.value })) },
+                        where: {
+                            OR: clauseBatch.map(entry => entry.value === undefined
+                                ? { key: { in: [...entry.keys] } }
+                                : { key: { in: [...entry.keys] }, value: entry.value }),
+                        },
                     });
                 }
             } catch {
