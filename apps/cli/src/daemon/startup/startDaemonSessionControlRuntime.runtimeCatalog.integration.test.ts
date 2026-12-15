@@ -14320,6 +14320,8 @@ describe('startDaemonSessionControlRuntime', () => {
         let failCredentialAfterListing = false;
         const listQualifiedAccounts = vi.spyOn(axios, 'get').mockImplementation(async (url) => {
             const path = new URL(String(url)).pathname;
+            if (path === '/v1/account/encryption/currentness') return { status: 200, data: { mode: 'plain', version: 1,
+                signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 } };
             if (path === '/v4/connect/qualified/accounts') return await listingResponse();
             if (path !== '/v4/connect/qualified/credential') throw new Error(`Unexpected usage HTTP read: ${path}`);
             if (failCredentialAfterListing) { failCredentialAfterListing = false; throw new Error('Home credential read unavailable'); }
@@ -14343,7 +14345,7 @@ describe('startDaemonSessionControlRuntime', () => {
             machineId: 'machine-usage',
             credentials: {
                 token: 'token-daemon',
-                encryption: { type: 'legacy', secret: new Uint8Array(32).fill(1) },
+                encryption: null,
             },
             api: {
                 getAccountEncryptionMode: vi.fn(async () => 'plain'),

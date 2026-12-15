@@ -2856,7 +2856,7 @@ export function createDaemonControlApp({
 	  typed.post('/provider-account-usage-snapshot', {
     schema: {
       body: z.object({
-        sessionId: z.string().check(z.minLength(1)),
+        sessionId: z.string().check(z.trim(), z.minLength(1)),
         snapshot: ProviderAccountUsageSnapshotV1Schema,
         source: z.optional(ConnectedServiceUsageSourceV1Schema),
         deriveCredentialFingerprintFromSource: z.optional(z.literal(true)),
@@ -2936,7 +2936,7 @@ export function createDaemonControlApp({
 	  typed.post('/provider-account-usage-adoption', {
 	    schema: {
 	      body: z.object({
-	        sessionId: z.string().check(z.minLength(1)),
+	        sessionId: z.string().check(z.trim(), z.minLength(1)),
 	        adoption: ProviderAccountUsageAdoptionV1Schema,
 	      }),
 	      response: {

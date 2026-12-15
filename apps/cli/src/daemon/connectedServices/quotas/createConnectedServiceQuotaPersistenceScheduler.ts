@@ -54,6 +54,7 @@ export function createConnectedServiceQuotaPersistenceScheduler<
   shouldRetry?: (error: unknown) => boolean;
   shouldPauseAfterFailure?: (error: unknown) => boolean;
   onEvent?: (event: Readonly<{ type: keyof KeyedLatestWorkCounters; key: TKey; reason?: string }>) => void;
+  onKeyDrained?: (key: TKey) => void;
 }>): ConnectedServiceQuotaPersistenceScheduler<TKey, TPayload> {
   const maxConsecutiveFailures = options.maxConsecutiveFailures === undefined
     ? null

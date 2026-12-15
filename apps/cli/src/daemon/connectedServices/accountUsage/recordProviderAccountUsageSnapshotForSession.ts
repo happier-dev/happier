@@ -2,6 +2,7 @@ import { normalizeAcquiredProviderAccountUsageSnapshot, type AcquiredProviderAcc
 import type { QualifiedProviderAccountUsageIdentity } from './qualifiedAccountIdentity';
 import { mergeProviderAccountSubscription } from '@happier-dev/protocol/connect/accountSubscription';
 import type { ConnectedServiceUsageSourceV1, ProviderAccountUsageSnapshotV1 } from '@happier-dev/protocol';
+import { logger } from '@/ui/logger';
 import {
     ProviderAccountUsageAdoptionV1Schema,
     type ProviderAccountUsageAdoptionV1,
@@ -9,6 +10,7 @@ import {
 
 import {
     ProviderAccountUsageSourceQualificationError,
+    type ProviderAccountUsagePersistenceConfirmation,
     type ProviderAccountUsagePersistenceScheduler,
     type QualifiedProviderAccountUsagePersistenceTarget,
 } from './persistence';
@@ -22,6 +24,8 @@ import { normalizeConnectedServiceAccessTokenFingerprint } from '../refresh/cred
 type TrackedSessionLike = Readonly<{
     happySessionId?: unknown;
 }>;
+
+type PublishRecordId = (input: Readonly<{ sessionId: string; recordId: string }>) => Promise<void>;
 
 type QualifiedPersistenceTargetResolver = (input: Readonly<{
     sessionId: string;
@@ -48,11 +52,27 @@ function findTrackedSession(
         .find((child) => normalizeSessionId(child.happySessionId) === normalized) ?? null;
 }
 
+function createRecordIdConfirmation(
+    publishRecordId: PublishRecordId | undefined,
+    sessionId: string,
+    recordId: string,
+): ProviderAccountUsagePersistenceConfirmation | undefined {
+    if (!publishRecordId) return undefined;
+    return {
+        sessionId,
+        onPersisted: () => {
+            void (async () => await publishRecordId({ sessionId, recordId }))().catch(() => {
+                logger.warnLocalFile('Could not publish confirmed provider account usage reference');
+            });
+        },
+    };
+}
+
 export async function recordProviderAccountUsageSnapshotForSession(input: Readonly<{
     getChildren: () => ReadonlyArray<TrackedSessionLike | unknown>;
     store: Pick<ProviderAccountUsageStore, 'recordSnapshot' | 'resolveRecordId'>;
     persistence: Pick<ProviderAccountUsagePersistenceScheduler, 'recordInBandSnapshot'> | null;
-    publishRecordId?: (input: Readonly<{ sessionId: string; recordId: string }>) => Promise<void>;
+    publishRecordId?: PublishRecordId;
     observation?: Readonly<{
         sources?: readonly ConnectedServiceUsageSourceV1[];
     }>;
@@ -87,6 +107,7 @@ export async function recordProviderAccountUsageSnapshotForSession(input: Readon
 > {
     const tracked = findTrackedSession(input.getChildren(), input.sessionId);
     if (!tracked) return { status: 'session_not_found' };
+    const sessionId = normalizeSessionId(tracked.happySessionId);
 
     let snapshot = input.snapshot;
     const claimedSources = input.observation?.sources?.length
@@ -173,7 +194,7 @@ export async function recordProviderAccountUsageSnapshotForSession(input: Readon
         try {
             targets = input.resolvePersistenceTargets && qualifiedSources?.length
                 ? await input.resolvePersistenceTargets({
-                    sessionId: input.sessionId,
+                    sessionId,
                     snapshot: currentSnapshot,
                     sources: qualifiedSources,
                 })
@@ -189,24 +210,13 @@ export async function recordProviderAccountUsageSnapshotForSession(input: Readon
         }
         const persistence = await input.persistence.recordInBandSnapshot(
             currentSnapshot,
-            { targets },
+            { targets, confirmation: createRecordIdConfirmation(input.publishRecordId, sessionId, currentSnapshot.recordId) },
         );
         persisted = persistence.status !== 'not_persisted';
         if (persistence.status === 'not_persisted') unpersistedObservation = persistence;
     }
 
     const recorded = input.store.recordSnapshot(currentSnapshot, observation);
-
-    if (persisted) {
-        void Promise.resolve().then(async () => {
-            await input.publishRecordId?.({
-                sessionId: input.sessionId,
-                recordId: recorded.recordId,
-            });
-        }).catch(() => {
-            // Session metadata refs are a best-effort projection over the canonical persisted record.
-        });
-    }
 
     return {
         status: recorded.status,
@@ -222,7 +232,7 @@ export async function recordProviderAccountUsageAdoptionForSession(input: Readon
     getChildren: () => ReadonlyArray<TrackedSessionLike | unknown>;
     store: Pick<ProviderAccountUsageStore, 'prepareAdoption'>;
     persistence: Pick<ProviderAccountUsagePersistenceScheduler, 'recordInBandSnapshot'> | null;
-    publishRecordId?: (input: Readonly<{ sessionId: string; recordId: string }>) => Promise<void>;
+    publishRecordId?: PublishRecordId;
     resolvePersistenceTargets?: QualifiedPersistenceTargetResolver;
     sessionId: string;
     adoption: ProviderAccountUsageAdoptionV1;
@@ -232,6 +242,7 @@ export async function recordProviderAccountUsageAdoptionForSession(input: Readon
 > {
     const tracked = findTrackedSession(input.getChildren(), input.sessionId);
     if (!tracked) return { status: 'session_not_found' };
+    const sessionId = normalizeSessionId(tracked.happySessionId);
     const adoption = ProviderAccountUsageAdoptionV1Schema.parse(input.adoption);
     const prepared = input.store.prepareAdoption(adoption);
     if (prepared.status === 'already_adopted') {
@@ -251,27 +262,19 @@ export async function recordProviderAccountUsageAdoptionForSession(input: Readon
     }
     const targets = input.resolvePersistenceTargets
         ? await input.resolvePersistenceTargets({
-            sessionId: input.sessionId,
+            sessionId,
             snapshot: prepared.snapshot,
             sources: prepared.observation.sources ?? [],
         })
         : [];
     const persistence = await input.persistence.recordInBandSnapshot(
         normalizeAcquiredProviderAccountUsageSnapshot(prepared.snapshot, { kind: 'retained' }),
-        { targets },
+        { targets, confirmation: createRecordIdConfirmation(input.publishRecordId, sessionId, prepared.snapshot.recordId) },
     );
     if (persistence.status === 'not_persisted') {
         throw new Error('Provider account usage adoption persistence target unavailable');
     }
     const applied = prepared.commit();
-    try {
-        await input.publishRecordId?.({
-            sessionId: input.sessionId,
-            recordId: applied.toRecordId,
-        });
-    } catch {
-        // Usage display metadata is a best-effort projection over the canonical persisted record.
-    }
     return {
         status: applied.status,
         fromRecordId: applied.fromRecordId,

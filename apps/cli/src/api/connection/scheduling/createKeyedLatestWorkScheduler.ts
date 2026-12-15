@@ -78,6 +78,8 @@ export function createKeyedLatestWorkScheduler<TKey extends string, TPayload>(
     backoff?: KeyedBackoffTracker;
     shouldRetry?: (error: unknown) => boolean;
     onEvent?: (event: KeyedLatestWorkEvent<TKey>) => void;
+    /** An attempt ended with no newer or retry payload for this key. */
+    onKeyDrained?: (key: TKey) => void;
   }>,
 ): KeyedLatestWorkScheduler<TKey, TPayload> {
   const entries = new Map<TKey, Entry<TPayload>>();
@@ -344,6 +346,7 @@ export function createKeyedLatestWorkScheduler<TKey extends string, TPayload>(
       if (entry.pending) {
         scheduleKey(key, { force: false });
       } else {
+        options.onKeyDrained?.(key);
         maybeDeleteEntry(key, entry);
       }
       drainQueue();

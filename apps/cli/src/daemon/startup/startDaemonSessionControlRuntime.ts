@@ -159,6 +159,7 @@ import type {
   RequesterSessionRuntimeContextPorts,
 } from '../sessionEncryption/requesterSessionCredentials';
 import { releaseUnretainedRequesterSessionRuntimeContext, resolveRequesterSessionExecutionIdentityForHost } from '../sessionEncryption/requesterSessionCredentials';
+import { retainRequesterSessionRuntimeContext } from '../sessionEncryption/requesterSessionRuntimeContextLifetime';
 import { selectHostRequesterExecutionIdentity } from '../agentIsolation/agentIsolationLaunchPolicy';
 import { createSessionAgentIsolationMemberPreparation, type SessionAgentIsolationAccountSource } from '../agentIsolation/sessionPreparation';
 import { hasStoredSessionCredentialProvenance } from '@/persistence';
@@ -1743,6 +1744,27 @@ export async function startDaemonSessionControlRuntime(
     get machineId() { return params.machineId; },
     isRetired: () => controlRuntimeResourcesDisposed || isRuntimePublicationQuiescing(),
   });
+  const publishConfirmedProviderAccountUsageRecord = (accountContext: RequesterSessionRuntimeContext | null) =>
+    async ({ sessionId, recordId }: Readonly<{ sessionId: string; recordId: string }>) => {
+      if (controlRuntimeResourcesDisposed) return;
+      // The write outlives intake. Retain the selected Account only for publication.
+      const release = accountContext ? retainRequesterSessionRuntimeContext(accountContext) : null;
+      try {
+        await assertSessionAccountCurrent(sessionId, accountContext);
+        const credentials = accountContext?.bootstrap.credentials ?? params.credentials;
+        await withSessionAccountHome(accountContext, () => publishProviderAccountUsageRecordIdToSessionMetadata({
+          token: credentials.token,
+          credentials,
+          sessionId,
+          recordId,
+        }));
+      } finally {
+        if (release) {
+          release();
+          await releaseSessionAccountContext(accountContext);
+        }
+      }
+    };
   const withSessionConfigOptionEnvironment = createSessionConfigOptionEnvironmentOwner({
     get machineId() { return params.machineId; },
     serverId: params.requesterSessionCustodyServerId ?? params.serverId,
@@ -16347,20 +16369,7 @@ export async function startDaemonSessionControlRuntime(
               } } : {}),
               resolvePersistenceTargets: async (targetInput) => runtimeSourcePersistenceTarget
                 ? [runtimeSourcePersistenceTarget] : await resolveQualifiedProviderAccountUsagePersistenceTargets(targetInput),
-              publishRecordId: async ({ sessionId, recordId }) => {
-                await assertSessionAccountCurrent(sessionId, accountContext);
-                return await publishProviderAccountUsageRecordIdToSessionMetadata(
-                  {
-                    token:
-                      accountContext?.bootstrap.credentials.token ??
-                      params.credentials.token,
-                    credentials:
-                      accountContext?.bootstrap.credentials ?? params.credentials,
-                    sessionId,
-                    recordId,
-                  },
-                );
-              },
+              publishRecordId: publishConfirmedProviderAccountUsageRecord(accountContext),
               sessionId: input.sessionId,
               snapshot,
             });
@@ -16578,20 +16587,7 @@ export async function startDaemonSessionControlRuntime(
                 : providerAccountUsagePersistence,
               resolvePersistenceTargets:
                 resolveQualifiedProviderAccountUsagePersistenceTargets,
-              publishRecordId: async ({ sessionId, recordId }) => {
-                await assertSessionAccountCurrent(sessionId, accountContext);
-                return await publishProviderAccountUsageRecordIdToSessionMetadata(
-                  {
-                    token:
-                      accountContext?.bootstrap.credentials.token ??
-                      params.credentials.token,
-                    credentials:
-                      accountContext?.bootstrap.credentials ?? params.credentials,
-                    sessionId,
-                    recordId,
-                  },
-                );
-              },
+              publishRecordId: publishConfirmedProviderAccountUsageRecord(accountContext),
               sessionId: input.sessionId,
               adoption: input.adoption,
             }),

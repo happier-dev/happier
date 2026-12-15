@@ -101,7 +101,7 @@ describe('createDaemonControlApp provider account usage routes', () => {
                 url: '/provider-account-usage-snapshot',
                 headers: { 'x-happier-daemon-token': 'token' },
                 payload: {
-                    sessionId: 'sess_1',
+                    sessionId: ' sess_1 ',
                     snapshot,
                     source,
                     deriveCredentialFingerprintFromSource: true,
@@ -252,7 +252,7 @@ describe('createDaemonControlApp provider account usage routes', () => {
                 url: '/provider-account-usage-adoption',
                 headers: { 'x-happier-daemon-token': 'token' },
                 payload: {
-                    sessionId: 'sess_1',
+                    sessionId: ' sess_1 ',
                     adoption,
                 },
             });

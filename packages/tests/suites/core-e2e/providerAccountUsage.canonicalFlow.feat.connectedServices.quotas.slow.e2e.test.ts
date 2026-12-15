@@ -666,7 +666,7 @@ describe('core e2e: provider account usage canonical flow', () => {
       cliHome: daemonHomeDir,
       serverUrl: serverBaseUrl,
       auth,
-      mode: 'legacy',
+      mode: 'tokenOnly',
     });
 
     const requestLogPath = resolve(join(testDir, 'fake-codex-app-server.requests.jsonl'));

@@ -178,9 +178,10 @@ describe('recordProviderAccountUsageSnapshotForSession', () => {
             fingerprintKey: new Uint8Array(32).fill(3), randomBytes: length => new Uint8Array(length).fill(9),
         });
         const store = createProviderAccountUsageStore();
-        const record = () => recordProviderAccountUsageSnapshotForSession({
-            getChildren: () => [{ happySessionId: 'sess_1' }], store, persistence,
-            sessionId: 'sess_1', snapshot, observation: { sources: [profileSource] },
+        const publishRecordId = vi.fn(async () => {});
+        const record = (sessionId = 'sess_1') => recordProviderAccountUsageSnapshotForSession({
+            getChildren: () => [{ happySessionId: 'sess_1' }, { happySessionId: 'sess_2' }], store, persistence,
+            sessionId, snapshot, observation: { sources: [profileSource] }, publishRecordId,
             credentialFingerprint: 'sha256:deadbeef', verifyCredentialFingerprint: async () => true,
             resolveAuthoritativeSource: async () => profileSource,
             resolvePersistenceTargets: async () => [target],
@@ -189,6 +190,9 @@ describe('recordProviderAccountUsageSnapshotForSession', () => {
             expect(await record()).toMatchObject({ persisted: true });
             await vi.advanceTimersByTimeAsync(0);
             expect(attempts).toBe(1);
+            expect(await record(' sess_1 ')).toMatchObject({ persisted: true });
+            expect(await record('sess_2')).toMatchObject({ persisted: true });
+            expect(publishRecordId).not.toHaveBeenCalled();
             await vi.advanceTimersByTimeAsync(999);
             expect(attempts).toBe(1);
             await vi.advanceTimersByTimeAsync(1);
@@ -196,6 +200,9 @@ describe('recordProviderAccountUsageSnapshotForSession', () => {
             await vi.runAllTimersAsync();
             expect(writes).toHaveLength(1);
             expect(attempts).toBe(7);
+            expect(publishRecordId).toHaveBeenCalledTimes(2);
+            expect(publishRecordId).toHaveBeenCalledWith({ sessionId: 'sess_1', recordId: snapshot.recordId });
+            expect(publishRecordId).toHaveBeenCalledWith({ sessionId: 'sess_2', recordId: snapshot.recordId });
             const write = writes[0]!;
             vi.spyOn(axios, 'get').mockImplementation(async url => ({ status: 200, data:
                 String(url).includes('/sources/resolve')
@@ -529,23 +536,39 @@ describe('recordProviderAccountUsageSnapshotForSession', () => {
         expect(store.resolveRecordId(adoption.toRecordId)).toBeNull();
 
         const target = createTarget();
-        await expect(recordProviderAccountUsageAdoptionForSession({
-            getChildren: () => [{ happySessionId: 'sess_1' }],
-            store,
-            persistence,
-            resolvePersistenceTargets: async (input) => {
-                expect(input.sources).toEqual([profileSource]);
-                return [target];
-            },
-            sessionId: 'sess_1',
-            adoption,
-        })).resolves.toEqual({
-            status: 'adopted',
-            fromRecordId: adoption.fromRecordId,
-            toRecordId: adoption.toRecordId,
-            persisted: true,
+        const publishRecordId = vi.fn(async () => {});
+        let acceptWrite!: () => void;
+        const held = new Promise<void>(resolve => { acceptWrite = resolve; });
+        const post = vi.mocked(axios.post);
+        const write = post.getMockImplementation()!;
+        post.mockImplementation(async (...args) => {
+            await held;
+            return await write(...args);
         });
+        try {
+            await expect(recordProviderAccountUsageAdoptionForSession({
+                getChildren: () => [{ happySessionId: 'sess_1' }],
+                store,
+                persistence,
+                resolvePersistenceTargets: async (input) => {
+                    expect(input.sources).toEqual([profileSource]);
+                    return [target];
+                },
+                publishRecordId,
+                sessionId: ' sess_1 ',
+                adoption,
+            })).resolves.toEqual({
+                status: 'adopted',
+                fromRecordId: adoption.fromRecordId,
+                toRecordId: adoption.toRecordId,
+                persisted: true,
+            });
+            expect(publishRecordId).not.toHaveBeenCalled();
+        } finally {
+            acceptWrite();
+        }
         await persistence.flush(1_000);
+        expect(publishRecordId).toHaveBeenCalledExactlyOnceWith({ sessionId: 'sess_1', recordId: adoption.toRecordId });
         expect(writes).toEqual([expect.objectContaining({ recordId: adoption.toRecordId, source: target.source,
             expectedCredentialRevision: target.expectedCredentialRevision,
             expectedConfigurationRevision: target.expectedConfigurationRevision })]);

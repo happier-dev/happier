@@ -11,12 +11,13 @@ import {
 } from '@happier-dev/protocol';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import axios from 'axios';
+import tweetnacl from 'tweetnacl';
 import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { deriveAccountXWingSeedV1 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { computeAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
 
 import type { StoredCredentials } from '@/persistence';
-import { createDaemonServerWorkBudget, createDaemonServerWorkScheduler } from '@/daemon/serverWork';
+import { classifyDaemonServerWorkError } from '@/daemon/serverWork/classifyDaemonServerWorkError';
 import { QualifiedConnectedServiceUsageSourceV4Schema, QualifiedProviderAccountUsageWriteV4Schema } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
 
 import {
@@ -151,27 +152,18 @@ describe('provider account usage persistence scheduler', () => {
             expectedCredentialRevision: target.expectedCredentialRevision,
             expectedConfigurationRevision: target.expectedConfigurationRevision,
             recordId: snapshot.recordId, recordKey: snapshot.recordKey,
-            payloadMode: 'plain_json_v1', status: 'ok', snapshot,
+            payloadMode: 'plain_json_v1' as const, status: 'ok' as const, snapshot,
             fetchedAt: snapshot.fetchedAtMs, staleAfterMs: snapshot.staleAfterMs,
         };
-        const serverWork = createDaemonServerWorkScheduler({
-            budget: createDaemonServerWorkBudget({ maxConcurrentWrites: 1 }),
-        });
         let sourceFailure: unknown;
-        expect(await serverWork.enqueue({
-            key: snapshot.recordId, purpose: 'connectedServiceQuotaPersistence', kind: 'latestStateWrite',
-            payload: write, payloadBytes: Buffer.byteLength(JSON.stringify(write)),
-            run: async (payload) => {
-                try {
-                    await persistProviderAccountUsageWithDaySummaries({ token: 'token', nowMs: 1_500, write: payload,
-                        daySummaryMaintenance: createProviderAccountUsageDaySummaryAdmission().maintain });
-                } catch (error) {
-                    sourceFailure = error;
-                    throw error;
-                }
-            },
-        })).toMatchObject({ status: 'failed', classification: { errorCode: reason, retryable: false } });
+        try {
+            await persistProviderAccountUsageWithDaySummaries({ token: 'token', nowMs: 1_500, write,
+                daySummaryMaintenance: createProviderAccountUsageDaySummaryAdmission().maintain });
+        } catch (error) {
+            sourceFailure = error;
+        }
         expect(sourceFailure).toMatchObject({ code: reason });
+        expect(classifyDaemonServerWorkError(sourceFailure)).toMatchObject({ errorCode: reason, retryable: false });
         expect(axios.get).not.toHaveBeenCalled();
     });
 
@@ -189,15 +181,23 @@ describe('provider account usage persistence scheduler', () => {
         const previous = createSnapshot({ meters: [{ meterId: 'weekly', label: 'Weekly', used: 20, limit: 100, unit: 'requests', utilizationPct: 20, resetsAt: null, status: 'ok', details: {} }] });
         const refreshed = createSnapshot({ meters: [{ ...previous.meters[0]!, used: 45, utilizationPct: 45 }] });
         const targets = [createTarget()];
+        const confirmRefused = vi.fn();
+        const confirmRecovered = vi.fn();
         try {
             await scheduler.recordInBandSnapshot(normalizeAcquiredProviderAccountUsageSnapshot(previous, { kind: 'acquired', acquiredAtMs: 1_000 }), { targets });
             await vi.runAllTimersAsync();
-            await scheduler.recordInBandSnapshot(normalizeAcquiredProviderAccountUsageSnapshot(refreshed, { kind: 'acquired', acquiredAtMs: 1_000 }), { targets });
+            await scheduler.recordInBandSnapshot(normalizeAcquiredProviderAccountUsageSnapshot(refreshed, { kind: 'acquired', acquiredAtMs: 1_000 }), {
+                targets, confirmation: { sessionId: 'refused', onPersisted: confirmRefused },
+            });
             await vi.runAllTimersAsync();
             expect(post).toHaveBeenCalledTimes(2);
-            expect(await scheduler.recordInBandSnapshot(normalizeAcquiredProviderAccountUsageSnapshot(refreshed, { kind: 'acquired', acquiredAtMs: 1_000 }), { targets })).toMatchObject({ status: 'enqueued' });
+            expect(await scheduler.recordInBandSnapshot(normalizeAcquiredProviderAccountUsageSnapshot(refreshed, { kind: 'acquired', acquiredAtMs: 1_000 }), {
+                targets, confirmation: { sessionId: 'recovered', onPersisted: confirmRecovered },
+            })).toMatchObject({ status: 'enqueued' });
             await vi.runAllTimersAsync();
             expect(post).toHaveBeenCalledTimes(3);
+            expect(confirmRefused).not.toHaveBeenCalled();
+            expect(confirmRecovered).toHaveBeenCalledTimes(1);
             expect(await scheduler.recordInBandSnapshot(normalizeAcquiredProviderAccountUsageSnapshot(refreshed, { kind: 'acquired', acquiredAtMs: 1_000 }), { targets })).toEqual({ status: 'already_persisted', reason: 'unchanged_fresh' });
         } finally { scheduler.dispose(); vi.useRealTimers(); }
     });
@@ -283,6 +283,38 @@ describe('provider account usage persistence scheduler', () => {
             expect(post).toHaveBeenCalledTimes(2);
             expect(post.mock.calls[1]?.[1]).toMatchObject({ snapshot: { planLabel: 'changed' } });
         } finally { release(); scheduler.dispose(); post.mockRestore(); }
+    });
+
+    it('does not reuse committed suppression from superseded source revisions', async () => {
+        let currentRevision = 'cfg-0';
+        const writes: string[] = [];
+        const post = vi.spyOn(axios, 'post').mockImplementation(async (_url, body) => {
+            const revision = QualifiedProviderAccountUsageWriteV4Schema.parse(body).expectedConfigurationRevision!;
+            writes.push(revision);
+            if (revision !== currentRevision) throw { response: { status: 409 } };
+            return { status: 200, data: { success: true, source: { status: 'linked' } } };
+        });
+        const scheduler = createProviderAccountUsagePersistenceScheduler({
+            currentnessRequest: createAccountEncryptionCurrentnessRequestFixture(plainCredentials),
+            credentials: plainCredentials,
+            now: () => 1_500, fingerprintKey: new Uint8Array(32).fill(3),
+        });
+        const snapshot = normalizeAcquiredProviderAccountUsageSnapshot(createSnapshot(), { kind: 'acquired', acquiredAtMs: 1_000 });
+        const observe = async (revision: string) => {
+            const result = await scheduler.recordInBandSnapshot(snapshot, { targets: [createTarget({ expectedConfigurationRevision: revision })] });
+            await scheduler.flush(1_000);
+            return result;
+        };
+        try {
+            const revisions = Array.from({ length: 10 }, (_, index) => `cfg-${index}`);
+            for (const revision of revisions) {
+                currentRevision = revision;
+                await expect(observe(revision)).resolves.toMatchObject({ status: 'enqueued' });
+            }
+            await expect(observe(revisions[0]!)).resolves.toMatchObject({ status: 'enqueued' });
+            await expect(observe(currentRevision)).resolves.toMatchObject({ status: 'already_persisted' });
+            expect(writes).toEqual([...revisions, revisions[0]]);
+        } finally { scheduler.dispose(); post.mockRestore(); }
     });
 
     it.each(['plain', 'e2ee'] as const)('publishes recovery-detail updates through the real V4 writer for %s accounts', async (mode) => {
@@ -417,23 +449,24 @@ describe('provider account usage persistence scheduler', () => {
             });
             await scheduler.flush(1_000);
             expect(writeQualifiedProviderAccountUsage).toHaveBeenCalledTimes(2);
-            expect(writeQualifiedProviderAccountUsage).toHaveBeenLastCalledWith({
+            expect(writeQualifiedProviderAccountUsage).toHaveBeenLastCalledWith(expect.objectContaining({
                 token: 'token',
                 write: expect.objectContaining({
                     expectedCredentialRevision: second.expectedCredentialRevision,
                     expectedConfigurationRevision: second.expectedConfigurationRevision,
                 }),
-            });
+            }));
         } finally {
             scheduler.dispose();
         }
     });
 
     it('uses the qualified V4 sealed envelope without a legacy quota shadow write', async () => {
+        const machineKey = new Uint8Array(32).fill(5);
         const encryption = {
             type: 'dataKey' as const,
-            publicKey: new Uint8Array(32).fill(7),
-            machineKey: new Uint8Array(32).fill(5),
+            publicKey: tweetnacl.box.keyPair.fromSecretKey(machineKey).publicKey,
+            machineKey,
         };
         const credentials = {
             token: 'token',
@@ -575,7 +608,7 @@ describe('provider account usage persistence scheduler', () => {
             await expect(scheduler.recordInBandSnapshot(normalizeAcquiredProviderAccountUsageSnapshot(future, { kind: 'acquired', acquiredAtMs: 1_000 }), {
                 targets: [createTarget()],
             })).resolves.toEqual({
-                status: 'already_persisted',
+                status: 'not_persisted',
                 reason: 'future_snapshot',
             });
             await expect(scheduler.recordInBandSnapshot(normalizeAcquiredProviderAccountUsageSnapshot(current, { kind: 'acquired', acquiredAtMs: 1_000 }), {

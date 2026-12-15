@@ -26,6 +26,7 @@ import type { RecoverySelectedResealHistory } from '@happier-dev/protocol/auth/r
 import { logger } from '@/ui/logger';
 import {
   shouldPersistQuotaSnapshot,
+  type QuotaPersistenceDecision,
   type QuotaPersistenceMaterialState,
 } from '../quotas/shouldPersistQuotaSnapshot';
 import {
@@ -208,6 +209,7 @@ export class ProviderAccountUsageSourceQualificationError extends Error {
 }
 
 type ProviderAccountUsagePersistencePayload = Readonly<{
+  sourceKey: string;
   snapshot: ProviderAccountUsageSnapshotV1;
   target: QualifiedProviderAccountUsagePersistenceTarget;
   status: 'ok' | 'unavailable' | 'estimated' | 'error';
@@ -215,16 +217,24 @@ type ProviderAccountUsagePersistencePayload = Readonly<{
   materialState: QuotaPersistenceMaterialState;
 }>;
 
+type SuppressionReason = Extract<QuotaPersistenceDecision, { persist: false }>['reason'];
+
+export type ProviderAccountUsagePersistenceConfirmation = Readonly<{
+  sessionId: string;
+  onPersisted: () => void;
+}>;
+
 export type ProviderAccountUsagePersistenceScheduler = Readonly<{
   recordInBandSnapshot(
     snapshot: AcquiredProviderAccountUsageSnapshot,
     options?: Readonly<{
       targets?: readonly QualifiedProviderAccountUsagePersistenceTarget[];
+      confirmation?: ProviderAccountUsagePersistenceConfirmation;
     }>,
   ): Promise<
     | Readonly<{ status: 'enqueued'; enqueue: 'accepted' | 'coalesced' }>
     | Readonly<{ status: 'already_persisted'; reason: string }>
-    | Readonly<{ status: 'not_persisted'; reason: 'no_current_qualified_source' }>
+    | Readonly<{ status: 'not_persisted'; reason: 'no_current_qualified_source' | SuppressionReason }>
   >;
   flush(timeoutMs: number): Promise<void>;
   dispose(): void;
@@ -281,16 +291,20 @@ function qualifiedTargetPersistenceKey({
   source, expectedCredentialRevision, expectedConfigurationRevision,
 }: QualifiedProviderAccountUsagePersistenceTarget): string {
   return JSON.stringify([
-    source.ref.service.pluginId,
-    source.ref.service.localId,
-    source.ref.accountId,
-    source.bindingKind,
-    source.bindingKind === 'group_member' ? source.groupId : null,
+    qualifiedTargetSourceKey(source),
     source.bindingKind === 'group_member'
       ? source.groupGeneration ?? null
       : null,
     expectedCredentialRevision,
     expectedConfigurationRevision,
+  ]);
+}
+
+function qualifiedTargetSourceKey(source: QualifiedConnectedServiceUsageSourceV4): string {
+  return JSON.stringify([
+    buildQualifiedConnectedAccountLocalSubjectId(source.ref),
+    source.bindingKind,
+    source.bindingKind === 'group_member' ? source.groupId : null,
   ]);
 }
 
@@ -364,10 +378,29 @@ export function createProviderAccountUsagePersistenceScheduler(params: Readonly<
         ?? DEFAULT_CONNECTED_SERVICE_QUOTA_FRESHNESS_MS,
     ),
   );
-  const stateByPersistenceKey = new Map<string, QuotaPersistenceMaterialState & Readonly<{ subscription?: ProviderAccountSubscriptionV1 }>>();
+  const committedBySource = new Map<string, Readonly<{
+    persistenceKey: string;
+    writeOrder: number;
+    material: QuotaPersistenceMaterialState & Readonly<{ subscription?: ProviderAccountSubscriptionV1 }>;
+  }>>();
+  let writeOrder = 0;
+  let disposed = false;
+  const readCommittedMaterial = (sourceKey: string, persistenceKey: string) => {
+    const committed = committedBySource.get(sourceKey);
+    return committed?.persistenceKey === persistenceKey ? committed.material : undefined;
+  };
   const writeProviderAccountUsage =
     params.writeQualifiedProviderAccountUsage
     ?? writeQualifiedProviderAccountUsageV4;
+
+  const confirmationsByKey = new Map<string, Map<string, () => void>>();
+  function confirmPersisted(persistenceKey: string): void {
+    const confirmations = confirmationsByKey.get(persistenceKey);
+    confirmationsByKey.delete(persistenceKey);
+    if (confirmations) {
+      for (const confirm of confirmations.values()) confirm();
+    }
+  }
 
   let standaloneMaintenance: ReturnType<typeof createProviderAccountUsageDaySummaryAdmission> | undefined;
   async function persistPayload(
@@ -377,7 +410,7 @@ export function createProviderAccountUsagePersistenceScheduler(params: Readonly<
     // An identical observation can enter the latest-work queue while the
     // preceding HTTP write is still pending. Reconcile with its committed
     // result before sealing or sending that queued payload.
-    const previous = stateByPersistenceKey.get(persistenceKey);
+    const previous = readCommittedMaterial(payload.sourceKey, persistenceKey);
     const subscription = mergeProviderAccountSubscription(previous?.subscription, payload.snapshot.subscription);
     const snapshot = subscription === payload.snapshot.subscription ? payload.snapshot : { ...payload.snapshot, subscription };
     const materialFingerprint = snapshot === payload.snapshot ? payload.materialFingerprint
@@ -386,7 +419,10 @@ export function createProviderAccountUsagePersistenceScheduler(params: Readonly<
     const decision = shouldPersistQuotaSnapshot({ previous: previous ?? null, next: payload.materialState,
       nowMs: Math.max(0, Math.trunc(params.now())), minFreshnessMs });
     if (!decision.persist && !(decision.reason === 'unchanged_fresh'
-      && JSON.stringify(subscription) !== JSON.stringify(previous?.subscription))) return;
+      && JSON.stringify(subscription) !== JSON.stringify(previous?.subscription))) {
+      if (previous) confirmPersisted(persistenceKey);
+      return;
+    }
     const storage = await (params.resolveAccountStorage ?? resolveCliAccountContentStorageContext)({
       credentials: params.credentials, usage: 'fresh-authority', request: params.currentnessRequest,
     });
@@ -421,13 +457,19 @@ export function createProviderAccountUsagePersistenceScheduler(params: Readonly<
       staleAfterMs: payload.snapshot.staleAfterMs,
       metadata: { materialFingerprint: payload.materialFingerprint },
     };
+    const order = ++writeOrder;
     await persistProviderAccountUsageWithDaySummaries({ token: params.credentials.token, write, writer: writeProviderAccountUsage,
       daySummaryMaintenance: params.resolveDaySummaryMaintenance?.() ?? (standaloneMaintenance ??= createProviderAccountUsageDaySummaryAdmission()).maintain,
       nowMs: params.now(), randomBytes: params.randomBytes,
       ...(storage.mode === 'e2ee' ? {
         material: storage.material, writePolicy: storage.admittedWritePolicy, readPredecessorHistory: storage.readPredecessorHistory,
       } : {}) });
-    stateByPersistenceKey.set(persistenceKey, { ...payload.materialState, ...(payload.snapshot.subscription ? { subscription: payload.snapshot.subscription } : {}) });
+    // Different bases may write concurrently. A slow older response must not replace newer accepted material.
+    if (!disposed && (committedBySource.get(payload.sourceKey)?.writeOrder ?? 0) < order) {
+      committedBySource.set(payload.sourceKey, { persistenceKey, writeOrder: order,
+        material: { ...payload.materialState, ...(payload.snapshot.subscription ? { subscription: payload.snapshot.subscription } : {}) } });
+    }
+    confirmPersisted(persistenceKey);
   }
 
   const scheduler = createConnectedServiceQuotaPersistenceScheduler<
@@ -447,6 +489,7 @@ export function createProviderAccountUsagePersistenceScheduler(params: Readonly<
       !(error instanceof QualifiedConnectedAccountCompatibilityError)
       && !(error instanceof ProviderAccountUsageSourceLinkError)
       && readHttpStatus(error) !== 409,
+    onKeyDrained: key => { confirmationsByKey.delete(key); },
   });
 
   return {
@@ -463,10 +506,20 @@ export function createProviderAccountUsagePersistenceScheduler(params: Readonly<
       const inputMaterialFingerprint = computeProviderAccountUsageSnapshotFingerprint(snapshot, fingerprintKey);
       let accepted = false;
       let coalesced = false;
-      let lastSuppressionReason = 'unchanged_fresh';
+      let lastSuppressionReason: SuppressionReason = 'unchanged_fresh';
+      let confirmedSuppressionReason: SuppressionReason | null = null;
+      const confirmation = options?.confirmation;
+      let confirmed = false;
+      // One successful qualified write proves the record for this observation.
+      const confirmOnce = () => {
+        if (confirmed) return;
+        confirmed = true;
+        confirmation?.onPersisted();
+      };
       for (const [targetKey, target] of targets) {
         const persistenceKey = `${snapshot.recordId}\u0000${targetKey}`;
-        const previous = stateByPersistenceKey.get(persistenceKey);
+        const sourceKey = qualifiedTargetSourceKey(target.source);
+        const previous = readCommittedMaterial(sourceKey, persistenceKey);
         const subscription = mergeProviderAccountSubscription(previous?.subscription, snapshot.subscription);
         const mergedSnapshot = subscription === snapshot.subscription ? snapshot : { ...snapshot, subscription };
         const materialFingerprint = mergedSnapshot === snapshot ? inputMaterialFingerprint : computeProviderAccountUsageSnapshotFingerprint(mergedSnapshot, fingerprintKey);
@@ -482,9 +535,11 @@ export function createProviderAccountUsagePersistenceScheduler(params: Readonly<
         });
         if (!decision.persist && !(decision.reason === 'unchanged_fresh' && subscriptionAdvanced)) {
           lastSuppressionReason = decision.reason;
+          if (previous) confirmedSuppressionReason = decision.reason;
           continue;
         }
         const enqueue = scheduler.enqueue(persistenceKey, {
+          sourceKey,
           snapshot: mergedSnapshot,
           target,
           status,
@@ -498,6 +553,11 @@ export function createProviderAccountUsagePersistenceScheduler(params: Readonly<
             `provider_account_usage_persistence_${enqueue.reason}`,
           );
         }
+        if (confirmation) {
+          const confirmations = confirmationsByKey.get(persistenceKey) ?? new Map<string, () => void>();
+          confirmations.set(confirmation.sessionId, confirmOnce);
+          confirmationsByKey.set(persistenceKey, confirmations);
+        }
       }
       if (accepted || coalesced) {
         return {
@@ -505,14 +565,23 @@ export function createProviderAccountUsagePersistenceScheduler(params: Readonly<
           enqueue: accepted ? 'accepted' as const : 'coalesced' as const,
         };
       }
+      if (confirmedSuppressionReason === null) {
+        return { status: 'not_persisted', reason: lastSuppressionReason };
+      }
+      confirmOnce();
       return {
         status: 'already_persisted' as const,
-        reason: lastSuppressionReason,
+        reason: confirmedSuppressionReason,
       };
     },
     flush: async (timeoutMs) => {
       await scheduler.flushAll(timeoutMs);
     },
-    dispose: () => scheduler.dispose(),
+    dispose: () => {
+      disposed = true;
+      committedBySource.clear();
+      confirmationsByKey.clear();
+      scheduler.dispose();
+    },
   };
 }
