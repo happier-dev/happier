@@ -124,7 +124,11 @@ export async function prepareRevisionInstall({ repoDir, baseDir, treesRoot, work
       const workspaceLinks = {};
       const linkLayout = { staging, workspaceDirs, workspaceLinks };
       if (!repoDir) preparation.snapshotUnavailable = 'no-checkout';
-      const snapshotted = repoDir && await withBuildInputDependencies({ sourceDir: repoDir, env: snapshotEnv, signal }, async (_env, publication) => {
+      // Check the installed metadata before cloning and again before publishing
+      // the snapshot. An out-of-band pnpm install leaves the owner's marker alone.
+      const snapshotted = repoDir && await withBuildInputDependencies({
+        sourceDir: repoDir, env: snapshotEnv, signal, verifyInstalledModules: true,
+      }, async (_env, publication) => {
         if (publication.state.identity !== identity) {
           preparation.snapshotUnavailable = `checkout-publishes-${String(publication.state.identity).slice(0, 12)}`;
           return false;

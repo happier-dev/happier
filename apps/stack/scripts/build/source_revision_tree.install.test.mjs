@@ -10,7 +10,7 @@ import { existsSync } from 'node:fs';
 import { promisify } from 'node:util';
 import { createTempFixture } from '../testkit/core/temp_fixture.mjs';
 import { resolvePnpmCommandInvocation } from '../../../../scripts/workspaces/execPnpmCommand.mjs';
-import { inspectDependencyRefresh, resolveDependencyRefreshMarkerPath } from '../utils/proc/dependency_refresh.mjs';
+import { adoptDependencyInstallation, inspectDependencyRefresh, resolveDependencyRefreshMarkerPath } from '../utils/proc/dependency_refresh.mjs';
 import { readSourceRevisionDescriptor, resolveSourceRevision } from './source_revision.mjs';
 import { captureSourceRuntimeSharedInputs, captureSourceWebBuildInputs } from './build_source_runtime.mjs';
 import { prepareSourceRuntimeReload } from '../runtime/launch/prepareSourceRuntimeReload.mjs';
@@ -161,6 +161,39 @@ test('a base reuses the checkout installation when it is exactly the revision\'s
   const checkoutDep = await realpath(join(context.repoDir, 'apps/server/node_modules/fixture-dep/index.js'));
   const baseDep = await realpath(join(baseDir, 'apps/server/node_modules/fixture-dep/index.js'));
   assert.equal((await lstat(baseDep)).ino, (await lstat(checkoutDep)).ino, 'the snapshot shares the checkout\'s installed bytes instead of installing again');
+});
+
+test('a revision installs its own dependencies when pnpm changed the matching checkout publication', async t => {
+  const context = await createPnpmRevisionFixture(t);
+  const { fixture, repoDir, env, write, pnpm } = context;
+  await adoptDependencyInstallation({ installDir: repoDir, env,
+    onDependenciesReady: () => pnpm(['--filter', '@happier-dev/app', 'run', 'postinstall:real']),
+  });
+
+  const prepare = async (name, snapshotOnly, treeName = name) => {
+    const baseDir = fixture.path(`base-${name}`);
+    await mkdir(baseDir);
+    await extractRevision({ repoDir, revision: 'HEAD', outputDir: baseDir });
+    return await prepareRevisionInstall({ repoDir, baseDir, treesRoot: fixture.path(`trees-${treeName}`),
+      workspaceDirs: ['apps/cli', 'apps/server', 'apps/ui', 'packages/shared'], env, snapshotOnly });
+  };
+  // The committed revision can reuse its installed inputs even when the moving lockfile changes.
+  await write('pnpm-lock.yaml', `${await readFile(join(repoDir, 'pnpm-lock.yaml'), 'utf8')}\n# another lane\n`);
+  const healthy = await prepare('healthy', true);
+  assert.equal(healthy.preparation.outcome, 'snapshotted');
+  assert.equal(loadFixtureDep(healthy.dir), 'committed');
+
+  const modules = 'node_modules/.modules.yaml';
+  await write(modules, `${await readFile(join(repoDir, modules), 'utf8')}\n# out-of-band install\n`);
+  const checkoutDependency = join(repoDir, 'apps/server/node_modules/fixture-dep');
+  await rm(checkoutDependency);
+  await assert.rejects(prepare('damaged', true), {
+    code: REVISION_DEPENDENCIES_MISMATCH_CODE, dependencyIdentity: healthy.identity,
+  });
+  const recovered = await prepare('recovered', false, 'damaged');
+  assert.equal(recovered.preparation.outcome, 'installed');
+  assert.equal(loadFixtureDep(recovered.dir), 'committed');
+  assert.equal(existsSync(checkoutDependency), false, 'revision preparation leaves the checkout installation alone');
 });
 
 test('committed tooling requires a matching published installation and shares its files', async t => {

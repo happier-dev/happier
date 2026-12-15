@@ -536,6 +536,12 @@ async function readInstalledModulesDigest(installDir) {
   catch (error) { if (error.code === 'ENOENT') return null; throw error; }
 }
 
+async function installedModulesChangedOutsideOwner(installDir, marker) {
+  // Publications recorded before this digest existed stay admitted by identity.
+  return typeof marker?.modulesDigest === 'string'
+    && await readInstalledModulesDigest(installDir) !== marker.modulesDigest;
+}
+
 export async function inspectDependencyRefresh({ installDir, componentDir = installDir, runtimeIdentity, env = process.env }) {
   const borrowedNodeModulesTarget = await inspectBorrowedNodeModulesLink(installDir);
   const commandScratch = env.HAPPIER_REMOTE_EXEC_COMMAND_TEMP;
@@ -569,9 +575,8 @@ export async function inspectDependencyRefresh({ installDir, componentDir = inst
     && generation.generation !== generation.completedGeneration && !currentWriterAttempt;
   const selfReferentialNodeModulesLinkPath = await inspectSelfReferentialNodeModulesLink(installDir);
   const installedIdentity = marker?.version === REFRESH_STATE_VERSION && typeof marker.identity === 'string' ? marker.identity : null;
-  // Publications recorded before this digest existed stay admitted by identity.
-  const modulesChangedOutsideOwner = typeof marker?.modulesDigest === 'string' && !mountedPublication
-    && await readInstalledModulesDigest(captureSource || installDir) !== marker.modulesDigest;
+  const modulesChangedOutsideOwner = !mountedPublication
+    && await installedModulesChangedOutsideOwner(captureSource || installDir, marker);
   const admitted = await pathExists(join(installDir, 'node_modules'))
     && installedIdentity !== null && !modulesChangedOutsideOwner
     && selfReferentialNodeModulesLinkPath === null && !unfinishedMutation;
@@ -1033,7 +1038,7 @@ export function retainDependencyGenerationForProcess({ installDir, pid = process
   return generation;
 }
 
-export async function readDependencyPublicationState({ installDir, env = process.env, component = 'server' }) {
+export async function readDependencyPublicationState({ installDir, env = process.env, component = 'server', verifyInstalledModules = false }) {
   const marker = await readJsonIfExists(resolveDependencyRefreshMarkerPath(installDir));
   const generation = await readJsonIfExists(`${resolveDependencyRefreshLockPath(installDir, env)}.generation`);
   // The supported Yarn source checkout retains its own installer. It holds
@@ -1045,7 +1050,8 @@ export async function readDependencyPublicationState({ installDir, env = process
     || outputsChanged.some(output => dependencyOutputAffectsComponent(output, component)));
   const completedExpoGeneration = readCompletedExpoGeneration(generation);
   const completedGeneration = component === 'server' ? generation?.completedGeneration ?? null : completedExpoGeneration;
-  return { identity: typeof marker?.identity === 'string' ? marker.identity : null,
+  const modulesChangedOutsideOwner = verifyInstalledModules && await installedModulesChangedOutsideOwner(installDir, marker);
+  return { identity: !modulesChangedOutsideOwner && typeof marker?.identity === 'string' ? marker.identity : null,
     generation: unfinishedConsumedOutputs ? generation.generation : completedGeneration,
     completedGeneration, completedExpoGeneration, outputsChanged,
     patchHashRelock: generation?.patchHashRelock ?? null,
