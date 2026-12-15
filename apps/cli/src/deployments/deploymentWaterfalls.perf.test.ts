@@ -339,9 +339,18 @@ describe('CLI deployment waterfall & duplicate-read cost contracts (Wave 4)', ()
         for (let i = 0; i < 6; i++) await Promise.resolve();
         readGate.resolve();
         const preview = await previewPromise;
-        expect('errorCode' in preview).toBe(false);
-        expect(startedReads).toHaveLength(2);
+        if ('errorCode' in preview) throw new Error(`Preview resolution failed: ${preview.errorCode}`);
+        expect(startedReads).toEqual(['art-data-1', 'art-data-2']);
         expect(maxReadInFlight).toBe(2);
+
+        // Create derives its replay commitment from the Account storage identity before publishing.
+        // Supply Home's response at the HTTP boundary and keep Artifact calls on their gated store.
+        vi.spyOn(axios, 'get').mockImplementation(async url => {
+            if (url !== 'https://home.test/v1/account/encryption/currentness') {
+                throw new Error(`Unexpected Home GET: ${url}`);
+            }
+            return { status: 200, data: createAccountEncryptionCurrentnessFixture({ mode: 'plain' }) };
+        });
 
         // 2) Test publish() concurrent creates (2 previewDataLinks + environment + runtimeLink = 4)
         const planCreate = createEnvironmentCreatePlannerForHost(host);
@@ -349,17 +358,18 @@ describe('CLI deployment waterfall & duplicate-read cost contracts (Wave 4)', ()
             input: intentInput,
             context: {},
             projectOwner: { kind: 'account', accountId: 'owner' },
-            admittedPreview: 'errorCode' in preview ? undefined : preview,
+            admittedPreview: preview,
         }, false);
-        expect('errorCode' in plan).toBe(false);
-        if ('errorCode' in plan) throw new Error(plan.errorCode);
+        if ('errorCode' in plan) throw new Error(`Preview Create planning failed: ${plan.errorCode} (${plan.error})`);
 
         const publishPromise = plan.publish({});
         for (let i = 0; i < 6; i++) await Promise.resolve();
         createGate.resolve();
         const published = await publishPromise;
-        expect('errorCode' in published).toBe(false);
+        if ('errorCode' in published) throw new Error(`Preview publication failed: ${published.errorCode}`);
+        expect(createSeq).toBe(4);
         expect(maxCreateInFlight).toBe(4);
+        expect(startedReads).toEqual(['art-data-1', 'art-data-2']);
     });
 
     it('Item 7b: contributedDeploymentTargetForHost.execute overlaps readTargetLink, readReceipt, and readPreparedDeploymentContent concurrently', async () => {
