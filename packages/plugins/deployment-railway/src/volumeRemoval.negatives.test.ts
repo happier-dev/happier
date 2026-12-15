@@ -62,6 +62,41 @@ describe('SEC negatives: Railway data Delete', () => {
     } finally { await h.kit.dispose(); }
   });
 
+  it.each(['postgresql', 'mysql'])('keeps an adopted %s volume after an uncorrelated template acknowledgment', async engine => {
+    const coordinates = { providerAccountId: 'project-one', railwayEnvironmentId: 'production', workspaceId: 'workspace-one' };
+    const catalogTemplate = { id: engine + '-template', serializedConfig: {} };
+    const serviceId = engine + '-existing-service';
+    const attached = inventory({ id: 'production', name: 'Production',
+      instances: [att('production', serviceId, 'vol-external', { id: 'vol-external', name: 'External storage' })] });
+    const h = await host(
+      { data: { template: catalogTemplate, project: { id: 'project-one', workspaceId: 'workspace-one' },
+        environment: { id: 'production', projectId: 'project-one' } } },
+      // Railway's documented create response contains only the project and workflow.
+      // https://github.com/railwayapp/railway-skills/blob/main/plugins/railway/skills/use-railway/references/request.md
+      { data: { templateDeployV2: { projectId: 'project-one', workflowId: 'deployTemplate/project/project-one/a1' } } },
+      { data: { template: { id: catalogTemplate.id }, serviceInstance: { serviceId, serviceName: 'Existing database',
+        environmentId: 'production', deletedAt: null, service: { projectId: 'project-one', templateId: catalogTemplate.id,
+          project: { workspaceId: 'workspace-one' } } } } },
+      attached, attached, { data: { serviceDelete: true } }, { data: { volumeDelete: true } },
+    );
+    try {
+      const provisionAction = engine + '-provision';
+      const linkAction = engine + '-link';
+      const provisioned = await h.kit.invokeAction(provisionAction, { ...preparation(provisionAction), ...coordinates });
+      expect(provisioned).toMatchObject({ status: 'adoption_required', ...coordinates });
+      const link = await h.kit.invokeAction(linkAction, { ...preparation(linkAction), ...coordinates, serviceId });
+      expect(link).toMatchObject({ providerIdentity: { providerResourceId: serviceId } });
+      const { providerEnvironment, providerIdentity } = link as Pick<typeof linkedScope, 'providerEnvironment' | 'providerIdentity'>;
+      const selection = { ...linkedScope, providerEnvironment, providerIdentity };
+      const preview = await h.run('teardown-preview', selection);
+      const deletion = await h.run('database-delete', selection);
+      const unverifiedCreation = { name: 'External storage', url: 'https://railway.com/project/project-one/volume/vol-external?environmentId=production' };
+      expect.soft(preview).toMatchObject({ value: { volumeRemoval: { kind: 'unchecked', unverifiedCreation } } });
+      expect.soft(deletion).toMatchObject({ value: { state: 'succeeded', volumeRemoval: { kind: 'kept-unchecked', unverifiedCreation } } });
+      expect(ops(h.calls)).not.toContain('volumeDelete');
+    } finally { await h.kit.dispose(); }
+  });
+
   it('D2 malformed inventory (null volumeInstances elsewhere): never volumeDelete', async () => {
     const h = await host({ data: { project: { id: 'project-one', environments: page([
       { id: 'production', volumeInstances: page([att('production', 'database-one', 'vol-1')]) },
@@ -91,22 +126,21 @@ describe('SEC negatives: Railway data Delete', () => {
       { id: 'staging', name: 'Staging', instances: [att('staging', 'another-service', 'vol-2', { id: 'vol-2', name: 'staging-data' })] },
       { id: 'production', name: 'EU Production', instances: [att('production', serviceId, 'vol-1', { id: 'vol-1', name: volumeName })] },
     );
-    const volume = { name: volumeName, provider: 'Railway' };
+    const unverifiedCreation = { name: volumeName, url: 'https://railway.com/project/project-one/volume/vol-1?environmentId=production' };
     const providerScope = { projectName: 'Billing', environmentName: 'EU Production' };
     const selection = { ...linkedScope,
       providerIdentity: { ...linkedScope.providerIdentity, providerResourceId: serviceId },
       providerEnvironment: { ...linkedScope.providerEnvironment,
         selection: { ...linkedScope.providerEnvironment.selection, serviceId } } };
     const preview = await host(named);
-    const removal = await host(named, { data: { serviceDelete: true } }, { data: { volumeDelete: true } });
+    const removal = await host(named, { data: { serviceDelete: true } });
     try {
       const review = await preview.run('teardown-preview', selection);
       const deletion = await removal.run('database-delete', selection);
       expect(ops(preview.calls)).toEqual(['volumeRead']);
-      expect(ops(removal.calls)).toEqual(['volumeRead', 'serviceDelete', 'volumeDelete']);
-      expect(removal.calls[2]?.variables).toEqual({ volumeId: 'vol-1' });
-      expect.soft(review).toEqual({ value: { providerScope, volumeRemoval: { kind: 'removed', volume } } });
-      expect(deletion).toMatchObject({ value: { state: 'succeeded', volumeRemoval: { kind: 'removed', volume } } });
+      expect(ops(removal.calls)).toEqual(['volumeRead', 'serviceDelete']);
+      expect.soft(review).toEqual({ value: { providerScope, volumeRemoval: { kind: 'unchecked', unverifiedCreation } } });
+      expect(deletion).toMatchObject({ value: { state: 'succeeded', volumeRemoval: { kind: 'kept-unchecked', unverifiedCreation } } });
       expect(preview.calls[0]?.query).toMatch(/project\(id: \$projectId\)\s*\{\s*id name environments/u);
       expect(preview.calls[0]?.query).toMatch(/node\s*\{\s*id name volumeInstances/u);
       expect(removal.calls[0]?.query).toMatch(/volume\s*\{\s*id name\s*\}/u);
@@ -126,14 +160,15 @@ describe('SEC negatives: Railway data Delete', () => {
   it('omits missing names from the preview and confirmed Delete', async () => {
     const unnamed = inventory({ id: 'production', instances: [att('production', 'database-one', 'vol-1', { id: 'vol-1' })] });
     const preview = await host(unnamed);
-    const removal = await host(unnamed, { data: { serviceDelete: true } }, { data: { volumeDelete: true } });
+    const removal = await host(unnamed, { data: { serviceDelete: true } });
+    const unverifiedCreation = { url: 'https://railway.com/project/project-one/volume/vol-1?environmentId=production' };
     try {
-      await expect(preview.run('teardown-preview')).resolves.toEqual({ value: { volumeRemoval: { kind: 'removed' } } });
+      await expect(preview.run('teardown-preview')).resolves.toEqual({ value: { volumeRemoval: { kind: 'unchecked', unverifiedCreation } } });
       const deletion = await removal.run('database-delete');
-      expect(deletion).toMatchObject({ value: { state: 'succeeded', volumeRemoval: { kind: 'removed' } } });
-      expect(deletion).not.toHaveProperty('value.volumeRemoval.volume');
+      expect(deletion).toMatchObject({ value: { state: 'succeeded', volumeRemoval: { kind: 'kept-unchecked', unverifiedCreation } } });
+      expect(deletion).not.toHaveProperty('value.volumeRemoval.unverifiedCreation.name');
       expect(ops(preview.calls)).toEqual(['volumeRead']);
-      expect(ops(removal.calls)).toEqual(['volumeRead', 'serviceDelete', 'volumeDelete']);
+      expect(ops(removal.calls)).toEqual(['volumeRead', 'serviceDelete']);
     } finally { await preview.kit.dispose(); await removal.kit.dispose(); }
   });
 
@@ -150,40 +185,22 @@ describe('SEC negatives: Railway data Delete', () => {
     } finally { await h.kit.dispose(); }
   });
 
-  it.each([404, 409, 429])('keeps the volume line when volumeDelete returns HTTP %i', async (status) => {
-    const h = await host(exclusive, { data: { serviceDelete: true } }, status);
+  it.each([404, 409, 429])('preserves the service delete refusal for Railway HTTP %i', async (status) => {
+    const h = await host(exclusive, status);
     try {
-      const r = await h.run('database-delete');
-      expect(ops(h.calls)).toEqual(['volumeRead', 'serviceDelete', 'volumeDelete']);
-      expect(r).toMatchObject({ error: { code: 'railway_http_' + status,
-        data: { details: { httpStatus: status, volumeRemoval: { kind: 'kept-unchecked' } } } } });
+      const result = await h.run('database-delete');
+      expect(ops(h.calls)).toEqual(['volumeRead', 'serviceDelete']);
+      expect(result).toMatchObject({ error: { code: 'railway_http_' + status, data: { details: { httpStatus: status } } } });
     } finally { await h.kit.dispose(); }
   });
 
-  it('D6 service gone, volume delete loses its response: outcome_unknown naming the volume phase', async () => {
-    const h = await host(exclusive, { data: { serviceDelete: true } }, new TypeError('private response'));
+  it('settles a lost service acknowledgment from inventory while leaving the exact volume', async () => {
+    const h = await host(exclusive, new TypeError('service response lost'), absent);
     try {
-      const r = await h.run('database-delete');
-      expect(ops(h.calls)).toEqual(['volumeRead', 'serviceDelete', 'volumeDelete']);
-      expect(r).toMatchObject({ error: { code: 'outcome_unknown', data: { failureCause: { phase: 'deployment.railway.data.volume_delete' } } } });
-    } finally { await h.kit.dispose(); }
-  });
-
-  it('keeps the volume failure phase after observing a service delete with a lost acknowledgement', async () => {
-    const h = await host(exclusive, new TypeError('service response lost'), absent, new TypeError('volume response lost'));
-    try {
-      const r = await h.run('database-delete');
-      expect(ops(h.calls)).toEqual(['volumeRead', 'serviceDelete', 'observe', 'volumeDelete']);
-      expect(r).toMatchObject({ error: { code: 'outcome_unknown',
-        data: { failureCause: { phase: 'deployment.railway.data.volume_delete' } } } });
-    } finally { await h.kit.dispose(); }
-  });
-
-  it('D7 volumeDelete answers false: never reported removed', async () => {
-    const h = await host(exclusive, { data: { serviceDelete: true } }, { data: { volumeDelete: false } });
-    try {
-      const r = await h.run('database-delete');
-      expect(r).not.toMatchObject({ value: { volumeRemoval: { kind: 'removed' } } });
+      const result = await h.run('database-delete');
+      expect(ops(h.calls)).toEqual(['volumeRead', 'serviceDelete', 'observe']);
+      expect(result).toMatchObject({ value: { state: 'succeeded', volumeRemoval: { kind: 'kept-unchecked',
+        unverifiedCreation: { url: 'https://railway.com/project/project-one/volume/vol-1?environmentId=production' } } } });
     } finally { await h.kit.dispose(); }
   });
 

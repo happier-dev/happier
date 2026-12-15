@@ -2114,6 +2114,10 @@ export type DeploymentsActionResultById = {
                 url: string;
             } | {
                 kind: 'kept-unchecked';
+                unverifiedCreation?: undefined | {
+                    name?: string | undefined;
+                    url?: string | undefined;
+                };
             } | {
                 kind: 'removed';
                 volume?: undefined | {

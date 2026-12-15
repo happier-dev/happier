@@ -189,6 +189,8 @@ describe('retained stored deployment source', () => {
     [{ kind: 'removed' }, 'Railway is deleting the volume and its data.'],
     [{ kind: 'removed', volume: { name: 'orders-data', provider: 'Cloud provider' } }, 'Cloud provider is deleting orders-data and its data.'],
     [{ kind: 'kept-unchecked' }, t('projects.deployments.review.railwayVolumeKeptUnchecked')],
+    [{ kind: 'kept-unchecked', unverifiedCreation: { name: 'orders-data', url: 'https://railway.com/project/storefront/volume/exact' } },
+      t('projects.deployments.review.railwayVolumeCreationUnverified')],
     [{ kind: 'kept', otherEnvironments: 2, url: 'https://railway.com/project/storefront/volume/orders' },
       t('projects.deployments.review.railwayVolumeKept', { count: 2 })],
   ] as const)('renders the actual Railway database volume outcome in the receipt (%j)', async (volumeRemoval, expected) => {
@@ -226,7 +228,10 @@ describe('retained stored deployment source', () => {
       expect(screen.findByTestId('project-deployments.receipt.outcome.succeeded')).toBeNull();
       expect(screen.getTextContent()).not.toContain(t('projects.deployments.stateSucceeded'));
       const openLink = screen.findHostByTestId('project-deployments.receipt.volumeRemoval.open');
-      if (volumeRemoval.kind !== 'kept') {
+      const unverifiedCreation = 'unverifiedCreation' in volumeRemoval ? volumeRemoval.unverifiedCreation : undefined;
+      if (unverifiedCreation) expect(screen.getTextContent()).toContain(unverifiedCreation.name);
+      const url = volumeRemoval.kind === 'kept' ? volumeRemoval.url : unverifiedCreation?.url;
+      if (!url) {
         expect(openLink).toBeNull();
         return;
       }
@@ -234,7 +239,7 @@ describe('retained stored deployment source', () => {
       vi.stubGlobal('open', open);
       await homes.setActionPolicy(serverId, 'links.openExternal', 'ui', 'allowed');
       await screen.pressByTestIdAsync('project-deployments.receipt.volumeRemoval.open');
-      await waitForHomeGovernance(() => expect(open.mock.calls.map(call => call[0])).toEqual([volumeRemoval.url]));
+      await waitForHomeGovernance(() => expect(open.mock.calls.map(call => call[0])).toEqual([url]));
     } finally {
       controller.retire();
     }

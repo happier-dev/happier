@@ -82,42 +82,34 @@ function writeRefused(error: unknown): boolean {
     || isPluginError(error) && (error.code === 'credential_unavailable' || error.code === 'deployment_access_denied');
 }
 
-async function readDatabaseVolumeInventory(project: ReturnType<typeof railway>['project'], selection: ServiceSelection, signal: AbortSignal) {
-  return await project.readServiceVolume(selection).catch(() => {
+async function readDatabaseVolumePreview(project: ReturnType<typeof railway>['project'], selection: ServiceSelection, signal: AbortSignal) {
+  const inventory = await project.readServiceVolume(selection).catch(() => {
     signal.throwIfAborted();
     return undefined;
   });
-}
-
-function removedVolume(name: string | undefined) {
-  return { kind: 'removed' as const, ...(name ? { volume: { name, provider: 'Railway' } } : {}) };
-}
-
-export async function previewDatabaseVolume(selection: ServiceSelection, context: PluginAccountActionContext): Promise<JsonValue> {
-  const inventory = await readDatabaseVolumeInventory(railway(context).project, selection, context.signal);
-  if (!inventory) return { volumeRemoval: { kind: 'unchecked' } };
+  if (!inventory) return { volumeRemoval: { kind: 'unchecked' as const, unverifiedCreation: {} } };
   const { providerScope, volume } = inventory;
+  // An attachment identifies current use. Delete requires proof of creation, which Railway's template acknowledgment does not provide.
   const volumeRemoval = volume && (volume.otherEnvironments
-    ? { kind: 'kept', otherEnvironments: volume.otherEnvironments, url: volume.url }
-    : removedVolume(volume.name));
+    ? { kind: 'kept' as const, otherEnvironments: volume.otherEnvironments, url: volume.url }
+    : { kind: 'unchecked' as const, unverifiedCreation: { ...(volume.name ? { name: volume.name } : {}), url: volume.url } });
   return {
     ...(providerScope ? { providerScope } : {}),
     ...(volumeRemoval ? { volumeRemoval } : {}),
   };
 }
 
-function withUncheckedVolumeRemoval(error: PluginError): PluginError {
-  const { details } = error.data;
-  return new PluginError({ ...error.data, details: {
-    ...(isRecord(details) ? details : {}),
-    volumeRemoval: { kind: 'kept-unchecked' },
-  } }, { cause: error });
+export async function previewDatabaseVolume(selection: ServiceSelection, context: PluginAccountActionContext): Promise<JsonValue> {
+  return await readDatabaseVolumePreview(railway(context).project, selection, context.signal);
 }
 
 export async function removeDatabase(selection: ServiceSelection, context: PluginAccountActionContext, observeOnly: boolean): Promise<JsonValue> {
   const { project } = railway(context);
   const phase = 'deployment.railway.data.delete';
-  const volume = observeOnly ? null : (await readDatabaseVolumeInventory(project, selection, context.signal))?.volume;
+  const preview = observeOnly ? undefined : (await readDatabaseVolumePreview(project, selection, context.signal)).volumeRemoval;
+  const volumeRemoval = preview?.kind === 'unchecked'
+    ? { kind: 'kept-unchecked' as const, unverifiedCreation: preview.unverifiedCreation }
+    : preview;
   let deleteCause: ActionFailureCauseV1 | undefined;
   let removed: Awaited<ReturnType<typeof settleDeploymentTargetResourceRemovalV1>>;
   try {
@@ -146,28 +138,10 @@ export async function removeDatabase(selection: ServiceSelection, context: Plugi
       ? withActionFailureDiagnostic(new PluginError({ ...error.data, failureCause: deleteCause }),
         { phase, causeKind: 'native_failure', error })
       : error;
-    throw volume && !volume.otherEnvironments ? withUncheckedVolumeRemoval(failure) : failure;
+    if (!volumeRemoval) throw failure;
+    throw new PluginError({ ...failure.data, details: {
+      ...(isRecord(failure.data.details) ? failure.data.details : {}), volumeRemoval,
+    } }, { cause: failure });
   }
-  if (volume === null) return removed;
-  if (volume === undefined) return { ...removed, volumeRemoval: { kind: 'kept-unchecked' } };
-  const { id, name, otherEnvironments, url } = volume;
-  if (otherEnvironments) return { ...removed, volumeRemoval: { kind: 'kept', otherEnvironments, url } };
-  try {
-    await project.deleteVolume(id);
-  } catch (error) {
-    context.signal.throwIfAborted();
-    if (writeRefused(error)) {
-      try {
-        return readFailure(error);
-      } catch (failure) {
-        if (!isPluginError(failure)) throw failure;
-        throw withUncheckedVolumeRemoval(failure);
-      }
-    }
-    const volumePhase = 'deployment.railway.data.volume_delete';
-    throw withActionFailureDiagnostic(new PluginError({ code: 'outcome_unknown', details: { volumeRemoval: { kind: 'kept-unchecked' } },
-      failureCause: { ...projectActionFailureCauseV1(error, volumePhase, { allowUnknownErrorCode: true }), phase: volumePhase } }),
-    { phase: volumePhase, causeKind: 'native_failure', error });
-  }
-  return { ...removed, volumeRemoval: removedVolume(name) };
+  return volumeRemoval ? { ...removed, volumeRemoval } : removed;
 }

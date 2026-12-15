@@ -19,6 +19,9 @@ type VolumeRemovalFactProps = Readonly<{
 export function DeploymentVolumeRemovalFact({ phase, volumeRemoval, serverId, accountId, testID }: VolumeRemovalFactProps) {
   if (!volumeRemoval) return null;
   const review = phase === 'review';
+  const unverifiedCreation = volumeRemoval.kind === 'unchecked' || volumeRemoval.kind === 'kept-unchecked'
+    ? volumeRemoval.unverifiedCreation : undefined;
+  const preservedReason = unverifiedCreation && t('projects.deployments.review.railwayVolumeCreationUnverified');
   let title: string;
   switch (volumeRemoval.kind) {
     case 'removed':
@@ -31,18 +34,20 @@ export function DeploymentVolumeRemovalFact({ phase, volumeRemoval, serverId, ac
         { count: volumeRemoval.otherEnvironments });
       break;
     case 'unchecked':
-      title = t('projects.deployments.review.railwayVolumeUnchecked');
+      title = unverifiedCreation?.name ?? preservedReason ?? t('projects.deployments.review.railwayVolumeUnchecked');
       break;
     case 'kept-unchecked':
-      title = t('projects.deployments.review.railwayVolumeKeptUnchecked');
+      title = unverifiedCreation?.name ?? preservedReason ?? t('projects.deployments.review.railwayVolumeKeptUnchecked');
       break;
   }
-  const open = volumeRemoval.kind === 'kept' ? () => requestOpenExternalUrl(volumeRemoval.url, {
+  const url = volumeRemoval.kind === 'kept' ? volumeRemoval.url : unverifiedCreation?.url;
+  const open = url ? () => requestOpenExternalUrl(url, {
     serverId: serverId ?? undefined, expectedAccountId: accountId,
   }) : undefined;
+  const subtitle = unverifiedCreation?.name ? preservedReason : open ? t('projects.deployments.review.railwayVolumeOpen') : undefined;
   return <ItemGroup title={t('projects.deployments.factData')}>
     <Item title={title} titleLines={0} mode={open ? undefined : 'info'}
       testID={open ? `${testID}.open` : testID} onPress={open}
-      subtitle={open ? t('projects.deployments.review.railwayVolumeOpen') : undefined} />
+      subtitle={subtitle} />
   </ItemGroup>;
 }

@@ -186,9 +186,10 @@ export function createDataProjectTeardownForHost(host: DataTeardownHost) {
                 ? DeploymentVolumeRemovalOutcomeV1Schema.safeParse(authored.volumeRemoval).data : undefined;
             const observed = observation?.success ? observation.data : undefined;
             const volumeRemoval = observed?.volumeRemoval ?? failedVolumeRemoval ?? content.platform.observation.volumeRemoval;
-            // Service observation can settle without any new evidence about the volume.
+            // A service observation does not resolve a historical attempt to delete a volume.
             const retainedDeleteFailure = previousFailure?.phase === 'teardown' && volumeRemoval?.kind === 'kept-unchecked'
-                && observed && observed.volumeRemoval === undefined ? previousFailure : undefined;
+                && volumeRemoval.unverifiedCreation === undefined && observed && observed.volumeRemoval === undefined
+                ? previousFailure : undefined;
             const nextContent: DeploymentProviderTeardownContentV1 = { ...withoutFailure,
                 ...(observed || failedVolumeRemoval ? { platform: { ...content.platform, observation: {
                     ...(observed ?? content.platform.observation), ...(volumeRemoval ? { volumeRemoval } : {}),

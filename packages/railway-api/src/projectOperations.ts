@@ -477,11 +477,6 @@ export function createRailwayProjectOperations(request: typeof fetch, signal?: A
     return result.environmentDelete === true;
   }
 
-  async function deleteVolume(volumeId: string): Promise<void> {
-    const data = await graphql('mutation($volumeId: String!) { volumeDelete(volumeId: $volumeId) }', { volumeId });
-    if (data.volumeDelete !== true) throw new NativeError('railway_volume_delete_unconfirmed');
-  }
-
   async function upsertServiceVariables({ projectId, environmentId, serviceId, variables, skipDeploys }: ServiceVariableUpdate): Promise<void> {
     const data = await graphql(
       'mutation($input: VariableCollectionUpsertInput!) { variableCollectionUpsert(input: $input) }',
@@ -508,7 +503,6 @@ export function createRailwayProjectOperations(request: typeof fetch, signal?: A
     deleteScope,
     observeScopeAbsent: async (selection: ScopeSelection) => await readScope(selection, false) === null,
     readServiceVolume,
-    deleteVolume,
     listProjects: (workspaceId?: string) => listPages(after => readProjectsPage(after, workspaceId)),
     readProjectsPage,
     readAccountProjectsPage,

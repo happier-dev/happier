@@ -17,13 +17,13 @@ import { sealExternalActionRequesterAccountContextV1 } from '@happier-dev/protoc
 import { DeploymentEnvironmentCreateResultV1Schema, DeploymentReceiptGetResultV1Schema, DeploymentReceiptListResultV1Schema, DeploymentReceiptResultV1Schema, DeploymentTargetLinkResultV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { sealQualifiedConnectedAccountContentEnvelope } from '@happier-dev/protocol/connect/qualifiedConnectedAccountContentEnvelope';
 import type { QualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/qualified-connected-account-persistence';
-import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
 import { ProjectSourcesCreateOutputV1Schema } from '@happier-dev/protocol/projects/sources/projectSourceV1';
 import { computeCanonicalDomainSeparatedDigest, type ActionExecuteResult } from '@happier-dev/protocol';
 import { TEAM_CREDENTIAL_MANUAL_CONNECTED_ACCOUNT_DIRECT_CONTRACT_V1, computeTeamCredentialConnectedAccountSourceVersionV1,
-    computeTeamCredentialSourceMemberKeyV1, createTeamCredentialDirectMaterialStoredV1 } from '@happier-dev/protocol/teams';
+    computeTeamCredentialSourceMemberKeyV1 } from '@happier-dev/protocol/teams';
 import { mutateQualifiedConnectedAccountCredentialV4 } from '@/api/client/qualifiedConnectedAccountApi';
 import type { createCredentialedAccountArtifactStore } from '@/api/artifacts/accountArtifactStore';
+import { prepareTeamCredentialDirectMaterial } from '@/daemon/connectedServices/directMaterial/teamCredentialDirectMaterialProducer';
 import { encodeRequesterCredentials } from '@/persistence';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { actionIds } from '../../../../packages/plugins/deployment-railway/src/actions';
@@ -31,7 +31,7 @@ import { manifest as railwayDataManifest } from '../../../../packages/plugins/de
 import { PLUGIN_MANIFEST as railwayAccountManifest } from '../../../../packages/plugins/machine-railway/src/manifest';
 import { mutateQualifiedConnectedServiceCredential } from '../../../server/sources/app/api/routes/connect/qualifiedConnectedAccounts/credentialRepository';
 import { createServiceAccountTokenIdentityFields } from '../../../server/sources/app/api/routes/connect/qualifiedConnectedAccounts/identity';
-import { upsertTeamCredentialRecipientMaterialInTx } from '../../../server/sources/app/teams/credentials/recipientMaterial';
+import { prepareTeamCredentialRecipientMaterialInTx, upsertTeamCredentialRecipientMaterialInTx } from '../../../server/sources/app/teams/credentials/recipientMaterial';
 import { createSignedAccountContentBinding } from '../../../server/sources/testkit/accountEncryption';
 import type { DeploymentSocketHomeFixture } from '../../../server/sources/testkit/deploymentSocketHome.testkit.mjs';
 import { db } from '../../../server/sources/storage/db';
@@ -70,17 +70,24 @@ async function shareRailwayCredential(home: DeploymentSocketHomeFixture, account
     const sourceVersion = computeTeamCredentialConnectedAccountSourceVersionV1({ sourceAccountId: account.accountId,
         credentialIncarnation: row.id, sourceMember, credentialRevision: written.credentialRevision, configurationRevision: null,
         authenticationModeId, contributionContractVersion: computeCanonicalDomainSeparatedDigest(directExportContract, [contributionContractVersion]) });
-    const recipientContentPublicKey = home.encryption.publicKey;
-    const stored = createTeamCredentialDirectMaterialStoredV1({ recipientMode: 'e2ee', recipientContentPublicKey,
-        randomBytes: nacl.randomBytes, payload: { v: 1, domain: 'happier.team-credential-direct-material', homeServerIdentityId: home.serverId,
-            teamId: team.id, resourceId: resource.id, resourceRevision: resource.revision, recipientAccountId: home.accountId,
-            sourceMember, sourceVersion, material: { kind: 'qualified_connected_account', credential, configuration: null, authenticationModeId } },
+    const sourceMemberKey = computeTeamCredentialSourceMemberKeyV1(sourceMember);
+    const args = { actorAccountId: custodian.id, teamId: team.id, resourceId: resource.id, sourceMemberKey };
+    const prepared = await inTx(tx => prepareTeamCredentialRecipientMaterialInTx(tx, { ...args, cursor: null }));
+    if (!prepared.ok) throw new Error(`Team Railway recipient preparation refused: ${prepared.reason}`);
+    const recipient = prepared.recipients.find(item => item.recipientAccountId === home.accountId);
+    if (!recipient) throw new Error('Team Railway review requires the current recipient binding');
+    const material = await prepareTeamCredentialDirectMaterial({
+        homeServerIdentityId: home.serverId, teamId: team.id, resourceId: resource.id, recipientAccountId: home.accountId,
+        sourceSnapshot: { currentness: { sourceMember, sourceVersion, isCurrent: async () => true },
+            material: { kind: 'qualified_connected_account', credential, configuration: null, authenticationModeId } },
+        expected: { sourceMember, publishedSourceVersion: prepared.publishedSourceVersion,
+            expectedResourceRevision: prepared.resourceRevision, expectedStoredSourceVersion: recipient.expectedStoredSourceVersion,
+            recipientMode: recipient.recipientMode, recipientContentPublicKeyFingerprint: recipient.recipientContentPublicKeyFingerprint,
+            signedXWingRecipient: recipient.signedXWingRecipient, recipientEd25519Pk: recipient.recipientEd25519Pk },
     });
-    expect(await inTx(tx => upsertTeamCredentialRecipientMaterialInTx(tx, { actorAccountId: custodian.id, resourceId: resource.id,
-        recipientAccountId: home.accountId, sourceMemberKey: computeTeamCredentialSourceMemberKeyV1(sourceMember), sourceVersion,
-        recipientMode: 'e2ee', recipientContentPublicKeyFingerprint: computeContentPublicKeyFingerprint(recipientContentPublicKey),
-        stored, expectedResourceRevision: resource.revision, expectedStoredSourceVersion: null, expectedPublishedSourceVersion: null,
-    }))).toMatchObject({ ok: true });
+    if (!material.ok) throw new Error(`Team Railway envelope refused: ${material.reason}`);
+    const published = await inTx(tx => upsertTeamCredentialRecipientMaterialInTx(tx, { ...args, ...material.item }));
+    expect(published).toMatchObject({ ok: true });
     return { kind: 'team' as const, teamId: team.id, purpose: {
         consumer: { pluginId: railwayDataManifest.id, localId: actionIds('postgresql').link }, purpose: 'cloud-api' },
         selection: { source: 'team_resource' as const, resourceId: resource.id, deliveryMode: 'direct' as const, disclosedMember: account } };
@@ -187,17 +194,22 @@ export async function runRailwayVolumeRemovalCoverage({ surface, home, artifacts
     const pageInfo = { hasNextPage: false, endCursor: null };
     const providerScope = { projectName: 'Billing', environmentName: 'Railway Production' };
     let selectedEnvironmentName = providerScope.environmentName;
-    const namedVolume = { name: 'postgres-volume', provider: 'Railway' };
+    const volumeName = 'postgres-volume';
+    const unverifiedCreation = { url: `https://railway.com/project/${projectId}/volume/${volumeId}?environmentId=${environmentId}` };
+    const namedUnverifiedCreation = { ...unverifiedCreation, name: volumeName };
+    const retainedPreview = { kind: 'unchecked', unverifiedCreation } as const;
+    const retainedReceipt = { kind: 'kept-unchecked', unverifiedCreation } as const;
+    let hasVolumeName = false;
     const instance = (id: string, environmentId: string, serviceId: string, volumeId: string) =>
         ({ node: { id, environmentId, serviceId, volumeId, deletedAt: null, isPendingDeletion: false,
-            ...(surface === 'browser' && volumeId === namedVolume.name ? { volume: { id: volumeId, name: namedVolume.name } } : {}) } });
+            ...(hasVolumeName && volumeId === volumeName ? { volume: { id: volumeId, name: volumeName } } : {}) } });
     const writes: { kind: 'service' | 'volume'; id: string; environmentId?: string }[] = [];
     let railwayRequests = 0;
     let shared = false;
     let inventoryUnavailable = false;
     let targetHasVolume = true;
     let servicePresent = true;
-    let loseVolumeAcknowledgement = false;
+    let loseServiceAcknowledgement = false;
     const nativeFetch = globalThis.fetch;
     const providerHttp = stubUndiciFetch(async (url: string | URL | Request, init?: RequestInit) => {
         const parsed = new URL(typeof url === 'object' && 'url' in url ? url.url : String(url));
@@ -223,12 +235,12 @@ export async function runRailwayVolumeRemovalCoverage({ surface, home, artifacts
         }
         if (query.includes('serviceDelete')) {
             writes.push({ kind: 'service', id: variables.id, environmentId: variables.environmentId });
+            if (loseServiceAcknowledgement) throw new TypeError('Railway service response was lost');
             servicePresent = false;
             return Response.json({ data: { serviceDelete: true } });
         }
         if (query.includes('volumeDelete')) {
             writes.push({ kind: 'volume', id: variables.volumeId });
-            if (loseVolumeAcknowledgement) throw new TypeError('Railway volume response was lost');
             return Response.json({ data: { volumeDelete: true } });
         }
         if (query.includes('serviceInstances')) {
@@ -242,26 +254,27 @@ export async function runRailwayVolumeRemovalCoverage({ surface, home, artifacts
     try {
         for (const scenario of [
             { name: 'browser carried review', before: false, after: false, unavailable: false, browser: true,
-                preview: { kind: 'removed', volume: namedVolume }, observation: { kind: 'removed' } },
-            { name: 'exclusive', before: false, after: false, unavailable: false,
-                preview: { kind: 'removed' }, observation: { kind: 'removed' } },
+                preview: { kind: 'unchecked', unverifiedCreation: namedUnverifiedCreation } },
+            { name: 'exclusive', before: false, after: false, unavailable: false, named: true,
+                preview: { kind: 'unchecked', unverifiedCreation: namedUnverifiedCreation },
+                observation: { kind: 'kept-unchecked', unverifiedCreation: namedUnverifiedCreation } },
             { name: 'shared', before: true, after: true, unavailable: false,
                 preview: { kind: 'kept', otherEnvironments: 1, url: volumeUrl }, observation: { kind: 'kept', otherEnvironments: 1, url: volumeUrl } },
             { name: 'unavailable', before: false, after: false, unavailable: true,
-                preview: { kind: 'unchecked' }, observation: { kind: 'kept-unchecked' } },
+                preview: { kind: 'unchecked', unverifiedCreation: {} }, observation: { kind: 'kept-unchecked', unverifiedCreation: {} } },
             { name: 'only unrelated volume', before: false, after: false, unavailable: false },
             { name: 'credential unavailable during review', before: false, after: false, unavailable: false,
-                preview: { kind: 'unchecked' }, observation: { kind: 'removed' } },
+                preview: { kind: 'unchecked', unverifiedCreation: {} }, observation: retainedReceipt },
             { name: 'changed after review', before: false, after: true, unavailable: false,
-                preview: { kind: 'removed' }, observation: { kind: 'kept', otherEnvironments: 1, url: volumeUrl } },
+                preview: retainedPreview, observation: { kind: 'kept', otherEnvironments: 1, url: volumeUrl } },
             { name: 'kept at review, alone at execution', before: true, after: false, unavailable: false,
-                preview: { kind: 'kept', otherEnvironments: 1, url: volumeUrl }, observation: { kind: 'removed' } },
+                preview: { kind: 'kept', otherEnvironments: 1, url: volumeUrl }, observation: retainedReceipt },
             { name: 'Team-direct exclusive', before: false, after: false, unavailable: false, team: true,
-                preview: { kind: 'unchecked' }, observation: { kind: 'removed' } },
+                preview: { kind: 'unchecked' }, observation: retainedReceipt },
             { name: 'Team-direct shared', before: true, after: true, unavailable: false, team: true,
                 preview: { kind: 'unchecked' }, observation: { kind: 'kept', otherEnvironments: 1, url: volumeUrl } },
-            { name: 'volume acknowledgement lost', before: false, after: false, unavailable: false,
-                preview: { kind: 'removed' } },
+            { name: 'service acknowledgement lost', before: false, after: false, unavailable: false,
+                preview: retainedPreview },
         ] as const) {
             if (('browser' in scenario) !== (surface === 'browser')) continue;
             writes.length = 0;
@@ -270,7 +283,8 @@ export async function runRailwayVolumeRemovalCoverage({ surface, home, artifacts
             inventoryUnavailable = scenario.unavailable;
             targetHasVolume = scenario.name !== 'only unrelated volume';
             servicePresent = true;
-            loseVolumeAcknowledgement = scenario.name === 'volume acknowledgement lost';
+            hasVolumeName = surface === 'browser' || 'named' in scenario;
+            loseServiceAcknowledgement = scenario.name === 'service acknowledgement lost';
             const content = DeploymentEnvironmentContentV1Schema.parse({ name: `Billing warehouse ${scenario.name}`,
                 retainPreviousDeployments: 0, definition: { kind: 'stored', contentRevision: 1, document,
                     profiles: [], services: ['web'], composeDigest: `sha256:${createHash('sha256').update(document).digest('hex')}` }, bindings: [] });
@@ -336,7 +350,7 @@ export async function runRailwayVolumeRemovalCoverage({ surface, home, artifacts
                 expect(stale).toMatchObject({ details: { review: { preview: { deploymentReview: { removal: {
                     providerScope: { ...providerScope, environmentName: renamedEnvironment },
                 } } } } } });
-                expect(writes).toEqual([{ kind: 'service', id: serviceId, environmentId }, { kind: 'volume', id: volumeId }]);
+                expect(writes).toEqual([{ kind: 'service', id: serviceId, environmentId }]);
                 const writeCount = writes.length;
                 const repeatRequestId = randomUUID();
                 const { execution: repeated, authorizationRefusal } = await pressDelete(removal, repeatRequestId, carried);
@@ -366,10 +380,10 @@ export async function runRailwayVolumeRemovalCoverage({ surface, home, artifacts
 
             shared = scenario.after;
             const settled = await settle(pending);
-            if (loseVolumeAcknowledgement) {
+            if (loseServiceAcknowledgement) {
                 expect(settled).toMatchObject({ ok: false, errorCode: 'outcome_unknown',
-                    failureCause: { phase: 'deployment.railway.data.volume_delete' } });
-                expect(writes).toEqual([{ kind: 'service', id: serviceId, environmentId }, { kind: 'volume', id: volumeId }]);
+                    failureCause: { phase: 'connected_account.http.execute' } });
+                expect(writes).toEqual([{ kind: 'service', id: serviceId, environmentId }]);
                 const history = DeploymentReceiptListResultV1Schema.parse(await resultOf('deployments.receipts.list', address));
                 if (!history.ok) throw new Error(history.error);
                 const receipt = history.items.find(row => row.operation === 'teardown' && row.requestKey === removal.requestKey);
@@ -377,7 +391,7 @@ export async function runRailwayVolumeRemovalCoverage({ surface, home, artifacts
                 const artifact = await artifacts.read(receipt.contentArtifactId);
                 if (typeof artifact?.body !== 'string') throw new Error('The encrypted removal receipt must be readable by its owner');
                 const stored = DeploymentProviderTeardownContentV1Schema.parse(JSON.parse(artifact.body));
-                expect(stored.platform.observation.volumeRemoval).toEqual({ kind: 'kept-unchecked' });
+                expect(stored.platform.observation.volumeRemoval).toEqual(retainedReceipt);
                 continue;
             }
             if (!settled.ok) throw new Error(`Railway teardown approval refused: ${JSON.stringify({ errorCode: settled.errorCode, error: settled.error, failureCause: settled.failureCause })}`);
@@ -393,8 +407,7 @@ export async function runRailwayVolumeRemovalCoverage({ surface, home, artifacts
             const observationAssertion = expect.soft(stored.platform.observation, scenario.name);
             if ('observation' in scenario) observationAssertion.toHaveProperty('volumeRemoval', scenario.observation);
             else observationAssertion.not.toHaveProperty('volumeRemoval');
-            expect.soft(writes, scenario.name).toEqual([{ kind: 'service', id: serviceId, environmentId },
-                ...('observation' in scenario && scenario.observation.kind === 'removed' ? [{ kind: 'volume', id: volumeId }] : [])]);
+            expect.soft(writes, scenario.name).toEqual([{ kind: 'service', id: serviceId, environmentId }]);
         }
     } finally { providerHttp.mockReset(); }
 }

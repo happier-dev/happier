@@ -135,6 +135,8 @@ describe('DeploymentReviewApprovalFacts', () => {
     [{ kind: 'kept', otherEnvironments: 2, url: 'https://railway.com/project/storefront/volume/orders' },
       'projects.deployments.review.railwayVolumeWillKeep 2', true],
     [{ kind: 'unchecked' }, 'projects.deployments.review.railwayVolumeUnchecked', false],
+    [{ kind: 'unchecked', unverifiedCreation: { name: 'postgres-volume', url: 'https://railway.com/project/storefront/volume/orders' } },
+      'projects.deployments.review.railwayVolumeCreationUnverified', true],
   ] as const)('renders the Railway database volume decision in the Delete review (%j)', async (volumeRemoval, fact, hasLink) => {
     const approval = readDeploymentReviewApproval({ preview: { deploymentReview: { removal: {
       subject: { kind: 'platformResource', name: 'orders-db', platform: 'Railway PostgreSQL' },
@@ -144,7 +146,8 @@ describe('DeploymentReviewApprovalFacts', () => {
     const screen = await renderScreen(<DeploymentReviewApprovalFacts approval={approval} serverId={null} testID="delete-review" />);
     const text = screen.getTextContent();
     expect(text).toContain(fact);
-    expect(text.includes('projects.deployments.review.railwayVolumeOpen')).toBe(hasLink);
+    expect(Boolean(screen.findHostByTestId('delete-review.volumeRemoval.open'))).toBe(hasLink);
+    if ('unverifiedCreation' in volumeRemoval) expect(text).toContain(volumeRemoval.unverifiedCreation.name);
   });
 
   it.each([

@@ -76,9 +76,9 @@ function removalAction(observeOnly: boolean): AccountAction {
   return {
     ...common, title,
     description: observeOnly ? 'Confirm whether the recorded Railway database service still exists after removal.'
-      : 'Delete the selected Railway database and remove its volume if no other environment uses it.',
+      : 'Delete the selected Railway database service and keep its attached storage volume.',
     readOnly: observeOnly, dangerLevel: observeOnly ? 'safe' as const : 'destructive' as const,
-    ...(!observeOnly ? { confirmation: { title: 'Delete this Railway database and its data?' } } : {}),
+    ...(!observeOnly ? { confirmation: { title: 'Delete this Railway database service?' } } : {}),
     inputSchema: deploymentTargetRoleWithNativeSelectorV1(DeploymentTargetRoleInputProtocolSchemasV1[role].jsonSchema, nativeSelectorSchema),
     resultSchema: (observeOnly ? DeploymentTargetRoleResultV1ProtocolSchema : DeploymentTargetDataRemovalResultV1ProtocolSchema).jsonSchema,
     run: async (input: JsonValue, context: PluginAccountActionContext) => {
@@ -92,7 +92,7 @@ export const observeRemovalAction: AccountAction = removalAction(true);
 export const teardownPreviewAction: AccountAction = {
   ...common,
   title: 'Check Railway database volume removal',
-  description: 'Check whether another Railway environment uses the selected database volume.',
+  description: 'Identify the storage volume the selected Railway database service will leave behind.',
   readOnly: true,
   dangerLevel: 'safe',
   inputSchema: deploymentTargetRoleWithNativeSelectorV1(DeploymentTargetRoleInputProtocolSchemasV1['projects.teardownPreview'].jsonSchema, nativeSelectorSchema),

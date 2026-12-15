@@ -180,7 +180,7 @@ describe.skipIf(process.platform !== 'linux' || process.env.HAPPIER_RUN_DBW_TELE
         let refusedCredentialReads = 0;
         try {
             homeEnv.patch({ HAPPIER_FEATURE_TEAMS__ENABLED: '1', HAPPIER_FEATURE_TEAMS_CREDENTIAL_RESOURCES__ENABLED: '1' });
-            const home = await createDeploymentSocketHome({ encryptionMode: 'e2ee', requireE2ee: true,
+            const home = await createDeploymentSocketHome({ encryptionMode: 'e2ee', requireE2ee: true, enrollPqAccount: true,
                 prepareMachineContent: (encryptionKey, metadata) => createMachineContentCodec({ encryptionMode: 'e2ee',
                     encryptionKey, encryptionVariant: 'dataKey' }).encodeStored(metadata),
                 configureApp: app => {

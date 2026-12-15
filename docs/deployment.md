@@ -1366,12 +1366,13 @@ unverified. Reads use the limited login; writes use a separately reviewed login
 whose host and port must be that proxy. Only the login's user name and password
 are used, so options in its URL cannot turn TLS off. Removing an adopted Link defaults
 to unlinking. Explicit service deletion targets the selected Railway
-environment. The Delete review shows whether the attached volume will be removed
-or how many other environments use it, with a Railway link when it will be kept.
-If the volume cannot be checked during review, the approval explains that the
-volume will be removed only if no other environment uses it. The receipt records
-whether Railway removed the volume, kept it for other environments, or
-Happier could not confirm its removal. The Account-opened
+environment. In 0.3 development, this leaves the attached storage in Railway.
+The Delete review and receipt link to the identified volume and explain why it
+was kept. They show how many other environments use a shared volume. For an
+exclusive attachment, Happier keeps the storage when it cannot verify it
+created the volume. If Railway inventory is unavailable, the review and
+receipt explain that Happier is keeping storage without identifying a volume.
+The Account-opened
 `deployments.receipts.get` investigation includes this recorded outcome as
 `investigation.volumeRemoval` when the receipt captured it.
 [Railway database reference](https://docs.railway.com/databases/reference) ·
