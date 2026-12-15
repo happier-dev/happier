@@ -271,6 +271,7 @@ jobs:
           ref: ${{ github.event_name == 'schedule' && 'dev' || github.sha }}
           persist-credentials: false
           fetch-depth: 0
+          filter: blob:none
 
       - name: Setup Node
         if: ${{ !inputs.select_jobs_explicitly }}
