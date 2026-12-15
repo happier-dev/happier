@@ -74,6 +74,7 @@ export function SlimProfileEditForm(props: SlimProfileEditFormProps) {
     const [preferredModelSelection, setPreferredModelSelection] = React.useState(props.profile.preferredModelSelection);
     const [placement, setPlacement] = React.useState(props.profile.placement);
     const [checkout, setCheckout] = React.useState(props.profile.checkout);
+    const [toolCalls, setToolCalls] = React.useState(props.profile.toolCalls);
     const [codingPromptBehaviorOverrides, setCodingPromptBehaviorOverrides] = React.useState(
         props.profile.codingPromptBehaviorOverrides,
     );
@@ -89,6 +90,7 @@ export function SlimProfileEditForm(props: SlimProfileEditFormProps) {
         preferredModelSelection: props.profile.preferredModelSelection,
         placement: props.profile.placement,
         checkout: props.profile.checkout,
+        toolCalls: props.profile.toolCalls,
         codingPromptBehaviorOverrides: props.profile.codingPromptBehaviorOverrides,
         skillSeeds: props.profile.skillSeeds ?? [],
     }));
@@ -114,6 +116,7 @@ export function SlimProfileEditForm(props: SlimProfileEditFormProps) {
             preferredModelSelection,
             placement,
             checkout,
+            toolCalls,
             codingPromptBehaviorOverrides,
             skillSeeds,
         }) !== initialSnapshot.current || JSON.stringify({
@@ -135,6 +138,7 @@ export function SlimProfileEditForm(props: SlimProfileEditFormProps) {
         requirements.derivedEnvVarRequirements,
         requirements.profileSecretBindings,
         skillSeeds,
+        toolCalls,
     ]);
 
     const handleSave = React.useCallback(() => {
@@ -156,6 +160,7 @@ export function SlimProfileEditForm(props: SlimProfileEditFormProps) {
                 preferredModelSelection,
                 placement,
                 checkout,
+                toolCalls,
                 codingPromptBehaviorOverrides,
                 skillSeeds,
             },
@@ -187,6 +192,7 @@ export function SlimProfileEditForm(props: SlimProfileEditFormProps) {
         initialProfile,
         reservedEnvironmentVariableNames,
         skillSeeds,
+        toolCalls,
         requirements.derivedEnvVarRequirements,
         requirements.readPrivateSecretBindingsForSave,
         requirements.notifySaveUnavailable,
