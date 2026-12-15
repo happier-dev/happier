@@ -116,9 +116,11 @@ export async function writeSessionOwnerRuntimeFacts(input: Readonly<{
 
 /** ONE merge, both keys; the workflow key keeps its exact released name and shape. */
 export function applySessionActivityHeadlines(metadata: Metadata, bundle: SessionActivityHeadlineBundleV1): Metadata {
-  return {
+  // Both are flat owner keys the Metadata view doesn't declare; their readers parse them by name.
+  const next = {
     ...metadata,
     sessionWorkflowActivityHeadlineV1: bundle.workflow,
     [SESSION_AGENT_ACTIVITY_HEADLINE_METADATA_KEY]: bundle.agentActivity,
   };
+  return next;
 }
