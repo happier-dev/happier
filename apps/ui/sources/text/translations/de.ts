@@ -19382,7 +19382,7 @@ settingsSession: {
             ...usageChartInputTranslations.de, ...usageChartPlanetFamilyTranslations.de,
             // usage-board:charts
             shippedUnavailableTitle: "Gemergte Pull Requests sind nicht verfügbar",
-            collaborationNotRecorded: "Zusammenarbeit zwischen Agents ist für diesen Zeitraum noch nicht erfasst.",
+            collaborationNotRecorded: "Zusammenarbeit zwischen Agents ist für diesen Zeitraum noch nicht erfasst",
             runSubtitle: "abgeschlossene Durchläufe pro Agent",
             coveragePartial: "Teilweise · einige Quellen sind unvollständig",
             daylightCaptionNightOnly: ({ share }: { share: string }) => `${share} der aktiven Zeit fiel in dein Nachtfenster, eingestellt unter Nachtschicht.`,
@@ -19495,7 +19495,7 @@ settingsSession: {
             edgeNative: "Native Subagents",
             edgeNote: "Pfeil: wer gestartet hat → wer es erledigt hat · Breite: wie oft",
             unknownStarts: ({ count }: { count: string | number }) => `${count} Sitzungen von einem Agent gestartet, den wir nicht benennen können`,
-            nodesOnly: "In diesem Zeitraum ist noch keine Zusammenarbeit zwischen Agents erfasst.",
+            nodesOnly: "In diesem Zeitraum ist noch keine Zusammenarbeit zwischen Agents erfasst",
             planetA11y: "Dein Planet: Licht sind aktive Tage, der Halo die meiste gleichzeitige Arbeit, die Spur die aktuelle Serie",
             planetLight: "Licht",
             planetHalo: "Halo",

@@ -19172,7 +19172,7 @@ settingsSession: {
             ...usageChartInputTranslations.ru, ...usageChartPlanetFamilyTranslations.ru,
             // usage-board:charts
             shippedUnavailableTitle: "Слитые пул-реквесты недоступны",
-            collaborationNotRecorded: "Совместная работа агентов за этот период пока не записана.",
+            collaborationNotRecorded: "Совместная работа агентов за этот период пока не записана",
             coveragePartial: "Частично · некоторые источники неполные",
             daylightCaptionNightOnly: ({ share }: { share: string }) => `${share} активного времени пришлось на ваше ночное окно, заданное в «Ночной смене».`,
             metricNotRecordedTitle: ({ metric }: { metric: string }) => `Показатель «${metric}» за этот период пока не записан`,
@@ -19285,7 +19285,7 @@ settingsSession: {
             edgeNative: "Нативные субагенты",
             edgeNote: "Стрелка: кто начал → кто сделал · толщина: как часто",
             unknownStarts: ({ count }: { count: string | number }) => `Сеансов, начатых агентом, которого мы не можем назвать: ${count}`,
-            nodesOnly: "В этом периоде совместная работа агентов пока не записана.",
+            nodesOnly: "В этом периоде совместная работа агентов пока не записана",
             planetA11y: "Ваша планета: свет — активные дни, ореол — максимум одновременной работы, след — текущая серия",
             planetLight: "Свет",
             planetHalo: "Ореол",

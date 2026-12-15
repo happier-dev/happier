@@ -19503,7 +19503,7 @@ settingsSession: {
             ...usageChartInputTranslations.ja, ...usageChartPlanetFamilyTranslations.ja,
             // usage-board:charts
             shippedUnavailableTitle: "マージ済みのプルリクエストを取得できません",
-            collaborationNotRecorded: "この期間のエージェント間の協力はまだ記録されていません。",
+            collaborationNotRecorded: "この期間のエージェント間の協力はまだ記録されていません",
             coveragePartial: "一部 · 不完全なソースがあります",
             daylightCaptionNightOnly: ({ share }: { share: string }) => `稼働時間の${share}は夜間枠（夜勤で設定）に入りました。`,
             metricNotRecordedTitle: ({ metric }: { metric: string }) => `この期間の${metric}はまだ記録されていません`,
@@ -19616,7 +19616,7 @@ settingsSession: {
             edgeNative: "ネイティブのサブエージェント",
             edgeNote: "矢印：開始した側 → 実行した側 · 太さ：頻度",
             unknownStarts: ({ count }: { count: string | number }) => `特定できないエージェントが開始した${count}件のセッション`,
-            nodesOnly: "この期間、エージェント間の協力はまだ記録されていません。",
+            nodesOnly: "この期間、エージェント間の協力はまだ記録されていません",
             planetA11y: "あなたの惑星：光はアクティブな日、ハローは同時作業の最大、軌跡は現在の連続",
             planetLight: "光",
             planetHalo: "ハロー",

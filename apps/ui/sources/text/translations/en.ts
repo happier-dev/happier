@@ -22033,7 +22033,7 @@ const enUsage = {
     charts: {
       ...usageChartInputTranslations.en, ...usageChartPlanetFamilyTranslations.en, ...PUBLIC_USAGE_CHART_COPY_EN,
       shippedUnavailableTitle: "Merged pull requests aren't available",
-      collaborationNotRecorded: "Collaboration between agents isn't recorded for this period yet.",
+      collaborationNotRecorded: "Collaboration between agents isn't recorded for this period yet",
       coveragePartial: "Partial · some of its sources are incomplete",
       daylightCaptionNightOnly: ({ share }: { share: string }) => `${share} of busy time fell in your night window, set in Night shift.`,
       metricNotRecordedTitle: ({ metric }: { metric: string }) => `${metric} isn't recorded for this period yet`,
@@ -22092,7 +22092,7 @@ const enUsage = {
       shippedEmptyTitle: "No merged PRs linked in this period",
       shippedEmptyReason: "Pull requests linked to agent work appear here once they merge.",
       constellationA11y: "Constellation: how agents worked together; arrows point from the agent that started the work to the one that did it",
-      nodesOnly: "No collaboration between agents is recorded in this period yet.",
+      nodesOnly: "No collaboration between agents is recorded in this period yet",
       planetA11y: "Your planet: light is active days, halo is the most work run at once, trail is the current streak",
       steeringA11y: "Steering by agent: accepted steers by hour of the day for each agent; dots are permission answers from a phone",
       steeringEmptyTitle: "No steering recorded in this period",

@@ -18864,7 +18864,7 @@ settingsSession: {
             ...usageChartInputTranslations['zh-Hans'], ...usageChartPlanetFamilyTranslations['zh-Hans'],
             // usage-board:charts
             shippedUnavailableTitle: "已合并的拉取请求不可用",
-            collaborationNotRecorded: "此期间尚未记录智能体之间的协作。",
+            collaborationNotRecorded: "此期间尚未记录智能体之间的协作",
             coveragePartial: "部分 · 部分来源不完整",
             daylightCaptionNightOnly: ({ share }: { share: string }) => `${share} 的忙碌时间落在你的夜间时段内（在夜班中设置）。`,
             metricNotRecordedTitle: ({ metric }: { metric: string }) => `此期间的${metric}尚未记录`,
@@ -18977,7 +18977,7 @@ settingsSession: {
             edgeNative: "原生子智能体",
             edgeNote: "箭头：发起者 → 完成者 · 粗细：频率",
             unknownStarts: ({ count }: { count: string | number }) => `${count} 个会话由无法识别的智能体启动`,
-            nodesOnly: "此期间还没有记录到智能体之间的协作。",
+            nodesOnly: "此期间还没有记录到智能体之间的协作",
             planetA11y: "你的星球：光代表活跃天数，光晕代表同时进行的最多工作，尾迹代表当前连续",
             planetLight: "光",
             planetHalo: "光晕",

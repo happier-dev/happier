@@ -19596,7 +19596,7 @@ settingsSession: {
             ...usageChartInputTranslations.it, ...usageChartPlanetFamilyTranslations.it,
             // usage-board:charts
             shippedUnavailableTitle: "Le pull request unite non sono disponibili",
-            collaborationNotRecorded: "La collaborazione tra agenti non è ancora registrata per questo periodo.",
+            collaborationNotRecorded: "La collaborazione tra agenti non è ancora registrata per questo periodo",
             coveragePartial: "Parziale · alcune fonti sono incomplete",
             daylightCaptionNightOnly: ({ share }: { share: string }) => `Il ${share} del tempo attivo è caduto nella tua fascia notturna, impostata in Turno di notte.`,
             metricNotRecordedTitle: ({ metric }: { metric: string }) => `${metric} non è ancora registrato per questo periodo`,
@@ -19709,7 +19709,7 @@ settingsSession: {
             edgeNative: "Sottoagenti nativi",
             edgeNote: "Freccia: chi ha avviato → chi l'ha svolto · spessore: quanto spesso",
             unknownStarts: ({ count }: { count: string | number }) => `${count} sessioni avviate da un agente che non possiamo identificare`,
-            nodesOnly: "In questo periodo non è ancora registrata alcuna collaborazione tra agenti.",
+            nodesOnly: "In questo periodo non è ancora registrata alcuna collaborazione tra agenti",
             planetA11y: "Il tuo pianeta: la luce sono i giorni attivi, l'alone il massimo lavoro insieme, la scia la serie attuale",
             planetLight: "Luce",
             planetHalo: "Alone",
