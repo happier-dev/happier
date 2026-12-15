@@ -9,9 +9,9 @@ import {
 export type QualifiedPluginActionId = `${string}/actions/${string}`;
 
 /** Runtime validator matching {@link QualifiedPluginActionId}. */
-export const QualifiedPluginActionIdSchema: z.ZodMiniType<QualifiedPluginActionId> = lazyZodSchema(() =>
+export const QualifiedPluginActionIdSchema: z.ZodMiniType<QualifiedPluginActionId, QualifiedPluginActionId> = lazyZodSchema(() =>
   z.string().check(z.refine(value => parseQualifiedPluginActionId(value) !== null)),
-) as unknown as z.ZodMiniType<QualifiedPluginActionId>;
+) as unknown as z.ZodMiniType<QualifiedPluginActionId, QualifiedPluginActionId>;
 
 /** Settings, discovery and invocation share this one qualified-identity grammar. */
 export function formatQualifiedPluginActionId(
