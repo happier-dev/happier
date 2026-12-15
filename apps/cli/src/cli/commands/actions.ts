@@ -761,6 +761,7 @@ async function execute(args: string[], deps: ActionsDeps, signal?: AbortSignal, 
     ? (await import('@happier-dev/protocol/actions/actionApprovalPresentation')).describeWorkflowApprovalReadText(data) : null;
   if (reviewText === null) await writeJsonStdout(data, { pretty: true });
   else console.log(stripVTControlCharacters(reviewText).replace(/[\p{Cc}&&[^\n]]/gv, ' '));
+  await (await import('@/cli/actions/commandPresentation')).printActionCliSuccessWarning(invocation.actionId, data);
 }
 
 export async function handleActionsCommand(

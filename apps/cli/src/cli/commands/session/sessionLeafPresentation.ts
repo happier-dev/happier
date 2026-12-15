@@ -1,6 +1,7 @@
 import chalk from 'chalk';
 import { ok } from '@happier-dev/cli-common/output';
 import { SessionStatusResultSchema, SessionStopResultSchema, SessionWaitResultSchema } from '@happier-dev/protocol/sessions/control/contract';
+import { SessionRollbackRangePublicationFailureSchema } from '@happier-dev/protocol/sessions/rollback';
 
 import type { ActionCliPresentation } from '@/cli/actions/commandPresentation';
 import { ACTION_CLI_ENVELOPE_KINDS } from '@/cli/actions/commandPresentationMetadata';
@@ -202,4 +203,22 @@ export const SESSION_WAIT_PRESENTATION: ActionCliPresentation = {
     console.log(ok('Session idle'));
     return true;
   },
+};
+
+function describeUnrecordedRewind(payload: unknown): string | null {
+  const failure = SessionRollbackRangePublicationFailureSchema.safeParse(readRecord(payload).rangePublicationFailure);
+  return failure.success
+    ? `the rewind ran, but Happier couldn't record it in the transcript (${failure.data.code}). `
+      + 'The removed messages may still show, and switching Agents or continuing from the transcript could bring them back. '
+      + "Don't rewind again to fix this: the Agent could go back further."
+    : null;
+}
+
+export const SESSION_ROLLBACK_PRESENTATION: ActionCliPresentation = {
+  describeSuccessWarning: describeUnrecordedRewind,
+};
+
+/** Approving a held rewind runs it; the decision carries that run's result under `execution`. */
+export const APPROVAL_DECISION_PRESENTATION: ActionCliPresentation = {
+  describeSuccessWarning: payload => describeUnrecordedRewind(readRecord(readRecord(payload).execution).result),
 };

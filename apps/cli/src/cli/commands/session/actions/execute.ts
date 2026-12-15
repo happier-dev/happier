@@ -268,4 +268,6 @@ export async function cmdSessionActionsExecute(
 
   console.log(chalk.green('✓'), 'action executed');
   await writeJsonStdout({ sessionId, actionId, result: successPayload }, { pretty: true });
+  const { printActionCliSuccessWarning } = await import('@/cli/actions/commandPresentation');
+  await printActionCliSuccessWarning(actionId as ActionId, successPayload);
 }

@@ -54,6 +54,12 @@ export type ActionCliPresentation = Readonly<{
     failure: ActionCliFailure,
     context: ActionCliPresentationContext,
   ) => string | null;
+  /**
+   * What a person must know about an operation that took effect but left
+   * something undone. The generic invocation routes print it on stderr beside
+   * the unchanged result; JSON and MCP callers read the typed field instead.
+   */
+  describeSuccessWarning?: (payload: unknown) => string | null;
 }>;
 
 async function loadWorkflowAuthoringPresentation(): Promise<ActionCliPresentation> {
@@ -155,6 +161,12 @@ const PRESENTATION_LOADERS: Partial<Record<ActionId, () => Promise<ActionCliPres
   'session.stop': async () => (
     await import('@/cli/commands/session/sessionLeafPresentation')
   ).SESSION_STOP_PRESENTATION,
+  'session.rollback': async () => (
+    await import('@/cli/commands/session/sessionLeafPresentation')
+  ).SESSION_ROLLBACK_PRESENTATION,
+  'approval.request.decide': async () => (
+    await import('@/cli/commands/session/sessionLeafPresentation')
+  ).APPROVAL_DECISION_PRESENTATION,
   wait: async () => (
     await import('./waitPresentation')
   ).WAIT_PRESENTATION,
@@ -226,4 +238,10 @@ export async function loadActionCliPresentation(
 ): Promise<ActionCliPresentation | null> {
   const loader = PRESENTATION_LOADERS[actionId];
   return loader ? await loader() : null;
+}
+
+/** Human output only: the Action already ran, so this never changes its result or exit code. */
+export async function printActionCliSuccessWarning(actionId: ActionId, payload: unknown): Promise<void> {
+  const warning = (await loadActionCliPresentation(actionId))?.describeSuccessWarning?.(payload);
+  if (warning) console.error(`Warning: ${warning}`);
 }
