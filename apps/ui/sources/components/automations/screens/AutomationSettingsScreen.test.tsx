@@ -54,18 +54,30 @@ vi.mock('@/components/ui/surfaces/SurfaceStateCard', () => ({
 await loadSyncSingletonForTests();
 const { AutomationSettingsScreen } = await import('./AutomationSettingsScreen');
 
-/** The limit's field: the `rightElement` the `FieldValueItem` row hands to `Item` (a pass-through here). */
-function maxActiveRunsField(screen: Pick<Awaited<ReturnType<typeof renderScreen>>, 'root'>): React.ReactElement<{
-    value: string;
-    editable?: boolean;
-    error: string | null;
-    onChangeText(value: string): void;
-    onBlur(): void;
-    onSubmitEditing(): void;
+/**
+ * The limit's field as the person drives it. `FieldValueItem` hands `Item` (a pass-through here) a value
+ * field over the shared draft owner (`useHappierFieldValueDraft`): its `field` carries the typed draft and
+ * the change and commit entries, beside the field's own disabled and error facts.
+ */
+function maxActiveRunsField(screen: Pick<Awaited<ReturnType<typeof renderScreen>>, 'root'>): Readonly<{
+    props: Readonly<{
+        value: string;
+        editable: boolean;
+        error: string | null;
+        onChangeText(value: string): void;
+        onBlur(): void;
+        onSubmitEditing(): void;
+    }>;
 }> {
     const row = screen.root.findAll((node) => node.props?.testID === 'automation-settings-max-active-runs' && node.props?.rightElement)[0];
     if (!row) throw new Error('Run capacity field is not rendered');
-    return row.props.rightElement;
+    const { field, disabled, error } = (row.props.rightElement as React.ReactElement<{
+        field: { draft: string; change(text: string): void; commit(): void };
+        disabled: boolean;
+        error?: string | null;
+    }>).props;
+    return { props: { value: field.draft, editable: !disabled, error: error ?? null,
+        onChangeText: field.change, onBlur: field.commit, onSubmitEditing: field.commit } };
 }
 
 describe('AutomationSettingsScreen', () => {
