@@ -24,14 +24,14 @@ import {
 import { normalizeScmHostingRepositoryIdentity } from '@happier-dev/protocol/scm/hostingRepositoryIdentity';
 import { decodeCanonicalBase64UrlFixedLength } from '@happier-dev/protocol/machines/peer/mediation/strictBase64Url';
 
-import { prepareHostedDeploymentTargetRead } from '@/app/workers/hostedDeploymentTargetRead';
+import { createHostedDeploymentHttp, prepareHostedDeploymentTargetRead } from '@/app/workers/hostedDeploymentTargetRead';
 import { connectPrivateBrokerStore } from './privateBrokerStore';
 import { registerPrivateBrokerDataViewRoutes } from './privateBrokerDataView';
 import { registerPrivateProvisionBrokerRoutes } from './privateProvisionBrokerRoutes';
 import { connectPrivateProvisionBrokerStore } from './privateProvisionBrokerStore';
 import { installPrivateRepairBrokerFamily } from './privateRepairBrokerFamily';
 import { brokerFailure as failure, brokerUnavailable as unavailable, brokerUncertain as uncertain, runPrivateBrokerOperation, verifyBrokerRequest } from './runPrivateBrokerOperation';
-import { projectPrivateBrokerVercelInspection, runPrivateBrokerDeploymentEffect } from '@/app/workers/hostedDeploymentEffect';
+import { projectPrivateBrokerVercelInspection, readPlatformDeploymentTarget, runPrivateBrokerDeploymentEffect } from '@happier-dev/deployments/platform';
 
 const vercel = `${PRIVATE_VERCEL_BROKER_PLUGIN_ID}/vercel` as const;
 const hash = (value: string | Uint8Array) => createHash('sha256').update(value).digest();
@@ -235,8 +235,10 @@ export async function createPrivateDeploymentBroker(settings: WorkerBrokerSettin
                     }
                     const credential = envelope && await openPrivateBrokerCredentialV1(settings.key, input, envelope);
                     if (!credential) return unavailable();
-                    return runPrivateBrokerDeploymentEffect(input, credential, controller.signal,
-                        settings.fetchProvider, priorProviderDeploymentId);
+                    const http = createHostedDeploymentHttp(readPlatformDeploymentTarget(vercel), credential,
+                        settings.fetchProvider ?? globalThis.fetch);
+                    return runPrivateBrokerDeploymentEffect(input, { http, signal: controller.signal, now: Date.now },
+                        priorProviderDeploymentId);
                 },
             });
             return 'errorCode' in result ? reply.code(409).send(result) : result;

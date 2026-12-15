@@ -7,7 +7,6 @@ import { lifecycleActions } from './actions.js';
 import type { VercelPlatformContext } from './operations.js';
 import { variableActions } from './variables.js';
 
-type Role = 'inspect' | 'deploy' | 'observe' | 'rollback' | 'variables.read' | 'variables.sync';
 
 const roles = {
   inspect: projectPrepareAction,
@@ -17,9 +16,13 @@ const roles = {
   'variables.read': variableActions['variables-read'],
   'variables.sync': variableActions['variables-sync'],
 } as const;
+export function vercelHostedDeploymentSupportsRole(role: string): role is keyof typeof roles {
+  return Object.hasOwn(roles, role);
+}
+
 /** Execute an admitted native Git-integrated Vercel role with invocation-scoped IO. */
-export async function runVercelHostedDeployment(role: Role, input: unknown, io: VercelPlatformContext): Promise<JsonValue> {
-  if (!Object.hasOwn(roles, role)) throw new PluginError({ code: 'unsupported_action' });
+export async function runVercelHostedDeployment(role: string, input: unknown, io: VercelPlatformContext): Promise<JsonValue> {
+  if (!vercelHostedDeploymentSupportsRole(role)) throw new PluginError({ code: 'unsupported_action' });
   const action = roles[role];
   if (!(await validateHostedDeploymentRoleInput(action.inputSchema, input))) throw new PluginError({ code: 'invalid_input' });
   const config = input as { operation?: string; telemetryDestination?: unknown };

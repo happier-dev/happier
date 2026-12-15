@@ -4,7 +4,7 @@ import { decideHostedDataViewAlertObservation, type ArmedHostedDataViewAlert, ty
     type CloudAutomationRunOutcome, type CloudDataViewClaim } from '@/app/automations/automationCloudClaimService';
 import { evaluateWorkflowMetricSeries } from '@happier-dev/protocol/workflows/workflowMetricAnomalyV1';
 import { WorkflowMetricSeriesV1Schema, WorkflowMetricSeriesUnavailableV1Schema } from '@happier-dev/protocol/workflows/workflowMetricSeriesV1';
-import type { HostedApiDeploymentTargetKey } from './hostedApiDeploymentTargets';
+import type { PlatformDeploymentTargetKey } from '@happier-dev/deployments/platform';
 import {
     readHostedWorkerSavedSecretInTx,
     readTelegramStatusNoticeSetupSecretInTx,
@@ -329,7 +329,7 @@ function settleHostedDataViewDelivery(result: HostedDataViewDeliveryResult, inte
 
 /** Inline target reads share the same admitted provider transport. */
 export async function prepareHostedApiDeploymentTargetRead(tx: Tx, use: AdmittedDeploymentTargetCheckSecretUse,
-    key: HostedApiDeploymentTargetKey,
+    key: PlatformDeploymentTargetKey,
     operation: Readonly<{ kind: 'inspect'; input: unknown } | { kind: 'options'; input: DeploymentTargetHostedOptionsInputV1 }>,
     signal: AbortSignal,
 ) {

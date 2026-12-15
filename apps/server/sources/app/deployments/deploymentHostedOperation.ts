@@ -13,7 +13,7 @@ import { ActionFailureCauseV1Schema } from '@happier-dev/protocol/actions/action
 
 import { readTransactionDatabaseTime } from '@/storage/transactionDatabaseTime';
 import type { Tx } from '@/storage/inTx';
-import { hostedApiDeploymentTargets, readHostedApiDeploymentTargetKey, type HostedApiDeploymentTargetKey } from '@/app/workers/hostedApiDeploymentTargets';
+import { isPlatformDeploymentTargetKey, readPlatformDeploymentTarget, readPlatformDeploymentTargetKey, type PlatformDeploymentTargetKey } from '@happier-dev/deployments/platform';
 import { deploymentFailure } from './deploymentAdmission';
 import type { AdmittedDeploymentEnvironment } from './deploymentEnvironmentService';
 import { readPlainDeploymentReceiptContentInTx, readPlainDeploymentTargetLinkContentInTx, type DeploymentContentReference } from './deploymentStoredContent';
@@ -24,7 +24,7 @@ const storedOperation = z.discriminatedUnion('role', [
     z.strictObject({ role: z.literal('deploy'), operands: z.extend(z.omit(DeploymentTargetDeployInputV1Schema, ownedRoleFields), { credentialRef: legacyCredentialRef }) }),
     z.strictObject({ role: z.literal('rollback'), operands: z.extend(z.omit(DeploymentTargetRollbackInputV1Schema, ownedRoleFields), { credentialRef: legacyCredentialRef }) }),
 ]);
-const targetKey = z.custom<HostedApiDeploymentTargetKey>(value => typeof value === 'string' && Object.hasOwn(hostedApiDeploymentTargets, value));
+const targetKey = z.custom<PlatformDeploymentTargetKey>(isPlatformDeploymentTargetKey);
 const hostedReceipt = z.strictObject({
     target: targetKey,
     operation: storedOperation,
@@ -55,7 +55,7 @@ type HostedTarget = Readonly<{
 export async function readHostedDeploymentGitTargetInTx(tx: Tx, requesterAccountId: string,
     loaded: AdmittedDeploymentEnvironment, link: HostedTarget & (DeploymentContentReference | { hostedProvider: { v: DeploymentTargetLinkProviderContentV1 } }),
 ) {
-    const target = readHostedApiDeploymentTargetKey(link.pluginId, link.targetKind);
+    const target = readPlatformDeploymentTargetKey(link.pluginId, link.targetKind);
     if (!target || link.role !== 'runtime' || link.machineId || link.machines.length || loaded.row.buildMachineId) {
         return deploymentFailure('unsupported_action');
     }
@@ -76,7 +76,7 @@ export async function readHostedDeploymentGitTargetInTx(tx: Tx, requesterAccount
     const principal = claim.credentialPrincipal;
     if (principal?.kind !== 'account' || principal.accountId !== requesterAccountId
         || principal.purpose.consumer.pluginId !== link.pluginId
-        || principal.purpose.purpose !== hostedApiDeploymentTargets[target].purpose
+        || principal.purpose.purpose !== readPlatformDeploymentTarget(target).purpose
         || (principal.target.kind !== 'account' && principal.target.kind !== 'hosted')) return deploymentFailure('deployment_access_denied');
     return { ok: true as const, target, claim, principal: { ...principal, target: principal.target } };
 }

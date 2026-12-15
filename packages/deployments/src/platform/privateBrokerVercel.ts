@@ -1,15 +1,16 @@
-import { isPluginError } from '@happier-dev/cli-common/plugins/errors';
-import { readDeploymentTargetInspectionV1 } from '@happier-dev/deployments';
+import type { HttpService } from '@happier-dev/plugin-sdk/http';
+import { isPluginError } from '@happier-dev/plugin-sdk/errors';
+import { readDeploymentTargetInspectionV1 } from '../targets/targetLinkComparison.js';
 import { projectActionFailureCauseV1, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { PRIVATE_VERCEL_BROKER_PLUGIN_ID, type PrivateBrokerInspectionRequestV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { PrivateBrokerEffectResultV1Schema, type PrivateBrokerEffectRequestV1 } from '@happier-dev/protocol/deployments/deploymentBrokerEffectV1';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
-import { DeploymentTargetRoleFailureV1Schema, DeploymentTargetRoleResultV1Schema } from '@happier-dev/protocol/plugins/contributions/deploymentTargetRolesV1';
+import { bindPlatformDeploymentReceipt, readPlatformDeploymentEffectFailure, readPlatformDeploymentProgress } from './receipt.js';
+import { readPlatformDeploymentTarget, runPlatformTargetRole } from './targetRole.js';
 
-import { hostedApiDeploymentTargets } from './hostedApiDeploymentTargets';
-import { createHostedDeploymentHttp } from './hostedDeploymentTargetRead';
-
-const target = hostedApiDeploymentTargets[`${PRIVATE_VERCEL_BROKER_PLUGIN_ID}/vercel`];
+const key = `${PRIVATE_VERCEL_BROKER_PLUGIN_ID}/vercel` as const;
+const target = readPlatformDeploymentTarget(key);
+type PlatformEffectIo = Readonly<{ http: Pick<HttpService, 'request'>; signal: AbortSignal; now(): number }>;
 
 function failure(errorCode: string): ActionExecuteFailure {
     return { ok: false, errorCode, error: errorCode };
@@ -26,29 +27,24 @@ export function projectPrivateBrokerVercelInspection(input: PrivateBrokerInspect
 }
 
 /** Execute an admitted native effect from broker-owned pins and the installed review. */
-export async function runPrivateBrokerDeploymentEffect(input: PrivateBrokerEffectRequestV1, credential: string,
-    signal: AbortSignal, fetchProvider: typeof fetch = globalThis.fetch, priorProviderDeploymentId?: string) {
+export async function runPrivateBrokerDeploymentEffect(input: PrivateBrokerEffectRequestV1, io: PlatformEffectIo,
+    priorProviderDeploymentId?: string) {
     const inspection = projectPrivateBrokerVercelInspection(input);
-    const common = {
+    const common = bindPlatformDeploymentReceipt({
         v: 1 as const, serverId: input.homeId, environmentId: input.environmentId, expectedRevision: input.expectedTargetLinkRevision,
         targetLinkId: input.targetLinkId, expectedTargetLinkRevision: input.expectedTargetLinkRevision,
-        // The native adapter needs the lifecycle envelope. The broker operation is its stable receipt identity.
-        deploymentId: input.operationId, actionOperationId: input.operationId, expectedDeploymentRevision: 1,
         credentialPrincipal: inspection.credentialPrincipal, providerEnvironment: input.providerEnvironment,
-    };
+    }, { id: input.operationId, actionOperationId: input.operationId, revision: 1 });
     try {
-        signal.throwIfAborted();
-        const { run } = await target.load();
-        const io = { http: createHostedDeploymentHttp(target, credential, fetchProvider), signal, now: Date.now };
         let output: unknown;
         if (input.operation === 'vercel.deploy') {
             // The token holder confirms native repository coordinates. A Home write cannot supply a different native repo ID.
-            const inspected = readDeploymentTargetInspectionV1(await run('inspect', inspection, io));
+            const inspected = readDeploymentTargetInspectionV1(await runPlatformTargetRole(key, 'inspect', inspection, io));
             if ('errorCode' in inspected) return inspected;
             if (inspected.kind !== 'ready') return failure('needsGitAccess');
             const { provider } = inspected;
             if (!sameStrictJsonValue(provider.providerEnvironment, input.providerEnvironment)) return failure('deployment_conflict');
-            output = await run('deploy', { ...common, providerIdentity: provider.providerIdentity,
+            output = await runPlatformTargetRole(key, 'deploy', { ...common, providerIdentity: provider.providerIdentity,
                 repositoryAccess: provider.repositoryAccess, preparedNative: provider.preparedNative,
                 sourceMethod: 'gitIntegration', sourceIntent: {
                     kind: 'repositoryRef', projectSourceId: input.projectSourceId, sourceRevision: input.sourceRevision,
@@ -59,14 +55,14 @@ export async function runPrivateBrokerDeploymentEffect(input: PrivateBrokerEffec
         } else {
             if (input.providerEnvironment.selection.kind !== 'production') return failure('unsupported_action');
             if (!priorProviderDeploymentId) return failure('deployment_conflict');
-            output = await run('rollback', { ...common, providerIdentity: {
+            output = await runPlatformTargetRole(key, 'rollback', { ...common, providerIdentity: {
                 providerAccountId: input.providerAccountId, providerResourceId: input.providerProjectId, providerEnvironment: 'production',
             }, priorDeployment: { environmentId: input.environmentId, deploymentId: input.priorDeploymentId,
                 expectedRevision: 1, providerDeploymentId: priorProviderDeploymentId } }, io);
         }
-        const result = DeploymentTargetRoleResultV1Schema.safeParse(output);
+        const result = readPlatformDeploymentProgress(output);
         if (result.success) return PrivateBrokerEffectResultV1Schema.parse({ ok: true, environmentId: input.environmentId, result: result.data });
-        const refused = DeploymentTargetRoleFailureV1Schema.safeParse(output);
+        const refused = readPlatformDeploymentEffectFailure(output);
         if (!refused.success) return failure('broker_operation_outcome_uncertain');
         const code = refused.data.code === 'outcome_unknown' ? 'broker_operation_outcome_uncertain' : refused.data.code;
         return { ...failure(code), failureCause: projectActionFailureCauseV1(output, 'deployment.vercel.broker') };

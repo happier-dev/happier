@@ -6,7 +6,6 @@ import { variableActions } from './variables.js';
 
 export { readRailwayHostedTargetOptions } from './options.js';
 
-type Role = 'inspect' | 'deploy' | 'observe' | 'rollback' | 'variables.read' | 'variables.sync';
 
 const roles = {
   inspect: railwayInspectAction,
@@ -22,9 +21,13 @@ type Io = Readonly<{
   now(): number;
 }>;
 
+export function railwayHostedDeploymentSupportsRole(role: string): role is keyof typeof roles {
+  return Object.hasOwn(roles, role);
+}
+
 /** Execute an admitted native Git-integrated Railway role with invocation-scoped IO. */
-export async function runRailwayHostedDeployment(role: Role, input: unknown, io: Io): Promise<JsonValue> {
-  if (!Object.hasOwn(roles, role)) throw new PluginError({ code: 'unsupported_action' });
+export async function runRailwayHostedDeployment(role: string, input: unknown, io: Io): Promise<JsonValue> {
+  if (!railwayHostedDeploymentSupportsRole(role)) throw new PluginError({ code: 'unsupported_action' });
   const action = roles[role];
   if (!(await validateHostedDeploymentRoleInput(action.inputSchema, input))) throw new PluginError({ code: 'invalid_input' });
   const config = input as { operation?: string; telemetryDestination?: unknown };

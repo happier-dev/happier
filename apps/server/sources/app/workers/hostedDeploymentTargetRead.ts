@@ -2,27 +2,24 @@ import { isPluginError, PluginError } from '@happier-dev/cli-common/plugins/erro
 import { createFetchPluginHttpRuntime, type HttpService } from '@happier-dev/cli-common/plugins/http';
 import type { DeploymentTargetHostedOptionsInputV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 
-import { hostedApiDeploymentTargets, type HostedApiDeploymentTargetKey } from './hostedApiDeploymentTargets';
+import { readPlatformDeploymentTarget, runPlatformTargetRole, type PlatformDeploymentTarget, type PlatformDeploymentTargetKey } from '@happier-dev/deployments/platform';
 
 export function prepareHostedDeploymentTargetRead(
-    key: HostedApiDeploymentTargetKey,
+    key: PlatformDeploymentTargetKey,
     secretValue: string,
     operation: Readonly<{ kind: 'inspect'; input: unknown } | { kind: 'options'; input: DeploymentTargetHostedOptionsInputV1 }>,
     signal: AbortSignal,
     fetchProvider: typeof fetch = globalThis.fetch,
     observeUnknownOutcome?: () => void,
 ): () => Promise<unknown> {
-    const target = hostedApiDeploymentTargets[key];
+    const target = readPlatformDeploymentTarget(key);
     const http = createHostedDeploymentHttp(target, secretValue, fetchProvider, observeUnknownOutcome);
-    return async () => {
-        signal.throwIfAborted();
-        const { run, readOptions } = await target.load();
-        const io = { http, signal, now: Date.now };
-        return operation.kind === 'options' ? readOptions(operation.input, io) : run('inspect', operation.input, io);
-    };
+    const io = { http, signal, now: Date.now };
+    return () => operation.kind === 'options' ? runPlatformTargetRole(key, 'options', operation.input, io)
+        : runPlatformTargetRole(key, 'inspect', operation.input, io);
 }
 
-export function createHostedDeploymentHttp(target: typeof hostedApiDeploymentTargets[HostedApiDeploymentTargetKey],
+export function createHostedDeploymentHttp(target: PlatformDeploymentTarget,
     secretValue: string, fetchProvider: typeof fetch, observeUnknownOutcome?: () => void,
 ): Pick<HttpService, 'request'> {
     const transport = createFetchPluginHttpRuntime(fetchProvider);

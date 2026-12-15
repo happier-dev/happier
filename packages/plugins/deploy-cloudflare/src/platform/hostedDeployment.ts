@@ -33,11 +33,13 @@ const workersRoles = {
   'variables.sync': variableActions['workers-variables-sync'],
 } as const;
 
-type Role = 'inspect' | 'deploy' | 'observe' | 'rollback' | 'variables.read' | 'variables.sync';
 
-async function runHostedDeployment(roles: typeof pagesRoles | typeof workersRoles, role: Role, input: unknown, io: DeploymentContext): Promise<JsonValue> {
+export const cloudflarePagesHostedDeploymentSupportsRole = (role: string) => Object.hasOwn(pagesRoles, role);
+export const cloudflareWorkersHostedDeploymentSupportsRole = (role: string) => Object.hasOwn(workersRoles, role);
+
+async function runHostedDeployment(roles: typeof pagesRoles | typeof workersRoles, role: string, input: unknown, io: DeploymentContext): Promise<JsonValue> {
   if (!Object.hasOwn(roles, role)) throw new PluginError({ code: 'unsupported_action' });
-  const action = roles[role];
+  const action = roles[role as keyof typeof roles];
   if (!(await validateHostedDeploymentRoleInput(action.inputSchema, input))) throw new PluginError({ code: 'invalid_input' });
   const config = input as { operation?: string; providerDeploymentId?: string; telemetryDestination?: unknown };
   if (config.operation === 'teardown' || config.telemetryDestination !== undefined
@@ -48,11 +50,11 @@ async function runHostedDeployment(roles: typeof pagesRoles | typeof workersRole
 }
 
 /** Execute an admitted native Git-integrated Pages role with invocation-scoped IO. */
-export function runCloudflarePagesHostedDeployment(role: Role, input: unknown, io: DeploymentContext): Promise<JsonValue> {
+export function runCloudflarePagesHostedDeployment(role: string, input: unknown, io: DeploymentContext): Promise<JsonValue> {
   return runHostedDeployment(pagesRoles, role, input, io);
 }
 
 /** Execute an admitted native Workers Builds role with invocation-scoped IO. */
-export function runCloudflareWorkersHostedDeployment(role: Role, input: unknown, io: DeploymentContext): Promise<JsonValue> {
+export function runCloudflareWorkersHostedDeployment(role: string, input: unknown, io: DeploymentContext): Promise<JsonValue> {
   return runHostedDeployment(workersRoles, role, input, io);
 }

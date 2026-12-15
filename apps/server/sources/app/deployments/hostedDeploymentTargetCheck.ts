@@ -9,7 +9,7 @@ import { readDeploymentTargetLinkArtifactV1 } from '@happier-dev/protocol/deploy
 import { readProjectSourceRepositoryIdentityV1 } from '@happier-dev/protocol/projects/sources/projectSourceV1';
 
 import { mintDeploymentTargetCheckSecretUseInTx, readHostedTargetCheckScopeInTx } from '@/app/account/savedSecrets/admittedSecretUse';
-import { hostedApiDeploymentTargets, readHostedApiDeploymentTargetKey } from '@/app/workers/hostedApiDeploymentTargets';
+import { readPlatformDeploymentContributionKey, readPlatformDeploymentTarget } from '@happier-dev/deployments/platform';
 import { prepareHostedApiDeploymentTargetRead } from '@/app/workers/hostedWorkerExecution';
 import { inReadSnapshot } from '@/storage/inTx';
 import type { DeploymentAuthentication } from './deploymentAdmission';
@@ -25,13 +25,9 @@ export async function readHostedDeploymentTarget(input: DeploymentTargetHostedCh
     requesterAccountId: string, requestId: string, authentication: DeploymentAuthentication, signal: AbortSignal,
 ) {
     if (isPrivateBrokerCredentialResourceId(input.hostedCredential.resourceId)) return failure('broker_operation_unavailable');
-    const entry = Object.entries(hostedApiDeploymentTargets).find(([key, target]) =>
-        key.startsWith(`${input.target.pluginId}/`) && target.contributionId === input.target.localId);
-    if (!entry) return failure('target_unavailable');
-    const targetKind = entry[0].slice(input.target.pluginId.length + 1);
-    const key = readHostedApiDeploymentTargetKey(input.target.pluginId, targetKind);
+    const key = readPlatformDeploymentContributionKey(input.target.pluginId, input.target.localId);
     if (!key) return failure('target_unavailable');
-    const target = hostedApiDeploymentTargets[key];
+    const target = readPlatformDeploymentTarget(key);
     const prepared = await inReadSnapshot(async tx => {
         const admitted = await mintDeploymentTargetCheckSecretUseInTx(tx, { ...input, requesterAccountId, requestId, authentication });
         if (!admitted.ok) return admitted;
@@ -70,7 +66,7 @@ export async function readHostedDeploymentTarget(input: DeploymentTargetHostedCh
         return parsed.success ? parsed.data : failure('provider_response_invalid');
     }
     const inspection = readDeploymentTargetInspectionV1(output);
-    return projectHostedTargetAssociation(inspection, input, targetKind, prepared.owner, requesterAccountId, authentication);
+    return projectHostedTargetAssociation(inspection, input, target.targetKind, prepared.owner, requesterAccountId, authentication);
 }
 
 /** Broker authority is independent of this Home-side association lookup. */
@@ -90,7 +86,7 @@ export async function readBrokerHostedDeploymentTarget(input: DeploymentBrokerIn
     if (metadata.source.revision !== request.sourceRevision) return failure('resource_changed');
     const inspection = await submitPrivateBrokerOperation(signed, DeploymentTargetCheckResultV1Schema, signal);
     return projectHostedTargetAssociation(inspection, { ...scope, target: {
-        pluginId: PRIVATE_VERCEL_BROKER_PLUGIN_ID, localId: hostedApiDeploymentTargets[`${PRIVATE_VERCEL_BROKER_PLUGIN_ID}/vercel`].contributionId,
+        pluginId: PRIVATE_VERCEL_BROKER_PLUGIN_ID, localId: readPlatformDeploymentTarget(`${PRIVATE_VERCEL_BROKER_PLUGIN_ID}/vercel`).contributionId,
     } }, 'vercel', metadata.owner, requesterAccountId, authentication);
 }
 

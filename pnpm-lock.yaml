@@ -2571,6 +2571,15 @@ importers:
       '@happier-dev/plugin-sdk':
         specifier: 0.0.0
         version: link:../plugin-sdk
+      '@happier-dev/plugins-deploy-cloudflare':
+        specifier: 0.0.0
+        version: link:../plugins/deploy-cloudflare
+      '@happier-dev/plugins-deploy-railway':
+        specifier: 0.0.0
+        version: link:../plugins/deploy-railway
+      '@happier-dev/plugins-deploy-vercel':
+        specifier: 0.0.0
+        version: link:../plugins/deploy-vercel
       '@happier-dev/protocol':
         specifier: 0.0.0
         version: link:../protocol
