@@ -238,10 +238,10 @@ export function teamCustomerId(teamId: string): string {
 
 export function createPolarClient(config: PolarConfig, fetchImpl: typeof fetch = fetch):
     PolarClient & PolarTeamClient & PolarAccountSessionClient & PolarRefundClient & PolarReferralDiscountClient & Readonly<{
-        listSubscriptionOwnerIdsForProducts(
+        listSubscriptionOwnersForProducts(
             productIds: readonly string[], ownerKey: "reference_id" | "team_id",
             statuses: ReadonlySet<string>, shouldStop: () => boolean,
-        ): Promise<string[]>;
+        ): Promise<Array<{ productId: string; ownerId: string }>>;
     }> {
     async function request(path: string, options: Readonly<{
         version?: string;
@@ -361,18 +361,16 @@ export function createPolarClient(config: PolarConfig, fetchImpl: typeof fetch =
         listSubscriptionsForTeam: async (teamId) => await listAll(
             "/v1/subscriptions/", [["metadata[team_id]", teamId]], PolarUnitSubscriptionSchema, POLAR_API_VERSION,
         ),
-        async listSubscriptionOwnerIdsForProducts(productIds, ownerKey, statuses, shouldStop) {
+        async listSubscriptionOwnersForProducts(productIds, ownerKey, statuses, shouldStop) {
             if (productIds.length === 0 || shouldStop()) return [];
             const subscriptions = await listAll("/v1/subscriptions/", [
                 ...productIds.map(productId => ["product_id", productId] as const),
                 ...Array.from(statuses, status => ["status", status] as const),
-            ], z.object({ metadata: MetadataSchema }), POLAR_API_VERSION, shouldStop);
-            const ownerIds = new Set<string>();
-            for (const subscription of subscriptions) {
+            ], z.object({ product_id: z.string(), metadata: MetadataSchema }), POLAR_API_VERSION, shouldStop);
+            return subscriptions.flatMap(subscription => {
                 const ownerId = subscription.metadata?.[ownerKey];
-                if (typeof ownerId === "string" && ownerId) ownerIds.add(ownerId);
-            }
-            return [...ownerIds];
+                return typeof ownerId === "string" && ownerId ? [{ productId: subscription.product_id, ownerId }] : [];
+            });
         },
         async createReferralDiscount(productIds, amountCents, kind) {
             const parsed = z.object({ id: z.uuid() }).safeParse(await request('/v1/discounts/', {

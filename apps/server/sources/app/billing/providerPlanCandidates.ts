@@ -164,7 +164,7 @@ async function* readPendingAlwaysOnAddOnAccountIds(): AsyncGenerator<string> {
 
 /** Select each Account for one provider reconciliation even when several billing facts are due. */
 export async function* readDueAccountBillingIds(
-    now: Date, canVerifyPolar: boolean, discoverPaidVaultAccounts?: () => Promise<readonly string[]>,
+    now: Date, canVerifyPolar: boolean, discoverPaidAccounts?: () => Promise<ReadonlyMap<string, 'plan' | 'vault'>>,
 ): AsyncGenerator<string> {
     const visitedAccountIds = new Set<string>();
     if (canVerifyPolar) {
@@ -187,19 +187,22 @@ export async function* readDueAccountBillingIds(
         const page = await readDueAccountBillingPage(afterId, nowMs, canVerifyPolar);
         for (const id of page.accountIds) {
             if (visitedAccountIds.has(id)) continue;
-            if (discoverPaidVaultAccounts) visitedAccountIds.add(id);
+            if (discoverPaidAccounts) visitedAccountIds.add(id);
             yield id;
         }
         afterId = page.nextAfterId;
     } while (afterId);
 
-    if (!discoverPaidVaultAccounts) return;
-    const candidates = (await discoverPaidVaultAccounts())
-        .filter(id => isAccountIdForStorageKey(id) && !visitedAccountIds.has(id));
+    if (!discoverPaidAccounts) return;
+    const discovered = await discoverPaidAccounts();
+    const candidates = [...discovered.keys()].filter(id => isAccountIdForStorageKey(id) && !visitedAccountIds.has(id));
     for (const ids of portableQueryChunks({ values: candidates, bindingsPerValue: 1 })) {
-        // A provider checkout may outlive its Account. Reconcile only existing Accounts.
-        const accounts = await db.account.findMany({ where: { id: { in: [...ids] } }, select: { id: true } });
-        for (const { id } of accounts) yield id;
+        // A checkout may outlive its Account. Current Polar plans already use the due path; an ended one may have been bought again.
+        const accounts = await db.account.findMany({ where: { id: { in: [...ids] } }, select: { id: true, planSource: true, planEndsAt: true } });
+        for (const { id, planSource, planEndsAt } of accounts) {
+            const currentPolarPlan = planSource === "polar" && (planEndsAt === null || planEndsAt > now);
+            if (!currentPolarPlan || discovered.get(id) === 'vault') yield id;
+        }
     }
 }
 

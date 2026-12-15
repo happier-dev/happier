@@ -5,7 +5,7 @@ import { markBackupVaultAttached, readBackupVaultLapsesInTx } from "@/app/backup
 import { readAccountBackupVaultInTx } from "@/app/plans/accountPlanAddOns";
 import { readBackupVaultConfig } from "@/app/plans/backupVaultConfig";
 import { db } from "@/storage/db";
-import { MIN_GLOBAL_LOCK_TTL_MS } from "@/storage/globalLock";
+import { MIN_GLOBAL_LOCK_TTL_MS, readGlobalLockExpiryMs } from "@/storage/globalLock";
 import { inReadSnapshot } from "@/storage/inTx";
 import { createDatabaseIntegrationHarness } from "@/testkit/databaseIntegrationHarness";
 
@@ -87,6 +87,63 @@ it("restores the verified paid floor at a non-midnight grant expiry without prov
     }
 });
 
+it("recovers a returning Polar subscriber whose webhook failed without rereading a current one", async () => {
+    const plusProductId = "22222222-2222-4222-8222-222222222202";
+    const plans = JSON.parse(env.HAPPIER_PLANS__CONFIG);
+    plans.plans[0].prices[0].polarProductId = plusProductId;
+    const mappedEnv = { ...env, HAPPIER_PLANS__CONFIG: JSON.stringify(plans) };
+    const dayStart = Math.floor(Date.now() / DAY_MS) * DAY_MS;
+    const at = (hour: number) => new Date(dayStart + hour * DAY_MS / 24);
+    const periodEnd = new Date(dayStart + 30 * DAY_MS);
+    const returning = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: "plain" } });
+    const current = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: "plain" } });
+    const ids = [returning.id, current.id];
+    const live = new Set(ids);
+    const reads: string[] = [];
+    const fetchImpl: typeof fetch = async (input) => {
+        const url = new URL(String(input));
+        const ref = url.searchParams.get("metadata[reference_id]");
+        const listsPlus = !ref && url.searchParams.getAll("product_id").includes(plusProductId);
+        const owners = url.pathname !== "/v1/subscriptions/" ? [] : ref ? [ref] : listsPlus ? ids : [];
+        if (ref && url.pathname === "/v1/subscriptions/") reads.push(ref);
+        const items = owners.filter(id => live.has(id)).map(id => ({
+            id: `subscription-${id}`, status: "active", product_id: plusProductId, recurring_interval: "month",
+            current_period_end: periodEnd.toISOString(), metadata: { reference_id: id },
+        }));
+        return Response.json({ items, pagination: { max_page: 1, total_count: items.length } });
+    };
+    const polar = createPolarClient({ accessToken: env.POLAR_ACCESS_TOKEN, baseUrl: "https://api.polar.sh", webhookSecret: null }, fetchImpl);
+    const readReturning = () => db.account.findUniqueOrThrow({ where: { id: returning.id } });
+    const { startBillingReconciliationWorker } = await import("./billingReconciliationWorker");
+    const lockKey = "server.billing.daily-reconciliation";
+    let worker: ReturnType<typeof startBillingReconciliationWorker> | undefined;
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+        vi.setSystemTime(at(1));
+        for (const id of ids) await reconcileBillingForRef(id, { env: mappedEnv, polar });
+        expect(await readReturning()).toMatchObject({ plan: "plus", planSource: "polar", planEndsAt: periodEnd });
+
+        vi.setSystemTime(at(2));
+        live.delete(returning.id);
+        await reconcileBillingForRef(returning.id, { env: mappedEnv, polar });
+        expect(await readReturning()).toMatchObject({ plan: "plus", planSource: "polar", planEndsAt: at(2) });
+
+        // The person subscribes again, and no webhook reaches the Home before the daily sweep.
+        vi.setSystemTime(at(3));
+        live.add(returning.id);
+        reads.length = 0;
+        worker = startBillingReconciliationWorker({ env: mappedEnv, fetchImpl });
+        await vi.waitFor(async () => expect(await readGlobalLockExpiryMs(lockKey)).toBe(dayStart + DAY_MS), { timeout: 10_000 });
+        expect(await readReturning()).toMatchObject({ plan: "plus", planSource: "polar", planEndsAt: periodEnd, planRenews: true });
+        expect(reads).toEqual([returning.id]);
+    } finally {
+        await worker?.stop();
+        vi.useRealTimers();
+        await db.globalLock.deleteMany({ where: { key: lockKey } });
+        await db.account.deleteMany({ where: { id: { in: ids } } });
+    }
+});
+
 it("repairs overdue and unverified Accounts, Vault-only lapses, and Team seat drift on the daily provider pass", async () => {
     const now = new Date(Math.floor(Date.now() / DAY_MS) * DAY_MS);
     const expired = new Date(now.getTime() - DAY_MS);
@@ -138,11 +195,13 @@ it("repairs overdue and unverified Accounts, Vault-only lapses, and Team seat dr
             return Response.json({ units: teamUnits, pending_update: { units: pendingUnits } });
         }
         const ref = url.searchParams.get("metadata[reference_id]") ?? url.searchParams.get("metadata[team_id]");
-        if (url.pathname === "/v1/subscriptions/" && url.searchParams.get("product_id") === teamProductId) {
-            return Response.json({ items: [{ metadata: { team_id: team.id } }], pagination: { max_page: 1, total_count: 1 } });
+        const products = url.searchParams.getAll("product_id");
+        if (url.pathname === "/v1/subscriptions/" && products.includes(teamProductId)) {
+            return Response.json({ items: [{ product_id: teamProductId, metadata: { team_id: team.id } }], pagination: { max_page: 1, total_count: 1 } });
         }
-        if (url.pathname === "/v1/subscriptions/" && url.searchParams.get("product_id") === vaultProductId) {
+        if (url.pathname === "/v1/subscriptions/" && products.includes(vaultProductId)) {
             const items = [firstVault, vaultOnly, overdue, deletedVault].map(account => ({
+                product_id: vaultProductId,
                 metadata: { reference_id: account.id },
             }));
             return Response.json({ items, pagination: { max_page: 1, total_count: items.length } });

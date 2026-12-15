@@ -2,6 +2,7 @@ import { readHomeEffectiveEnv } from "@/app/features/catalog/serverFeatureGate";
 import type { AuthEmailDelivery } from "@/app/auth/email/authEmailDelivery";
 import { createHomeAuthEmailDelivery } from "@/app/auth/email/homeAuthEmailDelivery";
 import { listBackupVaultPolarProductIds, readBackupVaultConfig } from "@/app/plans/backupVaultConfig";
+import { readPlansConfig } from "@/app/plans/plansConfig";
 import { readHostedTeamOffer } from "@/app/teams/memberships/teamGrowth";
 import { subscribeHomeWorkerWake } from "@/app/workers/homeWorkerWake";
 import { db } from "@/storage/db";
@@ -13,6 +14,7 @@ import { log } from "@/utils/logging/log";
 import { LIVE_SUBSCRIPTION_STATUSES } from "./billingFacts";
 import { recoverPendingPolarAddOnChanges } from "./polarAddOnChange";
 import { createPolarClient } from "./polarClient";
+import { listMappedPolarAccountPlanProductIds } from "./polarProductFacts";
 import { BILLING_RECONCILE_PAGE_SIZE, readDueAccountBillingIds, readDueLocalPlanGrantAccountIds, readNextLocalPlanGrantBoundary } from "./providerPlanCandidates";
 import { readBillingConfig } from "./readBillingConfig";
 import { reconcileBillingForRef, reconcileLocalBillingInTx } from "./reconcileBilling";
@@ -114,20 +116,28 @@ export function startBillingReconciliationWorker(input: Readonly<{
         }
 
         const vault = polar ? readBackupVaultConfig(env) : null;
-        const vaultProductIds = vault?.ok ? listBackupVaultPolarProductIds(vault.config) : [];
-        const discoverPaidVaultAccounts = polar && vaultProductIds.length > 0 ? async () => {
+        const plans = polar ? readPlansConfig(env, now) : null;
+        const vaultProductIds = new Set(vault?.ok ? listBackupVaultPolarProductIds(vault.config) : []);
+        const planProductIds = plans?.ok ? listMappedPolarAccountPlanProductIds(plans.config) : [];
+        const accountProductIds = [...new Set([...vaultProductIds, ...planProductIds])];
+        const discoverPaidAccounts = polar && accountProductIds.length > 0 ? async () => {
+            const accounts = new Map<string, 'plan' | 'vault'>();
             try {
-                return await polar.listSubscriptionOwnerIdsForProducts(
-                    vaultProductIds, "reference_id", LIVE_SUBSCRIPTION_STATUSES, shouldStop,
+                const subscriptions = await polar.listSubscriptionOwnersForProducts(
+                    accountProductIds, "reference_id", LIVE_SUBSCRIPTION_STATUSES, shouldStop,
                 );
+                for (const { productId, ownerId } of subscriptions) {
+                    if (vaultProductIds.has(productId)) accounts.set(ownerId, 'vault');
+                    else if (!accounts.has(ownerId)) accounts.set(ownerId, 'plan');
+                }
             } catch (error) {
                 sweepComplete = false;
-                log({ module: "billing", level: "warn" }, "Daily first Vault payment discovery deferred",
+                log({ module: "billing", level: "warn" }, "Daily first Account payment discovery deferred",
                     error instanceof Error ? error.name : "Error");
-                return [];
             }
+            return accounts;
         } : undefined;
-        for await (const id of readDueAccountBillingIds(now, polar !== null, discoverPaidVaultAccounts)) {
+        for await (const id of readDueAccountBillingIds(now, polar !== null, discoverPaidAccounts)) {
             if (shouldStop()) return false;
             await apply("account", id, () => reconcileBillingForRef(id, {
                 env, polar, revenueCat,
@@ -165,10 +175,11 @@ export function startBillingReconciliationWorker(input: Readonly<{
         if (!offer) return sweepComplete;
         try {
             // Recover a paid first checkout when its webhook never established a local paid plan.
-            const discovered = await polar.listSubscriptionOwnerIdsForProducts(
+            const discovered = await polar.listSubscriptionOwnersForProducts(
                 [offer.polarProductId], "team_id", LIVE_SUBSCRIPTION_STATUSES, shouldStop,
             );
-            for (const teamIds of portableQueryChunks({ values: discovered, bindingsPerValue: 1, fixedBindings: 1 })) {
+            const ownerIds = [...new Set(discovered.map(({ ownerId }) => ownerId))];
+            for (const teamIds of portableQueryChunks({ values: ownerIds, bindingsPerValue: 1, fixedBindings: 1 })) {
                 if (shouldStop()) return false;
                 const teams = await db.team.findMany({
                     where: {
