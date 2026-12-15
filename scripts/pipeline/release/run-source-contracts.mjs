@@ -16,7 +16,7 @@ export async function runSourceContracts() {
     ? ['scripts/release/*.test.mjs', 'scripts/release/*/*.test.mjs',
       'scripts/pipeline/ci/workflow_yarn_install_action.contract.test.mjs']
     : ['scripts/release/*.test.mjs', 'scripts/release/*/*.test.mjs', 'scripts/pipeline/**/*.test.mjs'];
-  execFileSync(process.execPath, ['--test', '--test-concurrency=1', ...globSync(tests)], { stdio: 'inherit', env });
+  execFileSync(process.execPath, ['--test', '--test-concurrency=4', ...globSync(tests)], { stdio: 'inherit', env });
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) await runSourceContracts();
