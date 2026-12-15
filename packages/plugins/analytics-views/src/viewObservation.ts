@@ -17,7 +17,7 @@ function readViewSource(view: AnalyticsViewDefinitionV1): ViewSource | undefined
 }
 
 function observeViewSource(source: ViewSource, queryReadAction: PluginContributionRef,
-    actions: Pick<ActionsService, 'observe'>, invalidate: PluginActionReadInvalidation, signal: AbortSignal) {
+    actions: Pick<ActionsService, 'observe'>, invalidate: Parameters<ActionsService['observe']>[2], signal: AbortSignal) {
     return source.kind === 'database'
         ? actions.observe(queryReadAction, source.ref, invalidate, { signal })
         : actions.observe(source.operand.action, source.operand.input, invalidate, { signal });
