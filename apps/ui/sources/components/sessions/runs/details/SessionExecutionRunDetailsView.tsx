@@ -266,7 +266,7 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
         });
     }, [explicitServerId, hasQualifiedSession, props.runId, props.sessionId]);
 
-    const load = React.useCallback(async (submittedInputId?: string) => {
+    const load = React.useCallback(async () => {
         loadControllerRef.current?.abort();
         const controller = new AbortController();
         loadControllerRef.current = controller;
@@ -285,7 +285,7 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
             return;
         }
         const rpcOptions = { ...(explicitServerId ? { serverId: explicitServerId } : {}), signal: controller.signal };
-        const getRun = async (request: Readonly<{ runId: string; includeStructured: true; waitForInputId?: string }>) => {
+        const getRun = async (request: Readonly<{ runId: string; includeStructured: true }>) => {
             if (props.sessionId !== null) return sessionExecutionRunGet(props.sessionId, request, rpcOptions);
             try {
                 if (!workspaceRunExecuteAction) throw new Error(t('runs.runDetails.failedToLoad'));
@@ -384,18 +384,6 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
             structuredMeta: result.structuredMeta,
             source: 'session_rpc',
         });
-        if (props.sessionId === null) {
-            const currentInput = run.inputTurns?.current;
-            const inputId = submittedInputId ?? (currentInput?.state === 'active' ? currentInput.inputIds[0] : undefined);
-            // Send can be acknowledged before its turn is visible in this first read.
-            if (inputId && !run.inputTurns?.last?.inputIds.includes(inputId)) {
-                const completed = await getRun({ runId: props.runId, includeStructured: true, waitForInputId: inputId });
-                if (isCurrentRequest() && completed.ok && 'run' in completed) setState({ status: 'loaded', run: completed.run,
-                    latestToolResult: completed.latestToolResult, structuredMeta: completed.structuredMeta, source: 'session_rpc' });
-                else if (isCurrentRequest() && !completed.ok) setInteractionError(
-                    typeof completed.error === 'string' && completed.error.trim() ? completed.error : t('runs.runDetails.failedToLoad'));
-            }
-        }
     }, [workspaceRunExecuteAction, runOperation, explicitServerId, hasQualifiedSession, props.runId, props.sessionId, props.workspace?.machineId, props.workspace?.cwd, runAddressKey, session?.active, sessionMessagesLoaded, source, transcriptFallback]);
 
     React.useEffect(() => {
@@ -407,12 +395,9 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
         reload: load,
     }), [load]);
 
-    // Live Run state comes from the canonical execution-Run activity signal the
-    // rest of the app already consumes (`execution-run-updated` → socket →
-    // `executionRunActivityBus`), not from a Details-local timer or a second Run
-    // store. A notification naming another Run of this Session is not this
-    // surface, so it does not refetch; an unknown Run (`runId: null`) does.
-    const runActivityServerId = explicitServerId ?? session?.serverId ?? null;
+    // Activity carries state for attached Runs and an exact read hint for detached Runs.
+    const runActivityServerId = props.sessionId === null ? pendingOutboxScope?.serverId : pendingScopeServerId;
+    const runActivityMachineId = props.workspace?.machineId;
     const onRunActivity = useEventCallback((notification: ExecutionRunActivityNotification) => {
         if (notification.runId !== null && notification.runId !== props.runId) return;
         const next = state.status === 'loaded' && loadedRunAddressRef.current === runAddressKey
@@ -424,12 +409,14 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
         void load();
     });
     React.useEffect(() => {
-        if (!hasQualifiedSession || !runActivityServerId || props.sessionId === null) return;
-        return subscribeExecutionRunActivity(
-            { serverId: runActivityServerId, sessionId: props.sessionId },
-            onRunActivity,
-        );
-    }, [hasQualifiedSession, onRunActivity, props.sessionId, runActivityServerId]);
+        if (!hasQualifiedSession || !runActivityServerId) return;
+        if (props.sessionId !== null) {
+            return subscribeExecutionRunActivity({ serverId: runActivityServerId, sessionId: props.sessionId }, onRunActivity);
+        }
+        if (runActivityMachineId) {
+            return subscribeExecutionRunActivity({ serverId: runActivityServerId, machineId: runActivityMachineId }, onRunActivity);
+        }
+    }, [hasQualifiedSession, onRunActivity, props.sessionId, runActivityMachineId, runActivityServerId]);
 
     const transcriptToolId = React.useMemo(() => {
         if (state.status !== 'loaded') return null;
@@ -873,7 +860,7 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
         }
         if (props.sessionId === null) retainedDraftAddressRef.current = null;
         submission.onOutboundHandoff();
-        void load(props.sessionId === null && !steerDetachedRun ? submission.localId : undefined);
+        if (props.sessionId !== null) void load();
     }, [actionScopeIsCurrent, executeAction, runOperation, load, promotedSideQuestion, props.runId, props.sessionId, props.workspace, runAddressKey, steerDetachedRun]);
     const submitScmConversationMessage = React.useCallback(async (submission: ParticipantComposerPreparedSubmission) => {
         if (state.status !== 'loaded' || state.run.intent !== 'scm_diff_summary' || !pendingOutboxScope) throw new Error(t('common.unavailable'));

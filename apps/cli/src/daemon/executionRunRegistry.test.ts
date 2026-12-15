@@ -349,6 +349,45 @@ describe('executionRunRegistry', () => {
     } finally { post.mockRestore(); }
   });
 
+  it('publishes the retained text reply settlement of a still-running detached Run', async () => {
+    const registry = executionRunRegistry;
+    const transport = await import('./controlHttp');
+    const state = { runId: 'detached-text-reply', callId: 'call', sidechainId: 'side', sessionId: null, depth: 0,
+      intent: 'agent', backendTarget: { kind: 'builtInAgent', agentId: 'codex' }, backendId: 'codex', instructions: 'Reply',
+      permissionMode: 'read_only', retentionPolicy: 'resumable', runClass: 'long_lived', ioMode: 'streaming',
+      status: 'running', startedAtMs: 1,
+    } as const;
+    const previous = { turnId: 'turn-one', inputIds: ['input-one'], state: 'completed' as const,
+      result: { kind: 'text' as const, value: 'Previous reply' } };
+    const active = { turnId: 'turn-two', inputIds: ['input-two'], state: 'active' as const };
+    const settled = { ...active, state: 'completed' as const, result: { kind: 'text' as const, value: 'New reply' } };
+    const previousState = { ...state, latestToolResult: previous.result.value,
+      inputTurns: { occurrenceId: 'occurrence-one', last: previous } };
+    const nextState = { ...state, latestToolResult: settled.result.value,
+      inputTurns: { occurrenceId: 'occurrence-one', last: settled } };
+    const observed: Promise<unknown>[] = [];
+    const post = vi.spyOn(transport, 'daemonPost').mockImplementation(async (path, body) => {
+      if (path === '/session-activity-changed') {
+        observed.push(registry.readRetainedExecutionRunRecord(state.runId).then(record => ({
+          body, result: record?.state.latestToolResult,
+        })));
+      }
+      return { ok: true };
+    });
+    try {
+      await registry.retainExecutionRunState(previousState);
+      observed.length = 0;
+      await registry.retainExecutionRunState({ ...previousState, inputTurns: { ...previousState.inputTurns, current: active } });
+      await registry.retainExecutionRunState({ ...nextState, latestToolResult: previous.result.value });
+      expect(observed).toHaveLength(0);
+      await registry.retainExecutionRunState(nextState);
+      await registry.retainExecutionRunState({ ...nextState, summary: 'Unrelated checkpoint' });
+      expect(await Promise.all(observed)).toEqual([
+        { body: { sessionId: null, executionRunId: state.runId }, result: 'New reply' },
+      ]);
+    } finally { post.mockRestore(); }
+  });
+
   it('writes retained Run state only when its stored content changes', async () => {
     const registry = executionRunRegistry;
     const state = { runId: 'equal-retained-state', callId: 'call', sidechainId: 'side', sessionId: null, depth: 0,

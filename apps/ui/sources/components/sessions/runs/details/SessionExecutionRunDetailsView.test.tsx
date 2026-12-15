@@ -117,13 +117,18 @@ const boundary = vi.hoisted(() => {
     const requests: Array<Readonly<{ serverUrl: string; targetId: string; method: string; payload: unknown }>> = [];
     const messages: Array<Readonly<{ serverUrl: string; payload: unknown }>> = [];
     const frames: Array<Readonly<{ serverUrl: string; event: string; payload: unknown }>> = [];
-    return { call: vi.fn<(method: string, input: unknown) => Promise<unknown>>(), requests, messages, frames };
+    const accountSockets: Array<Readonly<{ serverUrl: string; isConnected: () => boolean;
+        trigger: (event: string, payload: unknown) => void }>> = [];
+    return { call: vi.fn<(method: string, input: unknown) => Promise<unknown>>(), requests, messages, frames, accountSockets };
 });
 vi.mock('socket.io-client', async () => {
     const { createSocketIoBoundaryStub, resolveSocketIoBoundaryHomeUrl } = await import('@/dev/testkit/mocks/socketIo');
-    return { io: (dialUrl: string) => {
+    return { io: (dialUrl: string, options?: { auth?: { clientType?: string; clientPurpose?: string } }) => {
         const serverUrl = resolveSocketIoBoundaryHomeUrl(dialUrl);
-        const { socket } = createSocketIoBoundaryStub();
+        const { socket, trigger } = createSocketIoBoundaryStub();
+        if (options?.auth?.clientType === 'user-scoped' && options.auth.clientPurpose === 'sync') {
+            boundary.accountSockets.push({ serverUrl, isConnected: () => socket.connected, trigger });
+        }
         socket.emit.mockImplementation((event, payload) => { boundary.frames.push({ serverUrl, event, payload }); });
         socket.emitWithAck.mockImplementation(async (event, raw) => {
             if (event === 'message') boundary.messages.push({ serverUrl, payload: raw });
@@ -294,6 +299,7 @@ beforeEach(async ({ task }) => {
     boundary.requests.length = 0;
     boundary.messages.length = 0;
     boundary.frames.length = 0;
+    boundary.accountSockets.length = 0;
     vi.mocked(Modal.alert).mockReset();
     vi.mocked(Modal.confirm).mockReset();
     // The alert is a presentation boundary: keep recovery choices open until
@@ -631,9 +637,9 @@ describe('SessionExecutionRunDetailsView — real Home, transcript and interacti
         expect(submit?.props.accessibilityLabel ?? submit?.props['aria-label']).toBe('common.send');
     });
 
-    it('shows the submitted detached reply when Send is acknowledged before the turn becomes active', async () => {
+    it('shows a newly settled detached reply in the open inspector after the exact Machine Socket.IO hint', async () => {
         const previousReply = 'The previous reply';
-        const newReply = 'The new reply for the submitted input';
+        const newReply = 'The new reply from the settled input';
         const occurrenceId = 'retained-run-occurrence';
         runState = liveRun({
             inputTurns: { occurrenceId, last: {
@@ -642,44 +648,39 @@ describe('SessionExecutionRunDetailsView — real Home, transcript and interacti
             } },
         });
         latestToolResult = previousReply;
-        let acceptedInputId: string | undefined;
-        let refreshedAfterSend = false;
-        sendReply = async input => {
-            acceptedInputId = input.localInputId;
-            return { ok: true };
-        };
-        getReply = async request => {
-            if (!acceptedInputId) return wireResult();
-            if (request.waitForInputId !== acceptedInputId) {
-                refreshedAfterSend = true;
-                return wireResult();
-            }
-            return ExecutionRunGetResponseSchema.parse({
-                run: liveRun({
-                    inputTurns: { occurrenceId, last: {
-                        turnId: 'next-turn', inputIds: [acceptedInputId], state: 'completed',
-                        result: { kind: 'text', value: newReply },
-                    } },
-                }),
-                latestToolResult: newReply,
-            });
-        };
         await mount({ sessionId: null, workspace: { machineId: 'm1' } });
         await loaded();
-        await screen.pressByTestIdAsync('session-run-details-latest-tool-result-raw-toggle');
+        act(() => screen.pressByTestId('session-run-details-latest-tool-result-raw-toggle'));
         const displayedResult = () => screen.findByTestId('session-run-details-latest-tool-result-raw')?.props.children;
         expect(displayedResult()).toBe(JSON.stringify(previousReply));
 
-        const prompt = 'Give me the next reply';
-        await act(async () => {
-            screen.findByType(AgentInput).props.onSend({ inputTextOverride: prompt });
+        const accountSocket = boundary.accountSockets.find(socket =>
+            socket.serverUrl === home.homes.home!.serverUrl && socket.isConnected());
+        expect(accountSocket, 'the active Home sync Socket.IO connection').toBeDefined();
+        // The native host changed its durable result while this inspector stayed open.
+        latestToolResult = newReply;
+        runState = liveRun({
+            inputTurns: { occurrenceId, last: {
+                turnId: 'next-turn', inputIds: ['next-input'], state: 'completed',
+                result: { kind: 'text', value: newReply },
+            } },
         });
-        await vi.waitFor(() => {
-            expect(acceptedInputId, 'the Run accepted the submitted input').toBeTruthy();
-            expect(refreshedAfterSend, 'the first read after Send returned the previous reply').toBe(true);
-        }, { timeout: 5_000 });
+        const getCount = calls(SESSION_RPC_METHODS.EXECUTION_RUN_GET).length;
+        act(() => {
+            accountSocket!.trigger('ephemeral', { type: 'execution-run-updated', machineId: 'm1', runId: 'another-run' });
+            accountSocket!.trigger('ephemeral', { type: 'execution-run-updated', machineId: 'another-machine', runId: 'run_1' });
+        });
+        expect(displayedResult()).toBe(JSON.stringify(previousReply));
+        expect(calls(SESSION_RPC_METHODS.EXECUTION_RUN_GET)).toHaveLength(getCount);
+
+        act(() => {
+            accountSocket!.trigger('ephemeral', { type: 'execution-run-updated', machineId: 'm1', runId: 'run_1' });
+        });
         await vi.waitFor(() => expect(displayedResult(), 'the reply displayed in the open Run Details')
             .toBe(JSON.stringify(newReply)), { timeout: 5_000 });
+        expect(calls(SESSION_RPC_METHODS.EXECUTION_RUN_GET).slice(getCount)).toEqual([
+            [SESSION_RPC_METHODS.EXECUTION_RUN_GET, { runId: 'run_1', includeStructured: true }],
+        ]);
     });
 
     it('sends one reply to a busy detached bounded Run while the first Send is pending', async () => {

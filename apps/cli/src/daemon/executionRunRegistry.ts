@@ -383,9 +383,14 @@ export async function retainExecutionRunState(state: ExecutionRunState, terminal
     };
     // Equal checkpoints neither rewrite the sealed file nor wake live-work readers.
     if (current && isDeepStrictEqual(JSON.parse(JSON.stringify(record)), current)) return;
+    const outputRevision = retainedExecutionRunOutputRevision(state);
+    // The input turn can settle before the profile publishes its reply. Wake
+    // detached readers when the retained output they will read actually changes.
+    const outputChanged = outputRevision !== (current ? retainedExecutionRunOutputRevision(current.state) : null)
+      || (outputRevision === null && state.sessionId === null
+        && !isDeepStrictEqual(record.state.latestToolResult, current?.state.latestToolResult));
     await writeRetainedExecutionRunRecord(record, JSON.stringify(current?.state.attention?.requests ?? []) !== JSON.stringify(state.attention?.requests ?? []),
-    retainedExecutionRunOutputRevision(state) !== (current ? retainedExecutionRunOutputRevision(current.state) : null),
-    Boolean(state.terminalOccurrenceId && state.terminalOccurrenceId !== current?.state.terminalOccurrenceId));
+      outputChanged, Boolean(state.terminalOccurrenceId && state.terminalOccurrenceId !== current?.state.terminalOccurrenceId));
   });
 }
 
