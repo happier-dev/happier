@@ -18,6 +18,7 @@ it('contributes the executable Cloudflare Workers runtime through the real publi
 it('activates prepare/link and exact-SHA lifecycle roles using the captured canonical trigger without a deployment-time Git probe', async () => {
   const accountId = 'a'.repeat(32), workerTag = 'b'.repeat(32), triggerUuid = 'trigger-selected';
   const requests: HttpRequest[] = [];
+  let servingReadUnavailable = false;
   const http = createPluginHttpFixture({ async request(request) {
     requests.push(request);
     let result: unknown;
@@ -25,6 +26,8 @@ it('activates prepare/link and exact-SHA lifecycle roles using the captured cano
     else if (request.url.endsWith('/triggers')) result = [{ trigger_uuid: triggerUuid, external_script_id: workerTag,
       repo_connection: { provider_type: 'github', provider_account_name: 'example', repo_name: 'app', repo_id: '123' } }];
     else if (request.url.endsWith('/cancel')) result = { build_uuid: 'build-selected', build_outcome: 'cancelled' };
+    else if (servingReadUnavailable && request.url.endsWith('/deployments')) return { status: 503, headers: {}, body: new Uint8Array() };
+    else if (servingReadUnavailable) result = { build_uuid: 'build-selected', status: 'stopped', build_outcome: 'success' };
     else result = { build_uuid: 'build-selected', status: request.method === 'POST' ? 'queued' : 'running' };
     return { status: 200, headers: {}, body: new TextEncoder().encode(JSON.stringify({ success: true, result })) };
   } });
@@ -63,6 +66,11 @@ it('activates prepare/link and exact-SHA lifecycle roles using the captured cano
     expect(JSON.parse(new TextDecoder().decode(requests[2].body))).toEqual({ commit_hash: 'f'.repeat(40) });
     expect(requests.every(request => request.credentialBinding?.kind === 'connectedAccountPurpose'
       && request.credentialBinding.purpose === 'deploy.manage')).toBe(true);
+    servingReadUnavailable = true;
+    await expect(invoke('workers-observe', { ...common, providerDeploymentId: 'build-selected' })).rejects.toMatchObject({
+      code: 'provider_request_failed', data: { details: { phase: 'observe' },
+        failureCause: { phase: 'deployment.provider.observe', httpStatus: 503 } },
+    });
   } finally { await kit.dispose(); }
 });
 

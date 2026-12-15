@@ -1,4 +1,3 @@
-import { withActionFailureDiagnostic } from '@happier-dev/plugin-sdk/errors';
 import { DeploymentTargetPreparationBaseV1ProtocolSchema as preparation, DeploymentTargetRoleInputProtocolSchemasV1 as inputs,
   DeploymentTargetRoleResultV1ProtocolSchema as output, PluginError, type DeploymentTargetPreparationBaseV1,
   type DeploymentTargetDeployInputV1, type DeploymentTargetUploadDeployInputV1, type DeploymentTargetObserveInputV1, type DeploymentTargetTeardownInputV1, type DeploymentTargetCancelInputV1,
@@ -16,7 +15,7 @@ import { teardownWorker } from './workersTeardown.js';
 import { deployPreview, observePreview, cancelPreview, observeUploadedPreview, isUploadedPreviewReference,
   uploadedPreviewSelection, type PreviewDeployment } from './previewDeploy.js';
 import { cloudflareRoleSchema, type CloudflareRoleInput, type WorkerSelection } from './targetSelection.js';
-import { cloudflareAccountIo as io, type CloudflareAccountIo } from './deploymentHttp.js';
+import { cloudflareAccountIo as io, refuseCloudflareRole as refuse, type CloudflareAccountIo } from './deploymentHttp.js';
 
 const base = cloudflareRoleSchema(preparation.jsonSchema, 'workers');
 const scriptScope = cloudflareRoleSchema(preparation.jsonSchema, 'script').properties!.providerEnvironment!;
@@ -49,10 +48,6 @@ const common = { execution: { target: 'account', account: { artifactId: 'account
   scopes: ['global'], surfaces: ['cli', 'plugin'], placementBindings: [],
   hostAccess: ['cloudflare-workers', 'deploy.manage'], connectedAccountPurposeBindings: [{ path: 'credentialRef', purpose: 'deploy.manage' }] } as const;
 export const workersAddressCommon = { ...common, hostAccess: [...common.hostAccess, workersAddressAccessId] } as const;
-function refuse(outcome: DeploymentTargetRoleFailureV1): never {
-  throw withActionFailureDiagnostic(new PluginError({ code: outcome.code, retryable: outcome.retryable, details: { phase: outcome.phase } }), {
-    phase: `deployment.cloudflare.${outcome.phase}`, causeKind: 'native_failure', error: outcome });
-}
 function result(outcome: DeploymentTargetRoleResultV1 | DeploymentTargetRoleFailureV1) {
   if ('code' in outcome) refuse(outcome);
   return outcome;

@@ -84,12 +84,13 @@ export async function prepareWorker(input: Omit<WorkerSelection, 'triggerUuid'> 
  * https://developers.cloudflare.com/api/resources/workers/subresources/scripts/subresources/deployments/methods/list/
  * https://developers.cloudflare.com/api/resources/workers_builds/methods/get_builds_by_version/
  */
-async function serving(input: WorkerObservation, buildId: string, context: WorkerContext): Promise<boolean> {
+async function serving(input: WorkerObservation, buildId: string, context: WorkerContext): Promise<boolean | DeploymentTargetRoleFailureV1> {
   const active = await servingWorkerVersions(input, context);
-  if ('code' in active || active.length === 0) return false;
+  if ('code' in active) return active;
+  if (active.length === 0) return false;
   const versionIds = active.map(({ versionId }) => versionId);
   const matches = await readWorkerVersionsForBuild(input.providerIdentity.providerAccountId, versionIds, buildId, context);
-  return !('code' in matches) && versionIds.every(id => matches.includes(id));
+  return 'code' in matches ? matches : versionIds.every(id => matches.includes(id));
 }
 
 /** Cloudflare keys the response by version ID and accepts up to 20 IDs per read.
@@ -207,6 +208,7 @@ async function servingWorkerVersions(input: WorkerObservation, context: WorkerCo
     `/workers/scripts/${encodeURIComponent(input.providerEnvironment.selection.scriptName)}/deployments`, 'observe');
   if ('code' in reply) return reply;
   if (!isObject(reply.value) || !Array.isArray(reply.value.deployments)) return failure('provider_response_invalid', 'observe');
+  if (reply.value.deployments.length === 0) return [];
   const latest: unknown = reply.value.deployments[0];
   if (!isObject(latest) || !Array.isArray(latest.versions)) return failure('provider_response_invalid', 'observe');
   const active: { versionId: string; percentage: number }[] = [];

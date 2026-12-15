@@ -26,6 +26,14 @@ export function failure(code: DeploymentTargetRoleFailureV1['code'], phase: Phas
   if (failureCause !== undefined) Object.defineProperty(result, 'failureCause', { value: failureCause });
   return code === 'deployment_unavailable' ? withActionFailureDiagnostic(result, { phase: `deployment.cloudflare.${phase}`, causeKind: 'not_found' }) : result;
 }
+
+export function refuseCloudflareRole(outcome: DeploymentTargetRoleFailureV1): never {
+  const phase = `deployment.cloudflare.${outcome.phase}`;
+  throw withActionFailureDiagnostic(new PluginError({ code: outcome.code, retryable: outcome.retryable,
+    details: { phase: outcome.phase }, failureCause: projectActionFailureCauseV1(outcome, phase) }),
+  { phase, causeKind: 'native_failure', error: outcome });
+}
+
 function accountRoot(accountId: string) { return `${origin}/client/v4/accounts/${encodeURIComponent(accountId)}`; }
 
 /** The existing HTTP owner owns custody/redirects. No raw credentials or retries. */

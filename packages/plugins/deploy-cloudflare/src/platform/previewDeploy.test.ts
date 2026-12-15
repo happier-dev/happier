@@ -59,10 +59,32 @@ it('requires the successful build artifact to belong to the latest native Previe
   ]);
 });
 
+it('carries a provider 503 while verifying the serving Preview', async () => {
+  const h = fixture([completedBuild]);
+  const respond = h.request.getMockImplementation()!;
+  h.request.mockImplementation(request => request.url === `${root}/workers/workers/parent-worker/previews/${previewId}/deployments/latest`
+    ? Promise.resolve({ status: 503, headers: {}, body: new TextEncoder().encode('Service unavailable') })
+    : respond(request));
+  expect(await entry.observePreview(observed, preview, h.context)).toMatchObject({
+    code: 'provider_request_failed', phase: 'observe', failureCause: { httpStatus: 503 },
+  });
+  expect(h.request.mock.calls.every(([request]) => request.method === 'GET')).toBe(true);
+});
+
+it.each([403, 503])('retains the accepted Preview build when its serving read returns %s', async status => {
+  const h = fixture([completedBuild]);
+  h.request.mockImplementationOnce(h.request.getMockImplementation()!);
+  h.request.mockImplementationOnce(async () => ({ status, headers: {}, body: new Uint8Array() }));
+  const outcome = await entry.deployPreview({ sourceIntent }, preview, h.context);
+  expect(DeploymentTargetRoleResultV1ProtocolSchema.parse(outcome)).toMatchObject({
+    state: 'outcome_unknown', providerDeploymentId: 'build-1', failureCause: { phase: 'deployment.provider.observe', httpStatus: status },
+  });
+  expect(h.request.mock.calls.map(([request]) => request.method)).toEqual(['POST', 'GET']);
+});
+
 it.each([
   { id: 'deployment-old', urls: ['https://other.workers.dev'] },
   { id: 'deployment-1', urls: [] },
-  new Error('private-native-read-failure'),
 ])('keeps missing or mismatched Preview serving proof unknown without production fallback', async deployment => {
   const h = fixture([completedBuild, deployment]);
   expect(await entry.observePreview(observed, preview, h.context)).toMatchObject({ state: 'outcome_unknown', providerDeploymentId: 'build-1' });

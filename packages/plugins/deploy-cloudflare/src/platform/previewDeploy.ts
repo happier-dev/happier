@@ -45,11 +45,13 @@ export async function observeUploadedPreview(input: Observation, preview: Upload
  * stable Preview alias. Build success alone does not prove code was deployed.
  * https://developers.cloudflare.com/workers/previews/#urls
  */
-async function serving(build: Readonly<Record<string, unknown>>, preview: PreviewDeployment, context: DeploymentContext): Promise<string | undefined> {
+async function serving(build: Readonly<Record<string, unknown>>, preview: PreviewDeployment, context: DeploymentContext)
+  : Promise<string | undefined | DeploymentTargetRoleFailureV1> {
   if (typeof build.preview_url !== 'string' || build.preview_url.length === 0) return undefined;
   const reply = await request(context, preview.accountId,
     `/workers/workers/${encodeURIComponent(preview.scriptName)}/previews/${encodeURIComponent(preview.previewId)}/deployments/latest`, 'observe');
-  return !('code' in reply) && isObject(reply.value) && typeof reply.value.id === 'string'
+  if ('code' in reply) return reply;
+  return isObject(reply.value) && typeof reply.value.id === 'string'
     && Array.isArray(reply.value.urls) && reply.value.urls.includes(build.preview_url) ? build.preview_url : undefined;
 }
 
@@ -57,7 +59,9 @@ async function observation(value: unknown, preview: PreviewDeployment, context: 
   phase: DeploymentTargetRoleFailureV1['phase'], expectedId?: string): Promise<Outcome> {
   let url: string | undefined;
   const result = await observeBuild(value, context, phase, expectedId, async (_buildId, build) => {
-    url = await serving(build, preview, context);
+    const proof = await serving(build, preview, context);
+    if (proof !== undefined && typeof proof !== 'string') return proof;
+    url = proof;
     return url !== undefined;
   });
   if ('code' in result || url === undefined) return result;

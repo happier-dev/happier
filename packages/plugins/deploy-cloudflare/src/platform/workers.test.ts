@@ -113,6 +113,21 @@ it('does not equate a successful arbitrary deploy command with serving the inten
   ]);
 });
 
+it.each([
+  '/workers/scripts/app/deployments',
+  '/builds/builds?version_ids=version-expected',
+])('carries a provider 503 while verifying the serving Worker via %s', async path => {
+  const h = fixture([build, { deployments: [{ versions: [{ version_id: 'version-expected', percentage: 100 }] }] }]);
+  const respond = h.request.getMockImplementation()!;
+  h.request.mockImplementation(request => request.url === root + path
+    ? Promise.resolve({ status: 503, headers: {}, body: new TextEncoder().encode('Service unavailable') })
+    : respond(request));
+  expect(await entry.observeWorker(observed, h.context)).toMatchObject({
+    code: 'provider_request_failed', phase: 'observe', failureCause: { httpStatus: 503 },
+  });
+  expect(h.request.mock.calls.every(([request]) => request.method === 'GET')).toBe(true);
+});
+
 it('proves both traffic-bearing versions with one provider lookup', async () => {
   const h = fixture([build, { deployments: [{ id: 'traffic-1', versions: [
     { version_id: 'version-a', percentage: 29.99 }, { version_id: 'version-b', percentage: 70.01 },
@@ -194,9 +209,10 @@ it('keeps malformed or denied vendor output typed and secret-free, and incomplet
   expect(await entry.observeWorker(observed, incomplete.context)).toMatchObject({ state: 'outcome_unknown' });
 });
 
-it('keeps a successful build unknown when serving evidence is unavailable instead of falsely failing the workload', async () => {
+it('preserves the transport refusal when a successful build cannot be verified', async () => {
   const h = fixture([build, new Error('private-read-failure')]);
-  expect(await entry.observeWorker(observed, h.context)).toMatchObject({ state: 'outcome_unknown', providerDeploymentId: 'build-1' });
+  expect(await entry.observeWorker(observed, h.context)).toMatchObject({ code: 'provider_request_failed', phase: 'observe',
+    failureCause: { phase: 'deployment.provider.observe', httpStatus: null } });
   expect(h.request).toHaveBeenCalledTimes(2);
 });
 
