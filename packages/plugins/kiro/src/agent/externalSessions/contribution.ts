@@ -1,4 +1,4 @@
-import { createExternalSessionCandidateMetadataMatcher } from '@happier-dev/plugin-sdk/sessions/external';
+import { createExternalSessionCandidateMetadataMatcher, createExternalSessionFileObservation } from '@happier-dev/plugin-sdk/sessions/external';
 import { mapWithConcurrency } from '@happier-dev/plugin-sdk/async';
 import type { BigIntStats } from 'node:fs';
 import { join } from 'node:path';
@@ -16,10 +16,11 @@ import {
 import { isRecord, parseTimestampMs } from '@happier-dev/plugin-sdk';
 import { KIRO_LOCAL_ACP_HISTORY } from './acpHistory.js';
 import {
-  confinedKiroFileWithStat, digest, KIRO_IO_CONCURRENCY, KiroSourceError,
+  confinedKiroFile, confinedKiroFileWithStat, digest, KIRO_CHAT_UUID, KIRO_IO_CONCURRENCY, KiroSourceError,
   listKiroMetadata, readKiroMetadata, resolveKiroChatSource,
   type KiroMetadata,
 } from './source.js';
+import { KIRO_LEGACY_CHAT_SOURCE_KIND } from './sourceKinds.js';
 import {
   kiroFileSnapshot, kiroPrefixIdentity,
   readKiroBackwardWindow, readKiroForwardWindow, readKiroTranscript,
@@ -655,3 +656,13 @@ export function createKiroExternalSessionsContribution(options: Readonly<{ env?:
 }
 
 export const kiroExternalSessionsContribution: AgentExternalSessionsContribution = createKiroExternalSessionsContribution();
+
+export const kiroExternalSessionObservation = createExternalSessionFileObservation({
+  resourceIdentity: ({ source, remoteSessionId }) => [source.kind, String(source.kiroHome), remoteSessionId],
+  async resolveFiles({ source, remoteSessionId }, signal) {
+    if (source.kind !== KIRO_LEGACY_CHAT_SOURCE_KIND || !KIRO_CHAT_UUID.test(remoteSessionId)) return null;
+    const { root } = await resolveKiroChatSource(source, process.env);
+    const file = await confinedKiroFile(root, join(root, remoteSessionId + '.jsonl'), signal);
+    return { files: [file] };
+  },
+});

@@ -2,7 +2,7 @@ import { mapWithConcurrency } from '@happier-dev/plugin-sdk/async';
 import { createHash } from 'node:crypto';
 import type { BigIntStats } from 'node:fs';
 import { lstat, readdir, readFile, realpath } from 'node:fs/promises';
-import { isAbsolute, join } from 'node:path';
+import { dirname, isAbsolute, join } from 'node:path';
 import { isCanonicalAbsolutePathInsideRoot, resolveHomeDirFromEnvironment } from '@happier-dev/plugin-sdk/fs';
 import { parseTimestampMs } from '@happier-dev/plugin-sdk';
 import type { AgentExternalSessionSource, AgentExternalSessionsFailureCode } from '@happier-dev/plugin-sdk/sessions/external';
@@ -29,18 +29,21 @@ export function readGrokConfiguredHome(env: NodeJS.ProcessEnv): string {
 }
 
 export function resolveGrokTranscriptLocation(source: AgentExternalSessionSource, env: NodeJS.ProcessEnv, recorded?: true) {
-  if (source.kind !== 'grokHome' || Object.keys(source).some(key => key !== 'kind' && key !== 'agentHostHome')) {
+  if (source.kind !== 'grokHome' || Object.keys(source).some(key => key !== 'kind' && key !== 'agentHostHome' && key !== 'homeDir')) {
     throw new GrokSourceError('source_invalid');
   }
   if (source.agentHostHome != null) {
-    if (!recorded || typeof source.agentHostHome !== 'string' || !isAbsolute(source.agentHostHome)) {
+    if (source.homeDir != null || !recorded || typeof source.agentHostHome !== 'string' || !isAbsolute(source.agentHostHome)) {
       throw new GrokSourceError('source_invalid');
     }
     return { root: join(source.agentHostHome, 'sessions'), hostOnly: true };
   }
   const home = readGrokConfiguredHome(env);
-  if (!isAbsolute(home)) throw new GrokSourceError('source_invalid');
-  return { root: join(home, 'sessions'), hostOnly: false };
+  const root = join(home, 'sessions');
+  if (!isAbsolute(home) || (source.homeDir != null && source.homeDir !== dirname(root))) {
+    throw new GrokSourceError('source_invalid');
+  }
+  return { root, hostOnly: false };
 }
 
 export async function resolvePhysicalGrokRoot(root: string): Promise<string> {

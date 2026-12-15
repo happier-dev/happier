@@ -3,7 +3,7 @@ import { definePlugin } from '@happier-dev/plugin-sdk';
 
 import { AGENT_DEFINITION } from './agent/definition.js';
 import { DROID_ACP_COMMAND } from './agent/preflight.js';
-import { droidExternalSessionsContribution } from './agent/externalSessions/contribution.js';
+import { droidExternalSessionObservation, droidExternalSessionsContribution } from './agent/externalSessions/contribution.js';
 import { FACTORY_CLOUD_SOURCE_KIND } from './agent/externalSessions/factoryCloud.js';
 import { DROID_NATIVE_AUTH_ENV_KEY, DROID_PROVIDER_SECRET_ENV } from './agent/providerBinding/settings.js';
 import { createDroidAgentRuntime } from './agent/runtime/factory.js';
@@ -16,6 +16,10 @@ export const DROID_PLUGIN = definePlugin({
   id: 'happier.agent.droid', version: '0.0.0', displayName: 'Factory Droid',
   entrypoints: { daemon: './.happier-plugin-build/daemon.js' },
   hostAccess: { required: [{
+    id: 'droid-workspace', capability: 'filesystem',
+    reason: 'Observe the linked native session transcript.',
+    scope: { locations: [{ root: 'workspace' }], access: ['read'] },
+  }, {
     id: 'droid-process', capability: 'process', reason: 'Run the declared Factory Droid CLI executable.',
     scope: { envKeys: [DROID_PROVIDER_SECRET_ENV, DROID_NATIVE_AUTH_ENV_KEY, DROID_CONNECTED_ACCOUNT_LAUNCH.stateSharingDescriptor.nativeHome.environmentKey], executables: [{ kind: 'systemTool', id: DROID_ACP_COMMAND.toolId }] },
   }, {
@@ -123,6 +127,7 @@ export const DROID_PLUGIN = definePlugin({
       catalogs: { kind: 'acp', command: DROID_ACP_COMMAND },
     },
     externalSessions: droidExternalSessionsContribution,
+    externalSessionObservation: droidExternalSessionObservation,
   } },
   systemTools: { 'droid-cli': { title: 'Factory Droid CLI', executableNames: ['droid'] } },
   ui: { translations: [

@@ -42,6 +42,10 @@ export const OH_MY_PI_PLUGIN = definePlugin({
   entrypoints: { daemon: './.happier-plugin-build/daemon.js' },
   hostAccess: {
     required: [{
+      id: 'ohmypi-workspace', capability: 'filesystem',
+      reason: 'Observe the linked native session transcript.',
+      scope: { locations: [{ root: 'workspace' }], access: ['read'] },
+    }, {
       id: 'ohmypi-process',
       capability: 'process',
       reason: 'Launch the user-installed Oh My Pi CLI through the host execution service.',

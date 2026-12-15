@@ -8,7 +8,7 @@ import { AGENT_DEFINITION } from './agent/definition.js';
 import { KIMI_ACP_COMMAND, KIMI_PREFLIGHT_SESSION_CONTROLS } from './agent/acp/preflight.js';
 import { KIMI_PERMISSION_MODE_MAPPING } from './agent/acp/permissionModes.js';
 import { KIMI_SYSTEM_TOOL_READINESS } from './agent/readiness/declaration.js';
-import { kimiExternalSessionsContribution } from './agent/externalSessions/contribution.js';
+import { kimiExternalSessionObservation, kimiExternalSessionsContribution } from './agent/externalSessions/contribution.js';
 import { KIMI_CONNECTED_ACCOUNT_LAUNCH } from './agent/connectedAccount.js';
 import { createKimiNativeConnectedAccountRuntime } from './connectedAccounts/nativeRuntime.js';
 import { kimiPortableAccountRuntime } from './connectedAccounts/runtime.js';
@@ -184,6 +184,7 @@ export const KIMI_PLUGIN = definePlugin({
       connectedAccountLaunch: KIMI_CONNECTED_ACCOUNT_LAUNCH,
       preflightSessionControls: KIMI_PREFLIGHT_SESSION_CONTROLS,
       externalSessions: kimiExternalSessionsContribution,
+      externalSessionObservation: kimiExternalSessionObservation,
       sessionRunnerFactory: {
         module: './agent/runtime/factory', export: 'createKimiAgentRuntime',
         externalSessionsExport: 'kimiExternalSessionsContribution', runtimeApiVersion: 1,

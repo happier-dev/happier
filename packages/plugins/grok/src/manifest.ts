@@ -8,7 +8,7 @@ import { AGENT_DEFINITION } from './agent/definition.js';
 import { GROK_CONNECTED_ACCOUNT_LAUNCH } from './agent/connectedAccount.js';
 import { GROK_PREFLIGHT_SESSION_CONTROLS } from './agent/preflight/models.js';
 import { createGrokAgentRuntime } from './agent/runtime/factory.js';
-import { grokExternalSessionsContribution } from './agent/externalSessions/contribution.js';
+import { grokExternalSessionObservation, grokExternalSessionsContribution } from './agent/externalSessions/contribution.js';
 import { GROK_PROVIDER_BINDING_ADAPTER_V1, GROK_PROVIDER_OWNED_ENV_KEYS } from './agent/providerBinding.js';
 
 
@@ -21,6 +21,10 @@ export const { manifest: PLUGIN_MANIFEST, activate } = definePlugin({
   entrypoints: { daemon: './.happier-plugin-build/daemon.js' },
   hostAccess: {
     required: [{
+      id: 'grok-workspace', capability: 'filesystem',
+      reason: 'Observe the linked native session transcript.',
+      scope: { locations: [{ root: 'workspace' }], access: ['read'] },
+    }, {
       id: 'grok-process',
       capability: 'process',
       reason: 'Run the declared Grok CLI executable with its declared xAI API-key environment.',
@@ -105,6 +109,7 @@ export const { manifest: PLUGIN_MANIFEST, activate } = definePlugin({
               schema: { fields: [
                 { kind: 'literal', name: 'kind', value: 'grokHome' },
                 { kind: 'string', name: 'agentHostHome', min: 1, nullish: true },
+                { kind: 'string', name: 'homeDir', min: 1, nullish: true },
               ] },
               key: { segments: [{ kind: 'literal', value: 'grokHome' }, { kind: 'field', field: 'agentHostHome' }] },
               instances: [{ kind: 'default', constants: {} }],
@@ -180,6 +185,7 @@ export const { manifest: PLUGIN_MANIFEST, activate } = definePlugin({
       providerBinding: GROK_PROVIDER_BINDING_ADAPTER_V1,
       connectedAccountLaunch: GROK_CONNECTED_ACCOUNT_LAUNCH,
       externalSessions: grokExternalSessionsContribution,
+      externalSessionObservation: grokExternalSessionObservation,
       preflightSessionControls: GROK_PREFLIGHT_SESSION_CONTROLS,
       sessionRunnerFactory: {
         module: './agent/runtime/factory',

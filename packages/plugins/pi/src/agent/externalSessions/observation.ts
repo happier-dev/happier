@@ -91,8 +91,11 @@ export function createPiExternalSessionObservationContribution(params: Readonly<
         linkKey: createExternalSessionObservationKey(LINK_KEY_PREFIX, JSON.stringify({ agentDir, sessionFile, remoteSessionId })),
       };
     },
-    inspectFile: ({ sessionFile }) => readState(sessionFile),
-    changeObservation: 'reconcile_only',
+    inspectFile: async ({ sessionFile }) => ({
+      ...await readState(sessionFile),
+      watchFileChanges: { files: [sessionFile] },
+    }),
+    changeObservation: 'watch_file_changes',
     env,
     now: params.now,
   });

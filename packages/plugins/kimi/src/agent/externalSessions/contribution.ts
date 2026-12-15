@@ -1,7 +1,7 @@
 import { join } from 'node:path';
 import type { AgentExternalSessionsContribution, AgentExternalSessionsInvocationBounds, AgentExternalSessionsResult,
   AgentExternalSessionTranscriptItem, AgentExternalSessionsTranscriptPage } from '@happier-dev/plugin-sdk/sessions/external';
-import { fitAgentExternalSessionsTranscriptPage, getAgentExternalSessionsInvocationFailure, isAgentExternalSessionsResultWithinByteBudget } from '@happier-dev/plugin-sdk/sessions/external';
+import { createExternalSessionFileObservation, fitAgentExternalSessionsTranscriptPage, getAgentExternalSessionsInvocationFailure, isAgentExternalSessionsResultWithinByteBudget } from '@happier-dev/plugin-sdk/sessions/external';
 import { listKimiCandidates } from './candidates.js';
 import { decode, encode, findKimiSession, fingerprint, KimiStoreError, listKimiSessions, record, resolveKimiStore } from './source.js';
 import { readKimiTranscript, tryReadKimiTranscriptDelta, type KimiDeltaCursorMeta, type KimiWireSnapshot } from './wireTranscript.js';
@@ -310,3 +310,12 @@ export const kimiExternalSessionsContribution: AgentExternalSessionsContribution
     return page;
   }),
 };
+
+export const kimiExternalSessionObservation = createExternalSessionFileObservation({
+  resourceIdentity: ({ source, remoteSessionId }) => [String(source.homeDir), remoteSessionId],
+  async resolveFiles({ source, remoteSessionId }, signal) {
+    const store = await resolveKimiStore(source, typeof source.sessionDirectory === 'string' ? true : undefined);
+    const session = await findKimiSession(store, remoteSessionId, signal);
+    return { files: [session.wirePath] };
+  },
+});

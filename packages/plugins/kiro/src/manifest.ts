@@ -6,7 +6,7 @@ import { AGENT_DEFINITION } from './agent/definition.js';
 import { KIRO_ACP_COMMAND } from './agent/acp/preflight.js';
 import { KIRO_AGENT_SETTINGS_CONTRIBUTION } from './agentSettings/definition.js';
 import { KIRO_LOCAL_ACP_HISTORY } from './agent/externalSessions/acpHistory.js';
-import { kiroExternalSessionsContribution } from './agent/externalSessions/contribution.js';
+import { kiroExternalSessionObservation, kiroExternalSessionsContribution } from './agent/externalSessions/contribution.js';
 import { KIRO_LEGACY_CHAT_SOURCE_KIND } from './agent/externalSessions/sourceKinds.js';
 import { createKiroAgentRuntime } from './agent/runtime/factory.js';
 import { KIRO_ACCOUNT_PURPOSE, KIRO_NATIVE_IMPORT_MODE, kiroConnectedAccountRuntime } from './connectedAccounts/runtime.js';
@@ -126,6 +126,7 @@ export const KIRO_PLUGIN = definePlugin({
         externalSessionsExport: 'kiroExternalSessionsContribution' },
       preflightSessionControls: { catalogs: { kind: 'acp', command: KIRO_ACP_COMMAND, modelConfigOptionId: 'model' } },
       externalSessions: kiroExternalSessionsContribution,
+      externalSessionObservation: kiroExternalSessionObservation,
       cliAuth: {
         detectAuthStatus: async ({ runDeclaredSystemToolCommand }) =>
           await detectKiroCliAuthStatus({

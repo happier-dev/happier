@@ -362,6 +362,12 @@ export const GENERATED_EXTERNAL_SESSIONS_SOURCE_DECLARATIONS = [
           "min": 1,
           "name": "agentHostHome",
           "nullish": true
+        },
+        {
+          "kind": "string",
+          "min": 1,
+          "name": "homeDir",
+          "nullish": true
         }
       ]
     },

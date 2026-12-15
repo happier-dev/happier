@@ -98,7 +98,8 @@ describe('Oh My Pi External Session observation', () => {
         kind: 'described',
         descriptor: {
           ...first,
-          changeObservation: 'reconcile_only',
+          changeObservation: 'watch_file_changes',
+          watchFileChanges: { files: ['/tmp/omp/session.jsonl'] },
         },
       }],
     });
@@ -382,6 +383,9 @@ describe('Oh My Pi External Session observation', () => {
           source: { kind: 'ohMyPiAgentDir', agentDir: '/tmp/omp' },
         },
       }],
-    })).rejects.toThrow(/requires one resolved sessionFilePath/u);
+    })).resolves.toEqual({
+      purpose: 'resource_descriptors',
+      outcomes: [{ kind: 'unavailable', linkKey: first.linkKey }],
+    });
   });
 });

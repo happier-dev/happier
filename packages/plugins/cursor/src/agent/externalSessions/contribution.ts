@@ -1,11 +1,11 @@
 import { createHash } from 'node:crypto';
 import { lstat } from 'node:fs/promises';
-import { basename, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import type {
   AgentExternalSessionsContribution, AgentExternalSessionsInvocation, AgentExternalSessionsResult,
   AgentExternalSessionsPageTranscriptRequest, AgentExternalSessionsTranscriptPage,
 } from '@happier-dev/plugin-sdk/sessions/external';
-import { createAgentExternalSessionsProducerOverflowFailure, getAgentExternalSessionsInvocationFailure, isAgentExternalSessionsResultWithinByteBudget } from '@happier-dev/plugin-sdk/sessions/external';
+import { createAgentExternalSessionsProducerOverflowFailure, createExternalSessionFileObservation, getAgentExternalSessionsInvocationFailure, isAgentExternalSessionsResultWithinByteBudget } from '@happier-dev/plugin-sdk/sessions/external';
 import { canonicalizePath, isCanonicalAbsolutePathInsideRoot } from '@happier-dev/plugin-sdk/fs';
 import { readJsonlFileBackwardPage, readJsonlFileForward } from '@happier-dev/plugin-sdk/sessions/file-stores';
 import { discoverCursorNativeFiles, readCursorMetadata, resolveCursorNativeSource, type CursorNativeFile, type CursorNativeSource } from './source.js';
@@ -13,7 +13,7 @@ import { cursorFileWitness, decodeCursorNativeRecord, decodeTranscriptCursor, en
 import { listCursorNativeCandidates } from './candidates.js';
 import { CURSOR_CLI_SOURCE, cursorCliStoreWatchFiles, discoverCursorCliStores } from './cliStore.js';
 import { findCursorCliStore, isCursorCliStoreCursor, pageCursorCliStoreTranscript, readAfterCursorCliStoreTranscript } from './cliStoreTranscript.js';
-import { describeCursorAppAccountingSource, listCursorAppCandidates, pageCursorAppTranscript, readAfterCursorAppTranscript, resolveCursorAppLinkIdentity, resolveCursorAppStore } from './appStore.js';
+import { cursorAppWatchFiles, describeCursorAppAccountingSource, listCursorAppCandidates, pageCursorAppTranscript, readAfterCursorAppTranscript, resolveCursorAppLinkIdentity, resolveCursorAppStore } from './appStore.js';
 import { CURSOR_CLOUD_SOURCE_KIND } from '../connectedAccount.js';
 import { listCursorCloudCandidates, pageCursorCloudTranscript, readAfterCursorCloudTranscript, resolveCursorCloudIdentity } from './cloud.js';
 
@@ -230,3 +230,37 @@ export const cursorExternalSessionsContribution: AgentExternalSessionsContributi
     });
   },
 };
+
+// SQLite commits can arrive through a WAL created after observation starts.
+async function describeCursorSqliteWatch([database, wal]: readonly string[]) {
+  if (!database || !wal) return null;
+  let files = [database, wal];
+  try {
+    await lstat(wal);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+    files = [database];
+  }
+  return { files, topologyDirectories: [dirname(database)] };
+}
+
+export const cursorExternalSessionObservation = createExternalSessionFileObservation({
+  resourceIdentity: ({ source, remoteSessionId }) => source.kind === 'cursorApp'
+    ? [source.kind, String(source.dataDir)]
+    : [source.kind, String(source.homeDir), remoteSessionId],
+  async resolveFiles({ source, remoteSessionId, linkData }, signal) {
+    if (source.kind === CURSOR_CLOUD_SOURCE_KIND) return null;
+    if (source.kind === 'cursorApp') {
+      const app = await resolveCursorAppStore(source);
+      return app ? describeCursorSqliteWatch(cursorAppWatchFiles(app)) : null;
+    }
+    const root = await resolveCursorNativeSource(source);
+    if (!root) return null;
+    if (linkData.cursorSource === CURSOR_CLI_SOURCE) {
+      const store = await findCursorCliStore(root.homeDir, remoteSessionId, signal);
+      return store ? describeCursorSqliteWatch(cursorCliStoreWatchFiles(store)) : null;
+    }
+    const file = await findFile(root, remoteSessionId, signal);
+    return file ? { files: [file.path] } : null;
+  },
+});

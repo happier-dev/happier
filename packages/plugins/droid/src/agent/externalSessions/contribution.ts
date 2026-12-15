@@ -1,4 +1,4 @@
-import { createExternalSessionCandidateMetadataMatcher } from '@happier-dev/plugin-sdk/sessions/external';
+import { createExternalSessionCandidateMetadataMatcher, createExternalSessionFileObservation } from '@happier-dev/plugin-sdk/sessions/external';
 import { mapWithConcurrency } from '@happier-dev/plugin-sdk/async';
 import { stat } from 'node:fs/promises';
 import { createExternalSessionContentSearchControl, ExternalSessionContentSearchYield,
@@ -631,3 +631,13 @@ export function createDroidExternalSessionsContribution(options: { env?: NodeJS.
   };
 }
 export const droidExternalSessionsContribution: AgentExternalSessionsContribution = createDroidExternalSessionsContribution();
+
+export const droidExternalSessionObservation = createExternalSessionFileObservation({
+  resourceIdentity: ({ source, remoteSessionId }) => [source.kind, String(source.factoryDir), remoteSessionId],
+  async resolveFiles({ source }, signal) {
+    if (source.kind === FACTORY_CLOUD_SOURCE_KIND || typeof source.sessionFilePath !== 'string') return null;
+    const root = await resolveDroidSource(source, process.env);
+    signal.throwIfAborted();
+    return { files: [await authorizeDroidFile(root, source.sessionFilePath)] };
+  },
+});

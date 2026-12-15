@@ -8,7 +8,7 @@ import { CURSOR_PREFLIGHT_SESSION_CONTROLS } from './agent/preflight/models.js';
 import { cursorCloudEnvironmentActions, cursorCloudEnvironmentInputTypes, cursorCloudEnvironmentResources } from './agent/runtime/cloudEnvironments.js';
 import { createCursorAgentRuntime } from './agent/runtime/engine.js';
 import { CURSOR_AGENT_SETTINGS_CONTRIBUTION } from './agent/settings.js';
-import { cursorExternalSessionsContribution } from './agent/externalSessions/contribution.js';
+import { cursorExternalSessionObservation, cursorExternalSessionsContribution } from './agent/externalSessions/contribution.js';
 import { CURSOR_CLOUD_HISTORY_PURPOSE_ID, CURSOR_CLOUD_ORIGIN, CURSOR_CLOUD_SOURCE_KIND, CURSOR_CONNECTED_ACCOUNT_LAUNCH, CURSOR_NATIVE_PURPOSE_ID } from './agent/connectedAccount.js';
 import { CURSOR_CLOUD_ACCOUNT_SERVICE, CURSOR_CLOUD_SESSION_PURPOSE } from './agent/cloudIdentity.js';
 import { cursorConnectedAccountRuntime, cursorPortableAccountRuntime } from './connectedAccounts/runtime.js';
@@ -25,6 +25,10 @@ export const CURSOR_PLUGIN = definePlugin({
   entrypoints: { daemon: './.happier-plugin-build/daemon.js' },
   hostAccess: {
     required: [{
+      id: 'cursor-workspace', capability: 'filesystem',
+      reason: 'Observe the linked native session transcript.',
+      scope: { locations: [{ root: 'workspace' }], access: ['read'] },
+    }, {
       id: 'cursor-api-key',
       capability: 'environment',
       reason: 'Read CURSOR_API_KEY when environment-based Cursor authentication is selected.',
@@ -219,6 +223,7 @@ export const CURSOR_PLUGIN = definePlugin({
       factory: createCursorAgentRuntime,
       connectedAccountLaunch: CURSOR_CONNECTED_ACCOUNT_LAUNCH,
       externalSessions: cursorExternalSessionsContribution,
+      externalSessionObservation: cursorExternalSessionObservation,
       preflightSessionControls: CURSOR_PREFLIGHT_SESSION_CONTROLS,
       cliAuth: {
         detectAuthStatus: async ({ runDeclaredSystemToolCommand }) =>

@@ -88,7 +88,8 @@ describe('Pi External Session observation', () => {
         kind: 'described',
         descriptor: {
           ...first,
-          changeObservation: 'reconcile_only',
+          changeObservation: 'watch_file_changes',
+          watchFileChanges: { files: ['/tmp/pi-agent/sessions/--tmp-workspace--/session.jsonl'] },
         },
       }],
     });
