@@ -5278,6 +5278,63 @@ test('a waiting compiler head whose autoHostMemoryFloorKiB fits achievable host 
   while (active.length) await releaseOneActive();
 });
 
+test('an overdue coherence comparison backfills only until the running comparison releases its charge', linux, async t => {
+  const gib = 1024 * 1024;
+  const now = Date.now();
+  t.mock.method(Date, 'now', () => now);
+  const { root } = await fixture(t, {
+    readCpuPressure: () => 0,
+    readMemory: () => ({ availableMemoryKiB: 77 * gib, totalMemoryKiB: 200 * gib,
+      hostAvailableMemoryKiB: 78 * gib, hostTotalMemoryKiB: 256 * gib }),
+    readSlotWorkingSetKiB: pid => pid === 23000 ? 12 * gib : null,
+  });
+  const comparison = { className: 'compilation', resourceClass: 'gate-type-coherence',
+    durationClass: 'compilation', p99DurationMs: 1_000, autoHostMemoryFloorKiB: 61 * gib };
+  const holder = await (await acquire(root, 36 * gib, t, { ...comparison, pid: 23000 })).admit();
+  const earlier = await (await acquire(root, gib, t, { durationClass: 'validation', p99DurationMs: 200 })).admit();
+  const head = await acquire(root, 36 * gib, t, { ...comparison, arrivedAt: now - headReservationDelayMs });
+  const placement = await requestAdmissionSample(root, { kind: 'sample',
+    identity: { resourceClass: 'validation', component: '.', entry: 'node probe.test.mjs', projects: ['.'], floorKiB: gib } });
+  assert.equal(placement.head.minimumFloorKiB, 36 * gib);
+  assert.equal(placement.expectedStartMs, 1_000,
+    '78 GiB available minus the running comparison’s 24 GiB of potential growth cannot cover 61 GiB');
+  const follower = p99DurationMs => acquire(root, gib, t, { durationClass: 'validation', p99DurationMs, noWait: true });
+  assert.equal((await (await follower(1_001)).next()).reason, 'HSTACK_MEMORY_BUSY');
+  const short = await (await follower(500)).admit();
+  assert.equal(short.reserved.backfill.headStartInMs, 1_000);
+  await short.release();
+  await earlier.release();
+  await holder.release();
+  await (await head.admit()).release();
+});
+
+test('AUTO placement charges each queued full comparison until its projected release', linux, async t => {
+  const gib = 1024 * 1024;
+  const now = Date.now();
+  t.mock.method(Date, 'now', () => now);
+  const { root } = await fixture(t, {
+    readCpuPressure: () => 0,
+    readMemory: () => ({ availableMemoryKiB: 77 * gib, totalMemoryKiB: 200 * gib,
+      hostAvailableMemoryKiB: 78 * gib, hostTotalMemoryKiB: 256 * gib }),
+    readSlotWorkingSetKiB: pid => pid === 23000 ? 12 * gib : null,
+  });
+  const comparison = { className: 'compilation', resourceClass: 'gate-type-coherence',
+    durationClass: 'compilation', autoHostMemoryFloorKiB: 61 * gib };
+  const holder = await (await acquire(root, 36 * gib, t, { ...comparison, pid: 23000, p99DurationMs: 1_000 })).admit();
+  const first = await acquire(root, 36 * gib, t, { ...comparison, pid: 23001, p99DurationMs: 500 });
+  const probe = () => requestAdmissionSample(root, { kind: 'sample',
+    identity: { resourceClass: 'validation', component: '.', entry: 'node probe.test.mjs', projects: ['.'], floorKiB: gib } });
+  assert.equal((await probe()).expectedStartMs, 1_000);
+  const second = await acquire(root, 36 * gib, t, { ...comparison, pid: 23002, p99DurationMs: 2_000 });
+  const placement = await probe();
+  assert.equal(placement.waitingCount, 2);
+  assert.equal(placement.expectedStartMs, 1_500,
+    'after the holder exits, 90 GiB minus the first queued comparison’s 36 GiB cannot cover the second’s 61 GiB');
+  await holder.release();
+  await (await first.admit()).release();
+  await (await second.admit()).release();
+});
+
 test('an overdue compiler backfills until resident memory can meet its host floor', { ...linux, timeout: 10_000 }, async t => {
   const gib = 1024 * 1024;
   const now = Date.now();

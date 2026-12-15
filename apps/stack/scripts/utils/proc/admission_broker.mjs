@@ -703,11 +703,11 @@ export function createAdmissionBroker({ root,
       cpuCores: pledged ? Math.min(minimumCpuCores(head), headPledge.cpuCores) : 0,
     };
   }
-  function hostMemoryFloorFits(item, availableKiB = sample.hostAvailableMemoryKiB ?? 0) {
+  function hostMemoryFloorFits(item, availableKiB = sample.hostAvailableMemoryKiB ?? 0, activeSlots = slots.values()) {
     const requiredKiB = item.autoHostMemoryFloorKiB ?? 0;
     if (requiredKiB <= 0) return true;
     if (isFullCoherence(item)) {
-      for (const slot of slots.values()) {
+      for (const slot of activeSlots) {
         // The incoming host floor already includes its own compiler budget.
         if (slot !== item.slot && isFullCoherence(slot)) {
           availableKiB -= Math.max(0, slotMemoryChargeKiB(slot) - (slot.workingSetKiB ?? 0));
@@ -1295,11 +1295,12 @@ export function createAdmissionBroker({ root,
   function simulateServiceOrder(now, unrecordedMs, capacityCores = Math.max(1, totalCpuCores - cpu.pressure)) {
     const capacityKiB = sample.achievableMemoryKiB;
     // Admitted slots hold their current CPU charges.
-    // Running jobs as [end, floor, cores].
-    const running = [...slots.values()].map(slot => [
+    // Keep outstanding compiler commitments separate from pages freed on exit.
+    const activeSlots = new Set(slots.values());
+    const running = [...activeSlots].map(slot => [
       Math.max(0, remainingSlotTimeMs(slot, now) ?? unrecordedMs), Math.min(slotMemoryChargeKiB(slot), capacityKiB),
       Math.min(cpu.slotCharges.get(slot) ?? slot.cpuCores ?? 0, capacityCores),
-      sampledResidentByRoot?.get(slot.pid) ?? 0,
+      sampledResidentByRoot?.get(slot.pid) ?? 0, slot,
     ]);
     let at = 0;
     let hostAvailableKiB = sample.hostAvailableMemoryKiB ?? 0;
@@ -1307,20 +1308,24 @@ export function createAdmissionBroker({ root,
     let usedCores = running.reduce((sum, [, , cores]) => sum + cores, 0);
     const releaseNext = () => {
       running.sort((left, right) => left[0] - right[0]);
-      const [end, floorKiB, cores, residentKiB] = running.shift();
+      const [end, floorKiB, cores, residentKiB, slot] = running.shift();
+      activeSlots.delete(slot);
       at = Math.max(at, end);
       usedKiB -= floorKiB;
       usedCores -= cores;
       hostAvailableKiB += residentKiB;
     };
-    return (floorKiB, runMs, cores = 0, hostFloorKiB = 0) => {
+    return (floorKiB, runMs, cores = 0, item) => {
       const neededKiB = Math.min(floorKiB, capacityKiB);
       const neededCores = Math.min(cores, capacityCores);
       while (running.length && running.some(([end]) => end <= at)) releaseNext();
       while (running.length && (capacityKiB - usedKiB < neededKiB || capacityCores - usedCores < neededCores
-        || hostAvailableKiB < hostFloorKiB)) releaseNext();
+        || (item && !hostMemoryFloorFits(item, hostAvailableKiB, activeSlots)))) releaseNext();
       if (runMs !== undefined) {
-        running.push([at + runMs, neededKiB, neededCores, 0]);
+        // A projected comparison starts with its minimum charge and no measured resident pages.
+        const slot = item && isFullCoherence(item) ? { resourceClass: COMMIT_TYPE_COHERENCE_ADMISSION_CLASS, floorKiB } : undefined;
+        if (slot) activeSlots.add(slot);
+        running.push([at + runMs, neededKiB, neededCores, 0, slot]);
         usedKiB += neededKiB;
         usedCores += neededCores;
       }
@@ -1344,7 +1349,7 @@ export function createAdmissionBroker({ root,
     const queued = waiting.filter(item => !item.slot && (!arrival || serviceComparison(item, arrival) < 0))
       .map(item => ({ floorKiB: minimumFloor(item),
         // A release can clear a host floor only if the running slots hold enough resident memory.
-        hostFloorKiB: hostMemoryFloorAchievable(item) ? item.autoHostMemoryFloorKiB : undefined,
+        hostRequest: hostMemoryFloorAchievable(item) ? item : undefined,
         cores: minimumCpuCores(item), runMs: item.p99DurationMs > 0 ? item.p99DurationMs : undefined }));
     const recorded = [...[...slots.values()].filter(slot => slot.p99DurationMs > 0 && Number.isFinite(slot.admittedAt)).map(slot => slot.p99DurationMs),
       ...queued.filter(entry => entry.runMs !== undefined).map(entry => entry.runMs)];
@@ -1352,7 +1357,7 @@ export function createAdmissionBroker({ root,
     if (!(sample.achievableMemoryKiB > 0) || (work && !recorded.length)) return work ? null : 0;
     const meanMs = recorded.reduce((sum, ms) => sum + ms, 0) / recorded.length;
     const startAt = simulateServiceOrder(now, meanMs);
-    for (const entry of queued) startAt(entry.floorKiB, entry.runMs ?? meanMs, entry.cores, entry.hostFloorKiB);
+    for (const entry of queued) startAt(entry.floorKiB, entry.runMs ?? meanMs, entry.cores, entry.hostRequest);
     return Math.ceil(startAt(arrival?.floorKiB ?? (queued.length ? Math.min(...queued.map(entry => entry.floorKiB)) : 1),
       undefined, arrival?.cores ?? 0));
   }
@@ -1364,7 +1369,7 @@ export function createAdmissionBroker({ root,
     const startAt = simulateServiceOrder(now, 0, totalCpuCores);
     // The host floor needs pages actually resident in running slots. Releasing
     // an unused slice reservation does not make more physical RAM available.
-    return now + startAt(minimumFloor(head), undefined, minimumCpuCores(head), head.autoHostMemoryFloorKiB);
+    return now + startAt(minimumFloor(head), undefined, minimumCpuCores(head), head);
   }
   // Only the actual service head may bypass outside CPU pressure. Keep
   // counting live CPU reservations, and carry ownership in the slot address.
