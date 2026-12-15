@@ -12,7 +12,7 @@ import * as machineRpc from '@/session/transport/rpc/machineRpc';
 import { createCliActionExecutor } from '@/session/actions/createCliActionExecutor';
 import { createCounterWidgetFixture, registerAccountHomeHttp, registerPlainArtifactRoutes } from '@/session/actions/widgetApproval.testkit';
 import { createDaemonExternalActionTargetResolver } from './daemonExternalActionTargetResolver';
-import { executeExternalAction } from './executeExternalAction';
+import { executeExternalAction, type ExternalActionPrincipal } from './executeExternalAction';
 
 const home = 'http://widget-catalog-pat.test';
 const homeId = 'srv_widget_catalog_pat';
@@ -57,24 +57,27 @@ function setupReceiver() {
 
 async function callCatalog(receiver: ReturnType<typeof setupReceiver>, input: Readonly<{
   requester: string; requestId: string; role?: 'use' | 'manage'; verified?: boolean; surfaceAccountId?: string;
+  actionId?: 'widgets.catalog.list' | 'home.hub.layout.get' | 'home.hub.layout.update'; input?: Record<string, unknown>;
 }>) {
+  const actionId = input.actionId ?? 'widgets.catalog.list';
   const target = { kind: 'machine' as const, machineId };
   const surface = { serverId: homeId, accountId: input.surfaceAccountId ?? input.requester, owner: { kind: 'home' as const } };
   const credentialId = '00000000-0000-4000-8000-0000000000' + (input.requester === owner ? '01' : '02');
-  const envelope = ExternalActionRequestEnvelopeSchema.parse({ v: 1, requestId: input.requestId, target, input: { surface } });
-  const principal = { accountId: input.requester, principalId: `principal-${input.requester}`, credentialId, grant: API_TOKEN_FULL_GRANT_V1 };
+  const envelope = ExternalActionRequestEnvelopeSchema.parse({ v: 1, requestId: input.requestId, target, input: input.input ?? { surface } });
+  const token = { accountId: input.requester, principalId: `principal-${input.requester}`, credentialId, grant: API_TOKEN_FULL_GRANT_V1 };
+  const principal: ExternalActionPrincipal = { ...token, authority: 'account_automation' };
   const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: `pat-root-${input.requestId}`, binding: {
-    ...principal, serverIdentityId: homeId, custodianAccountId: owner, accountEncryptionMode: 'plain',
-    admittedMachineRole: input.role ?? 'use', machineId, installationId, actionId: 'widgets.catalog.list',
+    ...token, serverIdentityId: homeId, custodianAccountId: owner, accountEncryptionMode: 'plain',
+    admittedMachineRole: input.role ?? 'use', machineId, installationId, actionId,
     requestId: input.requestId, target, requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
   } });
   const response = await executeExternalAction({
-    actionId: 'widgets.catalog.list', envelope, principal,
+    actionId, envelope, principal,
     currentServerHttpBaseUrl: home, currentMachineId: machineId, currentAccountId: owner,
     currentServerId: homeId, currentInstallationId: installationId,
     executionAuthorization: authorization, externalActionMachineRequestPrivateKey: receiver.installation.secretKey,
     machineAdmission: { machineId, installationId, actorAccountId: input.requester, custodianAccountId: owner,
-      role: input.role ?? 'use', serverId: homeId },
+      role: input.role ?? 'use', encryptionMode: 'plain' },
     verifyExecutionAuthorization: async () => input.verified ?? true,
     isInstallationCurrent: () => true,
     resolveTarget: createDaemonExternalActionTargetResolver({ credentials: receiver.credentials }),
@@ -139,6 +142,45 @@ describe('widgets.catalog.list over a personal access token (HTTP and SDK receiv
       const foreign = await callCatalog(receiver, { requester: 'machine-member', surfaceAccountId: owner, requestId: 'foreign-catalog' });
       expect(foreign, JSON.stringify(foreign)).toMatchObject({ ok: false, errorCode: 'account_target_mismatch' });
       expect(receiver.projectionReads).toEqual([]);
+    } finally { receiver.restore(); await receiver.app.close(); }
+  });
+});
+
+describe('Home layout over a member personal access token (HTTP and SDK receiver)', () => {
+  const member = 'machine-member';
+  const inputs = {
+    'home.hub.layout.get': {},
+    'home.hub.layout.update': { intent: { kind: 'visibility', sectionId: 'reviews', hidden: true } },
+  } as const;
+
+  function recordHomeReads(receiver: ReturnType<typeof setupReceiver>) {
+    const homeReads: string[] = [];
+    receiver.app.addHook('onRequest', async request => {
+      homeReads.push(`${request.method} ${request.url} ${request.headers.authorization === `Bearer ${receiver.credentials.token}` ? 'installed-account-bearer' : ''}`);
+    });
+    return homeReads;
+  }
+
+  it.each(Object.keys(inputs) as Array<keyof typeof inputs>)('%s refuses a member before reading the installed Account\'s Home', async actionId => {
+    const receiver = setupReceiver();
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(Response.json(registerAccountHomeHttp(receiver.app, { accountId: owner, serverId: homeId })));
+    const homeReads = recordHomeReads(receiver);
+    registerPlainArtifactRoutes(receiver.app, owner);
+    try {
+      const execution = await callCatalog(receiver, { requester: member, requestId: `member-${actionId}`, actionId, input: inputs[actionId] });
+      expect(execution, JSON.stringify(execution)).toMatchObject({ ok: false, errorCode: 'account_target_mismatch' });
+      expect(homeReads.join('\n')).not.toMatch(/\/artifacts|installed-account-bearer/);
+    } finally { receiver.restore(); await receiver.app.close(); }
+  });
+
+  it('still reads the Machine owner\'s own Home layout', async () => {
+    const receiver = setupReceiver();
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(Response.json(registerAccountHomeHttp(receiver.app, { accountId: owner, serverId: homeId })));
+    registerPlainArtifactRoutes(receiver.app, owner);
+    try {
+      const execution = await callCatalog(receiver, { requester: owner, requestId: 'owner-home-layout', role: 'manage',
+        actionId: 'home.hub.layout.get', input: inputs['home.hub.layout.get'] });
+      expect(execution, JSON.stringify(execution)).toMatchObject({ ok: true, result: { layout: { v: 1 } } });
     } finally { receiver.restore(); await receiver.app.close(); }
   });
 });

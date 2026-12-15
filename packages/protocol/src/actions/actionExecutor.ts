@@ -199,7 +199,7 @@ import { ProjectPagesListInputV1Schema } from './projectActionFamily.js';
 import { PluginExecutionOriginActionIdSchema, PluginExecutionOriginActionInputSchemas } from './pluginExecutionOriginActionFamily.js';
 import { NpmRegistryProfileActionIdV1Schema, NpmRegistryProfileActionInputSchemasV1 } from './npmRegistryProfileActionFamily.js';
 import { PluginAccountAdministrationActionIdSchema, PluginAccountAdministrationActionInputSchemas } from './pluginAccountAdministrationActionFamily.js';
-import { readWidgetActionAccountScopeAdmissionV1 } from '../widgets/widgetActionScopeV1.js';
+import { readWidgetActionAccountScopeAdmissionV1, readWidgetActionHostHomeAdmissionV1 } from '../widgets/widgetActionScopeV1.js';
 import { WidgetInstanceV1Schema } from '../widgets/widgetInstanceV1.js';
 import { LOCAL_DAEMON_SERVICE_ACTION_IDS, LOCAL_DAEMON_SERVICE_INPUT_SCHEMAS, type LocalDaemonServiceActionId } from './specs/localDaemonService.js';
 import { AutomationEventTestInputV1Schema, testAutomationEventV1 } from '../automations/automationEventTestV1.js';
@@ -6347,6 +6347,8 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
       if ((HOME_HUB_LAYOUT_ACTION_IDS as readonly string[]).includes(actionId)) {
         if (actionId !== 'home.reachNudge.dismiss') {
           if (!deps.homeHubArtifacts) return { ok: false, errorCode: 'unsupported_action', error: `unsupported_action:${actionId}` };
+          const homeRefusal = readWidgetActionHostHomeAdmissionV1(deps, ctx);
+          if (homeRefusal) return homeRefusal;
           try {
             if (actionId === 'home.hub.layout.update') {
               const { intent } = (parsed.data as z.infer<typeof HomeHubLayoutUpdateInputSchema>);

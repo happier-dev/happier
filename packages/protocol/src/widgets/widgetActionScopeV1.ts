@@ -40,6 +40,24 @@ export function readWidgetActionAccountScopeAdmissionV1(
   return { ok: true, scope };
 }
 
+/**
+ * The host's own Home is the requester's only when no signed requester names another Account.
+ * Home layout reads and writes use the host's Account, so another person's signed request is refused first.
+ */
+export function readWidgetActionHostHomeAdmissionV1(
+  deps: Pick<ActionExecutorDeps, 'widgetAccountScope'>,
+  context: ActionExecutorContext,
+): ActionExecuteFailure | null {
+  if (!context.externalActionExecutionAuthorization) return null;
+  let scope: ReturnType<NonNullable<ActionExecutorDeps['widgetAccountScope']>>;
+  try { scope = deps.widgetAccountScope?.() ?? null; }
+  catch { scope = null; }
+  if (!scope) return { ok: false, errorCode: 'widget_scope_unavailable', error: 'widget_scope_unavailable' };
+  const admitted = readWidgetActionAccountScopeAdmissionV1(deps,
+    { serverId: scope.serverId, accountId: scope.accountId, owner: { kind: 'home' } }, context);
+  return admitted.ok ? null : admitted;
+}
+
 /** Captured host authority admits metadata reads and instance operations alike. */
 export async function readWidgetActionSurfaceAdmissionV1(
   deps: Pick<ActionExecutorDeps, 'widgetAccountScope' | 'widgetSurfaceActions' | 'workBoardArtifacts' | 'homeHubArtifacts' | 'sessionBoardAction'>,
