@@ -21,7 +21,9 @@ import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { readApprovedSavedSkillResult } from './savedSkillResultModel';
 import { createPlainSessionCurrentProjectionRecordFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { createSessionReadBatchFetchBoundary } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
-import { SessionMetadataOwnerPatchV1Schema, projectSessionOwnerCompatibilityViewV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
+import { createSessionMetadataHttpBoundary } from '@/dev/testkit/harness/sessionMetadataHttpBoundary';
+import { SessionCurrentProjectionRecordV1Schema } from '@happier-dev/protocol/sessions/listing/response';
+import { projectSessionOwnerCompatibilityViewV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { readSessionCapabilitySelectionFromMetadataV1 } from '@happier-dev/protocol/reach/sessionCapabilityMetadataV1';
 import { PROMPT_LIBRARY_ROWS_ROUTE_V1, PromptLibraryCatalogKeyV1Schema } from '@happier-dev/protocol/prompts/library/promptLibraryRowsV1';
 import { t } from '@/text';
@@ -295,14 +297,19 @@ it('opens the acknowledged skill and attaches it again through the mounted Actio
     const sessionId = 'c123456789012345678901234';
     const scope = { serverId, accountId: 'owner' };
     const metadata = { path: '/repo', host: 'test', machineId: 'machine', flavor: 'claude' };
-    let row = createPlainSessionCurrentProjectionRecordFixture({ id: sessionId, metadata });
+    const sessionHttp = createSessionMetadataHttpBoundary(() => getStorage().getState().sessions);
+    sessionHttp.replaceSession(sessionId, createPlainSessionCurrentProjectionRecordFixture({ id: sessionId, metadata }));
+    const sessionUrl = `https://saved-skills.test/v2/sessions/${sessionId}`;
     for (const suffix of ['', '?accessProjectionVersion=1']) homes.answer(serverId, `GET /v2/sessions/${sessionId}${suffix}`,
-        { select: () => ({ body: { session: row } }) });
-    homes.answer(serverId, `PATCH /v2/sessions/${sessionId}`, { select: input => {
-        const patch = SessionMetadataOwnerPatchV1Schema.parse(input);
-        row = { ...row, ownerMetadata: patch.ownerMetadata, metadata: patch.sharedMetadata.ciphertext,
-            metadataVersion: row.metadataVersion + 1, agentState: patch.agentState.ciphertext, agentStateVersion: row.agentStateVersion! + 1 };
-        return { body: { success: true, metadataLayoutVersion: 1, sharedMetadata: { version: row.metadataVersion }, agentState: { version: row.agentStateVersion } } };
+        { select: async () => {
+            const response = sessionHttp.handle(sessionUrl)!;
+            return { status: response.status, body: await response.json() };
+        } });
+    // Keep Home's compare-and-swap semantics: deferred display maintenance and
+    // the real attachment writer can both update the same metadata tuple.
+    homes.answer(serverId, `PATCH /v2/sessions/${sessionId}`, { select: async input => {
+        const response = sessionHttp.handle(sessionUrl, { method: 'PATCH', body: JSON.stringify(input) })!;
+        return { status: response.status, body: await response.json() };
     } });
     homes.answer(serverId, PROMPT_LIBRARY_ROWS_ROUTE_V1, { body: { status: 'listed', rows:
         PromptLibraryCatalogKeyV1Schema.options.map(key => ({ key, revision: 1, content: null })) } });
@@ -322,7 +329,9 @@ it('opens the acknowledged skill and attaches it again through the mounted Actio
     await act(async () => screen.pressByTestId('saved-skill-view'));
     expect(navigation.push).toHaveBeenCalledWith(`/settings/skills/${skillId}`);
     await screen.pressByTestIdAsync('saved-skill-attach');
-    await vi.waitFor(() => {
+    await vi.waitFor(async () => {
+        const response = sessionHttp.handle(sessionUrl)!;
+        const row = SessionCurrentProjectionRecordV1Schema.parse((await response.json()).session);
         if (row.ownerMetadata?.t !== 'plain') throw new Error('Expected a plain owner metadata write');
         const updated = projectSessionOwnerCompatibilityViewV1({ sharedMetadata: { v: 1 }, ownerMetadata: row.ownerMetadata.v });
         expect(readSessionCapabilitySelectionFromMetadataV1(updated).skills.forceIncludeSkillIds).toContain(skillId);
