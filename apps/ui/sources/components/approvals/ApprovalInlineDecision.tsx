@@ -35,7 +35,7 @@ export function useInlineApprovalDecision(
   const [failure, setFailure] = React.useState<Readonly<{ decision: 'approve' | 'reject'; cause: unknown }> | null>(null);
   // A plugin target-action request has no shared built-in review; it keeps its page.
   const builtIn = isTargetActionRequest(request) ? null : request;
-  const review = useActionApprovalReview(builtIn);
+  const review = useActionApprovalReview(builtIn, serverId);
   const answer = React.useCallback(async (decision: 'approve' | 'reject') => {
     if (deciding !== null) return;
     setDeciding(decision);

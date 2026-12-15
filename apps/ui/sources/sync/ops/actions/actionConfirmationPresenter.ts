@@ -50,6 +50,10 @@ export function createActionConfirmationPresenter(accountContext: LazyActionAcco
       ?? (actionId === 'scm.diffSummary.result.clear' && context.externalActionTarget?.kind === 'machine'
         ? { kind: 'machine' as const, id: context.externalActionTarget.machineId } : undefined);
     const reading = await readApprovalReferenceForConfirmation(reference, accountContext, context.signal);
+    if (reading.withholdsApproval) {
+      await Modal.alertAsync(presentActionApproval({ ...presentationInput, kind: 'confirmation' }).title ?? t('approvals.untitled'), reading.text);
+      return false;
+    }
     const roleId = readActionApprovalRoleId(presentationInput);
     const roleResult = roleId && accountRoleAction ? await accountRoleAction({ actionId: 'roles.get', input: { roleId }, context }) : null;
     const roleEntry = roleResult ? RoleActionOutputSchemasV1['roles.get'].safeParse(roleResult) : null;
@@ -70,7 +74,7 @@ export function createActionConfirmationPresenter(accountContext: LazyActionAcco
     const title = creationReview ? resolvePluginConfirmationText(creationReview.title) : presentation.title;
     const confirmLabel = creationReview ? title : presentation.confirmLabel;
     const authoredBody = creationReview ? resolvePluginConfirmationText(creationReview.body) : null;
-    const confirmationSummary = [authoredBody, presentation.summary,
+    const confirmationSummary = [authoredBody, reading.explained ? reading.text : null, presentation.summary,
       ...(detectedProvider ? [detectedProvider.where, detectedProvider.availability,
         detectedProvider.models?.title, detectedProvider.models?.subtitle] : []),
     ].filter(Boolean).join('\n\n');

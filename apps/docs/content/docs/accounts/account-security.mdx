@@ -90,6 +90,14 @@ If your Home sends push notifications to your phone, the new-sign-in alert
 opens the same notice. An Account at its Artifact quota can receive the push
 without an Inbox notice. Use **Devices** to review the sign-in in that case.
 
+In the 0.3 development build, an agent or MCP client working in one of your
+Sessions can list your signed-in devices, ask to sign one out, or ask you to
+sign out everywhere. Nothing is
+signed out until you approve the request. The request names the device from your
+own list, or says when it signed in if it has no name. If the device isn't in
+your list, the request says that instead. If your list can't be read, the request
+says it can't be approved; sign the device out from **Devices** instead.
+
 ## Automation and plugin boundary
 
 The safe Account Security read returns only the authenticated Account's sign-in

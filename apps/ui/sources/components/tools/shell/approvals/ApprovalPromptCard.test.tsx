@@ -597,6 +597,31 @@ describe('ApprovalPromptCard', () => {
         });
     });
 
+    it.each([['can name', 200], ['cannot read', 500]] as const)(
+        'lets an agent’s device sign-out be approved in the Session card only when the person’s own list %s the device', async (_case, status) => {
+        const signInId = 'spare-phone-sign-in';
+        home.answer(homeId, 'POST /v1/account/sign-ins/list', status === 200
+            ? { body: { signIns: [{ id: signInId, kind: 'account', method: 'qr', label: 'Spare phone', createdAt: 1, lastSeenAt: 2,
+                machineId: null, current: false }], legacySignIns: 'none' } }
+            : { status: 500, body: { error: 'internal' } });
+        // An agent's request as `approval.request.create` stores it for an agent Session caller.
+        const request = ApprovalRequestV2Schema.parse({
+            v: 2, status: 'open', createdAtMs: 1, updatedAtMs: 1, requestedSurface: 'agent',
+            createdBy: { surface: 'agent', sessionId: 'session-1' },
+            executionOriginV1: { v: 1, authority: 'account_automation', surface: 'agent',
+                caller: { kind: 'session', sessionId: 'session-1', starterDepth: 0, turnDepth: 0 },
+                accountId: 'account-1', serverId: homeId, sessionId: 'session-1',
+                actionId: 'account.signIns.revoke', requestId: 'sign-out-request' },
+            actionId: 'account.signIns.revoke', actionArgs: { signInId }, summary: 'Sign out device',
+        });
+        const screen = await renderCard(request);
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain(status === 200 ? 'Spare phone'
+            : 'settingsAccount.deviceSignIns.requestNotNamed'));
+        expect(screen.findByTestId('approval-prompt-approve')?.props.disabled).toBe(status !== 200);
+        // Its fields, title and review read the person's list once.
+        expect(home.requestsFor('/v1/account/sign-ins/list')).toHaveLength(1);
+    });
+
     it('renders the action approval summary in inline chrome', async () => {
         const screen = await renderCard(approvalRequest(), { chrome: 'inline' });
         expect(screen.findByTestId('approval-prompt-card')).toBeTruthy();

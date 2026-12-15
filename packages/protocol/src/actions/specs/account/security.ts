@@ -19,7 +19,7 @@ import type { PreNormalizedActionSpec } from '../definition.js';
 
 
 function createAccountSecurityActionSpecs() {
-  const deviceSignOutSummary = 'This device loses access to the Account. It keeps data already downloaded. Your recovery key stays the same. Sessions, Workflows and wakes the device started on other people’s Machines stop at their next request.';
+  const deviceSignOutSummary = 'The device loses access to the Account. It keeps data already downloaded. Your recovery key stays the same. Sessions, Workflows and wakes the device started on other people’s Machines stop at their next request.';
   const legacySignOutSummary = 'Devices signed in before the update lose access. This device and other recorded sign-ins stay signed in.';
   return Object.freeze([
   {
@@ -43,6 +43,8 @@ function createAccountSecurityActionSpecs() {
     title: 'Sign out device',
     description: 'Sign out one device from the current Account.',
     executionPlacement: 'account',
+    // Signing out the device that approves ends that device's own authority to record the result.
+    accountAuthorityRetirementStatuses: ['signed_out'],
     requiredAuthority: 'present_user',
     sideEffectClass: 'danger',
     safety: 'danger',
@@ -76,7 +78,7 @@ function createAccountSecurityActionSpecs() {
     approvalPresentation: { summary: () => legacySignOutSummary },
     bindings: { mcpToolName: 'account_sign_ins_revoke_legacy' },
     placements: [],
-    surfaces: { ui: true, voice: false, agent: true, mcp: true, cli: true, rpc: false, api: false },
+    surfaces: { ui: true, voice: false, agent: false, mcp: false, cli: true, rpc: false, api: false },
     serverTransport: { method: 'POST', path: ACCOUNT_SIGN_INS_REVOKE_LEGACY_HTTP_PATH_V1 },
     inputSchema: RevokeLegacyAccountSignInsInputSchema,
     outputSchema: AccountSignInsRevokeOutputSchema,

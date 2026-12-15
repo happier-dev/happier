@@ -210,7 +210,8 @@ export function useApprovalReview(props: ApprovalReviewInput) {
     serverId: requestedServerId ?? artifactServerId,
   });
   const reviewedBindingRequest = bindingChoice.reviewRequest;
-  const review = useActionApprovalReview(parsed?.kind === 'built_in' ? reviewedBindingRequest ?? parsed.request : null);
+  const review = useActionApprovalReview(parsed?.kind === 'built_in' ? reviewedBindingRequest ?? parsed.request : null,
+    requestedServerId ?? artifactServerId);
   const docEditProposal = review?.docEditProposal;
   // A Project's setup or command reads as the machine and the exact command, not as its protocol operands.
   const projectCommand = React.useMemo(

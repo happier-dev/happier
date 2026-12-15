@@ -28,7 +28,7 @@ const NO_PERMISSIONS = Object.freeze([]);
 const NO_LOCATIONS = new Map<string, null>();
 const noop = () => {};
 
-export const APPROVAL_CARD_SCENES = ['open', 'facts', 'failed', 'earlierFailures', 'names', 'choices', 'clear', 'technical', 'translated', 'projectCommand', 'delivery', 'code', 'acquire', 'acquireWithoutSignIn', 'question'] as const;
+export const APPROVAL_CARD_SCENES = ['open', 'facts', 'failed', 'earlierFailures', 'names', 'choices', 'clear', 'technical', 'translated', 'projectCommand', 'delivery', 'code', 'acquire', 'acquireWithoutSignIn', 'question', 'device'] as const;
 export type ApprovalCardScene = (typeof APPROVAL_CARD_SCENES)[number];
 
 const SCRIPT_MACHINE = createMachineFixture({ id: '67cffe92-bd4e-4b28-8512-706b1cc4ab77',
@@ -105,6 +105,8 @@ function sceneApproval(scene: Exclude<ApprovalCardScene, 'earlierFailures' | 'de
       platform: 'web', focus: true, target: { targetId: 'pricing-page', kind: 'externalUrl', url: PAGE },
     } },
     translated: { actionId: 'artifact.public_link.create', actionArgs: { artifactId: 'pricing-page-copy-notes' } },
+    // An Agent asks to sign a device out: the row names it from the signed-in person's own device list.
+    device: { actionId: 'account.signIns.revoke', actionArgs: { signInId: 'dev-signed-in-device' } },
     // A setting key no declaration names: the exact key, in the code face.
     code: { actionId: 'settings.get', actionArgs: { anchor: 'experiments.transcriptDucking' } },
   } as const;

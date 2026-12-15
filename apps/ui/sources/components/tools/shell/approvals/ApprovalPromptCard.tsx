@@ -305,7 +305,7 @@ const BuiltInApprovalPromptCard = React.memo(function BuiltInApprovalPromptCard(
     const bindingChoice = useEnvironmentBindingApprovalChoice({ artifactId: props.artifact.id, approval: props.approval,
         serverId: transcriptSource.serverId ?? approvalHome.serverId });
     const reviewedBindingRequest = bindingChoice.reviewRequest ?? props.approval;
-    const review = useActionApprovalReview(reviewedBindingRequest);
+    const review = useActionApprovalReview(reviewedBindingRequest, approvalHome.serverId);
     const { petImport } = review;
     // An agent's private Discussion draft reads as the answer it would post, as in the Discussion thread.
     const discussionDraft = React.useMemo(() => readDiscussionDraftApproval(props.approval), [props.approval]);

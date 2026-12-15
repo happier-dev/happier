@@ -18,13 +18,17 @@ import { readCapabilityEnableApproval } from '@/components/sessions/capabilities
 import { readApprovalFileSource } from './approvalFileSource';
 import { readApprovalAutomaticChecksDecision } from './approvalAutomaticChecksDecision';
 import { describeDeploymentBackupConfigureDecision, readDeploymentReviewApproval } from './DeploymentReviewApprovalFacts';
-import { readActionApprovalConfirmLabel } from './actionApprovalPresentation';
+import { readActionApprovalConfirmLabel, readActionApprovalSubject } from './actionApprovalPresentation';
+import { useApprovalAccountSignInReading } from './approvalReferenceReading';
 import { readPluginInstallApprovalChange } from './pluginInstallApprovalFacts';
 import { DocEditProposeResolvedInputV1Schema, type DocEditProposeResolvedInputV1 } from '@happier-dev/protocol/artifacts/artifactCollaborationActionsV1';
 
 /** Review reads protocol admission, executor availability and the retained setup fact used at decision time. */
 export type ActionApprovalReviewAdmission = ReturnType<typeof resolveApprovalRequestApproveAdmission>
     | Readonly<{ status: 'unavailable'; reason: 'cannot_run'; cause: ApprovalExecutorUnavailableReason;
+        presentation: ReturnType<typeof resolveApprovalRequestApproveAdmission>['presentation'] }>
+    /** The request acts on something this review can't name (a device the person's own list can't confirm). */
+    | Readonly<{ status: 'unavailable'; reason: 'subject_unnamed'; message: string;
         presentation: ReturnType<typeof resolveApprovalRequestApproveAdmission>['presentation'] }>;
 
 type ApprovalExecutorUnavailableReason = Extract<ApprovalExecutor, { kind: 'unavailable' }>['reason'] | 'project_setup_review_unavailable';
@@ -39,6 +43,7 @@ export function readApprovalCannotRunReason(admission: ActionApprovalReviewAdmis
     if (admission?.status === 'unavailable' && admission.reason === 'legacy_request' && !admission.presentation.unrepresentable) {
         return t('approvals.cannotRunLegacy');
     }
+    if (admission?.status === 'unavailable' && admission.reason === 'subject_unnamed') return admission.message;
     if (admission?.status !== 'unavailable' || admission.reason !== 'cannot_run') return null;
     return admission.cause === 'missing_machine' ? t('approvals.cannotRunNoMachine') : t('approvals.cannotRun');
 }
@@ -69,9 +74,11 @@ function readRetainedSetupRequest(request: ApprovalRequest | null) {
     return parsed.success ? parsed.data : null;
 }
 
-function resolveReviewApproveAdmission(request: ApprovalRequest, retainedOperation: ActionOperationProjection | null): ActionApprovalReviewAdmission {
+function resolveReviewApproveAdmission(request: ApprovalRequest, retainedOperation: ActionOperationProjection | null,
+    unnamedSubject: string | null): ActionApprovalReviewAdmission {
     const admission = resolveApprovalRequestApproveAdmission(request);
     if (admission.status !== 'available') return admission;
+    if (unnamedSubject !== null) return { status: 'unavailable', reason: 'subject_unnamed', message: unnamedSubject, presentation: admission.presentation };
     const executor = resolveApprovalExecutor(request);
     if (executor.kind === 'unavailable') return { status: 'unavailable', reason: 'cannot_run', cause: executor.reason, presentation: admission.presentation };
     const setup = readRetainedSetupRequest(request);
@@ -82,10 +89,18 @@ function resolveReviewApproveAdmission(request: ApprovalRequest, retainedOperati
     return admission;
 }
 
-/** Review consumes the existing retained-operation push; it never probes the target again. */
-export function useActionApprovalReview(request: ApprovalRequest): ActionApprovalReview;
-export function useActionApprovalReview(request: ApprovalRequest | null): ActionApprovalReview | null;
-export function useActionApprovalReview(request: ApprovalRequest | null): ActionApprovalReview | null {
+/**
+ * Review consumes the existing retained-operation push; it never probes the target again. A device sign-out also reads
+ * the person's own device list on `serverId` (the approval's Home): one it can't read keeps Approve off on every surface.
+ */
+export function useActionApprovalReview(request: ApprovalRequest, serverId?: string | null): ActionApprovalReview;
+export function useActionApprovalReview(request: ApprovalRequest | null, serverId?: string | null): ActionApprovalReview | null;
+export function useActionApprovalReview(request: ApprovalRequest | null, serverId?: string | null): ActionApprovalReview | null {
+    const subject = request?.status === 'open' ? readActionApprovalSubject(request) : undefined;
+    const signInReading = useApprovalAccountSignInReading(subject?.kind === 'accountSignIn' ? subject : undefined,
+        serverId ?? (request?.v === 2 ? request.executionOriginV1?.serverId : null) ?? null);
+    // Approve stays off until the person's list has named the device, not only once it has failed to.
+    const unnamedSubject = signInReading?.withholdsApproval || signInReading?.resolving ? signInReading.text : null;
     const setup = React.useMemo(() => readRetainedSetupRequest(request), [request]);
     const retained = useActionOperation({
         serverId: setup ? resolveServerProfileScopeIdForIdentifier(setup.workspace.serverId) : null,
@@ -93,8 +108,8 @@ export function useActionApprovalReview(request: ApprovalRequest | null): Action
     });
     const effectiveRetained = setup ? retained : null;
     return React.useMemo(
-        () => (request ? readActionApprovalReview(request, effectiveRetained) : null),
-        [request, effectiveRetained],
+        () => (request ? readActionApprovalReview(request, effectiveRetained, unnamedSubject) : null),
+        [request, effectiveRetained, unnamedSubject],
     );
 }
 
@@ -105,8 +120,9 @@ export function readApprovalDocEditProposal(request: Pick<ApprovalRequest, 'acti
 }
 
 /** Shared presentation only; the approval decision Action still owns execution admission. */
-export function readActionApprovalReview(request: ApprovalRequest, retainedOperation: ActionOperationProjection | null = null): ActionApprovalReview {
-    const admission = request.status === 'open' ? resolveReviewApproveAdmission(request, retainedOperation) : null;
+export function readActionApprovalReview(request: ApprovalRequest, retainedOperation: ActionOperationProjection | null = null,
+    unnamedSubject: string | null = null): ActionApprovalReview {
+    const admission = request.status === 'open' ? resolveReviewApproveAdmission(request, retainedOperation, unnamedSubject) : null;
     const confidentialAction = isConfidentialSecretApprovalAction(request.actionId);
     const confidential = readConfidentialSecretApproval(request);
     const confidentialInputs = readConfidentialActionInputsApproval(request);
@@ -130,7 +146,9 @@ export function readActionApprovalReview(request: ApprovalRequest, retainedOpera
         // Remembering a Project's setup is a consequence the person reads on the page before deciding; a one-tap row hides it.
         || isProjectSetupTrustRequestV1(request.actionId, request.actionArgs)
         // A deploy's reviewed effect (Machine, services, risks, rollout) is read on the page before deciding.
-        || readDeploymentReviewApproval(request) !== null;
+        || readDeploymentReviewApproval(request) !== null
+        // A device sign-out is decided where the device is named from the person's own list, never by a one-tap row.
+        || readActionApprovalSubject(request)?.kind === 'accountSignIn';
     const simple = request.v === 2 && request.status === 'open' && admission?.status === 'available'
         && spec !== null && spec.inputSchema.safeParse(request.actionArgs).success && !requiresReview;
     return { admission, confidentialAction, confidential, confidentialInputs, capabilityEnable, petImport, promptDocUpdate, docEditProposal, resourceProposal,

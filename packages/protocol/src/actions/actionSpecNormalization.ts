@@ -8,6 +8,7 @@ import type { z } from '../zodRuntimePolicy.js';
 import {
   ACCOUNT_DEVICES_APPROVE_ACTION_ID_V1,
   ACCOUNT_HOSTED_WORKFLOWS_SET_ACTION_ID_V1,
+  ACCOUNT_SIGN_INS_REVOKE_LEGACY_ACTION_ID_V1,
   ACCOUNT_TERMINALS_APPROVE_ACTION_ID_V1,
   ACTION_ID_FAMILIES_V1,
   MCP_APP_RESOURCE_READ_ACTION_ID_V1,
@@ -59,6 +60,7 @@ export const AGENT_ACTION_EXCLUSION_REASONS = Object.freeze({
   [ACCOUNT_TERMINALS_APPROVE_ACTION_ID_V1]: 'Terminal pairing requires the person’s Approve press on an authenticated client.',
   'account.apiTokens.create': 'Token creation is human-only: the new bearer secret must never enter an Agent or MCP flow (owner ruling 2026-11-07).',
   [ACCOUNT_DEVICES_APPROVE_ACTION_ID_V1]: 'Adding a device to an Account requires the person’s Approve press on a trusted device.',
+  [ACCOUNT_SIGN_INS_REVOKE_LEGACY_ACTION_ID_V1]: 'The approved device plan opens list, single sign-out and Sign out everywhere to agents; the older-sign-ins group is not in it (PLAN 2026-11-27 §Actions).',
   [ACCOUNT_HOSTED_WORKFLOWS_SET_ACTION_ID_V1]: 'Letting a Home read encrypted Workflows requires the person’s own choice in the app.',
   'plugins.permissions.grants.request': 'Permission requests originate from host-stamped plugin provenance, not a user UI operation.',
   'session.view.toolCalls.set': 'Plan 60 §6 reserves transcript visibility for human UI, user Voice and genuine CLI callers.',
@@ -237,8 +239,6 @@ export function normalizeActionPublicExposure(spec: PreNormalizedActionSpec): No
         retainClientActionInput(input, await bind(input, context)) } : {}),
     };
   };
-  // ADS-09 reserves signed-in device administration for Account controls.
-  const canExposeAgentTools = !ACTION_ID_FAMILIES_V1.account_sessions.some(actionId => actionId === spec.id);
   // Automation proposes human-owned effects through the ordinary approval owner.
   const presentUserRequestable = !isInternal
     && !Object.hasOwn(AGENT_ACTION_EXCLUSION_REASONS, spec.id)
@@ -282,10 +282,10 @@ export function normalizeActionPublicExposure(spec: PreNormalizedActionSpec): No
       // Explicit client commands use the mounted answering-owner transport;
       // undeclared client-owned Actions remain unavailable as CLI commands.
       cli: canExposeCli && spec.surfaces.cli,
-      mcp: canExposeAgentTools && (spec.surfaces.mcp || presentUserRequestable
-        || spec.id === 'account.security.get'),
-      agent: canExposeAgentTools && (spec.surfaces.agent || presentUserRequestable
-        || spec.id === 'account.security.get'),
+      mcp: spec.surfaces.mcp || presentUserRequestable
+        || spec.id === 'account.security.get',
+      agent: spec.surfaces.agent || presentUserRequestable
+        || spec.id === 'account.security.get',
       api: runtimeBacked && spec.surfaces.api !== false && !isInternal
         && !isPluginProvenanceOnly
         && !isHumanSecretApiExcluded,

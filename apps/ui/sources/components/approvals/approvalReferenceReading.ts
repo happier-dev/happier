@@ -78,16 +78,24 @@ import { useHomeHubLayoutReading } from '@/components/hub/layout/useHomeHubLayou
 import { homeChildTitle, homeHubSectionTitle } from '@/components/hub/homeHubSectionTitles';
 import { useWorkflowReferenceTitleRead } from '@/components/workflows/presentation/workflowReferenceOptions';
 import { formatWorkflowRunDisplayName, resolveWorkflowRunDisplayName } from '@/components/workflows/presentation/workflowRunDisplayName';
-import { useActiveServerAccountScopeLifetime, useServerScopedMachineLabel, useServerScopedMachineName, useWorkflowRun } from '@/sync/store/hooks';
+import { useActiveServerAccountScopeLifetime, useMachineDisplayNamesById, useServerScopedMachineLabel, useServerScopedMachineName, useWorkflowRun } from '@/sync/store/hooks';
 import { refreshWorkflowRunById } from '@/sync/engine/workflows/refreshWorkflowRun';
 import { useSessionListRuntimeDeadlineNowMs } from '@/hooks/session/sessionListRuntimeClock';
 import { formatRelativeTimeShort, readRelativeTimeShortRefreshAtMs } from '@/utils/time/formatShortRelativeTime';
 import { describeWidgetGroupAmong } from '@/components/widgets/group/widgetGroupMenu';
+import { ACCOUNT_SIGN_INS_LIST_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import type { AccountSignIn } from '@happier-dev/protocol/auth/accountSignIns';
+import { listAccountSignIns } from '@/sync/api/account/accountSignIns';
+import { nameListedAccountSignIn } from '@/components/settings/account/accountSignInPresentation';
 type ApprovalReference = ApprovalActionReference;
 
 export type ApprovalReferenceReading = Readonly<{ text: string; named: boolean; resolving?: boolean; subject?: 'managedMachine';
     /** What the row is called when the reference declares it (a Provider purpose slot's declared title); else the row keeps its own label. */
     label?: string;
+    /** There is no name, and `text` says why in words: the card shows it, and no title takes it as its subject. */
+    explained?: true;
+    /** Approving would act on something this card can't name: Approve stays off, `text` says why. */
+    withholdsApproval?: true;
     /** A Session this device read: the reference opens it. */
     session?: Readonly<{ id: string; serverId: string | null }> }>;
 
@@ -214,6 +222,11 @@ export async function readApprovalReferenceForConfirmation(reference: ApprovalRe
         account.assertCurrent();
         sources.mcp = projectMcpServerCatalogSnapshot(snapshot);
     }
+    if (reference.kind === 'accountSignIn') {
+        sources.signIns = await readApprovalSignIns(account, signal);
+        account.assertCurrent();
+        sources.signInMachineNames = readMachineDisplayNamesById(storage.getState(), signInMachineIds(sources.signIns), account.serverId);
+    }
     const managedHomeId = reference.kind === 'managedMachine' ? reference.homeId ?? account.serverIdentityId : null;
     if (reference.kind === 'managedMachine' && managedHomeId && managedHomeId === account.serverIdentityId) {
         try {
@@ -240,6 +253,61 @@ async function readConfirmationGetUnlessAskFirst<T>(
     account.assertCurrent();
     if (getAsksFirst) return null;
     return (await read()) ?? null;
+}
+
+/** The reviewing Account's own signed-in devices, read with its own credential; null when they can't be read. */
+async function readApprovalSignIns(account: LazyActionAccountContext, signal?: AbortSignal): Promise<readonly AccountSignIn[] | null> {
+    try {
+        const read = await readConfirmationGetUnlessAskFirst(account, ACCOUNT_SIGN_INS_LIST_ACTION_ID_V1,
+            () => listAccountSignIns({}, { accountContext: account, signal }));
+        return read && 'signIns' in read ? read.signIns : null;
+    } catch {
+        return null;
+    }
+}
+
+/** A device sign-out names its device from the person's own list; without that list it can't be approved. */
+function readAccountSignInReading(id: string, signIns: readonly AccountSignIn[] | null, resolving: boolean,
+    machineNames: Readonly<Record<string, string>> | undefined): ApprovalReferenceReading {
+    if (resolving) return { text: t('common.loading'), named: false, resolving: true };
+    if (!signIns) return { text: t('settingsAccount.deviceSignIns.requestNotNamed'), named: false, explained: true, withholdsApproval: true };
+    const name = nameListedAccountSignIn(signIns, id, machineNames ?? {});
+    return name ? { text: name, named: true }
+        : { text: t('settingsAccount.deviceSignIns.requestNotListed'), named: false, explained: true };
+}
+
+/** A card's fields, title and review open at once: they share one list read while it is in flight. */
+const signInReadsInFlight = new Map<string, Promise<readonly AccountSignIn[] | null>>();
+function readSharedApprovalSignIns(scope: Readonly<{ serverId: string; accountId: string }>, signal: AbortSignal) {
+    const key = `${scope.serverId}\u0000${scope.accountId}`;
+    const pending = signInReadsInFlight.get(key);
+    if (pending) return pending;
+    const read = (async () => {
+        const account = await captureLazyActionAccountContext(scope.serverId, signal);
+        try {
+            return account.accountId === scope.accountId ? await readApprovalSignIns(account, signal) : null;
+        } finally {
+            account.dispose();
+        }
+    })().finally(() => signInReadsInFlight.delete(key));
+    signInReadsInFlight.set(key, read);
+    return read;
+}
+
+/**
+ * The reading of a sign-out request's device, from the reviewing Account's own device list on the approval's Home.
+ * Null for any other reference. Every reader of that device (the card's fields, its title, the review's admission) uses it.
+ */
+export function useApprovalAccountSignInReading(reference: ApprovalReference | undefined,
+    approvalServerId: string | null): ApprovalReferenceReading | null {
+    const signIn = reference?.kind === 'accountSignIn' ? reference : null;
+    const signIns = useScopedSharingRead(signIn ? 'accountSignIns' : null, approvalServerId, readSharedApprovalSignIns);
+    const machineNames = useMachineDisplayNamesById(signInMachineIds(signIns.value), { serverId: approvalServerId ?? undefined });
+    return signIn ? readAccountSignInReading(signIn.id, signIns.value, signIns.resolving, machineNames) : null;
+}
+
+function signInMachineIds(signIns: readonly AccountSignIn[] | null | undefined): readonly string[] {
+    return signIns?.flatMap(row => row.machineId ? [row.machineId] : []) ?? EMPTY_STRING_IDS;
 }
 
 type MachineCatalogReference = Extract<ApprovalReference, { kind: 'machinePreset' | 'machinePool' }>;
@@ -497,6 +565,7 @@ export function useApprovalReferenceReading(reference: ApprovalReference | undef
             account.dispose();
         }
     });
+    const signInReading = useApprovalAccountSignInReading(reference, approvalServerId);
     const discussion = useApprovalDiscussionTitle(reference, approvalServerId);
     const teamCredentialResourceName = useApprovalTeamCredentialResourceName(
         reference?.kind === 'teamCredentialResource' ? reference.id : null, credentialProjection);
@@ -523,7 +592,7 @@ export function useApprovalReferenceReading(reference: ApprovalReference | undef
     const workflowRun = useApprovalWorkflowRun(reference?.kind === 'workflowRun' && ownHome ? reference.id : null);
     const homeLayout = useApprovalHomeLayoutItemReading(reference?.kind === 'homeLayoutItem' ? approvalServerId : null, viewer?.serverId);
     const homeLayoutItemName = reference?.kind === 'homeLayoutItem' ? homeLayout.readName(reference.id) : null;
-    return resolveApprovalReferenceReading(reference, literal, approvalServerId, { sessionTagName, serverId, sessionReading, viewer, ownHome, artifact, artifactResolving: artifactRefs.length > 0 && artifactTitles[0] === undefined, machineName, connectedAccount, savedSecret,
+    return signInReading ?? resolveApprovalReferenceReading(reference, literal, approvalServerId, { sessionTagName, serverId, sessionReading, viewer, ownHome, artifact, artifactResolving: artifactRefs.length > 0 && artifactTitles[0] === undefined, machineName, connectedAccount, savedSecret,
         managedMachine, managedEnrolledMachineName, managedMachineLoading, sessionMachineName, mcp, registries, project, projectCensusComplete, agents,
         providerConnection, providerManualModel, providerCatalogLoading, declarations, localizePluginText,
         syncLink, workspace, discussionTitle: discussion.title, discussionTitleResolving: discussion.resolving,
@@ -704,6 +773,8 @@ type ApprovalReferenceSources = {
     teamCredentialResourceName?: string | null;
     teamCredentialExternalKeyName?: string | null;
     signInIdentityName?: string | null;
+    signIns?: readonly AccountSignIn[] | null;
+    signInMachineNames?: Readonly<Record<string, string>>;
     teamDirectorySourceName?: string | null;
     privateLabelName?: string | null;
     privateLabelResolving?: boolean;
@@ -764,6 +835,7 @@ function readSessionTagName(state: ReturnType<typeof storage.getState>, referenc
 function resolveApprovalReferenceReading(reference: ApprovalReference | undefined, literal: string, approvalServerId: string | null, sources: ApprovalReferenceSources): ApprovalReferenceReading {
     const { serverId, sessionReading, viewer, ownHome, artifact, machine, sessionMachine, mcp, registries, agents, declarations } = sources;
     if (reference?.kind === 'sessionTag') return { text: sources.sessionTagName ?? '', named: Boolean(sources.sessionTagName) };
+    if (reference?.kind === 'accountSignIn') return readAccountSignInReading(reference.id, sources.signIns ?? null, false, sources.signInMachineNames);
     if (reference?.kind === 'homeLayoutItem') {
         const name = sources.homeLayoutItemName;
         return { text: name ?? t(sources.homeLayoutItemResolving ? 'common.loading' : 'common.unavailable'),
