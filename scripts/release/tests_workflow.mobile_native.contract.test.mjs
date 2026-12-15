@@ -4,7 +4,6 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { pathToFileURL } from 'node:url';
 import { parse } from 'yaml';
 
 const workflow = parse(readFileSync(new URL('../../.github/workflows/tests.yml', import.meta.url), 'utf8'));
@@ -141,52 +140,17 @@ test('the Android CI compile reads the release build\'s native cache without own
   const releaseBuild = parse(readFileSync(new URL('../../.github/workflows/release.yml', import.meta.url), 'utf8'));
   const owner = Object.values(releaseBuild.jobs).flatMap(job => job.steps ?? []).find(step => step.id === 'android_native_cache');
   const steps = workflow.jobs['pre-release-mobile-native'].steps;
-  const restoreIndex = steps.findIndex(step => step.uses === owner.uses && step.with.key === owner.with.key);
+  const ciKey = owner.with.key.replace('needs.admit_release_node.outputs.native_cache_digest', 'steps.native_cache_inputs.outputs.digest');
+  const restoreIndex = steps.findIndex(step => step.uses === owner.uses && step.with.key === ciKey);
   assert.ok(restoreIndex >= 0, 'restore the entry the release build saves');
   assert.ok(steps.findIndex(step => step.id === 'native_cache_inputs') < restoreIndex);
   assert.match(steps.find(step => step.id === 'native_cache_inputs').run, /native-build-cache-inputs\.sh HEAD android/u);
-  assert.match(releaseBuild.jobs.release_node_ui.steps.find(step => step.id === 'native_cache_inputs').run, /native-build-cache-inputs\.sh/u);
+  assert.equal(releaseBuild.jobs.admit_release_node.outputs.native_cache_digest, '${{ steps.admit.outputs.digest }}');
+  const ios = releaseBuild.jobs.release_node_ui.steps.find(step => step.id === 'ios_native_cache');
+  assert.match(ios.with.key, /needs\.admit_release_node\.outputs\.native_cache_digest/u);
   assert.equal(steps[restoreIndex].with.path, owner.with.path, 'GitHub matches cache entries by path as well as key');
   assert.equal(steps[restoreIndex].with['restore-keys'], owner.with['restore-keys']);
   assert.match(steps[restoreIndex].if, /matrix\.platform == 'android'/);
   assert.ok(restoreIndex < steps.findIndex(step => /gradlew/.test(step.run ?? '')));
   assert.ok(!steps.some(step => /^actions\/cache(\/save)?@/.test(step.uses ?? '')));
-});
-
-test('native release cache setup reads the admitted source from a shallow control checkout', t => {
-  const { jobs } = parse(readFileSync(new URL('../../.github/workflows/release.yml', import.meta.url), 'utf8'));
-  const step = jobs.release_node_ui.steps.find(({ id }) => id === 'native_cache_inputs');
-  const root = mkdtempSync(join(tmpdir(), 'release-native-cache-'));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
-  const origin = join(root, 'origin');
-  const runner = join(root, 'runner');
-  mkdirSync(origin);
-  const git = (cwd, ...args) => execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
-  git(origin, 'init');
-  git(origin, 'config', 'user.name', 'Release Test');
-  git(origin, 'config', 'user.email', 'release-test@example.test');
-  mkdirSync(join(origin, 'apps/ui'), { recursive: true });
-  mkdirSync(join(origin, 'scripts/ci'), { recursive: true });
-  const script = 'scripts/ci/native-build-cache-inputs.sh';
-  writeFileSync(join(origin, script), readFileSync(new URL(`../../${script}`, import.meta.url)));
-  const config = join(origin, 'apps/ui/eas.json');
-  writeFileSync(config, '{"source":true}');
-  git(origin, 'add', '.');
-  git(origin, 'commit', '-m', 'candidate');
-  const sourceSha = git(origin, 'rev-parse', 'HEAD');
-  writeFileSync(config, '{"source":false}');
-  git(origin, 'commit', '-am', 'control');
-  const controlSha = git(origin, 'rev-parse', 'HEAD');
-  git(root, 'clone', '--depth=1', pathToFileURL(origin).href, runner);
-
-  const env = output => ({
-    ...process.env, GITHUB_OUTPUT: join(root, output), SOURCE_SHA: sourceSha, PLACEMENT: 'mobile-android',
-  });
-  const run = (cwd, body, output) => spawnSync('bash', ['-e', '-c', body], { cwd, env: env(output), encoding: 'utf8' });
-  assert.equal(run(origin, step.run, 'expected').status, 0);
-  const release = run(runner, step.run, 'actual');
-  assert.equal(release.status, 0, release.stderr);
-  assert.equal(readFileSync(join(root, 'actual'), 'utf8'), readFileSync(join(root, 'expected'), 'utf8'));
-  assert.equal(git(runner, 'rev-parse', 'HEAD'), controlSha);
-  assert.equal(git(runner, 'rev-parse', '--is-shallow-repository'), 'true');
 });

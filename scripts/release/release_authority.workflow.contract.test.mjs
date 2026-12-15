@@ -87,14 +87,10 @@ test('release-path tokens use only the current-repository permissions their muta
 
 test('npm publication does not own CLI GitHub immutable or rolling releases', () => {
   const parsed = workflow('release-npm.yml');
-  const mirrorJobs = Object.entries(parsed.jobs).filter(([, job]) =>
-    job?.uses === './.github/workflows/publish-github-release.yml',
-  );
-  assert.deepEqual(
-    mirrorJobs,
-    [],
-    'release-npm must publish npm packages only; CLI GitHub tags/assets belong to publish-cli-binaries',
-  );
+  for (const [id, job] of Object.entries(parsed.jobs)) {
+    assert.equal(job.uses, undefined, `release-npm/${id} must not delegate publication to another workflow`);
+    assert.notEqual(job.permissions?.contents ?? parsed.permissions?.contents, 'write', `release-npm/${id} must not write GitHub releases`);
+  }
   assert.ok(parsed.jobs['publish-cli'], 'npm CLI package publication must remain active');
 });
 

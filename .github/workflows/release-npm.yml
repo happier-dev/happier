@@ -43,7 +43,7 @@ concurrency:
 jobs:
   release:
     # Only the node admitted by release.yml can invoke the OIDC publisher.
-    if: ${{ github.repository == 'happier-dev/happier' && ((github.event_name == 'workflow_dispatch' && contains(fromJSON('["refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)) || (github.event_name == 'schedule' && github.ref == 'refs/heads/dev')) && github.triggering_actor == github.actor && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref) }}
+    if: ${{ github.repository == 'happier-dev/happier' && ((github.event_name == 'workflow_dispatch' && contains(fromJSON('["refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)) || (github.event_name == 'schedule' && github.ref == 'refs/heads/dev')) && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     permissions:
@@ -52,6 +52,13 @@ jobs:
     env:
       HAPPIER_EMBEDDED_POLICY_ENV: ${{ inputs.channel == 'production' && 'production' || 'preview' }}
     steps:
+      # Failed-job reruns can reuse admission from an earlier attempt.
+      - name: Refuse a different triggering actor
+        if: ${{ github.triggering_actor != github.actor }}
+        shell: bash
+        run: |
+          echo "::error::This npm release attempt has a different triggering actor. Start a new authorized release attempt."
+          exit 1
       - name: Checkout source ref
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:

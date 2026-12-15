@@ -1,9 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdtemp } from 'node:fs/promises';
+import { mkdtemp, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
+import { pathToFileURL } from 'node:url';
 
 import { resolveAuthorizedReleaseSource } from './resolve-authorized-release-source.mjs';
 
@@ -71,6 +72,29 @@ test('trusted release source resolver keeps a reachable authorized candidate whe
     sourceRef: 'preview',
     authorizedSha: 'b'.repeat(40),
   }), /authorized.*not found|did not match/i);
+});
+
+test('a matching admitted source tip is fetched without its ancestors on a shallow worker', async (t) => {
+  const { root, work, remote, sha: ancestor } = await fixture();
+  t.after(() => rm(root, { recursive: true, force: true }));
+  git(work, ['switch', '-c', 'dev']);
+  git(work, ['commit', '--allow-empty', '-m', 'control']);
+  git(work, ['push', 'origin', 'dev']);
+  git(work, ['switch', 'preview']);
+  git(work, ['commit', '--allow-empty', '-m', 'source']);
+  const source = git(work, ['rev-parse', 'HEAD']);
+  git(work, ['push', 'origin', 'HEAD:refs/heads/preview']);
+  const shallow = join(root, 'shallow');
+  const remoteUrl = pathToFileURL(remote).href;
+  git(root, ['clone', '--depth=1', '--branch=dev', remoteUrl, shallow]);
+  assert.throws(() => git(shallow, ['cat-file', '-e', ancestor]));
+  const params = { remoteUrl, sourceRef: 'refs/heads/preview', authorizedSha: source, allowSourceAncestor: true };
+  assert.equal((await resolveAuthorizedReleaseSource({ ...params, repoRoot: shallow })).sha, source);
+  assert.throws(() => git(shallow, ['cat-file', '-e', ancestor]), 'equality needs only the candidate object');
+
+  // Coordinator planning uses the full graph for the dev forward-only check.
+  assert.equal((await resolveAuthorizedReleaseSource({ ...params, repoRoot: work })).sha, source);
+  git(work, ['merge-base', '--is-ancestor', ancestor, source]);
 });
 
 test('authorized branch candidates require remote ancestry, including from a shallow control checkout', async () => {

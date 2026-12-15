@@ -19,10 +19,10 @@ function github(caller, ref, event_name = caller === 'deploy-on-deploy-branch.ym
 }
 function contexts(workflow) {
   const inputs = Object.fromEntries(Object.entries(workflow.on.workflow_call?.inputs ?? {}).map(([key, spec]) => [key, spec.type === 'boolean' ? true : spec.default ?? '']));
-  const needs = Object.fromEntries(Object.keys(workflow.jobs).map(id => [id, { result: 'success', outputs: { retry_version: '', has_apk: 'true' } }]));
-  return ['', '123'].flatMap(resume_run_id => ['', '1.2.3'].flatMap(retry_version =>
-    ['build_and_submit', 'retry_android_store_submit', 'retry_store_publication', 'retry_testflight_distribution', 'ota'].map(action =>
-      ({ inputs: { ...inputs, resume_run_id, retry_version, action, environment: 'production', platform: 'all' }, needs: structuredClone(needs) }))));
+  const needs = Object.fromEntries(Object.keys(workflow.jobs).map(id => [id, { result: 'success', outputs: { has_apk: 'true' } }]));
+  return ['', '123'].flatMap(resume_run_id =>
+    ['build_and_submit', 'retry_android_store_submit', 'retry_testflight_distribution', 'ota'].map(action =>
+      ({ inputs: { ...inputs, resume_run_id, action, environment: 'production', platform: 'all' }, needs: structuredClone(needs) })));
 }
 function callers(workflow) {
   const guard = workflow.jobs.release_actor_guard;

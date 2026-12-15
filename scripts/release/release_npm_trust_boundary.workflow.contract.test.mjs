@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import YAML from 'yaml';
+import { evaluate } from './releaseConditionsTestkit.mjs';
 
 const workflowPath = new URL('../../.github/workflows/release-npm.yml', import.meta.url);
 
@@ -50,6 +51,20 @@ test('npm candidate packing is permission-minimized and secret-free', async () =
   assert.equal(controlCheckout?.with?.path, 'trusted-control');
   assert.equal(controlCheckout?.with?.['persist-credentials'], false);
   assert.match(JSON.stringify(candidate), /trusted-control\/scripts\/pipeline\/npm\/release-packages\.mjs/);
+});
+
+test('a different triggering actor fails npm packing before candidate work', async () => {
+  const { jobs } = await loadWorkflow();
+  const github = {
+    repository: 'happier-dev/happier', event_name: 'workflow_dispatch', ref: 'refs/heads/dev',
+    workflow_ref: 'happier-dev/happier/.github/workflows/release.yml@refs/heads/dev',
+    actor: 'release-admin', triggering_actor: 'different-operator',
+  };
+  assert.equal(evaluate(jobs.release.if, {}, {}, github), true, 'the approved caller enters the pack job instead of skipping it');
+  const [guard] = jobs.release.steps;
+  assert.equal(evaluate(guard.if, {}, {}, github), true);
+  assert.equal(evaluate(guard.if, {}, {}, { ...github, triggering_actor: github.actor }), false);
+  assert.equal(spawnSync('bash', ['-e', '-c', guard.run], { encoding: 'utf8' }).status, 1);
 });
 
 test('every npm credential-bearing job executes workflow-SHA control and only publishes opaque tarballs', async () => {

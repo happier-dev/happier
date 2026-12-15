@@ -91,7 +91,10 @@ test('every caller identity bypass is restricted to guarded workflow entries', (
       for (const value of [job.if, ...(job.steps ?? []).map(step => step.if)]) {
         if (!String(value).includes('github.workflow_ref')) continue;
         if (!String(value).includes('release.yml@') && !String(value).includes('deploy-on-deploy-branch.yml@')) continue;
-        assert.ok(String(value).includes(String(value).includes(inheritedCallerAdmission(file, workflows)) ? inheritedCallerAdmission(file, workflows) : inheritedCallerAdmission('release-npm.yml', workflows)), `${file}/${id} must use GitHub caller identity, never an input`);
+        const inherited = inheritedCallerAdmission(file, workflows);
+        // The tests.yml control-ref guard recognizes the release caller without the provider callers.
+        const releaseTestsCaller = file === 'tests.yml' && String(value).includes(inheritedCallerAdmission(file));
+        assert.ok(String(value).includes(inherited) || releaseTestsCaller, `${file}/${id} must use GitHub caller identity, never an input`);
       }
     }
   }

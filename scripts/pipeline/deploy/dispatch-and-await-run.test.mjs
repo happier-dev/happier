@@ -30,7 +30,7 @@ test('dispatch acknowledges the exact run before waiting and uses its terminal c
   finish('');
   assert.equal((await result).conclusion, 'success');
   assert.match(calls[0].join(' '), /release\.yml\/dispatches/);
-  assert.match(calls.at(-1).join(' '), /actions\/runs\/123$/);
+  assert.match(calls.at(-1)[1], /actions\/runs\/123$/);
 });
 
 test('dev npm can return its exact dispatch identity and later reattach without dispatching', async () => {
@@ -49,7 +49,7 @@ test('dev npm can return its exact dispatch identity and later reattach without 
   const result = await awaitHostedRun(detached, { repository, command });
   assert.equal(result.conclusion, 'success');
   assert.equal(calls.length, 2);
-  assert.deepEqual(calls[1], ['api', `repos/${repository}/actions/runs/123`]);
+  assert.deepEqual(calls[1], ['api', `repos/${repository}/actions/runs/123`, '--include']);
 });
 
 test('watching leaves room in the API budget and pauses before restarting a dropped watch', async (t) => {
@@ -92,6 +92,46 @@ test('a secondary rate limit is retried and an authorization refusal is surfaced
   assert.equal((await result).conclusion, 'success');
   const denied = Object.assign(new Error('gh failed'), { stderr: 'gh: Resource not accessible by integration (HTTP 403)' });
   await assert.rejects(awaitHostedRun(run, { repository: 'happier-dev/happier', command: async () => { throw denied; } }), denied);
+});
+
+test('run lookups retry primary rate limits at the advertised reset or Retry-After', async (t) => {
+  const { awaitHostedRun } = await import('./dispatch-and-await-run.mjs');
+  const now = 1_800_000_000;
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: now * 1_000 });
+  const errors = [
+    { stderr: 'gh: API rate limit exceeded (HTTP 403)',
+      stdout: `HTTP/2.0 403 Forbidden\r\nX-Ratelimit-Remaining: 0\r\nX-Ratelimit-Reset: ${now + 5}\r\n\r\n` },
+    { stderr: 'gh: HTTP 429',
+      stdout: 'HTTP/2.0 429 Too Many Requests\r\nRetry-After: 3\r\n\r\n' },
+  ];
+  const run = { id: 123, url: 'https://example.test/123' };
+  const path = 'repos/happier-dev/happier/actions/runs/123';
+  const calls = [];
+  const result = awaitHostedRun(run, {
+    repository: 'happier-dev/happier',
+    command: async (args) => {
+      calls.push(args);
+      const error = errors.shift();
+      if (error) throw Object.assign(new Error('gh failed'), error);
+      return 'HTTP/2.0 200 OK\r\nContent-Type: application/json\r\n\r\n{"status":"completed","conclusion":"success"}';
+    },
+  });
+  let failure;
+  result.catch((error) => { failure = error; });
+  await new Promise(setImmediate);
+  assert.ifError(failure);
+  t.mock.timers.tick(4_999);
+  await new Promise(setImmediate);
+  assert.deepEqual(calls, [['api', path, '--include']]);
+  t.mock.timers.tick(1);
+  await new Promise(setImmediate);
+  assert.equal(calls.length, 2);
+  t.mock.timers.tick(2_999);
+  await new Promise(setImmediate);
+  assert.equal(calls.length, 2);
+  t.mock.timers.tick(1);
+  assert.deepEqual(await result, { ...run, conclusion: 'success' });
+  assert.equal(calls.length, 3);
 });
 
 test('a long wait reads the accepted run with current credentials at each poll', async (t) => {
@@ -170,7 +210,7 @@ test('hosted dispatch surfaces failures and requires a returned run identity', a
     repository, ref,
     command: async (args) => {
       if (args.includes('POST')) return '{"workflow_run_id":123}';
-      assert.deepEqual(args, ['api', `repos/${repository}/actions/runs/123`]);
+      assert.deepEqual(args, ['api', `repos/${repository}/actions/runs/123`, '--include']);
       throw unauthorized;
     },
   }), unauthorized);

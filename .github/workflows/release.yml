@@ -305,6 +305,7 @@ jobs:
       expo: ${{ steps.admit.outputs.expo }}
       apple_store: ${{ steps.admit.outputs.apple_store }}
       google_play: ${{ steps.admit.outputs.google_play }}
+      native_cache_digest: ${{ steps.admit.outputs.digest }}
       desktop_darwin: ${{ steps.admit.outputs.desktop_darwin }}
     steps:
       - &node_control
@@ -635,17 +636,6 @@ jobs:
           echo "CMAKE_C_COMPILER_LAUNCHER=$ccache_executable" >> "$GITHUB_ENV"
           echo "CMAKE_CXX_COMPILER_LAUNCHER=$ccache_executable" >> "$GITHUB_ENV"
           ccache --version
-      - name: Read exact native cache inputs from the admitted Git tree
-        id: native_cache_inputs
-        if: inputs.placement == 'mobile-android' || inputs.placement == 'mobile-ios'
-        env:
-          SOURCE_SHA: ${{ needs.admit_release_node.outputs.authorized_sha }}
-          PLACEMENT: ${{ inputs.placement }}
-        run: |
-          if ! git cat-file -e "${SOURCE_SHA}^{commit}" 2>/dev/null; then
-            git fetch --no-tags --depth=1 origin "$SOURCE_SHA"
-          fi
-          bash scripts/ci/native-build-cache-inputs.sh "$SOURCE_SHA" "${PLACEMENT#mobile-}"
       - name: Restore Android native build inputs
         id: android_native_cache
         if: inputs.placement == 'mobile-android'
@@ -655,7 +645,7 @@ jobs:
             ~/.gradle/caches
             ~/.gradle/wrapper
             ~/.ccache
-          key: android-native-v1-${{ runner.os }}-${{ steps.native_cache_inputs.outputs.digest }}
+          key: android-native-v1-${{ runner.os }}-${{ needs.admit_release_node.outputs.native_cache_digest }}
           restore-keys: |
             android-native-v1-${{ runner.os }}-
       - name: Restore iOS native build inputs
@@ -665,7 +655,7 @@ jobs:
         with:
           # EAS local host builds run pod install; keep its download cache only.
           path: ~/Library/Caches/CocoaPods
-          key: ios-native-v1-${{ runner.os }}-${{ steps.native_cache_inputs.outputs.digest }}
+          key: ios-native-v1-${{ runner.os }}-${{ needs.admit_release_node.outputs.native_cache_digest }}
           restore-keys: |
             ios-native-v1-${{ runner.os }}-
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6

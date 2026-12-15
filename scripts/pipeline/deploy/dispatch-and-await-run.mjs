@@ -4,8 +4,11 @@ import timers from 'node:timers/promises';
 export function createGitHubCommand(env) {
   return (args, input) => new Promise((resolve, reject) => {
     const child = execFile('gh', args, { env }, (error, stdout, stderr) => {
-      if (error) reject(Object.assign(error, { stderr }));
-      else resolve(stdout);
+      if (error) {
+        // Keep HTTP response bytes available for retry handling without logging the body.
+        if (args.includes('--include')) Object.defineProperty(error, 'stdout', { value: stdout });
+        reject(Object.assign(error, { stderr }));
+      } else resolve(stdout);
     });
     child.stdin.on('error', () => {}); // The process error is delivered by execFile.
     child.stdin.end(input);
@@ -31,6 +34,23 @@ export class HostedRunFailedError extends Error {
   }
 }
 
+const httpResponseHead = /^HTTP\/[\s\S]*?\r?\n\r?\n/u;
+
+function rateLimitDelay(error, stderr) {
+  const headers = String(error.stdout ?? '').match(httpResponseHead)?.[0] ?? '';
+  const status = headers.match(/^HTTP\/\S+ (\d{3})\b/u)?.[1] ?? stderr.match(/HTTP (\d{3})\b/u)?.[1];
+  if (status !== '429' && !(status === '403' && /rate limit/i.test(stderr))) return null;
+
+  const retryAfter = headers.match(/^retry-after:[ \t]*(\d+)\r?$/imu)?.[1];
+  if (retryAfter !== undefined) return Number(retryAfter) * 1_000;
+  const reset = headers.match(/^x-ratelimit-reset:[ \t]*(\d+)\r?$/imu)?.[1];
+  if (reset && (/^x-ratelimit-remaining:[ \t]*0\r?$/imu.test(headers) || /API rate limit exceeded/i.test(stderr))) {
+    return Math.max(0, Number(reset) * 1_000 - Date.now());
+  }
+  // GitHub asks clients to wait at least one minute when it supplies no applicable header.
+  return 60_000;
+}
+
 export async function awaitHostedRun(run, { repository, env, command, resolveCommand } = {}) {
   const request = command ?? createGitHubCommand(env);
   const path = `repos/${repository}/actions/runs/${run.id}`;
@@ -38,13 +58,14 @@ export async function awaitHostedRun(run, { repository, env, command, resolveCom
     let current;
     try {
       const lookup = resolveCommand ? await resolveCommand() : request;
-      current = JSON.parse(await lookup(['api', path]));
+      const response = await lookup(['api', path, '--include']);
+      current = JSON.parse(response.replace(httpResponseHead, ''));
     } catch (error) {
       // GitHub can return 404 immediately after dispatch or 5xx mid-run.
       const stderr = String(error.stderr ?? '');
-      if (/HTTP 403/u.test(stderr) && /secondary rate limit/u.test(stderr)) {
-        // GitHub asks clients to wait at least one minute when no Retry-After is supplied.
-        await timers.setTimeout(60_000);
+      const delay = rateLimitDelay(error, stderr);
+      if (delay !== null) {
+        await timers.setTimeout(delay);
       } else {
         if (!/HTTP (404|5\d\d)|Not Found/u.test(stderr)) throw error;
         await timers.setTimeout(2_000);

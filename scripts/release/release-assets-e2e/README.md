@@ -149,30 +149,13 @@ node scripts/release/release-assets-e2e/desktop-setup.mjs --desktop-artifact <de
   `server current` and its default-following service read the persisted profile. Caller-only URL
   overrides would pair against Docker while leaving the service pointed at the saved cloud relay;
   the harness therefore runs predecessor setup and subsequent observations without those overrides.
-- Requires an x86_64 Linux Docker host (Linux desktop artifacts ship for x86_64 only). The suite
-  gates the desktop build, not release verification: `build-tauri.yml` job `desktop_setup` runs it
-  on `ubuntu-latest` against the just-finalized `tauri-updates-production-linux-x86_64` `.deb`, and
-  `publish_stable_release` needs it. The job checks out the admitted workflow's immutable control
-  SHA, so a harness-only fix does not change the runtime bytes under test. The runtime under test
-  still comes from that finalized `.deb` and the selected published CLI release, not the control
-  checkout. Artifact reuse still depends on the enclosing release's existing recovery path;
-  changing the harness checkout does not add a new reuse path. The registry (`resolve-validation-plan.mjs --suite
-  desktop-setup`; `registry.mjs` `resolveReleaseValidationSuiteApplicability` and
-  `resolveDesktopSetupCliSource`) decides both whether it runs and which CLI it installs:
-  - it runs only for a **production** build, because the upgrade scenario's pinned predecessor
-    exists only there; otherwise the job succeeds with a `desktop-setup skipped` notice naming the
-    reason (`no pinned <channel> predecessor for the upgrade scenario`);
-  - the CLI is the release's candidate `cli-v<candidate_cli_version>` (forwarded through
-    by the release graph from CLI validation to desktop validation);
-    a desktop-only release (no CLI candidate) installs
-    the published `cli-stable` instead, pinned once to its immutable `cli-v<version>`
-    (`--cli-channel stable`; the resolved tag is recorded in `summary.json`), which is what users
-    of that desktop would get.
-  The suite step's hard stop is twice the registry's 10-minute budget; the executor warns past the
-  budget. No release-verification profile lists the suite, so `include_validation_suites` /
-  `waive_validation_suites` refuse it and a release runs it once.
-- **Explicit exception: `retry_version`.** A production `build-tauri.yml` run with `retry_version`
-  re-promotes an existing immutable `ui-desktop-v<version>` release to the stable feed without
-  rebuilding, and does not run the gate. Re-promoting previously released bytes is a recovery
-  operation (`docs/release-process.md`), not a new publication; those bytes were gated when
-  `publish_stable_release` first published them.
+- Requires an x86_64 Linux Docker host. The `desktop:validate` release node runs the suite
+  against the finalized Debian package from `desktop:finalize-linux-x86_64` and the selected
+  published CLI. The `desktop:publish` node depends on that validation. The validation registry
+  owns suite applicability and CLI selection.
+  - The upgrade scenario runs for production, which has a pinned predecessor. Other channels
+    skip the suite with a reason.
+  - The validator installs the release's candidate CLI when available. For a desktop-only
+    release it resolves the published stable CLI to an immutable tag and records it in
+    `summary.json`.
+  - Release-verification profiles omit desktop setup. The desktop validation node owns that check.

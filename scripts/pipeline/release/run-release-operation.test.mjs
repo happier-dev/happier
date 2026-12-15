@@ -5,7 +5,7 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { parse } from 'yaml';
 import { evaluate } from '../../release/releaseConditionsTestkit.mjs';
 import { admitRelease } from './admit-release.mjs';
@@ -13,11 +13,49 @@ import { planGraph, RELEASE_NODES, resolveReleaseGraphProducts } from './release
 import { runRelease } from './release-runner.mjs';
 import { createReleaseNodeExecutor } from './release-node.mjs';
 import { resolveReleaseResume } from './resolve-release-resume.mjs';
-import { admitHostedNodes, hostedNodeRequestFromEnvironment, hostedReleaseRequestFromEnvironment, projectHostedReleaseNodeInputs, runHostedNodes, runReleaseOperation, writeHostedReleaseStatus } from './run-release-operation.mjs';
+import { admitHostedNodes, hostedNodeRequestFromEnvironment, hostedReleaseRequestFromEnvironment, materialize, projectHostedReleaseNodeInputs, runHostedNodes, runReleaseOperation, writeHostedReleaseStatus } from './run-release-operation.mjs';
 import { prepareHostedRelease } from './prepare-hosted-release.mjs';
 import { DEFAULT_RELEASE_CI_LANES } from './verify-existing-ci.mjs';
 
 const repoRoot = fileURLToPath(new URL('../../../', import.meta.url));
+
+test('materialize reads the exact admitted source from a shallow control checkout', async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), 'release-materialize-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const origin = join(dir, 'origin');
+  const git = (cwd, ...args) => execFileSync('git', ['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.test',
+    '-c', 'commit.gpgsign=false', ...args], { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+  git(dir, 'init', '-b', 'dev', origin);
+  await writeFile(join(origin, 'payload'), 'base');
+  git(origin, 'add', 'payload');
+  git(origin, 'commit', '-m', 'base');
+  const parent = git(origin, 'rev-parse', 'HEAD');
+  git(origin, 'branch', 'hotfix/candidate');
+  await writeFile(join(origin, 'payload'), 'control');
+  git(origin, 'commit', '-am', 'control');
+  const controlSha = git(origin, 'rev-parse', 'HEAD');
+  git(origin, 'switch', 'hotfix/candidate');
+  await writeFile(join(origin, 'payload'), 'candidate');
+  git(origin, 'commit', '-am', 'candidate');
+  const sourceSha = git(origin, 'rev-parse', 'HEAD');
+
+  for (const [label, withGit] of [['shared clone', true], ['archive', false]]) {
+    await t.test(label, async () => {
+      const root = join(dir, withGit ? 'clone-worker' : 'archive-worker');
+      const output = join(root, 'candidate');
+      git(dir, 'clone', '--depth=1', '--branch=dev', pathToFileURL(origin).href, root);
+      assert.throws(() => git(root, 'cat-file', '-e', sourceSha));
+      await materialize(root, sourceSha, output, process.env, withGit);
+      assert.equal(await readFile(join(output, 'payload'), 'utf8'), 'candidate');
+      assert.equal(git(root, 'rev-parse', 'HEAD'), controlSha);
+      assert.throws(() => git(root, 'cat-file', '-e', parent), 'the worker only needs the source commit');
+      if (withGit) {
+        assert.equal(git(output, 'rev-parse', 'HEAD'), sourceSha);
+        assert.equal(git(output, 'rev-list', 'HEAD'), sourceSha, 'the clone records the fetched commit as shallow');
+      }
+    });
+  }
+});
 
 async function nodeRequestFromWorkflow(workflow, inputs, repository) {
   assert.match(workflow.jobs.admit_release_node.steps.find(({ id }) => id === 'admit').run, /--admit-request-env/u);
@@ -330,7 +368,7 @@ if (process.env.GH_TOKEN !== 'fixture-installation') process.exit(81);
 if (args.includes('release-source-validation.yml/dispatches')) {
   fs.writeFileSync(${JSON.stringify(dispatch)}, fs.readFileSync(0));
   console.log('{"workflow_run_id":42}');
-} else if (args.endsWith('/actions/runs/42')) console.log('{"status":"completed","conclusion":"success"}');
+} else if (process.argv[3] === 'repos/happier-dev/happier/actions/runs/42') console.log('{"status":"completed","conclusion":"success"}');
 else process.exit(91);
 `, { mode: 0o755 });
     const fetch = t.mock.method(globalThis, 'fetch', async (url) => {
@@ -427,6 +465,8 @@ test('hosted node ingress admits exact source and supplies the placement contrac
     await writeFile(join(root, 'apps', app, 'package.json'), '{"version":"1.2.3"}');
     git('add', `apps/${app}/package.json`);
   }
+  await writeFile(join(root, 'apps/ui/eas.json'), '{"fixture":"admitted"}');
+  git('add', 'apps/ui/eas.json');
   git('commit', '-m', 'fixture');
   git('remote', 'add', 'origin', root);
   const sha = git('rev-parse', 'HEAD');
@@ -478,6 +518,24 @@ else writeFileSync(join(process.argv.at(-1), 'ci-summary.json'), JSON.stringify(
     const steps = { admit: { outputs: await readOutputs() } };
     return steps;
   }
+  await t.test('mobile cache keys use the tree already fetched by node admission', async () => {
+    const script = 'scripts/ci/native-build-cache-inputs.sh';
+    await mkdir(join(root, 'scripts/ci'), { recursive: true });
+    await writeFile(join(root, script), await readFile(join(repoRoot, script)));
+    const expectedFile = join(root, 'expected-cache-output');
+    execFileSync('bash', [script, sha, 'android'], { cwd: root, env: { ...process.env, GITHUB_OUTPUT: expectedFile } });
+    const [key, digest] = (await readFile(expectedFile, 'utf8')).trim().split('=');
+    assert.equal(key, 'digest');
+    assert.match(digest, /^[0-9a-f]{40}$/u);
+
+    const inputs = projectHostedReleaseNodeInputs([RELEASE_NODES.find(({ id }) => id === 'mobile:build-android')], {
+      repository, environment: 'production', profile: 'hotfix', sourceSha: sha, controlSha: sha,
+      ciRunId: '21', operationId: 'rel_native_cache_fixture', versions: { mobile: '1.2.3' },
+    }, () => undefined);
+    const steps = await admitPlacement(inputs);
+    const output = workflow.jobs.admit_release_node.outputs.native_cache_digest;
+    assert.equal(evaluate(output ?? '${{ undefined }}', inputs, {}, {}, steps), digest);
+  });
   await t.test('Docker dispatch and ingress carry only the selected binary version', async () => {
     const admitted = {
       repository, environment: 'production', profile: 'hotfix', sourceSha: sha, controlSha: sha,

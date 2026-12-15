@@ -211,7 +211,7 @@ describe('searchFiles', () => {
         mockMachineRpc.mockResolvedValue({
             success: true,
             stdout: [
-                '.github/workflows/publish-github-release.yml',
+                '.github/workflows/release-npm.yml',
                 '.github/workflows/tests.yml',
                 'src/index.ts',
             ].join('\n') + '\n',
@@ -219,11 +219,11 @@ describe('searchFiles', () => {
 
         const { searchFiles } = await import('./suggestionFile');
 
-        const results = await searchFiles(SCOPE, 'publish-github-release', { limit: 50 });
-        expect(results.some((entry) => entry.fullPath === '.github/workflows/publish-github-release.yml')).toBe(true);
+        const results = await searchFiles(SCOPE, 'release-npm', { limit: 50 });
+        expect(results.some((entry) => entry.fullPath === '.github/workflows/release-npm.yml')).toBe(true);
 
-        const resultsWithExt = await searchFiles(SCOPE, 'publish-github-release.yml', { limit: 50 });
-        expect(resultsWithExt.some((entry) => entry.fullPath === '.github/workflows/publish-github-release.yml')).toBe(true);
+        const resultsWithExt = await searchFiles(SCOPE, 'release-npm.yml', { limit: 50 });
+        expect(resultsWithExt.some((entry) => entry.fullPath === '.github/workflows/release-npm.yml')).toBe(true);
     });
 
     it('falls back to ripgrep glob search when the initial file index misses a match', async () => {
@@ -237,13 +237,13 @@ describe('searchFiles', () => {
             })
             .mockResolvedValueOnce({
                 success: true,
-                stdout: '.github/workflows/publish-github-release.yml\n',
+                stdout: '.github/workflows/release-npm.yml\n',
             });
 
         const { searchFiles } = await import('./suggestionFile');
 
-        const results = await searchFiles(SCOPE, 'publish-github-release', { limit: 50 });
-        expect(results.some((entry) => entry.fullPath === '.github/workflows/publish-github-release.yml')).toBe(true);
+        const results = await searchFiles(SCOPE, 'release-npm', { limit: 50 });
+        expect(results.some((entry) => entry.fullPath === '.github/workflows/release-npm.yml')).toBe(true);
 
         const calls = ripgrepCalls();
         expect(calls.length).toBeGreaterThanOrEqual(2);

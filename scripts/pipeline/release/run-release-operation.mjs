@@ -30,9 +30,23 @@ const git = (root, ...args) => execFileSync('git', args, { cwd: root, encoding: 
 const readJson = async (file) => JSON.parse(await readFile(file, 'utf8'));
 const operationPath = (operationId) => join(homedir(), '.happier', 'release-operations', operationId);
 
-async function materialize(root, sha, directory, env, withGit) {
+function hasCommit(root, sha) {
+  try {
+    git(root, 'cat-file', '-e', `${sha}^{commit}`);
+    return true;
+  } catch (error) {
+    if (error.status !== 128) throw error;
+    return false;
+  }
+}
+
+export async function materialize(root, sha, directory, env, withGit) {
+  const fetchCommit = (cwd) => runReleaseProcess('git', ['fetch', '--no-tags', '--depth=1', 'origin', sha], { cwd, env });
+  if (!hasCommit(root, sha)) await fetchCommit(root);
   if (withGit) {
     await runReleaseProcess('git', ['clone', '--shared', '--no-checkout', '--', root, directory], { cwd: root, env });
+    // Git uses a transport clone for shallow sources, which can omit FETCH_HEAD.
+    if (!hasCommit(directory, sha)) await fetchCommit(directory);
     await runReleaseProcess('git', ['switch', '--detach', sha], { cwd: directory, env });
     return;
   }
@@ -592,6 +606,12 @@ export async function admitHostedNodes(input, { repoRoot, output }) {
     };
     await appendFile(process.env.GITHUB_OUTPUT, Object.entries(placementCredentials)
       .map(([name, allowed]) => `${name}=${allowed}\n`).join(''));
+    if (placement === 'mobile-android' || placement === 'mobile-ios') {
+      // Admission already has the source tree. The worker needs only its cache digest before the build.
+      execFileSync('bash', ['scripts/ci/native-build-cache-inputs.sh', admitted.sourceSha, placement.slice('mobile-'.length)], {
+        cwd: repoRoot, stdio: 'pipe',
+      });
+    }
     const runner = selected.find((node) => node.runner)?.runner;
     if (runner) await appendFile(process.env.GITHUB_OUTPUT, `runner=${runner}\n`);
     if (placement === 'npm-oidc') await appendFile(process.env.GITHUB_OUTPUT,

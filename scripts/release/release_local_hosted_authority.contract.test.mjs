@@ -332,6 +332,7 @@ test('detached local dispatch consumes the complete target-owned dry-run transpo
   executable(join(bin, 'git'), `#!/bin/sh
 set -eu
 if [ "$1" = rev-parse ] && [ "$2" = --is-inside-work-tree ]; then printf 'true\\n'; exit 0; fi
+if [ "$1" = rev-parse ] && [ "$2" = --is-shallow-repository ]; then printf 'false\\n'; exit 0; fi
 if [ "$1" = status ] || [ "$1" = diff ]; then exit 0; fi
 if [ "$1" = rev-parse ] && [ "$2" = --abbrev-ref ]; then printf 'HEAD\\n'; exit 0; fi
 if [ "$1" = ls-remote ]; then printf '%s\\t%s\\n' "\${HAPPIER_TEST_SOURCE_SHA}" "$3"; exit 0; fi
