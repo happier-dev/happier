@@ -1538,15 +1538,18 @@ export async function renderBundledProductOutputs({ repo, base, tree, paths, env
   });
 }
 
-export async function renderRegisteredProductOutputs(options) {
+export async function renderRegisteredProductOutputs(options, previousDto) {
   const { repo, tree, paths, env } = options;
   const git = gitAt(repo);
   const { dto, protocolExports } = registeredGeneratedOutputChecks(git, tree, paths, options.base);
   const entries = dto || protocolExports ? await renderSelectedGeneratedOutputs({
-    ...options, productFamilies: { dto, protocolExports },
+    ...options, productFamilies: { dto, protocolExports, previousDto },
   }) : [];
   const verified = path => (dto && isActionDtoOutput(path)) || (protocolExports && isHostModuleProjection(path));
-  return { entries: entries ?? [], verified, inputs: dto || protocolExports
+  // Retain a DTO delta only when it was produced from the unmodified Protocol tree.
+  const retainedDto = dto && protocolExports && entries.every(([path]) => isActionDtoOutput(path))
+    ? { tree, entries } : undefined;
+  return { entries: entries ?? [], verified, dto: retainedDto, inputs: dto || protocolExports
     ? generatedOutputInputs(git, tree, { dto, protocolExports }) : [] };
 }
 
@@ -1686,6 +1689,15 @@ async function prepareGeneratedOutputCheck({ repo, tree, paths, env, installDir 
       });
     }
     if (dto) {
+      // Protocol owns a wider workspace capture than the DTO writer. Always run it
+      // first, then compare the actual post-routing trees, including new inputs.
+      const previous = productFamilies?.previousDto;
+      if (previous && protocolExports && !rendered.size) {
+        const changed = git(['diff-tree', '-r', '-z', '--name-only', '--no-renames', previous.tree, tree, '--',
+          ...actionDtoInputRoots(git, tree), ...ROOT_RESOLUTION_PATHS, 'scripts/workspaces',
+          ':(glob)**/.gitattributes', ':(glob)**/package.json']);
+        if (!changed.length) return previous.entries;
+      }
       const graph = ENTRY_GRAPHS.find(graph => graph.id === ACTION_DTO_GRAPH);
       const dtoOptions = { cwd: join(dir, graph.cwd), env: pluginSdkPreparedScriptEnv(treeEnvironment(dir, env)) };
       if (render) {

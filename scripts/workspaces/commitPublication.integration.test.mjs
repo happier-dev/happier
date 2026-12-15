@@ -927,6 +927,78 @@ for (const mode of ['source only', 'stale copies', 'generated-only repair', 'wor
   });
 }
 
+for (const change of ['host dependency only', 'host projection added', 'host projection withdrawn', 'SDK support added', 'SDK support removed']) {
+  test('Action DTO replay after ' + change, async t => {
+    allowFixtureCapture(t);
+    const log = join(mkdtempSync(join(tmpdir(), 'happier-product-replay-')), 'runs');
+    t.after(() => rmSync(dirname(log), { recursive: true, force: true }));
+    const spec = 'packages/protocol/src/actions/specs/example.ts';
+    const hostInput = 'packages/tests/src/testkit/example.ts';
+    const hostOutput = 'packages/protocol/src/plugins/ui/hostProvidedProtocolModules.generated.ts';
+    const support = 'packages/plugin-sdk/src/support.ts';
+    const output = 'packages/plugin-sdk/src/actions/actionTypeMap.generated.ts';
+    const obsolete = 'packages/plugin-sdk/src/actions/dtos/obsolete.generated.ts';
+    const source = value => 'export const value = ' + value + ';';
+    const { repo, git, base, commit } = fixture(t, {
+      [spec]: source(0),
+      [hostInput]: source(change === 'host projection withdrawn' ? 1 : 0),
+      [hostOutput]: source(0),
+      [output]: source(0),
+      [obsolete]: source(0),
+      ...(change === 'SDK support removed' && { [support]: source(1) }),
+      'apps/cli/package.json': '{"name":"@fixture/cli","bundledDependencies":["@happier-dev/plugins-example"]}',
+      'packages/plugins/example/package.json': '{"name":"@happier-dev/plugins-example","devDependencies":{"@happier-dev/tests":"0.0.0"}}',
+      'packages/tests/package.json': '{"name":"@happier-dev/tests"}',
+      'packages/cli-common/package.json': '{"name":"@happier-dev/cli-common"}',
+      'packages/cli-common/registerSourceRuntime.mjs': '',
+      'packages/protocol/package.json': '{"name":"@happier-dev/protocol"}',
+      'packages/protocol/scripts/generate-embedded-feature-policies.mjs': 'export function writeEmbeddedFeaturePolicies() {}',
+      'packages/protocol/scripts/hostProvidedModules.mjs': "export const HOST_PROVIDED_MODULES_FILE = 'src/plugins/ui/hostProvidedProtocolModules.generated.ts';",
+      'packages/protocol/scripts/generate-exports.mjs': `
+        import { appendFileSync, readFileSync, writeFileSync } from 'node:fs';
+        appendFileSync(${JSON.stringify(log)}, 'host\\n');
+        if (readFileSync(${JSON.stringify(hostInput)}, 'utf8') === '${source(1)}') {
+          writeFileSync(${JSON.stringify(hostOutput)}, '${source(1)}');
+        }
+      `,
+      'packages/plugin-sdk/package.json': '{"name":"@happier-dev/plugin-sdk"}',
+      'packages/plugin-sdk/scripts/generateActionTypeMap.mjs': `
+        import { appendFileSync, existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
+        import { resolve } from 'node:path';
+        appendFileSync(${JSON.stringify(log)}, 'dto\\n');
+        const path = file => resolve('../..', file);
+        const outputPath = path(${JSON.stringify(output)});
+        const value = file => readFileSync(path(file), 'utf8') === '${source(1)}' ? 1 : 0;
+        const id = value(${JSON.stringify(spec)}) + 2 * value(${JSON.stringify(hostOutput)}) + 4 * existsSync(path(${JSON.stringify(support)}));
+        writeFileSync(outputPath, 'export const value = ' + id + ';');
+        unlinkSync(path(${JSON.stringify(obsolete)}));
+        mkdirSync('node_modules/.cache', { recursive: true });
+        writeFileSync('node_modules/.cache/happier-action-type-map.json',
+          JSON.stringify({ version: 1, outputPath, outputDigests: [[outputPath, 'fixture']] }));
+      `,
+    });
+    const ref = 'refs/heads/v0.3';
+    git('update-ref', ref, base);
+    const candidate = commit(spec, source(1));
+    git('read-tree', base);
+    if (change === 'SDK support added') commit(support, source(1));
+    if (change === 'SDK support removed') git('update-index', '--force-remove', '--', support);
+    const parent = commit(hostInput, source(change === 'host projection added' ? 1 : 2));
+    let turns = 0;
+    const result = await finalizeFrozenCommit({ repo, candidate, ref }, undefined, (_, run) => {
+      if (++turns === 1) git('update-ref', ref, parent, base);
+      return run();
+    });
+    assert.ok(result.commit, JSON.stringify(result));
+    assert.equal(result.head, parent);
+    const changedHost = change === 'host projection added';
+    assert.equal(git('show', result.commit + ':' + hostOutput), source(changedHost ? 1 : 0));
+    assert.equal(git('show', result.commit + ':' + output), source(changedHost ? 3 : change === 'SDK support added' ? 5 : 1));
+    assert.equal(git('ls-tree', result.commit, '--', obsolete), '');
+    assert.equal(readFileSync(log, 'utf8'), change === 'host dependency only' ? 'host\ndto\nhost\n' : 'host\ndto\nhost\ndto\n');
+  });
+}
+
 const standaloneProductFixtures = [
   ['server schema', 'apps/server/scripts/schemaSync.ts', 'apps/server/prisma/schema.prisma', [
     'apps/server/prisma/sqlite/schema.prisma', 'apps/server/prisma/mysql/schema.prisma',
