@@ -535,6 +535,44 @@ function checkoutDrift(stderr) {
   return JSON.parse(diagnostic.slice(prefix.length));
 }
 
+test('held daemon database changes reach the landing lane without replacing local declaration edits', async t => {
+  const { renderIndexedBundledDeclaration } = await import('../../apps/cli/src/plugins/projection/registry/builtIn/declarationAssetFormat.mjs');
+  const f = fixture(t);
+  const boardPath = path.join(f.cwd, BOARD_PATH);
+  fs.mkdirSync(path.dirname(boardPath), { recursive: true });
+  fs.writeFileSync(boardPath, '# Board\n');
+  const root = 'apps/cli/assets/bundled-plugin-manifests';
+  fs.mkdirSync(path.join(f.cwd, root), { recursive: true });
+  const asset = (title, migrations) => renderIndexedBundledDeclaration({
+    summary: { v: 1, declarationDigest: title, canonicalDeclarationDigest: title, inputHintsByActionId: {},
+      manifest: { title, contributes: { daemonDatabases: [{ id: 'capture', migrations }] } } },
+    inputSchema: { valuesByActionId: {} }, resultSchema: { valuesByActionId: {} },
+  });
+  const old = [{ version: 1, id: 'initial' }];
+  const next = [...old, { version: 2, id: 'member-indexes' }];
+  const write = (title, changed, current, other) => {
+    f.write(root + '/stale.json', asset(title, changed));
+    f.write(root + '/current.json', asset(title, current));
+    f.write(root + '/unrelated.json', asset(title, other));
+  };
+  write('base', old, old, old);
+  f.git('add', '--', root);
+  f.git('commit', '-qm', 'test: original declarations');
+  write('published', next, next, old);
+  f.git('add', '--', root);
+  f.git('commit', '-qm', 'test: publish migrations\n\nLane: FIXTURE-REPLAY');
+  write('local', old, next, next);
+  const result = spawnSync(process.execPath, [fileURLToPath(new URL('./commitFromPrivateIndex.mjs', import.meta.url)),
+    '--reconcile-commit', 'HEAD', path.join(f.cwd, '.git')], { cwd: f.cwd, encoding: 'utf8' });
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(fs.readFileSync(path.join(f.cwd, root, 'stale.json'), 'utf8'), asset('local', old));
+  assert.equal(f.git('show', ':' + root + '/stale.json'), asset('published', next));
+  const board = fs.readFileSync(boardPath, 'utf8');
+  assert.deepEqual(readBoardHeadings(board).map(h => [h.kind, ...h.entries.map(e => e.base)]), [['ASK', 'FIXTURE-REPLAY']]);
+  assert.ok(board.includes(root + '/stale.json'));
+  assert.doesNotMatch(board, /(?:current|unrelated)\.json/);
+});
+
 test('reconciliation holds a whole file when the checkout inserted its new block elsewhere', t => {
   const f = fixture(t);
   const boardPath = path.join(f.cwd, BOARD_PATH);
