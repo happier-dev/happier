@@ -1,5 +1,6 @@
 import { z } from '../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
+import { PLUGIN_COLLECTION_QUERY_MAX_ROWS_V1 } from '../plugins/data/collectionLimitsV1.js';
 import { SOCIAL_SCHEDULED_POST_ACTION_IDS_V1, SOCIAL_SCHEDULED_POST_ACTION_V1 } from './actionIdsSocialPostsV1.js';
 
 export const SOCIAL_SCHEDULED_POST_BODY_PATH_V1 = '/v1/growth/social/scheduled-posts';
@@ -11,6 +12,8 @@ export const SOCIAL_SCHEDULED_POST_METADATA_TRANSPORT_V1 = {
 
 const id = z.string().check(z.minLength(1));
 const revision = z.number().check(z.int(), z.positive());
+export const SocialScheduledPostPageSizeV1Schema = lazyZodSchema(() =>
+  z.number().check(z.int(), z.positive(), z.maximum(PLUGIN_COLLECTION_QUERY_MAX_ROWS_V1)));
 
 /** Home transport carries plaintext only after the explicit Cloud disclosure. */
 export const SocialScheduledPostCreateWireV1Schema = lazyZodSchema(() => z.strictObject({
@@ -35,7 +38,7 @@ export const SocialScheduledPostActionInputSchemasV1 = {
     scheduledPostId: id, siteId: id, teamId: z.nullable(id), cloudDisclosureAccepted: z.literal(true),
   })),
   'growth.social.post.get': lazyZodSchema(() => z.strictObject({ scheduledPostId: id })),
-  'growth.social.post.list': lazyZodSchema(() => z.strictObject({ take: z.optional(revision), afterId: z.optional(id) })),
+  'growth.social.post.list': lazyZodSchema(() => z.strictObject({ take: z.optional(SocialScheduledPostPageSizeV1Schema), afterId: z.optional(id) })),
   'growth.social.post.put': lazyZodSchema(() => z.strictObject({ scheduledPostId: id, expectedRevision: revision })),
   'growth.social.post.delete': lazyZodSchema(() => z.strictObject({ scheduledPostId: id, expectedRevision: revision })),
 } as const;

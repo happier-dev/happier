@@ -14,7 +14,10 @@ import { encodeExternalActionResolvedTargetV1, signExternalActionMachineRequestV
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { API_TOKEN_FULL_GRANT_V1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { SOCIAL_SCHEDULED_POST_ACTION_V1 } from '@happier-dev/protocol/growth/actionIdsSocialPostsV1';
-import { SOCIAL_SCHEDULED_POST_METADATA_TRANSPORT_V1 } from '@happier-dev/protocol/growth/socialScheduledPostActionsV1';
+import {
+    SOCIAL_SCHEDULED_POST_BODY_PATH_V1, SOCIAL_SCHEDULED_POST_METADATA_TRANSPORT_V1,
+} from '@happier-dev/protocol/growth/socialScheduledPostActionsV1';
+import { PLUGIN_COLLECTION_QUERY_MAX_ROWS_V1 } from '@happier-dev/protocol/plugins/data/collectionLimitsV1';
 
 import { registerExternalActionRoutes } from '@/app/api/routes/actions/registerExternalActionRoutes';
 import { registerRemoteMcpRoutes } from '@/app/api/routes/mcp/registerRemoteMcpRoutes';
@@ -127,6 +130,44 @@ it('serves signed terminal Social metadata without returning the draft or anothe
             reads.push({ operation: request.action, selected: Object.keys(select ?? {}) });
         } });
         try {
+            const take = PLUGIN_COLLECTION_QUERY_MAX_ROWS_V1;
+            const oversizedTake = take + 1;
+            const headers = { authorization: `Bearer ${ownerToken}` };
+            const bodyList = (limit: number) => app.inject({
+                method: 'GET', url: `${SOCIAL_SCHEDULED_POST_BODY_PATH_V1}?take=${limit}`, headers,
+            });
+            const metadataList = (limit: number) => app.inject({
+                method: 'GET', url: `${metadata}?take=${limit}`, headers,
+            });
+            const oversizedBody = await bodyList(oversizedTake);
+            const oversizedMetadata = await metadataList(oversizedTake);
+            const oversizedAction = await ownerRead.invoke(list, { take: oversizedTake });
+            expect.soft(reads).toHaveLength(0);
+            for (const response of [oversizedBody, oversizedMetadata]) {
+                expect.soft(response.statusCode).toBe(400);
+                expect.soft(response.json()).toMatchObject({ error: 'invalid-params' });
+            }
+            expect.soft(oversizedAction.statusCode).toBe(400);
+            expect.soft(oversizedAction.json()).toMatchObject({ error: 'invalid_request', code: 'invalid_envelope' });
+
+            reads.length = 0;
+            const cappedBody = await bodyList(take);
+            expect(cappedBody.statusCode).toBe(200);
+            expect(cappedBody.json().rows.map((row: { value: { id: string } }) => row.value.id))
+                .toEqual([postId, secondPostId]);
+            const cappedMetadata = await metadataList(take);
+            expect(cappedMetadata.statusCode).toBe(200);
+            expect(cappedMetadata.json()).toEqual({ count: 2 });
+            const cappedAction = await ownerRead.invoke(list, { take });
+            expect(cappedAction.statusCode).toBe(200);
+            expect(cappedAction.json().execution).toMatchObject({ ok: true, result: { count: 2 } });
+            expect(reads).toEqual([
+                { operation: 'findMany', selected: ['key', 'value', 'version'] },
+                { operation: 'findMany', selected: ['key'] },
+                { operation: 'findMany', selected: ['key'] },
+            ]);
+            reads.length = 0;
+
             const homePage = await ownerRead.invoke(list, { take: 1, afterId: postId });
             expect(homePage.statusCode, homePage.body).toBe(200);
             const first = homePage.json().execution;

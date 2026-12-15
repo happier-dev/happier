@@ -7,14 +7,14 @@ import {
     SocialScheduledPostDeleteWireV1Schema, SocialScheduledPostRowWireV1Schema,
     SocialScheduledPostListWireV1Schema, SocialScheduledPostErrorWireV1Schema,
     SOCIAL_SCHEDULED_POST_BODY_PATH_V1 as base, SOCIAL_SCHEDULED_POST_METADATA_TRANSPORT_V1,
-    SocialScheduledPostActionOutputSchemasV1,
+    SocialScheduledPostActionOutputSchemasV1, SocialScheduledPostPageSizeV1Schema,
 } from '@happier-dev/protocol/growth/socialScheduledPostActionsV1';
 
 import type { Fastify } from '@/app/api/types';
 import { createHostedGrowthStore, type CloudScheduledSocialPost } from './growthStore';
 
 const postParams = z.strictObject({ scheduledPostId: z.string().min(1) });
-const listQuery = z.strictObject({ take: z.coerce.number().int().positive(), afterId: z.string().min(1).optional() });
+const listQuery = z.strictObject({ take: z.coerce.number().pipe(SocialScheduledPostPageSizeV1Schema), afterId: z.string().min(1).optional() });
 
 
 function parsePost(value: unknown): CloudScheduledSocialPost | null {
