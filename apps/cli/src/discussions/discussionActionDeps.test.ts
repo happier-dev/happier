@@ -1300,6 +1300,9 @@ describe('Home Discussion resource transport', () => {
         throw new Error('Response lost after commit');
       }
       if (path === '/v1/discussions/discussion-1') return { status: 200, data: { discussion: saved!.discussion } };
+      if (path === '/v1/discussions/discussion-1/data-key/recipients') return { status: 200, data: { discussionId: 'discussion-1',
+        ownerAccountId: 'account-1', encryptionMode: mode, access: 'owner', dataEncryptionKey: saved!.discussion.dataEncryptionKey,
+        callerDataEncryptionKey: saved!.discussion.dataEncryptionKey, recipients: [] } };
       if (path === '/v1/discussions/discussion-1/messages' && request.method === 'GET') return { status: 200,
         data: { messages: [saved!.firstMessage], hasMoreOlder: false, messageSeq: 1 } };
       if (path === '/v1/discussions/discussion-1/messages' && request.method === 'POST') {
@@ -1627,7 +1630,11 @@ describe('Home Discussion resource transport', () => {
     });
   });
 
-  it('commits selected participants with create then delivers the same resource key through the admitted census', async () => {
+  it.each([
+    ['an invited Account', { participants: [{ kind: 'account' as const, accountId: 'invited' }] }],
+    ['a Doc whose owner is not the commenter', { firstMessage: { ...createInput.firstMessage, replyTarget: { kind: 'doc_passage' as const,
+      doc: { ref: { kind: 'doc' as const, serverId: 'server-1', artifactId: 'doc-1' }, revision: { headerVersion: 1, bodyVersion: 1 } } } } }],
+  ])('creates, then delivers the same resource key through the admitted census to %s', async (_label, shared) => {
     const { caller, homeId, currentnessResponse } = await discussionCreateFixture('e2ee');
     const recipientCredentials = { ...credentials, encryption: { ...credentials.encryption, secret: new Uint8Array(32).fill(18) } };
     const recipient = await enrolledDiscussionReader(homeId, 'invited', deriveAccountContentRootV2(recipientCredentials.encryption.secret));
@@ -1641,7 +1648,8 @@ describe('Home Discussion resource transport', () => {
       if (url.pathname === '/v1/discussions' && request.method === 'POST') {
         steps.push('create');
         const body = DiscussionCreateRequestV1Schema.parse(JSON.parse(request.data!));
-        expect(body.participants).toEqual([{ kind: 'account', accountId: 'invited' }]);
+        if ('participants' in shared) expect(body.participants).toEqual(shared.participants);
+        else expect(body.firstMessage).toMatchObject({ replyTarget: shared.firstMessage.replyTarget });
         ownerEnvelope = body.dataEncryptionKey!;
         const key = await openResourceDataKey({ credentials: caller, mode: 'e2ee', purpose: 'discussion', dataEncryptionKey: ownerEnvelope });
         if (key.mode !== 'e2ee') throw new Error('Expected encrypted resource');
@@ -1667,7 +1675,7 @@ describe('Home Discussion resource transport', () => {
       throw new Error('Unexpected request');
     });
     const result = await action({ credentials: caller, serverIdentityId: homeId })({ actionId: 'discussion.create',
-      input: { ...createInput, participants: [{ kind: 'account', accountId: 'invited' }] }, context });
+      input: { ...createInput, ...shared }, context });
     expect(result).toMatchObject({ discussion: { title: 'Title' } });
     expect(steps).toEqual(['create', 'census', 'commit']);
   });

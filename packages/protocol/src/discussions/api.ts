@@ -536,6 +536,18 @@ export function buildDiscussionAttachmentBindingsV1(content: DiscussionMessageCo
   return references.length === 0 ? {} : { attachments: references.map(file => ({ blobId: file.blobId, t })) };
 }
 
+/**
+ * Whether a just-created Discussion already has readers besides its creator (a Doc's or canvas's
+ * audience, or the Accounts it invited), so its creator hands them the Discussion key now.
+ */
+export function discussionCreateHasOtherReadersV1(created: Readonly<{
+  replyTarget?: Readonly<Pick<DiscussionReplyTargetV1, 'kind'>> | undefined;
+  participants?: readonly Readonly<Pick<DiscussionInitialParticipantV1, 'kind'>>[] | undefined;
+}>): boolean {
+  return created.replyTarget?.kind === 'doc_passage' || created.replyTarget?.kind === 'canvas_node'
+    || created.participants?.some(participant => participant.kind === 'account') === true;
+}
+
 export const DiscussionReadRequestV1Schema = lazyZodSchema(() => z.strictObject({
   lastReadSeq: z.number().check(z.int(), z.minimum(0)),
 }));
