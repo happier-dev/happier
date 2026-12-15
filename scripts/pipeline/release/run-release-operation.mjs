@@ -83,7 +83,7 @@ function executor({ root, operationDir, admitted, env, secrets, artifactDir, rea
         name: 'candidate', sha: admitted.sourceSha, buildEnv, withGit: true,
         install: async (directory, env) => {
           if (process.platform === 'win32' && !admitted.versions.desktop) return;
-          await runReleaseProcess('corepack', ['yarn', 'install', '--frozen-lockfile', '--ignore-engines', '--ignore-platform', '--non-interactive'], {
+          await runReleaseProcess('corepack', ['yarn', 'install', '--frozen-lockfile', '--ignore-engines', '--ignore-platform', '--non-interactive', '--prefer-offline'], {
             cwd: directory,
             env: { ...env, YARN_PRODUCTION: 'false', HAPPIER_UI_VENDOR_WEB_ASSETS: '0',
               HAPPIER_EMBEDDED_POLICY_ENV: resolveEmbeddedPolicyForChannel(ring),

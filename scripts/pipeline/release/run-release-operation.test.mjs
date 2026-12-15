@@ -895,7 +895,14 @@ esac
       GITHUB_ACTIONS: '', POSTHOG_API_KEY: '', SENTRY_DSN: '', RELEASE_BOT_PRIVATE_KEY: 'fixture-key', ...env } });
   }
 
-  await writeFile(join(dir, 'corepack'), '#!/bin/sh\ntest -z "$RELEASE_BOT_PRIVATE_KEY"\n', { mode: 0o755 });
+  await writeFile(join(dir, 'corepack'), `#!/bin/sh
+test -z "$RELEASE_BOT_PRIVATE_KEY" || exit 81
+case " $* " in
+  *" yarn install "*" --prefer-offline "*) exit 0 ;;
+  *" yarn install "*) echo "candidate install did not prefer cached downloads" >&2; exit 82 ;;
+  *) exit 0 ;;
+esac
+`, { mode: 0o755 });
   await writeFile(join(dir, 'security'), '#!/bin/sh\nexit 44\n', { mode: 0o755 });
   async function localAppRelease(id, { source, ui_expo_action = 'none', desktop_mode = 'build_and_publish' }, env) {
     const operationId = `rel_hotfix_${id}`;
